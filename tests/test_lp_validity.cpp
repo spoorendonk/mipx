@@ -1666,9 +1666,10 @@ TEST_CASE("Regression #307: a cut scaled under the feasibility tolerance is not 
 }
 
 TEST_CASE("Regression #307: a cold optimum holds its rows in the model's units", "[lp_validity]") {
-    // Audit cuts seed 391, variant 2, round 2. A cold Optimal left R2 at
-    // 29689.8 against its upper side 29687.5: the scaled tolerance read
-    // through R2's row scale. The clean-up re-solves it unscaled.
+    // Audit cuts seed 391, variant 2, round 2. The updated basis can leave R2
+    // outside its upper side (29689.8 vs 29687.5) or, with contraction off,
+    // inside it at 29666.7 while still pricing that side (#527). Either
+    // residual triggers the unscaled clean-up.
     const LpProblem lp = literalLp(
         Sense::Maximize, -5.5, {412.5, 0.27500000000000002, -10.9375, -33.125, -24375, -48437.5},
         {-0.0074999999999999997, -23.75, -0.40000000000000002, 0.0, -8.7499999999999999e-05, -kInf},
@@ -1699,20 +1700,7 @@ TEST_CASE("Regression #307: a cold optimum holds its rows in the model's units",
          {5, 3, -31.25},
          {5, 4, 0.0035000000000000001},
          {5, 5, 0.0042500000000000003}});
-    DualSimplexSolver solver;
-    const LpResult res = solveLiteral(solver, lp);
-    INFO(describe(lp));
-    REQUIRE(res.status == Status::Optimal);
-    const std::string error =
-        checkOptimal(lp, solver.getPrimalValues(), solver.getDualValues(), res.objective);
-#if defined(MIPX_FP_CONTRACT_OFF)
-    // Keep wrong verdicts and any other certificate errors fatal.
-    if (error.starts_with("row 2 complementarity ") && error.find(';') == error.size() - 2) {
-        WARN("#527: " << error);
-        return;
-    }
-#endif
-    CHECK(error.empty());
+    requireCertifiedOptimal(lp);
 }
 
 TEST_CASE("Regression #306: a cold optimum holds its reduced-cost signs in the model's units",

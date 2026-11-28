@@ -1120,7 +1120,9 @@ bool DualSimplexSolver::dualRayMeetsContract() const {
 // that meets an infinite side or bound has the wrong sign; under the sign
 // check's threshold it counts as zero, so its term (y_i a_i x, d_j x_j) stays
 // in the gap: the backstop for a tiny wrong-sign multiplier against a large
-// activity or value, the #241 failure. The row check allows a_i x to miss
+// activity or value, the #241 failure. Also check each priced row's term on
+// its own scale. The aggregate gap can hide drift off a priced side when
+// other objective terms are large (#527). The row check allows a_i x to miss
 // side_i by kUnscaledRelTol of the row's terms, so the gap also allows, summed
 // over rows, |y_i| times the row's actual miss up to that much. The actual
 // miss, not the allowance: a row's terms include a_ij x_j, so allowing
@@ -1184,7 +1186,14 @@ bool DualSimplexSolver::optimumHoldsUnscaled() const {
         }
         const Real side = yi > 0.0 ? lo : up;
         if (yi != 0.0 && std::isfinite(side)) {
-            row_allow += std::abs(yi) * std::min(std::abs(act - side), kUnscaledRelTol * mag);
+            const Real slack = std::abs(act - side);
+            const Real row_tol = kUnscaledRelTol * mag;
+            const Real comp_tol = 10.0 * std::abs(yi) * row_tol +
+                                  kUnscaledRelTol * std::max(1.0, std::abs(yi * side));
+            if (std::abs(yi) * slack > comp_tol) {
+                return false;
+            }
+            row_allow += std::abs(yi) * std::min(slack, row_tol);
         }
     }
     Real dual_scale = 1.0;
