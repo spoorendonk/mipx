@@ -424,7 +424,7 @@ All code under `mipx::` namespace. Key type aliases: `Real` = `double`, `Int` = 
 
 ### Core modules (`src/`)
 
-- **`lp/`** — LP solvers: dual simplex (Devex pricing + BFRT), Forrest-Tomlin LU factorization, interior-point barrier (CPU + GPU/cuDSS), PDLP (CPU + CUDA kernels), exact iterative refinement
+- **`lp/`** — LP solvers: dual simplex (Devex pricing + BFRT), sparse Markowitz LU with product-form eta updates, interior-point barrier (CPU + GPU/cuDSS), PDLP (CPU + CUDA kernels), exact iterative refinement
 - **`mip/`** — Branch-and-bound: node queue, domain propagation, branching strategies
 - **`cuts/`** — Cut pool, Gomory MIR separation, cut manager, custom separators
 - **`presolve/`** — Reductions and postsolve stack
@@ -457,7 +457,12 @@ Regression gates and benchmark scripts for Netlib LP, MIPLIB MIP, Mittelman, and
 ## Project-specific conventions
 
 - CSR-primary sparse storage; lazy CSC built on demand — never store both eagerly.
-- Forrest-Tomlin LU updates, not product-form inverse.
+- The LU basis update is product form today, though the code calls it "FT":
+  `SparseLU::updateFromFtranColumn` stores each update as a column eta
+  built from the FTRAN'd entering column `B^-1 a_q` (all of it, not a U
+  spike), and FTRAN and BTRAN apply them (`applyFTSparse`,
+  `applyFTTransposeSparse`). It is not a Forrest-Tomlin update; a true FT update
+  (the spike in U, one row eta per update) is tracked under #529.
 - Dual simplex uses Devex pricing + bound flipping ratio test (BFRT).
 - Debug builds enable ASan + UBSan automatically.
 - No external solver dependencies — everything from scratch. One exception,
