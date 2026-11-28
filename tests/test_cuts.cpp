@@ -598,6 +598,48 @@ TEST_CASE("Gomory: generate cuts on small MIP", "[cuts][gomory]") {
     }
 }
 
+#if defined(MIPX_FP_CONTRACT_OFF)
+TEST_CASE("Gomory: capped separation breaks fractionality ties by column", "[cuts][gomory]") {
+    // Each row bounds one integer variable. The LP has ten variables at
+    // 0.25 followed by thirty tied at 0.5, enough to exercise std::sort's
+    // partitioning on the standard libraries used in #524.
+    constexpr Index columns = 40;
+    constexpr Index first_tied = 10;
+    LpProblem problem;
+    problem.num_cols = columns;
+    problem.num_rows = columns;
+    problem.obj.assign(columns, -1.0);
+    problem.col_lower.assign(columns, 0.0);
+    problem.col_upper.assign(columns, 1.0);
+    problem.col_type.assign(columns, VarType::Integer);
+    problem.row_lower.assign(columns, -kInf);
+    problem.row_upper.assign(columns, 0.5);
+    std::vector<Triplet> entries;
+    for (Index j = 0; j < columns; ++j) {
+        if (j < first_tied) {
+            problem.row_upper[j] = 0.25;
+        }
+        entries.push_back({j, j, 1.0});
+    }
+    problem.matrix = SparseMatrix(columns, columns, std::move(entries));
+
+    DualSimplexSolver lp;
+    lp.load(problem);
+    REQUIRE(lp.solve().status == Status::Optimal);
+    const auto primals = lp.getPrimalValues();
+    REQUIRE(primals[first_tied - 1] == 0.25);
+    REQUIRE(primals[first_tied] == 0.5);
+    REQUIRE(primals.back() == 0.5);
+
+    GomorySeparator gomory;
+    gomory.setMaxCuts(1);
+    CutPool pool;
+    REQUIRE(gomory.separate(lp, problem, primals, pool) == 1);
+    REQUIRE(pool.size() == 1);
+    CHECK(pool[0].indices == std::vector<Index>{first_tied});
+}
+#endif
+
 TEST_CASE("Gomory: safety screen rejects a GMI coefficient blow-up", "[cuts][gomory]") {
     // The cut buildGomoryBlowupMip's tableau row produces: y is nonbasic at its
     // upper bound with t = 20, f0 = 2e-6, so gmi_coeff = t / f0 = 1e7, giving

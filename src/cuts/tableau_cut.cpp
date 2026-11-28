@@ -205,7 +205,16 @@ std::vector<Candidate> collectCandidates(const DualSimplexSolver& lp, const LpPr
         }
     }
     std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
-        return std::abs(a.frac - 0.5) < std::abs(b.frac - 0.5);
+        const Real distance_a = std::abs(a.frac - 0.5);
+        const Real distance_b = std::abs(b.frac - 0.5);
+#if defined(MIPX_FP_CONTRACT_OFF)
+        // Separation is capped and pool insertion depends on candidate order.
+        // Give equal scores the same order in libc++ and libstdc++ (#524).
+        if (distance_a == distance_b) {
+            return a.col < b.col;
+        }
+#endif
+        return distance_a < distance_b;
     });
     return candidates;
 }
