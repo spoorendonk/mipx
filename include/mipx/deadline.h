@@ -52,8 +52,9 @@ public:
 
     /// Whether a time is set; a stop flag alone is not one.
     [[nodiscard]] bool isSet() const { return set_; }
-    /// The time has passed, or the stop flag is raised. Exact, as a read of
-    /// Clock would be, but on Linux it reads the coarse monotonic clock first
+    /// The time has passed, or the stop flag is raised. Never early; late only
+    /// if the coarse clock lags by more than coarseMargin() (a stalled
+    /// timekeeping CPU). On Linux it reads the coarse monotonic clock first
     /// and the precise one only within coarseMargin() of the deadline: where
     /// the kernel's clocksource is HPET (a host whose TSC it found unstable),
     /// each precise read is a syscall of about a microsecond, and the long
@@ -76,8 +77,9 @@ public:
     }
 
     /// CLOCK_MONOTONIC_COARSE as a Clock time point: the same timeline as
-    /// Clock (CLOCK_MONOTONIC), at most a tick behind it, read without
-    /// touching the clocksource. Clock::now() where there is none.
+    /// Clock (CLOCK_MONOTONIC), never ahead of it and usually about a tick
+    /// behind (see coarseMargin()), read without touching the clocksource.
+    /// Clock::now() where there is none.
     [[nodiscard]] static Clock::time_point coarseNow() {
 #if defined(__linux__) && defined(CLOCK_MONOTONIC_COARSE)
         timespec ts{};
@@ -90,8 +92,10 @@ public:
     }
 
     /// How far ahead of coarseNow() a deadline must be for passed() to say
-    /// "not yet" without a precise read: four ticks of the coarse clock, at
-    /// least 10 ms, so a coarse clock that lags by a tick or two is covered.
+    /// "not yet" without a precise read: eight ticks of the coarse clock, at
+    /// least 20 ms. The coarse clock lags by about a tick, but up to about
+    /// five when the timekeeping CPU stalls (a descheduled vCPU) before
+    /// another takes over.
     [[nodiscard]] static Clock::duration coarseMargin() {
         static const Clock::duration margin = [] {
             Clock::duration tick = std::chrono::milliseconds(10);
@@ -102,7 +106,7 @@ public:
                     std::chrono::seconds(res.tv_sec) + std::chrono::nanoseconds(res.tv_nsec));
             }
 #endif
-            return std::max<Clock::duration>(4 * tick, std::chrono::milliseconds(10));
+            return std::max<Clock::duration>(8 * tick, std::chrono::milliseconds(20));
         }();
         return margin;
     }
