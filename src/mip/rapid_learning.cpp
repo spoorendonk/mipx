@@ -78,11 +78,8 @@ std::optional<Real> checkedPointObjective(const LpProblem& model, std::span<cons
             return std::nullopt;
         }
     }
-    for (const auto& members : model.native_sos2) {
-        const auto [first, last] = sos2Support(model, members, point);
-        if (last - first > 1) {
-            return std::nullopt;
-        }
+    if (!nativeSosSupportFeasible(model, point)) {
+        return std::nullopt;
     }
     for (Index row = 0; row < model.num_rows; ++row) {
         if (!budget.debitRow()) {

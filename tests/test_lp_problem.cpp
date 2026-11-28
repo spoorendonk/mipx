@@ -1018,6 +1018,196 @@ TEST_CASE("SOS2 interval selectors preserve support and tighten the LP", "[lp_pr
     }
 }
 
+TEST_CASE("Native SOS1 and selectors match exhaustive signed supports", "[lp_problem][features]") {
+    LpProblem lp;
+    lp.num_cols = 6;
+    lp.obj = {-0.5, -2.0, 4.0, -3.0, 0.0, -7.0};
+    lp.col_lower = {2.0, -1.0, -1.0, -1.0, 0.0, 0.0};
+    lp.col_upper = {2.0, 1.0, 1.0, 1.0, 0.0, 1.0};
+    lp.col_type.assign(lp.num_cols, VarType::Integer);
+    lp.num_rows = 1;
+    lp.row_lower = {-kInf};
+    lp.row_upper = {1.0};
+    std::vector<Triplet> entries{{0, 1, 1.0}, {0, 2, 1.0}, {0, 3, 1.0}, {0, 5, 2.0}};
+    const auto type = LpProblem::SosConstraint::Type::Sos1;
+    lp.sos_constraints = {{type, {4, 2, 1}, {1.0, 2.0, 0.0}, "first"},
+                          {type, {3, 2}, {}, "second"}};
+    bool continuous = false;
+    SECTION("General integer members with an ordinary integer decision") {}
+    SECTION("Continuous members and an ordinary integer decision") {
+        std::fill_n(lp.col_type.begin(), 5, VarType::Continuous);
+    }
+    SECTION("Continuous members enter branch and bound") {
+        lp.col_type.assign(lp.num_cols, VarType::Continuous);
+        lp.col_upper[5] = 0.0;
+        continuous = true;
+    }
+    SECTION("The empty support is feasible") {
+        std::fill_n(lp.col_lower.begin() + 1, 3, 0.0);
+        std::fill_n(lp.col_upper.begin() + 1, 3, 0.0);
+    }
+    SECTION("Rows force two active members of the same set") {
+        lp.num_rows = 3;
+        lp.row_lower.insert(lp.row_lower.end(), {1.0, 1.0});
+        lp.row_upper.insert(lp.row_upper.end(), {kInf, kInf});
+        entries.insert(entries.end(), {{1, 1, 1.0}, {2, 2, 1.0}});
+    }
+    SECTION("Maximization") {
+        lp.sense = Sense::Maximize;
+    }
+    lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, entries);
+    constexpr Real feas_tol = 1.1e-6;
+    const auto holds = [&](std::span<const Real> x, Real support_tolerance) {
+        if (x.size() < 6) {
+            return false;
+        }
+        for (Index j = 0; j < lp.num_cols; ++j) {
+            if (x[j] < lp.col_lower[j] - feas_tol || x[j] > lp.col_upper[j] + feas_tol ||
+                (lp.col_type[j] == VarType::Integer &&
+                 std::abs(x[j] - std::round(x[j])) > feas_tol)) {
+                return false;
+            }
+        }
+        const auto zero = [&](Index j) { return std::abs(x[j]) <= support_tolerance; };
+        return zero(4) && (zero(1) || zero(2)) && (zero(2) || zero(3)) &&
+               x[1] + x[2] + x[3] + 2.0 * x[5] <= 1.0 + feas_tol &&
+               (lp.num_rows == 1 || (x[1] >= 1.0 - feas_tol && x[2] >= 1.0 - feas_tol));
+    };
+    const Real sign = lp.sense == Sense::Maximize ? -1.0 : 1.0;
+    Real expected = kInf;
+    // After choosing a support and the ordinary integer, the one sum row
+    // cuts the remaining box at integer vertices, including for continuous members.
+    for (Real a : {-1.0, 0.0, 1.0}) {
+        for (Real b : {-1.0, 0.0, 1.0}) {
+            for (Real c : {-1.0, 0.0, 1.0}) {
+                for (Real z : {0.0, 1.0}) {
+                    const std::array x{2.0, a, b, c, 0.0, z};
+                    bool in_bounds = true;
+                    Real objective = 0.0;
+                    for (Index j = 0; j < lp.num_cols; ++j) {
+                        in_bounds &= x[j] >= lp.col_lower[j] && x[j] <= lp.col_upper[j];
+                        objective += lp.obj[j] * x[j];
+                    }
+                    if (in_bounds && holds(x, 0.0)) {
+                        expected = std::min(expected, sign * objective);
+                    }
+                }
+            }
+        }
+    }
+    for (bool native : {false, true}) {
+        for (bool presolve : {false, true}) {
+            CAPTURE(native, presolve);
+            MipSolver solver;
+            solver.setVerbose(false);
+            solver.setCutsEnabled(false);
+            solver.setGapTolerance(0.0);
+            solver.setPresolve(presolve);
+            solver.setSos1NativeBranching(native);
+            int observed = 0;
+            if (native) {
+                solver.setIncumbentObserver([&](auto x, const auto&) {
+                    ++observed;
+                    CHECK(holds(x, 0.0));
+                });
+            }
+            solver.load(lp);
+            const auto result = solver.solve();
+            if (expected == kInf) {
+                CHECK(result.status == Status::Infeasible);
+                CHECK(result.solution.empty());
+                CHECK(observed == 0);
+            } else {
+                REQUIRE(result.status == Status::Optimal);
+                CAPTURE(result.solution);
+                CHECK_THAT(result.objective, WithinAbs(sign * expected, native ? 1e-7 : 2e-6));
+                CHECK(holds(result.solution, native ? 0.0 : feas_tol));
+                if (native) {
+                    CHECK(observed > 0);
+                    CHECK(result.solution.size() == 6);
+                    if (continuous && !presolve) {
+                        CHECK(result.nodes > 1);
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("SOS1 retains ordered members only where zero is in bounds", "[lp_problem][features]") {
+    LpProblem lp;
+    lp.num_cols = 4;
+    lp.obj = {0.0, -1.0, -2.0, 1.0};
+    lp.col_lower = {2.0, -1.0, 0.0, -1.0};
+    lp.col_upper = {2.0, 1.0, 0.0, 1.0};
+    lp.col_type.assign(lp.num_cols, VarType::Continuous);
+    lp.matrix = SparseMatrix(0, lp.num_cols);
+    const auto type = LpProblem::SosConstraint::Type::Sos1;
+    lp.sos_constraints = {{type, {3, 1, 2}, {3.0, 1.0, 2.0}, "ordered"}};
+    const auto lower = [&] { return linearizeModelFeatures(lp, Sos2Formulation::Pairwise, true); };
+
+    SECTION("Presolve and MPS keep the ordered list including a fixed zero member") {
+        const auto native = lower();
+        CHECK(native.native_sos1 == std::vector<std::vector<Index>>{{1, 2, 3}});
+        CHECK(native.num_cols == lp.num_cols);
+        const auto reloaded = solveFeatureModel(native);
+        REQUIRE(reloaded.status == Status::Optimal);
+        CHECK(reloaded.solution.size() == 4);
+        CHECK_THAT(reloaded.objective, WithinAbs(-1.0, 1e-7));
+        Presolver presolver;
+        const auto reduced = presolver.presolve(native);
+        CHECK(reduced.num_cols == 3);
+        CHECK(reduced.native_sos1 == std::vector<std::vector<Index>>{{0, 1, 2}});
+        const auto path = std::filesystem::temp_directory_path() /
+                          ("mipx_native_sos1_" + std::to_string(::getpid()) + ".mps");
+        writeMps(path.string(), native);
+        const auto reread = readMps(path.string());
+        std::filesystem::remove(path);
+        REQUIRE(reread.sos_constraints.size() == 1);
+        CHECK(reread.sos_constraints.front().type == type);
+        CHECK(reread.sos_constraints.front().vars == std::vector<Index>{1, 2, 3});
+        CHECK(reread.col_lower == lp.col_lower);
+        CHECK(reread.col_upper == lp.col_upper);
+    }
+    SECTION("An interval below zero falls back to a signed selector") {
+        lp.col_upper[3] = -0.5;
+        const auto fallback = lower();
+        CHECK(fallback.native_sos1.empty());
+        CHECK(fallback.num_cols == lp.num_cols + 3);
+        const auto result = solveFeatureModel(fallback);
+        REQUIRE(result.status == Status::Optimal);
+        CHECK(result.solution[1] == 0.0);
+        CHECK_THAT(result.objective, WithinAbs(-1.0, 1e-7));
+    }
+    SECTION("New raw sets still use selectors when a prepared set is present") {
+        auto mixed = lower();
+        mixed.sos_constraints = {{type, {1, 2}, {}, "raw"}};
+        const auto prepared = linearizeModelFeatures(mixed);
+        CHECK(prepared.native_sos1 == mixed.native_sos1);
+        CHECK(prepared.num_cols == lp.num_cols + 2);
+        const auto result = solveFeatureModel(mixed);
+        REQUIRE(result.status == Status::Optimal);
+        CHECK(result.solution.size() == 6);
+        CHECK_THAT(result.objective, WithinAbs(-1.0, 1e-7));
+        const auto path = std::filesystem::temp_directory_path() /
+                          ("mipx_mixed_sos1_" + std::to_string(::getpid()) + ".mps");
+        writeMps(path.string(), mixed);
+        const auto reread = readMps(path.string());
+        std::filesystem::remove(path);
+        CHECK(reread.num_cols == 6);
+        REQUIRE(reread.sos_constraints.size() == 1);
+        CHECK(reread.sos_constraints.front().vars == std::vector<Index>{1, 2, 3});
+    }
+    SECTION("Duplicate columns are invalid") {
+        lp.sos_constraints.front().vars[0] = 1;
+        CHECK_THROWS_AS(lower(), std::runtime_error);
+    }
+    SECTION("An unbounded member is invalid") {
+        lp.col_lower[1] = -kInf;
+        CHECK_THROWS_AS(lower(), std::runtime_error);
+    }
+}
+
 TEST_CASE("Native SOS2 matches an adjacent-window oracle with overlapping sets",
           "[lp_problem][features]") {
     LpProblem lp;

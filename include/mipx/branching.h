@@ -459,4 +459,9 @@ std::vector<BnbNode> createSos2Children(BnbNode parent, std::span<const Index> m
                                         std::size_t split, std::span<const Real> lower,
                                         std::span<const Real> upper);
 
+/// Create the two support branches, recording both bounds for each excluded member.
+std::vector<BnbNode> createSosChildren(BnbNode parent, std::span<const Index> left_excluded,
+                                       std::span<const Index> right_excluded,
+                                       std::span<const Real> lower, std::span<const Real> upper);
+
 }  // namespace mipx

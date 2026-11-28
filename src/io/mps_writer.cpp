@@ -54,18 +54,18 @@ void writeMps(const std::string& filename, const LpProblem& input) {
     LpProblem linearized;
     const LpProblem* problem = &input;
     if (hasAdvancedModelFeatures(input)) {
-        linearized = input.native_sos2.empty()
-                         ? linearizeModelFeatures(input)
-                         : linearizeModelFeatures(input, Sos2Formulation::Native);
+        const auto sos2 =
+            input.native_sos2.empty() ? Sos2Formulation::Pairwise : Sos2Formulation::Native;
+        linearized = linearizeModelFeatures(input, sos2);
         problem = &linearized;
     }
-    const bool native_sos2 = !problem->native_sos2.empty();
-    const auto native_cols = native_sos2 ? fillMpsNames(problem->col_names, problem->num_cols, 'C')
-                                         : std::vector<std::string>{};
-    const auto native_rows = native_sos2 ? fillMpsNames(problem->row_names, problem->num_rows, 'R')
-                                         : std::vector<std::string>{};
-    const auto& col_names = native_sos2 ? native_cols : problem->col_names;
-    const auto& row_names = native_sos2 ? native_rows : problem->row_names;
+    const bool native_sos = problem->hasNativeSos();
+    const auto native_cols = native_sos ? fillMpsNames(problem->col_names, problem->num_cols, 'C')
+                                        : std::vector<std::string>{};
+    const auto native_rows = native_sos ? fillMpsNames(problem->row_names, problem->num_rows, 'R')
+                                        : std::vector<std::string>{};
+    const auto& col_names = native_sos ? native_cols : problem->col_names;
+    const auto& row_names = native_sos ? native_rows : problem->row_names;
     std::ofstream out(filename);
     if (!out.is_open()) {
         throw std::runtime_error("Cannot open file for writing: " + filename);
@@ -136,7 +136,7 @@ void writeMps(const std::string& filename, const LpProblem& input) {
 
         // Declare even empty columns when an SOS section can reference them.
         const Real cost = j < static_cast<Index>(problem->obj.size()) ? problem->obj[j] : 0.0;
-        if (native_sos2 || cost != 0.0) {
+        if (native_sos || cost != 0.0) {
             out << "    " << col_name << "  " << obj_name << "  " << cost << '\n';
         }
 
@@ -212,7 +212,7 @@ void writeMps(const std::string& filename, const LpProblem& input) {
                 has_bounds = true;
             }
             out << " BV bnd  " << col_name << '\n';
-            if (native_sos2 && (lo != 0.0 || up != 1.0)) {
+            if (native_sos && (lo != 0.0 || up != 1.0)) {
                 out << " LO bnd  " << col_name << "  " << lo << '\n'
                     << " UP bnd  " << col_name << "  " << up << '\n';
             }
@@ -240,16 +240,20 @@ void writeMps(const std::string& filename, const LpProblem& input) {
         }
     }
 
-    if (native_sos2) {
+    if (native_sos) {
         out << "SOS\n";
-        for (std::size_t i = 0; i < problem->native_sos2.size(); ++i) {
-            out << " S2 native_sos2_" << i << '\n';
-            const auto& members = problem->native_sos2[i];
-            // Explicit weights preserve order even if a member is named S1 or S2.
-            for (std::size_t position = 0; position < members.size(); ++position) {
-                out << "    " << col_names[members[position]] << "  " << position + 1 << '\n';
+        const auto writeSets = [&](const auto& sets, Int type) {
+            for (std::size_t i = 0; i < sets.size(); ++i) {
+                out << " S" << type << " native_sos" << type << '_' << i << '\n';
+                const auto& members = sets[i];
+                // Explicit weights preserve order even for columns named S1 or S2.
+                for (std::size_t position = 0; position < members.size(); ++position) {
+                    out << "    " << col_names[members[position]] << "  " << position + 1 << '\n';
+                }
             }
-        }
+        };
+        writeSets(problem->native_sos2, 2);
+        writeSets(problem->native_sos1, 1);
     }
     out << "ENDATA\n";
 }

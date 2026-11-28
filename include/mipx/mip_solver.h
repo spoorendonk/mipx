@@ -460,6 +460,8 @@ public:
     // Parameter setters.
     /// Use adjacent interval selectors when linearizing SOS2 sets on subsequent loads.
     void setSos2AdjacentIntervals(bool enabled) { sos2_adjacent_intervals_ = enabled; }
+    /// Branch directly on supported SOS1 sets on subsequent loads.
+    void setSos1NativeBranching(bool enabled) { sos1_native_branching_ = enabled; }
     /// Branch directly on SOS2 sets on subsequent loads. Takes precedence over selectors.
     void setSos2NativeBranching(bool enabled) { sos2_native_branching_ = enabled; }
     /// Apply local forced-support fixings when solving a model with native SOS2 sets.
@@ -978,7 +980,7 @@ private:
     /// The solve proper, on a minimization: solve() negates a maximization
     /// into one before calling it and converts the result back.
     MipResult solveMinimization(bool allow_subtree_history = true);
-    MipResult confirmNativeSos2Unbounded(MipResult relaxation);
+    MipResult confirmNativeSosUnbounded(MipResult relaxation);
     /// One solve of the minimization; solveMinimization() checks its answer.
     MipResult solveMinimizationOnce(bool allow_subtree_history = true);
 
@@ -1224,6 +1226,7 @@ private:
 
     // Parameters.
     bool sos2_adjacent_intervals_ = false;
+    bool sos1_native_branching_ = false;
     bool sos2_native_branching_ = false;
     bool sos2_propagation_enabled_ = false;
     Int node_limit_ = 1000000;

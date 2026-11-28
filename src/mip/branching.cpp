@@ -1006,6 +1006,13 @@ std::pair<BnbNode, BnbNode> createChildren(BnbNode parent, Index branch_var, Rea
 std::vector<BnbNode> createSos2Children(BnbNode parent, std::span<const Index> members,
                                         std::size_t split, std::span<const Real> lower,
                                         std::span<const Real> upper) {
+    return createSosChildren(std::move(parent), members.subspan(split + 1), members.first(split),
+                             lower, upper);
+}
+
+std::vector<BnbNode> createSosChildren(BnbNode parent, std::span<const Index> left_excluded,
+                                       std::span<const Index> right_excluded,
+                                       std::span<const Real> lower, std::span<const Real> upper) {
     const Real bound = parent.lp_bound;
     auto [left, right] = initializeChildren(std::move(parent));
     std::vector<BnbNode> children;
@@ -1023,8 +1030,8 @@ std::vector<BnbNode> createSos2Children(BnbNode parent, std::span<const Index> m
         child.lp_bound = bound;
         children.push_back(std::move(child));
     };
-    addSide(left, members.subspan(split + 1));
-    addSide(right, members.first(split));
+    addSide(left, left_excluded);
+    addSide(right, right_excluded);
     return children;
 }
 

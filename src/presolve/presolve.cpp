@@ -593,7 +593,7 @@ Index Presolver::removeFixedVariables(LpProblem& lp, std::vector<bool>& col_remo
     Index changes = 0;
 
     for (Index j : dirty_cols) {
-        if (col_removed[j] || isSos2Member(j)) {
+        if (col_removed[j] || isSosMember(j)) {
             continue;
         }
         ++stats_.cols_examined;
@@ -835,7 +835,7 @@ Index Presolver::removeSingletonCols(LpProblem& lp, std::vector<bool>& col_remov
     Index changes = 0;
 
     for (Index j : dirty_cols) {
-        if (col_removed[j] || isSos2Member(j)) {
+        if (col_removed[j] || isSosMember(j)) {
             continue;
         }
         ++stats_.cols_examined;
@@ -1041,7 +1041,7 @@ Index Presolver::substituteFreeColSingletons(LpProblem& lp, std::vector<bool>& c
     Index changes = 0;
 
     for (Index j : dirty_cols) {
-        if (col_removed[j] || isSos2Member(j) || col_active_nnz[j] != 1 ||
+        if (col_removed[j] || isSosMember(j) || col_active_nnz[j] != 1 ||
             lp.col_type[j] != VarType::Continuous) {
             continue;
         }
@@ -1178,7 +1178,7 @@ Index Presolver::removeZeroCostSingletons(LpProblem& lp, std::vector<bool>& col_
     Index changes = 0;
 
     for (Index j : dirty_cols) {
-        if (col_removed[j] || isSos2Member(j) || col_active_nnz[j] != 1 ||
+        if (col_removed[j] || isSosMember(j) || col_active_nnz[j] != 1 ||
             lp.col_type[j] != VarType::Continuous || lp.obj[j] != 0.0) {
             continue;
         }
@@ -1331,7 +1331,7 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
 
         auto candidateFeasible = [&](Index elim_col, Index keep_col, Real a_elim, Real a_keep,
                                      Index& score) -> bool {
-            if (isSos2Member(elim_col) || std::abs(a_elim) <= kTol || std::abs(a_keep) <= kTol) {
+            if (isSosMember(elim_col) || std::abs(a_elim) <= kTol || std::abs(a_keep) <= kTol) {
                 return false;
             }
             score = col_active_nnz[elim_col];
@@ -1689,7 +1689,7 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
             continue;
         }
         for (const auto [j, a] : work_->row(i)) {
-            if (col_removed[j] || isSos2Member(j) || std::abs(a) <= kTol ||
+            if (col_removed[j] || isSosMember(j) || std::abs(a) <= kTol ||
                 lp.col_type[j] != VarType::Continuous) {
                 continue;
             }
@@ -2324,7 +2324,7 @@ Index Presolver::removeForcingRows(LpProblem& lp, std::vector<bool>& col_removed
 
             const Real fix_value = force_to_min ? ((a > 0.0) ? lp.col_lower[j] : lp.col_upper[j])
                                                 : ((a > 0.0) ? lp.col_upper[j] : lp.col_lower[j]);
-            if (std::isinf(fix_value) || isSos2Member(j)) {
+            if (std::isinf(fix_value) || isSosMember(j)) {
                 can_fix_all = false;
                 break;
             }
@@ -3352,7 +3352,7 @@ Index Presolver::removeEmptyColumns(LpProblem& lp, std::vector<bool>& col_remove
     Index changes = 0;
 
     for (Index j : dirty_cols) {
-        if (col_removed[j] || isSos2Member(j)) {
+        if (col_removed[j] || isSosMember(j)) {
             continue;
         }
         ++stats_.cols_examined;
@@ -3773,7 +3773,7 @@ Index Presolver::removeParallelCols(LpProblem& lp, std::vector<bool>& col_remove
     // buckets hold one column.
     std::vector<Member> all;
     for (Index j = 0; j < lp.num_cols; ++j) {
-        if (col_removed[j] || isSos2Member(j) || col_active_nnz[j] == 0 ||
+        if (col_removed[j] || isSosMember(j) || col_active_nnz[j] == 0 ||
             lp.col_type[j] != VarType::Continuous || lp.col_lower[j] > lp.col_upper[j]) {
             continue;
         }
@@ -4306,11 +4306,13 @@ LpProblem Presolver::presolve(const LpProblem& problem) {
     // Work on a copy.
     LpProblem lp = problem;
     orig_num_cols_ = lp.num_cols;
-    const bool native_sos2 = !lp.native_sos2.empty();
-    sos2_member_.assign(native_sos2 ? lp.num_cols : 0, false);
-    for (const auto& members : lp.native_sos2) {
-        for (Index j : members) {
-            sos2_member_[j] = true;
+    const bool native_sos = lp.hasNativeSos();
+    sos_member_.assign(native_sos ? lp.num_cols : 0, false);
+    for (const auto* sets : {&lp.native_sos2, &lp.native_sos1}) {
+        for (const auto& members : *sets) {
+            for (Index j : members) {
+                sos_member_[j] = true;
+            }
         }
     }
     // lp.matrix stays the input's; the working matrix carries every change.
@@ -4358,7 +4360,7 @@ LpProblem Presolver::presolve(const LpProblem& problem) {
         return changes;
     };
 
-    const bool lp_only = !native_sos2 && !lp.hasIntegers();
+    const bool lp_only = !native_sos && !lp.hasIntegers();
     // Dominated columns read LP duals, so they run on an LP only (#376).
     const bool dominated_columns = options_.enable_dominated_columns && lp_only;
     // HiGHS runs dependent equations on an LP only, too.
@@ -4511,9 +4513,9 @@ LpProblem Presolver::presolve(const LpProblem& problem) {
             total_changes += ch;
         }
 
-        // These reductions can trade a change in one column for changes in SOS2
+        // These reductions can trade a change in one column for changes in native SOS
         // columns, even when the column they fix is outside every set.
-        if (options_.enable_dual_fixing && !native_sos2) {
+        if (options_.enable_dual_fixing && !native_sos) {
             ch = timed(stats_.dual_fixing_seconds, [&] {
                 return dualFixing(lp, col_removed, row_removed, row_active_nnz, col_active_nnz,
                                   dirty_col_list, next_dirty_rows, next_dirty_cols);
@@ -4554,7 +4556,7 @@ LpProblem Presolver::presolve(const LpProblem& problem) {
 
         // Scan once the other reductions have stalled. Columns that appeared
         // in an eliminated equation and another row can become singletons.
-        if (options_.enable_mip_singleton_stuffing && options_.enable_dual_fixing && !native_sos2 &&
+        if (options_.enable_mip_singleton_stuffing && options_.enable_dual_fixing && !native_sos &&
             !lp_only && total_changes == 0 && !infeasible_) {
             ch = timed(stats_.mip_singleton_stuffing_seconds, [&] {
                 return stuffMipSingletonColumns(lp, col_removed, row_removed, row_active_nnz,
@@ -4565,7 +4567,7 @@ LpProblem Presolver::presolve(const LpProblem& problem) {
             total_changes += ch;
         }
 
-        if (options_.enable_mip_singleton_exchange && !native_sos2 && !lp_only &&
+        if (options_.enable_mip_singleton_exchange && !native_sos && !lp_only &&
             total_changes == 0 && !infeasible_) {
             ch = timed(stats_.mip_singleton_exchange_seconds, [&] {
                 return fixMipSingletonExchanges(lp, col_removed, row_removed, col_active_nnz,
@@ -4935,12 +4937,16 @@ LpProblem Presolver::buildReducedProblem(const LpProblem& lp, const std::vector<
     result.obj_offset = lp.obj_offset;
     result.num_cols = new_cols;
     result.num_rows = new_rows;
-    result.native_sos2 = lp.native_sos2;
-    for (auto& members : result.native_sos2) {
-        for (Index& j : members) {
-            j = orig_to_new[j];
+    const auto remap = [&](auto sets) {
+        for (auto& members : sets) {
+            for (Index& j : members) {
+                j = orig_to_new[j];
+            }
         }
-    }
+        return sets;
+    };
+    result.native_sos2 = remap(lp.native_sos2);
+    result.native_sos1 = remap(lp.native_sos1);
 
     // Copy column data.
     result.obj.resize(new_cols);

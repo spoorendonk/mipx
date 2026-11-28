@@ -168,7 +168,11 @@ void validateModelFeatures(const LpProblem& problem) {
             if (!seen.insert(v).second) {
                 throw std::runtime_error("SOS variables must be unique");
             }
-            if (problem.col_lower[v] < -1e-9) {
+            if (sos.type == LpProblem::SosConstraint::Type::Sos1) {
+                if (!std::isfinite(problem.col_lower[v])) {
+                    throw std::runtime_error("SOS1 requires finite variable lower bounds");
+                }
+            } else if (problem.col_lower[v] < -1e-9) {
                 throw std::runtime_error("SOS fallback requires nonnegative variable bounds");
             }
             if (!std::isfinite(problem.col_upper[v])) {
@@ -213,6 +217,11 @@ LpProblem linearizeModelFeatures(const LpProblem& problem, bool sos2_adjacent_in
 }
 
 LpProblem linearizeModelFeatures(const LpProblem& problem, Sos2Formulation sos2_formulation) {
+    return linearizeModelFeatures(problem, sos2_formulation, false);
+}
+
+LpProblem linearizeModelFeatures(const LpProblem& problem, Sos2Formulation sos2_formulation,
+                                 bool native_sos1) {
     if (sos2_formulation != Sos2Formulation::Native && !problem.native_sos2.empty()) {
         LpProblem unlowered = problem;
         for (auto& members : unlowered.native_sos2) {
@@ -223,7 +232,7 @@ LpProblem linearizeModelFeatures(const LpProblem& problem, Sos2Formulation sos2_
                  "native_sos2_" + std::to_string(unlowered.sos_constraints.size())});
         }
         unlowered.native_sos2.clear();
-        return linearizeModelFeatures(unlowered, sos2_formulation);
+        return linearizeModelFeatures(unlowered, sos2_formulation, native_sos1);
     }
     validateModelFeatures(problem);
 
@@ -308,9 +317,14 @@ LpProblem linearizeModelFeatures(const LpProblem& problem, Sos2Formulation sos2_
     }
 
     for (const auto& sos : problem.sos_constraints) {
-        const auto formulation = sos.type == LpProblem::SosConstraint::Type::Sos2
-                                     ? sos2_formulation
-                                     : Sos2Formulation::Pairwise;
+        const bool sos1 = sos.type == LpProblem::SosConstraint::Type::Sos1;
+        const auto formulation = sos1 ? Sos2Formulation::Pairwise : sos2_formulation;
+        const bool keep_sos1 = sos1 && native_sos1 && std::ranges::all_of(sos.vars, [&](Index j) {
+                                   return out.col_lower[j] <= 0.0 && out.col_upper[j] >= 0.0;
+                               });
+        if (keep_sos1 && sos.vars.size() == 1) {
+            continue;
+        }
         if (formulation != Sos2Formulation::Pairwise && sos.vars.size() <= 2) {
             continue;  // Every support of this set already satisfies SOS2.
         }
@@ -325,8 +339,9 @@ LpProblem linearizeModelFeatures(const LpProblem& problem, Sos2Formulation sos2_
             });
         }
 
-        if (formulation == Sos2Formulation::Native) {
-            auto& members = out.native_sos2.emplace_back();
+        if (keep_sos1 || formulation == Sos2Formulation::Native) {
+            auto& sets = keep_sos1 ? out.native_sos1 : out.native_sos2;
+            auto& members = sets.emplace_back();
             members.reserve(order.size());
             for (Index p : order) {
                 members.push_back(sos.vars[p]);
@@ -347,6 +362,10 @@ LpProblem linearizeModelFeatures(const LpProblem& problem, Sos2Formulation sos2_
             std::array<Index, 2> inds = {var, y[p]};
             std::array<Real, 2> vals = {1.0, -out.col_upper[var]};
             addRow(out, trips, inds, vals, -kInf, 0.0, base + "_link");
+            if (sos1 && out.col_lower[var] < 0.0) {
+                vals[1] = -out.col_lower[var];
+                addRow(out, trips, inds, vals, 0.0, kInf, base + "_lower_link");
+            }
         }
 
         std::vector<Real> ones(y.size(), 1.0);
@@ -387,6 +406,22 @@ std::pair<std::size_t, std::size_t> sos2Support(const LpProblem& problem,
         }
     }
     return {first, last};
+}
+
+bool nativeSosSupportFeasible(const LpProblem& problem, std::span<const Real> values) {
+    for (const auto& members : problem.native_sos1) {
+        const auto [first, last] = sos2Support(problem, members, values);
+        if (first != last) {
+            return false;
+        }
+    }
+    for (const auto& members : problem.native_sos2) {
+        const auto [first, last] = sos2Support(problem, members, values);
+        if (last - first > 1) {
+            return false;
+        }
+    }
+    return true;
 }
 
 Index checkColumnBatch(Index num_rows, std::span<const Index> starts,
@@ -486,7 +521,7 @@ void removeColumns(LpProblem& problem, std::span<const Index> sorted_cols) {
         return;
     }
     if (!problem.sos_constraints.empty() || !problem.indicator_constraints.empty() ||
-        !problem.native_sos2.empty()) {
+        problem.hasNativeSos()) {
         throw std::invalid_argument("removeCols: SOS and indicator constraints name columns");
     }
     const Index old_cols = problem.num_cols;

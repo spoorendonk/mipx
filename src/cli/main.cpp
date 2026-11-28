@@ -71,6 +71,7 @@ void printUsage(FILE* out) {
                  "[--root-cut-propagation-row-budget N] [--root-flow-cover] "
                  "[--root-cutoff-feedback] [--propagation-scheduler] "
                  "[--sos2-adjacent-intervals|--sos2-native-branching] "
+                 "[--sos1-native-branching] "
                  "[--sos2-propagation] "
                  "[--probing|--no-probing] [--probing-rounds N] [--probing-probes N] "
                  "[--probing-time S] "
@@ -237,6 +238,7 @@ int main(int argc, char* argv[]) {
     mipx::Int root_cut_propagation_row_budget = 0;
     bool root_flow_cover = false;
     bool sos2_adjacent_intervals = false;
+    bool sos1_native_branching = false;
     bool sos2_native_branching = false;
     bool sos2_propagation = false;
     // Off by default in the solver; a numeric knob left unset keeps the
@@ -592,6 +594,8 @@ int main(int argc, char* argv[]) {
             }
         } else if (arg == "--root-flow-cover") {
             root_flow_cover = true;
+        } else if (arg == "--sos1-native-branching") {
+            sos1_native_branching = true;
         } else if (arg == "--sos2-adjacent-intervals") {
             sos2_adjacent_intervals = true;
         } else if (arg == "--sos2-native-branching") {
@@ -946,7 +950,7 @@ int main(int argc, char* argv[]) {
         // SOS and indicator constraints on continuous columns still make a
         // MIP: MipSolver linearizes them with binaries, where the LP path
         // would drop them (#254).
-        if (lp.hasIntegers() || mipx::hasAdvancedModelFeatures(lp)) {
+        if (lp.hasIntegers() || lp.hasNativeSos() || mipx::hasAdvancedModelFeatures(lp)) {
             // MIP solve — MipSolver prints its own banner.
             mipx::MipSolver solver;
             const bool collect_rapid_learning_bench_stats =
@@ -1088,6 +1092,7 @@ int main(int argc, char* argv[]) {
             solver.setExactRefinementRationalScale(exact_rational_scale);
             solver.setSearchProfile(search_profile);
             solver.setSos2AdjacentIntervals(sos2_adjacent_intervals);
+            solver.setSos1NativeBranching(sos1_native_branching);
             solver.setSos2NativeBranching(sos2_native_branching);
             solver.setSos2Propagation(sos2_propagation);
             solver.load(lp);

@@ -106,6 +106,7 @@ Key options:
 | `--propagation-scheduler` | off | Order enabled root and tree cut propagation by unique tightened endpoints per work unit. The shared budget charges one unit per row, clique or implication edge and one per block of up to 16 columns for objective and reduced-cost scans |
 | `--root-cut-propagation-row-budget N` | 0 | Stop after the cut batch that spends the cumulative visit budget, including visits to inactive cuts, cliques, and implications when enabled. Zero keeps only the per-round limit |
 | `--root-flow-cover` | off | Separate singleton signed flow covers from explicit on/off links and continuous balance rows at the root |
+| `--sos1-native-branching` | off | Branch on which members may be nonzero in eligible SOS1 sets |
 | `--sos2-adjacent-intervals` | off | Linearize SOS2 with one binary per adjacent interval and a linear number of rows |
 | `--root-feasjump-restarts <n>` | 4 | Cap root feasibility-jump passes at 0 through 4, including the initial pass. Use 0 to skip the heuristic |
 | `--barrier` | off | Use barrier for root LP |
@@ -169,6 +170,16 @@ behaves identically: despite the name it reads `.lp` files as LP.
 Pass `sos2_adjacent_intervals=True` to `solve_file` or call
 `solver.set_sos2_adjacent_intervals(True)` before `solver.load(model)` to use
 adjacent interval selectors for SOS2 sets.
+
+SOS1 uses binary selectors by default. To branch directly on SOS1 sets, pass
+`--sos1-native-branching` on the CLI, `sos1_native_branching=True` to
+`solve_file`, or call `set_sos1_native_branching(True)` in Python or
+`setSos1NativeBranching(true)` in C++ before loading the model. Native SOS1
+accepts sets of unique columns with finite bounds containing zero, including
+signed bounds. A valid set with any interval excluding zero uses binary
+selectors. Duplicate columns and infinite bounds are errors. Presolve keeps
+native members, including fixed ones, and remaps their column indices when
+it removes other columns.
 
 ## Tests
 

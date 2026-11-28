@@ -1436,41 +1436,52 @@ std::optional<HeuristicSolution> runLpLightDiving(const LpProblem& problem,
     return HeuristicSolution{.values = std::move(x), .objective = obj};
 }
 
-struct Sos2Split {
-    std::span<const Index> members;
-    std::size_t position;
+struct SosSplit {
+    std::span<const Index> left_excluded;
+    std::span<const Index> right_excluded;
 };
 
-std::optional<Sos2Split> selectSos2Split(const LpProblem& problem, std::span<const Real> values) {
-    std::optional<Sos2Split> split;
-    std::size_t widest_span = 1;
-    // Prefer a disjunction that separates clear LP activity. Small values
-    // still require a branch when no such disjunction exists.
-    for (Real tolerance : {1e-7, 0.0}) {
-        for (const auto& members : problem.native_sos2) {
-            const auto [first, last] = sos2Support(problem, members, values, tolerance);
-            const std::size_t span = last - first;
-            if (span > widest_span) {
-                widest_span = span;
-                split = Sos2Split{members, first + span / 2};
+std::optional<SosSplit> selectNativeSosSplit(const LpProblem& problem,
+                                             std::span<const Real> values) {
+    const auto choose = [&](const auto& sets, bool overlap) -> std::optional<SosSplit> {
+        std::optional<SosSplit> split;
+        std::size_t widest_span = overlap ? 1 : 0;
+        // Prefer clear LP activity. A tiny second member can still need a branch.
+        for (Real tolerance : {1e-7, 0.0}) {
+            for (const auto& members : sets) {
+                const auto [first, last] = sos2Support(problem, members, values, tolerance);
+                const std::size_t span = last - first;
+                if (span > widest_span) {
+                    widest_span = span;
+                    const std::size_t position = first + (overlap ? span / 2 : (span + 1) / 2);
+                    const std::span ordered(members);
+                    const std::size_t left_start = overlap ? position + 1 : position;
+                    split = SosSplit{ordered.subspan(left_start), ordered.first(position)};
+                }
+            }
+            if (split) {
+                return split;
             }
         }
-        if (split) {
-            break;
-        }
+        return std::nullopt;
+    };
+    if (const auto split = choose(problem.native_sos2, true)) {
+        return split;
     }
-    return split;
+    return choose(problem.native_sos1, false);
 }
 
-bool normalizeSos2FixedZeros(const LpProblem& problem, std::span<const Real> lower,
-                             std::span<const Real> upper, std::span<Real> values) {
+bool normalizeSosFixedZeros(const LpProblem& problem, std::span<const Real> lower,
+                            std::span<const Real> upper, std::span<Real> values) {
     bool changed = false;
-    for (const auto& members : problem.native_sos2) {
-        for (Index j : members) {
-            if (lower[j] == 0.0 && upper[j] == 0.0 && values[j] != 0.0 &&
-                std::abs(values[j]) <= heuristic_detail::kFeasTol) {
-                values[j] = 0.0;
-                changed = true;
+    for (const auto* sets : {&problem.native_sos2, &problem.native_sos1}) {
+        for (const auto& members : *sets) {
+            for (Index j : members) {
+                if (lower[j] == 0.0 && upper[j] == 0.0 && values[j] != 0.0 &&
+                    std::abs(values[j]) <= heuristic_detail::kFeasTol) {
+                    values[j] = 0.0;
+                    changed = true;
+                }
             }
         }
     }
@@ -1546,7 +1557,7 @@ void MipSolver::load(const LpProblem& problem) {
         } else if (sos2_adjacent_intervals_) {
             formulation = Sos2Formulation::AdjacentIntervals;
         }
-        problem_ = linearizeModelFeatures(problem, formulation);
+        problem_ = linearizeModelFeatures(problem, formulation, sos1_native_branching_);
     } else {
         problem_ = problem;
     }
@@ -2449,16 +2460,22 @@ std::optional<HeuristicSolution> MipSolver::completeIncumbent(const LpProblem& m
         fixed.col_lower[j] = point[j];
         fixed.col_upper[j] = point[j];
     }
-    for (const auto& members : model.native_sos2) {
-        const auto [first, last] = sos2Support(model, members, point);
-        if (last - first > 1) {
-            return std::nullopt;
-        }
-        for (std::size_t p = 0; p < members.size(); ++p) {
-            if (p < first || p > last) {
-                fixed.col_lower[members[p]] = fixed.col_upper[members[p]] = 0.0;
+    const auto constrainSupport = [&](const auto& sets, std::size_t max_span) {
+        for (const auto& members : sets) {
+            const auto [first, last] = sos2Support(model, members, point);
+            if (last - first > max_span) {
+                return false;
+            }
+            for (std::size_t p = 0; p < members.size(); ++p) {
+                if (p < first || p > last) {
+                    fixed.col_lower[members[p]] = fixed.col_upper[members[p]] = 0.0;
+                }
             }
         }
+        return true;
+    };
+    if (!constrainSupport(model.native_sos2, 1) || !constrainSupport(model.native_sos1, 0)) {
+        return std::nullopt;
     }
     if (any_continuous) {
         DualSimplexSolver completion;
@@ -2476,7 +2493,7 @@ std::optional<HeuristicSolution> MipSolver::completeIncumbent(const LpProblem& m
             return std::nullopt;
         }
         auto values = completion.getPrimalValues();
-        normalizeSos2FixedZeros(fixed, fixed.col_lower, fixed.col_upper, values);
+        normalizeSosFixedZeros(fixed, fixed.col_lower, fixed.col_upper, values);
         for (Index j = 0; j < model.num_cols; ++j) {
             if (!heuristic_detail::isIntegerVar(model.col_type[j])) {
                 point[j] = values[j];
@@ -2557,7 +2574,7 @@ void MipSolver::logProgress(Int nodes, Int open, Int lp_iters, Real incumbent, R
 bool MipSolver::enforceSymmetryBounds(std::vector<Real>& lower, std::vector<Real>& upper,
                                       std::vector<Index>* tightened_vars,
                                       double* work_units) const {
-    if (!symmetry_enabled_ || !problem_.native_sos2.empty()) {
+    if (!symmetry_enabled_ || problem_.hasNativeSos()) {
         return true;
     }
     const auto& fixes = symmetry_manager_.orbitalFixes();
@@ -3976,7 +3993,7 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
     }
 
     const bool normalized =
-        normalizeSos2FixedZeros(problem_, current_lower, current_upper, node_primals_out);
+        normalizeSosFixedZeros(problem_, current_lower, current_upper, node_primals_out);
     const auto solvedNode = [&]() {
         BnbNode solved_node = std::move(node);
         solved_node.lp_bound = node_obj_out;
@@ -3998,9 +4015,9 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
         solved_node.local_cuts = std::move(node_local_cuts);
         return solved_node;
     };
-    if (const auto split = selectSos2Split(problem_, node_primals_out)) {
-        children_out = createSos2Children(solvedNode(), split->members, split->position,
-                                          current_lower, current_upper);
+    if (const auto split = selectNativeSosSplit(problem_, node_primals_out)) {
+        children_out = createSosChildren(solvedNode(), split->left_excluded, split->right_excluded,
+                                         current_lower, current_upper);
         return !children_out.empty();
     }
 
@@ -4031,7 +4048,7 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
         Status completion_status = Status::Optimal;
         const auto repair = [&]() {
             const auto deadline = Deadline::after(timeLeft());
-            if (problem_.native_sos2.empty()) {
+            if (!problem_.hasNativeSos()) {
                 return integralNodeIncumbent(node_primals_out, node_obj_out, node_work_out,
                                              deadline, &completion_status);
             }
@@ -4044,7 +4061,7 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
         auto repaired = repair();
         if (repaired.has_value()) {
             node_scratch.subtree_proof_qualified = false;
-            if (!problem_.native_sos2.empty() && node_obj_out < pruneBound(repaired->objective)) {
+            if (problem_.hasNativeSos() && node_obj_out < pruneBound(repaired->objective)) {
                 recordNodeDroppedWithoutVerdict(node_obj_out, Status::Error);
             }
             node_primals_out = std::move(repaired->values);
@@ -4065,7 +4082,7 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
             node_scratch.subtree_proof_qualified = false;
             if (completion_status == Status::TimeLimit) {
                 recordNodeDroppedWithoutVerdict(node_obj_out, completion_status);
-            } else if (!problem_.native_sos2.empty()) {
+            } else if (problem_.hasNativeSos()) {
                 recordNodeDroppedWithoutVerdict(node_obj_out, Status::Error);
             }
             return false;
@@ -5561,8 +5578,8 @@ MipResult MipSolver::solve() {
 // optimum off its bound, the model is solved again without presolve in the
 // limits left, and that answer stands as it would with presolve off.
 MipResult MipSolver::solveMinimization(bool allow_subtree_history) {
-    const bool native_sos2 = !problem_.native_sos2.empty();
-    if (native_sos2 && (node_limit_ <= 0 || time_limit_ <= 0.0)) {
+    const bool native_sos = problem_.hasNativeSos();
+    if (native_sos && (node_limit_ <= 0 || time_limit_ <= 0.0)) {
         lp_stats_ = {};
         probing_stats_ = {};
         implication_graph_ = {};
@@ -5573,10 +5590,10 @@ MipResult MipSolver::solveMinimization(bool allow_subtree_history) {
         return stopped;
     }
     const auto t0 = std::chrono::steady_clock::now();
-    const auto repair_deadline = native_sos2 ? Deadline::after(time_limit_) : Deadline{};
+    const auto repair_deadline = native_sos ? Deadline::after(time_limit_) : Deadline{};
     MipResult result = solveMinimizationOnce(allow_subtree_history);
-    if (result.status == Status::Unbounded && native_sos2) {
-        return confirmNativeSos2Unbounded(std::move(result));
+    if (result.status == Status::Unbounded && native_sos) {
+        return confirmNativeSosUnbounded(std::move(result));
     }
     // Without presolve the answer was never postsolved: every incumbent
     // already passed the gate, and an LP answer holds what the LP holds.
@@ -5586,7 +5603,7 @@ MipResult MipSolver::solveMinimization(bool allow_subtree_history) {
     branch_subtree_history_.clear();
     double repair_work = 0.0;
     // Existing formulations finish checking a point already found (#351).
-    // Native SOS2 repair can run another LP, inside the original deadline.
+    // Native SOS repair can run another LP, inside the original deadline.
     auto repaired = integralNodeIncumbent(result.solution, result.objective, repair_work,
                                           repair_deadline, nullptr);
     result.work_units += repair_work;
@@ -5594,7 +5611,7 @@ MipResult MipSolver::solveMinimization(bool allow_subtree_history) {
         std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     result.time_seconds = std::max(result.time_seconds, elapsed);
     if (repaired.has_value()) {
-        const bool is_mip = problem_.hasIntegers() || !problem_.native_sos2.empty();
+        const bool is_mip = problem_.hasIntegers() || problem_.hasNativeSos();
         result.solution = std::move(repaired->values);
         result.objective = repaired->objective;
         if (!is_mip && result.status == Status::Optimal) {
@@ -5669,9 +5686,9 @@ MipResult MipSolver::solveMinimization(bool allow_subtree_history) {
     return again;
 }
 
-MipResult MipSolver::confirmNativeSos2Unbounded(MipResult relaxation) {
+MipResult MipSolver::confirmNativeSosUnbounded(MipResult relaxation) {
     branch_subtree_history_.clear();
-    // The unbounded LP ray is zero on every SOS2 member, since they all have
+    // The unbounded LP ray is zero on every SOS member, since they all have
     // finite lower and upper bounds. An SOS-feasible MIP point can follow it
     // (scaling the rational ray to keep integer columns integral), but the
     // relaxation can also be unbounded when no such point exists.
@@ -5943,9 +5960,9 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
 
     // Presolve.
     Presolver presolver;
-    const bool native_sos2 = !problem_.native_sos2.empty();
-    const bool propagate_native_sos2 = sos2_propagation_enabled_ && native_sos2;
-    if (native_sos2) {
+    const bool native_sos = problem_.hasNativeSos();
+    const bool propagate_native_sos2 = sos2_propagation_enabled_ && !problem_.native_sos2.empty();
+    if (native_sos) {
         presolver.setDeadline(Deadline::after(timeLeft()));
     }
     {
@@ -5962,7 +5979,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
 
     if (presolve_) {
         working_problem = presolver.presolve(problem_);
-        if (native_sos2 && timeLeft() <= 0.0) {
+        if (native_sos && timeLeft() <= 0.0) {
             MipResult stopped;
             stopped.status = Status::TimeLimit;
             stopped.best_bound = -kInf;
@@ -5971,7 +5988,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         }
         const auto& stats = presolver.stats();
         if (stats.vars_removed > 0 || stats.rows_removed > 0 ||
-            (!problem_.native_sos2.empty() && stats.bounds_tightened > 0)) {
+            (native_sos && stats.bounds_tightened > 0)) {
             did_presolve = true;
             if (verbose_) {
                 log_.log(
@@ -5990,8 +6007,8 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         working_problem = problem_;
     }
 
-    // The linear automorphism detector does not include ordered SOS2 support.
-    if (symmetry_enabled_ && working_problem.native_sos2.empty()) {
+    // The linear automorphism detector does not include native SOS support.
+    if (symmetry_enabled_ && !working_problem.hasNativeSos()) {
         symmetry_manager_.detect(working_problem);
         const double detect_work = symmetry_manager_.detectWorkUnits();
         symmetry_pre_work += detect_work;
@@ -6126,7 +6143,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             std::vector<Real> x =
                 did_presolve ? presolver.postsolve(solution.values) : solution.values;
             double observer_work = 0.0;
-            const auto deadline = native_sos2 ? Deadline::after(timeLeft()) : Deadline{};
+            const auto deadline = native_sos ? Deadline::after(timeLeft()) : Deadline{};
             auto checked =
                 completeIncumbent(loaded, x, solution.objective, observer_work, deadline);
             if (checked.has_value()) {
@@ -6136,7 +6153,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     };
 
     // If no integers, solve as LP directly.
-    if (!problem_.hasIntegers() && problem_.native_sos2.empty()) {
+    if (!problem_.hasIntegers() && !problem_.hasNativeSos()) {
         if (verbose_) {
             log_.log("mipx v0.3\n");
             unsigned logical = std::thread::hardware_concurrency();
@@ -7662,27 +7679,27 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     }
 
     const bool normalized =
-        normalizeSos2FixedZeros(problem_, problem_.col_lower, problem_.col_upper, root_primals);
+        normalizeSosFixedZeros(problem_, problem_.col_lower, problem_.col_upper, root_primals);
     const Real root_candidate_objective =
         normalized ? heuristic_detail::computeObjective(problem_, root_primals) : root_bound;
-    const bool root_feasible = problem_.native_sos2.empty()
+    const bool root_feasible = !problem_.hasNativeSos()
                                    ? isFeasibleLp(root_primals) && isFeasibleMip(root_primals)
                                    : isAcceptableIncumbent(root_primals);
-    if (root_feasible && (!native_sos2 || root_candidate_objective < incumbent)) {
+    if (root_feasible && (!native_sos || root_candidate_objective < incumbent)) {
         incumbent = root_candidate_objective;
         best_solution = root_primals;
         solution_pool.submit({best_solution, incumbent}, "root_lp", 0);
     }
     if (root_feasible && (!normalized || root_bound >= pruneBound(incumbent))) {
         if (verbose_) {
-            log_.log(problem_.native_sos2.empty() ? "Root solution is integer feasible!\n"
-                                                  : "Root solution is MIP feasible!\n");
+            log_.log(!problem_.hasNativeSos() ? "Root solution is integer feasible!\n"
+                                              : "Root solution is MIP feasible!\n");
         }
         root_runtime.finish();
         MipResult result;
         result.status = Status::Optimal;
         result.objective = incumbent;
-        result.best_bound = native_sos2 ? std::min(root_bound, incumbent) : root_bound;
+        result.best_bound = native_sos ? std::min(root_bound, incumbent) : root_bound;
         result.gap = 0.0;
         result.nodes = 1;
         result.lp_iterations = total_lp_iters;
@@ -7865,9 +7882,10 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     root_node.basis = root_basis;
     root_node.basis_rows = lp.numRows();
 
-    if (const auto split = selectSos2Split(problem_, root_primals)) {
-        for (auto& child : createSos2Children(std::move(root_node), split->members, split->position,
-                                              problem_.col_lower, problem_.col_upper)) {
+    if (const auto split = selectNativeSosSplit(problem_, root_primals)) {
+        for (auto& child :
+             createSosChildren(std::move(root_node), split->left_excluded, split->right_excluded,
+                               problem_.col_lower, problem_.col_upper)) {
             queue.push(std::move(child));
         }
     } else {
@@ -7888,8 +7906,8 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
                 pseudocostNodeEstimate(branching_rule_, problem_, root_primals, root_bound);
             queue.push(std::move(left));
             queue.push(std::move(right));
-        } else if (!problem_.native_sos2.empty()) {
-            // The root point failed the incumbent gate beyond integrality and SOS2.
+        } else if (problem_.hasNativeSos()) {
+            // The root point failed the incumbent gate beyond integrality and SOS support.
             // Let the tree's usual integral-node repair and branching handle it.
             queue.push(std::move(root_node));
         }

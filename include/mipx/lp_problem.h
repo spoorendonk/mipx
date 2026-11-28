@@ -63,6 +63,10 @@ struct LpProblem {
 
     /// Ordered SOS2 member columns retained for native MIP search after lowering.
     std::vector<std::vector<Index>> native_sos2;
+    /// Ordered SOS1 member columns retained for native MIP search after lowering.
+    std::vector<std::vector<Index>> native_sos1;
+
+    [[nodiscard]] bool hasNativeSos() const { return !native_sos1.empty() || !native_sos2.empty(); }
 
     /// Returns true if the problem has any integer or binary variables.
     [[nodiscard]] bool hasIntegers() const;
@@ -74,7 +78,7 @@ void validateModelFeatures(const LpProblem& problem);
 /// Returns true when unlowered SOS, indicator or semi-variable declarations are present.
 [[nodiscard]] bool hasAdvancedModelFeatures(const LpProblem& problem);
 
-/// Linearize SOS/indicator/semi features into core row/bound form.
+/// Lower advanced feature declarations, preserving already-prepared native SOS1 sets.
 LpProblem linearizeModelFeatures(const LpProblem& problem);
 
 /// Optionally use adjacent interval selectors for SOS2 sets.
@@ -82,11 +86,15 @@ LpProblem linearizeModelFeatures(const LpProblem& problem, bool sos2_adjacent_in
 
 enum class Sos2Formulation { Pairwise, AdjacentIntervals, Native };
 LpProblem linearizeModelFeatures(const LpProblem& problem, Sos2Formulation sos2_formulation);
+/// Optionally retain eligible raw SOS1 sets for native branching.
+LpProblem linearizeModelFeatures(const LpProblem& problem, Sos2Formulation sos2_formulation,
+                                 bool native_sos1);
 
 /// First and last active positions in a weight-ordered set, or size() for no support.
 std::pair<std::size_t, std::size_t> sos2Support(const LpProblem& problem,
                                                 std::span<const Index> members,
                                                 std::span<const Real> values, Real tolerance = 0.0);
+[[nodiscard]] bool nativeSosSupportFeasible(const LpProblem& problem, std::span<const Real> values);
 
 /// Round the bounds of each Integer and Binary column in to the nearest
 /// integers inside them (within @p tol), so no reduction or search step ever
