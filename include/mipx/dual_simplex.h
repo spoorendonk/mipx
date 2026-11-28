@@ -510,6 +510,9 @@ public:
         // column), summed over each time they are applied (the start of
         // each pass and each stall restart, #535).
         Int cost_shifted_columns = 0;
+        // Iterations of the box dual phase 1 (box_phase1, #539), included in
+        // the pivot counts above; 0 when it did not run.
+        Int box_phase1_iterations = 0;
         // Times the stall-triggered cost perturbation was applied (#427).
         Int stall_cost_perturbations = 0;
         // Times the cold-start or stall-triggered perturbation, with the

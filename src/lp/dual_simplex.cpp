@@ -944,8 +944,17 @@ bool DualSimplexSolver::allSlackBasisNeedsBoxPhase1() const {
 // boxed, so the crash basis is dual feasible once each nonbasic sits on the
 // bound its reduced cost asks for, and the dual solves it without cost shifts.
 // Its optimal basis is dual feasible for the true bounds wherever the bound a
-// reduced cost asks for exists; the main pass, warm from it, shifts only the
-// columns where it does not.
+// reduced cost asks for exists; the main pass, warm from it, starts dual
+// infeasible only where it does not: its cost shifts take the structurals,
+// and the primal phase what is left on the logicals.
+//
+// Two deviations from the references. They read a negative box optimum as a
+// proof that the LP is dual infeasible; here the main pass runs whatever the
+// box pass ended on and reaches that verdict as a cold start would, through
+// its cost shifts and primal phase. And HiGHS's initialiseCost signs a boxed
+// column's cost perturbation by its cost; the main pass signs a boxed
+// nonbasic's by the bound it sits on, since off the slack basis the two can
+// differ and the cost's sign would push its reduced cost to the wrong side.
 LpResult DualSimplexSolver::solveWithBoxPhase1(const Deadline& deadline) {
     // The crash passes, off by default, can move the start off the all-slack
     // basis the check prices; with either on, the box pass always runs.
@@ -1004,6 +1013,11 @@ LpResult DualSimplexSolver::solveWithBoxPhase1(const Deadline& deadline) {
     const Int iter_limit = iter_limit_;
     const LpResult box = solveFromCurrentBasis(deadline);
     restore();
+    degeneracy_stats_.box_phase1_iterations = box.iterations;
+    // A DSE-to-Devex fallback in the box pass is kept for the main pass, as
+    // it is kept within one pass: the box LP has the same matrix, and the
+    // main pass goes on from its basis. Resetting it to DSE cost iterations
+    // on the #539 panel (stocfor3 +1.5%, pilot87 +3%, 25fv47 +9%).
 
     // An Error or a stop before the factors leaves no basis; the main pass
     // then starts cold, as it would without the box pass.
@@ -2246,6 +2260,16 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                     delta = xpert;
                 } else if (lb == -kInf) {
                     delta = -xpert;
+                } else if (lb != ub && box_phase1_main_pass_ &&
+                           var_status_[j] == BasisStatus::AtUpper) {
+                    // Off the slack basis a boxed nonbasic's cost sign need
+                    // not match the bound it sits on, so it is perturbed
+                    // toward that bound's side (a deviation, see
+                    // solveWithBoxPhase1).
+                    delta = -xpert;
+                } else if (lb != ub && box_phase1_main_pass_ &&
+                           var_status_[j] == BasisStatus::AtLower) {
+                    delta = xpert;
                 } else if (lb != ub) {
                     delta = obj_[j] >= 0.0 ? xpert : -xpert;
                 }

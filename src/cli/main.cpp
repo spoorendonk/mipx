@@ -1691,7 +1691,8 @@ int main(int argc, char* argv[]) {
                             run.dse_fallbacks->cost += dse_fallbacks->cost;
                             run.dse_fallbacks->degenerate += dse_fallbacks->degenerate;
                         }
-                        // Only the fields the Pivots line prints are summed;
+                        // Only the fields the Pivots and Box phase 1 lines
+                        // print are summed;
                         // the others hold the re-solve's own counts.
                         if (run.degeneracy && degeneracy) {
                             run.degeneracy->dual_pivots += degeneracy->dual_pivots;
@@ -1699,6 +1700,8 @@ int main(int argc, char* argv[]) {
                             run.degeneracy->retry_iterations += degeneracy->retry_iterations;
                             run.degeneracy->cost_shifted_columns +=
                                 degeneracy->cost_shifted_columns;
+                            run.degeneracy->box_phase1_iterations +=
+                                degeneracy->box_phase1_iterations;
                         }
                         obj = run.result.objective;
                     }
@@ -1740,6 +1743,10 @@ int main(int argc, char* argv[]) {
                         static_cast<int>(ds.dual_pivots), static_cast<int>(ds.primal_pivots),
                         static_cast<int>(ds.retry_iterations),
                         static_cast<int>(ds.cost_shifted_columns));
+                if (ds.box_phase1_iterations > 0) {
+                    log.log("Box phase 1: %d iterations\n",
+                            static_cast<int>(ds.box_phase1_iterations));
+                }
             }
 
             std::fflush(stdout);  // flush LP solver's printf output before Logger write()

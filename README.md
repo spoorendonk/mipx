@@ -130,6 +130,7 @@ Key options:
 | `--plunge-depth <n>` / `--no-plunge` | 0 (off) | Maximum consecutive dives after a branch; serial search only |
 | `--plunge-bound-quotient <q>` | 0.05 | Decline a dive whose bound is this far (relative) behind the best |
 | `--dual-primal-devex` / `--dual-no-primal-devex` | off | LP solves (`--dual`): Devex pricing for the simplex's primal pivots once the basis is primal feasible, as after added columns (`DualSimplexOptions::enable_primal_devex`) |
+| `--dual-box-phase1` | off | LP solves (`--dual`): on a cold start whose slack basis is dual infeasible, solve the LP with every bound boxed first and start the main pass from its basis (`DualSimplexOptions::box_phase1`) |
 | `--dual-dense-row-price` | off | LP solves (`--dual`): assemble every pivot row by the dense scan instead of the hyper-sparse row price, a baseline for benchmarking it; the `Row price:` line (not under `--quiet`) reports which kernel ran (`DualSimplexOptions::force_dense_pivot_row`) |
 | `--dual-row-price-actual-work` | off | LP solves (`--dual`): charge each pivot-row assembly the work it does (rows visited plus the nonzeros and slack entry of each row it accumulates) instead of the whole matrix, which changes `Work units:` and so the DSE-to-Devex cost fallback; the `DSE fallbacks:` line, printed on every dual LP solve not under `--quiet`, counts those fallbacks by cause (`DualSimplexOptions::row_price_actual_work`) |
 

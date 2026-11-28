@@ -1411,7 +1411,7 @@ TEST_CASE("DualSimplex: the box phase 1 reaches the optimum without cost shifts"
     const auto& stats = solver.getDegeneracyStats();
     CHECK(stats.cost_shifted_columns == 0);
     CHECK(stats.primal_pivots == 0);
-    CHECK(result.iterations > 0);  // the box pass's pivots
+    CHECK(stats.box_phase1_iterations > 0);
     CHECK(stats.dual_pivots + stats.primal_pivots + stats.retry_iterations == result.iterations);
 }
 
@@ -1452,6 +1452,8 @@ TEST_CASE("DualSimplex: the box phase 1 maps free, upper-only, boxed and equalit
         const auto& stats = solver.getDegeneracyStats();
         CHECK(stats.dual_pivots + stats.primal_pivots + stats.retry_iterations ==
               result.iterations);
+        // The free x makes the slack basis dual infeasible: the box pass runs.
+        CHECK((stats.box_phase1_iterations > 0) == box);
     }
 }
 
@@ -1482,6 +1484,7 @@ TEST_CASE("DualSimplex: the box phase 1 is skipped on a dual feasible slack basi
         const auto result = solver.solve();
         REQUIRE(result.status == Status::Optimal);
         CHECK_THAT(result.objective, WithinAbs(1.5, 1e-9));
+        CHECK(solver.getDegeneracyStats().box_phase1_iterations == 0);
         iterations[box ? 1 : 0] = result.iterations;
     }
     CHECK(iterations[0] == iterations[1]);
