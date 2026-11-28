@@ -661,6 +661,8 @@ public:
     void setBranchScoreMode(BranchScoreMode mode) { branching_rule_.setScoreMode(mode); }
     /// Measure the first domain propagation pass of each serial variable-branch child.
     void setDirectionalInferenceEnabled(bool enabled) { directional_inference_enabled_ = enabled; }
+    /// Record proof-closed directional subtrees in ordinary serial search.
+    void setBranchSubtreeHistoryEnabled(bool enabled) { branch_subtree_history_enabled_ = enabled; }
     /// Measure live sample coverage at serial tree pseudocost decisions after the root.
     /// Only feasible first-pass propagation contributes samples. Off by default.
     void setInferenceBranchCoverageEnabled(bool enabled) {
@@ -816,6 +818,10 @@ public:
     const std::vector<MipBranchInferenceStats>& getBranchInferenceStats() const {
         return branch_inference_stats_;
     }
+    /// Indexed by original model column. Empty when no eligible tree was tracked.
+    const std::vector<MipBranchSubtreeStats>& getBranchSubtreeHistory() const {
+        return branch_subtree_history_;
+    }
     /// Coverage from the last solve attempt.
     const BranchInferenceCoverageStats& getBranchInferenceCoverageStats() const {
         return branch_inference_coverage_stats_;
@@ -959,6 +965,7 @@ private:
         std::span<MipBranchInferenceStats> branch_inference_history;
         std::span<MipBranchCutoffStats> branch_cutoff_history;
         BranchDualDegeneracyStats* branch_dual_degeneracy = nullptr;
+        bool subtree_proof_qualified = true;
         Int tree_branch_lookahead_probe_cap = 0;
         Int restart_index = 0;
         std::span<const Index> branch_history_col_mapping;
@@ -970,10 +977,10 @@ private:
 
     /// The solve proper, on a minimization: solve() negates a maximization
     /// into one before calling it and converts the result back.
-    MipResult solveMinimization();
+    MipResult solveMinimization(bool allow_subtree_history = true);
     MipResult confirmNativeSos2Unbounded(MipResult relaxation);
     /// One solve of the minimization; solveMinimization() checks its answer.
-    MipResult solveMinimizationOnce();
+    MipResult solveMinimizationOnce(bool allow_subtree_history = true);
 
     /// Run cutting plane rounds at the root node.
     bool runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, double& total_work,
@@ -1281,6 +1288,7 @@ private:
     Int tree_branch_lookahead_probe_cap_ = 0;
     bool tree_pseudocosts_enabled_ = true;
     bool directional_inference_enabled_ = false;
+    bool branch_subtree_history_enabled_ = false;
     bool inference_branch_coverage_enabled_ = false;
     bool inference_branch_score_enabled_ = false;
     bool branch_cutoff_stats_enabled_ = false;
@@ -1330,6 +1338,7 @@ private:
     MipSearchStats search_stats_{};
     MipSerialNodePolicyStats serial_node_policy_stats_{};
     std::vector<MipBranchInferenceStats> branch_inference_stats_;
+    std::vector<MipBranchSubtreeStats> branch_subtree_history_;
     BranchInferenceCoverageStats branch_inference_coverage_stats_;
     std::vector<MipBranchCutoffStats> branch_cutoff_stats_;
     BranchCutoffComparisonStats branch_cutoff_comparison_stats_;

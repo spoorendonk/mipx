@@ -1,5 +1,6 @@
 #include "../src/mip/conflict_ray.h"
 #include "../src/mip/conflict_watches.h"
+#include "../src/mip/subtree_history.h"
 #include "mipx/io.h"
 #include "mipx/mip_solver.h"
 #include "perf/slow_root_set_cover.hpp"
@@ -905,6 +906,144 @@ TEST_CASE("MipSolver: a zero time limit stops in the root with no bound", "[mip]
     CHECK(result.nodes <= 1);
     CHECK(result.best_bound == -kInf);
     checkSetCoverIncumbent(lp, result.solution);
+}
+
+TEST_CASE("Subtree history aggregates completed directions through the serial queue",
+          "[mip][branching]") {
+    constexpr std::array<Index, 3> original_columns{2, 0, 1};
+    std::array<MipBranchSubtreeStats, 3> stats{};
+    SubtreeHistory history(stats, original_columns);
+    NodeQueue queue;
+    const auto open = [&](Int parent, Index column, bool down, Real bound) {
+        BnbNode node;
+        node.parent_id = parent;
+        node.lp_bound = bound;
+        node.branch = {.variable = column, .bound = down ? 0.0 : 1.0, .is_upper = down};
+        const Int id = queue.push(node);
+        history.open(id, parent, node.branch);
+        return id;
+    };
+    const Int left = open(-1, 0, true, 0.0);
+    const Int right = open(-1, 0, false, 0.0);
+    REQUIRE(queue.pop().id == left);
+    const Int grandchild = open(left, 1, true, 0.0);
+    const Int queued_cutoff = open(left, 1, false, 9.0);
+    history.processed(left, 3, true);
+    CHECK(stats[2].down.closed == 0);
+
+    const auto pruned = queue.pruneWithIds(8.0);
+    REQUIRE(pruned == std::vector<Int>{queued_cutoff});
+    history.pruned(queued_cutoff);
+    CHECK(stats[0].up.closed == 1);
+    CHECK(stats[0].up.processed_nodes == 0);
+    CHECK(stats[0].up.lp_iterations == 0);
+    CHECK(stats[0].up.queued_prunes == 1);
+    CHECK(stats[2].down.closed == 0);
+
+    history.recordNodeLimit();
+    CHECK(stats[2].down.unfinished_at_node_limit == 1);
+    CHECK(stats[2].up.unfinished_at_node_limit == 1);
+    CHECK(stats[0].down.unfinished_at_node_limit == 1);
+    CHECK(stats[0].up.unfinished_at_node_limit == 0);
+
+    REQUIRE(queue.popById(grandchild));
+    history.processed(grandchild, 7, true);
+    CHECK(stats[0].down.closed == 1);
+    CHECK(stats[0].down.processed_nodes == 1);
+    CHECK(stats[0].down.lp_iterations == 7);
+    CHECK(stats[2].down.closed == 1);
+    CHECK(stats[2].down.processed_nodes == 2);
+    CHECK(stats[2].down.lp_iterations == 10);
+    CHECK(stats[2].down.queued_prunes == 1);
+
+    REQUIRE(queue.pop().id == right);
+    const Int unresolved = open(right, 2, true, 0.0);
+    const Int proven = open(right, 2, false, 0.0);
+    history.processed(right, 11, true);
+    REQUIRE(queue.popById(unresolved));
+    history.processed(unresolved, 6, false);
+    CHECK(stats[1].down.unqualified == 1);
+    CHECK(stats[2].up.unqualified == 0);
+    REQUIRE(queue.popById(proven));
+    history.processed(proven, 5, true);
+    CHECK(stats[1].up.closed == 1);
+    CHECK(stats[1].up.lp_iterations == 5);
+    CHECK(stats[2].up.closed == 0);
+    CHECK(stats[2].up.unqualified == 1);
+    CHECK(stats[2].up.processed_nodes == 0);
+}
+
+TEST_CASE("MipSolver: subtree history distinguishes proof, node cap and dropped node LPs",
+          "[mip][branching]") {
+    const auto problem = buildBranchingMip();
+    const auto configure = [&](MipSolver& solver) {
+        solver.setVerbose(false);
+        solver.setPresolve(false);
+        solver.setCutsEnabled(false);
+        solver.setNumThreads(1);
+        solver.load(problem);
+    };
+    MipSolver baseline;
+    configure(baseline);
+    const auto control = baseline.solve();
+    REQUIRE(control.status == Status::Optimal);
+    CHECK(baseline.getBranchSubtreeHistory().empty());
+
+    MipSolver solver;
+    configure(solver);
+    solver.setBranchSubtreeHistoryEnabled(true);
+    const auto result = solver.solve();
+    REQUIRE(result.status == control.status);
+    CHECK(result.nodes == control.nodes);
+    CHECK(result.objective == control.objective);
+    CHECK(result.best_bound == control.best_bound);
+    CHECK(result.lp_iterations == control.lp_iterations);
+    CHECK(result.work_units == control.work_units);
+    CHECK(result.solution == control.solution);
+    const Index root_column = solver.getBranchingStats().root_branch_variable;
+    REQUIRE(root_column >= 0);
+    REQUIRE(solver.getBranchSubtreeHistory().size() == static_cast<std::size_t>(problem.num_cols));
+    CHECK(solver.getBranchSubtreeHistory()[root_column].down.closed == 1);
+    CHECK(solver.getBranchSubtreeHistory()[root_column].up.closed == 1);
+
+    solver.setNodeLimit(1);
+    baseline.setNodeLimit(1);
+    const auto capped_control = baseline.solve();
+    const auto capped = solver.solve();
+    REQUIRE(capped.status == Status::NodeLimit);
+    CHECK(capped.status == capped_control.status);
+    CHECK(capped.nodes == capped_control.nodes);
+    CHECK(capped.best_bound == capped_control.best_bound);
+    CHECK(capped.lp_iterations == capped_control.lp_iterations);
+    CHECK(capped.work_units == capped_control.work_units);
+    REQUIRE(solver.getBranchingStats().root_branch_variable == root_column);
+    const auto pending = solver.getBranchSubtreeHistory()[root_column];
+    CHECK(pending.down.unfinished_at_node_limit == 1);
+    CHECK(pending.up.unfinished_at_node_limit == 1);
+    CHECK(pending.down.closed == 0);
+    CHECK(pending.up.closed == 0);
+
+    solver.setNodeLimit(100);
+    solver.setNodeLpIterationLimit(0);
+    CHECK(solver.solve().status != Status::Optimal);
+    REQUIRE(solver.getLpStats().nodes_dropped_no_verdict > 0);
+    const auto dropped = solver.getBranchSubtreeHistory()[root_column];
+    CHECK(dropped.down.unqualified == 1);
+    CHECK(dropped.up.unqualified == 1);
+    CHECK(dropped.down.closed == 0);
+    CHECK(dropped.up.closed == 0);
+
+    solver.setRestartsEnabled(true);
+    solver.solve();
+    CHECK(solver.getBranchSubtreeHistory().empty());
+    solver.setRestartsEnabled(false);
+    solver.setSearchProfile(SearchProfile::Aggressive);
+    solver.solve();
+    CHECK(solver.getBranchSubtreeHistory().empty());
+    solver.setSearchProfile(SearchProfile::Default);
+    solver.setConflictRestartThreshold(1);
+    solver.solve();
+    CHECK(solver.getBranchSubtreeHistory().empty());
 }
 
 TEST_CASE("MipSolver: a node dropped without an LP verdict leaves the search unproven",

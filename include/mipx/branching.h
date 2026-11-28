@@ -87,6 +87,20 @@ struct MipBranchCutoffStats {
     MipDirectionalCutoffStats up;
 };
 
+struct MipDirectionalSubtreeStats {
+    std::uint64_t closed = 0;
+    std::uint64_t processed_nodes = 0;
+    std::uint64_t lp_iterations = 0;
+    std::uint64_t queued_prunes = 0;
+    std::uint64_t unqualified = 0;
+    std::uint64_t unfinished_at_node_limit = 0;
+};
+
+struct MipBranchSubtreeStats {
+    MipDirectionalSubtreeStats down;
+    MipDirectionalSubtreeStats up;
+};
+
 struct InferenceCoverageBand {
     /// A challenger exists within the score gap.
     uint64_t close = 0;

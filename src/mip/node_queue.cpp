@@ -226,6 +226,10 @@ bool NodeQueue::empty() const {
 }
 
 void NodeQueue::prune(Real cutoff) {
+    static_cast<void>(pruneWithIds(cutoff));
+}
+
+std::vector<Int> NodeQueue::pruneWithIds(Real cutoff) {
     std::vector<Int> to_erase;
     to_erase.reserve(nodes_.size() / 4 + 1);
     for (const auto& [id, node] : nodes_) {
@@ -234,6 +238,7 @@ void NodeQueue::prune(Real cutoff) {
     }
     for (Int id : to_erase)
         eraseById(id);
+    return to_erase;
 }
 
 std::vector<BnbNode> NodeQueue::takeAll() {

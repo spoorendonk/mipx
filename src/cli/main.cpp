@@ -58,6 +58,7 @@ void printUsage(FILE* out) {
                  "[--balanced-branch-score|--no-balanced-branch-score] "
                  "[--branch-score max|balanced|product (last score option wins, default max)] "
                  "[--directional-inference (serial tree)] "
+                 "[--branch-subtree-history (serial tree without restarts)] "
                  "[--inference-branch-coverage (serial tree)] "
                  "[--inference-branch-score (serial tree)] "
                  "[--branch-cutoff-stats (serial tree)] "
@@ -218,6 +219,7 @@ int main(int argc, char* argv[]) {
     bool tree_pseudocosts = true;
     auto branch_score_mode = mipx::BranchScoreMode::LargerGain;
     bool directional_inference = false;
+    bool branch_subtree_history = false;
     bool inference_branch_coverage = false;
     bool inference_branch_score = false;
     bool branch_cutoff_stats = false;
@@ -527,6 +529,8 @@ int main(int argc, char* argv[]) {
             }
         } else if (arg == "--directional-inference") {
             directional_inference = true;
+        } else if (arg == "--branch-subtree-history") {
+            branch_subtree_history = true;
         } else if (arg == "--inference-branch-coverage") {
             inference_branch_coverage = true;
         } else if (arg == "--inference-branch-score") {
@@ -1016,6 +1020,7 @@ int main(int argc, char* argv[]) {
             solver.setTreePseudocostsEnabled(tree_pseudocosts);
             solver.setBranchScoreMode(branch_score_mode);
             solver.setDirectionalInferenceEnabled(directional_inference);
+            solver.setBranchSubtreeHistoryEnabled(branch_subtree_history);
             solver.setInferenceBranchCoverageEnabled(inference_branch_coverage);
             solver.setInferenceBranchScoreEnabled(inference_branch_score);
             solver.setBranchCutoffStatsEnabled(branch_cutoff_stats);
@@ -1288,6 +1293,32 @@ int main(int argc, char* argv[]) {
                 log.log("Deterministic tree heuristic gate openings: %llu\n",
                         static_cast<unsigned long long>(
                             solver.getSearchStats().det_heur_gate_openings));
+            }
+            if (branch_subtree_history) {
+                const auto& history = solver.getBranchSubtreeHistory();
+                if (history.empty()) {
+                    log.log("Branch subtree history: no samples collected\n");
+                }
+                const auto report = [&](std::size_t column, const char* label,
+                                        const mipx::MipDirectionalSubtreeStats& stats) {
+                    if (stats.closed == 0 && stats.unqualified == 0 &&
+                        stats.unfinished_at_node_limit == 0) {
+                        return;
+                    }
+                    log.log(
+                        "Branch subtree column=%zu direction=%s closed=%llu nodes=%llu "
+                        "lp_iterations=%llu queued_prunes=%llu unqualified=%llu unfinished=%llu\n",
+                        column, label, static_cast<unsigned long long>(stats.closed),
+                        static_cast<unsigned long long>(stats.processed_nodes),
+                        static_cast<unsigned long long>(stats.lp_iterations),
+                        static_cast<unsigned long long>(stats.queued_prunes),
+                        static_cast<unsigned long long>(stats.unqualified),
+                        static_cast<unsigned long long>(stats.unfinished_at_node_limit));
+                };
+                for (std::size_t column = 0; column < history.size(); ++column) {
+                    report(column, "down", history[column].down);
+                    report(column, "up", history[column].up);
+                }
             }
             if (directional_inference) {
                 const auto& columns = solver.getBranchInferenceStats();

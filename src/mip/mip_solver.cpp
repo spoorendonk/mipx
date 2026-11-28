@@ -33,6 +33,7 @@
 #include "mipx/symmetry.h"
 #include "mipx/work_units.h"
 #include "root_cutoff_feedback.h"
+#include "subtree_history.h"
 
 #ifdef MIPX_HAS_TBB
 #include <tbb/parallel_for.h>
@@ -4042,6 +4043,7 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
         };
         auto repaired = repair();
         if (repaired.has_value()) {
+            node_scratch.subtree_proof_qualified = false;
             if (!problem_.native_sos2.empty() && node_obj_out < pruneBound(repaired->objective)) {
                 recordNodeDroppedWithoutVerdict(node_obj_out, Status::Error);
             }
@@ -4060,6 +4062,7 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
             }
         }
         if (branch_var < 0) {
+            node_scratch.subtree_proof_qualified = false;
             if (completion_status == Status::TimeLimit) {
                 recordNodeDroppedWithoutVerdict(node_obj_out, completion_status);
             } else if (!problem_.native_sos2.empty()) {
@@ -4187,6 +4190,7 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
         }
     }
     if (branch_var < 0) {
+        node_scratch.subtree_proof_qualified = false;
         return false;
     }
     if (!forced_branch) {
@@ -4243,6 +4247,7 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
     double root_symmetry_work = 0.0;
     if (!enforceSymmetryBounds(current_lower, current_upper, &root_symmetry_tightened,
                                &root_symmetry_work)) {
+        branch_subtree_history_.clear();
         if (verbose_) {
             log_.log("Symmetry propagation detected infeasible root bounds.\n");
         }
@@ -4307,9 +4312,24 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
     auto* policy_stats =
         serial_node_policy_override_ && !queue.empty() ? &serial_node_policy_stats_ : nullptr;
     const Real initial_proof_bound = policy_stats ? queue.bestBound() : kInf;
+    std::optional<SubtreeHistory> subtree_history;
+    if (!branch_subtree_history_.empty()) {
+        subtree_history.emplace(branch_subtree_history_, branch_history_col_mapping);
+        // These entries come directly from the root. Their stored parent ID
+        // can also be the first child's queue ID, so use no tracked parent.
+        queue.visitQueuedNodes(
+            [&](const BnbNode& node) { subtree_history->open(node.id, -1, node.branch); });
+    }
+    const bool observe_node_proofs = policy_stats || subtree_history;
     const auto pruneQueue = [&] {
         const Int previous_size = policy_stats ? queue.size() : 0;
-        queue.prune(pruneBound(incumbent));
+        if (subtree_history) {
+            for (Int id : queue.pruneWithIds(pruneBound(incumbent))) {
+                subtree_history->pruned(id);
+            }
+        } else {
+            queue.prune(pruneBound(incumbent));
+        }
         if (policy_stats) {
             policy_stats->nodes_pruned_from_queue += previous_size - queue.size();
         }
@@ -4333,6 +4353,11 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
 
     while (!queue.empty()) {
         if (nodes_explored >= node_limit_) {
+            if (subtree_history) {
+                // The cap stops search before its next prune pass. Account
+                // for the actual pending branches without changing the queue.
+                subtree_history->recordNodeLimit();
+            }
             if (verbose_) {
                 log_.log("Node limit reached.\n");
             }
@@ -4552,16 +4577,19 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
         double node_work = 0.0;
         Int node_int_inf = -1;
 
-        const Int dropped_before =
-            policy_stats ? lp_stats_.nodes_dropped_no_verdict + lp_stats_.nodes_dropped_time_limit
-                         : 0;
+        const Int dropped_before = observe_node_proofs ? lp_stats_.nodes_dropped_no_verdict +
+                                                             lp_stats_.nodes_dropped_time_limit
+                                                       : 0;
+        const Int retries_before = subtree_history ? lp_stats_.node_lp_no_verdict : 0;
+        node_scratch.subtree_proof_qualified = true;
         bool branched =
             processNode(lp, node, incumbent, children, node_obj, node_primals, node_iters,
                         node_work, current_lower, current_upper, touched_vars, node_scratch,
                         node_stats, node_int_inf, strong_budget);
-        if (policy_stats && children.empty() &&
-            lp_stats_.nodes_dropped_no_verdict + lp_stats_.nodes_dropped_time_limit ==
-                dropped_before) {
+        const bool dropped = observe_node_proofs && lp_stats_.nodes_dropped_no_verdict +
+                                                            lp_stats_.nodes_dropped_time_limit !=
+                                                        dropped_before;
+        if (policy_stats && children.empty() && !dropped) {
             ++policy_stats->nodes_closed;
         }
         total_lp_iters += node_iters;
@@ -4693,10 +4721,19 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
         }
 
         for (std::size_t ci = 0; ci < children.size(); ++ci) {
+            const auto branch = children[ci].branch;
             const Int child_id = queue.push(std::move(children[ci]));
+            if (subtree_history) {
+                subtree_history->open(child_id, node.id, branch);
+            }
             if (static_cast<Int>(ci) == plunge_child_slot) {
                 plunge_target_id = child_id;
             }
+        }
+        if (subtree_history) {
+            subtree_history->processed(node.id, node_iters,
+                                       node_scratch.subtree_proof_qualified && !dropped &&
+                                           retries_before == lp_stats_.node_lp_no_verdict);
         }
 
         // Plunge leaf: try the cheap rounding heuristic on this node's LP
@@ -5477,6 +5514,7 @@ void negateObjective(LpProblem& problem) {
 
 MipResult MipSolver::solve() {
     branch_inference_stats_.clear();
+    branch_subtree_history_.clear();
     branch_inference_coverage_stats_ = {};
     branch_cutoff_stats_.clear();
     branch_cutoff_comparison_stats_ = {};
@@ -5522,7 +5560,7 @@ MipResult MipSolver::solve() {
 // re-solved with its integers fixed. If that fails too, or moves a MIP's
 // optimum off its bound, the model is solved again without presolve in the
 // limits left, and that answer stands as it would with presolve off.
-MipResult MipSolver::solveMinimization() {
+MipResult MipSolver::solveMinimization(bool allow_subtree_history) {
     const bool native_sos2 = !problem_.native_sos2.empty();
     if (native_sos2 && (node_limit_ <= 0 || time_limit_ <= 0.0)) {
         lp_stats_ = {};
@@ -5536,7 +5574,7 @@ MipResult MipSolver::solveMinimization() {
     }
     const auto t0 = std::chrono::steady_clock::now();
     const auto repair_deadline = native_sos2 ? Deadline::after(time_limit_) : Deadline{};
-    MipResult result = solveMinimizationOnce();
+    MipResult result = solveMinimizationOnce(allow_subtree_history);
     if (result.status == Status::Unbounded && native_sos2) {
         return confirmNativeSos2Unbounded(std::move(result));
     }
@@ -5545,6 +5583,7 @@ MipResult MipSolver::solveMinimization() {
     if (!presolve_ || result.solution.empty() || isAcceptableIncumbent(result.solution)) {
         return result;
     }
+    branch_subtree_history_.clear();
     double repair_work = 0.0;
     // Existing formulations finish checking a point already found (#351).
     // Native SOS2 repair can run another LP, inside the original deadline.
@@ -5604,7 +5643,7 @@ MipResult MipSolver::solveMinimization() {
     const auto root_sos2_stats = lp_stats_.root_sos2_propagation;
     const auto tree_sos2_stats = lp_stats_.tree_sos2_propagation;
     const auto first_probing_stats = probing_stats_;
-    MipResult again = solveMinimizationOnce();
+    MipResult again = solveMinimizationOnce(false);
     search_stats_.det_heur_gate_openings += first_gate_openings;
     addSos2PropagationStats(lp_stats_.root_sos2_propagation, root_sos2_stats);
     addSos2PropagationStats(lp_stats_.tree_sos2_propagation, tree_sos2_stats);
@@ -5631,6 +5670,7 @@ MipResult MipSolver::solveMinimization() {
 }
 
 MipResult MipSolver::confirmNativeSos2Unbounded(MipResult relaxation) {
+    branch_subtree_history_.clear();
     // The unbounded LP ray is zero on every SOS2 member, since they all have
     // finite lower and upper bounds. An SOS-feasible MIP point can follow it
     // (scaling the rational ray to keep integer columns integral), but the
@@ -5665,7 +5705,7 @@ MipResult MipSolver::confirmNativeSos2Unbounded(MipResult relaxation) {
     time_limit_ = time_left;
     const auto root_sos2_stats = lp_stats_.root_sos2_propagation;
     const auto tree_sos2_stats = lp_stats_.tree_sos2_propagation;
-    const MipResult feasibility = solveMinimization();
+    const MipResult feasibility = solveMinimization(false);
     addSos2PropagationStats(lp_stats_.root_sos2_propagation, root_sos2_stats);
     addSos2PropagationStats(lp_stats_.tree_sos2_propagation, tree_sos2_stats);
     relaxation.status = feasibility.solution.empty() ? feasibility.status : Status::Unbounded;
@@ -5677,7 +5717,7 @@ MipResult MipSolver::confirmNativeSos2Unbounded(MipResult relaxation) {
     return relaxation;
 }
 
-MipResult MipSolver::solveMinimizationOnce() {
+MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     lp_stats_ = {};
     cut_stats_ = {};
     root_cut_family_stats_ = {};
@@ -7870,7 +7910,12 @@ MipResult MipSolver::solveMinimizationOnce() {
             inference_branch_coverage_enabled_ || inference_branch_score_enabled_;
         const bool collect_cutoffs =
             branch_cutoff_stats_enabled_ || branch_cutoff_score_mode_ != BranchCutoffScoreMode::Off;
-        if ((directional_inference_enabled_ || inference_coverage || collect_cutoffs) &&
+        const bool collect_subtrees = allow_subtree_history && branch_subtree_history_enabled_ &&
+                                      !queue.empty() && !restarts_enabled_ &&
+                                      search_profile_ != SearchProfile::Aggressive &&
+                                      conflict_restart_threshold_ == 0;
+        if ((directional_inference_enabled_ || inference_coverage || collect_cutoffs ||
+             collect_subtrees) &&
             did_presolve) {
             history_col_mapping = presolver.colMapping();
         }
@@ -7879,6 +7924,9 @@ MipResult MipSolver::solveMinimizationOnce() {
         }
         std::vector<MipBranchInferenceStats> inference_history;
         const Index history_columns = did_presolve ? original_problem.num_cols : problem_.num_cols;
+        if (collect_subtrees) {
+            branch_subtree_history_.resize(history_columns);
+        }
         if (inference_coverage) {
             inference_history.resize(history_columns);
             if (ran_root_lookahead) {

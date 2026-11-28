@@ -102,6 +102,15 @@ public:
 
     /// Remove nodes with bound >= cutoff.
     void prune(Real cutoff);
+    /// Remove nodes with bound >= cutoff and return their queue IDs.
+    std::vector<Int> pruneWithIds(Real cutoff);
+
+    template <typename Visit>
+    void visitQueuedNodes(Visit visit) const {
+        for (const auto& entry : nodes_) {
+            visit(entry.second);
+        }
+    }
 
     /// Extract all nodes from the queue.
     std::vector<BnbNode> takeAll();
