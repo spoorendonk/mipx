@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare serial conflict or rapid-learning options using public MIPLIB references."""
+"""Compare serial conflict, rapid-learning or propagation options against MIPLIB references."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ import subprocess
 import time
 from dataclasses import asdict
 from pathlib import Path
-from typing import TYPE_CHECKING, TypedDict, cast
+from typing import TYPE_CHECKING, NamedTuple, TypedDict, cast
 
 from run_instance_gate import find_instances, read_solu
 
@@ -59,7 +59,128 @@ RAPID_ARMS = {
     "root-allowance": ("--root-rapid-learning", "--root-learning-allowance", "0.001", "32"),
     "restart-allowance": (*ARMS["restarts"], "--restart-overhead-allowance", "0.0001", "128"),
 }
+# #499: the interleaved root and tree propagation of #119. Most producers act
+# only on a substrate the default flags leave off: cliques and probing for
+# implication feedback, tree cuts for tree cut propagation, and a pre-root
+# incumbent for root cutoff feedback. Yielders come first, then controls with
+# no yield in the screen posted on #499, which measure overhead.
+PROP_CORPUS = (
+    "neos-1430701",
+    "enlight_hard",
+    "neos-1425699",
+    "k16x240b",
+    "khb05250",
+    "gen-ip054",
+    "mad",
+    "gr4x6",
+    "gen-ip002",
+    "gen-ip036",
+    "enlight4",
+    "flugpl",
+    "ran13x13",
+    "ran12x21",
+    "stein9inf",
+    "mod010",
+    "blend2",
+    "gen",
+    "p0201",
+    "dcmulti",
+)
+PROP_PILOT = ("stein9inf", "flugpl", "gr4x6")
+# Instances whose substrate runs reach the node cap in the screen: the anchor
+# run caps them, as RAPID_SHORT_ANCHORS do for rapid learning.
+PROP_SHORT_ANCHORS = (
+    "neos-1430701",
+    "enlight_hard",
+    "neos-1425699",
+    "k16x240b",
+    "gen-ip054",
+    "mad",
+    "gen-ip002",
+    "gen-ip036",
+    "ran13x13",
+    "ran12x21",
+)
+PROP_SUBSTRATE = (
+    "--clique-table",
+    "--systematic-probing",
+    "--objective-propagation",
+    "--tree-cuts",
+    "--pre-root-lpfree",
+    "--pre-root-lplight",
+    "--pre-root-rounds",
+    "32",
+    "--pre-root-work",
+    "100000",
+    "--pre-root-no-early-stop",
+)
+PROP_PRODUCERS = {
+    "rows": ("--root-cut-propagation", "--root-cut-propagation-row-budget", "600"),
+    "cutoff": ("--root-cutoff-feedback",),
+    "inference": ("--root-cut-inference",),
+    "inactive": ("--root-inactive-cut-propagation",),
+    "tree": ("--tree-cut-propagation",),
+}
+
+
+def combined_producers(*, without: str | None = None, scheduled: bool = False) -> tuple[str, ...]:
+    flags = [flag for name, args in PROP_PRODUCERS.items() if name != without for flag in args]
+    return (*PROP_SUBSTRATE, *flags, *(("--propagation-scheduler",) if scheduled else ()))
+
+
+PROP_ARMS = {
+    "default": (),
+    "baseline": PROP_SUBSTRATE,
+    "rows": (*PROP_SUBSTRATE, "--root-cut-propagation"),
+    "rows-cap": (*PROP_SUBSTRATE, *PROP_PRODUCERS["rows"]),
+    **{
+        name: (*PROP_SUBSTRATE, *PROP_PRODUCERS[name])
+        for name in ("cutoff", "inference", "inactive", "tree")
+    },
+    "combined": combined_producers(),
+    "scheduled": combined_producers(scheduled=True),
+    **{
+        f"no-{name}": combined_producers(without=name, scheduled=True)
+        for name in ("cutoff", "inference", "inactive", "tree")
+    },
+}
+# Producer summary lines, by label. Lines a run does not print are absent:
+# cutoff feedback, for one, logs only after a pre-root incumbent.
+PROP_LINES = (
+    "Root cut propagation",
+    "Root cut inference (visits/tightenings)",
+    "Root inactive cut propagation",
+    "Root cutoff feedback",
+    "Objective propagation",
+    "Tree cut propagation",
+    "Cuts",
+)
+PROP_SCHEDULER = "Propagation scheduler "
 WALL_DEPENDENT_ARMS = {"root-allowance", "restart-allowance"}
+
+
+class Suite(NamedTuple):
+    arms: dict[str, tuple[str, ...]]
+    corpus: tuple[str, ...]
+    pilot: tuple[str, ...]
+    short_anchors: tuple[str, ...]
+    pilot_seconds: int
+    pilot_nodes: int
+    # Traced suites print the rapid-learning bench trace (bounds, first
+    # incumbent, restarts), stop on the first failure and support anchors.
+    traced: bool
+
+
+SUITES = {
+    "conflict": Suite(ARMS, CORPUS, PILOT, (), 1, 200, traced=False),
+    "rapid-learning": Suite(
+        RAPID_ARMS, RAPID_CORPUS, RAPID_PILOT, RAPID_SHORT_ANCHORS, 3, 1800, traced=True
+    ),
+    "propagation": Suite(
+        PROP_ARMS, PROP_CORPUS, PROP_PILOT, PROP_SHORT_ANCHORS, 3, 1800, traced=True
+    ),
+}
+ALL_INSTANCES = sorted({name for suite in SUITES.values() for name in suite.corpus})
 RAPID_SECTIONS = {
     "--systematic-probing": "Systematic probing",
     "--root-rapid-learning": "Root rapid learning",
@@ -99,13 +220,15 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--miplib-dir", type=Path, required=True)
     parser.add_argument("--solu-file", type=Path, help="Defaults to MIPLIB_DIR/miplib.solu.")
     parser.add_argument("--output", type=Path, required=True, help="New directory for raw results.")
-    parser.add_argument("--suite", choices=("conflict", "rapid-learning"), default="conflict")
-    parser.add_argument("--instances", nargs="+", choices=CORPUS, help="Select a corpus subset.")
+    parser.add_argument("--suite", choices=tuple(SUITES), default="conflict")
+    parser.add_argument(
+        "--instances", nargs="+", choices=ALL_INSTANCES, help="Select a corpus subset."
+    )
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--pilot", action="store_true", help="Short, node-capped correctness smoke.")
     mode.add_argument("--time-limit", type=int, help="Hub-scheduled solver limit per job, seconds.")
     anchors = parser.add_mutually_exclusive_group()
-    anchors.add_argument("--anchor", action="store_true", help="Pre-lock rapid-learning checks.")
+    anchors.add_argument("--anchor", action="store_true", help="Pre-lock checks (traced suites).")
     anchors.add_argument(
         "--anchor-results", type=Path, help="Verify a timed hold against this run."
     )
@@ -113,9 +236,9 @@ def parse_args() -> argparse.Namespace:
     if args.time_limit is not None and args.time_limit <= 0:
         parser.error("--time-limit must be positive")
     if (args.anchor or args.anchor_results) and (
-        args.suite != "rapid-learning" or args.time_limit is None
+        not SUITES[args.suite].traced or args.time_limit is None
     ):
-        parser.error("anchor options require --suite rapid-learning and --time-limit")
+        parser.error("anchor options require a traced suite and --time-limit")
     return args
 
 
@@ -220,6 +343,33 @@ def parse_rapid_metrics(log: str, conflict_restarts: int, command: list[str]) ->
     }
 
 
+def parse_propagation_metrics(log: str) -> dict[str, dict[str, str]]:
+    """Producer summaries by label; each prints at most once per solve."""
+    found: dict[str, dict[str, str]] = {}
+    for line in log.splitlines():
+        if line.startswith(PROP_SCHEDULER):
+            phase, producer, fields = line.removeprefix(PROP_SCHEDULER).split(" ", 2)
+            label = f"{PROP_SCHEDULER}{phase} {producer}"
+        else:
+            label, separator, fields = line.partition(": ")
+            if not separator or label not in PROP_LINES:
+                continue
+        if label in found:
+            raise ValueError(f"repeated propagation line: {label}")
+        found[label] = parse_fields(fields)
+    return found
+
+
+def root_propagation(job: dict[str, object]) -> dict[str, dict[str, str]]:
+    """The summaries fixed when the root cut loop ends, before any tree work."""
+    lines = cast("dict[str, dict[str, str]]", job["propagation"])
+    return {
+        label: fields
+        for label, fields in lines.items()
+        if label.startswith(("Root ", f"{PROP_SCHEDULER}root "))
+    }
+
+
 def check_reference(metrics: dict[str, str | int | float | None], ref: Reference) -> str:
     status = metrics["status"]
     limited = status in ("Node limit", "Time limit")
@@ -280,7 +430,8 @@ def run_job(
     time_limit: int,
     *,
     correctness_only: bool,
-    rapid: bool,
+    traced: bool,
+    propagation: bool,
 ) -> dict[str, object]:
     out.mkdir()
     log = out / "solver.log"
@@ -310,8 +461,10 @@ def run_job(
         raw = log.read_text(encoding="utf-8", errors="replace")
         metrics = parse_metrics(raw)
         result.update(metrics)
-        if rapid:
+        if traced:
             result.update(parse_rapid_metrics(raw, int(str(metrics["conflict_restarts"])), command))
+        if propagation:
+            result["propagation"] = parse_propagation_metrics(raw)
         check = check_reference(metrics, ref)
         if correctness_only and check == "consistent limit" and metrics["root_bound"] is None:
             check = "limit reached before a root bound was recorded"
@@ -368,6 +521,11 @@ def compare_anchor(anchor: dict[str, object], result: dict[str, object], arm: st
         work.append("learning counters")
     if terminal and search_trace(anchor) != search_trace(result):
         work.append("search trace")
+    if "propagation" in anchor:
+        if terminal and anchor["propagation"] != result["propagation"]:
+            work.append("propagation counters")
+        elif root_propagation(anchor) != root_propagation(result):
+            work.append("root propagation counters")
     if not work:
         return True
     detail = ", ".join(work)
@@ -378,16 +536,14 @@ def compare_anchor(anchor: dict[str, object], result: dict[str, object], arm: st
     return False
 
 
-def anchor_passes(job: dict[str, object], name: str) -> bool:
+def anchor_passes(job: dict[str, object], name: str, short: tuple[str, ...]) -> bool:
     return job["check"] == "match" or (
-        name in RAPID_SHORT_ANCHORS
-        and job["check"] == "consistent limit"
-        and job["status"] == "Node limit"
+        name in short and job["check"] == "consistent limit" and job["status"] == "Node limit"
     )
 
 
 def read_anchor_results(
-    directory: Path, manifest: dict[str, object], jobs: list[str]
+    directory: Path, manifest: dict[str, object], jobs: list[str], short: tuple[str, ...]
 ) -> dict[str, dict[str, object]]:
     saved = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
     if not saved.get("anchor"):
@@ -409,7 +565,7 @@ def read_anchor_results(
     with (directory / "results.jsonl").open(encoding="utf-8") as stream:
         results = {row["job"]: row for line in stream if (row := json.loads(line))}
     for job in jobs:
-        if job not in results or not anchor_passes(results[job], results[job]["instance"]):
+        if job not in results or not anchor_passes(results[job], results[job]["instance"], short):
             raise SystemExit(f"Missing or failed anchor job: {job}")
     return results
 
@@ -421,19 +577,17 @@ def main() -> int:
     solu = (args.solu_file or miplib_dir / "miplib.solu").resolve(strict=True)
     refs = read_solu(solu)
     inputs = find_instances(miplib_dir)
-    rapid = args.suite == "rapid-learning"
-    arms = RAPID_ARMS if rapid else ARMS
-    pilot_corpus = RAPID_PILOT if rapid else PILOT
-    full_corpus = RAPID_CORPUS if rapid else CORPUS
-    names = tuple(dict.fromkeys(args.instances or (pilot_corpus if args.pilot else full_corpus)))
+    suite = SUITES[args.suite]
+    arms = suite.arms
+    names = tuple(dict.fromkeys(args.instances or (suite.pilot if args.pilot else suite.corpus)))
     for name in names:
         if name not in inputs or name not in refs:
             raise SystemExit(f"Missing instance or solved MIPLIB reference for {name}")
         value = refs[name].value
         if value is not None and not math.isfinite(value):
             raise SystemExit(f"Nonfinite MIPLIB reference for {name}")
-    limit = (3 if rapid else 1) if args.pilot else args.time_limit
-    node_limit = (1800 if rapid else 200) if args.pilot else None
+    limit = suite.pilot_seconds if args.pilot else args.time_limit
+    node_limit = suite.pilot_nodes if args.pilot else None
     common = [
         "--dual",
         "--conflicts",
@@ -447,7 +601,7 @@ def main() -> int:
         "0",
         "--time-limit",
         str(limit),
-        "--print-rapid-learning-bench-stats" if rapid else "--print-conflict-bench-stats",
+        "--print-rapid-learning-bench-stats" if suite.traced else "--print-conflict-bench-stats",
     ]
     if args.pilot:
         common += ["--node-limit", str(node_limit)]
@@ -470,7 +624,9 @@ def main() -> int:
     }
     jobs = [f"{name}-{arm}" for name in names for arm in arms]
     anchors = (
-        read_anchor_results(args.anchor_results, manifest, jobs) if args.anchor_results else {}
+        read_anchor_results(args.anchor_results, manifest, jobs, suite.short_anchors)
+        if args.anchor_results
+        else {}
     )
     args.output.mkdir(parents=True, exist_ok=False)
     write_json(args.output / "manifest.json", manifest)
@@ -478,7 +634,7 @@ def main() -> int:
     with (args.output / "results.jsonl").open("w", encoding="utf-8") as summary:
         for name in names:
             node_flags = (
-                ["--node-limit", "1800"] if args.anchor and name in RAPID_SHORT_ANCHORS else []
+                ["--node-limit", "1800"] if args.anchor and name in suite.short_anchors else []
             )
             for arm, flags in arms.items():
                 job = f"{name}-{arm}"
@@ -489,10 +645,11 @@ def main() -> int:
                     refs[name],
                     limit,
                     correctness_only=args.pilot or args.anchor,
-                    rapid=rapid,
+                    traced=suite.traced,
+                    propagation=args.suite == "propagation",
                 )
                 passed = result["check"] in ("match", "consistent limit")
-                if passed and args.anchor and not anchor_passes(result, name):
+                if passed and args.anchor and not anchor_passes(result, name, suite.short_anchors):
                     result["check"] = (
                         f"pre-lock anchor did not finish as required ({result['status']})"
                     )
@@ -504,7 +661,7 @@ def main() -> int:
                 summary.flush()
                 print(f"{name} {arm}: {result.get('anchor_check', result['check'])}", flush=True)
                 failures += not passed
-                if not passed and rapid and not args.pilot:
+                if not passed and suite.traced and not args.pilot:
                     return 1
     return int(failures != 0)
 

@@ -1,11 +1,19 @@
 import pytest
 from run_instance_gate import Reference
 from run_mip_conflict_bench import (
+    PROP_ARMS,
+    PROP_CORPUS,
+    PROP_PILOT,
+    PROP_PRODUCERS,
+    PROP_SHORT_ANCHORS,
+    RAPID_SHORT_ANCHORS,
     TERMINAL_WORK,
     anchor_passes,
     check_reference,
     compare_anchor,
+    parse_propagation_metrics,
     parse_rapid_metrics,
+    root_propagation,
 )
 
 
@@ -126,7 +134,72 @@ def test_anchor_distinguishes_outcome_mismatches_from_wall_dependent_work() -> N
 
 def test_full_anchor_requires_terminal_match() -> None:
     limited: dict[str, object] = {"check": "consistent limit", "status": "Node limit"}
-    assert not anchor_passes(limited, "flugpl")
-    assert anchor_passes(limited, "pk1")
-    assert not anchor_passes({**limited, "status": "Time limit"}, "pk1")
-    assert anchor_passes({"check": "match", "status": "Optimal"}, "flugpl")
+    assert not anchor_passes(limited, "flugpl", RAPID_SHORT_ANCHORS)
+    assert anchor_passes(limited, "pk1", RAPID_SHORT_ANCHORS)
+    assert not anchor_passes({**limited, "status": "Time limit"}, "pk1", RAPID_SHORT_ANCHORS)
+    assert anchor_passes({"check": "match", "status": "Optimal"}, "flugpl", RAPID_SHORT_ANCHORS)
+
+
+PROPAGATION_LOG = """\
+Root cut propagation: tightenings=29 backed_out=0 row_visits=38 budget_exhaustions=0
+Root cut inference (visits/tightenings): rows=24/34 cliques=0/0 implications=0/0
+Root cutoff feedback: objective=0 reduced_cost=1 rows=8 resolves=1 backed_out=0
+Propagation scheduler root rows calls=38 work=38 endpoints=42 deferrals=9 empty=0 budget=2 \
+deadline=0 contradiction=0
+Propagation scheduler tree reduced_cost calls=211 work=422 endpoints=161 deferrals=0 empty=120 \
+budget=0 deadline=0 contradiction=0
+Tree cut propagation: row_visits=5524 clique_visits=0 implication_visits=0 tightenings=86 \
+resolves=189 backouts=0 budget_exhaustions=91
+Status: Node limit
+"""
+
+
+def test_propagation_lines_parse_by_label_and_split_root_from_tree() -> None:
+    parsed = parse_propagation_metrics(PROPAGATION_LOG)
+    assert parsed["Root cut inference (visits/tightenings)"]["rows"] == "24/34"
+    assert parsed["Propagation scheduler tree reduced_cost"]["endpoints"] == "161"
+    assert "Root inactive cut propagation" not in parsed
+    assert set(root_propagation({"propagation": parsed})) == {
+        "Root cut propagation",
+        "Root cut inference (visits/tightenings)",
+        "Root cutoff feedback",
+        "Propagation scheduler root rows",
+    }
+    with pytest.raises(ValueError, match="repeated propagation line"):
+        parse_propagation_metrics(PROPAGATION_LOG + PROPAGATION_LOG)
+
+
+def test_limited_propagation_anchor_compares_root_counters_only() -> None:
+    parsed = parse_propagation_metrics(PROPAGATION_LOG)
+    anchor: dict[str, object] = {
+        "check": "consistent limit",
+        "root_bound": "7",
+        "sense": "min",
+        "input_continuous_cols": 0,
+        "learning_and_allowance": {},
+        "propagation": parsed,
+    }
+    tree = {**parsed, "Tree cut propagation": {"tightenings": "85"}}
+    assert compare_anchor(anchor, {**anchor, "propagation": tree}, "tree")
+    root = {**parsed, "Root cutoff feedback": {"rows": "7"}}
+    result = {**anchor, "propagation": root}
+    assert not compare_anchor(anchor, result, "cutoff")
+    assert result["anchor_check"] == "anchor counters differ: root propagation counters"
+
+
+def test_propagation_arms_pair_each_producer_with_its_neighbours() -> None:
+    assert len(PROP_ARMS) == 14
+    assert PROP_ARMS["default"] == ()
+    substrate = set(PROP_ARMS["baseline"])
+    for name in ("cutoff", "inference", "inactive", "tree"):
+        added = set(PROP_ARMS[name]) - substrate
+        assert added == set(PROP_PRODUCERS[name])
+        removed = set(PROP_ARMS["scheduled"]) - set(PROP_ARMS[f"no-{name}"])
+        assert removed == set(PROP_PRODUCERS[name])
+    assert set(PROP_ARMS["scheduled"]) - set(PROP_ARMS["combined"]) == {"--propagation-scheduler"}
+    assert set(PROP_ARMS["rows-cap"]) - set(PROP_ARMS["rows"]) == {
+        "--root-cut-propagation-row-budget",
+        "600",
+    }
+    assert set(PROP_SHORT_ANCHORS) <= set(PROP_CORPUS)
+    assert set(PROP_PILOT) <= set(PROP_CORPUS)
