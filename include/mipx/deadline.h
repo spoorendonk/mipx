@@ -1,14 +1,16 @@
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <ctime>
 #include <optional>
 
 namespace mipx {
 
 /// A wall-clock point a solve must stop by; none by default. Checked inside
 /// long loops (the barrier's iterations and factorizations, #275), so it is
-/// one comparison when unset and one steady_clock read when set.
+/// one comparison when unset and one clock read when set (see passed()).
 class Deadline {
 public:
     using Clock = std::chrono::steady_clock;
@@ -50,8 +52,13 @@ public:
 
     /// Whether a time is set; a stop flag alone is not one.
     [[nodiscard]] bool isSet() const { return set_; }
-    /// The time has passed, or the stop flag is raised.
-    [[nodiscard]] bool passed() const { return (set_ && Clock::now() >= at_) || stopped(); }
+    /// The time has passed, or the stop flag is raised. Exact, as a read of
+    /// Clock would be, but on Linux it reads the coarse monotonic clock first
+    /// and the precise one only within coarseMargin() of the deadline: where
+    /// the kernel's clocksource is HPET (a host whose TSC it found unstable),
+    /// each precise read is a syscall of about a microsecond, and the long
+    /// loops call this often (#530).
+    [[nodiscard]] bool passed() const { return (set_ && timePassed()) || stopped(); }
     [[nodiscard]] bool passed(Clock::time_point now) const {
         return (set_ && now >= at_) || stopped();
     }
@@ -68,7 +75,52 @@ public:
         return left > 0.0 ? left : 0.0;
     }
 
+    /// CLOCK_MONOTONIC_COARSE as a Clock time point: the same timeline as
+    /// Clock (CLOCK_MONOTONIC), at most a tick behind it, read without
+    /// touching the clocksource. Clock::now() where there is none.
+    [[nodiscard]] static Clock::time_point coarseNow() {
+#if defined(__linux__) && defined(CLOCK_MONOTONIC_COARSE)
+        timespec ts{};
+        if (clock_gettime(CLOCK_MONOTONIC_COARSE, &ts) == 0) {
+            return Clock::time_point(std::chrono::duration_cast<Clock::duration>(
+                std::chrono::seconds(ts.tv_sec) + std::chrono::nanoseconds(ts.tv_nsec)));
+        }
+#endif
+        return Clock::now();
+    }
+
+    /// How far ahead of coarseNow() a deadline must be for passed() to say
+    /// "not yet" without a precise read: four ticks of the coarse clock, at
+    /// least 10 ms, so a coarse clock that lags by a tick or two is covered.
+    [[nodiscard]] static Clock::duration coarseMargin() {
+        static const Clock::duration margin = [] {
+            Clock::duration tick = std::chrono::milliseconds(10);
+#if defined(__linux__) && defined(CLOCK_MONOTONIC_COARSE)
+            timespec res{};
+            if (clock_getres(CLOCK_MONOTONIC_COARSE, &res) == 0) {
+                tick = std::chrono::duration_cast<Clock::duration>(
+                    std::chrono::seconds(res.tv_sec) + std::chrono::nanoseconds(res.tv_nsec));
+            }
+#endif
+            return std::max<Clock::duration>(4 * tick, std::chrono::milliseconds(10));
+        }();
+        return margin;
+    }
+
 private:
+    [[nodiscard]] bool timePassed() const {
+#if defined(__linux__) && defined(CLOCK_MONOTONIC_COARSE)
+        const Clock::time_point coarse = coarseNow();
+        if (coarse >= at_) {
+            return true;  // the coarse clock never runs ahead of Clock
+        }
+        if (at_ - coarse > coarseMargin()) {
+            return false;
+        }
+#endif
+        return Clock::now() >= at_;
+    }
+
     bool set_ = false;
     Clock::time_point at_{};
     const std::atomic<bool>* stop_ = nullptr;
