@@ -107,6 +107,7 @@ void printUsage(FILE* out) {
                  "[--dual-idiot-crash|--dual-no-idiot-crash] "
                  "[--dual-primal-devex|--dual-no-primal-devex] "
                  "[--dual-box-phase1] "
+                 "[--dual-scaling auto|equilibration|geomean|ruiz|pow2] "
                  "[--dual-bfrt|--dual-no-bfrt] "
                  "[--dual-lu-update-limit N] "
                  "[--dual-lu-ft-drop-tol T] [--dual-dense-row-price] "
@@ -278,6 +279,7 @@ int main(int argc, char* argv[]) {
     bool dual_idiot_crash = false;
     int dual_primal_devex_override = -1;  // -1: keep the solver's default
     bool dual_box_phase1 = false;
+    std::optional<mipx::ScalingStrategy> dual_scaling;  // unset: the solver's default
     int dual_bfrt_override = -1;
     mipx::Int dual_lu_update_limit = std::numeric_limits<mipx::Int>::min();
     mipx::Real dual_lu_ft_drop_tolerance = std::numeric_limits<mipx::Real>::quiet_NaN();
@@ -725,6 +727,25 @@ int main(int argc, char* argv[]) {
             dual_primal_devex_override = 0;
         } else if (arg == "--dual-box-phase1") {
             dual_box_phase1 = true;
+        } else if (arg == "--dual-scaling" && i + 1 < argc) {
+            const std::string mode = argv[++i];
+            if (mode == "auto") {
+                dual_scaling = mipx::ScalingStrategy::Auto;
+            } else if (mode == "equilibration") {
+                dual_scaling = mipx::ScalingStrategy::Equilibration;
+            } else if (mode == "geomean") {
+                dual_scaling = mipx::ScalingStrategy::GeometricMean;
+            } else if (mode == "ruiz") {
+                dual_scaling = mipx::ScalingStrategy::Ruiz;
+            } else if (mode == "pow2") {
+                dual_scaling = mipx::ScalingStrategy::Pow2Equilibration;
+            } else {
+                std::fprintf(stderr,
+                             "Invalid --dual-scaling value: %s "
+                             "(expected auto, equilibration, geomean, ruiz or pow2)\n",
+                             mode.c_str());
+                return 1;
+            }
         } else if (arg == "--dual-bfrt") {
             dual_bfrt_override = 1;
         } else if (arg == "--dual-no-bfrt") {
@@ -1604,6 +1625,9 @@ int main(int argc, char* argv[]) {
                     dopts.enable_primal_devex = dual_primal_devex_override != 0;
                 }
                 dopts.box_phase1 = dual_box_phase1;
+                if (dual_scaling) {
+                    dopts.scaling_strategy = *dual_scaling;
+                }
                 if (dual_bfrt_override >= 0) {
                     if (dual_bfrt_override != 0) {
                         dopts.enable_bfrt = true;

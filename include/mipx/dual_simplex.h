@@ -38,6 +38,16 @@ enum class ScalingStrategy {
     Equilibration,  // Single-pass max-norm equilibration (current default).
     GeometricMean,  // Alternating geometric mean scaling passes.
     Ruiz,           // Iterative Ruiz equilibration (infinity-norm).
+    // HiGHS's simplex scaling (equilibrationScaleMatrix, #540): six alternating
+    // column/row passes of 1/sqrt(min*max), costs joining the column pass when
+    // the smallest nonzero |c| is under 0.1, factors capped at
+    // 2^±scaling_max_pow2 and rounded to powers of two. Skipped when every
+    // |a| is in [0.2, 5], and dropped unless it improves the equilibration.
+    // A model it declines to scale also skips the bad-row rescale after
+    // addRows (#241), which runs only on a scaled model; HiGHS has none.
+    // Factors are powers of two at load only: added rows and columns get
+    // the existing rules' factors.
+    Pow2Equilibration,
 };
 
 struct DualSimplexOptions {
@@ -135,6 +145,9 @@ struct DualSimplexOptions {
     bool enable_scaling = true;
     ScalingStrategy scaling_strategy = ScalingStrategy::Auto;
     Int scaling_max_passes = 10;
+    // Pow2Equilibration's cap: every factor lies in [2^-s, 2^s] (HiGHS's
+    // allowed_matrix_scale_factor, default 20; s is clamped to [0, 30]).
+    Int scaling_max_pow2 = 20;
 
     // Solve time limit for stand-alone LP usage. Negative means disabled.
     double max_solve_seconds = -1.0;
@@ -397,6 +410,12 @@ public:
     void setVerbose(bool v) { verbose_ = v; }
     void setOptions(const DualSimplexOptions& options);
     [[nodiscard]] const DualSimplexOptions& getOptions() const { return options_; }
+    /// The scaling the loaded model carries: A' = R A C with R = diag of the
+    /// row factors and C of the column ones. The factors mean something only
+    /// while isScaled(); otherwise they are not kept in step with row edits.
+    [[nodiscard]] bool isScaled() const { return scaled_; }
+    [[nodiscard]] std::span<const Real> rowScaleFactors() const { return row_scale_; }
+    [[nodiscard]] std::span<const Real> colScaleFactors() const { return col_scale_; }
 
     /// Access work unit counter (includes LU work).
     [[nodiscard]] const WorkUnits& workUnits() const { return work_; }
@@ -623,6 +642,9 @@ private:
     [[nodiscard]] bool computeEquilibrationScaling(const Deadline& deadline);
     [[nodiscard]] bool computeGeometricMeanScaling(const Deadline& deadline);
     [[nodiscard]] bool computeRuizScaling(const Deadline& deadline);
+    // Fills row_scale_/col_scale_ and returns whether to scale (factors left
+    // at 1 when not); nullopt when the deadline passed.
+    [[nodiscard]] std::optional<bool> computePow2EquilibrationScaling(const Deadline& deadline);
     [[nodiscard]] bool applyScaling(const Deadline& deadline = {});
     // The inverse of applyScaling(): the matrix, sides, bounds and objective
     // back in the model's units, with row_scale_/col_scale_ left as they were.

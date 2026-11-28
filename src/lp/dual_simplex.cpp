@@ -321,6 +321,16 @@ bool DualSimplexSolver::computeScaling(const Deadline& deadline) {
         case ScalingStrategy::Ruiz:
             scaled_ = computeRuizScaling(deadline);
             break;
+        case ScalingStrategy::Pow2Equilibration: {
+            // Declining to scale is not a failure here, unlike the others.
+            const auto scale = computePow2EquilibrationScaling(deadline);
+            if (!scale) {
+                scaled_ = false;
+                return false;
+            }
+            scaled_ = *scale;
+            return true;
+        }
         case ScalingStrategy::Auto:
             // Already resolved above; unreachable.
             scaled_ = computeEquilibrationScaling(deadline);
@@ -571,6 +581,198 @@ bool DualSimplexSolver::computeRuizScaling(const Deadline& deadline) {
         if (mn > 1e-30 && mx / mn < 16.0) {
             break;
         }
+    }
+    return true;
+}
+
+// A port of HiGHS 1.16.0's scaleLp() and equilibrationScaleMatrix()
+// (lp_data/HighsLpUtils.cpp) under its default simplex_scale_strategy,
+// equilibration, which may abandon the scaling. HiGHS walks CSC columns; the
+// same passes are taken here over CSR rows, so each column's min/max is
+// gathered before its factor is set, as there. HiGHS's sentinels 1e200 and
+// 1e-200 are kept, so an empty row or column gets 1 as in HiGHS. Explicit
+// zeros, which HiGHS's matrix does not hold, are skipped.
+std::optional<bool> DualSimplexSolver::computePow2EquilibrationScaling(const Deadline& deadline) {
+    constexpr Real kBig = 1e200;
+    constexpr Real kSmall = 1.0 / kBig;
+    constexpr Int kPasses = 6;
+    const auto vals = matrix_.csr_values();
+    const auto cols = matrix_.csr_col_indices();
+    const auto rows = matrix_.csr_row_starts();
+    const auto nr = static_cast<std::size_t>(num_rows_);
+    const auto nc = static_cast<std::size_t>(num_cols_);
+    auto& rs = row_scale_;
+    auto& cs = col_scale_;
+    const auto keep_unscaled = [&]() -> std::optional<bool> {
+        rs.assign(nr, 1.0);
+        cs.assign(nc, 1.0);
+        return false;
+    };
+
+    if (nr == 0 || nc == 0) {
+        return keep_unscaled();
+    }
+    // scaleLp(): no scaling when every |a| is in [0.2, 5].
+    Real orig_min = kBig;
+    Real orig_max = 0.0;
+    for (std::size_t p = 0; p < vals.size(); ++p) {
+        const Real a = std::abs(vals[p]);
+        if (a != 0.0) {
+            orig_min = std::min(orig_min, a);
+            orig_max = std::max(orig_max, a);
+        }
+    }
+    if (deadline.passed()) {
+        return std::nullopt;
+    }
+    if (orig_min >= 0.2 && orig_max <= 5.0) {
+        return keep_unscaled();
+    }
+
+    // Costs join the column pass when the smallest nonzero |c| is under 0.1.
+    Real min_cost = kBig;
+    for (const Real c : obj_) {
+        if (c != 0.0) {
+            min_cost = std::min(min_cost, std::abs(c));
+        }
+    }
+    const bool with_cost = min_cost < 0.1;
+    // HiGHS's range for allowed_matrix_scale_factor.
+    const Real max_scale = std::ldexp(1.0, std::clamp<Int>(options_.scaling_max_pow2, 0, 30));
+    const Real min_scale = 1.0 / max_scale;
+
+    rs.assign(nr, 1.0);
+    cs.assign(nc, 1.0);
+    std::vector<Real> mn(nc);
+    std::vector<Real> mx(nc);
+    for (Int pass = 0; pass < kPasses; ++pass) {
+        if (deadline.passed()) {
+            return std::nullopt;
+        }
+        // Column factors from the row-scaled entries (and the cost).
+        std::ranges::fill(mn, kBig);
+        std::ranges::fill(mx, kSmall);
+        if (with_cost) {
+            for (std::size_t j = 0; j < nc; ++j) {
+                const Real c = std::abs(obj_[j]);
+                if (c != 0.0) {
+                    mn[j] = std::min(mn[j], c);
+                    mx[j] = std::max(mx[j], c);
+                }
+            }
+        }
+        for (std::size_t i = 0; i < nr; ++i) {
+            for (Index p = rows[i]; p < rows[i + 1]; ++p) {
+                const Real a = std::abs(vals[p]);
+                if (a != 0.0) {
+                    const auto j = static_cast<std::size_t>(cols[p]);
+                    const Real v = a * rs[i];
+                    mn[j] = std::min(mn[j], v);
+                    mx[j] = std::max(mx[j], v);
+                }
+            }
+        }
+        for (std::size_t j = 0; j < nc; ++j) {
+            cs[j] = std::clamp(1.0 / std::sqrt(mn[j] * mx[j]), min_scale, max_scale);
+        }
+        // Row factors from the column-scaled entries.
+        for (std::size_t i = 0; i < nr; ++i) {
+            Real lo = kBig;
+            Real hi = kSmall;
+            for (Index p = rows[i]; p < rows[i + 1]; ++p) {
+                const Real a = std::abs(vals[p]);
+                if (a != 0.0) {
+                    const Real v = a * cs[static_cast<std::size_t>(cols[p])];
+                    lo = std::min(lo, v);
+                    hi = std::max(hi, v);
+                }
+            }
+            rs[i] = std::clamp(1.0 / std::sqrt(lo * hi), min_scale, max_scale);
+        }
+    }
+    if (deadline.passed()) {
+        return std::nullopt;
+    }
+    // "Make it numerically better": the nearest power of two.
+    // HiGHS's expression exactly: exp2/log2 round differently near 2^(k-1/2).
+    const auto pow2 = [](Real f) {
+        return std::pow(2.0, std::floor(std::log(f) / std::log(2.0) + 0.5));
+    };
+    for (auto& f : cs) {
+        f = pow2(f);
+    }
+    for (auto& f : rs) {
+        f = pow2(f);
+    }
+
+    // The improvement gate: extreme and mean equilibration of the rows and
+    // columns, and the matrix's value ratio, before and after, costs aside.
+    std::vector<Real> omn(nc, kBig);
+    std::vector<Real> omx(nc, kSmall);
+    std::ranges::fill(mn, kBig);
+    std::ranges::fill(mx, kSmall);
+    Real mat_min = kBig;
+    Real mat_max = 0.0;
+    struct Equilibration {
+        Real min = kBig;
+        Real max = 0.0;
+        Real sum_log = 0.0;
+        void add(Real lo, Real hi) {
+            const Real e = 1.0 / std::sqrt(lo * hi);
+            min = std::min(min, e);
+            max = std::max(max, e);
+            sum_log += std::log(e);
+        }
+    };
+    Equilibration orig_row;
+    Equilibration new_row;
+    for (std::size_t i = 0; i < nr; ++i) {
+        Real olo = kBig;
+        Real ohi = kSmall;
+        Real lo = kBig;
+        Real hi = kSmall;
+        for (Index p = rows[i]; p < rows[i + 1]; ++p) {
+            const Real a = std::abs(vals[p]);
+            if (a == 0.0) {
+                continue;
+            }
+            const auto j = static_cast<std::size_t>(cols[p]);
+            const Real v = a * rs[i] * cs[j];
+            olo = std::min(olo, a);
+            ohi = std::max(ohi, a);
+            lo = std::min(lo, v);
+            hi = std::max(hi, v);
+            omn[j] = std::min(omn[j], a);
+            omx[j] = std::max(omx[j], a);
+            mn[j] = std::min(mn[j], v);
+            mx[j] = std::max(mx[j], v);
+            mat_min = std::min(mat_min, v);
+            mat_max = std::max(mat_max, v);
+        }
+        orig_row.add(olo, ohi);
+        new_row.add(lo, hi);
+    }
+    Equilibration orig_col;
+    Equilibration new_col;
+    for (std::size_t j = 0; j < nc; ++j) {
+        orig_col.add(omn[j], omx[j]);
+        new_col.add(mn[j], mx[j]);
+    }
+    if (deadline.passed()) {
+        return std::nullopt;
+    }
+    const auto off_one = [](Real sum_log, std::size_t n) {
+        const Real g = std::exp(sum_log / static_cast<Real>(n));
+        return std::max(g, 1.0 / g);
+    };
+    const Real mean_improvement =
+        std::sqrt((off_one(orig_col.sum_log, nc) * off_one(orig_row.sum_log, nr)) /
+                  (off_one(new_col.sum_log, nc) * off_one(new_row.sum_log, nr)));
+    const Real extreme_improvement = (orig_col.max / orig_col.min + orig_row.max / orig_row.min) /
+                                     (new_col.max / new_col.min + new_row.max / new_row.min);
+    const Real value_improvement = (orig_max / orig_min) / (mat_max / mat_min);
+    if (extreme_improvement * mean_improvement * value_improvement < 1.0) {
+        return keep_unscaled();
     }
     return true;
 }

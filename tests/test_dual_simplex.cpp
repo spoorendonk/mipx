@@ -16,6 +16,7 @@
 
 using namespace mipx;
 using Catch::Matchers::WithinAbs;
+using Catch::Matchers::WithinRel;
 using Catch::Matchers::WithinULP;
 namespace fs = std::filesystem;
 
@@ -2718,4 +2719,125 @@ TEST_CASE("DualSimplex: dual ray is empty unless the solve was infeasible",
         solver.load(buildTrivialLP());
         CHECK(solver.getDualRay().empty());
     }
+}
+
+namespace {
+
+// Loaded with HiGHS's power-of-two equilibration (#540).
+void loadPow2(DualSimplexSolver& solver, const LpProblem& lp, Int max_pow2 = 20) {
+    solver.setVerbose(false);
+    auto opts = solver.getOptions();
+    opts.scaling_strategy = ScalingStrategy::Pow2Equilibration;
+    opts.scaling_max_pow2 = max_pow2;
+    solver.setOptions(opts);
+    solver.load(lp);
+}
+
+// Every factor an exact power of two within [2^-max_pow2, 2^max_pow2].
+void requirePow2Factors(std::span<const Real> factors, Int max_pow2) {
+    for (const Real f : factors) {
+        int exp = 0;
+        CHECK(std::frexp(f, &exp) == 0.5);
+        CHECK(std::abs(exp - 1) <= max_pow2);
+    }
+}
+
+// min x + 0.01 y + 50 z, entries spread over seven orders of magnitude.
+LpProblem badlyScaledLp() {
+    return buildLp(Sense::Minimize, {1.0, 0.01, 50.0}, {0.0, 0.0, 0.0}, {kInf, kInf, kInf},
+                   {1.0e4, 0.002, -kInf}, {kInf, kInf, 1.0e3},
+                   {{0, 0, 1.0e4},
+                    {0, 1, 2.0},
+                    {1, 1, 0.001},
+                    {1, 2, 3.0},
+                    {2, 0, 1.0},
+                    {2, 1, 1.0},
+                    {2, 2, 1.0}});
+}
+
+}  // namespace
+
+TEST_CASE("DualSimplex: pow2 scaling gives power-of-two factors and the same optimum",
+          "[dual_simplex][scaling]") {
+    const auto lp = badlyScaledLp();
+    DualSimplexSolver solver;
+    loadPow2(solver, lp);
+    REQUIRE(solver.isScaled());
+    requirePow2Factors(solver.rowScaleFactors(), 20);
+    requirePow2Factors(solver.colScaleFactors(), 20);
+    const auto result = solver.solve();
+    REQUIRE(result.status == Status::Optimal);
+
+    DualSimplexSolver plain;
+    plain.setVerbose(false);
+    auto opts = plain.getOptions();
+    opts.enable_scaling = false;
+    plain.setOptions(opts);
+    plain.load(lp);
+    const auto expected = plain.solve();
+    REQUIRE(expected.status == Status::Optimal);
+    CHECK_THAT(result.objective, WithinRel(expected.objective, 1e-9));
+}
+
+TEST_CASE("DualSimplex: pow2 scaling caps its factors", "[dual_simplex][scaling]") {
+    // A 1e6 against a 1e-6 wants factors near 1e±3, far past 2^±2.
+    const auto lp = buildLp(Sense::Minimize, {1.0, 1.0}, {0.0, 0.0}, {kInf, kInf}, {1.0, 1.0},
+                            {kInf, kInf}, {{0, 0, 1.0e6}, {0, 1, 1.0}, {1, 1, 1.0e-6}});
+    DualSimplexSolver solver;
+    loadPow2(solver, lp, 2);
+    REQUIRE(solver.isScaled());
+    requirePow2Factors(solver.rowScaleFactors(), 2);
+    requirePow2Factors(solver.colScaleFactors(), 2);
+    // By hand: every pass clamps x and r0 to 2^-2, y and r1 to 2^2.
+    CHECK(std::ranges::equal(solver.colScaleFactors(), std::array{0.25, 4.0}));
+    CHECK(std::ranges::equal(solver.rowScaleFactors(), std::array{0.25, 4.0}));
+    CHECK(solver.solve().status == Status::Optimal);
+}
+
+TEST_CASE("DualSimplex: pow2 scaling leaves a matrix within [0.2, 5] alone",
+          "[dual_simplex][scaling]") {
+    // Rows of 0.25s and 4s, which the passes would scale to all 1s with an
+    // improvement of about 136: only the band turns it down.
+    DualSimplexSolver solver;
+    loadPow2(solver, buildLp(Sense::Minimize, {1.0, 1.0}, {0.0, 0.0}, {kInf, kInf}, {1.0, 1.0},
+                             {kInf, kInf}, {{0, 0, 0.25}, {0, 1, 0.25}, {1, 0, 4.0}, {1, 1, 4.0}}));
+    CHECK_FALSE(solver.isScaled());
+    CHECK(std::ranges::all_of(solver.colScaleFactors(), [](Real f) { return f == 1.0; }));
+    CHECK(std::ranges::all_of(solver.rowScaleFactors(), [](Real f) { return f == 1.0; }));
+    CHECK(solver.solve().status == Status::Optimal);
+}
+
+TEST_CASE("DualSimplex: pow2 scaling takes costs in when one is under 0.1",
+          "[dual_simplex][scaling]") {
+    // The same matrix; only the smallest cost moves across 0.1.
+    const auto build = [](Real c0) {
+        return buildLp(Sense::Minimize, {c0, 1.0}, {0.0, 0.0}, {kInf, kInf}, {1.0, 1.0},
+                       {kInf, kInf}, {{0, 0, 1.0}, {0, 1, 100.0}, {1, 1, 1.0}});
+    };
+    // Over 0.1 the costs play no part, so 0.5 and 0.2 scale alike.
+    DualSimplexSolver high;
+    DualSimplexSolver lower;
+    DualSimplexSolver with;
+    loadPow2(high, build(0.5));
+    loadPow2(lower, build(0.2));
+    loadPow2(with, build(0.01));
+    REQUIRE(high.isScaled());
+    REQUIRE(lower.isScaled());
+    REQUIRE(with.isScaled());
+    CHECK(std::ranges::equal(high.colScaleFactors(), lower.colScaleFactors()));
+    CHECK(std::ranges::equal(high.rowScaleFactors(), lower.rowScaleFactors()));
+    CHECK_FALSE(std::ranges::equal(high.colScaleFactors(), with.colScaleFactors()));
+}
+
+TEST_CASE("DualSimplex: pow2 scaling drops factors that do not improve the matrix",
+          "[dual_simplex][scaling]") {
+    // Outside the band, and the 0.001 cost joins the passes. The factors they
+    // reach leave [[1, 0.625], [10, 0.0625]], an improvement of about 0.018.
+    DualSimplexSolver solver;
+    loadPow2(solver, buildLp(Sense::Minimize, {0.001, 1.0}, {0.0, 0.0}, {kInf, kInf}, {1.0, 1.0},
+                             {kInf, kInf}, {{0, 0, 1.0}, {0, 1, 10.0}, {1, 0, 10.0}, {1, 1, 1.0}}));
+    CHECK_FALSE(solver.isScaled());
+    CHECK(std::ranges::all_of(solver.colScaleFactors(), [](Real f) { return f == 1.0; }));
+    CHECK(std::ranges::all_of(solver.rowScaleFactors(), [](Real f) { return f == 1.0; }));
+    CHECK(solver.solve().status == Status::Optimal);
 }
