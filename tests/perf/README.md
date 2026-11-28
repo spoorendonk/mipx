@@ -517,7 +517,7 @@ recorded status and objective.
 ```bash
 ./build/mipx-lpseq-replay tests/data/lpseq/grid1 \
     --arm dual-warm --arm dual-cold --arm barrier --arm barrier-hsd --arm pdlp \
-    [--barrier-ne dense|sparse] [--primal-devex] [--primal-bound-perturbation] \
+    [--barrier-ne dense|sparse] [--primal-devex|--no-primal-devex] [--primal-bound-perturbation] \
     [--dual-keep-basis-on-row-removal] [--csv out.csv] [--dual-stats-csv dual.csv] [--refactor-csv refactor.csv]
 ```
 
@@ -581,7 +581,9 @@ to max(1, |recorded|), `--rel-tol` 1e-6, `--pdlp-rel-tol` 1e-4), 1 when one
 does not, 2 on a format error.
 
 `--primal-devex` and `--primal-bound-perturbation` enable the corresponding
-opt-ins for both dual arms. `--dual-keep-basis-on-row-removal` (#519) sets
+opt-ins for both dual arms. Without either `--primal-devex` or
+`--no-primal-devex`, the replay uses the solver's default
+(`DualSimplexOptions::enable_primal_devex`). `--dual-keep-basis-on-row-removal` (#519) sets
 `DualSimplexOptions::keep_basis_on_row_removal`, which matters only to
 `dual-warm`: a `del_rows` op then keeps its basis instead of dropping it
 whenever a removed row's logical is nonbasic or basic at another row's

@@ -1,6 +1,8 @@
+# --no-primal-devex: the pivot and perturbation counts checked below were
+# written against the primal phase's non-Devex pricing.
 execute_process(
     COMMAND "${REPLAY}" "${SEQUENCE}" --arm dual-warm --arm dual-cold --arm barrier
-        --primal-bound-perturbation --dual-stats-csv "${STATS}" --refactor-csv "${REFACTOR}"
+        --no-primal-devex --primal-bound-perturbation --dual-stats-csv "${STATS}" --refactor-csv "${REFACTOR}"
     RESULT_VARIABLE result OUTPUT_VARIABLE replay_output ERROR_VARIABLE replay_error)
 if(NOT result STREQUAL "0")
     message(FATAL_ERROR "grid1 replay failed (${result}): ${replay_error}")

@@ -148,7 +148,7 @@ struct Arm {
 struct Options {
     std::string dir;
     std::vector<ArmKind> arms;
-    bool primal_devex = false;
+    bool primal_devex = DualSimplexOptions{}.enable_primal_devex;
     bool primal_bound_perturbation = false;
     bool keep_basis_on_row_removal = false;  // --dual-keep-basis-on-row-removal (#519)
     // CPU factor for both barrier arms (--barrier-ne); Auto, the solver's
@@ -552,7 +552,8 @@ int run(const Options& opt) {
 void usage() {
     std::cerr
         << "usage: mipx-lpseq-replay DIR [--arm dual-warm|dual-cold|barrier|barrier-hsd|pdlp]... "
-           "[--barrier-ne dense|sparse] [--primal-devex] [--primal-bound-perturbation] "
+           "[--barrier-ne dense|sparse] [--primal-devex|--no-primal-devex] "
+           "[--primal-bound-perturbation] "
            "[--dual-keep-basis-on-row-removal] [--rel-tol T] [--pdlp-rel-tol T] [--csv FILE] "
            "[--dual-stats-csv FILE] "
            "[--refactor-csv FILE] [--edit-csv FILE]\n";
@@ -593,6 +594,8 @@ int main(int argc, char** argv) {
             }
         } else if (a == "--primal-devex") {
             opt.primal_devex = true;
+        } else if (a == "--no-primal-devex") {
+            opt.primal_devex = false;
         } else if (a == "--primal-bound-perturbation") {
             opt.primal_bound_perturbation = true;
         } else if (a == "--dual-keep-basis-on-row-removal") {

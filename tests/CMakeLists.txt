@@ -125,8 +125,12 @@ if(TARGET mipx-lpseq-replay)
     foreach(devex off on)
         set(_args "${PROJECT_SOURCE_DIR}/tests/data/lpseq/grid1"
             --arm dual-warm --arm dual-cold --arm barrier --arm pdlp)
+        # Both arms name the option, so each keeps its meaning whatever the
+        # solver's default is.
         if(devex STREQUAL "on")
             list(APPEND _args --primal-devex)
+        else()
+            list(APPEND _args --no-primal-devex)
         endif()
         add_test(NAME "LP sequence replay: grid1 masters, primal Devex ${devex}"
             COMMAND mipx-lpseq-replay ${_args} --csv "${CMAKE_CURRENT_BINARY_DIR}/lpseq_grid1_${devex}.csv")

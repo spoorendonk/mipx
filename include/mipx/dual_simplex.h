@@ -68,8 +68,8 @@ struct DualSimplexOptions {
     // Pricing controls.
     // Devex pricing for the primal pivots taken once the basis is primal
     // feasible (re-solves after addCols spend their pivots there), in place
-    // of |rc| or the static column-norm score. Off pending a benchmark
-    // (#266, #268).
+    // of |rc| or the static column-norm score. Off by default; #534 has the
+    // cold Netlib and grid1 A/B.
     bool enable_primal_devex = false;
     bool enable_partial_pricing = false;
     bool enable_bfrt = false;
