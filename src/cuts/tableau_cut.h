@@ -186,6 +186,7 @@ struct Candidate {
 /// Basic integer variables with a fractional value, most fractional first.
 /// Ordering by distance from 0.5 puts the rows with the strongest cuts (the
 /// largest f0-driven violation) at the front of the budget.
+/// With MIPX_FP_CONTRACT_OFF, exact ties are ordered by column index.
 std::vector<Candidate> collectCandidates(const DualSimplexSolver& lp, const LpProblem& problem,
                                          std::span<const Real> primals, Real int_tol);
 

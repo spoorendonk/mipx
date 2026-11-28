@@ -348,6 +348,9 @@ All C++ tests compile into a single `mipx-tests` binary (Catch2). You can also r
 ./build/tests/mipx-tests "test name or tag"
 ```
 
+Configure with `-DMIPX_FP_CONTRACT_OFF=ON` before building and running the C++
+suite to include the Gomory tie-break regression (#524).
+
 ### CMake options
 
 | Option | Default | Purpose |
