@@ -358,6 +358,7 @@ All C++ tests compile into a single `mipx-tests` binary (Catch2). You can also r
 | `MIPX_BUILD_PYTHON` | auto-detect | Build nanobind Python extension (ON when Python 3.12 dev is found) |
 | `MIPX_BUILD_CLI` | ON | Build `mipx-solve` CLI |
 | `MIPX_SIMD_ISA` | native | SIMD codegen: `off`, `avx2`, `native` |
+| `MIPX_FP_CONTRACT_OFF` | OFF | Disable FP contraction in the CPU C++ library and CLI on GCC and Clang, including Apple Clang. Use scalar rounding and summation order in the dense LU and dual simplex kernels. Keep benchmark and baseline builds on the default while #527 and #526 are open. |
 | `MIPX_STRICT_WARNINGS` | ON | `-Werror` |
 | `MIPX_USE_CCACHE` | ON | Use `ccache`/`sccache` as compiler launcher when installed |
 | `MIPX_USE_BLAS` | auto-detect (OFF in the wheel) | BLAS-3 for the barrier's sparse NE Cholesky blocks, loaded at run time (#290) |

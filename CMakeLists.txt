@@ -174,6 +174,9 @@ set_property(CACHE MIPX_SIMD_ISA PROPERTY STRINGS off avx2 native)
 option(MIPX_SIMD_REQUIRE_SUPPORTED
        "Fail configure if requested SIMD ISA flags are not supported"
        OFF)
+option(MIPX_FP_CONTRACT_OFF
+       "Disable CPU C++ FP contraction on GCC and Clang and use scalar dense LU and dual AXPY kernels"
+       OFF)
 
 # --- Library ---
 

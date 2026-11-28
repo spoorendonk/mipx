@@ -57,7 +57,7 @@
 #include <utility>
 #include <vector>
 
-#if defined(__AVX2__)
+#if defined(__AVX2__) && !defined(MIPX_FP_CONTRACT_OFF)
 #include <immintrin.h>
 #endif
 
@@ -122,17 +122,13 @@ std::optional<SparseMatrix> copySimplexMatrix(const SparseMatrix& matrix, bool a
                         std::move(indices), std::move(starts));
 }
 
-inline bool canUseSimd(const DualSimplexOptions& options, Index len) {
-    return options.enable_simd_kernels && options.simd_min_length > 0 &&
-           len >= options.simd_min_length;
-}
-
 inline void axpyInPlace(std::span<Real> dst, std::span<const Real> src, Real alpha,
                         const DualSimplexOptions& options) {
     assert(dst.size() == src.size());
     (void)options;
-#if defined(__AVX2__)
-    if (canUseSimd(options, static_cast<Index>(dst.size()))) {
+#if defined(__AVX2__) && !defined(MIPX_FP_CONTRACT_OFF)
+    if (options.enable_simd_kernels && options.simd_min_length > 0 &&
+        static_cast<Index>(dst.size()) >= options.simd_min_length) {
         const __m256d a = _mm256_set1_pd(alpha);
         std::size_t i = 0;
         const std::size_t n = dst.size();

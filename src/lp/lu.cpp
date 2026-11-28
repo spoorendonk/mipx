@@ -12,7 +12,7 @@
 #include <stdexcept>
 #include <vector>
 
-#if defined(__AVX2__)
+#if defined(__AVX2__) && !defined(MIPX_FP_CONTRACT_OFF)
 #include <immintrin.h>
 #endif
 
@@ -22,7 +22,7 @@ namespace {
 
 inline void denseAxpySubtract(std::span<Real> x, const Real* d, Real alpha) {
     const Index n = static_cast<Index>(x.size());
-#if defined(__AVX2__)
+#if defined(__AVX2__) && !defined(MIPX_FP_CONTRACT_OFF)
     const __m256d a = _mm256_set1_pd(alpha);
     Index i = 0;
     for (; i + 4 <= n; i += 4) {
@@ -47,7 +47,8 @@ inline void denseAxpySubtract(std::span<Real> x, const Real* d, Real alpha) {
 
 inline Real denseDot(const Real* a, std::span<const Real> x) {
     const Index n = static_cast<Index>(x.size());
-#if defined(__AVX2__)
+    // The four-lane reduction changes summation order even without FMA.
+#if defined(__AVX2__) && !defined(MIPX_FP_CONTRACT_OFF)
     __m256d acc = _mm256_setzero_pd();
     Index i = 0;
     for (; i + 4 <= n; i += 4) {

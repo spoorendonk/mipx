@@ -80,6 +80,11 @@ endfunction()
 function(mipx_set_compiler_flags target)
     # Use generator expressions so GCC/Clang flags only apply to CXX sources,
     # not CUDA sources compiled by nvcc.
+    if(MIPX_FP_CONTRACT_OFF)
+        set(fp_contract_cxx "$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>")
+        target_compile_options(${target} PRIVATE "$<${fp_contract_cxx}:-ffp-contract=off>")
+        target_compile_definitions(${target} PRIVATE "$<${fp_contract_cxx}:MIPX_FP_CONTRACT_OFF>")
+    endif()
     target_compile_options(${target} PRIVATE
         $<$<COMPILE_LANGUAGE:CXX>:$<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra -Wpedantic>>
     )

@@ -119,7 +119,8 @@ struct DualSimplexOptions {
     Int primal_feasible_refactor_cooldown = 32;
     Real primal_feasible_dual_progress_improve_rel_tol = 1e-3;
 
-    // Runtime SIMD controls for dense vector kernels.
+    // Runtime controls for the hand-written AVX2 AXPY. When
+    // MIPX_FP_CONTRACT_OFF is active, the kernel uses the scalar loop.
     bool enable_simd_kernels = true;
     Int simd_min_length = 64;
 
