@@ -3480,7 +3480,10 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 leaving_row_p = -1;
                 best_leaving_score = 0.0;
 
-                for (Index i = 0; i < num_rows_; ++i) {
+                // Only entries above kPivotTol can pass, and pivot_col_nz holds
+                // every entry above kZeroTol (< kPivotTol), ascending: the same
+                // candidates in the same order as a scan of all rows.
+                for (Index i : pivot_col_nz) {
                     Real f = pivot_col[i] * delta_dir;
                     // x_B[i]_new = x_B[i]_old - f * step
                     if (std::abs(f) < kPivotTol) {
@@ -3562,7 +3565,9 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 const Real limit = std::min(min_step, entering_bound_step);
                 Real repair_step = kInf;
                 Index repair_row = -1;
-                for (Index i = 0; i < num_rows_; ++i) {
+                // Entries below kRepairPivotTol (> kZeroTol) are skipped, so
+                // pivot_col_nz gives what a scan of all rows gives.
+                for (Index i : pivot_col_nz) {
                     const Real f = pivot_col[i] * delta_dir;
                     const Real abs_f = std::abs(f);
                     const bool skipped =
@@ -3647,8 +3652,9 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             const bool primal_step_degenerate =
                 std::abs(step) <= options_.adaptive_refactor_degenerate_pivot_tol;
 
-            // Update primals.
-            for (Index i = 0; i < num_rows_; ++i) {
+            // Update primals. The column is exactly zero off its FTRAN
+            // pattern (ftranSparse's contract), so the pattern is enough.
+            for (Index i : pivot_col_pattern) {
                 primal_[basis_[i]] -= pivot_col[i] * delta_entering;
             }
             primal_[entering_p] += delta_entering;
@@ -3735,10 +3741,13 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             }
 
             // Update reduced costs, and the Devex weights with them:
-            // w_k >= (alpha_rk / alpha_rq)^2 w_q for the nonbasics.
+            // w_k >= (alpha_rk / alpha_rq)^2 w_q for the nonbasics. Only the
+            // row-price support can have alpha_k != 0, and each k is updated
+            // on its own, so walking it gives what a loop over every nonbasic
+            // gives, as in the dual phase (#281).
             Real theta_d_p = reduced_cost_[entering_p] / pivot_elem;
-            for (Index k : nonbasic_) {
-                if (k == entering_p) {
+            for (Index k : pivot_row_alpha.touched()) {
+                if (k == entering_p || nonbasic_pos_[k] < 0) {
                     continue;
                 }
                 const Real a = pivot_row_alpha[k];
