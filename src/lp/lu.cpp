@@ -78,6 +78,21 @@ inline Real denseDot(const Real* a, std::span<const Real> x) {
 #endif
 }
 
+// Returns x unchanged, but as a rounded value the compiler cannot contract
+// into a following add/sub. Emits no instructions. Keeps the update's
+// rounding as it was before #532 (GCC would otherwise fuse it into an FMA,
+// and the changed rounding changes the pivots). Do not remove.
+[[gnu::always_inline]] inline Real noContract(Real x) {
+#if defined(__GNUC__) && defined(__x86_64__)
+    asm("" : "+x"(x));
+#elif defined(__GNUC__) && defined(__aarch64__)
+    asm("" : "+w"(x));
+#elif defined(__GNUC__)
+    asm("" : "+m"(x));  // other targets: a store/reload, still exact
+#endif
+    return x;
+}
+
 }  // namespace
 
 // --------------------------------------------------------------------------
@@ -902,19 +917,22 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
     static thread_local std::vector<Real> tl_work;
     static thread_local std::vector<Index> tl_work_indices;
     static thread_local std::vector<Index> tl_row_entry_for_col;
-    static thread_local std::vector<Index> tl_row_touched_cols;
+    static thread_local std::vector<uint8_t> tl_in_pivot_row;
     static thread_local std::vector<std::pair<Index, Real>> tl_rows_to_update;
     auto& work = tl_work;
     auto& work_indices = tl_work_indices;
+    // Per row update: -1, or the row's entry in that pivot-row column to
+    // remove, or kUpdatedInPlace. Reset to -1 as the update finishes.
     auto& row_entry_for_col = tl_row_entry_for_col;
-    auto& row_touched_cols = tl_row_touched_cols;
+    constexpr Index kUpdatedInPlace = -2;
+    // Per step: 1 for the pivot row's columns (work_indices), else 0.
+    auto& in_pivot_row = tl_in_pivot_row;
     auto& rows_to_update = tl_rows_to_update;
     work.assign(static_cast<std::size_t>(dim_), 0.0);
     work_indices.clear();
     work_indices.reserve(static_cast<std::size_t>(dim_));
     row_entry_for_col.assign(static_cast<std::size_t>(dim_), -1);
-    row_touched_cols.clear();
-    row_touched_cols.reserve(static_cast<std::size_t>(dim_));
+    in_pivot_row.assign(static_cast<std::size_t>(dim_), uint8_t{0});
     rows_to_update.clear();
     rows_to_update.reserve(static_cast<std::size_t>(dim_));
 
@@ -1162,6 +1180,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
             if (c != pivot_col) {
                 work[c] = e_val[static_cast<std::size_t>(eidx)];
                 work_indices.push_back(c);
+                in_pivot_row[static_cast<std::size_t>(c)] = uint8_t{1};
             }
         }
 
@@ -1192,41 +1211,41 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
                 return false;
             }
             const auto [ri, mult] = rows_to_update[r];
-            // Build a temporary col->entry index map for this row, reused across rows.
-            row_touched_cols.clear();
+            // One pass over the row (its list holds only live entries): an
+            // entry in a pivot-row column takes its new value in place, or is
+            // marked for removal. Every other entry is left alone, unread
+            // past its column. Removals and fill-ins then go in pivot-row
+            // order, the order that fixes the count buckets' order and so the
+            // later pivot choices (#532).
             for (Index eidx = row_head[ri]; eidx >= 0;
                  eidx = e_next_row[static_cast<std::size_t>(eidx)]) {
-                if (e_alive[static_cast<std::size_t>(eidx)] == 0 ||
-                    e_col[static_cast<std::size_t>(eidx)] == pivot_col) {
+                const Index c = e_col[static_cast<std::size_t>(eidx)];
+                if (in_pivot_row[static_cast<std::size_t>(c)] == 0) {
                     continue;
                 }
-                Index c = e_col[static_cast<std::size_t>(eidx)];
-                row_entry_for_col[c] = eidx;
-                row_touched_cols.push_back(c);
+                const Real update_val = noContract(mult * work[c]);
+                const Real new_val = e_val[static_cast<std::size_t>(eidx)] - update_val;
+                if (std::abs(new_val) < kZeroTol) {
+                    row_entry_for_col[c] = eidx;  // removed below
+                } else {
+                    e_val[static_cast<std::size_t>(eidx)] = new_val;
+                    updateColMax(c, ri, eidx, std::abs(new_val));
+                    row_entry_for_col[c] = kUpdatedInPlace;
+                }
             }
 
             for (Index c : work_indices) {
-                Real update_val = mult * work[c];
-                Index row_entry = row_entry_for_col[c];
+                const Index row_entry = row_entry_for_col[c];
+                row_entry_for_col[c] = -1;
                 if (row_entry >= 0) {
-                    Real new_val = e_val[static_cast<std::size_t>(row_entry)] - update_val;
-                    if (std::abs(new_val) < kZeroTol) {
-                        // Remove entry.
-                        removeEntry(row_entry);
-                    } else {
-                        e_val[static_cast<std::size_t>(row_entry)] = new_val;
-                        updateColMax(c, ri, row_entry, std::abs(new_val));
-                    }
-                } else {
-                    Real new_val = -update_val;
+                    removeEntry(row_entry);
+                } else if (row_entry == -1) {
+                    const Real update_val = mult * work[c];
+                    const Real new_val = -update_val;
                     if (std::abs(new_val) >= kZeroTol) {
                         addEntry(ri, c, new_val);
                     }
                 }
-            }
-
-            for (Index c : row_touched_cols) {
-                row_entry_for_col[c] = -1;
             }
         }
 
@@ -1339,6 +1358,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         // Clean up work vector.
         for (Index c : work_indices) {
             work[c] = 0.0;
+            in_pivot_row[static_cast<std::size_t>(c)] = uint8_t{0};
         }
     }
 
