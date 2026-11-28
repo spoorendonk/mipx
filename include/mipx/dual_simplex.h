@@ -71,6 +71,13 @@ struct DualSimplexOptions {
     // of |rc| or the static column-norm score. Off by default; #534 has the
     // cold Netlib and grid1 A/B.
     bool enable_primal_devex = false;
+    // Box dual phase 1 (#539): when a cold start's crash basis is dual
+    // infeasible on a column bounded on one side only, or a free one, first
+    // solve the LP with every bound replaced by a box (free [-1000, 1000],
+    // lower-only [0, 1], upper-only [-1, 0], boxed and fixed [0, 0]) and start
+    // the main pass from its basis, so cost shifts cover only the residue.
+    // Off by default; #535 has the A/B.
+    bool box_phase1 = false;
     bool enable_partial_pricing = false;
     bool enable_bfrt = false;
     bool enable_adaptive_bfrt = true;
@@ -626,6 +633,13 @@ private:
     // gets a cold re-solve. `checked` says the verdict returned passed
     // verdictHolds(), so the clean-up need not run it again.
     LpResult solveWithColdFallback(const Deadline& deadline, bool& checked);
+    // A cold solve through the box dual phase 1 (options_.box_phase1): the
+    // box pass, then the main pass warm from its basis.
+    LpResult solveWithBoxPhase1(const Deadline& deadline);
+    // Whether the all-slack basis's reduced costs (the costs) ask for a bound
+    // some column lacks: a lower-only column with c_j < 0, an upper-only one
+    // with c_j > 0, or a free one with c_j != 0.
+    bool allSlackBasisNeedsBoxPhase1() const;
     // An Optimal or Infeasible the model's units refute gets a re-solve of the
     // unscaled model from its basis (#307, #306, #305).
     LpResult cleanUpUnscaled(LpResult res, const Deadline& deadline, bool checked);
@@ -706,6 +720,10 @@ private:
     Status status_ = Status::Error;
     bool optimal_basis_current_ = false;
     bool optimal_basis_from_unscaled_cleanup_ = false;
+    // Set for the main pass after the box phase 1: it starts warm from the box
+    // pass's basis but is still the cold solve, so it perturbs the costs as a
+    // cold start does.
+    bool box_phase1_main_pass_ = false;
     Int iterations_ = 0;
     Int iter_limit_ = 1000000;
     bool loaded_ = false;

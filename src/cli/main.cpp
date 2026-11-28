@@ -106,6 +106,7 @@ void printUsage(FILE* out) {
                  "[--exact-rational-scale S] "
                  "[--dual-idiot-crash|--dual-no-idiot-crash] "
                  "[--dual-primal-devex|--dual-no-primal-devex] "
+                 "[--dual-box-phase1] "
                  "[--dual-bfrt|--dual-no-bfrt] "
                  "[--dual-lu-update-limit N] "
                  "[--dual-lu-ft-drop-tol T] [--dual-dense-row-price] "
@@ -276,6 +277,7 @@ int main(int argc, char* argv[]) {
     double exact_rational_scale = 1.0e6;
     bool dual_idiot_crash = false;
     int dual_primal_devex_override = -1;  // -1: keep the solver's default
+    bool dual_box_phase1 = false;
     int dual_bfrt_override = -1;
     mipx::Int dual_lu_update_limit = std::numeric_limits<mipx::Int>::min();
     mipx::Real dual_lu_ft_drop_tolerance = std::numeric_limits<mipx::Real>::quiet_NaN();
@@ -721,6 +723,8 @@ int main(int argc, char* argv[]) {
             dual_primal_devex_override = 1;
         } else if (arg == "--dual-no-primal-devex") {
             dual_primal_devex_override = 0;
+        } else if (arg == "--dual-box-phase1") {
+            dual_box_phase1 = true;
         } else if (arg == "--dual-bfrt") {
             dual_bfrt_override = 1;
         } else if (arg == "--dual-no-bfrt") {
@@ -1599,6 +1603,7 @@ int main(int argc, char* argv[]) {
                 if (dual_primal_devex_override >= 0) {
                     dopts.enable_primal_devex = dual_primal_devex_override != 0;
                 }
+                dopts.box_phase1 = dual_box_phase1;
                 if (dual_bfrt_override >= 0) {
                     if (dual_bfrt_override != 0) {
                         dopts.enable_bfrt = true;

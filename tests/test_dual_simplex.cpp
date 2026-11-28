@@ -1378,6 +1378,115 @@ TEST_CASE("DualSimplex: degeneracy stats count the phase-1 cost shifts",
     CHECK(stats.dual_pivots + stats.primal_pivots + stats.retry_iterations == result.iterations);
 }
 
+TEST_CASE("DualSimplex: the box phase 1 reaches the optimum without cost shifts",
+          "[dual_simplex][degeneracy]") {
+    // The LP above: on the slack basis both lower-only columns are dual
+    // infeasible. The box pass (x, y in [0, 1], the row in [-1, 0]) ends on a
+    // basis whose reduced costs ask only for bounds the true LP has, so the
+    // main pass shifts nothing and takes no primal pivot (#539).
+    LpProblem lp;
+    lp.name = "one_pack_box";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = 2;
+    lp.obj = {-1.0, -2.0};
+    lp.col_lower = {0.0, 0.0};
+    lp.col_upper = {kInf, kInf};
+    lp.col_type = {VarType::Continuous, VarType::Continuous};
+    lp.num_rows = 1;
+    lp.row_lower = {-kInf};
+    lp.row_upper = {1.0};
+    lp.matrix = SparseMatrix(1, 2, {1.0, 1.0}, {0, 1}, {0, 2});
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    auto opts = solver.getOptions();
+    opts.box_phase1 = true;
+    solver.setOptions(opts);
+    solver.load(lp);
+    const auto result = solver.solve();
+    REQUIRE(result.status == Status::Optimal);
+    CHECK_THAT(result.objective, WithinAbs(-2.0, 1e-9));
+    const auto primal = solver.getPrimalValues();
+    CHECK_THAT(primal[0], WithinAbs(0.0, 1e-9));
+    CHECK_THAT(primal[1], WithinAbs(1.0, 1e-9));
+    const auto& stats = solver.getDegeneracyStats();
+    CHECK(stats.cost_shifted_columns == 0);
+    CHECK(stats.primal_pivots == 0);
+    CHECK(result.iterations > 0);  // the box pass's pivots
+    CHECK(stats.dual_pivots + stats.primal_pivots + stats.retry_iterations == result.iterations);
+}
+
+TEST_CASE("DualSimplex: the box phase 1 maps free, upper-only, boxed and equality bounds",
+          "[dual_simplex][degeneracy]") {
+    // min x - y + 2z, x + y + z = 4, x - y >= -2, y + z <= 6, x free, y <= 5,
+    // 0 <= z <= 3. The free x with c = 1 makes the slack basis dual
+    // infeasible, so the box pass runs. Optimum -2 at (1, 3, 0).
+    LpProblem lp;
+    lp.name = "box_mix";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = 3;
+    lp.obj = {1.0, -1.0, 2.0};
+    lp.col_lower = {-kInf, -kInf, 0.0};
+    lp.col_upper = {kInf, 5.0, 3.0};
+    lp.col_type = {VarType::Continuous, VarType::Continuous, VarType::Continuous};
+    lp.num_rows = 3;
+    lp.row_lower = {4.0, -2.0, -kInf};
+    lp.row_upper = {4.0, kInf, 6.0};
+    // CSR rows: [1 1 1], [1 -1 0], [0 1 1].
+    lp.matrix = SparseMatrix(3, 3, {1.0, 1.0, 1.0, 1.0, -1.0, 1.0, 1.0}, {0, 1, 2, 0, 1, 1, 2},
+                             {0, 3, 5, 7});
+    for (const bool box : {false, true}) {
+        CAPTURE(box);
+        DualSimplexSolver solver;
+        solver.setVerbose(false);
+        auto opts = solver.getOptions();
+        opts.box_phase1 = box;
+        solver.setOptions(opts);
+        solver.load(lp);
+        const auto result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        CHECK_THAT(result.objective, WithinAbs(-2.0, 1e-9));
+        const auto primal = solver.getPrimalValues();
+        CHECK_THAT(primal[0], WithinAbs(1.0, 1e-9));
+        CHECK_THAT(primal[1], WithinAbs(3.0, 1e-9));
+        CHECK_THAT(primal[2], WithinAbs(0.0, 1e-9));
+        const auto& stats = solver.getDegeneracyStats();
+        CHECK(stats.dual_pivots + stats.primal_pivots + stats.retry_iterations ==
+              result.iterations);
+    }
+}
+
+TEST_CASE("DualSimplex: the box phase 1 is skipped on a dual feasible slack basis",
+          "[dual_simplex][degeneracy]") {
+    // min x + 2y over x + y >= 1, x + 2y >= 1.5, x, y >= 0: the slack basis is
+    // dual feasible, so the option changes nothing.
+    LpProblem lp;
+    lp.name = "cover_box";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = 2;
+    lp.obj = {1.0, 2.0};
+    lp.col_lower = {0.0, 0.0};
+    lp.col_upper = {kInf, kInf};
+    lp.col_type = {VarType::Continuous, VarType::Continuous};
+    lp.num_rows = 2;
+    lp.row_lower = {1.0, 1.5};
+    lp.row_upper = {kInf, kInf};
+    lp.matrix = SparseMatrix(2, 2, {1.0, 1.0, 1.0, 2.0}, {0, 1, 0, 1}, {0, 2, 4});
+    Int iterations[2] = {0, 0};
+    for (const bool box : {false, true}) {
+        DualSimplexSolver solver;
+        solver.setVerbose(false);
+        auto opts = solver.getOptions();
+        opts.box_phase1 = box;
+        solver.setOptions(opts);
+        solver.load(lp);
+        const auto result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        CHECK_THAT(result.objective, WithinAbs(1.5, 1e-9));
+        iterations[box ? 1 : 0] = result.iterations;
+    }
+    CHECK(iterations[0] == iterations[1]);
+}
+
 // The stall-triggered cost perturbation (#427) on a warm start. A covering
 // LP, min c'x over sum_{j in S_i} x_j >= 1, 0 <= x <= 1, with a zero cost on
 // every fourth column: solved first with the rows slack (row lower 0), then

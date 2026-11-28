@@ -920,8 +920,143 @@ LpResult DualSimplexSolver::solve() {
     return res;
 }
 
+bool DualSimplexSolver::allSlackBasisNeedsBoxPhase1() const {
+    // With every slack basic, y = 0 and each structural's reduced cost is its
+    // cost; setupInitialBasis puts a boxed column on the bound its sign asks
+    // for, so only a column missing that bound is dual infeasible.
+    for (Index j = 0; j < num_cols_; ++j) {
+        const bool has_lower = col_lower_[j] != -kInf;
+        const bool has_upper = col_upper_[j] != kInf;
+        const Real cj = obj_[j];
+        if ((has_lower && !has_upper && cj < -kDualTol) ||
+            (!has_lower && has_upper && cj > kDualTol) ||
+            (!has_lower && !has_upper && std::abs(cj) > kDualTol)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The box dual phase 1 (Fourer's subproblem form; Koberstein, PhD thesis,
+// Paderborn 2005, ch. 4; Huangfu and Hall, Math. Prog. Comp. 2018). Every
+// bound is replaced by a box, which zeroes the right-hand side: the auxiliary
+// LP min c'x, [A | -I][x; s] = 0, all of x and s boxed. Every variable is
+// boxed, so the crash basis is dual feasible once each nonbasic sits on the
+// bound its reduced cost asks for, and the dual solves it without cost shifts.
+// Its optimal basis is dual feasible for the true bounds wherever the bound a
+// reduced cost asks for exists; the main pass, warm from it, shifts only the
+// columns where it does not.
+LpResult DualSimplexSolver::solveWithBoxPhase1(const Deadline& deadline) {
+    // The crash passes, off by default, can move the start off the all-slack
+    // basis the check prices; with either on, the box pass always runs.
+    const bool crash_moves_start =
+        (options_.enable_structural_crash && options_.structural_crash_max_swaps > 0) ||
+        (options_.enable_idiot_crash && options_.idiot_crash_passes > 0);
+    if (!crash_moves_start && !allSlackBasisNeedsBoxPhase1()) {
+        return solveFromCurrentBasis(deadline);
+    }
+
+    const auto boxBounds = [](Real& lo, Real& up) {
+        const bool has_lower = lo != -kInf;
+        const bool has_upper = up != kInf;
+        if (has_lower && has_upper) {
+            lo = 0.0;
+            up = 0.0;
+        } else if (has_lower) {
+            lo = 0.0;
+            up = 1.0;
+        } else if (has_upper) {
+            lo = -1.0;
+            up = 0.0;
+        } else {
+            lo = -1000.0;
+            up = 1000.0;
+        }
+    };
+    // Restores the true bounds and options on every exit, a throw included.
+    struct Restore {
+        DualSimplexSolver& s;
+        std::vector<Real> col_lower, col_upper, row_lower, row_upper;
+        bool enable_bfrt;
+        bool active = true;
+        void operator()() {
+            if (!active) {
+                return;
+            }
+            active = false;
+            s.col_lower_ = std::move(col_lower);
+            s.col_upper_ = std::move(col_upper);
+            s.row_lower_ = std::move(row_lower);
+            s.row_upper_ = std::move(row_upper);
+            s.options_.enable_bfrt = enable_bfrt;
+        }
+        ~Restore() { (*this)(); }
+    } restore{*this, col_lower_, col_upper_, row_lower_, row_upper_, options_.enable_bfrt};
+    for (Index j = 0; j < num_cols_; ++j) {
+        boxBounds(col_lower_[j], col_upper_[j]);
+    }
+    for (Index i = 0; i < num_rows_; ++i) {
+        boxBounds(row_lower_[i], row_upper_[i]);
+    }
+    // Every variable is boxed, so every ratio test may flip bounds.
+    options_.enable_bfrt = true;
+
+    const Int iter_limit = iter_limit_;
+    const LpResult box = solveFromCurrentBasis(deadline);
+    restore();
+
+    // An Error or a stop before the factors leaves no basis; the main pass
+    // then starts cold, as it would without the box pass.
+    if (has_basis_) {
+        // Reduced costs of the true costs, which the box pass's end may not
+        // have priced when it stopped on a limit.
+        computeDuals();
+        for (Index k : nonbasic_) {
+            const Real lo = varLower(k);
+            const Real up = varUpper(k);
+            const bool has_lower = lo != -kInf;
+            const bool has_upper = up != kInf;
+            BasisStatus st = BasisStatus::Free;
+            if (has_lower && has_upper) {
+                if (std::abs(up - lo) < kZeroTol) {
+                    st = BasisStatus::Fixed;
+                } else {
+                    st = reduced_cost_[k] >= 0.0 ? BasisStatus::AtLower : BasisStatus::AtUpper;
+                }
+            } else if (has_lower) {
+                st = BasisStatus::AtLower;
+            } else if (has_upper) {
+                st = BasisStatus::AtUpper;
+            }
+            var_status_[k] = st;
+            primal_[k] = st == BasisStatus::AtUpper ? up : (st == BasisStatus::Free ? 0.0 : lo);
+        }
+        computePrimals();
+    }
+
+    iter_limit_ = std::max<Int>(0, iter_limit - box.iterations);
+    box_phase1_main_pass_ = has_basis_;
+    LpResult res;
+    try {
+        res = solveFromCurrentBasis(deadline);
+    } catch (...) {
+        box_phase1_main_pass_ = false;
+        iter_limit_ = iter_limit;
+        throw;
+    }
+    box_phase1_main_pass_ = false;
+    iter_limit_ = iter_limit;
+    res.iterations += box.iterations;
+    res.work_units += box.work_units;
+    iterations_ = res.iterations;
+    return res;
+}
+
 LpResult DualSimplexSolver::solveWithColdFallback(const Deadline& deadline, bool& checked) {
     const bool warm = has_basis_;
+    if (!warm && options_.box_phase1) {
+        return solveWithBoxPhase1(deadline);
+    }
     LpResult res = solveFromCurrentBasis(deadline);
     // A warm basis can carry the solve into a corner its tolerances cannot
     // see out of: ill-conditioned pivots after addRows left optima that miss
@@ -2094,7 +2229,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         }
         return (1.0 + u) * (abs_c + 1.0) * base;
     };
-    if (cold_start && options_.enable_cost_perturbation &&
+    if ((cold_start || box_phase1_main_pass_) && options_.enable_cost_perturbation &&
         options_.cost_perturbation_multiplier > 0.0) {
         const Real base = costPerturbationBase();
         if (base > 0.0) {
