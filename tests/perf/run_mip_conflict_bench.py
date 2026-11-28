@@ -103,6 +103,7 @@ PROP_SHORT_ANCHORS = (
     "ran13x13",
     "ran12x21",
 )
+SHORT_ANCHOR_NODES = 1800
 PROP_SUBSTRATE = (
     "--clique-table",
     "--systematic-probing",
@@ -133,6 +134,8 @@ def combined_producers(*, without: str | None = None, scheduled: bool = False) -
 PROP_ARMS = {
     "default": (),
     "baseline": PROP_SUBSTRATE,
+    # The scheduler's own cost, with no producer for it to schedule.
+    "scheduler": (*PROP_SUBSTRATE, "--propagation-scheduler"),
     "rows": (*PROP_SUBSTRATE, "--root-cut-propagation"),
     "rows-cap": (*PROP_SUBSTRATE, *PROP_PRODUCERS["rows"]),
     **{
@@ -226,6 +229,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--instances", nargs="+", choices=ALL_INSTANCES, help="Select a corpus subset."
     )
+    parser.add_argument(
+        "--arms", nargs="+", help="Run only these arms of the suite, e.g. to split a hold."
+    )
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--pilot", action="store_true", help="Short, node-capped correctness smoke.")
     mode.add_argument("--time-limit", type=int, help="Hub-scheduled solver limit per job, seconds.")
@@ -245,6 +251,8 @@ def parse_args() -> argparse.Namespace:
     allowed = {*SUITES[args.suite].corpus, *CORPUS}
     if args.instances and (extra := sorted(set(args.instances) - allowed)):
         parser.error(f"not in the {args.suite} corpus: {', '.join(extra)}")
+    if args.arms and (extra := sorted(set(args.arms) - set(SUITES[args.suite].arms))):
+        parser.error(f"not an arm of the {args.suite} suite: {', '.join(extra)}")
     return args
 
 
@@ -600,6 +608,8 @@ def main() -> int:
     inputs = find_instances(miplib_dir)
     suite = SUITES[args.suite]
     arms = suite.arms
+    # Suite order, whatever order --arms names them in.
+    selected = tuple(arm for arm in arms if not args.arms or arm in args.arms)
     names = tuple(dict.fromkeys(args.instances or (suite.pilot if args.pilot else suite.corpus)))
     for name in names:
         if name not in inputs or name not in refs:
@@ -609,6 +619,9 @@ def main() -> int:
             raise SystemExit(f"Nonfinite MIPLIB reference for {name}")
     limit = suite.pilot_seconds if args.pilot else args.time_limit
     node_limit = suite.pilot_nodes if args.pilot else None
+    # Anchors cap their short-anchor instances, and a timed hold checked
+    # against them runs to the same cap, so every row has an anchor to match.
+    capped = bool(args.anchor or args.anchor_results)
     common = [
         "--dual",
         "--conflicts",
@@ -630,9 +643,12 @@ def main() -> int:
         "pilot": args.pilot,
         "anchor": args.anchor,
         "suite": args.suite,
+        # The whole suite's arms, so that a split hold still matches its anchor.
         "arms": {name: list(flags) for name, flags in arms.items()},
+        "selected_arms": selected,
         "instances": names,
         "node_limit": node_limit,
+        "short_anchor_node_limit": SHORT_ANCHOR_NODES if capped else None,
         "build_id": args.build_id,
         "host": platform.uname()._asdict(),
         "python": platform.python_version(),
@@ -643,7 +659,7 @@ def main() -> int:
         "reference_sha256": sha256(solu),
         "instance_sha256": {name: sha256(inputs[name]) for name in names},
     }
-    jobs = [f"{name}-{arm}" for name in names for arm in arms]
+    jobs = [f"{name}-{arm}" for name in names for arm in selected]
     anchors = (
         read_anchor_results(args.anchor_results, manifest, jobs, suite.short_anchors)
         if args.anchor_results
@@ -655,9 +671,12 @@ def main() -> int:
     with (args.output / "results.jsonl").open("w", encoding="utf-8") as summary:
         for name in names:
             node_flags = (
-                ["--node-limit", "1800"] if args.anchor and name in suite.short_anchors else []
+                ["--node-limit", str(SHORT_ANCHOR_NODES)]
+                if capped and name in suite.short_anchors
+                else []
             )
-            for arm, flags in arms.items():
+            for arm in selected:
+                flags = arms[arm]
                 job = f"{name}-{arm}"
                 command = [str(binary), str(inputs[name]), *common, *node_flags, *flags]
                 result = run_job(

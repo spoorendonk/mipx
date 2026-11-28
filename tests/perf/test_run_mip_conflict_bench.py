@@ -21,6 +21,7 @@ from run_mip_conflict_bench import (
     anchor_passes,
     check_reference,
     compare_anchor,
+    parse_args,
     parse_propagation_metrics,
     parse_rapid_metrics,
     root_propagation,
@@ -236,10 +237,22 @@ def test_suite_table_keeps_the_conflict_and_rapid_settings() -> None:
     assert SUITES["propagation"].traced
 
 
+def test_arms_must_belong_to_the_suite(monkeypatch: pytest.MonkeyPatch) -> None:
+    common = ["prog", "--binary", "b", "--build-id", "x", "--miplib-dir", "d", "--output", "o"]
+    common += ["--suite", "propagation", "--time-limit", "30"]
+    monkeypatch.setattr("sys.argv", [*common, "--arms", "scheduler", "default"])
+    assert parse_args().arms == ["scheduler", "default"]
+    monkeypatch.setattr("sys.argv", [*common, "--arms", "restarts"])
+    with pytest.raises(SystemExit):
+        parse_args()
+
+
 def test_propagation_arms_pair_each_producer_with_its_neighbours() -> None:
-    assert len(PROP_ARMS) == 14
+    assert len(PROP_ARMS) == 15
     assert PROP_ARMS["default"] == ()
     substrate = set(PROP_ARMS["baseline"])
+    assert set(PROP_ARMS["scheduler"]) - substrate == {"--propagation-scheduler"}
+    assert len(PROP_ARMS["scheduler"]) == len(substrate) + 1
     for name in ("cutoff", "inference", "inactive", "tree"):
         added = set(PROP_ARMS[name]) - substrate
         assert added == set(PROP_PRODUCERS[name])
