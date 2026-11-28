@@ -357,14 +357,15 @@ public:
     Status check(const LpProblem& problem, std::span<const Real> x, std::span<const Real> y,
                  Real primal_tol, std::vector<Real>& ray) {
         Status found = Status::Error;
-        if (tryCandidates(y, prev_y_, ray, [&](std::span<const Real> c) {
+        if (tryCandidates(y, prev_y_, ray, /*trim_difference=*/true, [&](std::span<const Real> c) {
                 return checkInfeasibilityCertificate(c, problem);
             })) {
             found = Status::Infeasible;
-        } else if (tryCandidates(x, prev_x_, ray, [&](std::span<const Real> c) {
-                       return checkUnboundednessCertificate(c, problem) &&
-                              boundedPointHolds(x, c, problem, primal_tol);
-                   })) {
+        } else if (tryCandidates(x, prev_x_, ray, /*trim_difference=*/false,
+                                 [&](std::span<const Real> c) {
+                                     return checkUnboundednessCertificate(c, problem) &&
+                                            boundedPointHolds(x, c, problem, primal_tol);
+                                 })) {
             found = Status::Unbounded;
         }
         prev_x_.assign(x.begin(), x.end());
@@ -375,7 +376,7 @@ public:
 private:
     template <typename Check>
     static bool tryCandidates(std::span<const Real> cur, const std::vector<Real>& prev,
-                              std::vector<Real>& ray, Check check) {
+                              std::vector<Real>& ray, bool trim_difference, Check check) {
         if (check(cur)) {
             ray.assign(cur.begin(), cur.end());
             return true;
@@ -385,11 +386,34 @@ private:
         std::vector<Real> diff(cur.size());
         for (size_t k = 0; k < cur.size(); ++k)
             diff[k] = cur[k] - prev[k];
-        if (check(diff)) {
+        if (check(diff) || (trim_difference && dropDifferenceNoise(diff) && check(diff))) {
             ray = std::move(diff);
             return true;
         }
         return false;
+    }
+
+    // A bounded dual component can fluctuate by round-off even as the other
+    // components diverge. The resulting tiny difference can be the only term
+    // of A^T y in a column with an infinite bound, so it fails even the
+    // relative cancellation check (#526). Try omitting tiny entries from the
+    // difference, then validate the whole new candidate in the original LP.
+    static bool dropDifferenceNoise(std::span<Real> diff) {
+        Real max_abs = 0.0;
+        for (const Real value : diff) {
+            if (!std::isfinite(value))
+                return false;
+            max_abs = std::max(max_abs, std::abs(value));
+        }
+        const Real tol = kRayZeroTol * max_abs;
+        bool dropped = false;
+        for (Real& value : diff) {
+            if (value != 0.0 && std::abs(value) <= tol) {
+                value = 0.0;
+                dropped = true;
+            }
+        }
+        return dropped;
     }
 
     std::vector<Real> prev_x_;

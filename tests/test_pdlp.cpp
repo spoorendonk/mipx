@@ -2133,12 +2133,6 @@ TEST_CASE("PdlpSolver: an infeasible LP with an improving ray is infeasible, not
             solver.load(lp);
             const Status st = solver.solve().status;
             INFO(c.name << ", cost " << cost << ", status " << static_cast<int>(st));
-#if defined(MIPX_FP_CONTRACT_OFF)
-            if (&c == &cases[0] && cost == 1e3 && st == Status::IterLimit) {
-                WARN("#526: the apart case at cost 1000 reached IterLimit instead of Infeasible");
-                continue;
-            }
-#endif
             CHECK(st == Status::Infeasible);
         }
     }
