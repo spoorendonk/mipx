@@ -834,7 +834,8 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
             return;
         }
         if (col_max_entry[cs] == eidx) {
-            if (absval < col_max_abs[cs]) {
+            // Written so that a NaN also marks it stale: the walk skips NaN.
+            if (!(absval >= col_max_abs[cs])) {
                 col_max_entry[cs] = kColMaxStale;  // another entry may now be largest
             } else {
                 col_max_abs[cs] = absval;
