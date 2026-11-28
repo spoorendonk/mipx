@@ -74,6 +74,33 @@ TEST_CASE("CutPool: reject low efficacy", "[cuts]") {
     CHECK(pool.size() == 0);
 }
 
+TEST_CASE("Root cut selection excludes local cuts", "[cuts]") {
+    CutPool pool;
+
+    Cut local;
+    local.indices = {0};
+    local.values = {1.0};
+    local.upper = 1.0;
+    local.family = CutFamily::Gomory;
+    local.local = true;
+    local.efficacy = 3.0;
+    REQUIRE(pool.addCut(local));
+
+    Cut global = local;
+    global.indices = {1};
+    global.local = false;
+    global.efficacy = 2.0;
+    REQUIRE(pool.addCut(global));
+
+    CutRoundPolicy policy;
+    policy.max_cuts_per_round = 2;
+    policy.family_enabled[static_cast<std::size_t>(CutFamily::Gomory)] = true;
+
+    const std::vector<Real> primals{4.0, 3.0};
+    CHECK(selectRootCuts(pool, policy, primals, false) == std::vector<Index>{1});
+    CHECK(selectRootCuts(pool, policy, primals, true) == std::vector<Index>{1});
+}
+
 TEST_CASE("Root cut recheck fills family quotas with violated uninstalled cuts", "[cuts]") {
     CutPool pool;
     const auto add = [&](Index column, CutFamily family, Real insertion_efficacy) {

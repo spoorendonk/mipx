@@ -136,6 +136,10 @@ Run `./build/mipx-solve --help` for the full list. The probing, clique-table,
 plunging and primal-Devex switches are off by default until benchmarks decide otherwise;
 leaving a flag out keeps the solver's own default.
 
+Root cut rounds select only cuts that are valid throughout the search tree
+independently of the incumbent cutoff. Serial search reuses those rows in
+descendant LPs (#525).
+
 Barrier dualization can shrink the normal equations on LPs with many more
 rows than columns. Returned solutions and objectives use the input model's
 coordinates. The C++ option is `BarrierOptions::dualize`.
