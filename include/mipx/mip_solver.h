@@ -119,6 +119,17 @@ struct MipLpStats {
     Sos2PropagationStats tree_sos2_propagation;
 };
 
+struct SerialBranchEvent {
+    Int depth = 0;
+    std::optional<Index> original_column;
+    BranchDecisionReason reason = BranchDecisionReason::Fallback;
+    /// Original column immediately before the override that chose the winner.
+    std::optional<Index> pre_arbitration_column;
+    /// Scores from the winning rule, when representable on a common scale.
+    std::optional<Real> winning_score;
+    std::optional<Real> competing_score;
+};
+
 struct MipCutStats {
     Int root_rounds = 0;
     Int root_cuts_added = 0;
@@ -788,6 +799,16 @@ public:
     void setIncumbentObserver(IncumbentObserver observer) {
         incumbent_observer_ = std::move(observer);
     }
+    /// Observe committed branches in a one-thread solve. Delivery and omission
+    /// counters reset at each solve. A zero cap counts events without delivery.
+    using SerialBranchObserver = std::function<void(const SerialBranchEvent&)>;
+    void setSerialBranchObserver(SerialBranchObserver observer, std::uint64_t max_events) {
+        serial_branch_observer_ = std::move(observer);
+        serial_branch_max_events_ = max_events;
+    }
+    [[nodiscard]] std::uint64_t getSerialBranchEventsOmitted() const {
+        return serial_branch_events_omitted_;
+    }
     /// Tighten separated cuts' coefficients against the global bounds before
     /// they are scored and pooled (SeparatorManager::setStrengthenCuts).
     /// "Global" includes root reduced-cost fixings, which hold relative to the
@@ -1106,8 +1127,11 @@ private:
     bool isConflictTriggered(const NodeScratch& node_scratch);
     Index selectConflictAwareBranchVariable(std::span<const Real> primals,
                                             std::span<const Real> current_lower,
-                                            std::span<const Real> current_upper,
-                                            Index default_var) const;
+                                            std::span<const Real> current_upper, Index default_var,
+                                            BranchSelectionTrace* trace = nullptr) const;
+    [[nodiscard]] bool wantSerialBranchScores() const;
+    void emitSerialBranch(Int depth, Index column, const BranchSelectionTrace& trace,
+                          std::span<const Index> original_columns);
     HeuristicRuntimeConfig makeHeuristicRuntimeConfig() const;
 
     /// Build the root conflict graph and clique table from problem_.
@@ -1354,6 +1378,11 @@ private:
     bool objective_integrality_enabled_ = false;
     ObjectiveLattice objective_lattice_;
     IncumbentObserver incumbent_observer_;
+    SerialBranchObserver serial_branch_observer_;
+    std::uint64_t serial_branch_max_events_ = 0;
+    std::uint64_t serial_branch_events_delivered_ = 0;
+    std::uint64_t serial_branch_events_omitted_ = 0;
+    Index loaded_input_columns_ = 0;
     ObjectivePropagator objective_propagator_;
     ObjectiveCutoffBounds objective_cutoff_bounds_;
     // Node workers bump these concurrently.

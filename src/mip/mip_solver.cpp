@@ -1561,6 +1561,7 @@ void MipSolver::load(const LpProblem& problem) {
     } else {
         problem_ = problem;
     }
+    loaded_input_columns_ = problem.num_cols;
     // Every path below (presolve, the search when presolve is off or finds
     // nothing, heuristics reading the bounds) assumes integer columns have
     // integer bounds.
@@ -2352,7 +2353,8 @@ bool MipSolver::propagateBoundConflicts(DualSimplexSolver& lp, Real cutoff,
 Index MipSolver::selectConflictAwareBranchVariable(std::span<const Real> primals,
                                                    std::span<const Real> current_lower,
                                                    std::span<const Real> current_upper,
-                                                   Index default_var) const {
+                                                   Index default_var,
+                                                   BranchSelectionTrace* trace) const {
     if (default_var < 0 || default_var >= static_cast<Index>(conflict_scores_.size())) {
         return default_var;
     }
@@ -2360,6 +2362,7 @@ Index MipSolver::selectConflictAwareBranchVariable(std::span<const Real> primals
     const Real default_score = conflict_scores_[default_var];
     Index best_var = default_var;
     Real best_score = default_score;
+    Real competing_score = -kInf;
 
     for (Index j = 0; j < problem_.num_cols; ++j) {
         if (problem_.col_type[j] == VarType::Continuous) {
@@ -2385,15 +2388,59 @@ Index MipSolver::selectConflictAwareBranchVariable(std::span<const Real> primals
             score += 0.01 * static_cast<Real>(imp_score);
         }
         if (score > best_score + 1e-12 || (std::abs(score - best_score) <= 1e-12 && j < best_var)) {
+            if (trace != nullptr && j != best_var) {
+                competing_score = std::max(competing_score, best_score);
+            }
             best_var = j;
             best_score = score;
+        } else if (trace != nullptr && j != best_var) {
+            competing_score = std::max(competing_score, score);
         }
     }
 
     if (best_var != default_var && best_score > default_score + 0.25) {
+        if (trace != nullptr) {
+            *trace = {
+                BranchDecisionReason::ConflictOverride, default_var,
+                std::isfinite(best_score) ? std::optional{best_score} : std::nullopt,
+                std::isfinite(competing_score) ? std::optional{competing_score} : std::nullopt};
+        }
         return best_var;
     }
     return default_var;
+}
+
+bool MipSolver::wantSerialBranchScores() const {
+    return serial_branch_observer_ && num_threads_ <= 1 &&
+           serial_branch_events_delivered_ < serial_branch_max_events_;
+}
+
+void MipSolver::emitSerialBranch(Int depth, Index column, const BranchSelectionTrace& trace,
+                                 std::span<const Index> original_columns) {
+    if (!serial_branch_observer_ || num_threads_ > 1) {
+        return;
+    }
+    if (serial_branch_events_delivered_ >= serial_branch_max_events_) {
+        ++serial_branch_events_omitted_;
+        return;
+    }
+    const auto original = [&](Index working) -> std::optional<Index> {
+        if (working < 0) {
+            return std::nullopt;
+        }
+        if (!original_columns.empty()) {
+            if (std::cmp_greater_equal(working, original_columns.size())) {
+                return std::nullopt;
+            }
+            working = original_columns[working];
+        }
+        return working >= 0 && working < loaded_input_columns_ ? std::optional{working}
+                                                               : std::nullopt;
+    };
+    ++serial_branch_events_delivered_;
+    serial_branch_observer_({depth, original(column), trace.reason,
+                             original(trace.previous_variable), trace.winning_score,
+                             trace.winning_score ? trace.competing_score : std::nullopt});
 }
 
 bool MipSolver::isFeasibleMip(const std::vector<Real>& primals) const {
@@ -4016,8 +4063,12 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
         return solved_node;
     };
     if (const auto split = selectNativeSosSplit(problem_, node_primals_out)) {
+        const Int depth = node.depth;
         children_out = createSosChildren(solvedNode(), split->left_excluded, split->right_excluded,
                                          current_lower, current_upper);
+        if (!children_out.empty()) {
+            emitSerialBranch(depth, -1, {BranchDecisionReason::GeneralDisjunction}, mapping);
+        }
         return !children_out.empty();
     }
 
@@ -4103,6 +4154,8 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
     // Branch with reliability branching (strong-branch bootstrap + pseudocosts),
     // with optional sibling branch-variable reuse.
     const bool forced_branch = branch_var >= 0;
+    BranchSelectionTrace branch_trace{forced_branch ? BranchDecisionReason::Forced
+                                                    : BranchDecisionReason::Fallback};
     const bool use_sibling_cache = (num_threads_ <= 1);
     if (!forced_branch && use_sibling_cache && node.parent_id >= 0) {
         auto it = sibling_branch_cache_.find(node.parent_id);
@@ -4113,6 +4166,7 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
                 current_lower[cached] < current_upper[cached] - 1e-9 &&
                 !isIntegral(node_primals_out[cached], kIntTol)) {
                 branch_var = cached;
+                branch_trace.reason = BranchDecisionReason::SiblingReuse;
                 ++search_stats_.sibling_cache_hits;
             } else {
                 ++search_stats_.sibling_cache_misses;
@@ -4122,6 +4176,7 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
 
     if (branch_var < 0) {
         const Real probe_reference = pre_lp_tightened ? node_obj_out : node_result.objective;
+        const bool trace_scores = wantSerialBranchScores();
         BranchingSelection selection;
         if (stable_branching) {
             const Int budget = strong_branching_enabled_ && strong_branch_budget_override >= 2
@@ -4160,9 +4215,10 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
                 node_scratch.branch_dual_degeneracy,
                 node_scratch.restart_index > 0 ? &diversification : nullptr,
                 node.depth > 0 ? node_scratch.tree_branch_lookahead_probe_cap : 0};
-            selection = branching_rule_.selectWithHistories(
+            selection = branching_rule_.selectWithBranchTrace(
                 lp, problem_, node_primals_out, current_lower, current_upper, probe_reference,
-                false, branching_stats_, activity, branch_histories);
+                false, branching_stats_, activity, branch_histories,
+                trace_scores ? &branch_trace : nullptr);
             if (strong_branching_enabled_ && strong_branch_budget_override >= 2 &&
                 strong_branch_budget_override != saved_budget) {
                 branching_rule_.setStrongBranchProbeBudget(saved_budget);
@@ -4174,7 +4230,8 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
         Index restart_baseline = selection.restart_baseline;
         if (use_conflicts && !conflict_activity_branching_enabled_ && branch_var >= 0) {
             const Index overridden = selectConflictAwareBranchVariable(
-                node_primals_out, current_lower, current_upper, branch_var);
+                node_primals_out, current_lower, current_upper, branch_var,
+                trace_scores ? &branch_trace : nullptr);
             conflict_stats_.branch_score_overrides += overridden != branch_var;
             branch_var = overridden;
             if (baseline >= 0) {
@@ -4214,6 +4271,7 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
         branch_value = node_primals_out[branch_var];
     }
 
+    const Int depth = node.depth;
     BnbNode solved_node = solvedNode();
     const Real estimate = solved_node.estimate;
     auto [left, right] = createChildren(std::move(solved_node), branch_var, branch_value);
@@ -4227,6 +4285,7 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
 
     children_out.push_back(std::move(left));
     children_out.push_back(std::move(right));
+    emitSerialBranch(depth, branch_var, branch_trace, mapping);
     return true;
 }
 
@@ -5530,6 +5589,7 @@ void negateObjective(LpProblem& problem) {
 }  // namespace
 
 MipResult MipSolver::solve() {
+    serial_branch_events_delivered_ = serial_branch_events_omitted_ = 0;
     branch_inference_stats_.clear();
     branch_subtree_history_.clear();
     branch_inference_coverage_stats_ = {};
@@ -6091,11 +6151,6 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         did_presolve || symmetry_cuts_added > 0 || propagate_native_sos2;
     symmetry_stats_.cuts_applied = (symmetry_cuts_added > 0) && using_transformed_problem;
     LpProblem original_problem;
-    if (using_transformed_problem) {
-        original_problem = std::move(problem_);
-        problem_ = std::move(working_problem);
-        refreshTreePresolveProfile();
-    }
     // Root cut propagation and root reduced-cost fixing can both tighten
     // problem_ in place. Restore the loaded bounds before a repeated solve.
     std::vector<Real> saved_root_lower;
@@ -6103,19 +6158,31 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
 
     bool problem_restored = false;
     auto restoreProblem = [&]() {
-        if (!saved_root_lower.empty()) {
+        if (problem_restored) {
+            return;
+        }
+        problem_restored = true;
+        // The two snapshots can allocate separately. Bounds have not changed
+        // if copying the second snapshot fails.
+        if (!saved_root_lower.empty() && !saved_root_upper.empty()) {
             problem_.col_lower = std::move(saved_root_lower);
             problem_.col_upper = std::move(saved_root_upper);
-            saved_root_lower.clear();
-            saved_root_upper.clear();
         }
         if (!using_transformed_problem) {
             return;
         }
         problem_ = std::move(original_problem);
-        problem_restored = true;
         refreshTreePresolveProfile();
     };
+    struct RestoreProblemOnExit {
+        decltype(restoreProblem)& restore;
+        ~RestoreProblemOnExit() { restore(); }
+    } restore_problem_on_exit{restoreProblem};
+    if (using_transformed_problem) {
+        original_problem = std::move(problem_);
+        problem_ = std::move(working_problem);
+        refreshTreePresolveProfile();
+    }
 
     auto applyPostsolve = [&](MipResult& result) {
         if (did_presolve) {
@@ -7882,22 +7949,29 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     root_node.basis = root_basis;
     root_node.basis_rows = lp.numRows();
 
+    BranchSelectionTrace root_trace{BranchDecisionReason::GeneralDisjunction};
+    Index root_trace_column = -1;
+    bool root_branched = false;
     if (const auto split = selectNativeSosSplit(problem_, root_primals)) {
         for (auto& child :
              createSosChildren(std::move(root_node), split->left_excluded, split->right_excluded,
                                problem_.col_lower, problem_.col_upper)) {
             queue.push(std::move(child));
+            root_branched = true;
         }
     } else {
         std::lock_guard<std::mutex> lock(branching_mutex_);
-        const auto selection = branching_rule_.selectWithHistories(
+        const auto selection = branching_rule_.selectWithBranchTrace(
             lp, problem_, root_primals, problem_.col_lower, problem_.col_upper, root_bound, true,
             branching_stats_, {},
             {.dual_degeneracy = !use_parallel && branch_dual_degeneracy_enabled_
                                     ? &branch_dual_degeneracy_stats_
-                                    : nullptr});
+                                    : nullptr},
+            wantSerialBranchScores() ? &root_trace : nullptr);
         const Index branch_var = selection.variable;
         if (branch_var >= 0) {
+            root_branched = true;
+            root_trace_column = branch_var;
             branching_stats_.root_branch_variable = branch_var;
             auto [left, right] =
                 createChildren(std::move(root_node), branch_var, root_primals[branch_var]);
@@ -7911,6 +7985,11 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             // Let the tree's usual integral-node repair and branching handle it.
             queue.push(std::move(root_node));
         }
+    }
+    if (root_branched) {
+        emitSerialBranch(0, root_trace_column, root_trace,
+                         did_presolve ? std::span<const Index>(presolver.colMapping())
+                                      : std::span<const Index>{});
     }
 
     Int nodes_explored = 1;  // root counts
@@ -7933,7 +8012,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
                                       search_profile_ != SearchProfile::Aggressive &&
                                       conflict_restart_threshold_ == 0;
         if ((directional_inference_enabled_ || inference_coverage || collect_cutoffs ||
-             collect_subtrees) &&
+             collect_subtrees || serial_branch_observer_) &&
             did_presolve) {
             history_col_mapping = presolver.colMapping();
         }

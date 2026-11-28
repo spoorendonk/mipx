@@ -181,6 +181,12 @@ selectors. Duplicate columns and infinite bounds are errors. Presolve keeps
 native members, including fixed ones, and remaps their column indices when
 it removes other columns.
 
+In C++, `MipSolver::setSerialBranchObserver(observer, max_events)` reports
+committed branch decisions in a one-thread solve. Each event gives the depth,
+reason, original column when applicable, and available scores from the winning
+rule. `getSerialBranchEventsOmitted()` reports how many decisions exceeded the
+per-solve cap.
+
 ## Tests
 
 ```bash

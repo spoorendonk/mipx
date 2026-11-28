@@ -193,6 +193,20 @@ std::partial_ordering ReliabilityBranching::RankScore::operator<=>(const RankSco
     return mantissa <=> other.mantissa;
 }
 
+std::optional<Real> ReliabilityBranching::RankScore::traceValue() const {
+    if (!isFinite()) {
+        return std::nullopt;
+    }
+    if (exponent == kScalarExponent || mantissa == 0.0) {
+        return mantissa;
+    }
+    if (exponent > std::numeric_limits<Real>::max_exponent) {
+        return std::nullopt;
+    }
+    const Real value = std::ldexp(mantissa, exponent);
+    return std::isfinite(value) && value != 0.0 ? std::optional{value} : std::nullopt;
+}
+
 ReliabilityBranching::RankScore ReliabilityBranching::RankScore::weightedBy(Real factor) const {
     if (exponent == kScalarExponent) {
         return {mantissa * factor};
@@ -268,7 +282,8 @@ void BranchCutoffComparisonStats::recordArbitration(const BranchingSelection& se
 
 void ReliabilityBranching::compareInference(const BranchInferenceCoverage& coverage,
                                             std::span<const Candidate> candidates,
-                                            RankScore winner_score, BranchingSelection& selection) {
+                                            RankScore winner_score, BranchingSelection& selection,
+                                            BranchSelectionTrace* trace) {
     if (!winner_score.isFinite()) {
         return;
     }
@@ -293,6 +308,7 @@ void ReliabilityBranching::compareInference(const BranchInferenceCoverage& cover
     const auto winner_mean = weakerMean(winner);
     const Candidate* best = nullptr;
     Real best_mean = winner_mean.value_or(0.0);
+    Real competing_mean = best_mean;
     for (const auto& candidate : candidates) {
         if (candidate.var == winner || (reliable && !candidate.reliable) ||
             !candidate.pseudo_score.isFinite()) {
@@ -308,10 +324,16 @@ void ReliabilityBranching::compareInference(const BranchInferenceCoverage& cover
                 observed = *challenger_mean > *winner_mean ? Evidence::Favored : Evidence::Ready;
                 const bool best_tie = best != nullptr && *challenger_mean == best_mean &&
                                       candidate.winsHistoryTie(*best, false);
-                if (coverage.select_by_inference && gap <= kNearTieRelativeGap &&
-                    (*challenger_mean > best_mean || best_tie)) {
-                    best = &candidate;
-                    best_mean = *challenger_mean;
+                if (coverage.select_by_inference && gap <= kNearTieRelativeGap) {
+                    if (*challenger_mean > best_mean || best_tie) {
+                        if (trace) {
+                            competing_mean = best_mean;
+                        }
+                        best = &candidate;
+                        best_mean = *challenger_mean;
+                    } else if (trace) {
+                        competing_mean = std::max(competing_mean, *challenger_mean);
+                    }
                 }
             }
         }
@@ -327,6 +349,10 @@ void ReliabilityBranching::compareInference(const BranchInferenceCoverage& cover
         path.bands[i].favored += evidence[i] == Evidence::Favored;
     }
     if (best != nullptr) {
+        if (trace) {
+            *trace = BranchSelectionTrace{BranchDecisionReason::InferenceOverride, winner,
+                                          best_mean, competing_mean};
+        }
         selection.inference_baseline = winner;
         selection.variable = best->var;
         ++path.selection_changes;
@@ -336,7 +362,8 @@ void ReliabilityBranching::compareInference(const BranchInferenceCoverage& cover
 Index ReliabilityBranching::compareCutoffs(const BranchCutoffComparison& comparison,
                                            std::span<const Candidate> candidates,
                                            RankScore winner_score,
-                                           const BranchingSelection& selection) {
+                                           const BranchingSelection& selection,
+                                           BranchSelectionTrace* trace) {
     if (!winner_score.isFinite()) {
         return -1;
     }
@@ -370,6 +397,7 @@ Index ReliabilityBranching::compareCutoffs(const BranchCutoffComparison& compari
     }
     const Candidate* best = nullptr;
     Real best_rate = *winner_rate;
+    Real competing_rate = best_rate;
     const RankScore minimum_score = winner_score.weightedBy(1.0 - kNearTieRelativeGap);
     for (const auto& candidate : candidates) {
         if (candidate.var == winner || (reliable && !candidate.reliable) ||
@@ -384,11 +412,20 @@ Index ReliabilityBranching::compareCutoffs(const BranchCutoffComparison& compari
         const bool best_tie =
             best != nullptr && *rate == best_rate && candidate.winsHistoryTie(*best, true);
         if (*rate > best_rate || best_tie) {
+            if (trace) {
+                competing_rate = best_rate;
+            }
             best = &candidate;
             best_rate = *rate;
+        } else if (trace) {
+            competing_rate = std::max(competing_rate, *rate);
         }
     }
     path.favored_decisions += best != nullptr;
+    if (best != nullptr && comparison.select_by_cutoff && trace) {
+        *trace = BranchSelectionTrace{BranchDecisionReason::CutoffOverride, winner, best_rate,
+                                      competing_rate};
+    }
     return best == nullptr ? -1 : best->var;
 }
 
@@ -426,9 +463,20 @@ BranchingSelection ReliabilityBranching::selectWithHistories(
     std::span<const Real> col_lower, std::span<const Real> col_upper, Real node_objective,
     bool force_strong_branch, BranchingTelemetry& telemetry,
     std::span<const Real> conflict_activity, BranchSelectionHistories histories) {
+    return selectWithBranchTrace(lp, problem, primal_values, col_lower, col_upper, node_objective,
+                                 force_strong_branch, telemetry, conflict_activity, histories,
+                                 nullptr);
+}
+
+BranchingSelection ReliabilityBranching::selectWithBranchTrace(
+    DualSimplexSolver& lp, const LpProblem& problem, std::span<const Real> primal_values,
+    std::span<const Real> col_lower, std::span<const Real> col_upper, Real node_objective,
+    bool force_strong_branch, BranchingTelemetry& telemetry,
+    std::span<const Real> conflict_activity, BranchSelectionHistories histories,
+    BranchSelectionTrace* trace) {
     return selectWithProbeSink(
         lp, problem, primal_values, col_lower, col_upper, node_objective, force_strong_branch,
-        strong_branch_probe_budget_, telemetry, conflict_activity, histories,
+        strong_branch_probe_budget_, telemetry, conflict_activity, histories, trace,
         [&](const StrongBranchPseudocostSample& sample) {
             updatePseudoCost(sample.variable, sample.up_direction, sample.gain_per_unit);
         });
@@ -441,7 +489,7 @@ BranchingSelection ReliabilityBranching::selectDeferred(
     std::vector<StrongBranchPseudocostSample>& samples) const {
     return selectWithProbeSink(
         lp, problem, primal_values, col_lower, col_upper, node_objective, false, probe_budget,
-        telemetry, {}, {},
+        telemetry, {}, {}, nullptr,
         [&](const StrongBranchPseudocostSample& sample) { samples.push_back(sample); });
 }
 
@@ -463,8 +511,11 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
     std::span<const Real> col_lower, std::span<const Real> col_upper, Real node_objective,
     bool force_strong_branch, Int probe_budget, BranchingTelemetry& telemetry,
     std::span<const Real> conflict_activity, BranchSelectionHistories histories,
-    RecordProbe record_probe) const {
+    BranchSelectionTrace* trace, RecordProbe record_probe) const {
     BranchingSelection selection;
+    if (trace != nullptr) {
+        *trace = {};
+    }
     ++telemetry.selections;
 
     std::vector<Candidate> candidates;
@@ -668,11 +719,17 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
 
         std::optional<Index> winner = -1;
         std::optional<RankScore> best_score;
+        std::optional<RankScore> competing_score;
         std::array<std::optional<LookaheadPair>, 2> lookahead_pairs;
         const auto consider = [&](Index variable, RankScore score) {
             if (score > best_score.value_or(RankScore{-kInf, score.exponent})) {
+                if (trace) {
+                    competing_score = best_score;
+                }
                 best_score = score;
                 winner = variable;
+            } else if (trace && (!competing_score || score > *competing_score)) {
+                competing_score = score;
             }
         };
         Int remaining = probe_budget;
@@ -750,6 +807,12 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
             }
         }
 
+        if (trace && best_score) {
+            *trace = BranchSelectionTrace{
+                BranchDecisionReason::StrongProbe, -1, best_score->traceValue(),
+                competing_score ? competing_score->traceValue() : std::nullopt};
+        }
+
         auto& stats = telemetry.tree_lookahead;
         const auto grandchildBound = [&](const ChildSplit& split, Real lower,
                                          Real upper) -> std::optional<Real> {
@@ -815,6 +878,11 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
             if (challenger && !deadline.passed()) {
                 ++stats.comparisons;
                 if (*challenger > *baseline) {
+                    if (trace) {
+                        *trace =
+                            BranchSelectionTrace{BranchDecisionReason::TreeLookahead, *winner,
+                                                 challenger->traceValue(), baseline->traceValue()};
+                    }
                     winner = lookahead_pairs[1]->col;
                     ++stats.selection_changes;
                 }
@@ -845,15 +913,33 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
         return selection;
     }
 
+    const auto recordPrediction = [&](const Candidate& winner, bool reliable) {
+        if (!trace) {
+            return;
+        }
+        std::optional<RankScore> competing;
+        for (const auto& candidate : shortlist) {
+            if (candidate.var != winner.var && (!reliable || candidate.reliable) &&
+                (!competing || candidate.pseudo_score > *competing)) {
+                competing = candidate.pseudo_score;
+            }
+        }
+        *trace = BranchSelectionTrace{
+            reliable ? BranchDecisionReason::ReliablePrediction : BranchDecisionReason::Fallback,
+            -1, winner.pseudo_score.traceValue(),
+            competing ? competing->traceValue() : std::nullopt};
+    };
+
     const auto observeHistories = [&](RankScore winner_score) {
         const auto* cutoff = histories.cutoff;
         const bool score_cutoffs = cutoff != nullptr && cutoff->select_by_cutoff;
         const Index cutoff_candidate =
-            cutoff != nullptr ? compareCutoffs(*cutoff, shortlist, winner_score, selection) : -1;
+            cutoff != nullptr ? compareCutoffs(*cutoff, shortlist, winner_score, selection, trace)
+                              : -1;
         if (histories.inference != nullptr) {
             auto inference = *histories.inference;
             inference.select_by_inference &= !score_cutoffs;
-            compareInference(inference, shortlist, winner_score, selection);
+            compareInference(inference, shortlist, winner_score, selection, trace);
         }
         if (score_cutoffs && cutoff_candidate >= 0) {
             selection.cutoff_baseline = selection.variable;
@@ -878,6 +964,7 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
             (static_cast<std::uint64_t>(restart->node_id) * 0xbf58476d1ce4e5b9ULL);
         Index selected = winner.var;
         Real best_score = -kInf;
+        Real competing_score = -kInf;
         Int eligible = 0;
         for (const auto& candidate : shortlist) {
             if ((winner.reliable && !candidate.reliable) || !candidate.pseudo_score.isFinite() ||
@@ -894,12 +981,21 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
             const Real uniform = static_cast<Real>(key >> 11) * 0x1.0p-53;
             const Real score = 1.0 - gap + kPerturbation * (2.0 * uniform - 1.0);
             if (score > best_score || (score == best_score && candidate.var < selected)) {
+                if (trace) {
+                    competing_score = best_score;
+                }
                 selected = candidate.var;
                 best_score = score;
+            } else if (trace) {
+                competing_score = std::max(competing_score, score);
             }
             ++eligible;
         }
         if (eligible > 1) {
+            if (trace && selected != winner.var) {
+                *trace = BranchSelectionTrace{BranchDecisionReason::RestartDiversification,
+                                              winner.var, best_score, competing_score};
+            }
             selection.restart_baseline = winner.var;
             selection.variable = selected;
         }
@@ -908,6 +1004,7 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
         selection.variable = best_reliable->var;
         selection.used_pseudocost = true;
         selection.used_reliable_pseudocost = true;
+        recordPrediction(*best_reliable, true);
         observeHistories(best_reliable->pseudo_score);
         diversify(*best_reliable);
         ++telemetry.pseudocost_uses;
@@ -926,6 +1023,7 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
     selection.variable = (best_it == shortlist.end()) ? -1 : best_it->var;
     if (selection.variable >= 0) {
         selection.used_pseudocost = true;
+        recordPrediction(*best_it, false);
         observeHistories(best_it->pseudo_score);
         diversify(*best_it);
         ++telemetry.pseudocost_uses;

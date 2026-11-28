@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <limits>
 #include <numeric>
+#include <stdexcept>
 #include <utility>
 
 using namespace mipx;
@@ -92,6 +93,186 @@ static LpProblem buildBranchingMip() {
     };
     lp.matrix = SparseMatrix(1, 2, std::move(trips));
     return lp;
+}
+
+TEST_CASE("Serial branch trace maps presolved columns and enforces the cap", "[mip][branching]") {
+    LpProblem problem;
+    problem.num_cols = 7;
+    problem.num_rows = 6;
+    problem.obj.assign(7, -1.0);
+    problem.col_type.assign(7, VarType::Binary);
+    problem.col_lower.assign(7, 0.0);
+    problem.col_upper.assign(7, 1.0);
+    problem.col_upper[0] = 0.0;
+    problem.row_lower.assign(6, -kInf);
+    problem.row_upper.assign(6, 1.0);
+    // Two disconnected triangles with a fixed column before both.
+    problem.matrix = SparseMatrix(6, 7,
+                                  {{0, 1, 1.0},
+                                   {0, 2, 1.0},
+                                   {1, 2, 1.0},
+                                   {1, 3, 1.0},
+                                   {2, 3, 1.0},
+                                   {2, 1, 1.0},
+                                   {3, 4, 1.0},
+                                   {3, 5, 1.0},
+                                   {4, 5, 1.0},
+                                   {4, 6, 1.0},
+                                   {5, 6, 1.0},
+                                   {5, 4, 1.0}});
+    const bool strong = GENERATE(true, false);
+    CAPTURE(strong);
+    MipSolver solver;
+    solver.setVerbose(false);
+    solver.setNumThreads(1);
+    solver.setCutsEnabled(false);
+    solver.setStrongBranchingEnabled(strong);
+    solver.setSymmetryEnabled(false);
+    solver.setGapTolerance(0.0);
+    solver.load(problem);
+    const auto control = solver.solve();
+    REQUIRE(control.status == Status::Optimal);
+    CHECK_THAT(control.objective, Catch::Matchers::WithinAbs(-2.0, 1e-7));
+
+    std::vector<SerialBranchEvent> events;
+    const auto observe = [&](const SerialBranchEvent& event) { events.push_back(event); };
+    solver.setSerialBranchObserver(observe, 100);
+    const auto traced = solver.solve();
+    CHECK(traced.status == control.status);
+    CHECK(traced.solution == control.solution);
+    CHECK(traced.objective == control.objective);
+    CHECK(traced.best_bound == control.best_bound);
+    CHECK(traced.nodes == control.nodes);
+    CHECK(traced.lp_iterations == control.lp_iterations);
+    CHECK(traced.work_units == control.work_units);
+    REQUIRE(events.size() > 1);
+    CHECK(solver.getSerialBranchEventsOmitted() == 0);
+    const auto first = events.front();
+    CHECK(first.depth == 0);
+    REQUIRE(first.original_column);
+    CHECK(*first.original_column == solver.getBranchingStats().root_branch_variable + 1);
+    CHECK(first.reason ==
+          (strong ? BranchDecisionReason::StrongProbe : BranchDecisionReason::Fallback));
+    CHECK_FALSE(first.pre_arbitration_column);
+    REQUIRE(first.winning_score);
+    REQUIRE(first.competing_score);
+    CHECK(*first.winning_score >= *first.competing_score);
+    const auto full_count = events.size();
+
+    events.clear();
+    solver.setSerialBranchObserver(observe, 1);
+    CHECK(solver.solve().nodes == control.nodes);
+    REQUIRE(events.size() == 1);
+    CHECK(events.front().original_column == first.original_column);
+    CHECK(solver.getSerialBranchEventsOmitted() == full_count - 1);
+
+    events.clear();
+    solver.setSerialBranchObserver(observe, 0);
+    CHECK(solver.solve().nodes == control.nodes);
+    CHECK(events.empty());
+    CHECK(solver.getSerialBranchEventsOmitted() == full_count);
+
+    solver.setSerialBranchObserver([](const auto&) { throw std::runtime_error("branch trace"); },
+                                   1);
+    REQUIRE_THROWS_AS(solver.solve(), std::runtime_error);
+    solver.setSerialBranchObserver({}, 0);
+    const auto recovered = solver.solve();
+    CHECK(recovered.status == control.status);
+    CHECK(recovered.solution == control.solution);
+
+    solver.setNumThreads(2);
+    solver.setSerialBranchObserver(observe, 100);
+    CHECK(solver.solve().status == Status::Optimal);
+    CHECK(events.empty());
+    CHECK(solver.getSerialBranchEventsOmitted() == 0);
+}
+
+TEST_CASE("Serial branch trace reports a general disjunction without a column",
+          "[mip][branching]") {
+    LpProblem problem;
+    problem.num_cols = 2;
+    problem.obj = {-1.0, -2.0};
+    problem.col_type.assign(2, VarType::Continuous);
+    problem.col_lower.assign(2, 0.0);
+    problem.col_upper.assign(2, 1.0);
+    problem.matrix = SparseMatrix(0, 2);
+    problem.sos_constraints = {{LpProblem::SosConstraint::Type::Sos1, {0, 1}, {}, "set"}};
+    MipSolver solver;
+    solver.setVerbose(false);
+    solver.setSos1NativeBranching(true);
+    std::vector<SerialBranchEvent> events;
+    solver.setSerialBranchObserver([&](const auto& event) { events.push_back(event); }, 1);
+    solver.load(problem);
+    REQUIRE(solver.solve().status == Status::Optimal);
+    REQUIRE(events.size() == 1);
+    CHECK(events.front().depth == 0);
+    CHECK(events.front().reason == BranchDecisionReason::GeneralDisjunction);
+    CHECK_FALSE(events.front().original_column);
+    CHECK_FALSE(events.front().pre_arbitration_column);
+    CHECK_FALSE(events.front().winning_score);
+    CHECK_FALSE(events.front().competing_score);
+}
+
+TEST_CASE("Serial branch trace reports the column a conflict override replaced",
+          "[mip][branching]") {
+    LpProblem problem;
+    problem.num_cols = 8;
+    problem.num_rows = 5;
+    problem.col_lower.assign(8, 0.0);
+    problem.col_upper.assign(8, 1.0);
+    problem.col_type.assign(8, VarType::Binary);
+    problem.obj = {-11.0, -4.0, -15.0, -2.0, -7.0, -4.0, -14.0, -15.0};
+    problem.row_lower = {-kInf, -9.0, -kInf, 8.0, 1.0};
+    problem.row_upper = {0.0, kInf, 8.0, kInf, kInf};
+    constexpr std::array rows = {
+        std::array{1, 0, 4, -3, 2, 1, -5, 5}, std::array{-3, 5, -3, -2, -5, -4, -5, 5},
+        std::array{-4, -1, 3, -2, 2, 4, 3, -3}, std::array{-4, 5, 1, 4, 2, 1, -1, -5},
+        std::array{-5, -2, 4, -4, 3, 1, 4, -1}};
+    std::vector<Triplet> triplets;
+    for (Index i = 0; i < problem.num_rows; ++i) {
+        for (Index j = 0; j < problem.num_cols; ++j) {
+            if (rows[i][j] != 0) {
+                triplets.push_back({i, j, static_cast<Real>(rows[i][j])});
+            }
+        }
+    }
+    problem.matrix = SparseMatrix(problem.num_rows, problem.num_cols, std::move(triplets));
+
+    MipSolver solver;
+    solver.setVerbose(false);
+    solver.setPresolve(false);
+    solver.setCutsEnabled(false);
+    solver.setStrongBranchingEnabled(false);
+    solver.setTreePresolveEnabled(false);
+    solver.setSymmetryEnabled(false);
+    solver.setConflictsEnabled(true);
+    solver.setGapTolerance(0.0);
+    solver.setNodeLimit(256);
+    std::vector<SerialBranchEvent> overrides;
+    solver.setSerialBranchObserver(
+        [&](const auto& event) {
+            if (event.reason == BranchDecisionReason::ConflictOverride) {
+                overrides.push_back(event);
+            }
+        },
+        256);
+    solver.load(problem);
+    const auto result = solver.solve();
+    REQUIRE(result.status == Status::Optimal);
+    CHECK_THAT(result.objective, WithinAbs(-39.0, 1e-7));
+    CHECK(solver.getSerialBranchEventsOmitted() == 0);
+    REQUIRE_FALSE(overrides.empty());
+    CHECK(overrides.size() ==
+          static_cast<std::size_t>(solver.getConflictStats().branch_score_overrides));
+    for (const auto& event : overrides) {
+        CHECK(event.depth > 0);
+        REQUIRE(event.original_column);
+        REQUIRE(event.pre_arbitration_column);
+        CHECK(event.original_column != event.pre_arbitration_column);
+        REQUIRE(event.winning_score);
+        REQUIRE(event.competing_score);
+        CHECK(*event.winning_score >= *event.competing_score);
+    }
 }
 
 // ---------------------------------------------------------------------------

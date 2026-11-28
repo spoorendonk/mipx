@@ -55,6 +55,27 @@ public:
                  std::span<const Real> col_lower, std::span<const Real> col_upper) const override;
 };
 
+enum class BranchDecisionReason {
+    StrongProbe,
+    ReliablePrediction,
+    Fallback,
+    SiblingReuse,
+    Forced,
+    ConflictOverride,
+    GeneralDisjunction,
+    InferenceOverride,
+    CutoffOverride,
+    RestartDiversification,
+    TreeLookahead,
+};
+
+struct BranchSelectionTrace {
+    BranchDecisionReason reason = BranchDecisionReason::Fallback;
+    Index previous_variable = -1;
+    std::optional<Real> winning_score{};
+    std::optional<Real> competing_score{};
+};
+
 struct BranchingSelection {
     Index variable = -1;
     bool used_pseudocost = false;
@@ -339,6 +360,13 @@ public:
                                            std::span<const Real> conflict_activity,
                                            BranchSelectionHistories histories);
 
+    BranchingSelection selectWithBranchTrace(
+        DualSimplexSolver& lp, const LpProblem& problem, std::span<const Real> primal_values,
+        std::span<const Real> col_lower, std::span<const Real> col_upper, Real node_objective,
+        bool force_strong_branch, BranchingTelemetry& telemetry,
+        std::span<const Real> conflict_activity, BranchSelectionHistories histories,
+        BranchSelectionTrace* trace);
+
     /// Read the batch's pseudocosts and collect this node's probe observations
     /// for ordered application after every node in the batch has finished.
     BranchingSelection selectDeferred(DualSimplexSolver& lp, const LpProblem& problem,
@@ -355,7 +383,7 @@ private:
         std::span<const Real> col_lower, std::span<const Real> col_upper, Real node_objective,
         bool force_strong_branch, Int probe_budget, BranchingTelemetry& telemetry,
         std::span<const Real> conflict_activity, BranchSelectionHistories histories,
-        RecordProbe record_probe) const;
+        BranchSelectionTrace* trace, RecordProbe record_probe) const;
 
     struct PseudoCost {
         Real up = 0.0;
@@ -375,6 +403,7 @@ private:
         std::partial_ordering operator<=>(const RankScore& other) const;
         bool operator==(const RankScore& other) const = default;
         [[nodiscard]] bool isFinite() const { return std::isfinite(mantissa); }
+        [[nodiscard]] std::optional<Real> traceValue() const;
         [[nodiscard]] RankScore weightedBy(Real factor) const;
         [[nodiscard]] Real log1p() const;
         [[nodiscard]] Real gapFrom(RankScore winner) const;
@@ -401,10 +430,10 @@ private:
 
     static void compareInference(const BranchInferenceCoverage& coverage,
                                  std::span<const Candidate> candidates, RankScore winner_score,
-                                 BranchingSelection& selection);
+                                 BranchingSelection& selection, BranchSelectionTrace* trace);
     static Index compareCutoffs(const BranchCutoffComparison& comparison,
                                 std::span<const Candidate> candidates, RankScore winner_score,
-                                const BranchingSelection& selection);
+                                const BranchingSelection& selection, BranchSelectionTrace* trace);
 
     [[nodiscard]] bool inRange(Index var) const {
         return var >= 0 && var < static_cast<Index>(pseudocosts_.size());
