@@ -1337,6 +1337,7 @@ TEST_CASE("DualSimplex: degeneracy stats count a cold solve's pivots",
     CHECK(stats.cost_perturbed);
     CHECK(stats.cost_perturbation_removals >= 1);
     CHECK(stats.bound_perturbation_activations == 0);
+    CHECK(stats.cost_shifted_columns == 0);  // the slack basis is dual feasible
 
     // A warm re-solve from the optimal basis takes no pivots and no cold-start
     // perturbation, so the counters read zero again.
@@ -1347,6 +1348,34 @@ TEST_CASE("DualSimplex: degeneracy stats count a cold solve's pivots",
     CHECK(again.dual_pivots == 0);
     CHECK(again.primal_pivots == 0);
     CHECK_FALSE(again.cost_perturbed);
+}
+
+TEST_CASE("DualSimplex: degeneracy stats count the phase-1 cost shifts",
+          "[dual_simplex][degeneracy]") {
+    // min -x - 2y, x + y <= 1, x, y >= 0: both columns have only a lower bound
+    // and a wrong-sign reduced cost on the slack basis, so the cold start
+    // shifts their costs (#535).
+    LpProblem lp;
+    lp.name = "one_pack";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = 2;
+    lp.obj = {-1.0, -2.0};
+    lp.col_lower = {0.0, 0.0};
+    lp.col_upper = {kInf, kInf};
+    lp.col_type = {VarType::Continuous, VarType::Continuous};
+    lp.num_rows = 1;
+    lp.row_lower = {-kInf};
+    lp.row_upper = {1.0};
+    lp.matrix = SparseMatrix(1, 2, {1.0, 1.0}, {0, 1}, {0, 2});
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    solver.load(lp);
+    const auto result = solver.solve();
+    REQUIRE(result.status == Status::Optimal);
+    CHECK_THAT(result.objective, WithinAbs(-2.0, 1e-9));
+    const auto& stats = solver.getDegeneracyStats();
+    CHECK(stats.cost_shifted_columns == 2);
+    CHECK(stats.dual_pivots + stats.primal_pivots + stats.retry_iterations == result.iterations);
 }
 
 // The stall-triggered cost perturbation (#427) on a warm start. A covering

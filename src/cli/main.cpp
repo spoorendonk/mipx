@@ -1543,6 +1543,7 @@ int main(int argc, char* argv[]) {
                 // Set by the dual simplex only: which pivot-row kernel ran.
                 std::optional<mipx::DualSimplexSolver::RowPriceStats> row_price;
                 std::optional<mipx::DualSimplexSolver::DseFallbackStats> dse_fallbacks;
+                std::optional<mipx::DualSimplexSolver::DegeneracyStats> degeneracy;
             };
             // One solve of `model` on the chosen backend; a negative limit is none.
             auto solveLp = [&](const mipx::LpProblem& model, double seconds) {
@@ -1624,6 +1625,7 @@ int main(int argc, char* argv[]) {
                 run.primals = solver.getPrimalValues();
                 run.row_price = solver.getRowPriceStats();
                 run.dse_fallbacks = solver.getDseFallbackStats();
+                run.degeneracy = solver.getDegeneracyStats();
                 return run;
             };
 
@@ -1666,6 +1668,7 @@ int main(int argc, char* argv[]) {
                     const double work_units = run.result.work_units;
                     const auto row_price = run.row_price;
                     const auto dse_fallbacks = run.dse_fallbacks;
+                    const auto degeneracy = run.degeneracy;
                     const double time_left =
                         time_limit >= 0.0 ? time_limit - secondsSince(t0) : -1.0;
                     if (time_limit >= 0.0 && time_left <= 0.0) {
@@ -1682,6 +1685,15 @@ int main(int argc, char* argv[]) {
                         if (run.dse_fallbacks && dse_fallbacks) {
                             run.dse_fallbacks->cost += dse_fallbacks->cost;
                             run.dse_fallbacks->degenerate += dse_fallbacks->degenerate;
+                        }
+                        // Only the fields the Pivots line prints are summed;
+                        // the others hold the re-solve's own counts.
+                        if (run.degeneracy && degeneracy) {
+                            run.degeneracy->dual_pivots += degeneracy->dual_pivots;
+                            run.degeneracy->primal_pivots += degeneracy->primal_pivots;
+                            run.degeneracy->retry_iterations += degeneracy->retry_iterations;
+                            run.degeneracy->cost_shifted_columns +=
+                                degeneracy->cost_shifted_columns;
                         }
                         obj = run.result.objective;
                     }
@@ -1713,6 +1725,16 @@ int main(int argc, char* argv[]) {
                 log.log("DSE fallbacks: %d on cost, %d on degeneracy\n",
                         static_cast<int>(run.dse_fallbacks->cost),
                         static_cast<int>(run.dse_fallbacks->degenerate));
+            }
+            if (run.degeneracy && verbose) {
+                // How much of the solve the primal clean-up after the dual
+                // phase took, and how many columns the phase-1 cost shifts
+                // moved to get there (#535).
+                const auto& ds = *run.degeneracy;
+                log.log("Pivots: %d dual, %d primal, %d retry; %d cost-shifted columns\n",
+                        static_cast<int>(ds.dual_pivots), static_cast<int>(ds.primal_pivots),
+                        static_cast<int>(ds.retry_iterations),
+                        static_cast<int>(ds.cost_shifted_columns));
             }
 
             std::fflush(stdout);  // flush LP solver's printf output before Logger write()

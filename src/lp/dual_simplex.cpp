@@ -2156,7 +2156,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     };
     auto applyCostShifts = [&]() {
         clearCostShifts();
-        bool any_shift = false;
+        Int shifted = 0;
         for (Index j = 0; j < num_cols_; ++j) {
             if (var_status_[j] == BasisStatus::Basic) {
                 continue;
@@ -2167,25 +2167,26 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                     cost_shift[j] = -rc + kDualTol;
                     obj_[j] += cost_shift[j];
                     reduced_cost_[j] = kDualTol;
-                    any_shift = true;
+                    ++shifted;
                 }
             } else if (var_status_[j] == BasisStatus::AtUpper) {
                 if (rc > kDualTol) {
                     cost_shift[j] = -rc - kDualTol;
                     obj_[j] += cost_shift[j];
                     reduced_cost_[j] = -kDualTol;
-                    any_shift = true;
+                    ++shifted;
                 }
             } else if (var_status_[j] == BasisStatus::Free) {
                 if (std::abs(rc) > kDualTol) {
                     cost_shift[j] = -rc;
                     obj_[j] += cost_shift[j];
                     reduced_cost_[j] = 0.0;
-                    any_shift = true;
+                    ++shifted;
                 }
             }
         }
-        has_cost_shift = any_shift;
+        has_cost_shift = shifted > 0;
+        degeneracy_stats_.cost_shifted_columns += shifted;
         if (has_cost_shift) {
             costs_moved = true;
             computeDuals();

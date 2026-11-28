@@ -498,6 +498,11 @@ public:
         // price-out, a stall restart.
         Int retry_iterations = 0;
         bool cost_perturbed = false;  // the cold-start cost perturbation was applied
+        // Nonbasic structural columns whose cost the phase-1 cost shifts
+        // moved (a wrong-sign reduced cost, or any nonzero one on a free
+        // column), summed over each time they are applied (the start of
+        // each pass and each stall restart, #535).
+        Int cost_shifted_columns = 0;
         // Times the stall-triggered cost perturbation was applied (#427).
         Int stall_cost_perturbations = 0;
         // Times the cold-start or stall-triggered perturbation, with the
