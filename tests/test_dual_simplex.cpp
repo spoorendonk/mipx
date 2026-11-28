@@ -1413,6 +1413,10 @@ TEST_CASE("DualSimplex: the box phase 1 reaches the optimum without cost shifts"
     CHECK(stats.primal_pivots == 0);
     CHECK(stats.box_phase1_iterations > 0);
     CHECK(stats.dual_pivots + stats.primal_pivots + stats.retry_iterations == result.iterations);
+    // The main pass carries on with the box pass's perturbation, so it comes
+    // off once, at the main pass's optimum, not at the box pass's too.
+    CHECK(stats.cost_perturbed);
+    CHECK(stats.cost_perturbation_removals == 1);
 }
 
 TEST_CASE("DualSimplex: the box phase 1 maps free, upper-only, boxed and equality bounds",

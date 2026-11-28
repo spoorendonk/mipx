@@ -724,9 +724,19 @@ private:
     bool optimal_basis_current_ = false;
     bool optimal_basis_from_unscaled_cleanup_ = false;
     // Set for the main pass after the box phase 1: it starts warm from the box
-    // pass's basis but is still the cold solve, so it perturbs the costs as a
-    // cold start does.
+    // pass's basis but is still the cold solve, so it carries on with the box
+    // pass's cost perturbation, or perturbs afresh when there is none.
     bool box_phase1_main_pass_ = false;
+    // Set for the box pass itself. Its cost perturbation is sized and signed
+    // by the true bounds (box_true_*, valid only then), as HiGHS's
+    // initialiseCost is, and it stops at the perturbed optimum, handing that
+    // perturbation to the main pass in box_cost_perturb_ rather than taking
+    // it off and cleaning up the box LP.
+    bool box_phase1_pass_ = false;
+    const Real* box_true_col_lower_ = nullptr;
+    const Real* box_true_col_upper_ = nullptr;
+    Index box_true_num_boxed_ = 0;
+    std::vector<Real> box_cost_perturb_;
     Int iterations_ = 0;
     Int iter_limit_ = 1000000;
     bool loaded_ = false;
