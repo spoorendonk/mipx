@@ -93,6 +93,21 @@ TEST_CASE("ConflictGraph: knapsack conflicts", "[conflict_graph]") {
     CHECK(graph.conflicts({0, false}, {1, false}));
 }
 
+TEST_CASE("ConflictGraph: tiny negative lower bound can invalidate a pair proof",
+          "[conflict_graph]") {
+    auto prob = makeKnapsackConflict();
+    ++prob.num_cols;
+    prob.col_lower.push_back(-0x1p-41);
+    prob.col_upper.push_back(0.0);
+    prob.col_type.push_back(VarType::Continuous);
+    prob.obj.push_back(0.0);
+    prob.matrix = SparseMatrix(1, 3, {{0, 0, 3.0}, {0, 1, 4.0}, {0, 2, 0x1p42}});
+    // The third term is exactly -2 at its lower bound, so both binaries fit.
+    ConflictGraph graph;
+    graph.build(prob);
+    CHECK_FALSE(graph.conflicts({0, false}, {1, false}));
+}
+
 TEST_CASE("ConflictGraph: no binary variables", "[conflict_graph]") {
     auto prob = makeNoBinaryProblem();
     ConflictGraph graph;

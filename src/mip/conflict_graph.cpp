@@ -54,7 +54,7 @@ void ConflictGraph::build(const LpProblem& problem) {
         for (Index k = 0; k < row.size(); ++k) {
             Index j = row.indices[k];
             Real a = row.values[k];
-            if (a < 0.0 || problem.col_lower[j] < -1e-12) {
+            if (!std::isfinite(a) || a < 0.0 || !(problem.col_lower[j] >= 0.0)) {
                 valid = false;
                 break;
             }
@@ -69,7 +69,9 @@ void ConflictGraph::build(const LpProblem& problem) {
         // This means they conflict (can't both be 1).
         for (Index p = 0; p < static_cast<Index>(binaries.size()); ++p) {
             for (Index q = p + 1; q < static_cast<Index>(binaries.size()); ++q) {
-                if (binaries[p].coeff + binaries[q].coeff > rhs + 1e-9) {
+                // Round the sum down for the proof that both literals cannot hold.
+                const Real pair_min = std::nextafter(binaries[p].coeff + binaries[q].coeff, -kInf);
+                if (pair_min > rhs + 1e-9) {
                     Literal a = {binaries[p].col, false};
                     Literal b = {binaries[q].col, false};
                     addConflict(a, b);
