@@ -1,13 +1,23 @@
+from typing import cast
+
 import pytest
 from run_instance_gate import Reference
 from run_mip_conflict_bench import (
+    ARMS,
+    CORPUS,
+    PILOT,
     PROP_ARMS,
     PROP_CORPUS,
     PROP_PILOT,
     PROP_PRODUCERS,
     PROP_SHORT_ANCHORS,
+    RAPID_ARMS,
+    RAPID_CORPUS,
+    RAPID_PILOT,
     RAPID_SHORT_ANCHORS,
+    SUITES,
     TERMINAL_WORK,
+    Suite,
     anchor_passes,
     check_reference,
     compare_anchor,
@@ -141,6 +151,7 @@ def test_full_anchor_requires_terminal_match() -> None:
 
 
 PROPAGATION_LOG = """\
+Rapid bench attempt: start
 Root cut propagation: tightenings=29 backed_out=0 row_visits=38 budget_exhaustions=0
 Root cut inference (visits/tightenings): rows=24/34 cliques=0/0 implications=0/0
 Root cutoff feedback: objective=0 reduced_cost=1 rows=8 resolves=1 backed_out=0
@@ -155,36 +166,74 @@ Status: Node limit
 
 
 def test_propagation_lines_parse_by_label_and_split_root_from_tree() -> None:
-    parsed = parse_propagation_metrics(PROPAGATION_LOG)
+    [parsed] = parse_propagation_metrics(PROPAGATION_LOG)
     assert parsed["Root cut inference (visits/tightenings)"]["rows"] == "24/34"
     assert parsed["Propagation scheduler tree reduced_cost"]["endpoints"] == "161"
     assert "Root inactive cut propagation" not in parsed
-    assert set(root_propagation({"propagation": parsed})) == {
+    [root] = root_propagation({"propagation": [parsed]})
+    assert set(root) == {
         "Root cut propagation",
         "Root cut inference (visits/tightenings)",
         "Root cutoff feedback",
         "Propagation scheduler root rows",
     }
+    body = PROPAGATION_LOG.split("\n", 1)[1]
     with pytest.raises(ValueError, match="repeated propagation line"):
-        parse_propagation_metrics(PROPAGATION_LOG + PROPAGATION_LOG)
+        parse_propagation_metrics(PROPAGATION_LOG + body)
+    with pytest.raises(ValueError, match="before the first solve attempt"):
+        parse_propagation_metrics(body)
+
+
+def test_resolve_after_failed_postsolve_check_keeps_both_attempts() -> None:
+    attempts = parse_propagation_metrics(PROPAGATION_LOG + PROPAGATION_LOG)
+    assert len(attempts) == 2
+    assert attempts[0] == attempts[1]
+
+
+def propagation_anchor(check: str) -> dict[str, object]:
+    anchor: dict[str, object] = dict.fromkeys(TERMINAL_WORK, 0)
+    anchor.update(
+        check=check,
+        status="Optimal" if check == "match" else "Node limit",
+        objective="8",
+        final_bound="8",
+        root_bound="7",
+        sense="min",
+        input_continuous_cols=0,
+        learning_and_allowance={},
+        rapid_attempts=[],
+        propagation=parse_propagation_metrics(PROPAGATION_LOG),
+    )
+    return anchor
 
 
 def test_limited_propagation_anchor_compares_root_counters_only() -> None:
-    parsed = parse_propagation_metrics(PROPAGATION_LOG)
-    anchor: dict[str, object] = {
-        "check": "consistent limit",
-        "root_bound": "7",
-        "sense": "min",
-        "input_continuous_cols": 0,
-        "learning_and_allowance": {},
-        "propagation": parsed,
-    }
+    anchor = propagation_anchor("consistent limit")
+    [parsed] = cast("list[dict[str, object]]", anchor["propagation"])
     tree = {**parsed, "Tree cut propagation": {"tightenings": "85"}}
-    assert compare_anchor(anchor, {**anchor, "propagation": tree}, "tree")
+    assert compare_anchor(anchor, {**anchor, "propagation": [tree]}, "tree")
     root = {**parsed, "Root cutoff feedback": {"rows": "7"}}
-    result = {**anchor, "propagation": root}
+    result = {**anchor, "propagation": [root]}
     assert not compare_anchor(anchor, result, "cutoff")
     assert result["anchor_check"] == "anchor counters differ: root propagation counters"
+
+
+def test_terminal_propagation_anchor_compares_tree_counters_too() -> None:
+    anchor = propagation_anchor("match")
+    assert compare_anchor(anchor, anchor.copy(), "tree")
+    [parsed] = cast("list[dict[str, object]]", anchor["propagation"])
+    tree = {**parsed, "Tree cut propagation": {"tightenings": "85"}}
+    result = {**anchor, "propagation": [tree]}
+    assert not compare_anchor(anchor, result, "tree")
+    assert result["anchor_check"] == "anchor counters differ: propagation counters"
+
+
+def test_suite_table_keeps_the_conflict_and_rapid_settings() -> None:
+    assert SUITES["conflict"] == Suite(ARMS, CORPUS, PILOT, (), 1, 200, traced=False)
+    assert SUITES["rapid-learning"] == Suite(
+        RAPID_ARMS, RAPID_CORPUS, RAPID_PILOT, RAPID_SHORT_ANCHORS, 3, 1800, traced=True
+    )
+    assert SUITES["propagation"].traced
 
 
 def test_propagation_arms_pair_each_producer_with_its_neighbours() -> None:

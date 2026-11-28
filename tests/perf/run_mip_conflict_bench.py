@@ -88,7 +88,9 @@ PROP_CORPUS = (
 )
 PROP_PILOT = ("stein9inf", "flugpl", "gr4x6")
 # Instances whose substrate runs reach the node cap in the screen: the anchor
-# run caps them, as RAPID_SHORT_ANCHORS do for rapid learning.
+# run caps them, as RAPID_SHORT_ANCHORS do for rapid learning. blend2 reached
+# it too but stays terminal: it is one of #492's five terminal anchors, against
+# which the `default` arm is reconciled.
 PROP_SHORT_ANCHORS = (
     "neos-1430701",
     "enlight_hard",
@@ -239,6 +241,10 @@ def parse_args() -> argparse.Namespace:
         not SUITES[args.suite].traced or args.time_limit is None
     ):
         parser.error("anchor options require a traced suite and --time-limit")
+    # The conflict and rapid-learning suites take any curated instance, as before.
+    allowed = {*SUITES[args.suite].corpus, *CORPUS}
+    if args.instances and (extra := sorted(set(args.instances) - allowed)):
+        parser.error(f"not in the {args.suite} corpus: {', '.join(extra)}")
     return args
 
 
@@ -343,10 +349,18 @@ def parse_rapid_metrics(log: str, conflict_restarts: int, command: list[str]) ->
     }
 
 
-def parse_propagation_metrics(log: str) -> dict[str, dict[str, str]]:
-    """Producer summaries by label; each prints at most once per solve."""
-    found: dict[str, dict[str, str]] = {}
+def parse_propagation_metrics(log: str) -> list[dict[str, dict[str, str]]]:
+    """Producer summaries by label, one dict per solve attempt.
+
+    A solve whose postsolved answer fails its check solves again (#244), which
+    resets the counters and prints every summary again after its own
+    `Rapid bench attempt` line. Within an attempt each label prints once.
+    """
+    attempts: list[dict[str, dict[str, str]]] = []
     for line in log.splitlines():
+        if line.startswith("Rapid bench attempt: "):
+            attempts.append({})
+            continue
         if line.startswith(PROP_SCHEDULER):
             phase, producer, fields = line.removeprefix(PROP_SCHEDULER).split(" ", 2)
             label = f"{PROP_SCHEDULER}{phase} {producer}"
@@ -354,20 +368,27 @@ def parse_propagation_metrics(log: str) -> dict[str, dict[str, str]]:
             label, separator, fields = line.partition(": ")
             if not separator or label not in PROP_LINES:
                 continue
-        if label in found:
+        if not attempts:
+            raise ValueError("propagation line before the first solve attempt")
+        if label in attempts[-1]:
             raise ValueError(f"repeated propagation line: {label}")
-        found[label] = parse_fields(fields)
-    return found
+        attempts[-1][label] = parse_fields(fields)
+    if not attempts:
+        raise ValueError("missing rapid-learning bench attempt")
+    return attempts
 
 
-def root_propagation(job: dict[str, object]) -> dict[str, dict[str, str]]:
-    """The summaries fixed when the root cut loop ends, before any tree work."""
-    lines = cast("dict[str, dict[str, str]]", job["propagation"])
-    return {
-        label: fields
-        for label, fields in lines.items()
-        if label.startswith(("Root ", f"{PROP_SCHEDULER}root "))
-    }
+def root_propagation(job: dict[str, object]) -> list[dict[str, dict[str, str]]]:
+    """Per attempt, the summaries fixed when the root cut loop ends, before any tree work."""
+    attempts = cast("list[dict[str, dict[str, str]]]", job["propagation"])
+    return [
+        {
+            label: fields
+            for label, fields in lines.items()
+            if label.startswith(("Root ", f"{PROP_SCHEDULER}root "))
+        }
+        for lines in attempts
+    ]
 
 
 def check_reference(metrics: dict[str, str | int | float | None], ref: Reference) -> str:
