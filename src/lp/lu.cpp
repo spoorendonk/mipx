@@ -10,6 +10,8 @@
 #include <limits>
 #include <numeric>
 #include <stdexcept>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 #if defined(__AVX2__) && !defined(MIPX_FP_CONTRACT_OFF)
@@ -552,6 +554,23 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
     row_active.assign(static_cast<std::size_t>(dim_), uint8_t{1});
     col_active.assign(static_cast<std::size_t>(dim_), uint8_t{1});
 
+    // The large-dimension pivot search's per-column result: the first entry
+    // of largest |a| among the column's entries in active rows, and that |a|
+    // (-1 if there is none). Each step rescans the heads of the low-count
+    // buckets, mostly columns the last step left alone, and walking their
+    // lists was most of the factorization (#531). Adds, removals and value
+    // changes keep the result by the walk's own rule (first strictly larger
+    // wins, list heads first); where that cannot tell (the largest shrinks or
+    // goes, a tie, rows of a BTF block becoming active) the column is marked
+    // stale and walked again. So a cached result is the one a walk would give.
+    constexpr Index kColMaxStale = -2;
+    static thread_local std::vector<Index> tl_col_max_entry;
+    static thread_local std::vector<Real> tl_col_max_abs;
+    auto& col_max_entry = tl_col_max_entry;
+    auto& col_max_abs = tl_col_max_abs;
+    col_max_entry.assign(static_cast<std::size_t>(dim_), kColMaxStale);
+    col_max_abs.assign(static_cast<std::size_t>(dim_), 0.0);
+
     // HFactor-style count buckets: intrusive lists keyed by count.
     static thread_local std::vector<Index> tl_row_bucket_head;
     static thread_local std::vector<Index> tl_col_bucket_head;
@@ -745,6 +764,10 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         const Index next_in_row = e_next_row[static_cast<std::size_t>(eidx)];
         const Index prev_in_col = e_prev_col[static_cast<std::size_t>(eidx)];
         const Index next_in_col = e_next_col[static_cast<std::size_t>(eidx)];
+        // Removing any other entry leaves the first largest one where it is.
+        if (col_max_entry[static_cast<std::size_t>(col)] == eidx) {
+            col_max_entry[static_cast<std::size_t>(col)] = kColMaxStale;
+        }
 
         // Remove from row list.
         if (prev_in_row >= 0) {
@@ -783,6 +806,47 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         }
     };
 
+    // Helper: the first entry of largest |a| in col's list among active rows,
+    // and that |a|; (-1, 0) if there is none.
+    auto walkColMax = [&](Index col) -> std::pair<Index, Real> {
+        Index best = -1;
+        Real best_abs = 0.0;
+        for (Index eidx = col_head[col]; eidx >= 0;
+             eidx = e_next_col[static_cast<std::size_t>(eidx)]) {
+            if (e_alive[static_cast<std::size_t>(eidx)] == 0 ||
+                row_active[static_cast<std::size_t>(e_row[static_cast<std::size_t>(eidx)])] == 0) {
+                continue;
+            }
+            const Real absval = std::abs(e_val[static_cast<std::size_t>(eidx)]);
+            if (absval > best_abs) {
+                best_abs = absval;
+                best = eidx;
+            }
+        }
+        return {best, best_abs};
+    };
+
+    // Helper: keep col's cached largest entry after entry eidx of row takes
+    // the value of magnitude absval.
+    auto updateColMax = [&](Index col, Index row, Index eidx, Real absval) {
+        const auto cs = static_cast<std::size_t>(col);
+        if (col_max_entry[cs] == kColMaxStale || row_active[static_cast<std::size_t>(row)] == 0) {
+            return;
+        }
+        if (col_max_entry[cs] == eidx) {
+            if (absval < col_max_abs[cs]) {
+                col_max_entry[cs] = kColMaxStale;  // another entry may now be largest
+            } else {
+                col_max_abs[cs] = absval;
+            }
+        } else if (absval > col_max_abs[cs]) {
+            col_max_entry[cs] = eidx;
+            col_max_abs[cs] = absval;
+        } else if (absval == col_max_abs[cs]) {
+            col_max_entry[cs] = kColMaxStale;  // a tie: list order decides
+        }
+    };
+
     // Helper: add entry to row and col lists.
     auto addEntry = [&](Index row, Index col, Real val) -> Index {
         Index eidx = static_cast<Index>(e_row.size());
@@ -795,6 +859,16 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         e_prev_col.push_back(-1);
         e_alive.push_back(uint8_t{1});
         ++alive_count;
+        // The entry goes to the head of the column list, so a walk meets it
+        // first: it is the first largest unless a later entry is larger.
+        if (col_max_entry[static_cast<std::size_t>(col)] != kColMaxStale &&
+            row_active[static_cast<std::size_t>(row)] != 0) {
+            const Real absval = std::abs(val);
+            if (absval > 0.0 && absval >= col_max_abs[static_cast<std::size_t>(col)]) {
+                col_max_entry[static_cast<std::size_t>(col)] = eidx;
+                col_max_abs[static_cast<std::size_t>(col)] = absval;
+            }
+        }
         if (row_head[row] >= 0) {
             e_prev_row[static_cast<std::size_t>(row_head[row])] = eidx;
         }
@@ -854,6 +928,15 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         while (use_btf && step == block_end && btf_block + 1 < num_blocks) {
             ++btf_block;
             const Index next_end = btf_block_start[static_cast<std::size_t>(btf_block + 1)];
+            // The block's rows become active: a column with an entry in one
+            // of them may have a new largest admissible entry.
+            for (Index p = block_end; p < next_end; ++p) {
+                for (Index eidx = row_head[p]; eidx >= 0;
+                     eidx = e_next_row[static_cast<std::size_t>(eidx)]) {
+                    col_max_entry[static_cast<std::size_t>(e_col[static_cast<std::size_t>(eidx)])] =
+                        kColMaxStale;
+                }
+            }
             activateBlockRange(block_end, next_end);
             block_end = next_end;
         }
@@ -957,21 +1040,13 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
 
                     if (use_fast_large_pivot) {
                         // Large-dimension fast path: evaluate one strongest candidate per column.
-                        Index best_col_entry = -1;
-                        Real col_max = 0.0;
-                        for (Index eidx = col_head[j]; eidx >= 0;
-                             eidx = e_next_col[static_cast<std::size_t>(eidx)]) {
-                            if (e_alive[static_cast<std::size_t>(eidx)] == 0 ||
-                                row_active[static_cast<std::size_t>(
-                                    e_row[static_cast<std::size_t>(eidx)])] == 0) {
-                                continue;
-                            }
-                            const Real absval = std::abs(e_val[static_cast<std::size_t>(eidx)]);
-                            if (absval > col_max) {
-                                col_max = absval;
-                                best_col_entry = eidx;
-                            }
+                        const auto js = static_cast<std::size_t>(j);
+                        if (col_max_entry[js] == kColMaxStale) {
+                            std::tie(col_max_entry[js], col_max_abs[js]) = walkColMax(j);
                         }
+                        assert(walkColMax(j) == std::pair(col_max_entry[js], col_max_abs[js]));
+                        const Index best_col_entry = col_max_entry[js];
+                        const Real col_max = col_max_abs[js];
                         if (best_col_entry >= 0 && col_max > kZeroTol) {
                             const Index ri = e_row[static_cast<std::size_t>(best_col_entry)];
                             const long long m =
@@ -1139,6 +1214,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
                         removeEntry(row_entry);
                     } else {
                         e_val[static_cast<std::size_t>(row_entry)] = new_val;
+                        updateColMax(c, ri, row_entry, std::abs(new_val));
                     }
                 } else {
                     Real new_val = -update_val;
@@ -1250,6 +1326,11 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
                 }
                 if (col_head[i] >= 0) {
                     col_head[i] = old_to_new[static_cast<std::size_t>(col_head[i])];
+                }
+                // A cached entry is alive, so it has a new index.
+                Index& cached = col_max_entry[static_cast<std::size_t>(i)];
+                if (cached >= 0) {
+                    cached = old_to_new[static_cast<std::size_t>(cached)];
                 }
             }
         }
