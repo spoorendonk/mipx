@@ -2905,6 +2905,77 @@ TEST_CASE("SparseLU: Forrest-Tomlin cost trigger counts row etas and U growth",
     checkAgainstFresh(lu, A, basis, rng);
 }
 
+TEST_CASE("SparseLU: opt-in work trigger fires on the update etas' solve work",
+          "[lu][forrest_tomlin]") {
+    // A bidiagonal basis whose updates bring in columns of the same shape,
+    // so the cost trigger stays quiet, and each update is followed by a
+    // ftran and a btran that pass through the etas (#556).
+    const Index n = 300;
+    const Index updates = 80;
+    const bool forrest_tomlin = GENERATE(true, false);
+    const Real ratio = GENERATE(0.0, 1e-9, 1e9);
+    // A caller's overhead joins the factorization's work: 1e15 lifts even a
+    // tiny ratio's threshold past what 80 updates add.
+    const uint64_t overhead = GENERATE(uint64_t{0}, uint64_t{1'000'000'000'000'000});
+    CAPTURE(forrest_tomlin, ratio, overhead);
+    std::vector<Triplet> trips;
+    for (Index j = 0; j < n; ++j) {
+        trips.push_back({j, j, 1.0});
+        if (j + 1 < n) {
+            trips.push_back({j + 1, j, 0.5});
+        }
+    }
+    for (Index u = 0; u < updates; ++u) {
+        trips.push_back({u, n + u, 2.0});
+        trips.push_back({u + 1, n + u, 0.25});
+    }
+    const SparseMatrix A(n, n + updates, trips);
+    std::vector<Index> basis(n);
+    std::iota(basis.begin(), basis.end(), 0);
+    SparseLU lu;
+    lu.setForrestTomlin(forrest_tomlin);
+    lu.setMaxUpdates(1000);
+    lu.setWorkRefactorRatio(ratio);
+    lu.setRefactorOverheadWork(overhead);
+    lu.factorize(A, basis);
+    // The basis's 2n - 1 entries, L's n - 1 and U's diagonal, plus what the
+    // eliminations touched.
+    CHECK(lu.lastRefactorWork() >= static_cast<uint64_t>(4 * n - 2));
+    CHECK(lu.updateSolveWork() == 0);
+    SparseLU::RefactorReason reason = SparseLU::RefactorReason::None;
+    Index fired_at = -1;
+    for (Index u = 0; u < updates; ++u) {
+        const uint64_t before = lu.updateSolveWork();
+        std::vector<Real> col = denseColumn(A, n + u);
+        lu.ftran(col);
+        std::vector<Real> row(static_cast<std::size_t>(n), 0.0);
+        row[static_cast<std::size_t>(u)] = 1.0;
+        lu.btran(row);
+        if (u > 0) {
+            CHECK(lu.updateSolveWork() > before);
+        }
+        lu.updateFromFtranColumn(u, col);
+        basis[static_cast<std::size_t>(u)] = n + u;
+        reason = lu.refactorReason();
+        if (reason != SparseLU::RefactorReason::None) {
+            fired_at = lu.numUpdates();
+            break;
+        }
+    }
+    if (ratio == 1e-9 && overhead == 0) {
+        CHECK(reason == SparseLU::RefactorReason::UpdateWork);
+        CHECK(fired_at == SparseLU::kMinUpdatesForWorkRefactor);
+    } else {
+        CHECK(reason == SparseLU::RefactorReason::None);
+    }
+    std::mt19937 rng(9U);
+    checkAgainstFresh(lu, A, basis, rng);
+    // A factorization restarts the count.
+    lu.factorize(A, basis);
+    CHECK(lu.updateSolveWork() == 0);
+    CHECK(lu.refactorReason() == SparseLU::RefactorReason::None);
+}
+
 TEST_CASE("SparseLU: Forrest-Tomlin cost trigger counts U's diagonal in its base",
           "[lu][forrest_tomlin]") {
     // A near-slack basis: the identity with one off-diagonal entry, so the

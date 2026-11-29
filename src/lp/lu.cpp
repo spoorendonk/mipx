@@ -424,6 +424,8 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
     }
     dim_ = static_cast<Index>(basis_cols.size());
     num_updates_ = 0;
+    update_solve_work_ = 0;
+    last_refactor_work_ = 0;
     max_u_entry_ = 0.0;
     // finishUStorage() rebuilds the pivot order; until then (or after a
     // deadline stop) the dense U solves must not walk a stale one.
@@ -1463,9 +1465,14 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
     static thread_local std::vector<Index> tl_dense_cols;
     static thread_local std::vector<Index> tl_dense_col_local;
     dense_tail_steps_ = 0;
+    // The entries the eliminations touch, for the work trigger
+    // (setWorkRefactorRatio): each updated row's segment and the pivot row.
+    uint64_t schur_ops = 0;
     auto finishDense = [&](Index step0) -> bool {
         dense_tail_steps_ = dim_ - step0;
         const auto n = static_cast<std::size_t>(dim_ - step0);
+        // Right-looking LU of an n x n block: ~n^3 / 3 multiply-adds.
+        schur_ops += static_cast<uint64_t>(n) * n * n / 3 + static_cast<uint64_t>(n) * n;
         auto& rows = tl_dense_rows;
         auto& cols = tl_dense_cols;
         auto& col_local = tl_dense_col_local;
@@ -1915,6 +1922,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
             const auto ris = static_cast<std::size_t>(ri);
             const Index seg_start = row_start[ris];
             const Index seg_len = row_end[ris] - seg_start;
+            schur_ops += static_cast<uint64_t>(seg_len) + work_indices.size();
             if (hit_slots.size() < static_cast<std::size_t>(seg_len)) {
                 hit_slots.resize(static_cast<std::size_t>(seg_len));
             }
@@ -2248,6 +2256,12 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
 
     // Count work: total nonzeros stored in L and U.
     work_.count(static_cast<uint64_t>(eta_index_.size()) + static_cast<uint64_t>(u_nnz_));
+    // The work trigger's measure of this factorization: the basis it read
+    // and the factors it stored, U's diagonal (outside u_nnz_) included,
+    // plus what the eliminations touched.
+    last_refactor_work_ = static_cast<uint64_t>(basis_nnz_hint) +
+                          static_cast<uint64_t>(eta_index_.size()) + static_cast<uint64_t>(u_nnz_) +
+                          static_cast<uint64_t>(dim_) + schur_ops;
 
     // Build FP32 copies of L and U factors if mixed-precision is enabled.
     // Mixed precision's refinement residual is built from the product-form
@@ -2381,6 +2395,7 @@ void SparseLU::applyFTSparse(std::span<Real> x, std::vector<Index>& pattern) con
         touched += static_cast<uint64_t>(dim_);
     }
     work_.count(touched);
+    update_solve_work_ += touched;
 }
 
 void SparseLU::applyFTTransposeSparse(std::span<Real> x, std::vector<Index>& pattern) const {
@@ -2406,8 +2421,10 @@ void SparseLU::applyFTTransposeSparse(std::span<Real> x, std::vector<Index>& pat
     for (Index i : pattern) {
         mark[i] = id;
     }
-    work_.count(static_cast<uint64_t>(ft_index_.size()) + ft_dense_nnz_ +
-                static_cast<uint64_t>(num_updates_));
+    const uint64_t touched = static_cast<uint64_t>(ft_index_.size()) + ft_dense_nnz_ +
+                             static_cast<uint64_t>(num_updates_);
+    work_.count(touched);
+    update_solve_work_ += touched;
     applyFTTranspose(x);
     for (Index u = 0; u < num_updates_; ++u) {
         const Index pos = ft_pivot_pos_[u];
@@ -2482,6 +2499,7 @@ void SparseLU::applyFTTransposeByRow(std::span<Real> x, std::vector<Index>& patt
         }
     }
     work_.count(touched);
+    update_solve_work_ += touched;
 }
 
 void SparseLU::solveLDense(std::span<Real> work) const {
@@ -3541,8 +3559,12 @@ void SparseLU::applyRowEtas(std::span<Real> x, std::vector<Index>& pattern) cons
             pattern.push_back(s);
         }
     }
-    work_.count(static_cast<uint64_t>(fr_index_.size()) + static_cast<uint64_t>(count) +
-                pattern.size());
+    const uint64_t touched =
+        static_cast<uint64_t>(fr_index_.size()) + static_cast<uint64_t>(count) + pattern.size();
+    work_.count(touched);
+    // U's growth since factorize() stands in for what the spikes add to this
+    // solve's U pass.
+    update_solve_work_ += touched + static_cast<uint64_t>(std::max<Index>(0, u_nnz_ - u_nnz_base_));
 }
 
 void SparseLU::applyRowEtasTranspose(std::span<Real> x, std::vector<Index>& pattern) const {
@@ -3581,6 +3603,7 @@ void SparseLU::applyRowEtasTranspose(std::span<Real> x, std::vector<Index>& patt
         }
     }
     work_.count(touched);
+    update_solve_work_ += touched + static_cast<uint64_t>(std::max<Index>(0, u_nnz_ - u_nnz_base_));
 }
 
 void SparseLU::computeSpikeFromColumn(std::span<const Real> d, std::span<const Index> pattern) {
@@ -3812,6 +3835,7 @@ Real SparseLU::identityResidualForTesting(const SparseMatrix& matrix,
         return 0.0;
     }
     const WorkUnits saved_work = work_;
+    const uint64_t saved_update_work = update_solve_work_;
     const auto saved_ema = std::to_array(ema_density_);
     std::vector<Real> x(static_cast<std::size_t>(n));
     Real worst = 0.0;
@@ -3830,6 +3854,7 @@ Real SparseLU::identityResidualForTesting(const SparseMatrix& matrix,
         }
     }
     work_ = saved_work;
+    update_solve_work_ = saved_update_work;
     std::ranges::copy(saved_ema, std::begin(ema_density_));
     return worst;
 }
@@ -3843,6 +3868,13 @@ SparseLU::RefactorReason SparseLU::refactorReason() const {
     }
     if (max_u_entry_ > kGrowthLimit) {
         return RefactorReason::Growth;
+    }
+    // Work-based trigger (opt-in, setWorkRefactorRatio, #556).
+    if (work_refactor_ratio_ > 0.0 && num_updates_ >= kMinUpdatesForWorkRefactor &&
+        static_cast<Real>(update_solve_work_) >=
+            work_refactor_ratio_ *
+                static_cast<Real>(last_refactor_work_ + refactor_overhead_work_)) {
+        return RefactorReason::UpdateWork;
     }
     // Cost-based trigger: refactor when accumulated FT update overhead
     // dominates the base FTRAN/BTRAN cost. Each pivot adds roughly one
@@ -3986,6 +4018,7 @@ void SparseLU::solveUTranspose32(std::span<float> x) const {
 }
 
 void SparseLU::applyFT32(std::span<float> x) const {
+    update_solve_work_ += static_cast<uint64_t>(ft_index_.size()) + ft_dense_nnz_;
     for (Index u = 0; u < num_updates_; ++u) {
         Index pos = ft_pivot_pos_[u];
         x[pos] *= ft_pivot_inv_f32_[u];
@@ -4009,6 +4042,7 @@ void SparseLU::applyFT32(std::span<float> x) const {
 }
 
 void SparseLU::applyFTTranspose32(std::span<float> x) const {
+    update_solve_work_ += static_cast<uint64_t>(ft_index_.size()) + ft_dense_nnz_;
     for (Index u = num_updates_ - 1; u >= 0; --u) {
         Index pos = ft_pivot_pos_[u];
         float sum = 0.0f;

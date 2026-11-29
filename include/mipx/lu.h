@@ -121,8 +121,16 @@ public:
     /// (#517): a Forrest-Tomlin update failed its stability check (#543), the
     /// update count reached its limit, an updated U entry passed the growth
     /// limit, or the updates cost more than twice the base factors (small
-    /// bases only).
-    enum class RefactorReason : uint8_t { None, UpdateLimit, Growth, UpdateCost, Unstable };
+    /// bases only). UpdateWork is the opt-in work trigger
+    /// (setWorkRefactorRatio).
+    enum class RefactorReason : uint8_t {
+        None,
+        UpdateLimit,
+        Growth,
+        UpdateCost,
+        Unstable,
+        UpdateWork
+    };
     [[nodiscard]] RefactorReason refactorReason() const;
     /// Check if refactorization is needed.
     [[nodiscard]] bool needsRefactorization() const {
@@ -132,6 +140,31 @@ public:
     [[nodiscard]] Index dimension() const { return dim_; }
     void setMaxUpdates(Index limit) { max_updates_ = std::max<Index>(1, limit); }
     [[nodiscard]] Index maxUpdates() const { return max_updates_; }
+    /// Work-based refactor trigger (#556), HiGHS's synthetic clock in
+    /// spirit: refactor once the solve work the update etas have added since
+    /// the last factorization reaches `ratio` times that factorization's own
+    /// work, after at least kMinUpdatesForWorkRefactor updates. Both are
+    /// deterministic counts of entries, not times: the update work is what
+    /// each solve's eta pass touches (plus, under the Forrest-Tomlin update,
+    /// U's growth since the factorization, once per solve), and the
+    /// factorization's work is the basis's nonzeros plus the L and U it
+    /// stored, U's diagonal included, plus the entries its eliminations
+    /// touched, plus the caller's overhead (setRefactorOverheadWork). For a
+    /// window of k updates whose extra solve cost grows by c
+    /// per update, the average cost (R + c k^2 / 2) / k is lowest where the
+    /// accumulated extra work c k^2 / 2 equals R, so a ratio around 1 is the
+    /// balance point. 0 (the default) turns it off.
+    void setWorkRefactorRatio(Real ratio) { work_refactor_ratio_ = std::max<Real>(0.0, ratio); }
+    [[nodiscard]] Real workRefactorRatio() const { return work_refactor_ratio_; }
+    /// Work the caller does after each factorization (a simplex method's
+    /// recompute of its primal and dual values), added to the
+    /// factorization's own in the work trigger's comparison. 0 by default.
+    void setRefactorOverheadWork(uint64_t work) { refactor_overhead_work_ = work; }
+    /// Update-eta solve work since the last factorization, and that
+    /// factorization's work (see setWorkRefactorRatio).
+    [[nodiscard]] uint64_t updateSolveWork() const { return update_solve_work_; }
+    [[nodiscard]] uint64_t lastRefactorWork() const { return last_refactor_work_; }
+    static constexpr Index kMinUpdatesForWorkRefactor = 50;
     /// Absolute drop tolerance for a product-form eta's entries. The
     /// Forrest-Tomlin update ignores it and keeps every nonzero of its spike
     /// and row eta, as HiGHS's updateFT does (its solves zero only entries
@@ -600,6 +633,13 @@ private:
     static constexpr Real kFtStabilityTol = 1e-7;
 
     Index num_updates_ = 0;
+
+    // Work-based refactor trigger (setWorkRefactorRatio): the update etas'
+    // solve work since the last factorization, and that factorization's work.
+    Real work_refactor_ratio_ = 0.0;
+    mutable uint64_t update_solve_work_ = 0;
+    uint64_t last_refactor_work_ = 0;
+    uint64_t refactor_overhead_work_ = 0;
 
     // Reusable dense scratch buffers for hot-path solves/updates.
     // solve_work_ is all zero between solves: each solve leaves it so by

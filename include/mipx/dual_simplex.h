@@ -174,6 +174,13 @@ struct DualSimplexOptions {
     // #556): peel column and row singletons before the Markowitz structures
     // are built. Off by default; the CLI's --dual-lu-prepass on.
     bool lu_singleton_prepass = false;
+    // Work-based refactor trigger (SparseLU::setWorkRefactorRatio, #556):
+    // refactor once the update etas' solve work since the last
+    // factorization reaches this ratio times that factorization's work, its
+    // recompute of the primal and dual values included (two passes over
+    // [A | -I]). 0, the default, turns it off; the CLI's
+    // --dual-lu-work-refactor R.
+    Real lu_work_refactor_ratio = 0.0;
     Int adaptive_refactor_min_updates = 32;
     Int adaptive_refactor_stall_pivots = 64;
     Real adaptive_refactor_degenerate_pivot_tol = 1e-10;
@@ -654,9 +661,11 @@ public:
         Int start = 0;
         // Scheduled: the LU's update count reached lu_update_limit, or its
         // Forrest-Tomlin updates cost more than twice the base factors
-        // (small bases only).
+        // (small bases only); update_work: the opt-in work trigger
+        // (lu_work_refactor_ratio).
         Int update_limit = 0;
         Int update_cost = 0;
+        Int update_work = 0;
         // Numerical trouble: an updated U entry passed the growth limit; a
         // Forrest-Tomlin update failed its stability check; a pivot too
         // small on use; row and column pivots that disagree; an empty ratio

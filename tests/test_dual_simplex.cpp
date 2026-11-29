@@ -188,7 +188,7 @@ TEST_CASE("DualSimplex: a primal pivot invalidates retained DSE weights",
 
 TEST_CASE("DualSimplex: refactorizations are counted by trigger", "[dual_simplex][refactor]") {
     const auto total = [](const DualSimplexSolver::RefactorStats& r) {
-        return r.start + r.update_limit + r.update_cost + r.growth + r.ft_unstable +
+        return r.start + r.update_limit + r.update_cost + r.update_work + r.growth + r.ft_unstable +
                r.pivot_rejected + r.pivot_mismatch + r.empty_ratio_test + r.no_bfrt_group +
                r.ray_guard + r.singular_recovery + r.degenerate_stall + r.bfrt_high_flip +
                r.stall_restart + r.cold_restore + r.unscaled_cleanup + r.edits;

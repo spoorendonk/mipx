@@ -625,7 +625,7 @@ solve's basis factorizations by trigger, the fields of
 `DualSimplexSolver::RefactorStats` (see its comments in `dual_simplex.h`):
 
 ```text
-seq,arm,iterations,cold_start,start,update_limit,update_cost,growth,ft_unstable,pivot_rejected,pivot_mismatch,empty_ratio_test,no_bfrt_group,ray_guard,singular_recovery,degenerate_stall,bfrt_high_flip,stall_restart,cold_restore,unscaled_cleanup,edits
+seq,arm,iterations,cold_start,start,update_limit,update_cost,update_work,growth,ft_unstable,pivot_rejected,pivot_mismatch,empty_ratio_test,no_bfrt_group,ray_guard,singular_recovery,degenerate_stall,bfrt_high_flip,stall_restart,cold_restore,unscaled_cleanup,edits
 ```
 
 `start` counts each pass's first factorization (a warm solve's cold retry

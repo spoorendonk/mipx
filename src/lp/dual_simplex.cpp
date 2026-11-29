@@ -165,6 +165,8 @@ Int DualSimplexSolver::RefactorStats::* refactorTrigger(SparseLU::RefactorReason
             return &Stats::update_limit;
         case Reason::UpdateCost:
             return &Stats::update_cost;
+        case Reason::UpdateWork:
+            return &Stats::update_work;
         case Reason::Growth:
             return &Stats::growth;
         case Reason::Unstable:
@@ -2256,6 +2258,10 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     lu_.setFtDropTolerance(lu_ft_drop_tol);
     lu_.setDenseSwitchDensity(options_.lu_dense_switch_density);
     lu_.setSingletonPrepass(options_.lu_singleton_prepass);
+    lu_.setWorkRefactorRatio(options_.lu_work_refactor_ratio);
+    // After each factorization the loop recomputes the basic primal values
+    // and the duals, each a pass over [A | -I].
+    lu_.setRefactorOverheadWork(2 * static_cast<uint64_t>(augmented_.numNonzeros()));
 
     const bool cold_start = !has_basis_;
     if (cold_start) {

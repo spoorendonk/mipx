@@ -166,7 +166,7 @@ struct Options {
 // DualSimplexSolver::RefactorStats in its field order. cold_start is 1 when a
 // pass started from a crash basis (a dual-warm solve's cold retry included).
 constexpr auto kRefactorCsvHeader =
-    "seq,arm,iterations,cold_start,start,update_limit,update_cost,growth,ft_unstable,"
+    "seq,arm,iterations,cold_start,start,update_limit,update_cost,update_work,growth,ft_unstable,"
     "pivot_rejected,pivot_mismatch,empty_ratio_test,no_bfrt_group,ray_guard,singular_recovery,"
     "degenerate_stall,bfrt_high_flip,stall_restart,cold_restore,unscaled_cleanup,edits\n";
 
@@ -175,8 +175,8 @@ void writeRefactorRow(std::ostream& out, const std::string& seq, const std::stri
     const auto& r = dual.getRefactorStats();
     out << seq << ',' << arm << ',' << iterations << ','
         << (dual.basisStartStats().cold_start ? 1 : 0) << ',' << r.start << ',' << r.update_limit
-        << ',' << r.update_cost << ',' << r.growth << ',' << r.ft_unstable << ','
-        << r.pivot_rejected << ',' << r.pivot_mismatch << ',' << r.empty_ratio_test << ','
+        << ',' << r.update_cost << ',' << r.update_work << ',' << r.growth << ',' << r.ft_unstable
+        << ',' << r.pivot_rejected << ',' << r.pivot_mismatch << ',' << r.empty_ratio_test << ','
         << r.no_bfrt_group << ',' << r.ray_guard << ',' << r.singular_recovery << ','
         << r.degenerate_stall << ',' << r.bfrt_high_flip << ',' << r.stall_restart << ','
         << r.cold_restore << ',' << r.unscaled_cleanup << ',' << r.edits << '\n';

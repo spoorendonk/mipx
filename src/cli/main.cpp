@@ -113,7 +113,7 @@ void printUsage(FILE* out) {
                  "[--dual-sparse-flip-update] "
                  "[--dual-lu-update-limit N] [--dual-lu-update pf|ft] "
                  "[--dual-lu-ft-drop-tol T] [--dual-lu-dense-switch D] "
-                 "[--dual-lu-prepass on|off] "
+                 "[--dual-lu-prepass on|off] [--dual-lu-work-refactor R] "
                  "[--dual-dense-row-price] "
                  "[--dual-row-price-actual-work] [--dual-row-price-nonbasic] "
                  "[--dual-retain-dse-weights] [--dual-dse-exact-pivot-weight] "
@@ -294,6 +294,7 @@ int main(int argc, char* argv[]) {
     mipx::Real dual_lu_ft_drop_tolerance = std::numeric_limits<mipx::Real>::quiet_NaN();
     mipx::Real dual_lu_dense_switch_density = 0.0;
     bool dual_lu_singleton_prepass = false;
+    mipx::Real dual_lu_work_refactor_ratio = 0.0;
     mipx::Real dual_box_perturbation_scale = std::numeric_limits<mipx::Real>::quiet_NaN();
     // Forces the dense pivot-row assembly (DualSimplexOptions::force_dense_pivot_row),
     // so the hyper-sparse row price can be benchmarked against it (#178).
@@ -823,6 +824,8 @@ int main(int argc, char* argv[]) {
                 return 1;
             }
             dual_lu_singleton_prepass = mode == "on";
+        } else if (arg == "--dual-lu-work-refactor" && i + 1 < argc) {
+            dual_lu_work_refactor_ratio = std::atof(argv[++i]);
         } else if (arg == "--dual-dense-row-price") {
             dual_dense_row_price = true;
         } else if (arg == "--dual-row-price-actual-work") {
@@ -1642,6 +1645,14 @@ int main(int argc, char* argv[]) {
                 std::optional<mipx::DualSimplexSolver::RowPriceStats> row_price;
                 std::optional<mipx::DualSimplexSolver::DseFallbackStats> dse_fallbacks;
                 std::optional<mipx::DualSimplexSolver::DegeneracyStats> degeneracy;
+                // Factorizations: all of them, and the scheduled ones by trigger.
+                struct Refactors {
+                    mipx::Int total = 0;
+                    mipx::Int update_limit = 0;
+                    mipx::Int update_cost = 0;
+                    mipx::Int update_work = 0;
+                };
+                std::optional<Refactors> refactors;
             };
             // One solve of `model` on the chosen backend; a negative limit is none.
             auto solveLp = [&](const mipx::LpProblem& model, double seconds) {
@@ -1731,6 +1742,7 @@ int main(int argc, char* argv[]) {
                 }
                 dopts.lu_dense_switch_density = dual_lu_dense_switch_density;
                 dopts.lu_singleton_prepass = dual_lu_singleton_prepass;
+                dopts.lu_work_refactor_ratio = dual_lu_work_refactor_ratio;
                 dopts.force_dense_pivot_row = dual_dense_row_price;
                 dopts.row_price_actual_work = dual_row_price_actual_work;
                 dopts.row_price_nonbasic_only = dual_row_price_nonbasic;
@@ -1746,6 +1758,16 @@ int main(int argc, char* argv[]) {
                 run.row_price = solver.getRowPriceStats();
                 run.dse_fallbacks = solver.getDseFallbackStats();
                 run.degeneracy = solver.getDegeneracyStats();
+                const auto& rs = solver.getRefactorStats();
+                run.refactors = LpRun::Refactors{
+                    .total = rs.start + rs.update_limit + rs.update_cost + rs.update_work +
+                             rs.growth + rs.ft_unstable + rs.pivot_rejected + rs.pivot_mismatch +
+                             rs.empty_ratio_test + rs.no_bfrt_group + rs.ray_guard +
+                             rs.singular_recovery + rs.degenerate_stall + rs.bfrt_high_flip +
+                             rs.stall_restart + rs.cold_restore + rs.unscaled_cleanup + rs.edits,
+                    .update_limit = rs.update_limit,
+                    .update_cost = rs.update_cost,
+                    .update_work = rs.update_work};
                 return run;
             };
 
@@ -1789,6 +1811,7 @@ int main(int argc, char* argv[]) {
                     const auto row_price = run.row_price;
                     const auto dse_fallbacks = run.dse_fallbacks;
                     const auto degeneracy = run.degeneracy;
+                    const auto refactors = run.refactors;
                     const double time_left =
                         time_limit >= 0.0 ? time_limit - secondsSince(t0) : -1.0;
                     if (time_limit >= 0.0 && time_left <= 0.0) {
@@ -1819,6 +1842,12 @@ int main(int argc, char* argv[]) {
                                 degeneracy->cost_shifted_columns;
                             run.degeneracy->box_phase1_iterations +=
                                 degeneracy->box_phase1_iterations;
+                        }
+                        if (run.refactors && refactors) {
+                            run.refactors->total += refactors->total;
+                            run.refactors->update_limit += refactors->update_limit;
+                            run.refactors->update_cost += refactors->update_cost;
+                            run.refactors->update_work += refactors->update_work;
                         }
                         obj = run.result.objective;
                     }
@@ -1868,6 +1897,13 @@ int main(int argc, char* argv[]) {
                     log.log("Box phase 1: %d iterations\n",
                             static_cast<int>(ds.box_phase1_iterations));
                 }
+            }
+            if (run.refactors && verbose) {
+                // How the update window ended (#556).
+                const auto& rf = *run.refactors;
+                log.log("Refactors: %d; scheduled %d on the update limit, %d on cost, %d on work\n",
+                        static_cast<int>(rf.total), static_cast<int>(rf.update_limit),
+                        static_cast<int>(rf.update_cost), static_cast<int>(rf.update_work));
             }
 
             std::fflush(stdout);  // flush LP solver's printf output before Logger write()
