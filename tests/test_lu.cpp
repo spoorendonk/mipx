@@ -2071,18 +2071,18 @@ namespace {
 
 // A random sparse, diagonally dominant n x n basis (columns 0..n-1) plus
 // `extra` entering columns n..n+extra-1, so updates have columns to bring in.
-SparseMatrix randomSparseBasis(Index n, Index extra, unsigned seed) {
+SparseMatrix randomSparseBasis(Index n, Index extra, unsigned seed, Real scale = 1.0) {
     std::mt19937 rng(seed);
     std::uniform_int_distribution<Index> row_dist(0, n - 1);
     std::uniform_real_distribution<Real> val_dist(-1.0, 1.0);
     std::vector<Triplet> trips;
     for (Index j = 0; j < n + extra; ++j) {
         const Index diag = j < n ? j : row_dist(rng);
-        trips.push_back({diag, j, 4.0 + val_dist(rng)});
+        trips.push_back({diag, j, scale * (4.0 + val_dist(rng))});
         for (int e = 0; e < 2; ++e) {
             const Index r = row_dist(rng);
             if (r != diag) {
-                trips.push_back({r, j, 0.5 * val_dist(rng)});
+                trips.push_back({r, j, scale * 0.5 * val_dist(rng)});
             }
         }
     }
@@ -2731,6 +2731,37 @@ TEST_CASE("SparseLU: Forrest-Tomlin updates match a fresh factorization", "[lu][
             checkAgainstFresh(lu, A, basis, rng);
         }
     }
+}
+
+TEST_CASE("SparseLU: Forrest-Tomlin update keeps spike entries below the drop tolerance",
+          "[lu][forrest_tomlin]") {
+    // A basis scaled to 1e-3 under a 0.1 eta drop tolerance puts the spike
+    // entries below it. The tolerance is the product-form eta's, whose
+    // entries (B^-1 a_q) do not scale with B; the spike does, and dropping
+    // it left U without the new column (#544). The row eta's multipliers
+    // do not scale with B either, but they are part of the factors, so
+    // they too are kept.
+    constexpr Index n = 60;
+    constexpr Index extra = 40;
+    const SparseMatrix A = randomSparseBasis(n, extra, 544U, 1e-3);
+    std::vector<Index> basis(n);
+    std::iota(basis.begin(), basis.end(), 0);
+    SparseLU lu;
+    lu.setForrestTomlin(true);
+    lu.setMaxUpdates(1000);
+    lu.setFtDropTolerance(0.1);
+    lu.factorize(A, basis);
+    for (Index entering = n; entering < n + extra; ++entering) {
+        std::vector<Real> col = denseColumn(A, entering);
+        std::vector<Index> pattern(static_cast<std::size_t>(n));
+        std::iota(pattern.begin(), pattern.end(), 0);
+        lu.ftranSparse(col, pattern, SparseLU::Spike::Keep);
+        const Index p = largestEntry(col);
+        lu.updateFromFtranColumn(p, col, pattern, SparseLU::Spike::Keep);
+        basis[static_cast<std::size_t>(p)] = entering;
+    }
+    REQUIRE(lu.numUpdates() == extra);
+    CHECK(lu.identityResidualForTesting(A, basis, n) < 1e-9);
 }
 
 TEST_CASE("SparseLU: Forrest-Tomlin update stability check forces a refactorization",

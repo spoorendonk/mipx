@@ -4,9 +4,11 @@
 #include "mipx/sparse_matrix.h"
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cmath>
 #include <cstdint>
+#include <iterator>
 #include <limits>
 #include <numeric>
 #include <stdexcept>
@@ -2945,7 +2947,9 @@ void SparseLU::updateForrestTomlin(Index pivot_pos, std::span<const Real> d,
     if (ep_step_ != s || ep_gen_ != factor_gen_) {
         computeRowEp(s);
     }
-    const Real drop_tol = ft_drop_tol_;
+    // No drop tolerance here (see setFtDropTolerance): on greenbea a 1e-12
+    // drop took B^-1 B - I to 4e4 at a 300-update window and the iteration
+    // count from 26k to 93k (#544).
     const Real pivot = u_diag_[s];
     Real alpha = d[pivot_pos];
     bool unstable = ft_force_unstable_;
@@ -3027,7 +3031,7 @@ void SparseLU::updateForrestTomlin(Index pivot_pos, std::span<const Real> d,
     for (std::size_t k = 0; k < spike_idx_.size(); ++k) {
         const Index i = spike_idx_[k];
         const Real v = spike_val_[k];
-        if (i == s || std::abs(v) <= drop_tol) {
+        if (i == s || v == 0.0) {
             continue;
         }
         ucol_row_.push_back(i);
@@ -3051,7 +3055,7 @@ void SparseLU::updateForrestTomlin(Index pivot_pos, std::span<const Real> d,
     for (std::size_t k = 0; k < ep_idx_.size(); ++k) {
         const Index i = ep_idx_[k];
         const Real v = -ep_val_[k] * pivot;
-        if (i == s || std::abs(v) <= drop_tol) {
+        if (i == s || v == 0.0) {
             continue;
         }
         // A row-eta multiplier is no U entry: as in HiGHS, it does not feed
@@ -3065,6 +3069,35 @@ void SparseLU::updateForrestTomlin(Index pivot_pos, std::span<const Real> d,
     work_.count(touched + 2 * spike_idx_.size());
     ++num_updates_;
     ++factor_gen_;
+}
+
+Real SparseLU::identityResidualForTesting(const SparseMatrix& matrix,
+                                          std::span<const Index> basis_cols, Index samples) const {
+    const Index n = dim_;
+    if (n <= 0 || samples <= 0) {
+        return 0.0;
+    }
+    const WorkUnits saved_work = work_;
+    const auto saved_ema = std::to_array(ema_density_);
+    std::vector<Real> x(static_cast<std::size_t>(n));
+    Real worst = 0.0;
+    const Index stride = std::max<Index>(1, n / samples);
+    for (Index k = 0; k < n; k += stride) {
+        std::fill(x.begin(), x.end(), 0.0);
+        const SparseVectorView c = matrix.col(basis_cols[static_cast<std::size_t>(k)]);
+        for (Index t = 0; t < c.size(); ++t) {
+            x[static_cast<std::size_t>(c.indices[static_cast<std::size_t>(t)])] =
+                c.values[static_cast<std::size_t>(t)];
+        }
+        ftran(x);
+        for (Index i = 0; i < n; ++i) {
+            const Real target = (i == k) ? 1.0 : 0.0;
+            worst = std::max(worst, std::abs(x[static_cast<std::size_t>(i)] - target));
+        }
+    }
+    work_ = saved_work;
+    std::ranges::copy(saved_ema, std::begin(ema_density_));
+    return worst;
 }
 
 SparseLU::RefactorReason SparseLU::refactorReason() const {

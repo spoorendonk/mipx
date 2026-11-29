@@ -1079,6 +1079,19 @@ bool DualSimplexSolver::refactorize(const Deadline& deadline, Int RefactorStats:
 
     // LU applies its permutations internally. FTRAN/BTRAN still address the
     // same basis positions, so a reinversion alone leaves DSE weights valid.
+    // Only where basis_ is what the updates made of the last factors: not a
+    // crash, restart, restore or a new pass's basis.
+    const bool basis_from_updates =
+        trigger != &RefactorStats::start && trigger != &RefactorStats::singular_recovery &&
+        trigger != &RefactorStats::stall_restart && trigger != &RefactorStats::cold_restore &&
+        trigger != &RefactorStats::unscaled_cleanup;
+    if (basis_check_samples_ > 0 && basis_from_updates && factors_available_ &&
+        lu_.numUpdates() > 0) {
+        ++basis_check_.checks;
+        basis_check_.max_residual =
+            std::max(basis_check_.max_residual,
+                     lu_.identityResidualForTesting(augmented_, basis_, basis_check_samples_));
+    }
     factors_available_ = false;
     factors_available_ = lu_.factorizeUntil(augmented_, basis_, deadline);
     return factors_available_;

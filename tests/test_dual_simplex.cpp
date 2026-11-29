@@ -503,6 +503,41 @@ TEST_CASE("DualSimplex: Forrest-Tomlin update reaches the netlib optima",
     testNetlib("sc205", -5.2202061212e+01, 1e-6, options);
 }
 
+TEST_CASE("DualSimplex: updated factors keep B^-1 B = I along netlib paths",
+          "[dual_simplex][netlib][forrest_tomlin]") {
+    // #544: before each refactorization of updated factors, B^-1 B e_k must
+    // still be e_k through the product-form etas or the Forrest-Tomlin
+    // update, at the default window and at a long one. A smoke test of the
+    // probe: the FT drop bug it found showed on greenbea at 300+ updates,
+    // not on these; the LU test of the spike drop is its regression test.
+    DualSimplexOptions options;
+    options.lu_forrest_tomlin = GENERATE(false, true);
+    options.lu_update_limit = GENERATE(0, 400);
+    CAPTURE(options.lu_forrest_tomlin, options.lu_update_limit);
+    Int total_checks = 0;
+    for (const char* name : {"afiro", "sc50a", "blend", "adlittle", "sc205"}) {
+        CAPTURE(name);
+        const std::string path = testDataDir() + "/netlib/" + name + ".mps.gz";
+        if (!fs::exists(path)) {
+            SKIP(std::string("Netlib instance ") + name + " not downloaded");
+        }
+        const auto lp = readMps(path);
+        DualSimplexSolver solver;
+        solver.setOptions(options);
+        solver.load(lp);
+        solver.setBasisCheckForTesting(16);
+        const auto result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        const auto& check = solver.basisCheckForTesting();
+        INFO("checks " << check.checks << " max residual " << check.max_residual);
+        // Measured at most ~1e-11 (blend, adlittle, sc205).
+        CHECK(check.max_residual < 1e-9);
+        total_checks += check.checks;
+    }
+    // afiro and sc50a solve within one factorization; the others must probe.
+    CHECK(total_checks > 0);
+}
+
 TEST_CASE("DualSimplex: netlib larger known-optimal LPs", "[dual_simplex][netlib][large]") {
     testNetlib("ship12l", 1.4701879193e+06, 1e-6);
     testNetlib("sierra", 1.5394362184e+07, 1e-6);

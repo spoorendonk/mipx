@@ -132,6 +132,11 @@ public:
     [[nodiscard]] Index dimension() const { return dim_; }
     void setMaxUpdates(Index limit) { max_updates_ = std::max<Index>(1, limit); }
     [[nodiscard]] Index maxUpdates() const { return max_updates_; }
+    /// Absolute drop tolerance for a product-form eta's entries. The
+    /// Forrest-Tomlin update ignores it and keeps every nonzero of its spike
+    /// and row eta, as HiGHS's updateFT does (its solves zero only entries
+    /// below 1e-14): an entry dropped there perturbs U or R, which every
+    /// later solve uses, and the error compounds over the window (#544).
     void setFtDropTolerance(Real tol) { ft_drop_tol_ = std::max<Real>(0.0, tol); }
     [[nodiscard]] Real ftDropTolerance() const { return ft_drop_tol_; }
 
@@ -197,6 +202,15 @@ public:
     /// the identity, until the next factorize(), so tests can check the path
     /// a Forrest-Tomlin update takes against the direct one.
     void forceUOrderLookupForTesting() { u_order_identity_ = false; }
+    /// Test-only: max over about `samples` evenly spaced basis positions k
+    /// (every n/samples-th) of ||B^-1 (B e_k) - e_k||_inf through the
+    /// current factors and updates, with B's columns `matrix`'s basis_cols.
+    /// Leaves the work counter and the solve-kernel densities as they were;
+    /// under mixed precision its solves still count as refinement solves
+    /// (#544).
+    [[nodiscard]] Real identityResidualForTesting(const SparseMatrix& matrix,
+                                                  std::span<const Index> basis_cols,
+                                                  Index samples) const;
 
     /// rowPermutation()[k] = original matrix row eliminated at step k.
     [[nodiscard]] std::span<const Index> rowPermutation() const { return row_perm_; }

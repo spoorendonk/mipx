@@ -160,8 +160,9 @@ struct DualSimplexOptions {
     // eta per update; #543) instead of the product form (a column eta of
     // the whole B^-1 a_q). Off by default; the CLI's --dual-lu-update ft.
     bool lu_forrest_tomlin = false;
-    // Drop tolerance for non-pivot FT update entries (absolute magnitude).
-    // Non-positive enables auto sizing from basis dimension.
+    // Drop tolerance for a product-form eta's non-pivot entries (absolute
+    // magnitude; the Forrest-Tomlin update keeps all of them, #544).
+    // Non-positive uses 1e-12.
     Real lu_ft_drop_tolerance = 0.0;
     Int adaptive_refactor_min_updates = 32;
     Int adaptive_refactor_stall_pivots = 64;
@@ -662,6 +663,24 @@ public:
     };
     [[nodiscard]] const RefactorStats& getRefactorStats() const { return refactor_stats_; }
 
+    /// Test-only (#544): before each refactorization inside the pivot loop
+    /// of factors that carry updates, check B^-1 B e_k = e_k at about
+    /// `samples` basis positions through the updated factors
+    /// (SparseLU::identityResidualForTesting). A solve's start, its restarts
+    /// and restores, and the last window (which no refactorization ends) are
+    /// not checked. The dual simplex runs no mixed-precision solves, so the
+    /// probe leaves the pivot path as it was. 0 turns it off. The counts
+    /// cover every solve() since this call.
+    struct BasisCheckForTesting {
+        Int checks = 0;           // refactorizations probed
+        Real max_residual = 0.0;  // worst ||B^-1 B e_k - e_k||_inf seen
+    };
+    void setBasisCheckForTesting(Index samples) {
+        basis_check_samples_ = samples;
+        basis_check_ = {};
+    }
+    [[nodiscard]] const BasisCheckForTesting& basisCheckForTesting() const { return basis_check_; }
+
 private:
     friend class BarrierSolver;
     friend class MipSolver;
@@ -953,6 +972,9 @@ private:
     DegeneracyStats degeneracy_stats_{};
     RefactorStats refactor_stats_{};
     Int pending_edit_refactors_ = 0;  // edit calls' since the last solve() or load()
+    // Test-only B^-1 probe (#544): see setBasisCheckForTesting().
+    Index basis_check_samples_ = 0;
+    BasisCheckForTesting basis_check_{};
     // Hyper-sparse row-price (#131) path tracking and density history,
     // reset each solve().
     RowPriceStats row_price_stats_{};
