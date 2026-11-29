@@ -2738,6 +2738,51 @@ TEST_CASE("SparseLU: Forrest-Tomlin updates match a fresh factorization", "[lu][
     }
 }
 
+TEST_CASE("SparseLU: Forrest-Tomlin dense U stage skips the zero columns of the result",
+          "[lu][forrest_tomlin]") {
+    // A dense upper triangular basis: B x = e_0 has x = e_0 / B_00, so the
+    // U stage's result has one nonzero. Under FT the dense U stage goes by
+    // columns and skips the zero ones (#547); PF's row-oriented solveU pays
+    // every row's dot product, all of U's entries. Same result either way.
+    constexpr Index n = 60;
+    std::vector<Triplet> trips;
+    for (Index j = 0; j < n; ++j) {
+        trips.push_back({j, j, 4.0});
+        for (Index i = 0; i < j; ++i) {
+            trips.push_back({i, j, 1.0 / static_cast<Real>(j - i + 1)});
+        }
+    }
+    const SparseMatrix A(n, n, trips);
+    std::vector<Index> basis(n);
+    std::iota(basis.begin(), basis.end(), 0);
+    const auto solveCost = [&](bool ft, std::vector<Real>& x, std::vector<Index>& pattern) {
+        SparseLU lu;
+        lu.setForrestTomlin(ft);
+        lu.setSolveKernel(SparseLU::SolveKernel::AlwaysDense);
+        lu.factorize(A, basis);
+        const uint64_t before = lu.workUnits().ticks();
+        lu.ftranSparse(x, pattern);
+        return lu.workUnits().ticks() - before;
+    };
+    std::vector<Real> x_ft(n, 0.0);
+    x_ft[0] = 1.0;
+    std::vector<Index> p_ft = {0};
+    std::vector<Real> x_pf = x_ft;
+    std::vector<Index> p_pf = p_ft;
+    const uint64_t ft_ticks = solveCost(true, x_ft, p_ft);
+    const uint64_t pf_ticks = solveCost(false, x_pf, p_pf);
+    checkPattern(x_ft, p_ft);
+    checkPattern(x_pf, p_pf);
+    REQUIRE(p_ft == std::vector<Index>{0});
+    REQUIRE(p_pf == std::vector<Index>{0});
+    CHECK_THAT(x_ft[0], WithinAbs(0.25, 1e-15));
+    CHECK(x_ft == x_pf);
+    // U holds n(n-1)/2 off-diagonal entries; the column solve touches none.
+    const auto u_off = static_cast<uint64_t>(n * (n - 1) / 2);
+    CAPTURE(ft_ticks, pf_ticks);
+    CHECK(ft_ticks + u_off <= pf_ticks);
+}
+
 TEST_CASE("SparseLU: Forrest-Tomlin update keeps spike entries below the drop tolerance",
           "[lu][forrest_tomlin]") {
     // A basis scaled to 1e-3 under a 0.1 eta drop tolerance puts the spike

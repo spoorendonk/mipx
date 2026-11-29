@@ -271,6 +271,11 @@ private:
     /// Backward solve with U (upper triangular, row-wise).
     void solveU(std::span<Real> x) const;
 
+    /// Backward solve with U by columns, in pivot order, skipping the columns
+    /// whose x_j is zero; `pattern` is replaced by the result's nonzeros, in
+    /// reverse pivot order. The Forrest-Tomlin FTRAN's dense U stage (#547).
+    void solveUColumnsDense(std::span<Real> x, std::vector<Index>& pattern) const;
+
     /// Forward solve with U^T.
     void solveUTranspose(std::span<Real> x) const;
 

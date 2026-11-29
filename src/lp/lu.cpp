@@ -1985,6 +1985,31 @@ void SparseLU::solveU(std::span<Real> x) const {
     forEachUPivotBackward(row);
 }
 
+void SparseLU::solveUColumnsDense(std::span<Real> x, std::vector<Index>& pattern) const {
+    // Column-oriented: x_j is final once every later pivot is done, then
+    // scattered into the earlier rows of column j. A zero x_j skips its
+    // column, so the cost is the columns the result touches, not all of U:
+    // an FTRAN result is often a third dense, where the row-oriented solveU
+    // still pays every row's dot product (stocfor3 under FT, #547).
+    pattern.clear();
+    uint64_t edges = 0;
+    const auto col = [&](Index step) {
+        x[step] *= u_diag_inv_[step];
+        const Real xj = x[step];
+        if (xj == 0.0) {
+            return;
+        }
+        pattern.push_back(step);
+        const Index end = ucol_end_[step];
+        edges += static_cast<uint64_t>(end - ucol_start_[step]);
+        for (Index k = ucol_start_[step]; k < end; ++k) {
+            x[ucol_row_[k]] -= ucol_val_[k] * xj;
+        }
+    };
+    forEachUPivotBackward(col);
+    work_.count(edges + static_cast<uint64_t>(dim_));
+}
+
 void SparseLU::solveUTranspose(std::span<Real> x) const {
     // Forward substitution with U^T, in pivot order.
     work_.count(static_cast<uint64_t>(u_nnz_) + static_cast<uint64_t>(dim_));
@@ -2168,6 +2193,11 @@ void SparseLU::solveUStage(std::span<Real> work, std::vector<Index>& pattern) co
         }
         work_.count(edges + static_cast<uint64_t>(sparse_steps_.size()));
         pattern.swap(sparse_steps_);
+    } else if (forrest_tomlin_) {
+        // Under FT the U stage carries the fill PF leaves to its etas, so its
+        // dense case is common and skipping zero columns pays (#547). PF keeps
+        // the row-oriented kernel and its summation order.
+        solveUColumnsDense(work, pattern);
     } else {
         solveU(work);
         scanPattern(work, pattern);
