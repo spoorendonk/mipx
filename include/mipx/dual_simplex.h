@@ -307,8 +307,9 @@ struct DualSimplexOptions {
     // The same outward perturbation, put on by a stalled primal phase
     // (#546): once that phase's own decaying count (counted as in the
     // outward mode above, over its pivots only) reaches this many, at most
-    // once per call, replacing an inward perturbation that is on. 0 turns it
-    // off. On the 22-LP Netlib panel no LP's count passes 2048 under either
+    // once per call, replacing an inward perturbation that is on (an outward
+    // one already on, from the outward stall mode, is left as it is). 0 turns
+    // it off. On the 22-LP Netlib panel no LP's count passes 2048 under either
     // update scheme, while cycle's grows past 65536 (#546), so 4096 leaves
     // every LP that does not stall on its own path.
     Int primal_stall_perturbation_pivots = 4096;

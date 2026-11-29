@@ -2883,7 +2883,8 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     Int stall_cycle_count = 0;
     // The same decaying count over the primal phase's pivots only (#546):
     // once it reaches primal_stall_perturbation_pivots, the outward
-    // perturbation goes on (see the primal phase).
+    // perturbation goes on (see the primal phase). Dual pivots leave it
+    // alone; it goes back to 0 where stall_cycle_count does.
     Int primal_stall_cycle_count = 0;
     // Consecutive zero dual steps, for DegeneracyStats only (#422).
     Int dual_zero_step_streak = 0;
@@ -3456,6 +3457,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             clearBoundPerturbation();
             bound_perturb_level_ = 0;
             stall_cycle_count = 0;
+            primal_stall_cycle_count = 0;
             clearCostShifts();
             ++basis_epoch;
             setupCrashBasis();
@@ -3909,10 +3911,11 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             }
             // A primal phase that stalls (#546): once its decaying count
             // reaches primal_stall_perturbation_pivots, the same outward
-            // perturbation replaces whatever inward one is on, at most once
-            // per call. Its escalation and removal are those of #425's.
+            // perturbation replaces an inward one that is on, at most once
+            // per call; an outward one already on (#426's stall mode) stays
+            // as it is. Its escalation and removal are those of #425's.
             if (options_.primal_stall_perturbation_pivots > 0 && !outward_perturbation_applied &&
-                !in_cleanup_phase &&
+                !bound_perturb_outward_ && !in_cleanup_phase &&
                 primal_stall_cycle_count >= options_.primal_stall_perturbation_pivots) {
                 outward_perturbation_applied = true;
                 if (activateOutwardBoundPerturbation(0)) {
