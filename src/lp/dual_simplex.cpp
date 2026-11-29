@@ -2234,9 +2234,14 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     // full reinversions and update-drift stalls.
     Int lu_update_limit = options_.lu_update_limit;
     if (lu_update_limit <= 0) {
-        // Narrower bases benefit from earlier reinversion, while larger bases
-        // still prefer a deeper Forrest-Tomlin update chain.
-        lu_update_limit = (num_rows_ < 2000) ? 75 : 150;
+        // Product form: narrower bases benefit from earlier reinversion,
+        // while larger ones still prefer a deeper eta chain. The
+        // Forrest-Tomlin update grows by a spike and a row eta, not a whole
+        // column, so it takes a longer window, ended early by the LU's cost
+        // trigger. A 300 window with that trigger beat the 75/150 auto by
+        // 1% (greenbea), 33% (pilot) and 21% (pilot87), and a 500 one with
+        // it by 2-10% less (#544).
+        lu_update_limit = options_.lu_forrest_tomlin ? 300 : ((num_rows_ < 2000) ? 75 : 150);
     }
     lu_.setMaxUpdates(lu_update_limit);
     lu_.setForrestTomlin(options_.lu_forrest_tomlin);

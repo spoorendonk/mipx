@@ -3123,10 +3123,21 @@ SparseLU::RefactorReason SparseLU::refactorReason() const {
     // storm that is a net slowdown (see kCostRefactorMaxDim docs).
     //
     // Under the Forrest-Tomlin update the cost is the row etas plus what U
-    // grew by since factorize().
-    if (dim_ < kCostRefactorMaxDim && num_updates_ >= kMinUpdatesForCostRefactor) {
-        const uint64_t base_cost =
-            static_cast<uint64_t>(eta_index_.size()) + static_cast<uint64_t>(u_nnz_base_);
+    // grew by since factorize(), and the trigger acts at every dim (#544).
+    // An FT update adds a spike and a row eta, not a whole column, so the
+    // 2x ratio is not reached as easily. The base also counts U's diagonal,
+    // dim_: without it, a near-slack basis, whose L and off-diagonal U are
+    // almost empty, would reach the ratio every few updates. That would be
+    // the storm above, each refactorization costing the dual an O(nnz(A))
+    // recompute. With a 300-update window, the trigger without the dim
+    // gate (and without the diagonal) took pilot87 from 4.06s to 3.63s and
+    // greenbea from 2.16s to 1.93s, and changed pilot and maros-r7 by under
+    // 2%. Adding the diagonal moved those by -4% to +6%, paired.
+    if ((dim_ < kCostRefactorMaxDim || forrest_tomlin_) &&
+        num_updates_ >= kMinUpdatesForCostRefactor) {
+        const uint64_t base_cost = static_cast<uint64_t>(eta_index_.size()) +
+                                   static_cast<uint64_t>(u_nnz_base_) +
+                                   (forrest_tomlin_ ? static_cast<uint64_t>(dim_) : 0);
         const uint64_t ft_cost =
             forrest_tomlin_ ? static_cast<uint64_t>(fr_index_.size()) +
                                   static_cast<uint64_t>(std::max<Index>(0, u_nnz_ - u_nnz_base_))

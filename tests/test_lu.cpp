@@ -2726,7 +2726,12 @@ TEST_CASE("SparseLU: Forrest-Tomlin updates match a fresh factorization", "[lu][
         }
         basis[static_cast<std::size_t>(p)] = entering;
         REQUIRE(lu.numUpdates() == u + 1);
-        REQUIRE(lu.refactorReason() == SparseLU::RefactorReason::None);
+        // No instability or growth. The update-cost trigger, which acts at
+        // every dim under FT (#544), may ask for a refactorization; the
+        // factors stay exact all the same, which is what this test checks.
+        const SparseLU::RefactorReason reason = lu.refactorReason();
+        REQUIRE((reason == SparseLU::RefactorReason::None ||
+                 reason == SparseLU::RefactorReason::UpdateCost));
         if ((u + 1) % 25 == 0) {
             checkAgainstFresh(lu, A, basis, rng);
         }
@@ -2811,9 +2816,13 @@ TEST_CASE("SparseLU: Forrest-Tomlin update stability check forces a refactorizat
 
 TEST_CASE("SparseLU: Forrest-Tomlin cost trigger counts row etas and U growth",
           "[lu][forrest_tomlin]") {
-    // A small basis whose updates bring in dense columns: U and the row
-    // etas grow past twice the base factors, as the product-form etas would.
-    constexpr Index n = 40;
+    // A basis whose updates bring in dense columns: U and the row etas grow
+    // past twice the base factors, as the product-form etas would. Under FT
+    // the trigger acts at every dim, the product form's only below 256
+    // (#544).
+    const Index n = GENERATE(40, 300);
+    const bool forrest_tomlin = GENERATE(true, false);
+    CAPTURE(n, forrest_tomlin);
     std::vector<Triplet> trips;
     for (Index j = 0; j < n; ++j) {
         trips.push_back({j, j, 1.0});
@@ -2830,7 +2839,7 @@ TEST_CASE("SparseLU: Forrest-Tomlin cost trigger counts row etas and U growth",
     std::vector<Index> basis(n);
     std::iota(basis.begin(), basis.end(), 0);
     SparseLU lu;
-    lu.setForrestTomlin(true);
+    lu.setForrestTomlin(forrest_tomlin);
     lu.setMaxUpdates(1000);
     lu.factorize(A, basis);
     SparseLU::RefactorReason reason = SparseLU::RefactorReason::None;
@@ -2841,7 +2850,47 @@ TEST_CASE("SparseLU: Forrest-Tomlin cost trigger counts row etas and U growth",
         basis[static_cast<std::size_t>(u)] = n + u;
         reason = lu.refactorReason();
     }
-    CHECK(reason == SparseLU::RefactorReason::UpdateCost);
+    if (forrest_tomlin || n < 256) {
+        CHECK(reason == SparseLU::RefactorReason::UpdateCost);
+    } else {
+        CHECK(reason == SparseLU::RefactorReason::None);
+    }
     std::mt19937 rng(8U);
+    checkAgainstFresh(lu, A, basis, rng);
+}
+
+TEST_CASE("SparseLU: Forrest-Tomlin cost trigger counts U's diagonal in its base",
+          "[lu][forrest_tomlin]") {
+    // A near-slack basis: the identity with one off-diagonal entry, so the
+    // base without the diagonal is 1. Sparse updates add one U entry each;
+    // against 1 they would reach 2x at the 8th, every 8 updates, the storm
+    // the product form's dim gate is for. Against 1 + n they do not (#544).
+    constexpr Index n = 300;
+    constexpr Index num_updates = 20;
+    std::vector<Triplet> trips;
+    for (Index j = 0; j < n; ++j) {
+        trips.push_back({j, j, 1.0});
+    }
+    trips.push_back({1, 0, 0.5});
+    for (Index k = 0; k < num_updates; ++k) {
+        trips.push_back({10 + k, n + k, 2.0});
+        trips.push_back({11 + k, n + k, 0.5});
+    }
+    const SparseMatrix A(n, n + num_updates, trips);
+    std::vector<Index> basis(n);
+    std::iota(basis.begin(), basis.end(), 0);
+    SparseLU lu;
+    lu.setForrestTomlin(true);
+    lu.setMaxUpdates(1000);
+    lu.factorize(A, basis);
+    for (Index k = 0; k < num_updates; ++k) {
+        std::vector<Real> col = denseColumn(A, n + k);
+        lu.ftran(col);
+        lu.updateFromFtranColumn(10 + k, col);
+        basis[static_cast<std::size_t>(10 + k)] = n + k;
+        CAPTURE(k);
+        REQUIRE(lu.refactorReason() == SparseLU::RefactorReason::None);
+    }
+    std::mt19937 rng(9U);
     checkAgainstFresh(lu, A, basis, rng);
 }

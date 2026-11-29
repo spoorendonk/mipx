@@ -562,7 +562,9 @@ private:
     // refactor fires. On larger bases a refactorization is O(nnz)-expensive and
     // firing it speculatively (the 2x-base ratio is easy to reach when L/U are
     // sparse) causes a refactor storm — this regressed MIPLIB "gen" (dim ~780)
-    // from optimal to a 20s timeout. Restrict the trigger to small bases.
+    // from optimal to a 20s timeout. Restrict the product form's trigger to
+    // small bases. The Forrest-Tomlin update's acts at every dim, against a
+    // base that also counts U's diagonal (see refactorReason(), #544).
     static constexpr Index kCostRefactorMaxDim = 256;
     static constexpr Index kHyperSparseMinDim = 256;
     static constexpr Real kHyperSparseMaxDensity = 0.10;

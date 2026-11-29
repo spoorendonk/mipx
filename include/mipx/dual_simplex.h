@@ -153,8 +153,9 @@ struct DualSimplexOptions {
 
     // Refactorization controls.
     bool enable_adaptive_refactorization = true;
-    // Maximum Forrest-Tomlin updates before mandatory reinversion.
-    // Non-positive enables auto sizing from basis dimension.
+    // Maximum basis updates before mandatory reinversion. Non-positive is
+    // auto: 75 below 2000 rows and 150 above for the product form, and 300
+    // under lu_forrest_tomlin (#544).
     Int lu_update_limit = 0;
     // Basis update: a true Forrest-Tomlin update (the spike in U, one row
     // eta per update; #543) instead of the product form (a column eta of
