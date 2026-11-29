@@ -270,7 +270,8 @@ on a fresh `SparseLU`, and writes one CSV row: the fastest and median time,
 and per stage (BTF, the active-submatrix build, column- and row-singleton
 steps, Markowitz kernel steps, the dense tail, `finishUStorage`, L's
 adjacency, supernodes) the mean of N more factorizations with
-`SparseLU::setFactorProfiling` on. `--dual-pricing`, `--dual-lu-update` and
+`SparseLU::setFactorProfiling` on, with their mean total as
+`profiled_seconds`, so the profile's own cost shows. `--dual-pricing`, `--dual-lu-update` and
 `--dual-lu-dense-switch` take `mipx-solve`'s values. With
 `-DMIPX_BENCH_HIGHS=ON`, `mipx-lu-bench-highs` also times HiGHS's
 `HFactor::build` on the same basis and reports its kernel dimension. The
