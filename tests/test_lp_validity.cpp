@@ -1596,6 +1596,8 @@ TEST_CASE("Regression #249: a warm Infeasible that failed its check is not retur
     // Infeasible after two iterations has a ray that fails the Farkas
     // contract, and wrongly so: the cold run finds the optimum four
     // iterations later. A limit between the two used to return Infeasible.
+    // The warm verdict takes a third iteration since #545, its recheck on
+    // fresh factors, so the total is 7.
     const LpProblem lp =
         literalLp(Sense::Minimize, -0.125,
                   {-3281.25, 0.0070000000000000001, -3562.5, 0.016875000000000001, -4.03125},
@@ -1619,7 +1621,7 @@ TEST_CASE("Regression #249: a warm Infeasible that failed its check is not retur
                    {4, 3, -0.375},
                    {4, 4, 43.75}});
     requireNoVerdictOnLimit(lp, {0, 1, 2, 4}, {-0.17500000000000002, 2500, 0.0002875, -125}, -kInf,
-                            -638300.83653284155, 6, Status::Optimal);
+                            -638300.83653284155, 7, Status::Optimal);
 }
 
 TEST_CASE("Regression #282: a tiny reduced cost on a large fixed column leaves no duality gap",

@@ -55,6 +55,12 @@ struct DualSimplexPricingAccess {
     static std::span<const Real> pricingWeights(const DualSimplexSolver& solver) {
         return solver.devex_weights_;
     }
+
+    // Whether `ray` passes the getDualRay() contract check on the loaded LP.
+    static bool rayMeetsContract(DualSimplexSolver& solver, std::vector<Real> ray) {
+        solver.dual_ray_ = std::move(ray);
+        return solver.dualRayMeetsContract();
+    }
 };
 }  // namespace mipx::test
 
@@ -3125,6 +3131,50 @@ TEST_CASE("DualSimplex: an iteration-limited re-solve does not keep the last ver
     solver.setColBounds(0, 0.0, 0.5);
     solver.setIterationLimit(0);
     CHECK(solver.solve().status == Status::IterLimit);
+}
+
+TEST_CASE("DualSimplex: a ray with a zero Farkas gap fails the contract",
+          "[dual_simplex][farkas]") {
+    // x + y = 0 over x, y >= 0 is feasible at the origin. The ray y = 1 has
+    // d = (1, 1) against lower bounds 0 and a row side of 0: every term is
+    // zero, so its gap is exactly zero and it proves nothing (#545). The ray
+    // y = -1 of x + y = 5 over [0, 2]^2 has alpha = -4 against beta = -5, a
+    // gap of 1, and passes.
+    using Access = mipx::test::DualSimplexPricingAccess;
+    DualSimplexOptions options;
+    options.enable_scaling = false;
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    solver.setOptions(options);
+    solver.load(buildLp(Sense::Minimize, {1.0, 1.0}, {0.0, 0.0}, {kInf, kInf}, {0.0}, {0.0},
+                        {{0, 0, 1.0}, {0, 1, 1.0}}));
+    REQUIRE(solver.solve().status == Status::Optimal);
+    CHECK_FALSE(Access::rayMeetsContract(solver, {1.0}));
+
+    solver.load(buildLp(Sense::Minimize, {1.0, 1.0}, {0.0, 0.0}, {2.0, 2.0}, {5.0}, {5.0},
+                        {{0, 0, 1.0}, {0, 1, 1.0}}));
+    REQUIRE(solver.solve().status == Status::Infeasible);
+    CHECK(Access::rayMeetsContract(solver, {-1.0}));
+}
+
+TEST_CASE("DualSimplex: an empty ratio test is rechecked on fresh factors",
+          "[dual_simplex][farkas]") {
+    // An empty ratio test reads the leaving row's violation from updated
+    // primals, which can be drift. Before declaring Infeasible, even from a
+    // dual-feasible iterate, the solver refactorizes and recomputes once and
+    // declares only if the row from the fresh factors is empty too (#545).
+    // x + y = 5 over [0, 2]^2 with zero costs is dual feasible throughout.
+    DualSimplexOptions options;
+    options.enable_scaling = false;
+    options.enable_cost_perturbation = false;
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    solver.setOptions(options);
+    solver.load(buildLp(Sense::Minimize, {0.0, 0.0}, {0.0, 0.0}, {2.0, 2.0}, {5.0}, {5.0},
+                        {{0, 0, 1.0}, {0, 1, 1.0}}));
+    REQUIRE(solver.solve().status == Status::Infeasible);
+    CHECK(solver.getRefactorStats().empty_ratio_test == 1);
+    CHECK_FALSE(solver.getDualRay().empty());
 }
 
 TEST_CASE("DualSimplex: dual ray is empty unless the solve was infeasible",

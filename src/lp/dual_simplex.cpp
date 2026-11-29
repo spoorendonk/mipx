@@ -1521,6 +1521,13 @@ bool DualSimplexSolver::dualRayMeetsContract() const {
             return false;
         }
     }
+    // A ray whose every side and finite bound term is zero has a gap of
+    // exactly zero, and the margin below would accept it: it proves nothing
+    // (#545). A gap within the margin of zero with nonzero terms is kept, as
+    // the contract allows perturbed bounds that much.
+    if (mag == 0.0L) {
+        return false;
+    }
     return alpha - beta > -kUnscaledRelTol * std::max(1.0L, mag);
 }
 
@@ -2881,6 +2888,10 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     Int stall_cost_streak = 0;
     Int stall_cost_activations = 0;
     Int empty_candidate_retry_streak = 0;
+    // The row, and its basic variable, of an empty ratio test being rechecked
+    // on fresh factors (#545); -1 when none is.
+    Index recheck_row = -1;
+    Index recheck_var = -1;
     // Passes of the main loop, and the pass on which the dual ratio test last
     // restored dual feasibility before pivoting. The pass right after a
     // repair does not repair again, so round-off cannot loop it; any pass
@@ -3447,6 +3458,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             ++stall_restart_count;
             degenerate_pivot_streak = 0;
             empty_candidate_retry_streak = 0;
+            recheck_row = -1;
             partial_price_offset = 0;
             best_pinf_count = std::numeric_limits<Int>::max();
             iters_since_pinf_improve = 0;
@@ -3629,6 +3641,14 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 max_score = score;
                 leaving_row = i;
             }
+        }
+        // After an empty ratio test the same row leaves again, on the fresh
+        // primals, if it is still violated: that is the recheck (#545).
+        if (recheck_row >= 0) {
+            if (basis_[recheck_row] == recheck_var && scoreRow(recheck_row) > 0.0) {
+                leaving_row = recheck_row;
+            }
+            recheck_row = -1;
         }
 
         if (current_pinf_count < best_pinf_count) {
@@ -4660,41 +4680,19 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         }
 
         if (bfrt_cands.empty()) {
-            // No eligible entering variable for this leaving row can be caused
-            // by numerical drift, stale factorization, or partial pricing
-            // artifacts. Refactorize once before declaring infeasibility.
-            bool any_primal_violation = false;
-            for (Index i = 0; i < num_rows_; ++i) {
-                Index k = basis_[i];
-                Real xk = primal_[k];
-                if (xk < lowerBoundFast(k) - kPrimalTol || xk > upperBoundFast(k) + kPrimalTol) {
-                    any_primal_violation = true;
-                    break;
-                }
-            }
-            if (!any_primal_violation) {
-                status_ = Status::Infeasible;
-                storeDualRay(btran_work.dense(), sigma);
-                break;
-            }
-            bool dual_feasible = true;
-            for (Index k : nonbasic_) {
-                const Real rc = reduced_cost_[k];
-                const BasisStatus st = var_status_[k];
-                const bool dual_inf = (st == BasisStatus::AtLower && rc < -kDualTol) ||
-                                      (st == BasisStatus::AtUpper && rc > kDualTol) ||
-                                      (st == BasisStatus::Free && std::abs(rc) > kDualTol);
-                if (dual_inf) {
-                    dual_feasible = false;
-                    break;
-                }
-            }
             // The proof needs no dual feasibility: no nonbasic move within its
             // bounds brings the leaving variable towards its violated bound,
-            // whatever the reduced costs are. Dual infeasibility here only
-            // hints that the factorization has drifted, so refactorize once,
-            // and trust an empty row computed from the fresh factors (#237).
-            if (dual_feasible || empty_candidate_retry_streak > 0) {
+            // whatever the reduced costs are. But the violation is read from
+            // the updated primal_, and the row from the updated factors: both
+            // can be drift. Refactorize and recompute once, and declare only
+            // when the same row, still violated on the fresh primals, comes
+            // back empty from the fresh factors (or, its violation gone, the
+            // row chosen in its place does), as HiGHS rechecks on a fresh
+            // INVERT before declaring dual unboundedness. A dual-feasible
+            // iterate gets the recheck as well: Netlib cycle under the FT
+            // update was declared Infeasible from a violation that was drift
+            // (#545, after #237).
+            if (empty_candidate_retry_streak > 0) {
                 status_ = Status::Infeasible;
                 storeDualRay(btran_work.dense(), sigma);
                 break;
@@ -4708,6 +4706,8 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             initDseWeights();
             rebuildInfeasibleSet();
             degenerate_pivot_streak = 0;
+            recheck_row = leaving_row;
+            recheck_var = basis_[leaving_row];
             ++empty_candidate_retry_streak;
             ++degeneracy_stats_.retry_iterations;
             ++iterations_;
