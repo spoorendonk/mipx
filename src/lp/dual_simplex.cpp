@@ -2909,7 +2909,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     // Maintained sparse infeasible-row tracking for CHUZR.
     // infeasible_rows holds indices of rows currently primal-infeasible.
     // infeasible_pos[i] is the position of row i in infeasible_rows (-1 if absent).
-    // This enables O(1) swap-erase removal in updateRowInfeasibility.
+    // This enables O(1) swap-erase removal in updateRowsInfeasibility.
     std::vector<Index> infeasible_rows;
     std::vector<Index> infeasible_pos(static_cast<std::size_t>(num_rows_), -1);
     infeasible_rows.reserve(static_cast<std::size_t>(num_rows_));
@@ -3645,27 +3645,49 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             }
         };
 
-        // Update infeasible tracking for a single row after its primal changed.
-        // Uses position map for O(1) swap-erase.
-        auto updateRowInfeasibility = [&](Index i) {
-            Index k = basis_[i];
-            Real xk = primal_[k];
-            Real lb = lowerBoundFast(k);
-            Real ub = upperBoundFast(k);
-            const Index pos = infeasible_pos[static_cast<std::size_t>(i)];
-            const bool was_infeasible = pos >= 0;
-            const bool is_infeasible = (xk < lb - kPrimalTol || xk > ub + kPrimalTol);
-            if (was_infeasible && !is_infeasible) {
-                // O(1) swap-erase: move last element into removed slot, update its position.
-                const Index last = infeasible_rows.back();
-                infeasible_rows[static_cast<std::size_t>(pos)] = last;
-                infeasible_pos[static_cast<std::size_t>(last)] = pos;
-                infeasible_rows.pop_back();
-                infeasible_pos[static_cast<std::size_t>(i)] = -1;
-            } else if (!was_infeasible && is_infeasible) {
-                infeasible_pos[static_cast<std::size_t>(i)] =
-                    static_cast<Index>(infeasible_rows.size());
-                infeasible_rows.push_back(i);
+        // Update infeasible tracking for rows whose primals changed, in the
+        // given order. Uses the position map for O(1) swap-erase. The loop
+        // reads through locals, not the closure's references, and takes a
+        // data-dependent branch only on a status change: a call per row ran
+        // at load latency on fit2p, where the pivot column and the flips
+        // cover most rows (#555).
+        auto updateRowsInfeasibility = [&](std::span<const Index> rows) {
+            const Index* basis = basis_.data();
+            const Real* x = primal_.data();
+            const Real* lo = base_var_lower.data();
+            const Real* up = base_var_upper.data();
+            const Real* lo_shift = lower_perturb;
+            const Real* up_shift = upper_perturb;
+            Index* pos_of = infeasible_pos.data();
+            for (const Index i : rows) {
+                const auto k = static_cast<std::size_t>(basis[i]);
+                const Real xk = x[k];
+                Real lb = lo[k];
+                if (lo_shift != nullptr) {
+                    lb += lo_shift[k];
+                }
+                Real ub = up[k];
+                if (up_shift != nullptr) {
+                    ub -= up_shift[k];
+                }
+                const Index pos = pos_of[i];
+                const bool was_infeasible = pos >= 0;
+                const bool is_infeasible = (xk < lb - kPrimalTol) | (xk > ub + kPrimalTol);
+                if (was_infeasible == is_infeasible) {
+                    continue;
+                }
+                if (was_infeasible) {
+                    // O(1) swap-erase: move the last element into the removed
+                    // slot and update its position.
+                    const Index last = infeasible_rows.back();
+                    infeasible_rows[static_cast<std::size_t>(pos)] = last;
+                    pos_of[last] = pos;
+                    infeasible_rows.pop_back();
+                    pos_of[i] = -1;
+                } else {
+                    pos_of[i] = static_cast<Index>(infeasible_rows.size());
+                    infeasible_rows.push_back(i);
+                }
             }
         };
 
@@ -4301,9 +4323,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 }
                 // Incrementally update infeasible rows affected by this pivot.
                 // Iterate only the sparse nonzero indices (built after FTRAN).
-                for (Index i : pivot_col_nz) {
-                    updateRowInfeasibility(i);
-                }
+                updateRowsInfeasibility(pivot_col_nz);
                 ++degeneracy_stats_.primal_pivots;
                 if (primal_step_degenerate) {
                     ++degenerate_pivot_streak;
@@ -4488,9 +4508,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             } else {
                 // Incremental update: only rows with nonzero pivot_col entries
                 // had their primals changed. Iterate the sparse index list.
-                for (Index i : pivot_col_nz) {
-                    updateRowInfeasibility(i);
-                }
+                updateRowsInfeasibility(pivot_col_nz);
             }
 
             continue;
@@ -5609,15 +5627,11 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             rebuildInfeasibleSet();
         } else {
             // The flip update moved the rows of flip_pattern too.
-            for (Index i : flip_pattern) {
-                updateRowInfeasibility(i);
-            }
+            updateRowsInfeasibility(flip_pattern);
             // Incremental update: only rows with nonzero pivot_col entries
             // had their primals changed (including leaving_row which now
             // holds the entering variable). Iterate the sparse index list.
-            for (Index i : pivot_col_nz) {
-                updateRowInfeasibility(i);
-            }
+            updateRowsInfeasibility(pivot_col_nz);
         }
 
         // Track total iteration work for DSE cost/benefit analysis.
