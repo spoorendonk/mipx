@@ -2969,6 +2969,16 @@ TEST_CASE("SparseLU: heavy fill outgrows the packed row segments", "[lu]") {
     // Factorizing again reuses the row storage from the last call.
     lu.factorize(A, basis);
     CHECK(lu.identityResidualForTesting(A, basis, n) < 1e-9);
+
+    // The transpose: the columns outgrow their segments the same way.
+    std::vector<Triplet> trips_t;
+    trips_t.reserve(trips.size());
+    for (const Triplet& t : trips) {
+        trips_t.push_back({t.col, t.row, t.val});
+    }
+    const SparseMatrix At(n, n, trips_t);
+    lu.factorize(At, basis);
+    CHECK(lu.identityResidualForTesting(At, basis, n) < 1e-9);
 }
 
 TEST_CASE("SparseLU: row storage layout leaves the pivot sequence unchanged", "[lu]") {
@@ -3026,4 +3036,8 @@ TEST_CASE("SparseLU: row storage layout leaves the pivot sequence unchanged", "[
     // storage being laid out again).
     CHECK(fingerprint(600, 5501U, 3) == 0x32288251b0815dc1ULL);
     CHECK(fingerprint(600, 5502U, 8) == 0xa4a430abea931b39ULL);
+    // Below kFastPivotMinDim: the two-pass thresholded Markowitz scan.
+    // Taken with packed rows and before packed columns.
+    CHECK(fingerprint(300, 5503U, 4) == 0x67aeb87d85dcf883ULL);
+    CHECK(fingerprint(300, 5504U, 8) == 0x7d88a7759bc404dfULL);
 }
