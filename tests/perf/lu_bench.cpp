@@ -19,7 +19,8 @@
 // SparseLU::setSingletonPrepass on the bench's SparseLU only, not on the
 // solve, so on and off factorize the same basis. --dual-lu-batched-buckets
 // (off) sets SparseLU::setBatchedBucketMoves the same way (#570), and
-// --dual-lu-fast-setup (off) SparseLU::setFastSetup (#576).
+// --dual-lu-fast-setup (off) SparseLU::setFastSetup (#576), and
+// --dual-lu-skip-empty-buckets (off) SparseLU::setSkipEmptyBuckets (#578).
 //
 // mipx-lu-bench-highs (MIPX_BENCH_HIGHS) also factorizes the same basis with
 // HiGHS's HFactor::build, the structural columns as given and each basic
@@ -65,7 +66,7 @@ const std::string kUsage =
     "       [--iterations K (1000)] [--dual-pricing auto|dse|devex (dse)]\n"
     "       [--dual-lu-update pf|ft (pf)] [--dual-lu-dense-switch D (0, off)]\n"
     "       [--dual-lu-prepass on|off (off)] [--dual-lu-batched-buckets on|off (off)]\n"
-    "       [--dual-lu-fast-setup on|off (off)]\n";
+    "       [--dual-lu-fast-setup on|off (off)] [--dual-lu-skip-empty-buckets on|off (off)]\n";
 
 struct Options {
     pb::CommonOptions common;
@@ -76,6 +77,7 @@ struct Options {
     bool prepass = false;     // the timed factorizations only, not the solve
     bool batched = false;     // likewise
     bool fast_setup = false;  // likewise
+    bool skip_empty = false;  // likewise
 };
 
 Options parse(int argc, char** argv) {
@@ -138,6 +140,13 @@ Options parse(int argc, char** argv) {
                 opt.fast_setup = mode == "on";
             } else {
                 pb::usageError(kUsage, "--dual-lu-fast-setup takes on or off");
+            }
+        } else if (arg == "--dual-lu-skip-empty-buckets") {
+            const std::string mode = value();
+            if (mode == "on" || mode == "off") {
+                opt.skip_empty = mode == "on";
+            } else {
+                pb::usageError(kUsage, "--dual-lu-skip-empty-buckets takes on or off");
             }
         } else {
             pb::usageError(kUsage, "unknown argument " + arg);
@@ -249,6 +258,7 @@ int main(int argc, char** argv) {
     lu.setSingletonPrepass(opt.prepass);
     lu.setBatchedBucketMoves(opt.batched);
     lu.setFastSetup(opt.fast_setup);
+    lu.setSkipEmptyBuckets(opt.skip_empty);
     const int repeats = opt.common.repeats;
     std::vector<double> times;
     double profiled_total = 0.0;

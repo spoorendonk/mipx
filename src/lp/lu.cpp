@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cassert>
 #include <chrono>
 #include <cmath>
@@ -973,8 +974,40 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
     col_bucket_prev.assign(static_cast<std::size_t>(kdim), -1);
     col_bucket_next.assign(static_cast<std::size_t>(kdim), -1);
 
-    auto bucketAdd = [](std::vector<Index>& head, std::vector<Index>& prev,
-                        std::vector<Index>& next, Index count, Index id) {
+    // Nonempty column count buckets (setSkipEmptyBuckets, #578): bit c is set
+    // exactly while col_bucket_head[c] >= 0, so the general pivot search can
+    // jump to the next nonempty bucket instead of testing each count up to
+    // kdim. Only bucketAdd and bucketRemove change a head, and they keep it.
+    const bool skip_empty = skip_empty_buckets_;
+    static thread_local std::vector<uint64_t> tl_col_bucket_bits;
+    auto& col_bucket_bits = tl_col_bucket_bits;
+    if (skip_empty) {
+        col_bucket_bits.assign((col_bucket_head.size() + 63) / 64, uint64_t{0});
+    }
+    // The bitmap of head's buckets, or null: row buckets, or the flag off.
+    auto bucketBits = [&](const std::vector<Index>& head) -> uint64_t* {
+        return skip_empty && &head == &col_bucket_head ? col_bucket_bits.data() : nullptr;
+    };
+    // The smallest nonempty column count bucket at or above from, or
+    // col_bucket_head.size() if there is none.
+    auto nextNonemptyColBucket = [&](Index from) -> Index {
+        const std::size_t nwords = col_bucket_bits.size();
+        auto w = static_cast<std::size_t>(from) / 64;
+        if (w >= nwords) {
+            return static_cast<Index>(col_bucket_head.size());
+        }
+        uint64_t word = col_bucket_bits[w] & (~uint64_t{0} << (static_cast<unsigned>(from) % 64));
+        while (word == 0) {
+            if (++w == nwords) {
+                return static_cast<Index>(col_bucket_head.size());
+            }
+            word = col_bucket_bits[w];
+        }
+        return static_cast<Index>(w * 64 + static_cast<std::size_t>(std::countr_zero(word)));
+    };
+
+    auto bucketAdd = [&](std::vector<Index>& head, std::vector<Index>& prev,
+                         std::vector<Index>& next, Index count, Index id) {
         if (count <= 0) {
             return;
         }
@@ -987,10 +1020,13 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
             prev[static_cast<std::size_t>(first)] = id;
         }
         head[cs] = id;
+        if (uint64_t* bits = bucketBits(head)) {
+            bits[cs / 64] |= uint64_t{1} << (cs % 64);
+        }
     };
 
-    auto bucketRemove = [](std::vector<Index>& head, std::vector<Index>& prev,
-                           std::vector<Index>& next, Index count, Index id) {
+    auto bucketRemove = [&](std::vector<Index>& head, std::vector<Index>& prev,
+                            std::vector<Index>& next, Index count, Index id) {
         if (count <= 0) {
             return;
         }
@@ -1005,6 +1041,10 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
             next[static_cast<std::size_t>(p)] = n;
         } else {
             head[cs] = n;
+            uint64_t* bits = bucketBits(head);
+            if (bits != nullptr && n < 0) {
+                bits[cs / 64] &= ~(uint64_t{1} << (cs % 64));
+            }
         }
         if (n >= 0) {
             prev[static_cast<std::size_t>(n)] = p;
@@ -1844,7 +1884,15 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
                 static_cast<long long>(early_accept_fraction * static_cast<Real>(remaining)));
 
             for (Index nnz = 2; nnz <= kdim; ++nnz) {
-                if (col_bucket_head[static_cast<std::size_t>(nnz)] < 0) {
+                if (skip_empty) {
+                    // The counts this jumps over are the empty buckets the
+                    // test below would skip one by one.
+                    nnz = nextNonemptyColBucket(nnz);
+                    if (nnz > kdim) {
+                        break;
+                    }
+                    assert(col_bucket_head[static_cast<std::size_t>(nnz)] >= 0);
+                } else if (col_bucket_head[static_cast<std::size_t>(nnz)] < 0) {
                     continue;
                 }
 

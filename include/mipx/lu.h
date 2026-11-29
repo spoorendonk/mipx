@@ -231,6 +231,13 @@ public:
     /// The last factorization's kernel dimension: dim, or the rows the
     /// pre-pass left when the fast setup built the kernel in its own space.
     [[nodiscard]] Index kernelDimForTesting() const { return kernel_dim_; }
+    /// Let the Markowitz pivot search jump over empty column count buckets
+    /// (#578): a bitmap of the nonempty ones, kept by the bucket moves, finds
+    /// the next with countr_zero instead of testing every count up to dim.
+    /// It visits the same buckets in the same order, so every pivot and the
+    /// factors are as they were. Off by default.
+    void setSkipEmptyBuckets(bool enable) { skip_empty_buckets_ = enable; }
+    [[nodiscard]] bool skipEmptyBuckets() const { return skip_empty_buckets_; }
 
     /// Enable/disable mixed-precision mode (FP32 factorization + FP64 iterative refinement).
     void setMixedPrecision(bool enable) { mixed_precision_enabled_ = enable; }
@@ -536,6 +543,7 @@ private:
     bool batched_bucket_moves_ = false;
     bool fast_setup_ = false;
     Index kernel_dim_ = 0;
+    bool skip_empty_buckets_ = false;
     Index prepass_steps_ = 0;
     Index dense_tail_steps_ = 0;
     // Dense panel values: column-major, panel_rows x width.
