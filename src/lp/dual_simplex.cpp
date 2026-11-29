@@ -1113,18 +1113,31 @@ LpResult DualSimplexSolver::solve() {
     // is solved again cold, pivoting on every repair row as before #539.
     if (res.status == Status::Infeasible && repair_overshot_ && !dualRayMeetsContract() &&
         res.iterations < iter_limit_ && !deadline.passed()) {
-        const Int iter_limit = iter_limit_;
-        iter_limit_ = iter_limit - res.iterations;
+        // Restores the limit and the overshoot on every exit, a throw too.
+        struct RetryScope {
+            DualSimplexSolver& s;
+            Int iter_limit;
+            ~RetryScope() {
+                s.iter_limit_ = iter_limit;
+                s.repair_overshoot_enabled_ = true;
+            }
+        } scope{*this, iter_limit_};
+        iter_limit_ -= res.iterations;
         has_basis_ = false;
         repair_overshoot_enabled_ = false;
         bool retry_checked = false;
         LpResult retry = solveWithColdFallback(deadline, retry_checked);
         retry = cleanUpUnscaled(retry, deadline, retry_checked);
-        repair_overshoot_enabled_ = true;
-        iter_limit_ = iter_limit;
         retry.iterations += res.iterations;
         retry.work_units += res.work_units;
         iterations_ = retry.iterations;
+        // A re-solve that stops on a limit leaves a cold point whose
+        // objective strong branching would read as a gain; the verdict it
+        // replaces was no proof, so it is withdrawn as that one would be
+        // (#318).
+        if (retry.status == Status::IterLimit || retry.status == Status::TimeLimit) {
+            return withdrawVerdict(retry, Status::Error);
+        }
         res = retry;
         checked = retry_checked;
     }
