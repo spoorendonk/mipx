@@ -207,6 +207,14 @@ public:
     /// Eliminations the last factorization's singleton pre-pass took.
     [[nodiscard]] Index prepassStepsForTesting() const { return prepass_steps_; }
 
+    /// Move each row and column the Schur update of a Markowitz step touches
+    /// to its count bucket once, as the step removes its pivot row and
+    /// column, instead of on every fill-in and cancellation, as HiGHS's
+    /// buildKernel does (#570). Those moves leave the buckets' order, and so
+    /// every pivot choice and the factors, as they were. Off by default.
+    void setBatchedBucketMoves(bool enable) { batched_bucket_moves_ = enable; }
+    [[nodiscard]] bool batchedBucketMoves() const { return batched_bucket_moves_; }
+
     /// Enable/disable mixed-precision mode (FP32 factorization + FP64 iterative refinement).
     void setMixedPrecision(bool enable) { mixed_precision_enabled_ = enable; }
     [[nodiscard]] bool mixedPrecision() const { return mixed_precision_active_; }
@@ -505,6 +513,7 @@ private:
     bool low_fill_pivot_search_ = false;
     Real dense_switch_density_ = 0.0;
     bool singleton_prepass_ = false;
+    bool batched_bucket_moves_ = false;
     Index prepass_steps_ = 0;
     Index dense_tail_steps_ = 0;
     // Dense panel values: column-major, panel_rows x width.

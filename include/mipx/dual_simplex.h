@@ -194,6 +194,10 @@ struct DualSimplexOptions {
     // #556): peel column and row singletons before the Markowitz structures
     // are built. Off by default; the CLI's --dual-lu-prepass on.
     bool lu_singleton_prepass = false;
+    // Batched count-bucket moves in the factorization's Markowitz steps
+    // (SparseLU::setBatchedBucketMoves, #570): the same factors, cheaper.
+    // Off by default; the CLI's --dual-lu-batched-buckets on.
+    bool lu_batched_bucket_moves = false;
     // Work-based refactor trigger (SparseLU::setWorkRefactorRatio, #556):
     // refactor once the update etas' solve work since the last
     // factorization reaches this ratio times that factorization's work, its

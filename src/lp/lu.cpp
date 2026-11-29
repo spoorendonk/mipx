@@ -956,6 +956,37 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         next[ids] = -1;
     };
 
+    // Batched bucket moves (setBatchedBucketMoves, #570). While a step's Schur
+    // update runs (defer_buckets), fills and cancellations change counts and
+    // move no node. A row or column the update touches keeps its pivot entry,
+    // so it stays in a bucket, linked under the count it had before the
+    // update: row_linked[i] / col_linked[j] (-1: linked under its count, as
+    // usual). The step's removal of its pivot row and column then moves each
+    // touched node once, from there, to the head of its bucket, in the order
+    // the per-entry moves leave it: those also end at those removals, and a
+    // move changes no other node's place in its list. The pivot row and
+    // column leave the buckets before those removals, not count by count.
+    const bool batched = batched_bucket_moves_;
+    bool defer_buckets = false;
+    static thread_local std::vector<Index> tl_row_linked;
+    static thread_local std::vector<Index> tl_col_linked;
+    auto& row_linked = tl_row_linked;
+    auto& col_linked = tl_col_linked;
+    if (batched) {
+        row_linked.assign(static_cast<std::size_t>(dim_), -1);
+        col_linked.assign(static_cast<std::size_t>(dim_), -1);
+    }
+    // The count bucket node id is linked under, and its linking cleared.
+    auto takeLinked = [](std::vector<Index>& linked, Index count, Index id) {
+        const auto ids = static_cast<std::size_t>(id);
+        const Index at = linked[ids];
+        if (at < 0) {
+            return count;
+        }
+        linked[ids] = -1;
+        return at;
+    };
+
     auto deactivate = [](std::vector<uint8_t>& active, Index idx) {
         active[static_cast<std::size_t>(idx)] = uint8_t{0};
     };
@@ -1136,8 +1167,9 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
                 --row_end[rs];
             }
         }
-        if (row_active[static_cast<std::size_t>(row)] != 0) {
-            const Index old_count = row_count[row];
+        if (row_active[static_cast<std::size_t>(row)] != 0 && !defer_buckets) {
+            const Index old_count =
+                batched ? takeLinked(row_linked, row_count[row], row) : row_count[row];
             bucketRemove(row_bucket_head, row_bucket_prev, row_bucket_next, old_count, row);
             --row_count[row];
             bucketAdd(row_bucket_head, row_bucket_prev, row_bucket_next, row_count[row], row);
@@ -1154,8 +1186,9 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
                 --col_end[cs];
             }
         }
-        if (col_active[static_cast<std::size_t>(col)] != 0) {
-            const Index old_count = col_count[col];
+        if (col_active[static_cast<std::size_t>(col)] != 0 && !defer_buckets) {
+            const Index old_count =
+                batched ? takeLinked(col_linked, col_count[col], col) : col_count[col];
             bucketRemove(col_bucket_head, col_bucket_prev, col_bucket_next, old_count, col);
             --col_count[col];
             bucketAdd(col_bucket_head, col_bucket_prev, col_bucket_next, col_count[col], col);
@@ -1389,7 +1422,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
             r_eidx[static_cast<std::size_t>(slot)] = eidx;
             e_slot[static_cast<std::size_t>(eidx)] = slot;
         }
-        if (row_active[static_cast<std::size_t>(row)] != 0) {
+        if (row_active[static_cast<std::size_t>(row)] != 0 && !defer_buckets) {
             const Index old_count = row_count[row];
             bucketRemove(row_bucket_head, row_bucket_prev, row_bucket_next, old_count, row);
             ++row_count[row];
@@ -1407,7 +1440,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
             c_eidx[static_cast<std::size_t>(slot)] = eidx;
             e_cslot[static_cast<std::size_t>(eidx)] = slot;
         }
-        if (col_active[static_cast<std::size_t>(col)] != 0) {
+        if (col_active[static_cast<std::size_t>(col)] != 0 && !defer_buckets) {
             const Index old_count = col_count[col];
             bucketRemove(col_bucket_head, col_bucket_prev, col_bucket_next, old_count, col);
             ++col_count[col];
@@ -1902,6 +1935,20 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         }
         eta_start_.push_back(static_cast<Index>(eta_index_.size()));
 
+        if (batched) {
+            for (const auto& [ri, mult] : rows_to_update) {
+                if (row_active[static_cast<std::size_t>(ri)] != 0) {
+                    row_linked[static_cast<std::size_t>(ri)] = row_count[ri];
+                }
+            }
+            for (const Index c : work_indices) {
+                if (col_active[static_cast<std::size_t>(c)] != 0) {
+                    col_linked[static_cast<std::size_t>(c)] = col_count[c];
+                }
+            }
+            defer_buckets = true;
+        }
+
         // Update rows.
         for (std::size_t r = 0; r < rows_to_update.size(); ++r) {
             if (r % 32 == 0 && deadline.passed()) {
@@ -1965,6 +2012,19 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
                 }
             }
         }
+        defer_buckets = false;
+        if (batched) {
+            // The pivot row and column leave the buckets now, not one count
+            // at a time as their entries go: inactive, their removals below
+            // move only the other end of each entry. Neither move changes
+            // another node's place in its list.
+            bucketRemove(row_bucket_head, row_bucket_prev, row_bucket_next, row_count[pivot_row],
+                         pivot_row);
+            bucketRemove(col_bucket_head, col_bucket_prev, col_bucket_next, col_count[pivot_col],
+                         pivot_col);
+            deactivate(row_active, pivot_row);
+            deactivate(col_active, pivot_col);
+        }
 
         // Remove pivot row and pivot column from active submatrix.
         // Remove all entries in pivot row, newest first. A removal only
@@ -1992,6 +2052,15 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         }
         deactivate(row_active, pivot_row);
         deactivate(col_active, pivot_col);
+#ifndef NDEBUG
+        // Every node the update left linked under an old count was moved.
+        for (const auto& [ri, mult] : rows_to_update) {
+            assert(!batched || row_linked[static_cast<std::size_t>(ri)] < 0);
+        }
+        for (const Index c : work_indices) {
+            assert(!batched || col_linked[static_cast<std::size_t>(c)] < 0);
+        }
+#endif
 
         // Compact fill-in storage when alive ratio drops too low.
         // This reclaims dead entries and improves cache locality.

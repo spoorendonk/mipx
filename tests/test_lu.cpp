@@ -9,6 +9,7 @@
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <numeric>
 #include <random>
 #include <span>
@@ -3478,4 +3479,62 @@ TEST_CASE("SparseLU: singleton pre-pass peels an identity and reports a singular
     // left to the loop, which finds no pivot for it.
     basis[1] = 0;
     CHECK_THROWS_AS(lu.factorize(A, basis), std::runtime_error);
+}
+
+TEST_CASE("SparseLU: batched bucket moves give the same factors", "[lu]") {
+    // Moving each touched row and column to its count bucket once per step
+    // (#570) leaves the buckets' order, and so every pivot, as the per-entry
+    // moves do: the factors are the same, bit for bit. Both sides of the
+    // fast pivot search's dimension (500), with fill, singletons, the
+    // pre-pass, BTF and the dense tail.
+    const Index n = GENERATE(Index{300}, Index{700});
+    const int kind = GENERATE(0, 1);  // 0: heavy fill, 1: slack-heavy with a kernel
+    const bool prepass = GENERATE(false, true);
+    const bool btf = GENERATE(false, true);
+    const Real dense_switch = GENERATE(0.0, 0.3);
+    CAPTURE(n, kind, prepass, btf, dense_switch);
+    const SparseMatrix A =
+        kind == 0 ? heavyFillBasis(n, 0, 6, 5700U) : slackHeavyMatrix(n, 0, 4, 5701U);
+    std::vector<Index> basis(static_cast<std::size_t>(n));
+    if (kind == 0) {
+        std::iota(basis.begin(), basis.end(), 0);
+    } else {
+        basis = slackBasis(n, 0.5, 5702U);
+    }
+
+    auto factor = [&](bool batched) {
+        auto lu = std::make_unique<SparseLU>();
+        lu->setSingletonPrepass(prepass);
+        lu->setBtfBlockElimination(btf);
+        lu->setDenseSwitchDensity(dense_switch);
+        lu->setBatchedBucketMoves(batched);
+        lu->setFactorProfiling(true);
+        lu->factorize(A, basis);
+        return lu;
+    };
+    const auto plain = factor(false);
+    const auto batched = factor(true);
+    CHECK(batched->batchedBucketMoves());
+    CHECK(plain->factorProfile().kernel_steps > 0);
+    CHECK(std::ranges::equal(plain->rowPermutation(), batched->rowPermutation()));
+    CHECK(std::ranges::equal(plain->colPermutation(), batched->colPermutation()));
+    CHECK(plain->factorNnz() == batched->factorNnz());
+    CHECK(plain->denseTailStepsForTesting() == batched->denseTailStepsForTesting());
+
+    std::mt19937 rng(5703U);
+    std::uniform_real_distribution<Real> val(-1.0, 1.0);
+    std::vector<Real> rhs(static_cast<std::size_t>(n));
+    for (Real& v : rhs) {
+        v = val(rng);
+    }
+    std::vector<Real> x_plain = rhs;
+    std::vector<Real> x_batched = rhs;
+    plain->ftran(x_plain);
+    batched->ftran(x_batched);
+    CHECK(x_plain == x_batched);
+    x_plain = rhs;
+    x_batched = rhs;
+    plain->btran(x_plain);
+    batched->btran(x_batched);
+    CHECK(x_plain == x_batched);
 }
