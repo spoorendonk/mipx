@@ -227,13 +227,23 @@ public:
     /// kernel's structures for the kernel's rows and columns only, in an
     /// index space of their own (#579), and takes the column singletons' U
     /// rows straight from the pre-pass's row-wise copy in finishUStorage
-    /// rather than copying them out entry by entry first (#580). Off by
-    /// default.
+    /// rather than copying them out entry by entry first (#580). There, when
+    /// the filter drops no basis entry, the pre-pass reads the basis through
+    /// views of the matrix's CSC instead of a copy, and L's adjacency and
+    /// supernode detection jump the runs of steps with empty etas (#581).
+    /// Off by default.
     void setFastSetup(bool enable) { fast_setup_ = enable; }
     [[nodiscard]] bool fastSetup() const { return fast_setup_; }
     /// The last factorization's kernel dimension: dim, or the rows the
     /// pre-pass left when the fast setup built the kernel in its own space.
     [[nodiscard]] Index kernelDimForTesting() const { return kernel_dim_; }
+    /// The last factorization's pre-pass read the basis through views of the
+    /// matrix's CSC, not a copy (#581).
+    [[nodiscard]] bool prepassViewsForTesting() const { return prepass_views_; }
+    /// Test-only: the factors are those of `other`, bit for bit: the
+    /// permutations, L's etas, their adjacency and supernodal panels, U's
+    /// diagonal and the live entries of its rows and columns, in order.
+    [[nodiscard]] bool sameFactorsForTesting(const SparseLU& other) const;
     /// Let the Markowitz pivot search jump over empty column count buckets
     /// (#578): a bitmap of the nonempty ones, kept by the bucket moves, finds
     /// the next with countr_zero instead of testing every count up to dim.
@@ -568,6 +578,7 @@ private:
     bool singleton_prepass_ = false;
     bool batched_bucket_moves_ = false;
     bool fast_setup_ = false;
+    bool prepass_views_ = false;
     Index kernel_dim_ = 0;
     bool skip_empty_buckets_ = false;
     bool threshold_pivot_search_ = false;

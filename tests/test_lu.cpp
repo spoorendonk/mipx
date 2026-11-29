@@ -3495,6 +3495,7 @@ TEST_CASE("SparseLU: fast setup factorizes bit for bit as the plain setup", "[lu
     }
     CHECK(std::ranges::equal(fast.rowPermutation(), plain.rowPermutation()));
     CHECK(std::ranges::equal(fast.colPermutation(), plain.colPermutation()));
+    CHECK(fast.sameFactorsForTesting(plain));
     std::mt19937 rng(5766U);
     std::uniform_real_distribution<Real> dist(-1.0, 1.0);
     for (int t = 0; t < 4; ++t) {
@@ -3567,6 +3568,9 @@ TEST_CASE("SparseLU: fast setup's kernel-local kernel gives the same factors", "
     CHECK(fast.denseTailStepsForTesting() == plain.denseTailStepsForTesting());
     CHECK(std::ranges::equal(fast.rowPermutation(), plain.rowPermutation()));
     CHECK(std::ranges::equal(fast.colPermutation(), plain.colPermutation()));
+    CHECK(fast.sameFactorsForTesting(plain));
+    CHECK(fast.prepassViewsForTesting() == no_btf_perm);
+    CHECK_FALSE(plain.prepassViewsForTesting());
     std::mt19937 rng(5793U);
     std::uniform_real_distribution<Real> dist(-1.0, 1.0);
     auto randomVector = [&] {
@@ -3659,6 +3663,8 @@ TEST_CASE("SparseLU: fast setup's U rows from the pre-pass copy, with and withou
     CHECK(fast.kernelDimForTesting() == n - peeled);
     CHECK(std::ranges::equal(fast.rowPermutation(), plain.rowPermutation()));
     CHECK(std::ranges::equal(fast.colPermutation(), plain.colPermutation()));
+    CHECK(fast.sameFactorsForTesting(plain));
+    CHECK(fast.prepassViewsForTesting());
     CHECK(fast.identityResidualForTesting(A, basis, n) < 1e-9);
     std::uniform_real_distribution<Real> dist(-1.0, 1.0);
     for (int t = 0; t < 4; ++t) {
@@ -3686,6 +3692,102 @@ TEST_CASE("SparseLU: fast setup's U rows from the pre-pass copy, with and withou
         fast.btran(b);
         CHECK(a == b);
     }
+}
+
+TEST_CASE("SparseLU: fast setup's CSC views and empty-eta jumps give the same factors", "[lu]") {
+    // A run of slacks, whose steps have empty L etas, ahead of the nested
+    // eta basis, whose steps form supernodes: L's adjacency and supernode
+    // detection jump the empty runs (#581) and find the same panels. The
+    // pre-pass reads the basis through views of the CSC unless an entry is
+    // filtered out: one below the zero tolerance, or one in a row past the
+    // basis's dimension. Below kBtfMinDim and past detectBTF's cap, so no
+    // BTF permutation.
+    const Index slacks = GENERATE(Index{12}, Index{1500});
+    const int filtered = GENERATE(0, 1, 2);  // 0: none, 1: a tiny entry, 2: an entry past dim
+    const bool prepass = GENERATE(false, true);
+    const bool ft = GENERATE(false, true);
+    CAPTURE(slacks, filtered, prepass, ft);
+    constexpr Index kNested = 80;
+    constexpr Index kPanel = 30;
+    const Index n = slacks + kNested;
+    std::vector<Triplet> trips;
+    for (Index i = 0; i < slacks; ++i) {
+        trips.push_back({i, i, 1.0});
+    }
+    for (const Triplet& t : makeNestedEtaBasis(kNested, kPanel)) {
+        trips.push_back({t.row + slacks, t.col + slacks, t.val});
+    }
+    if (filtered == 1) {
+        trips.push_back({1, 0, 1e-15});
+    } else if (filtered == 2) {
+        trips.push_back({n, 0, 2.0});
+    }
+    const SparseMatrix A(filtered == 2 ? n + 1 : n, n, trips);
+    if (filtered == 1) {
+        REQUIRE(A.coeff(1, 0) == 1e-15);
+    }
+    std::vector<Index> basis(static_cast<std::size_t>(n));
+    std::iota(basis.begin(), basis.end(), 0);
+    auto setUp = [&](SparseLU& lu, bool fast_setup) {
+        lu.setForrestTomlin(ft);
+        lu.setSingletonPrepass(prepass);
+        lu.setFastSetup(fast_setup);
+        lu.factorize(A, basis);
+    };
+    SparseLU plain;
+    SparseLU fast;
+    setUp(plain, false);
+    setUp(fast, true);
+    CAPTURE(plain.numSupernodes(), fast.prepassStepsForTesting());
+    if (!prepass) {
+        REQUIRE(plain.numSupernodes() >= 1);
+        // The comparison sees a difference in the panels alone.
+        SparseLU scalar;
+        scalar.setSupernodalEnabled(false);
+        setUp(scalar, true);
+        CHECK_FALSE(scalar.sameFactorsForTesting(plain));
+    }
+    CHECK(fast.numSupernodes() == plain.numSupernodes());
+    CHECK(fast.prepassViewsForTesting() == (prepass && filtered == 0));
+    CHECK(fast.sameFactorsForTesting(plain));
+    CHECK(fast.identityResidualForTesting(A, basis, n) < 1e-9);
+    std::mt19937 rng(5811U);
+    std::uniform_real_distribution<Real> dist(-1.0, 1.0);
+    for (int t = 0; t < 3; ++t) {
+        std::vector<Real> rhs(static_cast<std::size_t>(n));
+        for (Real& x : rhs) {
+            x = dist(rng);
+        }
+        std::vector<Real> a = rhs;
+        std::vector<Real> b = rhs;
+        std::vector<Index> pa;
+        std::vector<Index> pb;
+        for (Index i = 0; i < n; ++i) {
+            pa.push_back(i);
+        }
+        pb = pa;
+        plain.ftranSparse(a, pa);
+        fast.ftranSparse(b, pb);
+        CHECK(a == b);
+        a = rhs;
+        b = rhs;
+        plain.btran(a);
+        fast.btran(b);
+        CHECK(a == b);
+        std::vector<Real> col = rhs;
+        plain.ftran(col);
+        plain.updateFromFtranColumn(t, col);
+        fast.updateFromFtranColumn(t, col);
+        a = rhs;
+        b = rhs;
+        plain.ftran(a);
+        fast.ftran(b);
+        CHECK(a == b);
+    }
+    // Factorizing again reuses the pre-pass's storage.
+    plain.factorize(A, basis);
+    fast.factorize(A, basis);
+    CHECK(fast.sameFactorsForTesting(plain));
 }
 
 TEST_CASE("SparseLU: singleton pre-pass peels an identity and reports a singular basis", "[lu]") {
