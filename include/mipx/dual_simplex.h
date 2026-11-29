@@ -326,6 +326,14 @@ struct DualSimplexOptions {
     // Keep DSE weights for the current basis across reinversions and warm solves.
     bool retain_dse_weights = false;
 
+    // Under DSE, replace the leaving row's updated weight with its exact
+    // value ||B^{-T} e_p||^2 from the pivot row's BTRAN before the weights
+    // are updated, as HiGHS does. The update reads that weight for every
+    // row, so a stale one (the 1.0 reset, say) drives the others down to the
+    // clamp. Off by default; #536 has the A/B, which needs
+    // retain_dse_weights and PricingStrategy::SteepestEdge as well.
+    bool dse_exact_pivot_weight = false;
+
     // removeRows keeps the basis by first pivoting each deleted row's
     // nonbasic logical into it (#519). Without this, the basis is kept only
     // when every deleted row's basis position goes with that row; after

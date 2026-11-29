@@ -4382,6 +4382,18 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         btran_work.clear();
         btran_work.set(leaving_row, 1.0);
         lu_.btranSparse(btran_work.dense(), btran_work.touchedMut());
+        // The leaving row's exact DSE weight comes free with its BTRAN. It
+        // stays right for the current basis whether or not this pivot is
+        // taken, and the weight update below reads it (HiGHS's chooseRow).
+        if (dse_active_ && options_.dse_exact_pivot_weight) {
+            Real exact_weight = 0.0;
+            for (Index i : btran_work.touched()) {
+                exact_weight += btran_work[i] * btran_work[i];
+            }
+            if (std::isfinite(exact_weight)) {
+                devex_weights_[leaving_row] = std::max(kDualTol, exact_weight);
+            }
+        }
 
         // Compute alpha_j = rho^T * a_j for all nonbasic j.
         // Row-wise: alpha = rho^T * A, then alpha_{n+i} = -rho[i] for slacks.

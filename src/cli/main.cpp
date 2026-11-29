@@ -108,12 +108,13 @@ void printUsage(FILE* out) {
                  "[--dual-primal-devex|--dual-no-primal-devex] "
                  "[--dual-box-phase1] [--dual-box-perturbation-scale S] "
                  "[--dual-scaling auto|equilibration|geomean|ruiz|pow2] "
+                 "[--dual-pricing auto|dse|devex] "
                  "[--dual-bfrt|--dual-no-bfrt] [--dual-no-adaptive-bfrt] "
                  "[--dual-sparse-flip-update] "
                  "[--dual-lu-update-limit N] "
                  "[--dual-lu-ft-drop-tol T] [--dual-dense-row-price] "
                  "[--dual-row-price-actual-work] "
-                 "[--dual-retain-dse-weights] "
+                 "[--dual-retain-dse-weights] [--dual-dse-exact-pivot-weight] "
                  "[--search-stable|--search-default|--search-aggressive] "
                  "[--root-heur-max-int-inf N] [--root-heur-max-int-vars N] "
                  "[--pdlp-opt-norm l2|linf] [--pdlp-restart-gap-decay F] "
@@ -281,6 +282,7 @@ int main(int argc, char* argv[]) {
     int dual_primal_devex_override = -1;  // -1: keep the solver's default
     bool dual_box_phase1 = false;
     std::optional<mipx::ScalingStrategy> dual_scaling;  // unset: the solver's default
+    std::optional<mipx::PricingStrategy> dual_pricing;  // unset: the solver's default
     int dual_bfrt_override = -1;
     bool dual_no_adaptive_bfrt = false;
     bool dual_sparse_flip_update = false;
@@ -293,6 +295,7 @@ int main(int argc, char* argv[]) {
     // Charges the row price its actual work (DualSimplexOptions::row_price_actual_work, #379).
     bool dual_row_price_actual_work = false;
     bool dual_retain_dse_weights = false;
+    bool dual_dse_exact_pivot_weight = false;
 
     // Parse optional arguments.
     for (int i = 2; i < argc; ++i) {
@@ -752,6 +755,20 @@ int main(int argc, char* argv[]) {
                              mode.c_str());
                 return 1;
             }
+        } else if (arg == "--dual-pricing" && i + 1 < argc) {
+            const std::string mode = argv[++i];
+            if (mode == "auto") {
+                dual_pricing = mipx::PricingStrategy::Auto;
+            } else if (mode == "dse") {
+                dual_pricing = mipx::PricingStrategy::SteepestEdge;
+            } else if (mode == "devex") {
+                dual_pricing = mipx::PricingStrategy::Devex;
+            } else {
+                std::fprintf(stderr,
+                             "Invalid --dual-pricing value: %s (expected auto, dse or devex)\n",
+                             mode.c_str());
+                return 1;
+            }
         } else if (arg == "--dual-bfrt") {
             dual_bfrt_override = 1;
         } else if (arg == "--dual-no-bfrt") {
@@ -770,6 +787,8 @@ int main(int argc, char* argv[]) {
             dual_row_price_actual_work = true;
         } else if (arg == "--dual-retain-dse-weights") {
             dual_retain_dse_weights = true;
+        } else if (arg == "--dual-dse-exact-pivot-weight") {
+            dual_dse_exact_pivot_weight = true;
         } else if (arg == "--search-stable") {
             search_profile = mipx::SearchProfile::Stable;
             search_profile_explicit = true;
@@ -1638,6 +1657,9 @@ int main(int argc, char* argv[]) {
                 if (!std::isnan(dual_box_perturbation_scale)) {
                     dopts.box_phase1_cost_perturbation_scale = dual_box_perturbation_scale;
                 }
+                if (dual_pricing) {
+                    dopts.pricing = *dual_pricing;
+                }
                 if (dual_scaling) {
                     dopts.scaling_strategy = *dual_scaling;
                 }
@@ -1662,6 +1684,7 @@ int main(int argc, char* argv[]) {
                 dopts.force_dense_pivot_row = dual_dense_row_price;
                 dopts.row_price_actual_work = dual_row_price_actual_work;
                 dopts.retain_dse_weights = dual_retain_dse_weights;
+                dopts.dse_exact_pivot_weight = dual_dse_exact_pivot_weight;
                 if (seconds >= 0.0) {
                     dopts.max_solve_seconds = seconds;
                 }

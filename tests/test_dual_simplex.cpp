@@ -33,6 +33,24 @@ struct DualSimplexPricingAccess {
 
     static Index pendingUpdates(const DualSimplexSolver& solver) { return solver.lu_.numUpdates(); }
 
+    // ||B^{-T} e_i||^2 per row of the current basis, from its factors.
+    static std::vector<Real> exactDseWeights(const DualSimplexSolver& solver) {
+        const auto m = static_cast<std::size_t>(solver.num_rows_);
+        std::vector<Real> weights(m);
+        std::vector<Real> e(m);
+        for (std::size_t i = 0; i < m; ++i) {
+            std::fill(e.begin(), e.end(), 0.0);
+            e[i] = 1.0;
+            solver.lu_.btran(e);
+            Real norm_sq = 0.0;
+            for (const Real v : e) {
+                norm_sq += v * v;
+            }
+            weights[i] = norm_sq;
+        }
+        return weights;
+    }
+
     static std::span<const Real> pricingWeights(const DualSimplexSolver& solver) {
         return solver.devex_weights_;
     }
@@ -2230,6 +2248,35 @@ TEST_CASE("DualSimplex: the sparse flip update reaches the recomputed optimum",
         }
         CHECK(row_val >= lp.row_lower[i] - 1e-6);
         CHECK(row_val <= lp.row_upper[i] + 1e-6);
+    }
+}
+
+TEST_CASE("DualSimplex: the exact pivot weight keeps retained DSE weights exact",
+          "[dual_simplex][dse]") {
+    using Access = mipx::test::DualSimplexPricingAccess;
+    const auto lp = buildBoxedRangedLP(40, 120);
+
+    DualSimplexOptions opts;
+    opts.pricing = PricingStrategy::SteepestEdge;
+    opts.retain_dse_weights = true;
+    opts.dse_exact_pivot_weight = true;
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    solver.setOptions(opts);
+    solver.load(lp);
+    const auto result = solver.solve();
+    REQUIRE(result.status == Status::Optimal);
+    REQUIRE(solver.getDegeneracyStats().dual_pivots > 0);
+
+    // The all-slack start's weights of 1 are exact, and from there each
+    // update reads an exact pivot weight, so the retained weights stay
+    // ||B^{-T} e_i||^2 up to round-off. Updated from a stale pivot weight
+    // they fall to the clamp instead.
+    const auto weights = Access::dseWeights(solver);
+    REQUIRE(weights.size() == static_cast<std::size_t>(lp.num_rows));
+    const auto exact = Access::exactDseWeights(solver);
+    for (std::size_t i = 0; i < weights.size(); ++i) {
+        CHECK_THAT(weights[i], WithinRel(exact[i], 1e-6));
     }
 }
 
