@@ -42,6 +42,7 @@
 #include "mipx/dual_simplex.h"
 
 #include "mipx/sparse_work_vector.h"
+#include "nonbasic_row_matrix.h"
 
 #include <algorithm>
 #include <cassert>
@@ -1066,6 +1067,7 @@ void DualSimplexSolver::computeDuals() {
 
 void DualSimplexSolver::refactorize() {
     ++pending_edit_refactors_;
+    ++factorization_serial_;
     factors_available_ = false;
     factors_available_ = lu_.factorizeUntil(augmented_, basis_, {});
 }
@@ -1092,6 +1094,7 @@ bool DualSimplexSolver::refactorize(const Deadline& deadline, Int RefactorStats:
             std::max(basis_check_.max_residual,
                      lu_.identityResidualForTesting(augmented_, basis_, basis_check_samples_));
     }
+    ++factorization_serial_;
     factors_available_ = false;
     factors_available_ = lu_.factorizeUntil(augmented_, basis_, deadline);
     return factors_available_;
@@ -2731,6 +2734,41 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     }
 
     SparseWorkVector pivot_row_alpha(numVars());
+    // The row price's nonbasic-first row copy (row_price_nonbasic_only,
+    // #549). Built on first use after each factorization, which covers every
+    // basis this loop installs other than by a pivot (a crash, a restart, a
+    // restore); the two pivot sites move their columns' entries.
+    NonbasicRowMatrix nonbasic_rows;
+    std::vector<char> nonbasic_rows_mask;
+    bool nonbasic_rows_built = false;
+    uint64_t nonbasic_rows_serial = 0;
+    const auto nonbasicRowsCurrent = [&]() {
+        return nonbasic_rows_built && nonbasic_rows_serial == factorization_serial_;
+    };
+    const auto nonbasicRows = [&]() -> const NonbasicRowMatrix& {
+        if (!nonbasicRowsCurrent()) {
+            nonbasic_rows_mask.assign(static_cast<std::size_t>(num_cols_), 0);
+            for (Index j = 0; j < num_cols_; ++j) {
+                nonbasic_rows_mask[static_cast<std::size_t>(j)] = nonbasic_pos_[j] >= 0 ? 1 : 0;
+            }
+            nonbasic_rows.build(matrix_, nonbasic_rows_mask);
+            nonbasic_rows_built = true;
+            nonbasic_rows_serial = factorization_serial_;
+        }
+        return nonbasic_rows;
+    };
+    // At a pivot, after nonbasic_pos_ has the swap.
+    const auto pivotNonbasicRows = [&](Index entering, Index leaving) {
+        if (!options_.row_price_nonbasic_only || !nonbasicRowsCurrent()) {
+            return;
+        }
+        if (entering < num_cols_) {
+            nonbasic_rows.makeBasic(matrix_, entering);
+        }
+        if (leaving < num_cols_) {
+            nonbasic_rows.makeNonbasic(matrix_, leaving);
+        }
+    };
     std::vector<Real> pivot_col(num_rows_, 0.0);
     // Sparse index list of nonzero entries in pivot_col, populated after FTRAN.
     // Used by incremental infeasibility updates to avoid O(m) scans.
@@ -2983,6 +3021,11 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         // dense scan that resumes after it both count), plus each accumulated
         // row's nonzeros and its slack entry.
         uint64_t assembly_work = 0;
+        // Over the nonbasic columns only (#549): each row's nonbasic part is
+        // in its own order, so the sum is the full scan's, less the basic
+        // columns' terms.
+        const NonbasicRowMatrix* nb_rows =
+            options_.row_price_nonbasic_only ? &nonbasicRows() : nullptr;
 
         auto accumulateRow = [&](Index i) {
             ++assembly_work;
@@ -2990,14 +3033,16 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             if (std::abs(rho_i) < kZeroTol) {
                 return;
             }
-            auto rv = matrix_.row(i);
+            auto rv = nb_rows != nullptr ? nb_rows->nonbasicRow(i) : matrix_.row(i);
             assembly_work += static_cast<uint64_t>(rv.size()) + 1;
             for (Index p = 0; p < rv.size(); ++p) {
                 const Index j = rv.indices[p];
                 pivot_row_alpha.add(j, rho_i * rv.values[p]);
             }
             const Index slack = num_cols_ + i;
-            pivot_row_alpha.set(slack, -rho_i);
+            if (nb_rows == nullptr || nonbasic_pos_[slack] >= 0) {
+                pivot_row_alpha.set(slack, -rho_i);
+            }
         };
 
         auto& touched_rows = btran_work.touchedMut();
@@ -4387,6 +4432,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 nonbasic_[nb_pos] = leaving_var_p;
                 nonbasic_pos_[leaving_var_p] = nb_pos;
                 nonbasic_pos_[entering_p] = -1;
+                pivotNonbasicRows(entering_p, leaving_var_p);
             }
 
             // Reuse transformed pivot column and avoid a second FTRAN in LU update.
@@ -5222,6 +5268,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             nonbasic_[nb_pos] = leaving_var;
             nonbasic_pos_[leaving_var] = nb_pos;
             nonbasic_pos_[entering_var] = -1;
+            pivotNonbasicRows(entering_var, leaving_var);
         }
 
         // ---- Update pricing weights ----

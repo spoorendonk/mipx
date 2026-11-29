@@ -113,7 +113,7 @@ void printUsage(FILE* out) {
                  "[--dual-sparse-flip-update] "
                  "[--dual-lu-update-limit N] [--dual-lu-update pf|ft] "
                  "[--dual-lu-ft-drop-tol T] [--dual-dense-row-price] "
-                 "[--dual-row-price-actual-work] "
+                 "[--dual-row-price-actual-work] [--dual-row-price-nonbasic] "
                  "[--dual-retain-dse-weights] [--dual-dse-exact-pivot-weight] "
                  "[--search-stable|--search-default|--search-aggressive] "
                  "[--root-heur-max-int-inf N] [--root-heur-max-int-vars N] "
@@ -296,6 +296,9 @@ int main(int argc, char* argv[]) {
     bool dual_dense_row_price = false;
     // Charges the row price its actual work (DualSimplexOptions::row_price_actual_work, #379).
     bool dual_row_price_actual_work = false;
+    // Prices the row over nonbasic columns only (DualSimplexOptions::row_price_nonbasic_only,
+    // #549).
+    bool dual_row_price_nonbasic = false;
     bool dual_retain_dse_weights = false;
     bool dual_dse_exact_pivot_weight = false;
 
@@ -810,6 +813,8 @@ int main(int argc, char* argv[]) {
             dual_dense_row_price = true;
         } else if (arg == "--dual-row-price-actual-work") {
             dual_row_price_actual_work = true;
+        } else if (arg == "--dual-row-price-nonbasic") {
+            dual_row_price_nonbasic = true;
         } else if (arg == "--dual-retain-dse-weights") {
             dual_retain_dse_weights = true;
         } else if (arg == "--dual-dse-exact-pivot-weight") {
@@ -1712,6 +1717,7 @@ int main(int argc, char* argv[]) {
                 }
                 dopts.force_dense_pivot_row = dual_dense_row_price;
                 dopts.row_price_actual_work = dual_row_price_actual_work;
+                dopts.row_price_nonbasic_only = dual_row_price_nonbasic;
                 dopts.retain_dse_weights = dual_retain_dse_weights;
                 dopts.dse_exact_pivot_weight = dual_dse_exact_pivot_weight;
                 if (seconds >= 0.0) {

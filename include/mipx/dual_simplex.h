@@ -358,6 +358,14 @@ struct DualSimplexOptions {
     // Off by default: work units pace the DSE fallback and the MIP's
     // heuristics, so the default waits on an LP and MIP benchmark.
     bool row_price_actual_work = false;
+    // Price the row over the nonbasic columns only (#549), as HiGHS's
+    // HMatrix does: a row-wise copy of A keeps each row's nonbasic entries
+    // first, in the matrix's own order, and moves the entering and leaving
+    // columns' entries at each basis change. The nonbasic alpha_j and the
+    // order of the row's support among them are those of the full scan; the
+    // support's size, which the sparse candidate scan and the row price's
+    // own kernel switch read, is not, so the path can differ. Off by default.
+    bool row_price_nonbasic_only = false;
 
     // Optional cooperative stop flag for externally orchestrated solves.
     const std::atomic<bool>* stop_flag = nullptr;
@@ -850,6 +858,9 @@ private:
     bool loaded_ = false;
     bool has_basis_ = false;          // true after first solve or setBasis()
     bool factors_available_ = false;  // whether LU matches the installed basis
+    // Factorizations started, so state built from a basis (the row price's
+    // nonbasic row copy, #549) can tell it was built before the latest one.
+    uint64_t factorization_serial_ = 0;
     bool verbose_ = true;
     BasisStartStats basis_start_stats_;
 

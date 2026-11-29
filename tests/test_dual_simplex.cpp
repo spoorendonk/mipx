@@ -2371,6 +2371,40 @@ TEST_CASE("DualSimplex: the sparse flip update reaches the recomputed optimum",
     }
 }
 
+TEST_CASE("DualSimplex: the nonbasic-only row price reaches the full scan's optimum",
+          "[dual_simplex][row_price]") {
+    const auto lp = buildBoxedRangedLP(40, 120);
+    for (const bool dse : {false, true}) {
+        for (const bool ft : {false, true}) {
+            DualSimplexOptions opts;
+            opts.pricing = dse ? PricingStrategy::SteepestEdge : PricingStrategy::Auto;
+            opts.lu_forrest_tomlin = ft;
+            // A short window refactorizes, so the row copy is rebuilt as well
+            // as moved by the pivots.
+            opts.lu_update_limit = 7;
+
+            DualSimplexSolver reference;
+            reference.setOptions(opts);
+            reference.load(lp);
+            const auto expected = reference.solve();
+            REQUIRE(expected.status == Status::Optimal);
+
+            opts.row_price_nonbasic_only = true;
+            DualSimplexSolver solver;
+            solver.setOptions(opts);
+            solver.load(lp);
+            const auto result = solver.solve();
+            INFO("dse " << dse << " ft " << ft);
+            REQUIRE(result.status == Status::Optimal);
+            REQUIRE(result.iterations > 7);
+            CHECK(std::abs(result.objective - expected.objective) <=
+                  1e-7 * (1.0 + std::abs(expected.objective)));
+            // The nonbasic alpha_j and their order are the full scan's.
+            CHECK(result.iterations == expected.iterations);
+        }
+    }
+}
+
 TEST_CASE("DualSimplex: the exact pivot weight keeps retained DSE weights exact",
           "[dual_simplex][dse]") {
     using Access = mipx::test::DualSimplexPricingAccess;
