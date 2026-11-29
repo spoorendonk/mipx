@@ -8,6 +8,7 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <cmath>
+#include <cstdint>
 #include <numeric>
 #include <random>
 #include <span>
@@ -2968,4 +2969,61 @@ TEST_CASE("SparseLU: heavy fill outgrows the packed row segments", "[lu]") {
     // Factorizing again reuses the row storage from the last call.
     lu.factorize(A, basis);
     CHECK(lu.identityResidualForTesting(A, basis, n) < 1e-9);
+}
+
+TEST_CASE("SparseLU: row storage layout leaves the pivot sequence unchanged", "[lu]") {
+    // The pivot order hashed below was taken from the factorization before
+    // rows were packed segments (#550), on the fast large-pivot search (dim
+    // >= 500). How rows are stored, moved and compacted must not change it:
+    // the order of a row's entries feeds the count buckets and so every
+    // later pivot choice (#532). The Schur update rounds without
+    // contraction, so the sequence does not depend on the build's ISA, and
+    // the matrices are drawn from mt19937's raw output, which the standard
+    // fixes, not from a distribution, which it leaves to the library.
+    // The hash pins the whole pivot rule (BTF, singletons, Markowitz
+    // search), so a deliberate change to it changes the constants: take
+    // the new ones from this test's failure message, and say why in the
+    // commit.
+    auto fingerprint = [](Index n, std::uint32_t seed, int offdiag) {
+        std::mt19937 rng(seed);
+        // An exact multiple of 2^-23 in [-1, 1).
+        auto value = [&rng]() { return static_cast<Real>(rng() >> 8U) * 0x1p-23 - 1.0; };
+        std::vector<Triplet> trips;
+        std::vector<Index> seen_in_col(static_cast<std::size_t>(n), -1);
+        for (Index j = 0; j < n; ++j) {
+            trips.push_back({j, j, 2.0 + value()});
+            seen_in_col[static_cast<std::size_t>(j)] = j;
+            for (int e = 0; e < offdiag; ++e) {
+                const auto r = static_cast<Index>(rng() % static_cast<std::uint32_t>(n));
+                const Real v = value();
+                if (seen_in_col[static_cast<std::size_t>(r)] != j) {  // no duplicates
+                    seen_in_col[static_cast<std::size_t>(r)] = j;
+                    trips.push_back({r, j, v});
+                }
+            }
+        }
+        const SparseMatrix A(n, n, trips);
+        std::vector<Index> basis(static_cast<std::size_t>(n));
+        std::iota(basis.begin(), basis.end(), 0);
+        SparseLU lu;
+        lu.factorize(A, basis);
+        CHECK(lu.identityResidualForTesting(A, basis, n) < 1e-8);
+        std::uint64_t h = 14695981039346656037ULL;  // FNV-1a's constants, a word at a time
+        auto mix = [&h](Index v) {
+            h ^= static_cast<std::uint64_t>(static_cast<std::uint32_t>(v));
+            h *= 1099511628211ULL;
+        };
+        for (Index v : lu.rowPermutation()) {
+            mix(v);
+        }
+        for (Index v : lu.colPermutation()) {
+            mix(v);
+        }
+        return h;
+    };
+    // Sparse: rows shrink and keep tombstones. Denser: more fill, so rows
+    // outgrow their room more often (the heavy fill test above covers the
+    // storage being laid out again).
+    CHECK(fingerprint(600, 5501U, 3) == 0x32288251b0815dc1ULL);
+    CHECK(fingerprint(600, 5502U, 8) == 0xa4a430abea931b39ULL);
 }

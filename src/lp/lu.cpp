@@ -509,7 +509,8 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
 
     // Build dense-ish active submatrix from selected columns.
     // active[i][j] = value at (original_row i, basis_position j).
-    // We use a flat vector + linked-list structures for rows/cols.
+    // Entries live in flat vectors; each row is a packed segment of slots,
+    // each column a linked list.
 
     // Collect nonzeros into column-oriented lists.
     // For the active submatrix we track: row indices, column indices,
@@ -814,7 +815,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
     u_diag_.resize(dim_);
     u_diag_inv_.resize(dim_);
 
-    // Helper: remove entry from row and col lists.
+    // Helper: remove entry from its row segment and column list.
     auto removeEntry = [&](Index eidx) {
         if (e_alive[static_cast<std::size_t>(eidx)] == 0) {
             return;
@@ -995,7 +996,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         row_cap[rs] = new_cap;
     };
 
-    // Helper: add entry to row and col lists.
+    // Helper: add entry to its row segment and column list.
     auto addEntry = [&](Index row, Index col, Real val) -> Index {
         Index eidx = static_cast<Index>(e_row.size());
         e_row.push_back(row);
