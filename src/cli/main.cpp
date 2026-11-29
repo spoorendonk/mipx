@@ -184,7 +184,7 @@ void printUsage(FILE* out) {
                  "[--dual-dense-row-price] "
                  "[--dual-row-price-actual-work] [--dual-row-price-nonbasic] "
                  "[--dual-retain-dse-weights] [--dual-dse-exact-pivot-weight] "
-                 "[--dual-chuzr-division-free] "
+                 "[--dual-chuzr-division-free] [--dual-fused-update-passes] "
                  "[--search-stable|--search-default|--search-aggressive] "
                  "[--root-heur-max-int-inf N] [--root-heur-max-int-vars N] "
                  "[--pdlp-opt-norm l2|linf] [--pdlp-restart-gap-decay F] "
@@ -383,6 +383,7 @@ int main(int argc, char* argv[]) {
     bool dual_retain_dse_weights = false;
     bool dual_dse_exact_pivot_weight = false;
     bool dual_chuzr_division_free = false;
+    bool dual_fused_update_passes = false;
 
     // Parse optional arguments.
     for (int i = 2; i < argc; ++i) {
@@ -966,6 +967,8 @@ int main(int argc, char* argv[]) {
             dual_dse_exact_pivot_weight = true;
         } else if (arg == "--dual-chuzr-division-free") {
             dual_chuzr_division_free = true;
+        } else if (arg == "--dual-fused-update-passes") {
+            dual_fused_update_passes = true;
         } else if (arg == "--search-stable") {
             search_profile = mipx::SearchProfile::Stable;
             search_profile_explicit = true;
@@ -1899,6 +1902,7 @@ int main(int argc, char* argv[]) {
                 dopts.retain_dse_weights = dual_retain_dse_weights;
                 dopts.dse_exact_pivot_weight = dual_dse_exact_pivot_weight;
                 dopts.chuzr_division_free = dual_chuzr_division_free;
+                dopts.fused_update_passes = dual_fused_update_passes;
                 if (seconds >= 0.0) {
                     dopts.max_solve_seconds = seconds;
                 }

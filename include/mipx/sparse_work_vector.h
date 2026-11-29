@@ -41,6 +41,18 @@ public:
         }
     }
 
+    // As clear(), but zeroes the values with one dense fill: cheaper once the
+    // touched entries are a large share of the size.
+    void clearDense() {
+        std::fill(values_.begin(), values_.end(), 0.0);
+        touched_indices_.clear();
+        ++current_epoch_;
+        if (current_epoch_ == 0U) {
+            std::fill(touched_epoch_.begin(), touched_epoch_.end(), 0U);
+            current_epoch_ = 1U;
+        }
+    }
+
     void clearAll() {
         std::fill(values_.begin(), values_.end(), 0.0);
         touched_indices_.clear();

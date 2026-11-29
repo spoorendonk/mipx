@@ -2910,10 +2910,25 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         // Sorting costs k log k; past m / 16 entries (log k ~ 16) a scan of
         // all m rows is the cheaper way to an ascending pattern.
         if (pivot_col_pattern.size() * 16 > static_cast<std::size_t>(num_rows_)) {
-            pivot_col_pattern.clear();
-            for (Index i = 0; i < num_rows_; ++i) {
-                if (pivot_col[static_cast<std::size_t>(i)] != 0.0) {
-                    pivot_col_pattern.push_back(i);
+            if (options_.fused_update_passes) {
+                // The same pattern, written at every row and kept where the
+                // entry is nonzero: no branch to mispredict at mid densities.
+                const Index m = num_rows_;
+                pivot_col_pattern.resize(static_cast<std::size_t>(m));
+                Index* out = pivot_col_pattern.data();
+                const Real* col = pivot_col.data();
+                std::size_t count = 0;
+                for (Index i = 0; i < m; ++i) {
+                    out[count] = i;
+                    count += static_cast<std::size_t>(col[i] != 0.0);
+                }
+                pivot_col_pattern.resize(count);
+            } else {
+                pivot_col_pattern.clear();
+                for (Index i = 0; i < num_rows_; ++i) {
+                    if (pivot_col[static_cast<std::size_t>(i)] != 0.0) {
+                        pivot_col_pattern.push_back(i);
+                    }
                 }
             }
         } else {
@@ -4753,7 +4768,13 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
 
         // ---- BTRAN: Compute pivot row representation ----
         // y = B^{-T} * e_{leaving_row}
-        btran_work.clear();
+        // Under the fused passes btran_work last held DSE's v, often dense.
+        if (options_.fused_update_passes &&
+            btran_work.touched().size() * 8 > static_cast<std::size_t>(num_rows_)) {
+            btran_work.clearDense();
+        } else {
+            btran_work.clear();
+        }
         btran_work.set(leaving_row, 1.0);
         lu_.btranSparse(btran_work.dense(), btran_work.touchedMut());
         // The leaving row's exact DSE weight comes free with its BTRAN. It
@@ -5632,16 +5653,32 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             // Track DSE FTRAN cost for fallback decision (includes LU work).
             double lu_work_before_dse = lu_.workUnits().units();
 
-            // tau by the BTRAN result's pattern, over the last v's pattern.
-            for (Index i : dse_tau_pattern) {
-                dse_tau[static_cast<std::size_t>(i)] = 0.0;
+            const bool fused = options_.fused_update_passes;
+            const std::size_t tau_count = btran_work.touched().size();
+            // v = B^{-1} tau, zero off v_pattern.
+            const Real* v = nullptr;
+            std::span<const Index> v_pattern;
+            if (fused) {
+                // tau is btran_work's, with its pattern, and nothing reads
+                // it after this: the FTRAN takes the same input in place, and
+                // the next BTRAN's clear goes by v's pattern.
+                lu_.ftranSparse(btran_work.dense(), btran_work.touchedMut());
+                v = btran_work.data();
+                v_pattern = btran_work.touched();
+            } else {
+                // tau by the BTRAN result's pattern, over the last v's pattern.
+                for (Index i : dse_tau_pattern) {
+                    dse_tau[static_cast<std::size_t>(i)] = 0.0;
+                }
+                dse_tau_pattern.clear();
+                for (Index i : btran_work.touched()) {
+                    dse_tau[static_cast<std::size_t>(i)] = btran_work[i];
+                    dse_tau_pattern.push_back(i);
+                }
+                lu_.ftranSparse(dse_tau, dse_tau_pattern);
+                v = dse_tau.data();
+                v_pattern = dse_tau_pattern;
             }
-            dse_tau_pattern.clear();
-            for (Index i : btran_work.touched()) {
-                dse_tau[static_cast<std::size_t>(i)] = btran_work[i];
-                dse_tau_pattern.push_back(i);
-            }
-            lu_.ftranSparse(dse_tau, dse_tau_pattern);
 
             const Real d_p = pivot_col[leaving_row];
             const Real d_p_inv = 1.0 / d_p;
@@ -5663,11 +5700,59 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             auto updateDseRow = [&](Index i) {
                 const Real d_i = pivot_col[i];
                 const Real ratio = d_i * d_p_inv;
-                const Real v_i = dse_tau[i];
+                const Real v_i = v[i];
                 storeDseWeight(i, devex_weights_[i] - 2.0 * ratio * v_i + ratio * ratio * w_p);
             };
+            // The fused loops: storeDseWeight's finiteness test folded into
+            // one flag (|x| <= max is false for inf and NaN alike), read
+            // once after the loop.
+            constexpr Real kFiniteMax = std::numeric_limits<Real>::max();
+            Real* const weights = devex_weights_.data();
+            const Real* const col = pivot_col.data();
+            unsigned nonfinite = 0;
+            // Every row in [lo, hi): a row with d_i == 0 keeps w_i (only the
+            // clamp, as above), selected rather than branched on, so the
+            // loop vectorizes and v is read at every row but used only where
+            // d_i != 0, as in the indexed loop. The arrays are distinct.
+            auto updateDseRange = [d_p_inv, w_p](Real* __restrict__ w, const Real* __restrict__ d,
+                                                 const Real* __restrict__ vv, Index lo, Index hi) {
+                unsigned bad = 0;
+                for (Index i = lo; i < hi; ++i) {
+                    const Real d_i = d[i];
+                    const Real ratio = d_i * d_p_inv;
+                    const Real w_i = w[i];
+                    const Real updated = w_i - 2.0 * ratio * vv[i] + ratio * ratio * w_p;
+                    const bool moved = d_i != 0.0;
+                    const Real weight = moved ? updated : w_i;
+                    bad |= static_cast<unsigned>(moved & !(std::abs(weight) <= kFiniteMax));
+                    w[i] = std::max(kDualTol, weight);
+                }
+                return bad;
+            };
+            // Past this share of rows in d's support, the dense loop is the
+            // cheaper one (#587).
+            constexpr std::size_t kDseDenseUpdateRatio = 8;
             std::size_t dse_rows = pivot_col_support.size();
-            if (devex_clamp_row_ == kDevexClampAll) {
+            if (fused && devex_clamp_row_ != kDevexClampAll &&
+                pivot_col_support.size() * kDseDenseUpdateRatio >
+                    static_cast<std::size_t>(num_rows_)) {
+                nonfinite |= updateDseRange(weights, col, v, 0, leaving_row);
+                nonfinite |= updateDseRange(weights, col, v, leaving_row + 1, num_rows_);
+            } else if (fused && devex_clamp_row_ != kDevexClampAll) {
+                for (Index i : pivot_col_support) {
+                    if (i != leaving_row) {
+                        const Real d_i = col[i];
+                        const Real ratio = d_i * d_p_inv;
+                        const Real weight = weights[i] - 2.0 * ratio * v[i] + ratio * ratio * w_p;
+                        nonfinite |= static_cast<unsigned>(!(std::abs(weight) <= kFiniteMax));
+                        weights[i] = std::max(kDualTol, weight);
+                    }
+                }
+                if (devex_clamp_row_ >= 0 && devex_clamp_row_ < num_rows_ &&
+                    devex_clamp_row_ != leaving_row) {
+                    weights[devex_clamp_row_] = std::max(kDualTol, weights[devex_clamp_row_]);
+                }
+            } else if (devex_clamp_row_ == kDevexClampAll) {
                 for (Index i = 0; i < num_rows_; ++i) {
                     if (i != leaving_row) {
                         updateDseRow(i);
@@ -5686,6 +5771,9 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                         std::max(kDualTol, devex_weights_[devex_clamp_row_]);
                 }
             }
+            if (nonfinite != 0) {
+                dse_weights_valid_ = false;
+            }
             storeDseWeight(leaving_row, w_p / (d_p * d_p));
             if (options_.retain_dse_weights && !dse_weights_valid_) {
                 std::fill(devex_weights_.begin(), devex_weights_.end(), 1.0);
@@ -5694,7 +5782,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             devex_clamp_row_ = -1;
 
             double dse_extra_work = lu_.workUnits().units() - lu_work_before_dse +
-                                    static_cast<double>(btran_work.touched().size() + dse_rows);
+                                    static_cast<double>(tau_count + dse_rows);
 
             ++dse_pivots_since_init_;
 
@@ -5719,15 +5807,13 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                     density = (1.0 - kRunningAverageMultiplier) * density +
                               kRunningAverageMultiplier * local;
                 };
-                runningAverage(sw.row_ep_density,
-                               static_cast<Real>(btran_work.touched().size()) * inv_m);
+                runningAverage(sw.row_ep_density, static_cast<Real>(tau_count) * inv_m);
                 runningAverage(sw.col_aq_density,
                                static_cast<Real>(pivot_col_support.size()) * inv_m);
                 runningAverage(sw.row_ap_density,
                                static_cast<Real>(row_ap_count) /
                                    static_cast<Real>(std::max<Index>(num_cols_, 1)));
-                runningAverage(sw.row_dse_density,
-                               static_cast<Real>(dse_tau_pattern.size()) * inv_m);
+                runningAverage(sw.row_dse_density, static_cast<Real>(v_pattern.size()) * inv_m);
                 constexpr Real kCostlyDseMeasureLimit = 1000.0;
                 constexpr Real kCostlyDseMinimumDensity = 0.01;
                 constexpr Real kCostlyDseFractionNumTotalIterationBeforeSwitch = 0.1;

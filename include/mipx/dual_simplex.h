@@ -442,6 +442,16 @@ struct DualSimplexOptions {
     // retain_dse_weights and PricingStrategy::SteepestEdge as well.
     bool dse_exact_pivot_weight = false;
 
+    // Cheaper passes around the pivot column, same results (#587). Under DSE
+    // the update vector's FTRAN runs in place on the pivot row's BTRAN result
+    // instead of on a cleared copy of it, and the weight update makes one
+    // pass with no branch per row: a dense, vectorizable one over all rows
+    // when the pivot column is dense (a row with d_i == 0 keeps w_i exactly),
+    // else the indexed one. The next BTRAN clears a dense v with one fill.
+    // The pivot column's ascending pattern, past the dense switch, comes from
+    // a branch-free scan. Off by default.
+    bool fused_update_passes = false;
+
     // CHUZR compares a row's merit against the best score times the row's
     // weight (merit > best * w) and divides only on a new best, as HiGHS's
     // chooseNormal, instead of dividing every row's merit by its weight. The

@@ -230,6 +230,7 @@ TEST_CASE("DualSimplex: refactorizations are counted by trigger", "[dual_simplex
 
 // Defined with the Forrest-Tomlin tests below.
 static LpProblem buildBoxedRangedLP(Index num_rows, Index num_cols);
+static LpProblem buildBlockDiagonalLP(Index num_blocks, Index cols_per_block);
 
 TEST_CASE("DualSimplex: the work refactor ratio reaches the LU", "[dual_simplex][refactor]") {
     // A ratio near 0 fires the work trigger at its update floor, so a solve
@@ -2463,6 +2464,49 @@ TEST_CASE("DualSimplex: the exact pivot weight keeps retained DSE weights exact"
     for (std::size_t i = 0; i < weights.size(); ++i) {
         CHECK_THAT(weights[i], WithinRel(exact[i], 1e-6));
     }
+}
+
+TEST_CASE("DualSimplex: the fused update passes give the same pivots and weights",
+          "[dual_simplex][dse]") {
+    using Access = mipx::test::DualSimplexPricingAccess;
+    // 30%-dense rows give dense pivot columns (the dense weight loop and the
+    // pattern scan); block-diagonal bases keep them within a block of 4 rows
+    // (the indexed loop and the sorted pattern).
+    const int shape = GENERATE(0, 1, 2);
+    const auto lp = shape == 0   ? buildBoxedRangedLP(40, 120)
+                    : shape == 1 ? buildBoxedRangedLP(120, 360)
+                                 : buildBlockDiagonalLP(30, 8);
+    const auto pricing =
+        GENERATE(PricingStrategy::SteepestEdge, PricingStrategy::Auto, PricingStrategy::Devex);
+    CAPTURE(shape, static_cast<int>(pricing));
+
+    auto solveWith = [&](bool fused, std::vector<Real>& weights) {
+        DualSimplexOptions opts;
+        opts.pricing = pricing;
+        opts.retain_dse_weights = pricing != PricingStrategy::Devex;
+        opts.dse_exact_pivot_weight = pricing != PricingStrategy::Devex;
+        opts.fused_update_passes = fused;
+        DualSimplexSolver solver;
+        solver.setVerbose(false);
+        solver.setOptions(opts);
+        solver.load(lp);
+        const auto result = solver.solve();
+        const auto w = Access::pricingWeights(solver);
+        weights.assign(w.begin(), w.end());
+        return result;
+    };
+    std::vector<Real> expected_weights;
+    std::vector<Real> weights;
+    const auto expected = solveWith(false, expected_weights);
+    REQUIRE(expected.status == Status::Optimal);
+    REQUIRE(expected.iterations > 7);
+    const auto result = solveWith(true, weights);
+    REQUIRE(result.status == Status::Optimal);
+    // Bit for bit: the same pivots, objective and retained weights.
+    CHECK(result.iterations == expected.iterations);
+    CHECK(result.objective == expected.objective);
+    CHECK(result.work_units == expected.work_units);
+    CHECK(weights == expected_weights);
 }
 
 TEST_CASE("DualSimplex: the HiGHS fallback rule keeps accurate DSE on", "[dual_simplex][dse]") {
