@@ -304,6 +304,14 @@ struct DualSimplexOptions {
     // It comes off at the apparent optimum, through the same cleanup.
     bool enable_primal_bound_perturbation = false;
     Real primal_bound_perturbation_base = 5e-7;
+    // The same outward perturbation, put on by a stalled primal phase
+    // (#546): once that phase's own decaying count (counted as in the
+    // outward mode above, over its pivots only) reaches this many, at most
+    // once per call, replacing an inward perturbation that is on. 0 turns it
+    // off. On the 22-LP Netlib panel no LP's count passes 2048 under either
+    // update scheme, while cycle's grows past 65536 (#546), so 4096 leaves
+    // every LP that does not stall on its own path.
+    Int primal_stall_perturbation_pivots = 4096;
 
     // Stall-triggered deterministic restart/re-crash.
     bool enable_stall_restart = false;
@@ -599,6 +607,8 @@ public:
         // Times the a priori outward perturbation (#425) was applied; its
         // escalations count in bound_perturbation_escalations.
         Int primal_bound_perturbation_activations = 0;
+        // Times a primal-phase stall put it on (#546).
+        Int primal_stall_perturbation_activations = 0;
         // Cleanups entered at an apparent optimum after the bound
         // perturbation came off or nonbasics were put back on their bounds.
         Int cleanup_phases = 0;

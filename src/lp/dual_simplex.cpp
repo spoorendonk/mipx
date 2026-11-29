@@ -2881,6 +2881,10 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     // retries leave it alone. It goes back to 0 when the perturbation comes
     // off at an optimum and at a stall restart.
     Int stall_cycle_count = 0;
+    // The same decaying count over the primal phase's pivots only (#546):
+    // once it reaches primal_stall_perturbation_pivots, the outward
+    // perturbation goes on (see the primal phase).
+    Int primal_stall_cycle_count = 0;
     // Consecutive zero dual steps, for DegeneracyStats only (#422).
     Int dual_zero_step_streak = 0;
     // The stall-triggered cost perturbation (#427): zero dual steps since the
@@ -3065,6 +3069,14 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             saturatingIncrement(stall_cycle_count);
         } else {
             stall_cycle_count /= 2;
+        }
+    };
+    auto countPrimalStallPivot = [&](bool degenerate) {
+        countStallPivot(degenerate);
+        if (degenerate) {
+            saturatingIncrement(primal_stall_cycle_count);
+        } else {
+            primal_stall_cycle_count /= 2;
         }
     };
 
@@ -3818,6 +3830,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                     // The stall it answered is over: the cleanup counts its
                     // own from zero, or a high count would perturb it at once.
                     stall_cycle_count = 0;
+                    primal_stall_cycle_count = 0;
                     bound_perturb_streak_mark = 0;
                     resetPrimalFeasibleProgress();
 
@@ -3888,6 +3901,22 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 outward_perturbation_applied = true;
                 if (activateOutwardBoundPerturbation(0)) {
                     ++degeneracy_stats_.primal_bound_perturbation_activations;
+                    bound_perturb_streak_mark =
+                        stall_outward ? stall_cycle_count : degenerate_pivot_streak;
+                    need_infeasible_rebuild = true;
+                    continue;
+                }
+            }
+            // A primal phase that stalls (#546): once its decaying count
+            // reaches primal_stall_perturbation_pivots, the same outward
+            // perturbation replaces whatever inward one is on, at most once
+            // per call. Its escalation and removal are those of #425's.
+            if (options_.primal_stall_perturbation_pivots > 0 && !outward_perturbation_applied &&
+                !in_cleanup_phase &&
+                primal_stall_cycle_count >= options_.primal_stall_perturbation_pivots) {
+                outward_perturbation_applied = true;
+                if (activateOutwardBoundPerturbation(0)) {
+                    ++degeneracy_stats_.primal_stall_perturbation_activations;
                     bound_perturb_streak_mark =
                         stall_outward ? stall_cycle_count : degenerate_pivot_streak;
                     need_infeasible_rebuild = true;
@@ -4216,7 +4245,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 } else {
                     degenerate_pivot_streak = 0;
                 }
-                countStallPivot(primal_step_degenerate);
+                countPrimalStallPivot(primal_step_degenerate);
                 saturatingIncrement(primal_feasible_pivots_since_refactor);
                 ++iterations_;
                 continue;
@@ -4355,7 +4384,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             } else {
                 degenerate_pivot_streak = 0;
             }
-            countStallPivot(primal_step_degenerate);
+            countPrimalStallPivot(primal_step_degenerate);
             saturatingIncrement(primal_feasible_pivots_since_refactor);
 
             const SparseLU::RefactorReason lu_reason = lu_.refactorReason();

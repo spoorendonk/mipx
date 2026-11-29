@@ -1259,6 +1259,58 @@ TEST_CASE("DualSimplex: outward stall perturbation solves Beale's cycling LP",
     CHECK(solveWith(true).bound_perturbation_activations >= 1);
 }
 
+// The primal-phase stall trigger (#546) on Beale's cycling example, with the
+// threshold at one degenerate primal pivot and every other perturbation off:
+// the stall puts the outward perturbation on once, it comes off at the
+// optimum, and the solution is the unperturbed LP's optimal vertex. At 0 the
+// trigger is off.
+TEST_CASE("DualSimplex: a stalled primal phase puts the outward perturbation on",
+          "[dual_simplex][degeneracy]") {
+    LpProblem lp;
+    lp.name = "beale";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = 4;
+    lp.obj = {-0.75, 20.0, -0.5, 6.0};
+    lp.col_lower.assign(4, 0.0);
+    lp.col_upper.assign(4, kInf);
+    lp.col_type.assign(4, VarType::Continuous);
+    lp.num_rows = 3;
+    lp.row_lower.assign(3, -kInf);
+    lp.row_upper = {0.0, 0.0, 1.0};
+    lp.matrix = SparseMatrix(3, 4, {0.25, -8.0, -1.0, 9.0, 0.5, -12.0, -0.5, 3.0, 1.0},
+                             {0, 1, 2, 3, 0, 1, 2, 3, 2}, {0, 4, 8, 9});
+
+    auto solveWith = [&](Int stall_pivots) {
+        DualSimplexSolver solver;
+        DualSimplexOptions opts = solver.getOptions();
+        opts.enable_cost_perturbation = false;
+        opts.enable_bound_perturbation = false;
+        opts.enable_primal_bound_perturbation = false;
+        opts.primal_stall_perturbation_pivots = stall_pivots;
+        solver.setOptions(opts);
+        solver.setVerbose(false);
+        solver.load(lp);
+        const auto result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        CHECK_THAT(result.objective, WithinAbs(-1.25, 1e-9));
+        const auto x = solver.getPrimalValues();
+        REQUIRE(x.size() == 4);
+        CHECK_THAT(x[0], WithinAbs(1.0, 1e-9));
+        CHECK_THAT(x[1], WithinAbs(0.0, 1e-9));
+        CHECK_THAT(x[2], WithinAbs(1.0, 1e-9));
+        CHECK_THAT(x[3], WithinAbs(0.0, 1e-9));
+        const auto& stats = solver.getDegeneracyStats();
+        CHECK(stats.primal_bound_perturbation_activations == 0);
+        CHECK(stats.bound_perturbation_activations == 0);
+        CHECK(stats.cleanup_budget_rejected == 0);
+        return stats.primal_stall_perturbation_activations;
+    };
+    // On by default, at a threshold no LP that does not stall reaches.
+    CHECK(DualSimplexOptions{}.primal_stall_perturbation_pivots == 4096);
+    CHECK(solveWith(0) == 0);
+    CHECK(solveWith(1) == 1);
+}
+
 // Both stall modes on chainLp() (#426), threshold one degenerate pivot. The
 // inward perturbation comes off at the first non-degenerate pivot and on
 // again at the next degenerate one; the outward one stays on until the
