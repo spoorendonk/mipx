@@ -225,7 +225,10 @@ public:
     /// counting its column-wise copy there too. After the singleton
     /// pre-pass, without a BTF permutation, it also builds the Markowitz
     /// kernel's structures for the kernel's rows and columns only, in an
-    /// index space of their own (#579). Off by default.
+    /// index space of their own (#579), and takes the column singletons' U
+    /// rows straight from the pre-pass's row-wise copy in finishUStorage
+    /// rather than copying them out entry by entry first (#580). Off by
+    /// default.
     void setFastSetup(bool enable) { fast_setup_ = enable; }
     [[nodiscard]] bool fastSetup() const { return fast_setup_; }
     /// The last factorization's kernel dimension: dim, or the rows the
@@ -492,8 +495,21 @@ private:
     /// With remap_cols, u_col_ still holds internal columns c, and each
     /// becomes col_perm_inv_[col_to_orig[c]] (col_to_orig null: the
     /// identity) as it is spread. Returns false if the deadline passes.
+    ///
+    /// With rows (fast setup, #580), the first rows->steps steps' U rows are
+    /// not in u_col_: step s's is row row_perm_[s] of the pre-pass's
+    /// row-wise basis copy without its pivot column col_perm_[s], and
+    /// u_start_ counts only the entries in u_col_, the later steps'. Needs
+    /// remap_cols and identity internal rows and columns (col_to_orig null).
+    struct URowSource {
+        const Index* row_start = nullptr;  ///< the copy's row r: [row_start[r], row_start[r+1])
+        const Index* row_col = nullptr;
+        const Real* row_val = nullptr;
+        Index steps = 0;
+        Index nnz = 0;  ///< their U entries: the rows' lengths, less one each
+    };
     bool finishUStorage(const Deadline& deadline, bool remap_cols = false,
-                        const Index* col_to_orig = nullptr);
+                        const Index* col_to_orig = nullptr, const URowSource* rows = nullptr);
 
     Index dim_ = 0;
     // Number of BTF diagonal blocks the last factorization was confined to

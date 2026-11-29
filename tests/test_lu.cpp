@@ -3601,6 +3601,71 @@ TEST_CASE("SparseLU: fast setup's kernel-local kernel gives the same factors", "
     }
 }
 
+TEST_CASE("SparseLU: fast setup's U rows from the pre-pass copy, with no kernel left", "[lu]") {
+    // An upper triangular basis is column singletons all through, so every
+    // U row comes from the pre-pass's row-wise copy (#580) and none from
+    // the kernel: the rows end at the end of U, with and without spare
+    // slots (FT), and the factors are those of the plain setup.
+    const Index n = GENERATE(Index{90}, Index{1500});
+    const bool ft = GENERATE(false, true);
+    CAPTURE(n, ft);
+    std::mt19937 gen(5801U);
+    std::uniform_int_distribution<Index> above(0, n - 1);
+    std::uniform_real_distribution<Real> val(-1.0, 1.0);
+    std::vector<Triplet> trips;
+    for (Index j = 0; j < n; ++j) {
+        trips.push_back({j, j, 3.0 + val(gen)});
+        for (int e = 0; e < 4 && j > 0; ++e) {
+            const Index r = above(gen) % j;
+            trips.push_back({r, j, val(gen)});
+        }
+    }
+    const SparseMatrix A(n, n, trips);
+    std::vector<Index> basis(static_cast<std::size_t>(n));
+    std::iota(basis.begin(), basis.end(), 0);
+    auto setUp = [&](SparseLU& lu, bool fast_setup) {
+        lu.setForrestTomlin(ft);
+        lu.setSingletonPrepass(true);
+        lu.setFastSetup(fast_setup);
+        lu.factorize(A, basis);
+    };
+    SparseLU plain;
+    SparseLU fast;
+    setUp(plain, false);
+    setUp(fast, true);
+    REQUIRE(fast.prepassStepsForTesting() == n);
+    CHECK(plain.prepassStepsForTesting() == n);
+    CHECK(std::ranges::equal(fast.rowPermutation(), plain.rowPermutation()));
+    CHECK(std::ranges::equal(fast.colPermutation(), plain.colPermutation()));
+    CHECK(fast.identityResidualForTesting(A, basis, n) < 1e-9);
+    std::uniform_real_distribution<Real> dist(-1.0, 1.0);
+    for (int t = 0; t < 4; ++t) {
+        std::vector<Real> rhs(static_cast<std::size_t>(n));
+        for (Real& x : rhs) {
+            x = dist(gen);
+        }
+        std::vector<Real> a = rhs;
+        std::vector<Real> b = rhs;
+        plain.ftran(a);
+        fast.ftran(b);
+        CHECK(a == b);
+        a = rhs;
+        b = rhs;
+        plain.btran(a);
+        fast.btran(b);
+        CHECK(a == b);
+        std::vector<Real> col = rhs;
+        plain.ftran(col);
+        plain.updateFromFtranColumn(t, col);
+        fast.updateFromFtranColumn(t, col);
+        a = rhs;
+        b = rhs;
+        plain.btran(a);
+        fast.btran(b);
+        CHECK(a == b);
+    }
+}
+
 TEST_CASE("SparseLU: singleton pre-pass peels an identity and reports a singular basis", "[lu]") {
     constexpr Index n = 300;
     const SparseMatrix A = slackHeavyMatrix(n, 0, 3, 5563U);
