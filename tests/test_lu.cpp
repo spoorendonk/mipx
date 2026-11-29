@@ -3319,6 +3319,15 @@ TEST_CASE("SparseLU: singleton pre-pass factors solve and take updates", "[lu]")
     lu.factorize(A, basis);
     CHECK(lu.denseTailStepsForTesting() == n - lu.prepassStepsForTesting());
     CHECK(lu.identityResidualForTesting(A, basis, n) < 1e-9);
+
+    // Under BTF block-wise elimination over several blocks it stands aside.
+    lu.setDenseSwitchDensity(0.0);
+    lu.setBtfBlockElimination(true);
+    lu.factorize(A, basis);
+    if (lu.numBtfBlocks() > 1) {
+        CHECK(lu.prepassStepsForTesting() == 0);
+    }
+    CHECK(lu.identityResidualForTesting(A, basis, n) < 1e-9);
 }
 
 TEST_CASE("SparseLU: singleton pre-pass peels an identity and reports a singular basis", "[lu]") {

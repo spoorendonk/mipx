@@ -161,11 +161,11 @@ public:
     /// Peel the basis's column singletons (slacks among them), then its row
     /// singletons, in a counting pass over a compact copy of the basis before
     /// the Markowitz structures are built, and build those for the remaining
-    /// kernel only, as HiGHS's buildSimple does (#556). Singleton steps do no
-    /// arithmetic, so the peeled factors' values are the ones the Markowitz
-    /// loop gives; their order, and so the kernel's bucket order and its
-    /// pivot choices, differ. Off by default. Ignored under BTF block-wise
-    /// elimination.
+    /// kernel only, as HiGHS's buildSimple does (#556). Singleton steps
+    /// update no other entry, so the peeled factors' values are the ones the
+    /// Markowitz loop gives; their order, and so the kernel's bucket order
+    /// and its pivot choices, differ. Off by default. Ignored while BTF
+    /// block-wise elimination confines the search (more than one block).
     void setSingletonPrepass(bool enable) { singleton_prepass_ = enable; }
     [[nodiscard]] bool singletonPrepass() const { return singleton_prepass_; }
     /// Eliminations the last factorization's singleton pre-pass took.
