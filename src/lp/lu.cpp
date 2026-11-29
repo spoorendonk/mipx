@@ -405,6 +405,10 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
     dim_ = static_cast<Index>(basis_cols.size());
     num_updates_ = 0;
     max_u_entry_ = 0.0;
+    // finishUStorage() rebuilds the pivot order; until then (or after a
+    // deadline stop) the dense U solves must not walk a stale one.
+    u_order_.clear();
+    u_order_identity_ = true;
 
     // Clear Forrest-Tomlin update data.
     ft_start_.clear();

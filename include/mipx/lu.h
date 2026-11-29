@@ -161,12 +161,16 @@ public:
     /// Forrest-Tomlin update inserts into rows of U in place while a row has
     /// room, and moves a full row to the end of the storage otherwise
     /// (HiGHS's HFactor keeps 5). It changes no solve result.
-    void setURowSpare(Index spare) { u_row_spare_ = std::max<Index>(0, spare); }
+    /// Clamped to [0, kMaxURowSpare], so the spread rows stay addressable.
+    static constexpr Index kMaxURowSpare = 64;
+    void setURowSpare(Index spare) { u_row_spare_ = std::clamp<Index>(spare, 0, kMaxURowSpare); }
     [[nodiscard]] Index uRowSpare() const { return u_row_spare_; }
+    /// Test-only: the slots U's row-wise copy holds, live, spare and dead.
+    [[nodiscard]] std::size_t uRowCapacityForTesting() const { return u_col_.size(); }
     /// Test-only: walk U's pivot order through its lookup even while it is
     /// the identity, until the next factorize(), so tests can check the path
     /// a Forrest-Tomlin update takes against the direct one.
-    void forceUOrderLookup() { u_order_identity_ = false; }
+    void forceUOrderLookupForTesting() { u_order_identity_ = false; }
 
     /// rowPermutation()[k] = original matrix row eliminated at step k.
     [[nodiscard]] std::span<const Index> rowPermutation() const { return row_perm_; }

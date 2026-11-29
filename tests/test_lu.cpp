@@ -2498,9 +2498,11 @@ TEST_CASE("SparseLU: update() by pattern matches the dense FTRAN column", "[lu][
 }
 
 TEST_CASE("SparseLU: spare room in U's rows changes no solve result", "[lu][hypersparse]") {
-    // Both the row-wise copy (dense FTRAN, every BTRAN) and the column-wise
-    // copy (hyper-sparse FTRAN) are read with and without gaps between rows
-    // (#542). The arithmetic is the same, so the results match exactly.
+    // The row-wise copy (dense FTRAN, every BTRAN) is read with and without
+    // gaps between its rows (#542); the column-wise copy (hyper-sparse FTRAN)
+    // stays packed but is built from the gapped rows. The arithmetic is the
+    // same, so the results match exactly. Under mixed precision the pattern
+    // solves take the FP32 dense path whatever the kernel.
     constexpr Index n = 300;
     constexpr Index extra = 30;
     const auto kernel =
@@ -2523,8 +2525,10 @@ TEST_CASE("SparseLU: spare room in U's rows changes no solve result", "[lu][hype
         f->setMixedPrecision(mixed);
         f->factorize(A, basis);
     }
+    // `ref` is packed, so its capacity is U's nonzeros; `lu` has 5 more per row.
+    REQUIRE(lu.uRowCapacityForTesting() == ref.uRowCapacityForTesting() + 5U * n);
     if (lookup) {
-        lu.forceUOrderLookup();
+        lu.forceUOrderLookupForTesting();
     }
 
     std::mt19937 rng(99U);
@@ -2588,8 +2592,9 @@ TEST_CASE("SparseLU: spare room in U's rows changes no solve result", "[lu][hype
     // over arrays that already hold the first factorization's gaps.
     lu.factorize(A, basis);
     ref.factorize(A, basis);
+    REQUIRE(lu.uRowCapacityForTesting() == ref.uRowCapacityForTesting() + 5U * n);
     if (lookup) {
-        lu.forceUOrderLookup();
+        lu.forceUOrderLookupForTesting();
     }
     checkSame();
     std::vector<Real> b(n, 0.0);
