@@ -5257,9 +5257,13 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 // their running averages (updateOperationResultDensity).
                 auto& sw = highs_dse_switch_;
                 const Real inv_m = 1.0 / static_cast<Real>(std::max<Index>(num_rows_, 1));
+                // HiGHS prices the row over the nonbasic columns only, so
+                // count the structurals that were nonbasic before the swap
+                // above: the entering one, not the leaving one.
                 std::size_t row_ap_count = 0;
                 for (Index k : pivot_row_alpha.touched()) {
-                    if (k < num_cols_) {
+                    if (k < num_cols_ &&
+                        (k == entering_var || (basis_pos_[k] < 0 && k != leaving_var))) {
                         ++row_ap_count;
                     }
                 }
@@ -5292,7 +5296,9 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 if (costly_measure > kCostlyDseMeasureLimit &&
                     sw.row_dse_density > kCostlyDseMinimumDensity) {
                     ++sw.num_costly_iterations;
-                    const Real local_iterations = static_cast<Real>(iterations_ - sw.iteration0);
+                    // HiGHS has counted this iteration by now (updatePivots).
+                    const Real local_iterations =
+                        static_cast<Real>(iterations_ + 1 - sw.iteration0);
                     const Real local_num_tot = static_cast<Real>(num_cols_ + num_rows_);
                     switch_to_devex =
                         static_cast<Real>(sw.num_costly_iterations) >

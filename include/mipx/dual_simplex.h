@@ -78,7 +78,12 @@ struct DualSimplexOptions {
     // costly, or once the running log errors of the updated pivot weights
     // against the exact ones sum past dse_weight_log_error_threshold. Opt-in
     // (#536); it reads the exact pivot weight whether or not
-    // dse_exact_pivot_weight stores it.
+    // dse_exact_pivot_weight stores it. Pair it with retain_dse_weights: HiGHS
+    // keeps its weights across a refactorization, and weights reset to 1
+    // there count as weight error. Unlike HiGHS, the error is sampled once
+    // per BTRAN (mipx has no 0.25 re-choose loop), the densities join their
+    // averages on completed DSE pivots only, and the state restarts at each
+    // pass (box pass, main pass, retry, unscaled clean-up), not once a solve.
     DseFallbackRule dse_fallback_rule = DseFallbackRule::Cost;
     // HiGHS's dual_steepest_edge_weight_log_error_threshold.
     Real dse_weight_log_error_threshold = 10.0;
@@ -837,11 +842,10 @@ private:
     double dse_btran_work_ = 0.0;     // cumulative DSE BTRAN work in window
     double dse_total_work_ = 0.0;     // cumulative total iteration work in window
     Int dse_window_pivots_ = 0;       // pivots counted in current window
-    // DseFallbackRule::HiGHS state, reset at each solve as HiGHS's
-    // HEkk::initialiseControl does: running densities (as fractions of m,
-    // or n for the pivot row's structurals), the costly DSE iterations, the
-    // running log errors of low and high updated pivot weights, and the
-    // iteration count when the solve began.
+    // DseFallbackRule::HiGHS state, reset at each solveFromCurrentBasis pass
+    // (HiGHS's HEkk::initialiseControl resets it once a solve): running densities (as fractions of
+    // m, or n for the pivot row's structurals), the costly DSE iterations, the running log errors
+    // of low and high updated pivot weights, and the iteration count when the solve began.
     struct HighsDseSwitch {
         Real row_ep_density = 0.0;
         Real col_aq_density = 0.0;

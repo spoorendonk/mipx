@@ -2315,28 +2315,57 @@ TEST_CASE("DualSimplex: the HiGHS fallback rule keeps accurate DSE on", "[dual_s
           1e-9 * (1.0 + std::abs(expected.objective)));
 }
 
+TEST_CASE("DualSimplex: the HiGHS fallback rule replaces the cost rule", "[dual_simplex][dse]") {
+    const auto lp = buildBoxedRangedLP(40, 120);
+
+    // A cost ratio of 0 makes the cost rule leave DSE at its first check.
+    DualSimplexOptions opts;
+    opts.pricing = PricingStrategy::Auto;
+    opts.retain_dse_weights = true;
+    opts.dse_exact_pivot_weight = true;
+    opts.dse_fallback_cost_ratio = 0.0;
+    auto fallbacksUnder = [&](DseFallbackRule rule) {
+        opts.dse_fallback_rule = rule;
+        DualSimplexSolver solver;
+        solver.setVerbose(false);
+        solver.setOptions(opts);
+        solver.load(lp);
+        REQUIRE(solver.solve().status == Status::Optimal);
+        return solver.getDseFallbackStats();
+    };
+    CHECK(fallbacksUnder(DseFallbackRule::Cost).cost > 0);
+    const auto highs = fallbacksUnder(DseFallbackRule::HiGHS);
+    CHECK(highs.cost == 0);
+    CHECK(highs.degenerate == 0);
+}
+
 TEST_CASE("DualSimplex: the HiGHS fallback rule leaves DSE on weight error",
           "[dual_simplex][dse]") {
     const auto lp = buildBoxedRangedLP(40, 120);
 
     // Updated from the stale pivot weight, the DSE weights drift from the
     // exact ones, and a low threshold turns that drift into a fallback.
+    // With the exact pivot weight stored, the same threshold is not reached.
     DualSimplexOptions opts;
     opts.pricing = PricingStrategy::Auto;
     opts.dse_fallback_rule = DseFallbackRule::HiGHS;
     opts.retain_dse_weights = true;
-    opts.dse_exact_pivot_weight = false;
     opts.dse_weight_log_error_threshold = 0.5;
-    DualSimplexSolver solver;
-    solver.setVerbose(false);
-    solver.setOptions(opts);
-    solver.load(lp);
-    const auto result = solver.solve();
-    REQUIRE(result.status == Status::Optimal);
-    const auto& fallbacks = solver.getDseFallbackStats();
-    CHECK(fallbacks.weight_error > 0);
-    CHECK(fallbacks.cost == 0);
-    CHECK(fallbacks.degenerate == 0);
+    auto fallbacksUnder = [&](bool exact_pivot_weight) {
+        opts.dse_exact_pivot_weight = exact_pivot_weight;
+        DualSimplexSolver solver;
+        solver.setVerbose(false);
+        solver.setOptions(opts);
+        solver.load(lp);
+        REQUIRE(solver.solve().status == Status::Optimal);
+        return solver.getDseFallbackStats();
+    };
+    const auto stale = fallbacksUnder(false);
+    CHECK(stale.weight_error > 0);
+    CHECK(stale.density == 0);
+    CHECK(stale.cost == 0);
+    CHECK(stale.degenerate == 0);
+    CHECK(fallbacksUnder(true).weight_error == 0);
 }
 
 // ---------------------------------------------------------------------------
