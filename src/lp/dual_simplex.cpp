@@ -3870,9 +3870,10 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             row_m_gen = merit_inputs_gen;
         }
 
-        // Scan only the maintained infeasible set instead of all rows. The
-        // score is scoreRow's: m / w, the same double as viol * viol / w,
-        // and a row within tolerance (m == 0) scores 0 and is never taken.
+        // Scan only the maintained infeasible set instead of all rows. By
+        // default the score is scoreRow's: m / w, the same double as
+        // viol * viol / w, and a row within tolerance (m == 0) scores 0 and is
+        // never taken. chuzr_division_free compares instead (below).
         work_.count(static_cast<uint64_t>(infeasible_rows.size()));  // pricing scan
         current_pinf_count = static_cast<Int>(infeasible_rows.size());
         {
@@ -3881,11 +3882,17 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             if (options_.chuzr_division_free) {
                 // m > best * w, dividing only on a new best (#562), as
                 // HiGHS's chooseNormal. A row whose score underflows to 0 is
-                // taken only under the floor, as in the dividing scan.
+                // taken only under the floor and only while no row has
+                // scored; the dividing scan, whose floored score is DBL_MIN,
+                // would also let it replace a denormal best. Under the floor
+                // the weights are finite (a
+                // non-finite retained weight resets them all): with w = inf,
+                // 0 * w is NaN and the row could never be taken.
                 for (const Index i : infeasible_rows) {
                     const Real m = merit[i];
                     assert(m == freshMerit(i));
                     const Real w = weight[i];
+                    assert(!underflow_floor || std::isfinite(w));
                     if (m > max_score * w) {
                         Real score = m / w;
                         if (score == 0.0) {
