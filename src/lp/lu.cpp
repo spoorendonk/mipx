@@ -1313,14 +1313,19 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
     };
 
     lap(factor_profile_.build_seconds);
-    // The profile bin of the previous elimination step, closed at the next
-    // step's start (nullptr when no step is open).
+    // The profile bin of the open run of elimination steps (nullptr when none
+    // is open). A run is closed only when a step takes another kind of pivot,
+    // so a long run of singletons reads the clock once, not once per step.
     double* step_bin = nullptr;
-    for (Index step = 0; step < dim_; ++step) {
-        if (step_bin != nullptr) {
-            lap(*step_bin);
-            step_bin = nullptr;
+    auto enterBin = [&](double& bin) {
+        if (step_bin != &bin) {
+            if (step_bin != nullptr) {
+                lap(*step_bin);
+            }
+            step_bin = &bin;
         }
+    };
+    for (Index step = 0; step < dim_; ++step) {
         if (deadline.passed()) {
             return false;
         }
@@ -1351,6 +1356,10 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
             if (rem <= kDenseTailMaxDim &&
                 static_cast<Real>(alive_count) >=
                     dense_switch_density_ * static_cast<Real>(rem) * static_cast<Real>(rem)) {
+                if (step_bin != nullptr) {
+                    lap(*step_bin);
+                    step_bin = nullptr;
+                }
                 const bool finished = finishDense(step);
                 lap(factor_profile_.dense_tail_seconds);
                 if (!finished) {
@@ -1409,7 +1418,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
             break;
         }
         if (profiling && best_markowitz == 0) {
-            step_bin = &factor_profile_.col_singleton_seconds;
+            enterBin(factor_profile_.col_singleton_seconds);
             ++factor_profile_.col_singleton_steps;
         }
 
@@ -1437,14 +1446,14 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
                 }
             }
             if (profiling && best_markowitz == 0) {
-                step_bin = &factor_profile_.row_singleton_seconds;
+                enterBin(factor_profile_.row_singleton_seconds);
                 ++factor_profile_.row_singleton_steps;
             }
         }
 
         // General search over increasing column-nnz buckets.
         if (best_markowitz > 0 && profiling) {
-            step_bin = &factor_profile_.kernel_seconds;
+            enterBin(factor_profile_.kernel_seconds);
             ++factor_profile_.kernel_steps;
         }
         if (best_markowitz > 0) {

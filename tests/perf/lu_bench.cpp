@@ -7,11 +7,15 @@
 // (DualSimplexSolver::basisMatrixForBench).
 //
 // `seconds` is the fastest unprofiled factorization and `seconds_median` the
-// median. Then --repeats more run with SparseLU::setFactorProfiling on, and
-// the <stage>_seconds columns are their mean per factorization (stages in
-// SparseLU::FactorProfile; profiling reads the clock once per elimination
-// step, so their sum is a little above `seconds`). The <kind>_steps columns
-// count one factorization's elimination steps by the pivot each took.
+// median. Then --repeats more run with SparseLU::setFactorProfiling on:
+// `profiled_seconds` is their mean, so the profile's own cost shows against
+// `seconds`, and the <stage>_seconds columns are its parts (stages in
+// SparseLU::FactorProfile). The <kind>_steps columns count one
+// factorization's elimination steps by the pivot each took.
+//
+// --dual-pricing defaults to dse (#556 profiles the DSE arm), not
+// mipx-solve's auto; --dual-lu-update and --dual-lu-dense-switch default to
+// mipx-solve's pf and off.
 //
 // mipx-lu-bench-highs (MIPX_BENCH_HIGHS) also factorizes the same basis with
 // HiGHS's HFactor::build, the structural columns as given and each basic
@@ -19,7 +23,9 @@
 // highs_seconds_median and HFactor's kernel_dim, the rows left after its
 // singleton pass (buildSimple).
 //
-// Exit 0, 2 on a usage or read error or when the solve leaves no basis.
+// Exit 0; 2 on a usage or read error, when the solve leaves no basis, or when
+// either factorization fails (mipx throws, HFactor reports a rank
+// deficiency).
 
 #include "mipx/dual_simplex.h"
 #include "mipx/lu.h"
@@ -32,6 +38,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -47,8 +54,8 @@ const std::string kUsage =
     "Usage: mipx-lu-bench"
 #endif
     " <model> [--name NAME] [--format auto|mps|lp] [--repeats N] [--csv FILE]\n"
-    "       [--iterations K] [--dual-pricing auto|dse|devex] [--dual-lu-update pf|ft]\n"
-    "       [--dual-lu-dense-switch D]\n";
+    "       [--iterations K (1000)] [--dual-pricing auto|dse|devex (dse)]\n"
+    "       [--dual-lu-update pf|ft (pf)] [--dual-lu-dense-switch D (0, off)]\n";
 
 struct Options {
     pb::CommonOptions common;
@@ -205,6 +212,7 @@ int main(int argc, char** argv) {
     lu.setDenseSwitchDensity(opt.dense_switch);
     const int repeats = opt.common.repeats;
     std::vector<double> times;
+    double profiled_total = 0.0;
     try {
         lu.factorize(matrix, basis_cols);  // warm-up
         for (int r = 0; r < repeats; ++r) {
@@ -212,7 +220,7 @@ int main(int argc, char** argv) {
         }
         lu.setFactorProfiling(true);
         for (int r = 0; r < repeats; ++r) {
-            lu.factorize(matrix, basis_cols);
+            profiled_total += pb::secondsOf([&] { lu.factorize(matrix, basis_cols); });
         }
     } catch (const std::exception& e) {
         std::fprintf(stderr, "Error: %s\n", e.what());
@@ -228,6 +236,7 @@ int main(int argc, char** argv) {
     row.add("status", statusName(res.status));
     row.addReal("seconds", best);
     row.addReal("seconds_median", median);
+    row.addReal("profiled_seconds", profiled_total * per);
     row.addInt("repeats", repeats);
     row.add("iterations", static_cast<long long>(res.iterations));
     row.add("dim", static_cast<long long>(basis_cols.size()));

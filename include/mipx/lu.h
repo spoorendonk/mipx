@@ -237,10 +237,14 @@ public:
 
     /// Bench-only (#556): where factorize() spends its wall-clock time, summed
     /// over the factorizations since setFactorProfiling(true). Each
-    /// elimination step goes to the bin of the pivot it took. A factorization
-    /// that the deadline stops adds the times up to its stop. Profiling reads
-    /// the clock once per elimination step, so the stages sum to a little more
-    /// than an unprofiled factorization takes; it changes no factor.
+    /// elimination step goes to the bin of the pivot it took, with all of the
+    /// step's work: a kernel step's bin also holds the failed singleton scans
+    /// before its search. The clock is read when a step takes another kind of
+    /// pivot than the step before, so a run's boundary lands within a step,
+    /// and a run of singletons costs one read. A factorization that stops (a
+    /// deadline) or throws (a singular basis) leaves a partial profile: it is
+    /// counted, as are its steps so far, but the time of its last stage is
+    /// lost. Profiling changes no factor.
     struct FactorProfile {
         Int factorizations = 0;
         double setup_seconds = 0.0;          ///< CSC, update data and scratch reset
