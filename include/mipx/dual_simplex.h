@@ -365,7 +365,8 @@ struct DualSimplexOptions {
     // order of the row's support among them are those of the full scan; the
     // support's size, which the sparse candidate scan and the row price's
     // own kernel switch read, is not, so the path can differ; so can the work
-    // units under row_price_actual_work, which skip the basic entries too.
+    // units under row_price_actual_work, which skip the basic structural
+    // entries too.
     // Off by default.
     bool row_price_nonbasic_only = false;
 

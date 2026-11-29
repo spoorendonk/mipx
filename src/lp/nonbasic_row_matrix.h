@@ -45,7 +45,8 @@ public:
     [[nodiscard]] Index numRows() const { return static_cast<Index>(split_.size()); }
 
     /// Whether every row's nonbasic part is in its matrix order and holds
-    /// exactly the columns `is_nonbasic` names. For tests.
+    /// exactly the columns `is_nonbasic` names, and its basic part each of
+    /// the row's other entries exactly once. For tests.
     [[nodiscard]] bool consistentWith(const SparseMatrix& a,
                                       std::span<const char> is_nonbasic) const;
 
