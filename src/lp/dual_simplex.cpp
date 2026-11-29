@@ -1187,23 +1187,21 @@ bool DualSimplexSolver::allSlackBasisNeedsBoxPhase1() const {
 // infeasible only where it does not: its cost shifts take the structurals,
 // and the primal phase what is left on the logicals.
 //
-// As in HiGHS, the cost perturbation is made once, for the true bounds, and
-// the box pass stops at the perturbed optimum: the main pass, dual phase 2,
-// carries on with the same perturbed costs, and takes the perturbation off
-// only at its own optimum. Measured on the #539 panel against taking it off
-// at the box optimum and perturbing afresh: pilot87 13438 -> 13548 with
-// primal Devex off but 17914 -> 13451 with it on, cycle 4197 -> 3340,
-// greenbea 12155 -> 13114.
+// The box pass's cost perturbation is made for the true bounds, as HiGHS's,
+// but box_phase1_cost_perturbation_scale times its size, and the box pass
+// stops at the perturbed optimum.
 //
-// Two deviations from the references. They read a negative box optimum as a
-// proof that the LP is dual infeasible; here the main pass runs whatever the
-// box pass ended on and reaches that verdict as a cold start would, through
-// its cost shifts and primal phase. And when the box pass hands no
-// perturbation on (it ended short of its optimum, or perturbed nothing), the
-// main pass perturbs afresh, signing a boxed nonbasic's
-// perturbation by the bound it sits on rather than by its cost as HiGHS's
-// initialiseCost does: off the slack basis the two can differ, and the cost's
-// sign would push its reduced cost to the wrong side.
+// Three deviations from the references. They read a negative box optimum as
+// a proof that the LP is dual infeasible; here the main pass runs whatever
+// the box pass ended on and reaches that verdict as a cold start would,
+// through its cost shifts and primal phase. HiGHS's dual phase 2 carries on
+// with phase 1's perturbed costs; here the main pass perturbs afresh at the
+// usual size. Against carrying the scaled perturbation on, measured on the
+// #539 panel: pilot87's clean-up 2386 -> 435 primal pivots, greenbea 8972 ->
+// 9660 iterations, panel total 122974 -> 121352. And the main pass signs a
+// boxed nonbasic's perturbation by the bound it sits on rather than by its
+// cost as HiGHS's initialiseCost does: off the slack basis the two can
+// differ, and the cost's sign would push its reduced cost to the wrong side.
 LpResult DualSimplexSolver::solveWithBoxPhase1(const Deadline& deadline) {
     // The crash passes, off by default, can move the start off the all-slack
     // basis the check prices; with either on, the box pass always runs.
@@ -1236,6 +1234,7 @@ LpResult DualSimplexSolver::solveWithBoxPhase1(const Deadline& deadline) {
         DualSimplexSolver& s;
         std::vector<Real> col_lower, col_upper, row_lower, row_upper;
         bool enable_bfrt;
+        Real cost_perturbation_multiplier;
         bool active = true;
         void operator()() {
             if (!active) {
@@ -1247,13 +1246,20 @@ LpResult DualSimplexSolver::solveWithBoxPhase1(const Deadline& deadline) {
             s.row_lower_ = std::move(row_lower);
             s.row_upper_ = std::move(row_upper);
             s.options_.enable_bfrt = enable_bfrt;
+            s.options_.cost_perturbation_multiplier = cost_perturbation_multiplier;
             s.box_phase1_pass_ = false;
             s.box_true_col_lower_ = nullptr;
             s.box_true_col_upper_ = nullptr;
         }
         ~Restore() { (*this)(); }
-    } restore{*this, col_lower_, col_upper_, row_lower_, row_upper_, options_.enable_bfrt};
-    box_cost_perturb_.clear();
+    } restore{*this,
+              col_lower_,
+              col_upper_,
+              row_lower_,
+              row_upper_,
+              options_.enable_bfrt,
+              options_.cost_perturbation_multiplier};
+    options_.cost_perturbation_multiplier *= options_.box_phase1_cost_perturbation_scale;
     box_true_num_boxed_ = 0;
     for (Index k = 0; k < numVars(); ++k) {
         const Real lb = varLower(k);
@@ -1285,20 +1291,9 @@ LpResult DualSimplexSolver::solveWithBoxPhase1(const Deadline& deadline) {
 
     // An Error or a stop before the factors leaves no basis; the main pass
     // then starts cold, as it would without the box pass.
-    if (!has_basis_ || box.status != Status::Optimal) {
-        box_cost_perturb_.clear();
-    }
     if (has_basis_) {
-        // Reduced costs of the costs the main pass starts from: the true ones
-        // plus the perturbation it carries on with, if any.
-        const std::vector<Real> obj_true(obj_.begin(), obj_.begin() + num_cols_);
-        if (!box_cost_perturb_.empty()) {
-            for (Index j = 0; j < num_cols_; ++j) {
-                obj_[j] += box_cost_perturb_[static_cast<std::size_t>(j)];
-            }
-        }
+        // Reduced costs of the true costs, which the main pass perturbs.
         computeDuals();
-        std::copy(obj_true.begin(), obj_true.end(), obj_.begin());
         for (Index k : nonbasic_) {
             const Real lo = varLower(k);
             const Real up = varUpper(k);
@@ -1329,12 +1324,10 @@ LpResult DualSimplexSolver::solveWithBoxPhase1(const Deadline& deadline) {
         res = solveFromCurrentBasis(deadline);
     } catch (...) {
         box_phase1_main_pass_ = false;
-        box_cost_perturb_.clear();
         iter_limit_ = iter_limit;
         throw;
     }
     box_phase1_main_pass_ = false;
-    box_cost_perturb_.clear();
     iter_limit_ = iter_limit;
     res.iterations += box.iterations;
     res.work_units += box.work_units;
@@ -2526,20 +2519,8 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         }
         return (1.0 + u) * (abs_c + 1.0) * base;
     };
-    if (box_phase1_main_pass_ && !box_cost_perturb_.empty()) {
-        // Dual phase 2 after the box pass keeps the box pass's perturbation,
-        // as HiGHS keeps its costs from phase 1 into phase 2.
-        cost_perturb = std::move(box_cost_perturb_);
-        box_cost_perturb_.clear();
-        for (Index j = 0; j < num_cols_; ++j) {
-            obj_[j] += cost_perturb[static_cast<std::size_t>(j)];
-        }
-        has_cost_perturb = true;
-        degeneracy_stats_.cost_perturbed = true;
-        costs_moved = true;
-        computeDuals();
-    } else if ((cold_start || box_phase1_main_pass_) && options_.enable_cost_perturbation &&
-               options_.cost_perturbation_multiplier > 0.0) {
+    if ((cold_start || box_phase1_main_pass_) && options_.enable_cost_perturbation &&
+        options_.cost_perturbation_multiplier > 0.0) {
         const Real base = costPerturbationBase();
         if (base > 0.0) {
             cost_perturb.assign(static_cast<std::size_t>(num_cols_), 0.0);
@@ -3671,10 +3652,8 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             }
             if (has_cost_perturb && box_phase1_pass_ && initial_cost_perturb) {
                 // The box pass ends at its perturbed optimum: only its basis
-                // and the perturbation it is dual feasible for (with any
-                // stall shifts made on top) go on. A pass with stall shifts
-                // alone takes them off and cleans up as any other.
-                box_cost_perturb_ = cost_perturb;
+                // goes on. A pass with stall shifts alone takes them off and
+                // cleans up as any other.
                 status_ = Status::Optimal;
                 break;
             }

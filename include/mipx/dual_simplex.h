@@ -88,6 +88,11 @@ struct DualSimplexOptions {
     // the main pass from its basis, so cost shifts cover only the residue.
     // Off by default; #535 has the A/B.
     bool box_phase1 = false;
+    // The box pass's cost perturbation, as a multiple of the main pass's
+    // (cost_perturbation_multiplier), for the box pass only. On the #539
+    // panel, 10 took greenbea's box pass from 9098 to 5542 iterations, and
+    // anything from 10 to 30 kept greenbea's total under 2x HiGHS's.
+    Real box_phase1_cost_perturbation_scale = 10.0;
     bool enable_partial_pricing = false;
     bool enable_bfrt = false;
     bool enable_adaptive_bfrt = true;
@@ -749,19 +754,17 @@ private:
     bool optimal_basis_current_ = false;
     bool optimal_basis_from_unscaled_cleanup_ = false;
     // Set for the main pass after the box phase 1: it starts warm from the box
-    // pass's basis but is still the cold solve, so it carries on with the box
-    // pass's cost perturbation, or perturbs afresh when there is none.
+    // pass's basis but is still the cold solve, so it perturbs its costs
+    // afresh.
     bool box_phase1_main_pass_ = false;
     // Set for the box pass itself. Its cost perturbation is sized and signed
     // by the true bounds (box_true_*, valid only then), as HiGHS's
-    // initialiseCost is, and it stops at the perturbed optimum, handing that
-    // perturbation to the main pass in box_cost_perturb_ rather than taking
-    // it off and cleaning up the box LP.
+    // initialiseCost is, and it stops at the perturbed optimum rather than
+    // taking the perturbation off and cleaning up the box LP.
     bool box_phase1_pass_ = false;
     const Real* box_true_col_lower_ = nullptr;
     const Real* box_true_col_upper_ = nullptr;
     Index box_true_num_boxed_ = 0;
-    std::vector<Real> box_cost_perturb_;
     Int iterations_ = 0;
     Int iter_limit_ = 1000000;
     bool loaded_ = false;

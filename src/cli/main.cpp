@@ -106,7 +106,7 @@ void printUsage(FILE* out) {
                  "[--exact-rational-scale S] "
                  "[--dual-idiot-crash|--dual-no-idiot-crash] "
                  "[--dual-primal-devex|--dual-no-primal-devex] "
-                 "[--dual-box-phase1] "
+                 "[--dual-box-phase1] [--dual-box-perturbation-scale S] "
                  "[--dual-scaling auto|equilibration|geomean|ruiz|pow2] "
                  "[--dual-bfrt|--dual-no-bfrt] "
                  "[--dual-lu-update-limit N] "
@@ -283,6 +283,7 @@ int main(int argc, char* argv[]) {
     int dual_bfrt_override = -1;
     mipx::Int dual_lu_update_limit = std::numeric_limits<mipx::Int>::min();
     mipx::Real dual_lu_ft_drop_tolerance = std::numeric_limits<mipx::Real>::quiet_NaN();
+    mipx::Real dual_box_perturbation_scale = std::numeric_limits<mipx::Real>::quiet_NaN();
     // Forces the dense pivot-row assembly (DualSimplexOptions::force_dense_pivot_row),
     // so the hyper-sparse row price can be benchmarked against it (#178).
     bool dual_dense_row_price = false;
@@ -727,6 +728,8 @@ int main(int argc, char* argv[]) {
             dual_primal_devex_override = 0;
         } else if (arg == "--dual-box-phase1") {
             dual_box_phase1 = true;
+        } else if (arg == "--dual-box-perturbation-scale" && i + 1 < argc) {
+            dual_box_perturbation_scale = std::atof(argv[++i]);
         } else if (arg == "--dual-scaling" && i + 1 < argc) {
             const std::string mode = argv[++i];
             if (mode == "auto") {
@@ -1625,6 +1628,9 @@ int main(int argc, char* argv[]) {
                     dopts.enable_primal_devex = dual_primal_devex_override != 0;
                 }
                 dopts.box_phase1 = dual_box_phase1;
+                if (!std::isnan(dual_box_perturbation_scale)) {
+                    dopts.box_phase1_cost_perturbation_scale = dual_box_perturbation_scale;
+                }
                 if (dual_scaling) {
                     dopts.scaling_strategy = *dual_scaling;
                 }
