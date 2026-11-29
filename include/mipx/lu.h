@@ -222,9 +222,15 @@ public:
     /// cannot find blocks (dim * dim > 2e6, past its own work cap), read the
     /// basis columns without SparseMatrix::col's per-call CSC check, and remap
     /// U's columns to elimination order inside finishUStorage's spread pass,
-    /// counting its column-wise copy there too. Off by default.
+    /// counting its column-wise copy there too. After the singleton
+    /// pre-pass, without a BTF permutation, it also builds the Markowitz
+    /// kernel's structures for the kernel's rows and columns only, in an
+    /// index space of their own (#579). Off by default.
     void setFastSetup(bool enable) { fast_setup_ = enable; }
     [[nodiscard]] bool fastSetup() const { return fast_setup_; }
+    /// The last factorization's kernel dimension: dim, or the rows the
+    /// pre-pass left when the fast setup built the kernel in its own space.
+    [[nodiscard]] Index kernelDimForTesting() const { return kernel_dim_; }
 
     /// Enable/disable mixed-precision mode (FP32 factorization + FP64 iterative refinement).
     void setMixedPrecision(bool enable) { mixed_precision_enabled_ = enable; }
@@ -529,6 +535,7 @@ private:
     bool singleton_prepass_ = false;
     bool batched_bucket_moves_ = false;
     bool fast_setup_ = false;
+    Index kernel_dim_ = 0;
     Index prepass_steps_ = 0;
     Index dense_tail_steps_ = 0;
     // Dense panel values: column-major, panel_rows x width.

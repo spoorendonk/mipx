@@ -3515,6 +3515,84 @@ TEST_CASE("SparseLU: fast setup factorizes bit for bit as the plain setup", "[lu
     }
 }
 
+TEST_CASE("SparseLU: fast setup's kernel-local kernel gives the same factors", "[lu]") {
+    // After the pre-pass, without a BTF permutation, the fast setup builds
+    // the Markowitz kernel in an index space of its own (#579). The
+    // renumbering keeps every order, so the pivots and the factors are the
+    // same, bit for bit: both sides of the fast pivot search's dimension
+    // (500) and of detectBTF's cap, kernels with fill, the dense tail,
+    // batched bucket moves, FT updates after it.
+    const Index n = GENERATE(Index{300}, Index{700}, Index{1500});
+    const int kind = GENERATE(0, 1);  // 0: heavy fill, 1: slack-heavy with a kernel
+    const Real dense_switch = GENERATE(0.0, 0.3);
+    const bool batched = GENERATE(false, true);
+    const bool ft = GENERATE(false, true);
+    CAPTURE(n, kind, dense_switch, batched, ft);
+    const SparseMatrix A =
+        kind == 0 ? heavyFillBasis(n, 0, 6, 5790U) : slackHeavyMatrix(n, n / 6, 4, 5791U);
+    std::vector<Index> basis(static_cast<std::size_t>(n));
+    if (kind == 0) {
+        std::iota(basis.begin(), basis.end(), 0);
+    } else {
+        basis = slackBasis(n, 0.5, 5792U);
+    }
+    auto setUp = [&](SparseLU& lu, bool fast_setup) {
+        lu.setForrestTomlin(ft);
+        lu.setSingletonPrepass(true);
+        lu.setDenseSwitchDensity(dense_switch);
+        lu.setBatchedBucketMoves(batched);
+        lu.setFastSetup(fast_setup);
+        lu.factorize(A, basis);
+    };
+    SparseLU plain;
+    SparseLU fast;
+    setUp(plain, false);
+    setUp(fast, true);
+    CAPTURE(fast.prepassStepsForTesting(), fast.kernelDimForTesting(),
+            fast.denseTailStepsForTesting());
+    CHECK(plain.kernelDimForTesting() == n);
+    if (kind == 0 || n == 1500) {
+        // No BTF permutation: the kernel is the rows the pre-pass left.
+        CHECK(fast.kernelDimForTesting() == n - fast.prepassStepsForTesting());
+    }
+    CHECK(fast.prepassStepsForTesting() == plain.prepassStepsForTesting());
+    CHECK(fast.denseTailStepsForTesting() == plain.denseTailStepsForTesting());
+    CHECK(std::ranges::equal(fast.rowPermutation(), plain.rowPermutation()));
+    CHECK(std::ranges::equal(fast.colPermutation(), plain.colPermutation()));
+    std::mt19937 rng(5793U);
+    std::uniform_real_distribution<Real> dist(-1.0, 1.0);
+    auto randomVector = [&] {
+        std::vector<Real> v(static_cast<std::size_t>(n));
+        for (Real& x : v) {
+            x = dist(rng);
+        }
+        return v;
+    };
+    for (int t = 0; t < 4; ++t) {
+        const std::vector<Real> rhs = randomVector();
+        std::vector<Real> a = rhs;
+        std::vector<Real> b = rhs;
+        plain.ftran(a);
+        fast.ftran(b);
+        CHECK(a == b);
+        a = rhs;
+        b = rhs;
+        plain.btran(a);
+        fast.btran(b);
+        CHECK(a == b);
+        // An update replacing position t by a random column, then solves.
+        std::vector<Real> col = randomVector();
+        plain.ftran(col);
+        plain.updateFromFtranColumn(t, col);
+        fast.updateFromFtranColumn(t, col);
+        a = rhs;
+        b = rhs;
+        plain.ftran(a);
+        fast.ftran(b);
+        CHECK(a == b);
+    }
+}
+
 TEST_CASE("SparseLU: singleton pre-pass peels an identity and reports a singular basis", "[lu]") {
     constexpr Index n = 300;
     const SparseMatrix A = slackHeavyMatrix(n, 0, 3, 5563U);
