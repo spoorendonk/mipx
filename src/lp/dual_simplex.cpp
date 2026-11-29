@@ -46,6 +46,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cassert>
 #include <cmath>
 #include <cstddef>
@@ -2313,6 +2314,17 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     std::vector<Real> row_x(static_cast<std::size_t>(num_rows_));
     bool row_x_valid = false;
     std::uint64_t row_x_epoch = 0;
+    // CHUZR's merit by row (#561): for each row of the infeasible set,
+    // row_m[i] is viol * viol as rowMerit computes it from row_x and the
+    // row bounds, the numerator of scoreRow's score, so the scan streams it
+    // and the weight. Rows outside the set hold stale values. Every
+    // reclassification writes the rows it classifies infeasible, and a
+    // pivot column's tiny entries (moved, not reclassified) are refreshed.
+    // A rebuild of row_x or of the row bounds, or a primal-phase update,
+    // bumps merit_inputs_gen; CHUZR then refreshes the set's merits first.
+    std::vector<Real> row_m(static_cast<std::size_t>(num_rows_));
+    std::uint64_t merit_inputs_gen = 0;
+    std::uint64_t row_m_gen = ~std::uint64_t{0};
     const auto factorBasis = [&](Int RefactorStats::* trigger) -> bool {
         row_bounds_valid = false;
         row_x_valid = false;
@@ -2817,6 +2829,11 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     // dense loop does to give the same values.
     std::vector<Index> pivot_col_support;
     pivot_col_support.reserve(static_cast<std::size_t>(num_rows_));
+    // The entries of pivot_col_support not in pivot_col_nz: moved by the
+    // dual phase's primal update but not reclassified, so their merit is
+    // refreshed on its own (#561).
+    std::vector<Index> pivot_col_tiny;
+    pivot_col_tiny.reserve(static_cast<std::size_t>(num_rows_));
     // pivot_col's pattern from its last FTRAN (pivot_col is zero elsewhere),
     // so the next column clears and is built by it, not over all rows.
     std::vector<Index> pivot_col_pattern;
@@ -3676,6 +3693,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             row_bounds_valid = true;
             row_bounds_lo_shift = lower_perturb;
             row_bounds_up_shift = upper_perturb;
+            ++merit_inputs_gen;
         };
         auto rowBoundsLive = [&]() {
             return row_bounds_valid && row_bounds_lo_shift == lower_perturb &&
@@ -3697,8 +3715,25 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 }
                 row_x_valid = true;
                 row_x_epoch = primal_epoch_;
+                ++merit_inputs_gen;
             }
             return row_x.data();
+        };
+        // The numerator of CHUZR's score: the squared violation, or 0 for a
+        // row within kPrimalTol, by the same branches scoreRow used (#561).
+        // Selected by bit masks, not branches: the infeasibility update
+        // stores it for every row it visits, where a branch on the row's
+        // status mispredicts, and GCC turns ?: on doubles back into branches
+        // (fit2p: +13% cycles). A masked-out operand, an infinite bound's
+        // included, contributes +0.0, as the branches' 0.0 did.
+        const auto rowMerit = [](Real xk, Real lb, Real ub) -> Real {
+            const auto keep = [](bool c, Real v) -> std::uint64_t {
+                return std::bit_cast<std::uint64_t>(v) & (std::uint64_t{0} - std::uint64_t{c});
+            };
+            const bool low = xk < lb - kPrimalTol;
+            const bool high = !low && xk > ub + kPrimalTol;
+            const Real viol = std::bit_cast<Real>(keep(low, lb - xk) | keep(high, xk - ub));
+            return std::bit_cast<Real>(keep(viol > kPrimalTol, viol * viol));
         };
         // After basis_[r] changed and its new basic value is set: refresh
         // row r's copy, if the copy is live.
@@ -3724,8 +3759,10 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                     infeasible_pos[static_cast<std::size_t>(i)] =
                         static_cast<Index>(infeasible_rows.size());
                     infeasible_rows.push_back(i);
+                    row_m[static_cast<std::size_t>(i)] = rowMerit(xk, lb, ub);
                 }
             }
+            row_m_gen = merit_inputs_gen;
         };
 
         // Update infeasible tracking for rows whose primals changed, in the
@@ -3743,6 +3780,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             const Real* x = liveRowX();
             const Real* lo = row_lb.data();
             const Real* up = row_ub.data();
+            Real* merit = row_m.data();
             Index* pos_of = infeasible_pos.data();
             for (const Index i : rows) {
                 const Real xk = x[i];
@@ -3753,6 +3791,8 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 const Index pos = pos_of[i];
                 const bool was_infeasible = pos >= 0;
                 const bool is_infeasible = (xk < lb - kPrimalTol) | (xk > ub + kPrimalTol);
+                // Unconditional: the merit of a row outside the set is never read.
+                merit[i] = rowMerit(xk, lb, ub);
                 if (was_infeasible == is_infeasible) {
                     continue;
                 }
@@ -3797,25 +3837,23 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             rebuildRowBounds();
         }
         const Real* chuzr_x = liveRowX();
-        auto scoreRow = [&](Index i) -> Real {
+        // The merit of row i, fresh from its value and bounds.
+        auto freshMerit = [&](Index i) -> Real {
             const Real xk = chuzr_x[i];
             assert(xk == primal_[basis_[i]]);
             const Real lb = row_lb[static_cast<std::size_t>(i)];
             const Real ub = row_ub[static_cast<std::size_t>(i)];
             assert(lb == lowerBoundFast(basis_[i]) && ub == upperBoundFast(basis_[i]));
-
-            Real viol = 0.0;
-            if (xk < lb - kPrimalTol) {
-                viol = lb - xk;
-            } else if (xk > ub + kPrimalTol) {
-                viol = xk - ub;
-            }
-
-            if (viol > kPrimalTol) {
-                const Real score = viol * viol / devex_weights_[i];
-                if (score == 0.0 && dse_active_ && options_.retain_dse_weights) {
-                    // A very large retained weight can underflow the score.
-                    // The violated row must still be eligible to leave.
+            return rowMerit(xk, lb, ub);
+        };
+        // A very large retained weight can underflow the score. The violated
+        // row must still be eligible to leave.
+        const bool underflow_floor = dse_active_ && options_.retain_dse_weights;
+        auto scoreRow = [&](Index i) -> Real {
+            const Real m = freshMerit(i);
+            if (m > 0.0) {
+                const Real score = m / devex_weights_[i];
+                if (score == 0.0 && underflow_floor) {
                     return std::numeric_limits<Real>::min();
                 }
                 return score;
@@ -3823,14 +3861,34 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             return 0.0;
         };
 
-        // Scan only the maintained infeasible set instead of all rows.
+        // A rebuild of the values or bounds since the set's merits were
+        // written: refresh them, on the rows the scan reads (#561).
+        if (row_m_gen != merit_inputs_gen) {
+            for (Index i : infeasible_rows) {
+                row_m[static_cast<std::size_t>(i)] = freshMerit(i);
+            }
+            row_m_gen = merit_inputs_gen;
+        }
+
+        // Scan only the maintained infeasible set instead of all rows. The
+        // score is scoreRow's: m / w, the same double as viol * viol / w,
+        // and a row within tolerance (m == 0) scores 0 and is never taken.
         work_.count(static_cast<uint64_t>(infeasible_rows.size()));  // pricing scan
         current_pinf_count = static_cast<Int>(infeasible_rows.size());
-        for (Index i : infeasible_rows) {
-            Real score = scoreRow(i);
-            if (score > max_score) {
-                max_score = score;
-                leaving_row = i;
+        {
+            const Real* merit = row_m.data();
+            const Real* weight = devex_weights_.data();
+            for (const Index i : infeasible_rows) {
+                const Real m = merit[i];
+                assert(m == freshMerit(i));
+                Real score = m / weight[i];
+                if (score == 0.0 && m > 0.0 && underflow_floor) {
+                    score = std::numeric_limits<Real>::min();
+                }
+                if (score > max_score) {
+                    max_score = score;
+                    leaving_row = i;
+                }
             }
         }
         // After an empty ratio test the same row leaves again, on the fresh
@@ -4403,6 +4461,9 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                     rx[i] = v;
                     primal_[basis_[i]] = v;
                 }
+                // Its tiny entries are not reclassified: the set's merits
+                // are refreshed at the next CHUZR (#561).
+                ++merit_inputs_gen;
             }
             primal_[entering_p] += delta_entering;
 
@@ -5209,11 +5270,14 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         // Build sparse nonzero index list for incremental infeasibility updates.
         pivot_col_nz.clear();
         pivot_col_support.clear();
+        pivot_col_tiny.clear();
         for (Index i : pivot_col_pattern) {
             if (pivot_col[i] != 0.0) {
                 pivot_col_support.push_back(i);
                 if (std::abs(pivot_col[i]) > kZeroTol) {
                     pivot_col_nz.push_back(i);
+                } else {
+                    pivot_col_tiny.push_back(i);
                 }
             }
         }
@@ -5740,6 +5804,15 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             // had their primals changed (including leaving_row which now
             // holds the entering variable). Iterate the sparse index list.
             updateRowsInfeasibility(pivot_col_nz);
+            // The tiny entries moved too, without reclassification: keep
+            // the merits of those in the set fresh (#561).
+            const Real* rx = liveRowX();
+            for (const Index i : pivot_col_tiny) {
+                const auto ui = static_cast<std::size_t>(i);
+                if (infeasible_pos[ui] >= 0) {
+                    row_m[ui] = rowMerit(rx[ui], row_lb[ui], row_ub[ui]);
+                }
+            }
         }
 
         // Track total iteration work for DSE cost/benefit analysis.
