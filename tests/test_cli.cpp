@@ -458,6 +458,50 @@ TEST_CASE("CLI: --presolve-probing reaches presolve", "[cli]") {
                     .mentions("probing="));
 }
 
+// Issue #574: the opt-in LP presolve rules, off by default, each get a
+// --presolve-<rule> flag, and mipx-solve names the ones it turned on.
+TEST_CASE("CLI: each opt-in presolve rule flag reaches the presolve options", "[cli]") {
+    const std::string model = "'" + testDataDir() + "/presolve_aggregator.lp' --dual --threads 1 ";
+    const auto off = runSolver(model);
+    CHECK(off.exit_code == 0);
+    CHECK_FALSE(off.mentions("Presolve opt-in rules:"));
+    const auto help = runSolver("--help");
+    for (const char* rule :
+         {"aggregator", "free-col-substitution", "zero-cost-singletons", "dominated-columns",
+          "dependent-equations", "parallel-cols", "doubleton-fill-in", "extended-dual-fixing",
+          "single-equation-dual-fixing"}) {
+        INFO(rule);
+        const std::string flag = std::string("--presolve-") + rule;
+        const auto on = runSolver(model + flag);
+        CHECK(on.exit_code == 0);
+        CHECK(on.mentions("Objective: -7.0000000000e+00"));
+        CHECK(on.mentions(std::string("Presolve opt-in rules: ") + rule + "\n"));
+        const auto toggled = runSolver(model + flag + " --no" + flag.substr(1));
+        CHECK(toggled.exit_code == 0);
+        CHECK_FALSE(toggled.mentions("Presolve opt-in rules:"));
+        CHECK(help.mentions(flag + "|--no" + flag.substr(1)));
+    }
+    // Two rules are named in table order, whatever the order of the flags.
+    CHECK(runSolver(model + "--presolve-parallel-cols --presolve-aggregator")
+              .mentions("Presolve opt-in rules: aggregator parallel-cols\n"));
+    // No rule is named when presolve is off.
+    CHECK_FALSE(runSolver(model + "--presolve-aggregator --no-presolve")
+                    .mentions("Presolve opt-in rules:"));
+}
+
+TEST_CASE("CLI: --presolve-aggregator reaches presolve", "[cli]") {
+    const std::string model = "'" + testDataDir() + "/presolve_aggregator.lp' --dual --threads 1 ";
+    const auto off = runSolver(model);
+    const auto on = runSolver(model + "--presolve-aggregator");
+    for (const auto* run : {&off, &on}) {
+        CHECK(run->exit_code == 0);
+        CHECK(run->mentions("Objective: -7.0000000000e+00"));
+    }
+    // A rule that changed nothing is not printed.
+    CHECK(on.mentions("aggregator=1"));
+    CHECK_FALSE(off.mentions("aggregator="));
+}
+
 TEST_CASE("CLI: --clique-table reaches the solver", "[cli]") {
     const auto off = runFeatures("");
     const auto on = runFeatures("--clique-table");

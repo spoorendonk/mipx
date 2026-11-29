@@ -23,6 +23,58 @@
 
 namespace {
 
+/// The opt-in presolve rules, off by default until benchmarked, that
+/// mipx-solve turns on with --presolve-<flag> and off with
+/// --no-presolve-<flag> (#574).
+struct PresolveRuleFlag {
+    std::string_view flag;
+    bool mipx::PresolveOptions::* option;
+};
+
+constexpr PresolveRuleFlag kPresolveRuleFlags[] = {
+    {"aggregator", &mipx::PresolveOptions::enable_aggregator},
+    {"free-col-substitution", &mipx::PresolveOptions::enable_free_col_substitution},
+    {"zero-cost-singletons", &mipx::PresolveOptions::enable_zero_cost_singletons},
+    {"dominated-columns", &mipx::PresolveOptions::enable_dominated_columns},
+    {"dependent-equations", &mipx::PresolveOptions::enable_dependent_equations},
+    {"parallel-cols", &mipx::PresolveOptions::enable_parallel_cols},
+    {"doubleton-fill-in", &mipx::PresolveOptions::enable_doubleton_fill_in},
+    {"extended-dual-fixing", &mipx::PresolveOptions::enable_extended_dual_fixing},
+    {"single-equation-dual-fixing", &mipx::PresolveOptions::enable_single_equation_dual_fixing},
+};
+
+/// The kPresolveRuleFlags rules `options` turns on, space-separated; empty
+/// when none is.
+std::string formatPresolveRuleFlags(const mipx::PresolveOptions& options) {
+    std::string out;
+    for (const auto& rule : kPresolveRuleFlags) {
+        if (options.*rule.option) {
+            if (!out.empty()) {
+                out += ' ';
+            }
+            out += rule.flag;
+        }
+    }
+    return out;
+}
+
+/// Set the rule `arg` names in `options`; false when it names none.
+bool parsePresolveRuleFlag(std::string_view arg, mipx::PresolveOptions& options) {
+    const bool on = !arg.starts_with("--no-");
+    const std::string_view prefix = on ? "--presolve-" : "--no-presolve-";
+    if (!arg.starts_with(prefix)) {
+        return false;
+    }
+    arg.remove_prefix(prefix.size());
+    for (const auto& rule : kPresolveRuleFlags) {
+        if (arg == rule.flag) {
+            options.*rule.option = on;
+            return true;
+        }
+    }
+    return false;
+}
+
 void printUsage(FILE* out) {
     std::fprintf(out,
                  "Usage: mipx-solve <model-file> [--format auto|mps|lp] "
@@ -90,6 +142,16 @@ void printUsage(FILE* out) {
                  "[--presolve-forcing-rows|--no-presolve-forcing-rows] "
                  "[--presolve-dual-fixing|--no-presolve-dual-fixing] "
                  "[--presolve-coeff-tightening|--no-presolve-coeff-tightening] "
+                 "[--presolve-aggregator|--no-presolve-aggregator] "
+                 "[--presolve-free-col-substitution|--no-presolve-free-col-substitution] "
+                 "[--presolve-zero-cost-singletons|--no-presolve-zero-cost-singletons] "
+                 "[--presolve-dominated-columns|--no-presolve-dominated-columns] "
+                 "[--presolve-dependent-equations|--no-presolve-dependent-equations] "
+                 "[--presolve-parallel-cols|--no-presolve-parallel-cols] "
+                 "[--presolve-doubleton-fill-in|--no-presolve-doubleton-fill-in] "
+                 "[--presolve-extended-dual-fixing|--no-presolve-extended-dual-fixing] "
+                 "[--presolve-single-equation-dual-fixing|"
+                 "--no-presolve-single-equation-dual-fixing] "
                  "[--parallel-mode deterministic|opportunistic] [--seed N] "
                  "[--persistent-tree-workers (opportunistic TBB tree)] "
                  "[--deterministic-batch-branching (deterministic TBB tree)] "
@@ -166,6 +228,7 @@ int main(int argc, char* argv[]) {
     bool presolve_forcing_rows = true;
     bool presolve_dual_fixing = true;
     bool presolve_coefficient_tightening = false;
+    mipx::PresolveOptions presolve_rules;  ///< Carries the kPresolveRuleFlags rules.
     bool cuts_enabled = true;
     enum class LpMode { Dual, Barrier, Pdlp, Concurrent };
     LpMode lp_mode = LpMode::Dual;
@@ -642,6 +705,8 @@ int main(int argc, char* argv[]) {
             presolve_coefficient_tightening = true;
         } else if (arg == "--no-presolve-coeff-tightening") {
             presolve_coefficient_tightening = false;
+        } else if (parsePresolveRuleFlag(arg, presolve_rules)) {
+            // Parsed into presolve_rules.
         } else if (arg == "--verbose") {
             verbose = true;
         } else if (arg == "--quiet") {
@@ -1056,6 +1121,9 @@ int main(int argc, char* argv[]) {
         }
         mipx::Logger log;
         mipx::PresolveOptions presolve_opts;
+        for (const auto& rule : kPresolveRuleFlags) {
+            presolve_opts.*rule.option = presolve_rules.*rule.option;
+        }
         presolve_opts.enable_forcing_rows = presolve_forcing_rows;
         presolve_opts.enable_dual_fixing = presolve_dual_fixing;
         presolve_opts.enable_coefficient_tightening = presolve_coefficient_tightening;
@@ -1068,6 +1136,10 @@ int main(int argc, char* argv[]) {
         }
         if (presolve_probing_time) {
             presolve_opts.probing_time_limit = *presolve_probing_time;
+        }
+        if (const auto rules = formatPresolveRuleFlags(presolve_opts);
+            presolve && verbose && !rules.empty()) {
+            log.log("Presolve opt-in rules: %s\n", rules.c_str());
         }
 
         // SOS and indicator constraints on continuous columns still make a
