@@ -2475,6 +2475,10 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         dse_weights_valid_ = false;
         std::fill(devex_weights_.begin(), devex_weights_.end(), 1.0);
         devex_reset_count_ = 0;
+        if (dse_fallback_stats_.first_fallback_iteration < 0) {
+            // The pivot in progress counts, as in HiGHS's switch rule.
+            dse_fallback_stats_.first_fallback_iteration = solveIterationCount() + 1;
+        }
         if (highs_devex) {
             // HiGHS begins a framework at its switch (HEkkDual::iterationAnalysis).
             beginDevexFramework();
@@ -2650,6 +2654,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         const Real base = costPerturbationBase();
         if (base > 0.0) {
             cost_perturb.assign(static_cast<std::size_t>(num_cols_), 0.0);
+            degeneracy_stats_.max_cost_perturbation = 0.0;  // this application's
             for (Index j = 0; j < num_cols_; ++j) {
                 const Real lb = box_phase1_pass_ ? box_true_col_lower_[j] : col_lower_[j];
                 const Real ub = box_phase1_pass_ ? box_true_col_upper_[j] : col_upper_[j];
@@ -2677,7 +2682,10 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 }
                 cost_perturb[static_cast<std::size_t>(j)] = delta;
                 obj_[j] += delta;
+                degeneracy_stats_.max_cost_perturbation =
+                    std::max(degeneracy_stats_.max_cost_perturbation, std::abs(delta));
             }
+            degeneracy_stats_.cost_perturbation_base = base;
             // HiGHS's jitter on the logicals' zero costs (#428), through the
             // structurals of each row, as correctDualInfeasibilities does.
             if (options_.cost_perturbation_logical_jitter) {
@@ -4037,6 +4045,9 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 // The primal-feasible phase below repairs any reduced cost
                 // that now has the wrong sign.
                 ++degeneracy_stats_.cost_perturbation_removals;
+                if (degeneracy_stats_.first_cost_perturbation_removal < 0) {
+                    degeneracy_stats_.first_cost_perturbation_removal = solveIterationCount();
+                }
                 clearCostPerturbation();
                 computeDuals();
                 resetPrimalFeasibleProgress();
@@ -6115,6 +6126,10 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             pivot_col_pattern, SparseLU::Spike::Keep);
 
         ++degeneracy_stats_.dual_pivots;
+        if (!bfrt_flipped.empty()) {
+            degeneracy_stats_.bound_flips += static_cast<Int>(bfrt_flipped.size());
+            ++degeneracy_stats_.flip_pivots;
+        }
         ++iterations_;
         const bool dual_step_primal_degenerate =
             std::abs(theta_p) <= options_.adaptive_refactor_degenerate_pivot_tol;

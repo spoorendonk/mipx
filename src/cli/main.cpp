@@ -186,6 +186,7 @@ void printUsage(FILE* out) {
                  "[--dual-retain-dse-weights] [--dual-dse-exact-pivot-weight] "
                  "[--dual-chuzr-division-free] [--dual-fused-update-passes] "
                  "[--dual-fused-chuzc] "
+                 "[--dual-path-stats] "
                  "[--search-stable|--search-default|--search-aggressive] "
                  "[--root-heur-max-int-inf N] [--root-heur-max-int-vars N] "
                  "[--pdlp-opt-norm l2|linf] [--pdlp-restart-gap-decay F] "
@@ -387,6 +388,10 @@ int main(int argc, char* argv[]) {
     bool dual_fused_update_passes = false;
     // Fuses CHUZC's passes over the candidates (DualSimplexOptions::fused_chuzc, #586).
     bool dual_fused_chuzc = false;
+    // Prints every dual simplex path counter (degeneracy, perturbation,
+    // flips, refactors by cause) after an LP solve, for comparing the pivot
+    // path with HiGHS's (#589).
+    bool dual_path_stats = false;
 
     // Parse optional arguments.
     for (int i = 2; i < argc; ++i) {
@@ -974,6 +979,8 @@ int main(int argc, char* argv[]) {
             dual_fused_update_passes = true;
         } else if (arg == "--dual-fused-chuzc") {
             dual_fused_chuzc = true;
+        } else if (arg == "--dual-path-stats") {
+            dual_path_stats = true;
         } else if (arg == "--search-stable") {
             search_profile = mipx::SearchProfile::Stable;
             search_profile_explicit = true;
@@ -1804,6 +1811,9 @@ int main(int argc, char* argv[]) {
                     mipx::Int update_work = 0;
                 };
                 std::optional<Refactors> refactors;
+                // Every factorization by cause (--dual-path-stats); the last
+                // solve's own after a re-solve.
+                std::optional<mipx::DualSimplexSolver::RefactorStats> refactor_causes;
             };
             // One solve of `model` on the chosen backend; a negative limit is none.
             auto solveLp = [&](const mipx::LpProblem& model, double seconds) {
@@ -1920,6 +1930,7 @@ int main(int argc, char* argv[]) {
                 run.dse_fallbacks = solver.getDseFallbackStats();
                 run.degeneracy = solver.getDegeneracyStats();
                 const auto& rs = solver.getRefactorStats();
+                run.refactor_causes = rs;
                 run.refactors = LpRun::Refactors{
                     .total = rs.start + rs.update_limit + rs.update_cost + rs.update_work +
                              rs.growth + rs.ft_unstable + rs.pivot_rejected + rs.pivot_mismatch +
@@ -1949,6 +1960,7 @@ int main(int argc, char* argv[]) {
             // model to be solved again without presolve in the time left; that
             // answer stands as it would with --no-presolve.
             double obj = run.result.objective;
+            bool resolved_without_presolve = false;
             if (did_presolve && run.result.status == mipx::Status::Optimal) {
                 auto postsolved = presolver.postsolve(run.primals);
                 const mipx::Real loaded_miss = mipx::pointHoldsModel(lp, postsolved)
@@ -1979,6 +1991,7 @@ int main(int argc, char* argv[]) {
                         run.result.status = mipx::Status::TimeLimit;
                     } else {
                         run = solveLp(lp, time_left);
+                        resolved_without_presolve = true;
                         run.result.iterations += iterations;
                         run.result.work_units += work_units;
                         if (run.row_price && row_price) {
@@ -2070,6 +2083,68 @@ int main(int argc, char* argv[]) {
                 log.log("Refactors: %d; scheduled %d on the update limit, %d on cost, %d on work\n",
                         static_cast<int>(rf.total), static_cast<int>(rf.update_limit),
                         static_cast<int>(rf.update_cost), static_cast<int>(rf.update_work));
+            }
+            if (dual_path_stats && run.degeneracy && run.refactor_causes && run.dse_fallbacks) {
+                // Every path counter, for comparing with HiGHS's analysis
+                // (#589). After a re-solve without presolve these are the
+                // re-solve's own but for the fields the lines above sum.
+                const auto& ds = *run.degeneracy;
+                const auto& rc = *run.refactor_causes;
+                std::fflush(stdout);
+                if (resolved_without_presolve) {
+                    log.log(
+                        "Path: after a re-solve; dual, primal and retry pivots and shifted "
+                        "columns are summed, the rest are the re-solve's own\n");
+                }
+                log.log(
+                    "Path dual: pivots %d, primal-degenerate %d, zero dual steps %d (longest "
+                    "run %d, %d moved a cost), bound flips %d on %d pivots, longest degenerate "
+                    "run (either phase) %d\n",
+                    static_cast<int>(ds.dual_pivots), static_cast<int>(ds.dual_degenerate_pivots),
+                    static_cast<int>(ds.dual_zero_steps),
+                    static_cast<int>(ds.max_dual_zero_step_streak),
+                    static_cast<int>(ds.zero_step_cost_shifts), static_cast<int>(ds.bound_flips),
+                    static_cast<int>(ds.flip_pivots), static_cast<int>(ds.max_degenerate_streak));
+                log.log("Path primal: pivots %d, degenerate %d; retries %d\n",
+                        static_cast<int>(ds.primal_pivots),
+                        static_cast<int>(ds.primal_degenerate_pivots),
+                        static_cast<int>(ds.retry_iterations));
+                log.log(
+                    "Path costs: cold-start perturbation %s (last base %.3g, max shift %.3g); "
+                    "a cost perturbation first off at iteration %d; removals %d, stall "
+                    "perturbations %d, phase-1 shifted columns %d\n",
+                    ds.cost_perturbed ? "applied" : "not applied", ds.cost_perturbation_base,
+                    ds.max_cost_perturbation, static_cast<int>(ds.first_cost_perturbation_removal),
+                    static_cast<int>(ds.cost_perturbation_removals),
+                    static_cast<int>(ds.stall_cost_perturbations),
+                    static_cast<int>(ds.cost_shifted_columns));
+                log.log(
+                    "Path bounds: perturbation activations %d, escalations %d, a priori %d, "
+                    "primal stall %d; cleanups %d (budget out %d, rejected %d)\n",
+                    static_cast<int>(ds.bound_perturbation_activations),
+                    static_cast<int>(ds.bound_perturbation_escalations),
+                    static_cast<int>(ds.primal_bound_perturbation_activations),
+                    static_cast<int>(ds.primal_stall_perturbation_activations),
+                    static_cast<int>(ds.cleanup_phases),
+                    static_cast<int>(ds.cleanup_budget_exhausted),
+                    static_cast<int>(ds.cleanup_budget_rejected));
+                log.log("Path pricing: first DSE fallback at iteration %d\n",
+                        static_cast<int>(run.dse_fallbacks->first_fallback_iteration));
+                log.log(
+                    "Path refactors: start %d, update limit %d, update cost %d, update work %d, "
+                    "growth %d, FT unstable %d, pivot rejected %d, pivot mismatch %d, empty "
+                    "ratio test %d, no BFRT group %d, ray guard %d, singular %d, degenerate "
+                    "stall %d, BFRT high flip %d, stall restart %d, cold restore %d, unscaled "
+                    "cleanup %d, edits %d\n",
+                    static_cast<int>(rc.start), static_cast<int>(rc.update_limit),
+                    static_cast<int>(rc.update_cost), static_cast<int>(rc.update_work),
+                    static_cast<int>(rc.growth), static_cast<int>(rc.ft_unstable),
+                    static_cast<int>(rc.pivot_rejected), static_cast<int>(rc.pivot_mismatch),
+                    static_cast<int>(rc.empty_ratio_test), static_cast<int>(rc.no_bfrt_group),
+                    static_cast<int>(rc.ray_guard), static_cast<int>(rc.singular_recovery),
+                    static_cast<int>(rc.degenerate_stall), static_cast<int>(rc.bfrt_high_flip),
+                    static_cast<int>(rc.stall_restart), static_cast<int>(rc.cold_restore),
+                    static_cast<int>(rc.unscaled_cleanup), static_cast<int>(rc.edits));
             }
 
             std::fflush(stdout);  // flush LP solver's printf output before Logger write()

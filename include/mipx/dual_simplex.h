@@ -654,6 +654,11 @@ public:
         // Not a fallback: the Devex frameworks begun under devex_highs_update
         // or devex_highs_framework (#568), the first one included.
         Int devex_frameworks = 0;
+        // Diagnostic (#589): the iteration of the solve (its pivots and
+        // retries, as DegeneracyStats sums them, the switching pivot
+        // included) at the first fallback to Devex, -1 when DSE was never
+        // dropped.
+        Int first_fallback_iteration = -1;
     };
     [[nodiscard]] const DseFallbackStats& getDseFallbackStats() const {
         return dse_fallback_stats_;
@@ -722,6 +727,21 @@ public:
         // Cleanups whose budget ran out on a basis infeasible for the
         // unperturbed LP, so the solve went on (#426).
         Int cleanup_budget_rejected = 0;
+        // Diagnostic (#589), for comparing the pivot path with HiGHS's.
+        // Columns the dual ratio test (BFRT) flipped to their other bound,
+        // and the dual pivots that flipped at least one.
+        Int bound_flips = 0;
+        Int flip_pivots = 0;
+        // The cold-start cost perturbation: the base of the last one applied
+        // (a box phase 1 pass applies its own first) and the largest shift
+        // that one put on a column's cost, the logical jitter aside (0 when
+        // none).
+        Real cost_perturbation_base = 0.0;
+        Real max_cost_perturbation = 0.0;
+        // The solve's iteration count (dual_pivots + primal_pivots +
+        // retry_iterations) when any cost perturbation (cold-start, stall or
+        // zero-step shifts) first came off at an optimum, -1 when none did.
+        Int first_cost_perturbation_removal = -1;
     };
     [[nodiscard]] const DegeneracyStats& getDegeneracyStats() const { return degeneracy_stats_; }
 
@@ -806,6 +826,13 @@ private:
 
     // Total number of variables = num_cols (structural) + num_rows (slacks).
     Index numVars() const { return num_cols_ + num_rows_; }
+
+    // The current solve()'s iterations so far over all of its passes, as
+    // DegeneracyStats counts them (#589's diagnostics).
+    [[nodiscard]] Int solveIterationCount() const {
+        return degeneracy_stats_.dual_pivots + degeneracy_stats_.primal_pivots +
+               degeneracy_stats_.retry_iterations;
+    }
 
     /// Build augmented_ = [A | -I], the matrix the basis is factorized from.
     [[nodiscard]] static std::optional<SparseMatrix> makeBasisMatrix(const SparseMatrix& matrix,

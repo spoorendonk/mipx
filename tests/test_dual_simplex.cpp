@@ -2403,6 +2403,28 @@ TEST_CASE("DualSimplex: the sparse flip update reaches the recomputed optimum",
     }
 }
 
+TEST_CASE("DualSimplex: the flip counters agree with the adaptive Harris count",
+          "[dual_simplex][bfrt]") {
+    // #589: flip_pivots counts the pivots that kept their flips, as the
+    // adaptive Harris counter does; each flipped at least one column. The
+    // equality holds for a one-pass solve only: the Harris stats reset per
+    // pass, the degeneracy stats per solve().
+    const auto lp = buildBoxedRangedLP(40, 120);
+    DualSimplexOptions opts;
+    opts.enable_bfrt = true;
+    opts.enable_adaptive_bfrt = false;
+    opts.enable_auto_bfrt_wide = false;
+    DualSimplexSolver solver;
+    solver.setOptions(opts);
+    solver.load(lp);
+    REQUIRE(solver.solve().status == Status::Optimal);
+    const auto& ds = solver.getDegeneracyStats();
+    REQUIRE(ds.flip_pivots > 0);
+    CHECK(ds.flip_pivots == solver.getAdaptiveHarrisStats().bfrt_flip_iterations);
+    CHECK(ds.bound_flips >= ds.flip_pivots);
+    CHECK(ds.flip_pivots <= ds.dual_pivots);
+}
+
 TEST_CASE("DualSimplex: the nonbasic-only row price reaches the full scan's optimum",
           "[dual_simplex][row_price]") {
     const auto lp = buildBoxedRangedLP(40, 120);
