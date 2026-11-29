@@ -417,6 +417,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         }
     };
 
+    prepass_views_ = false;
     if (deadline.passed()) {
         return false;
     }
@@ -617,7 +618,6 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
     const Real* pc_val = nullptr;
     const Index* pc_beg = nullptr;
     const Index* pc_end = nullptr;
-    prepass_views_ = false;
     if (prepass) {
         auto& row_start_pp = tl_pp_row_start;
         auto& row_col_pp = tl_pp_row_col;

@@ -3697,11 +3697,14 @@ TEST_CASE("SparseLU: fast setup's U rows from the pre-pass copy, with and withou
 TEST_CASE("SparseLU: fast setup's CSC views and empty-eta jumps give the same factors", "[lu]") {
     // A run of slacks, whose steps have empty L etas, ahead of the nested
     // eta basis, whose steps form supernodes: L's adjacency and supernode
-    // detection jump the empty runs (#581) and find the same panels. The
-    // pre-pass reads the basis through views of the CSC unless an entry is
-    // filtered out: one below the zero tolerance, or one in a row past the
-    // basis's dimension. Below kBtfMinDim and past detectBTF's cap, so no
-    // BTF permutation.
+    // detection jump the empty runs (#581) and find the same panels (the
+    // Markowitz loop's order forms them; the pre-pass's peels the nested
+    // block in an order that forms none). The pre-pass reads the basis
+    // through views of the CSC unless an entry is filtered out: one below
+    // the zero tolerance, or one in a row past the basis's dimension, in the
+    // last column, so the views pass has counted the rest before it falls
+    // back to the copy. Below kBtfMinDim and past detectBTF's cap, so no BTF
+    // permutation.
     const Index slacks = GENERATE(Index{12}, Index{1500});
     const int filtered = GENERATE(0, 1, 2);  // 0: none, 1: a tiny entry, 2: an entry past dim
     const bool prepass = GENERATE(false, true);
@@ -3718,13 +3721,13 @@ TEST_CASE("SparseLU: fast setup's CSC views and empty-eta jumps give the same fa
         trips.push_back({t.row + slacks, t.col + slacks, t.val});
     }
     if (filtered == 1) {
-        trips.push_back({1, 0, 1e-15});
+        trips.push_back({0, n - 1, 1e-15});
     } else if (filtered == 2) {
-        trips.push_back({n, 0, 2.0});
+        trips.push_back({n, n - 1, 2.0});
     }
     const SparseMatrix A(filtered == 2 ? n + 1 : n, n, trips);
     if (filtered == 1) {
-        REQUIRE(A.coeff(1, 0) == 1e-15);
+        REQUIRE(A.coeff(0, n - 1) == 1e-15);
     }
     std::vector<Index> basis(static_cast<std::size_t>(n));
     std::iota(basis.begin(), basis.end(), 0);
