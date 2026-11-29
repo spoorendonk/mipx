@@ -144,6 +144,20 @@ public:
     /// before accepting a pivot. Used by the opt-in barrier crossover pushes.
     void setLowFillPivotSearch(bool enable) { low_fill_pivot_search_ = enable; }
 
+    /// Finish the factorization with a dense kernel once the active
+    /// submatrix's live entries reach `density` times its dimension squared
+    /// (and the dimension is at most 2048): right-looking LU with partial
+    /// pivoting over the remaining block, sparser columns first. 0 (the
+    /// default) keeps the sparse Markowitz steps to the end. A pivot-rule
+    /// change, so the factors differ (#551). Ignored under BTF block-wise
+    /// elimination.
+    void setDenseSwitchDensity(Real density) {
+        dense_switch_density_ = std::clamp<Real>(density, 0.0, 1.0);
+    }
+    [[nodiscard]] Real denseSwitchDensity() const { return dense_switch_density_; }
+    /// Eliminations the last factorization left to the dense tail.
+    [[nodiscard]] Index denseTailStepsForTesting() const { return dense_tail_steps_; }
+
     /// Enable/disable mixed-precision mode (FP32 factorization + FP64 iterative refinement).
     void setMixedPrecision(bool enable) { mixed_precision_enabled_ = enable; }
     [[nodiscard]] bool mixedPrecision() const { return mixed_precision_active_; }
@@ -395,6 +409,8 @@ private:
     // BTF block-wise elimination: off by default, see setBtfBlockElimination().
     bool btf_block_elimination_ = false;
     bool low_fill_pivot_search_ = false;
+    Real dense_switch_density_ = 0.0;
+    Index dense_tail_steps_ = 0;
     // Dense panel values: column-major, panel_rows x width.
     std::vector<Real> snode_panel_values_;
     // Row indices for each supernode (in original row space).

@@ -165,6 +165,11 @@ struct DualSimplexOptions {
     // magnitude; the Forrest-Tomlin update keeps all of them, #544).
     // Non-positive uses 1e-12.
     Real lu_ft_drop_tolerance = 0.0;
+    // Dense tail of the factorization (SparseLU::setDenseSwitchDensity,
+    // #551): finish with a dense kernel once the active submatrix reaches
+    // this density. 0, the default, keeps the sparse steps to the end; the
+    // CLI's --dual-lu-dense-switch D.
+    Real lu_dense_switch_density = 0.0;
     Int adaptive_refactor_min_updates = 32;
     Int adaptive_refactor_stall_pivots = 64;
     Real adaptive_refactor_degenerate_pivot_tol = 1e-10;

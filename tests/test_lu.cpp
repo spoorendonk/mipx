@@ -3041,3 +3041,96 @@ TEST_CASE("SparseLU: row storage layout leaves the pivot sequence unchanged", "[
     CHECK(fingerprint(300, 5503U, 4) == 0x67aeb87d85dcf883ULL);
     CHECK(fingerprint(300, 5504U, 8) == 0x7d88a7759bc404dfULL);
 }
+
+namespace {
+
+// n x (n + extra): a basis (columns 0..n-1) with a dominant diagonal and
+// `offdiag` random off-diagonals per column, which fill most of the active
+// submatrix, and `extra` sparse entering columns.
+SparseMatrix heavyFillBasis(Index n, Index extra, int offdiag, unsigned seed) {
+    std::mt19937 rng(seed);
+    std::uniform_int_distribution<Index> row_dist(0, n - 1);
+    std::uniform_real_distribution<Real> val_dist(-1.0, 1.0);
+    std::vector<Triplet> trips;
+    for (Index j = 0; j < n + extra; ++j) {
+        const Index diag = j < n ? j : row_dist(rng);
+        trips.push_back({diag, j, 4.0 + val_dist(rng)});
+        for (int e = 0; e < (j < n ? offdiag : 3); ++e) {
+            const Index r = row_dist(rng);
+            if (r != diag) {
+                trips.push_back({r, j, 0.5 * val_dist(rng)});
+            }
+        }
+    }
+    return SparseMatrix(n, n + extra, trips);
+}
+
+}  // namespace
+
+TEST_CASE("SparseLU: dense tail factors solve and take Forrest-Tomlin updates", "[lu]") {
+    // Past the switch density the rest of the active submatrix is eliminated
+    // as one dense block (#551). Its factors must solve as the sparse
+    // steps' do, through updates as well. A tiny density switches at the
+    // first step, so the whole basis goes through the dense kernel.
+    constexpr Index n = 300;
+    constexpr Index extra = 100;
+    const Real density = GENERATE(1e-9, 0.3, 0.7);
+    const bool ft = GENERATE(false, true);
+    CAPTURE(density, ft);
+    const SparseMatrix A = heavyFillBasis(n, extra, 12, 551U);
+    std::vector<Index> basis(n);
+    std::iota(basis.begin(), basis.end(), 0);
+
+    SparseLU lu;
+    lu.setForrestTomlin(ft);
+    lu.setMaxUpdates(1000);
+    lu.setDenseSwitchDensity(density);
+    lu.factorize(A, basis);
+    if (density < 1e-6) {
+        CHECK(lu.denseTailStepsForTesting() == n);
+    } else {
+        CHECK(lu.denseTailStepsForTesting() > 0);
+        CHECK(lu.denseTailStepsForTesting() < n);
+    }
+    CHECK(lu.identityResidualForTesting(A, basis, n) < 1e-9);
+    std::mt19937 rng(5510U);
+    checkAgainstFresh(lu, A, basis, rng);
+
+    for (Index u = 0; u < 40; ++u) {
+        const Index entering = n + u;
+        std::vector<Real> col = denseColumn(A, entering);
+        std::vector<Index> pattern;
+        for (Index i = 0; i < n; ++i) {
+            if (col[static_cast<std::size_t>(i)] != 0.0) {
+                pattern.push_back(i);
+            }
+        }
+        lu.ftranSparse(col, pattern, SparseLU::Spike::Keep);
+        const Index p = largestEntry(col);
+        lu.updateFromFtranColumn(p, col, pattern, SparseLU::Spike::Keep);
+        basis[static_cast<std::size_t>(p)] = entering;
+        if ((u + 1) % 10 == 0) {
+            checkAgainstFresh(lu, A, basis, rng);
+        }
+    }
+
+    // Factorizing again reuses the dense block from the last call.
+    lu.factorize(A, basis);
+    CHECK(lu.identityResidualForTesting(A, basis, n) < 1e-9);
+}
+
+TEST_CASE("SparseLU: dense tail is off by default and reports a singular basis", "[lu]") {
+    constexpr Index n = 300;
+    const SparseMatrix A = heavyFillBasis(n, 1, 12, 5511U);
+    std::vector<Index> basis(n);
+    std::iota(basis.begin(), basis.end(), 0);
+    SparseLU lu;
+    lu.factorize(A, basis);
+    CHECK(lu.denseTailStepsForTesting() == 0);
+
+    // Two copies of one column: singular, in the dense kernel as in the
+    // sparse steps.
+    basis[1] = 0;
+    lu.setDenseSwitchDensity(1e-9);
+    CHECK_THROWS_AS(lu.factorize(A, basis), std::runtime_error);
+}

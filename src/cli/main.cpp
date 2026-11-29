@@ -112,7 +112,8 @@ void printUsage(FILE* out) {
                  "[--dual-bfrt|--dual-no-bfrt] [--dual-no-adaptive-bfrt] "
                  "[--dual-sparse-flip-update] "
                  "[--dual-lu-update-limit N] [--dual-lu-update pf|ft] "
-                 "[--dual-lu-ft-drop-tol T] [--dual-dense-row-price] "
+                 "[--dual-lu-ft-drop-tol T] [--dual-lu-dense-switch D] "
+                 "[--dual-dense-row-price] "
                  "[--dual-row-price-actual-work] [--dual-row-price-nonbasic] "
                  "[--dual-retain-dse-weights] [--dual-dse-exact-pivot-weight] "
                  "[--search-stable|--search-default|--search-aggressive] "
@@ -290,6 +291,7 @@ int main(int argc, char* argv[]) {
     mipx::Int dual_lu_update_limit = std::numeric_limits<mipx::Int>::min();
     bool dual_lu_forrest_tomlin = false;
     mipx::Real dual_lu_ft_drop_tolerance = std::numeric_limits<mipx::Real>::quiet_NaN();
+    mipx::Real dual_lu_dense_switch_density = 0.0;
     mipx::Real dual_box_perturbation_scale = std::numeric_limits<mipx::Real>::quiet_NaN();
     // Forces the dense pivot-row assembly (DualSimplexOptions::force_dense_pivot_row),
     // so the hyper-sparse row price can be benchmarked against it (#178).
@@ -809,6 +811,8 @@ int main(int argc, char* argv[]) {
             }
         } else if (arg == "--dual-lu-ft-drop-tol" && i + 1 < argc) {
             dual_lu_ft_drop_tolerance = std::atof(argv[++i]);
+        } else if (arg == "--dual-lu-dense-switch" && i + 1 < argc) {
+            dual_lu_dense_switch_density = std::atof(argv[++i]);
         } else if (arg == "--dual-dense-row-price") {
             dual_dense_row_price = true;
         } else if (arg == "--dual-row-price-actual-work") {
@@ -1715,6 +1719,7 @@ int main(int argc, char* argv[]) {
                 if (!std::isnan(dual_lu_ft_drop_tolerance)) {
                     dopts.lu_ft_drop_tolerance = dual_lu_ft_drop_tolerance;
                 }
+                dopts.lu_dense_switch_density = dual_lu_dense_switch_density;
                 dopts.force_dense_pivot_row = dual_dense_row_price;
                 dopts.row_price_actual_work = dual_row_price_actual_work;
                 dopts.row_price_nonbasic_only = dual_row_price_nonbasic;

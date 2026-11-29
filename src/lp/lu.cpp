@@ -1165,6 +1165,133 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
     rows_to_update.clear();
     rows_to_update.reserve(static_cast<std::size_t>(dim_));
 
+    // The dense tail (setDenseSwitchDensity, opt-in): once the active
+    // submatrix is dense enough, the sparse steps spend their time on slot
+    // scans, column-max upkeep and fill bookkeeping for a block that is
+    // nearly full: on pilot87 the eliminations from 50% density on, ~210 of
+    // ~2030, took over half of each factorization (#551). Past the switch the
+    // rest is eliminated as one dense column-major block, right-looking with
+    // partial pivoting, the columns in increasing count order. Each step
+    // emits its U row, L eta and permutation entries as a sparse step does,
+    // so all that follows the elimination loop is unchanged. An entry below
+    // kZeroTol counts as zero, as the sparse steps drop one. The pivot rule
+    // differs from Markowitz's, so the factors do too. Not under BTF
+    // block-wise elimination, whose later blocks' rows are inactive.
+    const bool dense_tail = dense_switch_density_ > 0.0 && !use_btf;
+    static constexpr Index kDenseTailMaxDim = 2048;  // a 32 MB block
+    static thread_local std::vector<Real> tl_dense;
+    static thread_local std::vector<Index> tl_dense_rows;
+    static thread_local std::vector<Index> tl_dense_cols;
+    static thread_local std::vector<Index> tl_dense_col_local;
+    dense_tail_steps_ = 0;
+    auto finishDense = [&](Index step0) -> bool {
+        dense_tail_steps_ = dim_ - step0;
+        const auto n = static_cast<std::size_t>(dim_ - step0);
+        auto& rows = tl_dense_rows;
+        auto& cols = tl_dense_cols;
+        auto& col_local = tl_dense_col_local;
+        auto& a = tl_dense;
+        rows.clear();
+        cols.clear();
+        for (Index i = 0; i < dim_; ++i) {
+            if (row_active[static_cast<std::size_t>(i)] != 0) {
+                rows.push_back(i);
+            }
+            if (col_active[static_cast<std::size_t>(i)] != 0) {
+                cols.push_back(i);
+            }
+        }
+        assert(rows.size() == n && cols.size() == n);
+        // Sparser columns first, ties by index: less fill in the tail.
+        std::stable_sort(cols.begin(), cols.end(),
+                         [&](Index x, Index y) { return col_count[x] < col_count[y]; });
+        col_local.assign(static_cast<std::size_t>(dim_), -1);
+        for (std::size_t k = 0; k < n; ++k) {
+            col_local[static_cast<std::size_t>(cols[k])] = static_cast<Index>(k);
+        }
+        // a(i, j) is a[j * n + i].
+        a.assign(n * n, 0.0);
+        for (std::size_t li = 0; li < n; ++li) {
+            const auto is = static_cast<std::size_t>(rows[li]);
+            for (Index s = row_start[is]; s < row_end[is]; ++s) {
+                const Index c = r_col[static_cast<std::size_t>(s)];
+                if (c == kDeadCol) {
+                    continue;
+                }
+                const Index lj = col_local[static_cast<std::size_t>(c)];
+                assert(lj >= 0);
+                a[static_cast<std::size_t>(lj) * n + li] =
+                    e_val[static_cast<std::size_t>(r_eidx[static_cast<std::size_t>(s)])];
+            }
+        }
+        for (std::size_t k = 0; k < n; ++k) {
+            if (deadline.passed()) {
+                return false;
+            }
+            Real* ak = a.data() + k * n;  // column k
+            std::size_t p = k;
+            Real pmax = std::abs(ak[k]);
+            for (std::size_t i = k + 1; i < n; ++i) {
+                const Real v = std::abs(ak[i]);
+                if (v > pmax) {
+                    pmax = v;
+                    p = i;
+                }
+            }
+            if (pmax < kZeroTol) {
+                throw std::runtime_error("SparseLU::factorize: singular basis matrix");
+            }
+            if (p != k) {
+                for (std::size_t j = k; j < n; ++j) {
+                    std::swap(a[j * n + k], a[j * n + p]);
+                }
+                std::swap(rows[k], rows[p]);
+            }
+            const Index step = step0 + static_cast<Index>(k);
+            const Real pivot_val = ak[k];
+            const Index orig_pivot_row = row_to_orig[static_cast<std::size_t>(rows[k])];
+            const Index orig_pivot_col = col_to_orig[static_cast<std::size_t>(cols[k])];
+            row_perm_[step] = orig_pivot_row;
+            col_perm_[step] = orig_pivot_col;
+            row_perm_inv_[orig_pivot_row] = step;
+            col_perm_inv_[orig_pivot_col] = step;
+            for (std::size_t j = k + 1; j < n; ++j) {
+                Real& v = a[j * n + k];
+                if (std::abs(v) < kZeroTol) {
+                    v = 0.0;
+                    continue;
+                }
+                u_col_.push_back(cols[j]);  // remapped to elimination order later
+                u_val_.push_back(v);
+                max_u_entry_ = std::max(max_u_entry_, std::abs(v));
+            }
+            u_diag_[step] = pivot_val;
+            u_diag_inv_[step] = 1.0 / pivot_val;
+            max_u_entry_ = std::max(max_u_entry_, std::abs(pivot_val));
+            u_start_.push_back(static_cast<Index>(u_col_.size()));
+            for (std::size_t i = k + 1; i < n; ++i) {
+                Real& m = ak[i];
+                if (std::abs(m) < kZeroTol) {
+                    m = 0.0;
+                    continue;
+                }
+                m /= pivot_val;
+                eta_index_.push_back(row_to_orig[static_cast<std::size_t>(rows[i])]);
+                eta_value_.push_back(m);
+            }
+            eta_start_.push_back(static_cast<Index>(eta_index_.size()));
+            const std::span<const Real> mults(ak + k + 1, n - k - 1);
+            for (std::size_t j = k + 1; j < n; ++j) {
+                const Real u = a[j * n + k];
+                if (u != 0.0) {
+                    denseAxpySubtract(std::span<Real>(a.data() + j * n + k + 1, n - k - 1),
+                                      mults.data(), u);
+                }
+            }
+        }
+        return true;
+    };
+
     for (Index step = 0; step < dim_; ++step) {
         if (deadline.passed()) {
             return false;
@@ -1189,6 +1316,18 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
             }
             activateBlockRange(block_end, next_end);
             block_end = next_end;
+        }
+
+        if (dense_tail) {
+            const Index rem = dim_ - step;
+            if (rem <= kDenseTailMaxDim &&
+                static_cast<Real>(alive_count) >=
+                    dense_switch_density_ * static_cast<Real>(rem) * static_cast<Real>(rem)) {
+                if (!finishDense(step)) {
+                    return false;
+                }
+                break;
+            }
         }
 
         // ---- Markowitz pivot selection ----
