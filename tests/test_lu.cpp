@@ -3324,9 +3324,8 @@ TEST_CASE("SparseLU: singleton pre-pass factors solve and take updates", "[lu]")
     lu.setDenseSwitchDensity(0.0);
     lu.setBtfBlockElimination(true);
     lu.factorize(A, basis);
-    if (lu.numBtfBlocks() > 1) {
-        CHECK(lu.prepassStepsForTesting() == 0);
-    }
+    REQUIRE(lu.numBtfBlocks() > 1);  // each slack is a block of its own
+    CHECK(lu.prepassStepsForTesting() == 0);
     CHECK(lu.identityResidualForTesting(A, basis, n) < 1e-9);
 }
 
