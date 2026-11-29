@@ -2478,11 +2478,15 @@ TEST_CASE("DualSimplex: the fused update passes give the same pivots and weights
                                  : buildBlockDiagonalLP(30, 8);
     const auto pricing =
         GENERATE(PricingStrategy::SteepestEdge, PricingStrategy::Auto, PricingStrategy::Devex);
-    CAPTURE(shape, static_cast<int>(pricing));
+    // The HiGHS rule reads the DSE FTRAN's pattern size, from the in-place
+    // result under the fused passes.
+    const auto rule = GENERATE(DseFallbackRule::Cost, DseFallbackRule::HiGHS);
+    CAPTURE(shape, static_cast<int>(pricing), static_cast<int>(rule));
 
     auto solveWith = [&](bool fused, std::vector<Real>& weights) {
         DualSimplexOptions opts;
         opts.pricing = pricing;
+        opts.dse_fallback_rule = rule;
         opts.retain_dse_weights = pricing != PricingStrategy::Devex;
         opts.dse_exact_pivot_weight = pricing != PricingStrategy::Devex;
         opts.fused_update_passes = fused;

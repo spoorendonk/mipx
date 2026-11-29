@@ -5714,6 +5714,11 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             // clamp, as above), selected rather than branched on, so the
             // loop vectorizes and v is read at every row but used only where
             // d_i != 0, as in the indexed loop. The arrays are distinct.
+            // Bit-identity rests on the invariant above: every weight but
+            // devex_clamp_row_ is at least kDualTol (or kDevexClampAll is
+            // set, which keeps the full loop), so clamping the rows the
+            // indexed loop skips changes none of them. A writer that stores a
+            // weight below kDualTol must set devex_clamp_row_.
             auto updateDseRange = [d_p_inv, w_p](Real* __restrict__ w, const Real* __restrict__ d,
                                                  const Real* __restrict__ vv, Index lo, Index hi) {
                 unsigned bad = 0;
