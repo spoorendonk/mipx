@@ -261,6 +261,22 @@ public:
     /// setSkipEmptyBuckets does not apply to it.
     void setThresholdPivotSearch(bool enable) { threshold_pivot_search_ = enable; }
     [[nodiscard]] bool thresholdPivotSearch() const { return threshold_pivot_search_; }
+    /// Pivot the basis's unit columns first, the basic logicals among them,
+    /// as HiGHS's buildSimple pivots its logicals (#582): a basis column
+    /// whose CSC holds one entry, kept by the build's filter, in a row no
+    /// earlier unit column took, is pivoted there in basis order before
+    /// anything else, and the pre-pass's column views (or copy) and row
+    /// copy hold only the other columns. Their column and row singletons
+    /// follow as before. The singleton steps come in another order, so the
+    /// pivot sequence, the entry order in U and the FT updates' later
+    /// choices can differ, while the kernel and the fill stay as they were
+    /// up to a column count's ties among the peeled steps. Takes effect only with the singleton
+    /// pre-pass and the fast setup on, and without a BTF permutation (the
+    /// fast setup's kernel-local space). Off by default.
+    void setLogicalFirst(bool enable) { logical_first_ = enable; }
+    [[nodiscard]] bool logicalFirst() const { return logical_first_; }
+    /// Unit-column steps the last factorization took first (setLogicalFirst).
+    [[nodiscard]] Index unitStepsForTesting() const { return unit_steps_; }
 
     /// Enable/disable mixed-precision mode (FP32 factorization + FP64 iterative refinement).
     void setMixedPrecision(bool enable) { mixed_precision_enabled_ = enable; }
@@ -521,12 +537,16 @@ private:
     /// row-wise basis copy without its pivot column col_perm_[s], and
     /// u_start_ counts only the entries in u_col_, the later steps'. Needs
     /// remap_cols and identity internal rows and columns (col_to_orig null).
+    /// The first whole_steps of them (setLogicalFirst's unit steps) have no
+    /// pivot entry in the copy, which leaves their columns out: their U row
+    /// is the whole row.
     struct URowSource {
         const Index* row_start = nullptr;  ///< the copy's row r: [row_start[r], row_start[r+1])
         const Index* row_col = nullptr;
         const Real* row_val = nullptr;
         Index steps = 0;
-        Index nnz = 0;  ///< their U entries: the rows' lengths, less one each
+        Index whole_steps = 0;
+        Index nnz = 0;  ///< their U entries: the rows' lengths, less one each but whole_steps'
     };
     bool finishUStorage(const Deadline& deadline, bool remap_cols = false,
                         const Index* col_to_orig = nullptr, const URowSource* rows = nullptr);
@@ -582,6 +602,8 @@ private:
     Index kernel_dim_ = 0;
     bool skip_empty_buckets_ = false;
     bool threshold_pivot_search_ = false;
+    bool logical_first_ = false;
+    Index unit_steps_ = 0;
     Index prepass_steps_ = 0;
     Index dense_tail_steps_ = 0;
     // Dense panel values: column-major, panel_rows x width.

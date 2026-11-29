@@ -211,6 +211,11 @@ struct DualSimplexOptions {
     // (SparseLU::setThresholdPivotSearch, #577). Off by default; the CLI's
     // --dual-lu-threshold-search on.
     bool lu_threshold_pivot_search = false;
+    // The factorization pivots the basis's unit columns (its logicals among
+    // them) first, as HiGHS's buildSimple does; pivots move
+    // (SparseLU::setLogicalFirst, #582). Needs lu_fast_setup and the
+    // singleton pre-pass. Off by default; the CLI's --dual-lu-logical-first on.
+    bool lu_logical_first = false;
     // Work-based refactor trigger (SparseLU::setWorkRefactorRatio, #556):
     // refactor once the update etas' solve work since the last
     // factorization reaches this ratio times that factorization's work, its

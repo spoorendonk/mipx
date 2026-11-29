@@ -21,8 +21,9 @@
 // (off) sets SparseLU::setBatchedBucketMoves the same way (#570),
 // --dual-lu-fast-setup (off) SparseLU::setFastSetup (#576),
 // --dual-lu-skip-empty-buckets (off) SparseLU::setSkipEmptyBuckets (#578),
-// --dual-lu-low-fill (off) SparseLU::setLowFillPivotSearch, and
-// --dual-lu-threshold-search (off) SparseLU::setThresholdPivotSearch (#577).
+// --dual-lu-low-fill (off) SparseLU::setLowFillPivotSearch,
+// --dual-lu-threshold-search (off) SparseLU::setThresholdPivotSearch (#577), and
+// --dual-lu-logical-first (off) SparseLU::setLogicalFirst (#582).
 //
 // mipx-lu-bench-highs (MIPX_BENCH_HIGHS) also factorizes the same basis with
 // HiGHS's HFactor::build, the structural columns as given and each basic
@@ -69,7 +70,8 @@ const std::string kUsage =
     "       [--dual-lu-update pf|ft (pf)] [--dual-lu-dense-switch D (0, off)]\n"
     "       [--dual-lu-prepass on|off (off)] [--dual-lu-batched-buckets on|off (off)]\n"
     "       [--dual-lu-fast-setup on|off (off)] [--dual-lu-skip-empty-buckets on|off (off)]\n"
-    "       [--dual-lu-low-fill on|off (off)] [--dual-lu-threshold-search on|off (off)]\n";
+    "       [--dual-lu-low-fill on|off (off)] [--dual-lu-threshold-search on|off (off)]\n"
+    "       [--dual-lu-logical-first on|off (off)]\n";
 
 struct Options {
     pb::CommonOptions common;
@@ -77,12 +79,13 @@ struct Options {
     PricingStrategy pricing = PricingStrategy::SteepestEdge;
     bool forrest_tomlin = false;
     Real dense_switch = 0.0;
-    bool prepass = false;     // the timed factorizations only, not the solve
-    bool batched = false;     // likewise
-    bool fast_setup = false;  // likewise
-    bool skip_empty = false;  // likewise
-    bool low_fill = false;    // likewise
-    bool threshold = false;   // likewise
+    bool prepass = false;        // the timed factorizations only, not the solve
+    bool batched = false;        // likewise
+    bool fast_setup = false;     // likewise
+    bool skip_empty = false;     // likewise
+    bool low_fill = false;       // likewise
+    bool threshold = false;      // likewise
+    bool logical_first = false;  // likewise
 };
 
 Options parse(int argc, char** argv) {
@@ -166,6 +169,13 @@ Options parse(int argc, char** argv) {
                 opt.threshold = mode == "on";
             } else {
                 pb::usageError(kUsage, "--dual-lu-threshold-search takes on or off");
+            }
+        } else if (arg == "--dual-lu-logical-first") {
+            const std::string mode = value();
+            if (mode == "on" || mode == "off") {
+                opt.logical_first = mode == "on";
+            } else {
+                pb::usageError(kUsage, "--dual-lu-logical-first takes on or off");
             }
         } else {
             pb::usageError(kUsage, "unknown argument " + arg);
@@ -280,6 +290,7 @@ int main(int argc, char** argv) {
     lu.setSkipEmptyBuckets(opt.skip_empty);
     lu.setLowFillPivotSearch(opt.low_fill);
     lu.setThresholdPivotSearch(opt.threshold);
+    lu.setLogicalFirst(opt.logical_first);
     const int repeats = opt.common.repeats;
     std::vector<double> times;
     double profiled_total = 0.0;
@@ -329,6 +340,7 @@ int main(int argc, char** argv) {
     row.add("kernel_steps", static_cast<long long>(p.kernel_steps / p.factorizations));
     row.add("dense_tail_steps", static_cast<long long>(p.dense_tail_steps / p.factorizations));
     row.add("factor_nnz", static_cast<long long>(lu.factorNnz()));
+    row.add("unit_steps", static_cast<long long>(lu.unitStepsForTesting()));
 #if defined(MIPX_LU_BENCH_USE_HIGHS)
     const HighsTimes h = highsFactor(matrix, basis_cols, num_cols, repeats);
     const auto [h_best, h_median] = pb::minAndMedian(h.times);

@@ -587,7 +587,11 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
     // from the row-wise copy (#580): without a BTF permutation, internal
     // rows and columns are the original ones.
     const bool kernel_local = fast_setup_ && prepass && num_blocks <= 1;
+    // Logical-first (setLogicalFirst, #582): the unit columns are pivoted
+    // before the copies are built, and the copies leave them out.
+    const bool logical_first = logical_first_ && kernel_local;
     prepass_steps_ = 0;
+    unit_steps_ = 0;
     static thread_local std::vector<Index> tl_pp_col_start;
     static thread_local std::vector<Index> tl_pp_col_row;
     static thread_local std::vector<Real> tl_pp_col_val;
@@ -626,6 +630,79 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         auto& rcount = tl_pp_row_count;
         auto& queue = tl_pp_queue;
         const auto dims = static_cast<std::size_t>(dim_);
+        pp_row_out.assign(dims, uint8_t{0});
+        pp_col_out.assign(dims, uint8_t{0});
+        // Inlined: GCC otherwise calls it once per peeled step (#581).
+        auto recordPivot = [&] [[gnu::always_inline]] (Index row, Index col, Real val) {
+            const Index step = prepass_steps_++;
+            const Index orig_row = row_to_orig[static_cast<std::size_t>(row)];
+            const Index orig_col = col_to_orig[static_cast<std::size_t>(col)];
+            row_perm_[step] = orig_row;
+            col_perm_[step] = orig_col;
+            row_perm_inv_[orig_row] = step;
+            col_perm_inv_[orig_col] = step;
+            u_diag_[step] = val;
+            u_diag_inv_[step] = 1.0 / val;
+            max_u_entry_ = std::max(max_u_entry_, std::abs(val));
+            pp_row_out[static_cast<std::size_t>(row)] = uint8_t{1};
+            pp_col_out[static_cast<std::size_t>(col)] = uint8_t{1};
+        };
+        // Unit columns first (logical-first, #582): a column of one stored
+        // entry, which the build's filter keeps and the peel below would
+        // take as a pivot, in a row no earlier one took. Each is a column
+        // singleton step whose U row is its row's entries in the other
+        // columns, all of them pivoted later, so it is the row of the copies
+        // below, which leave the unit columns out. A unit column whose row
+        // was taken goes to the copies, with no active entry. Internal rows
+        // and columns are the original ones here (kernel-local space).
+        // recordPivot's stores, through local pointers: its uint8_t stores
+        // may alias anything, which would reload every vector's data per step.
+        if (logical_first) {
+            const Index* csc_start = matrix.csc_col_starts_.data();
+            const Index* csc_row = matrix.csc_row_indices_.data();
+            const Real* csc_val = matrix.csc_values_.data();
+            const Index* bcols = basis_cols.data();
+            Index* const rperm = row_perm_.data();
+            Index* const cperm = col_perm_.data();
+            Index* const rperm_inv = row_perm_inv_.data();
+            Index* const cperm_inv = col_perm_inv_.data();
+            Real* const diag = u_diag_.data();
+            Real* const diag_inv = u_diag_inv_.data();
+            uint8_t* const row_out = pp_row_out.data();
+            uint8_t* const col_out = pp_col_out.data();
+            const Index n = dim_;
+            Index step = 0;
+            Real max_u = max_u_entry_;
+            for (Index j = 0; j < n; ++j) {
+                if (j % 1024 == 0 && deadline.passed()) {
+                    return false;
+                }
+                const Index c = bcols[j];
+                const Index b = csc_start[c];
+                if (csc_start[c + 1] - b != 1) {
+                    continue;
+                }
+                const Index r = csc_row[b];
+                const Real v = csc_val[b];
+                if (!(std::abs(v) > kZeroTol) || r >= n || row_out[r] != 0) {
+                    continue;
+                }
+                rperm[step] = r;
+                cperm[step] = j;
+                rperm_inv[r] = step;
+                cperm_inv[j] = step;
+                diag[step] = v;
+                diag_inv[step] = 1.0 / v;
+                max_u = std::max(max_u, std::abs(v));
+                row_out[r] = uint8_t{1};
+                col_out[j] = uint8_t{1};
+                ++step;
+            }
+            prepass_steps_ = step;
+            max_u_entry_ = max_u;
+            unit_steps_ = step;
+            pp_basis_nnz += static_cast<std::size_t>(step);
+        }
         rcount.assign(dims, 0);
         ccount.resize(dims);
         Index pp_nnz = 0;
@@ -643,6 +720,10 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
             Index* beg = pp_col_start.data();
             Index* end = tl_pp_col_end.data();
             Index* rc = rcount.data();
+            Index* cc = ccount.data();
+            const uint8_t* row_out = pp_row_out.data();
+            const uint8_t* col_out = pp_col_out.data();
+            Index unit_row_nnz = 0;  // entries in the unit steps' rows
             views = true;
             for (Index j = 0; views && j < dim_; ++j) {
                 if (j % 256 == 0 && deadline.passed()) {
@@ -650,7 +731,15 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
                 }
                 const Index c = basis_cols[static_cast<std::size_t>(j)];
                 const Index b = csc_start[c];
+                if (logical_first && col_out[j] != 0) {
+                    // A unit column (logical-first): an empty view, never queued.
+                    beg[j] = b;
+                    end[j] = b;
+                    cc[j] = 0;
+                    continue;
+                }
                 const Index e = csc_start[c + 1];
+                Index in_unit_rows = 0;
                 for (Index k = b; k < e; ++k) {
                     const Index row = csc_row[k];
                     if (std::abs(csc_val[k]) < kZeroTol || row >= dim_) {
@@ -658,15 +747,21 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
                         break;
                     }
                     ++rc[row];
+                    if (logical_first) {
+                        in_unit_rows += row_out[row];
+                    }
                 }
                 beg[j] = b;
                 end[j] = e;
-                ccount[static_cast<std::size_t>(j)] = e - b;
+                // The column's active entries: the unit steps' rows are out.
+                cc[j] = e - b - in_unit_rows;
+                unit_row_nnz += in_unit_rows;
                 pp_nnz += e - b;
             }
             prepass_views_ = views;
             if (views) {
-                pp_basis_nnz = static_cast<std::size_t>(pp_nnz);
+                pp_u_nnz += unit_row_nnz;  // those rows' U entries
+                pp_basis_nnz += static_cast<std::size_t>(pp_nnz);
                 pc_row = csc_row;
                 pc_val = csc_val;
                 pc_beg = beg;
@@ -689,6 +784,11 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
                 if (j % 256 == 0 && deadline.passed()) {
                     return false;
                 }
+                if (logical_first && pp_col_out[static_cast<std::size_t>(j)] != 0) {
+                    ccount[static_cast<std::size_t>(j)] = 0;  // never queued
+                    pp_col_start[static_cast<std::size_t>(j) + 1] = pp_nnz;
+                    continue;
+                }
                 auto colview = basisCol(col_order[j]);
                 const Index len = colview.size();
                 pp_basis_nnz += static_cast<std::size_t>(len);
@@ -700,6 +800,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
                 Index* out_row = pp_col_row.data();
                 Real* out_val = pp_col_val.data();
                 const Index col_begin = pp_nnz;
+                Index in_unit_rows = 0;  // entries in the unit steps' rows
                 for (Index k = 0; k < len; ++k) {
                     const Index orig_row = colview.indices[k];
                     const Real val = colview.values[k];
@@ -711,8 +812,13 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
                     out_val[pp_nnz] = val;
                     ++pp_nnz;
                     ++rcount[static_cast<std::size_t>(row)];
+                    if (logical_first) {
+                        in_unit_rows += pp_row_out[static_cast<std::size_t>(row)];
+                    }
                 }
-                ccount[static_cast<std::size_t>(j)] = pp_nnz - col_begin;
+                // The column's active entries: the unit steps' rows are out.
+                ccount[static_cast<std::size_t>(j)] = pp_nnz - col_begin - in_unit_rows;
+                pp_u_nnz += in_unit_rows;  // those rows' U entries
                 pp_col_start[static_cast<std::size_t>(j) + 1] = pp_nnz;
             }
         } else if (!views) {
@@ -775,25 +881,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
                 }
             }
         }
-        pp_row_out.assign(dims, uint8_t{0});
-        pp_col_out.assign(dims, uint8_t{0});
         lap(factor_profile_.build_seconds);
-
-        // Inlined: GCC otherwise calls it once per peeled step (#581).
-        auto recordPivot = [&] [[gnu::always_inline]] (Index row, Index col, Real val) {
-            const Index step = prepass_steps_++;
-            const Index orig_row = row_to_orig[static_cast<std::size_t>(row)];
-            const Index orig_col = col_to_orig[static_cast<std::size_t>(col)];
-            row_perm_[step] = orig_row;
-            col_perm_[step] = orig_col;
-            row_perm_inv_[orig_row] = step;
-            col_perm_inv_[orig_col] = step;
-            u_diag_[step] = val;
-            u_diag_inv_[step] = 1.0 / val;
-            max_u_entry_ = std::max(max_u_entry_, std::abs(val));
-            pp_row_out[static_cast<std::size_t>(row)] = uint8_t{1};
-            pp_col_out[static_cast<std::size_t>(col)] = uint8_t{1};
-        };
 
         // Column singletons: U row = the pivot row's other active entries.
         // That is the whole row but the pivot: a column c pivoted before at
@@ -2515,6 +2603,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         pp_rows.row_col = tl_pp_row_col.data();
         pp_rows.row_val = tl_pp_row_val.data();
         pp_rows.steps = pp_u_steps;
+        pp_rows.whole_steps = unit_steps_;
         pp_rows.nnz = pp_u_nnz;
     }
     const bool u_finished =
@@ -3167,7 +3256,8 @@ bool SparseLU::finishUStorage(const Deadline& deadline, bool remap_cols, const I
                     return false;
                 }
                 const auto r = static_cast<std::size_t>(row_perm_[step]);
-                const Index pivot_col = col_perm_[step];
+                // A whole row has no pivot entry to skip.
+                const Index pivot_col = step < rows->whole_steps ? -1 : col_perm_[step];
                 const Index begin = rows->row_start[r];
                 const Index end = rows->row_start[r + 1];
                 const Index to = put;
@@ -3182,7 +3272,7 @@ bool SparseLU::finishUStorage(const Deadline& deadline, bool remap_cols, const I
                     ucol_count[col] += other;
                     put += other;
                 }
-                assert(put == to + (end - begin - 1));
+                assert(put == to + (end - begin) - (pivot_col >= 0 ? 1 : 0));
                 // Of the spare slots only the first (the pivot's) and those
                 // below old_size (the later steps' rows, before they moved)
                 // can be dirty; the rest are empty since the resize above.

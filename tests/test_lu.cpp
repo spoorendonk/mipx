@@ -3793,6 +3793,229 @@ TEST_CASE("SparseLU: fast setup's CSC views and empty-eta jumps give the same fa
     CHECK(fast.sameFactorsForTesting(plain));
 }
 
+namespace {
+
+// The unit steps setLogicalFirst should take: the basis columns of one
+// stored entry, in basis order, each in a row no earlier one took.
+std::vector<Index> expectedUnitColumns(const SparseMatrix& A, std::span<const Index> basis) {
+    std::vector<uint8_t> taken(basis.size(), uint8_t{0});
+    std::vector<Index> out;
+    for (std::size_t p = 0; p < basis.size(); ++p) {
+        const SparseVectorView col = A.col(basis[p]);
+        if (col.size() != 1) {
+            continue;
+        }
+        const auto r = static_cast<std::size_t>(col.indices[0]);
+        if (std::abs(col.values[0]) > 1e-12 && taken[r] == 0) {
+            taken[r] = uint8_t{1};
+            out.push_back(static_cast<Index>(p));
+        }
+    }
+    return out;
+}
+
+// Replace basis position q by column `entering`, through `lu`'s update.
+void enterColumn(SparseLU& lu, const SparseMatrix& A, std::vector<Index>& basis, Index entering) {
+    const auto n = static_cast<Index>(basis.size());
+    std::vector<Real> col = denseColumn(A, entering);
+    std::vector<Index> pattern;
+    for (Index i = 0; i < n; ++i) {
+        if (col[static_cast<std::size_t>(i)] != 0.0) {
+            pattern.push_back(i);
+        }
+    }
+    lu.ftranSparse(col, pattern, SparseLU::Spike::Keep);
+    const Index q = largestEntry(col);
+    lu.updateFromFtranColumn(q, col, pattern, SparseLU::Spike::Keep);
+    basis[static_cast<std::size_t>(q)] = entering;
+}
+
+}  // namespace
+
+TEST_CASE("SparseLU: logical-first pivots the unit columns first and still solves", "[lu]") {
+    // setLogicalFirst (#582) pivots the basis's unit columns (the slacks
+    // here, and any structural of one entry) first, in basis order, and
+    // leaves them out of the pre-pass's copies. The pivots move, so the
+    // factors are checked against a fresh plain factorization, before and
+    // through updates, and the peeled set, the kernel and the fill against
+    // the fast setup without it. n = 90 and 1500 have no BTF permutation; at
+    // n = 700 detectBTF finds one and logical-first stands aside.
+    const Index n = GENERATE(Index{90}, Index{700}, Index{1500});
+    const Real slack_share = GENERATE(0.5, 0.9);
+    const bool ft = GENERATE(false, true);
+    const Real dense_switch = GENERATE(0.0, 0.3);
+    CAPTURE(n, slack_share, ft, dense_switch);
+    const SparseMatrix A = slackHeavyMatrix(n, n / 6, 3, 5820U);
+    std::vector<Index> basis = slackBasis(n, slack_share, 5821U);
+    const bool no_btf_perm = n != 700;
+
+    auto setUp = [&](SparseLU& lu, bool logical_first) {
+        lu.setForrestTomlin(ft);
+        lu.setMaxUpdates(1000);
+        lu.setSingletonPrepass(true);
+        lu.setFastSetup(true);
+        lu.setDenseSwitchDensity(dense_switch);
+        lu.setLogicalFirst(logical_first);
+        lu.factorize(A, basis);
+    };
+    SparseLU off;
+    SparseLU on;
+    setUp(off, false);
+    setUp(on, true);
+    CHECK(on.logicalFirst());
+    CHECK(off.unitStepsForTesting() == 0);
+    const std::vector<Index> units = expectedUnitColumns(A, basis);
+    REQUIRE(units.size() > static_cast<std::size_t>(n / 3));
+    if (no_btf_perm) {
+        REQUIRE(on.unitStepsForTesting() == static_cast<Index>(units.size()));
+        for (std::size_t k = 0; k < units.size(); ++k) {
+            CHECK(on.colPermutation()[k] == units[k]);
+        }
+    } else {
+        CHECK(on.unitStepsForTesting() == 0);
+    }
+    // The same singletons peeled, the same kernel and the same fill.
+    CHECK(on.prepassStepsForTesting() == off.prepassStepsForTesting());
+    CHECK(on.kernelDimForTesting() == off.kernelDimForTesting());
+    CHECK(on.denseTailStepsForTesting() == off.denseTailStepsForTesting());
+    CHECK(on.factorNnz() == off.factorNnz());
+    auto pivots = [](const SparseLU& f, Index steps) {
+        std::vector<std::pair<Index, Index>> out;
+        for (Index k = 0; k < steps; ++k) {
+            out.emplace_back(f.rowPermutation()[static_cast<std::size_t>(k)],
+                             f.colPermutation()[static_cast<std::size_t>(k)]);
+        }
+        std::ranges::sort(out);
+        return out;
+    };
+    const Index peeled = on.prepassStepsForTesting();
+    CHECK(pivots(on, peeled) == pivots(off, peeled));
+
+    CHECK(on.identityResidualForTesting(A, basis, n) < 1e-9);
+    std::mt19937 rng(5822U);
+    checkAgainstFresh(on, A, basis, rng);
+    const Index entering = std::min<Index>(n / 6, 60);  // the extra columns
+    for (Index u = 0; u < entering; ++u) {
+        enterColumn(on, A, basis, 2 * n + u);
+        if ((u + 1) % 20 == 0 || u + 1 == entering) {
+            checkAgainstFresh(on, A, basis, rng);
+        }
+    }
+    // Again on the updated basis, reusing the last call's storage.
+    on.factorize(A, basis);
+    CHECK(on.identityResidualForTesting(A, basis, n) < 1e-9);
+    checkAgainstFresh(on, A, basis, rng);
+}
+
+TEST_CASE("SparseLU: logical-first on triangular, identity and singular bases", "[lu]") {
+    // Bases where the unit columns are few, all, or collide. Upper
+    // triangular: only column 0 is a unit column, the rest follow as column
+    // singletons. Lower triangular: the last column is the unit column, and
+    // its row's U row is empty. An identity: every step is a unit step, and
+    // U is empty. A filtered entry: a column of one entry below the zero
+    // tolerance is no unit column. A taken row: two unit columns in one row
+    // leave the second to the kernel, which finds the basis singular.
+    const Index n = GENERATE(Index{90}, Index{1500});
+    const bool ft = GENERATE(false, true);
+    CAPTURE(n, ft);
+    auto make = [](bool logical_first, bool ftu) {
+        SparseLU lu;
+        lu.setForrestTomlin(ftu);
+        lu.setSingletonPrepass(true);
+        lu.setFastSetup(true);
+        lu.setLogicalFirst(logical_first);
+        return lu;
+    };
+    std::mt19937 gen(5830U);
+    std::uniform_int_distribution<Index> any_row(0, n - 1);
+    std::uniform_real_distribution<Real> val(-1.0, 1.0);
+    for (int shape = 0; shape < 2; ++shape) {
+        CAPTURE(shape);
+        std::vector<Triplet> trips;
+        for (Index j = 0; j < n; ++j) {
+            trips.push_back({j, j, 3.0 + val(gen)});
+            for (int e = 0; e < 4; ++e) {
+                if (shape == 0 && j > 0) {
+                    trips.push_back({any_row(gen) % j, j, val(gen)});
+                } else if (shape == 1 && j < n - 1) {
+                    trips.push_back({j + 1 + any_row(gen) % (n - j - 1), j, val(gen)});
+                }
+            }
+        }
+        const SparseMatrix A(n, n, trips);
+        std::vector<Index> basis(static_cast<std::size_t>(n));
+        std::iota(basis.begin(), basis.end(), 0);
+        SparseLU on = make(true, ft);
+        on.factorize(A, basis);
+        CHECK(on.unitStepsForTesting() == 1);
+        CHECK(on.prepassStepsForTesting() == n);
+        CHECK(on.colPermutation()[0] == (shape == 0 ? 0 : n - 1));
+        CHECK(on.identityResidualForTesting(A, basis, n) < 1e-9);
+        std::mt19937 rng(5831U);
+        checkAgainstFresh(on, A, basis, rng);
+    }
+
+    // The identity: all unit steps.
+    const SparseMatrix S = slackHeavyMatrix(n, 0, 3, 5832U);
+    std::vector<Index> slacks(static_cast<std::size_t>(n));
+    std::iota(slacks.begin(), slacks.end(), 0);
+    SparseLU id = make(true, ft);
+    id.factorize(S, slacks);
+    CHECK(id.unitStepsForTesting() == n);
+    CHECK(id.factorNnz() == static_cast<std::size_t>(n));
+    CHECK(id.identityResidualForTesting(S, slacks, n) < 1e-12);
+    // Through updates, too.
+    std::vector<Index> basis = slacks;
+    std::mt19937 rng(5833U);
+    for (Index u = 0; u < 30; ++u) {
+        enterColumn(id, S, basis, n + 3 * u);
+    }
+    checkAgainstFresh(id, S, basis, rng);
+
+    // A slack scaled below the zero tolerance is filtered, not a unit
+    // column: its column is empty and the basis singular.
+    std::vector<Triplet> tiny;
+    for (Index i = 0; i < n; ++i) {
+        tiny.push_back({i, i, i == 1 ? 1e-15 : 1.0});
+    }
+    const SparseMatrix T(n, n, tiny);
+    SparseLU t = make(true, ft);
+    CHECK_THROWS_AS(t.factorize(T, slacks), std::runtime_error);
+    CHECK(t.unitStepsForTesting() == n - 1);
+
+    // Two copies of one slack: the second finds its row taken.
+    slacks[1] = 0;
+    SparseLU twice = make(true, ft);
+    CHECK_THROWS_AS(twice.factorize(S, slacks), std::runtime_error);
+    CHECK(twice.unitStepsForTesting() == n - 1);
+}
+
+TEST_CASE("SparseLU: logical-first stands aside without the fast setup or the pre-pass", "[lu]") {
+    constexpr Index n = 1500;
+    const SparseMatrix A = slackHeavyMatrix(n, 0, 3, 5840U);
+    const std::vector<Index> basis = slackBasis(n, 0.5, 5841U);
+    for (const bool fast_setup : {false, true}) {
+        for (const bool prepass : {false, true}) {
+            if (fast_setup && prepass) {
+                continue;
+            }
+            CAPTURE(fast_setup, prepass);
+            SparseLU plain;
+            SparseLU lf;
+            for (SparseLU* lu : {&plain, &lf}) {
+                lu->setSingletonPrepass(prepass);
+                lu->setFastSetup(fast_setup);
+            }
+            lf.setLogicalFirst(true);
+            plain.factorize(A, basis);
+            lf.factorize(A, basis);
+            CHECK(lf.unitStepsForTesting() == 0);
+            CHECK(std::ranges::equal(lf.rowPermutation(), plain.rowPermutation()));
+            CHECK(std::ranges::equal(lf.colPermutation(), plain.colPermutation()));
+        }
+    }
+}
+
 TEST_CASE("SparseLU: singleton pre-pass peels an identity and reports a singular basis", "[lu]") {
     constexpr Index n = 300;
     const SparseMatrix A = slackHeavyMatrix(n, 0, 3, 5563U);
