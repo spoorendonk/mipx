@@ -170,6 +170,10 @@ struct DualSimplexOptions {
     // this density. 0, the default, keeps the sparse steps to the end; the
     // CLI's --dual-lu-dense-switch D.
     Real lu_dense_switch_density = 0.0;
+    // Singleton pre-pass of the factorization (SparseLU::setSingletonPrepass,
+    // #556): peel column and row singletons before the Markowitz structures
+    // are built. Off by default; the CLI's --dual-lu-prepass on.
+    bool lu_singleton_prepass = false;
     Int adaptive_refactor_min_updates = 32;
     Int adaptive_refactor_stall_pivots = 64;
     Real adaptive_refactor_degenerate_pivot_tol = 1e-10;

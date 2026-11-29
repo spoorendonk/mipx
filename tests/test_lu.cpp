@@ -3201,3 +3201,140 @@ TEST_CASE("SparseLU: dense tail is off by default and reports a singular basis",
     lu.setDenseSwitchDensity(1e-9);
     CHECK_THROWS_AS(lu.factorize(A, basis), std::runtime_error);
 }
+
+namespace {
+
+// n x (2n + extra): columns 0..n-1 are the slacks e_i, column n + i a
+// structural with a dominant entry in row i and `offdiag` small ones
+// elsewhere, then `extra` sparse entering columns. slackBasis takes the slack
+// of about `slack_share` of the rows and row i's structural for the rest:
+// nonsingular, with column singletons (the slacks and the structurals whose
+// other entries all sit in slack rows), row singletons and a kernel.
+SparseMatrix slackHeavyMatrix(Index n, Index extra, int offdiag, unsigned seed) {
+    std::mt19937 rng(seed);
+    std::uniform_int_distribution<Index> row_dist(0, n - 1);
+    std::uniform_real_distribution<Real> val_dist(-1.0, 1.0);
+    std::vector<Triplet> trips;
+    for (Index i = 0; i < n; ++i) {
+        trips.push_back({i, i, 1.0});
+    }
+    for (Index j = 0; j < n + extra; ++j) {
+        const Index diag = j < n ? j : row_dist(rng);
+        trips.push_back({diag, n + j, 4.0 + val_dist(rng)});
+        for (int e = 0; e < (j < n ? offdiag : 3); ++e) {
+            const Index r = row_dist(rng);
+            if (r != diag) {
+                trips.push_back({r, n + j, 0.3 * val_dist(rng)});
+            }
+        }
+    }
+    return SparseMatrix(n, 2 * n + extra, trips);
+}
+
+std::vector<Index> slackBasis(Index n, Real slack_share, unsigned seed) {
+    std::mt19937 rng(seed);
+    std::bernoulli_distribution slack(slack_share);
+    std::vector<Index> basis(static_cast<std::size_t>(n));
+    for (Index i = 0; i < n; ++i) {
+        basis[static_cast<std::size_t>(i)] = slack(rng) ? i : n + i;
+    }
+    return basis;
+}
+
+}  // namespace
+
+TEST_CASE("SparseLU: singleton pre-pass factors solve and take updates", "[lu]") {
+    // The pre-pass (#556) peels the singletons before the Markowitz
+    // structures are built. Singleton steps do no arithmetic, so it peels
+    // the same (row, column) pivots the loop's singleton steps take first,
+    // in another order, and the factors solve as the loop's do, through
+    // Forrest-Tomlin and product-form updates.
+    constexpr Index n = 600;
+    constexpr Index extra = 100;
+    const Real slack_share = GENERATE(0.5, 0.9);
+    const bool ft = GENERATE(false, true);
+    CAPTURE(slack_share, ft);
+    const SparseMatrix A = slackHeavyMatrix(n, extra, 3, 5560U);
+    std::vector<Index> basis = slackBasis(n, slack_share, 5561U);
+
+    SparseLU plain;
+    plain.setFactorProfiling(true);
+    plain.factorize(A, basis);
+    CHECK(plain.prepassStepsForTesting() == 0);
+    const SparseLU::FactorProfile& pp = plain.factorProfile();
+    const Index singletons = pp.col_singleton_steps + pp.row_singleton_steps;
+
+    SparseLU lu;
+    lu.setForrestTomlin(ft);
+    lu.setMaxUpdates(1000);
+    lu.setSingletonPrepass(true);
+    lu.setFactorProfiling(true);
+    lu.factorize(A, basis);
+    const Index peeled = lu.prepassStepsForTesting();
+    CHECK(peeled > n / 2);
+    CHECK(peeled <= singletons);
+    const SparseLU::FactorProfile& p = lu.factorProfile();
+    CHECK(p.col_singleton_steps + p.row_singleton_steps + p.kernel_steps == n);
+    // At half slacks a kernel is left; at 90% the basis is triangular.
+    CHECK((peeled < n) == (slack_share < 0.8));
+    CHECK((p.kernel_steps > 0) == (slack_share < 0.8));
+    // The peeled pivots are the loop's first `peeled` ones, as a set.
+    auto pivots = [](const SparseLU& f, Index steps) {
+        std::vector<std::pair<Index, Index>> out;
+        for (Index k = 0; k < steps; ++k) {
+            out.emplace_back(f.rowPermutation()[static_cast<std::size_t>(k)],
+                             f.colPermutation()[static_cast<std::size_t>(k)]);
+        }
+        std::ranges::sort(out);
+        return out;
+    };
+    CHECK(pivots(lu, peeled) == pivots(plain, peeled));
+
+    CHECK(lu.identityResidualForTesting(A, basis, n) < 1e-9);
+    std::mt19937 rng(5562U);
+    checkAgainstFresh(lu, A, basis, rng);
+    for (Index u = 0; u < 60; ++u) {
+        const Index entering = 2 * n + u;
+        std::vector<Real> col = denseColumn(A, entering);
+        std::vector<Index> pattern;
+        for (Index i = 0; i < n; ++i) {
+            if (col[static_cast<std::size_t>(i)] != 0.0) {
+                pattern.push_back(i);
+            }
+        }
+        lu.ftranSparse(col, pattern, SparseLU::Spike::Keep);
+        const Index q = largestEntry(col);
+        lu.updateFromFtranColumn(q, col, pattern, SparseLU::Spike::Keep);
+        basis[static_cast<std::size_t>(q)] = entering;
+        if ((u + 1) % 20 == 0) {
+            checkAgainstFresh(lu, A, basis, rng);
+        }
+    }
+    // Factorizing again reuses the pre-pass's storage from the last call.
+    lu.factorize(A, basis);
+    CHECK(lu.identityResidualForTesting(A, basis, n) < 1e-9);
+
+    // With the dense tail on as well, the tail takes what the kernel leaves.
+    lu.setDenseSwitchDensity(1e-9);
+    lu.factorize(A, basis);
+    CHECK(lu.denseTailStepsForTesting() == n - lu.prepassStepsForTesting());
+    CHECK(lu.identityResidualForTesting(A, basis, n) < 1e-9);
+}
+
+TEST_CASE("SparseLU: singleton pre-pass peels an identity and reports a singular basis", "[lu]") {
+    constexpr Index n = 300;
+    const SparseMatrix A = slackHeavyMatrix(n, 0, 3, 5563U);
+    std::vector<Index> basis(n);
+    std::iota(basis.begin(), basis.end(), 0);  // all slacks
+    SparseLU lu;
+    CHECK_FALSE(lu.singletonPrepass());
+    lu.setSingletonPrepass(true);
+    lu.factorize(A, basis);
+    CHECK(lu.prepassStepsForTesting() == n);
+    CHECK(lu.identityResidualForTesting(A, basis, n) < 1e-12);
+
+    // Two copies of one slack: the second has no free row left, so it is
+    // left to the loop, which finds no pivot for it.
+    basis[1] = 0;
+    CHECK_THROWS_AS(lu.factorize(A, basis), std::runtime_error);
+}

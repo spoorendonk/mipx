@@ -272,7 +272,11 @@ steps, Markowitz kernel steps, the dense tail, `finishUStorage`, L's
 adjacency, supernodes) the mean of N more factorizations with
 `SparseLU::setFactorProfiling` on, with their mean total as
 `profiled_seconds`, so the profile's own cost shows. `--dual-pricing`, `--dual-lu-update` and
-`--dual-lu-dense-switch` take `mipx-solve`'s values. With
+`--dual-lu-dense-switch` take `mipx-solve`'s values. `--dual-lu-prepass on`
+turns on the singleton pre-pass (`SparseLU::setSingletonPrepass`) for the
+timed factorizations only, so both settings factorize the same basis; its
+peeled steps count and time as column- and row-singleton steps, its compact
+copy of the basis as the build. With
 `-DMIPX_BENCH_HIGHS=ON`, `mipx-lu-bench-highs` also times HiGHS's
 `HFactor::build` on the same basis and reports its kernel dimension. The
 source's header comment has the columns. A smoke test runs both on a small

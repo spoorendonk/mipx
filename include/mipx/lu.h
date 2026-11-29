@@ -158,6 +158,19 @@ public:
     /// Eliminations the last factorization left to the dense tail.
     [[nodiscard]] Index denseTailStepsForTesting() const { return dense_tail_steps_; }
 
+    /// Peel the basis's column singletons (slacks among them), then its row
+    /// singletons, in a counting pass over a compact copy of the basis before
+    /// the Markowitz structures are built, and build those for the remaining
+    /// kernel only, as HiGHS's buildSimple does (#556). Singleton steps do no
+    /// arithmetic, so the peeled factors' values are the ones the Markowitz
+    /// loop gives; their order, and so the kernel's bucket order and its
+    /// pivot choices, differ. Off by default. Ignored under BTF block-wise
+    /// elimination.
+    void setSingletonPrepass(bool enable) { singleton_prepass_ = enable; }
+    [[nodiscard]] bool singletonPrepass() const { return singleton_prepass_; }
+    /// Eliminations the last factorization's singleton pre-pass took.
+    [[nodiscard]] Index prepassStepsForTesting() const { return prepass_steps_; }
+
     /// Enable/disable mixed-precision mode (FP32 factorization + FP64 iterative refinement).
     void setMixedPrecision(bool enable) { mixed_precision_enabled_ = enable; }
     [[nodiscard]] bool mixedPrecision() const { return mixed_precision_active_; }
@@ -249,7 +262,7 @@ public:
         Int factorizations = 0;
         double setup_seconds = 0.0;          ///< CSC, update data and scratch reset
         double btf_seconds = 0.0;            ///< detectBTF
-        double build_seconds = 0.0;          ///< active submatrix, counts and buckets
+        double build_seconds = 0.0;          ///< active submatrix, counts, buckets, pre-pass copy
         double col_singleton_seconds = 0.0;  ///< steps that took a column singleton
         double row_singleton_seconds = 0.0;  ///< steps that took a row singleton
         double kernel_seconds = 0.0;         ///< steps that took a Markowitz search's pivot
@@ -445,6 +458,8 @@ private:
     bool btf_block_elimination_ = false;
     bool low_fill_pivot_search_ = false;
     Real dense_switch_density_ = 0.0;
+    bool singleton_prepass_ = false;
+    Index prepass_steps_ = 0;
     Index dense_tail_steps_ = 0;
     // Dense panel values: column-major, panel_rows x width.
     std::vector<Real> snode_panel_values_;

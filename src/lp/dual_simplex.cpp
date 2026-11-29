@@ -2255,6 +2255,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     }
     lu_.setFtDropTolerance(lu_ft_drop_tol);
     lu_.setDenseSwitchDensity(options_.lu_dense_switch_density);
+    lu_.setSingletonPrepass(options_.lu_singleton_prepass);
 
     const bool cold_start = !has_basis_;
     if (cold_start) {

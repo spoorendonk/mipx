@@ -15,7 +15,9 @@
 //
 // --dual-pricing defaults to dse (#556 profiles the DSE arm), not
 // mipx-solve's auto; --dual-lu-update and --dual-lu-dense-switch default to
-// mipx-solve's pf and off.
+// mipx-solve's pf and off. --dual-lu-prepass (off) sets
+// SparseLU::setSingletonPrepass on the bench's SparseLU only, not on the
+// solve, so on and off factorize the same basis.
 //
 // mipx-lu-bench-highs (MIPX_BENCH_HIGHS) also factorizes the same basis with
 // HiGHS's HFactor::build, the structural columns as given and each basic
@@ -55,7 +57,8 @@ const std::string kUsage =
 #endif
     " <model> [--name NAME] [--format auto|mps|lp] [--repeats N] [--csv FILE]\n"
     "       [--iterations K (1000)] [--dual-pricing auto|dse|devex (dse)]\n"
-    "       [--dual-lu-update pf|ft (pf)] [--dual-lu-dense-switch D (0, off)]\n";
+    "       [--dual-lu-update pf|ft (pf)] [--dual-lu-dense-switch D (0, off)]\n"
+    "       [--dual-lu-prepass on|off (off)]\n";
 
 struct Options {
     pb::CommonOptions common;
@@ -63,6 +66,7 @@ struct Options {
     PricingStrategy pricing = PricingStrategy::SteepestEdge;
     bool forrest_tomlin = false;
     Real dense_switch = 0.0;
+    bool prepass = false;  // the timed factorizations only, not the solve
 };
 
 Options parse(int argc, char** argv) {
@@ -105,6 +109,13 @@ Options parse(int argc, char** argv) {
             }
         } else if (arg == "--dual-lu-dense-switch") {
             opt.dense_switch = std::atof(value().c_str());
+        } else if (arg == "--dual-lu-prepass") {
+            const std::string mode = value();
+            if (mode == "on" || mode == "off") {
+                opt.prepass = mode == "on";
+            } else {
+                pb::usageError(kUsage, "--dual-lu-prepass takes on or off");
+            }
         } else {
             pb::usageError(kUsage, "unknown argument " + arg);
         }
@@ -210,6 +221,7 @@ int main(int argc, char** argv) {
     SparseLU lu;
     lu.setForrestTomlin(opt.forrest_tomlin);
     lu.setDenseSwitchDensity(opt.dense_switch);
+    lu.setSingletonPrepass(opt.prepass);
     const int repeats = opt.common.repeats;
     std::vector<double> times;
     double profiled_total = 0.0;
