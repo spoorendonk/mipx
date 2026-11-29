@@ -3796,7 +3796,8 @@ TEST_CASE("SparseLU: fast setup's CSC views and empty-eta jumps give the same fa
 namespace {
 
 // The unit steps setLogicalFirst should take: the basis columns of one
-// stored entry, in basis order, each in a row no earlier one took.
+// stored entry, kept by the build's filter (above kZeroTol, 1e-13, in a row
+// of the basis), in basis order, each in a row no earlier one took.
 std::vector<Index> expectedUnitColumns(const SparseMatrix& A, std::span<const Index> basis) {
     std::vector<uint8_t> taken(basis.size(), uint8_t{0});
     std::vector<Index> out;
@@ -3806,7 +3807,7 @@ std::vector<Index> expectedUnitColumns(const SparseMatrix& A, std::span<const In
             continue;
         }
         const auto r = static_cast<std::size_t>(col.indices[0]);
-        if (std::abs(col.values[0]) > 1e-12 && taken[r] == 0) {
+        if (r < basis.size() && std::abs(col.values[0]) > 1e-13 && taken[r] == 0) {
             taken[r] = uint8_t{1};
             out.push_back(static_cast<Index>(p));
         }
@@ -3872,7 +3873,10 @@ TEST_CASE("SparseLU: logical-first pivots the unit columns first and still solve
             CHECK(on.colPermutation()[k] == units[k]);
         }
     } else {
+        // Standing aside, it factorizes as the fast setup does without it.
         CHECK(on.unitStepsForTesting() == 0);
+        CHECK(std::ranges::equal(on.rowPermutation(), off.rowPermutation()));
+        CHECK(std::ranges::equal(on.colPermutation(), off.colPermutation()));
     }
     // The same singletons peeled, the same kernel and the same fill.
     CHECK(on.prepassStepsForTesting() == off.prepassStepsForTesting());
@@ -3982,6 +3986,61 @@ TEST_CASE("SparseLU: logical-first on triangular, identity and singular bases", 
     SparseLU t = make(true, ft);
     CHECK_THROWS_AS(t.factorize(T, slacks), std::runtime_error);
     CHECK(t.unitStepsForTesting() == n - 1);
+
+    // A nonsingular basis with one filtered entry, so the pre-pass copies
+    // the basis instead of viewing the CSC: the structurals' entries in the
+    // unit columns' rows still leave the counts and go to those rows' U.
+    // Structural j - n has 3 + v on row j - n and three entries below 1 in
+    // any rows: diagonally heavy, though not strictly dominant, so the
+    // residual checks below confirm it nonsingular at this seed. The first
+    // one also stores a 1e-15 entry.
+    {
+        const Index k = n / 5;
+        std::vector<Triplet> mixed;
+        for (Index i = 0; i < n; ++i) {
+            mixed.push_back({i, i, 1.0});
+        }
+        for (Index s = 0; s < k; ++s) {
+            std::vector<uint8_t> used(static_cast<std::size_t>(n), uint8_t{0});
+            used[static_cast<std::size_t>(s)] = uint8_t{1};
+            mixed.push_back({s, n + s, 3.0 + val(gen)});
+            for (int e = 0; e < 3; ++e) {
+                const Index r = any_row(gen);
+                if (used[static_cast<std::size_t>(r)] == 0) {
+                    used[static_cast<std::size_t>(r)] = uint8_t{1};
+                    mixed.push_back({r, n + s, 0.9 * val(gen)});
+                }
+            }
+            if (s == 0) {
+                for (Index r = 0; r < n; ++r) {
+                    if (used[static_cast<std::size_t>(r)] == 0) {
+                        mixed.push_back({r, n, 1e-15});
+                        break;
+                    }
+                }
+            }
+        }
+        const SparseMatrix M(n, n + k, mixed);
+        std::vector<Index> mb(static_cast<std::size_t>(n));
+        std::iota(mb.begin(), mb.end(), 0);
+        for (Index s = 0; s < k; ++s) {
+            mb[static_cast<std::size_t>(s)] = n + s;
+        }
+        SparseLU off = make(false, ft);
+        SparseLU on = make(true, ft);
+        off.factorize(M, mb);
+        on.factorize(M, mb);
+        CHECK_FALSE(on.prepassViewsForTesting());
+        CHECK(on.unitStepsForTesting() == static_cast<Index>(expectedUnitColumns(M, mb).size()));
+        CHECK(on.unitStepsForTesting() == n - k);
+        CHECK(on.factorNnz() == off.factorNnz());
+        CHECK(on.kernelDimForTesting() == off.kernelDimForTesting());
+        CHECK(on.identityResidualForTesting(M, mb, n) < 1e-9);
+        std::mt19937 rng_m(5834U);
+        checkAgainstFresh(on, M, mb, rng_m);
+        on.factorize(M, mb);  // again, reusing the storage
+        CHECK(on.identityResidualForTesting(M, mb, n) < 1e-9);
+    }
 
     // Two copies of one slack: the second finds its row taken.
     slacks[1] = 0;

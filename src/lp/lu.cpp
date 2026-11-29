@@ -418,6 +418,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
     };
 
     prepass_views_ = false;
+    unit_steps_ = 0;
     if (deadline.passed()) {
         return false;
     }
@@ -591,7 +592,6 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
     // before the copies are built, and the copies leave them out.
     const bool logical_first = logical_first_ && kernel_local;
     prepass_steps_ = 0;
-    unit_steps_ = 0;
     static thread_local std::vector<Index> tl_pp_col_start;
     static thread_local std::vector<Index> tl_pp_col_row;
     static thread_local std::vector<Real> tl_pp_col_val;

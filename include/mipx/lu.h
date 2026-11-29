@@ -270,9 +270,9 @@ public:
     /// follow as before. The singleton steps come in another order, so the
     /// pivot sequence, the entry order in U and the FT updates' later
     /// choices can differ, while the kernel and the fill stay as they were
-    /// up to a column count's ties among the peeled steps. Takes effect only with the singleton
-    /// pre-pass and the fast setup on, and without a BTF permutation (the
-    /// fast setup's kernel-local space). Off by default.
+    /// up to a column count's ties among the peeled steps. Takes effect only
+    /// with the singleton pre-pass and the fast setup on, and without a BTF
+    /// permutation (the fast setup's kernel-local space). Off by default.
     void setLogicalFirst(bool enable) { logical_first_ = enable; }
     [[nodiscard]] bool logicalFirst() const { return logical_first_; }
     /// Unit-column steps the last factorization took first (setLogicalFirst).
@@ -377,9 +377,11 @@ public:
     /// lost. Profiling changes no factor.
     struct FactorProfile {
         Int factorizations = 0;
-        double setup_seconds = 0.0;          ///< CSC, update data and scratch reset
-        double btf_seconds = 0.0;            ///< detectBTF
-        double build_seconds = 0.0;          ///< active submatrix, counts, buckets, pre-pass copy
+        double setup_seconds = 0.0;  ///< CSC, update data and scratch reset
+        double btf_seconds = 0.0;    ///< detectBTF
+        /// Active submatrix, counts, buckets, pre-pass copy, and
+        /// setLogicalFirst's unit pass, whose steps count as column singletons.
+        double build_seconds = 0.0;
         double col_singleton_seconds = 0.0;  ///< steps that took a column singleton
         double row_singleton_seconds = 0.0;  ///< steps that took a row singleton
         double kernel_seconds = 0.0;         ///< steps that took a Markowitz search's pivot
