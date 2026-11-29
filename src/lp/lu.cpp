@@ -4018,7 +4018,8 @@ void SparseLU::solveUTranspose32(std::span<float> x) const {
 }
 
 void SparseLU::applyFT32(std::span<float> x) const {
-    update_solve_work_ += static_cast<uint64_t>(ft_index_.size()) + ft_dense_nnz_;
+    update_solve_work_ += static_cast<uint64_t>(ft_index_.size()) + ft_dense_nnz_ +
+                          static_cast<uint64_t>(num_updates_);
     for (Index u = 0; u < num_updates_; ++u) {
         Index pos = ft_pivot_pos_[u];
         x[pos] *= ft_pivot_inv_f32_[u];
@@ -4042,7 +4043,8 @@ void SparseLU::applyFT32(std::span<float> x) const {
 }
 
 void SparseLU::applyFTTranspose32(std::span<float> x) const {
-    update_solve_work_ += static_cast<uint64_t>(ft_index_.size()) + ft_dense_nnz_;
+    update_solve_work_ += static_cast<uint64_t>(ft_index_.size()) + ft_dense_nnz_ +
+                          static_cast<uint64_t>(num_updates_);
     for (Index u = num_updates_ - 1; u >= 0; --u) {
         Index pos = ft_pivot_pos_[u];
         float sum = 0.0f;

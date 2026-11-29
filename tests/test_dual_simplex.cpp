@@ -228,6 +228,37 @@ TEST_CASE("DualSimplex: refactorizations are counted by trigger", "[dual_simplex
     CHECK(solver.getRefactorStats().edits == 0);
 }
 
+// Defined with the Forrest-Tomlin tests below.
+static LpProblem buildBoxedRangedLP(Index num_rows, Index num_cols);
+
+TEST_CASE("DualSimplex: the work refactor ratio reaches the LU", "[dual_simplex][refactor]") {
+    // A ratio near 0 fires the work trigger at its update floor, so a solve
+    // of more pivots than that counts update_work refactors, and reaches the
+    // optimum the trigger-off solve does (#556).
+    const auto lp = buildBoxedRangedLP(120, 360);
+    DualSimplexOptions opts;
+    opts.lu_forrest_tomlin = true;
+    opts.lu_update_limit = 400;
+    DualSimplexSolver reference;
+    reference.setVerbose(false);
+    reference.setOptions(opts);
+    reference.load(lp);
+    const auto expected = reference.solve();
+    REQUIRE(expected.status == Status::Optimal);
+    CHECK(reference.getRefactorStats().update_work == 0);
+
+    opts.lu_work_refactor_ratio = 1e-9;
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    solver.setOptions(opts);
+    solver.load(lp);
+    const auto result = solver.solve();
+    REQUIRE(result.status == Status::Optimal);
+    REQUIRE(solver.getDegeneracyStats().dual_pivots > mipx::SparseLU::kMinUpdatesForWorkRefactor);
+    CHECK(solver.getRefactorStats().update_work > 0);
+    CHECK_THAT(result.objective, Catch::Matchers::WithinRel(expected.objective, 1e-9));
+}
+
 TEST_CASE("DualSimplex: warm DSE pricing survives weight overflow", "[dual_simplex][dse]") {
     using Access = mipx::test::DualSimplexPricingAccess;
     LpProblem lp;

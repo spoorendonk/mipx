@@ -2976,6 +2976,68 @@ TEST_CASE("SparseLU: opt-in work trigger fires on the update etas' solve work",
     CHECK(lu.refactorReason() == SparseLU::RefactorReason::None);
 }
 
+TEST_CASE("SparseLU: work trigger fires where the work first reaches its threshold",
+          "[lu][forrest_tomlin]") {
+    // A run with the trigger off records the work after each update; a
+    // ratio set so that the threshold is the work after update 65 must then
+    // fire at update 65, not before, with and without an overhead.
+    const Index n = 300;
+    const Index updates = 80;
+    const Index target = 65;
+    const bool forrest_tomlin = GENERATE(true, false);
+    const uint64_t overhead = GENERATE(uint64_t{0}, uint64_t{5000});
+    CAPTURE(forrest_tomlin, overhead);
+    std::vector<Triplet> trips;
+    for (Index j = 0; j < n; ++j) {
+        trips.push_back({j, j, 1.0});
+        if (j + 1 < n) {
+            trips.push_back({j + 1, j, 0.5});
+        }
+    }
+    for (Index u = 0; u < updates; ++u) {
+        trips.push_back({u, n + u, 2.0});
+        trips.push_back({u + 1, n + u, 0.25});
+    }
+    const SparseMatrix A(n, n + updates, trips);
+    // Runs the updates; returns the update count at which the trigger fired
+    // (-1 if never), and the work after each update in `work`.
+    const auto run = [&](Real ratio, std::vector<uint64_t>& work, uint64_t& refactor_work) {
+        std::vector<Index> basis(n);
+        std::iota(basis.begin(), basis.end(), 0);
+        SparseLU lu;
+        lu.setForrestTomlin(forrest_tomlin);
+        lu.setMaxUpdates(1000);
+        lu.setWorkRefactorRatio(ratio);
+        lu.setRefactorOverheadWork(overhead);
+        lu.factorize(A, basis);
+        refactor_work = lu.lastRefactorWork();
+        work.assign(1, 0);
+        for (Index u = 0; u < updates; ++u) {
+            std::vector<Real> col = denseColumn(A, n + u);
+            lu.ftran(col);
+            std::vector<Real> row(static_cast<std::size_t>(n), 0.0);
+            row[static_cast<std::size_t>(u)] = 1.0;
+            lu.btran(row);
+            lu.updateFromFtranColumn(u, col);
+            work.push_back(lu.updateSolveWork());
+            if (lu.refactorReason() == SparseLU::RefactorReason::UpdateWork) {
+                return lu.numUpdates();
+            }
+        }
+        return Index{-1};
+    };
+    std::vector<uint64_t> work;
+    uint64_t refactor_work = 0;
+    REQUIRE(run(0.0, work, refactor_work) == -1);
+    REQUIRE(work[static_cast<std::size_t>(target)] > work[static_cast<std::size_t>(target - 1)]);
+    // Half a unit below the target's work, so rounding cannot move it past.
+    const Real ratio = (static_cast<Real>(work[static_cast<std::size_t>(target)]) - 0.5) /
+                       static_cast<Real>(refactor_work + overhead);
+    std::vector<uint64_t> work_on;
+    uint64_t refactor_work_on = 0;
+    CHECK(run(ratio, work_on, refactor_work_on) == target);
+}
+
 TEST_CASE("SparseLU: Forrest-Tomlin cost trigger counts U's diagonal in its base",
           "[lu][forrest_tomlin]") {
     // A near-slack basis: the identity with one off-diagonal entry, so the
