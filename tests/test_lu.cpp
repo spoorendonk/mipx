@@ -3520,9 +3520,10 @@ TEST_CASE("SparseLU: fast setup's kernel-local kernel gives the same factors", "
     // the Markowitz kernel in an index space of its own (#579). The
     // renumbering keeps every order, so the pivots and the factors are the
     // same, bit for bit: both sides of the fast pivot search's dimension
-    // (500) and of detectBTF's cap, kernels with fill, the dense tail,
-    // batched bucket moves, FT updates after it.
-    const Index n = GENERATE(Index{300}, Index{700}, Index{1500});
+    // (500; below it, n = 90, under detectBTF's minimum, so no BTF
+    // permutation) and of detectBTF's cap, kernels with fill, the dense
+    // tail, batched bucket moves, FT updates after it.
+    const Index n = GENERATE(Index{90}, Index{300}, Index{700}, Index{1500});
     const int kind = GENERATE(0, 1);  // 0: heavy fill, 1: slack-heavy with a kernel
     const Real dense_switch = GENERATE(0.0, 0.3);
     const bool batched = GENERATE(false, true);
@@ -3551,9 +3552,16 @@ TEST_CASE("SparseLU: fast setup's kernel-local kernel gives the same factors", "
     CAPTURE(fast.prepassStepsForTesting(), fast.kernelDimForTesting(),
             fast.denseTailStepsForTesting());
     CHECK(plain.kernelDimForTesting() == n);
-    if (kind == 0 || n == 1500) {
+    const bool no_btf_perm = kind == 0 || n == 1500 || n < SparseLU::kBtfMinDim;
+    if (no_btf_perm) {
         // No BTF permutation: the kernel is the rows the pre-pass left.
         CHECK(fast.kernelDimForTesting() == n - fast.prepassStepsForTesting());
+    }
+    if (kind == 1 && no_btf_perm) {
+        REQUIRE(fast.prepassStepsForTesting() > 0);  // a real renumbering
+    }
+    if (dense_switch > 0.0) {
+        CHECK(fast.denseTailStepsForTesting() > 0);
     }
     CHECK(fast.prepassStepsForTesting() == plain.prepassStepsForTesting());
     CHECK(fast.denseTailStepsForTesting() == plain.denseTailStepsForTesting());

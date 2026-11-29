@@ -429,6 +429,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         return fast_setup_ ? matrix.colBuilt(c) : matrix.col(c);
     };
     dim_ = static_cast<Index>(basis_cols.size());
+    kernel_dim_ = dim_;
     num_updates_ = 0;
     update_solve_work_ = 0;
     last_refactor_work_ = 0;
@@ -803,7 +804,10 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
     // U entries are emitted as original basis positions, as the pre-pass's
     // are, for finishUStorage's identity remap. dim_ itself stays the full
     // dim wherever its value is a decision: the large-dim pivot rule, the
-    // compaction thresholds, the steps and the remaining count.
+    // steps and the remaining count. The compaction thresholds keep it too,
+    // though compactions come at other times than in the full space (whose
+    // peeled rows and columns take room there): a compaction keeps every
+    // segment's live entries in order, so no pivot depends on its timing.
     const bool kernel_local = fast_setup_ && prepass && num_blocks <= 1;
     Index kdim = dim_;
     if (kernel_local) {
