@@ -857,6 +857,9 @@ private:
     std::vector<Real> primal_;        // size numVars
     std::vector<Real> dual_;          // size num_rows
     std::vector<Real> reduced_cost_;  // size numVars
+    // Bumped by computePrimals, which rewrites every basic value; the solve
+    // loop's row-indexed copy of the basic values is stale once it moves.
+    std::uint64_t primal_epoch_ = 0;
     // Farkas ray in external row space, set when a solve ends Infeasible.
     std::vector<Real> dual_ray_;
     // Primal ray in external column space, set when a solve ends Unbounded.

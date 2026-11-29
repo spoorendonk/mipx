@@ -1024,6 +1024,7 @@ void DualSimplexSolver::computePrimals() {
     for (Index i = 0; i < num_rows_; ++i) {
         primal_[basis_[i]] = rhs[i];
     }
+    ++primal_epoch_;
 }
 
 // ---------------------------------------------------------------------------
@@ -2302,8 +2303,19 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     // shows up as a mismatch at the next iteration.
     const Real* row_bounds_lo_shift = nullptr;
     const Real* row_bounds_up_shift = nullptr;
+    // The basic values by row, row_x[i] == primal_[basis_[i]] while live, so
+    // that CHUZR and the infeasibility update stream them instead of
+    // gathering through basis_ (#564). The pivot column's and the flips'
+    // primal updates write both. computePrimals (which bumps primal_epoch_)
+    // and a factorization (whose repair may change basis_) make the copy
+    // stale; it is rebuilt before its next use. The basis swaps refresh their
+    // row. No other write in the loop touches a basic value.
+    std::vector<Real> row_x(static_cast<std::size_t>(num_rows_));
+    bool row_x_valid = false;
+    std::uint64_t row_x_epoch = 0;
     const auto factorBasis = [&](Int RefactorStats::* trigger) -> bool {
         row_bounds_valid = false;
+        row_x_valid = false;
         try {
             if (refactorize(deadline, trigger)) {
                 return true;
@@ -3677,6 +3689,24 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 row_ub[static_cast<std::size_t>(r)] = upperBoundFast(k);
             }
         };
+        // The row-indexed basic values, rebuilt if stale.
+        auto liveRowX = [&]() -> Real* {
+            if (!row_x_valid || row_x_epoch != primal_epoch_) {
+                for (Index i = 0; i < num_rows_; ++i) {
+                    row_x[static_cast<std::size_t>(i)] = primal_[basis_[i]];
+                }
+                row_x_valid = true;
+                row_x_epoch = primal_epoch_;
+            }
+            return row_x.data();
+        };
+        // After basis_[r] changed and its new basic value is set: refresh
+        // row r's copy, if the copy is live.
+        auto refreshRowX = [&](Index r) {
+            if (row_x_valid && row_x_epoch == primal_epoch_) {
+                row_x[static_cast<std::size_t>(r)] = primal_[basis_[r]];
+            }
+        };
 
         // Rebuild the full infeasible set by scanning all rows, and the
         // row-indexed bounds with it.
@@ -3684,9 +3714,10 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             infeasible_rows.clear();
             std::fill(infeasible_pos.begin(), infeasible_pos.end(), -1);
             rebuildRowBounds();
+            const Real* rx = liveRowX();
             for (Index i = 0; i < num_rows_; ++i) {
-                Index k = basis_[i];
-                Real xk = primal_[k];
+                Real xk = rx[i];
+                assert(xk == primal_[basis_[i]]);
                 Real lb = row_lb[static_cast<std::size_t>(i)];
                 Real ub = row_ub[static_cast<std::size_t>(i)];
                 if (xk < lb - kPrimalTol || xk > ub + kPrimalTol) {
@@ -3702,22 +3733,23 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         // reads through locals, not the closure's references, and takes a
         // data-dependent branch only on a status change: a call per row ran
         // at load latency on fit2p, where the pivot column and the flips
-        // cover most rows (#555). The bounds come from the row-indexed copy,
-        // so only the value is gathered through basis_ (#558).
+        // cover most rows (#555). The bounds (#558) and the values (#564)
+        // come from the row-indexed copies, so nothing is gathered through
+        // basis_.
         auto updateRowsInfeasibility = [&](std::span<const Index> rows) {
             if (!rowBoundsLive()) {
                 rebuildRowBounds();
             }
-            const Index* basis = basis_.data();
-            const Real* x = primal_.data();
+            const Real* x = liveRowX();
             const Real* lo = row_lb.data();
             const Real* up = row_ub.data();
             Index* pos_of = infeasible_pos.data();
             for (const Index i : rows) {
-                const Real xk = x[basis[i]];
+                const Real xk = x[i];
                 const Real lb = lo[i];
                 const Real ub = up[i];
-                assert(lb == lowerBoundFast(basis[i]) && ub == upperBoundFast(basis[i]));
+                assert(xk == primal_[basis_[i]]);
+                assert(lb == lowerBoundFast(basis_[i]) && ub == upperBoundFast(basis_[i]));
                 const Index pos = pos_of[i];
                 const bool was_infeasible = pos >= 0;
                 const bool is_infeasible = (xk < lb - kPrimalTol) | (xk > ub + kPrimalTol);
@@ -3758,13 +3790,16 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         Real max_score = 0.0;
         Int current_pinf_count = 0;
 
-        // The bounds come from the row-indexed copy (#559), the same values
-        // as lowerBoundFast/upperBoundFast of basis_[i].
+        // The bounds (#559) and the values (#564) come from the row-indexed
+        // copies, the same values as lowerBoundFast/upperBoundFast and
+        // primal_ of basis_[i].
         if (!rowBoundsLive()) {
             rebuildRowBounds();
         }
+        const Real* chuzr_x = liveRowX();
         auto scoreRow = [&](Index i) -> Real {
-            const Real xk = primal_[basis_[i]];
+            const Real xk = chuzr_x[i];
+            assert(xk == primal_[basis_[i]]);
             const Real lb = row_lb[static_cast<std::size_t>(i)];
             const Real ub = row_ub[static_cast<std::size_t>(i)];
             assert(lb == lowerBoundFast(basis_[i]) && ub == upperBoundFast(basis_[i]));
@@ -4360,8 +4395,14 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
 
             // Update primals. The column is exactly zero off its FTRAN
             // pattern (ftranSparse's contract), so the pattern is enough.
-            for (Index i : pivot_col_pattern) {
-                primal_[basis_[i]] -= pivot_col[i] * delta_entering;
+            // The row-indexed copy is written beside primal_ (#564).
+            {
+                Real* rx = liveRowX();
+                for (Index i : pivot_col_pattern) {
+                    const Real v = rx[i] - pivot_col[i] * delta_entering;
+                    rx[i] = v;
+                    primal_[basis_[i]] = v;
+                }
             }
             primal_[entering_p] += delta_entering;
 
@@ -4496,6 +4537,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             ++basis_epoch;
             basis_[leaving_row_p] = entering_p;
             refreshRowBounds(leaving_row_p);
+            refreshRowX(leaving_row_p);
             dse_weights_valid_ = false;
             basis_pos_[entering_p] = leaving_row_p;
             repair_rejected_row = -1;
@@ -5256,9 +5298,12 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 flip_mark[static_cast<std::size_t>(i)] = 0;
             }
             lu_.ftranSparse(flip_col, flip_pattern);
+            Real* rx = liveRowX();
             for (Index i : flip_pattern) {
                 const auto ui = static_cast<std::size_t>(i);
-                primal_[basis_[i]] -= flip_col[ui];
+                const Real v = rx[ui] - flip_col[ui];
+                rx[ui] = v;
+                primal_[basis_[i]] = v;
                 flip_col[ui] = 0.0;
             }
             leaving_val = primal_[leaving_var];
@@ -5283,9 +5328,16 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
 
         // Update primal values of basic variables.
         // A zero entry leaves its primal unchanged, so the support suffices.
-        for (Index i : pivot_col_support) {
-            if (i != leaving_row) {
-                primal_[basis_[i]] -= theta_p * pivot_col[i];
+        // The row-indexed copy is written beside primal_ (#564); the leaving
+        // row's is refreshed at the swap.
+        {
+            Real* rx = liveRowX();
+            for (Index i : pivot_col_support) {
+                if (i != leaving_row) {
+                    const Real v = rx[i] - theta_p * pivot_col[i];
+                    rx[i] = v;
+                    primal_[basis_[i]] = v;
+                }
             }
         }
         primal_[leaving_var] = target;  // leaving goes to its bound
@@ -5358,6 +5410,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         ++basis_epoch;
         basis_[leaving_row] = entering_var;
         refreshRowBounds(leaving_row);
+        refreshRowX(leaving_row);
         basis_pos_[entering_var] = leaving_row;
         basis_pos_[leaving_var] = -1;
 
