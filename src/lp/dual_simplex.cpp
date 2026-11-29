@@ -2286,7 +2286,23 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     // The row whose repair pivot was rejected as numerically zero on fresh
     // factors, or -1. Cleared by the next basis change.
     Index repair_rejected_row = -1;
+    // The basic variables' effective bounds by row, each the base bound with
+    // its perturbation shift applied exactly as lowerBoundFast and
+    // upperBoundFast compute it. updateRowsInfeasibility then reads them in
+    // row order instead of gathering four arrays through basis_ (#558).
+    // A factorization (whose repair may change basis_) and a perturbation
+    // change mark them stale. A stale copy is rebuilt before its next use.
+    // The basis swaps update their own row.
+    std::vector<Real> row_lb(static_cast<std::size_t>(num_rows_));
+    std::vector<Real> row_ub(static_cast<std::size_t>(num_rows_));
+    bool row_bounds_valid = false;
+    // The shift arrays the copy was built with. The loop samples them once
+    // per iteration, so a perturbation switched on or off mid-iteration
+    // shows up as a mismatch at the next iteration.
+    const Real* row_bounds_lo_shift = nullptr;
+    const Real* row_bounds_up_shift = nullptr;
     const auto factorBasis = [&](Int RefactorStats::* trigger) -> bool {
+        row_bounds_valid = false;
         try {
             if (refactorize(deadline, trigger)) {
                 return true;
@@ -3159,6 +3175,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         }
         bound_perturb_active_ = false;
         bound_perturb_outward_ = false;
+        row_bounds_valid = false;
         std::fill(lower_bound_perturb_.begin(), lower_bound_perturb_.end(), 0.0);
         std::fill(upper_bound_perturb_.begin(), upper_bound_perturb_.end(), 0.0);
     };
@@ -3256,6 +3273,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             ++bound_perturb_activations_;
         }
         bound_perturb_active_ = true;
+        row_bounds_valid = false;
         nonbasic_off_bounds = true;
         bound_perturb_level_ = level;
         return true;
@@ -3303,6 +3321,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         }
         bound_perturb_active_ = true;
         bound_perturb_outward_ = true;
+        row_bounds_valid = false;
         outward_perturbation_used = true;
         nonbasic_off_bounds = true;
         bound_perturb_level_ = level;
@@ -3635,15 +3654,40 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             return ub;
         };
 
-        // Rebuild the full infeasible set by scanning all rows.
+        auto rebuildRowBounds = [&]() {
+            for (Index i = 0; i < num_rows_; ++i) {
+                const Index k = basis_[i];
+                row_lb[static_cast<std::size_t>(i)] = lowerBoundFast(k);
+                row_ub[static_cast<std::size_t>(i)] = upperBoundFast(k);
+            }
+            row_bounds_valid = true;
+            row_bounds_lo_shift = lower_perturb;
+            row_bounds_up_shift = upper_perturb;
+        };
+        auto rowBoundsLive = [&]() {
+            return row_bounds_valid && row_bounds_lo_shift == lower_perturb &&
+                   row_bounds_up_shift == upper_perturb;
+        };
+        // After basis_[r] changed: refresh row r's copy, if the copy is live.
+        auto refreshRowBounds = [&](Index r) {
+            if (rowBoundsLive()) {
+                const Index k = basis_[r];
+                row_lb[static_cast<std::size_t>(r)] = lowerBoundFast(k);
+                row_ub[static_cast<std::size_t>(r)] = upperBoundFast(k);
+            }
+        };
+
+        // Rebuild the full infeasible set by scanning all rows, and the
+        // row-indexed bounds with it.
         auto rebuildInfeasibleSet = [&]() {
             infeasible_rows.clear();
             std::fill(infeasible_pos.begin(), infeasible_pos.end(), -1);
+            rebuildRowBounds();
             for (Index i = 0; i < num_rows_; ++i) {
                 Index k = basis_[i];
                 Real xk = primal_[k];
-                Real lb = lowerBoundFast(k);
-                Real ub = upperBoundFast(k);
+                Real lb = row_lb[static_cast<std::size_t>(i)];
+                Real ub = row_ub[static_cast<std::size_t>(i)];
                 if (xk < lb - kPrimalTol || xk > ub + kPrimalTol) {
                     infeasible_pos[static_cast<std::size_t>(i)] =
                         static_cast<Index>(infeasible_rows.size());
@@ -3657,26 +3701,22 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         // reads through locals, not the closure's references, and takes a
         // data-dependent branch only on a status change: a call per row ran
         // at load latency on fit2p, where the pivot column and the flips
-        // cover most rows (#555).
+        // cover most rows (#555). The bounds come from the row-indexed copy,
+        // so only the value is gathered through basis_ (#558).
         auto updateRowsInfeasibility = [&](std::span<const Index> rows) {
+            if (!rowBoundsLive()) {
+                rebuildRowBounds();
+            }
             const Index* basis = basis_.data();
             const Real* x = primal_.data();
-            const Real* lo = base_var_lower.data();
-            const Real* up = base_var_upper.data();
-            const Real* lo_shift = lower_perturb;
-            const Real* up_shift = upper_perturb;
+            const Real* lo = row_lb.data();
+            const Real* up = row_ub.data();
             Index* pos_of = infeasible_pos.data();
             for (const Index i : rows) {
-                const auto k = static_cast<std::size_t>(basis[i]);
-                const Real xk = x[k];
-                Real lb = lo[k];
-                if (lo_shift != nullptr) {
-                    lb += lo_shift[k];
-                }
-                Real ub = up[k];
-                if (up_shift != nullptr) {
-                    ub -= up_shift[k];
-                }
+                const Real xk = x[basis[i]];
+                const Real lb = lo[i];
+                const Real ub = up[i];
+                assert(lb == lowerBoundFast(basis[i]) && ub == upperBoundFast(basis[i]));
                 const Index pos = pos_of[i];
                 const bool was_infeasible = pos >= 0;
                 const bool is_infeasible = (xk < lb - kPrimalTol) | (xk > ub + kPrimalTol);
@@ -4449,6 +4489,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             // Swap basis.
             ++basis_epoch;
             basis_[leaving_row_p] = entering_p;
+            refreshRowBounds(leaving_row_p);
             dse_weights_valid_ = false;
             basis_pos_[entering_p] = leaving_row_p;
             repair_rejected_row = -1;
@@ -5310,6 +5351,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         // Leaving goes nonbasic.
         ++basis_epoch;
         basis_[leaving_row] = entering_var;
+        refreshRowBounds(leaving_row);
         basis_pos_[entering_var] = leaving_row;
         basis_pos_[leaving_var] = -1;
 
