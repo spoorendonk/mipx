@@ -2002,6 +2002,72 @@ TEST_CASE("DualSimplex: adaptive Harris stats tracking", "[dual_simplex][harris]
     }
 }
 
+TEST_CASE("DualSimplex: a primal repair row tiny against its column is overshot",
+          "[dual_simplex][harris]") {
+    // min -x0 + x1 s.t. 1e-6 x0 - x1 <= 0, 1e6 x0 <= 1e6, x >= 0; optimum
+    // x0 = 1, x1 = 1e-6. Unscaled, x0 enters in the primal phase with column
+    // (1e-6, 1e6): row 1 blocks at step 1, and row 0, whose entry is 1e-12 of
+    // the column, would be carried past its bound by 1e-6. Pivoting on it
+    // was the repair (#237); that small a pivot left greenbea's basis
+    // unusable, so the row is overshot and the dual phase brings x1 in
+    // (#539).
+    LpProblem lp;
+    lp.name = "tiny_repair";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = 2;
+    lp.obj = {-1.0, 1.0};
+    lp.col_lower = {0.0, 0.0};
+    lp.col_upper = {kInf, kInf};
+    lp.col_type = {VarType::Continuous, VarType::Continuous};
+    lp.num_rows = 2;
+    lp.row_lower = {-kInf, -kInf};
+    lp.row_upper = {0.0, 1e6};
+    lp.matrix = SparseMatrix(2, 2, {1e-6, -1.0, 1e6}, {0, 1, 0}, {0, 2, 3});
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    auto opts = solver.getOptions();
+    opts.enable_scaling = false;
+    solver.setOptions(opts);
+    solver.load(lp);
+    const auto result = solver.solve();
+    REQUIRE(result.status == Status::Optimal);
+    CHECK_THAT(result.objective, WithinAbs(-1.0 + 1e-6, 1e-9));
+    const auto primal = solver.getPrimalValues();
+    CHECK_THAT(primal[0], WithinAbs(1.0, 1e-9));
+    CHECK_THAT(primal[1], WithinAbs(1e-6, 1e-9));
+    CHECK(solver.getAdaptiveHarrisStats().overshot_repairs > 0);
+}
+
+TEST_CASE("DualSimplex: a primal repair row that is its whole row is pivoted on",
+          "[dual_simplex][harris]") {
+    // min -x0 s.t. 1e-6 x0 <= 0, 1e6 x0 <= 1e6, x0 >= 0; optimum x0 = 0.
+    // Unscaled, x0 enters with column (1e-6, 1e6), and row 0's entry is 1e-12
+    // of the column but all of its row. Overshot to x0 = 1, the dual phase
+    // read row 0's only entry as 1e-12 and reported the LP Infeasible (#539).
+    LpProblem lp;
+    lp.name = "whole_row_repair";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = 1;
+    lp.obj = {-1.0};
+    lp.col_lower = {0.0};
+    lp.col_upper = {kInf};
+    lp.col_type = {VarType::Continuous};
+    lp.num_rows = 2;
+    lp.row_lower = {-kInf, -kInf};
+    lp.row_upper = {0.0, 1e6};
+    lp.matrix = SparseMatrix(2, 1, {1e-6, 1e6}, {0, 0}, {0, 1, 2});
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    auto opts = solver.getOptions();
+    opts.enable_scaling = false;
+    solver.setOptions(opts);
+    solver.load(lp);
+    const auto result = solver.solve();
+    REQUIRE(result.status == Status::Optimal);
+    CHECK_THAT(result.objective, WithinAbs(0.0, 1e-6));
+    CHECK_THAT(solver.getPrimalValues()[0], WithinAbs(0.0, 1e-6));
+}
+
 // BFRT numerical-hygiene caps (tiny flip limits) must not break correctness.
 TEST_CASE("DualSimplex: BFRT hygiene caps preserve correctness", "[dual_simplex][harris][bfrt]") {
     std::string path = testDataDir() + "/netlib/adlittle.mps.gz";

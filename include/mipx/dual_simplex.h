@@ -462,6 +462,9 @@ public:
         Int primal_expansion_pivots = 0;   // primal pivots needing tolerance expansion
         Int rejected_pivots = 0;           // candidates rejected for poor relative pivot quality
         Int bfrt_high_flip_refactors = 0;  // refactorizations forced by high BFRT flip counts
+        // Primal pivots that overshoot a repair row rather than pivot on
+        // it, below kRepairRelPivotTol of its column (#539).
+        Int overshot_repairs = 0;
     };
     [[nodiscard]] const AdaptiveHarrisStats& getAdaptiveHarrisStats() const {
         return adaptive_harris_stats_;
@@ -804,6 +807,14 @@ private:
     // Smallest pivot the ratio test admits when no entry reaches kPivotTol
     // but a small one, over its column's range, can still repair the row.
     static constexpr Real kRepairPivotTol = 1e-9;
+    // Smallest |alpha| / ||column|| a primal repair pivot may have while
+    // another row or the entering bound blocks the step within
+    // kRepairMaxStep. Below it the row is overshot instead, if its row of
+    // B^-1 N has a larger entry the dual phase can repair it with:
+    // greenbea under power-of-two scaling and the box pass pivoted on 1e-7
+    // against a column of norm 1.4e5 (7e-13), and the next pivot read a
+    // reduced cost of -8e7 (#539). #237's cycling case pivots at 2e-9.
+    static constexpr Real kRepairRelPivotTol = 1e-11;
     // Relative disagreement between the row- and column-wise pivot element
     // above which updated factors are refreshed before pivoting.
     static constexpr Real kAlphaTroubleTol = 1e-7;

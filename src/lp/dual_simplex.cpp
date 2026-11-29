@@ -3986,13 +3986,51 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             // phase pivots the overshoot back, which cycled on a two-column
             // LP; with nothing else blocking, the ray was reported Unbounded
             // on a bounded LP (#237). Such an entry becomes the pivot, unless
-            // it blocks only past kRepairMaxStep. Its pivot passes the check
-            // below by the same floor, as both read the same pivot column.
+            // it blocks only past kRepairMaxStep, or it is below
+            // kRepairRelPivotTol of its column while something else blocks
+            // within kRepairMaxStep and its row has an entry that can repair
+            // it: a pivot that small leaves a basis whose next prices are
+            // noise, so that row is overshot and the dual phase pivots on the
+            // other entry (#539). A row with no such entry is pivoted on, as
+            // the dual phase would find nothing in it to repair it with and
+            // report the LP Infeasible. Its pivot passes the check below by
+            // the same floor, as both read the same pivot column.
             bool repair_pivot_p = false;
             {
                 const Real limit = std::min(min_step, entering_bound_step);
+                // Whether row i of B^-1 N has an entry other than the
+                // entering column's that is larger than it, at least
+                // kPivotTol, and of a nonbasic that can move the row's basic
+                // variable back towards the bound it overshoots. Uses the
+                // BTRAN and pivot-row buffers, which the basis change below
+                // rebuilds.
+                auto rowCanRepair = [&](Index i, Real f, Real abs_f) {
+                    btran_work.clear();
+                    btran_work.set(i, 1.0);
+                    lu_.btranSparse(btran_work.dense(), btran_work.touchedMut());
+                    buildPivotRowAlphaFromWork();
+                    const Real min_entry = std::max(abs_f, kPivotTol);
+                    for (Index k : pivot_row_alpha.touched()) {
+                        if (k == entering_p || nonbasic_pos_[k] < 0) {
+                            continue;
+                        }
+                        // x_B[i] moves by -alpha_ik per unit of x_k, and by
+                        // -f per unit of the entering step it overshoots on.
+                        const Real a = pivot_row_alpha[k];
+                        if (std::abs(a) < min_entry) {
+                            continue;
+                        }
+                        const BasisStatus st = var_status_[k];
+                        if (st == BasisStatus::Free || (st == BasisStatus::AtLower && a * f < 0) ||
+                            (st == BasisStatus::AtUpper && a * f > 0)) {
+                            return true;
+                        }
+                    }
+                    return false;
+                };
                 Real repair_step = kInf;
                 Index repair_row = -1;
+                Real overshot_step = kInf;
                 // Entries below kRepairPivotTol (> kZeroTol) are skipped, so
                 // pivot_col_nz gives what a scan of all rows gives.
                 for (Index i : pivot_col_nz) {
@@ -4010,11 +4048,21 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                         continue;
                     }
                     const Real step_i = std::max<Real>((primal_[bvar] - bound) / f, 0.0);
-                    if (step_i < repair_step && step_i <= kRepairMaxStep &&
-                        (limit == kInf || abs_f * (limit - step_i) > kPrimalTol)) {
-                        repair_step = step_i;
-                        repair_row = i;
+                    if (step_i > kRepairMaxStep || step_i >= repair_step ||
+                        (limit != kInf && abs_f * (limit - step_i) <= kPrimalTol)) {
+                        continue;
                     }
+                    if (limit <= kRepairMaxStep && abs_f < kRepairRelPivotTol * pivot_col_norm &&
+                        rowCanRepair(i, f, abs_f)) {
+                        overshot_step = std::min(overshot_step, step_i);
+                        continue;
+                    }
+                    repair_step = step_i;
+                    repair_row = i;
+                }
+                // Once per pivot that carries a row past its bound.
+                if (overshot_step < repair_step) {
+                    ++adaptive_harris_stats_.overshot_repairs;
                 }
                 if (repair_row >= 0) {
                     min_step = repair_step;
