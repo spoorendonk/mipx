@@ -2553,6 +2553,30 @@ TEST_CASE("DualSimplex: the HiGHS fallback rule leaves DSE on weight error",
     CHECK(fallbacksUnder(true).weight_error == 0);
 }
 
+TEST_CASE("DualSimplex: the division-free CHUZR compare reaches the same optimum",
+          "[dual_simplex][chuzr]") {
+    const auto lp = buildBoxedRangedLP(40, 120);
+
+    // m > best * w may pick another row on a near-tie than m / w > best, so
+    // the path can differ; the optimum cannot (#562).
+    for (const auto pricing : {PricingStrategy::Devex, PricingStrategy::SteepestEdge}) {
+        auto solveWith = [&](bool division_free) {
+            DualSimplexOptions opts;
+            opts.pricing = pricing;
+            opts.retain_dse_weights = pricing == PricingStrategy::SteepestEdge;
+            opts.chuzr_division_free = division_free;
+            DualSimplexSolver solver;
+            solver.setVerbose(false);
+            solver.setOptions(opts);
+            solver.load(lp);
+            const auto result = solver.solve();
+            REQUIRE(result.status == Status::Optimal);
+            return result.objective;
+        };
+        CHECK_THAT(solveWith(true), Catch::Matchers::WithinRel(solveWith(false), 1e-9));
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Hyper-sparse row-price kernel with adaptive dense fallback (#131)
 // ---------------------------------------------------------------------------

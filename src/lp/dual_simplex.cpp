@@ -3878,16 +3878,38 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         {
             const Real* merit = row_m.data();
             const Real* weight = devex_weights_.data();
-            for (const Index i : infeasible_rows) {
-                const Real m = merit[i];
-                assert(m == freshMerit(i));
-                Real score = m / weight[i];
-                if (score == 0.0 && m > 0.0 && underflow_floor) {
-                    score = std::numeric_limits<Real>::min();
+            if (options_.chuzr_division_free) {
+                // m > best * w, dividing only on a new best (#562), as
+                // HiGHS's chooseNormal. A row whose score underflows to 0 is
+                // taken only under the floor, as in the dividing scan.
+                for (const Index i : infeasible_rows) {
+                    const Real m = merit[i];
+                    assert(m == freshMerit(i));
+                    const Real w = weight[i];
+                    if (m > max_score * w) {
+                        Real score = m / w;
+                        if (score == 0.0) {
+                            if (!underflow_floor) {
+                                continue;
+                            }
+                            score = std::numeric_limits<Real>::min();
+                        }
+                        max_score = score;
+                        leaving_row = i;
+                    }
                 }
-                if (score > max_score) {
-                    max_score = score;
-                    leaving_row = i;
+            } else {
+                for (const Index i : infeasible_rows) {
+                    const Real m = merit[i];
+                    assert(m == freshMerit(i));
+                    Real score = m / weight[i];
+                    if (score == 0.0 && m > 0.0 && underflow_floor) {
+                        score = std::numeric_limits<Real>::min();
+                    }
+                    if (score > max_score) {
+                        max_score = score;
+                        leaving_row = i;
+                    }
                 }
             }
         }

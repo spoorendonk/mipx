@@ -400,6 +400,13 @@ struct DualSimplexOptions {
     // retain_dse_weights and PricingStrategy::SteepestEdge as well.
     bool dse_exact_pivot_weight = false;
 
+    // CHUZR compares a row's merit against the best score times the row's
+    // weight (merit > best * w) and divides only on a new best, as HiGHS's
+    // chooseNormal, instead of dividing every row's merit by its weight. The
+    // two compares round differently, so a near-tie can pick another row.
+    // Off by default; #562 has the A/B.
+    bool chuzr_division_free = false;
+
     // removeRows keeps the basis by first pivoting each deleted row's
     // nonbasic logical into it (#519). Without this, the basis is kept only
     // when every deleted row's basis position goes with that row; after
