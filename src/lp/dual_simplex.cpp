@@ -2288,8 +2288,9 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     Index repair_rejected_row = -1;
     // The basic variables' effective bounds by row, each the base bound with
     // its perturbation shift applied exactly as lowerBoundFast and
-    // upperBoundFast compute it. updateRowsInfeasibility then reads them in
-    // row order instead of gathering four arrays through basis_ (#558).
+    // upperBoundFast compute it. updateRowsInfeasibility and CHUZR's
+    // scoreRow then read them by row instead of gathering four arrays
+    // through basis_ (#558, #559).
     // A factorization (whose repair may change basis_) and a perturbation
     // change mark them stale. A stale copy is rebuilt before its next use.
     // The basis swaps update their own row.
@@ -3757,11 +3758,16 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         Real max_score = 0.0;
         Int current_pinf_count = 0;
 
+        // The bounds come from the row-indexed copy (#559), the same values
+        // as lowerBoundFast/upperBoundFast of basis_[i].
+        if (!rowBoundsLive()) {
+            rebuildRowBounds();
+        }
         auto scoreRow = [&](Index i) -> Real {
-            Index k = basis_[i];
-            Real xk = primal_[k];
-            Real lb = lowerBoundFast(k);
-            Real ub = upperBoundFast(k);
+            const Real xk = primal_[basis_[i]];
+            const Real lb = row_lb[static_cast<std::size_t>(i)];
+            const Real ub = row_ub[static_cast<std::size_t>(i)];
+            assert(lb == lowerBoundFast(basis_[i]) && ub == upperBoundFast(basis_[i]));
 
             Real viol = 0.0;
             if (xk < lb - kPrimalTol) {
