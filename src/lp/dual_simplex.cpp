@@ -45,6 +45,7 @@
 #include "nonbasic_row_matrix.h"
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cmath>
 #include <cstddef>
@@ -4611,15 +4612,13 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         if (bfrt_cands.capacity() < static_cast<std::size_t>(nnb)) {
             bfrt_cands.reserve(static_cast<std::size_t>(nnb));
         }
+        // The candidate's ratio, gap and pivot quality, once isEligible holds.
         // `rejected` is taken by reference so the parallel candidate scan can
         // accumulate into a thread-local counter (avoiding a data race on the
         // shared stats member); serial callers pass the member directly.
-        auto appendCandidate = [&](Index pos, std::vector<BfrtCand>& out, Int& rejected) {
+        auto appendEligibleCandidate = [&](Index pos, std::vector<BfrtCand>& out, Int& rejected) {
             Index k = nonbasic_[pos];
             Real alpha = pivot_row_alpha[k];
-            if (!isEligible(k, alpha)) {
-                return;
-            }
             // Pivot quality: |alpha| / ||column||.
             const Real cnorm = col_norms[static_cast<std::size_t>(k)];
             const Real rp = std::abs(alpha) / cnorm;
@@ -4637,18 +4636,67 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             }
             out.push_back({k, pos, ratio, alpha, gap, rp});
         };
+        // The parallel scan's per-position form (TBB builds only).
+        [[maybe_unused]] auto appendCandidate = [&](Index pos, std::vector<BfrtCand>& out,
+                                                    Int& rejected) {
+            const Index k = nonbasic_[pos];
+            if (isEligible(k, pivot_row_alpha[k])) {
+                appendEligibleCandidate(pos, out, rejected);
+            }
+        };
+
+        // isEligible as data, by status, for the dense walk (#553): on a
+        // dense pivot row its branches mispredicted on most positions. An
+        // AtLower or AtUpper variable is eligible on a strict sign test, a
+        // free one on !(|alpha| < tol) (so a NaN alpha passes, as there), and
+        // a basic or fixed one never. The tables are picked by the same
+        // sigma > 0 test, so the comparisons are isEligible's.
+        constexpr std::size_t kNumStatus = static_cast<std::size_t>(BasisStatus::Free) + 1;
+        std::array<uint8_t, kNumStatus> elig_neg{};   // eligible if alpha < -tol
+        std::array<uint8_t, kNumStatus> elig_pos{};   // eligible if alpha > tol
+        std::array<uint8_t, kNumStatus> elig_free{};  // eligible if !(|alpha| < tol)
+        {
+            const auto lo = static_cast<std::size_t>(BasisStatus::AtLower);
+            const auto up = static_cast<std::size_t>(BasisStatus::AtUpper);
+            (sigma > 0.0 ? elig_neg : elig_pos)[lo] = 1;
+            (sigma > 0.0 ? elig_pos : elig_neg)[up] = 1;
+            elig_free[static_cast<std::size_t>(BasisStatus::Free)] = 1;
+        }
+        static thread_local std::vector<Index> eligible_pos;
+        // The eligible positions of [from, to), in order, without a branch on
+        // eligibility: each position is stored and the count advanced by it.
+        auto filterEligible = [&](Index from, Index to, Index n) {
+            Index* outp = eligible_pos.data() + n;
+            const Index* nb = nonbasic_.data();
+            const BasisStatus* status = var_status_.data();
+            for (Index pos = from; pos < to; ++pos) {
+                const Index k = nb[pos];
+                const Real alpha = pivot_row_alpha[k];
+                const auto st = static_cast<std::size_t>(status[k]);
+                const uint8_t e =
+                    (elig_neg[st] & static_cast<uint8_t>(alpha < -kPivotTol)) |
+                    (elig_pos[st] & static_cast<uint8_t>(alpha > kPivotTol)) |
+                    (elig_free[st] & static_cast<uint8_t>(!(std::abs(alpha) < kPivotTol)));
+                *outp = pos;
+                outp += e;
+            }
+            return static_cast<Index>(outp - eligible_pos.data());
+        };
 
         auto collectCandidatesSerial = [&](Index offset, Index count) {
             if (count <= 0) {
                 return;
             }
             Index first_end = std::min<Index>(nnb, offset + count);
-            for (Index pos = offset; pos < first_end; ++pos) {
-                appendCandidate(pos, bfrt_cands, adaptive_harris_stats_.rejected_pivots);
-            }
             Index wrapped = count - (first_end - offset);
-            for (Index pos = 0; pos < wrapped; ++pos) {
-                appendCandidate(pos, bfrt_cands, adaptive_harris_stats_.rejected_pivots);
+            if (eligible_pos.size() < static_cast<std::size_t>(count)) {
+                eligible_pos.resize(static_cast<std::size_t>(count));
+            }
+            Index n = filterEligible(offset, first_end, 0);
+            n = filterEligible(0, wrapped, n);
+            for (Index i = 0; i < n; ++i) {
+                appendEligibleCandidate(eligible_pos[static_cast<std::size_t>(i)], bfrt_cands,
+                                        adaptive_harris_stats_.rejected_pivots);
             }
         };
 
