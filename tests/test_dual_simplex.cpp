@@ -7,6 +7,7 @@
 #include <array>
 #include <atomic>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <cmath>
 #include <filesystem>
@@ -181,10 +182,10 @@ TEST_CASE("DualSimplex: a primal pivot invalidates retained DSE weights",
 
 TEST_CASE("DualSimplex: refactorizations are counted by trigger", "[dual_simplex][refactor]") {
     const auto total = [](const DualSimplexSolver::RefactorStats& r) {
-        return r.start + r.update_limit + r.update_cost + r.growth + r.pivot_rejected +
-               r.pivot_mismatch + r.empty_ratio_test + r.no_bfrt_group + r.ray_guard +
-               r.singular_recovery + r.degenerate_stall + r.bfrt_high_flip + r.stall_restart +
-               r.cold_restore + r.unscaled_cleanup + r.edits;
+        return r.start + r.update_limit + r.update_cost + r.growth + r.ft_unstable +
+               r.pivot_rejected + r.pivot_mismatch + r.empty_ratio_test + r.no_bfrt_group +
+               r.ray_guard + r.singular_recovery + r.degenerate_stall + r.bfrt_high_flip +
+               r.stall_restart + r.cold_restore + r.unscaled_cleanup + r.edits;
     };
     DualSimplexSolver solver;
     solver.setVerbose(false);
@@ -479,6 +480,21 @@ TEST_CASE("DualSimplex: primal Devex reaches the netlib optima", "[dual_simplex]
     testNetlib("sc50a", -6.4575077059e+01, 1e-6, options);
     testNetlib("blend", -3.0812149846e+01, 1e-6, options);
     testNetlib("adlittle", 2.2549496316e+05, 1e-6, options);
+}
+
+TEST_CASE("DualSimplex: Forrest-Tomlin update reaches the netlib optima",
+          "[dual_simplex][netlib][forrest_tomlin]") {
+    // The LU's Forrest-Tomlin update (#543) over real basis sequences, at
+    // the default update window and at a long one.
+    DualSimplexOptions options;
+    options.lu_forrest_tomlin = true;
+    options.lu_update_limit = GENERATE(0, 400);
+    CAPTURE(options.lu_update_limit);
+    testNetlib("afiro", -4.6475314286e+02, 1e-6, options);
+    testNetlib("sc50a", -6.4575077059e+01, 1e-6, options);
+    testNetlib("blend", -3.0812149846e+01, 1e-6, options);
+    testNetlib("adlittle", 2.2549496316e+05, 1e-6, options);
+    testNetlib("sc205", -5.2202061212e+01, 1e-6, options);
 }
 
 TEST_CASE("DualSimplex: netlib larger known-optimal LPs", "[dual_simplex][netlib][large]") {
@@ -2445,6 +2461,89 @@ static LpProblem buildDenseLP(Index num_rows, Index num_cols) {
     }
     lp.matrix = SparseMatrix(num_rows, num_cols, values, col_indices, row_starts);
     return lp;
+}
+
+TEST_CASE("DualSimplex: the Forrest-Tomlin update reaches the product-form optimum",
+          "[dual_simplex][forrest_tomlin]") {
+    // The solver's side of #543 with no instance files: the spike kept at the
+    // pivot column's FTRAN, the ep kept at the leaving row's BTRAN, and the
+    // updates both pivot paths make (the primal one on a warm re-solve), over
+    // a window long enough to stack them.
+    const Index rows = GENERATE(40, 120);
+    const auto lp = buildBoxedRangedLP(rows, 3 * rows);
+    CAPTURE(rows);
+
+    DualSimplexOptions opts;
+    opts.lu_update_limit = 400;
+    DualSimplexSolver reference;
+    reference.setOptions(opts);
+    reference.load(lp);
+    const auto expected = reference.solve();
+    REQUIRE(expected.status == Status::Optimal);
+
+    opts.lu_forrest_tomlin = true;
+    DualSimplexSolver solver;
+    solver.setOptions(opts);
+    solver.load(lp);
+    const auto result = solver.solve();
+    REQUIRE(result.status == Status::Optimal);
+    // Enough pivots that updates stack on updates, none of them unstable.
+    // A mismatch on the product-form run would be round-off of the LP's own,
+    // not the update's.
+    CHECK(solver.getDegeneracyStats().dual_pivots > 20);
+    CHECK(reference.getRefactorStats().pivot_mismatch == 0);
+    CHECK(solver.getRefactorStats().ft_unstable == 0);
+    CHECK(solver.getRefactorStats().pivot_mismatch == 0);
+    CHECK(std::abs(result.objective - expected.objective) <=
+          1e-7 * (1.0 + std::abs(expected.objective)));
+
+    const auto primals = solver.getPrimalValues();
+    REQUIRE(primals.size() == static_cast<std::size_t>(lp.num_cols));
+    for (Index j = 0; j < lp.num_cols; ++j) {
+        CHECK(primals[j] >= lp.col_lower[j] - 1e-6);
+        CHECK(primals[j] <= lp.col_upper[j] + 1e-6);
+    }
+    for (Index i = 0; i < lp.num_rows; ++i) {
+        Real row_val = 0.0;
+        const auto rv = lp.matrix.row(i);
+        for (Index k = 0; k < rv.size(); ++k) {
+            row_val += rv.values[k] * primals[rv.indices[k]];
+        }
+        CHECK(row_val >= lp.row_lower[i] - 1e-6);
+        CHECK(row_val <= lp.row_upper[i] + 1e-6);
+    }
+
+    // Cheaper copies of some columns leave the optimal basis primal feasible
+    // and dual infeasible, so the warm re-solve takes the primal pivot path.
+    std::vector<Index> starts{0};
+    std::vector<Index> indices;
+    std::vector<Real> values;
+    std::vector<Real> obj;
+    std::vector<Real> lower;
+    std::vector<Real> upper;
+    for (Index j = 0; j < lp.num_cols; j += 3) {
+        const auto cv = lp.matrix.col(j);
+        for (Index p = 0; p < cv.size(); ++p) {
+            indices.push_back(cv.indices[p]);
+            values.push_back(cv.values[p]);
+        }
+        starts.push_back(static_cast<Index>(indices.size()));
+        // No finite upper bound to flip to: the warm start keeps them at
+        // lower, dual infeasible, and the ranged rows keep them bounded.
+        obj.push_back(lp.obj[j] - 3.0);
+        lower.push_back(lp.col_lower[j]);
+        upper.push_back(kInf);
+    }
+    reference.addCols(starts, indices, values, obj, lower, upper);
+    solver.addCols(starts, indices, values, obj, lower, upper);
+    const auto expected_warm = reference.solve();
+    REQUIRE(expected_warm.status == Status::Optimal);
+    const auto warm = solver.solve();
+    REQUIRE(warm.status == Status::Optimal);
+    REQUIRE(solver.getDegeneracyStats().primal_pivots > 0);
+    CHECK(solver.getRefactorStats().ft_unstable == 0);
+    CHECK(std::abs(warm.objective - expected_warm.objective) <=
+          1e-7 * (1.0 + std::abs(expected_warm.objective)));
 }
 
 // Criterion 1: the sparse kernel is actually selected when the BTRAN output

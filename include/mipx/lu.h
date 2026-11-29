@@ -66,24 +66,49 @@ public:
     /// hyper-sparse or dense on their predicted result density; the update
     /// etas go by pattern (an eta stored dense costs the dimension).
     void ftranSparse(std::span<Real> rhs, std::vector<Index>& pattern) const;
+    /// Whether an FTRAN keeps its spike, the partial result after L and the
+    /// row etas, for the Forrest-Tomlin update of the column it solved for
+    /// (see updateFromFtranColumn). Discard under the product form.
+    enum class Spike : uint8_t { Discard, Keep };
+    void ftranSparse(std::span<Real> rhs, std::vector<Index>& pattern, Spike spike) const;
 
     /// Solve B^T*y = rhs in-place by pattern, as ftranSparse: `pattern` lists
     /// basis positions on entry and rows on return. The update etas go by
     /// their row-wise copy, so they cost the entries in the rows the result
-    /// reaches rather than all eta nonzeros.
+    /// reaches rather than all eta nonzeros. Under the Forrest-Tomlin update
+    /// a unit rhs keeps its partial result after U^T, which the update of
+    /// that position reads.
     void btranSparse(std::span<Real> rhs, std::vector<Index>& pattern) const;
 
-    /// Forrest-Tomlin rank-1 update: replace basis column at position `pivot_pos`
-    /// with new column `entering_col` (given in terms of original row indices/values).
+    /// Rank-1 update: replace basis column at position `pivot_pos` with new
+    /// column `entering_col` (given in terms of original row indices/values).
     void update(Index pivot_pos, std::span<const Index> indices, std::span<const Real> values);
-    /// Forrest-Tomlin rank-1 update with pre-transformed column `d = B^{-1} a_q`.
+    /// Rank-1 update with pre-transformed column `d = B^{-1} a_q`.
     /// `transformed_col` is in basis-position order and must have size dimension().
     void updateFromFtranColumn(Index pivot_pos, std::span<const Real> transformed_col);
     /// As above, with `pattern` listing without duplicates every position
     /// where `transformed_col` is nonzero (ftranSparse's output pattern), so
-    /// only those are read.
+    /// only those are read. Spike::Keep says the last ftranSparse with
+    /// Spike::Keep solved for this column, so a Forrest-Tomlin update takes
+    /// its spike from there; otherwise, or if the factors changed since, it
+    /// computes the spike as U times the column (same result up to round-off).
     void updateFromFtranColumn(Index pivot_pos, std::span<const Real> transformed_col,
-                               std::span<const Index> pattern);
+                               std::span<const Index> pattern, Spike spike = Spike::Discard);
+
+    /// Forrest-Tomlin update (#543), opt-in, from the next factorize(): an
+    /// update replaces the column of U at the pivot with the spike, moves the
+    /// pivot last in U's order, and stores one row eta between L and U,
+    /// instead of a product-form column eta of the whole B^-1 a_q. After
+    /// HiGHS's HFactor::updateFT. Mixed precision stays off while it is on
+    /// (its refinement residual is built from the product-form etas), and
+    /// U's rows get at least kFtURowSpare spare slots.
+    static constexpr Index kFtURowSpare = 5;
+    void setForrestTomlin(bool enable) { forrest_tomlin_enabled_ = enable; }
+    [[nodiscard]] bool forrestTomlinEnabled() const { return forrest_tomlin_enabled_; }
+    /// Whether the current factors take Forrest-Tomlin updates.
+    [[nodiscard]] bool forrestTomlin() const { return forrest_tomlin_; }
+    /// Test-only: fail the next Forrest-Tomlin update's stability check.
+    void failNextFtStabilityCheckForTesting() { ft_force_unstable_ = true; }
 
     /// Test-only: how each triangular stage chooses between its hyper-sparse
     /// and dense kernels. Auto decides on predicted density; the forced modes
@@ -93,10 +118,11 @@ public:
     [[nodiscard]] SolveKernel solveKernel() const { return solve_kernel_; }
 
     /// Why a refactorization is needed, the first of the tests that holds
-    /// (#517): the update count reached its limit, an updated U entry passed
-    /// the growth limit, or the Forrest-Tomlin updates cost more than twice
-    /// the base factors (small bases only).
-    enum class RefactorReason : uint8_t { None, UpdateLimit, Growth, UpdateCost };
+    /// (#517): a Forrest-Tomlin update failed its stability check (#543), the
+    /// update count reached its limit, an updated U entry passed the growth
+    /// limit, or the updates cost more than twice the base factors (small
+    /// bases only).
+    enum class RefactorReason : uint8_t { None, UpdateLimit, Growth, UpdateCost, Unstable };
     [[nodiscard]] RefactorReason refactorReason() const;
     /// Check if refactorization is needed.
     [[nodiscard]] bool needsRefactorization() const {
@@ -206,6 +232,23 @@ private:
     /// as a repeat.
     void applyFTTransposeByRow(std::span<Real> x, std::vector<Index>& pattern, uint32_t* mark,
                                uint32_t id) const;
+
+    /// Forrest-Tomlin row etas R_1..R_k, in elimination-step space between
+    /// L and U: forward in order (FTRAN), transposed in reverse (BTRAN).
+    /// `pattern` lists where x may be nonzero, without duplicates, and is
+    /// extended by the positions the etas make nonzero.
+    void applyRowEtas(std::span<Real> x, std::vector<Index>& pattern) const;
+    void applyRowEtasTranspose(std::span<Real> x, std::vector<Index>& pattern) const;
+    /// The Forrest-Tomlin update of updateFromFtranColumn.
+    void updateForrestTomlin(Index pivot_pos, std::span<const Real> d,
+                             std::span<const Index> pattern, Spike spike);
+    /// The spike as U times Q^T d, into spike_idx_/spike_val_.
+    void computeSpikeFromColumn(std::span<const Real> d, std::span<const Index> pattern);
+    /// U^-T e_step, into ep_idx_/ep_val_.
+    void computeRowEp(Index step);
+    /// Append (col, val) to row `row` of U's row-wise copy, moving the row
+    /// to the end of the storage when it has no spare slot.
+    void insertURowEntry(Index row, Index col, Real val);
 
     /// Dense L and L^T solves in elimination order (supernodal when panels exist).
     void solveLDense(std::span<Real> x) const;
@@ -437,6 +480,39 @@ private:
     std::vector<Index> ft_pivot_head_;
     // Per-eta dot products accumulated by applyFTTransposeByRow.
     mutable std::vector<Real> ft_acc_;
+
+    // Forrest-Tomlin state (#543). Row eta r is x[fr_pivot_[r]] -=
+    // sum fr_value_[k] * x[fr_index_[k]] over k in [fr_start_[r],
+    // fr_start_[r+1]), in elimination-step space.
+    bool forrest_tomlin_enabled_ = false;
+    bool forrest_tomlin_ = false;
+    std::vector<Index> fr_start_;
+    std::vector<Index> fr_index_;
+    std::vector<Real> fr_value_;
+    std::vector<Index> fr_pivot_;
+    // A Forrest-Tomlin update failed its stability check since factorize().
+    bool ft_unstable_ = false;
+    bool ft_force_unstable_ = false;
+    // Live off-diagonal entries of U at factorize(), for the update cost.
+    Index u_nnz_base_ = 0;
+    // Counts factorizations and updates: a kept spike or row ep is valid
+    // only for the factors it was computed from.
+    uint64_t factor_gen_ = 0;
+    // The kept spike (step, value) and the kept U^-T e_step, with the
+    // factor_gen_ each was computed at.
+    mutable std::vector<Index> spike_idx_;
+    mutable std::vector<Real> spike_val_;
+    mutable uint64_t spike_gen_ = 0;
+    mutable std::vector<Index> ep_idx_;
+    mutable std::vector<Real> ep_val_;
+    mutable Index ep_step_ = -1;
+    mutable uint64_t ep_gen_ = 0;
+    // Step-space scratch for the update, all zero between uses.
+    std::vector<Real> ft_scratch_;
+    std::vector<Index> ft_pattern_;
+    // Relative disagreement between the new diagonal from the FTRAN pivot
+    // and from the spike and row ep past which the update is unstable.
+    static constexpr Real kFtStabilityTol = 1e-7;
 
     Index num_updates_ = 0;
 

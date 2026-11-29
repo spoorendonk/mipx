@@ -2608,3 +2608,209 @@ TEST_CASE("SparseLU: spare room in U's rows changes no solve result", "[lu][hype
                    WithinAbs(b[static_cast<std::size_t>(i)], 1e-9));
     }
 }
+
+namespace {
+
+// Every solve of `lu` against a fresh factorization of `basis`: the dense
+// and pattern FTRAN and BTRAN of a few sparse right-hand sides.
+void checkAgainstFresh(const SparseLU& lu, const SparseMatrix& A, std::span<const Index> basis,
+                       std::mt19937& rng) {
+    const auto n = static_cast<Index>(basis.size());
+    SparseLU ref;
+    ref.factorize(A, basis);
+    std::uniform_int_distribution<Index> pos_dist(0, n - 1);
+    for (int trial = 0; trial < 4; ++trial) {
+        std::vector<Real> x(static_cast<std::size_t>(n), 0.0);
+        std::vector<Index> pattern;
+        for (int e = 0; e < 1 + 2 * trial; ++e) {
+            const Index i = pos_dist(rng);
+            if (x[static_cast<std::size_t>(i)] == 0.0) {
+                pattern.push_back(i);
+            }
+            x[static_cast<std::size_t>(i)] = 1.0 + e;
+        }
+        for (const bool transpose : {false, true}) {
+            std::vector<Real> want = x;
+            transpose ? ref.btran(want) : ref.ftran(want);
+            std::vector<Real> got = x;
+            transpose ? lu.btran(got) : lu.ftran(got);
+            checkClose(got, want);
+            got = x;
+            std::vector<Index> got_pattern = pattern;
+            transpose ? lu.btranSparse(got, got_pattern) : lu.ftranSparse(got, got_pattern);
+            checkPattern(got, got_pattern);
+            checkClose(got, want);
+        }
+    }
+}
+
+Index largestEntry(std::span<const Real> col) {
+    return static_cast<Index>(
+        std::max_element(col.begin(), col.end(),
+                         [](Real a, Real b) { return std::abs(a) < std::abs(b); }) -
+        col.begin());
+}
+
+}  // namespace
+
+TEST_CASE("SparseLU: Forrest-Tomlin updates match a fresh factorization", "[lu][forrest_tomlin]") {
+    // B^-1 after many updates against a factorization of the updated basis,
+    // for each way an update gets its spike and row ep: kept from the
+    // FTRAN of the column and the BTRAN of the pivot row (the dual simplex),
+    // from update() (spike kept, ep computed), or computed from the FTRAN'd
+    // column alone (updateFromFtranColumn without Spike::Keep).
+    constexpr Index n = 300;
+    constexpr Index extra = 200;
+    constexpr Index num_updates = 150;
+    enum class Source : uint8_t { Kept, Update, Computed };
+    const auto kernel =
+        GENERATE(SparseLU::SolveKernel::Auto, SparseLU::SolveKernel::AlwaysHyperSparse,
+                 SparseLU::SolveKernel::AlwaysDense);
+    const auto source = GENERATE(Source::Kept, Source::Update, Source::Computed);
+    CAPTURE(static_cast<int>(kernel), static_cast<int>(source));
+
+    const SparseMatrix A = randomSparseBasis(n, extra, 777U);
+    std::vector<Index> basis(n);
+    std::iota(basis.begin(), basis.end(), 0);
+    SparseLU lu;
+    lu.setForrestTomlin(true);
+    lu.setMaxUpdates(1000);
+    lu.setSolveKernel(kernel);
+    // Mixed precision is asked for but stays off under Forrest-Tomlin.
+    lu.setMixedPrecision(true);
+    lu.factorize(A, basis);
+    REQUIRE(lu.forrestTomlin());
+    REQUIRE_FALSE(lu.mixedPrecision());
+    // At least kFtURowSpare spare slots per row.
+    SparseLU packed;
+    packed.factorize(A, basis);
+    REQUIRE(lu.uRowCapacityForTesting() ==
+            packed.uRowCapacityForTesting() + static_cast<std::size_t>(SparseLU::kFtURowSpare * n));
+
+    std::mt19937 rng(31U);
+    for (Index u = 0; u < num_updates; ++u) {
+        const Index entering = n + u;
+        std::vector<Real> col = denseColumn(A, entering);
+        std::vector<Index> pattern;
+        for (Index i = 0; i < n; ++i) {
+            if (col[static_cast<std::size_t>(i)] != 0.0) {
+                pattern.push_back(i);
+            }
+        }
+        const std::vector<Real> a = col;
+        const std::vector<Index> a_pattern = pattern;
+        lu.ftranSparse(col, pattern, SparseLU::Spike::Keep);
+        const Index p = largestEntry(col);
+        if (source == Source::Kept) {
+            // The pivot row's BTRAN keeps U^-T e_p; FTRANs and BTRANs of
+            // other right-hand sides between must not disturb what is kept.
+            std::vector<Real> row(static_cast<std::size_t>(n), 0.0);
+            row[static_cast<std::size_t>(p)] = 2.0;
+            std::vector<Index> row_pattern{p};
+            lu.btranSparse(row, row_pattern);
+            std::vector<Real> other(static_cast<std::size_t>(n), 0.0);
+            other[static_cast<std::size_t>((p + 1) % n)] = 1.0;
+            std::vector<Index> other_pattern{(p + 1) % n};
+            lu.ftranSparse(other, other_pattern);
+            lu.updateFromFtranColumn(p, col, pattern, SparseLU::Spike::Keep);
+        } else if (source == Source::Update) {
+            std::vector<Index> idx;
+            std::vector<Real> val;
+            for (Index i : a_pattern) {
+                idx.push_back(i);
+                val.push_back(a[static_cast<std::size_t>(i)]);
+            }
+            lu.update(p, idx, val);
+        } else {
+            lu.updateFromFtranColumn(p, col, pattern);
+        }
+        basis[static_cast<std::size_t>(p)] = entering;
+        REQUIRE(lu.numUpdates() == u + 1);
+        REQUIRE(lu.refactorReason() == SparseLU::RefactorReason::None);
+        if ((u + 1) % 25 == 0) {
+            checkAgainstFresh(lu, A, basis, rng);
+        }
+    }
+}
+
+TEST_CASE("SparseLU: Forrest-Tomlin update stability check forces a refactorization",
+          "[lu][forrest_tomlin]") {
+    constexpr Index n = 300;
+    constexpr Index extra = 20;
+    const SparseMatrix A = randomSparseBasis(n, extra, 515U);
+    std::vector<Index> basis(n);
+    std::iota(basis.begin(), basis.end(), 0);
+    SparseLU lu;
+    lu.setForrestTomlin(true);
+    lu.factorize(A, basis);
+
+    auto updateWith = [&](Index entering) {
+        std::vector<Real> col = denseColumn(A, entering);
+        lu.ftran(col);
+        const Index p = largestEntry(col);
+        lu.updateFromFtranColumn(p, col);
+        basis[static_cast<std::size_t>(p)] = entering;
+    };
+    updateWith(n);
+    REQUIRE(lu.refactorReason() == SparseLU::RefactorReason::None);
+
+    SECTION("a forced failure") {
+        lu.failNextFtStabilityCheckForTesting();
+        updateWith(n + 1);
+        CHECK(lu.refactorReason() == SparseLU::RefactorReason::Unstable);
+        // The update is applied all the same, so the factors stay usable
+        // until the refactorization.
+        std::mt19937 rng(5U);
+        checkAgainstFresh(lu, A, basis, rng);
+        lu.factorize(A, basis);
+        CHECK(lu.refactorReason() == SparseLU::RefactorReason::None);
+    }
+    SECTION("a singular replacement") {
+        // Replacing position p by a copy of another basis column gives
+        // alpha_q = 0 at p.
+        const Index copy_of = basis[0];
+        std::vector<Real> col = denseColumn(A, copy_of);
+        lu.ftran(col);
+        const Index p = 1;
+        REQUIRE(std::abs(col[static_cast<std::size_t>(p)]) < 1e-12);
+        lu.updateFromFtranColumn(p, col);
+        CHECK(lu.refactorReason() == SparseLU::RefactorReason::Unstable);
+    }
+}
+
+TEST_CASE("SparseLU: Forrest-Tomlin cost trigger counts row etas and U growth",
+          "[lu][forrest_tomlin]") {
+    // A small basis whose updates bring in dense columns: U and the row
+    // etas grow past twice the base factors, as the product-form etas would.
+    constexpr Index n = 40;
+    std::vector<Triplet> trips;
+    for (Index j = 0; j < n; ++j) {
+        trips.push_back({j, j, 1.0});
+        if (j + 1 < n) {
+            trips.push_back({j + 1, j, 0.5});
+        }
+    }
+    for (Index j = n; j < 2 * n; ++j) {
+        for (Index i = 0; i < n; ++i) {
+            trips.push_back({i, j, (i == j - n) ? 10.0 : 0.1 * static_cast<Real>((i + j) % 7)});
+        }
+    }
+    const SparseMatrix A(n, 2 * n, trips);
+    std::vector<Index> basis(n);
+    std::iota(basis.begin(), basis.end(), 0);
+    SparseLU lu;
+    lu.setForrestTomlin(true);
+    lu.setMaxUpdates(1000);
+    lu.factorize(A, basis);
+    SparseLU::RefactorReason reason = SparseLU::RefactorReason::None;
+    for (Index u = 0; u < n && reason == SparseLU::RefactorReason::None; ++u) {
+        std::vector<Real> col = denseColumn(A, n + u);
+        lu.ftran(col);
+        lu.updateFromFtranColumn(u, col);
+        basis[static_cast<std::size_t>(u)] = n + u;
+        reason = lu.refactorReason();
+    }
+    CHECK(reason == SparseLU::RefactorReason::UpdateCost);
+    std::mt19937 rng(8U);
+    checkAgainstFresh(lu, A, basis, rng);
+}

@@ -165,6 +165,8 @@ Int DualSimplexSolver::RefactorStats::* refactorTrigger(SparseLU::RefactorReason
             return &Stats::update_cost;
         case Reason::Growth:
             return &Stats::growth;
+        case Reason::Unstable:
+            return &Stats::ft_unstable;
         case Reason::None:
             break;
     }
@@ -2217,6 +2219,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         lu_update_limit = (num_rows_ < 2000) ? 75 : 150;
     }
     lu_.setMaxUpdates(lu_update_limit);
+    lu_.setForrestTomlin(options_.lu_forrest_tomlin);
     Real lu_ft_drop_tol = options_.lu_ft_drop_tolerance;
     if (lu_ft_drop_tol <= 0.0) {
         lu_ft_drop_tol = 1e-12;
@@ -2741,7 +2744,8 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             pivot_col[static_cast<std::size_t>(entering - num_cols_)] = -1.0;
             pivot_col_pattern.push_back(entering - num_cols_);
         }
-        lu_.ftranSparse(pivot_col, pivot_col_pattern);
+        // The update of this column takes its Forrest-Tomlin spike from here.
+        lu_.ftranSparse(pivot_col, pivot_col_pattern, SparseLU::Spike::Keep);
         // Sorting costs k log k; past m / 16 entries (log k ~ 16) a scan of
         // all m rows is the cheaper way to an ascending pattern.
         if (pivot_col_pattern.size() * 16 > static_cast<std::size_t>(num_rows_)) {
@@ -4316,7 +4320,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             lu_.updateFromFtranColumn(
                 leaving_row_p,
                 std::span<const Real>(pivot_col.data(), static_cast<std::size_t>(num_rows_)),
-                pivot_col_pattern);
+                pivot_col_pattern, SparseLU::Spike::Keep);
 
             ++degeneracy_stats_.primal_pivots;
             ++iterations_;
@@ -5393,7 +5397,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         lu_.updateFromFtranColumn(
             leaving_row,
             std::span<const Real>(pivot_col.data(), static_cast<std::size_t>(num_rows_)),
-            pivot_col_pattern);
+            pivot_col_pattern, SparseLU::Spike::Keep);
 
         ++degeneracy_stats_.dual_pivots;
         ++iterations_;

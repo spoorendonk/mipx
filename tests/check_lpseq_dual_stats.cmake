@@ -41,7 +41,7 @@ endif()
 # dual-warm only the first.
 file(STRINGS "${REFACTOR}" rows)
 list(POP_FRONT rows header)
-if(NOT header STREQUAL "seq,arm,iterations,cold_start,start,update_limit,update_cost,growth,pivot_rejected,pivot_mismatch,empty_ratio_test,no_bfrt_group,ray_guard,singular_recovery,degenerate_stall,bfrt_high_flip,stall_restart,cold_restore,unscaled_cleanup,edits")
+if(NOT header STREQUAL "seq,arm,iterations,cold_start,start,update_limit,update_cost,growth,ft_unstable,pivot_rejected,pivot_mismatch,empty_ratio_test,no_bfrt_group,ray_guard,singular_recovery,degenerate_stall,bfrt_high_flip,stall_restart,cold_restore,unscaled_cleanup,edits")
     message(FATAL_ERROR "Unexpected refactor CSV header")
 endif()
 list(LENGTH rows count)

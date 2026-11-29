@@ -156,6 +156,10 @@ struct DualSimplexOptions {
     // Maximum Forrest-Tomlin updates before mandatory reinversion.
     // Non-positive enables auto sizing from basis dimension.
     Int lu_update_limit = 0;
+    // Basis update: a true Forrest-Tomlin update (the spike in U, one row
+    // eta per update; #543) instead of the product form (a column eta of
+    // the whole B^-1 a_q). Off by default; the CLI's --dual-lu-update ft.
+    bool lu_forrest_tomlin = false;
     // Drop tolerance for non-pivot FT update entries (absolute magnitude).
     // Non-positive enables auto sizing from basis dimension.
     Real lu_ft_drop_tolerance = 0.0;
@@ -621,11 +625,13 @@ public:
         Int update_limit = 0;
         Int update_cost = 0;
         // Numerical trouble: an updated U entry passed the growth limit; a
-        // pivot too small on use; row and column pivots that disagree; an
-        // empty ratio test on a dual-infeasible basis; no BFRT group; the
-        // primal ray guard on updated factors; a singular basis replaced by
-        // a crash basis.
+        // Forrest-Tomlin update failed its stability check; a pivot too
+        // small on use; row and column pivots that disagree; an empty ratio
+        // test on a dual-infeasible basis; no BFRT group; the primal ray
+        // guard on updated factors; a singular basis replaced by a crash
+        // basis.
         Int growth = 0;
+        Int ft_unstable = 0;
         Int pivot_rejected = 0;
         Int pivot_mismatch = 0;
         Int empty_ratio_test = 0;
