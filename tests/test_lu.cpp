@@ -2939,3 +2939,33 @@ TEST_CASE("SparseLU: Forrest-Tomlin cost trigger counts U's diagonal in its base
     std::mt19937 rng(9U);
     checkAgainstFresh(lu, A, basis, rng);
 }
+
+TEST_CASE("SparseLU: heavy fill outgrows the packed row segments", "[lu]") {
+    // Twelve off-diagonals per column fill most of the active submatrix, so
+    // rows outgrow their spare room, move to the end of the row storage and
+    // the storage is laid out again (#550). The factors must still solve.
+    constexpr Index n = 300;
+    std::mt19937 rng(550U);
+    std::uniform_int_distribution<Index> row_dist(0, n - 1);
+    std::uniform_real_distribution<Real> val_dist(-1.0, 1.0);
+    std::vector<Triplet> trips;
+    for (Index j = 0; j < n; ++j) {
+        trips.push_back({j, j, 4.0 + val_dist(rng)});
+        for (int e = 0; e < 12; ++e) {
+            const Index r = row_dist(rng);
+            if (r != j) {
+                trips.push_back({r, j, 0.5 * val_dist(rng)});
+            }
+        }
+    }
+    const SparseMatrix A(n, n, trips);
+    std::vector<Index> basis(n);
+    std::iota(basis.begin(), basis.end(), 0);
+
+    SparseLU lu;
+    lu.factorize(A, basis);
+    CHECK(lu.identityResidualForTesting(A, basis, n) < 1e-9);
+    // Factorizing again reuses the row storage from the last call.
+    lu.factorize(A, basis);
+    CHECK(lu.identityResidualForTesting(A, basis, n) < 1e-9);
+}
