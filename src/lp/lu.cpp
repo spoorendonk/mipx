@@ -140,7 +140,7 @@ Index SparseLU::detectBTF(Index dim, const SparseMatrix& matrix, std::span<const
     // bases (which are typically not block-structured), it adds overhead
     // without benefit.
     const auto total_nnz = static_cast<Index>(col_adj_rows.size());
-    if (static_cast<long long>(dim) * static_cast<long long>(total_nnz) > 2000000LL) {
+    if (static_cast<long long>(dim) * static_cast<long long>(total_nnz) > kBtfMaxWork) {
         return 0;
     }
 
@@ -422,6 +422,12 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
     if (!basis_cols.empty() && !matrix.ensureCSC(deadline)) {
         return false;
     }
+    // Basis position p's column. The CSC is built, so the fast setup reads
+    // it without col()'s per-call check (#576).
+    auto basisCol = [&](Index p) {
+        const Index c = basis_cols[static_cast<std::size_t>(p)];
+        return fast_setup_ ? matrix.colBuilt(c) : matrix.col(c);
+    };
     dim_ = static_cast<Index>(basis_cols.size());
     num_updates_ = 0;
     update_solve_work_ = 0;
@@ -473,8 +479,15 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
     std::vector<Index> btf_row_perm;
     std::vector<Index> btf_col_perm;
     std::vector<Index> btf_block_start;
-    Index num_blocks =
-        detectBTF(dim_, matrix, basis_cols, btf_row_perm, btf_col_perm, btf_block_start, deadline);
+    // detectBTF returns 0 whenever dim * dim > kBtfMaxWork: with nnz >= dim
+    // entries dim * nnz trips that cap, and with fewer some column is empty
+    // and the matching is not perfect. The fast setup skips building its
+    // column adjacency to find that out (#576).
+    const bool btf_cannot_apply =
+        fast_setup_ && static_cast<long long>(dim_) * static_cast<long long>(dim_) > kBtfMaxWork;
+    Index num_blocks = btf_cannot_apply ? 0
+                                        : detectBTF(dim_, matrix, basis_cols, btf_row_perm,
+                                                    btf_col_perm, btf_block_start, deadline);
     lap(factor_profile_.btf_seconds);
     if (deadline.passed()) {
         return false;
@@ -584,6 +597,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
     auto& pp_col_val = tl_pp_col_val;
     auto& pp_row_out = tl_pp_row_out;
     auto& pp_col_out = tl_pp_col_out;
+    std::size_t pp_basis_nnz = 0;  // the basis columns' stored entries
     if (prepass) {
         auto& row_start_pp = tl_pp_row_start;
         auto& row_col_pp = tl_pp_row_col;
@@ -598,8 +612,9 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         {
             std::size_t nnz_bound = 0;
             for (Index j = 0; j < dim_; ++j) {
-                nnz_bound += static_cast<std::size_t>(matrix.col(basis_cols[j]).size());
+                nnz_bound += static_cast<std::size_t>(basisCol(j).size());
             }
+            pp_basis_nnz = nnz_bound;
             pp_col_row.resize(nnz_bound);
             pp_col_val.resize(nnz_bound);
         }
@@ -608,7 +623,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
             if (j % 256 == 0 && deadline.passed()) {
                 return false;
             }
-            auto colview = matrix.col(basis_cols[col_order[j]]);
+            auto colview = basisCol(col_order[j]);
             for (Index k = 0; k < colview.size(); ++k) {
                 const Index orig_row = colview.indices[k];
                 const Real val = colview.values[k];
@@ -786,9 +801,10 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
     // values, and counts for Markowitz.
 
     const std::size_t dim_hint = static_cast<std::size_t>(std::max<Index>(0, dim_));
-    std::size_t basis_nnz_hint = 0;
-    for (Index j = 0; j < dim_; ++j) {
-        basis_nnz_hint += static_cast<std::size_t>(matrix.col(basis_cols[j]).size());
+    // The pre-pass has summed it already; the fast setup reuses that sum.
+    std::size_t basis_nnz_hint = fast_setup_ && prepass ? pp_basis_nnz : 0;
+    for (Index j = 0; !(fast_setup_ && prepass) && j < dim_; ++j) {
+        basis_nnz_hint += static_cast<std::size_t>(basisCol(j).size());
     }
     // Estimate fill-in: use a multiplier based on average column density.
     // Denser matrices produce more fill; scale reservation accordingly.
@@ -1021,7 +1037,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         if (j % 256 == 0 && deadline.passed()) {
             return false;
         }
-        auto colview = matrix.col(basis_cols[col_order[j]]);
+        auto colview = basisCol(col_order[j]);
         for (Index k = 0; k < colview.size(); ++k) {
             Index orig_row = colview.indices[k];
             Real val = colview.values[k];
@@ -2143,8 +2159,9 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
 
     // Remap U column indices from internal to elimination order.
     // u_col_ contains internal (BTF-reordered) column indices; convert to
-    // original basis positions first, then to elimination order.
-    for (std::size_t k = 0; k < u_col_.size(); ++k) {
+    // original basis positions first, then to elimination order. The fast
+    // setup does it in finishUStorage's spread instead.
+    for (std::size_t k = 0; !fast_setup_ && k < u_col_.size(); ++k) {
         if (k % 1024 == 0 && deadline.passed()) {
             return false;
         }
@@ -2152,7 +2169,8 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         col = col_perm_inv_[col_to_orig[static_cast<std::size_t>(col)]];
     }
 
-    const bool u_finished = finishUStorage(deadline);
+    const bool u_finished =
+        finishUStorage(deadline, fast_setup_, num_blocks > 1 ? col_to_orig.data() : nullptr);
     lap(factor_profile_.finish_u_seconds);
     if (!u_finished) {
         return false;
@@ -2670,7 +2688,7 @@ void SparseLU::solveLTransposeDense(std::span<Real> work) const {
     }
 }
 
-bool SparseLU::finishUStorage(const Deadline& deadline) {
+bool SparseLU::finishUStorage(const Deadline& deadline, bool remap_cols, const Index* col_to_orig) {
     const auto n = static_cast<std::size_t>(dim_);
     u_nnz_ = u_start_[n];
 
@@ -2680,7 +2698,40 @@ bool SparseLU::finishUStorage(const Deadline& deadline) {
     const Index spare = forrest_tomlin_ ? std::max(u_row_spare_, kFtURowSpare) : u_row_spare_;
     u_end_.resize(n);
     u_space_.assign(n, spare);
-    if (spare > 0) {
+    if (remap_cols) {
+        // The fast setup (#576): the column remap and the column-wise
+        // copy's count ride on the spread, one pass over U, not three.
+        ucol_start_.assign(n + 1, 0);
+        const Index* inv = col_perm_inv_.data();
+        if (spare > 0) {
+            const std::size_t total = static_cast<std::size_t>(u_nnz_) + n * spare;
+            u_col_.resize(total, -1);
+            u_val_.resize(total, 0.0);
+        }
+        Index next_from = u_nnz_;  // packed start of row step+1
+        for (Index step = dim_ - 1; step >= 0; --step) {
+            if (step % 32 == 0 && deadline.passed()) {
+                return false;
+            }
+            const Index from = u_start_[step];
+            const Index count = next_from - from;
+            next_from = from;
+            const Index to = from + step * spare;
+            for (Index k = count - 1; k >= 0; --k) {
+                const Index c = u_col_[from + k];
+                const Index col = inv[col_to_orig != nullptr ? col_to_orig[c] : c];
+                u_col_[to + k] = col;
+                u_val_[to + k] = u_val_[from + k];
+                ++ucol_start_[static_cast<std::size_t>(col + 1)];
+            }
+            for (Index k = to + count; k < to + count + spare; ++k) {
+                u_col_[k] = -1;
+                u_val_[k] = 0.0;
+            }
+            u_start_[step] = to;
+            u_end_[step] = to + count;
+        }
+    } else if (spare > 0) {
         const std::size_t total = static_cast<std::size_t>(u_nnz_) + n * spare;
         u_col_.resize(total, -1);
         u_val_.resize(total, 0.0);
@@ -2712,13 +2763,15 @@ bool SparseLU::finishUStorage(const Deadline& deadline) {
     u_start_.resize(n);
 
     // Column-wise copy, packed.
-    ucol_start_.assign(n + 1, 0);
-    for (Index step = 0; step < dim_; ++step) {
-        if (step % 32 == 0 && deadline.passed()) {
-            return false;
-        }
-        for (Index k = u_start_[step]; k < u_end_[step]; ++k) {
-            ++ucol_start_[static_cast<std::size_t>(u_col_[k] + 1)];
+    if (!remap_cols) {
+        ucol_start_.assign(n + 1, 0);
+        for (Index step = 0; step < dim_; ++step) {
+            if (step % 32 == 0 && deadline.passed()) {
+                return false;
+            }
+            for (Index k = u_start_[step]; k < u_end_[step]; ++k) {
+                ++ucol_start_[static_cast<std::size_t>(u_col_[k] + 1)];
+            }
         }
     }
     for (Index j = 0; j < dim_; ++j) {

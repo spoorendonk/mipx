@@ -177,6 +177,7 @@ void printUsage(FILE* out) {
                  "[--dual-lu-update-limit N] [--dual-lu-update pf|ft] "
                  "[--dual-lu-ft-drop-tol T] [--dual-lu-dense-switch D] "
                  "[--dual-lu-prepass on|off] [--dual-lu-batched-buckets on|off] "
+                 "[--dual-lu-fast-setup on|off] "
                  "[--dual-lu-work-refactor R] "
                  "[--dual-dense-row-price] "
                  "[--dual-row-price-actual-work] [--dual-row-price-nonbasic] "
@@ -363,6 +364,7 @@ int main(int argc, char* argv[]) {
     mipx::Real dual_lu_dense_switch_density = 0.0;
     bool dual_lu_singleton_prepass = false;
     bool dual_lu_batched_bucket_moves = false;
+    bool dual_lu_fast_setup = false;
     mipx::Real dual_lu_work_refactor_ratio = 0.0;
     mipx::Real dual_box_perturbation_scale = std::numeric_limits<mipx::Real>::quiet_NaN();
     // Forces the dense pivot-row assembly (DualSimplexOptions::force_dense_pivot_row),
@@ -909,6 +911,15 @@ int main(int argc, char* argv[]) {
                 return 1;
             }
             dual_lu_batched_bucket_moves = mode == "on";
+        } else if (arg == "--dual-lu-fast-setup" && i + 1 < argc) {
+            const std::string mode = argv[++i];
+            if (mode != "on" && mode != "off") {
+                std::fprintf(stderr,
+                             "Invalid --dual-lu-fast-setup value: %s (expected on or off)\n",
+                             mode.c_str());
+                return 1;
+            }
+            dual_lu_fast_setup = mode == "on";
         } else if (arg == "--dual-lu-work-refactor" && i + 1 < argc) {
             dual_lu_work_refactor_ratio = std::atof(argv[++i]);
         } else if (arg == "--dual-dense-row-price") {
@@ -1845,6 +1856,7 @@ int main(int argc, char* argv[]) {
                 dopts.lu_dense_switch_density = dual_lu_dense_switch_density;
                 dopts.lu_singleton_prepass = dual_lu_singleton_prepass;
                 dopts.lu_batched_bucket_moves = dual_lu_batched_bucket_moves;
+                dopts.lu_fast_setup = dual_lu_fast_setup;
                 dopts.lu_work_refactor_ratio = dual_lu_work_refactor_ratio;
                 dopts.force_dense_pivot_row = dual_dense_row_price;
                 dopts.row_price_actual_work = dual_row_price_actual_work;

@@ -198,6 +198,10 @@ struct DualSimplexOptions {
     // (SparseLU::setBatchedBucketMoves, #570): the same factors, cheaper.
     // Off by default; the CLI's --dual-lu-batched-buckets on.
     bool lu_batched_bucket_moves = false;
+    // Cut the factorization's setup around its kernel, same pivots
+    // (SparseLU::setFastSetup, #576). Off by default; the CLI's
+    // --dual-lu-fast-setup on.
+    bool lu_fast_setup = false;
     // Work-based refactor trigger (SparseLU::setWorkRefactorRatio, #556):
     // refactor once the update etas' solve work since the last
     // factorization reaches this ratio times that factorization's work, its

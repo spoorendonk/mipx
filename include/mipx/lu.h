@@ -28,6 +28,9 @@ public:
     /// the matching + Tarjan SCC scan costs more than a single-block Markowitz
     /// factorization saves.
     static constexpr Index kBtfMinDim = 100;
+    /// detectBTF gives up when dim * (basis nonzeros) exceeds this: the
+    /// augmenting-path matching is O(V*E) worst case.
+    static constexpr long long kBtfMaxWork = 2000000LL;
 
     /// Minimum basis dimension at which supernode detection is attempted.
     static constexpr Index kSupernodeDetectMinDim = 64;
@@ -214,6 +217,14 @@ public:
     /// every pivot choice and the factors, as they were. Off by default.
     void setBatchedBucketMoves(bool enable) { batched_bucket_moves_ = enable; }
     [[nodiscard]] bool batchedBucketMoves() const { return batched_bucket_moves_; }
+    /// Cut the factorization's setup around the Markowitz kernel (#576),
+    /// with the same pivots and the same factors: skip detectBTF where it
+    /// cannot find blocks (dim * dim > 2e6, past its own work cap), read the
+    /// basis columns without SparseMatrix::col's per-call CSC check, and remap
+    /// U's columns to elimination order inside finishUStorage's spread pass,
+    /// counting its column-wise copy there too. Off by default.
+    void setFastSetup(bool enable) { fast_setup_ = enable; }
+    [[nodiscard]] bool fastSetup() const { return fast_setup_; }
 
     /// Enable/disable mixed-precision mode (FP32 factorization + FP64 iterative refinement).
     void setMixedPrecision(bool enable) { mixed_precision_enabled_ = enable; }
@@ -465,8 +476,11 @@ private:
     /// From the packed row-wise U that factorize() builds (u_start_ of size
     /// dim+1, positions in u_col_): lay it out with u_row_spare_ spare slots
     /// per row, build the column-wise copy and the identity pivot order.
-    /// Returns false if the deadline passes.
-    bool finishUStorage(const Deadline& deadline);
+    /// With remap_cols, u_col_ still holds internal columns c, and each
+    /// becomes col_perm_inv_[col_to_orig[c]] (col_to_orig null: the
+    /// identity) as it is spread. Returns false if the deadline passes.
+    bool finishUStorage(const Deadline& deadline, bool remap_cols = false,
+                        const Index* col_to_orig = nullptr);
 
     Index dim_ = 0;
     // Number of BTF diagonal blocks the last factorization was confined to
@@ -514,6 +528,7 @@ private:
     Real dense_switch_density_ = 0.0;
     bool singleton_prepass_ = false;
     bool batched_bucket_moves_ = false;
+    bool fast_setup_ = false;
     Index prepass_steps_ = 0;
     Index dense_tail_steps_ = 0;
     // Dense panel values: column-major, panel_rows x width.

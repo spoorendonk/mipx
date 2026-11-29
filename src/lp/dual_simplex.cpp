@@ -2288,6 +2288,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     lu_.setDenseSwitchDensity(options_.lu_dense_switch_density);
     lu_.setSingletonPrepass(options_.lu_singleton_prepass);
     lu_.setBatchedBucketMoves(options_.lu_batched_bucket_moves);
+    lu_.setFastSetup(options_.lu_fast_setup);
     lu_.setWorkRefactorRatio(options_.lu_work_refactor_ratio);
     // After each factorization the loop recomputes the basic primal values
     // and the duals, each a pass over [A | -I].

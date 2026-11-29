@@ -89,6 +89,16 @@ private:
     friend class SparseLU;
     [[nodiscard]] bool ensureCSC(const Deadline& deadline) const;
     [[nodiscard]] bool buildCSC(const Deadline& deadline) const;
+    /// col(j) once ensureCSC has succeeded: no per-call check (#576).
+    [[nodiscard]] SparseVectorView colBuilt(Index j) const {
+        assert(j >= 0 && j < cols_);
+        const Index start = csc_col_starts_[static_cast<std::size_t>(j)];
+        const Index end = csc_col_starts_[static_cast<std::size_t>(j) + 1];
+        return {std::span<const Index>(csc_row_indices_.data() + start,
+                                       static_cast<std::size_t>(end - start)),
+                std::span<const Real>(csc_values_.data() + start,
+                                      static_cast<std::size_t>(end - start))};
+    }
     void invalidateCSC() const;
 
     Index rows_;

@@ -3463,6 +3463,58 @@ TEST_CASE("SparseLU: singleton pre-pass factors solve and take updates", "[lu]")
     CHECK(lu.identityResidualForTesting(A, basis, n) < 1e-9);
 }
 
+TEST_CASE("SparseLU: fast setup factorizes bit for bit as the plain setup", "[lu]") {
+    // The fast setup (#576) skips detectBTF past its work cap, reads the CSC
+    // directly and fuses U's remap into finishUStorage: same pivots, same
+    // factors, so the solves agree to the bit. n = 600 runs detectBTF, which
+    // finds several blocks, so U's remap goes through the BTF column order;
+    // n = 1500 skips it.
+    const Index n = GENERATE(Index{600}, Index{1500});
+    const bool prepass = GENERATE(false, true);
+    const bool ft = GENERATE(false, true);
+    const bool btf_blocks = GENERATE(false, true);
+    CAPTURE(n, prepass, ft, btf_blocks);
+    const SparseMatrix A = slackHeavyMatrix(n, n / 6, 3, 5764U);
+    const std::vector<Index> basis = slackBasis(n, 0.5, 5765U);
+
+    auto setUp = [&](SparseLU& lu, bool fast_setup) {
+        lu.setForrestTomlin(ft);
+        lu.setSingletonPrepass(prepass);
+        lu.setBtfBlockElimination(btf_blocks);
+        lu.setFastSetup(fast_setup);
+        lu.factorize(A, basis);
+    };
+    SparseLU plain;
+    SparseLU fast;
+    setUp(plain, false);
+    setUp(fast, true);
+    CHECK(fast.fastSetup());
+    CHECK(fast.numBtfBlocks() == plain.numBtfBlocks());
+    if (btf_blocks && n == 600) {
+        REQUIRE(plain.numBtfBlocks() > 1);  // each slack is a block of its own
+    }
+    CHECK(std::ranges::equal(fast.rowPermutation(), plain.rowPermutation()));
+    CHECK(std::ranges::equal(fast.colPermutation(), plain.colPermutation()));
+    std::mt19937 rng(5766U);
+    std::uniform_real_distribution<Real> dist(-1.0, 1.0);
+    for (int t = 0; t < 4; ++t) {
+        std::vector<Real> rhs(static_cast<std::size_t>(n));
+        for (Real& v : rhs) {
+            v = dist(rng);
+        }
+        std::vector<Real> a = rhs;
+        std::vector<Real> b = rhs;
+        plain.ftran(a);
+        fast.ftran(b);
+        CHECK(a == b);
+        a = rhs;
+        b = rhs;
+        plain.btran(a);
+        fast.btran(b);
+        CHECK(a == b);
+    }
+}
+
 TEST_CASE("SparseLU: singleton pre-pass peels an identity and reports a singular basis", "[lu]") {
     constexpr Index n = 300;
     const SparseMatrix A = slackHeavyMatrix(n, 0, 3, 5563U);
