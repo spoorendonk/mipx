@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <iterator>
@@ -398,6 +399,23 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
     // Accept a pivot early if its Markowitz cost is at or below this fraction of dim.
     const Real early_accept_fraction = low_fill_pivot_search_ ? 0.005 : 0.05;
 
+    // Bench-only stage times (setFactorProfiling): lap() adds the time since
+    // the last lap to `bin`.
+    using ProfileClock = std::chrono::steady_clock;
+    const bool profiling = factor_profiling_;
+    ProfileClock::time_point profile_last{};
+    if (profiling) {
+        profile_last = ProfileClock::now();
+        ++factor_profile_.factorizations;
+    }
+    auto lap = [&](double& bin) {
+        if (profiling) {
+            const auto now = ProfileClock::now();
+            bin += std::chrono::duration<double>(now - profile_last).count();
+            profile_last = now;
+        }
+    };
+
     if (deadline.passed()) {
         return false;
     }
@@ -444,6 +462,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
     update_work_.clear();
     // The solves rely on an all-zero scratch (they zero what they read out).
     solve_work_.assign(static_cast<std::size_t>(dim_), 0.0);
+    lap(factor_profile_.setup_seconds);
 
     // --- BTF pre-ordering ---
     // Detect block upper-triangular form to improve pivot selection.
@@ -454,6 +473,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
     std::vector<Index> btf_block_start;
     Index num_blocks =
         detectBTF(dim_, matrix, basis_cols, btf_row_perm, btf_col_perm, btf_block_start, deadline);
+    lap(factor_profile_.btf_seconds);
     if (deadline.passed()) {
         return false;
     }
@@ -1292,7 +1312,15 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         return true;
     };
 
+    lap(factor_profile_.build_seconds);
+    // The profile bin of the previous elimination step, closed at the next
+    // step's start (nullptr when no step is open).
+    double* step_bin = nullptr;
     for (Index step = 0; step < dim_; ++step) {
+        if (step_bin != nullptr) {
+            lap(*step_bin);
+            step_bin = nullptr;
+        }
         if (deadline.passed()) {
             return false;
         }
@@ -1323,8 +1351,13 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
             if (rem <= kDenseTailMaxDim &&
                 static_cast<Real>(alive_count) >=
                     dense_switch_density_ * static_cast<Real>(rem) * static_cast<Real>(rem)) {
-                if (!finishDense(step)) {
+                const bool finished = finishDense(step);
+                lap(factor_profile_.dense_tail_seconds);
+                if (!finished) {
                     return false;
+                }
+                if (profiling) {
+                    factor_profile_.dense_tail_steps += dim_ - step;
                 }
                 break;
             }
@@ -1375,6 +1408,10 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
             best_abs = absval;
             break;
         }
+        if (profiling && best_markowitz == 0) {
+            step_bin = &factor_profile_.col_singleton_seconds;
+            ++factor_profile_.col_singleton_steps;
+        }
 
         // Check singleton rows from count buckets.
         if (best_markowitz > 0) {
@@ -1399,9 +1436,17 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
                     break;
                 }
             }
+            if (profiling && best_markowitz == 0) {
+                step_bin = &factor_profile_.row_singleton_seconds;
+                ++factor_profile_.row_singleton_steps;
+            }
         }
 
         // General search over increasing column-nnz buckets.
+        if (best_markowitz > 0 && profiling) {
+            step_bin = &factor_profile_.kernel_seconds;
+            ++factor_profile_.kernel_steps;
+        }
         if (best_markowitz > 0) {
             const bool use_fast_large_pivot = dim_ >= kFastPivotMinDim && !low_fill_pivot_search_;
             // Dynamic early-accept: accept a pivot whose Markowitz cost is
@@ -1747,6 +1792,9 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
             in_pivot_row[static_cast<std::size_t>(c)] = uint8_t{0};
         }
     }
+    if (step_bin != nullptr) {
+        lap(*step_bin);
+    }
 
     // Remap U column indices from internal to elimination order.
     // u_col_ contains internal (BTF-reordered) column indices; convert to
@@ -1759,7 +1807,9 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         col = col_perm_inv_[col_to_orig[static_cast<std::size_t>(col)]];
     }
 
-    if (!finishUStorage(deadline)) {
+    const bool u_finished = finishUStorage(deadline);
+    lap(factor_profile_.finish_u_seconds);
+    if (!u_finished) {
         return false;
     }
 
@@ -1792,6 +1842,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
             eta_rev_src_[static_cast<std::size_t>(pos)] = step;
         }
     }
+    lap(factor_profile_.eta_adjacency_seconds);
 
     // --- Supernodal detection ---
     // Identify groups of consecutive elimination steps whose eta patterns
@@ -1920,6 +1971,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
             std::swap(prev_targets, curr_targets);
         }
     }
+    lap(factor_profile_.supernodal_seconds);
 
     // Reset EMA density predictions (fresh factorization).
     for (int s = 0; s < kNumSolveStages; ++s) {
@@ -1943,6 +1995,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
     }
     ir_step_ema_count_ = 0;
     ir_solves_count_ = 0;
+    lap(factor_profile_.rest_seconds);
     return !deadline.passed();
 }
 

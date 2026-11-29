@@ -120,6 +120,18 @@ if(TARGET mipx-presolve-check-highs)
     add_dependencies(mipx-tests mipx-presolve-check-highs)
 endif()
 
+# The factorization bench (#556) on a small column-generation master: it runs
+# and writes its row. A smoke test; its times gate nothing.
+foreach(_lu_bench mipx-lu-bench mipx-lu-bench-highs)
+    if(TARGET ${_lu_bench})
+        add_test(NAME "LU bench (${_lu_bench}): grid2_master_0001"
+            COMMAND ${_lu_bench} "${PROJECT_SOURCE_DIR}/tests/data/grid2_master_0001.mps"
+                --iterations 20 --repeats 2)
+        set_tests_properties("LU bench (${_lu_bench}): grid2_master_0001" PROPERTIES
+            PASS_REGULAR_EXPRESSION "\ngrid2_master_0001,mipx,(iter_limit|optimal),")
+    endif()
+endforeach()
+
 # LP sequence replay (#267): column-generation masters from the public
 # CommaLab grid1 replayed on every LP solver. Each solve must reach the
 # recorded objective. The tests take seconds.

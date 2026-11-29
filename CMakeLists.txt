@@ -199,6 +199,11 @@ if(MIPX_BUILD_CLI)
     target_link_libraries(mipx-presolve-bench PRIVATE mipx)
     mipx_set_compiler_flags(mipx-presolve-bench)
 
+    # The basis factorization alone, per stage, on a fixed basis (#556).
+    add_executable(mipx-lu-bench tests/perf/lu_bench.cpp)
+    target_link_libraries(mipx-lu-bench PRIVATE mipx)
+    mipx_set_compiler_flags(mipx-lu-bench)
+
     # Cost and bound edits on a kept barrier and PDLP solver, timed against
     # the solve (#442).
     add_executable(mipx-lp-edit-bench EXCLUDE_FROM_ALL tests/perf/lp_edit_bench.cpp)
@@ -263,6 +268,14 @@ if(MIPX_BENCH_HIGHS)
         target_compile_definitions(mipx-presolve-check-highs PRIVATE MIPX_PRESOLVE_BENCH_USE_HIGHS)
         target_link_libraries(mipx-presolve-check-highs PRIVATE mipx highs::highs)
         mipx_set_compiler_flags(mipx-presolve-check-highs)
+    endif()
+
+    if(TARGET mipx-lu-bench)
+        # The same bench, with HiGHS's HFactor::build on the same basis (#556).
+        add_executable(mipx-lu-bench-highs tests/perf/lu_bench.cpp)
+        target_compile_definitions(mipx-lu-bench-highs PRIVATE MIPX_LU_BENCH_USE_HIGHS)
+        target_link_libraries(mipx-lu-bench-highs PRIVATE mipx highs::highs)
+        mipx_set_compiler_flags(mipx-lu-bench-highs)
     endif()
 endif()
 

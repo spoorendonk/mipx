@@ -262,6 +262,21 @@ thread with the same mipx postsolve and checks. Supply an LP reference in
 `--solu FILE` to skip the original solve when the reduced solve finds an
 optimum.
 
+## Basis Factorization Bench (#556)
+
+`mipx-lu-bench MODEL --iterations K --repeats N` runs the dual simplex K
+pivots from its cold start, then factorizes the basis it stopped at N times
+on a fresh `SparseLU`, and writes one CSV row: the fastest and median time,
+and per stage (BTF, the active-submatrix build, column- and row-singleton
+steps, Markowitz kernel steps, the dense tail, `finishUStorage`, L's
+adjacency, supernodes) the mean of N more factorizations with
+`SparseLU::setFactorProfiling` on. `--dual-pricing`, `--dual-lu-update` and
+`--dual-lu-dense-switch` take `mipx-solve`'s values. With
+`-DMIPX_BENCH_HIGHS=ON`, `mipx-lu-bench-highs` also times HiGHS's
+`HFactor::build` on the same basis and reports its kernel dimension. The
+source's header comment has the columns. A smoke test runs both on a small
+master; the times gate nothing.
+
 ## Presolve Matrix (Smoke + Internal)
 
 Run presolve correctness/performance comparisons against HiGHS across a matrix

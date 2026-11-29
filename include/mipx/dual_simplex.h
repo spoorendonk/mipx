@@ -680,6 +680,13 @@ public:
     };
     [[nodiscard]] const RefactorStats& getRefactorStats() const { return refactor_stats_; }
 
+    /// Bench-only (#556): the matrix the basis is factorized from, [A | -I]
+    /// of the model as the solver holds it (scaled while it is), and the
+    /// basis's columns of it, as the last solve() left them. Column
+    /// numCols() + i is row i's logical.
+    [[nodiscard]] const SparseMatrix& basisMatrixForBench() const { return augmented_; }
+    [[nodiscard]] std::span<const Index> basisColumnsForBench() const { return basis_; }
+
     /// Test-only (#544): before each refactorization inside the pivot loop
     /// of factors that carry updates, check B^-1 B e_k = e_k at about
     /// `samples` basis positions through the updated factors

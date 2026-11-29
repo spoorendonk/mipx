@@ -3119,6 +3119,73 @@ TEST_CASE("SparseLU: dense tail factors solve and take Forrest-Tomlin updates", 
     CHECK(lu.identityResidualForTesting(A, basis, n) < 1e-9);
 }
 
+TEST_CASE("SparseLU: factor profiling changes no factor and counts every step", "[lu]") {
+    // The bench-only profile (#556) puts each elimination step in one bin and
+    // leaves the pivot sequence and the solves as an unprofiled build's.
+    constexpr Index n = 300;
+    const Real density = GENERATE(0.0, 0.3);
+    CAPTURE(density);
+    const SparseMatrix A = heavyFillBasis(n, 100, 12, 556U);
+    std::vector<Index> basis(n);
+    std::iota(basis.begin(), basis.end(), 0);
+
+    SparseLU plain;
+    plain.setDenseSwitchDensity(density);
+    plain.factorize(A, basis);
+    SparseLU profiled;
+    profiled.setDenseSwitchDensity(density);
+    profiled.setFactorProfiling(true);
+    profiled.factorize(A, basis);
+    profiled.factorize(A, basis);
+
+    CHECK(std::ranges::equal(plain.rowPermutation(), profiled.rowPermutation()));
+    CHECK(std::ranges::equal(plain.colPermutation(), profiled.colPermutation()));
+    std::vector<Real> x(static_cast<std::size_t>(n));
+    for (Index i = 0; i < n; ++i) {
+        x[static_cast<std::size_t>(i)] = 1.0 + 0.01 * static_cast<Real>(i);
+    }
+    std::vector<Real> y = x;
+    plain.ftran(x);
+    profiled.ftran(y);
+    CHECK(x == y);
+
+    const SparseLU::FactorProfile& p = profiled.factorProfile();
+    CHECK(p.factorizations == 2);
+    CHECK(p.col_singleton_steps + p.row_singleton_steps + p.kernel_steps + p.dense_tail_steps ==
+          2 * n);
+    CHECK(p.kernel_steps > 0);
+    CHECK((p.dense_tail_steps > 0) == (density > 0.0));
+    for (const double s :
+         {p.setup_seconds, p.btf_seconds, p.build_seconds, p.col_singleton_seconds,
+          p.row_singleton_seconds, p.kernel_seconds, p.dense_tail_seconds, p.finish_u_seconds,
+          p.eta_adjacency_seconds, p.supernodal_seconds, p.rest_seconds}) {
+        CHECK(s >= 0.0);
+    }
+    CHECK(p.kernel_seconds > 0.0);
+
+    // An identity basis is all column singletons; turning profiling on
+    // again starts the profile from zero. (Without the dense tail, which takes
+    // the last few steps of any basis.)
+    profiled.setDenseSwitchDensity(0.0);
+    profiled.setFactorProfiling(true);
+    const SparseMatrix eye = [&] {
+        std::vector<Triplet> t;
+        for (Index i = 0; i < n; ++i) {
+            t.push_back({i, i, 2.0});
+        }
+        return SparseMatrix(n, n, std::move(t));
+    }();
+    profiled.factorize(eye, basis);
+    CHECK(profiled.factorProfile().factorizations == 1);
+    CHECK(profiled.factorProfile().col_singleton_steps == n);
+    CHECK(profiled.factorProfile().kernel_steps == 0);
+
+    // Off, factorizations leave it alone.
+    profiled.setFactorProfiling(false);
+    profiled.factorize(A, basis);
+    CHECK(profiled.factorProfile().factorizations == 0);
+}
+
 TEST_CASE("SparseLU: dense tail is off by default and reports a singular basis", "[lu]") {
     constexpr Index n = 300;
     const SparseMatrix A = heavyFillBasis(n, 1, 12, 5511U);

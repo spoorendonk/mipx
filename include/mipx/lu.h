@@ -235,6 +235,37 @@ public:
     [[nodiscard]] const WorkUnits& workUnits() const { return work_; }
     void resetWorkUnits() { work_.reset(); }
 
+    /// Bench-only (#556): where factorize() spends its wall-clock time, summed
+    /// over the factorizations since setFactorProfiling(true). Each
+    /// elimination step goes to the bin of the pivot it took. A factorization
+    /// that the deadline stops adds the times up to its stop. Profiling reads
+    /// the clock once per elimination step, so the stages sum to a little more
+    /// than an unprofiled factorization takes; it changes no factor.
+    struct FactorProfile {
+        Int factorizations = 0;
+        double setup_seconds = 0.0;          ///< CSC, update data and scratch reset
+        double btf_seconds = 0.0;            ///< detectBTF
+        double build_seconds = 0.0;          ///< active submatrix, counts and buckets
+        double col_singleton_seconds = 0.0;  ///< steps that took a column singleton
+        double row_singleton_seconds = 0.0;  ///< steps that took a row singleton
+        double kernel_seconds = 0.0;         ///< steps that took a Markowitz search's pivot
+        double dense_tail_seconds = 0.0;     ///< the dense tail (setDenseSwitchDensity)
+        double finish_u_seconds = 0.0;       ///< U's column remap and finishUStorage
+        double eta_adjacency_seconds = 0.0;  ///< L's elimination-order adjacency
+        double supernodal_seconds = 0.0;     ///< supernode detection and panels
+        double rest_seconds = 0.0;           ///< work count and FP32 copies
+        Int col_singleton_steps = 0;
+        Int row_singleton_steps = 0;
+        Int kernel_steps = 0;
+        Int dense_tail_steps = 0;
+    };
+    /// Turn the profile on or off; either way it starts again from zero.
+    void setFactorProfiling(bool enable) {
+        factor_profiling_ = enable;
+        factor_profile_ = {};
+    }
+    [[nodiscard]] const FactorProfile& factorProfile() const { return factor_profile_; }
+
 private:
     /// Solve stages whose result density is predicted (index into ema_density_).
     enum SolveStage : uint8_t {
@@ -643,6 +674,10 @@ private:
 
     // Deterministic work counter.
     mutable WorkUnits work_;
+
+    // Bench-only stage times (setFactorProfiling).
+    bool factor_profiling_ = false;
+    FactorProfile factor_profile_{};
 };
 
 }  // namespace mipx
