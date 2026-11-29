@@ -108,7 +108,8 @@ void printUsage(FILE* out) {
                  "[--dual-primal-devex|--dual-no-primal-devex] "
                  "[--dual-box-phase1] [--dual-box-perturbation-scale S] "
                  "[--dual-scaling auto|equilibration|geomean|ruiz|pow2] "
-                 "[--dual-bfrt|--dual-no-bfrt] "
+                 "[--dual-bfrt|--dual-no-bfrt] [--dual-no-adaptive-bfrt] "
+                 "[--dual-sparse-flip-update] "
                  "[--dual-lu-update-limit N] "
                  "[--dual-lu-ft-drop-tol T] [--dual-dense-row-price] "
                  "[--dual-row-price-actual-work] "
@@ -281,6 +282,8 @@ int main(int argc, char* argv[]) {
     bool dual_box_phase1 = false;
     std::optional<mipx::ScalingStrategy> dual_scaling;  // unset: the solver's default
     int dual_bfrt_override = -1;
+    bool dual_no_adaptive_bfrt = false;
+    bool dual_sparse_flip_update = false;
     mipx::Int dual_lu_update_limit = std::numeric_limits<mipx::Int>::min();
     mipx::Real dual_lu_ft_drop_tolerance = std::numeric_limits<mipx::Real>::quiet_NaN();
     mipx::Real dual_box_perturbation_scale = std::numeric_limits<mipx::Real>::quiet_NaN();
@@ -753,6 +756,10 @@ int main(int argc, char* argv[]) {
             dual_bfrt_override = 1;
         } else if (arg == "--dual-no-bfrt") {
             dual_bfrt_override = 0;
+        } else if (arg == "--dual-no-adaptive-bfrt") {
+            dual_no_adaptive_bfrt = true;
+        } else if (arg == "--dual-sparse-flip-update") {
+            dual_sparse_flip_update = true;
         } else if (arg == "--dual-lu-update-limit" && i + 1 < argc) {
             dual_lu_update_limit = static_cast<mipx::Int>(std::atoll(argv[++i]));
         } else if (arg == "--dual-lu-ft-drop-tol" && i + 1 < argc) {
@@ -1642,6 +1649,10 @@ int main(int argc, char* argv[]) {
                         dopts.enable_auto_bfrt_wide = false;
                     }
                 }
+                if (dual_no_adaptive_bfrt) {
+                    dopts.enable_adaptive_bfrt = false;
+                }
+                dopts.bfrt_sparse_flip_update = dual_sparse_flip_update;
                 if (dual_lu_update_limit != std::numeric_limits<mipx::Int>::min()) {
                     dopts.lu_update_limit = dual_lu_update_limit;
                 }

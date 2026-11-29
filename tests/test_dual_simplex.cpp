@@ -2145,6 +2145,94 @@ TEST_CASE("DualSimplex: BFRT hygiene caps preserve correctness", "[dual_simplex]
     CHECK(std::abs(result.objective - expected) / std::abs(expected) < 1e-6);
 }
 
+// Boxed columns and ranged rows around a point inside the box, so the LP is
+// feasible and both structurals and logicals have two finite bounds to flip
+// between. Coefficients and costs come from a fixed LCG, so the instance is
+// the same on every run.
+static LpProblem buildBoxedRangedLP(Index num_rows, Index num_cols) {
+    LpProblem lp;
+    lp.name = "boxed_ranged";
+    lp.sense = Sense::Minimize;
+    lp.num_rows = num_rows;
+    lp.num_cols = num_cols;
+    std::uint64_t state = 12345;
+    const auto next = [&state]() {
+        state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+        return static_cast<Real>((state >> 33) % 1000) / 1000.0;  // [0, 1)
+    };
+    std::vector<Real> x0(static_cast<std::size_t>(num_cols));
+    for (Index j = 0; j < num_cols; ++j) {
+        const Real upper = (j % 3 == 0) ? 4.0 : 1.0;
+        lp.obj.push_back(4.0 * next() - 2.0);
+        lp.col_lower.push_back(0.0);
+        lp.col_upper.push_back(upper);
+        lp.col_type.push_back(VarType::Continuous);
+        x0[static_cast<std::size_t>(j)] = upper * next();
+    }
+    std::vector<Real> values;
+    std::vector<Index> col_indices;
+    std::vector<Index> row_starts = {0};
+    for (Index i = 0; i < num_rows; ++i) {
+        Real activity = 0.0;
+        for (Index j = 0; j < num_cols; ++j) {
+            if (next() < 0.3) {
+                const Real a = 6.0 * next() - 3.0;
+                values.push_back(a);
+                col_indices.push_back(j);
+                activity += a * x0[static_cast<std::size_t>(j)];
+            }
+        }
+        row_starts.push_back(static_cast<Index>(col_indices.size()));
+        lp.row_lower.push_back(activity - 0.5 * next());
+        lp.row_upper.push_back(activity + 0.5 * next());
+    }
+    lp.matrix = SparseMatrix(num_rows, num_cols, values, col_indices, row_starts);
+    return lp;
+}
+
+TEST_CASE("DualSimplex: the sparse flip update reaches the recomputed optimum",
+          "[dual_simplex][bfrt]") {
+    const auto lp = buildBoxedRangedLP(40, 120);
+
+    DualSimplexOptions opts;
+    opts.enable_bfrt = true;
+    opts.enable_adaptive_bfrt = false;  // flip on every ratio test that can
+    opts.enable_auto_bfrt_wide = false;
+
+    DualSimplexSolver reference;
+    reference.setOptions(opts);
+    reference.load(lp);
+    const auto expected = reference.solve();
+    REQUIRE(expected.status == Status::Optimal);
+
+    opts.bfrt_sparse_flip_update = true;
+    DualSimplexSolver solver;
+    solver.setOptions(opts);
+    solver.load(lp);
+    const auto result = solver.solve();
+    REQUIRE(result.status == Status::Optimal);
+    // Without flips the update has nothing to do and the test proves nothing.
+    REQUIRE(solver.getAdaptiveHarrisStats().bfrt_flip_iterations > 0);
+    CHECK(std::abs(result.objective - expected.objective) <=
+          1e-7 * (1.0 + std::abs(expected.objective)));
+
+    const auto primals = solver.getPrimalValues();
+    REQUIRE(primals.size() == static_cast<std::size_t>(lp.num_cols));
+    for (Index j = 0; j < lp.num_cols; ++j) {
+        CHECK(primals[j] >= lp.col_lower[j] - 1e-6);
+        CHECK(primals[j] <= lp.col_upper[j] + 1e-6);
+    }
+    for (Index i = 0; i < lp.num_rows; ++i) {
+        Real row_val = 0.0;
+        const auto rv = lp.matrix.row(i);
+        for (Index k = 0; k < rv.size(); ++k) {
+            row_val += rv.values[k] * primals[rv.indices[k]];
+        }
+        CHECK(row_val >= lp.row_lower[i] - 1e-6);
+        CHECK(row_val <= lp.row_upper[i] + 1e-6);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Hyper-sparse row-price kernel with adaptive dense fallback (#131)
 // ---------------------------------------------------------------------------

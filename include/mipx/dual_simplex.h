@@ -103,6 +103,11 @@ struct DualSimplexOptions {
     bool enable_auto_bfrt_wide = true;
     Int auto_bfrt_min_cols = 5000;
     Real auto_bfrt_min_col_row_ratio = 4.0;
+    // After a bound-flipping iteration, update the basic primals by one
+    // hyper-sparse FTRAN of the flipped columns' combined move, as HiGHS's
+    // updateFlip, instead of recomputing them all and rebuilding the
+    // infeasible set. Off by default; #537 has the A/B.
+    bool bfrt_sparse_flip_update = false;
     Int partial_pricing_chunk_min = 512;
     Int partial_pricing_full_scan_freq = 25;
 
@@ -470,6 +475,8 @@ public:
         // Primal pivots that step past a repair row declined below
         // kRepairRelPivotTol of its column, rather than pivot on it (#539).
         Int overshot_repairs = 0;
+        // Accepted dual pivots whose ratio test flipped bounds (#537).
+        Int bfrt_flip_iterations = 0;
     };
     [[nodiscard]] const AdaptiveHarrisStats& getAdaptiveHarrisStats() const {
         return adaptive_harris_stats_;

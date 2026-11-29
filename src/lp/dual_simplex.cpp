@@ -2758,6 +2758,8 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     // dual feasible only with the dual step that follows it, so a pivot
     // abandoned after the flips puts them back.
     std::vector<Index> bfrt_flipped;
+    // Each flip's move, new value less old, beside bfrt_flipped.
+    std::vector<Real> bfrt_flip_delta;
     auto undoBoundFlips = [&]() {
         for (Index k : bfrt_flipped) {
             if (var_status_[k] == BasisStatus::AtUpper) {
@@ -2769,7 +2771,17 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             }
         }
         bfrt_flipped.clear();
+        bfrt_flip_delta.clear();
     };
+    // bfrt_sparse_flip_update: B^{-1} of the flipped columns' combined move
+    // and its pattern (zero elsewhere), and a mark per row for building it.
+    std::vector<Real> flip_col;
+    std::vector<Index> flip_pattern;
+    std::vector<char> flip_mark;
+    if (options_.bfrt_sparse_flip_update) {
+        flip_col.assign(static_cast<std::size_t>(num_rows_), 0.0);
+        flip_mark.assign(static_cast<std::size_t>(num_rows_), 0);
+    }
     // Column 2-norms for pivot quality scoring in ratio tests.
     // col_norms[k] = ||a_k||_2 for structural columns, 1.0 for slacks.
     std::vector<Real> col_norms(static_cast<std::size_t>(numVars()), 1.0);
@@ -4424,6 +4436,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
 
         bool has_flips = false;
         bfrt_flipped.clear();
+        bfrt_flip_delta.clear();
         Real target = (sigma > 0.0) ? leaving_lb : leaving_ub;
 
         bool adaptive_bfrt_gate = true;
@@ -4867,6 +4880,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         if (!zero_dual_step) {
             for (Index i = 0; i < work_group[static_cast<std::size_t>(break_group)]; ++i) {
                 const Index k = bfrt_cands[static_cast<std::size_t>(i)].var;
+                const Real old_value = primal_[k];
                 if (var_status_[k] == BasisStatus::AtLower) {
                     primal_[k] = upperBoundFast(k);
                     var_status_[k] = BasisStatus::AtUpper;
@@ -4878,6 +4892,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 }
                 has_flips = true;
                 bfrt_flipped.push_back(k);
+                bfrt_flip_delta.push_back(primal_[k] - old_value);
                 ++flip_count;
             }
         }
@@ -4952,6 +4967,47 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         // The pivot stands, so the basis changes and a rejected repair may
         // be retried.
         repair_rejected_row = -1;
+
+        // The flips move x_B by -B^{-1} sum_j a_j delta_j on the factors of
+        // the basis they were chosen on, and the primal step below is then
+        // taken from the leaving row's moved value, as HiGHS's updateFlip
+        // before updatePrimal (Koberstein 2005, alg. 7, step 14).
+        flip_pattern.clear();
+        if (has_flips) {
+            ++adaptive_harris_stats_.bfrt_flip_iterations;
+        }
+        if (has_flips && options_.bfrt_sparse_flip_update) {
+            const auto addFlipEntry = [&](Index i, Real v) {
+                const auto ui = static_cast<std::size_t>(i);
+                if (flip_mark[ui] == 0) {
+                    flip_mark[ui] = 1;
+                    flip_pattern.push_back(i);
+                }
+                flip_col[ui] += v;
+            };
+            for (std::size_t f = 0; f < bfrt_flipped.size(); ++f) {
+                const Index k = bfrt_flipped[f];
+                const Real delta = bfrt_flip_delta[f];
+                if (k < num_cols_) {
+                    const auto cv = matrix_.col(k);
+                    for (Index p = 0; p < cv.size(); ++p) {
+                        addFlipEntry(cv.indices[p], cv.values[p] * delta);
+                    }
+                } else {
+                    addFlipEntry(k - num_cols_, -delta);
+                }
+            }
+            for (Index i : flip_pattern) {
+                flip_mark[static_cast<std::size_t>(i)] = 0;
+            }
+            lu_.ftranSparse(flip_col, flip_pattern);
+            for (Index i : flip_pattern) {
+                const auto ui = static_cast<std::size_t>(i);
+                primal_[basis_[i]] -= flip_col[ui];
+                flip_col[ui] = 0.0;
+            }
+            leaving_val = primal_[leaving_var];
+        }
 
         // ---- UPDATE ----
         // Dual step size: delta_dual = sigma * (bound violation) / alpha_entering? No.
@@ -5295,12 +5351,16 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 computeDuals();  // a logical's shift moves y
             }
             rebuildInfeasibleSet();
-        } else if (has_flips) {
+        } else if (has_flips && !options_.bfrt_sparse_flip_update) {
             // BFRT flipped nonbasic variables, so the incremental primal
             // update is inexact. Recompute from scratch (one extra FTRAN).
             computePrimals();
             rebuildInfeasibleSet();
         } else {
+            // The flip update moved the rows of flip_pattern too.
+            for (Index i : flip_pattern) {
+                updateRowInfeasibility(i);
+            }
             // Incremental update: only rows with nonzero pivot_col entries
             // had their primals changed (including leaving_row which now
             // holds the entering variable). Iterate the sparse index list.
