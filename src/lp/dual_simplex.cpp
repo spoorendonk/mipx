@@ -927,6 +927,9 @@ void DualSimplexSolver::setupInitialBasis() {
     // Initialize pricing weights.
     devex_weights_.assign(num_rows_, 1.0);
     devex_reset_count_ = 0;
+    // A new basis, mid-pass too (a crash restart), takes a new HiGHS Devex
+    // framework (#568), begun at its first Devex pivot.
+    devex_reference_.clear();
     dse_active_ = false;
     dse_weights_valid_ = false;
     dse_fell_back_ = false;
@@ -1124,6 +1127,9 @@ LpResult DualSimplexSolver::solve() {
     basis_start_stats_ = {};
     refactor_stats_ = RefactorStats{};
     refactor_stats_.edits = std::exchange(pending_edit_refactors_, 0);
+    // A HiGHS Devex framework (#568) lasts one call, as HiGHS begins one at
+    // each solve that starts on Devex.
+    devex_reference_.clear();
     bool checked = false;
     repair_overshot_ = false;
     LpResult res = solveWithColdFallback(deadline, checked);
@@ -1197,6 +1203,25 @@ bool DualSimplexSolver::allSlackBasisNeedsBoxPhase1() const {
         }
     }
     return false;
+}
+
+void DualSimplexSolver::beginDevexFramework(Index entered, Index left) {
+    // HEkkDual::initialiseDevexFramework.
+    std::fill(devex_weights_.begin(), devex_weights_.end(), 1.0);
+    devex_reset_count_ = 0;
+    devex_clamp_row_ = -1;
+    ++dse_fallback_stats_.devex_frameworks;
+    const auto num_vars = static_cast<std::size_t>(numVars());
+    devex_reference_.resize(num_vars);
+    for (std::size_t k = 0; k < num_vars; ++k) {
+        devex_reference_[k] = basis_pos_[k] >= 0 ? 1 : 0;
+    }
+    if (entered >= 0) {
+        devex_reference_[static_cast<std::size_t>(entered)] = 0;
+    }
+    if (left >= 0) {
+        devex_reference_[static_cast<std::size_t>(left)] = 1;
+    }
 }
 
 // The box dual phase 1 (Fourer's subproblem form; Koberstein, PhD thesis,
@@ -1899,6 +1924,8 @@ LpResult DualSimplexSolver::cleanUpUnscaled(LpResult res, const Deadline& deadli
     col_scale_.assign(static_cast<std::size_t>(num_cols_), 1.0);
     scaled_ = false;
     std::fill(devex_weights_.begin(), devex_weights_.end(), 1.0);
+    // The unscaled clean-up begins its own HiGHS Devex framework (#568).
+    devex_reference_.clear();
     iter_limit_ = iter_limit - res.iterations;
     LpResult clean = solveFromCurrentBasis(deadline);
     iter_limit_ = iter_limit;
@@ -2428,6 +2455,13 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         dse_weights_valid_ = options_.retain_dse_weights;
     };
     initDseWeights();
+    const bool highs_devex = options_.devex_highs_update || options_.devex_highs_framework;
+    // A pass of the same call keeps the framework (HiGHS keeps it across its
+    // phases); solve() empties the reference set, so a call begins its own.
+    if (highs_devex && !dse_active_ &&
+        devex_reference_.size() != static_cast<std::size_t>(numVars())) {
+        beginDevexFramework();
+    }
 
     // Helper: fall back from DSE to Devex pricing.
     auto fallbackToDevex = [&]() {
@@ -2436,6 +2470,10 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         dse_weights_valid_ = false;
         std::fill(devex_weights_.begin(), devex_weights_.end(), 1.0);
         devex_reset_count_ = 0;
+        if (highs_devex) {
+            // HiGHS begins a framework at its switch (HEkkDual::iterationAnalysis).
+            beginDevexFramework();
+        }
     };
 
     // Cost perturbation against dual degeneracy (#278). With many zero costs
@@ -5541,6 +5579,39 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
 
         // ---- Update pricing weights ----
         // Must happen before LU update since we need the old basis factorization.
+        //
+        // mipx's own Devex weight update (the default).
+        // A zero entry only clamps its weight to kDualTol, and every weight
+        // is at least that except devex_clamp_row_, so the support plus
+        // that one row give what a dense loop over all rows gives (#281).
+        auto updateMipxDevexWeights = [&]() {
+            Real pivot_sq = pivot_col[leaving_row] * pivot_col[leaving_row];
+            auto updateDevexRow = [&](Index i) {
+                Real ratio = pivot_col[i] / pivot_col[leaving_row];
+                devex_weights_[i] = std::max(
+                    kDualTol, devex_weights_[i] + ratio * ratio * devex_weights_[leaving_row]);
+            };
+            if (devex_clamp_row_ == kDevexClampAll) {
+                for (Index i = 0; i < num_rows_; ++i) {
+                    if (i != leaving_row) {
+                        updateDevexRow(i);
+                    }
+                }
+            } else {
+                for (Index i : pivot_col_support) {
+                    if (i != leaving_row) {
+                        updateDevexRow(i);
+                    }
+                }
+                if (devex_clamp_row_ >= 0 && devex_clamp_row_ < num_rows_ &&
+                    devex_clamp_row_ != leaving_row && pivot_col[devex_clamp_row_] == 0.0) {
+                    devex_weights_[devex_clamp_row_] =
+                        std::max(kDualTol, devex_weights_[devex_clamp_row_]);
+                }
+            }
+            devex_weights_[leaving_row] = 1.0 / pivot_sq;
+            devex_clamp_row_ = leaving_row;
+        };
         if (dse_active_) {
             // DSE (Dual Steepest Edge) weight update via Goldfarb-Forrest formula.
             //
@@ -5720,38 +5791,79 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                     ++dse_fallback_stats_.degenerate;
                 }
             }
-        } else {
-            // Devex weight update (original behavior).
-            // A zero entry only clamps its weight to kDualTol, and every weight
-            // is at least that except devex_clamp_row_, so the support plus
-            // that one row give what a dense loop over all rows gives (#281).
-            Real pivot_sq = pivot_col[leaving_row] * pivot_col[leaving_row];
-            auto updateDevexRow = [&](Index i) {
-                Real ratio = pivot_col[i] / pivot_col[leaving_row];
-                devex_weights_[i] = std::max(
-                    kDualTol, devex_weights_[i] + ratio * ratio * devex_weights_[leaving_row]);
-            };
-            if (devex_clamp_row_ == kDevexClampAll) {
-                for (Index i = 0; i < num_rows_; ++i) {
-                    if (i != leaving_row) {
-                        updateDevexRow(i);
-                    }
+        } else if (highs_devex) {
+            // HiGHS's dual Devex (#568): HEkkDual::newDevexFramework and
+            // HEkk::updateDualDevexWeights, each part apart.
+            //
+            // The pivotal row's exact weight in the framework: its squares
+            // over the reference variables nonbasic before this pivot's swap
+            // above, i.e. the entering one and the nonbasic ones but the
+            // leaving one (HEkkDualRow::computeDevexWeight), at least 1.
+            if (devex_reference_.size() != static_cast<std::size_t>(numVars())) {
+                // A new basis mid-pass (setupInitialBasis, which also ends
+                // DSE for the pass) dropped the reference set: begin one at
+                // the basis before this pivot, as at a pass start.
+                beginDevexFramework(entering_var, leaving_var);
+            }
+            Real computed_weight = 0.0;
+            for (Index k : pivot_row_alpha.touched()) {
+                const bool was_nonbasic =
+                    k == entering_var || (k != leaving_var && basis_pos_[k] < 0);
+                if (was_nonbasic && devex_reference_[static_cast<std::size_t>(k)] != 0) {
+                    const Real a = pivot_row_alpha[k];
+                    computed_weight += a * a;
                 }
-            } else {
-                for (Index i : pivot_col_support) {
-                    if (i != leaving_row) {
-                        updateDevexRow(i);
+            }
+            computed_weight = std::max(1.0, computed_weight);
+            bool new_framework = false;
+            if (options_.devex_highs_framework) {
+                // Off by over 3x in the norm (9x in the squared weight) either
+                // way, or past max(25, m / 1e-2) pivots in the framework.
+                constexpr Real kMaxAllowedDevexWeightRatio = 3.0;
+                constexpr std::int64_t kMinAbsNumberDevexIterations = 25;
+                constexpr Real kMinRlvNumberDevexIterations = 1e-2;
+                const Real updated_weight = devex_weights_[leaving_row];
+                const Real devex_ratio =
+                    std::max(updated_weight / computed_weight, computed_weight / updated_weight);
+                const std::int64_t iteration_limit =
+                    std::max(kMinAbsNumberDevexIterations,
+                             static_cast<std::int64_t>(static_cast<Real>(num_rows_) /
+                                                       kMinRlvNumberDevexIterations));
+                const bool accept_ratio =
+                    devex_ratio <= kMaxAllowedDevexWeightRatio * kMaxAllowedDevexWeightRatio;
+                const bool accept_iterations = devex_reset_count_ <= iteration_limit;
+                new_framework = !accept_ratio || !accept_iterations;
+            }
+            if (options_.devex_highs_update) {
+                // Weights restored from elsewhere may sit below kDualTol;
+                // the max update never lowers one, so clamp them first.
+                if (devex_clamp_row_ == kDevexClampAll) {
+                    for (Real& w : devex_weights_) {
+                        w = std::max(kDualTol, w);
                     }
-                }
-                if (devex_clamp_row_ >= 0 && devex_clamp_row_ < num_rows_ &&
-                    devex_clamp_row_ != leaving_row && pivot_col[devex_clamp_row_] == 0.0) {
+                } else if (devex_clamp_row_ >= 0 && devex_clamp_row_ < num_rows_) {
                     devex_weights_[devex_clamp_row_] =
                         std::max(kDualTol, devex_weights_[devex_clamp_row_]);
                 }
+                const Real alpha_p = pivot_col[leaving_row];
+                const Real new_pivotal_weight =
+                    std::max(1.0, computed_weight / (alpha_p * alpha_p));
+                for (Index i : pivot_col_support) {
+                    const Real a = pivot_col[i];
+                    devex_weights_[i] = std::max(devex_weights_[i], new_pivotal_weight * a * a);
+                }
+                devex_weights_[leaving_row] = new_pivotal_weight;
+                devex_clamp_row_ = -1;
+            } else {
+                updateMipxDevexWeights();
             }
-            devex_weights_[leaving_row] = 1.0 / pivot_sq;
-            devex_clamp_row_ = leaving_row;
-
+            ++devex_reset_count_;
+            if (options_.devex_highs_framework ? new_framework
+                                               : devex_reset_count_ >= kDevexResetFreq) {
+                beginDevexFramework();
+            }
+        } else {
+            updateMipxDevexWeights();
             ++devex_reset_count_;
             if (devex_reset_count_ >= kDevexResetFreq) {
                 std::fill(devex_weights_.begin(), devex_weights_.end(), 1.0);

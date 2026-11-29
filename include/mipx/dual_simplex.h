@@ -99,6 +99,26 @@ struct DualSimplexOptions {
     // is too expensive even when enabled.
     Int dse_exact_init_max_dim = 1000;
 
+    // HiGHS's dual Devex (#568), in two parts, each opt-in and off by
+    // default. Both read the pivotal row's exact weight in the reference
+    // framework: the sum of its squares over the nonbasic variables that were
+    // basic when the framework began, at least 1 (HEkkDualRow::
+    // computeDevexWeight). A framework begins with unit weights and the basis
+    // of the moment as its reference set: at a solve() that starts on Devex
+    // (kept across its internal passes but the unscaled clean-up, which
+    // begins its own), at the switch from DSE, at a crash basis set up
+    // mid-solve, and at each reset below.
+    // devex_highs_update: HEkk::updateDualDevexWeights. With w_p the exact
+    // weight, the leaving row takes w'_p = max(1, w_p / alpha_p^2) and every
+    // other row max(w_i, w'_p alpha_i^2), in place of w_i + (alpha_i /
+    // alpha_p)^2 w_p and 1 / alpha_p^2.
+    bool devex_highs_update = false;
+    // devex_highs_framework: HEkkDual::newDevexFramework. A new framework
+    // follows a pivot whose updated weight is off its exact one by more than
+    // 9x either way, or that comes after max(25, 100m) pivots in the
+    // framework, in place of a reset every 200 pivots.
+    bool devex_highs_framework = false;
+
     // Pricing controls.
     // Devex pricing for the primal pivots taken once the basis is primal
     // feasible (re-solves after addCols spend their pivots there), in place
@@ -585,6 +605,9 @@ public:
         // too large a running log error of the updated pivot weights.
         Int density = 0;
         Int weight_error = 0;
+        // Not a fallback: the Devex frameworks begun under devex_highs_update
+        // or devex_highs_framework (#568), the first one included.
+        Int devex_frameworks = 0;
     };
     [[nodiscard]] const DseFallbackStats& getDseFallbackStats() const {
         return dse_fallback_stats_;
@@ -914,6 +937,15 @@ private:
     static constexpr Index kDevexClampAll = -2;
     Index devex_clamp_row_ = -1;
     static constexpr Int kDevexResetFreq = 200;  // reset every N pivots
+    // The HiGHS Devex framework's reference set (#568), one flag per
+    // variable: 1 if it was basic when the framework began. Empty until a
+    // framework begins; solve() and setupInitialBasis() empty it, so each
+    // call and each new basis begins its own.
+    std::vector<std::uint8_t> devex_reference_;
+    // Unit weights, the current basis as the reference set, no pivots yet.
+    // Called after a basis swap that is to be left out, it takes the basis
+    // before it: `entered` as nonbasic, `left` as basic.
+    void beginDevexFramework(Index entered = -1, Index left = -1);
     // Primal Devex restarts its reference framework when the entering
     // column's kept weight and its exact one differ by more than this factor
     // (Forrest & Goldfarb 1992: the weights only bound the reference norms

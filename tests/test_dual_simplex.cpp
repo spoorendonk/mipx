@@ -2553,6 +2553,62 @@ TEST_CASE("DualSimplex: the HiGHS fallback rule leaves DSE on weight error",
     CHECK(fallbacksUnder(true).weight_error == 0);
 }
 
+TEST_CASE("DualSimplex: HiGHS's Devex parts reach the same optimum", "[dual_simplex][devex]") {
+    const auto lp = buildBoxedRangedLP(40, 120);
+
+    // Each part, and both, change the pivots but not the optimum (#568).
+    // Either one begins a framework at the solve's start on Devex.
+    auto solveWith = [&](bool update, bool framework) {
+        DualSimplexOptions opts;
+        opts.pricing = PricingStrategy::Devex;
+        opts.devex_highs_update = update;
+        opts.devex_highs_framework = framework;
+        DualSimplexSolver solver;
+        solver.setVerbose(false);
+        solver.setOptions(opts);
+        solver.load(lp);
+        const auto result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        return std::tuple{result.objective, result.iterations,
+                          solver.getDseFallbackStats().devex_frameworks};
+    };
+    const auto [objective, iterations, frameworks] = solveWith(false, false);
+    CHECK(frameworks == 0);
+    for (const auto& [update, framework] :
+         {std::pair{true, false}, std::pair{false, true}, std::pair{true, true}}) {
+        const auto [highs_objective, highs_iterations, highs_frameworks] =
+            solveWith(update, framework);
+        CHECK_THAT(highs_objective, Catch::Matchers::WithinRel(objective, 1e-9));
+        // Each part moves the pivots (this LP is deterministic).
+        CHECK(highs_iterations != iterations);
+        CHECK(highs_frameworks >= 1);
+        if (framework) {
+            // The 9x rule resets within the solve, not only at its start.
+            CHECK(highs_frameworks > 1);
+        }
+    }
+}
+
+TEST_CASE("DualSimplex: HiGHS's Devex framework begins at the switch from DSE",
+          "[dual_simplex][devex]") {
+    const auto lp = buildBoxedRangedLP(40, 120);
+
+    // A cost ratio of 0 sends Auto to Devex at its first check; the solve
+    // starts on DSE, so the switch begins the first framework.
+    DualSimplexOptions opts;
+    opts.pricing = PricingStrategy::Auto;
+    opts.dse_fallback_cost_ratio = 0.0;
+    opts.devex_highs_framework = true;
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    solver.setOptions(opts);
+    solver.load(lp);
+    REQUIRE(solver.solve().status == Status::Optimal);
+    const auto& stats = solver.getDseFallbackStats();
+    REQUIRE(stats.cost > 0);
+    CHECK(stats.devex_frameworks >= 1);
+}
+
 TEST_CASE("DualSimplex: the division-free CHUZR compare reaches the same optimum",
           "[dual_simplex][chuzr]") {
     const auto lp = buildBoxedRangedLP(40, 120);

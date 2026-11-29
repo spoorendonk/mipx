@@ -109,6 +109,7 @@ void printUsage(FILE* out) {
                  "[--dual-box-phase1] [--dual-box-perturbation-scale S] "
                  "[--dual-scaling auto|equilibration|geomean|ruiz|pow2] "
                  "[--dual-pricing auto|dse|devex] [--dual-dse-fallback cost|highs] "
+                 "[--dual-highs-devex-update] [--dual-highs-devex-framework] "
                  "[--dual-bfrt|--dual-no-bfrt] [--dual-no-adaptive-bfrt] "
                  "[--dual-sparse-flip-update] "
                  "[--dual-lu-update-limit N] [--dual-lu-update pf|ft] "
@@ -287,6 +288,8 @@ int main(int argc, char* argv[]) {
     std::optional<mipx::ScalingStrategy> dual_scaling;  // unset: the solver's default
     std::optional<mipx::PricingStrategy> dual_pricing;  // unset: the solver's default
     std::optional<mipx::DseFallbackRule> dual_dse_fallback;
+    bool dual_highs_devex_update = false;
+    bool dual_highs_devex_framework = false;
     int dual_bfrt_override = -1;
     bool dual_no_adaptive_bfrt = false;
     bool dual_sparse_flip_update = false;
@@ -746,6 +749,10 @@ int main(int argc, char* argv[]) {
             dual_primal_devex_override = 0;
         } else if (arg == "--dual-box-phase1") {
             dual_box_phase1 = true;
+        } else if (arg == "--dual-highs-devex-update") {
+            dual_highs_devex_update = true;
+        } else if (arg == "--dual-highs-devex-framework") {
+            dual_highs_devex_framework = true;
         } else if (arg == "--dual-box-perturbation-scale" && i + 1 < argc) {
             dual_box_perturbation_scale = std::atof(argv[++i]);
         } else if (arg == "--dual-scaling" && i + 1 < argc) {
@@ -1722,6 +1729,8 @@ int main(int argc, char* argv[]) {
                 if (dual_dse_fallback) {
                     dopts.dse_fallback_rule = *dual_dse_fallback;
                 }
+                dopts.devex_highs_update = dual_highs_devex_update;
+                dopts.devex_highs_framework = dual_highs_devex_framework;
                 if (dual_scaling) {
                     dopts.scaling_strategy = *dual_scaling;
                 }
@@ -1835,6 +1844,7 @@ int main(int argc, char* argv[]) {
                             run.dse_fallbacks->degenerate += dse_fallbacks->degenerate;
                             run.dse_fallbacks->density += dse_fallbacks->density;
                             run.dse_fallbacks->weight_error += dse_fallbacks->weight_error;
+                            run.dse_fallbacks->devex_frameworks += dse_fallbacks->devex_frameworks;
                         }
                         // Only the fields the Pivots and Box phase 1 lines
                         // print are summed;
@@ -1888,6 +1898,10 @@ int main(int argc, char* argv[]) {
                     static_cast<int>(run.dse_fallbacks->degenerate),
                     static_cast<int>(run.dse_fallbacks->density),
                     static_cast<int>(run.dse_fallbacks->weight_error));
+                if (dual_highs_devex_update || dual_highs_devex_framework) {
+                    log.log("Devex frameworks: %d\n",
+                            static_cast<int>(run.dse_fallbacks->devex_frameworks));
+                }
             }
             if (run.degeneracy && verbose) {
                 // How much of the solve the primal clean-up after the dual
