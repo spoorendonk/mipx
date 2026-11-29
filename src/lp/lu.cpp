@@ -3200,6 +3200,10 @@ void SparseLU::applyRowEtas(std::span<Real> x, std::vector<Index>& pattern) cons
     for (Index i : pattern) {
         mark[i] = id;
     }
+    // Each eta's sum is one dependent add per entry, so this runs at the
+    // add's latency (~3 cycles an entry on pilot87). Four partial sums halve
+    // that but round differently, and moved the panel's paths for no net
+    // gain (#552).
     for (Index r = 0; r < count; ++r) {
         Real sum = 0.0;
         const Index end = fr_start_[r + 1];
@@ -3232,16 +3236,23 @@ void SparseLU::applyRowEtasTranspose(std::span<Real> x, std::vector<Index>& patt
         mark[i] = id;
     }
     uint64_t touched = static_cast<uint64_t>(count) + pattern.size();
+    // Locals, not members: the pattern's push_back could alias them, and the
+    // loop would reload both arrays' data pointers for every entry.
+    const Index* start = fr_start_.data();
+    const Index* index = fr_index_.data();
+    const Real* value = fr_value_.data();
+    const Index* pivot = fr_pivot_.data();
+    Real* xs = x.data();
     for (Index r = count - 1; r >= 0; --r) {
-        const Real m = x[fr_pivot_[r]];
+        const Real m = xs[pivot[r]];
         if (m == 0.0) {
             continue;
         }
-        const Index end = fr_start_[r + 1];
-        touched += static_cast<uint64_t>(end - fr_start_[r]);
-        for (Index k = fr_start_[r]; k < end; ++k) {
-            const Index i = fr_index_[k];
-            x[i] -= m * fr_value_[k];
+        const Index end = start[r + 1];
+        touched += static_cast<uint64_t>(end - start[r]);
+        for (Index k = start[r]; k < end; ++k) {
+            const Index i = index[k];
+            xs[i] -= m * value[k];
             if (mark[i] != id) {
                 mark[i] = id;
                 pattern.push_back(i);
