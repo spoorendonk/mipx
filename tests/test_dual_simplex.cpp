@@ -1287,7 +1287,9 @@ TEST_CASE("DualSimplex: a stalled primal phase puts the outward perturbation on"
         opts.enable_cost_perturbation = false;
         opts.enable_bound_perturbation = outward_stall_mode;
         opts.bound_perturbation_outward = outward_stall_mode;
-        opts.bound_perturbation_stall_pivots = 1;
+        if (outward_stall_mode) {
+            opts.bound_perturbation_stall_pivots = 1;
+        }
         opts.enable_primal_bound_perturbation = false;
         opts.primal_stall_perturbation_pivots = stall_pivots;
         solver.setOptions(opts);
