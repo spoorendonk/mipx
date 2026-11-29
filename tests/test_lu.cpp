@@ -2496,3 +2496,110 @@ TEST_CASE("SparseLU: update() by pattern matches the dense FTRAN column", "[lu][
         checkClose(got, want);
     }
 }
+
+TEST_CASE("SparseLU: spare room in U's rows changes no solve result", "[lu][hypersparse]") {
+    // Both the row-wise copy (dense FTRAN, every BTRAN) and the column-wise
+    // copy (hyper-sparse FTRAN) are read with and without gaps between rows
+    // (#542). The arithmetic is the same, so the results match exactly.
+    constexpr Index n = 300;
+    constexpr Index extra = 30;
+    const auto kernel =
+        GENERATE(SparseLU::SolveKernel::AlwaysHyperSparse, SparseLU::SolveKernel::AlwaysDense);
+    const bool mixed = GENERATE(false, true);
+    const bool lookup = GENERATE(false, true);
+    CAPTURE(static_cast<int>(kernel), mixed, lookup);
+
+    const SparseMatrix A = randomSparseBasis(n, extra, 4242U);
+    std::vector<Index> basis(n);
+    std::iota(basis.begin(), basis.end(), 0);
+
+    SparseLU lu;
+    SparseLU ref;
+    lu.setURowSpare(5);
+    REQUIRE(lu.uRowSpare() == 5);
+    REQUIRE(ref.uRowSpare() == 0);
+    for (SparseLU* f : {&lu, &ref}) {
+        f->setSolveKernel(kernel);
+        f->setMixedPrecision(mixed);
+        f->factorize(A, basis);
+    }
+    if (lookup) {
+        lu.forceUOrderLookup();
+    }
+
+    std::mt19937 rng(99U);
+    std::uniform_int_distribution<Index> pos_dist(0, n - 1);
+    auto checkSame = [&]() {
+        for (int trial = 0; trial < 6; ++trial) {
+            std::vector<Real> x(n, 0.0);
+            std::vector<Index> pattern;
+            for (int e = 0; e < 1 + trial; ++e) {
+                const Index i = pos_dist(rng);
+                if (x[static_cast<std::size_t>(i)] == 0.0) {
+                    pattern.push_back(i);
+                }
+                x[static_cast<std::size_t>(i)] = 1.0 + e;
+            }
+            std::vector<Real> got = x;
+            std::vector<Real> want = x;
+            lu.ftran(got);
+            ref.ftran(want);
+            CHECK(got == want);
+            got = x;
+            want = x;
+            lu.btran(got);
+            ref.btran(want);
+            CHECK(got == want);
+            got = x;
+            want = x;
+            std::vector<Index> got_pattern = pattern;
+            std::vector<Index> want_pattern = pattern;
+            lu.ftranSparse(got, got_pattern);
+            ref.ftranSparse(want, want_pattern);
+            CHECK(got == want);
+            CHECK(got_pattern == want_pattern);
+            got = x;
+            want = x;
+            got_pattern = pattern;
+            want_pattern = pattern;
+            lu.btranSparse(got, got_pattern);
+            ref.btranSparse(want, want_pattern);
+            CHECK(got == want);
+            CHECK(got_pattern == want_pattern);
+        }
+    };
+
+    checkSame();
+    for (Index u = 0; u < 20; ++u) {
+        const Index entering = n + u;
+        std::vector<Real> col = denseColumn(A, entering);
+        lu.ftran(col);
+        const auto pivot_pos = static_cast<Index>(
+            std::max_element(col.begin(), col.end(),
+                             [](Real a, Real b) { return std::abs(a) < std::abs(b); }) -
+            col.begin());
+        lu.updateFromFtranColumn(pivot_pos, col);
+        ref.updateFromFtranColumn(pivot_pos, col);
+        basis[static_cast<std::size_t>(pivot_pos)] = entering;
+    }
+    checkSame();
+
+    // Refactorize the updated basis: the row-wise copy is laid out again
+    // over arrays that already hold the first factorization's gaps.
+    lu.factorize(A, basis);
+    ref.factorize(A, basis);
+    if (lookup) {
+        lu.forceUOrderLookup();
+    }
+    checkSame();
+    std::vector<Real> b(n, 0.0);
+    b[7] = 1.0;
+    b[150] = -3.0;
+    std::vector<Real> x = b;
+    lu.ftran(x);
+    const auto Bx = denseMultiply(A, basis, x);
+    for (Index i = 0; i < n; ++i) {
+        CHECK_THAT(Bx[static_cast<std::size_t>(i)],
+                   WithinAbs(b[static_cast<std::size_t>(i)], 1e-9));
+    }
+}

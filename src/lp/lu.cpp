@@ -1373,31 +1373,8 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         col = col_perm_inv_[col_to_orig[static_cast<std::size_t>(col)]];
     }
 
-    // U column-wise, for the hyper-sparse back substitution.
-    ucol_start_.assign(static_cast<std::size_t>(dim_ + 1), 0);
-    for (std::size_t k = 0; k < u_col_.size(); ++k) {
-        if (k % 1024 == 0 && deadline.passed()) {
-            return false;
-        }
-        ++ucol_start_[static_cast<std::size_t>(u_col_[k] + 1)];
-    }
-    for (Index j = 0; j < dim_; ++j) {
-        ucol_start_[static_cast<std::size_t>(j + 1)] += ucol_start_[static_cast<std::size_t>(j)];
-    }
-    ucol_row_.resize(u_col_.size());
-    ucol_val_.resize(u_col_.size());
-    {
-        std::vector<Index> cursor(ucol_start_.begin(), ucol_start_.end() - 1);
-        for (Index step = 0; step < dim_; ++step) {
-            if (step % 32 == 0 && deadline.passed()) {
-                return false;
-            }
-            for (Index k = u_start_[step]; k < u_start_[step + 1]; ++k) {
-                const Index pos = cursor[static_cast<std::size_t>(u_col_[k])]++;
-                ucol_row_[static_cast<std::size_t>(pos)] = step;
-                ucol_val_[static_cast<std::size_t>(pos)] = u_val_[k];
-            }
-        }
+    if (!finishUStorage(deadline)) {
+        return false;
     }
 
     // Build elimination-order eta adjacency for hyper-sparse solves.
@@ -1564,7 +1541,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
     }
 
     // Count work: total nonzeros stored in L and U.
-    work_.count(static_cast<uint64_t>(eta_index_.size()) + static_cast<uint64_t>(u_col_.size()));
+    work_.count(static_cast<uint64_t>(eta_index_.size()) + static_cast<uint64_t>(u_nnz_));
 
     // Build FP32 copies of L and U factors if mixed-precision is enabled.
     if (mixed_precision_enabled_) {
@@ -1897,36 +1874,115 @@ void SparseLU::solveLTransposeDense(std::span<Real> work) const {
     }
 }
 
+bool SparseLU::finishUStorage(const Deadline& deadline) {
+    const auto n = static_cast<std::size_t>(dim_);
+    u_nnz_ = u_start_[n];
+
+    // Row-wise copy, with u_row_spare_ spare slots after each row. Spread
+    // the packed rows out from the last one back, so every row moves only
+    // to a slot it has already been read from.
+    const Index spare = u_row_spare_;
+    u_end_.resize(n);
+    u_space_.assign(n, spare);
+    if (spare > 0) {
+        const std::size_t total = static_cast<std::size_t>(u_nnz_) + n * spare;
+        u_col_.resize(total, -1);
+        u_val_.resize(total, 0.0);
+        Index next_from = u_nnz_;  // packed start of row step+1
+        for (Index step = dim_ - 1; step >= 0; --step) {
+            if (step % 32 == 0 && deadline.passed()) {
+                return false;
+            }
+            const Index from = u_start_[step];
+            const Index count = next_from - from;
+            next_from = from;
+            const Index to = from + step * spare;
+            for (Index k = count - 1; k >= 0; --k) {
+                u_col_[to + k] = u_col_[from + k];
+                u_val_[to + k] = u_val_[from + k];
+            }
+            for (Index k = to + count; k < to + count + spare; ++k) {
+                u_col_[k] = -1;
+                u_val_[k] = 0.0;
+            }
+            u_start_[step] = to;
+            u_end_[step] = to + count;
+        }
+    } else {
+        for (Index step = 0; step < dim_; ++step) {
+            u_end_[step] = u_start_[step + 1];
+        }
+    }
+    u_start_.resize(n);
+
+    // Column-wise copy, packed.
+    ucol_start_.assign(n + 1, 0);
+    for (Index step = 0; step < dim_; ++step) {
+        if (step % 32 == 0 && deadline.passed()) {
+            return false;
+        }
+        for (Index k = u_start_[step]; k < u_end_[step]; ++k) {
+            ++ucol_start_[static_cast<std::size_t>(u_col_[k] + 1)];
+        }
+    }
+    for (Index j = 0; j < dim_; ++j) {
+        ucol_start_[static_cast<std::size_t>(j + 1)] += ucol_start_[static_cast<std::size_t>(j)];
+    }
+    ucol_row_.resize(static_cast<std::size_t>(u_nnz_));
+    ucol_val_.resize(static_cast<std::size_t>(u_nnz_));
+    ucol_end_.assign(ucol_start_.begin(), ucol_start_.end() - 1);
+    for (Index step = 0; step < dim_; ++step) {
+        if (step % 32 == 0 && deadline.passed()) {
+            return false;
+        }
+        for (Index k = u_start_[step]; k < u_end_[step]; ++k) {
+            const Index pos = ucol_end_[static_cast<std::size_t>(u_col_[k])]++;
+            ucol_row_[static_cast<std::size_t>(pos)] = step;
+            ucol_val_[static_cast<std::size_t>(pos)] = u_val_[k];
+        }
+    }
+    ucol_start_.resize(n);
+
+    u_order_.resize(n);
+    u_slot_.resize(n);
+    for (Index step = 0; step < dim_; ++step) {
+        u_order_[step] = step;
+        u_slot_[step] = step;
+    }
+    u_order_identity_ = true;
+    return true;
+}
+
 void SparseLU::solveU(std::span<Real> x) const {
-    // Backward substitution: U is upper triangular in elimination order.
-    // x is in elimination order.
-    work_.count(static_cast<uint64_t>(u_col_.size()) + static_cast<uint64_t>(dim_));
-    for (Index step = dim_ - 1; step >= 0; --step) {
+    // Backward substitution: U is upper triangular in pivot order (u_order_).
+    // x is indexed by position.
+    work_.count(static_cast<uint64_t>(u_nnz_) + static_cast<uint64_t>(dim_));
+    const auto row = [&](Index step) {
         Real rhs = x[step];
-        Index start = u_start_[step];
-        Index end = u_start_[step + 1];
-        for (Index k = start; k < end; ++k) {
+        const Index end = u_end_[step];
+        for (Index k = u_start_[step]; k < end; ++k) {
             rhs -= u_val_[k] * x[u_col_[k]];
         }
         x[step] = rhs * u_diag_inv_[step];
-    }
+    };
+    forEachUPivotBackward(row);
 }
 
 void SparseLU::solveUTranspose(std::span<Real> x) const {
-    // Forward substitution with U^T.
-    work_.count(static_cast<uint64_t>(u_col_.size()) + static_cast<uint64_t>(dim_));
-    for (Index step = 0; step < dim_; ++step) {
+    // Forward substitution with U^T, in pivot order.
+    work_.count(static_cast<uint64_t>(u_nnz_) + static_cast<uint64_t>(dim_));
+    const auto row = [&](Index step) {
         x[step] *= u_diag_inv_[step];
-        Real val = x[step];
+        const Real val = x[step];
         if (val == 0.0) {
-            continue;
+            return;
         }
-        Index start = u_start_[step];
-        Index end = u_start_[step + 1];
-        for (Index k = start; k < end; ++k) {
+        const Index end = u_end_[step];
+        for (Index k = u_start_[step]; k < end; ++k) {
             x[u_col_[k]] -= u_val_[k] * val;
         }
-    }
+    };
+    forEachUPivotForward(row);
 }
 
 void SparseLU::newMarkEpoch() const {
@@ -1971,8 +2027,8 @@ void SparseLU::recordDensity(SolveStage stage, std::size_t nnz) const {
     ema_density_[stage] = kEmaAlpha * density + (1.0 - kEmaAlpha) * ema_density_[stage];
 }
 
-bool SparseLU::reach(std::span<const Index> seeds, const Index* adj_start, const Index* adj,
-                     Index limit) const {
+bool SparseLU::reach(std::span<const Index> seeds, const Index* adj_start, const Index* adj_end,
+                     const Index* adj, Index limit) const {
     newMarkEpoch();
     const uint32_t id = sparse_epoch_id_;
     uint32_t* mark = sparse_epoch_.data();
@@ -1997,7 +2053,7 @@ bool SparseLU::reach(std::span<const Index> seeds, const Index* adj_start, const
             const std::size_t top = dfs_node_.size() - 1;
             const Index node = dfs_node_[top];
             const Index begin = dfs_pos_[top];
-            const Index end = adj_start[node + 1];
+            const Index end = adj_end[node];
             Index p = begin;
             Index next = -1;
             while (p < end) {
@@ -2049,7 +2105,8 @@ void scanPattern(std::span<const Real> x, std::vector<Index>& pattern) {
 
 void SparseLU::solveLStage(std::span<Real> work, std::vector<Index>& pattern) const {
     if (useHyperSparse(kStageFtranL, pattern.size()) &&
-        reach(pattern, eta_start_.data(), eta_target_.data(), reachLimit())) {
+        reach(pattern, eta_start_.data(), eta_start_.data() + 1, eta_target_.data(),
+              reachLimit())) {
         // Reverse postorder: each step before the later steps its eta feeds.
         uint64_t edges = 0;
         for (auto it = sparse_steps_.rbegin(); it != sparse_steps_.rend(); ++it) {
@@ -2075,7 +2132,7 @@ void SparseLU::solveLStage(std::span<Real> work, std::vector<Index>& pattern) co
 
 void SparseLU::solveUStage(std::span<Real> work, std::vector<Index>& pattern) const {
     if (useHyperSparse(kStageFtranU, pattern.size()) &&
-        reach(pattern, ucol_start_.data(), ucol_row_.data(), reachLimit())) {
+        reach(pattern, ucol_start_.data(), ucol_end_.data(), ucol_row_.data(), reachLimit())) {
         // Column-oriented back substitution: x_j final, then scattered into
         // the earlier rows of column j. Reverse postorder puts j before them.
         uint64_t edges = 0;
@@ -2086,7 +2143,7 @@ void SparseLU::solveUStage(std::span<Real> work, std::vector<Index>& pattern) co
             if (xj == 0.0) {
                 continue;
             }
-            const Index end = ucol_start_[col + 1];
+            const Index end = ucol_end_[col];
             edges += static_cast<uint64_t>(end - ucol_start_[col]);
             for (Index k = ucol_start_[col]; k < end; ++k) {
                 work[ucol_row_[k]] -= ucol_val_[k] * xj;
@@ -2103,7 +2160,7 @@ void SparseLU::solveUStage(std::span<Real> work, std::vector<Index>& pattern) co
 
 void SparseLU::solveUTransposeStage(std::span<Real> work, std::vector<Index>& pattern) const {
     if (useHyperSparse(kStageBtranUTranspose, pattern.size()) &&
-        reach(pattern, u_start_.data(), u_col_.data(), reachLimit())) {
+        reach(pattern, u_start_.data(), u_end_.data(), u_col_.data(), reachLimit())) {
         // Forward substitution with U^T by rows: z_s final, then scattered
         // into the later columns of row s.
         uint64_t edges = 0;
@@ -2114,7 +2171,7 @@ void SparseLU::solveUTransposeStage(std::span<Real> work, std::vector<Index>& pa
             if (val == 0.0) {
                 continue;
             }
-            const Index end = u_start_[step + 1];
+            const Index end = u_end_[step];
             edges += static_cast<uint64_t>(end - u_start_[step]);
             for (Index k = u_start_[step]; k < end; ++k) {
                 work[u_col_[k]] -= u_val_[k] * val;
@@ -2131,7 +2188,8 @@ void SparseLU::solveUTransposeStage(std::span<Real> work, std::vector<Index>& pa
 
 void SparseLU::solveLTransposeStage(std::span<Real> work, std::vector<Index>& pattern) const {
     if (useHyperSparse(kStageBtranLTranspose, pattern.size()) &&
-        reach(pattern, eta_rev_start_.data(), eta_rev_src_.data(), reachLimit())) {
+        reach(pattern, eta_rev_start_.data(), eta_rev_start_.data() + 1, eta_rev_src_.data(),
+              reachLimit())) {
         // Step s takes the dot of its eta with its (later) targets, so every
         // target comes first: the reach runs over the reverse eta graph.
         uint64_t edges = 0;
@@ -2226,7 +2284,7 @@ void SparseLU::ftranMixed(std::span<Real> rhs) const {
     // We compute z = E_1 * ... * E_n * x, then B * z from the original matrix.
 
     // Count work: FP32 solve + IR residual computation.
-    work_.count(static_cast<uint64_t>(eta_index_.size()) + static_cast<uint64_t>(u_col_.size()) +
+    work_.count(static_cast<uint64_t>(eta_index_.size()) + static_cast<uint64_t>(u_nnz_) +
                 static_cast<uint64_t>(ft_index_.size()) + ft_dense_nnz_ +
                 static_cast<uint64_t>(dim_) * 2);
 
@@ -2404,7 +2462,7 @@ void SparseLU::btranMixed(std::span<Real> rhs) const {
     // First compute w = B^T * y using original matrix, then apply E^T etas.
 
     // Count work: FP32 solve + IR residual computation.
-    work_.count(static_cast<uint64_t>(eta_index_.size()) + static_cast<uint64_t>(u_col_.size()) +
+    work_.count(static_cast<uint64_t>(eta_index_.size()) + static_cast<uint64_t>(u_nnz_) +
                 static_cast<uint64_t>(ft_index_.size()) + ft_dense_nnz_ +
                 static_cast<uint64_t>(dim_) * 2);
 
@@ -2666,7 +2724,7 @@ SparseLU::RefactorReason SparseLU::refactorReason() const {
     // storm that is a net slowdown (see kCostRefactorMaxDim docs).
     if (dim_ < kCostRefactorMaxDim && num_updates_ >= kMinUpdatesForCostRefactor) {
         const uint64_t base_cost =
-            static_cast<uint64_t>(eta_index_.size()) + static_cast<uint64_t>(u_col_.size());
+            static_cast<uint64_t>(eta_index_.size()) + static_cast<uint64_t>(u_nnz_);
         const uint64_t ft_cost = static_cast<uint64_t>(ft_index_.size()) + ft_dense_nnz_;
         if (base_cost > 0 && ft_cost > 2 * base_cost) {
             return RefactorReason::UpdateCost;
@@ -2751,30 +2809,30 @@ void SparseLU::applyLTranspose32(std::span<float> x) const {
 }
 
 void SparseLU::solveU32(std::span<float> x) const {
-    for (Index step = dim_ - 1; step >= 0; --step) {
+    const auto row = [&](Index step) {
         float rhs = x[step];
-        Index start = u_start_[step];
-        Index end = u_start_[step + 1];
-        for (Index k = start; k < end; ++k) {
+        const Index end = u_end_[step];
+        for (Index k = u_start_[step]; k < end; ++k) {
             rhs -= u_val_f32_[k] * x[u_col_[k]];
         }
         x[step] = rhs * u_diag_inv_f32_[step];
-    }
+    };
+    forEachUPivotBackward(row);
 }
 
 void SparseLU::solveUTranspose32(std::span<float> x) const {
-    for (Index step = 0; step < dim_; ++step) {
+    const auto row = [&](Index step) {
         x[step] *= u_diag_inv_f32_[step];
-        float val = x[step];
+        const float val = x[step];
         if (val == 0.0f) {
-            continue;
+            return;
         }
-        Index start = u_start_[step];
-        Index end = u_start_[step + 1];
-        for (Index k = start; k < end; ++k) {
+        const Index end = u_end_[step];
+        for (Index k = u_start_[step]; k < end; ++k) {
             x[u_col_[k]] -= u_val_f32_[k] * val;
         }
-    }
+    };
+    forEachUPivotForward(row);
 }
 
 void SparseLU::applyFT32(std::span<float> x) const {

@@ -156,6 +156,18 @@ public:
     void setSupernodalEnabled(bool enable) { supernodal_enabled_ = enable; }
     [[nodiscard]] bool supernodalEnabled() const { return supernodal_enabled_; }
 
+    /// Spare entries left after each row of U's row-wise copy when the next
+    /// factorize() packs it (default 0: packed, as before #542). A
+    /// Forrest-Tomlin update inserts into rows of U in place while a row has
+    /// room, and moves a full row to the end of the storage otherwise
+    /// (HiGHS's HFactor keeps 5). It changes no solve result.
+    void setURowSpare(Index spare) { u_row_spare_ = std::max<Index>(0, spare); }
+    [[nodiscard]] Index uRowSpare() const { return u_row_spare_; }
+    /// Test-only: walk U's pivot order through its lookup even while it is
+    /// the identity, until the next factorize(), so tests can check the path
+    /// a Forrest-Tomlin update takes against the direct one.
+    void forceUOrderLookup() { u_order_identity_ = false; }
+
     /// rowPermutation()[k] = original matrix row eliminated at step k.
     [[nodiscard]] std::span<const Index> rowPermutation() const { return row_perm_; }
     /// colPermutation()[k] = basis position (index into basis_cols) pivoted at step k.
@@ -215,12 +227,13 @@ private:
     void recordDensity(SolveStage stage, std::size_t nnz) const;
 
     /// Depth-first reach of `seeds` in the graph whose node v has successors
-    /// adj[adj_start[v] .. adj_start[v+1]). On success sparse_steps_ holds the
+    /// adj[adj_start[v] .. adj_end[v]) (adj_end = adj_start + 1 for a packed
+    /// CSR). On success sparse_steps_ holds the
     /// reached nodes in postorder (so its reverse is a topological order:
     /// every node before its successors). Returns false, leaving the reach
     /// incomplete, once more than `limit` nodes are reached.
-    bool reach(std::span<const Index> seeds, const Index* adj_start, const Index* adj,
-               Index limit) const;
+    bool reach(std::span<const Index> seeds, const Index* adj_start, const Index* adj_end,
+               const Index* adj, Index limit) const;
     /// Node count past which a hyper-sparse stage gives up for the dense kernel.
     [[nodiscard]] Index reachLimit() const;
     /// Start a fresh marking in sparse_epoch_ (all entries unmarked).
@@ -267,6 +280,11 @@ private:
     /// Build FP32 copies of L and U factors from FP64 data.
     /// Returns false if element growth exceeds FP32 range.
     bool buildFp32Factors(const Deadline& deadline);
+    /// From the packed row-wise U that factorize() builds (u_start_ of size
+    /// dim+1, positions in u_col_): lay it out with u_row_spare_ spare slots
+    /// per row, build the column-wise copy and the identity pivot order.
+    /// Returns false if the deadline passes.
+    bool finishUStorage(const Deadline& deadline);
 
     Index dim_ = 0;
     // Number of BTF diagonal blocks the last factorization was confined to
@@ -316,22 +334,76 @@ private:
     // Row indices for each supernode (in original row space).
     std::vector<Index> snode_panel_row_indices_;
 
-    // U stored row-wise (in elimination order).
-    // u_start_[k] .. u_start_[k+1] gives the range for row k.
-    // u_col_[p] is the column index (in elimination order), u_val_[p] the value.
-    // Diagonal is stored as the last entry in each row.
+    // U is kept in a form a Forrest-Tomlin update can change in place (#542),
+    // after HiGHS's HFactor. Rows and columns of U are named by position: the
+    // elimination step k (0..dim-1) that pivoted them, which also indexes the
+    // solves' work vectors. Off-diagonal entries only; the diagonal is
+    // u_diag_[k], u_diag_inv_[k].
+    //
+    // Row-wise copy: u_col_/u_val_[u_start_[k] .. u_end_[k]) are the columns
+    // (positions) and values of row k, followed by u_space_[k] unused slots
+    // the row can grow into. A row may live anywhere in the arrays, not only
+    // in position order.
     std::vector<Index> u_start_;
+    std::vector<Index> u_end_;
+    std::vector<Index> u_space_;
     std::vector<Index> u_col_;
     std::vector<Real> u_val_;
     std::vector<Real> u_diag_;  // u_diag_[k] = U(k,k)
     std::vector<Real> u_diag_inv_;
-    // U's off-diagonal entries again, column-wise, for the hyper-sparse back
-    // substitution: ucol_row_/ucol_val_[ucol_start_[j] .. ucol_start_[j+1])
-    // are the rows (elimination order) and values of column j. U is fixed
-    // from factorize() on (updates are etas), so this copy stays valid.
+    // Column-wise copy, in step with the row-wise one: ucol_row_/ucol_val_
+    // [ucol_start_[j] .. ucol_end_[j]) are the rows (positions) and values of
+    // column j. A replaced column is appended at the end, so it needs no
+    // spare room.
     std::vector<Index> ucol_start_;
+    std::vector<Index> ucol_end_;
     std::vector<Index> ucol_row_;
     std::vector<Real> ucol_val_;
+    // Live off-diagonal entries of U (the arrays above may hold dead slots).
+    Index u_nnz_ = 0;
+    Index u_row_spare_ = 0;
+    // Pivot sequence: u_order_[t] is the position pivoted t-th (-1: a slot
+    // whose pivot moved on), u_slot_[k] the slot of position k. U is upper
+    // triangular in this order: every off-diagonal entry of row k is in a
+    // column pivoted after it. factorize() leaves it the identity; moving a
+    // pivot to the end appends a slot, and no storage is renumbered.
+    std::vector<Index> u_order_;
+    std::vector<Index> u_slot_;
+    // u_order_ is still the identity, so the dense solves can walk positions
+    // directly and skip the lookup (1-1.7% of the dual simplex's time on
+    // greenbea, pilot and pilot87, #542).
+    bool u_order_identity_ = true;
+
+    /// Call f(k) for each live position k of U, last pivot first / first
+    /// pivot first.
+    template <class F>
+    void forEachUPivotBackward(F&& f) const {
+        if (u_order_identity_) {
+            for (Index step = dim_ - 1; step >= 0; --step) {
+                f(step);
+            }
+            return;
+        }
+        for (auto t = static_cast<Index>(u_order_.size()) - 1; t >= 0; --t) {
+            if (const Index step = u_order_[t]; step >= 0) {
+                f(step);
+            }
+        }
+    }
+    template <class F>
+    void forEachUPivotForward(F&& f) const {
+        if (u_order_identity_) {
+            for (Index step = 0; step < dim_; ++step) {
+                f(step);
+            }
+            return;
+        }
+        for (const Index step : u_order_) {
+            if (step >= 0) {
+                f(step);
+            }
+        }
+    }
 
     // Forrest-Tomlin update etas.
     // Each update stores an eta vector and the position of the replaced column.
