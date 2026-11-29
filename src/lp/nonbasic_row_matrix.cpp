@@ -1,8 +1,9 @@
 #include "nonbasic_row_matrix.h"
 
 #include <algorithm>
-#include <cassert>
 #include <cstddef>
+#include <stdexcept>
+#include <vector>
 
 namespace mipx {
 
@@ -46,7 +47,9 @@ void NonbasicRowMatrix::makeBasic(const SparseMatrix& a, Index j) {
         const auto s = static_cast<std::size_t>(split_[i]);
         const auto it = std::find(indices_.begin() + static_cast<std::ptrdiff_t>(b),
                                   indices_.begin() + static_cast<std::ptrdiff_t>(s), j);
-        assert(it != indices_.begin() + static_cast<std::ptrdiff_t>(s));
+        if (it == indices_.begin() + static_cast<std::ptrdiff_t>(s)) {
+            throw std::logic_error("NonbasicRowMatrix::makeBasic: column is not nonbasic");
+        }
         const auto pos = static_cast<std::size_t>(it - indices_.begin());
         const Real v = values_[pos];
         const Index off = offset_[pos];
@@ -77,7 +80,9 @@ void NonbasicRowMatrix::makeNonbasic(const SparseMatrix& a, Index j) {
         const auto e = static_cast<std::size_t>(starts_[i + 1]);
         const auto it = std::find(indices_.begin() + static_cast<std::ptrdiff_t>(s),
                                   indices_.begin() + static_cast<std::ptrdiff_t>(e), j);
-        assert(it != indices_.begin() + static_cast<std::ptrdiff_t>(e));
+        if (it == indices_.begin() + static_cast<std::ptrdiff_t>(e)) {
+            throw std::logic_error("NonbasicRowMatrix::makeNonbasic: column is not basic");
+        }
         const auto pos = static_cast<std::size_t>(it - indices_.begin());
         const Real v = values_[pos];
         const Index off = offset_[pos];
@@ -135,12 +140,16 @@ bool NonbasicRowMatrix::consistentWith(const SparseMatrix& a,
         if (out != s) {
             return false;
         }
+        // The basic part: each of the row's other entries exactly once.
+        std::vector<char> seen(static_cast<std::size_t>(rv.size()), 0);
         for (std::size_t t = s; t < e; ++t) {
             const Index p = offset_[t];
             if (is_nonbasic[static_cast<std::size_t>(indices_[t])] != 0 || p < 0 ||
-                p >= rv.size() || rv.indices[p] != indices_[t] || rv.values[p] != values_[t]) {
+                p >= rv.size() || rv.indices[p] != indices_[t] || rv.values[p] != values_[t] ||
+                seen[static_cast<std::size_t>(p)] != 0) {
                 return false;
             }
+            seen[static_cast<std::size_t>(p)] = 1;
         }
     }
     return true;

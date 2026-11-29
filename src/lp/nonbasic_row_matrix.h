@@ -28,9 +28,10 @@ public:
     /// Copy `a` row-wise, column j nonbasic iff `is_nonbasic[j]`.
     void build(const SparseMatrix& a, std::span<const char> is_nonbasic);
 
-    /// Column j, nonbasic, becomes basic.
+    /// Column j, nonbasic, becomes basic. Throws std::logic_error, with the
+    /// rows before the one that shows it already moved, if j is not nonbasic.
     void makeBasic(const SparseMatrix& a, Index j);
-    /// Column j, basic, becomes nonbasic.
+    /// Column j, basic, becomes nonbasic. Throws as makeBasic does.
     void makeNonbasic(const SparseMatrix& a, Index j);
 
     /// Row i's nonbasic entries, in the order of a.row(i).

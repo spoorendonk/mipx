@@ -364,7 +364,9 @@ struct DualSimplexOptions {
     // columns' entries at each basis change. The nonbasic alpha_j and the
     // order of the row's support among them are those of the full scan; the
     // support's size, which the sparse candidate scan and the row price's
-    // own kernel switch read, is not, so the path can differ. Off by default.
+    // own kernel switch read, is not, so the path can differ; so can the work
+    // units under row_price_actual_work, which skip the basic entries too.
+    // Off by default.
     bool row_price_nonbasic_only = false;
 
     // Optional cooperative stop flag for externally orchestrated solves.
