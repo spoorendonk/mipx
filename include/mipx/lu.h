@@ -153,8 +153,9 @@ public:
     /// window of k updates whose extra solve cost grows by c
     /// per update, the average cost (R + c k^2 / 2) / k is lowest where the
     /// accumulated extra work c k^2 / 2 equals R, so a ratio around 1 is the
-    /// balance point. 0 (the default) turns it off. Mixed precision's
-    /// refinement steps are not counted. The trigger is checked before the
+    /// balance point. 0 (the default) turns it off. Under mixed precision,
+    /// each refinement step's correction solve is counted; the eta pass of
+    /// its residual is not. The trigger is checked before the
     /// cost trigger, so a refactor both would ask for counts as UpdateWork.
     void setWorkRefactorRatio(Real ratio) { work_refactor_ratio_ = std::max<Real>(0.0, ratio); }
     [[nodiscard]] Real workRefactorRatio() const { return work_refactor_ratio_; }
