@@ -278,7 +278,9 @@ timed factorizations only, so both settings factorize the same basis; its
 peeled steps count and time as column- and row-singleton steps, its compact
 copy of the basis as the build. With
 `-DMIPX_BENCH_HIGHS=ON`, `mipx-lu-bench-highs` also times HiGHS's
-`HFactor::build` on the same basis and reports its kernel dimension. The
+`HFactor::build` on the same basis and reports its kernel dimension.
+`factor_nnz` and `highs_factor_nnz` are each code's L + U + diagonal
+entries, so the fills compare (#570). The
 source's header comment has the columns. A smoke test runs both on a small
 master; the times gate nothing.
 

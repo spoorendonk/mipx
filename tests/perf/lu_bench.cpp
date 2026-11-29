@@ -25,6 +25,10 @@
 // highs_seconds_median and HFactor's kernel_dim, the rows left after its
 // singleton pass (buildSimple).
 //
+// factor_nnz is L + U + diagonal entries of the last factorization
+// (SparseLU::factorNnz), highs_factor_nnz HFactor's invert_num_el, the same
+// count, so the two fills compare (#570).
+//
 // Exit 0; 2 on a usage or read error, when the solve leaves no basis, or when
 // either factorization fails (mipx throws, HFactor reports a rank
 // deficiency).
@@ -145,6 +149,7 @@ const char* statusName(Status s) {
 struct HighsTimes {
     std::vector<double> times;
     HighsInt kernel_dim = 0;
+    HighsInt invert_num_el = 0;
 };
 
 /// HFactor::build on the basis: `matrix`'s first num_cols columns are the
@@ -182,6 +187,7 @@ HighsTimes highsFactor(const SparseMatrix& matrix, std::span<const Index> basis_
         }
     }
     out.kernel_dim = factor.kernel_dim;
+    out.invert_num_el = factor.invert_num_el;
     return out;
 }
 #endif
@@ -270,12 +276,14 @@ int main(int argc, char** argv) {
             static_cast<long long>(p.row_singleton_steps / p.factorizations));
     row.add("kernel_steps", static_cast<long long>(p.kernel_steps / p.factorizations));
     row.add("dense_tail_steps", static_cast<long long>(p.dense_tail_steps / p.factorizations));
+    row.add("factor_nnz", static_cast<long long>(lu.factorNnz()));
 #if defined(MIPX_LU_BENCH_USE_HIGHS)
     const HighsTimes h = highsFactor(matrix, basis_cols, num_cols, repeats);
     const auto [h_best, h_median] = pb::minAndMedian(h.times);
     row.addReal("highs_seconds", h_best);
     row.addReal("highs_seconds_median", h_median);
     row.add("highs_kernel_dim", static_cast<long long>(h.kernel_dim));
+    row.add("highs_factor_nnz", static_cast<long long>(h.invert_num_el));
 #endif
     row.emit(opt.common.csv);
     return pb::kExitOk;

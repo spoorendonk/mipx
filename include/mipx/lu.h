@@ -243,6 +243,16 @@ public:
     /// built by the last factorization.
     [[nodiscard]] Index numSupernodes() const { return static_cast<Index>(supernodes_.size()); }
 
+    /// Entries of the factors as they stand: L's eta entries, U's live
+    /// off-diagonal entries and the dim diagonal ones, as HiGHS's
+    /// HFactor::invert_num_el counts them. The dense L panels copy eta
+    /// entries and are not counted again.
+    [[nodiscard]] std::size_t factorNnz() const {
+        const std::size_t l_nnz =
+            eta_start_.empty() ? 0 : static_cast<std::size_t>(eta_start_.back());
+        return l_nnz + static_cast<std::size_t>(u_nnz_) + static_cast<std::size_t>(dim_);
+    }
+
     /// Test-only: force the scalar eta L/L^T solve by suppressing supernode
     /// detection. This is not a tuning knob -- it exists so tests can check the
     /// dense-panel path against the scalar path on the same basis. Production
