@@ -2370,7 +2370,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     std::vector<Real> cost_perturb;
     bool has_cost_perturb = false;
     // Whether the start-of-pass perturbation below was made, as opposed to
-    // only stall shifts; only that one is handed on by the box pass.
+    // only stall shifts; the box pass stops at its optimum only with that one.
     bool initial_cost_perturb = false;
     // The costs as this solve found them. Shifts and the perturbation come
     // off by subtraction mid-solve, which leaves a few ulps behind; at exit,
