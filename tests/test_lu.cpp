@@ -3601,23 +3601,43 @@ TEST_CASE("SparseLU: fast setup's kernel-local kernel gives the same factors", "
     }
 }
 
-TEST_CASE("SparseLU: fast setup's U rows from the pre-pass copy, with no kernel left", "[lu]") {
-    // An upper triangular basis is column singletons all through, so every
-    // U row comes from the pre-pass's row-wise copy (#580) and none from
-    // the kernel: the rows end at the end of U, with and without spare
-    // slots (FT), and the factors are those of the plain setup.
+TEST_CASE("SparseLU: fast setup's U rows from the pre-pass copy, with and without a kernel",
+          "[lu]") {
+    // Triangular bases peel as column singletons, so their U rows come from
+    // the pre-pass's row-wise copy (#580), with and without spare slots
+    // (FT), and the factors are those of the plain setup. Upper triangular:
+    // each pivot comes first in its row, and no kernel is left, so the rows
+    // end at the end of U. Lower triangular: each pivot comes last, so the
+    // copy writes it past its row. With a dense leading block the block is
+    // left as the kernel, whose rows sit right after the copy's.
     const Index n = GENERATE(Index{90}, Index{1500});
+    const int shape = GENERATE(0, 1, 2);  // 0: upper, 1: lower, 2: lower with a kernel
     const bool ft = GENERATE(false, true);
-    CAPTURE(n, ft);
+    CAPTURE(n, shape, ft);
+    // Enough kernel U entries (about kKernel^2 / 2) that the copy's first
+    // rows land below them, where their spare slots need clearing.
+    constexpr Index kKernel = 32;
     std::mt19937 gen(5801U);
-    std::uniform_int_distribution<Index> above(0, n - 1);
+    std::uniform_int_distribution<Index> any_row(0, n - 1);
     std::uniform_real_distribution<Real> val(-1.0, 1.0);
     std::vector<Triplet> trips;
     for (Index j = 0; j < n; ++j) {
         trips.push_back({j, j, 3.0 + val(gen)});
-        for (int e = 0; e < 4 && j > 0; ++e) {
-            const Index r = above(gen) % j;
-            trips.push_back({r, j, val(gen)});
+        for (int e = 0; e < 4; ++e) {
+            if (shape == 0 && j > 0) {
+                trips.push_back({any_row(gen) % j, j, val(gen)});
+            } else if (shape != 0 && j < n - 1) {
+                trips.push_back({j + 1 + any_row(gen) % (n - j - 1), j, val(gen)});
+            }
+        }
+    }
+    if (shape == 2) {
+        for (Index j = 0; j < kKernel; ++j) {
+            for (Index i = 0; i < kKernel; ++i) {
+                if (i != j) {
+                    trips.push_back({i, j, 0.5 + 0.1 * val(gen)});
+                }
+            }
         }
     }
     const SparseMatrix A(n, n, trips);
@@ -3633,8 +3653,10 @@ TEST_CASE("SparseLU: fast setup's U rows from the pre-pass copy, with no kernel 
     SparseLU fast;
     setUp(plain, false);
     setUp(fast, true);
-    REQUIRE(fast.prepassStepsForTesting() == n);
-    CHECK(plain.prepassStepsForTesting() == n);
+    const Index peeled = shape == 2 ? n - kKernel : n;
+    REQUIRE(fast.prepassStepsForTesting() == peeled);
+    CHECK(plain.prepassStepsForTesting() == peeled);
+    CHECK(fast.kernelDimForTesting() == n - peeled);
     CHECK(std::ranges::equal(fast.rowPermutation(), plain.rowPermutation()));
     CHECK(std::ranges::equal(fast.colPermutation(), plain.colPermutation()));
     CHECK(fast.identityResidualForTesting(A, basis, n) < 1e-9);
