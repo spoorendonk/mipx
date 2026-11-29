@@ -2887,9 +2887,10 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     // last nonzero one or activation, and the activations so far.
     Int stall_cost_streak = 0;
     Int stall_cost_activations = 0;
-    Int empty_candidate_retry_streak = 0;
     // The row, and its basic variable, of an empty ratio test being rechecked
-    // on fresh factors (#545); -1 when none is.
+    // on fresh factors (#545); -1 when none is. Set by the retry and cleared
+    // by the next row selection, so only the pass right after a retry, on
+    // the factors it refreshed, may declare Infeasible.
     Index recheck_row = -1;
     Index recheck_var = -1;
     // Passes of the main loop, and the pass on which the dual ratio test last
@@ -3457,7 +3458,6 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
 
             ++stall_restart_count;
             degenerate_pivot_streak = 0;
-            empty_candidate_retry_streak = 0;
             recheck_row = -1;
             partial_price_offset = 0;
             best_pinf_count = std::numeric_limits<Int>::max();
@@ -3604,6 +3604,8 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             initDseWeights();
         }
         Index leaving_row = -1;
+        // This pass follows an empty ratio test's retry (#545).
+        bool rechecking = false;
         Real max_score = 0.0;
         Int current_pinf_count = 0;
 
@@ -3645,6 +3647,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         // After an empty ratio test the same row leaves again, on the fresh
         // primals, if it is still violated: that is the recheck (#545).
         if (recheck_row >= 0) {
+            rechecking = true;
             if (basis_[recheck_row] == recheck_var && scoreRow(recheck_row) > 0.0) {
                 leaving_row = recheck_row;
             }
@@ -4692,7 +4695,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             // iterate gets the recheck as well: Netlib cycle under the FT
             // update was declared Infeasible from a violation that was drift
             // (#545, after #237).
-            if (empty_candidate_retry_streak > 0) {
+            if (rechecking) {
                 status_ = Status::Infeasible;
                 storeDualRay(btran_work.dense(), sigma);
                 break;
@@ -4708,12 +4711,10 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             degenerate_pivot_streak = 0;
             recheck_row = leaving_row;
             recheck_var = basis_[leaving_row];
-            ++empty_candidate_retry_streak;
             ++degeneracy_stats_.retry_iterations;
             ++iterations_;
             continue;
         }
-        empty_candidate_retry_streak = 0;
 
         // Harris ratio test with bound flipping (#278), after HiGHS's
         // HEkkDualRow::choosePossible, chooseFinal and
@@ -4963,8 +4964,9 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         Real pivot_element = pivot_col[leaving_row];
         if (std::abs(pivot_element) < (repair_pivot ? kRepairPivotTol : kPivotTol)) {
             // A repair pivot that fresh factors reject is round-off, so the
-            // row's next empty ratio test stands as the proof. Updated factors
-            // may have drifted, so then only refactorize and try it again.
+            // row's next empty ratio test, after its recheck on fresh factors
+            // (#545), stands as the proof. Updated factors may have drifted,
+            // so then only refactorize and try it again.
             if (repair_pivot && lu_.numUpdates() == 0) {
                 repair_rejected_row = leaving_row;
             }
