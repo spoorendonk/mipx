@@ -2290,6 +2290,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     lu_.setBatchedBucketMoves(options_.lu_batched_bucket_moves);
     lu_.setFastSetup(options_.lu_fast_setup);
     lu_.setSkipEmptyBuckets(options_.lu_skip_empty_buckets);
+    lu_.setThresholdPivotSearch(options_.lu_threshold_pivot_search);
     lu_.setWorkRefactorRatio(options_.lu_work_refactor_ratio);
     // After each factorization the loop recomputes the basic primal values
     // and the duals, each a pass over [A | -I].

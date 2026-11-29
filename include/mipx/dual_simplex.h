@@ -206,6 +206,11 @@ struct DualSimplexOptions {
     // buckets, same pivots (SparseLU::setSkipEmptyBuckets, #578). Off by
     // default; the CLI's --dual-lu-skip-empty-buckets on.
     bool lu_skip_empty_buckets = false;
+    // The factorization's pivot search on bases of dimension 500 and up is
+    // HiGHS's thresholded row and column search, other pivots
+    // (SparseLU::setThresholdPivotSearch, #577). Off by default; the CLI's
+    // --dual-lu-threshold-search on.
+    bool lu_threshold_pivot_search = false;
     // Work-based refactor trigger (SparseLU::setWorkRefactorRatio, #556):
     // refactor once the update etas' solve work since the last
     // factorization reaches this ratio times that factorization's work, its

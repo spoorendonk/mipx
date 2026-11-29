@@ -1943,7 +1943,103 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
             enterBin(factor_profile_.kernel_seconds);
             ++factor_profile_.kernel_steps;
         }
-        if (best_markowitz > 0) {
+        // Threshold search (#577), in place of the fast path on large bases:
+        // HiGHS's buildKernel search. Count by count, the columns and then
+        // the rows of that count, every entry at or above kPivotTol of its
+        // column's largest is a candidate, the first of least Markowitz cost
+        // kept; the search stops after 9 columns and rows in all (HiGHS's
+        // searchCount++ >= 8) once it has one, or on a candidate no later
+        // count can beat. As in HiGHS, a column search that stops still lets
+        // the first row of its count be searched, and the column counts are
+        // walked one by one, without the empty-bucket jump.
+        const bool threshold_search =
+            threshold_pivot_search_ && dim_ >= kFastPivotMinDim && !low_fill_pivot_search_;
+        if (best_markowitz > 0 && threshold_search) {
+            auto colMax = [&](Index c) -> Real {
+                const auto cs = static_cast<std::size_t>(c);
+                if (col_max_entry[cs] == kColMaxStale) {
+                    std::tie(col_max_entry[cs], col_max_abs[cs]) = walkColMax(c);
+                }
+                assert(walkColMax(c) == std::pair(col_max_entry[cs], col_max_abs[cs]));
+                return col_max_abs[cs];
+            };
+            // HiGHS's min(nwork, 8), taken after its loop's nwork-- .
+            const Index search_limit = std::min<Index>(dim_ - step - 1, 8);
+            Index search_count = 0;
+            bool found = false;
+            for (Index count = 2; !found && count <= kdim; ++count) {
+                const long long count_factor = static_cast<long long>(count - 1);
+                for (Index j = col_bucket_head[static_cast<std::size_t>(count)]; j >= 0;
+                     j = col_bucket_next[static_cast<std::size_t>(j)]) {
+                    if (col_active[static_cast<std::size_t>(j)] == 0 || col_count[j] != count) {
+                        continue;
+                    }
+                    const Real threshold = kPivotTol * colMax(j);
+                    const auto js = static_cast<std::size_t>(j);
+                    for (Index s = col_end[js] - 1; s >= col_start[js]; --s) {
+                        const Index eidx = c_eidx[static_cast<std::size_t>(s)];
+                        if (eidx < 0) {
+                            continue;
+                        }
+                        const Index ri = e_row[static_cast<std::size_t>(eidx)];
+                        if (row_active[static_cast<std::size_t>(ri)] == 0) {
+                            continue;
+                        }
+                        const Real absval = std::abs(e_val[static_cast<std::size_t>(eidx)]);
+                        // Written so that a NaN is no candidate.
+                        if (!(absval >= threshold) || absval <= kZeroTol) {
+                            continue;
+                        }
+                        const long long m = count_factor * (row_count[ri] - 1);
+                        if (m < best_markowitz) {
+                            best_markowitz = m;
+                            best_entry = eidx;
+                            best_abs = absval;
+                            found = found || row_count[ri] < count;
+                        }
+                    }
+                    if (search_count++ >= search_limit && best_entry >= 0) {
+                        found = true;
+                    }
+                    if (found) {
+                        break;
+                    }
+                }
+                for (Index i = row_bucket_head[static_cast<std::size_t>(count)]; i >= 0;
+                     i = row_bucket_next[static_cast<std::size_t>(i)]) {
+                    if (row_active[static_cast<std::size_t>(i)] == 0 || row_count[i] != count) {
+                        continue;
+                    }
+                    const auto is = static_cast<std::size_t>(i);
+                    for (Index s = row_end[is] - 1; s >= row_start[is]; --s) {
+                        const Index c = r_col[static_cast<std::size_t>(s)];
+                        if (c == kDeadCol || col_active[static_cast<std::size_t>(c)] == 0) {
+                            continue;
+                        }
+                        const long long m = count_factor * (col_count[c] - 1);
+                        if (m >= best_markowitz) {
+                            continue;
+                        }
+                        const Index eidx = r_eidx[static_cast<std::size_t>(s)];
+                        const Real absval = std::abs(e_val[static_cast<std::size_t>(eidx)]);
+                        if (!(absval >= kPivotTol * colMax(c)) || absval <= kZeroTol) {
+                            continue;
+                        }
+                        best_markowitz = m;
+                        best_entry = eidx;
+                        best_abs = absval;
+                        found = found || col_count[c] <= count;
+                    }
+                    if (search_count++ >= search_limit && best_entry >= 0) {
+                        found = true;
+                    }
+                    if (found) {
+                        break;
+                    }
+                }
+            }
+        }
+        if (best_markowitz > 0 && !threshold_search) {
             const bool use_fast_large_pivot = dim_ >= kFastPivotMinDim && !low_fill_pivot_search_;
             // Dynamic early-accept: accept a pivot whose Markowitz cost is
             // small relative to the remaining active dimension.

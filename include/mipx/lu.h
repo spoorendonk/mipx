@@ -241,6 +241,16 @@ public:
     /// factors are as they were. Off by default.
     void setSkipEmptyBuckets(bool enable) { skip_empty_buckets_ = enable; }
     [[nodiscard]] bool skipEmptyBuckets() const { return skip_empty_buckets_; }
+    /// On bases of dimension 500 and up, search pivots as HiGHS's
+    /// buildKernel does (#577) instead of the fast path's one largest entry
+    /// per column: count by count, the columns and then the rows of that
+    /// count, every entry at or above kPivotTol of its column's largest a
+    /// candidate, stopping after 9 columns and rows in all once one is found.
+    /// A pivot-rule change, so the factors differ. Off by default; ignored
+    /// under setLowFillPivotSearch. It walks the counts one by one, so
+    /// setSkipEmptyBuckets does not apply to it.
+    void setThresholdPivotSearch(bool enable) { threshold_pivot_search_ = enable; }
+    [[nodiscard]] bool thresholdPivotSearch() const { return threshold_pivot_search_; }
 
     /// Enable/disable mixed-precision mode (FP32 factorization + FP64 iterative refinement).
     void setMixedPrecision(bool enable) { mixed_precision_enabled_ = enable; }
@@ -560,6 +570,7 @@ private:
     bool fast_setup_ = false;
     Index kernel_dim_ = 0;
     bool skip_empty_buckets_ = false;
+    bool threshold_pivot_search_ = false;
     Index prepass_steps_ = 0;
     Index dense_tail_steps_ = 0;
     // Dense panel values: column-major, panel_rows x width.

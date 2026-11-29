@@ -18,9 +18,11 @@
 // mipx-solve's pf and off. --dual-lu-prepass (off) sets
 // SparseLU::setSingletonPrepass on the bench's SparseLU only, not on the
 // solve, so on and off factorize the same basis. --dual-lu-batched-buckets
-// (off) sets SparseLU::setBatchedBucketMoves the same way (#570), and
-// --dual-lu-fast-setup (off) SparseLU::setFastSetup (#576), and
-// --dual-lu-skip-empty-buckets (off) SparseLU::setSkipEmptyBuckets (#578).
+// (off) sets SparseLU::setBatchedBucketMoves the same way (#570),
+// --dual-lu-fast-setup (off) SparseLU::setFastSetup (#576),
+// --dual-lu-skip-empty-buckets (off) SparseLU::setSkipEmptyBuckets (#578),
+// --dual-lu-low-fill (off) SparseLU::setLowFillPivotSearch, and
+// --dual-lu-threshold-search (off) SparseLU::setThresholdPivotSearch (#577).
 //
 // mipx-lu-bench-highs (MIPX_BENCH_HIGHS) also factorizes the same basis with
 // HiGHS's HFactor::build, the structural columns as given and each basic
@@ -66,7 +68,8 @@ const std::string kUsage =
     "       [--iterations K (1000)] [--dual-pricing auto|dse|devex (dse)]\n"
     "       [--dual-lu-update pf|ft (pf)] [--dual-lu-dense-switch D (0, off)]\n"
     "       [--dual-lu-prepass on|off (off)] [--dual-lu-batched-buckets on|off (off)]\n"
-    "       [--dual-lu-fast-setup on|off (off)] [--dual-lu-skip-empty-buckets on|off (off)]\n";
+    "       [--dual-lu-fast-setup on|off (off)] [--dual-lu-skip-empty-buckets on|off (off)]\n"
+    "       [--dual-lu-low-fill on|off (off)] [--dual-lu-threshold-search on|off (off)]\n";
 
 struct Options {
     pb::CommonOptions common;
@@ -78,6 +81,8 @@ struct Options {
     bool batched = false;     // likewise
     bool fast_setup = false;  // likewise
     bool skip_empty = false;  // likewise
+    bool low_fill = false;    // likewise
+    bool threshold = false;   // likewise
 };
 
 Options parse(int argc, char** argv) {
@@ -147,6 +152,20 @@ Options parse(int argc, char** argv) {
                 opt.skip_empty = mode == "on";
             } else {
                 pb::usageError(kUsage, "--dual-lu-skip-empty-buckets takes on or off");
+            }
+        } else if (arg == "--dual-lu-low-fill") {
+            const std::string mode = value();
+            if (mode == "on" || mode == "off") {
+                opt.low_fill = mode == "on";
+            } else {
+                pb::usageError(kUsage, "--dual-lu-low-fill takes on or off");
+            }
+        } else if (arg == "--dual-lu-threshold-search") {
+            const std::string mode = value();
+            if (mode == "on" || mode == "off") {
+                opt.threshold = mode == "on";
+            } else {
+                pb::usageError(kUsage, "--dual-lu-threshold-search takes on or off");
             }
         } else {
             pb::usageError(kUsage, "unknown argument " + arg);
@@ -259,6 +278,8 @@ int main(int argc, char** argv) {
     lu.setBatchedBucketMoves(opt.batched);
     lu.setFastSetup(opt.fast_setup);
     lu.setSkipEmptyBuckets(opt.skip_empty);
+    lu.setLowFillPivotSearch(opt.low_fill);
+    lu.setThresholdPivotSearch(opt.threshold);
     const int repeats = opt.common.repeats;
     std::vector<double> times;
     double profiled_total = 0.0;
