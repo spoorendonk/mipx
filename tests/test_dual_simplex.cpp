@@ -2066,6 +2066,57 @@ TEST_CASE("DualSimplex: a primal repair row that is its whole row is pivoted on"
     REQUIRE(result.status == Status::Optimal);
     CHECK_THAT(result.objective, WithinAbs(0.0, 1e-6));
     CHECK_THAT(solver.getPrimalValues()[0], WithinAbs(0.0, 1e-6));
+    CHECK(solver.getAdaptiveHarrisStats().overshot_repairs == 0);
+}
+
+namespace {
+
+// min -x0 + 1e-3 x1 s.t. 1e-6 x0 - 2e-6 x1 <= 0, row 1, row 2 (if any),
+// x0 >= 0, x1 in [0, 1]; optimum x0 = 2, x1 = 1. Unscaled, x0 enters with
+// row 0's entry 1e-12 of its column, and row 0's x1 entry passes the row
+// check before the pivot (#539).
+void requireOvershootRetryOptimal(Index rows, std::vector<Real> row_upper, std::vector<Real> values,
+                                  std::vector<Index> col_idx, std::vector<Index> row_ptr) {
+    LpProblem lp;
+    lp.name = "overshoot_retry";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = 2;
+    lp.obj = {-1.0, 1e-3};
+    lp.col_lower = {0.0, 0.0};
+    lp.col_upper = {kInf, 1.0};
+    lp.col_type = {VarType::Continuous, VarType::Continuous};
+    lp.num_rows = rows;
+    lp.row_lower.assign(static_cast<std::size_t>(rows), -kInf);
+    lp.row_upper = std::move(row_upper);
+    lp.matrix = SparseMatrix(rows, 2, std::move(values), std::move(col_idx), std::move(row_ptr));
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    auto opts = solver.getOptions();
+    opts.enable_scaling = false;
+    solver.setOptions(opts);
+    solver.load(lp);
+    const auto result = solver.solve();
+    REQUIRE(result.status == Status::Optimal);
+    CHECK_THAT(result.objective, WithinAbs(-2.0 + 1e-3, 1e-6));
+}
+
+}  // namespace
+
+TEST_CASE("DualSimplex: an overshot repair row whose entry flips with the pivot is re-solved",
+          "[dual_simplex][harris]") {
+    // Row 1: 1e6 x0 - 1e7 x1 <= 1e7. After x0 replaces row 1's logical, row
+    // 0's x1 entry is 2e-6 - 1e-5, of the other sign, and the dual phase found
+    // nothing to repair the overshot row with: Infeasible.
+    requireOvershootRetryOptimal(2, {0.0, 1e7}, {1e-6, -2e-6, 1e6, -1e7}, {0, 1, 0, 1}, {0, 2, 4});
+}
+
+TEST_CASE("DualSimplex: an overshot repair row whose entry the dual phase rejects is re-solved",
+          "[dual_simplex][harris]") {
+    // Rows 1, 2: 1e6 x0 <= 1e7, 1e3 x1 <= 1e4. Row 0's x1 entry is 2e-9 of
+    // its column and, over x1's range, short of the overshoot, so the dual
+    // ratio test rejects it: Infeasible.
+    requireOvershootRetryOptimal(3, {0.0, 1e7, 1e4}, {1e-6, -2e-6, 1e6, 1e3}, {0, 1, 0, 1},
+                                 {0, 2, 3, 4});
 }
 
 // BFRT numerical-hygiene caps (tiny flip limits) must not break correctness.

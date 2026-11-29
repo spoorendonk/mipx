@@ -462,8 +462,8 @@ public:
         Int primal_expansion_pivots = 0;   // primal pivots needing tolerance expansion
         Int rejected_pivots = 0;           // candidates rejected for poor relative pivot quality
         Int bfrt_high_flip_refactors = 0;  // refactorizations forced by high BFRT flip counts
-        // Primal pivots that overshoot a repair row rather than pivot on
-        // it, below kRepairRelPivotTol of its column (#539).
+        // Primal pivots that step past a repair row declined below
+        // kRepairRelPivotTol of its column, rather than pivot on it (#539).
         Int overshot_repairs = 0;
     };
     [[nodiscard]] const AdaptiveHarrisStats& getAdaptiveHarrisStats() const {
@@ -810,7 +810,8 @@ private:
     // Smallest |alpha| / ||column|| a primal repair pivot may have while
     // another row or the entering bound blocks the step within
     // kRepairMaxStep. Below it the row is overshot instead, if its row of
-    // B^-1 N has a larger entry the dual phase can repair it with:
+    // B^-1 N has a larger entry the dual phase can repair it with (solve()
+    // re-solves without it an Infeasible that follows and fails its ray):
     // greenbea under power-of-two scaling and the box pass pivoted on 1e-7
     // against a column of norm 1.4e5 (7e-13), and the next pivot read a
     // reduced cost of -8e7 (#539). #237's cycling case pivots at 2e-9.
@@ -866,6 +867,11 @@ private:
     Int bfrt_high_flip_iters_ = 0;  // consecutive iterations with high flip count
     // Adaptive Harris (#159) numerical-incident tracking, reset each solve().
     AdaptiveHarrisStats adaptive_harris_stats_{};
+    // Whether the primal ratio test may overshoot a repair row (#539), off
+    // for solve()'s re-solve of an Infeasible it left unproven, and whether
+    // this solve() call overshot one.
+    bool repair_overshoot_enabled_ = true;
+    bool repair_overshot_ = false;
     DegeneracyStats degeneracy_stats_{};
     RefactorStats refactor_stats_{};
     Int pending_edit_refactors_ = 0;  // edit calls' since the last solve() or load()

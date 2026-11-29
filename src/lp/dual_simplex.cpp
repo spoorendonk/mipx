@@ -1102,8 +1102,32 @@ LpResult DualSimplexSolver::solve() {
     refactor_stats_ = RefactorStats{};
     refactor_stats_.edits = std::exchange(pending_edit_refactors_, 0);
     bool checked = false;
+    repair_overshot_ = false;
     LpResult res = solveWithColdFallback(deadline, checked);
     res = cleanUpUnscaled(res, deadline, checked);
+    // Overshooting a primal repair row (#539) trusts the dual phase to find
+    // an entry that repairs it, which the row check before the pivot only
+    // approximates: the row changes with the pivot, and the dual ratio test
+    // rejects entries the check admits. When it finds none it reports an
+    // Infeasible whose ray cannot hold. A call that overshot and ends there
+    // is solved again cold, pivoting on every repair row as before #539.
+    if (res.status == Status::Infeasible && repair_overshot_ && !dualRayMeetsContract() &&
+        res.iterations < iter_limit_ && !deadline.passed()) {
+        const Int iter_limit = iter_limit_;
+        iter_limit_ = iter_limit - res.iterations;
+        has_basis_ = false;
+        repair_overshoot_enabled_ = false;
+        bool retry_checked = false;
+        LpResult retry = solveWithColdFallback(deadline, retry_checked);
+        retry = cleanUpUnscaled(retry, deadline, retry_checked);
+        repair_overshoot_enabled_ = true;
+        iter_limit_ = iter_limit;
+        retry.iterations += res.iterations;
+        retry.work_units += res.work_units;
+        iterations_ = retry.iterations;
+        res = retry;
+        checked = retry_checked;
+    }
     // An Infeasible whose ray fails the getDualRay() contract in the model's
     // units is no proof: that check is the certificate, not stricter than it,
     // so #249's reason to leave a cold verdict unchecked does not apply. Of the
@@ -4052,8 +4076,8 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                         (limit != kInf && abs_f * (limit - step_i) <= kPrimalTol)) {
                         continue;
                     }
-                    if (limit <= kRepairMaxStep && abs_f < kRepairRelPivotTol * pivot_col_norm &&
-                        rowCanRepair(i, f, abs_f)) {
+                    if (repair_overshoot_enabled_ && limit <= kRepairMaxStep &&
+                        abs_f < kRepairRelPivotTol * pivot_col_norm && rowCanRepair(i, f, abs_f)) {
                         overshot_step = std::min(overshot_step, step_i);
                         continue;
                     }
@@ -4063,6 +4087,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 // Once per pivot that carries a row past its bound.
                 if (overshot_step < repair_step) {
                     ++adaptive_harris_stats_.overshot_repairs;
+                    repair_overshot_ = true;
                 }
                 if (repair_row >= 0) {
                     min_step = repair_step;
