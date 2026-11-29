@@ -1137,6 +1137,12 @@ int main(int argc, char* argv[]) {
         if (presolve_probing_time) {
             presolve_opts.probing_time_limit = *presolve_probing_time;
         }
+        if (time_limit >= 0.0) {
+            // HiGHS's factorization budget for dependent equations, as
+            // PresolveOptions asks of a caller with a time limit.
+            presolve_opts.dependent_equations_time_limit =
+                std::max(1.0, std::min(0.01 * time_limit, 100.0));
+        }
         if (const auto rules = formatPresolveRuleFlags(presolve_opts);
             presolve && verbose && !rules.empty()) {
             log.log("Presolve opt-in rules: %s\n", rules.c_str());
