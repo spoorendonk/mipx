@@ -2280,6 +2280,65 @@ TEST_CASE("DualSimplex: the exact pivot weight keeps retained DSE weights exact"
     }
 }
 
+TEST_CASE("DualSimplex: the HiGHS fallback rule keeps accurate DSE on", "[dual_simplex][dse]") {
+    const auto lp = buildBoxedRangedLP(40, 120);
+
+    DualSimplexOptions opts;
+    opts.pricing = PricingStrategy::SteepestEdge;
+    opts.retain_dse_weights = true;
+    opts.dse_exact_pivot_weight = true;
+    DualSimplexSolver forced;
+    forced.setVerbose(false);
+    forced.setOptions(opts);
+    forced.load(lp);
+    const auto expected = forced.solve();
+    REQUIRE(expected.status == Status::Optimal);
+
+    // With exact pivot weights the updated weights carry no error, and a
+    // 40-row LP is too small for a costly DSE FTRAN, so the HiGHS rule never
+    // leaves DSE and the solve pivots exactly as forced DSE does.
+    opts.pricing = PricingStrategy::Auto;
+    opts.dse_fallback_rule = DseFallbackRule::HiGHS;
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    solver.setOptions(opts);
+    solver.load(lp);
+    const auto result = solver.solve();
+    REQUIRE(result.status == Status::Optimal);
+    const auto& fallbacks = solver.getDseFallbackStats();
+    CHECK(fallbacks.cost == 0);
+    CHECK(fallbacks.degenerate == 0);
+    CHECK(fallbacks.density == 0);
+    CHECK(fallbacks.weight_error == 0);
+    CHECK(result.iterations == expected.iterations);
+    CHECK(std::abs(result.objective - expected.objective) <=
+          1e-9 * (1.0 + std::abs(expected.objective)));
+}
+
+TEST_CASE("DualSimplex: the HiGHS fallback rule leaves DSE on weight error",
+          "[dual_simplex][dse]") {
+    const auto lp = buildBoxedRangedLP(40, 120);
+
+    // Updated from the stale pivot weight, the DSE weights drift from the
+    // exact ones, and a low threshold turns that drift into a fallback.
+    DualSimplexOptions opts;
+    opts.pricing = PricingStrategy::Auto;
+    opts.dse_fallback_rule = DseFallbackRule::HiGHS;
+    opts.retain_dse_weights = true;
+    opts.dse_exact_pivot_weight = false;
+    opts.dse_weight_log_error_threshold = 0.5;
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    solver.setOptions(opts);
+    solver.load(lp);
+    const auto result = solver.solve();
+    REQUIRE(result.status == Status::Optimal);
+    const auto& fallbacks = solver.getDseFallbackStats();
+    CHECK(fallbacks.weight_error > 0);
+    CHECK(fallbacks.cost == 0);
+    CHECK(fallbacks.degenerate == 0);
+}
+
 // ---------------------------------------------------------------------------
 // Hyper-sparse row-price kernel with adaptive dense fallback (#131)
 // ---------------------------------------------------------------------------

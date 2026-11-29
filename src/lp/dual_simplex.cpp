@@ -2295,6 +2295,8 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     dse_btran_work_ = 0.0;
     dse_total_work_ = 0.0;
     dse_window_pivots_ = 0;
+    highs_dse_switch_ = HighsDseSwitch{};
+    highs_dse_switch_.iteration0 = iterations_;
 
     // Helper: initialize DSE weights.
     //
@@ -4385,13 +4387,31 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         // The leaving row's exact DSE weight comes free with its BTRAN. It
         // stays right for the current basis whether or not this pivot is
         // taken, and the weight update below reads it (HiGHS's chooseRow).
-        if (dse_active_ && options_.dse_exact_pivot_weight) {
+        const bool highs_dse_switch = dse_active_ && options_.pricing == PricingStrategy::Auto &&
+                                      options_.dse_fallback_rule == DseFallbackRule::HiGHS;
+        if (dse_active_ && (options_.dse_exact_pivot_weight || highs_dse_switch)) {
             Real exact_weight = 0.0;
             for (Index i : btran_work.touched()) {
                 exact_weight += btran_work[i] * btran_work[i];
             }
             if (std::isfinite(exact_weight)) {
-                devex_weights_[leaving_row] = std::max(kDualTol, exact_weight);
+                const Real computed_weight = std::max(kDualTol, exact_weight);
+                if (highs_dse_switch) {
+                    // HiGHS's assessDSEWeightError: running averages of the
+                    // log error, low and high apart.
+                    const Real updated_weight = devex_weights_[leaving_row];
+                    auto& sw = highs_dse_switch_;
+                    if (updated_weight < computed_weight) {
+                        sw.avg_log_low_error = 0.99 * sw.avg_log_low_error +
+                                               0.01 * std::log(computed_weight / updated_weight);
+                    } else {
+                        sw.avg_log_high_error = 0.99 * sw.avg_log_high_error +
+                                                0.01 * std::log(updated_weight / computed_weight);
+                    }
+                }
+                if (options_.dse_exact_pivot_weight) {
+                    devex_weights_[leaving_row] = computed_weight;
+                }
             }
         }
 
@@ -5231,8 +5251,69 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
 
             ++dse_pivots_since_init_;
 
-            // Accumulate cost tracking for auto-fallback.
-            if (options_.pricing == PricingStrategy::Auto) {
+            if (options_.pricing == PricingStrategy::Auto &&
+                options_.dse_fallback_rule == DseFallbackRule::HiGHS) {
+                // HEkk::switchToDevex, after this iteration's densities join
+                // their running averages (updateOperationResultDensity).
+                auto& sw = highs_dse_switch_;
+                const Real inv_m = 1.0 / static_cast<Real>(std::max<Index>(num_rows_, 1));
+                std::size_t row_ap_count = 0;
+                for (Index k : pivot_row_alpha.touched()) {
+                    if (k < num_cols_) {
+                        ++row_ap_count;
+                    }
+                }
+                auto runningAverage = [](Real& density, Real local) {
+                    constexpr Real kRunningAverageMultiplier = 0.05;
+                    density = (1.0 - kRunningAverageMultiplier) * density +
+                              kRunningAverageMultiplier * local;
+                };
+                runningAverage(sw.row_ep_density,
+                               static_cast<Real>(btran_work.touched().size()) * inv_m);
+                runningAverage(sw.col_aq_density,
+                               static_cast<Real>(pivot_col_support.size()) * inv_m);
+                runningAverage(sw.row_ap_density,
+                               static_cast<Real>(row_ap_count) /
+                                   static_cast<Real>(std::max<Index>(num_cols_, 1)));
+                runningAverage(sw.row_dse_density,
+                               static_cast<Real>(dse_tau_pattern.size()) * inv_m);
+                constexpr Real kCostlyDseMeasureLimit = 1000.0;
+                constexpr Real kCostlyDseMinimumDensity = 0.01;
+                constexpr Real kCostlyDseFractionNumTotalIterationBeforeSwitch = 0.1;
+                constexpr Real kCostlyDseFractionNumCostlyDseIterationBeforeSwitch = 0.05;
+                const Real denominator =
+                    std::max({sw.row_ep_density, sw.col_aq_density, sw.row_ap_density});
+                Real costly_measure = 0.0;
+                if (denominator > 0.0) {
+                    costly_measure = sw.row_dse_density / denominator;
+                    costly_measure *= costly_measure;
+                }
+                bool switch_to_devex = false;
+                if (costly_measure > kCostlyDseMeasureLimit &&
+                    sw.row_dse_density > kCostlyDseMinimumDensity) {
+                    ++sw.num_costly_iterations;
+                    const Real local_iterations = static_cast<Real>(iterations_ - sw.iteration0);
+                    const Real local_num_tot = static_cast<Real>(num_cols_ + num_rows_);
+                    switch_to_devex =
+                        static_cast<Real>(sw.num_costly_iterations) >
+                            local_iterations *
+                                kCostlyDseFractionNumCostlyDseIterationBeforeSwitch &&
+                        local_iterations >
+                            kCostlyDseFractionNumTotalIterationBeforeSwitch * local_num_tot;
+                    if (switch_to_devex) {
+                        ++dse_fallback_stats_.density;
+                    }
+                }
+                if (!switch_to_devex && sw.avg_log_low_error + sw.avg_log_high_error >
+                                            options_.dse_weight_log_error_threshold) {
+                    switch_to_devex = true;
+                    ++dse_fallback_stats_.weight_error;
+                }
+                if (switch_to_devex) {
+                    fallbackToDevex();
+                }
+            } else if (options_.pricing == PricingStrategy::Auto) {
+                // Accumulate cost tracking for auto-fallback.
                 dse_btran_work_ += dse_extra_work;
                 ++dse_window_pivots_;
 

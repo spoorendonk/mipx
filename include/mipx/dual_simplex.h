@@ -33,6 +33,12 @@ enum class PricingStrategy : int {
     Auto = 2,          // DSE with automatic Devex fallback (default)
 };
 
+/// The rule by which PricingStrategy::Auto falls back from DSE to Devex.
+enum class DseFallbackRule : int {
+    Cost = 0,   // DSE's share of the work, or a degenerate streak (default)
+    HiGHS = 1,  // HiGHS's density and weight-error rule (HEkk::switchToDevex)
+};
+
 enum class ScalingStrategy {
     Auto,           // Select based on coefficient range.
     Equilibration,  // Single-pass max-norm equilibration (current default).
@@ -63,6 +69,19 @@ struct DualSimplexOptions {
     // If DSE BTRAN time exceeds this fraction of total iteration time,
     // fall back to Devex.
     Real dse_fallback_cost_ratio = 0.20;
+    // Which rule moves Auto from DSE to Devex. Cost: the three controls above
+    // plus a degenerate streak of dse_fallback_window pivots (the default).
+    // HiGHS: HEkk::switchToDevex. An iteration is costly when the DSE FTRAN's
+    // running density over the largest of the BTRAN's, the FTRAN's and the
+    // pivot row's, squared, passes 1000 with the DSE density over 0.01, and
+    // DSE gives way once over 5% of at least 0.1(m + n) iterations were
+    // costly, or once the running log errors of the updated pivot weights
+    // against the exact ones sum past dse_weight_log_error_threshold. Opt-in
+    // (#536); it reads the exact pivot weight whether or not
+    // dse_exact_pivot_weight stores it.
+    DseFallbackRule dse_fallback_rule = DseFallbackRule::Cost;
+    // HiGHS's dual_steepest_edge_weight_log_error_threshold.
+    Real dse_weight_log_error_threshold = 10.0;
 
     // DSE weight initialization.
     // Exact init (w_i = ||B^{-T} e_i||^2) requires m BTRANs and by default
@@ -508,6 +527,10 @@ public:
     struct DseFallbackStats {
         Int cost = 0;        // DSE's extra BTRAN work over its share of the total
         Int degenerate = 0;  // a degenerate pivot streak under DSE
+        // Under DseFallbackRule::HiGHS: too many costly DSE iterations, or
+        // too large a running log error of the updated pivot weights.
+        Int density = 0;
+        Int weight_error = 0;
     };
     [[nodiscard]] const DseFallbackStats& getDseFallbackStats() const {
         return dse_fallback_stats_;
@@ -814,6 +837,22 @@ private:
     double dse_btran_work_ = 0.0;     // cumulative DSE BTRAN work in window
     double dse_total_work_ = 0.0;     // cumulative total iteration work in window
     Int dse_window_pivots_ = 0;       // pivots counted in current window
+    // DseFallbackRule::HiGHS state, reset at each solve as HiGHS's
+    // HEkk::initialiseControl does: running densities (as fractions of m,
+    // or n for the pivot row's structurals), the costly DSE iterations, the
+    // running log errors of low and high updated pivot weights, and the
+    // iteration count when the solve began.
+    struct HighsDseSwitch {
+        Real row_ep_density = 0.0;
+        Real col_aq_density = 0.0;
+        Real row_ap_density = 0.0;
+        Real row_dse_density = 0.0;
+        Int num_costly_iterations = 0;
+        Real avg_log_low_error = 0.0;
+        Real avg_log_high_error = 0.0;
+        Int iteration0 = 0;
+    };
+    HighsDseSwitch highs_dse_switch_{};
 
     // Tolerances.
     static constexpr Real kPrimalTol = 1e-7;

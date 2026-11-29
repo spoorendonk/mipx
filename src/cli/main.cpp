@@ -108,7 +108,7 @@ void printUsage(FILE* out) {
                  "[--dual-primal-devex|--dual-no-primal-devex] "
                  "[--dual-box-phase1] [--dual-box-perturbation-scale S] "
                  "[--dual-scaling auto|equilibration|geomean|ruiz|pow2] "
-                 "[--dual-pricing auto|dse|devex] "
+                 "[--dual-pricing auto|dse|devex] [--dual-dse-fallback cost|highs] "
                  "[--dual-bfrt|--dual-no-bfrt] [--dual-no-adaptive-bfrt] "
                  "[--dual-sparse-flip-update] "
                  "[--dual-lu-update-limit N] "
@@ -283,6 +283,7 @@ int main(int argc, char* argv[]) {
     bool dual_box_phase1 = false;
     std::optional<mipx::ScalingStrategy> dual_scaling;  // unset: the solver's default
     std::optional<mipx::PricingStrategy> dual_pricing;  // unset: the solver's default
+    std::optional<mipx::DseFallbackRule> dual_dse_fallback;
     int dual_bfrt_override = -1;
     bool dual_no_adaptive_bfrt = false;
     bool dual_sparse_flip_update = false;
@@ -767,6 +768,18 @@ int main(int argc, char* argv[]) {
                 std::fprintf(stderr,
                              "Invalid --dual-pricing value: %s (expected auto, dse or devex)\n",
                              mode.c_str());
+                return 1;
+            }
+        } else if (arg == "--dual-dse-fallback" && i + 1 < argc) {
+            const std::string rule = argv[++i];
+            if (rule == "cost") {
+                dual_dse_fallback = mipx::DseFallbackRule::Cost;
+            } else if (rule == "highs") {
+                dual_dse_fallback = mipx::DseFallbackRule::HiGHS;
+            } else {
+                std::fprintf(stderr,
+                             "Invalid --dual-dse-fallback value: %s (expected cost or highs)\n",
+                             rule.c_str());
                 return 1;
             }
         } else if (arg == "--dual-bfrt") {
@@ -1660,6 +1673,9 @@ int main(int argc, char* argv[]) {
                 if (dual_pricing) {
                     dopts.pricing = *dual_pricing;
                 }
+                if (dual_dse_fallback) {
+                    dopts.dse_fallback_rule = *dual_dse_fallback;
+                }
                 if (dual_scaling) {
                     dopts.scaling_strategy = *dual_scaling;
                 }
@@ -1754,6 +1770,8 @@ int main(int argc, char* argv[]) {
                         if (run.dse_fallbacks && dse_fallbacks) {
                             run.dse_fallbacks->cost += dse_fallbacks->cost;
                             run.dse_fallbacks->degenerate += dse_fallbacks->degenerate;
+                            run.dse_fallbacks->density += dse_fallbacks->density;
+                            run.dse_fallbacks->weight_error += dse_fallbacks->weight_error;
                         }
                         // Only the fields the Pivots and Box phase 1 lines
                         // print are summed;
@@ -1794,9 +1812,13 @@ int main(int argc, char* argv[]) {
             if (run.dse_fallbacks && verbose) {
                 // The cost check reads work units, so a benchmark of
                 // --dual-row-price-actual-work compares these (#379).
-                log.log("DSE fallbacks: %d on cost, %d on degeneracy\n",
-                        static_cast<int>(run.dse_fallbacks->cost),
-                        static_cast<int>(run.dse_fallbacks->degenerate));
+                log.log(
+                    "DSE fallbacks: %d on cost, %d on degeneracy, %d on density, %d on "
+                    "weight error\n",
+                    static_cast<int>(run.dse_fallbacks->cost),
+                    static_cast<int>(run.dse_fallbacks->degenerate),
+                    static_cast<int>(run.dse_fallbacks->density),
+                    static_cast<int>(run.dse_fallbacks->weight_error));
             }
             if (run.degeneracy && verbose) {
                 // How much of the solve the primal clean-up after the dual
