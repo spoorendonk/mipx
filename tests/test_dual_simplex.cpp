@@ -2681,6 +2681,39 @@ TEST_CASE("DualSimplex: the division-free CHUZR compare reaches the same optimum
     }
 }
 
+static LpProblem buildBlockDiagonalLP(Index num_blocks, Index cols_per_block);
+
+TEST_CASE("DualSimplex: fused CHUZC follows the default's path exactly", "[dual_simplex][chuzc]") {
+    // The boxed LP's pivot rows start sparse from the slack basis and fill in
+    // as rho does, so CHUZC takes both scans; the block-diagonal LP's touch
+    // one block, so it stays on the sparse scan and the packed reduced-cost
+    // update. Neither is asserted here. Each fused value is the one the separate
+    // passes compute, so the iterations and the optimum match bit for bit
+    // (#586).
+    const LpProblem lps[] = {buildBoxedRangedLP(40, 120), buildBlockDiagonalLP(60, 4)};
+    for (const auto& lp : lps) {
+        for (const auto pricing : {PricingStrategy::Devex, PricingStrategy::SteepestEdge}) {
+            auto solveWith = [&](bool fused) {
+                DualSimplexOptions opts;
+                opts.pricing = pricing;
+                opts.retain_dse_weights = pricing == PricingStrategy::SteepestEdge;
+                opts.fused_chuzc = fused;
+                DualSimplexSolver solver;
+                solver.setVerbose(false);
+                solver.setOptions(opts);
+                solver.load(lp);
+                const auto result = solver.solve();
+                REQUIRE(result.status == Status::Optimal);
+                return std::pair{result.iterations, result.objective};
+            };
+            const auto off = solveWith(false);
+            const auto on = solveWith(true);
+            CHECK(on.first == off.first);
+            CHECK(on.second == off.second);
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Hyper-sparse row-price kernel with adaptive dense fallback (#131)
 // ---------------------------------------------------------------------------

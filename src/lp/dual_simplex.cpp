@@ -5031,6 +5031,112 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             collectCandidatesSerial(offset, count);
         };
 
+        // fused_chuzc (#586): each candidate's dual slack and |alpha| are
+        // computed as it is collected, with what the passes after the
+        // collection read off the candidates (the Harris bound, finiteness, a
+        // dual infeasibility past Td), in the collection's order, so each is
+        // the value those passes compute. The bound gap waits for the
+        // large-step prefilter, the first to read it. On the sparse scan the
+        // nonbasic row entries above kZeroTol are packed on the way for the
+        // reduced-cost update.
+        const bool fused_chuzc = options_.fused_chuzc && !options_.enable_partial_pricing;
+        struct FusedScan {
+            Real harris = kInf;
+            bool finite = true;
+            bool dual_infeasible = false;
+            Int rejected = 0;
+        };
+        FusedScan fused;
+        static thread_local std::vector<Index> rc_upd_var;
+        static thread_local std::vector<Real> rc_upd_alpha;
+        Index rc_upd_count = -1;  // -1: not packed; walk the row's support
+        const bool check_rel_pivot = options_.enable_adaptive_harris;
+        const Real min_rel_pivot = options_.harris_min_relative_pivot;
+        // fl(|alpha|) >= fl(2 t c) gives fl(|alpha| / c) >= t for the
+        // relative-pivot threshold t, as |alpha| >= 2 t c (1 - u) > t c, so
+        // only below it does the test need the division. Eligibility keeps
+        // |alpha| >= kPivotTol (or NaN, which takes the division), far above
+        // where an underflow of 2 t c could matter.
+        const Real rel_pivot_skip = 2.0 * min_rel_pivot;
+        const Real* fused_rc =
+            use_dual_perturbation ? pricing_reduced_cost.data() : reduced_cost_.data();
+        const Real* fused_norms = col_norms.data();
+        const BasisStatus* fused_status = var_status_.data();
+        auto appendFused = [&] [[gnu::always_inline]] (FusedScan & acc, std::vector<BfrtCand> & out,
+                                                       Index k, Index pos, Real alpha) {
+            const Real value = std::abs(alpha);
+            const Real cnorm = fused_norms[k];
+            if (check_rel_pivot && !(value >= rel_pivot_skip * cnorm) &&
+                value / cnorm < min_rel_pivot) {
+                ++acc.rejected;
+                return;
+            }
+            const BasisStatus st = fused_status[k];
+            Real move = 1.0;
+            if (st == BasisStatus::AtUpper) {
+                move = -1.0;
+            } else if (st == BasisStatus::Free) {
+                move = sigma * alpha < 0.0 ? 1.0 : -1.0;
+            }
+            const Real tight = move * fused_rc[k];
+            acc.dual_infeasible |= tight < -kDualTol && std::isfinite(tight);
+            acc.finite &= std::isfinite(tight) && std::isfinite(value);
+            if (tight + kDualTol < value * acc.harris) {
+                acc.harris = (tight + kDualTol) / value;
+            }
+            // Nothing reads ratio or rel_pivot after the collection; the gap
+            // is set by the prefilter.
+            out.push_back({k, pos, 0.0, alpha, kInf, 0.0, tight, value});
+        };
+        auto collectFusedDense = [&]() {
+            if (eligible_pos.size() < static_cast<std::size_t>(nnb)) {
+                eligible_pos.resize(static_cast<std::size_t>(nnb));
+            }
+            const Index num = filterEligible(0, nnb, 0);
+            FusedScan acc;
+            auto& out = bfrt_cands;
+            const Index* pos_list = eligible_pos.data();
+            const Index* nb = nonbasic_.data();
+            const Real* row = pivot_row_alpha.data();
+            for (Index i = 0; i < num; ++i) {
+                const Index pos = pos_list[i];
+                const Index k = nb[pos];
+                appendFused(acc, out, k, pos, row[k]);
+            }
+            fused = acc;
+        };
+        auto collectFusedFromAlphaSupport = [&]() {
+            const auto touched = pivot_row_alpha.touched();
+            if (rc_upd_var.size() < touched.size()) {
+                rc_upd_var.resize(touched.size());
+                rc_upd_alpha.resize(touched.size());
+            }
+            FusedScan acc;
+            auto& out = bfrt_cands;
+            Index* rv = rc_upd_var.data();
+            Real* ra = rc_upd_alpha.data();
+            Index count = 0;
+            const Index* nb_pos = nonbasic_pos_.data();
+            const Real* row = pivot_row_alpha.data();
+            for (Index k : touched) {
+                const Index pos = nb_pos[k];
+                if (pos < 0) {
+                    continue;
+                }
+                const Real alpha = row[k];
+                if (std::abs(alpha) > kZeroTol) {
+                    rv[count] = k;
+                    ra[count] = alpha;
+                    ++count;
+                }
+                if (isEligible(k, alpha)) {
+                    appendFused(acc, out, k, pos, alpha);
+                }
+            }
+            fused = acc;
+            rc_upd_count = count;
+        };
+
         bool did_partial_scan = false;
         const bool use_sparse_candidate_scan =
             !options_.enable_partial_pricing &&
@@ -5044,10 +5150,17 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             partial_price_offset = (partial_price_offset + chunk) % nnb;
             did_partial_scan = true;
         } else if (use_sparse_candidate_scan) {
-            collectCandidatesFromAlphaSupport(bfrt_cands);
+            if (fused_chuzc) {
+                collectFusedFromAlphaSupport();
+            } else {
+                collectCandidatesFromAlphaSupport(bfrt_cands);
+            }
+        } else if (fused_chuzc) {
+            collectFusedDense();
         } else {
             collectCandidates(0, nnb);
         }
+        adaptive_harris_stats_.rejected_pivots += fused.rejected;
 
         // Fallback to full scan if partial scan found no eligible entering candidates.
         if (did_partial_scan && bfrt_cands.empty()) {
@@ -5154,16 +5267,20 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         constexpr Real kQuadMaxSelectTheta = 1e18;
         const Real td = kDualTol;
         const Real total_delta = std::abs(leaving_val - target);
-        for (auto& c : bfrt_cands) {
-            const BasisStatus st = var_status_[c.var];
-            Real move = 1.0;
-            if (st == BasisStatus::AtUpper) {
-                move = -1.0;
-            } else if (st == BasisStatus::Free) {
-                move = sigma * c.alpha < 0.0 ? 1.0 : -1.0;
+        // The repair candidates are not collected by the fused scan.
+        const bool fused_ready = fused_chuzc && !repair_pivot;
+        if (!fused_ready) {
+            for (auto& c : bfrt_cands) {
+                const BasisStatus st = var_status_[c.var];
+                Real move = 1.0;
+                if (st == BasisStatus::AtUpper) {
+                    move = -1.0;
+                } else if (st == BasisStatus::Free) {
+                    move = sigma * c.alpha < 0.0 ? 1.0 : -1.0;
+                }
+                c.tight = move * reducedCostForPricing(c.var);
+                c.value = std::abs(c.alpha);
             }
-            c.tight = move * reducedCostForPricing(c.var);
-            c.value = std::abs(c.alpha);
         }
         // The groups below assume HiGHS's invariant: no reduced cost is
         // wrong by more than Td. Removing the phase-1 shifts or the
@@ -5176,9 +5293,10 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         // after a repair, the ratio test below copes rather than repairing
         // forever.
         if (dual_repair_pass != loop_pass - 1 &&
-            std::ranges::any_of(bfrt_cands, [td = kDualTol](const BfrtCand& c) {
-                return c.tight < -td && std::isfinite(c.tight);
-            })) {
+            (fused_ready ? fused.dual_infeasible
+                         : std::ranges::any_of(bfrt_cands, [td = kDualTol](const BfrtCand& c) {
+                               return c.tight < -td && std::isfinite(c.tight);
+                           }))) {
             dual_repair_pass = loop_pass;
             bool shifted = false;
             const bool flipped = correctDualInfeasibilities(&shifted);
@@ -5195,9 +5313,13 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         }
         const Index num_cands = static_cast<Index>(bfrt_cands.size());
         Real harris_theta = kInf;
-        for (const auto& c : bfrt_cands) {
-            if (c.tight + td < c.value * harris_theta) {
-                harris_theta = (c.tight + td) / c.value;
+        if (fused_ready) {
+            harris_theta = fused.harris;
+        } else {
+            for (const auto& c : bfrt_cands) {
+                if (c.tight + td < c.value * harris_theta) {
+                    harris_theta = (c.tight + td) / c.value;
+                }
             }
         }
         // HiGHS keeps every dual infeasibility within Td (correctDual at each
@@ -5207,9 +5329,10 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         // candidates then form the first group and the step is zero.
         harris_theta = std::max(harris_theta, 0.0);
         const bool row_finite =
-            std::isfinite(harris_theta) && std::ranges::all_of(bfrt_cands, [](const BfrtCand& c) {
+            std::isfinite(harris_theta) &&
+            (fused_ready ? fused.finite : std::ranges::all_of(bfrt_cands, [](const BfrtCand& c) {
                 return std::isfinite(c.tight) && std::isfinite(c.value);
-            });
+            }));
         // Stage 2: large-step prefilter.
         Index work_count = 0;
         if (row_finite) {
@@ -5217,8 +5340,16 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             Real select_theta = 10.0 * harris_theta + 1e-7;
             for (;;) {
                 for (Index i = work_count; i < num_cands; ++i) {
-                    const auto& c = bfrt_cands[static_cast<std::size_t>(i)];
+                    auto& c = bfrt_cands[static_cast<std::size_t>(i)];
                     if (c.value * select_theta >= c.tight) {
+                        if (fused_ready) {
+                            c.gap = kInf;
+                            if (need_bfrt_gap_scan) {
+                                const Real lb = lowerBoundFast(c.var);
+                                const Real ub = upperBoundFast(c.var);
+                                c.gap = (lb != -kInf && ub != kInf) ? (ub - lb) : kInf;
+                            }
+                        }
                         total_change += c.gap * c.value;
                         std::swap(bfrt_cands[static_cast<std::size_t>(work_count)],
                                   bfrt_cands[static_cast<std::size_t>(i)]);
@@ -5540,13 +5671,22 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         // Only the row-price support can have alpha_k != 0, so walking it
         // instead of every nonbasic gives the same reduced costs (each k is
         // updated on its own) at O(support) rather than O(n) (#281).
-        for (Index k : pivot_row_alpha.touched()) {
-            if (k == entering_var || nonbasic_pos_[k] < 0) {
-                continue;
+        if (rc_upd_count >= 0) {
+            // The same entries, packed by the collection; the entering
+            // column's is among them and is overwritten just below.
+            for (Index i = 0; i < rc_upd_count; ++i) {
+                reduced_cost_[rc_upd_var[static_cast<std::size_t>(i)]] -=
+                    theta_d * rc_upd_alpha[static_cast<std::size_t>(i)];
             }
-            Real alpha_k = pivot_row_alpha[k];
-            if (std::abs(alpha_k) > kZeroTol) {
-                reduced_cost_[k] -= theta_d * alpha_k;
+        } else {
+            for (Index k : pivot_row_alpha.touched()) {
+                if (k == entering_var || nonbasic_pos_[k] < 0) {
+                    continue;
+                }
+                Real alpha_k = pivot_row_alpha[k];
+                if (std::abs(alpha_k) > kZeroTol) {
+                    reduced_cost_[k] -= theta_d * alpha_k;
+                }
             }
         }
         reduced_cost_[entering_var] = 0.0;  // entering becomes basic

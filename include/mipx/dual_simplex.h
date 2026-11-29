@@ -459,6 +459,20 @@ struct DualSimplexOptions {
     // Off by default; #562 has the A/B.
     bool chuzr_division_free = false;
 
+    // CHUZC computes each candidate's dual slack, |alpha|, the Harris bound
+    // and the row's finiteness and dual-infeasibility checks as it collects
+    // the candidate (#586), as HiGHS's choosePossible does, instead of in
+    // four passes over the candidates afterwards; it skips the candidate's
+    // unused ratio, divides for the relative-pivot test only when a
+    // multiply cannot settle it, and reads the bound gap only for the
+    // candidates the large-step prefilter takes. After the sparse scan the
+    // reduced-cost update walks the nonbasic row entries it packed.
+    // Each value and the order of every pass are the default's, so the path
+    // is bit-identical. Applies when partial pricing is off; a TBB build's
+    // parallel candidate scan is not used with it.
+    // Off by default.
+    bool fused_chuzc = false;
+
     // removeRows keeps the basis by first pivoting each deleted row's
     // nonbasic logical into it (#519). Without this, the basis is kept only
     // when every deleted row's basis position goes with that row; after
