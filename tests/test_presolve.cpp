@@ -15,6 +15,7 @@
 
 using namespace mipx;
 using Catch::Matchers::WithinAbs;
+using Catch::Matchers::WithinRel;
 
 // =============================================================================
 // Test helpers
@@ -4247,4 +4248,385 @@ TEST_CASE("Presolve: dependent equations through the rank-revealing LU", "[preso
         presolveSolvePostsolve(lp, presolver, dependentOptions(true));
         CHECK(presolver.stats().dependent_equation_changes == 0);
     }
+}
+
+namespace {
+
+PresolveOptions dualImpliedOptions(bool on) {
+    PresolveOptions o;
+    o.enable_dual_implied_equations = on;
+    return o;
+}
+
+Status solveDirect(const LpProblem& lp, Real* objective = nullptr) {
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    solver.load(lp);
+    const auto result = solver.solve();
+    if (objective != nullptr) {
+        *objective = result.objective;
+    }
+    return result.status;
+}
+
+/// One round of presolve with the rule, so that its counts are the pass's own.
+Index convertedInOneRound(const LpProblem& lp, bool on = true) {
+    Presolver presolver;
+    presolver.setMaxRounds(1);
+    presolver.setOptions(dualImpliedOptions(on));
+    static_cast<void>(presolver.presolve(lp));
+    CHECK_FALSE(presolver.isInfeasible());
+    return presolver.stats().dual_implied_equation_changes;
+}
+
+/// min x - y - z over x - 2y >= -1, x + z <= 8 and y + z + w <= 4, all
+/// entries of y, z and w in [0, 3]. x's only upper-limiting row has a dual of
+/// the sign that leaves row 0's at least 1, so row 0 is tight.
+LpProblem dualImpliedModel(Real x_lower = -kInf) {
+    return rowsModel({1.0, -1.0, -1.0, 0.0}, {x_lower, 0.0, 0.0, 0.0}, {kInf, 3.0, 3.0, 3.0},
+                     {{-1.0, kInf, {{0, 1.0}, {1, -2.0}}},
+                      {-kInf, 8.0, {{0, 1.0}, {2, 1.0}}},
+                      {-kInf, 4.0, {{1, 1.0}, {2, 1.0}, {3, 1.0}}}});
+}
+
+}  // namespace
+
+TEST_CASE("Presolve: dual implied equations convert a row tight at every optimum", "[presolve]") {
+    SECTION("off by default") {
+        CHECK_FALSE(PresolveOptions{}.enable_dual_implied_equations);
+        CHECK(convertedInOneRound(dualImpliedModel(), false) == 0);
+    }
+    SECTION("at its lower side") {
+        const LpProblem lp = dualImpliedModel();
+        CHECK(convertedInOneRound(lp) == 1);
+        Presolver presolver;
+        PresolveOptions options = dualImpliedOptions(true);
+        options.enable_free_col_substitution = true;
+        const auto full = presolveSolvePostsolve(lp, presolver, options);
+        CHECK(presolver.stats().dual_implied_equation_changes >= 1);
+        CHECK(presolver.stats().dual_implied_equations_eliminated >= 1);
+        CHECK(pointViolation(lp, full) <= 1e-9);
+        CHECK_THAT(objectiveAt(lp, full), WithinAbs(directOptimum(lp), 1e-9));
+        CHECK_THAT(full[0] - 2.0 * full[1], WithinAbs(-1.0, 1e-9));
+    }
+    SECTION("at its upper side, and maximizing") {
+        LpProblem lp = dualImpliedModel();
+        lp.matrix = SparseMatrix(3, 4,
+                                 {{0, 0, -1.0},
+                                  {0, 1, 2.0},
+                                  {1, 0, 1.0},
+                                  {1, 2, 1.0},
+                                  {2, 1, 1.0},
+                                  {2, 2, 1.0},
+                                  {2, 3, 1.0}});
+        lp.row_lower[0] = -kInf;
+        lp.row_upper[0] = 1.0;
+        CHECK(convertedInOneRound(lp) == 1);
+        for (Real& c : lp.obj) {
+            c = -c;
+        }
+        lp.sense = Sense::Maximize;
+        CHECK(convertedInOneRound(lp) == 1);
+    }
+    SECTION("a finite bound of the source counts only if the row implies it") {
+        // x >= -1 is the row's own, as y >= 0.
+        CHECK(convertedInOneRound(dualImpliedModel(-5.0)) == 1);
+        // x >= 2 is not implied, and binds.
+        CHECK(convertedInOneRound(dualImpliedModel(2.0)) == 0);
+    }
+    SECTION("a source whose other row holds the move is not used") {
+        // x + z >= 0 for x + z <= 8: x may be unable to fall until row 0 is
+        // tight, and its dual can take all of x's cost.
+        LpProblem lp = dualImpliedModel();
+        lp.row_lower[1] = 0.0;
+        lp.row_upper[1] = kInf;
+        CHECK(convertedInOneRound(lp) == 0);
+    }
+    SECTION("a singleton source's bound must be implied with no slack") {
+        // min e + f - g, 1000 e - f >= -5e-5, f + g <= 8, e >= 0: the row
+        // implies e >= -5e-8, within the dual test's tolerance of e's bound.
+        // As an equation it would force f >= 5e-5; the optimum is -8 at f = 0.
+        const LpProblem lp =
+            rowsModel({1.0, 1.0, -1.0}, {0.0, 0.0, 0.0}, {kInf, 10.0, 10.0},
+                      {{-5e-5, kInf, {{0, 1e3}, {1, -1.0}}}, {-kInf, 8.0, {{1, 1.0}, {2, 1.0}}}});
+        // g's row converts (it implies g <= 8 < 10), e's does not.
+        CHECK(convertedInOneRound(lp) == 1);
+        Presolver presolver;
+        const auto full = presolveSolvePostsolve(lp, presolver, dualImpliedOptions(true));
+        CHECK_THAT(objectiveAt(lp, full), WithinAbs(-8.0, 1e-9));
+    }
+    SECTION("a singleton source's slack does not make an LP infeasible") {
+        // min x - w, 1000 x + k >= 0.99995, k >= z, k + z >= 2, w + z <= 5,
+        // k <= 1: k = z = 1 and the row is slack by 5e-5, x's bound by 5e-8.
+        const LpProblem lp =
+            rowsModel({1.0, 0.0, 0.0, -1.0}, {0.0, 0.0, -kInf, 0.0}, {kInf, 1.0, kInf, 3.0},
+                      {{0.99995, kInf, {{0, 1000.0}, {1, 1.0}}},
+                       {0.0, kInf, {{1, 1.0}, {2, -1.0}}},
+                       {2.0, kInf, {{1, 1.0}, {2, 1.0}}},
+                       {-kInf, 5.0, {{3, 1.0}, {2, 1.0}}}});
+        CHECK(convertedInOneRound(lp) == 0);
+        Presolver presolver;
+        const auto full = presolveSolvePostsolve(lp, presolver, dualImpliedOptions(true));
+        CHECK_THAT(objectiveAt(lp, full), WithinAbs(-3.0, 1e-9));
+    }
+    SECTION("rounding of a large side hides no slack of the source's bound") {
+        // min e + 1e6 f + 1e5 g, 1000 e - f >= 1e12, f + g >= 1e-5, e >= 1e9,
+        // -5e-5 <= f <= 10, 0 <= g <= 1. In doubles, 1e12 - 5e-5 is 1e12, so
+        // the row looks to imply e >= 1e9, and it does not: the slack is
+        // worth 1e6 * 5e-5 = 50 at f = -5e-5.
+        const LpProblem lp =
+            rowsModel({1.0, 1e6, 1e5}, {1e9, -5e-5, 0.0}, {kInf, 10.0, 1.0},
+                      {{1e12, kInf, {{0, 1e3}, {1, -1.0}}}, {1e-5, kInf, {{1, 1.0}, {2, 1.0}}}});
+        CHECK(convertedInOneRound(lp) == 0);
+        Presolver presolver;
+        const auto full = presolveSolvePostsolve(lp, presolver, dualImpliedOptions(true));
+        CHECK_THAT(objectiveAt(lp, full), WithinRel(directOptimum(lp), 1e-9));
+        CHECK_THAT(objectiveAt(lp, full), WithinAbs(1e9 - 44.0, 1.0));
+    }
+    SECTION("rounding of a smaller side hides no slack of the source's bound") {
+        const LpProblem lp =
+            rowsModel({1.0, 1e6, 1e5}, {1e7, -4e-7, 0.0}, {kInf, 10.0, 1.0},
+                      {{1e10, kInf, {{0, 1e3}, {1, -1.0}}}, {1e-6, kInf, {{1, 1.0}, {2, 1.0}}}});
+        CHECK(convertedInOneRound(lp) == 0);
+        Presolver presolver;
+        const auto full = presolveSolvePostsolve(lp, presolver, dualImpliedOptions(true));
+        CHECK_THAT(objectiveAt(lp, full), WithinRel(directOptimum(lp), 1e-9));
+        CHECK_THAT(objectiveAt(lp, full), WithinAbs(1e7 - 0.26, 0.1));
+    }
+    SECTION("rounding of a large side does not make a feasible LP infeasible") {
+        // min e - w, 1000 e + k >= 1e12 + 10, k >= z, k + z >= 20.0001,
+        // w + z <= 15, e >= 1e9, 0 <= k <= 10.00005, z free, 0 <= w <= 3: rows
+        // 1 and 2 need k = z = 10.00005, and row 0 is slack by 5e-5.
+        const LpProblem lp =
+            rowsModel({1.0, 0.0, 0.0, -1.0}, {1e9, 0.0, -kInf, 0.0}, {kInf, 10.00005, kInf, 3.0},
+                      {{1e12 + 10.0, kInf, {{0, 1e3}, {1, 1.0}}},
+                       {0.0, kInf, {{1, 1.0}, {2, -1.0}}},
+                       {20.0001, kInf, {{1, 1.0}, {2, 1.0}}},
+                       {-kInf, 15.0, {{3, 1.0}, {2, 1.0}}}});
+        CHECK(convertedInOneRound(lp) == 0);
+        Presolver presolver;
+        presolver.setOptions(dualImpliedOptions(true));
+        static_cast<void>(presolver.presolve(lp));
+        CHECK_FALSE(presolver.isInfeasible());
+        const auto full = presolveSolvePostsolve(lp, presolver, dualImpliedOptions(true));
+        CHECK_THAT(objectiveAt(lp, full), WithinRel(directOptimum(lp), 1e-9));
+        // e's 1e9 makes that 1 absolute, so w is checked by itself.
+        CHECK_THAT(full[3], WithinAbs(3.0, 1e-6));
+    }
+    SECTION("a product that overflows is not a bound the row implies") {
+        // min 1e300 x - y + z, 1e302 x + 1e305 y >= 0.5, y + z >= 1, x >= 0,
+        // 0 <= y <= 1e4, 0 <= z <= 5: 1e305 * 1e4 is infinite.
+        const LpProblem lp =
+            rowsModel({1e300, -1.0, 1.0}, {0.0, 0.0, 0.0}, {kInf, 1e4, 5.0},
+                      {{0.5, kInf, {{0, 1e302}, {1, 1e305}}}, {1.0, kInf, {{1, 1.0}, {2, 1.0}}}});
+        CHECK(convertedInOneRound(lp) == 0);
+    }
+    SECTION("a row whose coefficients are too far apart stays an inequality") {
+        // min x - y - z, a x - y >= 0, y + z <= 8, x free: x falls until
+        // row 0 is tight, whatever a is, and z rises until row 1 is.
+        auto model = [](Real a) {
+            return rowsModel(
+                {1.0, -1.0, -1.0}, {-kInf, 0.0, 0.0}, {kInf, 10.0, 10.0},
+                {{0.0, kInf, {{0, a}, {1, -1.0}}}, {-kInf, 8.0, {{1, 1.0}, {2, 1.0}}}});
+        };
+        // Row 1's conversion through z does not depend on row 0's.
+        const Index other = convertedInOneRound(model(2000.0));
+        CHECK(convertedInOneRound(model(1000.0)) == other + 1);
+        CHECK(convertedInOneRound(model(1.0 / 1000.0)) == other + 1);
+        CHECK(convertedInOneRound(model(1.0 / 1001.0)) == other);
+    }
+    SECTION("the equation of a badly scaled row does not move the optimum") {
+        // min -1000 a - 49 b + 49 c - 2 d - e: as an equation, 0.001 a + 1e6 b
+        // <= 0 multiplies an error in b by 1e9 in a. The 1.7e-12 the simplex
+        // leaves in b, within its tolerance, moves a by 1.7e-3 and the
+        // objective by 1.7 (2406.27 for 2408).
+        const LpProblem lp =
+            rowsModel({-1000.0, -49.0, 49.0, -2.0, -1.0}, {-kInf, -kInf, 49.0, -kInf, -7.0},
+                      {kInf, kInf, kInf, kInf, -5.0},
+                      {{-0.3, kInf, {{0, 1.0}, {3, 1000.0}}},
+                       {-kInf, 343.0, {{0, 2.0}, {1, -3.0}, {3, 1000.0}, {4, -49.0}}},
+                       {-7000.0, kInf, {{0, -7.0}, {4, 1000.0}}},
+                       {-kInf, 0.0, {{0, 0.001}, {1, 1e6}}},
+                       {14.0, 14.0, {{0, -7.0}, {4, -2.0}}},
+                       {-kInf, 49001.007, {{2, 1000.0}, {4, -0.001}}}});
+        Presolver presolver;
+        const auto full = presolveSolvePostsolve(lp, presolver, dualImpliedOptions(true));
+        CHECK_THAT(objectiveAt(lp, full), WithinAbs(2408.0, 1e-6));
+    }
+    SECTION("a product's rounding hides no slack of the source's bound") {
+        // min e - f - g, 0.1 e - f >= 0.5, f + g <= 8, e >= 5: in doubles
+        // 0.1 * 5 is 0.5, and the double 0.1 is above 1/10, so the row does
+        // not imply e >= 5. At e >= 4 it does.
+        auto model = [](Real e_lower) {
+            return rowsModel(
+                {1.0, -1.0, -1.0}, {e_lower, 0.0, 0.0}, {kInf, 10.0, 10.0},
+                {{0.5, kInf, {{0, 0.1}, {1, -1.0}}}, {-kInf, 8.0, {{1, 1.0}, {2, 1.0}}}});
+        };
+        CHECK(convertedInOneRound(model(5.0)) + 1 == convertedInOneRound(model(4.0)));
+    }
+    SECTION("an exact tie at the source's bound still converts") {
+        // 0.1 e - 0.3 f >= 0 rounds nothing at e = f = 0.
+        const LpProblem lp =
+            rowsModel({1.0, -1.0, -1.0}, {0.0, 0.0, 0.0}, {kInf, 10.0, 10.0},
+                      {{0.0, kInf, {{0, 0.1}, {1, -0.3}}}, {-kInf, 8.0, {{1, 1.0}, {2, 1.0}}}});
+        CHECK(convertedInOneRound(lp) >= 1);
+    }
+    SECTION("a row of three entries is left alone") {
+        const LpProblem lp = rowsModel({1.0, -1.0, -1.0}, {-kInf, 0.0, 0.0}, {kInf, 3.0, 3.0},
+                                       {{-1.0, kInf, {{0, 1.0}, {1, -2.0}, {2, -1.0}}},
+                                        {-kInf, 8.0, {{0, 1.0}, {2, 1.0}}},
+                                        {-kInf, 4.0, {{0, 1.0}, {1, 1.0}, {2, 1.0}}}});
+        CHECK(convertedInOneRound(lp) == 0);
+    }
+    SECTION("a mixed-integer model is left alone") {
+        LpProblem lp = dualImpliedModel();
+        lp.col_type[2] = VarType::Integer;
+        CHECK(convertedInOneRound(lp) == 0);
+    }
+}
+
+TEST_CASE("Presolve: dual implied equations leave an LP without an optimum one without",
+          "[presolve]") {
+    PresolveOptions options = dualImpliedOptions(true);
+    options.enable_free_col_substitution = true;
+    SECTION("two rows whose duals are signed by each other's") {
+        // min x1 + x2, both free: x1 - 2 x2 >= 1 and x2 - x1 >= 1. The dual
+        // equations have the one solution (-2, -3), so the LP is unbounded.
+        // Each dual is at least 1 by the other's sign; both rows as equations
+        // would leave the point (-3, -2).
+        const LpProblem lp =
+            rowsModel({1.0, 1.0}, {-kInf, -kInf}, {kInf, kInf},
+                      {{1.0, kInf, {{0, 1.0}, {1, -2.0}}}, {1.0, kInf, {{0, -1.0}, {1, 1.0}}}});
+        CHECK(solveDirect(lp) == Status::Unbounded);
+        CHECK(convertedInOneRound(lp) == 1);
+        Presolver presolver;
+        presolver.setOptions(options);
+        const LpProblem reduced = presolver.presolve(lp);
+        CHECK_FALSE(presolver.isInfeasible());
+        CHECK(solveDirect(reduced) == Status::Unbounded);
+    }
+    SECTION("a row implied tight at both its sides is skipped") {
+        // min x - z, both free and in 0 <= x + z <= 5 and nothing else: the
+        // row's dual is 1 by x and -1 by z. The rows over w keep x and z out
+        // of the singleton rules, with duals of the signs that keep both.
+        const LpProblem lp = rowsModel({1.0, -1.0, 0.0}, {-kInf, -kInf, 0.0}, {kInf, kInf, 1.0},
+                                       {{0.0, 5.0, {{0, 1.0}, {1, 1.0}}},
+                                        {-kInf, 8.0, {{0, 1.0}, {2, 1.0}}},
+                                        {-8.0, kInf, {{1, 1.0}, {2, 1.0}}}});
+        CHECK(convertedInOneRound(lp) == 0);
+        CHECK(solveDirect(lp) == Status::Unbounded);
+        Presolver presolver;
+        presolver.setOptions(options);
+        const LpProblem reduced = presolver.presolve(lp);
+        CHECK_FALSE(presolver.isInfeasible());
+        CHECK(solveDirect(reduced) == Status::Unbounded);
+    }
+    SECTION("an unbounded direction elsewhere stays unbounded") {
+        // dualImpliedModel and a column v, in no row but z + w + v <= 9,
+        // that falls without limit.
+        const LpProblem lp = rowsModel({1.0, -1.0, -1.0, 0.0, 1.0}, {-kInf, 0.0, 0.0, 0.0, -kInf},
+                                       {kInf, 3.0, 3.0, 3.0, kInf},
+                                       {{-1.0, kInf, {{0, 1.0}, {1, -2.0}}},
+                                        {-kInf, 8.0, {{0, 1.0}, {2, 1.0}}},
+                                        {-kInf, 4.0, {{1, 1.0}, {2, 1.0}, {3, 1.0}}},
+                                        {-kInf, 9.0, {{2, 1.0}, {3, 1.0}, {4, 1.0}}}});
+        CHECK(solveDirect(lp) == Status::Unbounded);
+        CHECK(convertedInOneRound(lp) == 1);
+        Presolver presolver;
+        presolver.setOptions(options);
+        const LpProblem reduced = presolver.presolve(lp);
+        CHECK_FALSE(presolver.isInfeasible());
+        CHECK(solveDirect(reduced) == Status::Unbounded);
+    }
+}
+
+TEST_CASE("Presolve: dual implied equations keep the status and optimum of random LPs",
+          "[presolve]") {
+    // Small integer data with free columns, one-sided rows and mostly
+    // two-entry rows, so that the rule fires on feasible, unbounded and
+    // infeasible LPs alike. A direct solve without presolve is the reference.
+    std::mt19937 rng(594);
+    // Not the library's distributions or shuffle: their draws are not the
+    // standard's, and the counts below rest on them.
+    auto pick = [&](int lo, int hi) {
+        return lo + static_cast<int>(rng() % static_cast<unsigned>(hi - lo + 1));
+    };
+    int optimal = 0;
+    int unbounded = 0;
+    int infeasible = 0;
+    for (int trial = 0; trial < 4000; ++trial) {
+        const Index n = pick(2, 6);
+        const Index m = pick(2, 6);
+        std::vector<Real> obj;
+        std::vector<Real> lower;
+        std::vector<Real> upper;
+        for (Index j = 0; j < n; ++j) {
+            obj.push_back(pick(-2, 3));
+            const int kind = pick(0, 3);
+            lower.push_back(kind == 0 || kind == 1 ? -kInf : Real(pick(-4, 0)));
+            upper.push_back(kind == 0 || kind == 2 ? kInf : Real(pick(1, 5)));
+        }
+        std::vector<RowSpec> rows;
+        for (Index i = 0; i < m; ++i) {
+            RowSpec row{-kInf, kInf, {}};
+            const int len = pick(0, 4) == 0 && n > 2 ? 3 : 2;
+            std::vector<Index> cols(static_cast<std::size_t>(n));
+            for (Index j = 0; j < n; ++j) {
+                cols[j] = j;
+            }
+            for (Index j = n - 1; j > 0; --j) {
+                std::swap(cols[j], cols[pick(0, j)]);
+            }
+            for (int k = 0; k < len && k < n; ++k) {
+                int a = pick(1, 3);
+                row.terms.emplace_back(cols[k], pick(0, 1) == 0 ? Real(a) : Real(-a));
+            }
+            const int side = pick(0, 5);
+            const Real rhs = pick(-3, 4);
+            if (side != 0) {
+                row.lower = side <= 3 ? rhs : rhs - 2.0;
+            }
+            if (side == 0 || side >= 5) {
+                row.upper = rhs + 2.0;
+            }
+            rows.push_back(row);
+        }
+        const LpProblem lp = rowsModel(obj, lower, upper, rows);
+        Real direct = 0.0;
+        const Status want = solveDirect(lp, &direct);
+        REQUIRE(
+            (want == Status::Optimal || want == Status::Unbounded || want == Status::Infeasible));
+        Presolver presolver;
+        PresolveOptions options = dualImpliedOptions(true);
+        options.enable_free_col_substitution = (trial % 2) == 0;
+        presolver.setOptions(options);
+        const LpProblem reduced = presolver.presolve(lp);
+        if (presolver.stats().dual_implied_equation_changes == 0) {
+            continue;
+        }
+        INFO("trial " << trial);
+        Status got = Status::Infeasible;
+        std::vector<Real> x;
+        if (!presolver.isInfeasible()) {
+            DualSimplexSolver solver;
+            solver.setVerbose(false);
+            solver.load(reduced);
+            got = reduced.num_cols == 0 ? Status::Optimal : solver.solve().status;
+            x = reduced.num_cols == 0 ? std::vector<Real>{} : solver.getPrimalValues();
+        }
+        if (want == Status::Optimal) {
+            ++optimal;
+            REQUIRE(got == Status::Optimal);
+            const auto full = presolver.postsolve(x);
+            CHECK(pointViolation(lp, full) <= 1e-6);
+            CHECK_THAT(objectiveAt(lp, full),
+                       WithinAbs(direct, 1e-7 * std::max(1.0, std::abs(direct))));
+        } else {
+            CHECK(got == want);
+            (want == Status::Unbounded ? unbounded : infeasible) += 1;
+        }
+    }
+    CHECK(optimal > 100);
+    CHECK(unbounded > 50);
+    CHECK(infeasible > 10);
 }

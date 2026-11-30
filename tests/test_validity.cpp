@@ -844,6 +844,10 @@ std::vector<PresolveCase> presolveCases() {
     PresolveOptions dominated = o;
     dominated.enable_dominated_columns = true;
     cases.push_back({"dominated columns (opt-in)", dominated, false});
+    // A conversion needs a cost, so with no objective it drops nothing.
+    PresolveOptions dual_implied = o;
+    dual_implied.enable_dual_implied_equations = true;
+    cases.push_back({"dual implied equations (opt-in)", dual_implied});
     // A dependent equation holds wherever the others do, so dropping it
     // keeps every feasible point. On the audit's LPs the pass runs but finds
     // no equation left (see presolveReductions()); the case checks that
@@ -863,6 +867,7 @@ std::vector<PresolveCase> presolveCases() {
     all.enable_mip_opposing_rows = true;
     all.enable_extended_dual_fixing = true;
     all.enable_dependent_equations = true;
+    all.enable_dual_implied_equations = true;
     cases.push_back({"all opt-in but parallel columns and single equations", all});
     all.enable_parallel_cols = true;
     all.enable_single_equation_dual_fixing = true;
@@ -932,6 +937,8 @@ std::vector<PresolveReduction> presolveReductions() {
          [](const PresolveOptions& o) { return o.enable_dominated_columns; }},
         {"forcing columns", &PresolveStats::forcing_col_changes,
          [](const PresolveOptions& o) { return o.enable_dominated_columns; }},
+        {"dual implied equations", &PresolveStats::dual_implied_equation_changes,
+         [](const PresolveOptions& o) { return o.enable_dual_implied_equations; }},
         // Dependent equations (#393) have no entry: they run on LPs only, the
         // enumeration takes two continuous columns at most, and with two
         // columns doubleton equations and parallel rows take every equation
@@ -1058,6 +1065,18 @@ std::vector<LpProblem> presolveAuditModels() {
     // supplies x0 <= 4 even when activity tightening is disabled (#444).
     models.push_back(makeModel(Sense::Minimize, {-1, -2}, {0, 0}, {kInf, kInf}, {C, C},
                                {{1, 1}, {1, -1}, {1, 0}}, {-kInf, -1, -kInf}, {4, kInf, 4}));
+    // Dual implied equations (#594): x0's cost and x0 + x1 <= 6 give
+    // x0 - x1 >= -1 a positive dual, and it implies x0's lower bound; then
+    // the mirror image, at the upper side of a row x0 enters negatively.
+    models.push_back(makeModel(Sense::Minimize, {1, -3}, {-5, 0}, {10, 3}, {C, C},
+                               {{1, -1}, {1, 1}}, {-1, -kInf}, {kInf, 6}));
+    models.push_back(makeModel(Sense::Maximize, {-1, 3}, {-5, 0}, {10, 3}, {C, C},
+                               {{-1, 1}, {1, 1}}, {-kInf, -kInf}, {1, 6}));
+    // Two ranged rows, so neither column can move without meeting a side and
+    // no row converts: x0 + x1 <= 4 implies both upper bounds, which are
+    // relaxed again at the end.
+    models.push_back(makeModel(Sense::Minimize, {-1, -2}, {0, 0}, {kInf, kInf}, {C, C},
+                               {{1, 1}, {1, -1}}, {0.5, -1}, {4, 2}));
     std::mt19937 lp_rng(279);
     for (int t = 0; t < 50; ++t) {
         ModelSpec spec;

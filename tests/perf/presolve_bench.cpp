@@ -64,7 +64,7 @@ const std::string kUsage =
     "       [--csv FILE] [--check-postsolve [--solu FILE] [--rel-tol T] [--time-limit S]]\n"
     "       [--parallel-cols] [--free-col-substitution] [--doubleton-fill-in] [--aggregator]\n"
     "       [--zero-cost-singletons] [--extended-dual-fixing] [--single-equation-dual-fixing]\n"
-    "       [--dominated-columns] [--dependent-equations]\n";
+    "       [--dominated-columns] [--dependent-equations] [--dual-implied-equations]\n";
 
 struct Options {
     pb::CommonOptions common;
@@ -86,6 +86,8 @@ struct Options {
     bool dominated_columns = false;
     /// PresolveOptions::enable_dependent_equations (#393), off by default.
     bool dependent_equations = false;
+    /// PresolveOptions::enable_dual_implied_equations (#594), off by default.
+    bool dual_implied_equations = false;
     std::string solu;
     double rel_tol = 1e-6;
     double time_limit = -1.0;
@@ -124,6 +126,8 @@ Options parse(int argc, char** argv) {
             opt.dominated_columns = true;
         } else if (arg == "--dependent-equations") {
             opt.dependent_equations = true;
+        } else if (arg == "--dual-implied-equations") {
+            opt.dual_implied_equations = true;
         } else if (arg == "--solu") {
             opt.solu = value();
         } else if (arg == "--rel-tol") {
@@ -392,6 +396,7 @@ int main(int argc, char** argv) {
         popts.enable_single_equation_dual_fixing = opt.single_equation_dual_fixing;
         popts.enable_dominated_columns = opt.dominated_columns;
         popts.enable_dependent_equations = opt.dependent_equations;
+        popts.enable_dual_implied_equations = opt.dual_implied_equations;
         presolver.setOptions(popts);
         try {
             // Into a fresh LP, so freeing the last repeat's is not timed.
@@ -442,6 +447,7 @@ int main(int argc, char** argv) {
     row.addInt("forcing_col", st.forcing_col_changes);
     row.addInt("dependent_equations_fictitious", st.dependent_equation_fictitious);
     row.addInt("dependent_equations_timeouts", st.dependent_equation_timeouts);
+    row.addInt("dual_implied_equations_eliminated", st.dual_implied_equations_eliminated);
     for (const PresolveRuleStat& rule : presolveRuleStats()) {
         row.addInt(std::string(rule.name) + "_changes", st.*rule.changes);
     }

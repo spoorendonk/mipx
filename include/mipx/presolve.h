@@ -284,6 +284,11 @@ struct PresolveStats {
     /// 1 when the factorization ran out of time and nothing was dropped.
     Index dependent_equation_timeouts = 0;
     Real dependent_equation_seconds = 0.0;
+    /// Two-entry inequalities the enable_dual_implied_equations pass made
+    /// equations (#594), and those of them another rule then removed.
+    Index dual_implied_equation_changes = 0;
+    Index dual_implied_equations_eliminated = 0;
+    Real dual_implied_equation_seconds = 0.0;
     /// Continuous columns fixed by a finite singleton replacement (#465).
     Index mip_singleton_exchange_changes = 0;
     Real mip_singleton_exchange_seconds = 0.0;
@@ -382,6 +387,16 @@ struct PresolveOptions {
     /// has no time limit, so the default is HiGHS's cap of 100; a caller
     /// with a time limit passes HiGHS's formula.
     double dependent_equations_time_limit = 100.0;
+    /// Two-entry inequalities that a column can be moved to make tight at a
+    /// gain made equations, after HiGHS's isImpliedEquation test (#594): the
+    /// row's dual is strictly signed, and the doubleton rule or
+    /// free column substitution can then remove it. Rows whose coefficients
+    /// are more than 1e3 apart are left alone. LP-only and off by default
+    /// until benchmarked. On a badly scaled LP, the later passes'
+    /// rounding and the solver's tolerances can, against the new equations,
+    /// end in a wrong optimum or a feasible LP called infeasible (#598): not
+    /// to be a default, or part of one, while that is open.
+    bool enable_dual_implied_equations = false;
     /// Run root probing inside the reduction loop (fixings + implication-based
     /// coefficient strengthening). Off by default: probing is the most
     /// expensive pass and its default is decided by benchmarking.
@@ -483,6 +498,12 @@ private:
                                  const std::vector<Index>& dirty_rows,
                                  std::vector<uint8_t>& next_dirty_rows,
                                  std::vector<uint8_t>& next_dirty_cols);
+    Index convertDualImpliedEquations(LpProblem& lp, const std::vector<bool>& col_removed,
+                                      const std::vector<bool>& row_removed,
+                                      const std::vector<Index>& row_active_nnz,
+                                      std::vector<uint8_t>& converted,
+                                      std::vector<uint8_t>& next_dirty_rows,
+                                      std::vector<uint8_t>& next_dirty_cols);
     Index activityBoundTightening(LpProblem& lp, std::vector<bool>& col_removed,
                                   std::vector<bool>& row_removed,
                                   const std::vector<Index>& dirty_rows,

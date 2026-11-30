@@ -389,6 +389,8 @@ constexpr PresolveRuleStat kRuleStats[] = {
     {"parallel_col", &PresolveStats::parallel_col_changes, &PresolveStats::parallel_col_seconds},
     {"implied_equation", &PresolveStats::implied_equation_changes,
      &PresolveStats::implied_equation_seconds},
+    {"dual_implied_equation", &PresolveStats::dual_implied_equation_changes,
+     &PresolveStats::dual_implied_equation_seconds},
     {"activity_bound_tightening", &PresolveStats::activity_bound_tightening_changes,
      &PresolveStats::activity_bound_tightening_seconds},
     {"dominated_col", &PresolveStats::dominated_col_changes, &PresolveStats::dominated_col_seconds},
@@ -2537,6 +2539,175 @@ Index Presolver::detectImpliedEquations(LpProblem& lp, std::vector<bool>& col_re
     return changes;
 }
 
+// Dual implied equations (#594; after HiGHS 1.16.0 HPresolve::rowPresolve's
+// isImpliedEquationAtLower/Upper conversion, for rows of two entries). A row
+// whose dual is strictly signed at every optimum is tight there, and becomes
+// an equation on the side it is held to.
+//
+// HiGHS reads the sign from its implied row-dual bounds. In a row of two
+// entries it comes down to one column x, read off the matrix here, so a row
+// that cannot convert costs no bound derivation. Row i converts at its lower
+// side (its upper one alike) if moving x so as to lower row i's activity
+//   - lowers the cost, by more than the dual tolerance per unit of activity,
+//   - makes none of x's other rows tighter: none has a side in that
+//     direction,
+//   - meets no bound of x before row i is tight, wherever the other column
+//     stands within its bounds,
+// and the row's two coefficients are within kMaxRatio of each other.
+// So any feasible point can be moved along x until row i is tight, at no more
+// cost, and the conversion keeps feasibility, unboundedness and the optimum.
+// The sides are read as they stand, so a row converted earlier is an equation
+// and holds back the rows whose column x is in it: two rows that each rest on
+// the other's sign would otherwise both convert and could give an unbounded
+// LP an optimum.
+//
+// The last condition is checked on the row's terms with their rounding
+// errors kept, and no tolerance: the bound divided out in doubles hides a slack of up to the
+// rounding of the side, which the equation would cut off.
+//
+// A row both of whose sides can be reached that way has no optimum to be
+// tight at and is left to the solver.
+Index Presolver::convertDualImpliedEquations(LpProblem& lp, const std::vector<bool>& col_removed,
+                                             const std::vector<bool>& row_removed,
+                                             const std::vector<Index>& row_active_nnz,
+                                             std::vector<uint8_t>& converted,
+                                             std::vector<uint8_t>& next_dirty_rows,
+                                             std::vector<uint8_t>& next_dirty_cols) {
+    if (infeasible_) {
+        return 0;
+    }
+    constexpr Real kDualTol = DualBounds::kDualFeasTol;
+    // HiGHS drops an implied dual bound this large.
+    constexpr Real kMaxDual = DualBounds::kDualFeasTol / 1e-14;
+    // An equation carries the error the solver leaves in one column to the
+    // other, times the ratio of its coefficients: at 1e9, as in 0.001 x +
+    // 1e6 y = 0, the 1e-9 allowed on y's bound moves x by as much as 1, and
+    // the objective with it. Rows past this ratio stay inequalities. Not
+    // HiGHS's.
+    constexpr Real kMaxRatio = 1e3;
+    const Real sense = lp.sense == Sense::Maximize ? -1.0 : 1.0;
+
+    // Whether row `row` has a side in the direction its activity takes when
+    // a column it enters with `coeff` falls (rises).
+    auto meetsSide = [&](Index row, Real coeff, bool falls) {
+        const Real side = falls == (coeff > 0.0) ? lp.row_lower[row] : lp.row_upper[row];
+        return std::abs(side) < kHugeBound;
+    };
+    // Number of active rows x would tighten by falling [0] or rising [1], and
+    // -1 until asked for: a dense column in many rows is scanned once.
+    std::vector<std::array<Index, 2>> sides_met(static_cast<size_t>(lp.num_cols), {-1, -1});
+    auto sidesMet = [&](Index x, bool falls) {
+        Index& count = sides_met[x][falls ? 0 : 1];
+        if (count < 0) {
+            count = 0;
+            for (const auto [row, coeff] : work_->col(x)) {
+                if (!row_removed[row] && coeff != 0.0 && meetsSide(row, coeff, falls)) {
+                    ++count;
+                }
+            }
+        }
+        return count;
+    };
+
+    // Whether moving x makes row i tight at its lower (upper) side at a gain,
+    // a being x's coefficient in row i and b that of the row's other column y.
+    auto tightensAt = [&](Index i, bool at_lower, Index x, Real a, Index y, Real b) {
+        const Real side = at_lower ? lp.row_lower[i] : lp.row_upper[i];
+        if (std::abs(side) >= kHugeBound) {
+            return false;
+        }
+        // x falls if that lowers the activity (at_lower) or raises it.
+        const bool falls = at_lower == (a > 0.0);
+        // The dual bound: the cost saved per unit of activity.
+        const Real dual = (at_lower ? 1.0 : -1.0) * sense * lp.obj[x] / a;
+        if (dual <= kDualTol || dual > kMaxDual) {
+            return false;
+        }
+        const Real bound = falls ? lp.col_lower[x] : lp.col_upper[x];
+        if (std::abs(bound) < kHugeBound) {
+            // y where it lets x move the least: a * bound + b * other must
+            // not be beyond the side (below it for at_upper).
+            const Real other = (b > 0.0) == at_lower ? lp.col_upper[y] : lp.col_lower[y];
+            if (std::abs(other) >= kHugeBound) {
+                return false;
+            }
+            CompensatedSum excess;
+            for (const auto& [c, v] : {std::pair{a, bound}, std::pair{b, other}}) {
+                const Real product = c * v;
+                excess.add(product);
+                excess.add(std::fma(c, v, -product));
+            }
+            excess.add(-side);
+            // Written so that NaN, from a product that overflows, refuses.
+            if (!(at_lower ? excess.value() <= 0.0 : excess.value() >= 0.0)) {
+                return false;
+            }
+        }
+        // None of x's rows but i has a side in x's way.
+        return sidesMet(x, falls) == (meetsSide(i, a, falls) ? 1 : 0);
+    };
+
+    Index changes = 0;
+    for (Index i = 0; i < lp.num_rows; ++i) {
+        if (row_removed[i] || row_active_nnz[i] != 2 || lp.row_upper[i] - lp.row_lower[i] <= kTol) {
+            continue;
+        }
+        Index cols[2] = {-1, -1};
+        Real coeffs[2] = {0.0, 0.0};
+        int k = 0;
+        for (const auto [j, a] : work_->row(i)) {
+            if (col_removed[j] || a == 0.0) {
+                continue;
+            }
+            if (k == 2) {
+                k = 3;
+                break;
+            }
+            cols[k] = j;
+            coeffs[k] = a;
+            ++k;
+        }
+        if (k != 2) {
+            continue;
+        }
+        const Real abs0 = std::abs(coeffs[0]);
+        const Real abs1 = std::abs(coeffs[1]);
+        if (std::max(abs0, abs1) > kMaxRatio * std::min(abs0, abs1)) {
+            continue;
+        }
+        auto tight = [&](bool at_lower) {
+            return tightensAt(i, at_lower, cols[0], coeffs[0], cols[1], coeffs[1]) ||
+                   tightensAt(i, at_lower, cols[1], coeffs[1], cols[0], coeffs[0]);
+        };
+        const bool at_lower = tight(true);
+        const bool at_upper = tight(false);
+        if (at_lower == at_upper) {
+            continue;
+        }
+        // The row's new side is in the way of its columns' later moves.
+        const std::array<Real, 2> before{lp.row_lower[i], lp.row_upper[i]};
+        if (at_lower) {
+            lp.row_upper[i] = lp.row_lower[i];
+        } else {
+            lp.row_lower[i] = lp.row_upper[i];
+        }
+        for (int c = 0; c < 2; ++c) {
+            for (const bool falls : {true, false}) {
+                Index& count = sides_met[cols[c]][falls ? 0 : 1];
+                const Real old_side = before[falls == (coeffs[c] > 0.0) ? 0 : 1];
+                if (count >= 0 && std::abs(old_side) >= kHugeBound) {
+                    ++count;
+                }
+            }
+        }
+        converted[i] = 1;
+        ++changes;
+        next_dirty_rows[i] = 1;
+        markColsInRow(*work_, i, col_removed, next_dirty_cols);
+    }
+    return changes;
+}
+
 Index Presolver::activityBoundTightening(LpProblem& lp, std::vector<bool>& col_removed,
                                          std::vector<bool>& row_removed,
                                          const std::vector<Index>& dirty_rows,
@@ -4363,6 +4534,8 @@ LpProblem Presolver::presolve(const LpProblem& problem) {
     const bool lp_only = !native_sos && !lp.hasIntegers();
     // Dominated columns read LP duals, so they run on an LP only (#376).
     const bool dominated_columns = options_.enable_dominated_columns && lp_only;
+    const bool dual_implied_equations = options_.enable_dual_implied_equations && lp_only;
+    std::vector<uint8_t> dual_converted(dual_implied_equations ? lp.num_rows : 0, 0);
     // HiGHS runs dependent equations on an LP only, too.
     bool dependent_equations_done = false;
 
@@ -4494,6 +4667,19 @@ LpProblem Presolver::presolve(const LpProblem& problem) {
         });
         stats_.implied_equation_changes += ch;
         total_changes += ch;
+
+        // Before this round's activity bound tightening, whose bounds are
+        // implied within the tolerance only: this round, they would hide the
+        // exact ones. Those it wrote in earlier rounds can still hide some.
+        if (dual_implied_equations) {
+            ch = timed(stats_.dual_implied_equation_seconds, [&] {
+                return convertDualImpliedEquations(lp, col_removed, row_removed, row_active_nnz,
+                                                   dual_converted, next_dirty_rows,
+                                                   next_dirty_cols);
+            });
+            stats_.dual_implied_equation_changes += ch;
+            total_changes += ch;
+        }
 
         if (options_.enable_activity_bound_tightening) {
             ch = timed(stats_.activity_bound_tightening_seconds, [&] {
@@ -4686,6 +4872,11 @@ LpProblem Presolver::presolve(const LpProblem& problem) {
         if (!has_dirty) {
             break;
         }
+    }
+
+    for (Index i = 0; i < static_cast<Index>(dual_converted.size()); ++i) {
+        stats_.dual_implied_equations_eliminated +=
+            dual_converted[i] != 0 && row_removed[i] ? 1 : 0;
     }
 
     if (!infeasible_ && lp_only) {

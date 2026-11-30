@@ -37,6 +37,7 @@ constexpr PresolveRuleFlag kPresolveRuleFlags[] = {
     {"zero-cost-singletons", &mipx::PresolveOptions::enable_zero_cost_singletons},
     {"dominated-columns", &mipx::PresolveOptions::enable_dominated_columns},
     {"dependent-equations", &mipx::PresolveOptions::enable_dependent_equations},
+    {"dual-implied-equations", &mipx::PresolveOptions::enable_dual_implied_equations},
     {"parallel-cols", &mipx::PresolveOptions::enable_parallel_cols},
     {"doubleton-fill-in", &mipx::PresolveOptions::enable_doubleton_fill_in},
     {"extended-dual-fixing", &mipx::PresolveOptions::enable_extended_dual_fixing},
@@ -147,6 +148,7 @@ void printUsage(FILE* out) {
                  "[--presolve-zero-cost-singletons|--no-presolve-zero-cost-singletons] "
                  "[--presolve-dominated-columns|--no-presolve-dominated-columns] "
                  "[--presolve-dependent-equations|--no-presolve-dependent-equations] "
+                 "[--presolve-dual-implied-equations|--no-presolve-dual-implied-equations] "
                  "[--presolve-parallel-cols|--no-presolve-parallel-cols] "
                  "[--presolve-doubleton-fill-in|--no-presolve-doubleton-fill-in] "
                  "[--presolve-extended-dual-fixing|--no-presolve-extended-dual-fixing] "
@@ -205,7 +207,11 @@ void printUsage(FILE* out) {
                  "\n"
                  "The model file is read as MPS unless it ends in .lp, "
                  "ignoring any .gz/.bz2\n"
-                 "compression suffix. --format overrides that choice.\n");
+                 "compression suffix. --format overrides that choice.\n"
+                 "\n"
+                 "--presolve-dual-implied-equations is experimental: on a badly scaled "
+                 "LP it can\n"
+                 "give a wrong optimum or call a feasible LP infeasible (mipx #598).\n");
 }
 
 }  // namespace
