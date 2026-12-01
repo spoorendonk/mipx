@@ -129,13 +129,13 @@ Key options:
 | `--clique-table` / `--no-clique-table` | off | Root conflict graph and clique table (propagation, clique cuts) |
 | `--plunge-depth <n>` / `--no-plunge` | 0 (off) | Maximum consecutive dives after a branch; serial search only |
 | `--plunge-bound-quotient <q>` | 0.05 | Decline a dive whose bound is this far (relative) behind the best |
-| `--dual-primal-devex` / `--dual-no-primal-devex` | off | LP solves (`--dual`): Devex pricing for the simplex's primal pivots once the basis is primal feasible, as after added columns (`DualSimplexOptions::enable_primal_devex`) |
-| `--dual-box-phase1` | off | LP solves (`--dual`): on a cold start whose slack basis is dual infeasible, solve the LP with every bound boxed first and start the main pass from its basis (`DualSimplexOptions::box_phase1`) |
+| `--dual-primal-devex` / `--dual-no-primal-devex` | on | LP solves (`--dual`): Devex pricing for the simplex's primal pivots once the basis is primal feasible, as after added columns (`DualSimplexOptions::enable_primal_devex`) |
+| `--dual-box-phase1` / `--dual-no-box-phase1` | on | LP solves (`--dual`): on a cold start whose slack basis is dual infeasible, solve the LP with every bound boxed first and start the main pass from its basis (`DualSimplexOptions::box_phase1`) |
 | `--dual-pricing P` | auto | LP solves (`--dual`): the dual simplex's CHUZR pricing, one of `auto` (dual steepest edge with a Devex fallback), `dse` (steepest edge throughout) or `devex` (`DualSimplexOptions::pricing`) |
 | `--dual-dse-exact-pivot-weight` | off | LP solves (`--dual`): under DSE, take the leaving row's weight exactly from its BTRAN before updating the others, as HiGHS (`DualSimplexOptions::dse_exact_pivot_weight`); pair it with `--dual-pricing dse --dual-retain-dse-weights` |
 | `--dual-chuzr-division-free` | off | LP solves (`--dual`): CHUZR compares a row's merit against the best score times its weight and divides only on a new best, as HiGHS's `chooseNormal`; a near-tie may pick another row (`DualSimplexOptions::chuzr_division_free`, #562) |
-| `--dual-fused-update-passes` | off | LP solves (`--dual`): cheaper passes around the pivot column with the same results: under DSE the update vector's FTRAN runs in place on the BTRAN result and the weight update is one branch-free pass, dense on a dense pivot column; the dense pattern scan is branch-free (`DualSimplexOptions::fused_update_passes`, #587) |
-| `--dual-fused-chuzc` | off | LP solves (`--dual`): CHUZC computes each candidate's dual slack, Harris bound and checks as it collects it, as HiGHS's `choosePossible`, instead of in passes afterwards; the path is bit-identical to the serial candidate scan (`DualSimplexOptions::fused_chuzc`, #586) |
+| `--dual-fused-update-passes` / `--dual-no-fused-update-passes` | on | LP solves (`--dual`): cheaper passes around the pivot column with the same results: under DSE the update vector's FTRAN runs in place on the BTRAN result and the weight update is one branch-free pass, dense on a dense pivot column; the dense pattern scan is branch-free (`DualSimplexOptions::fused_update_passes`, #587) |
+| `--dual-fused-chuzc` / `--dual-no-fused-chuzc` | on | LP solves (`--dual`): CHUZC computes each candidate's dual slack, Harris bound and checks as it collects it, as HiGHS's `choosePossible`, instead of in passes afterwards; the path is bit-identical to the serial candidate scan (`DualSimplexOptions::fused_chuzc`, #586) |
 | `--dual-path-stats` | off | LP solves (`--dual`): after the solve, print the pivot-path counters: degenerate pivots and zero dual steps, bound flips, the cold-start cost perturbation's size and when it came off, cleanups, the first DSE fallback, and refactorizations by cause, for comparing the path with HiGHS's analysis output; the path is unchanged (#589) |
 | `--dual-dse-fallback R` | cost | LP solves (`--dual`): the rule by which `--dual-pricing auto` falls back from DSE to Devex, `cost` (DSE's share of the work, or a degenerate streak) or `highs` (HiGHS's `switchToDevex`: costly DSE FTRAN density, or a large running log error of the updated pivot weights; pair it with `--dual-retain-dse-weights`) (`DualSimplexOptions::dse_fallback_rule`); the `DSE fallbacks:` line counts each cause |
 | `--dual-highs-devex-update` | off | LP solves (`--dual`): under Devex, HiGHS's weight update: the leaving row takes `max(1, w_p / α_p²)`, with `w_p` its exact weight in the reference framework, and every other row `max(w_i, that × α_i²)` (`DualSimplexOptions::devex_highs_update`, #568) |
@@ -143,11 +143,19 @@ Key options:
 | `--dual-scaling S` | auto | LP solves (`--dual`): the dual simplex's scaling, one of `auto`, `equilibration`, `geomean`, `ruiz` or `pow2`, HiGHS's power-of-two equilibration (`DualSimplexOptions::scaling_strategy`) |
 | `--dual-dense-row-price` | off | LP solves (`--dual`): assemble every pivot row by the dense scan instead of the hyper-sparse row price, a baseline for benchmarking it; the `Row price:` line (not under `--quiet`) reports which kernel ran (`DualSimplexOptions::force_dense_pivot_row`) |
 | `--dual-row-price-actual-work` | off | LP solves (`--dual`): charge each pivot-row assembly the work it does (rows visited plus the nonzeros and slack entry of each row it accumulates) instead of the whole matrix, which changes `Work units:` and so the DSE-to-Devex cost fallback; the `DSE fallbacks:` line, printed on every dual LP solve not under `--quiet`, counts those fallbacks by cause (`DualSimplexOptions::row_price_actual_work`) |
-| `--dual-row-price-nonbasic` | off | LP solves (`--dual`): price the pivot row over the nonbasic columns only, from a row-wise copy of A that keeps each row's nonbasic entries first in their own order, as HiGHS's row copy does; each nonbasic alpha and the row's support order are the full scan's, but the support is smaller, and the sparse candidate scan's gate reads its size, so the path can differ (the row price's own kernel switch reads it too, which picks a kernel but not the values), as can the work units under `--dual-row-price-actual-work`, which charge each row its nonbasic entries (`DualSimplexOptions::row_price_nonbasic_only`, #549) |
+| `--dual-row-price-nonbasic` / `--dual-no-row-price-nonbasic` | on | LP solves (`--dual`): price the pivot row over the nonbasic columns only, from a row-wise copy of A that keeps each row's nonbasic entries first in their own order, as HiGHS's row copy does; each nonbasic alpha and the row's support order are the full scan's, but the support is smaller, and the sparse candidate scan's gate reads its size, so the path can differ (the row price's own kernel switch reads it too, which picks a kernel but not the values), as can the work units under `--dual-row-price-actual-work`, which charge each row its nonbasic entries (`DualSimplexOptions::row_price_nonbasic_only`, #549) |
 
-Run `./build/mipx-solve --help` for the full list. The probing, clique-table,
-plunging and primal-Devex switches are off by default until benchmarks decide otherwise;
+Run `./build/mipx-solve --help` for the full list. The probing, clique-table
+and plunging switches are off by default until benchmarks decide otherwise;
 leaving a flag out keeps the solver's own default.
+
+`--legacy-lp-defaults` restores the LP and presolve defaults before #609 as a
+whole, and flags beside it override it wherever they stand. On a MIP it
+changes nothing: a MIP's dual simplex keeps the old defaults either way (the
+MIP gate's gt2 is much slower on the new ones), and the one presolve rule that
+differs, dependent equations, runs on LPs only. The C++ forms are
+`DualSimplexOptions::legacy()`, `PresolveOptions::legacy()` and
+`MipSolver::setLpOptions()`.
 
 Root cut rounds select only cuts that are valid throughout the search tree
 independently of the incumbent cutoff. Serial search reuses those rows in

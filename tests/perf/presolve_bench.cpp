@@ -4,12 +4,14 @@
 // columns); mipx-presolve-bench-highs writes the same for HiGHS's presolve.
 //
 // The model is read as an LP (integer columns relaxed; readOrExit). Presolve
-// runs with the options mipx-solve's LP path uses (PresolveOptions'
-// defaults), --repeats times on a fresh Presolver; `seconds` is the fastest
-// call and `seconds_median` the median, reading excluded. The per-reduction
-// columns, <rule>_changes and <rule>_seconds, are PresolveStats' counters and
-// times of the last call; `loop_seconds` is its time_seconds (its setup and
-// reduction loop), the rest of that call's time building the reduced LP.
+// runs with PresolveOptions' defaults, except that each rule with a flag
+// below, dependent equations (on in mipx-solve since #609) included, is on
+// only when its flag is given. It runs --repeats times on a fresh Presolver;
+// `seconds` is the fastest call and `seconds_median` the median, reading
+// excluded. The per-reduction columns, <rule>_changes and <rule>_seconds,
+// are PresolveStats' counters and times of the last call; `loop_seconds` is
+// its time_seconds (its setup and reduction loop), the rest of that call's
+// time building the reduced LP.
 //
 // --check-postsolve solves the reduced LP, postsolves the
 // point, and checks it against the model as read: every bound and row to
@@ -69,24 +71,26 @@ const std::string kUsage =
 struct Options {
     pb::CommonOptions common;
     bool check = false;
-    bool parallel_cols = false;  ///< PresolveOptions::enable_parallel_cols (#308), off by default.
-    /// PresolveOptions::enable_free_col_substitution (#324), off by default.
+    // Each rule is off unless its flag is given, whatever its default in
+    // PresolveOptions (#609).
+    bool parallel_cols = false;  ///< PresolveOptions::enable_parallel_cols (#308)
+    /// PresolveOptions::enable_free_col_substitution (#324)
     bool free_col_substitution = false;
-    /// PresolveOptions::enable_doubleton_fill_in (#343), off by default.
+    /// PresolveOptions::enable_doubleton_fill_in (#343)
     bool doubleton_fill_in = false;
-    /// PresolveOptions::enable_aggregator (#348), off by default.
+    /// PresolveOptions::enable_aggregator (#348)
     bool aggregator = false;
-    /// PresolveOptions::enable_zero_cost_singletons (#359), off by default.
+    /// PresolveOptions::enable_zero_cost_singletons (#359)
     bool zero_cost_singletons = false;
-    /// PresolveOptions::enable_extended_dual_fixing (#366), off by default.
+    /// PresolveOptions::enable_extended_dual_fixing (#366)
     bool extended_dual_fixing = false;
-    /// PresolveOptions::enable_single_equation_dual_fixing (#367), off by default.
+    /// PresolveOptions::enable_single_equation_dual_fixing (#367)
     bool single_equation_dual_fixing = false;
-    /// PresolveOptions::enable_dominated_columns (#361), off by default.
+    /// PresolveOptions::enable_dominated_columns (#361)
     bool dominated_columns = false;
-    /// PresolveOptions::enable_dependent_equations (#393), off by default.
+    /// PresolveOptions::enable_dependent_equations (#393)
     bool dependent_equations = false;
-    /// PresolveOptions::enable_dual_implied_equations (#594), off by default.
+    /// PresolveOptions::enable_dual_implied_equations (#594)
     bool dual_implied_equations = false;
     std::string solu;
     double rel_tol = 1e-6;

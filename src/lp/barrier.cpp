@@ -3133,7 +3133,8 @@ bool BarrierSolver::runCrossover(bool probe_infeasibility, std::span<const Real>
     crossover_stats_.attempted = true;
     DualSimplexSolver ds;
 
-    DualSimplexOptions ds_opts;
+    DualSimplexOptions ds_opts =
+        options_.legacy_simplex ? DualSimplexOptions::legacy() : DualSimplexOptions{};
     ds_opts.stop_flag = options_.stop_flag;
     ds_opts.enable_scaling = true;
     ds_opts.deadline = deadline_;
@@ -3160,7 +3161,8 @@ bool BarrierSolver::runCrossover(bool probe_infeasibility, std::span<const Real>
     // 3 * (m + n) iterations: generous for a fresh LP, and a bound on its
     // runtime in a MIP node's context.
     const auto solveCold = [&](DualSimplexSolver& cold) -> LpResult {
-        DualSimplexOptions cold_opts;
+        DualSimplexOptions cold_opts =
+            options_.legacy_simplex ? DualSimplexOptions::legacy() : DualSimplexOptions{};
         cold_opts.stop_flag = options_.stop_flag;
         cold_opts.deadline = deadline_;
         cold.setOptions(cold_opts);

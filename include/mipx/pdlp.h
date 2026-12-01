@@ -102,6 +102,10 @@ struct PdlpOptions {
     bool verbose = true;
     const std::atomic<bool>* stop_flag = nullptr;
 
+    // The simplex that cleans up after it runs on
+    // DualSimplexOptions::legacy(), the defaults before #609.
+    bool legacy_simplex = false;
+
     // Optional decay rules. A fraction in (0, 1) enables a rule.
     Real restart_gap_decay = 0.0;
     Real restart_kkt_decay = 0.0;

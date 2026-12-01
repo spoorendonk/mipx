@@ -572,6 +572,26 @@ public:
     }
     void setNumThreads(Int n) { num_threads_ = n; }
     void setRootLpPolicy(RootLpPolicy policy) { root_lp_policy_ = policy; }
+    /// Options of every dual simplex the search creates (root, racing root,
+    /// node and heuristic LPs), under the two settings below, which are set on
+    /// each, and its own deadlines. The search keeps the defaults before #609,
+    /// DualSimplexOptions::legacy(): the MIP gate's gt2 goes from optimal at
+    /// 1350 nodes to unsolved after 60657 and 100 s on the new ones, and the
+    /// LU update or the LU prepass alone is enough for that.
+    /// A model loaded with no integers and no native SOS sets is solved on
+    /// DualSimplexOptions{} unless this is called: gt2 is the tree's reason.
+    void setLpOptions(const DualSimplexOptions& options) {
+        lp_options_ = options;
+        lp_options_set_ = true;
+    }
+    /// The search's options. For a pure LP they are not the ones in use
+    /// until setLpOptions is called, so get, change and set moves a pure
+    /// LP to the defaults before #609: start from DualSimplexOptions{}.
+    [[nodiscard]] const DualSimplexOptions& getLpOptions() const { return lp_options_; }
+    /// The crossover clean-up's and PDLP's simplex on the defaults before #609
+    /// (BarrierOptions::legacy_simplex, PdlpOptions::legacy_simplex). On, as
+    /// the dual simplex's are.
+    void setLegacyCrossoverSimplex(bool enabled) { legacy_crossover_simplex_ = enabled; }
     /// Charge dual-simplex pivot-row assembly for the work it performs.
     void setDualRowPriceActualWork(bool enabled) { dual_row_price_actual_work_ = enabled; }
     void setDualRetainDseWeights(bool enabled) { dual_retain_dse_weights_ = enabled; }
@@ -1283,6 +1303,15 @@ private:
     double cut_per_round_work_budget_ = 5.0e4;
     double cut_global_work_budget_ = 1.0e6;
     RootLpPolicy root_lp_policy_ = RootLpPolicy::DualDefault;
+    DualSimplexOptions lp_options_ = DualSimplexOptions::legacy();
+    bool lp_options_set_ = false;
+    // The loaded model is a plain LP (set by load(), before presolve).
+    bool loaded_lp_ = false;
+    // lp_options_, or an LP's defaults when the caller set none.
+    [[nodiscard]] DualSimplexOptions lpOptions() const {
+        return loaded_lp_ && !lp_options_set_ ? DualSimplexOptions{} : lp_options_;
+    }
+    bool legacy_crossover_simplex_ = true;
     bool dual_row_price_actual_work_ = false;
     bool dual_retain_dse_weights_ = false;
     BarrierAlgorithm barrier_algorithm_ = BarrierAlgorithm::Auto;

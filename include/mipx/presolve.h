@@ -332,7 +332,9 @@ struct PresolveOptions {
     /// Off by default until benchmarked, like every new reduction.
     bool enable_parallel_cols = false;
     /// Substitute implied-free continuous column singletons out of their row,
-    /// removing both (#324). Off by default until benchmarked.
+    /// removing both (#324). Off by default (#609): newly wrong verdicts on the
+    /// random sweeps, and the CPU barrier ends in an error on scfxm2 and
+    /// greenbea.
     bool enable_free_col_substitution = false;
     /// The aggregator (#348), after HiGHS's: substitute an implied-free
     /// continuous column out of an equation into every other row it is in,
@@ -360,7 +362,7 @@ struct PresolveOptions {
     /// whose one lock in a direction is an equation triggers a check of that
     /// equation, which fixes every column of it that all its other rows and
     /// its cost push the same way, when the equation's activity bounds allow.
-    /// Off by default until benchmarked.
+    /// Off by default (#609): false infeasible verdicts on the random sweeps.
     bool enable_single_equation_dual_fixing = false;
     /// Dominated columns from implied row-dual bounds, as HiGHS's
     /// detectDominatedCol (#361), on an LP: a column whose reduced cost the
@@ -379,9 +381,9 @@ struct PresolveOptions {
     /// row takes a pivot and the inconsistency stays, as in HiGHS, for the
     /// LP solve to find infeasible.
     /// Runs once, when the reduction loop first stalls or its rounds run
-    /// out; the loop goes on if it dropped more than 0.05% of the rows. Off
-    /// by default until benchmarked.
-    bool enable_dependent_equations = false;
+    /// out; the loop goes on if it dropped more than 0.05% of the rows. On
+    /// by default (#609).
+    bool enable_dependent_equations = true;
     /// Seconds that factorization may take; past it nothing is dropped.
     /// HiGHS gives it max(1, min(0.01 * time_limit, 100)). mipx's presolve
     /// has no time limit, so the default is HiGHS's cap of 100; a caller
@@ -414,6 +416,15 @@ struct PresolveOptions {
     /// In a MIP, turn exactly opposing upper-only rows into one equation.
     /// Off by default (#468).
     bool enable_mip_opposing_rows = false;
+
+    /// The defaults before #609; the CLI's --legacy-lp-defaults.
+    [[nodiscard]] static PresolveOptions legacy() {
+        PresolveOptions o;
+        o.enable_free_col_substitution = false;
+        o.enable_single_equation_dual_fixing = false;
+        o.enable_dependent_equations = false;
+        return o;
+    }
 };
 
 // ---- Presolver --------------------------------------------------------------

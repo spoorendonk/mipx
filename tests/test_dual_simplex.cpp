@@ -1,6 +1,7 @@
 #include "mipx/branching.h"
 #include "mipx/dual_simplex.h"
 #include "mipx/io.h"
+#include "mipx/mip_solver.h"
 #include "test_paths.hpp"
 
 #include <algorithm>
@@ -835,8 +836,8 @@ TEST_CASE("DualSimplex: runtime options can toggle pricing/refactorization paths
 
     const auto& applied = solver.getOptions();
     CHECK_FALSE(applied.enable_partial_pricing);
-    CHECK(applied.enable_bfrt);
-    CHECK_FALSE(applied.enable_adaptive_bfrt);
+    CHECK(applied.enable_bfrt == true);
+    CHECK(applied.enable_adaptive_bfrt == false);
     CHECK(applied.adaptive_bfrt_max_pinf == 33);
     CHECK(applied.adaptive_bfrt_progress_window == 77);
     CHECK_FALSE(applied.enable_auto_bfrt_wide);
@@ -1002,7 +1003,7 @@ TEST_CASE("DualSimplex: enabled primal progress gate impacts degen3 run without 
     auto lp = readMps(path);
 
     DualSimplexSolver disabled_solver;
-    DualSimplexOptions disabled_opts = disabled_solver.getOptions();
+    DualSimplexOptions disabled_opts = DualSimplexOptions::legacy();
     disabled_opts.max_solve_seconds = 1.0;
     disabled_opts.primal_feasible_dual_progress_window = 0;
     disabled_opts.primal_feasible_refactor_cooldown = 0;
@@ -1012,7 +1013,7 @@ TEST_CASE("DualSimplex: enabled primal progress gate impacts degen3 run without 
     REQUIRE(disabled_result.status != Status::Error);
 
     DualSimplexSolver enabled_solver;
-    DualSimplexOptions enabled_opts = enabled_solver.getOptions();
+    DualSimplexOptions enabled_opts = DualSimplexOptions::legacy();
     enabled_opts.max_solve_seconds = 1.0;
     enabled_opts.primal_feasible_dual_progress_window = 1;
     enabled_opts.primal_feasible_refactor_cooldown = 0;
@@ -1185,7 +1186,7 @@ TEST_CASE("Regression #298: an optimum reached under bound perturbation is a ver
     constexpr Index n = kChainCols;
     const LpProblem lp = chainLp();
     DualSimplexSolver solver;
-    DualSimplexOptions opts = solver.getOptions();
+    DualSimplexOptions opts = DualSimplexOptions::legacy();
     opts.enable_bound_perturbation = true;
     opts.bound_perturbation_stall_pivots = 1;
     opts.bound_perturbation_magnitude = 1e-3;
@@ -1241,7 +1242,7 @@ TEST_CASE("DualSimplex: outward bound perturbation solves Beale's cycling LP",
 
     auto solveWith = [&](bool outward) {
         DualSimplexSolver solver;
-        DualSimplexOptions opts = solver.getOptions();
+        DualSimplexOptions opts = DualSimplexOptions::legacy();
         opts.enable_bound_perturbation = false;
         opts.enable_cost_perturbation = false;
         opts.enable_primal_bound_perturbation = outward;
@@ -1297,7 +1298,7 @@ TEST_CASE("DualSimplex: outward stall perturbation solves Beale's cycling LP",
 
     auto solveWith = [&](bool outward) {
         DualSimplexSolver solver;
-        DualSimplexOptions opts = solver.getOptions();
+        DualSimplexOptions opts = DualSimplexOptions::legacy();
         opts.enable_cost_perturbation = false;
         opts.enable_bound_perturbation = true;
         opts.bound_perturbation_outward = outward;
@@ -1350,7 +1351,7 @@ TEST_CASE("DualSimplex: a stalled primal phase puts the outward perturbation on"
 
     auto solveWith = [&](Int stall_pivots, bool outward_stall_mode) {
         DualSimplexSolver solver;
-        DualSimplexOptions opts = solver.getOptions();
+        DualSimplexOptions opts = DualSimplexOptions::legacy();
         opts.enable_cost_perturbation = false;
         opts.enable_bound_perturbation = outward_stall_mode;
         opts.bound_perturbation_outward = outward_stall_mode;
@@ -1398,7 +1399,7 @@ TEST_CASE("DualSimplex: the outward stall perturbation stays on until the optimu
     const LpProblem lp = chainLp();
     auto solveWith = [&](bool outward) {
         DualSimplexSolver solver;
-        DualSimplexOptions opts = solver.getOptions();
+        DualSimplexOptions opts = DualSimplexOptions::legacy();
         opts.enable_bound_perturbation = true;
         opts.bound_perturbation_outward = outward;
         opts.bound_perturbation_stall_pivots = 1;
@@ -1452,7 +1453,7 @@ TEST_CASE("DualSimplex: an exhausted cleanup on an infeasible basis is not optim
 
     auto solveWith = [&](Int cleanup_limit) {
         DualSimplexSolver solver;
-        DualSimplexOptions opts = solver.getOptions();
+        DualSimplexOptions opts = DualSimplexOptions::legacy();
         opts.enable_cost_perturbation = false;
         opts.enable_bound_perturbation = false;
         opts.enable_primal_bound_perturbation = true;
@@ -1539,6 +1540,7 @@ TEST_CASE("DualSimplex: degeneracy stats count the phase-1 cost shifts",
     lp.row_upper = {1.0};
     lp.matrix = SparseMatrix(1, 2, {1.0, 1.0}, {0, 1}, {0, 2});
     DualSimplexSolver solver;
+    solver.setOptions(DualSimplexOptions::legacy());
     solver.setVerbose(false);
     solver.load(lp);
     const auto result = solver.solve();
@@ -2196,7 +2198,7 @@ TEST_CASE("DualSimplex: a primal repair row tiny against its column is overshot"
     lp.matrix = SparseMatrix(2, 2, {1e-6, -1.0, 1e6}, {0, 1, 0}, {0, 2, 3});
     DualSimplexSolver solver;
     solver.setVerbose(false);
-    auto opts = solver.getOptions();
+    auto opts = DualSimplexOptions::legacy();
     opts.enable_scaling = false;
     solver.setOptions(opts);
     solver.load(lp);
@@ -2227,17 +2229,20 @@ TEST_CASE("DualSimplex: a primal repair row that is its whole row is pivoted on"
     lp.row_lower = {-kInf, -kInf};
     lp.row_upper = {0.0, 1e6};
     lp.matrix = SparseMatrix(2, 1, {1e-6, 1e6}, {0, 0}, {0, 1, 2});
-    DualSimplexSolver solver;
-    solver.setVerbose(false);
-    auto opts = solver.getOptions();
-    opts.enable_scaling = false;
-    solver.setOptions(opts);
-    solver.load(lp);
-    const auto result = solver.solve();
-    REQUIRE(result.status == Status::Optimal);
-    CHECK_THAT(result.objective, WithinAbs(0.0, 1e-6));
-    CHECK_THAT(solver.getPrimalValues()[0], WithinAbs(0.0, 1e-6));
-    CHECK(solver.getAdaptiveHarrisStats().overshot_repairs == 0);
+    // Defaults and legacy: the box dual phase 1 reached the same end (#609).
+    for (auto opts : {DualSimplexOptions{}, DualSimplexOptions::legacy()}) {
+        opts.enable_scaling = false;
+        INFO("box_phase1 " << opts.box_phase1);
+        DualSimplexSolver solver;
+        solver.setVerbose(false);
+        solver.setOptions(opts);
+        solver.load(lp);
+        const auto result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        CHECK_THAT(result.objective, WithinAbs(0.0, 1e-6));
+        CHECK_THAT(solver.getPrimalValues()[0], WithinAbs(0.0, 1e-6));
+        CHECK(solver.getAdaptiveHarrisStats().overshot_repairs == 0);
+    }
 }
 
 namespace {
@@ -2260,15 +2265,18 @@ void requireOvershootRetryOptimal(Index rows, std::vector<Real> row_upper, std::
     lp.row_lower.assign(static_cast<std::size_t>(rows), -kInf);
     lp.row_upper = std::move(row_upper);
     lp.matrix = SparseMatrix(rows, 2, std::move(values), std::move(col_idx), std::move(row_ptr));
-    DualSimplexSolver solver;
-    solver.setVerbose(false);
-    auto opts = solver.getOptions();
-    opts.enable_scaling = false;
-    solver.setOptions(opts);
-    solver.load(lp);
-    const auto result = solver.solve();
-    REQUIRE(result.status == Status::Optimal);
-    CHECK_THAT(result.objective, WithinAbs(-2.0 + 1e-3, 1e-6));
+    // Defaults and legacy: the box dual phase 1 reached the same end (#609).
+    for (auto opts : {DualSimplexOptions{}, DualSimplexOptions::legacy()}) {
+        opts.enable_scaling = false;
+        INFO("box_phase1 " << opts.box_phase1);
+        DualSimplexSolver solver;
+        solver.setVerbose(false);
+        solver.setOptions(opts);
+        solver.load(lp);
+        const auto result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        CHECK_THAT(result.objective, WithinAbs(-2.0 + 1e-3, 1e-6));
+    }
 }
 
 }  // namespace
@@ -2360,6 +2368,102 @@ static LpProblem buildBoxedRangedLP(Index num_rows, Index num_cols) {
     return lp;
 }
 
+TEST_CASE("DualSimplex: BFRT's unset flags follow the pricing strategy", "[dual_simplex][bfrt]") {
+    // #609: Auto has flips on and no gate, forced DSE and Devex the old
+    // setting; a flag given wins under every strategy.
+    DualSimplexOptions opts;
+    CHECK(opts.pricing == PricingStrategy::Auto);
+    CHECK_FALSE(opts.enable_bfrt.has_value());
+    CHECK_FALSE(opts.enable_adaptive_bfrt.has_value());
+    CHECK(opts.bfrtEnabled());
+    CHECK_FALSE(opts.adaptiveBfrtEnabled());
+    for (const auto pricing : {PricingStrategy::SteepestEdge, PricingStrategy::Devex}) {
+        opts.pricing = pricing;
+        CHECK_FALSE(opts.bfrtEnabled());
+        CHECK(opts.adaptiveBfrtEnabled());
+        opts.enable_bfrt = true;
+        opts.enable_adaptive_bfrt = false;
+        CHECK(opts.bfrtEnabled());
+        CHECK_FALSE(opts.adaptiveBfrtEnabled());
+        opts.enable_bfrt.reset();
+        opts.enable_adaptive_bfrt.reset();
+    }
+}
+
+TEST_CASE("DualSimplex: legacy() is every default before #609", "[dual_simplex]") {
+    const auto o = DualSimplexOptions::legacy();
+    CHECK(o.scaling_strategy == ScalingStrategy::Auto);
+    CHECK_FALSE(o.enable_primal_devex);
+    CHECK_FALSE(o.box_phase1);
+    CHECK(o.enable_bfrt == false);
+    CHECK(o.enable_adaptive_bfrt == true);
+    CHECK_FALSE(o.bfrt_sparse_flip_update);
+    CHECK_FALSE(o.lu_forrest_tomlin);
+    CHECK(o.lu_dense_switch_density == 0.0);
+    CHECK_FALSE(o.lu_singleton_prepass);
+    CHECK_FALSE(o.lu_batched_bucket_moves);
+    CHECK_FALSE(o.lu_fast_setup);
+    CHECK_FALSE(o.lu_skip_empty_buckets);
+    CHECK_FALSE(o.lu_threshold_pivot_search);
+    CHECK_FALSE(o.lu_logical_first);
+    CHECK_FALSE(o.row_price_nonbasic_only);
+    CHECK_FALSE(o.fused_update_passes);
+    CHECK_FALSE(o.fused_chuzc);
+}
+
+TEST_CASE("MipSolver: only a pure LP takes the new dual defaults", "[mip][lp]") {
+    // #609: the tree keeps the old defaults (gt2), a plain LP solved through
+    // MipSolver does not, and setLpOptions wins over both.
+    CHECK_FALSE(MipSolver().getLpOptions().lu_forrest_tomlin);
+    const auto lp = buildBoxedRangedLP(40, 120);
+    const auto dualIterations = [&](const DualSimplexOptions& opts) {
+        DualSimplexSolver solver;
+        solver.setOptions(opts);
+        solver.load(lp);
+        const auto result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        return result.iterations;
+    };
+    const auto mipIterations = [&](bool legacy) {
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.setPresolve(false);
+        if (legacy) {
+            solver.setLpOptions(DualSimplexOptions::legacy());
+        }
+        solver.load(lp);
+        const auto result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        return result.lp_iterations;
+    };
+    const auto fresh = dualIterations({});
+    const auto legacy = dualIterations(DualSimplexOptions::legacy());
+    REQUIRE(fresh != legacy);
+    CHECK(mipIterations(false) == fresh);
+    CHECK(mipIterations(true) == legacy);
+
+    // With an integer column the model is a MIP, and stays on legacy().
+    auto mip = lp;
+    mip.col_type[0] = VarType::Integer;
+    const auto treeIterations = [&](const DualSimplexOptions* opts) {
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.setPresolve(false);
+        solver.setCutsEnabled(false);
+        solver.setNumThreads(1);
+        solver.setNodeLimit(1);
+        if (opts != nullptr) {
+            solver.setLpOptions(*opts);
+        }
+        solver.load(mip);
+        return solver.solve().lp_iterations;
+    };
+    const auto old_options = DualSimplexOptions::legacy();
+    const DualSimplexOptions new_options;
+    REQUIRE(treeIterations(&old_options) != treeIterations(&new_options));
+    CHECK(treeIterations(nullptr) == treeIterations(&old_options));
+}
+
 TEST_CASE("DualSimplex: the sparse flip update reaches the recomputed optimum",
           "[dual_simplex][bfrt]") {
     const auto lp = buildBoxedRangedLP(40, 120);
@@ -2368,6 +2472,7 @@ TEST_CASE("DualSimplex: the sparse flip update reaches the recomputed optimum",
     opts.enable_bfrt = true;
     opts.enable_adaptive_bfrt = false;  // flip on every ratio test that can
     opts.enable_auto_bfrt_wide = false;
+    opts.bfrt_sparse_flip_update = false;  // the recomputed arm (#609)
 
     DualSimplexSolver reference;
     reference.setOptions(opts);
@@ -2436,6 +2541,7 @@ TEST_CASE("DualSimplex: the nonbasic-only row price reaches the full scan's opti
             // A short window refactorizes, so the row copy is rebuilt as well
             // as moved by the pivots.
             opts.lu_update_limit = 7;
+            opts.row_price_nonbasic_only = false;  // the full scan (#609)
 
             DualSimplexSolver reference;
             reference.setOptions(opts);
@@ -2538,7 +2644,7 @@ TEST_CASE("DualSimplex: the fused update passes give the same pivots and weights
 TEST_CASE("DualSimplex: the HiGHS fallback rule keeps accurate DSE on", "[dual_simplex][dse]") {
     const auto lp = buildBoxedRangedLP(40, 120);
 
-    DualSimplexOptions opts;
+    DualSimplexOptions opts = DualSimplexOptions::legacy();
     opts.pricing = PricingStrategy::SteepestEdge;
     opts.retain_dse_weights = true;
     opts.dse_exact_pivot_weight = true;
@@ -2601,7 +2707,7 @@ TEST_CASE("DualSimplex: the HiGHS fallback rule leaves DSE on weight error",
     // Updated from the stale pivot weight, the DSE weights drift from the
     // exact ones, and a low threshold turns that drift into a fallback.
     // With the exact pivot weight stored, the same threshold is not reached.
-    DualSimplexOptions opts;
+    DualSimplexOptions opts = DualSimplexOptions::legacy();
     opts.pricing = PricingStrategy::Auto;
     opts.dse_fallback_rule = DseFallbackRule::HiGHS;
     opts.retain_dse_weights = true;
@@ -2827,6 +2933,7 @@ TEST_CASE("DualSimplex: the Forrest-Tomlin update reaches the product-form optim
 
     DualSimplexOptions opts;
     opts.lu_update_limit = 400;
+    opts.lu_forrest_tomlin = false;  // the product form (#609)
     DualSimplexSolver reference;
     reference.setOptions(opts);
     reference.load(lp);

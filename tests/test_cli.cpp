@@ -458,18 +458,32 @@ TEST_CASE("CLI: --presolve-probing reaches presolve", "[cli]") {
                     .mentions("probing="));
 }
 
-// Issue #574: the opt-in LP presolve rules, off by default, each get a
-// --presolve-<rule> flag, and mipx-solve names the ones it turned on.
+// Issue #574: the LP presolve rules, each with a --presolve-<rule> flag, and
+// mipx-solve names the ones that differ from the defaults. Issue #609:
+// dependent equations are on by default.
 TEST_CASE("CLI: each opt-in presolve rule flag reaches the presolve options", "[cli]") {
     const std::string model = "'" + testDataDir() + "/presolve_aggregator.lp' --dual --threads 1 ";
     const auto off = runSolver(model);
     CHECK(off.exit_code == 0);
     CHECK_FALSE(off.mentions("Presolve opt-in rules:"));
     const auto help = runSolver("--help");
+    CHECK_FALSE(off.mentions("Presolve default rules off:"));
+    for (const char* rule : {"dependent-equations"}) {
+        INFO(rule);
+        const std::string flag = std::string("--presolve-") + rule;
+        const auto toggled = runSolver(model + "--no" + flag.substr(1));
+        CHECK(toggled.exit_code == 0);
+        CHECK(toggled.mentions(std::string("Presolve default rules off: ") + rule + "\n"));
+        CHECK_FALSE(toggled.mentions("Presolve opt-in rules:"));
+        const auto on = runSolver(model + "--no" + flag.substr(1) + " " + flag);
+        CHECK(on.exit_code == 0);
+        CHECK_FALSE(on.mentions("Presolve default rules off:"));
+        CHECK(help.mentions(flag + "|--no" + flag.substr(1)));
+    }
     for (const char* rule :
          {"aggregator", "free-col-substitution", "zero-cost-singletons", "dominated-columns",
-          "dependent-equations", "dual-implied-equations", "parallel-cols", "doubleton-fill-in",
-          "extended-dual-fixing", "single-equation-dual-fixing"}) {
+          "dual-implied-equations", "parallel-cols", "doubleton-fill-in", "extended-dual-fixing",
+          "single-equation-dual-fixing"}) {
         INFO(rule);
         const std::string flag = std::string("--presolve-") + rule;
         const auto on = runSolver(model + flag);
@@ -487,6 +501,50 @@ TEST_CASE("CLI: each opt-in presolve rule flag reaches the presolve options", "[
     // No rule is named when presolve is off.
     CHECK_FALSE(runSolver(model + "--presolve-aggregator --no-presolve")
                     .mentions("Presolve opt-in rules:"));
+}
+
+TEST_CASE("CLI: a MIP does not report the LP-only default presolve rules", "[cli]") {
+    // #609: dependent equations runs on LPs only, so on a MIP switching it
+    // off changes nothing and is not reported.
+    for (const char* flag : {"--no-presolve-dependent-equations", "--legacy-lp-defaults"}) {
+        INFO(flag);
+        const auto run = runFeatures(flag);
+        CHECK(run.exit_code == 0);
+        CHECK_FALSE(run.mentions("Presolve default rules off:"));
+    }
+}
+
+TEST_CASE("CLI: --legacy-lp-defaults restores the old defaults under any flag", "[cli]") {
+    // x is free, so the slack basis is dual infeasible: the box phase 1 of
+    // the new defaults (#609) runs, and its line is printed.
+    const std::string model =
+        "'" + testDataDir() + "/presolve_aggregator.lp' --dual --threads 1 --no-presolve ";
+    for (const char* flags :
+         {"", "--legacy-lp-defaults --dual-box-phase1", "--dual-box-phase1 --legacy-lp-defaults"}) {
+        INFO(flags);
+        const auto run = runSolver(model + flags);
+        CHECK(run.exit_code == 0);
+        CHECK(run.mentions("Objective: -7.0000000000e+00"));
+        CHECK(run.mentions("Box phase 1:"));
+    }
+    for (const char* flags : {"--legacy-lp-defaults", "--legacy-lp-defaults --dual-no-box-phase1",
+                              "--dual-no-box-phase1"}) {
+        INFO(flags);
+        const auto run = runSolver(model + flags);
+        CHECK(run.exit_code == 0);
+        CHECK(run.mentions("Objective: -7.0000000000e+00"));
+        CHECK_FALSE(run.mentions("Box phase 1:"));
+    }
+    // The presolve half, in either order.
+    const std::string presolved =
+        "'" + testDataDir() + "/presolve_aggregator.lp' --dual --threads 1 ";
+    const std::string rule = "Presolve default rules off: dependent-equations\n";
+    CHECK(runSolver(presolved + "--legacy-lp-defaults").mentions(rule));
+    for (const char* flags : {"--legacy-lp-defaults --presolve-dependent-equations",
+                              "--presolve-dependent-equations --legacy-lp-defaults"}) {
+        INFO(flags);
+        CHECK_FALSE(runSolver(presolved + flags).mentions("Presolve default rules off:"));
+    }
 }
 
 TEST_CASE("CLI: --presolve-aggregator reaches presolve", "[cli]") {

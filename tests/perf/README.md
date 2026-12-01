@@ -272,7 +272,9 @@ steps, Markowitz kernel steps, the dense tail, `finishUStorage`, L's
 adjacency, supernodes) the mean of N more factorizations with
 `SparseLU::setFactorProfiling` on, with their mean total as
 `profiled_seconds`, so the profile's own cost shows. `--dual-pricing`, `--dual-lu-update` and
-`--dual-lu-dense-switch` take `mipx-solve`'s values. `--dual-lu-prepass on`
+`--dual-lu-dense-switch` take `mipx-solve`'s values. The pivots run under
+`DualSimplexOptions::legacy()`, so #609's defaults leave the bases as they were.
+`--dual-lu-prepass on`
 turns on the singleton pre-pass (`SparseLU::setSingletonPrepass`) for the
 timed factorizations only, so both settings factorize the same basis; its
 peeled steps count and time as column- and row-singleton steps, its compact
@@ -603,9 +605,9 @@ to max(1, |recorded|), `--rel-tol` 1e-6, `--pdlp-rel-tol` 1e-4), 1 when one
 does not, 2 on a format error.
 
 `--primal-devex` and `--primal-bound-perturbation` enable the corresponding
-opt-ins for both dual arms. Without either `--primal-devex` or
+options for both dual arms. Without either `--primal-devex` or
 `--no-primal-devex`, the replay uses the solver's default
-(`DualSimplexOptions::enable_primal_devex`). `--dual-keep-basis-on-row-removal` (#519) sets
+(`DualSimplexOptions::enable_primal_devex`, on since #609). `--dual-keep-basis-on-row-removal` (#519) sets
 `DualSimplexOptions::keep_basis_on_row_removal`, which matters only to
 `dual-warm`: a `del_rows` op then keeps its basis instead of dropping it
 whenever a removed row's logical is nonbasic or basic at another row's

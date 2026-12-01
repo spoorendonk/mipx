@@ -297,6 +297,9 @@ TEST_CASE("Column changes: primal Devex re-solves reach the same optima", "[colu
     devex.setOptions(options);
     const CgRun devex_run = runColumnGeneration(net, devex);
     DualSimplexSolver plain;
+    DualSimplexOptions plain_options;
+    plain_options.enable_primal_devex = false;
+    plain.setOptions(plain_options);
     const CgRun plain_run = runColumnGeneration(net, plain);
     CHECK_THAT(devex.getObjective(), WithinRel(arcFlowOptimum(net), 1e-9));
     CHECK_THAT(plain.getObjective(), WithinRel(arcFlowOptimum(net), 1e-9));

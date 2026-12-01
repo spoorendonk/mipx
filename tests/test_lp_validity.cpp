@@ -1543,6 +1543,7 @@ void requireNoVerdictOnLimit(const LpProblem& lp, const std::vector<Index>& idx,
     const std::vector<Real> ups{up};
     auto resolve = [&](Int limit) {
         DualSimplexSolver solver;
+        solver.setOptions(DualSimplexOptions::legacy());
         REQUIRE(solveLiteral(solver, lp).status == Status::Optimal);
         solver.addRows(starts, idx, vals, los, ups);
         solver.setIterationLimit(limit);
@@ -1834,6 +1835,7 @@ TEST_CASE("Regression #306: a clean-up that misses a row keeps the scaled optimu
 // withdrawn to Error, with no ray left to read (#318).
 void requireErrorWithoutRay(const LpProblem& lp) {
     DualSimplexSolver solver;
+    solver.setOptions(DualSimplexOptions::legacy());
     const LpResult res = solveLiteral(solver, lp);
     INFO(describe(lp));
     REQUIRE(res.status == Status::Error);
@@ -1884,11 +1886,13 @@ TEST_CASE("Regression #305: a cold Farkas ray that fails in the model's units is
     // verdict only with iterations left, so the clean-up always gets some,
     // and only a budget cut inside it gives Error.
     DualSimplexSolver first;
+    first.setOptions(DualSimplexOptions::legacy());
     const LpResult full = solveLiteral(first, lp);
     REQUIRE(full.status == Status::Infeasible);
     int errors = 0;
     for (Int limit = 1; limit < full.iterations; ++limit) {
         DualSimplexSolver cut_short;
+        cut_short.setOptions(DualSimplexOptions::legacy());
         cut_short.setVerbose(false);
         cut_short.setIterationLimit(limit);
         cut_short.load(lp);

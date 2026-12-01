@@ -2259,6 +2259,7 @@ TEST_CASE("Gomory: a dropped term is paid over the box the cut is valid in", "[c
 
     auto separateWithZ = [&](Real z_lower, Real z_upper, bool expect_local) {
         DualSimplexSolver lp;
+        lp.setOptions(DualSimplexOptions::legacy());
         lp.load(problem);
         lp.setColBounds(1, z_lower, z_upper);
         REQUIRE(lp.solve().status == Status::Optimal);

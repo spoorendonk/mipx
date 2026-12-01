@@ -1077,7 +1077,7 @@ LpResult PdlpSolver::solve() {
     }
 
     DualSimplexSolver simplex;
-    auto options = simplex.getOptions();
+    auto options = options_.legacy_simplex ? DualSimplexOptions::legacy() : simplex.getOptions();
     options.deadline = deadline;
     options.stop_flag = options_.stop_flag;
     simplex.setOptions(options);

@@ -122,24 +122,33 @@ struct DualSimplexOptions {
     // Pricing controls.
     // Devex pricing for the primal pivots taken once the basis is primal
     // feasible (re-solves after addCols spend their pivots there), in place
-    // of |rc| or the static column-norm score. Off by default; #534 has the
-    // cold Netlib and grid1 A/B.
-    bool enable_primal_devex = false;
+    // of |rc| or the static column-norm score. On by default (#609); #534 has
+    // the cold Netlib and grid1 A/B.
+    bool enable_primal_devex = true;
     // Box dual phase 1 (#539): when a cold start's crash basis is dual
     // infeasible on a column bounded on one side only, or a free one, first
     // solve the LP with every bound replaced by a box (free [-1000, 1000],
     // lower-only [0, 1], upper-only [-1, 0], boxed and fixed [0, 0]) and start
     // the main pass from its basis, so cost shifts cover only the residue.
-    // Off by default; #535 has the A/B.
-    bool box_phase1 = false;
+    // On by default (#609); #535 has the A/B.
+    bool box_phase1 = true;
     // The box pass's cost perturbation, as a multiple of the main pass's
     // (cost_perturbation_multiplier), for the box pass only. On the #539
     // panel, 10 took greenbea's box pass from 9098 to 5542 iterations, and
     // anything from 10 to 30 kept greenbea's total under 2x HiGHS's.
     Real box_phase1_cost_perturbation_scale = 10.0;
     bool enable_partial_pricing = false;
-    bool enable_bfrt = false;
-    bool enable_adaptive_bfrt = true;
+    // Bound flips in the dual ratio test on every LP, and the gate that holds
+    // them back until the primal infeasibility is high or stalled. Unset, the
+    // pricing strategy decides (#609): Auto has flips always on and no gate,
+    // forced DSE and Devex have flips only on wide LPs (enable_auto_bfrt_wide)
+    // behind the gate, since grow22 and greenbeb got slower under forced DSE.
+    // So enable_bfrt = false under Auto leaves the gate off; the flips the old
+    // defaults had on wide LPs also need enable_adaptive_bfrt = true. Both
+    // optionals are read through bfrtEnabled() and adaptiveBfrtEnabled(), as
+    // `if (enable_bfrt)` only tests that it was set.
+    std::optional<bool> enable_bfrt;
+    std::optional<bool> enable_adaptive_bfrt;
     Int adaptive_bfrt_max_pinf = 128;
     Int adaptive_bfrt_progress_window = 512;
     // Auto-enable BFRT on very wide LPs where it consistently reduces
@@ -150,8 +159,8 @@ struct DualSimplexOptions {
     // After a bound-flipping iteration, update the basic primals by one
     // hyper-sparse FTRAN of the flipped columns' combined move, as HiGHS's
     // updateFlip, instead of recomputing them all and rebuilding the
-    // infeasible set. Off by default; #537 has the A/B.
-    bool bfrt_sparse_flip_update = false;
+    // infeasible set. On by default (#609); #537 has the A/B.
+    bool bfrt_sparse_flip_update = true;
     Int partial_pricing_chunk_min = 512;
     Int partial_pricing_full_scan_freq = 25;
 
@@ -179,43 +188,45 @@ struct DualSimplexOptions {
     Int lu_update_limit = 0;
     // Basis update: a true Forrest-Tomlin update (the spike in U, one row
     // eta per update; #543) instead of the product form (a column eta of
-    // the whole B^-1 a_q). Off by default; the CLI's --dual-lu-update ft.
-    bool lu_forrest_tomlin = false;
+    // the whole B^-1 a_q). On by default (#609); the CLI's --dual-lu-update pf
+    // is the product form.
+    bool lu_forrest_tomlin = true;
     // Drop tolerance for a product-form eta's non-pivot entries (absolute
     // magnitude; the Forrest-Tomlin update keeps all of them, #544).
     // Non-positive uses 1e-12.
     Real lu_ft_drop_tolerance = 0.0;
     // Dense tail of the factorization (SparseLU::setDenseSwitchDensity,
     // #551): finish with a dense kernel once the active submatrix reaches
-    // this density. 0, the default, keeps the sparse steps to the end; the
-    // CLI's --dual-lu-dense-switch D.
-    Real lu_dense_switch_density = 0.0;
+    // this density. 0 keeps the sparse steps to the end; 0.7 is the default
+    // (#609). The CLI's --dual-lu-dense-switch D.
+    Real lu_dense_switch_density = 0.7;
     // Singleton pre-pass of the factorization (SparseLU::setSingletonPrepass,
     // #556): peel column and row singletons before the Markowitz structures
-    // are built. Off by default; the CLI's --dual-lu-prepass on.
-    bool lu_singleton_prepass = false;
+    // are built. On by default (#609); the CLI's --dual-lu-prepass off.
+    bool lu_singleton_prepass = true;
     // Batched count-bucket moves in the factorization's Markowitz steps
     // (SparseLU::setBatchedBucketMoves, #570): the same factors, cheaper.
-    // Off by default; the CLI's --dual-lu-batched-buckets on.
-    bool lu_batched_bucket_moves = false;
+    // On by default (#609); the CLI's --dual-lu-batched-buckets off.
+    bool lu_batched_bucket_moves = true;
     // Cut the factorization's setup around its kernel, same pivots
-    // (SparseLU::setFastSetup, #576). Off by default; the CLI's
-    // --dual-lu-fast-setup on.
-    bool lu_fast_setup = false;
+    // (SparseLU::setFastSetup, #576). On by default (#609); the CLI's
+    // --dual-lu-fast-setup off.
+    bool lu_fast_setup = true;
     // The factorization's pivot search jumps over empty column count
-    // buckets, same pivots (SparseLU::setSkipEmptyBuckets, #578). Off by
-    // default; the CLI's --dual-lu-skip-empty-buckets on.
-    bool lu_skip_empty_buckets = false;
+    // buckets, same pivots (SparseLU::setSkipEmptyBuckets, #578). On by
+    // default (#609); the CLI's --dual-lu-skip-empty-buckets off.
+    bool lu_skip_empty_buckets = true;
     // The factorization's pivot search on bases of dimension 500 and up is
     // HiGHS's thresholded row and column search, other pivots
-    // (SparseLU::setThresholdPivotSearch, #577). Off by default; the CLI's
-    // --dual-lu-threshold-search on.
-    bool lu_threshold_pivot_search = false;
+    // (SparseLU::setThresholdPivotSearch, #577). On by default (#609); the
+    // CLI's --dual-lu-threshold-search off.
+    bool lu_threshold_pivot_search = true;
     // The factorization pivots the basis's unit columns (its logicals among
     // them) first, as HiGHS's buildSimple does; pivots move
     // (SparseLU::setLogicalFirst, #582). Needs lu_fast_setup and the
-    // singleton pre-pass. Off by default; the CLI's --dual-lu-logical-first on.
-    bool lu_logical_first = false;
+    // singleton pre-pass. On by default (#609); the CLI's
+    // --dual-lu-logical-first off.
+    bool lu_logical_first = true;
     // Work-based refactor trigger (SparseLU::setWorkRefactorRatio, #556):
     // refactor once the update etas' solve work since the last
     // factorization reaches this ratio times that factorization's work, its
@@ -241,6 +252,8 @@ struct DualSimplexOptions {
 
     // Matrix/bound scaling.
     bool enable_scaling = true;
+    // Auto picks by coefficient range. Equilibration stays opt-in: newly wrong
+    // verdicts on #609's random sweeps.
     ScalingStrategy scaling_strategy = ScalingStrategy::Auto;
     Int scaling_max_passes = 10;
     // Pow2Equilibration's cap: every factor lies in [2^-s, 2^s] (HiGHS's
@@ -425,8 +438,8 @@ struct DualSimplexOptions {
     // own kernel switch read, is not, so the path can differ; so can the work
     // units under row_price_actual_work, which skip the basic structural
     // entries too.
-    // Off by default.
-    bool row_price_nonbasic_only = false;
+    // On by default (#609).
+    bool row_price_nonbasic_only = true;
 
     // Optional cooperative stop flag for externally orchestrated solves.
     const std::atomic<bool>* stop_flag = nullptr;
@@ -449,8 +462,8 @@ struct DualSimplexOptions {
     // when the pivot column is dense (a row with d_i == 0 keeps w_i exactly),
     // else the indexed one. The next BTRAN clears a dense v with one fill.
     // The pivot column's ascending pattern, past the dense switch, comes from
-    // a branch-free scan. Off by default.
-    bool fused_update_passes = false;
+    // a branch-free scan. On by default (#609).
+    bool fused_update_passes = true;
 
     // CHUZR compares a row's merit against the best score times the row's
     // weight (merit > best * w) and divides only on a new best, as HiGHS's
@@ -467,11 +480,12 @@ struct DualSimplexOptions {
     // multiply cannot settle it, and reads the bound gap only for the
     // candidates the large-step prefilter takes. After the sparse scan the
     // reduced-cost update walks the nonbasic row entries it packed.
-    // Each value and the order of every pass are the default's, so the path
-    // is bit-identical. Applies when partial pricing is off; a TBB build's
-    // parallel candidate scan is not used with it.
-    // Off by default.
-    bool fused_chuzc = false;
+    // Each value and the order of every pass are those of the passes it
+    // replaces, so the path is bit-identical. Applies when partial pricing is
+    // off; a TBB build's parallel candidate scan is not used with it, so
+    // enable_sip_parallel_candidates needs this off too.
+    // On by default (#609).
+    bool fused_chuzc = true;
 
     // removeRows keeps the basis by first pivoting each deleted row's
     // nonbasic logical into it (#519). Without this, the basis is kept only
@@ -479,7 +493,41 @@ struct DualSimplexOptions {
     // pivots, a deleted row's logical usually sits basic elsewhere, and the
     // next solve starts cold. Off by default pending a timed comparison.
     bool keep_basis_on_row_removal = false;
+
+    /// enable_bfrt and enable_adaptive_bfrt, the unset ones as `pricing` has
+    /// them.
+    [[nodiscard]] bool bfrtEnabled() const {
+        return enable_bfrt.value_or(pricing == PricingStrategy::Auto);
+    }
+    [[nodiscard]] bool adaptiveBfrtEnabled() const {
+        return enable_adaptive_bfrt.value_or(pricing != PricingStrategy::Auto);
+    }
+
+    /// The defaults before #609, all of them; the CLI's --legacy-lp-defaults.
+    [[nodiscard]] static DualSimplexOptions legacy();
 };
+
+inline DualSimplexOptions DualSimplexOptions::legacy() {
+    DualSimplexOptions o;
+    o.scaling_strategy = ScalingStrategy::Auto;
+    o.enable_primal_devex = false;
+    o.box_phase1 = false;
+    o.enable_bfrt = false;
+    o.enable_adaptive_bfrt = true;
+    o.bfrt_sparse_flip_update = false;
+    o.lu_forrest_tomlin = false;
+    o.lu_dense_switch_density = 0.0;
+    o.lu_singleton_prepass = false;
+    o.lu_batched_bucket_moves = false;
+    o.lu_fast_setup = false;
+    o.lu_skip_empty_buckets = false;
+    o.lu_threshold_pivot_search = false;
+    o.lu_logical_first = false;
+    o.row_price_nonbasic_only = false;
+    o.fused_update_passes = false;
+    o.fused_chuzc = false;
+    return o;
+}
 
 class DualSimplexSolver : public LpSolver {
 public:
@@ -1124,6 +1172,7 @@ private:
     // this solve() call overshot one.
     bool repair_overshoot_enabled_ = true;
     bool repair_overshot_ = false;
+    bool box_phase1_ran_ = false;
     DegeneracyStats degeneracy_stats_{};
     RefactorStats refactor_stats_{};
     Int pending_edit_refactors_ = 0;  // edit calls' since the last solve() or load()

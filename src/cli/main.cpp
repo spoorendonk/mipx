@@ -23,9 +23,8 @@
 
 namespace {
 
-/// The opt-in presolve rules, off by default until benchmarked, that
-/// mipx-solve turns on with --presolve-<flag> and off with
-/// --no-presolve-<flag> (#574).
+/// The presolve rules that mipx-solve turns on with --presolve-<flag> and
+/// off with --no-presolve-<flag> (#574). Each default is PresolveOptions's.
 struct PresolveRuleFlag {
     std::string_view flag;
     bool mipx::PresolveOptions::* option;
@@ -44,12 +43,13 @@ constexpr PresolveRuleFlag kPresolveRuleFlags[] = {
     {"single-equation-dual-fixing", &mipx::PresolveOptions::enable_single_equation_dual_fixing},
 };
 
-/// The kPresolveRuleFlags rules `options` turns on, space-separated; empty
-/// when none is.
-std::string formatPresolveRuleFlags(const mipx::PresolveOptions& options) {
+/// The kPresolveRuleFlags rules that are `on` in `options` and not by
+/// default, space-separated; empty when none is.
+std::string formatPresolveRuleFlags(const mipx::PresolveOptions& options, bool on) {
+    const mipx::PresolveOptions defaults;
     std::string out;
     for (const auto& rule : kPresolveRuleFlags) {
-        if (options.*rule.option) {
+        if (options.*rule.option == on && defaults.*rule.option != on) {
             if (!out.empty()) {
                 out += ' ';
             }
@@ -170,12 +170,13 @@ void printUsage(FILE* out) {
                  "[--exact-rational-scale S] "
                  "[--dual-idiot-crash|--dual-no-idiot-crash] "
                  "[--dual-primal-devex|--dual-no-primal-devex] "
-                 "[--dual-box-phase1] [--dual-box-perturbation-scale S] "
+                 "[--dual-box-phase1|--dual-no-box-phase1] [--dual-box-perturbation-scale S] "
                  "[--dual-scaling auto|equilibration|geomean|ruiz|pow2] "
                  "[--dual-pricing auto|dse|devex] [--dual-dse-fallback cost|highs] "
                  "[--dual-highs-devex-update] [--dual-highs-devex-framework] "
-                 "[--dual-bfrt|--dual-no-bfrt] [--dual-no-adaptive-bfrt] "
-                 "[--dual-sparse-flip-update] "
+                 "[--dual-bfrt|--dual-no-bfrt|--dual-bfrt-wide-only] "
+                 "[--dual-adaptive-bfrt|--dual-no-adaptive-bfrt] "
+                 "[--dual-sparse-flip-update|--dual-no-sparse-flip-update] "
                  "[--dual-lu-update-limit N] [--dual-lu-update pf|ft] "
                  "[--dual-lu-ft-drop-tol T] [--dual-lu-dense-switch D] "
                  "[--dual-lu-prepass on|off] [--dual-lu-batched-buckets on|off] "
@@ -184,11 +185,13 @@ void printUsage(FILE* out) {
                  "[--dual-lu-logical-first on|off] "
                  "[--dual-lu-work-refactor R] "
                  "[--dual-dense-row-price] "
-                 "[--dual-row-price-actual-work] [--dual-row-price-nonbasic] "
+                 "[--dual-row-price-actual-work] "
+                 "[--dual-row-price-nonbasic|--dual-no-row-price-nonbasic] "
                  "[--dual-retain-dse-weights] [--dual-dse-exact-pivot-weight] "
-                 "[--dual-chuzr-division-free] [--dual-fused-update-passes] "
-                 "[--dual-fused-chuzc] "
-                 "[--dual-path-stats] "
+                 "[--dual-chuzr-division-free] "
+                 "[--dual-fused-update-passes|--dual-no-fused-update-passes] "
+                 "[--dual-fused-chuzc|--dual-no-fused-chuzc] "
+                 "[--legacy-lp-defaults] [--dual-path-stats] "
                  "[--search-stable|--search-default|--search-aggressive] "
                  "[--root-heur-max-int-inf N] [--root-heur-max-int-vars N] "
                  "[--pdlp-opt-norm l2|linf] [--pdlp-restart-gap-decay F] "
@@ -209,9 +212,30 @@ void printUsage(FILE* out) {
                  "ignoring any .gz/.bz2\n"
                  "compression suffix. --format overrides that choice.\n"
                  "\n"
+                 "--legacy-lp-defaults restores the LP and presolve defaults before "
+                 "#609. On a MIP\n"
+                 "it changes nothing: the dual simplex keeps them there anyway, and the "
+                 "presolve\n"
+                 "rule that differs runs on LPs only.\n"
+                 "The flags given beside it still apply, whatever the order.\n"
+                 "\n"
+                 "--dual-bfrt-wide-only restores the flips the defaults before #609 had "
+                 "on wide LPs\n"
+                 "only together with --dual-adaptive-bfrt: under --dual-pricing auto the "
+                 "gate that\n"
+                 "holds them back is off.\n"
+                 "\n"
                  "--presolve-dual-implied-equations is experimental: on a badly scaled "
                  "LP it can\n"
                  "give a wrong optimum or call a feasible LP infeasible (mipx #598).\n");
+}
+
+// `option` takes the value given on the command line, if one was.
+template <typename T>
+void setIfGiven(T& option, const std::optional<T>& given) {
+    if (given) {
+        option = *given;
+    }
 }
 
 }  // namespace
@@ -357,27 +381,30 @@ int main(int argc, char* argv[]) {
     mipx::Int exact_max_rounds = 2;
     mipx::Int exact_repair_passes = 2;
     double exact_rational_scale = 1.0e6;
+    // The LP defaults before #609, under any flag given beside it.
+    bool legacy_lp_defaults = false;
     bool dual_idiot_crash = false;
     int dual_primal_devex_override = -1;  // -1: keep the solver's default
-    bool dual_box_phase1 = false;
+    std::optional<bool> dual_box_phase1;
     std::optional<mipx::ScalingStrategy> dual_scaling;  // unset: the solver's default
     std::optional<mipx::PricingStrategy> dual_pricing;  // unset: the solver's default
     std::optional<mipx::DseFallbackRule> dual_dse_fallback;
     bool dual_highs_devex_update = false;
     bool dual_highs_devex_framework = false;
-    int dual_bfrt_override = -1;
-    bool dual_no_adaptive_bfrt = false;
-    bool dual_sparse_flip_update = false;
+    // 0: off, 1: on every LP, 2: on wide LPs only; unset: the solver's default.
+    std::optional<int> dual_bfrt;
+    std::optional<bool> dual_adaptive_bfrt;
+    std::optional<bool> dual_sparse_flip_update;
     mipx::Int dual_lu_update_limit = std::numeric_limits<mipx::Int>::min();
-    bool dual_lu_forrest_tomlin = false;
+    std::optional<bool> dual_lu_forrest_tomlin;
     mipx::Real dual_lu_ft_drop_tolerance = std::numeric_limits<mipx::Real>::quiet_NaN();
-    mipx::Real dual_lu_dense_switch_density = 0.0;
-    bool dual_lu_singleton_prepass = false;
-    bool dual_lu_batched_bucket_moves = false;
-    bool dual_lu_fast_setup = false;
-    bool dual_lu_skip_empty_buckets = false;
-    bool dual_lu_threshold_pivot_search = false;
-    bool dual_lu_logical_first = false;
+    std::optional<mipx::Real> dual_lu_dense_switch_density;
+    std::optional<bool> dual_lu_singleton_prepass;
+    std::optional<bool> dual_lu_batched_bucket_moves;
+    std::optional<bool> dual_lu_fast_setup;
+    std::optional<bool> dual_lu_skip_empty_buckets;
+    std::optional<bool> dual_lu_threshold_pivot_search;
+    std::optional<bool> dual_lu_logical_first;
     mipx::Real dual_lu_work_refactor_ratio = 0.0;
     mipx::Real dual_box_perturbation_scale = std::numeric_limits<mipx::Real>::quiet_NaN();
     // Forces the dense pivot-row assembly (DualSimplexOptions::force_dense_pivot_row),
@@ -387,17 +414,24 @@ int main(int argc, char* argv[]) {
     bool dual_row_price_actual_work = false;
     // Prices the row over nonbasic columns only (DualSimplexOptions::row_price_nonbasic_only,
     // #549).
-    bool dual_row_price_nonbasic = false;
+    std::optional<bool> dual_row_price_nonbasic;
     bool dual_retain_dse_weights = false;
     bool dual_dse_exact_pivot_weight = false;
     bool dual_chuzr_division_free = false;
-    bool dual_fused_update_passes = false;
+    std::optional<bool> dual_fused_update_passes;
     // Fuses CHUZC's passes over the candidates (DualSimplexOptions::fused_chuzc, #586).
-    bool dual_fused_chuzc = false;
+    std::optional<bool> dual_fused_chuzc;
     // Prints every dual simplex path counter (degeneracy, perturbation,
     // flips, refactors by cause) after an LP solve, for comparing the pivot
     // path with HiGHS's (#589).
     bool dual_path_stats = false;
+
+    for (int i = 2; i < argc; ++i) {
+        legacy_lp_defaults |= std::string_view(argv[i]) == "--legacy-lp-defaults";
+    }
+    if (legacy_lp_defaults) {
+        presolve_rules = mipx::PresolveOptions::legacy();
+    }
 
     // Parse optional arguments.
     for (int i = 2; i < argc; ++i) {
@@ -838,6 +872,8 @@ int main(int argc, char* argv[]) {
             dual_primal_devex_override = 0;
         } else if (arg == "--dual-box-phase1") {
             dual_box_phase1 = true;
+        } else if (arg == "--dual-no-box-phase1") {
+            dual_box_phase1 = false;
         } else if (arg == "--dual-highs-devex-update") {
             dual_highs_devex_update = true;
         } else if (arg == "--dual-highs-devex-framework") {
@@ -890,13 +926,19 @@ int main(int argc, char* argv[]) {
                 return 1;
             }
         } else if (arg == "--dual-bfrt") {
-            dual_bfrt_override = 1;
+            dual_bfrt = 1;
         } else if (arg == "--dual-no-bfrt") {
-            dual_bfrt_override = 0;
+            dual_bfrt = 0;
+        } else if (arg == "--dual-bfrt-wide-only") {
+            dual_bfrt = 2;
+        } else if (arg == "--dual-adaptive-bfrt") {
+            dual_adaptive_bfrt = true;
         } else if (arg == "--dual-no-adaptive-bfrt") {
-            dual_no_adaptive_bfrt = true;
+            dual_adaptive_bfrt = false;
         } else if (arg == "--dual-sparse-flip-update") {
             dual_sparse_flip_update = true;
+        } else if (arg == "--dual-no-sparse-flip-update") {
+            dual_sparse_flip_update = false;
         } else if (arg == "--dual-lu-update-limit" && i + 1 < argc) {
             dual_lu_update_limit = static_cast<mipx::Int>(std::atoll(argv[++i]));
         } else if (arg == "--dual-lu-update" && i + 1 < argc) {
@@ -975,6 +1017,8 @@ int main(int argc, char* argv[]) {
             dual_row_price_actual_work = true;
         } else if (arg == "--dual-row-price-nonbasic") {
             dual_row_price_nonbasic = true;
+        } else if (arg == "--dual-no-row-price-nonbasic") {
+            dual_row_price_nonbasic = false;
         } else if (arg == "--dual-retain-dse-weights") {
             dual_retain_dse_weights = true;
         } else if (arg == "--dual-dse-exact-pivot-weight") {
@@ -983,8 +1027,14 @@ int main(int argc, char* argv[]) {
             dual_chuzr_division_free = true;
         } else if (arg == "--dual-fused-update-passes") {
             dual_fused_update_passes = true;
+        } else if (arg == "--dual-no-fused-update-passes") {
+            dual_fused_update_passes = false;
         } else if (arg == "--dual-fused-chuzc") {
             dual_fused_chuzc = true;
+        } else if (arg == "--dual-no-fused-chuzc") {
+            dual_fused_chuzc = false;
+        } else if (arg == "--legacy-lp-defaults") {
+            // Read before the loop: flags beside it win, whatever the order.
         } else if (arg == "--dual-path-stats") {
             dual_path_stats = true;
         } else if (arg == "--search-stable") {
@@ -1207,9 +1257,17 @@ int main(int argc, char* argv[]) {
             presolve_opts.dependent_equations_time_limit =
                 std::max(1.0, std::min(0.01 * time_limit, 100.0));
         }
-        if (const auto rules = formatPresolveRuleFlags(presolve_opts);
-            presolve && verbose && !rules.empty()) {
-            log.log("Presolve opt-in rules: %s\n", rules.c_str());
+        if (presolve && verbose) {
+            if (const auto rules = formatPresolveRuleFlags(presolve_opts, true); !rules.empty()) {
+                log.log("Presolve opt-in rules: %s\n", rules.c_str());
+            }
+            // Dependent equations, the one default rule here, runs on LPs only.
+            const bool is_lp =
+                !lp.hasIntegers() && !lp.hasNativeSos() && !mipx::hasAdvancedModelFeatures(lp);
+            if (const auto rules = formatPresolveRuleFlags(presolve_opts, false);
+                is_lp && !rules.empty()) {
+                log.log("Presolve default rules off: %s\n", rules.c_str());
+            }
         }
 
         // SOS and indicator constraints on continuous columns still make a
@@ -1232,6 +1290,10 @@ int main(int argc, char* argv[]) {
             solver.setVerbose(verbose);
             solver.setPresolve(presolve);
             solver.setRootPresolveOptions(presolve_opts);
+            if (legacy_lp_defaults) {
+                solver.setLpOptions(mipx::DualSimplexOptions::legacy());
+                solver.setLegacyCrossoverSimplex(true);
+            }
             solver.setCutsEnabled(cuts_enabled);
             solver.setDualRowPriceActualWork(dual_row_price_actual_work);
             solver.setDualRetainDseWeights(dual_retain_dse_weights);
@@ -1828,6 +1890,7 @@ int main(int argc, char* argv[]) {
                     mipx::BarrierSolver solver;
                     mipx::BarrierOptions bopts;
                     bopts.verbose = verbose;
+                    bopts.legacy_simplex = legacy_lp_defaults;
                     bopts.algorithm = barrier_augmented ? mipx::BarrierAlgorithm::CpuAugmented
                                       : barrier_sparse_ne
                                           ? mipx::BarrierAlgorithm::CpuSparseCholesky
@@ -1857,6 +1920,7 @@ int main(int argc, char* argv[]) {
                     mipx::PdlpSolver solver;
                     auto popts = pdlp_options;
                     popts.verbose = verbose;
+                    popts.legacy_simplex = legacy_lp_defaults;
                     popts.use_gpu = barrier_gpu;
                     popts.gpu_min_rows = barrier_gpu_min_rows;
                     popts.gpu_min_nnz = barrier_gpu_min_nnz;
@@ -1870,12 +1934,14 @@ int main(int argc, char* argv[]) {
                 }
                 mipx::DualSimplexSolver solver;
                 solver.setVerbose(verbose);
-                mipx::DualSimplexOptions dopts = solver.getOptions();
+                mipx::DualSimplexOptions dopts = legacy_lp_defaults
+                                                     ? mipx::DualSimplexOptions::legacy()
+                                                     : mipx::DualSimplexOptions{};
                 dopts.enable_idiot_crash = dual_idiot_crash;
                 if (dual_primal_devex_override >= 0) {
                     dopts.enable_primal_devex = dual_primal_devex_override != 0;
                 }
-                dopts.box_phase1 = dual_box_phase1;
+                setIfGiven(dopts.box_phase1, dual_box_phase1);
                 if (!std::isnan(dual_box_perturbation_scale)) {
                     dopts.box_phase1_cost_perturbation_scale = dual_box_perturbation_scale;
                 }
@@ -1890,41 +1956,39 @@ int main(int argc, char* argv[]) {
                 if (dual_scaling) {
                     dopts.scaling_strategy = *dual_scaling;
                 }
-                if (dual_bfrt_override >= 0) {
-                    if (dual_bfrt_override != 0) {
-                        dopts.enable_bfrt = true;
-                    } else {
-                        dopts.enable_bfrt = false;
+                if (dual_bfrt) {
+                    dopts.enable_bfrt = *dual_bfrt == 1;
+                    if (*dual_bfrt == 0) {
                         dopts.enable_auto_bfrt_wide = false;
                     }
                 }
-                if (dual_no_adaptive_bfrt) {
-                    dopts.enable_adaptive_bfrt = false;
+                if (dual_adaptive_bfrt) {
+                    dopts.enable_adaptive_bfrt = *dual_adaptive_bfrt;
                 }
-                dopts.bfrt_sparse_flip_update = dual_sparse_flip_update;
+                setIfGiven(dopts.bfrt_sparse_flip_update, dual_sparse_flip_update);
                 if (dual_lu_update_limit != std::numeric_limits<mipx::Int>::min()) {
                     dopts.lu_update_limit = dual_lu_update_limit;
                 }
-                dopts.lu_forrest_tomlin = dual_lu_forrest_tomlin;
+                setIfGiven(dopts.lu_forrest_tomlin, dual_lu_forrest_tomlin);
                 if (!std::isnan(dual_lu_ft_drop_tolerance)) {
                     dopts.lu_ft_drop_tolerance = dual_lu_ft_drop_tolerance;
                 }
-                dopts.lu_dense_switch_density = dual_lu_dense_switch_density;
-                dopts.lu_singleton_prepass = dual_lu_singleton_prepass;
-                dopts.lu_batched_bucket_moves = dual_lu_batched_bucket_moves;
-                dopts.lu_fast_setup = dual_lu_fast_setup;
-                dopts.lu_skip_empty_buckets = dual_lu_skip_empty_buckets;
-                dopts.lu_threshold_pivot_search = dual_lu_threshold_pivot_search;
-                dopts.lu_logical_first = dual_lu_logical_first;
+                setIfGiven(dopts.lu_dense_switch_density, dual_lu_dense_switch_density);
+                setIfGiven(dopts.lu_singleton_prepass, dual_lu_singleton_prepass);
+                setIfGiven(dopts.lu_batched_bucket_moves, dual_lu_batched_bucket_moves);
+                setIfGiven(dopts.lu_fast_setup, dual_lu_fast_setup);
+                setIfGiven(dopts.lu_skip_empty_buckets, dual_lu_skip_empty_buckets);
+                setIfGiven(dopts.lu_threshold_pivot_search, dual_lu_threshold_pivot_search);
+                setIfGiven(dopts.lu_logical_first, dual_lu_logical_first);
                 dopts.lu_work_refactor_ratio = dual_lu_work_refactor_ratio;
                 dopts.force_dense_pivot_row = dual_dense_row_price;
                 dopts.row_price_actual_work = dual_row_price_actual_work;
-                dopts.row_price_nonbasic_only = dual_row_price_nonbasic;
+                setIfGiven(dopts.row_price_nonbasic_only, dual_row_price_nonbasic);
                 dopts.retain_dse_weights = dual_retain_dse_weights;
                 dopts.dse_exact_pivot_weight = dual_dse_exact_pivot_weight;
                 dopts.chuzr_division_free = dual_chuzr_division_free;
-                dopts.fused_update_passes = dual_fused_update_passes;
-                dopts.fused_chuzc = dual_fused_chuzc;
+                setIfGiven(dopts.fused_update_passes, dual_fused_update_passes);
+                setIfGiven(dopts.fused_chuzc, dual_fused_chuzc);
                 if (seconds >= 0.0) {
                     dopts.max_solve_seconds = seconds;
                 }

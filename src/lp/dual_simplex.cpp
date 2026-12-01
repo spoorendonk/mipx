@@ -1132,6 +1132,7 @@ LpResult DualSimplexSolver::solve() {
     devex_reference_.clear();
     bool checked = false;
     repair_overshot_ = false;
+    box_phase1_ran_ = false;
     LpResult res = solveWithColdFallback(deadline, checked);
     res = cleanUpUnscaled(res, deadline, checked);
     // Overshooting a primal repair row (#539) trusts the dual phase to find
@@ -1139,20 +1140,26 @@ LpResult DualSimplexSolver::solve() {
     // approximates: the row changes with the pivot, and the dual ratio test
     // rejects entries the check admits. When it finds none it reports an
     // Infeasible whose ray cannot hold. A call that overshot and ends there
-    // is solved again cold, pivoting on every repair row as before #539.
-    if (res.status == Status::Infeasible && repair_overshot_ && !dualRayMeetsContract() &&
-        res.iterations < iter_limit_ && !deadline.passed()) {
-        // Restores the limit and the overshoot on every exit, a throw too.
+    // is solved again cold, pivoting on every repair row as before #539. So
+    // is one that ran the box dual phase 1: its basis can lead the main pass
+    // to the same end without an overshoot (#609). The re-solve leaves out
+    // both, as either can cause it.
+    if (res.status == Status::Infeasible && (repair_overshot_ || box_phase1_ran_) &&
+        !dualRayMeetsContract() && res.iterations < iter_limit_ && !deadline.passed()) {
+        // Restores the limit and both options on every exit, a throw too.
         struct RetryScope {
             DualSimplexSolver& s;
             Int iter_limit;
+            bool box_phase1;
             ~RetryScope() {
                 s.iter_limit_ = iter_limit;
+                s.options_.box_phase1 = box_phase1;
                 s.repair_overshoot_enabled_ = true;
             }
-        } scope{*this, iter_limit_};
+        } scope{*this, iter_limit_, options_.box_phase1};
         iter_limit_ -= res.iterations;
         has_basis_ = false;
+        options_.box_phase1 = false;
         repair_overshoot_enabled_ = false;
         bool retry_checked = false;
         LpResult retry = solveWithColdFallback(deadline, retry_checked);
@@ -1281,7 +1288,7 @@ LpResult DualSimplexSolver::solveWithBoxPhase1(const Deadline& deadline) {
     struct Restore {
         DualSimplexSolver& s;
         std::vector<Real> col_lower, col_upper, row_lower, row_upper;
-        bool enable_bfrt;
+        std::optional<bool> enable_bfrt;
         Real cost_perturbation_multiplier;
         bool active = true;
         void operator()() {
@@ -1319,6 +1326,7 @@ LpResult DualSimplexSolver::solveWithBoxPhase1(const Deadline& deadline) {
     box_true_col_lower_ = restore.col_lower.data();
     box_true_col_upper_ = restore.col_upper.data();
     box_phase1_pass_ = true;
+    box_phase1_ran_ = true;
     for (Index j = 0; j < num_cols_; ++j) {
         boxBounds(col_lower_[j], col_upper_[j]);
     }
@@ -4876,7 +4884,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         Real target = (sigma > 0.0) ? leaving_lb : leaving_ub;
 
         bool adaptive_bfrt_gate = true;
-        if (options_.enable_adaptive_bfrt) {
+        if (options_.adaptiveBfrtEnabled()) {
             const bool high_primal_infeasibility =
                 current_pinf_count > options_.adaptive_bfrt_max_pinf;
             const bool stalled_pinf_progress =
@@ -4884,7 +4892,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 iters_since_pinf_improve >= options_.adaptive_bfrt_progress_window;
             adaptive_bfrt_gate = high_primal_infeasibility || stalled_pinf_progress;
         }
-        const bool bfrt_enabled = options_.enable_bfrt || auto_bfrt_wide;
+        const bool bfrt_enabled = options_.bfrtEnabled() || auto_bfrt_wide;
         const bool need_bfrt_gap_scan = bfrt_enabled && adaptive_bfrt_gate;
 
         Index nnb = static_cast<Index>(nonbasic_.size());

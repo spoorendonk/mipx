@@ -1223,7 +1223,7 @@ LpProblem parallelColumnsModel(Real c0, Real c1, Real c2, Real x0_upper, Real x1
 }
 
 PresolveOptions withParallelCols() {
-    PresolveOptions options;
+    PresolveOptions options = PresolveOptions::legacy();
     options.enable_parallel_cols = true;
     return options;
 }
@@ -1459,7 +1459,7 @@ LpProblem freeColModel(Sense sense, std::vector<Real> obj, const std::vector<Rea
 }
 
 PresolveOptions withFreeColSubstitution() {
-    PresolveOptions options;
+    PresolveOptions options = PresolveOptions::legacy();
     options.enable_free_col_substitution = true;
     return options;
 }
@@ -1567,7 +1567,7 @@ TEST_CASE("Presolve: free column substitution leaves what it cannot take", "[pre
         return freeColModel(Sense::Minimize, {2, -1, 1}, {a0, 1, 1}, 0.0, x0_upper, type, 4.0, 4.0);
     };
     SECTION("option off") {
-        CHECK(substitutions(eq(VarType::Continuous, kInf, 1.0), PresolveOptions{}) == 0);
+        CHECK(substitutions(eq(VarType::Continuous, kInf, 1.0), PresolveOptions::legacy()) == 0);
     }
     SECTION("integer column") {
         CHECK(substitutions(eq(VarType::Integer, kInf, 1.0), withFreeColSubstitution()) == 0);
@@ -1991,7 +1991,7 @@ TEST_CASE("Presolve: a doubleton's projected bound is taken however close", "[pr
     // x0 = -5e-5 to 0, missing the row by 5e-5 (#325).
     const auto lp = buildDoubletonNearBoundProblem(0.0, 1.000000005);
     Presolver presolver;
-    const auto full = presolveSolvePostsolve(lp, presolver, PresolveOptions{});
+    const auto full = presolveSolvePostsolve(lp, presolver, PresolveOptions::legacy());
     CHECK(presolver.stats().doubleton_eq_changes >= 1);
     CHECK(pointViolation(lp, full) <= 1e-6);
     CHECK(std::abs(full[0] + 10000.0 * full[1] - 10000.0) <= 1e-9 * 10000.0);
@@ -2044,7 +2044,7 @@ namespace {
 /// The options of the fill-in tests: forcing rows and dual fixing off, so the
 /// doubleton equation is what reduces the model.
 PresolveOptions doubletonFillOptions(bool fill_in) {
-    PresolveOptions opts;
+    PresolveOptions opts = PresolveOptions::legacy();
     opts.enable_forcing_rows = false;
     opts.enable_dual_fixing = false;
     opts.enable_doubleton_fill_in = fill_in;
@@ -2221,7 +2221,7 @@ namespace {
 /// The options of the aggregator tests (#348): forcing rows, dual fixing and
 /// doubleton equations off, so the aggregator is what reduces the model.
 PresolveOptions aggregatorOptions(bool aggregator) {
-    PresolveOptions opts;
+    PresolveOptions opts = PresolveOptions::legacy();
     opts.enable_forcing_rows = false;
     opts.enable_dual_fixing = false;
     opts.enable_doubleton_aggregation = false;
@@ -3895,7 +3895,7 @@ LpProblem dominatedModel(Real cx, Real sign, Real f_lower = -kInf, Real f_upper 
 }
 
 PresolveOptions dominatedOptions(bool on) {
-    PresolveOptions o;
+    PresolveOptions o = PresolveOptions::legacy();
     o.enable_dominated_columns = on;
     return o;
 }
@@ -4173,7 +4173,7 @@ TEST_CASE("Presolve: dominated columns from implied row-dual bounds", "[presolve
 namespace {
 
 PresolveOptions dependentOptions(bool on) {
-    PresolveOptions o;
+    PresolveOptions o = PresolveOptions::legacy();
     o.enable_dependent_equations = on;
     return o;
 }
@@ -4234,10 +4234,10 @@ TEST_CASE("Presolve: dependent equations through the rank-revealing LU", "[preso
         presolveSolvePostsolve(lp, presolver, dependentOptions(true));
         CHECK(presolver.stats().dependent_equation_changes == 0);
     }
-    SECTION("off by default: nothing is dropped") {
+    SECTION("off: nothing is dropped") {
         const LpProblem lp = dependentModel(25.0);
         Presolver presolver;
-        const auto full = presolveSolvePostsolve(lp, presolver, PresolveOptions{});
+        const auto full = presolveSolvePostsolve(lp, presolver, PresolveOptions::legacy());
         CHECK(presolver.stats().dependent_equation_changes == 0);
         CHECK(pointViolation(lp, full) <= 1e-6);
     }
@@ -4253,7 +4253,7 @@ TEST_CASE("Presolve: dependent equations through the rank-revealing LU", "[preso
 namespace {
 
 PresolveOptions dualImpliedOptions(bool on) {
-    PresolveOptions o;
+    PresolveOptions o = PresolveOptions::legacy();
     o.enable_dual_implied_equations = on;
     return o;
 }

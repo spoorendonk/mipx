@@ -854,7 +854,7 @@ std::vector<PresolveCase> presolveCases() {
     // enabling it does no harm to them.
     PresolveOptions dependent = o;
     dependent.enable_dependent_equations = true;
-    cases.push_back({"dependent equations (opt-in)", dependent});
+    cases.push_back({"dependent equations (LP default)", dependent});
     PresolveOptions all = o;
     all.enable_coefficient_tightening = true;
     all.enable_probing = true;
