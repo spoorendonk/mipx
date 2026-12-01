@@ -399,6 +399,17 @@ struct PresolveOptions {
     /// end in a wrong optimum or a feasible LP called infeasible (#598): not
     /// to be a default, or part of one, while that is open.
     bool enable_dual_implied_equations = false;
+    /// Make a row an equation when its least (greatest) activity is within
+    /// kTol, 1e-8 in the row's own units, of its upper (lower) side. In a row
+    /// with small coefficients that gap is not small in the columns, and the
+    /// equation can cut off the optimum (#621). Off skips the pass; on by
+    /// default.
+    bool enable_implied_equations = true;
+    /// With enable_implied_equations, make only those rows equations that the
+    /// activity, summed with its rounding error and rounded outward, proves
+    /// cannot be slack under the column bounds as presolve then has them,
+    /// which earlier passes may have rounded. Off by default (#621).
+    bool enable_proven_implied_equations = false;
     /// Run root probing inside the reduction loop (fixings + implication-based
     /// coefficient strengthening). Off by default: probing is the most
     /// expensive pass and its default is decided by benchmarking.

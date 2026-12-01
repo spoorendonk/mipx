@@ -468,7 +468,7 @@ TEST_CASE("CLI: each opt-in presolve rule flag reaches the presolve options", "[
     CHECK_FALSE(off.mentions("Presolve opt-in rules:"));
     const auto help = runSolver("--help");
     CHECK_FALSE(off.mentions("Presolve default rules off:"));
-    for (const char* rule : {"dependent-equations"}) {
+    for (const char* rule : {"dependent-equations", "implied-equations"}) {
         INFO(rule);
         const std::string flag = std::string("--presolve-") + rule;
         const auto toggled = runSolver(model + "--no" + flag.substr(1));
@@ -482,8 +482,8 @@ TEST_CASE("CLI: each opt-in presolve rule flag reaches the presolve options", "[
     }
     for (const char* rule :
          {"aggregator", "free-col-substitution", "zero-cost-singletons", "dominated-columns",
-          "dual-implied-equations", "parallel-cols", "doubleton-fill-in", "extended-dual-fixing",
-          "single-equation-dual-fixing"}) {
+          "dual-implied-equations", "proven-implied-equations", "parallel-cols",
+          "doubleton-fill-in", "extended-dual-fixing", "single-equation-dual-fixing"}) {
         INFO(rule);
         const std::string flag = std::string("--presolve-") + rule;
         const auto on = runSolver(model + flag);
@@ -512,6 +512,9 @@ TEST_CASE("CLI: a MIP does not report the LP-only default presolve rules", "[cli
         CHECK(run.exit_code == 0);
         CHECK_FALSE(run.mentions("Presolve default rules off:"));
     }
+    // Implied equations (#621) runs on MIPs too.
+    CHECK(runFeatures("--no-presolve-implied-equations --no-presolve-dependent-equations")
+              .mentions("Presolve default rules off: implied-equations\n"));
 }
 
 TEST_CASE("CLI: --legacy-lp-defaults restores the old defaults under any flag", "[cli]") {

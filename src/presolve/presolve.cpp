@@ -2467,6 +2467,66 @@ Index Presolver::removeDependentEquations(LpProblem& lp, std::vector<bool>& col_
     return changes;
 }
 
+namespace {
+
+/// Whether the least (`least`) or greatest activity of a row is proven at or
+/// beyond `side`, so that no point within the column bounds leaves the row
+/// slack on it. The entries are the row's active ones.
+///
+/// Every product and sum is split into its rounded value and its exact error
+/// (fma, TwoSum). Only the sum of those errors, `lo`, is itself rounded, and
+/// `err` bounds what that loses: each addition's own error, taken twice so
+/// that rounding `err` is covered.
+template <typename Row, typename Skip>
+bool activityProvenAt(const Row& row, Skip skip, const LpProblem& lp, Real side, bool least) {
+    // Below this a product's error may underflow, by at most one denormal.
+    constexpr Real kExactProduct = 0x1p-960;
+    const Real sign = least ? 1.0 : -1.0;  // the greatest activity of a is -(least of -a)
+    Real hi = 0.0;
+    Real lo = 0.0;
+    Real err = 0.0;
+    // The rounded sum of x and y, and its exact error.
+    const auto twoSum = [](Real x, Real y) {
+        const Real s = x + y;
+        const Real bb = s - x;
+        return std::pair{s, (x - (s - bb)) + (y - bb)};
+    };
+    const auto add = [&](Real x) {
+        const auto [s, e] = twoSum(hi, x);
+        const auto [t, lost] = twoSum(lo, e);
+        hi = s;
+        lo = t;
+        err += 2.0 * std::abs(lost);
+    };
+    for (const auto [j, a] : row) {
+        if (skip(j) || a == 0.0) {
+            continue;
+        }
+        const Real c = sign * a;
+        const Real v = c > 0.0 ? lp.col_lower[j] : lp.col_upper[j];
+        if (!std::isfinite(v)) {
+            return false;
+        }
+        if (v == 0.0) {
+            continue;
+        }
+        const Real product = c * v;
+        add(product);
+        add(std::fma(c, v, -product));
+        if (std::abs(product) < kExactProduct) {
+            err += std::numeric_limits<Real>::denorm_min();
+        }
+    }
+    add(-sign * side);
+    const Real low =
+        err == 0.0 ? lo : std::nextafter(lo - err, -std::numeric_limits<Real>::infinity());
+    // hi + low rounds to a value of the sign of the exact sum. NaN, from an
+    // overflow, refuses.
+    return hi + low >= 0.0;
+}
+
+}  // namespace
+
 Index Presolver::detectImpliedEquations(LpProblem& lp, std::vector<bool>& col_removed,
                                         std::vector<bool>& row_removed,
                                         const std::vector<Index>& dirty_rows,
@@ -2521,14 +2581,19 @@ Index Presolver::detectImpliedEquations(LpProblem& lp, std::vector<bool>& col_re
             }
         }
 
+        const auto removed = [&](Index j) { return static_cast<bool>(col_removed[j]); };
+        const auto holds = [&](Real side, bool least) {
+            return !options_.enable_proven_implied_equations ||
+                   activityProvenAt(rv, removed, lp, side, least);
+        };
         if (!std::isinf(lp.row_upper[i]) && !has_inf_min &&
-            std::abs(act_min - lp.row_upper[i]) <= kTol) {
+            std::abs(act_min - lp.row_upper[i]) <= kTol && holds(lp.row_upper[i], true)) {
             lp.row_lower[i] = lp.row_upper[i];
             ++changes;
             next_dirty_rows[i] = 1;
             markColsInRow(*work_, i, col_removed, next_dirty_cols);
         } else if (!std::isinf(lp.row_lower[i]) && !has_inf_max &&
-                   std::abs(act_max - lp.row_lower[i]) <= kTol) {
+                   std::abs(act_max - lp.row_lower[i]) <= kTol && holds(lp.row_lower[i], false)) {
             lp.row_upper[i] = lp.row_lower[i];
             ++changes;
             next_dirty_rows[i] = 1;
@@ -4661,12 +4726,14 @@ LpProblem Presolver::presolve(const LpProblem& problem) {
             total_changes += ch;
         }
 
-        ch = timed(stats_.implied_equation_seconds, [&] {
-            return detectImpliedEquations(lp, col_removed, row_removed, dirty_row_list,
-                                          next_dirty_rows, next_dirty_cols);
-        });
-        stats_.implied_equation_changes += ch;
-        total_changes += ch;
+        if (options_.enable_implied_equations) {
+            ch = timed(stats_.implied_equation_seconds, [&] {
+                return detectImpliedEquations(lp, col_removed, row_removed, dirty_row_list,
+                                              next_dirty_rows, next_dirty_cols);
+            });
+            stats_.implied_equation_changes += ch;
+            total_changes += ch;
+        }
 
         // Before this round's activity bound tightening, whose bounds are
         // implied within the tolerance only: this round, they would hide the

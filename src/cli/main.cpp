@@ -28,15 +28,18 @@ namespace {
 struct PresolveRuleFlag {
     std::string_view flag;
     bool mipx::PresolveOptions::* option;
+    bool lp_only = false;  ///< Does nothing on a MIP.
 };
 
 constexpr PresolveRuleFlag kPresolveRuleFlags[] = {
     {"aggregator", &mipx::PresolveOptions::enable_aggregator},
     {"free-col-substitution", &mipx::PresolveOptions::enable_free_col_substitution},
     {"zero-cost-singletons", &mipx::PresolveOptions::enable_zero_cost_singletons},
-    {"dominated-columns", &mipx::PresolveOptions::enable_dominated_columns},
-    {"dependent-equations", &mipx::PresolveOptions::enable_dependent_equations},
-    {"dual-implied-equations", &mipx::PresolveOptions::enable_dual_implied_equations},
+    {"dominated-columns", &mipx::PresolveOptions::enable_dominated_columns, true},
+    {"dependent-equations", &mipx::PresolveOptions::enable_dependent_equations, true},
+    {"dual-implied-equations", &mipx::PresolveOptions::enable_dual_implied_equations, true},
+    {"implied-equations", &mipx::PresolveOptions::enable_implied_equations},
+    {"proven-implied-equations", &mipx::PresolveOptions::enable_proven_implied_equations},
     {"parallel-cols", &mipx::PresolveOptions::enable_parallel_cols},
     {"doubleton-fill-in", &mipx::PresolveOptions::enable_doubleton_fill_in},
     {"extended-dual-fixing", &mipx::PresolveOptions::enable_extended_dual_fixing},
@@ -44,12 +47,15 @@ constexpr PresolveRuleFlag kPresolveRuleFlags[] = {
 };
 
 /// The kPresolveRuleFlags rules that are `on` in `options` and not by
-/// default, space-separated; empty when none is.
-std::string formatPresolveRuleFlags(const mipx::PresolveOptions& options, bool on) {
+/// default, space-separated; empty when none is. Without `lp_only_rules`,
+/// those that only run on LPs are left out.
+std::string formatPresolveRuleFlags(const mipx::PresolveOptions& options, bool on,
+                                    bool lp_only_rules) {
     const mipx::PresolveOptions defaults;
     std::string out;
     for (const auto& rule : kPresolveRuleFlags) {
-        if (options.*rule.option == on && defaults.*rule.option != on) {
+        if (options.*rule.option == on && defaults.*rule.option != on &&
+            (lp_only_rules || !rule.lp_only)) {
             if (!out.empty()) {
                 out += ' ';
             }
@@ -149,6 +155,9 @@ void printUsage(FILE* out) {
                  "[--presolve-dominated-columns|--no-presolve-dominated-columns] "
                  "[--presolve-dependent-equations|--no-presolve-dependent-equations] "
                  "[--presolve-dual-implied-equations|--no-presolve-dual-implied-equations] "
+                 "[--presolve-implied-equations|--no-presolve-implied-equations] "
+                 "[--presolve-proven-implied-equations|"
+                 "--no-presolve-proven-implied-equations] "
                  "[--presolve-parallel-cols|--no-presolve-parallel-cols] "
                  "[--presolve-doubleton-fill-in|--no-presolve-doubleton-fill-in] "
                  "[--presolve-extended-dual-fixing|--no-presolve-extended-dual-fixing] "
@@ -1258,14 +1267,15 @@ int main(int argc, char* argv[]) {
                 std::max(1.0, std::min(0.01 * time_limit, 100.0));
         }
         if (presolve && verbose) {
-            if (const auto rules = formatPresolveRuleFlags(presolve_opts, true); !rules.empty()) {
+            if (const auto rules = formatPresolveRuleFlags(presolve_opts, true, true);
+                !rules.empty()) {
                 log.log("Presolve opt-in rules: %s\n", rules.c_str());
             }
-            // Dependent equations, the one default rule here, runs on LPs only.
+            // Switching an LP-only default rule off changes nothing on a MIP.
             const bool is_lp =
                 !lp.hasIntegers() && !lp.hasNativeSos() && !mipx::hasAdvancedModelFeatures(lp);
-            if (const auto rules = formatPresolveRuleFlags(presolve_opts, false);
-                is_lp && !rules.empty()) {
+            if (const auto rules = formatPresolveRuleFlags(presolve_opts, false, is_lp);
+                !rules.empty()) {
                 log.log("Presolve default rules off: %s\n", rules.c_str());
             }
         }

@@ -5,6 +5,7 @@
 #include "test_paths.hpp"
 
 #include <algorithm>
+#include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
@@ -4629,4 +4630,169 @@ TEST_CASE("Presolve: dual implied equations keep the status and optimum of rando
     CHECK(optimal > 100);
     CHECK(unbounded > 50);
     CHECK(infeasible > 10);
+}
+
+namespace {
+
+struct BadlyScaledVariant {
+    bool wide;
+    Real scale;
+    bool reversed;
+};
+
+/// #603's LP B: min z over x >= 1, z >= x - 10 and the cap
+/// 1e-6 x - b y <= 1.005e-6 times `scale`, with y in [0, 2e-8] and b = 0.1
+/// (wide) or y in [0, 2e-9] and b = 1 (narrow). The optimum is -9 at
+/// (1, 0, -9): at x = 1 the cap has 5e-9 to spare, which it loses in #621
+/// once it is made an equation. `reversed` swaps the rows and the columns.
+LpProblem badlyScaledB(const BadlyScaledVariant& v) {
+    const Real b = v.wide ? 0.1 : 1.0;
+    // Columns x, y, z.
+    const std::array<Real, 3> obj = {0.0, 0.0, 1.0};
+    const std::array<Real, 3> lower = {1.0, 0.0, -kInf};
+    const std::array<Real, 3> upper = {kInf, v.wide ? 2e-8 : 2e-9, kInf};
+    const auto colAt = [&](Index j) { return v.reversed ? 2 - j : j; };
+    const auto rowAt = [&](Index i) { return v.reversed ? 1 - i : i; };
+    LpProblem lp;
+    lp.name = "badly_scaled_b";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = 3;
+    lp.obj.resize(3);
+    lp.col_lower.resize(3);
+    lp.col_upper.resize(3);
+    lp.col_type.assign(3, VarType::Continuous);
+    for (Index j = 0; j < 3; ++j) {
+        lp.obj[colAt(j)] = obj[j];
+        lp.col_lower[colAt(j)] = lower[j];
+        lp.col_upper[colAt(j)] = upper[j];
+    }
+    lp.col_names = {"c0", "c1", "c2"};
+    lp.num_rows = 2;
+    lp.row_lower.resize(2);
+    lp.row_upper.resize(2);
+    lp.row_lower[rowAt(0)] = -kInf;
+    lp.row_upper[rowAt(0)] = v.scale * 1.005e-6;
+    lp.row_lower[rowAt(1)] = -10.0;
+    lp.row_upper[rowAt(1)] = kInf;
+    lp.row_names = {"r0", "r1"};
+    std::vector<Triplet> trips = {{rowAt(0), colAt(0), v.scale * 1e-6},
+                                  {rowAt(0), colAt(1), -v.scale * b},
+                                  {rowAt(1), colAt(0), -1.0},
+                                  {rowAt(1), colAt(2), 1.0}};
+    lp.matrix = SparseMatrix(2, 3, std::move(trips));
+    return lp;
+}
+
+std::vector<BadlyScaledVariant> badlyScaledVariants() {
+    std::vector<BadlyScaledVariant> out;
+    for (const bool wide : {true, false}) {
+        for (const Real scale : {0.01, 1.0, 100.0}) {
+            for (const bool reversed : {false, true}) {
+                out.push_back({wide, scale, reversed});
+            }
+        }
+    }
+    return out;
+}
+
+/// x, y, z of the postsolved point of every variant of B under `options`
+/// are those of the one optimum.
+void checkBadlyScaledB(const PresolveOptions& options) {
+    for (const BadlyScaledVariant& v : badlyScaledVariants()) {
+        INFO("wide " << v.wide << " scale " << v.scale << " reversed " << v.reversed);
+        const LpProblem lp = badlyScaledB(v);
+        Presolver presolver;
+        const auto full = presolveSolvePostsolve(lp, presolver, options);
+        CHECK_THAT(objectiveAt(lp, full), WithinAbs(-9.0, 1e-7));
+        CHECK_THAT(full[v.reversed ? 2 : 0], WithinAbs(1.0, 1e-7));
+        CHECK_THAT(full[v.reversed ? 0 : 2], WithinAbs(-9.0, 1e-7));
+    }
+}
+
+/// a x + b y <= side over x >= x_lower, y >= 0 (`at_upper`), or its mirror
+/// -a x - b y >= -side; x and y cost, and are held from above and below by
+/// two more rows, so that only an implied-equation pass acts on row 0.
+LpProblem impliedRowModel(Real a, Real b, Real x_lower, Real side, bool at_upper = true) {
+    const Real s = at_upper ? 1.0 : -1.0;
+    return rowsModel({-1.0, -1.0}, {x_lower, 0.0}, {kInf, kInf},
+                     {{at_upper ? -kInf : -side, at_upper ? side : kInf, {{0, s * a}, {1, s * b}}},
+                      {-kInf, x_lower + 5.0, {{0, 1.0}, {1, -1.0}}},
+                      {-kInf, x_lower + 7.0, {{0, -1.0}, {1, 3.0}}}});
+}
+
+/// One round's implied-equation count, forcing rows off as they come first.
+Index impliedInOneRound(const LpProblem& lp, bool on, bool proven) {
+    PresolveOptions options;
+    options.enable_forcing_rows = false;
+    options.enable_implied_equations = on;
+    options.enable_proven_implied_equations = proven;
+    Presolver presolver;
+    presolver.setMaxRounds(1);
+    presolver.setOptions(options);
+    static_cast<void>(presolver.presolve(lp));
+    return presolver.stats().implied_equation_changes;
+}
+
+}  // namespace
+
+TEST_CASE("Presolve: implied equations off or proven keep B's optimum", "[presolve]") {
+    SECTION("no presolve") {
+        for (const BadlyScaledVariant& v : badlyScaledVariants()) {
+            INFO("wide " << v.wide << " scale " << v.scale << " reversed " << v.reversed);
+            DualSimplexSolver solver;
+            solver.setVerbose(false);
+            solver.load(badlyScaledB(v));
+            const auto result = solver.solve();
+            REQUIRE(result.status == Status::Optimal);
+            CHECK_THAT(result.objective, WithinAbs(-9.0, 1e-7));
+        }
+    }
+    SECTION("off") {
+        PresolveOptions options;
+        options.enable_implied_equations = false;
+        checkBadlyScaledB(options);
+    }
+    SECTION("proven") {
+        PresolveOptions options;
+        options.enable_proven_implied_equations = true;
+        checkBadlyScaledB(options);
+    }
+}
+
+// The default pass loses the optimum of four variants (#621): when it is
+// fixed, this test tells by passing.
+TEST_CASE("Presolve: default implied equations keep B's optimum", "[presolve][!shouldfail]") {
+    checkBadlyScaledB(PresolveOptions{});
+}
+
+TEST_CASE("Presolve: proven implied equations need a tight activity", "[presolve]") {
+    CHECK(PresolveOptions{}.enable_implied_equations);
+    CHECK_FALSE(PresolveOptions{}.enable_proven_implied_equations);
+    for (const bool at_upper : {true, false}) {
+        INFO("at_upper " << at_upper);
+        // The activity is exactly the side.
+        const LpProblem tight = impliedRowModel(3.0, 1.0, 2.0, 6.0, at_upper);
+        CHECK(impliedInOneRound(tight, true, false) == 1);
+        CHECK(impliedInOneRound(tight, true, true) == 1);
+        CHECK(impliedInOneRound(tight, false, true) == 0);
+        // 5e-9 of slack.
+        const LpProblem slack = impliedRowModel(3.0, 1.0, 2.0, 6.0 + 5e-9, at_upper);
+        CHECK(impliedInOneRound(slack, true, false) == 1);
+        CHECK(impliedInOneRound(slack, true, true) == 0);
+        // 5e-9 beyond the side: no point leaves the row slack.
+        const LpProblem beyond = impliedRowModel(3.0, 1.0, 2.0, 6.0 - 5e-9, at_upper);
+        CHECK(impliedInOneRound(beyond, true, true) == 1);
+        // (2^27 - 1)(2^27 + 1) = 2^54 - 1 rounds to the side 2^54.
+        const LpProblem rounded =
+            impliedRowModel(0x1p27 - 1.0, 1.0, 0x1p27 + 1.0, 0x1p54, at_upper);
+        CHECK(impliedInOneRound(rounded, true, false) == 1);
+        CHECK(impliedInOneRound(rounded, true, true) == 0);
+        // 0.1 * 3 rounds up to the side, and is a little more than 0.3's
+        // double, or a little less than the next one.
+        const LpProblem above = impliedRowModel(0.1, 1.0, 3.0, 0.3, at_upper);
+        CHECK(impliedInOneRound(above, true, true) == 1);
+        const LpProblem below = impliedRowModel(0.1, 1.0, 3.0, 0.1 * 3.0, at_upper);
+        CHECK(impliedInOneRound(below, true, false) == 1);
+        CHECK(impliedInOneRound(below, true, true) == 0);
+    }
 }

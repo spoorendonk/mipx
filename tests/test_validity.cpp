@@ -855,6 +855,12 @@ std::vector<PresolveCase> presolveCases() {
     PresolveOptions dependent = o;
     dependent.enable_dependent_equations = true;
     cases.push_back({"dependent equations (LP default)", dependent});
+    PresolveOptions no_implied = o;
+    no_implied.enable_implied_equations = false;
+    cases.push_back({"implied equations off", no_implied});
+    PresolveOptions proven_implied = o;
+    proven_implied.enable_proven_implied_equations = true;
+    cases.push_back({"proven implied equations (opt-in)", proven_implied});
     PresolveOptions all = o;
     all.enable_coefficient_tightening = true;
     all.enable_probing = true;
@@ -919,7 +925,8 @@ std::vector<PresolveReduction> presolveReductions() {
          }},
         {"MIP singleton exchange", &PresolveStats::mip_singleton_exchange_changes,
          [](const PresolveOptions& o) { return o.enable_mip_singleton_exchange; }},
-        {"implied equations", &PresolveStats::implied_equation_changes, always},
+        {"implied equations", &PresolveStats::implied_equation_changes,
+         [](const PresolveOptions& o) { return o.enable_implied_equations; }},
         {"activity bound tightening", &PresolveStats::activity_bound_tightening_changes,
          [](const PresolveOptions& o) { return o.enable_activity_bound_tightening; }},
         {"dual fixing", &PresolveStats::dual_fixing_changes,
