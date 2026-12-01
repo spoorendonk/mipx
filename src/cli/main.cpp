@@ -201,7 +201,7 @@ void printUsage(FILE* out) {
                  "[--dual-chuzr-division-free] "
                  "[--dual-fused-update-passes|--dual-no-fused-update-passes] "
                  "[--dual-fused-chuzc|--dual-no-fused-chuzc] "
-                 "[--legacy-lp-defaults] [--dual-path-stats] "
+                 "[--legacy-lp-defaults] [--dual-path-stats] [--dual-work-times] "
                  "[--search-stable|--search-default|--search-aggressive] "
                  "[--root-heur-max-int-inf N] [--root-heur-max-int-vars N] "
                  "[--pdlp-opt-norm l2|linf] [--pdlp-restart-gap-decay F] "
@@ -422,6 +422,9 @@ int main(int argc, char* argv[]) {
     bool dual_dense_row_price = false;
     // Charges the row price its actual work (DualSimplexOptions::row_price_actual_work, #379).
     bool dual_row_price_actual_work = false;
+    // Times each phase of the second work counter (#622); implies the
+    // counter, which --dual-path-stats turns on alone.
+    bool dual_work_times = false;
     // Prices the row over nonbasic columns only (DualSimplexOptions::row_price_nonbasic_only,
     // #549).
     std::optional<bool> dual_row_price_nonbasic;
@@ -1047,6 +1050,9 @@ int main(int argc, char* argv[]) {
             // Read before the loop: flags beside it win, whatever the order.
         } else if (arg == "--dual-path-stats") {
             dual_path_stats = true;
+        } else if (arg == "--dual-work-times") {
+            dual_path_stats = true;
+            dual_work_times = true;
         } else if (arg == "--search-stable") {
             search_profile = mipx::SearchProfile::Stable;
             search_profile_explicit = true;
@@ -1880,6 +1886,8 @@ int main(int argc, char* argv[]) {
                 std::string error;
                 // Set by the dual simplex only: which pivot-row kernel ran.
                 std::optional<mipx::DualSimplexSolver::RowPriceStats> row_price;
+                // The second work counter, filled under --dual-path-stats (#622).
+                std::optional<mipx::DualSimplexSolver::ActualWorkStats> actual_work;
                 std::optional<mipx::DualSimplexSolver::DseFallbackStats> dse_fallbacks;
                 std::optional<mipx::DualSimplexSolver::DegeneracyStats> degeneracy;
                 // Factorizations: all of them, and the scheduled ones by trigger.
@@ -1994,6 +2002,8 @@ int main(int argc, char* argv[]) {
                 dopts.lu_work_refactor_ratio = dual_lu_work_refactor_ratio;
                 dopts.force_dense_pivot_row = dual_dense_row_price;
                 dopts.row_price_actual_work = dual_row_price_actual_work;
+                dopts.actual_work_counter = dual_path_stats;
+                dopts.actual_work_times = dual_work_times;
                 setIfGiven(dopts.row_price_nonbasic_only, dual_row_price_nonbasic);
                 dopts.retain_dse_weights = dual_retain_dse_weights;
                 dopts.dse_exact_pivot_weight = dual_dse_exact_pivot_weight;
@@ -2008,6 +2018,7 @@ int main(int argc, char* argv[]) {
                 run.result = solver.solve();
                 run.primals = solver.getPrimalValues();
                 run.row_price = solver.getRowPriceStats();
+                run.actual_work = solver.getActualWorkStats();
                 run.dse_fallbacks = solver.getDseFallbackStats();
                 run.degeneracy = solver.getDegeneracyStats();
                 const auto& rs = solver.getRefactorStats();
@@ -2063,6 +2074,7 @@ int main(int argc, char* argv[]) {
                     const mipx::Int iterations = run.result.iterations;
                     const double work_units = run.result.work_units;
                     const auto row_price = run.row_price;
+                    const auto actual_work = run.actual_work;
                     const auto dse_fallbacks = run.dse_fallbacks;
                     const auto degeneracy = run.degeneracy;
                     const auto refactors = run.refactors;
@@ -2075,6 +2087,9 @@ int main(int argc, char* argv[]) {
                         resolved_without_presolve = true;
                         run.result.iterations += iterations;
                         run.result.work_units += work_units;
+                        if (run.actual_work && actual_work) {
+                            run.actual_work->add(*actual_work);
+                        }
                         if (run.row_price && row_price) {
                             run.row_price->sparse_assemblies += row_price->sparse_assemblies;
                             run.row_price->dense_assemblies += row_price->dense_assemblies;
@@ -2226,6 +2241,21 @@ int main(int argc, char* argv[]) {
                     static_cast<int>(rc.degenerate_stall), static_cast<int>(rc.bfrt_high_flip),
                     static_cast<int>(rc.stall_restart), static_cast<int>(rc.cold_restore),
                     static_cast<int>(rc.unscaled_cleanup), static_cast<int>(rc.edits));
+            }
+            if (dual_path_stats && run.actual_work) {
+                // The second work counter (#622), re-solve included: beside
+                // Work units, which the solver's rules read. A unit is 1e6
+                // ticks in either; here a tick is an entry visited.
+                const auto& aw = *run.actual_work;
+                std::fflush(stdout);
+                log.log("Actual work: %.6f units\n", aw.units());
+                for (std::size_t p = 0; p < aw.phase.size(); ++p) {
+                    const auto& e = aw.phase[p];
+                    log.log("Actual work %s: loops %.6f, LU %.6f, seconds %.6f\n",
+                            mipx::DualSimplexSolver::ActualWorkStats::name(p),
+                            static_cast<double>(e.loops) * 1e-6, static_cast<double>(e.lu) * 1e-6,
+                            e.seconds);
+                }
             }
 
             std::fflush(stdout);  // flush LP solver's printf output before Logger write()

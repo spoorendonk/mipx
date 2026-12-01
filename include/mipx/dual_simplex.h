@@ -8,6 +8,7 @@
 #include "mipx/sparse_matrix.h"
 #include "mipx/work_units.h"
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -429,6 +430,15 @@ struct DualSimplexOptions {
     // Off by default: work units pace the DSE fallback and the MIP's
     // heuristics, so the default waits on an LP and MIP benchmark.
     bool row_price_actual_work = false;
+    // Fill ActualWorkStats (#622): a second work counter, by phase, that
+    // charges the loops for the entries they visit. Off by default. It is
+    // a report: workUnits(), LpResult::work_units and every rule that
+    // reads them (the DSE fallback, the MIP's limits) are unchanged by it,
+    // so the path is too.
+    bool actual_work_counter = false;
+    // Also time each phase of it (a clock read a lap), for calibrating
+    // the charges. Needs actual_work_counter. Off by default.
+    bool actual_work_times = false;
     // Price the row over the nonbasic columns only (#549), as HiGHS's
     // HMatrix does: a row-wise copy of A keeps each row's nonbasic entries
     // first, in the matrix's own order, and moves the entering and leaving
@@ -688,6 +698,58 @@ public:
         Real ema_alpha_density = 0.0;  // EMA of assembled alpha-row density (live state)
     };
     [[nodiscard]] const RowPriceStats& getRowPriceStats() const { return row_price_stats_; }
+
+    /// Work of the most recent solve(), all of its internal passes included,
+    /// by phase (#622), under actual_work_counter; zero without it.
+    /// A unit is one entry, row or candidate visited, with no weights. `loops`
+    /// is what the simplex loops do, charged next to each loop; `lu` is the
+    /// LU's own ticks (the same charges workUnits() takes) spent in the phase.
+    /// Factorization is charged as the LU charges it, its fill only, so
+    /// Rebuild's units understate the elimination's time. Rare passes are not
+    /// charged: the dual infeasibility repair, the cost and bound
+    /// perturbations, the LP's setup. LU work from before the call is not in.
+    struct ActualWorkStats {
+        enum Phase : std::uint8_t {
+            Rebuild,       // factorization, x_B and duals from scratch
+            Pricing,       // leaving row scan; primal entering scan
+            RowSolve,      // BTRAN of the pivot row
+            RowPrice,      // pivot row assembly, upkeep of its row copy
+            RatioTest,     // candidate collection and groups; primal ratio test
+            ColumnSolve,   // FTRAN of the entering column, its patterns
+            FlipUpdate,    // bound flips' move of x_B, its FTRAN included
+                           // (a full recompute of x_B is Rebuild)
+            PrimalUpdate,  // x_B step and the infeasible set
+            DualUpdate,    // reduced costs and y; primal Devex weights
+            WeightUpdate,  // DSE (its FTRAN included) or dual Devex weights,
+                           // but not the exact weight's squares (RowSolve)
+            LuUpdate,      // the factors' update
+            Other,         // the rest: LU ticks and time outside the above
+            kNumPhases
+        };
+        struct Entry {
+            std::uint64_t loops = 0;
+            std::uint64_t lu = 0;
+            double seconds = 0.0;  // under actual_work_times
+        };
+        std::array<Entry, kNumPhases> phase{};
+        [[nodiscard]] static const char* name(std::size_t p);
+        [[nodiscard]] std::uint64_t ticks() const {
+            std::uint64_t t = 0;
+            for (const Entry& e : phase) {
+                t += e.loops + e.lu;
+            }
+            return t;
+        }
+        [[nodiscard]] double units() const { return static_cast<double>(ticks()) * 1e-6; }
+        void add(const ActualWorkStats& other) {
+            for (std::size_t p = 0; p < phase.size(); ++p) {
+                phase[p].loops += other.phase[p].loops;
+                phase[p].lu += other.phase[p].lu;
+                phase[p].seconds += other.phase[p].seconds;
+            }
+        }
+    };
+    [[nodiscard]] const ActualWorkStats& getActualWorkStats() const { return actual_work_; }
 
     /// DSE-to-Devex fallbacks of the most recent solve(), all of its internal
     /// passes included, by cause. The cost check reads work units, so a
@@ -1183,6 +1245,24 @@ private:
     // reset each solve().
     RowPriceStats row_price_stats_{};
     DseFallbackStats dse_fallback_stats_{};
+    // The second work counter (#622). Open for the length of a solve() under
+    // actual_work_counter; closed, the two calls below do nothing.
+    ActualWorkStats actual_work_{};
+    bool actual_work_open_ = false;
+    std::uint64_t actual_lu_mark_ = 0;  // lu_'s ticks already given to a phase
+    std::chrono::steady_clock::time_point actual_time_mark_{};
+    void chargeWork(ActualWorkStats::Phase p, std::uint64_t n) {
+        if (actual_work_open_) {
+            actual_work_.phase[p].loops += n;
+        }
+    }
+    // Gives phase p the LU ticks and time since the last lap.
+    void lapWork(ActualWorkStats::Phase p) {
+        if (actual_work_open_) {
+            lapOpenWork(p);
+        }
+    }
+    void lapOpenWork(ActualWorkStats::Phase p);
     // Added to finite lowers and subtracted from finite uppers: positive
     // shrinks the box (the stall-triggered perturbation), negative widens it
     // (the outward one).

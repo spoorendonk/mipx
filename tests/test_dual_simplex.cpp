@@ -11,7 +11,9 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
+#include <string>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -3318,6 +3320,152 @@ TEST_CASE("DualSimplex: row_price_actual_work charges a fill-in fallback's walk 
     REQUIRE(adaptive.ticks <= dense.ticks);
     CHECK(dense.ticks - adaptive.ticks <=
           static_cast<uint64_t>(adaptive.stats.fill_in_fallbacks) * static_cast<uint64_t>(m - 1));
+}
+
+// #622: the second work counter is a report. Under the defaults and the
+// pricing arms it is calibrated on, a solve with it on has the same path and
+// the same work units as one with it off.
+TEST_CASE("DualSimplex: actual_work_counter leaves the path and work units alone",
+          "[dual_simplex][work]") {
+    using Stats = DualSimplexSolver::ActualWorkStats;
+    enum class Arm { Default, Legacy, HighsDse, HighsDevex, Partial };
+    const auto arm =
+        GENERATE(Arm::Default, Arm::Legacy, Arm::HighsDse, Arm::HighsDevex, Arm::Partial);
+    const auto model = GENERATE(0, 1, 2);
+    const LpProblem lp = model == 0   ? readMps(testDataDir() + "/grid2_master_0001.mps")
+                         : model == 1 ? buildDenseLP(40, 40)
+                                      : buildDenseLP(20, 1200);
+    CAPTURE(static_cast<int>(arm), model);
+
+    struct Run {
+        LpResult result;
+        std::vector<BasisStatus> basis;
+        DualSimplexSolver::RowPriceStats row_price;
+        DualSimplexSolver::DseFallbackStats dse;
+        Stats stats;
+        std::uint64_t ticks = 0;
+    };
+    auto solve = [&](bool counter, bool times) {
+        DualSimplexSolver solver;
+        solver.setVerbose(false);
+        DualSimplexOptions opts =
+            arm == Arm::Legacy ? DualSimplexOptions::legacy() : DualSimplexOptions{};
+        switch (arm) {
+            case Arm::HighsDse:
+                opts.pricing = PricingStrategy::SteepestEdge;
+                opts.retain_dse_weights = true;
+                opts.dse_exact_pivot_weight = true;
+                break;
+            case Arm::HighsDevex:
+                opts.pricing = PricingStrategy::Devex;
+                opts.devex_highs_update = true;
+                opts.devex_highs_framework = true;
+                break;
+            case Arm::Partial:
+                opts.enable_partial_pricing = true;
+                break;
+            default:
+                break;
+        }
+        opts.actual_work_counter = counter;
+        opts.actual_work_times = times;
+        solver.setOptions(opts);
+        solver.load(lp);
+        Run run{solver.solve(),
+                {},
+                solver.getRowPriceStats(),
+                solver.getDseFallbackStats(),
+                solver.getActualWorkStats(),
+                solver.workUnits().ticks()};
+        run.basis = solver.getBasis();
+        return run;
+    };
+    const Run off = solve(false, true);
+    const Run on = solve(true, false);
+    const Run timed = solve(true, true);
+
+    REQUIRE(off.result.status == Status::Optimal);
+    CHECK(off.stats.ticks() == 0);
+    for (const Run* run : {&on, &timed}) {
+        CHECK(run->result.status == off.result.status);
+        CHECK(run->result.iterations == off.result.iterations);
+        CHECK_THAT(run->result.objective, WithinULP(off.result.objective, 0));
+        CHECK(run->basis == off.basis);
+        CHECK(run->ticks == off.ticks);
+        CHECK_THAT(run->result.work_units, WithinULP(off.result.work_units, 0));
+        CHECK(run->dse.cost == off.dse.cost);
+        CHECK(run->dse.degenerate == off.dse.degenerate);
+        CHECK(run->row_price.sparse_assemblies == off.row_price.sparse_assemblies);
+        CHECK(run->row_price.dense_assemblies == off.row_price.dense_assemblies);
+        CHECK(run->stats.ticks() > 0);
+    }
+    // The clock is read only when asked for, and the charges do not read it.
+    double seconds = 0.0;
+    CHECK(timed.stats.ticks() == on.stats.ticks());
+    for (std::size_t p = 0; p < on.stats.phase.size(); ++p) {
+        CAPTURE(Stats::name(p));
+        CHECK(std::string(Stats::name(p)) != "");
+        CHECK(on.stats.phase[p].seconds == 0.0);
+        CHECK(timed.stats.phase[p].seconds >= 0.0);
+        CHECK(timed.stats.phase[p].loops == on.stats.phase[p].loops);
+        CHECK(timed.stats.phase[p].lu == on.stats.phase[p].lu);
+        seconds += timed.stats.phase[p].seconds;
+    }
+    CHECK(seconds > 0.0);
+}
+
+// The counter's LU ticks are the LU's, handed out whole: none lost between
+// phases. Its counts are of one solve, so a re-solve from the optimum starts
+// from zero.
+TEST_CASE("DualSimplex: actual_work_counter hands out every LU tick, per solve",
+          "[dual_simplex][work]") {
+    using Stats = DualSimplexSolver::ActualWorkStats;
+    const auto lp = readMps(testDataDir() + "/grid2_master_0001.mps");
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    DualSimplexOptions opts;
+    opts.actual_work_counter = true;
+    solver.setOptions(opts);
+    solver.load(lp);
+    REQUIRE(solver.solve().status == Status::Optimal);
+    const Stats first = solver.getActualWorkStats();
+    std::uint64_t lu = 0;
+    for (const auto& e : first.phase) {
+        lu += e.lu;
+    }
+    // Beside the LU's, workUnits() holds the flat row price charge (the whole
+    // matrix an assembly) and the infeasible-row scans, which Pricing's loops
+    // include. A tick the phases lost would be left over.
+    const auto& price = solver.getRowPriceStats();
+    const std::uint64_t flat =
+        static_cast<std::uint64_t>(price.sparse_assemblies + price.dense_assemblies) *
+        static_cast<std::uint64_t>(lp.matrix.numNonzeros());
+    const std::uint64_t ticks = solver.workUnits().ticks();
+    CHECK(lu > 0);
+    REQUIRE(ticks >= lu + flat);
+    CHECK(ticks - lu - flat <= first.phase[Stats::Pricing].loops);
+    for (const Stats::Phase p :
+         {Stats::Rebuild, Stats::Pricing, Stats::RowSolve, Stats::RowPrice, Stats::RatioTest,
+          Stats::ColumnSolve, Stats::PrimalUpdate, Stats::DualUpdate, Stats::WeightUpdate}) {
+        CAPTURE(Stats::name(p));
+        CHECK(first.phase[p].loops + first.phase[p].lu > 0);
+    }
+
+    REQUIRE(solver.solve().status == Status::Optimal);
+    const Stats second = solver.getActualWorkStats();
+    CHECK(second.ticks() < first.ticks());
+    // Work the counter did not see is not the next solve's.
+    solver.resetWorkUnits();
+    REQUIRE(solver.solve().status == Status::Optimal);
+    CHECK(solver.getActualWorkStats().ticks() == second.ticks());
+    Stats sum = first;
+    sum.add(second);
+    CHECK(sum.ticks() == first.ticks() + second.ticks());
+
+    opts.actual_work_counter = false;
+    solver.setOptions(opts);
+    REQUIRE(solver.solve().status == Status::Optimal);
+    CHECK(solver.getActualWorkStats().ticks() == 0);
 }
 
 TEST_CASE("DualSimplex: row_price_actual_work defaults to off", "[dual_simplex][options]") {

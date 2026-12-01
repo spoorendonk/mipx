@@ -1001,6 +1001,9 @@ void DualSimplexSolver::computePrimals() {
     // rhs = - sum_{k in N} a_k * x_k
     // where a_k is column k of A_aug = [A | -I].
     std::vector<Real> rhs(num_rows_, 0.0);
+    lapWork(ActualWorkStats::Other);
+    // Charge: each nonbasic, the entries of those off zero, and the rows.
+    std::uint64_t visited = nonbasic_.size() + 2 * static_cast<std::uint64_t>(num_rows_);
 
     for (Index k : nonbasic_) {
         Real xk = primal_[k];
@@ -1011,6 +1014,7 @@ void DualSimplexSolver::computePrimals() {
         if (k < num_cols_) {
             // Structural: a_k = column k of A.
             auto cv = matrix_.col(k);
+            visited += static_cast<std::uint64_t>(cv.size());
             for (Index p = 0; p < cv.size(); ++p) {
                 rhs[cv.indices[p]] -= cv.values[p] * xk;
             }
@@ -1029,6 +1033,8 @@ void DualSimplexSolver::computePrimals() {
         primal_[basis_[i]] = rhs[i];
     }
     ++primal_epoch_;
+    chargeWork(ActualWorkStats::Rebuild, visited);
+    lapWork(ActualWorkStats::Rebuild);
 }
 
 // ---------------------------------------------------------------------------
@@ -1042,6 +1048,11 @@ void DualSimplexSolver::computeDuals() {
     //   For slack (n+i): rc_{n+i} = 0 - y^T * (-e_i) = y_i
 
     std::vector<Real> cb(num_rows_, 0.0);
+    lapWork(ActualWorkStats::Other);
+    // Charge: each variable, the dot product of each nonbasic structural
+    // column, and the rows.
+    std::uint64_t visited =
+        static_cast<std::uint64_t>(numVars()) + 2 * static_cast<std::uint64_t>(num_rows_);
     for (Index i = 0; i < num_rows_; ++i) {
         cb[i] = varCost(basis_[i]);
     }
@@ -1058,6 +1069,7 @@ void DualSimplexSolver::computeDuals() {
             // Structural: rc = c_k - y^T * A_col_k.
             Real rc = obj_[k];
             auto cv = matrix_.col(k);
+            visited += static_cast<std::uint64_t>(cv.size());
             for (Index p = 0; p < cv.size(); ++p) {
                 rc -= dual_[cv.indices[p]] * cv.values[p];
             }
@@ -1067,6 +1079,8 @@ void DualSimplexSolver::computeDuals() {
             reduced_cost_[k] = dual_[k - num_cols_];
         }
     }
+    chargeWork(ActualWorkStats::Rebuild, visited);
+    lapWork(ActualWorkStats::Rebuild);
 }
 
 // ---------------------------------------------------------------------------
@@ -1112,6 +1126,26 @@ bool DualSimplexSolver::refactorize(const Deadline& deadline, Int RefactorStats:
 //  Solve
 // ---------------------------------------------------------------------------
 
+const char* DualSimplexSolver::ActualWorkStats::name(std::size_t p) {
+    constexpr std::array<const char*, kNumPhases> kNames = {
+        "rebuild",     "pricing",       "row solve",   "row price",
+        "ratio test",  "column solve",  "flip update", "primal update",
+        "dual update", "weight update", "LU update",   "other"};
+    return p < kNames.size() ? kNames[p] : "";
+}
+
+void DualSimplexSolver::lapOpenWork(ActualWorkStats::Phase p) {
+    auto& e = actual_work_.phase[p];
+    const std::uint64_t lu_now = lu_.workUnits().ticks();
+    e.lu += lu_now - actual_lu_mark_;
+    actual_lu_mark_ = lu_now;
+    if (options_.actual_work_times) {
+        const auto now = std::chrono::steady_clock::now();
+        e.seconds += std::chrono::duration<double>(now - actual_time_mark_).count();
+        actual_time_mark_ = now;
+    }
+}
+
 LpResult DualSimplexSolver::solve() {
     optimal_basis_current_ = false;
     optimal_basis_from_unscaled_cleanup_ = false;
@@ -1123,6 +1157,20 @@ LpResult DualSimplexSolver::solve() {
     // clean-up included; each pass restarts only the density history.
     row_price_stats_ = RowPriceStats{};
     dse_fallback_stats_ = DseFallbackStats{};
+    actual_work_ = ActualWorkStats{};
+    // LU ticks from before this call (edits, tableau rows) are not its work.
+    actual_lu_mark_ = lu_.workUnits().ticks();
+    struct WorkScope {
+        DualSimplexSolver& s;
+        ~WorkScope() {
+            s.lapWork(ActualWorkStats::Other);  // what followed the last pass
+            s.actual_work_open_ = false;
+        }
+    } work_scope{*this};
+    actual_work_open_ = options_.actual_work_counter;
+    if (actual_work_open_ && options_.actual_work_times) {
+        actual_time_mark_ = std::chrono::steady_clock::now();
+    }
     degeneracy_stats_ = DegeneracyStats{};
     basis_start_stats_ = {};
     refactor_stats_ = RefactorStats{};
@@ -1214,6 +1262,9 @@ bool DualSimplexSolver::allSlackBasisNeedsBoxPhase1() const {
 
 void DualSimplexSolver::beginDevexFramework(Index entered, Index left) {
     // HEkkDual::initialiseDevexFramework.
+    // Charge: the weights and the reference flag of each variable.
+    chargeWork(ActualWorkStats::WeightUpdate,
+               devex_weights_.size() + static_cast<std::uint64_t>(numVars()));
     std::fill(devex_weights_.begin(), devex_weights_.end(), 1.0);
     devex_reset_count_ = 0;
     devex_clamp_row_ = -1;
@@ -1474,7 +1525,9 @@ LpResult DualSimplexSolver::solveWithColdFallback(const Deadline& deadline, bool
     // The factors are the cold run's; getTableauRow (cut separation) reads
     // them against the restored basis.
     try {
+        lapWork(ActualWorkStats::Other);
         has_basis_ = refactorize(deadline, &RefactorStats::cold_restore);
+        lapWork(ActualWorkStats::Rebuild);
     } catch (const std::runtime_error&) {
         has_basis_ = false;
         return cold;
@@ -1990,8 +2043,10 @@ LpResult DualSimplexSolver::cleanUpUnscaled(LpResult res, const Deadline& deadli
             reconcileNonbasicStatus(k);
         }
         try {
+            lapWork(ActualWorkStats::Other);
             has_basis_ = buildBasisMatrixSource(deadline) &&
                          refactorize(deadline, &RefactorStats::unscaled_cleanup);
+            lapWork(ActualWorkStats::Rebuild);
         } catch (const std::runtime_error&) {
             has_basis_ = false;
         }
@@ -2368,8 +2423,10 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     const auto factorBasis = [&](Int RefactorStats::* trigger) -> bool {
         row_bounds_valid = false;
         row_x_valid = false;
+        lapWork(ActualWorkStats::Other);
         try {
             if (refactorize(deadline, trigger)) {
+                lapWork(ActualWorkStats::Rebuild);
                 return true;
             }
         } catch (const std::runtime_error&) {
@@ -2379,6 +2436,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             setupCrashBasis();
             try {
                 if (refactorize(deadline, &RefactorStats::singular_recovery)) {
+                    lapWork(ActualWorkStats::Rebuild);
                     return true;
                 }
             } catch (const std::runtime_error&) {
@@ -2397,8 +2455,10 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     if (!start_factored) {
         has_basis_ = false;
         dse_weights_valid_ = false;
+        lapWork(ActualWorkStats::Other);
         work_.add(lu_.workUnits());
         lu_.resetWorkUnits();
+        actual_lu_mark_ = 0;
         return {status_, getObjective(), iterations_, work_.units() - work_at_start};
     }
 
@@ -2861,6 +2921,10 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 nonbasic_rows_mask[static_cast<std::size_t>(j)] = nonbasic_pos_[j] >= 0 ? 1 : 0;
             }
             nonbasic_rows.build(matrix_, nonbasic_rows_mask);
+            // Charge: the mask's columns and the two passes over the entries.
+            chargeWork(ActualWorkStats::RowPrice,
+                       static_cast<std::uint64_t>(num_cols_) +
+                           2 * static_cast<std::uint64_t>(matrix_.numNonzeros()));
             nonbasic_rows_built = true;
             nonbasic_rows_serial = factorization_serial_;
         }
@@ -2871,12 +2935,30 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         if (!options_.row_price_nonbasic_only || !nonbasicRowsCurrent()) {
             return;
         }
+        lapWork(ActualWorkStats::DualUpdate);
         if (entering < num_cols_) {
+            // Charge: makeBasic finds the entry in, and shifts the rest of,
+            // the nonbasic part of each of the column's rows: that part once.
+            if (actual_work_open_) {
+                for (const Index i : matrix_.col(entering).indices) {
+                    chargeWork(ActualWorkStats::RowPrice,
+                               static_cast<std::uint64_t>(nonbasic_rows.nonbasicRow(i).size()));
+                }
+            }
             nonbasic_rows.makeBasic(matrix_, entering);
         }
         if (leaving < num_cols_) {
+            // Charge: makeNonbasic finds the entry in a row's basic part and
+            // shifts its nonbasic part after it: at most the row, once each.
+            if (actual_work_open_) {
+                for (const Index i : matrix_.col(leaving).indices) {
+                    chargeWork(ActualWorkStats::RowPrice,
+                               static_cast<std::uint64_t>(matrix_.row(i).size()));
+                }
+            }
             nonbasic_rows.makeNonbasic(matrix_, leaving);
         }
+        lapWork(ActualWorkStats::RowPrice);
     };
     std::vector<Real> pivot_col(num_rows_, 0.0);
     // Sparse index list of nonzero entries in pivot_col, populated after FTRAN.
@@ -2910,9 +2992,13 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         for (Index i : pivot_col_pattern) {
             pivot_col[static_cast<std::size_t>(i)] = 0.0;
         }
+        // Charge: the old pattern's clear, and below the new one's entries
+        // and either the sort's or the scan of all rows.
+        std::uint64_t visited = pivot_col_pattern.size();
         pivot_col_pattern.clear();
         if (entering < num_cols_) {
             auto cv = matrix_.col(entering);
+            visited += static_cast<std::uint64_t>(cv.size());
             for (Index p = 0; p < cv.size(); ++p) {
                 pivot_col[static_cast<std::size_t>(cv.indices[p])] = cv.values[p];
                 pivot_col_pattern.push_back(cv.indices[p]);
@@ -2925,6 +3011,9 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         lu_.ftranSparse(pivot_col, pivot_col_pattern, SparseLU::Spike::Keep);
         // Sorting costs k log k; past m / 16 entries (log k ~ 16) a scan of
         // all m rows is the cheaper way to an ascending pattern.
+        visited += pivot_col_pattern.size() * 16 > static_cast<std::size_t>(num_rows_)
+                       ? static_cast<std::uint64_t>(num_rows_)
+                       : pivot_col_pattern.size();
         if (pivot_col_pattern.size() * 16 > static_cast<std::size_t>(num_rows_)) {
             if (options_.fused_update_passes) {
                 // The same pattern, written at every row and kept where the
@@ -2950,6 +3039,8 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         } else {
             std::sort(pivot_col_pattern.begin(), pivot_col_pattern.end());
         }
+        chargeWork(ActualWorkStats::ColumnSolve, visited);
+        lapWork(ActualWorkStats::ColumnSolve);
     };
     SparseWorkVector pricing_reduced_cost(numVars());
     // Columns the bound-flipping ratio test moved this iteration. A flip is
@@ -3144,6 +3235,8 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     // two kernels agree entry-for-entry and lets a mid-assembly bail-out
     // resume the dense scan at the first row the walk has not yet reached.
     auto buildPivotRowAlphaFromWork = [&]() {
+        // Charge: the old row's clear, and below the assembly.
+        chargeWork(ActualWorkStats::RowPrice, pivot_row_alpha.touched().size());
         pivot_row_alpha.clear();
         // The work this assembly does, charged under row_price_actual_work:
         // one unit per row visited (an abandoned sparse walk's rows and the
@@ -3216,6 +3309,9 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         // matrix, whichever kernel ran (#378 keeps that until benchmarked).
         work_.count(options_.row_price_actual_work ? assembly_work
                                                    : static_cast<uint64_t>(matrix_.numNonzeros()));
+        // The second counter always takes the assembly's own work.
+        chargeWork(ActualWorkStats::RowPrice, assembly_work);
+        lapWork(ActualWorkStats::RowPrice);
         if (completed_sparse) {
             ++row_price_stats_.sparse_assemblies;
         } else {
@@ -3506,6 +3602,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     // Main dual simplex loop.
     while (iterations_ < iter_limit_) {
         ++loop_pass;
+        lapWork(ActualWorkStats::Other);
         // Track work at iteration start for DSE cost/benefit analysis.
         double iter_work_start = work_.units();
         double iter_lu_work_start = lu_.workUnits().units();
@@ -3837,6 +3934,10 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 }
             }
             row_m_gen = merit_inputs_gen;
+            // Charge: the rows, once for their bounds and once for the scan
+            // (not the fills, nor a stale row x's refresh).
+            chargeWork(ActualWorkStats::Rebuild, 2 * static_cast<std::uint64_t>(num_rows_));
+            lapWork(ActualWorkStats::Rebuild);
         };
 
         // Update infeasible tracking for rows whose primals changed, in the
@@ -3856,6 +3957,8 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             const Real* up = row_ub.data();
             Real* merit = row_m.data();
             Index* pos_of = infeasible_pos.data();
+            // Charge: each row reclassified.
+            chargeWork(ActualWorkStats::PrimalUpdate, rows.size());
             for (const Index i : rows) {
                 const Real xk = x[i];
                 const Real lb = lo[i];
@@ -3941,6 +4044,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             for (Index i : infeasible_rows) {
                 row_m[static_cast<std::size_t>(i)] = freshMerit(i);
             }
+            chargeWork(ActualWorkStats::Pricing, infeasible_rows.size());
             row_m_gen = merit_inputs_gen;
         }
 
@@ -3949,6 +4053,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         // viol * viol / w, and a row within tolerance (m == 0) scores 0 and is
         // never taken. chuzr_division_free compares instead (below).
         work_.count(static_cast<uint64_t>(infeasible_rows.size()));  // pricing scan
+        chargeWork(ActualWorkStats::Pricing, infeasible_rows.size());
         current_pinf_count = static_cast<Int>(infeasible_rows.size());
         {
             const Real* merit = row_m.data();
@@ -4003,6 +4108,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             }
             recheck_row = -1;
         }
+        lapWork(ActualWorkStats::Pricing);
 
         if (current_pinf_count < best_pinf_count) {
             best_pinf_count = current_pinf_count;
@@ -4065,6 +4171,8 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             // No cost shifts active. Check dual feasibility.
             Index entering_p = -1;
             Real worst_rc = 0.0;
+            // Charge: the primal entering scan reads every nonbasic.
+            chargeWork(ActualWorkStats::Pricing, nonbasic_.size());
 #ifdef MIPX_HAS_TBB
             Index nnb = static_cast<Index>(nonbasic_.size());
 #endif
@@ -4156,6 +4264,8 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                     }
                 }
             }
+
+            lapWork(ActualWorkStats::Pricing);
 
             if (entering_p < 0) {
                 if (bound_perturb_active_ || nonbasic_off_bounds) {
@@ -4318,6 +4428,9 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 }
             }
             pivot_col_norm = std::sqrt(pivot_col_norm);
+            // Charge: the norm pass over the column's pattern; then one per
+            // entry of each Harris pass and of the skipped-entry pass.
+            chargeWork(ActualWorkStats::RatioTest, pivot_col_pattern.size());
             if (pivot_col_norm <= kZeroTol) {
                 pivot_col_norm = 1.0;
             }
@@ -4335,6 +4448,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 min_step = kInf;
                 leaving_row_p = -1;
                 best_leaving_score = 0.0;
+                chargeWork(ActualWorkStats::RatioTest, pivot_col_nz.size());
 
                 // Only entries above kPivotTol can pass, and pivot_col_nz holds
                 // every entry above kZeroTol (< kPivotTol), ascending: the same
@@ -4433,10 +4547,15 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 // BTRAN and pivot-row buffers, which the basis change below
                 // rebuilds.
                 auto rowCanRepair = [&](Index i, Real f, Real abs_f) {
+                    lapWork(ActualWorkStats::RatioTest);
+                    chargeWork(ActualWorkStats::RowSolve, btran_work.touched().size());
                     btran_work.clear();
                     btran_work.set(i, 1.0);
                     lu_.btranSparse(btran_work.dense(), btran_work.touchedMut());
+                    lapWork(ActualWorkStats::RowSolve);
                     buildPivotRowAlphaFromWork();
+                    // Charge: the row's support, walked (at most) once.
+                    chargeWork(ActualWorkStats::RatioTest, pivot_row_alpha.touched().size());
                     const Real min_entry = std::max(abs_f, kPivotTol);
                     for (Index k : pivot_row_alpha.touched()) {
                         if (k == entering_p || nonbasic_pos_[k] < 0) {
@@ -4456,6 +4575,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                     }
                     return false;
                 };
+                chargeWork(ActualWorkStats::RatioTest, pivot_col_nz.size());
                 Real repair_step = kInf;
                 Index repair_row = -1;
                 Real overshot_step = kInf;
@@ -4526,6 +4646,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                     ray_mag += std::abs(t);
                 }
                 ray_gain *= delta_dir;
+                lapWork(ActualWorkStats::RatioTest);
                 if (ray_gain >= -kRayGainRelTol * ray_mag) {
                     if (lu_.numUpdates() > 0 &&
                         guard_priced[static_cast<std::size_t>(entering_p)] < 0) {
@@ -4549,6 +4670,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 break;
             }
 
+            lapWork(ActualWorkStats::RatioTest);
             Real step = std::min(min_step, entering_bound_step);
             if (step < 0) {
                 step = 0;
@@ -4562,6 +4684,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             // The row-indexed copy is written beside primal_ (#564).
             {
                 Real* rx = liveRowX();
+                chargeWork(ActualWorkStats::PrimalUpdate, pivot_col_pattern.size());
                 for (Index i : pivot_col_pattern) {
                     const Real v = rx[i] - pivot_col[i] * delta_entering;
                     rx[i] = v;
@@ -4585,6 +4708,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 // Incrementally update infeasible rows affected by this pivot.
                 // Iterate only the sparse nonzero indices (built after FTRAN).
                 updateRowsInfeasibility(pivot_col_nz);
+                lapWork(ActualWorkStats::PrimalUpdate);
                 ++degeneracy_stats_.primal_pivots;
                 if (primal_step_degenerate) {
                     ++degenerate_pivot_streak;
@@ -4622,9 +4746,12 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             }
 
             // BTRAN for dual update.
+            lapWork(ActualWorkStats::PrimalUpdate);
+            chargeWork(ActualWorkStats::RowSolve, btran_work.touched().size());
             btran_work.clear();
             btran_work.set(leaving_row_p, 1.0);
             lu_.btranSparse(btran_work.dense(), btran_work.touchedMut());
+            lapWork(ActualWorkStats::RowSolve);
 
             // Compute pivot row alphas (row-wise).
             buildPivotRowAlphaFromWork();
@@ -4658,6 +4785,12 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             // on its own, so walking it gives what a loop over every nonbasic
             // gives, as in the dual phase (#281).
             Real theta_d_p = reduced_cost_[entering_p] / pivot_elem;
+            // Charge: the row's support for the reduced costs (and primal
+            // Devex weights), the rows for y; the exact Devex weight above
+            // reads the column's entries.
+            chargeWork(ActualWorkStats::DualUpdate,
+                       pivot_row_alpha.touched().size() + static_cast<std::uint64_t>(num_rows_) +
+                           (use_primal_devex ? pivot_col_nz.size() : 0));
             for (Index k : pivot_row_alpha.touched()) {
                 if (k == entering_p || nonbasic_pos_[k] < 0) {
                     continue;
@@ -4720,11 +4853,13 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 pivotNonbasicRows(entering_p, leaving_var_p);
             }
 
+            lapWork(ActualWorkStats::DualUpdate);
             // Reuse transformed pivot column and avoid a second FTRAN in LU update.
             lu_.updateFromFtranColumn(
                 leaving_row_p,
                 std::span<const Real>(pivot_col.data(), static_cast<std::size_t>(num_rows_)),
                 pivot_col_pattern, SparseLU::Spike::Keep);
+            lapWork(ActualWorkStats::LuUpdate);
 
             ++degeneracy_stats_.primal_pivots;
             ++iterations_;
@@ -4772,6 +4907,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 // Incremental update: only rows with nonzero pivot_col entries
                 // had their primals changed. Iterate the sparse index list.
                 updateRowsInfeasibility(pivot_col_nz);
+                lapWork(ActualWorkStats::PrimalUpdate);
             }
 
             continue;
@@ -4788,10 +4924,13 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         // ---- BTRAN: Compute pivot row representation ----
         // y = B^{-T} * e_{leaving_row}
         // Under the fused passes btran_work last held DSE's v, often dense.
+        // Charge: the clear.
         if (options_.fused_update_passes &&
             btran_work.touched().size() * 8 > static_cast<std::size_t>(num_rows_)) {
+            chargeWork(ActualWorkStats::RowSolve, static_cast<std::uint64_t>(num_rows_));
             btran_work.clearDense();
         } else {
+            chargeWork(ActualWorkStats::RowSolve, btran_work.touched().size());
             btran_work.clear();
         }
         btran_work.set(leaving_row, 1.0);
@@ -4825,7 +4964,10 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                     devex_weights_[leaving_row] = computed_weight;
                 }
             }
+            // Charge: the exact weight's squares.
+            chargeWork(ActualWorkStats::RowSolve, btran_work.touched().size());
         }
+        lapWork(ActualWorkStats::RowSolve);
 
         // Compute alpha_j = rho^T * a_j for all nonbasic j.
         // Row-wise: alpha = rho^T * A, then alpha_{n+i} = -rho[i] for slacks.
@@ -5160,12 +5302,17 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         const bool use_sparse_candidate_scan =
             !options_.enable_partial_pricing &&
             static_cast<Index>(pivot_row_alpha.touched().size()) * 2 < nnb;
+        // Charge: the positions or row entries the collection reads, then
+        // each candidate per pass of the stages below.
+        std::uint64_t ratio_visited = use_sparse_candidate_scan ? pivot_row_alpha.touched().size()
+                                                                : static_cast<std::uint64_t>(nnb);
         if (options_.enable_partial_pricing && nnb > options_.partial_pricing_chunk_min &&
             options_.partial_pricing_full_scan_freq > 0 &&
             (iterations_ % options_.partial_pricing_full_scan_freq) != 0) {
             Index chunk = std::max<Index>(options_.partial_pricing_chunk_min, nnb / 8);
             chunk = std::min(chunk, nnb);
             collectCandidates(partial_price_offset, chunk);
+            ratio_visited = static_cast<std::uint64_t>(chunk);
             partial_price_offset = (partial_price_offset + chunk) % nnb;
             did_partial_scan = true;
         } else if (use_sparse_candidate_scan) {
@@ -5184,6 +5331,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         // Fallback to full scan if partial scan found no eligible entering candidates.
         if (did_partial_scan && bfrt_cands.empty()) {
             collectCandidates(0, nnb);
+            ratio_visited += static_cast<std::uint64_t>(nnb);
         }
 
         // An empty ratio test proves infeasibility only if the entries it
@@ -5194,6 +5342,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         // whole ranges, they could reach the violated bound.
         bool repair_pivot = false;
         if (bfrt_cands.empty() && leaving_row != repair_rejected_row) {
+            ratio_visited += static_cast<std::uint64_t>(nnb);
             const Real violation =
                 sigma > 0.0 ? leaving_lb - leaving_val : leaving_val - leaving_ub;
             Real repair = 0.0;
@@ -5227,6 +5376,15 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             repair_pivot = !bfrt_cands.empty();
         }
 
+        // Charged before the exits below, so an empty test is too. The fused
+        // scan computes each candidate as it collects it; without it the
+        // slack, Harris, sign and finiteness checks below are passes of their
+        // own, at most five reads a candidate (the sign and finiteness ones
+        // stop early, and a repair skips the rest).
+        chargeWork(ActualWorkStats::RatioTest,
+                   ratio_visited + (fused_chuzc && !repair_pivot ? 1 : 5) * bfrt_cands.size());
+        ratio_visited = 0;
+        lapWork(ActualWorkStats::RatioTest);
         if (bfrt_cands.empty()) {
             // The proof needs no dual feasibility: no nonbasic move within its
             // bounds brings the leaving variable towards its violated bound,
@@ -5358,6 +5516,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             Real total_change = 0.0;
             Real select_theta = 10.0 * harris_theta + 1e-7;
             for (;;) {
+                ratio_visited += static_cast<std::uint64_t>(num_cands - work_count);
                 for (Index i = work_count; i < num_cands; ++i) {
                     auto& c = bfrt_cands[static_cast<std::size_t>(i)];
                     if (c.value * select_theta >= c.tight) {
@@ -5396,6 +5555,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             Real prev_select_theta = select_theta;
             while (select_theta < kQuadMaxSelectTheta) {
                 Real remain_theta = kQuadInitialRemainTheta;
+                ratio_visited += static_cast<std::uint64_t>(full_count - work_count);
                 for (Index i = work_count; i < full_count; ++i) {
                     const auto& c = bfrt_cands[static_cast<std::size_t>(i)];
                     if (c.tight <= select_theta * c.value) {
@@ -5425,7 +5585,10 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 groups_ok = false;
             }
         }
+        // Charge: stages 2 and 3 as counted.
+        chargeWork(ActualWorkStats::RatioTest, ratio_visited);
         if (!groups_ok) {
+            lapWork(ActualWorkStats::RatioTest);
             // HiGHS rebuilds when no group forms; refactorize and choose again.
             if (!factorBasis(&RefactorStats::no_bfrt_group)) {
                 break;
@@ -5439,6 +5602,10 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             ++iterations_;
             continue;
         }
+        // Charge: stage 4's max pass over the groups, and its walk back with
+        // the flips, which between them read each grouped candidate at most
+        // once.
+        chargeWork(ActualWorkStats::RatioTest, 2 * static_cast<std::uint64_t>(work_count));
         // Stage 4: the entering column, then the flips.
         Real final_compare = 0.0;
         for (Index i = 0; i < work_count; ++i) {
@@ -5505,6 +5672,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         }
 
         Real alpha_entering = pivot_row_alpha[entering_var];
+        lapWork(ActualWorkStats::RatioTest);
 
         // ---- FTRAN: Compute pivot column ----
         // aq = B^{-1} * a_entering (use matrix_ directly, not augmented_)
@@ -5514,6 +5682,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         pivot_col_nz.clear();
         pivot_col_support.clear();
         pivot_col_tiny.clear();
+        chargeWork(ActualWorkStats::ColumnSolve, pivot_col_pattern.size());
         for (Index i : pivot_col_pattern) {
             if (pivot_col[i] != 0.0) {
                 pivot_col_support.push_back(i);
@@ -5571,6 +5740,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         // The pivot stands, so the basis changes and a rejected repair may
         // be retried.
         repair_rejected_row = -1;
+        lapWork(ActualWorkStats::ColumnSolve);
 
         // The flips move x_B by -B^{-1} sum_j a_j delta_j on the factors of
         // the basis they were chosen on, and the primal step below is then
@@ -5604,8 +5774,19 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             for (Index i : flip_pattern) {
                 flip_mark[static_cast<std::size_t>(i)] = 0;
             }
+            // Charge: the flipped columns' entries, and the pattern before and
+            // after the FTRAN.
+            if (actual_work_open_) {
+                std::uint64_t visited = flip_pattern.size() + bfrt_flipped.size();
+                for (const Index k : bfrt_flipped) {
+                    visited +=
+                        k < num_cols_ ? static_cast<std::uint64_t>(matrix_.col(k).size()) : 0;
+                }
+                chargeWork(ActualWorkStats::FlipUpdate, visited);
+            }
             lu_.ftranSparse(flip_col, flip_pattern);
             Real* rx = liveRowX();
+            chargeWork(ActualWorkStats::FlipUpdate, flip_pattern.size());
             for (Index i : flip_pattern) {
                 const auto ui = static_cast<std::size_t>(i);
                 const Real v = rx[ui] - flip_col[ui];
@@ -5615,6 +5796,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             }
             leaving_val = primal_[leaving_var];
         }
+        lapWork(ActualWorkStats::FlipUpdate);
 
         // ---- UPDATE ----
         // Dual step size: delta_dual = sigma * (bound violation) / alpha_entering? No.
@@ -5639,6 +5821,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         // row's is refreshed at the swap.
         {
             Real* rx = liveRowX();
+            chargeWork(ActualWorkStats::PrimalUpdate, pivot_col_support.size());
             for (Index i : pivot_col_support) {
                 if (i != leaving_row) {
                     const Real v = rx[i] - theta_p * pivot_col[i];
@@ -5655,6 +5838,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
 
         // If BFRT flipped variables, recompute primals after the basis swap.
 
+        lapWork(ActualWorkStats::PrimalUpdate);
         // Update reduced costs.
         Real theta_d = reduced_cost_[entering_var] / alpha_entering;
         if (zero_dual_step) {
@@ -5690,6 +5874,12 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         // Only the row-price support can have alpha_k != 0, so walking it
         // instead of every nonbasic gives the same reduced costs (each k is
         // updated on its own) at O(support) rather than O(n) (#281).
+        // Charge: the entries the reduced-cost loop below walks, and the
+        // rows for y.
+        chargeWork(ActualWorkStats::DualUpdate,
+                   (rc_upd_count >= 0 ? static_cast<std::uint64_t>(rc_upd_count)
+                                      : pivot_row_alpha.touched().size()) +
+                       static_cast<std::uint64_t>(num_rows_));
         if (rc_upd_count >= 0) {
             // The same entries, packed by the collection; the entering
             // column's is among them and is overwritten just below.
@@ -5762,6 +5952,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             pivotNonbasicRows(entering_var, leaving_var);
         }
 
+        lapWork(ActualWorkStats::DualUpdate);
         // ---- Update pricing weights ----
         // Must happen before LU update since we need the old basis factorization.
         //
@@ -5770,6 +5961,10 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         // is at least that except devex_clamp_row_, so the support plus
         // that one row give what a dense loop over all rows gives (#281).
         auto updateMipxDevexWeights = [&]() {
+            // Charge: the rows this update visits.
+            chargeWork(ActualWorkStats::WeightUpdate, devex_clamp_row_ == kDevexClampAll
+                                                          ? static_cast<std::uint64_t>(num_rows_)
+                                                          : pivot_col_support.size());
             Real pivot_sq = pivot_col[leaving_row] * pivot_col[leaving_row];
             auto updateDevexRow = [&](Index i) {
                 Real ratio = pivot_col[i] / pivot_col[leaving_row];
@@ -5826,6 +6021,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 v_pattern = btran_work.touched();
             } else {
                 // tau by the BTRAN result's pattern, over the last v's pattern.
+                chargeWork(ActualWorkStats::WeightUpdate, dse_tau_pattern.size());
                 for (Index i : dse_tau_pattern) {
                     dse_tau[static_cast<std::size_t>(i)] = 0.0;
                 }
@@ -5834,6 +6030,8 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                     dse_tau[static_cast<std::size_t>(i)] = btran_work[i];
                     dse_tau_pattern.push_back(i);
                 }
+                // Charge: the copy (the last v's clear is charged above).
+                chargeWork(ActualWorkStats::WeightUpdate, dse_tau_pattern.size());
                 lu_.ftranSparse(dse_tau, dse_tau_pattern);
                 v = dse_tau.data();
                 v_pattern = dse_tau_pattern;
@@ -5935,6 +6133,14 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                         std::max(kDualTol, devex_weights_[devex_clamp_row_]);
                 }
             }
+            // Charge: the rows the update visits. Unlike dse_rows, which the
+            // fallback rule reads, the dense loop's are all of them.
+            const bool dse_all_rows = devex_clamp_row_ == kDevexClampAll ||
+                                      (fused && pivot_col_support.size() * kDseDenseUpdateRatio >
+                                                    static_cast<std::size_t>(num_rows_));
+            chargeWork(ActualWorkStats::WeightUpdate, dse_all_rows
+                                                          ? static_cast<std::uint64_t>(num_rows_)
+                                                          : pivot_col_support.size());
             if (nonfinite != 0) {
                 dse_weights_valid_ = false;
             }
@@ -6061,6 +6267,11 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 beginDevexFramework(entering_var, leaving_var);
             }
             Real computed_weight = 0.0;
+            // Charge: the row's support here, the column's below (mipx's own
+            // update charges its own).
+            chargeWork(ActualWorkStats::WeightUpdate,
+                       pivot_row_alpha.touched().size() +
+                           (options_.devex_highs_update ? pivot_col_support.size() : 0));
             for (Index k : pivot_row_alpha.touched()) {
                 const bool was_nonbasic =
                     k == entering_var || (k != leaving_var && basis_pos_[k] < 0);
@@ -6121,17 +6332,21 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             updateMipxDevexWeights();
             ++devex_reset_count_;
             if (devex_reset_count_ >= kDevexResetFreq) {
+                chargeWork(ActualWorkStats::WeightUpdate, devex_weights_.size());
                 std::fill(devex_weights_.begin(), devex_weights_.end(), 1.0);
                 devex_reset_count_ = 0;
             }
         }
 
+        lapWork(ActualWorkStats::WeightUpdate);
         // ---- LU update ----
         // Reuse transformed pivot column and avoid a second FTRAN in LU update.
         lu_.updateFromFtranColumn(
             leaving_row,
             std::span<const Real>(pivot_col.data(), static_cast<std::size_t>(num_rows_)),
             pivot_col_pattern, SparseLU::Spike::Keep);
+
+        lapWork(ActualWorkStats::LuUpdate);
 
         ++degeneracy_stats_.dual_pivots;
         if (!bfrt_flipped.empty()) {
@@ -6213,6 +6428,8 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                     row_m[ui] = rowMerit(rx[ui], row_lb[ui], row_ub[ui]);
                 }
             }
+            chargeWork(ActualWorkStats::PrimalUpdate, pivot_col_tiny.size());
+            lapWork(ActualWorkStats::PrimalUpdate);
         }
 
         // Track total iteration work for DSE cost/benefit analysis.
@@ -6279,8 +6496,10 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     // Getters (getPrimalValues, getObjective, etc.) unscale on-the-fly.
 
     // Collect LU work accumulated during this solve.
+    lapWork(ActualWorkStats::Other);
     work_.add(lu_.workUnits());
     lu_.resetWorkUnits();
+    actual_lu_mark_ = 0;
 
     return {status_, getObjective(), iterations_, work_.units() - work_at_start};
 }
