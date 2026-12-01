@@ -22,6 +22,7 @@ add_executable(mipx-tests
     test_presolve.cpp
     test_presolve_matrix.cpp
     test_dual_bounds.cpp
+    test_lp_folding.cpp
     test_cuts.cpp
     test_cut_manager.cpp
     flow_cover_test.cpp

@@ -395,6 +395,7 @@ TEST_CASE("CLI: --help lists the feature flags", "[cli]") {
     CHECK(run.exit_code == 0);
     CHECK(runSolver("'" + testDataDir() + "/cli_features.mps' --help").exit_code == 0);
     CHECK(run.mentions("--pre-lp-propagation|--no-pre-lp-propagation"));
+    CHECK(run.mentions("--lp-folding"));
     for (const char* flag :
          {"--probing", "--no-probing", "--probing-rounds", "--probing-probes", "--probing-time",
           "--presolve-probing", "--no-presolve-probing", "--presolve-probing-rounds",
@@ -598,6 +599,44 @@ TEST_CASE("CLI: the dual simplex flags are accepted and solve the LP", "[cli]") 
         CHECK(run.exit_code == 0);
         CHECK(run.mentions("Objective: 3.0000000000e+00"));
     }
+}
+
+TEST_CASE("CLI: --lp-folding folds, lifts and keeps the verdict", "[cli]") {
+    // x and y are twins, and so are z and w.
+    const std::string head = "min\n obj: x + y + 3 z + 3 w\nst\n a: x + y + z + w >= 4\n";
+    struct Case {
+        std::string text;
+        std::string verdict;
+    };
+    const std::vector<Case> cases = {
+        {head + " b: x + y <= 3\nbounds\n x <= 5\n y <= 5\nend\n", "Objective: 6.0000000000e+00"},
+        {head + " b: x + y <= 3\n c: z + w <= 0.5\nend\n", "Status: Infeasible"},
+        {"max\n obj: x + y\nst\n a: x + y - z - w <= 4\nend\n", "Status: Unbounded"},
+    };
+    const std::string path = (std::filesystem::temp_directory_path() /
+                              ("mipx_cli_folding_" + std::to_string(::getpid()) + ".lp"))
+                                 .string();
+    for (const Case& c : cases) {
+        {
+            std::ofstream out(path, std::ios::binary | std::ios::trunc);
+            out << c.text;
+        }
+        for (const char* presolve : {"", " --no-presolve"}) {
+            INFO(c.text << presolve);
+            const auto plain = runSolver("'" + path + "' --dual --quiet" + presolve);
+            const auto folded = runSolver("'" + path + "' --dual --quiet --lp-folding" + presolve);
+            CHECK(plain.exit_code == 0);
+            CHECK(folded.exit_code == 0);
+            CHECK(plain.mentions(c.verdict));
+            CHECK(folded.mentions(c.verdict));
+            CHECK_FALSE(plain.mentions("Folding:"));
+            CHECK(folded.mentions("Folding:"));
+        }
+        // Without presolve every case folds.
+        CHECK_FALSE(runSolver("'" + path + "' --dual --quiet --lp-folding --no-presolve")
+                        .mentions("none,"));
+    }
+    std::filesystem::remove(path);
 }
 
 TEST_CASE("CLI: --dual-dense-row-price reaches the dual simplex", "[cli]") {

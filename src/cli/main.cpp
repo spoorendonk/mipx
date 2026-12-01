@@ -3,6 +3,7 @@
 #include "mipx/dual_simplex.h"
 #include "mipx/io.h"
 #include "mipx/logger.h"
+#include "mipx/lp_folding.h"
 #include "mipx/mip_solver.h"
 #include "mipx/pdlp.h"
 #include "mipx/presolve.h"
@@ -202,6 +203,7 @@ void printUsage(FILE* out) {
                  "[--dual-fused-update-passes|--dual-no-fused-update-passes] "
                  "[--dual-fused-chuzc|--dual-no-fused-chuzc] "
                  "[--legacy-lp-defaults] [--dual-path-stats] [--dual-work-times] "
+                 "[--lp-folding] "
                  "[--search-stable|--search-default|--search-aggressive] "
                  "[--root-heur-max-int-inf N] [--root-heur-max-int-vars N] "
                  "[--pdlp-opt-norm l2|linf] [--pdlp-restart-gap-decay F] "
@@ -438,6 +440,9 @@ int main(int argc, char* argv[]) {
     // flips, refactors by cause) after an LP solve, for comparing the pivot
     // path with HiGHS's (#589).
     bool dual_path_stats = false;
+    // Merges the rows and columns of an LP that colour refinement cannot tell
+    // apart, after presolve (foldLp, #612).
+    bool lp_folding = false;
 
     for (int i = 2; i < argc; ++i) {
         legacy_lp_defaults |= std::string_view(argv[i]) == "--legacy-lp-defaults";
@@ -1048,6 +1053,8 @@ int main(int argc, char* argv[]) {
             dual_fused_chuzc = false;
         } else if (arg == "--legacy-lp-defaults") {
             // Read before the loop: flags beside it win, whatever the order.
+        } else if (arg == "--lp-folding") {
+            lp_folding = true;
         } else if (arg == "--dual-path-stats") {
             dual_path_stats = true;
         } else if (arg == "--dual-work-times") {
@@ -2040,7 +2047,101 @@ int main(int argc, char* argv[]) {
                 return std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
                     .count();
             };
-            LpRun run = solveLp(working, time_limit);
+            std::optional<mipx::LpFold> fold;
+            if (lp_folding) {
+                fold = mipx::foldLp(working);
+                const double fold_seconds = secondsSince(t0);
+                if (fold) {
+                    log.log("Folding: %d rows, %d cols, %d nonzeros, %.4fs\n\n",
+                            fold->problem.num_rows, fold->problem.num_cols,
+                            fold->problem.matrix.numNonzeros(), fold_seconds);
+                } else {
+                    log.log("Folding: none, %.4fs\n\n", fold_seconds);
+                }
+            }
+            const double first_limit = fold && time_limit >= 0.0
+                                           ? std::max(0.0, time_limit - secondsSince(t0))
+                                           : time_limit;
+            LpRun run = solveLp(fold ? fold->problem : working, first_limit);
+            bool resolved = false;
+
+            // Solve `model` in place of `run` in the time left, adding `run`'s
+            // counts. Out of time, `run` keeps its counts and is a TimeLimit.
+            auto solveAgain = [&](const mipx::LpProblem& model) {
+                const mipx::Int iterations = run.result.iterations;
+                const double work_units = run.result.work_units;
+                const auto row_price = run.row_price;
+                const auto actual_work = run.actual_work;
+                const auto dse_fallbacks = run.dse_fallbacks;
+                const auto degeneracy = run.degeneracy;
+                const auto refactors = run.refactors;
+                const double time_left = time_limit >= 0.0 ? time_limit - secondsSince(t0) : -1.0;
+                if (time_limit >= 0.0 && time_left <= 0.0) {
+                    run.result.status = mipx::Status::TimeLimit;
+                    return;
+                }
+                run = solveLp(model, time_left);
+                resolved = true;
+                run.result.iterations += iterations;
+                run.result.work_units += work_units;
+                if (run.actual_work && actual_work) {
+                    run.actual_work->add(*actual_work);
+                }
+                if (run.row_price && row_price) {
+                    run.row_price->sparse_assemblies += row_price->sparse_assemblies;
+                    run.row_price->dense_assemblies += row_price->dense_assemblies;
+                    run.row_price->fill_in_fallbacks += row_price->fill_in_fallbacks;
+                }
+                if (run.dse_fallbacks && dse_fallbacks) {
+                    run.dse_fallbacks->cost += dse_fallbacks->cost;
+                    run.dse_fallbacks->degenerate += dse_fallbacks->degenerate;
+                    run.dse_fallbacks->density += dse_fallbacks->density;
+                    run.dse_fallbacks->weight_error += dse_fallbacks->weight_error;
+                    run.dse_fallbacks->devex_frameworks += dse_fallbacks->devex_frameworks;
+                }
+                // Only the fields the Pivots and Box phase 1 lines print are
+                // summed; the others hold the re-solve's own counts.
+                if (run.degeneracy && degeneracy) {
+                    run.degeneracy->dual_pivots += degeneracy->dual_pivots;
+                    run.degeneracy->primal_pivots += degeneracy->primal_pivots;
+                    run.degeneracy->retry_iterations += degeneracy->retry_iterations;
+                    run.degeneracy->cost_shifted_columns += degeneracy->cost_shifted_columns;
+                    run.degeneracy->box_phase1_iterations += degeneracy->box_phase1_iterations;
+                }
+                if (run.refactors && refactors) {
+                    run.refactors->total += refactors->total;
+                    run.refactors->update_limit += refactors->update_limit;
+                    run.refactors->update_cost += refactors->update_cost;
+                    run.refactors->update_work += refactors->update_work;
+                }
+            };
+
+            // The folded LP's verdict is the LP's own, but for tolerances: only
+            // a lifted point that holds the unfolded LP is taken, and any other
+            // verdict than a time limit comes from the unfolded LP. The lifted
+            // point has no basis, which nothing below needs (#612).
+            if (fold && run.result.status == mipx::Status::Optimal) {
+                auto lifted = fold->lift(run.primals);
+                const mipx::Real lifted_miss = mipx::pointHoldsModel(working, lifted)
+                                                   ? 0.0
+                                                   : mipx::pointViolation(working, lifted);
+                const mipx::Real folded_miss =
+                    lifted_miss > 0.0 ? mipx::pointViolation(fold->problem, run.primals) : 0.0;
+                if (lifted_miss <= folded_miss + 1e-6) {
+                    run.primals = std::move(lifted);
+                } else {
+                    std::fflush(stdout);
+                    log.log(
+                        "Lifted point misses the unfolded model by %.3g (the folded point its "
+                        "model by %.3g); solving again without folding\n",
+                        lifted_miss, folded_miss);
+                    solveAgain(working);
+                }
+            } else if (fold && run.result.status != mipx::Status::TimeLimit) {
+                std::fflush(stdout);
+                log.log("The folded model has no optimum; solving again without folding\n");
+                solveAgain(working);
+            }
 
             // Presolve holds its reductions to its own tolerances, so the
             // postsolved point can miss the model as loaded (#244). Check it
@@ -2052,7 +2153,6 @@ int main(int argc, char* argv[]) {
             // model to be solved again without presolve in the time left; that
             // answer stands as it would with --no-presolve.
             double obj = run.result.objective;
-            bool resolved_without_presolve = false;
             if (did_presolve && run.result.status == mipx::Status::Optimal) {
                 auto postsolved = presolver.postsolve(run.primals);
                 const mipx::Real loaded_miss = mipx::pointHoldsModel(lp, postsolved)
@@ -2071,57 +2171,8 @@ int main(int argc, char* argv[]) {
                         "Postsolved point misses the model as loaded by %.3g (the presolved "
                         "point its model by %.3g); solving again without presolve\n",
                         loaded_miss, reduced_miss);
-                    const mipx::Int iterations = run.result.iterations;
-                    const double work_units = run.result.work_units;
-                    const auto row_price = run.row_price;
-                    const auto actual_work = run.actual_work;
-                    const auto dse_fallbacks = run.dse_fallbacks;
-                    const auto degeneracy = run.degeneracy;
-                    const auto refactors = run.refactors;
-                    const double time_left =
-                        time_limit >= 0.0 ? time_limit - secondsSince(t0) : -1.0;
-                    if (time_limit >= 0.0 && time_left <= 0.0) {
-                        run.result.status = mipx::Status::TimeLimit;
-                    } else {
-                        run = solveLp(lp, time_left);
-                        resolved_without_presolve = true;
-                        run.result.iterations += iterations;
-                        run.result.work_units += work_units;
-                        if (run.actual_work && actual_work) {
-                            run.actual_work->add(*actual_work);
-                        }
-                        if (run.row_price && row_price) {
-                            run.row_price->sparse_assemblies += row_price->sparse_assemblies;
-                            run.row_price->dense_assemblies += row_price->dense_assemblies;
-                            run.row_price->fill_in_fallbacks += row_price->fill_in_fallbacks;
-                        }
-                        if (run.dse_fallbacks && dse_fallbacks) {
-                            run.dse_fallbacks->cost += dse_fallbacks->cost;
-                            run.dse_fallbacks->degenerate += dse_fallbacks->degenerate;
-                            run.dse_fallbacks->density += dse_fallbacks->density;
-                            run.dse_fallbacks->weight_error += dse_fallbacks->weight_error;
-                            run.dse_fallbacks->devex_frameworks += dse_fallbacks->devex_frameworks;
-                        }
-                        // Only the fields the Pivots and Box phase 1 lines
-                        // print are summed;
-                        // the others hold the re-solve's own counts.
-                        if (run.degeneracy && degeneracy) {
-                            run.degeneracy->dual_pivots += degeneracy->dual_pivots;
-                            run.degeneracy->primal_pivots += degeneracy->primal_pivots;
-                            run.degeneracy->retry_iterations += degeneracy->retry_iterations;
-                            run.degeneracy->cost_shifted_columns +=
-                                degeneracy->cost_shifted_columns;
-                            run.degeneracy->box_phase1_iterations +=
-                                degeneracy->box_phase1_iterations;
-                        }
-                        if (run.refactors && refactors) {
-                            run.refactors->total += refactors->total;
-                            run.refactors->update_limit += refactors->update_limit;
-                            run.refactors->update_cost += refactors->update_cost;
-                            run.refactors->update_work += refactors->update_work;
-                        }
-                        obj = run.result.objective;
-                    }
+                    solveAgain(lp);
+                    obj = run.result.objective;
                 }
             }
             const mipx::LpResult& result = run.result;
@@ -2187,7 +2238,7 @@ int main(int argc, char* argv[]) {
                 const auto& ds = *run.degeneracy;
                 const auto& rc = *run.refactor_causes;
                 std::fflush(stdout);
-                if (resolved_without_presolve) {
+                if (resolved) {
                     log.log(
                         "Path: after a re-solve; dual, primal and retry pivots and shifted "
                         "columns are summed, the rest are the re-solve's own\n");
