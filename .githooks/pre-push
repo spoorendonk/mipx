@@ -1,5 +1,5 @@
 #!/bin/sh
-# wcp: pre-push base=5bb1c58af34c
+# wcp: pre-push base=67e9c3ad2275
 # Linear history on the trunk, then the review receipt.
 #
 # A real file in this repository, not a shim — see the note in `commit-msg` for
@@ -142,7 +142,8 @@ heredoc_lost() {
 # sha, and what comes before them is the local ref, joined here with `_` so
 # that every loop below reads exactly four fields (#238). Left as it was, such a
 # line has five fields, and every check below would skip it.
-refs=$(awk 'NF > 4 {
+given=$(cat)
+refs=$(printf '%s\n' "$given" | awk 'NF > 4 {
 	l = $1
 	for (i = 2; i <= NF - 3; i++) l = l "_" $i
 	print l, $(NF - 2), $(NF - 1), $NF
@@ -336,8 +337,24 @@ missing_review() {
 	fi
 }
 
-# Refuse the push: $1 is missing_review's line, $2 the commit it is about.
+# Refuse the push: $1 is missing_review's line, $2 the commit it is about, and
+# $3, $4 and $5 the update's local and remote refs and its object. The push line
+# names a branch update's source by commit id, never `HEAD` ("A source that
+# moved"). Any other ref's keeps the ref it was pushed from, or, pushed from
+# `HEAD`, takes the commit the steps before it record; from a revision, whose
+# spaces `refs` joins, or an id, it is the object's id, an annotated tag's own.
 refuse_review() {
+	case $4 in
+	refs/heads/*) refspec="\"\$(git rev-parse HEAD):$4\"" ;;
+	*)
+		case $3 in
+		HEAD) refspec="\"\$(git rev-parse HEAD):$4\"" ;;
+		*[\^~:]* | *@\{*) refspec="$5:$4" ;;
+		refs/*) refspec="$3:$4" ;;
+		*) refspec="$5:$4" ;;
+		esac
+		;;
+	esac
 	err "=== Review check ==="
 	err "$1"
 	if [ "$2" != "$(git rev-parse -q --verify HEAD 2>/dev/null)" ]; then
@@ -358,7 +375,7 @@ refuse_review() {
 	err "         agent instructions, rules, templates and program or build inputs count as code"
 	err "         one cold reviewer at a time, at most two rounds with fixes between"
 	err "      2. git update-ref \"$RECEIPTS/\$(git rev-parse HEAD)\" HEAD"
-	err "      3. git push --atomic $remote_name HEAD \"$RECEIPTS/\$(git rev-parse HEAD)\""
+	err "      3. git push --atomic $remote_name $refspec \"$RECEIPTS/\$(git rev-parse HEAD)\""
 	err "The receipt names the commit reviewed, so committing again needs a new review."
 	err "Reviewed in another clone? Receipts are not fetched by default:"
 	err "      git fetch $remote_name '$RECEIPTS/*:$RECEIPTS/*'"
@@ -391,7 +408,7 @@ while heredoc_read=1; read -r local_ref local_sha remote_ref remote_sha extra; d
 	is_absent "$local_sha" && continue
 
 	missing=$(missing_review "$local_sha")
-	[ -z "$missing" ] || refuse_review "$missing" "$local_sha"
+	[ -z "$missing" ] || refuse_review "$missing" "$local_sha" "$local_ref" "$remote_ref" "$local_sha"
 
 	[ "$CI_LINT_ONLY" != 1 ] || continue
 	carried=''
@@ -410,16 +427,12 @@ RECEIPTS_IN_PUSH
 		[ "$held" = "$local_sha" ] && carried=yes
 	fi
 	if [ -z "$carried" ]; then
-		case $local_ref in
-		refs/heads/*) source=${local_ref#refs/heads/} ;;
-		*) source=$local_sha ;;
-		esac
 		err "=== Review receipt ==="
 		err "This push updates $remote_ref to $(printf '%.12s' "$local_sha") without its review receipt,"
 		err "and the remote does not hold it either (or could not be asked)."
 		err "A trunk commit's receipt goes to the remote with it, as the record that it was reviewed."
 		err "Push them together:"
-		err "      git push --atomic $remote_name $source:$remote_ref $RECEIPTS/$local_sha"
+		err "      git push --atomic $remote_name $local_sha:$remote_ref $RECEIPTS/$local_sha"
 		exit 1
 	fi
 done <<TRUNK_UPDATES
@@ -495,7 +508,7 @@ while heredoc_read=1; read -r local_ref local_sha remote_ref remote_sha extra; d
 	fi
 	[ "$new" = 0 ] && continue
 	missing=$(missing_review "$commit")
-	[ -z "$missing" ] || refuse_review "$missing" "$commit"
+	[ -z "$missing" ] || refuse_review "$missing" "$commit" "$local_ref" "$remote_ref" "$local_sha"
 done <<EOF
 $refs
 EOF
@@ -3939,6 +3952,93 @@ admit_pins() {
 		taskset -c "$admit_cpus" true >/dev/null 2>&1
 }
 
+# ----------------------------------------------- a source that moved (#1258)
+#
+# Over HTTP git hands the remote helper the *name* a push's source was given by,
+# and the helper resolves it again once this hook is done, however long it took:
+# a commit or a checkout made meanwhile, in the checkout the push runs from,
+# lands in place of the commit checked above, which is also the one git prints
+# as pushed. So each source is resolved again, last, and the push is refused
+# when one names something else by now, or nothing. Over every transport, as
+# which of them resolve again is git's to change. Only a full commit id closes
+# the moment between this and git's own resolving, which is what the push
+# lines this hook and CLAUDE.md print are spelled with.
+#
+# From the lines as git wrote them: a source can hold spaces, which `refs` joins.
+# Every exit that lets a push go on asks this first: the run started under
+# `wcp build` and the one that asked for it, which that one's end leaves a
+# moment to, and a precheck-only run, which a push can be made with.
+refuse_moved() {
+	lines=$(printf '%s\n' "$given" | awk 'NF >= 4 {
+		sha = $(NF - 2)
+		to = $(NF - 1)
+		sub(/ [^ ]+ [^ ]+ [^ ]+$/, "")
+		print sha " " to " " $0
+	}')
+	moved=''
+	blocked=''
+	# Not split by `read`, which strips a source's trailing space.
+	heredoc_read=''
+	while heredoc_read=1; IFS= read -r line; do
+		local_sha=${line%% *}
+		line=${line#* }
+		remote_ref=${line%% *}
+		source=${line#* }
+		is_sha "$local_sha" || continue
+		is_absent "$local_sha" && continue
+		now=$(git rev-parse -q --verify "$source" 2>/dev/null) || now=''
+		# A branch or tag named as the id is: the helper tries refs first.
+		named=''
+		if is_sha "$source"; then
+			for ref in "refs/$source" "refs/tags/$source" "refs/heads/$source" "refs/remotes/$source" "refs/remotes/$source/HEAD"; do
+				git show-ref --verify -q "$ref" 2>/dev/null || continue
+				named=$ref
+				now=''
+				break
+			done
+		fi
+		[ "$now" != "$local_sha" ] || continue
+		# The gate receipt this run's own CI wrote again: still that commit's.
+		# Pushed as itself only, as the review check above has it.
+		case $source in
+		"$GATES"/*)
+			about=${source#"$GATES"/}
+			if [ "$source" = "$remote_ref" ] && is_sha "$about" && [ -n "$now" ] &&
+				[ "$(git rev-parse -q --verify "$now^1" 2>/dev/null)" = "$about" ] &&
+				! git rev-parse -q --verify "$now^2" >/dev/null 2>&1 &&
+				[ "$(git rev-parse -q --verify "$now^{tree}" 2>/dev/null)" = "$(git rev-parse -q --verify "$about^{tree}" 2>/dev/null)" ]; then
+				continue
+			fi
+			;;
+		esac
+		blocked=1
+		err "=== Moved source ==="
+		if [ -n "$named" ]; then
+			err "$source is also the name of $named, which git may send instead:"
+			err "delete or rename that ref, then push again."
+			continue
+		fi
+		moved=1
+		err "$source named $(printf '%.12s' "$local_sha") when this push began, which is what was checked,"
+		if [ -n "$now" ]; then
+			err "and it names $(printf '%.12s' "$now") now, which git may send instead."
+		else
+			err "and it names nothing now that git can resolve to one object."
+		fi
+	done <<EOF
+$lines
+EOF
+	[ -n "$heredoc_read" ] || { heredoc_lost; exit 1; }
+	[ -n "$blocked" ] || return 0
+	if [ -z "$moved" ]; then
+		err "Push blocked."
+	else
+		err "Push blocked. Push a branch by its commit id, \`<full commit id>:refs/heads/<branch>\`, which cannot move,"
+		err "and make no commit or checkout in this checkout while the push runs."
+	fi
+	exit 1
+}
+
 # Runs this hook again under `wcp build --priority push` ("One admission") and
 # exits as that run does; returns, having said why, when the local CI is to
 # run here unadmitted. `$@` is the hook's own arguments.
@@ -3965,7 +4065,7 @@ admit() {
 	else
 		set -- wcp build --priority push -- "$SELF" "$@"
 	fi
-	printf '%s\n' "$refs" | WCP_HOOK_STARTED=$admit_mark "$@"
+	printf '%s\n' "$given" | WCP_HOOK_STARTED=$admit_mark "$@"
 	admit_code=$?
 	admit_ran=$(cat "$admit_mark" 2>/dev/null) || admit_ran=''
 	rm -f "$admit_mark"
@@ -3973,6 +4073,7 @@ admit() {
 	# wcp build exits 75 when it cannot place a gate off a benchmark reservation.
 	# Running the gate unadmitted would bypass the reservation.
 	if [ -n "$admit_ran" ] || [ "$admit_code" -eq 75 ] || [ "$admit_code" -ge 128 ]; then
+		[ "$admit_code" -ne 0 ] || refuse_moved
 		exit "$admit_code"
 	fi
 	err "pre-push: \`wcp build\` ended (exit $admit_code) without running the local CI, so it runs here without it."
@@ -4099,6 +4200,7 @@ if [ "$mode" != false ] && [ -z "$prechecked" ] && [ "$CI_LINT_ONLY" != 1 ]; the
 fi
 if [ -n "$precheck_only" ]; then
 	err "=== Local CI: only the prechecks (PRE_PUSH_PRECHECK=only); the rest runs apart ==="
+	refuse_moved
 	exit 0
 fi
 
@@ -4174,4 +4276,6 @@ if [ "$CI_LINT_ONLY" = 1 ]; then
 	fi
 	exit 1
 fi
+
+refuse_moved
 exit 0
