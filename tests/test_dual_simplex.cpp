@@ -113,6 +113,46 @@ static DualSimplexOptions dseRetentionOptions() {
     return options;
 }
 
+TEST_CASE("DualSimplex: exact DSE weights are the triangular crash basis's",
+          "[dual_simplex][dse][triangular_crash]") {
+    using Access = mipx::test::DualSimplexPricingAccess;
+    // 60 rows 2 x_i >= 1, all pivoted on by the crash: B = 2 I, so the weights
+    // are 0.25 (1 at the slack basis). Exact initialization needs 50 rows.
+    constexpr Index kRows = 60;
+    LpProblem lp;
+    lp.num_rows = kRows;
+    lp.num_cols = kRows;
+    lp.obj.assign(kRows, 1.0);
+    lp.col_lower.assign(kRows, 0.0);
+    lp.col_upper.assign(kRows, kInf);
+    lp.col_type.assign(kRows, VarType::Continuous);
+    lp.row_lower.assign(kRows, 1.0);
+    lp.row_upper.assign(kRows, kInf);
+    std::vector<Triplet> triplets;
+    for (Index i = 0; i < kRows; ++i) {
+        lp.col_names.push_back("x" + std::to_string(i));
+        lp.row_names.push_back("r" + std::to_string(i));
+        triplets.push_back({i, i, 2.0});
+    }
+    lp.matrix = SparseMatrix(kRows, kRows, std::move(triplets));
+    auto options = dseRetentionOptions();
+    options.dse_exact_init = true;
+    options.triangular_crash = TriangularCrash::Gub;
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    solver.setOptions(options);
+    solver.load(lp);
+    const auto res = solver.solve();
+    REQUIRE(res.status == Status::Optimal);
+    REQUIRE(res.iterations == 0);
+    REQUIRE(solver.basisStartStats().crash_pivots == kRows);
+    const auto weights = Access::dseWeights(solver);
+    REQUIRE(weights.size() == static_cast<std::size_t>(kRows));
+    for (const Real w : weights) {
+        CHECK(w == 0.25);
+    }
+}
+
 TEST_CASE("DualSimplex: retained DSE weights survive reinversion and bound changes",
           "[dual_simplex][dse]") {
     using Access = mipx::test::DualSimplexPricingAccess;
@@ -820,6 +860,8 @@ TEST_CASE("DualSimplex: runtime options can toggle pricing/refactorization paths
     opts.enable_structural_crash = false;
     opts.structural_crash_max_swaps = 7;
     opts.structural_crash_min_pivot = 1e-5;
+    opts.triangular_crash = TriangularCrash::Network;
+    opts.triangular_crash_min_pivot = 1e-2;
     opts.enable_simd_kernels = false;
     opts.simd_min_length = 16;
     opts.enable_sip_parallel_candidates = true;
@@ -876,6 +918,8 @@ TEST_CASE("DualSimplex: runtime options can toggle pricing/refactorization paths
     CHECK_FALSE(applied.enable_structural_crash);
     CHECK(applied.structural_crash_max_swaps == 7);
     CHECK(applied.structural_crash_min_pivot == 1e-5);
+    CHECK(applied.triangular_crash == TriangularCrash::Network);
+    CHECK(applied.triangular_crash_min_pivot == 1e-2);
     CHECK_FALSE(applied.enable_simd_kernels);
     CHECK(applied.enable_sip_parallel_candidates);
     CHECK(applied.enable_sip_parallel_dual_scan);

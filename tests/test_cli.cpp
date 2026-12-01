@@ -396,6 +396,7 @@ TEST_CASE("CLI: --help lists the feature flags", "[cli]") {
     CHECK(runSolver("'" + testDataDir() + "/cli_features.mps' --help").exit_code == 0);
     CHECK(run.mentions("--pre-lp-propagation|--no-pre-lp-propagation"));
     CHECK(run.mentions("--lp-folding"));
+    CHECK(run.mentions("--dual-triangular-crash off|gub|network"));
     for (const char* flag :
          {"--probing", "--no-probing", "--probing-rounds", "--probing-probes", "--probing-time",
           "--presolve-probing", "--no-presolve-probing", "--presolve-probing-rounds",
@@ -599,6 +600,41 @@ TEST_CASE("CLI: the dual simplex flags are accepted and solve the LP", "[cli]") 
         CHECK(run.exit_code == 0);
         CHECK(run.mentions("Objective: 3.0000000000e+00"));
     }
+}
+
+TEST_CASE("CLI: --dual-triangular-crash takes a mode and keeps the optimum", "[cli]") {
+    const std::string path = "'" + testDataDir() + "/cli_features.mps'";
+    const auto base = runSolver(path + " --dual --relax-integrality --verbose");
+    REQUIRE(base.exit_code == 0);
+    CHECK_FALSE(base.mentions("Triangular crash:"));
+    const auto objectiveLine = [](const std::string& out) {
+        const auto at = out.find("Objective: ");
+        return at == std::string::npos ? std::string{} : out.substr(at, out.find('\n', at) - at);
+    };
+    REQUIRE_FALSE(objectiveLine(base.output).empty());
+    for (const char* mode : {"off", "gub", "network"}) {
+        const auto run = runSolver(path + " --dual --relax-integrality --verbose " +
+                                   "--dual-triangular-crash " + mode);
+        CHECK(run.exit_code == 0);
+        CHECK(objectiveLine(run.output) == objectiveLine(base.output));
+        CHECK(run.mentions("Triangular crash:") == (std::string(mode) != "off"));
+    }
+    // The one row is infeasible at the slack basis: each mode pivots on it.
+    const std::string one_row = (std::filesystem::temp_directory_path() /
+                                 ("mipx_cli_crash_" + std::to_string(::getpid()) + ".lp"))
+                                    .string();
+    {
+        std::ofstream out(one_row, std::ios::binary | std::ios::trunc);
+        out << "min\n obj: x + 2 y\nst\n a: x + y >= 4\nend\n";
+    }
+    for (const char* mode : {"gub", "network"}) {
+        const auto run = runSolver(
+            "'" + one_row + "' --dual --no-presolve --verbose --dual-triangular-crash " + mode);
+        CHECK(run.exit_code == 0);
+        CHECK(run.mentions("Triangular crash: 1 rows, 1 infeasible, 0 blocked, 1 pivots"));
+    }
+    std::filesystem::remove(one_row);
+    CHECK(runSolver(path + " --dual-triangular-crash none").exit_code == 1);
 }
 
 TEST_CASE("CLI: --lp-folding folds, lifts and keeps the verdict", "[cli]") {

@@ -43,6 +43,7 @@
 
 #include "mipx/sparse_work_vector.h"
 #include "nonbasic_row_matrix.h"
+#include "triangular_crash.h"
 
 #include <algorithm>
 #include <array>
@@ -1190,24 +1191,28 @@ LpResult DualSimplexSolver::solve() {
     // Infeasible whose ray cannot hold. A call that overshot and ends there
     // is solved again cold, pivoting on every repair row as before #539. So
     // is one that ran the box dual phase 1: its basis can lead the main pass
-    // to the same end without an overshoot (#609). The re-solve leaves out
-    // both, as either can cause it.
-    if (res.status == Status::Infeasible && (repair_overshot_ || box_phase1_ran_) &&
+    // to the same end without an overshoot (#609), and so can a triangular
+    // crash basis (#614). The re-solve leaves out all three, as any can cause it.
+    if (res.status == Status::Infeasible &&
+        (repair_overshot_ || box_phase1_ran_ || basis_start_stats_.crash_pivots > 0) &&
         !dualRayMeetsContract() && res.iterations < iter_limit_ && !deadline.passed()) {
-        // Restores the limit and both options on every exit, a throw too.
+        // Restores the limit and the options on every exit, a throw too.
         struct RetryScope {
             DualSimplexSolver& s;
             Int iter_limit;
             bool box_phase1;
+            TriangularCrash triangular_crash;
             ~RetryScope() {
                 s.iter_limit_ = iter_limit;
                 s.options_.box_phase1 = box_phase1;
+                s.options_.triangular_crash = triangular_crash;
                 s.repair_overshoot_enabled_ = true;
             }
-        } scope{*this, iter_limit_, options_.box_phase1};
+        } scope{*this, iter_limit_, options_.box_phase1, options_.triangular_crash};
         iter_limit_ -= res.iterations;
         has_basis_ = false;
         options_.box_phase1 = false;
+        options_.triangular_crash = TriangularCrash::Off;
         repair_overshoot_enabled_ = false;
         bool retry_checked = false;
         LpResult retry = solveWithColdFallback(deadline, retry_checked);
@@ -2328,6 +2333,64 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         runIdiotCrash();
     };
 
+    const bool triangular_crash =
+        options_.triangular_crash != TriangularCrash::Off &&
+        !(options_.enable_structural_crash && options_.structural_crash_max_swaps > 0) &&
+        !(options_.enable_idiot_crash && options_.idiot_crash_passes > 0);
+    // From the slack basis setupInitialBasis leaves, at the costs as they are
+    // now (perturbed, say); the caller factorizes. True if the basis moved.
+    auto runTriangularCrash = [&]() {
+        if (!triangular_crash) {
+            return false;
+        }
+        const detail::TriangularCrashLp lp{matrix_,    obj_,       col_lower_,
+                                           col_upper_, row_lower_, row_upper_};
+        const auto dualInfeasible = [&](Index k, Real d) {
+            return (d < -kDualTol && varUpper(k) == kInf) || (d > kDualTol && varLower(k) == -kInf);
+        };
+        const auto crash = detail::triangularCrash(
+            lp, std::span<const Real>(primal_).first(static_cast<std::size_t>(num_cols_)),
+            options_.triangular_crash, {kPrimalTol, kDualTol, options_.triangular_crash_min_pivot});
+        // Charge: the entries visited, and the columns below.
+        chargeWork(ActualWorkStats::Other, crash.visited + static_cast<std::uint64_t>(num_cols_));
+        auto& stats = basis_start_stats_;
+        stats.crash_set_rows += crash.set_rows;
+        stats.crash_infeasible_rows += crash.infeasible_rows;
+        stats.crash_blocked_rows += crash.blocked_rows;
+        stats.crash_pivots += static_cast<Int>(crash.pivots.size());
+        stats.crash_slack_dual_infeasible = 0;
+        stats.crash_dual_infeasible = 0;
+        for (Index j = 0; j < num_cols_; ++j) {
+            stats.crash_slack_dual_infeasible += dualInfeasible(j, obj_[j]) ? 1 : 0;
+            stats.crash_dual_infeasible += dualInfeasible(j, crash.reduced_cost[j]) ? 1 : 0;
+            if (var_status_[j] == BasisStatus::AtLower || var_status_[j] == BasisStatus::AtUpper) {
+                const bool upper = crash.col_at_upper[j] != 0;
+                var_status_[j] = upper ? BasisStatus::AtUpper : BasisStatus::AtLower;
+                primal_[j] = upper ? col_upper_[j] : col_lower_[j];
+            }
+        }
+        for (const auto& pivot : crash.pivots) {
+            const Index leaving = basis_[pivot.row];
+            const Index pos = nonbasic_pos_[pivot.col];
+            basis_[pivot.row] = pivot.col;
+            basis_pos_[pivot.col] = pivot.row;
+            basis_pos_[leaving] = -1;
+            nonbasic_[pos] = leaving;
+            nonbasic_pos_[leaving] = pos;
+            nonbasic_pos_[pivot.col] = -1;
+            var_status_[pivot.col] = BasisStatus::Basic;
+            const Real lo = varLower(leaving);
+            const Real up = varUpper(leaving);
+            if (lo != -kInf && up != kInf && std::abs(up - lo) < kZeroTol) {
+                var_status_[leaving] = BasisStatus::Fixed;
+            } else {
+                var_status_[leaving] = pivot.at_upper ? BasisStatus::AtUpper : BasisStatus::AtLower;
+            }
+            primal_[leaving] = pivot.at_upper ? up : lo;
+        }
+        return !crash.pivots.empty();
+    };
+
     // Size LU update budget by default from basis dimension to reduce costly
     // full reinversions and update-drift stalls.
     Int lu_update_limit = options_.lu_update_limit;
@@ -2774,6 +2837,33 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             degeneracy_stats_.cost_perturbed = true;
             costs_moved = true;
             computeDuals();
+        }
+    }
+
+    // The triangular crash (#614) after the cost perturbation, so that its
+    // ratio tests read the perturbed costs the dual starts from.
+    if (cold_start && runTriangularCrash()) {
+        ++basis_epoch;
+        if (!factorBasis(&RefactorStats::start)) {
+            clearCostPerturbation();
+            if (costs_moved) {
+                std::copy(obj_at_entry.begin(), obj_at_entry.end(), obj_.begin());
+            }
+            has_basis_ = false;
+            dse_weights_valid_ = false;
+            lapWork(ActualWorkStats::Other);
+            work_.add(lu_.workUnits());
+            lu_.resetWorkUnits();
+            actual_lu_mark_ = 0;
+            return {status_, getObjective(), iterations_, work_.units() - work_at_start};
+        }
+        computePrimals();
+        computeDuals();
+        // The pricing weights set above were the slack basis's.
+        dse_weights_valid_ = false;
+        initDseWeights();
+        if (highs_devex && !dse_active_) {
+            beginDevexFramework();
         }
     }
 
@@ -3753,6 +3843,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             clearCostShifts();
             ++basis_epoch;
             setupCrashBasis();
+            runTriangularCrash();
             if (!factorBasis(&RefactorStats::stall_restart)) {
                 break;
             }

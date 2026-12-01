@@ -10,6 +10,7 @@ add_executable(mipx-tests
     test_rank_revealing_lu.cpp
     test_pdlp_residual.cpp
     test_dual_simplex.cpp
+    test_triangular_crash.cpp
     test_nonbasic_row_matrix.cpp
     test_incremental.cpp
     test_column_changes.cpp
@@ -82,9 +83,10 @@ set_property(SOURCE test_barrier.cpp test_barrier_dense_cols.cpp test_barrier_ti
 # Likewise presolve's working matrix (src/presolve/presolve_matrix.h, #326),
 # and the rank-revealing LU presolve will use (src/lp/rank_revealing_lu.h, #392),
 # PDLP's restart policy and fixed-point residual, and the row price's nonbasic
-# row copy (src/lp/nonbasic_row_matrix.h, #549).
+# row copy (src/lp/nonbasic_row_matrix.h, #549), and the triangular crash
+# (src/lp/triangular_crash.h, #614).
 set_property(SOURCE test_presolve_matrix.cpp test_dual_bounds.cpp test_rank_revealing_lu.cpp
-    test_pdlp.cpp test_pdlp_residual.cpp test_nonbasic_row_matrix.cpp
+    test_pdlp.cpp test_pdlp_residual.cpp test_nonbasic_row_matrix.cpp test_triangular_crash.cpp
     APPEND PROPERTY INCLUDE_DIRECTORIES
     ${PROJECT_SOURCE_DIR}/src
 )

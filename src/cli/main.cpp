@@ -180,6 +180,7 @@ void printUsage(FILE* out) {
                  "[--exact-max-rounds N] [--exact-repair-passes N] "
                  "[--exact-rational-scale S] "
                  "[--dual-idiot-crash|--dual-no-idiot-crash] "
+                 "[--dual-triangular-crash off|gub|network] "
                  "[--dual-primal-devex|--dual-no-primal-devex] "
                  "[--dual-box-phase1|--dual-no-box-phase1] [--dual-box-perturbation-scale S] "
                  "[--dual-scaling auto|equilibration|geomean|ruiz|pow2] "
@@ -396,6 +397,7 @@ int main(int argc, char* argv[]) {
     // The LP defaults before #609, under any flag given beside it.
     bool legacy_lp_defaults = false;
     bool dual_idiot_crash = false;
+    mipx::TriangularCrash dual_triangular_crash = mipx::TriangularCrash::Off;
     int dual_primal_devex_override = -1;  // -1: keep the solver's default
     std::optional<bool> dual_box_phase1;
     std::optional<mipx::ScalingStrategy> dual_scaling;  // unset: the solver's default
@@ -884,6 +886,18 @@ int main(int argc, char* argv[]) {
             dual_idiot_crash = true;
         } else if (arg == "--dual-no-idiot-crash") {
             dual_idiot_crash = false;
+        } else if (arg == "--dual-triangular-crash" && i + 1 < argc) {
+            const std::string mode = argv[++i];
+            if (mode == "off") {
+                dual_triangular_crash = mipx::TriangularCrash::Off;
+            } else if (mode == "gub") {
+                dual_triangular_crash = mipx::TriangularCrash::Gub;
+            } else if (mode == "network") {
+                dual_triangular_crash = mipx::TriangularCrash::Network;
+            } else {
+                std::fprintf(stderr, "Unknown triangular crash: %s\n", mode.c_str());
+                return 1;
+            }
         } else if (arg == "--dual-primal-devex") {
             dual_primal_devex_override = 1;
         } else if (arg == "--dual-no-primal-devex") {
@@ -1897,6 +1911,7 @@ int main(int argc, char* argv[]) {
                 std::optional<mipx::DualSimplexSolver::ActualWorkStats> actual_work;
                 std::optional<mipx::DualSimplexSolver::DseFallbackStats> dse_fallbacks;
                 std::optional<mipx::DualSimplexSolver::DegeneracyStats> degeneracy;
+                std::optional<mipx::DualSimplexSolver::BasisStartStats> basis_start;
                 // Factorizations: all of them, and the scheduled ones by trigger.
                 struct Refactors {
                     mipx::Int total = 0;
@@ -1964,6 +1979,7 @@ int main(int argc, char* argv[]) {
                                                      ? mipx::DualSimplexOptions::legacy()
                                                      : mipx::DualSimplexOptions{};
                 dopts.enable_idiot_crash = dual_idiot_crash;
+                dopts.triangular_crash = dual_triangular_crash;
                 if (dual_primal_devex_override >= 0) {
                     dopts.enable_primal_devex = dual_primal_devex_override != 0;
                 }
@@ -2028,6 +2044,7 @@ int main(int argc, char* argv[]) {
                 run.actual_work = solver.getActualWorkStats();
                 run.dse_fallbacks = solver.getDseFallbackStats();
                 run.degeneracy = solver.getDegeneracyStats();
+                run.basis_start = solver.basisStartStats();
                 const auto& rs = solver.getRefactorStats();
                 run.refactor_causes = rs;
                 run.refactors = LpRun::Refactors{
@@ -2226,6 +2243,16 @@ int main(int argc, char* argv[]) {
                     log.log("Box phase 1: %d iterations\n",
                             static_cast<int>(ds.box_phase1_iterations));
                 }
+            }
+            if (run.basis_start && verbose && dual_triangular_crash != mipx::TriangularCrash::Off) {
+                const auto& bs = *run.basis_start;
+                log.log(
+                    "Triangular crash: %d rows, %d infeasible, %d blocked, %d pivots; dual "
+                    "infeasible columns %d, slack basis %d\n",
+                    static_cast<int>(bs.crash_set_rows), static_cast<int>(bs.crash_infeasible_rows),
+                    static_cast<int>(bs.crash_blocked_rows), static_cast<int>(bs.crash_pivots),
+                    static_cast<int>(bs.crash_dual_infeasible),
+                    static_cast<int>(bs.crash_slack_dual_infeasible));
             }
             if (run.refactors && verbose) {
                 // How the update window ended (#556).

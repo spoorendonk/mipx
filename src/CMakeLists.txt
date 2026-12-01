@@ -6,6 +6,7 @@ add_library(mipx STATIC
     lp/lu.cpp
     lp/rank_revealing_lu.cpp
     lp/dual_simplex.cpp
+    lp/triangular_crash.cpp
     lp/nonbasic_row_matrix.cpp
     lp/exact_refinement.cpp
     lp/lp_crossover.cpp

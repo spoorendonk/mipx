@@ -40,6 +40,13 @@ enum class DseFallbackRule : int {
     HiGHS = 1,  // HiGHS's density and weight-error rule (HEkk::switchToDevex)
 };
 
+/// The rows the triangular crash starts from (#614).
+enum class TriangularCrash : int {
+    Off = 0,      // the slack basis (default)
+    Gub = 1,      // disjoint rows
+    Network = 2,  // rows that scale and reflect to a network
+};
+
 enum class ScalingStrategy {
     Auto,           // Select based on coefficient range.
     Equilibration,  // Single-pass max-norm equilibration (current default).
@@ -401,6 +408,16 @@ struct DualSimplexOptions {
     bool enable_structural_crash = false;
     Int structural_crash_max_swaps = 64;
     Real structural_crash_min_pivot = 1e-7;
+    // A dual feasible crash from the slack basis (#614): one dual simplex
+    // pivot, bound flips included, on each row of a GUB or network set that
+    // holds no column an earlier of these pivots made basic, so its pivot row
+    // is the row itself. Runs on a cold start, in the box pass too, after the
+    // cost perturbation, and on a stall restart; not with the other two
+    // crashes, which move the start it reads. Its pivots count in no iteration
+    // count or limit. An Infeasible from a crash start whose ray does not
+    // hold is solved again without it.
+    TriangularCrash triangular_crash = TriangularCrash::Off;
+    Real triangular_crash_min_pivot = 1e-3;
 
     // SIP-style parallel candidate scan (CHUZC), guarded and off by default.
     bool enable_sip_parallel_candidates = false;
@@ -778,6 +795,16 @@ public:
     struct BasisStartStats {
         bool cold_start = false;
         bool singular_recovery = false;
+        // The triangular crash (#614), summed over its runs but for the
+        // dual infeasible columns, which are the last run's: structurals only,
+        // with the slack basis and with the crash basis, against the bounds the
+        // pass works on (a box pass's are all finite, so it counts none).
+        Int crash_set_rows = 0;
+        Int crash_infeasible_rows = 0;
+        Int crash_blocked_rows = 0;
+        Int crash_pivots = 0;
+        Int crash_slack_dual_infeasible = 0;
+        Int crash_dual_infeasible = 0;
     };
     [[nodiscard]] BasisStartStats basisStartStats() const { return basis_start_stats_; }
 
