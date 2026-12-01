@@ -2,6 +2,7 @@
 #include "mipx/barrier.h"
 #include "mipx/dual_simplex.h"
 #include "mipx/io.h"
+#include "mipx/lazy_rows.h"
 #include "mipx/logger.h"
 #include "mipx/lp_folding.h"
 #include "mipx/mip_solver.h"
@@ -205,6 +206,7 @@ void printUsage(FILE* out) {
                  "[--dual-fused-chuzc|--dual-no-fused-chuzc] "
                  "[--legacy-lp-defaults] [--dual-path-stats] [--dual-work-times] "
                  "[--lp-folding] "
+                 "[--lazy-rows] "
                  "[--search-stable|--search-default|--search-aggressive] "
                  "[--root-heur-max-int-inf N] [--root-heur-max-int-vars N] "
                  "[--pdlp-opt-norm l2|linf] [--pdlp-restart-gap-decay F] "
@@ -445,6 +447,8 @@ int main(int argc, char* argv[]) {
     // Merges the rows and columns of an LP that colour refinement cannot tell
     // apart, after presolve (foldLp, #612).
     bool lp_folding = false;
+    // Solves LPs with lazy rows (solveLazyRows, #617); the dual simplex only.
+    bool lazy_rows = false;
 
     for (int i = 2; i < argc; ++i) {
         legacy_lp_defaults |= std::string_view(argv[i]) == "--legacy-lp-defaults";
@@ -1069,6 +1073,8 @@ int main(int argc, char* argv[]) {
             // Read before the loop: flags beside it win, whatever the order.
         } else if (arg == "--lp-folding") {
             lp_folding = true;
+        } else if (arg == "--lazy-rows") {
+            lazy_rows = true;
         } else if (arg == "--dual-path-stats") {
             dual_path_stats = true;
         } else if (arg == "--dual-work-times") {
@@ -1923,7 +1929,66 @@ int main(int argc, char* argv[]) {
                 // Every factorization by cause (--dual-path-stats); the last
                 // solve's own after a re-solve.
                 std::optional<mipx::DualSimplexSolver::RefactorStats> refactor_causes;
+                // Set by --lazy-rows.
+                std::optional<mipx::LazyRowsStats> lazy;
+                mipx::Int lazy_solves = 0;
             };
+            // Adds the counts of `earlier` to `run`'s.
+            auto addCounts = [](LpRun& run, const LpRun& earlier) {
+                if (run.actual_work && earlier.actual_work) {
+                    run.actual_work->add(*earlier.actual_work);
+                }
+                if (run.row_price && earlier.row_price) {
+                    run.row_price->sparse_assemblies += earlier.row_price->sparse_assemblies;
+                    run.row_price->dense_assemblies += earlier.row_price->dense_assemblies;
+                    run.row_price->fill_in_fallbacks += earlier.row_price->fill_in_fallbacks;
+                }
+                if (run.dse_fallbacks && earlier.dse_fallbacks) {
+                    run.dse_fallbacks->cost += earlier.dse_fallbacks->cost;
+                    run.dse_fallbacks->degenerate += earlier.dse_fallbacks->degenerate;
+                    run.dse_fallbacks->density += earlier.dse_fallbacks->density;
+                    run.dse_fallbacks->weight_error += earlier.dse_fallbacks->weight_error;
+                    run.dse_fallbacks->devex_frameworks += earlier.dse_fallbacks->devex_frameworks;
+                }
+                // Only the fields the Pivots and Box phase 1 lines print are
+                // summed; the others hold the re-solve's own counts.
+                if (run.degeneracy && earlier.degeneracy) {
+                    run.degeneracy->dual_pivots += earlier.degeneracy->dual_pivots;
+                    run.degeneracy->primal_pivots += earlier.degeneracy->primal_pivots;
+                    run.degeneracy->retry_iterations += earlier.degeneracy->retry_iterations;
+                    run.degeneracy->cost_shifted_columns +=
+                        earlier.degeneracy->cost_shifted_columns;
+                    run.degeneracy->box_phase1_iterations +=
+                        earlier.degeneracy->box_phase1_iterations;
+                }
+                if (run.refactors && earlier.refactors) {
+                    run.refactors->total += earlier.refactors->total;
+                    run.refactors->update_limit += earlier.refactors->update_limit;
+                    run.refactors->update_cost += earlier.refactors->update_cost;
+                    run.refactors->update_work += earlier.refactors->update_work;
+                }
+            };
+            // The counters `solver` keeps of its last solve.
+            auto readCounts = [](LpRun& run, const mipx::DualSimplexSolver& solver) {
+                run.row_price = solver.getRowPriceStats();
+                run.actual_work = solver.getActualWorkStats();
+                run.dse_fallbacks = solver.getDseFallbackStats();
+                run.degeneracy = solver.getDegeneracyStats();
+                run.basis_start = solver.basisStartStats();
+                const auto& rs = solver.getRefactorStats();
+                run.refactor_causes = rs;
+                run.refactors = LpRun::Refactors{
+                    .total = rs.start + rs.update_limit + rs.update_cost + rs.update_work +
+                             rs.growth + rs.ft_unstable + rs.pivot_rejected + rs.pivot_mismatch +
+                             rs.empty_ratio_test + rs.no_bfrt_group + rs.ray_guard +
+                             rs.singular_recovery + rs.degenerate_stall + rs.bfrt_high_flip +
+                             rs.stall_restart + rs.cold_restore + rs.unscaled_cleanup + rs.edits,
+                    .update_limit = rs.update_limit,
+                    .update_cost = rs.update_cost,
+                    .update_work = rs.update_work};
+            };
+            // Lazy rows for the first solve only: a solve in its place is plain.
+            bool lazy_now = lazy_rows;
             // One solve of `model` on the chosen backend; a negative limit is none.
             auto solveLp = [&](const mipx::LpProblem& model, double seconds) {
                 LpRun run;
@@ -2030,6 +2095,15 @@ int main(int argc, char* argv[]) {
                 setIfGiven(dopts.row_price_nonbasic_only, dual_row_price_nonbasic);
                 dopts.retain_dse_weights = dual_retain_dse_weights;
                 dopts.dse_exact_pivot_weight = dual_dse_exact_pivot_weight;
+                if (lazy_rows) {
+                    // Warm re-solves after rows are added need kept and exact
+                    // weights (#630).
+                    dopts.retain_dse_weights = true;
+                    dopts.dse_exact_pivot_weight = true;
+                    if (!dual_dse_fallback) {
+                        dopts.dse_fallback_rule = mipx::DseFallbackRule::HiGHS;
+                    }
+                }
                 dopts.chuzr_division_free = dual_chuzr_division_free;
                 setIfGiven(dopts.fused_update_passes, dual_fused_update_passes);
                 setIfGiven(dopts.fused_chuzc, dual_fused_chuzc);
@@ -2037,25 +2111,36 @@ int main(int argc, char* argv[]) {
                     dopts.max_solve_seconds = seconds;
                 }
                 solver.setOptions(dopts);
-                solver.load(model);
-                run.result = solver.solve();
-                run.primals = solver.getPrimalValues();
-                run.row_price = solver.getRowPriceStats();
-                run.actual_work = solver.getActualWorkStats();
-                run.dse_fallbacks = solver.getDseFallbackStats();
-                run.degeneracy = solver.getDegeneracyStats();
-                run.basis_start = solver.basisStartStats();
-                const auto& rs = solver.getRefactorStats();
-                run.refactor_causes = rs;
-                run.refactors = LpRun::Refactors{
-                    .total = rs.start + rs.update_limit + rs.update_cost + rs.update_work +
-                             rs.growth + rs.ft_unstable + rs.pivot_rejected + rs.pivot_mismatch +
-                             rs.empty_ratio_test + rs.no_bfrt_group + rs.ray_guard +
-                             rs.singular_recovery + rs.degenerate_stall + rs.bfrt_high_flip +
-                             rs.stall_restart + rs.cold_restore + rs.unscaled_cleanup + rs.edits,
-                    .update_limit = rs.update_limit,
-                    .update_cost = rs.update_cost,
-                    .update_work = rs.update_work};
+                if (lazy_now) {
+                    // The counts addCounts covers are summed over its solves; the rest
+                    // are the last solve's, the crash's the first's.
+                    mipx::LazyRowsOptions lazy_options;
+                    lazy_options.after_solve = [&](const mipx::DualSimplexSolver& s) {
+                        LpRun counts;
+                        readCounts(counts, s);
+                        if (run.lazy_solves++ > 0) {
+                            addCounts(counts, run);
+                        }
+                        run.row_price = counts.row_price;
+                        run.actual_work = counts.actual_work;
+                        run.dse_fallbacks = counts.dse_fallbacks;
+                        run.degeneracy = counts.degeneracy;
+                        if (run.lazy_solves == 1) {
+                            run.basis_start = counts.basis_start;
+                        }
+                        run.refactor_causes = counts.refactor_causes;
+                        run.refactors = counts.refactors;
+                    };
+                    auto lazy = mipx::solveLazyRows(model, solver, lazy_options);
+                    run.result = lazy.result;
+                    run.primals = std::move(lazy.primals);
+                    run.lazy = lazy.stats;
+                } else {
+                    solver.load(model);
+                    run.result = solver.solve();
+                    run.primals = solver.getPrimalValues();
+                    readCounts(run, solver);
+                }
                 return run;
             };
 
@@ -2080,58 +2165,45 @@ int main(int argc, char* argv[]) {
                                            ? std::max(0.0, time_limit - secondsSince(t0))
                                            : time_limit;
             LpRun run = solveLp(fold ? fold->problem : working, first_limit);
-            bool resolved = false;
+            bool resolved = run.lazy_solves > 1;
 
             // Solve `model` in place of `run` in the time left, adding `run`'s
             // counts. Out of time, `run` keeps its counts and is a TimeLimit.
             auto solveAgain = [&](const mipx::LpProblem& model) {
-                const mipx::Int iterations = run.result.iterations;
-                const double work_units = run.result.work_units;
-                const auto row_price = run.row_price;
-                const auto actual_work = run.actual_work;
-                const auto dse_fallbacks = run.dse_fallbacks;
-                const auto degeneracy = run.degeneracy;
-                const auto refactors = run.refactors;
                 const double time_left = time_limit >= 0.0 ? time_limit - secondsSince(t0) : -1.0;
                 if (time_limit >= 0.0 && time_left <= 0.0) {
                     run.result.status = mipx::Status::TimeLimit;
                     return;
                 }
+                lazy_now = false;
+                const LpRun earlier = std::move(run);
                 run = solveLp(model, time_left);
                 resolved = true;
-                run.result.iterations += iterations;
-                run.result.work_units += work_units;
-                if (run.actual_work && actual_work) {
-                    run.actual_work->add(*actual_work);
-                }
-                if (run.row_price && row_price) {
-                    run.row_price->sparse_assemblies += row_price->sparse_assemblies;
-                    run.row_price->dense_assemblies += row_price->dense_assemblies;
-                    run.row_price->fill_in_fallbacks += row_price->fill_in_fallbacks;
-                }
-                if (run.dse_fallbacks && dse_fallbacks) {
-                    run.dse_fallbacks->cost += dse_fallbacks->cost;
-                    run.dse_fallbacks->degenerate += dse_fallbacks->degenerate;
-                    run.dse_fallbacks->density += dse_fallbacks->density;
-                    run.dse_fallbacks->weight_error += dse_fallbacks->weight_error;
-                    run.dse_fallbacks->devex_frameworks += dse_fallbacks->devex_frameworks;
-                }
-                // Only the fields the Pivots and Box phase 1 lines print are
-                // summed; the others hold the re-solve's own counts.
-                if (run.degeneracy && degeneracy) {
-                    run.degeneracy->dual_pivots += degeneracy->dual_pivots;
-                    run.degeneracy->primal_pivots += degeneracy->primal_pivots;
-                    run.degeneracy->retry_iterations += degeneracy->retry_iterations;
-                    run.degeneracy->cost_shifted_columns += degeneracy->cost_shifted_columns;
-                    run.degeneracy->box_phase1_iterations += degeneracy->box_phase1_iterations;
-                }
-                if (run.refactors && refactors) {
-                    run.refactors->total += refactors->total;
-                    run.refactors->update_limit += refactors->update_limit;
-                    run.refactors->update_cost += refactors->update_cost;
-                    run.refactors->update_work += refactors->update_work;
-                }
+                run.result.iterations += earlier.result.iterations;
+                run.result.work_units += earlier.result.work_units;
+                addCounts(run, earlier);
             };
+
+            if (run.lazy) {
+                // Before any solve below replaces `run`.
+                const auto& ls = *run.lazy;
+                const bool cut = run.result.status == mipx::Status::TimeLimit ||
+                                 run.result.status == mipx::Status::IterLimit;
+                const char* outcome = cut ? "stopped on a limit"
+                                      : ls.outcome == mipx::LazyRowsStats::Outcome::Rounds
+                                          ? "rounds"
+                                      : ls.outcome == mipx::LazyRowsStats::Outcome::TooFewOmitted
+                                          ? "too few rows left out, solved in full"
+                                          : "solved in full";
+                std::fflush(stdout);
+                log.log(
+                    "Lazy rows: %d of %d rows at first, %d added in %d rounds (%d unbounded); "
+                    "%s; %.4fs to choose them\n\n",
+                    static_cast<int>(ls.initial_rows),
+                    fold ? fold->problem.num_rows : working.num_rows,
+                    static_cast<int>(ls.rows_added), static_cast<int>(ls.rounds),
+                    static_cast<int>(ls.unbounded_rounds), outcome, ls.detect_seconds);
+            }
 
             // The folded LP's verdict is the LP's own, but for tolerances: only
             // a lifted point that holds the unfolded LP is taken (PDLP's, whose

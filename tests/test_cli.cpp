@@ -396,6 +396,7 @@ TEST_CASE("CLI: --help lists the feature flags", "[cli]") {
     CHECK(runSolver("'" + testDataDir() + "/cli_features.mps' --help").exit_code == 0);
     CHECK(run.mentions("--pre-lp-propagation|--no-pre-lp-propagation"));
     CHECK(run.mentions("--lp-folding"));
+    CHECK(run.mentions("--lazy-rows"));
     CHECK(run.mentions("--dual-triangular-crash off|gub|network"));
     for (const char* flag :
          {"--probing", "--no-probing", "--probing-rounds", "--probing-probes", "--probing-time",
@@ -671,6 +672,73 @@ TEST_CASE("CLI: --lp-folding folds, lifts and keeps the verdict", "[cli]") {
         // Without presolve every case folds.
         CHECK_FALSE(runSolver("'" + path + "' --dual --quiet --lp-folding --no-presolve")
                         .mentions("none,"));
+    }
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("CLI: --lazy-rows keeps the verdict", "[cli]") {
+    // Rows enough that a third can be left out; the LP is slack in most.
+    std::string text = "max\n obj:";
+    for (int j = 0; j < 12; ++j) {
+        text += (j == 0 ? " " : " + ") + std::to_string(j + 1) + " x" + std::to_string(j);
+    }
+    text += "\nst\n";
+    for (int i = 0; i < 12; ++i) {
+        text += " a" + std::to_string(i) + ": x" + std::to_string(i) + " + x" +
+                std::to_string((i + 5) % 12) + " <= " + std::to_string(i < 3 ? 1 : 500) + "\n";
+    }
+    text += "bounds\n";
+    for (int j = 0; j < 12; ++j) {
+        text += " x" + std::to_string(j) + " <= 10\n";
+    }
+    text += "end\n";
+    struct Case {
+        std::string text;
+        std::string verdict;
+    };
+    const std::vector<Case> cases = {
+        {text, "Status: Optimal"},
+        {"min\n obj: x + y\nst\n a: x + y >= 4\n b: x + y <= 3\nend\n", "Status: Infeasible"},
+        {"max\n obj: x + y\nst\n a: x - y <= 4\nend\n", "Status: Unbounded"},
+    };
+    const std::string path = (std::filesystem::temp_directory_path() /
+                              ("mipx_cli_lazy_rows_" + std::to_string(::getpid()) + ".lp"))
+                                 .string();
+    const auto objective = [](const CliRun& run) {
+        const auto at = run.output.find("Objective: ");
+        return at == std::string::npos ? 0.0 : std::stod(run.output.substr(at + 11));
+    };
+    for (const Case& c : cases) {
+        {
+            std::ofstream out(path, std::ios::binary | std::ios::trunc);
+            out << c.text;
+        }
+        for (const char* presolve : {"", " --no-presolve"}) {
+            INFO(c.text << presolve);
+            const auto plain = runSolver("'" + path + "' --dual --quiet" + presolve);
+            const auto lazy = runSolver("'" + path + "' --dual --quiet --lazy-rows" + presolve);
+            CHECK(plain.exit_code == 0);
+            CHECK(lazy.exit_code == 0);
+            CHECK(plain.mentions(c.verdict));
+            CHECK(lazy.mentions(c.verdict));
+            CHECK_FALSE(plain.mentions("Lazy rows:"));
+            CHECK(lazy.mentions("Lazy rows:"));
+            if (&c == &cases.front() && presolve[0] != '\0') {
+                // Some of the 12 rows were left out, and the rounds answered.
+                CHECK(lazy.mentions("of 12 rows at first"));
+                CHECK_FALSE(lazy.mentions("Lazy rows: 12 of"));
+                CHECK(lazy.mentions("; rounds;"));
+            }
+            if (c.verdict == "Status: Optimal") {
+                CHECK(std::abs(objective(lazy) - objective(plain)) <= 1e-6);
+            }
+            const auto folded =
+                runSolver("'" + path + "' --dual --quiet --lazy-rows --lp-folding" + presolve);
+            CHECK(folded.mentions(c.verdict));
+            const auto timed =
+                runSolver("'" + path + "' --dual --quiet --lazy-rows --time-limit 0" + presolve);
+            CHECK(timed.mentions("Status: Time limit"));
+        }
     }
     std::filesystem::remove(path);
 }

@@ -70,6 +70,7 @@ add_library(mipx STATIC
     presolve/dependent_equations.cpp
     presolve/dual_bounds.cpp
     presolve/lp_folding.cpp
+    lp/lazy_rows.cpp
     presolve/presolve.cpp
     presolve/presolve_matrix.cpp
     cuts/cut_pool.cpp
