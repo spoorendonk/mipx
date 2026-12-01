@@ -1,5 +1,5 @@
 #!/bin/sh
-# wcp: pre-push base=67e9c3ad2275
+# wcp: pre-push base=5a866f2f57de
 # Linear history on the trunk, then the review receipt.
 #
 # A real file in this repository, not a shim — see the note in `commit-msg` for
@@ -978,8 +978,9 @@ quote() {
 # Every file in the tree that an object read, for each object whose last build
 # read one of the files on stdin, relative to the worktree top; from ninja's
 # dependency log in build directory `$1`. Its sources are among them — several,
-# for a unity build — and the caller keeps those with a test. Fails when there
-# is no log to read. A dependency is absolute, or relative to the build
+# for a unity build — and the caller keeps those with a test. Returns 1 when
+# there is no log to read, another failure when the lists could not be
+# compared. A dependency is absolute, or relative to the build
 # directory, and an absolute one names the worktree as the build was given it,
 # which may be through a symlink. A header reached only through a precompiled
 # header is not in the other objects' records, and is missed.
@@ -987,22 +988,26 @@ dependents() {
 	[ -f "$1/build.ninja" ] && command -v ninja >/dev/null 2>&1 || return 1
 	deps=$(ninja -C "$1" -t deps 2>/dev/null) || return 1
 	[ -n "$deps" ] || return 1
-	wanted=$(cat)
-	printf '%s\n' "$deps" |
-		TOP="$CI_SRC" LOGICAL_TOP="$CI_LOGICAL_SRC" BUILD="$(cd "$1" && pwd -P)" WANTED="$wanted" awk "$NORM_AWK"'
+	wanted=$(cat) || return 2
+	# One stream, the paths and then the log, each ended by a `//` line, which
+	# neither holds: a list can outgrow one environment variable (#1275). A
+	# stream cut short fails with 2, rather than reading as one that names less.
+	{ printf '%s\n//\n' "$wanted" && printf '%s\n//\n' "$deps"; } |
+		TOP="$CI_SRC" LOGICAL_TOP="$CI_LOGICAL_SRC" BUILD="$(cd "$1" && pwd -P)" awk "$NORM_AWK"'
 		function flush(    i) {
 			if (hit) for (i = 1; i <= nd; i++) if (deps[i] != "") print deps[i]
 			nd = 0
 			hit = 0
 		}
-		BEGIN { n = split(ENVIRON["WANTED"], w, "\n"); for (i = 1; i <= n; i++) want[w[i]] = 1 }
+		$0 == "//" { ended++; next }
+		!ended { want[$0] = 1; next }
 		/^[^ ]/ { flush(); next }
 		/^    / {
 			d = norm(substr($0, 5))
 			deps[++nd] = d
 			if (d in want) hit = 1
 		}
-		END { flush() }'
+		END { flush(); exit (ended == 2 ? 0 : 2) }'
 }
 
 # The files in the tree CMake's configure read when it last ran in build
@@ -1145,9 +1150,15 @@ build_file_reason() {
 		! printf '%s\n' "$CI_CHANGED" | grep -qE "$CONFIGURE_LIKE" || echo "a build file changed, $reason"
 		return 0
 	fi
-	read_one=$(printf '%s\n' "$CI_CHANGED" | INPUTS="$inputs" awk '
-		BEGIN { n = split(ENVIRON["INPUTS"], w, "\n"); for (i = 1; i <= n; i++) read[w[i]] = 1 }
-		$0 in read { print; exit }')
+	# One stream, as in `dependents`: the inputs, then the paths.
+	if ! read_one=$({ printf '%s\n//\n' "$inputs" && printf '%s\n//\n' "$CI_CHANGED"; } | awk '
+		$0 == "//" { ended++; next }
+		!ended { read[$0] = 1; next }
+		$0 in read && !found++ { print }
+		END { exit ended != 2 }'); then
+		echo "what CMake's configure reads could not be compared with the push, $reason"
+		return 0
+	fi
 	if [ -n "$read_one" ]; then
 		echo "a build file changed ($read_one, which CMake's configure reads), $reason"
 		return 0
@@ -1264,24 +1275,33 @@ lint_selection() {
 	all=$2
 	total=$(printf '%s\n' "$all" | wc -l | tr -d '[:space:]')
 	why=$(every_source_reason "$1")
-	if [ -n "$why" ]; then
+	unread=0
+	[ -n "$why" ] || reached=$(printf '%s\n' "$CI_CHANGED" | dependents "$1") || unread=$?
+	if [ "$unread" = 0 ]; then
 		:
-	elif ! reached=$(printf '%s\n' "$CI_CHANGED" | dependents "$1"); then
-		if printf '%s\n' "$CI_CHANGED" | grep -qE "$HEADER_LIKE"; then
-			why='a header changed and there is no ninja dependency log to say what includes it'
-		else
-			reached=$CI_CHANGED
-		fi
+	elif [ "$unread" != 1 ]; then
+		why='what the push changes could not be compared with the ninja dependency log'
+	elif printf '%s\n' "$CI_CHANGED" | grep -qE "$HEADER_LIKE"; then
+		why='a header changed and there is no ninja dependency log to say what includes it'
+	else
+		reached=$CI_CHANGED
 	fi
 	if [ -n "$why" ]; then
 		err "=== Local CI: lint, all $total $TIDY_TESTS tests: $why ==="
 		printf '%s\n' "$all"
 		return 0
 	fi
-	# In ctest's order.
-	picked=$(printf '%s\n%s\n' "$CI_CHANGED" "$reached" | ALL="$all" PREFIX="$TIDY_TESTS" awk '
-		$0 != "" { reached[ENVIRON["PREFIX"] $0] = 1 }
-		END { n = split(ENVIRON["ALL"], t, "\n"); for (i = 1; i <= n; i++) if (t[i] in reached) print t[i] }')
+	# In ctest's order. One stream, as in `dependents`: the paths, then the tests.
+	if ! picked=$({ printf '%s\n%s\n//\n' "$CI_CHANGED" "$reached" && printf '%s\n//\n' "$all"; } |
+		PREFIX="$TIDY_TESTS" awk '
+		$0 == "//" { ended++; next }
+		!ended { if ($0 != "") reached[ENVIRON["PREFIX"] $0] = 1; next }
+		$0 in reached { print }
+		END { exit ended != 2 }'); then
+		err "=== Local CI: lint, all $total $TIDY_TESTS tests: the ones this push reaches could not be picked ==="
+		printf '%s\n' "$all"
+		return 0
+	fi
 	count=0
 	[ -z "$picked" ] || count=$(printf '%s\n' "$picked" | wc -l | tr -d '[:space:]')
 	err "=== Local CI: lint, $count of $total $TIDY_TESTS tests: the ones this push reaches ==="
@@ -2295,7 +2315,6 @@ def main() -> int:
         return 2
     test_dir = E["CI_TIDY_TEST_DIR"]
     full = E.get("CI_TIDY_FULL", "")
-    changed = [c for c in E.get("CI_CHANGED", "").split("\n") if c]
     try:
         cpus = len(os.sched_getaffinity(0))
     except AttributeError:
@@ -2310,6 +2329,9 @@ def main() -> int:
     # runs the rest, and these must stay skipped there.
     with open(E["CI_TIDY_SKIPPED"], "w", encoding="utf-8") as f:
         f.write("".join(name + "\n" for name in sorted(skipped)))
+    # Decoded as an environment variable is. One it cannot read is a fault: ctest lints.
+    with open(E["CI_TIDY_CHANGED"], "rb") as raw:
+        changed = [c for c in os.fsdecode(raw.read()).split("\n") if c]
     direct = [u for u in units if not u.why_not]
     # Printed for the hook to select from as before.
     for u in units:
@@ -2629,9 +2651,15 @@ tidy_itself() {
 	fi
 	listing="${CI_TIMINGS%/*}/tidy-tests.json"
 	stubs="${CI_TIMINGS%/*}/tidy-stubs"
-	# A file, since a project's list can outgrow one environment variable.
+	# Files, since a project's list can outgrow one environment variable, and
+	# so can a large push's (#1275: Linux takes no string over 128 KiB).
 	config_inputs="${CI_TIMINGS%/*}/tidy-config-inputs"
 	configure_inputs "$1" >"$config_inputs" 2>/dev/null || : >"$config_inputs"
+	changed_paths="${CI_TIMINGS%/*}/tidy-changed"
+	if ! printf '%s\n' "$CI_CHANGED" >"$changed_paths"; then
+		err "=== Local CI: lint through ctest, uncached: $changed_paths cannot be written ==="
+		return 2
+	fi
 	if ! eval "command ctest $2 --show-only=json-v1 -R '^$TIDY_TESTS'" >"$listing" 2>/dev/null; then
 		err "=== Local CI: lint through ctest, uncached: ctest cannot list its tests as JSON ==="
 		return 2
@@ -2653,7 +2681,7 @@ tidy_itself() {
 		CI_TIDY_CACHE=$CI_TIDY_CACHE CI_TIDY_JOBS=$CI_TIDY_JOBS CI_TIDY_BUDGET=$CI_TIDY_BUDGET \
 		CI_TIDY_QUEUE_FULL=$ci_full_lint \
 		CI_TIDY_CLOCK="${CI_TIMINGS%/*}/lint-clock" CI_TIDY_CTEST_ARGS=$2 CI_TIDY_SKIPPED=$(tidy_skipped) \
-		CI_SRC=$CI_SRC CI_LOGICAL_SRC=$CI_LOGICAL_SRC CI_CHANGED=$CI_CHANGED \
+		CI_SRC=$CI_SRC CI_LOGICAL_SRC=$CI_LOGICAL_SRC CI_TIDY_CHANGED=$changed_paths \
 		"$python" -I -c "$runner"
 }
 
