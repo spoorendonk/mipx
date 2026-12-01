@@ -665,7 +665,8 @@ TEST_CASE("CLI: --lp-folding lifts through presolve on every backend", "[cli]") 
             const auto run = runSolver("'" + path + "' " + backend + " --no-gpu --quiet" +
                                        presolve + " --lp-folding");
             CHECK(run.exit_code == 0);
-            CHECK(run.mentions("Folding:"));
+            CHECK(run.mentions(*presolve == '\0' ? "Folding: 1 rows, 1 cols"
+                                                 : "Folding: 4 rows, 4 cols"));
             CHECK_FALSE(run.mentions("solving again"));
             CHECK(run.mentions("Status: Optimal"));
             const auto at = run.output.find("Objective: ");

@@ -338,13 +338,17 @@ TEST_CASE("LP folding: it is the coarsest partition on sparse random LPs", "[lp_
             } else {
                 for (Index j = 0; j < n; ++j) {
                     if (pick(0, n / 2) == 0) {
-                        row.terms.emplace_back(
-                            j, shape == 1 ? 1.0 : pick(1, 3) - (pick(0, 3) == 0) * 4);
+                        Real value = 1.0;
+                        if (shape == 2) {
+                            value = pick(1, 3);
+                            if (pick(0, 3) == 0) {
+                                value -= 4.0;
+                            }
+                        }
+                        row.terms.emplace_back(j, value);
                     }
                 }
-                std::erase_if(row.terms, [](const auto& t) { return t.second == 0.0; });
             }
-            // A row's duplicate terms would be summed by the matrix.
             rows.push_back(std::move(row));
         }
         const LpProblem lp = makeLp(cols, rows);
