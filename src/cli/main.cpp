@@ -28,7 +28,8 @@ namespace {
 struct PresolveRuleFlag {
     std::string_view flag;
     bool mipx::PresolveOptions::* option;
-    bool lp_only = false;  ///< Does nothing on a MIP.
+    /// Does nothing on a MIP: left out of the rules switched off there.
+    bool lp_only = false;
 };
 
 constexpr PresolveRuleFlag kPresolveRuleFlags[] = {

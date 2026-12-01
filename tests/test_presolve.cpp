@@ -4642,9 +4642,10 @@ struct BadlyScaledVariant {
 
 /// #603's LP B: min z over x >= 1, z >= x - 10 and the cap
 /// 1e-6 x - b y <= 1.005e-6 times `scale`, with y in [0, 2e-8] and b = 0.1
-/// (wide) or y in [0, 2e-9] and b = 1 (narrow). The optimum is -9 at
-/// (1, 0, -9): at x = 1 the cap has 5e-9 to spare, which it loses in #621
-/// once it is made an equation. `reversed` swaps the rows and the columns.
+/// (wide) or y in [0, 2e-9] and b = 1 (narrow). The optimum is -9, at x = 1
+/// and z = -9 with any y: at x = 1 and y = 0 the cap has 5e-9 (times
+/// `scale`) to spare, which #621 takes away by making it an equation.
+/// `reversed` swaps the rows and the columns.
 LpProblem badlyScaledB(const BadlyScaledVariant& v) {
     const Real b = v.wide ? 0.1 : 1.0;
     // Columns x, y, z.
@@ -4695,10 +4696,19 @@ std::vector<BadlyScaledVariant> badlyScaledVariants() {
     return out;
 }
 
-/// x, y, z of the postsolved point of every variant of B under `options`
-/// are those of the one optimum.
-void checkBadlyScaledB(const PresolveOptions& options) {
+/// The variants of B that the default pass gets wrong: -8.993 at x = 1.007.
+bool defaultLosesB(const BadlyScaledVariant& v) {
+    return v.wide && v.scale <= 1.0;
+}
+
+/// The postsolved point of every variant of B that `pick` takes is optimal
+/// under `options` (and feasible, which presolveSolvePostsolve checks).
+template <typename Pick>
+void checkBadlyScaledB(const PresolveOptions& options, Pick pick) {
     for (const BadlyScaledVariant& v : badlyScaledVariants()) {
+        if (!pick(v)) {
+            continue;
+        }
         INFO("wide " << v.wide << " scale " << v.scale << " reversed " << v.reversed);
         const LpProblem lp = badlyScaledB(v);
         Presolver presolver;
@@ -4707,6 +4717,10 @@ void checkBadlyScaledB(const PresolveOptions& options) {
         CHECK_THAT(full[v.reversed ? 2 : 0], WithinAbs(1.0, 1e-7));
         CHECK_THAT(full[v.reversed ? 0 : 2], WithinAbs(-9.0, 1e-7));
     }
+}
+
+bool everyVariant(const BadlyScaledVariant& /*v*/) {
+    return true;
 }
 
 /// a x + b y <= side over x >= x_lower, y >= 0 (`at_upper`), or its mirror
@@ -4750,19 +4764,23 @@ TEST_CASE("Presolve: implied equations off or proven keep B's optimum", "[presol
     SECTION("off") {
         PresolveOptions options;
         options.enable_implied_equations = false;
-        checkBadlyScaledB(options);
+        checkBadlyScaledB(options, everyVariant);
     }
     SECTION("proven") {
         PresolveOptions options;
         options.enable_proven_implied_equations = true;
-        checkBadlyScaledB(options);
+        checkBadlyScaledB(options, everyVariant);
+    }
+    SECTION("default, the other eight") {
+        checkBadlyScaledB(PresolveOptions{},
+                          [](const BadlyScaledVariant& v) { return !defaultLosesB(v); });
     }
 }
 
 // The default pass loses the optimum of four variants (#621): when it is
 // fixed, this test tells by passing.
 TEST_CASE("Presolve: default implied equations keep B's optimum", "[presolve][!shouldfail]") {
-    checkBadlyScaledB(PresolveOptions{});
+    checkBadlyScaledB(PresolveOptions{}, defaultLosesB);
 }
 
 TEST_CASE("Presolve: proven implied equations need a tight activity", "[presolve]") {
@@ -4794,5 +4812,63 @@ TEST_CASE("Presolve: proven implied equations need a tight activity", "[presolve
         const LpProblem below = impliedRowModel(0.1, 1.0, 3.0, 0.1 * 3.0, at_upper);
         CHECK(impliedInOneRound(below, true, false) == 1);
         CHECK(impliedInOneRound(below, true, true) == 0);
+    }
+}
+
+namespace {
+
+/// A row over columns in `lower`, `upper` with coefficients `row`, its least
+/// activity at `side` or just below it (negated for `!at_upper`), and two more
+/// rows over the same columns.
+LpProblem impliedRowModelOf(const std::vector<Real>& row, std::vector<Real> lower,
+                            std::vector<Real> upper, Real side, bool at_upper) {
+    const Real s = at_upper ? 1.0 : -1.0;
+    std::vector<Real> cost;
+    std::vector<std::pair<Index, Real>> first;
+    std::vector<std::pair<Index, Real>> second;
+    std::vector<std::pair<Index, Real>> third;
+    for (Index j = 0; j < static_cast<Index>(row.size()); ++j) {
+        cost.push_back(row[j] > 0.0 ? -1.0 : 1.0);
+        first.emplace_back(j, s * row[j]);
+        second.emplace_back(j, j % 2 == 0 ? 1.0 : -1.0);
+        third.emplace_back(j, j % 2 == 0 ? -1.0 : 3.0);
+    }
+    return rowsModel(cost, std::move(lower), std::move(upper),
+                     {{at_upper ? -kInf : -side, at_upper ? side : kInf, first},
+                      {-kInf, 20.0, second},
+                      {-kInf, 20.0, third}});
+}
+
+}  // namespace
+
+TEST_CASE("Presolve: proven implied equations take each entry's own bound", "[presolve]") {
+    for (const bool at_upper : {true, false}) {
+        INFO("at_upper " << at_upper);
+        // 3 x - y with x >= 2, y in [0, 1]: least activity 5, at y's upper bound.
+        const auto negative = [&](Real side) {
+            return impliedRowModelOf({3.0, -1.0}, {2.0, 0.0}, {kInf, 1.0}, side, at_upper);
+        };
+        CHECK(impliedInOneRound(negative(5.0), true, true) == 1);
+        CHECK(impliedInOneRound(negative(5.0 + 5e-9), true, false) == 1);
+        CHECK(impliedInOneRound(negative(5.0 + 5e-9), true, true) == 0);
+        // A fixed column is out of the row: 3 x + y + 2 w with w = 1 fixed.
+        const auto fixed = [&](Real side) {
+            return impliedRowModelOf({3.0, 1.0, 2.0}, {2.0, 0.0, 1.0}, {kInf, kInf, 1.0}, side,
+                                     at_upper);
+        };
+        CHECK(impliedInOneRound(fixed(8.0), true, true) == 1);
+        CHECK(impliedInOneRound(fixed(8.0 + 5e-9), true, false) == 1);
+        CHECK(impliedInOneRound(fixed(8.0 + 5e-9), true, true) == 0);
+        // The row is slack by 2^-120, which only the bound on the rounding of
+        // the error sum sees: 1 + 2^-60 - 2^-120 - 2^-60.
+        const auto tiny = impliedRowModelOf({1.0, 1.0, -1.0, -1.0}, {1.0, 0x1p-60, -1.0, -1.0},
+                                            {kInf, kInf, 0x1p-120, 0x1p-60}, 1.0, at_upper);
+        CHECK(impliedInOneRound(tiny, true, false) == 1);
+        CHECK(impliedInOneRound(tiny, true, true) == 0);
+        // The larger term comes second: -2^-60 + 1 rounds to the side 1.
+        const auto second =
+            impliedRowModelOf({1.0, 1.0}, {-0x1p-60, 1.0}, {kInf, kInf}, 1.0, at_upper);
+        CHECK(impliedInOneRound(second, true, false) == 1);
+        CHECK(impliedInOneRound(second, true, true) == 0);
     }
 }

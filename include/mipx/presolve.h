@@ -407,8 +407,9 @@ struct PresolveOptions {
     bool enable_implied_equations = true;
     /// With enable_implied_equations, make only those rows equations that the
     /// activity, summed with its rounding error and rounded outward, proves
-    /// cannot be slack under the column bounds as presolve then has them,
-    /// which earlier passes may have rounded. Off by default (#621).
+    /// cannot be slack under the bounds, sides and coefficients as presolve
+    /// then has them, which earlier passes may have rounded. Off by default
+    /// (#621).
     bool enable_proven_implied_equations = false;
     /// Run root probing inside the reduction loop (fixings + implication-based
     /// coefficient strengthening). Off by default: probing is the most

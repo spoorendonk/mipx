@@ -2473,10 +2473,11 @@ namespace {
 /// beyond `side`, so that no point within the column bounds leaves the row
 /// slack on it. The entries are the row's active ones.
 ///
-/// Every product and sum is split into its rounded value and its exact error
-/// (fma, TwoSum). Only the sum of those errors, `lo`, is itself rounded, and
-/// `err` bounds what that loses: each addition's own error, taken twice so
-/// that rounding `err` is covered.
+/// Every product and sum is split into its rounded value and its error (fma,
+/// TwoSum), exact unless a product is near underflow. The sum of those
+/// errors, `lo`, is itself rounded, and `err` bounds what that loses, and
+/// what underflow does: each addition's own error, taken twice so that
+/// rounding `err` is covered, and one denormal per near-underflow product.
 template <typename Row, typename Skip>
 bool activityProvenAt(const Row& row, Skip skip, const LpProblem& lp, Real side, bool least) {
     // Below this a product's error may underflow, by at most one denormal.
