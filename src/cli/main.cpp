@@ -2059,7 +2059,7 @@ int main(int argc, char* argv[]) {
                     log.log("Folding: none, %.4fs\n\n", fold_seconds);
                 }
             }
-            const double first_limit = fold && time_limit >= 0.0
+            const double first_limit = lp_folding && time_limit >= 0.0
                                            ? std::max(0.0, time_limit - secondsSince(t0))
                                            : time_limit;
             LpRun run = solveLp(fold ? fold->problem : working, first_limit);
@@ -2117,9 +2117,11 @@ int main(int argc, char* argv[]) {
             };
 
             // The folded LP's verdict is the LP's own, but for tolerances: only
-            // a lifted point that holds the unfolded LP is taken, and any other
-            // verdict than a time limit comes from the unfolded LP. The lifted
-            // point has no basis, which nothing below needs (#612).
+            // a lifted point that holds the unfolded LP is taken (PDLP's, whose
+            // tolerance is relative, may miss by what it misses the folded LP
+            // by), and any other verdict than a time limit comes from the
+            // unfolded LP. The lifted point has no basis, which nothing below
+            // needs (#612).
             if (fold && run.result.status == mipx::Status::Optimal) {
                 auto lifted = fold->lift(run.primals);
                 const mipx::Real lifted_miss = mipx::pointHoldsModel(working, lifted)
@@ -2127,7 +2129,8 @@ int main(int argc, char* argv[]) {
                                                    : mipx::pointViolation(working, lifted);
                 const mipx::Real folded_miss =
                     lifted_miss > 0.0 ? mipx::pointViolation(fold->problem, run.primals) : 0.0;
-                if (lifted_miss <= folded_miss + 1e-6) {
+                if (lifted_miss == 0.0 ||
+                    (lp_mode == LpMode::Pdlp && lifted_miss <= folded_miss + 1e-6)) {
                     run.primals = std::move(lifted);
                 } else {
                     std::fflush(stdout);
@@ -2233,8 +2236,8 @@ int main(int argc, char* argv[]) {
             }
             if (dual_path_stats && run.degeneracy && run.refactor_causes && run.dse_fallbacks) {
                 // Every path counter, for comparing with HiGHS's analysis
-                // (#589). After a re-solve without presolve these are the
-                // re-solve's own but for the fields the lines above sum.
+                // (#589). After a re-solve these are the re-solve's own but
+                // for the fields the lines above sum.
                 const auto& ds = *run.degeneracy;
                 const auto& rc = *run.refactor_causes;
                 std::fflush(stdout);

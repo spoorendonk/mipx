@@ -5,6 +5,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <string>
 #include <utility>
 
 namespace mipx {
@@ -310,6 +311,20 @@ std::vector<Index> renumber(const Refinement& refinement, Index first, Index cou
     return out;
 }
 
+/// NaN would leave the seed sort without an order.
+bool hasNan(const LpProblem& lp) {
+    const auto nan = [](const std::vector<Real>& v) {
+        return std::ranges::any_of(v, [](Real x) { return std::isnan(x); });
+    };
+    return nan(lp.obj) || nan(lp.col_lower) || nan(lp.col_upper) || nan(lp.row_lower) ||
+           nan(lp.row_upper);
+}
+
+/// Name @p k, or none past the end: the vector may be shorter than the model.
+std::string nameAt(const std::vector<std::string>& names, Index k) {
+    return static_cast<std::size_t>(k) < names.size() ? names[k] : std::string{};
+}
+
 }  // namespace
 
 std::vector<Real> LpFold::lift(std::span<const Real> folded) const {
@@ -321,7 +336,8 @@ std::vector<Real> LpFold::lift(std::span<const Real> folded) const {
 }
 
 std::optional<LpFold> foldLp(const LpProblem& lp) {
-    if (lp.num_cols == 0 || lp.hasIntegers() || lp.hasNativeSos() || hasAdvancedModelFeatures(lp)) {
+    if (lp.num_cols == 0 || lp.hasIntegers() || lp.hasNativeSos() || hasAdvancedModelFeatures(lp) ||
+        hasNan(lp)) {
         return std::nullopt;
     }
     const auto cols = lp.matrix.csr_col_indices();
@@ -367,10 +383,13 @@ std::optional<LpFold> foldLp(const LpProblem& lp) {
     for (std::size_t c = 0; c < col_rep.size(); ++c) {
         const Index j = col_rep[c];
         out.obj.push_back(lp.obj[j] * static_cast<Real>(members[c]));
+        if (!std::isfinite(out.obj.back())) {
+            return std::nullopt;
+        }
         out.col_lower.push_back(lp.col_lower[j]);
         out.col_upper.push_back(lp.col_upper[j]);
         out.col_type.push_back(VarType::Continuous);
-        out.col_names.push_back(lp.col_names.empty() ? std::string{} : lp.col_names[j]);
+        out.col_names.push_back(nameAt(lp.col_names, j));
     }
 
     // One representative row per class, its coefficients summed per column class.
@@ -399,6 +418,9 @@ std::optional<LpFold> foldLp(const LpProblem& lp) {
                     return std::nullopt;
                 }
                 values.push_back(std::ldexp(static_cast<Real>(sum[c]), unit));
+                if (!std::isfinite(values.back())) {
+                    return std::nullopt;
+                }
                 indices.push_back(c);
             }
             sum[c] = 0;
@@ -407,7 +429,7 @@ std::optional<LpFold> foldLp(const LpProblem& lp) {
         starts.push_back(static_cast<Index>(values.size()));
         out.row_lower.push_back(lp.row_lower[i]);
         out.row_upper.push_back(lp.row_upper[i]);
-        out.row_names.push_back(lp.row_names.empty() ? std::string{} : lp.row_names[i]);
+        out.row_names.push_back(nameAt(lp.row_names, i));
     }
     out.matrix = SparseMatrix(out.num_rows, out.num_cols, std::move(values), std::move(indices),
                               std::move(starts));

@@ -7,13 +7,16 @@
 #include "validity_rng.hpp"
 
 #include <algorithm>
+#include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <numeric>
 #include <random>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -156,6 +159,99 @@ void checkEquitable(const LpProblem& lp, const LpFold& fold) {
     }
 }
 
+/// The coarsest equitable partition by the definition, round by round, on
+/// integer coefficients: vertex classes of columns, then rows.
+struct NaivePartition {
+    std::vector<Index> cols;
+    std::vector<Index> rows;
+    int rounds = 0;
+};
+
+NaivePartition naivePartition(const LpProblem& lp) {
+    using Sums = std::map<Index, Real>;
+    NaivePartition out;
+    const auto recolour = [](const auto& keys) {
+        std::map<std::decay_t<decltype(keys[0])>, Index> ids;
+        std::vector<Index> colours;
+        for (const auto& key : keys) {
+            colours.push_back(ids.emplace(key, static_cast<Index>(ids.size())).first->second);
+        }
+        return std::pair{colours, ids.size()};
+    };
+    std::vector<std::array<Real, 3>> col_keys;
+    std::vector<std::array<Real, 2>> row_keys;
+    for (Index j = 0; j < lp.num_cols; ++j) {
+        col_keys.push_back({lp.obj[j], lp.col_lower[j], lp.col_upper[j]});
+    }
+    for (Index i = 0; i < lp.num_rows; ++i) {
+        row_keys.push_back({lp.row_lower[i], lp.row_upper[i]});
+    }
+    auto [cols, num_cols] = recolour(col_keys);
+    auto [rows, num_rows] = recolour(row_keys);
+    for (;; ++out.rounds) {
+        std::vector<std::pair<Index, Sums>> row_sig;
+        std::vector<std::pair<Index, Sums>> col_sig;
+        const auto add = [](Sums& sums, Index c, Real v) {
+            if ((sums[c] += v) == 0.0) {
+                sums.erase(c);
+            }
+        };
+        for (Index i = 0; i < lp.num_rows; ++i) {
+            row_sig.emplace_back(rows[i], Sums{});
+            const auto row = lp.matrix.row(i);
+            for (Index k = 0; k < row.size(); ++k) {
+                add(row_sig.back().second, cols[row.indices[k]], row.values[k]);
+            }
+        }
+        for (Index j = 0; j < lp.num_cols; ++j) {
+            col_sig.emplace_back(cols[j], Sums{});
+            const auto col = lp.matrix.col(j);
+            for (Index k = 0; k < col.size(); ++k) {
+                add(col_sig.back().second, rows[col.indices[k]], col.values[k]);
+            }
+        }
+        auto [next_rows, next_num_rows] = recolour(row_sig);
+        auto [next_cols, next_num_cols] = recolour(col_sig);
+        const bool stable = next_num_rows == num_rows && next_num_cols == num_cols;
+        rows = std::move(next_rows);
+        cols = std::move(next_cols);
+        num_rows = next_num_rows;
+        num_cols = next_num_cols;
+        if (stable) {
+            break;
+        }
+    }
+    out.cols = std::move(cols);
+    out.rows = std::move(rows);
+    return out;
+}
+
+/// Class ids renumbered by first member.
+std::vector<Index> canonical(const std::vector<Index>& ids) {
+    std::map<Index, Index> seen;
+    std::vector<Index> out;
+    for (const Index id : ids) {
+        out.push_back(seen.emplace(id, static_cast<Index>(seen.size())).first->second);
+    }
+    return out;
+}
+
+/// foldLp() finds the naive partition, or nothing when it is all singletons.
+void checkCoarsest(const LpProblem& lp) {
+    const NaivePartition naive = naivePartition(lp);
+    const auto cols = canonical(naive.cols);
+    const auto rows = canonical(naive.rows);
+    const auto fold = foldLp(lp);
+    const bool trivial =
+        std::ranges::max(cols) + 1 == lp.num_cols && std::ranges::max(rows) + 1 == lp.num_rows;
+    REQUIRE(fold.has_value() == !trivial);
+    if (fold) {
+        REQUIRE(canonical(fold->col_class) == cols);
+        REQUIRE(canonical(fold->row_class) == rows);
+        checkEquitable(lp, *fold);
+    }
+}
+
 }  // namespace
 
 TEST_CASE("LP folding: a cycle folds to one row and one column", "[lp_folding]") {
@@ -197,6 +293,140 @@ TEST_CASE("LP folding: it merges what has no automorphism", "[lp_folding]") {
     CHECK(fold->problem.num_cols == 1);
     checkEquitable(lp, *fold);
     CHECK_THAT(solve(fold->problem).objective, WithinAbs(6.0, 1e-9));
+}
+
+TEST_CASE("LP folding: a path folds onto its middle over many rounds", "[lp_folding]") {
+    // Only the distance to the nearer end tells the vertices apart, and each
+    // round reaches one vertex further in.
+    for (const Index length : {2, 3, 29, 30, 101}) {
+        INFO("length " << length);
+        std::vector<Row> rows;
+        for (Index i = 0; i + 1 < length; ++i) {
+            rows.push_back({1.0, {{i, 1.0}, {i + 1, 1.0}}, kInf});
+        }
+        const LpProblem lp =
+            makeLp(std::vector<Col>(static_cast<std::size_t>(length), {1.0, 0.0, 1.0}), rows);
+        checkCoarsest(lp);
+        const auto fold = foldLp(lp);
+        REQUIRE(fold.has_value());
+        CHECK(fold->problem.num_cols == (length + 1) / 2);
+    }
+}
+
+TEST_CASE("LP folding: it is the coarsest partition on sparse random LPs", "[lp_folding]") {
+    // Sparse graphs with few distinct numbers settle only after several
+    // rounds, where a wrong requeue would leave the partition too coarse.
+    int long_refinements = 0;
+    for (std::uint32_t trial = 0; trial < 3000; ++trial) {
+        std::mt19937 rng(trial);
+        const auto pick = [&](int low, int high) {
+            return mipx::test::validityInt(rng, low, high);
+        };
+        const Index n = pick(2, 24);
+        const Index m = pick(1, 24);
+        std::vector<Col> cols(static_cast<std::size_t>(n), {1.0, 0.0, 1.0});
+        if (pick(0, 1) == 0) {
+            cols[0].cost = 2.0;
+        }
+        std::vector<Row> rows;
+        const int shape = pick(0, 2);
+        for (Index i = 0; i < m; ++i) {
+            Row row{pick(0, 9) == 0 ? 2.0 : 1.0, {}, kInf};
+            if (shape == 0) {
+                // Paths and cycles of ones.
+                row.terms = {{i % n, 1.0}, {(i + 1) % n, 1.0}};
+            } else {
+                for (Index j = 0; j < n; ++j) {
+                    if (pick(0, n / 2) == 0) {
+                        row.terms.emplace_back(
+                            j, shape == 1 ? 1.0 : pick(1, 3) - (pick(0, 3) == 0) * 4);
+                    }
+                }
+                std::erase_if(row.terms, [](const auto& t) { return t.second == 0.0; });
+            }
+            // A row's duplicate terms would be summed by the matrix.
+            rows.push_back(std::move(row));
+        }
+        const LpProblem lp = makeLp(cols, rows);
+        INFO("trial " << trial);
+        checkCoarsest(lp);
+        long_refinements += naivePartition(lp).rounds >= 4 ? 1 : 0;
+    }
+    CHECK(long_refinements > 100);
+}
+
+TEST_CASE("LP folding: sums are exact, neither rounded nor within a tolerance", "[lp_folding]") {
+    // The rows hold 0.1, 0.2 and 0.3 in three orders, whose double sums
+    // differ (0.6 and 0.6000000000000001): only exact sums merge them.
+    std::vector<Row> circulant;
+    for (Index i = 0; i < 3; ++i) {
+        circulant.push_back({1.0, {}, kInf});
+        for (Index j = 0; j < 3; ++j) {
+            circulant.back().terms.emplace_back(j, std::array{0.1, 0.2, 0.3}[(i + j) % 3]);
+        }
+    }
+    const auto exact = foldLp(makeLp(std::vector<Col>(3, {1.0, 0.0, 9.0}), circulant));
+    REQUIRE(exact.has_value());
+    CHECK(exact->problem.num_cols == 1);
+    CHECK_THAT(exact->problem.matrix.coeff(0, 0), WithinAbs(0.6, 1e-15));
+    // One part in 2^40 apart: not equal.
+    const std::vector<Row> close = {{1.0, {{0, 1.0}}, kInf}, {1.0, {{1, 1.0 + 0x1p-40}}, kInf}};
+    CHECK_FALSE(foldLp(makeLp({{1.0, 0.0, 9.0}, {1.0, 0.0, 9.0}}, close)).has_value());
+    // A sum of 1e-5 of its terms is data, not rounding.
+    const std::vector<Row> partial = {{-1.0, {{0, 1.0}, {1, -0.99999}}, 1.0},
+                                      {-1.0, {{0, -0.99999}, {1, 1.0}}, 1.0}};
+    const auto kept = foldLp(makeLp({{1.0, 0.0, 9.0}, {1.0, 0.0, 9.0}}, partial));
+    REQUIRE(kept.has_value());
+    CHECK_THAT(kept->problem.matrix.coeff(0, 0), WithinAbs(1e-5, 1e-15));
+}
+
+TEST_CASE("LP folding: the exponent range that adds exactly", "[lp_folding]") {
+    // 2 terms per row and column: 2^0 and 2^top need top + 1 bits and two for
+    // the sums of two, 126 in all.
+    const auto twins = [](Real large) {
+        return makeLp(
+            {{1.0, 0.0, 1.0}, {1.0, 0.0, 1.0}},
+            {{-kInf, {{0, 1.0}, {1, 1.0}}, 1.0}, {-kInf, {{0, large}, {1, large}}, large}});
+    };
+    CHECK(foldLp(twins(0x1p123)).has_value());
+    CHECK_FALSE(foldLp(twins(0x1p124)).has_value());
+    CHECK(foldLp(twins(0x1p110)).has_value());
+}
+
+TEST_CASE("LP folding: names, sense, offset and bad numbers", "[lp_folding]") {
+    LpProblem lp = makeLp({{1.0, 0.0, 1.0}, {1.0, 0.0, 1.0}, {1.0, 0.0, 2.0}},
+                          {{-kInf, {{0, 1.0}, {1, 1.0}, {2, 1.0}}, 2.5}});
+    lp.sense = Sense::Maximize;
+    lp.obj_offset = 7.0;
+    const auto fold = foldLp(lp);
+    REQUIRE(fold.has_value());
+    CHECK(fold->problem.sense == Sense::Maximize);
+    CHECK(fold->problem.obj_offset == 7.0);
+    CHECK(fold->problem.col_names == std::vector<std::string>{"c0", "c2"});
+    const Solved folded = solve(fold->problem);
+    REQUIRE(folded.status == Status::Optimal);
+    CHECK_THAT(folded.objective, WithinAbs(9.5, 1e-9));
+    CHECK_THAT(objectiveAt(lp, fold->lift(folded.x)), WithinAbs(9.5, 1e-9));
+    SECTION("names shorter than the model") {
+        lp.col_names.resize(1);
+        lp.row_names.clear();
+        const auto short_names = foldLp(lp);
+        REQUIRE(short_names.has_value());
+        CHECK(short_names->problem.col_names == std::vector<std::string>{"c0", ""});
+    }
+    SECTION("NaN") {
+        lp.obj[2] = std::numeric_limits<Real>::quiet_NaN();
+        CHECK_FALSE(foldLp(lp).has_value());
+    }
+    SECTION("a cost that overflows") {
+        lp.obj[0] = lp.obj[1] = 1e308;
+        CHECK_FALSE(foldLp(lp).has_value());
+    }
+    SECTION("a coefficient that overflows") {
+        CHECK_FALSE(foldLp(makeLp({{1.0, 0.0, 1.0}, {1.0, 0.0, 1.0}},
+                                  {{-kInf, {{0, 1e308}, {1, 1e308}}, 1e308}}))
+                        .has_value());
+    }
 }
 
 TEST_CASE("LP folding: nothing merges across costs, bounds, sides or rounding", "[lp_folding]") {

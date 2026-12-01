@@ -639,6 +639,85 @@ TEST_CASE("CLI: --lp-folding folds, lifts and keeps the verdict", "[cli]") {
     std::filesystem::remove(path);
 }
 
+TEST_CASE("CLI: --lp-folding lifts through presolve on every backend", "[cli]") {
+    // A 5-cycle's fractional vertex cover (2.5) folds to one column; f, fixed
+    // by its bounds at cost 4 each, is what presolve removes first.
+    std::string text = "min\n obj: 4 f";
+    for (int i = 0; i < 5; ++i) {
+        text += " + x" + std::to_string(i);
+    }
+    text += "\nst\n";
+    for (int i = 0; i < 5; ++i) {
+        text += " r" + std::to_string(i) + ": x" + std::to_string(i) + " + x" +
+                std::to_string((i + 1) % 5) + " >= 1\n";
+    }
+    text += " g: f + x0 >= 1\nbounds\n f = 3\nend\n";
+    const std::string path = (std::filesystem::temp_directory_path() /
+                              ("mipx_cli_folding_lift_" + std::to_string(::getpid()) + ".lp"))
+                                 .string();
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out << text;
+    }
+    for (const char* backend : {"--dual", "--barrier", "--pdlp"}) {
+        for (const char* presolve : {"", " --no-presolve"}) {
+            INFO(backend << presolve);
+            const auto run = runSolver("'" + path + "' " + backend + " --no-gpu --quiet" +
+                                       presolve + " --lp-folding");
+            CHECK(run.exit_code == 0);
+            CHECK(run.mentions("Folding:"));
+            CHECK_FALSE(run.mentions("solving again"));
+            CHECK(run.mentions("Status: Optimal"));
+            const auto at = run.output.find("Objective: ");
+            REQUIRE(at != std::string::npos);
+            CHECK(std::abs(std::stod(run.output.substr(at + 11)) - 14.5) <= 1e-5 * 14.5);
+        }
+    }
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("CLI: --lp-folding solves again for a verdict it does not take", "[cli]") {
+    // Infeasible and unbounded verdicts come from the unfolded LP. The last
+    // LP is #602's, twice: its dual simplex Optimal misses a row, so a lifted
+    // point is not taken. It goes with #602.
+    const std::string bad = " -333333323.3333334 ";
+    struct Case {
+        std::string text;
+        std::string reason;
+    };
+    const std::vector<Case> cases = {
+        {"min\n obj: x + y\nst\n a: x + y >= 4\n b: x + y <= 3\nend\n", "has no optimum"},
+        {"max\n obj: x + y\nst\n a: x + y - z - w <= 4\nend\n", "has no optimum"},
+        {"min\n obj:" + bad + "x" + bad + "y\nst\n" +
+             " a: -333334333.3333334 x = -333334666.33383334\n" +
+             " b: -333334333.3333334 y = -333334666.33383334\n" +
+             " c: -33333333333.633335 x <= -33333366633.63334\n" +
+             " d: -33333333333.633335 y <= -33333366633.63334\nbounds\n" +
+             " x <= 1.0000009899970308\n y <= 1.0000009899970308\n x >= -inf\n y >= -inf\nend\n",
+         "Lifted point misses"},
+    };
+    const std::string path = (std::filesystem::temp_directory_path() /
+                              ("mipx_cli_folding_again_" + std::to_string(::getpid()) + ".lp"))
+                                 .string();
+    for (const Case& c : cases) {
+        {
+            std::ofstream out(path, std::ios::binary | std::ios::trunc);
+            out << c.text;
+        }
+        INFO(c.text);
+        const std::string args = "'" + path + "' --dual --no-presolve --quiet";
+        const auto plain = runSolver(args);
+        const auto folded = runSolver(args + " --lp-folding");
+        CHECK(folded.mentions("solving again without folding"));
+        CHECK(folded.mentions(c.reason));
+        const auto status = [](const CliRun& run) {
+            return run.output.substr(run.output.find("\nStatus: "), 24);
+        };
+        CHECK(status(folded) == status(plain));
+    }
+    std::filesystem::remove(path);
+}
+
 TEST_CASE("CLI: --dual-dense-row-price reaches the dual simplex", "[cli]") {
     // Start from the slack basis to exercise row pricing.
     const std::string base = "'" + testDataDir() + "/grid2_master_0001.mps' --dual --no-presolve ";

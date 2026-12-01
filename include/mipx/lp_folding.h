@@ -38,11 +38,12 @@ struct LpFold {
 
 /// Fold @p lp by the coarsest equitable partition. Nullopt when nothing
 /// merges, and when the fold is refused: integer columns, declared features
-/// (SOS, indicators, semi-continuous columns), coefficients whose exponents
-/// are too far apart to add exactly in 128 bits, or a folded coefficient that
-/// nearly cancels (a nonzero sum below 1e-9 of its terms' size), which is
-/// rounding rather than data. Coefficients, costs, bounds and sides are
-/// compared exactly, with no tolerance.
+/// (SOS, indicators, semi-continuous columns), NaN, coefficients whose
+/// exponents are too far apart to add exactly in 128 bits, a folded cost or
+/// coefficient that overflows, or a folded coefficient that nearly cancels (a
+/// nonzero sum below 1e-9 of its terms' size), which is rounding rather than
+/// data. Coefficients, costs, bounds and sides are compared exactly, with no
+/// tolerance. O(nnz log n) and not interruptible: it takes no deadline.
 [[nodiscard]] std::optional<LpFold> foldLp(const LpProblem& lp);
 
 }  // namespace mipx
