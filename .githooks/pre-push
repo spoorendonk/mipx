@@ -1,5 +1,5 @@
 #!/bin/sh
-# wcp: pre-push base=93850ee5087b
+# wcp: pre-push base=2c04cd77e057
 # Linear history on the trunk, then the review receipt.
 #
 # A real file in this repository, not a shim — see the note in `commit-msg` for
@@ -619,6 +619,17 @@ EOF
 # the block runs itself is split; one inside a script it calls runs as
 # written. The whole lint is the full lint above, not the push's.
 #
+# An optional `lint-no-includers` block (#1293), extended regexes as in
+# `lint-every`, narrows one fallback: a changed header that a line matches
+# and that no unit reports on (to each includer it is outside the header
+# filter or a system header) is not tidied through its includers but left to
+# the full lint, and the runner says so. For a header the project lints
+# elsewhere, such as a subdirectory that is its own build tree and is
+# included as SYSTEM; the build still compiles its includers. A changed
+# source is still tidied, a header some unit reports on still gets its
+# stub, and a lint of every unit is as before. A line grep cannot read
+# matches nothing, and the hook says so.
+#
 # **A budget** (#256). One run's lint starts no unit after
 # `hooks.lintBudget` seconds (600 unless set, `0` for none) of lint, summed
 # over every `ctest` the blocks call (the suites between them count for
@@ -1208,6 +1219,34 @@ lint_every_match() {
 	done
 }
 
+# The lines of the `lint-no-includers` block (#1293) in `$1`, one per line,
+# but the blank ones and those grep cannot read as an extended regex: each of
+# those is said on stderr, once a push, and matches nothing, so its headers
+# keep the includer fallback.
+lint_no_includers_lines() {
+	printf '%s\n' "$1" | while IFS= read -r pattern; do
+		[ -n "$pattern" ] || continue
+		regex_read=0
+		printf 'x\n' | grep -E -- "$pattern" >/dev/null 2>&1 || regex_read=$?
+		if [ "$regex_read" -le 1 ]; then
+			printf '%s\n' "$pattern"
+		else
+			err "=== Local CI: the lint-no-includers line $pattern is not an extended regex grep can read; it matches nothing ==="
+		fi
+	done
+}
+
+# The changed paths (CI_CHANGED) a line of the `lint-no-includers` block
+# matches (#1293), one per line, for the lint runner: a changed header among
+# them that no unit reports on is left to the full lint, not tidied through
+# its includers.
+lint_no_includers_paths() {
+	printf '%s\n' "${CI_LINT_NO_INCLUDERS:-}" | while IFS= read -r pattern; do
+		[ -n "$pattern" ] || continue
+		printf '%s\n' "$CI_CHANGED" | grep -v '^$' | grep -E -- "$pattern" 2>/dev/null || :
+	done
+}
+
 # Why a push of documentation alone runs the local CI (#227): the first changed
 # path (CI_CHANGED) that a line of the `ci-code` block in CLAUDE.md `$1`
 # matches, or the first line grep cannot read, which gates rather than skips.
@@ -1327,7 +1366,9 @@ lint_selection() {
 #   `#include "<header>"` with the first such includer's flags, filtered
 #   to that header; its includers are left to the full lint (ctest's). A
 #   changed header no includer reports on has its includers tidied for
-#   their own diagnostics. A stub is a screen: one that fails (a header
+#   their own diagnostics, unless a line of the `lint-no-includers` block
+#   matches it: then nothing is, and it is left to the full lint (#1293).
+#   A stub is a screen: one that fails (a header
 #   that does not compile on its own, or a finding no includer reports,
 #   such as a macro's name a use in the unit exempts) hands its header to
 #   its includers, filtered to that header however they spell its path, and
@@ -2337,6 +2378,10 @@ def main() -> int:
     # Decoded as an environment variable is. One it cannot read is a fault: ctest lints.
     with open(E["CI_TIDY_CHANGED"], "rb") as raw:
         changed = [c for c in os.fsdecode(raw.read()).split("\n") if c]
+    # The changed paths a line of the `lint-no-includers` block matches (#1293):
+    # such a header no unit reports on is left to the full lint, its includers untidied.
+    with open(E["CI_TIDY_NO_INCLUDERS"], "rb") as raw:
+        no_includers = {c for c in os.fsdecode(raw.read()).split("\n") if c}
     direct = [u for u in units if not u.why_not]
     # Printed for the hook to select from as before.
     for u in units:
@@ -2471,7 +2516,15 @@ def main() -> int:
 
         first = next((u for u in reach if scope_of(u).covers(header) and not system(u)), None)
         if first is None:
-            if not full:
+            if not full and rel(header) in no_includers:
+                # The project lints it elsewhere (its own build tree, say),
+                # and its includers get nothing from it (#1293).
+                say(
+                    f"lint: no unit that includes {rel(header)} reports on it, and it matches"
+                    f" the lint-no-includers block; it is left to the full lint, not tidied"
+                    f" through its {len(reach)} includer(s)"
+                )
+            elif not full:
                 say(
                     f"lint: no unit that includes {rel(header)} reports on it; "
                     f"the {len(reach)} unit(s) that include it are tidied for their own diagnostics"
@@ -2665,6 +2718,11 @@ tidy_itself() {
 		err "=== Local CI: lint through ctest, uncached: $changed_paths cannot be written ==="
 		return 2
 	fi
+	no_includers="${CI_TIMINGS%/*}/tidy-no-includers"
+	if ! lint_no_includers_paths >"$no_includers"; then
+		err "=== Local CI: lint through ctest, uncached: $no_includers cannot be written ==="
+		return 2
+	fi
 	if ! eval "command ctest $2 --show-only=json-v1 -R '^$TIDY_TESTS'" >"$listing" 2>/dev/null; then
 		err "=== Local CI: lint through ctest, uncached: ctest cannot list its tests as JSON ==="
 		return 2
@@ -2687,6 +2745,7 @@ tidy_itself() {
 		CI_TIDY_QUEUE_FULL=$ci_full_lint \
 		CI_TIDY_CLOCK="${CI_TIMINGS%/*}/lint-clock" CI_TIDY_CTEST_ARGS=$2 CI_TIDY_SKIPPED=$(tidy_skipped) \
 		CI_SRC=$CI_SRC CI_LOGICAL_SRC=$CI_LOGICAL_SRC CI_TIDY_CHANGED=$changed_paths \
+		CI_TIDY_NO_INCLUDERS=$no_includers \
 		"$python" -I -c "$runner"
 }
 
@@ -3614,6 +3673,8 @@ local_ci() {
 	lint_block=$(printf '%s\n' "$claude" | extract_block lint)
 	# A trailing blank or CR would make a line silently match nothing.
 	CI_LINT_EVERY=$(printf '%s\n' "$claude" | extract_block lint-every | sed 's/[[:space:]]*$//')
+	CI_LINT_NO_INCLUDERS=$(lint_no_includers_lines "$(printf '%s\n' "$claude" |
+		extract_block lint-no-includers | sed 's/[[:space:]]*$//')")
 	# The precheck has run before this, on its own ("A precheck").
 	[ -n "$ci_steps" ] || ci_steps="clean build${lint_block:+ lint} test"
 	for step in $ci_steps; do
