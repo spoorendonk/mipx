@@ -1,15 +1,69 @@
+#include "mipx/basis_store.h"
+#include "mipx/dual_simplex.h"
 #include "mipx/heuristic_runtime.h"
 #include "mipx/io.h"
 #include "mipx/mip_solver.h"
 
+#include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
+#include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace nb = nanobind;
 using namespace nb::literals;
+
+namespace {
+
+/// The dual simplex as Python's DualSimplexSolver. It keeps the loaded
+/// model's dimensions so that set_basis can raise on a basis setBasis would
+/// ignore without a word (the wrong length, or not one Basic per row).
+class PyDualSimplex {
+public:
+    void load(const mipx::LpProblem& problem) {
+        solver_.load(problem);  // copies the model; nothing refers to `problem` after
+        num_cols_ = problem.num_cols;
+        num_rows_ = problem.num_rows;
+    }
+
+    void setBasis(const std::vector<mipx::BasisStatus>& basis) {
+        const auto want = static_cast<std::size_t>(num_cols_) + static_cast<std::size_t>(num_rows_);
+        if (basis.size() != want) {
+            throw std::invalid_argument("set_basis: got " + std::to_string(basis.size()) +
+                                        " statuses, want " + std::to_string(want) +
+                                        " (one per column, then one per row)");
+        }
+        const auto basics = std::count(basis.begin(), basis.end(), mipx::BasisStatus::Basic);
+        if (basics != num_rows_) {
+            throw std::invalid_argument("set_basis: got " + std::to_string(basics) +
+                                        " Basic statuses, want one per row (" +
+                                        std::to_string(num_rows_) + ")");
+        }
+        solver_.setBasis(basis);
+    }
+
+    PyDualSimplex() { solver_.setVerbose(false); }
+
+    void setTimeLimit(double seconds) {
+        mipx::DualSimplexOptions options = solver_.getOptions();
+        options.max_solve_seconds = seconds;
+        solver_.setOptions(options);
+    }
+
+    mipx::DualSimplexSolver& solver() { return solver_; }
+    [[nodiscard]] const mipx::DualSimplexSolver& solver() const { return solver_; }
+
+private:
+    mipx::DualSimplexSolver solver_;
+    mipx::Index num_cols_ = 0;
+    mipx::Index num_rows_ = 0;
+};
+
+}  // namespace
 
 NB_MODULE(_core, m) {
     using mipx::HeuristicRuntimeMode;
@@ -81,6 +135,132 @@ NB_MODULE(_core, m) {
         .def_rw("row_names", &LpProblem::row_names)
         .def_rw("obj_offset", &LpProblem::obj_offset)
         .def("has_integers", &LpProblem::hasIntegers);
+
+    // LP solves and warm starts (#639, #649). Nothing here changes a default:
+    // the basis store solves only what is passed to its own solve().
+    using mipx::BasisStatus;
+    using mipx::BasisStore;
+    using mipx::BasisStoreOptions;
+    using mipx::BasisStoreResult;
+    using mipx::LpResult;
+
+    nb::enum_<BasisStatus>(m, "BasisStatus")
+        .value("Basic", BasisStatus::Basic)
+        .value("AtLower", BasisStatus::AtLower)
+        .value("AtUpper", BasisStatus::AtUpper)
+        .value("Fixed", BasisStatus::Fixed)
+        .value("Free", BasisStatus::Free);
+
+    nb::class_<LpResult>(m, "LpResult")
+        .def_ro("status", &LpResult::status)
+        .def_ro("objective", &LpResult::objective)
+        .def_ro("iterations", &LpResult::iterations)
+        .def_ro("work_units", &LpResult::work_units);
+
+    // Every getter returns a copy (a list), so no Python object refers into
+    // the solver.
+    nb::class_<PyDualSimplex>(m, "DualSimplexSolver",
+                              "The dual simplex LP solver. Integer columns are taken as "
+                              "continuous. Quiet unless set_verbose(True).")
+        .def(nb::init<>())
+        .def("load", &PyDualSimplex::load, "problem"_a,
+             "Load a copy of `problem`, dropping any basis.")
+        .def(
+            "solve", [](PyDualSimplex& self) { return self.solver().solve(); },
+            "Solve from the current basis, or cold from a crash basis when there is none.")
+        .def("get_status", [](const PyDualSimplex& self) { return self.solver().getStatus(); })
+        .def("get_objective",
+             [](const PyDualSimplex& self) { return self.solver().getObjective(); })
+        .def("get_primal_values",
+             [](const PyDualSimplex& self) { return self.solver().getPrimalValues(); })
+        .def("get_dual_values",
+             [](const PyDualSimplex& self) { return self.solver().getDualValues(); })
+        .def("get_reduced_costs",
+             [](const PyDualSimplex& self) { return self.solver().getReducedCosts(); })
+        .def(
+            "get_basis", [](const PyDualSimplex& self) { return self.solver().getBasis(); },
+            "One BasisStatus per column, then one per row; empty before the first solve "
+            "or set_basis after a load.")
+        .def("set_basis", &PyDualSimplex::setBasis, "basis"_a,
+             "Start the next solve from `basis`: one BasisStatus per column, then one per "
+             "row, with exactly one Basic per row. Raises ValueError otherwise.")
+        .def(
+            "clear_basis", [](PyDualSimplex& self) { self.solver().clearBasis(); },
+            "Forget the basis, so the next solve starts cold.")
+        .def(
+            "set_iteration_limit",
+            [](PyDualSimplex& self, mipx::Int limit) { self.solver().setIterationLimit(limit); },
+            "limit"_a)
+        .def("get_iteration_limit",
+             [](const PyDualSimplex& self) { return self.solver().getIterationLimit(); })
+        .def("set_time_limit", &PyDualSimplex::setTimeLimit, "seconds"_a,
+             "Wall-clock limit per solve; negative for none (the default).")
+        .def(
+            "set_verbose",
+            [](PyDualSimplex& self, bool verbose) { self.solver().setVerbose(verbose); },
+            "verbose"_a);
+
+    nb::enum_<BasisStoreOptions::Pick>(m, "BasisStorePick")
+        .value("Latest", BasisStoreOptions::Pick::Latest)
+        .value("Nearest", BasisStoreOptions::Pick::Nearest);
+
+    nb::class_<BasisStoreOptions>(m, "BasisStoreOptions")
+        .def(nb::init<>())
+        .def_rw("capacity", &BasisStoreOptions::capacity,
+                "K: optimal bases kept per structure, the oldest evicted first.")
+        .def_rw("pick", &BasisStoreOptions::pick,
+                "Which stored basis starts the next member: Latest or Nearest.")
+        .def_rw("guard_share", &BasisStoreOptions::guard_share,
+                "A warm solve is capped at max(guard_floor, ceil(guard_share * E)) "
+                "iterations, E the family's mean cold iterations; at the cap it is solved "
+                "cold. Must be 0 or more.")
+        .def_rw("guard_floor", &BasisStoreOptions::guard_floor);
+
+    // `result` is a view into the BasisStoreResult (def_ro's reference_internal),
+    // which it keeps alive; the vectors are copied into lists.
+    nb::class_<BasisStoreResult>(m, "BasisStoreResult")
+        .def_ro("result", &BasisStoreResult::result)
+        .def_ro("primals", &BasisStoreResult::primals)
+        .def_ro("violation", &BasisStoreResult::violation)
+        .def_ro("key_matched", &BasisStoreResult::key_matched)
+        .def_ro("warm_started", &BasisStoreResult::warm_started)
+        .def_ro("guard_fired", &BasisStoreResult::guard_fired)
+        .def_ro("presolved", &BasisStoreResult::presolved)
+        .def_ro("resolved_without_presolve", &BasisStoreResult::resolved_without_presolve)
+        .def_ro("picked_age", &BasisStoreResult::picked_age)
+        .def_ro("pick_distance", &BasisStoreResult::pick_distance)
+        .def_ro("warm_iterations", &BasisStoreResult::warm_iterations)
+        .def_ro("cap", &BasisStoreResult::cap)
+        .def_ro("start_basics_kept", &BasisStoreResult::start_basics_kept)
+        .def_ro("start_basics_dropped", &BasisStoreResult::start_basics_dropped);
+
+    nb::class_<BasisStore>(m, "BasisStore",
+                           "An opt-in store of optimal bases for repeated solves of LPs of one "
+                           "structure: same dimensions, sparsity pattern, and bound and side "
+                           "types, with costs, sides and finite bounds that move.")
+        .def(nb::init<BasisStoreOptions>(), "options"_a = BasisStoreOptions{},
+             "Raises ValueError when options.guard_share is negative.")
+        .def(
+            "solve",
+            [](BasisStore& self, const LpProblem& problem, mipx::Int iteration_limit,
+               double time_limit) {
+                mipx::DualSimplexOptions options;
+                options.max_solve_seconds = time_limit;
+                return self.solve(problem, options, iteration_limit);
+            },
+            "problem"_a, "iteration_limit"_a = std::numeric_limits<mipx::Int>::max(),
+            "time_limit"_a = -1.0,
+            "Solve the LP relaxation of `problem` with the dual simplex, warm from a stored "
+            "basis of its structure if there is one, and store its optimal basis. "
+            "iteration_limit holds per solve, time_limit (negative for none) for the call. "
+            "Raises ValueError on semi-continuous columns, SOS or indicators.")
+        .def_static("structure_key", &BasisStore::structureKey, "problem"_a)
+        .def("size", &BasisStore::size, "key"_a, "Bases stored under `key`.")
+        .def("num_keys", &BasisStore::numKeys)
+        .def("clear", &BasisStore::clear)
+        .def(
+            "options", [](const BasisStore& self) { return self.options(); },
+            "A copy of the store's options; changing it changes nothing in the store.");
 
     nb::enum_<mipx::ModelFormat>(m, "ModelFormat")
         .value("Auto", mipx::ModelFormat::Auto)

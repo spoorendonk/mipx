@@ -1,8 +1,15 @@
 from importlib.metadata import PackageNotFoundError, version
 
 from ._core import (
+    BasisStatus,
+    BasisStore,
+    BasisStoreOptions,
+    BasisStorePick,
+    BasisStoreResult,
+    DualSimplexSolver,
     HeuristicRuntimeMode,
     LpProblem,
+    LpResult,
     MipPreRootStats,
     MipResult,
     MipSolver,
@@ -29,8 +36,15 @@ except PackageNotFoundError:
 
 __all__ = [
     "__version__",
+    "BasisStatus",
+    "BasisStore",
+    "BasisStoreOptions",
+    "BasisStorePick",
+    "BasisStoreResult",
+    "DualSimplexSolver",
     "HeuristicRuntimeMode",
     "LpProblem",
+    "LpResult",
     "MipPreRootStats",
     "MipResult",
     "MipSolver",
