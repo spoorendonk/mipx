@@ -5,6 +5,7 @@
 
 #include "mipx/amd_ordering.h"
 #include "mipx/sparse_cholesky.h"
+#include "nd_ordering.h"
 #include "newton_solver.h"
 
 #include <algorithm>
@@ -18,11 +19,9 @@
 #include <new>
 #include <numeric>
 #include <optional>
-#include <queue>
 #include <set>
 #include <string>
 #include <unistd.h>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -30,252 +29,12 @@ namespace mipx {
 
 namespace {
 
-// ============================================================================
-// Nested Dissection ordering
-// ============================================================================
-// A recursive bisection approach: partition the graph into two halves with a
-// small separator; recursively order each half, then number the separator last.
-// This gives O(n log n) fill for 2D meshes and good fill for general graphs.
-//
-// We use a simple multilevel-ish BFS-based bisection (Kernighan-Lin style
-// refinement omitted for simplicity; the quality is sufficient for the
-// problems encountered in barrier).
-
-namespace nd_detail {
-
-// BFS from seed to partition vertices into two halves.
-void bfsBisect(const std::vector<std::vector<Index>>& adj, const std::vector<Index>& nodes,
-               std::vector<Index>& part0, std::vector<Index>& part1,
-               std::vector<Index>& separator) {
-    if (nodes.empty()) {
-        return;
-    }
-
-    // Map global IDs → local IDs for BFS.
-    std::unordered_map<Index, Index> global_to_local;
-    global_to_local.reserve(nodes.size());
-    for (size_t i = 0; i < nodes.size(); ++i) {
-        global_to_local[nodes[i]] = static_cast<Index>(i);
-    }
-    Index nv = static_cast<Index>(nodes.size());
-
-    // Build local adjacency.
-    std::vector<std::vector<Index>> local_adj(static_cast<size_t>(nv));
-    for (Index li = 0; li < nv; ++li) {
-        Index gi = nodes[li];
-        for (Index gj : adj[gi]) {
-            auto it = global_to_local.find(gj);
-            if (it != global_to_local.end()) {
-                local_adj[li].push_back(it->second);
-            }
-        }
-    }
-
-    // BFS from a pseudo-peripheral node.
-    auto bfs_farthest = [&](Index start) -> Index {
-        std::vector<Index> dist(static_cast<size_t>(nv), -1);
-        std::queue<Index> q;
-        dist[start] = 0;
-        q.push(start);
-        Index farthest = start;
-        while (!q.empty()) {
-            Index u = q.front();
-            q.pop();
-            for (Index v : local_adj[u]) {
-                if (dist[v] < 0) {
-                    dist[v] = dist[u] + 1;
-                    q.push(v);
-                    farthest = v;
-                }
-            }
-        }
-        return farthest;
-    };
-
-    // Find pseudo-peripheral pair.
-    Index start = bfs_farthest(0);
-    start = bfs_farthest(start);
-
-    // BFS from start to get level sets.
-    std::vector<Index> dist(static_cast<size_t>(nv), -1);
-    std::queue<Index> q;
-    dist[start] = 0;
-    q.push(start);
-    Index max_dist = 0;
-    while (!q.empty()) {
-        Index u = q.front();
-        q.pop();
-        for (Index v : local_adj[u]) {
-            if (dist[v] < 0) {
-                dist[v] = dist[u] + 1;
-                if (dist[v] > max_dist) {
-                    max_dist = dist[v];
-                }
-                q.push(v);
-            }
-        }
-    }
-
-    // Bisect at the median level. Separator = vertices at the median level.
-    Index median = max_dist / 2;
-    for (Index li = 0; li < nv; ++li) {
-        Index gi = nodes[li];
-        if (dist[li] < 0) {
-            // Disconnected component — put in part0.
-            part0.push_back(gi);
-        } else if (dist[li] < median) {
-            part0.push_back(gi);
-        } else if (dist[li] == median) {
-            separator.push_back(gi);
-        } else {
-            part1.push_back(gi);
-        }
-    }
-
-    // If bisection is very unbalanced, fall back to a simple split.
-    if (part0.empty() || part1.empty()) {
-        part0.clear();
-        part1.clear();
-        separator.clear();
-        Index half = nv / 2;
-        for (Index li = 0; li < nv; ++li) {
-            if (li < half) {
-                part0.push_back(nodes[li]);
-            } else {
-                part1.push_back(nodes[li]);
-            }
-        }
-    }
-}
-
-// Recursive nested dissection. False when the deadline passed (checked once
-// per subgraph, before its bisection).
-bool ndRecurse(const std::vector<std::vector<Index>>& adj, const std::vector<Index>& nodes,
-               std::vector<Index>& perm, Index& next_slot, const Deadline& deadline) {
-    if (deadline.passed()) {
-        return false;
-    }
-    if (nodes.size() <= 64) {
-        // Base case: for small subgraphs, use local AMD ordering via
-        // a simple minimum-degree selection.
-        // Build local adjacency as CSC for AMD.
-        Index nv = static_cast<Index>(nodes.size());
-        std::unordered_map<Index, Index> global_to_local;
-        global_to_local.reserve(nodes.size());
-        for (Index li = 0; li < nv; ++li) {
-            global_to_local[nodes[li]] = li;
-        }
-        std::vector<Index> local_cptr(static_cast<size_t>(nv + 1), 0);
-        std::vector<Index> local_ridx;
-        for (Index li = 0; li < nv; ++li) {
-            Index gi = nodes[li];
-            for (Index gj : adj[gi]) {
-                auto it = global_to_local.find(gj);
-                if (it != global_to_local.end() && it->second != li) {
-                    local_ridx.push_back(it->second);
-                }
-            }
-            local_cptr[li + 1] = static_cast<Index>(local_ridx.size());
-        }
-        std::vector<Index> local_perm, local_iperm;
-        amdOrder(nv, local_cptr, local_ridx, local_perm, local_iperm);
-        for (Index k = 0; k < nv; ++k) {
-            perm[next_slot++] = nodes[local_perm[k]];
-        }
-        return true;
-    }
-
-    std::vector<Index> part0, part1, separator;
-    bfsBisect(adj, nodes, part0, part1, separator);
-
-    // Recurse on each partition.
-    if (!ndRecurse(adj, part0, perm, next_slot, deadline) ||
-        !ndRecurse(adj, part1, perm, next_slot, deadline)) {
-        return false;
-    }
-
-    // Separator is numbered last.
-    for (Index v : separator) {
-        perm[next_slot++] = v;
-    }
-    return true;
-}
-
-}  // namespace nd_detail
-
-// False, with perm and iperm not an ordering, when the deadline passed.
-bool computeNd(Index n, std::span<const Index> col_starts, std::span<const Index> row_indices,
-               std::vector<Index>& perm, std::vector<Index>& iperm, const Deadline& deadline = {}) {
-    perm.resize(static_cast<size_t>(n));
-    iperm.resize(static_cast<size_t>(n));
-    if (n == 0) {
-        return true;
-    }
-
-    // Build symmetric adjacency lists (no self-loops).
-    std::vector<std::vector<Index>> adj(static_cast<size_t>(n));
-    for (Index j = 0; j < n; ++j) {
-        for (Index p = col_starts[j]; p < col_starts[j + 1]; ++p) {
-            Index i = row_indices[p];
-            if (i != j) {
-                adj[j].push_back(i);
-                adj[i].push_back(j);
-            }
-        }
-    }
-    // Deduplicate.
-    for (Index j = 0; j < n; ++j) {
-        auto& a = adj[j];
-        std::sort(a.begin(), a.end());
-        a.erase(std::unique(a.begin(), a.end()), a.end());
-    }
-
-    // Identify connected components via BFS.
-    std::vector<bool> visited(static_cast<size_t>(n), false);
-    std::vector<std::vector<Index>> components;
-    for (Index i = 0; i < n; ++i) {
-        if (visited[i]) {
-            continue;
-        }
-        components.emplace_back();
-        auto& comp = components.back();
-        std::queue<Index> q;
-        q.push(i);
-        visited[i] = true;
-        while (!q.empty()) {
-            Index u = q.front();
-            q.pop();
-            comp.push_back(u);
-            for (Index v : adj[u]) {
-                if (!visited[v]) {
-                    visited[v] = true;
-                    q.push(v);
-                }
-            }
-        }
-    }
-
-    // Apply nested dissection to each connected component.
-    Index next_slot = 0;
-    for (auto& comp : components) {
-        if (!nd_detail::ndRecurse(adj, comp, perm, next_slot, deadline)) {
-            return false;
-        }
-    }
-
-    for (Index k = 0; k < n; ++k) {
-        iperm[perm[k]] = k;
-    }
-    return true;
-}
-
 // Auto-select ordering based on problem size.
-BarrierOrdering autoSelectOrdering(Index n, Index nnz) {
-    // For large problems, nested dissection tends to produce less fill.
-    // Threshold: n > 5000 and relatively sparse (nnz/n < 20).
-    if (n > 5000 && (nnz < 20 * n)) {
-        return BarrierOrdering::Nd;
-    }
+BarrierOrdering autoSelectOrdering() {
+    // AMD's fill is no larger than the BFS level-set ND's on Netlib but for
+    // two NE instances (<0.5%), often 2-10x smaller, and 598k against 1.45e9
+    // on fast0507's augmented system (#632). One function keeps the callers
+    // in step for when a better ND is weighed again.
     return BarrierOrdering::Amd;
 }
 
@@ -352,12 +111,11 @@ static void symbolicAnalyze(Index n, const std::vector<Index>& col_starts,
     // Select ordering.
     BarrierOrdering effective = ordering;
     if (effective != BarrierOrdering::Amd && effective != BarrierOrdering::Nd) {
-        Index nnz = static_cast<Index>(row_indices.size());
-        effective = autoSelectOrdering(n, nnz);
+        effective = autoSelectOrdering();
     }
 
     if (effective == BarrierOrdering::Nd) {
-        computeNd(n, col_starts, row_indices, sym.perm, sym.iperm);
+        detail::ndOrder(n, col_starts, row_indices, sym.perm, sym.iperm);
     } else {
         amdOrder(n, col_starts, row_indices, sym.perm, sym.iperm);
     }
@@ -893,6 +651,7 @@ private:
     // triangle).
     bool factorM() override {
         const Index m = m_;
+        const auto ld = static_cast<std::ptrdiff_t>(m);  // m^2 overflows an Index (#629)
         // Not zero-filled: the loop below writes every entry, column by
         // column, so the m^2 memory is first touched inside its deadline
         // checks rather than in one unbroken fill before them, seconds on a
@@ -926,16 +685,16 @@ private:
             }
 
             for (Index i = 0; i < m; ++i) {
-                ne_dense_[i + j * m] = ne_col[i];
+                ne_dense_[i + j * ld] = ne_col[i];
             }
-            ne_dense_[j + j * m] += reg_;
+            ne_dense_[j + j * ld] += reg_;
         }
 
         // Dense Cholesky LL' factorization (in-place, lower triangle).
         // L is stored in the lower triangle of ne_dense_.
         std::vector<Real> diag_orig(static_cast<size_t>(m));
         for (Index j = 0; j < m; ++j) {
-            diag_orig[j] = ne_dense_[j + j * m];
+            diag_orig[j] = ne_dense_[j + j * ld];
         }
         for (Index j = 0; j < m; ++j) {
             // Once per column: the factor is O(m^3), minutes at large m
@@ -946,29 +705,29 @@ private:
             // Diagonal: L[j,j] = sqrt(M[j,j] - sum_{k<j} L[j,k]^2)
             Real sum = 0.0;
             for (Index k = 0; k < j; ++k) {
-                Real ljk = ne_dense_[j + k * m];
+                Real ljk = ne_dense_[j + k * ld];
                 sum += ljk * ljk;
             }
-            Real diag = ne_dense_[j + j * m] - sum;
+            Real diag = ne_dense_[j + j * ld] - sum;
 
             if (diag - reg_ <= kDependentPivotTol * (diag_orig[j] - reg_) || diag < 1e-30) {
                 diag = kInfinitePivot;
             }
 
-            ne_dense_[j + j * m] = std::sqrt(diag);
-            if (!std::isfinite(ne_dense_[j + j * m]) || ne_dense_[j + j * m] < 1e-30) {
+            ne_dense_[j + j * ld] = std::sqrt(diag);
+            if (!std::isfinite(ne_dense_[j + j * ld]) || ne_dense_[j + j * ld] < 1e-30) {
                 return false;
             }
 
-            Real inv_diag = 1.0 / ne_dense_[j + j * m];
+            Real inv_diag = 1.0 / ne_dense_[j + j * ld];
 
             // Off-diagonal: L[i,j] = (M[i,j] - sum_{k<j} L[i,k]*L[j,k]) / L[j,j]
             for (Index i = j + 1; i < m; ++i) {
                 Real s = 0.0;
                 for (Index k = 0; k < j; ++k) {
-                    s += ne_dense_[i + k * m] * ne_dense_[j + k * m];
+                    s += ne_dense_[i + k * ld] * ne_dense_[j + k * ld];
                 }
-                ne_dense_[i + j * m] = (ne_dense_[i + j * m] - s) * inv_diag;
+                ne_dense_[i + j * ld] = (ne_dense_[i + j * ld] - s) * inv_diag;
             }
         }
 
@@ -977,19 +736,20 @@ private:
 
     void solveM(std::span<Real> b) const override {
         const Index m = m_;
+        const auto ld = static_cast<std::ptrdiff_t>(m);
         // L * x = b
         for (Index j = 0; j < m; ++j) {
-            b[j] /= ne_dense_[j + j * m];
+            b[j] /= ne_dense_[j + j * ld];
             for (Index i = j + 1; i < m; ++i) {
-                b[i] -= ne_dense_[i + j * m] * b[j];
+                b[i] -= ne_dense_[i + j * ld] * b[j];
             }
         }
         // L' * x = b
         for (Index j = m - 1; j >= 0; --j) {
             for (Index i = j + 1; i < m; ++i) {
-                b[j] -= ne_dense_[i + j * m] * b[i];
+                b[j] -= ne_dense_[i + j * ld] * b[i];
             }
-            b[j] /= ne_dense_[j + j * m];
+            b[j] /= ne_dense_[j + j * ld];
         }
     }
 
@@ -1039,7 +799,7 @@ bool analyzeNeOrdering(Index m, std::span<const Index> starts, std::span<const I
     std::vector<Index> perm;
     std::vector<Index> iperm;
     const bool ordered = ordering == BarrierOrdering::Nd
-                             ? computeNd(m, starts, indices, perm, iperm, deadline)
+                             ? detail::ndOrder(m, starts, indices, perm, iperm, deadline)
                              : amdOrder(m, starts, indices, perm, iperm, {}, nullptr, deadline);
     ordering_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     return ordered && factor.analyzeSymbolic(m, starts, indices, perm, cap, deadline);
@@ -1053,7 +813,7 @@ bool screenNeOrderings(Index m, std::span<const Index> starts, std::span<const I
     // held while comparing the candidates. Both trials share the deadline.
     // The cap covers M and one resident factor. During setup we keep the
     // first fitting layout while analyzing the other ordering.
-    ordering = autoSelectOrdering(m, starts[m]);
+    ordering = autoSelectOrdering();
     const BarrierOrdering alternate =
         ordering == BarrierOrdering::Amd ? BarrierOrdering::Nd : BarrierOrdering::Amd;
     const auto t0 = std::chrono::steady_clock::now();
@@ -1187,7 +947,7 @@ private:
 
         BarrierOrdering ordering = opts.ordering;
         if (ordering == BarrierOrdering::Auto || ordering == BarrierOrdering::CuDSS) {
-            ordering = autoSelectOrdering(m, ne_ptr_[m]);
+            ordering = autoSelectOrdering();
         }
         SparseCholesky::setBlasThreads(opts.threads);
 
@@ -1832,7 +1592,7 @@ double estimateSparseNewtonWork(const SparseMatrix& matrix, const BarrierOptions
             const auto factor_cap = cap == 0 ? 0 : cap - matrix_bytes;
             BarrierOrdering ordering = options.ordering;
             if (ordering == BarrierOrdering::Auto || ordering == BarrierOrdering::CuDSS) {
-                ordering = autoSelectOrdering(m, starts[m]);
+                ordering = autoSelectOrdering();
             }
             SparseCholesky factor;
             double order_seconds = 0.0;
@@ -1896,12 +1656,12 @@ double augmentedFactorFlops(const SparseMatrix& matrix, const BarrierOptions& op
     // The ordering CpuAugmentedSolver's symbolicAnalyze() takes.
     BarrierOrdering ordering = options.ordering;
     if (ordering != BarrierOrdering::Amd && ordering != BarrierOrdering::Nd) {
-        ordering = autoSelectOrdering(dim, starts[dim]);
+        ordering = autoSelectOrdering();
     }
     std::vector<Index> perm;
     std::vector<Index> iperm;
     const bool ordered = ordering == BarrierOrdering::Nd
-                             ? computeNd(dim, starts, indices, perm, iperm, deadline)
+                             ? detail::ndOrder(dim, starts, indices, perm, iperm, deadline)
                              : amdOrder(dim, starts, indices, perm, iperm, {}, nullptr, deadline);
     if (!ordered) {
         return kInf;

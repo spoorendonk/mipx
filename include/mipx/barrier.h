@@ -30,7 +30,7 @@ enum class BarrierAlgorithm {
 };
 
 enum class BarrierOrdering {
-    Auto,      // Pick based on problem size/structure.
+    Auto,      // AMD on the CPU (#632); cuDSS orders on the GPU.
     Amd,       // Approximate minimum degree.
     Nd,        // Nested dissection.
     CuDSS,     // cuDSS internal ordering (GPU only).
