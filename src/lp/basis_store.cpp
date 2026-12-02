@@ -281,21 +281,33 @@ struct Run {
     std::vector<Index> row_map;
 };
 
-/// The warm solve, capped at out.cap. A capped solve that ends without a
-/// verdict (on IterLimit, or on Error, which a repair retry run out of the
-/// cap gives, #539) drops the start and solves cold within `limit`. Returns
-/// the cold solve's iterations if one ran.
-std::optional<Int> guardedSolve(DualSimplexSolver& solver, Int limit, LpResult& res,
-                                BasisStoreResult& out) {
+/// A cold solve's iterations and work count, for the guard's expectation.
+struct ColdCost {
+    Int iterations = 0;
+    std::uint64_t work = 0;
+};
+
+/// The warm solve, capped at out.cap iterations and out.work_cap work. A
+/// capped solve that ends without a verdict (on IterLimit, or on Error,
+/// which a repair retry run out of the cap gives, #539) drops the start and
+/// solves cold within `limit`. Returns the cold solve's cost if one ran.
+std::optional<ColdCost> guardedSolve(DualSimplexSolver& solver, Int limit, LpResult& res,
+                                     BasisStoreResult& out) {
     solver.setIterationLimit(out.cap);
+    solver.setWorkLimit(out.work_cap);
     res = solver.solve();
+    solver.setWorkLimit(0);
     out.warm_iterations = res.iterations;
+    out.warm_work = solver.solveWork();
+    out.work += out.warm_work;
     const bool verdict = res.status == Status::Optimal || res.status == Status::Infeasible ||
                          res.status == Status::Unbounded || res.status == Status::TimeLimit;
-    if (verdict || out.cap >= limit) {
+    const bool work_hit = out.work_cap > 0 && out.warm_work >= out.work_cap;
+    if (verdict || (out.cap >= limit && !work_hit)) {
         return std::nullopt;
     }
     out.guard_fired = true;
+    out.work_cap_fired = work_hit && out.warm_iterations < out.cap;
     solver.clearBasis();
     solver.setIterationLimit(limit);
     const LpResult cold = solver.solve();
@@ -303,17 +315,18 @@ std::optional<Int> guardedSolve(DualSimplexSolver& solver, Int limit, LpResult& 
     res.objective = cold.objective;
     res.iterations += cold.iterations;
     res.work_units += cold.work_units;
-    return cold.iterations;
+    out.work += solver.solveWork();
+    return ColdCost{cold.iterations, solver.solveWork()};
 }
 
 /// After an Optimal on `work`: the point on `model`, postsolved when `work`
 /// is presolved, and checked there as the CLI checks it. Only a miss presolve
 /// added, past the reduced point's own by more than 1e-6, sends `model` to
 /// be solved again without presolve; `run` then holds that solve. Returns
-/// the iterations of that solve if one ran.
-std::optional<Int> liftAndCheck(const LpProblem& model, const LpProblem& work,
-                                const Presolver& presolver, const DualSimplexOptions& options,
-                                Int limit, Run& run, LpResult& res, BasisStoreResult& out) {
+/// the cost of that solve if one ran.
+std::optional<ColdCost> liftAndCheck(const LpProblem& model, const LpProblem& work,
+                                     const Presolver& presolver, const DualSimplexOptions& options,
+                                     Int limit, Run& run, LpResult& res, BasisStoreResult& out) {
     std::vector<Real> x = run.solver->getPrimalValues();
     if (!out.presolved) {
         out.primals = std::move(x);
@@ -337,10 +350,11 @@ std::optional<Int> liftAndCheck(const LpProblem& model, const LpProblem& work,
     res.objective = again.objective;
     res.iterations += again.iterations;
     res.work_units += again.work_units;
+    out.work += run.solver->solveWork();
     if (again.status == Status::Optimal) {
         out.primals = run.solver->getPrimalValues();
     }
-    return again.iterations;
+    return ColdCost{again.iterations, run.solver->solveWork()};
 }
 
 }  // namespace
@@ -355,6 +369,24 @@ Int BasisStore::guardCap(const Family& family, Int iteration_limit) const {
     }
     return std::min(iteration_limit,
                     std::max<Int>(options_.guard_floor, static_cast<Int>(share_cap)));
+}
+
+std::uint64_t BasisStore::guardWorkCap(const Family& family) const {
+    if (family.cold_iterations <= 0 || family.cold_work == 0) {
+        return 0;
+    }
+    const auto solves = static_cast<double>(family.cold_solves);
+    const double mean_work = static_cast<double>(family.cold_work) / solves;
+    const double mean_iterations = static_cast<double>(family.cold_iterations) / solves;
+    const double cap =
+        std::max(static_cast<double>(options_.guard_floor) * mean_work / mean_iterations,
+                 std::ceil(options_.guard_share * mean_work));
+    // 2^64, the first double past every uint64_t: a cap past it saturates.
+    constexpr double kTwo64 = 18446744073709551616.0;
+    if (cap >= kTwo64) {
+        return std::numeric_limits<std::uint64_t>::max();
+    }
+    return std::max<std::uint64_t>(1, static_cast<std::uint64_t>(cap));
 }
 
 void BasisStore::store(std::uint64_t key, const LpProblem& lp, std::vector<Real> point,
@@ -432,27 +464,29 @@ BasisStoreResult BasisStore::solve(const LpProblem& lp, const DualSimplexOptions
     warm.warm_verdict_as_cold = out.key_matched;
     run.solver = loadedSolver(warm, work);
 
-    // The iterations of each cold solve that ran, for the guard's expectation:
-    // the guard's or a keyless member's, and one without presolve.
-    std::vector<Int> cold_iterations;
+    // The cost of each cold solve that ran, for the guard's expectations: the
+    // guard's or a keyless member's, and one without presolve.
+    std::vector<ColdCost> cold_costs;
     LpResult res;
     if (out.key_matched) {
         const Entry& entry = pick(*family, point, model, out);
         run.solver->setBasis(startFrom(entry, work, run.col_map, run.row_map, out));
         out.warm_started = true;
         out.cap = guardCap(*family, iteration_limit);
+        out.work_cap = guardWorkCap(*family);
         if (const auto cold = guardedSolve(*run.solver, iteration_limit, res, out)) {
-            cold_iterations.push_back(*cold);
+            cold_costs.push_back(*cold);
         }
     } else {
         run.solver->setIterationLimit(iteration_limit);
         res = run.solver->solve();
-        cold_iterations.push_back(res.iterations);
+        out.work += run.solver->solveWork();
+        cold_costs.push_back({res.iterations, run.solver->solveWork()});
     }
     if (res.status == Status::Optimal) {
         if (const auto again =
                 liftAndCheck(model, work, presolver, base, iteration_limit, run, res, out)) {
-            cold_iterations.push_back(*again);
+            cold_costs.push_back(*again);
         }
     }
     if (res.status == Status::Optimal) {
@@ -473,8 +507,9 @@ BasisStoreResult BasisStore::solve(const LpProblem& lp, const DualSimplexOptions
         family->num_cols = model.num_cols;
         family->num_rows = model.num_rows;
     }
-    for (const Int iterations : cold_iterations) {
-        family->cold_iterations += iterations;
+    for (const ColdCost& cost : cold_costs) {
+        family->cold_iterations += cost.iterations;
+        family->cold_work += cost.work;
         ++family->cold_solves;
     }
     if (options_.capacity > 0) {

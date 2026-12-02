@@ -170,6 +170,11 @@ public:
     /// factorization's work (see setWorkRefactorRatio).
     [[nodiscard]] uint64_t updateSolveWork() const { return update_solve_work_; }
     [[nodiscard]] uint64_t lastRefactorWork() const { return last_refactor_work_; }
+    /// Running total, over this object's life, of each completed
+    /// factorization's lastRefactorWork() plus the caller's overhead at that
+    /// time: the factorizations' share of a solve's work count (#651).
+    /// Never reset; take differences.
+    [[nodiscard]] uint64_t totalRefactorWork() const { return total_refactor_work_; }
     static constexpr Index kMinUpdatesForWorkRefactor = 50;
     /// Absolute drop tolerance for a product-form eta's entries. The
     /// Forrest-Tomlin update ignores it and keeps every nonzero of its spike
@@ -754,6 +759,7 @@ private:
     mutable uint64_t update_solve_work_ = 0;
     uint64_t last_refactor_work_ = 0;
     uint64_t refactor_overhead_work_ = 0;
+    uint64_t total_refactor_work_ = 0;
 
     // Reusable dense scratch buffers for hot-path solves/updates.
     // solve_work_ is all zero between solves: each solve leaves it so by

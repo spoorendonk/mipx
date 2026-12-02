@@ -1161,11 +1161,14 @@ LpResult DualSimplexSolver::solve() {
     actual_work_ = ActualWorkStats{};
     // LU ticks from before this call (edits, tableau rows) are not its work.
     actual_lu_mark_ = lu_.workUnits().ticks();
+    // The work limit's count (#651) starts here and covers every pass.
+    solve_work_mark_ = totalWork();
     struct WorkScope {
         DualSimplexSolver& s;
         ~WorkScope() {
             s.lapWork(ActualWorkStats::Other);  // what followed the last pass
             s.actual_work_open_ = false;
+            s.last_solve_work_ = s.totalWork() - s.solve_work_mark_;
         }
     } work_scope{*this};
     actual_work_open_ = options_.actual_work_counter;
@@ -1195,7 +1198,8 @@ LpResult DualSimplexSolver::solve() {
     // crash basis (#614). The re-solve leaves out all three, as any can cause it.
     if (res.status == Status::Infeasible &&
         (repair_overshot_ || box_phase1_ran_ || basis_start_stats_.crash_pivots > 0) &&
-        !dualRayMeetsContract() && res.iterations < iter_limit_ && !deadline.passed()) {
+        !dualRayMeetsContract() && res.iterations < iter_limit_ && !workLimitReached() &&
+        !deadline.passed()) {
         // Restores the limit and the options on every exit, a throw too.
         struct RetryScope {
             DualSimplexSolver& s;
@@ -1480,8 +1484,8 @@ LpResult DualSimplexSolver::solveWithColdFallback(const Deadline& deadline, bool
         return res;
     }
     // A guard: the loop reaches a verdict only with iterations left, so today
-    // only the time limit can leave the cold start no budget.
-    if (res.iterations >= iter_limit_) {
+    // only the time and work limits can leave the cold start no budget.
+    if (res.iterations >= iter_limit_ || workLimitReached()) {
         return withdrawVerdict(res, Status::IterLimit);
     }
     const Int iter_limit = iter_limit_;
@@ -1948,7 +1952,7 @@ LpResult DualSimplexSolver::cleanUpUnscaled(LpResult res, const Deadline& deadli
     // Infeasible: solve() withdraws its failing ray to Error, not to a limit,
     // whose objective strong branching would read as a bound (#318).
     const bool keep = primal_held || res.status == Status::Infeasible;
-    if (res.iterations >= iter_limit_) {
+    if (res.iterations >= iter_limit_ || workLimitReached()) {
         return keep ? res : withdrawVerdict(res, Status::IterLimit);
     }
     const Int iter_limit = iter_limit_;
@@ -3741,6 +3745,10 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
 
         if (deadline.passed()) {
             status_ = stoppedStatus(deadline);
+            break;
+        }
+        if (workLimitReached()) {
+            status_ = Status::IterLimit;
             break;
         }
 

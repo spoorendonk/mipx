@@ -2847,6 +2847,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
     last_refactor_work_ = static_cast<uint64_t>(basis_nnz_hint) +
                           static_cast<uint64_t>(eta_index_.size()) + static_cast<uint64_t>(u_nnz_) +
                           static_cast<uint64_t>(dim_) + schur_ops;
+    total_refactor_work_ += last_refactor_work_ + refactor_overhead_work_;
 
     // Build FP32 copies of L and U factors if mixed-precision is enabled.
     // Mixed precision's refinement residual is built from the product-form

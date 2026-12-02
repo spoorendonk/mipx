@@ -37,7 +37,11 @@ struct BasisStoreOptions {
     /// (eps 0.1) cold in geometric mean, against 0.27x and 0.52x at 0.2. The
     /// cap counts iterations, not their cost: on momentum1 the capped warm
     /// iterations stall at about 50x a cold one's cost and a member takes up
-    /// to 4x cold (#650; a work cap is #651).
+    /// to 4x cold (#650). So the warm solve is also capped in work
+    /// (DualSimplexSolver::setWorkLimit, #651) at
+    /// max(guard_floor * W / E, ceil(guard_share * W)), W the mean work of
+    /// the same cold solves; whichever cap it reaches first drops the start.
+    /// No work cap while those solves took no iterations or no work.
     double guard_share = 0.1;
     Int guard_floor = 50;
 };
@@ -63,6 +67,13 @@ struct BasisStoreResult {
     Real pick_distance = 0.0;
     Int warm_iterations = 0;  // spent in the warm solve, the guard's share
     Int cap = 0;              // the guard's cap on that solve
+    /// The work count (DualSimplexSolver::solveWork()) of every solve added
+    /// up, of the warm solve, and the guard's work cap on it (0: none).
+    std::uint64_t work = 0;
+    std::uint64_t warm_work = 0;
+    std::uint64_t work_cap = 0;
+    /// The guard fired on the work cap, with iterations left under `cap`.
+    bool work_cap_fired = false;
     /// Basics the completion took from the mapped start, and gave back.
     Index start_basics_kept = 0;
     Index start_basics_dropped = 0;
@@ -124,6 +135,7 @@ private:
         std::deque<Entry> entries;  // oldest first
         std::int64_t cold_iterations = 0;
         std::int64_t cold_solves = 0;
+        std::uint64_t cold_work = 0;  // their work counts added up
     };
 
     /// The family's basis to start from, by options_.pick; sets the result's
@@ -137,6 +149,8 @@ private:
                                               BasisStoreResult& out);
     /// The guard's cap on a warm solve of `family`.
     [[nodiscard]] Int guardCap(const Family& family, Int iteration_limit) const;
+    /// The guard's work cap on a warm solve of `family`, 0 for none.
+    [[nodiscard]] std::uint64_t guardWorkCap(const Family& family) const;
     /// Stores `basis`, of the reduced LP given by the maps, under `key`.
     void store(std::uint64_t key, const LpProblem& lp, std::vector<Real> point,
                std::span<const BasisStatus> basis, std::span<const Index> col_map,

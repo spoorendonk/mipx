@@ -6,7 +6,9 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 using namespace mipx;
@@ -420,8 +422,116 @@ TEST_CASE("BasisStore: the guard drops the start and returns the cold answer", "
     CHECK(got.warm_started);
     CHECK(got.cap == 1);
     CHECK(got.guard_fired);
-    CHECK(got.warm_iterations == 1);
+    // The work cap (one mean cold iteration's work here) can fire first.
+    CHECK(got.warm_iterations <= 1);
     CHECK(got.result.iterations > got.warm_iterations);
+}
+
+TEST_CASE("BasisStore: the work cap fires before the iteration cap", "[basis_store]") {
+    // The warm start's own factorization costs more than a mean cold
+    // iteration, so a warm solve far from the stored member reaches
+    // guard_floor * W / E work before guard_floor iterations.
+    const LpProblem base = baseLp();
+    BasisStoreOptions opts;
+    opts.guard_share = 0.0;
+    opts.guard_floor = 5;
+    BasisStore store(opts);
+    const BasisStoreResult first = store.solve(base);
+    checkAgainstCold(base, first);
+    REQUIRE_FALSE(first.resolved_without_presolve);  // one cold solve
+    REQUIRE(first.result.iterations > 0);
+    CHECK(first.work_cap == 0);  // no family yet
+    const LpProblem lp = member(base, 41, 0.6);
+    const BasisStoreResult got = store.solve(lp);
+    checkAgainstCold(lp, got);
+    CHECK(got.cap == 5);
+    CHECK(got.work_cap == static_cast<std::uint64_t>(5.0 * static_cast<double>(first.work) /
+                                                     first.result.iterations));
+    CHECK(got.guard_fired);
+    CHECK(got.work_cap_fired);
+    CHECK(got.warm_iterations < got.cap);
+    CHECK(got.warm_work >= got.work_cap);
+    CHECK(got.work > got.warm_work);  // the cold solve's work added
+}
+
+TEST_CASE("BasisStore: the same family twice gives the same work, picks and answers",
+          "[basis_store]") {
+    const LpProblem base = baseLp();
+    for (const auto pick : {BasisStoreOptions::Pick::Latest, BasisStoreOptions::Pick::Nearest}) {
+        BasisStoreOptions opts;
+        opts.pick = pick;
+        opts.guard_floor = 3;  // some members fire the guard
+        std::vector<BasisStoreResult> runs[2];
+        for (auto& run : runs) {
+            BasisStore store(opts);
+            for (std::uint64_t s = 1; s <= 8; ++s) {
+                run.push_back(store.solve(member(base, 60 + s, 0.4)));
+            }
+        }
+        CHECK(std::any_of(runs[0].begin(), runs[0].end(),
+                          [](const BasisStoreResult& r) { return r.work_cap_fired; }));
+        for (std::size_t k = 0; k < runs[0].size(); ++k) {
+            const BasisStoreResult& a = runs[0][k];
+            const BasisStoreResult& b = runs[1][k];
+            CHECK(a.work == b.work);
+            CHECK(a.warm_work == b.warm_work);
+            CHECK(a.work_cap == b.work_cap);
+            CHECK(a.work_cap_fired == b.work_cap_fired);
+            CHECK(a.guard_fired == b.guard_fired);
+            CHECK(a.picked_age == b.picked_age);
+            CHECK(a.pick_distance == b.pick_distance);
+            CHECK(a.result.status == b.result.status);
+            CHECK(a.result.iterations == b.result.iterations);
+            CHECK(a.result.objective == b.result.objective);
+            CHECK(a.primals == b.primals);
+            CHECK(a.work > 0);
+        }
+    }
+}
+
+TEST_CASE("DualSimplexSolver: the work limit ends a solve as the iteration limit does",
+          "[basis_store][dual_simplex]") {
+    const LpProblem lp = baseLp();
+    const auto solved = [&](std::uint64_t limit) {
+        auto solver = std::make_unique<DualSimplexSolver>();
+        solver->setVerbose(false);
+        solver->load(lp);
+        if (limit > 0) {
+            solver->setWorkLimit(limit);
+        }
+        const LpResult res = solver->solve();
+        return std::pair{res, std::move(solver)};
+    };
+    const auto [free_res, free_solver] = solved(0);
+    REQUIRE(free_res.status == Status::Optimal);
+    CHECK(free_solver->workLimit() == 0);
+    const std::uint64_t w = free_solver->solveWork();
+    REQUIRE(w > 0);
+    REQUIRE(free_res.iterations > 2);
+
+    SECTION("W is the same on every run") {
+        const auto [res, solver] = solved(0);
+        CHECK(solver->solveWork() == w);
+        CHECK(res.iterations == free_res.iterations);
+    }
+    SECTION("a limit past W changes nothing") {
+        const auto [res, solver] = solved(w + 1);
+        CHECK(res.status == Status::Optimal);
+        CHECK(res.iterations == free_res.iterations);
+        CHECK(solver->solveWork() == w);
+    }
+    SECTION("a limit under W stops the solve early") {
+        const auto [res, solver] = solved(w / 2);
+        CHECK(res.status == Status::IterLimit);
+        CHECK(res.iterations < free_res.iterations);
+        CHECK(solver->solveWork() >= w / 2);
+        // The next solve goes on from where it stopped, under no limit.
+        solver->setWorkLimit(0);
+        const LpResult rest = solver->solve();
+        CHECK(rest.status == Status::Optimal);
+        CHECK(std::abs(rest.objective - free_res.objective) <=
+              1e-9 * (1.0 + std::abs(free_res.objective)));
+    }
 }
 
 TEST_CASE("completeBasis: makes any start one setBasis takes", "[basis_store]") {

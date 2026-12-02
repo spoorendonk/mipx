@@ -282,6 +282,16 @@ NB_MODULE(_core, m) {
             "limit"_a)
         .def("get_iteration_limit",
              [](const PyDualSimplex& self) { return self.solver().getIterationLimit(); })
+        .def(
+            "set_work_limit",
+            [](PyDualSimplex& self, std::uint64_t limit) { self.solver().setWorkLimit(limit); },
+            "limit"_a,
+            "Cap on one solve's work count (deterministic: ticks plus factorization work), "
+            "0 for none (the default); reaching it ends the solve as IterLimit.")
+        .def("get_work_limit", [](const PyDualSimplex& self) { return self.solver().workLimit(); })
+        .def(
+            "solve_work", [](const PyDualSimplex& self) { return self.solver().solveWork(); },
+            "The work count of the last solve.")
         .def("set_time_limit", &PyDualSimplex::setTimeLimit, "seconds"_a,
              "Wall-clock limit per solve; negative for none (the default).")
         .def(
@@ -301,8 +311,9 @@ NB_MODULE(_core, m) {
                 "Which stored basis starts the next member: Latest or Nearest.")
         .def_rw("guard_share", &BasisStoreOptions::guard_share,
                 "A warm solve is capped at max(guard_floor, ceil(guard_share * E)) "
-                "iterations, E the family's mean cold iterations; at the cap it is solved "
-                "cold. Must be 0 or more.")
+                "iterations, E the family's mean cold iterations, and at "
+                "max(guard_floor * W / E, ceil(guard_share * W)) work, W their mean work; at "
+                "either cap it is solved cold. Must be 0 or more.")
         .def_rw("guard_floor", &BasisStoreOptions::guard_floor);
 
     // `result` is a view into the BasisStoreResult (def_ro's reference_internal),
@@ -320,6 +331,10 @@ NB_MODULE(_core, m) {
         .def_ro("pick_distance", &BasisStoreResult::pick_distance)
         .def_ro("warm_iterations", &BasisStoreResult::warm_iterations)
         .def_ro("cap", &BasisStoreResult::cap)
+        .def_ro("work", &BasisStoreResult::work)
+        .def_ro("warm_work", &BasisStoreResult::warm_work)
+        .def_ro("work_cap", &BasisStoreResult::work_cap)
+        .def_ro("work_cap_fired", &BasisStoreResult::work_cap_fired)
         .def_ro("start_basics_kept", &BasisStoreResult::start_basics_kept)
         .def_ro("start_basics_dropped", &BasisStoreResult::start_basics_dropped);
 

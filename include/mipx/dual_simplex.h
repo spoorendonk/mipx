@@ -679,6 +679,19 @@ public:
     /// crash basis, as a first solve does.
     void clearBasis() { dropBasis(); }
     [[nodiscard]] Int getIterationLimit() const { return iter_limit_; }
+    /// A cap on the work count W of one solve() (#651), 0 for none (the
+    /// default). W is counted from the start of solve(): the work-unit
+    /// ticks (workUnits(), LU's included) plus, for each factorization,
+    /// SparseLU::lastRefactorWork() and the refactor overhead (2 nnz of
+    /// [A | -I]). It is checked at the head of each dual iteration, beside
+    /// the iteration limit, and reaching it ends the solve as the iteration
+    /// limit does, with Status::IterLimit. Unlike iterations, W tracks what
+    /// the iterations cost: a stalled warm start whose iterations each
+    /// refactor runs out of W long before it runs out of iterations.
+    void setWorkLimit(std::uint64_t limit) { work_limit_ = limit; }
+    [[nodiscard]] std::uint64_t workLimit() const { return work_limit_; }
+    /// W of the last solve().
+    [[nodiscard]] std::uint64_t solveWork() const { return last_solve_work_; }
     void getColBounds(Index col, Real& lower, Real& upper) const;
     void setVerbose(bool v) { verbose_ = v; }
     void setOptions(const DualSimplexOptions& options);
@@ -1168,6 +1181,20 @@ private:
     Index box_true_num_boxed_ = 0;
     Int iterations_ = 0;
     Int iter_limit_ = 1000000;
+    // setWorkLimit's cap (0: none), totalWork() at the start of solve(), and
+    // the last solve()'s W.
+    std::uint64_t work_limit_ = 0;
+    std::uint64_t solve_work_mark_ = 0;
+    std::uint64_t last_solve_work_ = 0;
+    // Monotone within a solve(): work_ takes LU's ticks in as LU resets
+    // them, so the sum is unchanged by the transfer. resetWorkUnits() lowers
+    // it, but runs only between solves.
+    [[nodiscard]] std::uint64_t totalWork() const {
+        return work_.ticks() + lu_.workUnits().ticks() + lu_.totalRefactorWork();
+    }
+    [[nodiscard]] bool workLimitReached() const {
+        return work_limit_ > 0 && totalWork() - solve_work_mark_ >= work_limit_;
+    }
     bool loaded_ = false;
     bool has_basis_ = false;          // true after first solve or setBasis()
     bool factors_available_ = false;  // whether LU matches the installed basis

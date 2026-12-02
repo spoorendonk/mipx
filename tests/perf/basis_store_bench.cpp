@@ -51,9 +51,13 @@
 // the model as given is reported (column violation) and not checked here.
 //
 // One CSV row per solve on stdout (with --csv, appended there too); the
-// header is kHeader. A summary on stderr gives, per block, eps and config,
-// the geometric mean over members of median store / median cold over reps,
-// in wall and in instructions, and the largest member's wall ratio.
+// header is kHeader. Column work is the arm's work count W, every solve of
+// the call added up (DualSimplexSolver::solveWork(), #651); warm_work and
+// work_cap are the store's warm solve's W and the guard's work cap on it;
+// fired says which cap of the guard fired: none, iter or work. A summary on
+// stderr gives, per block, eps and config, the geometric mean over members
+// of median store / median cold over reps, in wall, in instructions and in
+// W, and the largest member's wall ratio.
 
 #include "lpseq_format.h"
 #include "lpseq_mirror.h"
@@ -64,6 +68,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <fstream>
 #include <linux/perf_event.h>
@@ -261,6 +266,7 @@ struct Solve {
     BasisStoreResult store;  // the store arm's
     double seconds = 0.0;
     long long instructions = -1;
+    std::uint64_t work = 0;  // the cold arm's W; the store arm's is store.work
 };
 
 DualSimplexOptions dualOptions(double time_limit) {
@@ -287,6 +293,7 @@ Solve coldSolve(const LpProblem& model, double time_limit) {
     solver.setOptions(options);
     solver.load(work);
     s.result = solver.solve();
+    s.work = solver.solveWork();
     if (s.result.status != Status::Optimal) {
         return s;
     }
@@ -304,6 +311,7 @@ Solve coldSolve(const LpProblem& model, double time_limit) {
             const LpResult res = again.solve();
             s.result.status = res.status;
             s.result.iterations += res.iterations;
+            s.work += again.solveWork();
             if (res.status != Status::Optimal) {
                 return s;
             }
@@ -369,7 +377,7 @@ struct Config {
 constexpr const char* kHeader =
     "instance,block,eps,member,arm,config,rep,status,objective,obj_rel_diff,violation,check,"
     "iterations,warm_iterations,cap,key_matched,warm_started,guard_fired,resolved,picked_age,"
-    "pick_distance,seconds,instructions,rows,cols,nnz";
+    "pick_distance,seconds,instructions,work,warm_work,work_cap,fired,rows,cols,nnz";
 
 class Report {
 public:
@@ -394,63 +402,76 @@ public:
         }
         failed_ = failed_ || !ok;
         const BasisStoreResult& b = s.store;
+        const std::uint64_t work = is_store ? b.work : s.work;
+        const char* fired = !b.guard_fired ? "none" : (b.work_cap_fired ? "work" : "iter");
         char buf[1024];
         std::snprintf(
             buf, sizeof(buf),
             "%s,%s,%g,%d,%s,%s,%d,%s,%.12g,%.3g,%.3g,%s,%d,%d,%d,%d,%d,%d,%d,%d,%.4g,%.6g,"
-            "%lld,%d,%d,%d",
+            "%lld,%llu,%llu,%llu,%s,%d,%d,%d",
             instance_.c_str(), block.c_str(), eps, member, is_store ? "store" : "cold",
             is_store ? config.c_str() : "-", rep, statusName(s.result.status), obj, rel,
             s.violation, ok ? "ok" : "fail", s.result.iterations, b.warm_iterations, b.cap,
             b.key_matched ? 1 : 0, b.warm_started ? 1 : 0, b.guard_fired ? 1 : 0,
             b.resolved_without_presolve ? 1 : 0, b.picked_age, b.pick_distance, s.seconds,
-            s.instructions, lp.num_rows, lp.num_cols, lp.matrix.numNonzeros());
+            s.instructions, static_cast<unsigned long long>(work),
+            static_cast<unsigned long long>(b.warm_work),
+            static_cast<unsigned long long>(b.work_cap), fired, lp.num_rows, lp.num_cols,
+            lp.matrix.numNonzeros());
         lines_.emplace_back(buf);
         std::printf("%s\n", buf);
         std::fflush(stdout);
         if (block != "train") {
-            auto& t = times_[{block, eps, member, is_store ? config : std::string("cold")}];
-            t.first.push_back(s.seconds);
-            t.second.push_back(static_cast<double>(s.instructions));
+            auto& t = samples_[{block, eps, member, is_store ? config : std::string("cold")}];
+            t.seconds.push_back(s.seconds);
+            t.instructions.push_back(static_cast<double>(s.instructions));
+            t.work.push_back(static_cast<double>(work));
         }
     }
 
     /// Appends the rows to --csv and prints the summary.
     [[nodiscard]] bool finish() const {
         appendCsv();
-        // (block, eps, config) -> per-member wall and instruction ratios.
-        std::map<std::tuple<std::string, double, std::string>,
-                 std::pair<std::vector<double>, std::vector<double>>>
-            ratios;
-        for (const auto& [key, t] : times_) {
+        // (block, eps, config) -> per-member wall, instruction and W ratios.
+        std::map<std::tuple<std::string, double, std::string>, Samples> ratios;
+        for (const auto& [key, t] : samples_) {
             const auto& [block, eps, member, config] = key;
             if (config == "cold") {
                 continue;
             }
-            const auto cold = times_.find({block, eps, member, std::string("cold")});
-            if (cold == times_.end()) {
+            const auto cold = samples_.find({block, eps, member, std::string("cold")});
+            if (cold == samples_.end()) {
                 continue;
             }
             auto& r = ratios[{block, eps, config}];
-            r.first.push_back(median(t.first) / median(cold->second.first));
+            r.seconds.push_back(median(t.seconds) / median(cold->second.seconds));
             // -1 instructions (perf_event_open refused) gives nan, not 1.
-            const double cold_instr = median(cold->second.second);
-            const double instr = median(t.second);
-            r.second.push_back(cold_instr > 0.0 && instr > 0.0 ? instr / cold_instr : std::nan(""));
+            r.instructions.push_back(
+                ratio(median(t.instructions), median(cold->second.instructions)));
+            r.work.push_back(ratio(median(t.work), median(cold->second.work)));
         }
         std::fprintf(stderr,
                      "summary: instance,block,eps,config,members,wall_geomean,"
-                     "instr_geomean,wall_max\n");
+                     "instr_geomean,work_geomean,wall_max\n");
         for (const auto& [key, r] : ratios) {
             const auto& [block, eps, config] = key;
-            std::fprintf(stderr, "summary: %s,%s,%g,%s,%zu,%.3f,%.3f,%.3f\n", instance_.c_str(),
-                         block.c_str(), eps, config.c_str(), r.first.size(), geomean(r.first),
-                         geomean(r.second), *std::max_element(r.first.begin(), r.first.end()));
+            std::fprintf(stderr, "summary: %s,%s,%g,%s,%zu,%.3f,%.3f,%.3f,%.3f\n",
+                         instance_.c_str(), block.c_str(), eps, config.c_str(), r.seconds.size(),
+                         geomean(r.seconds), geomean(r.instructions), geomean(r.work),
+                         *std::max_element(r.seconds.begin(), r.seconds.end()));
         }
         return !failed_;
     }
 
 private:
+    /// One arm's samples over reps, or a config's ratios over members.
+    struct Samples {
+        std::vector<double> seconds;
+        std::vector<double> instructions;
+        std::vector<double> work;
+    };
+    /// a / b, nan unless both are positive.
+    static double ratio(double a, double b) { return a > 0.0 && b > 0.0 ? a / b : std::nan(""); }
     static double median(std::vector<double> v) {
         std::sort(v.begin(), v.end());
         const std::size_t n = v.size();
@@ -496,9 +517,7 @@ private:
     std::string instance_;
     std::string csv_;
     std::vector<std::string> lines_;
-    std::map<std::tuple<std::string, double, int, std::string>,
-             std::pair<std::vector<double>, std::vector<double>>>
-        times_;
+    std::map<std::tuple<std::string, double, int, std::string>, Samples> samples_;
     bool failed_ = false;
 };
 
