@@ -390,6 +390,20 @@ struct DualSimplexOptions {
     // the unperturbed LP; otherwise the solve goes on without the budget.
     Int bound_perturbation_cleanup_iter_limit = 500;
 
+    // A tighter dual tolerance at the final clean-up (#608). Off (0) by
+    // default; it takes effect when positive and below the dual feasibility
+    // tolerance (1e-7). A pass that would stop Optimal for the true costs (no
+    // cost perturbation or shift on, the bound perturbation off and the
+    // nonbasics on their bounds) prices once more from fresh duals and goes
+    // on with its entering scan holding reduced costs to this tolerance: the
+    // primal-feasible phase pivots on any nonbasic beyond it, and the pass
+    // stops Optimal only when none is left. It stays in force for the rest of
+    // the pass, and each pass (cold retry, unscaled clean-up) applies it once
+    // of its own; a cleanup whose budget runs out does not stop Optimal
+    // before it has been applied. The box dual phase 1 pass is left as it is,
+    // and so is every check of a verdict (the unscaled checks among them).
+    Real final_dual_tolerance = 0.0;
+
     // A priori outward bound perturbation for the primal phase (#425), after
     // HiGHS's HEkk::initialiseBound for its primal simplex and Bach, Black,
     // Huiberts, Kafer, arXiv:2510.21613 (outward, random, kept until an
@@ -945,6 +959,11 @@ public:
         // retry_iterations) when any cost perturbation (cold-start, stall or
         // zero-step shifts) first came off at an optimum, -1 when none did.
         Int first_cost_perturbation_removal = -1;
+        // The final dual tolerance (final_dual_tolerance, #608): passes that
+        // applied it, and the solve's iteration count when one first did,
+        // -1 when none did.
+        Int final_dual_pricings = 0;
+        Int first_final_dual_pricing = -1;
     };
     [[nodiscard]] const DegeneracyStats& getDegeneracyStats() const { return degeneracy_stats_; }
 

@@ -202,6 +202,7 @@ void printUsage(FILE* out) {
                  "[--dual-row-price-nonbasic|--dual-no-row-price-nonbasic] "
                  "[--dual-retain-dse-weights] [--dual-dse-exact-pivot-weight] "
                  "[--dual-chuzr-division-free] "
+                 "[--dual-final-dual-tol T] "
                  "[--dual-fused-update-passes|--dual-no-fused-update-passes] "
                  "[--dual-fused-chuzc|--dual-no-fused-chuzc] "
                  "[--legacy-lp-defaults] [--dual-path-stats] [--dual-work-times] "
@@ -436,6 +437,7 @@ int main(int argc, char* argv[]) {
     std::optional<bool> dual_row_price_nonbasic;
     bool dual_retain_dse_weights = false;
     bool dual_dse_exact_pivot_weight = false;
+    double dual_final_dual_tol = 0.0;
     bool dual_chuzr_division_free = false;
     std::optional<bool> dual_fused_update_passes;
     // Fuses CHUZC's passes over the candidates (DualSimplexOptions::fused_chuzc, #586).
@@ -1059,6 +1061,18 @@ int main(int argc, char* argv[]) {
             dual_retain_dse_weights = true;
         } else if (arg == "--dual-dse-exact-pivot-weight") {
             dual_dse_exact_pivot_weight = true;
+        } else if (arg == "--dual-final-dual-tol" && i + 1 < argc) {
+            const char* value = argv[++i];
+            char* end = nullptr;
+            const double tol = std::strtod(value, &end);
+            if (end == value || *end != '\0' || !(tol > 0.0 && tol < 1e-7)) {
+                std::fprintf(stderr,
+                             "Invalid --dual-final-dual-tol value: %s (expected a tolerance in "
+                             "(0, 1e-7))\n",
+                             value);
+                return 1;
+            }
+            dual_final_dual_tol = tol;
         } else if (arg == "--dual-chuzr-division-free") {
             dual_chuzr_division_free = true;
         } else if (arg == "--dual-fused-update-passes") {
@@ -2095,6 +2109,7 @@ int main(int argc, char* argv[]) {
                 setIfGiven(dopts.row_price_nonbasic_only, dual_row_price_nonbasic);
                 dopts.retain_dse_weights = dual_retain_dse_weights;
                 dopts.dse_exact_pivot_weight = dual_dse_exact_pivot_weight;
+                dopts.final_dual_tolerance = dual_final_dual_tol;
                 if (lazy_rows) {
                     // Warm re-solves after rows are added need kept and exact
                     // weights (#630).
@@ -2377,6 +2392,13 @@ int main(int argc, char* argv[]) {
                     static_cast<int>(ds.cleanup_phases),
                     static_cast<int>(ds.cleanup_budget_exhausted),
                     static_cast<int>(ds.cleanup_budget_rejected));
+                if (ds.final_dual_pricings > 0) {
+                    log.log(
+                        "Path clean-up: final dual tolerance applied %d times, first at "
+                        "iteration %d\n",
+                        static_cast<int>(ds.final_dual_pricings),
+                        static_cast<int>(ds.first_final_dual_pricing));
+                }
                 log.log("Path pricing: first DSE fallback at iteration %d\n",
                         static_cast<int>(run.dse_fallbacks->first_fallback_iteration));
                 log.log(

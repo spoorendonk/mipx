@@ -230,6 +230,63 @@ TEST_CASE("DualSimplex: a primal pivot invalidates retained DSE weights",
     CHECK(Access::dseWeights(solver).empty());
 }
 
+// min x s.t. x >= 1, then a column z on the same row whose cost is 5e-8 less:
+// from the warm basis (x basic, y = 1) z prices at -5e-8, within the dual
+// tolerance 1e-7. The final clean-up's tighter tolerance (#608) enters it.
+TEST_CASE("DualSimplex: final dual tolerance enters a column within 1e-7",
+          "[dual_simplex][final_dual_tol]") {
+    constexpr Real kGap = 5e-8;
+    const auto run = [&](Real final_tol) {
+        LpProblem lp;
+        lp.num_cols = 1;
+        lp.obj = {1.0};
+        lp.col_lower = {0.0};
+        lp.col_upper = {kInf};
+        lp.col_type = {VarType::Continuous};
+        lp.num_rows = 1;
+        lp.row_lower = {1.0};
+        lp.row_upper = {kInf};
+        lp.matrix = SparseMatrix(1, 1, std::vector<Triplet>{{0, 0, 1.0}});
+        DualSimplexSolver solver;
+        solver.setVerbose(false);
+        DualSimplexOptions options;
+        options.enable_scaling = false;
+        options.enable_cost_perturbation = false;
+        options.final_dual_tolerance = final_tol;
+        solver.setOptions(options);
+        solver.load(lp);
+        auto first = solver.solve();
+        REQUIRE(first.status == Status::Optimal);
+        REQUIRE(first.objective == 1.0);
+        solver.addCols(std::array{Index{0}}, std::array{Index{0}}, std::array{1.0},
+                       std::array{1.0 - kGap}, std::array{0.0}, std::array{kInf});
+        auto result = solver.solve();
+        return std::tuple{result, solver.getDegeneracyStats(), solver.getPrimalValues()};
+    };
+
+    SECTION("off: Optimal at the warm basis") {
+        for (Real tol : {0.0, 1e-7, 1e-6}) {
+            const auto [result, stats, x] = run(tol);
+            REQUIRE(result.status == Status::Optimal);
+            CHECK(result.objective == 1.0);
+            CHECK(stats.primal_pivots == 0);
+            CHECK(stats.final_dual_pricings == 0);
+            CHECK(stats.first_final_dual_pricing == -1);
+        }
+    }
+    SECTION("on: z enters") {
+        const auto [result, stats, x] = run(1e-9);
+        REQUIRE(result.status == Status::Optimal);
+        CHECK_THAT(result.objective, WithinAbs(1.0 - kGap, 1e-14));
+        CHECK(stats.primal_pivots == 1);
+        CHECK(stats.final_dual_pricings == 1);
+        CHECK(stats.first_final_dual_pricing == 0);
+        REQUIRE(x.size() == 2);
+        CHECK(x[0] == 0.0);
+        CHECK(x[1] == 1.0);
+    }
+}
+
 TEST_CASE("DualSimplex: refactorizations are counted by trigger", "[dual_simplex][refactor]") {
     const auto total = [](const DualSimplexSolver::RefactorStats& r) {
         return r.start + r.update_limit + r.update_cost + r.update_work + r.growth + r.ft_unstable +

@@ -875,4 +875,23 @@ TEST_CASE("CLI: --dual-row-price-actual-work reaches the dual simplex", "[cli]")
     CHECK(workUnits(actual) < workUnits(flat));
 }
 
+TEST_CASE("CLI: --dual-final-dual-tol reaches the dual simplex", "[cli]") {
+    const std::string base = "'" + testDataDir() + "/grid2_master_0001.mps' --dual --no-presolve ";
+    const auto off = runSolver(base + "--dual-path-stats");
+    const auto on = runSolver(base + "--dual-path-stats --dual-final-dual-tol 1e-9");
+    for (const auto* run : {&off, &on}) {
+        CHECK(run->exit_code == 0);
+        CHECK(run->mentions("Objective: 3.0407800000e+06"));
+    }
+    CHECK_FALSE(off.mentions("Path clean-up:"));
+    CHECK(on.mentions("Path clean-up: final dual tolerance applied"));
+
+    for (const char* invalid : {"0", "-1e-9", "1e-7", "1e-9x", "x"}) {
+        INFO(invalid);
+        const auto run = runSolver(base + "--dual-final-dual-tol " + invalid);
+        CHECK(run.exit_code != 0);
+        CHECK(run.mentions("Invalid --dual-final-dual-tol value"));
+    }
+}
+
 #endif  // MIPX_HAS_SOLVE_BINARY && !_WIN32

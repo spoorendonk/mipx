@@ -3369,6 +3369,12 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     Real primal_feasible_dual_progress_reference = kInf;
     Int primal_feasible_dual_stall_pivots = 0;
     Int primal_feasible_pivots_since_refactor = 0;
+    // The entering scan's dual tolerance: kDualTol, until the final clean-up
+    // applies final_dual_tolerance (#608), at most once per pass.
+    const bool final_dual_tol_on = options_.final_dual_tolerance > 0.0 &&
+                                   options_.final_dual_tolerance < kDualTol && !box_phase1_pass_;
+    bool final_dual_tol_applied = false;
+    Real entering_dual_tol = kDualTol;
 
     auto saturatingIncrement = [](Int& value) {
         if (value < std::numeric_limits<Int>::max()) {
@@ -3710,14 +3716,17 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         }
         return true;
     };
+    // Held to the entering scan's tolerance: kDualTol, or the final one once
+    // applied (#608).
     auto nonbasicsDualFeasible = [&]() -> bool {
         chargeWork(ActualWorkStats::Other, nonbasic_.size());
+        const Real td = entering_dual_tol;
         for (Index k : nonbasic_) {
             const Real rc = reduced_cost_[k];
             const BasisStatus st = var_status_[k];
-            if ((st == BasisStatus::AtLower && rc < -kDualTol) ||
-                (st == BasisStatus::AtUpper && rc > kDualTol) ||
-                (st == BasisStatus::Free && std::abs(rc) > kDualTol)) {
+            if ((st == BasisStatus::AtLower && rc < -td) ||
+                (st == BasisStatus::AtUpper && rc > td) ||
+                (st == BasisStatus::Free && std::abs(rc) > td)) {
                 return false;
             }
         }
@@ -3812,7 +3821,10 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                         computeDuals();
                     }
                     in_cleanup_phase = false;
+                    // With the final dual tolerance still to apply (#608),
+                    // the main loop's own Optimal exit applies it first.
                     if (!bound_perturb_active_ && !nonbasic_off_bounds &&
+                        (!final_dual_tol_on || final_dual_tol_applied) &&
                         basisOptimalForBaseBounds()) {
                         ++degeneracy_stats_.cleanup_budget_exhausted;
                         status_ = Status::Optimal;
@@ -4353,7 +4365,9 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 continue;
             }
 
-            // No cost shifts active. Check dual feasibility.
+            // No cost shifts active. Check dual feasibility, to kDualTol or,
+            // after the final clean-up has applied it, final_dual_tolerance.
+            const Real td = entering_dual_tol;
             Index entering_p = -1;
             Real worst_rc = 0.0;
             // Charge: the primal entering scan reads every nonbasic.
@@ -4398,9 +4412,9 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                                           Real rc = reducedCostForPricing(k);
                                           BasisStatus st = var_status_[k];
                                           bool dual_inf =
-                                              (st == BasisStatus::AtLower && rc < -kDualTol) ||
-                                              (st == BasisStatus::AtUpper && rc > kDualTol) ||
-                                              (st == BasisStatus::Free && std::abs(rc) > kDualTol);
+                                              (st == BasisStatus::AtLower && rc < -td) ||
+                                              (st == BasisStatus::AtUpper && rc > td) ||
+                                              (st == BasisStatus::Free && std::abs(rc) > td);
                                           if (!dual_inf || guardPriced(k)) {
                                               continue;
                                           }
@@ -4435,9 +4449,9 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 for (Index k : nonbasic_) {
                     Real rc = reducedCostForPricing(k);
                     BasisStatus st = var_status_[k];
-                    bool dual_inf = (st == BasisStatus::AtLower && rc < -kDualTol) ||
-                                    (st == BasisStatus::AtUpper && rc > kDualTol) ||
-                                    (st == BasisStatus::Free && std::abs(rc) > kDualTol);
+                    bool dual_inf = (st == BasisStatus::AtLower && rc < -td) ||
+                                    (st == BasisStatus::AtUpper && rc > td) ||
+                                    (st == BasisStatus::Free && std::abs(rc) > td);
                     if (!dual_inf || guardPriced(k)) {
                         continue;
                     }
@@ -4525,6 +4539,24 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                     rebuildInfeasibleSet();
                     continue;
                 }
+                // The final clean-up (#608): optimal to kDualTol for the true
+                // costs and bounds. Price once from fresh duals and hold the
+                // entering scan to final_dual_tolerance for the rest of the
+                // pass; the primal-feasible phase pivots on what is beyond
+                // it. Once per pass, so this cannot loop.
+                if (final_dual_tol_on && !final_dual_tol_applied) {
+                    final_dual_tol_applied = true;
+                    entering_dual_tol = options_.final_dual_tolerance;
+                    ++degeneracy_stats_.final_dual_pricings;
+                    if (degeneracy_stats_.first_final_dual_pricing < 0) {
+                        degeneracy_stats_.first_final_dual_pricing = solveIterationCount();
+                    }
+                    guard_fired_since_duals = false;
+                    computeDuals();
+                    resetPrimalFeasibleProgress();
+                    rebuildInfeasibleSet();
+                    continue;
+                }
                 status_ = Status::Optimal;
                 break;
             }
@@ -4569,7 +4601,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 } else {
                     const Real target = primal_feasible_dual_progress_reference *
                                         (1.0 - primal_feasible_progress_rel_tol);
-                    if (worst_dual_inf_abs + kDualTol <= target) {
+                    if (worst_dual_inf_abs + td <= target) {
                         primal_feasible_dual_progress_reference = worst_dual_inf_abs;
                         primal_feasible_dual_stall_pivots = 0;
                     } else {
