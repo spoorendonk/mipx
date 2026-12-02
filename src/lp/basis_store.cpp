@@ -302,12 +302,15 @@ std::optional<ColdCost> guardedSolve(DualSimplexSolver& solver, Int limit, LpRes
     out.work += out.warm_work;
     const bool verdict = res.status == Status::Optimal || res.status == Status::Infeasible ||
                          res.status == Status::Unbounded || res.status == Status::TimeLimit;
-    const bool work_hit = out.work_cap > 0 && out.warm_work >= out.work_cap;
-    if (verdict || (out.cap >= limit && !work_hit)) {
+    // W includes post-loop work, so a stop on the caller's own iteration limit can pass
+    // work_cap after the loop; only a stop before the iteration cap is the work cap's.
+    const bool work_fired =
+        out.work_cap > 0 && out.warm_work >= out.work_cap && out.warm_iterations < out.cap;
+    if (verdict || (out.cap >= limit && !work_fired)) {
         return std::nullopt;
     }
     out.guard_fired = true;
-    out.work_cap_fired = work_hit && out.warm_iterations < out.cap;
+    out.work_cap_fired = work_fired;
     solver.clearBasis();
     solver.setIterationLimit(limit);
     const LpResult cold = solver.solve();
