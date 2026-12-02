@@ -680,16 +680,18 @@ Index Presolver::removeSingletonRows(LpProblem& lp, std::vector<bool>& col_remov
         Real singleton_coeff = 0.0;
 
         if (count == 0) {
-            // Empty row. Infeasible past its slack; dropped only when it
-            // holds within the feasibility tolerance, since postsolve never
-            // checks it again. In between it stays, and the LP decides (#236).
+            // Empty row. Infeasible past its slack, dropped within it. The
+            // excess is the rounding of the terms folded into the row, which
+            // at a scale of 3e9 or a rescaled 2e17 is 1e-2 or 32 on an
+            // exactly feasible LP. Kept, the row has no entries for the LP
+            // to scale, so the LP reads any excess past its own absolute
+            // tolerance as infeasible: a claim the row slack does not make
+            // (#659). Postsolve's point may then miss the row by up to its
+            // slack, as any point the slack accepts may.
             const Real excess = std::max(lp.row_lower[i], -lp.row_upper[i]);
             if (excess > rowTol(i)) {
                 infeasible_ = true;
                 return changes;
-            }
-            if (excess > std::min(rowTol(i), kDropTol)) {
-                continue;
             }
             removeActiveRow(*work_, i, col_removed, row_removed, row_active_nnz, col_active_nnz,
                             next_dirty_rows, next_dirty_cols);
@@ -4898,18 +4900,21 @@ LpProblem Presolver::presolve(const LpProblem& problem) {
             break;
         }
 
-        // Check for infeasible empty rows.
+        // Empty rows: infeasible past their slack, dropped within it, as in
+        // removeSingletonRows. A row emptied in the last round never reaches
+        // that pass, and kept, the LP would misread it (#659).
         for (Index i = 0; i < lp.num_rows; ++i) {
-            if (row_removed[i]) {
+            if (row_removed[i] || row_active_nnz[i] != 0) {
                 continue;
             }
-            if (row_active_nnz[i] == 0) {
-                // Empty row: check bounds.
-                if (lp.row_lower[i] > rowTol(i) || lp.row_upper[i] < -rowTol(i)) {
-                    infeasible_ = true;
-                    break;
-                }
+            if (lp.row_lower[i] > rowTol(i) || lp.row_upper[i] < -rowTol(i)) {
+                infeasible_ = true;
+                break;
             }
+            removeActiveRow(*work_, i, col_removed, row_removed, row_active_nnz, col_active_nnz,
+                            next_dirty_rows, next_dirty_cols);
+            ++stats_.rows_removed;
+            postsolve_stack_.push(PostsolveDominatedRow{i});
         }
         if (infeasible_) {
             break;

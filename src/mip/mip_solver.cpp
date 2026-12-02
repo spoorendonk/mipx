@@ -6122,12 +6122,13 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     }
 
     if (working_problem.num_cols == 0) {
-        // Presolve keeps an emptied row it could neither drop nor call
-        // infeasible (#236); with no columns left, 0 must satisfy it.
+        // Presolve drops or refutes every row it empties (#659), so a row
+        // here is one it left as it was, e.g. past its deadline; with no
+        // columns left, 0 must satisfy it.
         bool rows_hold = true;
         for (Index i = 0; i < working_problem.num_rows; ++i) {
-            rows_hold = rows_hold && working_problem.row_lower[i] <= Presolver::kDropTol &&
-                        working_problem.row_upper[i] >= -Presolver::kDropTol;
+            rows_hold = rows_hold && working_problem.row_lower[i] <= kLpFreeFeasTol &&
+                        working_problem.row_upper[i] >= -kLpFreeFeasTol;
         }
         if (!rows_hold) {
             MipResult result;

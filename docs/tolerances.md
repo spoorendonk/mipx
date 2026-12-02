@@ -47,11 +47,13 @@ Concretely:
   crossing tolerance (#235, and the objective propagator in #236).
 - Slack added to a derived bound is safe only while the row stays in the
   model. Presolve, which drops rows, relaxes only its infeasibility claims.
-  It keeps its absolute tests for bounds that replace a row (#210, #215),
-  and drops an emptied row only when it holds within 1e-6 (`kDropTol`).
-  Between that and the slack the row stays, and the LP decides. The
-  computed excess carries the rounding of the terms folded into the row,
-  so on rows near 1e9 "within 1e-6" holds up to about 1e-7.
+  It keeps its absolute tests for bounds that replace a row (#210, #215).
+  An emptied row is infeasible past its row slack and dropped within it:
+  kept, it has no entries for the LP to scale, and the LP would read the
+  rounding of the terms folded into it (1e-2 at a scale of 3e9, an
+  exactly feasible LP) as infeasible (#659). A postsolved point may so miss
+  the original row by up to that slack, measured on the row as presolve
+  left it: after a doubleton substitution, the combined row's scale.
 
 ## Known divergences left as they are
 
