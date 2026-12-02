@@ -10,6 +10,7 @@ add_executable(mipx-tests
     test_rank_revealing_lu.cpp
     test_pdlp_residual.cpp
     test_dual_simplex.cpp
+    test_basis_store.cpp
     test_dual_warm_start.cpp
     test_triangular_crash.cpp
     test_nonbasic_row_matrix.cpp

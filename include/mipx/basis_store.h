@@ -1,0 +1,148 @@
+#pragma once
+
+#include "mipx/core.h"
+#include "mipx/dual_simplex.h"
+#include "mipx/lp_problem.h"
+#include "mipx/lp_solver.h"
+
+#include <cstdint>
+#include <deque>
+#include <limits>
+#include <optional>
+#include <span>
+#include <unordered_map>
+#include <vector>
+
+namespace mipx {
+
+/// Options of a BasisStore (#639, #647).
+struct BasisStoreOptions {
+    /// Which stored basis of the family starts the next member.
+    enum class Pick {
+        Latest,   // the last one stored
+        Nearest,  // the nearest in normalized L2 over (c, row sides, bounds)
+    };
+
+    /// K: the optimal bases kept per structure key, the oldest evicted first.
+    Index capacity = 4;
+    Pick pick = Pick::Latest;
+    /// The guard caps a warm solve at max(guard_floor, ceil(guard_share * E))
+    /// iterations, E the mean iterations of the family's cold solves; at the
+    /// cap the start is dropped and the member solved cold. #648 measures
+    /// the share.
+    double guard_share = 1.0;
+    Int guard_floor = 50;
+};
+
+/// What BasisStore::solve() did, and its answer on the model as given.
+struct BasisStoreResult {
+    /// Status and objective on the model as given; iterations of every solve
+    /// below added up.
+    LpResult result;
+    /// The optimal point on the model as given (postsolved), else empty.
+    std::vector<Real> primals;
+    /// pointViolation() of `primals` on the model as given, 0 when it holds.
+    Real violation = 0.0;
+
+    bool key_matched = false;                // the store held a basis of this structure
+    bool warm_started = false;               // a completed start was loaded with setBasis
+    bool guard_fired = false;                // the warm solve hit the cap; solved cold
+    bool presolved = false;                  // solved on the presolved model
+    bool resolved_without_presolve = false;  // the postsolved point missed
+    /// Of the picked basis: 0 for the latest stored, 1 for the one before...
+    Index picked_age = -1;
+    /// Normalized L2 distance of the picked basis's (c, sides, bounds).
+    Real pick_distance = 0.0;
+    Int warm_iterations = 0;  // spent in the warm solve, the guard's share
+    Int cap = 0;              // the guard's cap on that solve
+    /// Basics the completion took from the mapped start, and gave back.
+    Index start_basics_kept = 0;
+    Index start_basics_dropped = 0;
+};
+
+/// An opt-in store of optimal bases for repeated solves of LPs of one
+/// structure (#639): the same dimensions, sparsity pattern, and bound and
+/// side types, with costs, sides and finite bounds that move. Nothing in the
+/// library uses it unless asked.
+///
+/// solve() keys the model as given, before presolve (#646: default presolve
+/// does not reduce a family's members alike). The bases are stored in the
+/// model's own column and row ids, each written from the reduced LP its
+/// member was solved on (Presolver::colMapping(), rowMapping()); a variable
+/// that presolve removed has no stored status. A new member is presolved
+/// with the default options, the picked basis mapped onto its reduced LP by
+/// id, completed (completeBasis()), loaded with setBasis and solved with
+/// warm_verdict_as_cold (#645) under the guard. The answer is postsolved and
+/// checked on the model as given, as the CLI checks it; only an Optimal that
+/// holds is stored. The LP relaxation is solved: integrality is ignored.
+class BasisStore {
+public:
+    explicit BasisStore(BasisStoreOptions options = {});
+
+    /// The structure key: dimensions, sense, and a hash of the sparsity
+    /// pattern and of each column's and row's bound type (lower finite,
+    /// upper finite, the two equal). A bound that becomes infinite or fixed
+    /// changes the key.
+    [[nodiscard]] static std::uint64_t structureKey(const LpProblem& lp);
+
+    /// Solves `lp` with the dual simplex under `options` (its
+    /// warm_verdict_as_cold is set on the warm solve) and at most
+    /// `iteration_limit` iterations per solve, starting from a stored basis
+    /// of its structure if there is one, and stores the optimal basis.
+    BasisStoreResult solve(const LpProblem& lp, const DualSimplexOptions& options = {},
+                           Int iteration_limit = std::numeric_limits<Int>::max());
+
+    /// Bases stored under `key`.
+    [[nodiscard]] Index size(std::uint64_t key) const;
+    [[nodiscard]] Index numKeys() const { return static_cast<Index>(families_.size()); }
+    void clear() { families_.clear(); }
+    [[nodiscard]] const BasisStoreOptions& options() const { return options_; }
+
+private:
+    struct Entry {
+        // In the model's ids; nullopt where presolve removed the variable.
+        std::vector<std::optional<BasisStatus>> cols;
+        std::vector<std::optional<BasisStatus>> rows;
+        // c, row lower, row upper, col lower, col upper of the member.
+        std::vector<Real> point;
+    };
+    struct Family {
+        Index num_cols = 0;
+        Index num_rows = 0;
+        std::deque<Entry> entries;  // oldest first
+        Int cold_iterations = 0;
+        Int cold_solves = 0;
+    };
+
+    /// The family's basis to start from, by options_.pick; sets the result's
+    /// picked_age and pick_distance.
+    const Entry& pick(const Family& family, std::span<const Real> point, const LpProblem& lp,
+                      BasisStoreResult& out) const;
+    /// `entry` on the reduced LP `work`, by original id, completed.
+    static std::vector<BasisStatus> startFrom(const Entry& entry, const LpProblem& work,
+                                              std::span<const Index> col_map,
+                                              std::span<const Index> row_map,
+                                              BasisStoreResult& out);
+    /// The guard's cap on a warm solve of `family`.
+    [[nodiscard]] Int guardCap(const Family& family, Int iteration_limit) const;
+    /// Stores `basis`, of the reduced LP given by the maps, under `key`.
+    void store(std::uint64_t key, const LpProblem& lp, std::vector<Real> point,
+               std::span<const BasisStatus> basis, std::span<const Index> col_map,
+               std::span<const Index> row_map);
+
+    BasisStoreOptions options_;
+    std::unordered_map<std::uint64_t, Family> families_;
+};
+
+/// Completes `basis` (one status per column, then per row, of `lp`) into one
+/// setBasis accepts: the Basic entries are the candidates, and the
+/// rank-revealing LU (RankRevealingLU, as the crossover start uses it) keeps
+/// a nonsingular subset of them; each one it rejects goes nonbasic at a
+/// finite bound (lower, else upper, else free; Fixed when they are equal),
+/// and each row it leaves without a pivot gets its logical basic. The result
+/// has exactly lp.num_rows Basic entries. Every nonbasic status is also
+/// moved to a bound `lp` has: AtLower without a finite lower bound goes to
+/// the upper, or Free, and so on. Returns the candidates kept.
+Index completeBasis(const LpProblem& lp, std::span<BasisStatus> basis);
+
+}  // namespace mipx
