@@ -11,6 +11,7 @@
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <cmath>
 #include <filesystem>
+#include <limits>
 #include <random>
 #include <string>
 
@@ -4870,6 +4871,21 @@ TEST_CASE("Presolve: proven implied equations take each entry's own bound", "[pr
             impliedRowModelOf({1.0, 1.0}, {-0x1p-60, 1.0}, {kInf, kInf}, 1.0, at_upper);
         CHECK(impliedInOneRound(second, true, false) == 1);
         CHECK(impliedInOneRound(second, true, true) == 0);
+    }
+}
+
+TEST_CASE("Presolve: proven implied equations count an underflowed product error", "[presolve]") {
+    // 0.5 x + y with x >= 3 * 2^-1074, y >= 0: the least activity is
+    // 1.5 * 2^-1074, which rounds to the side 2^-1073, and the product's error,
+    // -2^-1075, underflows to zero in the fma. The row is slack by half a
+    // denormal, and only the denormal charged per near-underflow product sees it.
+    const Real tiny = std::numeric_limits<Real>::denorm_min();
+    for (const bool at_upper : {true, false}) {
+        INFO("at_upper " << at_upper);
+        const auto lp =
+            impliedRowModelOf({0.5, 1.0}, {3.0 * tiny, 0.0}, {kInf, kInf}, 2.0 * tiny, at_upper);
+        CHECK(impliedInOneRound(lp, true, false) == 1);
+        CHECK(impliedInOneRound(lp, true, true) == 0);
     }
 }
 
