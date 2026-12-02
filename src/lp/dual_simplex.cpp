@@ -3821,16 +3821,19 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                         computeDuals();
                     }
                     in_cleanup_phase = false;
-                    // With the final dual tolerance still to apply (#608),
-                    // the main loop's own Optimal exit applies it first.
                     if (!bound_perturb_active_ && !nonbasic_off_bounds &&
-                        (!final_dual_tol_on || final_dual_tol_applied) &&
                         basisOptimalForBaseBounds()) {
-                        ++degeneracy_stats_.cleanup_budget_exhausted;
-                        status_ = Status::Optimal;
-                        break;
+                        // With the final dual tolerance still to apply
+                        // (#608), the main loop's own Optimal exit applies
+                        // it first.
+                        if (!final_dual_tol_on || final_dual_tol_applied) {
+                            ++degeneracy_stats_.cleanup_budget_exhausted;
+                            status_ = Status::Optimal;
+                            break;
+                        }
+                    } else {
+                        ++degeneracy_stats_.cleanup_budget_rejected;
                     }
-                    ++degeneracy_stats_.cleanup_budget_rejected;
                     need_infeasible_rebuild = true;
                 }
             }

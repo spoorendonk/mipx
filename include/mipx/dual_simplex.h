@@ -397,11 +397,15 @@ struct DualSimplexOptions {
     // nonbasics on their bounds) prices once more from fresh duals and goes
     // on with its entering scan holding reduced costs to this tolerance: the
     // primal-feasible phase pivots on any nonbasic beyond it, and the pass
-    // stops Optimal only when none is left. It stays in force for the rest of
-    // the pass, and each pass (cold retry, unscaled clean-up) applies it once
-    // of its own; a cleanup whose budget runs out does not stop Optimal
-    // before it has been applied. The box dual phase 1 pass is left as it is,
-    // and so is every check of a verdict (the unscaled checks among them).
+    // stops Optimal only when none is left, apart from columns the ray guard
+    // has priced out. It stays in force for the rest of the pass, and each
+    // pass (cold retry, unscaled clean-up) applies it once of its own; a
+    // cleanup whose budget runs out does not stop Optimal before it has been
+    // applied. The box dual phase 1 pass is left as it is, and so is every
+    // check of a verdict (the unscaled checks among them). The extra pivots
+    // spend the same iteration, time and work limits: one that runs out
+    // during them ends the pass on that limit, not Optimal, and an improving
+    // ray found among them is reported Unbounded.
     Real final_dual_tolerance = 0.0;
 
     // A priori outward bound perturbation for the primal phase (#425), after
