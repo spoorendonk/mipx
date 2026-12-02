@@ -18,6 +18,7 @@
 // error.
 
 #include "lpseq_format.h"
+#include "lpseq_mirror.h"
 #include "mipx/barrier.h"
 #include "mipx/dual_simplex.h"
 #include "mipx/io.h"
@@ -34,107 +35,11 @@
 #include <iostream>
 #include <memory>
 #include <string>
-#include <unordered_set>
 #include <vector>
 
 using namespace mipx;
 
 namespace {
-
-LpProblem readMaster(const std::string& path) {
-    LpProblem lp = readMps(path);
-    lpseq::checkNames(lp.row_names, lp.num_rows, 'r', path);
-    lpseq::checkNames(lp.col_names, lp.num_cols, 'c', path);
-    if (lp.sense != Sense::Minimize) {
-        lpseq::fail(path + ": the format minimises");
-    }
-    return lp;
-}
-
-void rebuild(LpProblem& lp, std::vector<Triplet> trips) {
-    lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, std::move(trips));
-}
-
-std::vector<Triplet> triplets(const LpProblem& lp) {
-    std::vector<Triplet> t;
-    t.reserve(static_cast<std::size_t>(lp.matrix.numNonzeros()));
-    for (Index i = 0; i < lp.num_rows; ++i) {
-        auto row = lp.matrix.row(i);
-        for (Index p = 0; p < row.size(); ++p) {
-            t.push_back({i, row.indices[p], row.values[p]});
-        }
-    }
-    return t;
-}
-
-// The mirror: the LP as the ops leave it, for the cold arms and reloads.
-void mirrorAddRows(LpProblem& lp, const lpseq::Op& op) {
-    auto t = triplets(lp);
-    const auto k = static_cast<Index>(op.lower.size());
-    for (Index r = 0; r < k; ++r) {
-        const Index end = (r + 1 < k) ? op.starts[r + 1] : static_cast<Index>(op.indices.size());
-        for (Index p = op.starts[r]; p < end; ++p) {
-            t.push_back({lp.num_rows + r, op.indices[p], op.values[p]});
-        }
-        lp.row_lower.push_back(op.lower[r]);
-        lp.row_upper.push_back(op.upper[r]);
-        lp.row_names.push_back("r" + std::to_string(lp.num_rows + r));
-    }
-    lp.num_rows += k;
-    rebuild(lp, std::move(t));
-}
-
-void mirrorDelRows(LpProblem& lp, const std::vector<Index>& sorted_rows) {
-    std::vector<Index> map(static_cast<std::size_t>(lp.num_rows), 0);
-    Index next = 0;
-    std::size_t r = 0;
-    for (Index i = 0; i < lp.num_rows; ++i) {
-        if (r < sorted_rows.size() && sorted_rows[r] == i) {
-            map[i] = -1;
-            ++r;
-        } else {
-            map[i] = next++;
-        }
-    }
-    std::vector<Triplet> t;
-    for (const auto& e : triplets(lp)) {
-        if (map[e.row] >= 0) {
-            t.push_back({map[e.row], e.col, e.val});
-        }
-    }
-    std::vector<Real> lo, up;
-    for (Index i = 0; i < lp.num_rows; ++i) {
-        if (map[i] >= 0) {
-            lo.push_back(lp.row_lower[i]);
-            up.push_back(lp.row_upper[i]);
-        }
-    }
-    lp.row_lower = std::move(lo);
-    lp.row_upper = std::move(up);
-    lp.num_rows = next;
-    lp.row_names.resize(static_cast<std::size_t>(next));
-    rebuild(lp, std::move(t));
-}
-
-// One pass: drop the entries at the changed positions (unique per op, which
-// readOp checks), then add the changes that are not 0.
-void mirrorSetCoeffs(LpProblem& lp, const lpseq::Op& op) {
-    const auto key = [&](Index i, Index j) {
-        return static_cast<std::int64_t>(i) * static_cast<std::int64_t>(lp.num_cols) + j;
-    };
-    std::unordered_set<std::int64_t> changed;
-    for (std::size_t t = 0; t < op.at.size(); ++t) {
-        changed.insert(key(op.at[t], op.col[t]));
-    }
-    auto t = triplets(lp);
-    std::erase_if(t, [&](const Triplet& e) { return changed.contains(key(e.row, e.col)); });
-    for (std::size_t c = 0; c < op.at.size(); ++c) {
-        if (op.values[c] != 0.0) {
-            t.push_back({op.at[c], op.col[c], op.values[c]});
-        }
-    }
-    rebuild(lp, std::move(t));
-}
 
 enum class ArmKind { DualWarm, DualCold, Barrier, BarrierHsd, Pdlp };
 
@@ -278,39 +183,10 @@ std::size_t opItems(const lpseq::Op& op) {
 // Apply a change to the mirror and to every warm solver.
 void apply(const lpseq::Op& op, LpProblem& lp, std::vector<Arm>& arms, EditLog& log) {
     using lpseq::OpKind;
-    switch (op.kind) {
-        case OpKind::AddCols:
-            appendColumns(lp, op.starts, op.indices, op.values, op.cost, op.lower, op.upper);
-            break;
-        case OpKind::AddRows:
-            mirrorAddRows(lp, op);
-            break;
-        case OpKind::DelCols:
-            removeColumns(lp, op.indices);
-            break;
-        case OpKind::DelRows:
-            mirrorDelRows(lp, op.indices);
-            break;
-        case OpKind::ColBounds:
-        case OpKind::RowBounds:
-            for (std::size_t t = 0; t < op.at.size(); ++t) {
-                auto& lo = op.kind == OpKind::ColBounds ? lp.col_lower : lp.row_lower;
-                auto& up = op.kind == OpKind::ColBounds ? lp.col_upper : lp.row_upper;
-                lo[op.at[t]] = op.lower[t];
-                up[op.at[t]] = op.upper[t];
-            }
-            break;
-        case OpKind::ColCosts:
-            for (std::size_t t = 0; t < op.at.size(); ++t) {
-                lp.obj[op.at[t]] = op.cost[t];
-            }
-            break;
-        case OpKind::Coeffs:
-            mirrorSetCoeffs(lp, op);
-            break;
-        case OpKind::Solve:
-            return;
+    if (op.kind == OpKind::Solve) {
+        return;
     }
+    lpseq::applyToMirror(op, lp);
     for (auto& arm : arms) {
         if (!arm.warm) {
             continue;
@@ -373,7 +249,7 @@ void apply(const lpseq::Op& op, LpProblem& lp, std::vector<Arm>& arms, EditLog& 
 
 int run(const Options& opt) {
     lpseq::checkManifest(opt.dir);
-    LpProblem lp = readMaster(opt.dir + "/master_0000.mps");
+    LpProblem lp = lpseq::readMaster(opt.dir + "/master_0000.mps");
 
     std::vector<Arm> arms;
     for (const ArmKind k : opt.arms) {
