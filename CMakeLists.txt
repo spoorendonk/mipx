@@ -217,6 +217,11 @@ if(MIPX_BUILD_CLI)
     target_include_directories(mipx-dual-start-bench PRIVATE ${PROJECT_SOURCE_DIR}/src)
     mipx_set_compiler_flags(mipx-dual-start-bench)
 
+    # Families of same-structure LPs through BasisStore, against cold (#648).
+    add_executable(mipx-basis-store-bench EXCLUDE_FROM_ALL tests/perf/basis_store_bench.cpp)
+    target_link_libraries(mipx-basis-store-bench PRIVATE mipx)
+    mipx_set_compiler_flags(mipx-basis-store-bench)
+
     add_executable(mipx-root-heuristic-deadline-bench EXCLUDE_FROM_ALL
                    tests/perf/root_heuristic_deadline_bench.cpp)
     target_link_libraries(mipx-root-heuristic-deadline-bench PRIVATE mipx)

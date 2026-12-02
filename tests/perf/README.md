@@ -301,6 +301,29 @@ cold solve's, and the status and objective, which a start must not change.
 The source's header comment has the noise model, the basis rule and the
 columns. Iterations are the measure; the seconds are one run each.
 
+## Basis Store On Families Of LPs (#648)
+
+`mipx-basis-store-bench MODEL` (`EXCLUDE_FROM_ALL`; `cmake --build build
+--target mipx-basis-store-bench`) runs a family of the model through
+`BasisStore` (#639): costs scaled by `1 + eps xi`, inequality sides and
+column bounds relaxed outward by `eps |xi|`, for each `--eps` (default
+`0.01,0.1`). Members `0` to `--train - 1` (5) fill one store per guard share
+and pick rule (`--shares 0.1,0.2,0.3` x `--picks latest,nearest`), and each
+of the `--held-out` (3) members after them is solved cold and by a copy of
+each trained store, `--reps` (3) times, paired and interleaved. The cold arm
+is the store's own path without the store (presolve, dual simplex,
+postsolve, the CLI's check), so the ratio is what the store adds or saves.
+The `newkey` rows solve the model itself through a fresh store: the overhead
+on a structure the store has not seen. `--lpseq DIR` takes the LPs of an LP
+sequence instead (`tests/data/lpseq/grid1`, say), each solved by the store as
+it stood before it. One CSV row per solve, wall and user-space instructions
+over the whole call; a summary on stderr. A store answer, train members'
+included, that misses the cold status or objective (1e-6 relative), or a cold
+solve that ends unproven, is `check=fail` and the exit code 1. Both arms apply
+the CLI's check on the model as given themselves; the `violation` column
+reports the miss it accepted. The source's header has the family, the arms
+and the columns.
+
 ## Presolve Matrix (Smoke + Internal)
 
 Run presolve correctness/performance comparisons against HiGHS across a matrix
