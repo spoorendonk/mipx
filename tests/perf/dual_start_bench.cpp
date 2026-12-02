@@ -49,6 +49,10 @@
 // solve's seconds, at least 2 s and at most --time-limit: a start that takes
 // that long has not helped.
 //
+// --warm-verdict-as-cold sets DualSimplexOptions::warm_verdict_as_cold in
+// every arm (#645): a warm verdict then gets the cold one's unscaled clean-up
+// and no more, instead of the check that solves a refuted one again cold.
+//
 // --write-starts DIR writes each sigma arm's start basis, of the presolved LP
 // as setBasis takes it, to DIR/<instance>_sigma<s>_seed<k>.bas (#634): a
 // first line "<cols> <rows>", then one letter per variable, columns then row
@@ -81,7 +85,7 @@ constexpr const char* kUsage =
     "Usage: mipx-dual-start-bench MODEL [--name NAME] [--format auto|mps|lp]\n"
     "         [--csv FILE] [--no-presolve] [--sigmas S1,S2,...] [--seeds N]\n"
     "         [--k K] [--time-limit SECONDS] [--warm-time-factor F]\n"
-    "         [--write-starts DIR]\n";
+    "         [--write-starts DIR] [--warm-verdict-as-cold]\n";
 
 struct Options {
     pb::CommonOptions common;
@@ -92,6 +96,7 @@ struct Options {
     double time_limit = 60.0;
     double warm_time_factor = 4.0;
     std::string write_starts;
+    bool warm_verdict_as_cold = false;
 };
 
 std::vector<double> parseList(const std::string& text) {
@@ -151,6 +156,8 @@ Options parse(int argc, char** argv) {
             opt.warm_time_factor = parsePositive(arg, value());
         } else if (arg == "--write-starts") {
             opt.write_starts = value();
+        } else if (arg == "--warm-verdict-as-cold") {
+            opt.warm_verdict_as_cold = true;
         } else {
             pb::usageError(kUsage, "unknown argument " + arg);
         }
@@ -188,11 +195,13 @@ struct Run {
     std::vector<BasisStatus> basis;
 };
 
-Run solve(const LpProblem& lp, double time_limit, const std::vector<BasisStatus>* start) {
+Run solve(const LpProblem& lp, double time_limit, const std::vector<BasisStatus>* start,
+          bool warm_verdict_as_cold) {
     DualSimplexSolver solver;
     solver.setVerbose(false);
     DualSimplexOptions dopts = solver.getOptions();
     dopts.max_solve_seconds = time_limit;
+    dopts.warm_verdict_as_cold = warm_verdict_as_cold;
     solver.setOptions(dopts);
     solver.load(lp);
     if (start != nullptr) {
@@ -455,7 +464,7 @@ int main(int argc, char** argv) {
     out.instance = instance;
     out.lp = &lp;
 
-    const Run cold = solve(lp, opt.time_limit, nullptr);
+    const Run cold = solve(lp, opt.time_limit, nullptr, opt.warm_verdict_as_cold);
     out.cold_objective = cold.result.objective;
     out.add("cold", 0.0, 0, cold, 0, 0, 0.0, 0.0);
     if (cold.result.status != Status::Optimal) {
@@ -483,7 +492,7 @@ int main(int argc, char** argv) {
         std::min(opt.time_limit, std::max(2.0, opt.warm_time_factor * cold.seconds));
 
     {
-        const Run warm = solve(lp, warm_limit, &cold.basis);
+        const Run warm = solve(lp, warm_limit, &cold.basis, opt.warm_verdict_as_cold);
         Index structurals = 0;
         const double overlap = basisStats(cold.basis, structurals);
         out.add("optimal_basis", 0.0, 0, warm, 0, structurals, overlap, 0.0);
@@ -534,7 +543,7 @@ int main(int argc, char** argv) {
                 std::snprintf(file, sizeof(file), "_sigma%g_seed%d.bas", sigma, seed);
                 writeStart(opt.write_starts + "/" + instance + file, start.basis, n, m);
             }
-            const Run warm = solve(lp, warm_limit, &start.basis);
+            const Run warm = solve(lp, warm_limit, &start.basis, opt.warm_verdict_as_cold);
             Index structurals = 0;
             const double overlap = basisStats(start.basis, structurals);
             char arm[32];

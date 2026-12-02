@@ -542,6 +542,19 @@ struct DualSimplexOptions {
     // next solve starts cold. Off by default pending a timed comparison.
     bool keep_basis_on_row_removal = false;
 
+    // Hold a warm start's verdict to what a cold one is held to (#645):
+    // solve()'s clean-up on the unscaled model from its basis when the
+    // model's units refute it, and no more. Without this, a warm verdict must
+    // pass that check itself or goes to a cold start from the slack basis
+    // (#241, #249). The check is knowingly stricter than the tolerances
+    // (#282): pilot87's own optimal basis, loaded with setBasis, is refuted
+    // by a reduced cost of -7e-8 on a nonbasic column with a range of 7.5e5,
+    // and was solved again in 9828 iterations against 9618 cold. Meant for a
+    // fresh LP warm started from the basis of a similar one (#639), not for a
+    // basis reached through pivots after addRows, which the check is for.
+    // Off by default.
+    bool warm_verdict_as_cold = false;
+
     /// enable_bfrt and enable_adaptive_bfrt, the unset ones as `pricing` has
     /// them.
     [[nodiscard]] bool bfrtEnabled() const {

@@ -116,3 +116,61 @@ TEST_CASE("DualSimplex: warm start from a perturbed-dual basis reaches scsd8's o
     // Ran to the time limit after 24 iterations (#634).
     checkWarmStart({"scsd8", "scsd8_sigma0.01_seed2.bas", 9.0499999993e+02});
 }
+
+namespace {
+
+// min -1e-8 x0 + x1  s.t.  x1 >= 1,  x0 <= 2e6,  x0 in [0, 1e6], x1 in [0, 10],
+// and the start with x1 basic, x0 at its lower bound and the second row's
+// logical basic. Its reduced cost on x0 is -1e-8, inside the dual tolerance,
+// so the start is optimal to the solver, but the duality gap it leaves in the
+// model's units, 1e-8 times x0's range, is 0.01 (pilot87's own optimal basis
+// fails the check the same way, #645). The optimum is 0.99, at x0 = 1e6.
+LpProblem nearlyOptimalStartLp() {
+    LpProblem lp;
+    lp.name = "nearly_optimal_start";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = 2;
+    lp.obj = {-1e-8, 1.0};
+    lp.col_lower = {0.0, 0.0};
+    lp.col_upper = {1e6, 10.0};
+    lp.col_type = {VarType::Continuous, VarType::Continuous};
+    lp.num_rows = 2;
+    lp.row_lower = {1.0, -kInf};
+    lp.row_upper = {kInf, 2e6};
+    lp.matrix = SparseMatrix(2, 2, {1.0, 1.0}, {1, 0}, {0, 1, 2});
+    return lp;
+}
+
+LpResult solveFromNearlyOptimalStart(bool warm_verdict_as_cold) {
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    DualSimplexOptions opts = solver.getOptions();
+    opts.warm_verdict_as_cold = warm_verdict_as_cold;
+    solver.setOptions(opts);
+    solver.load(nearlyOptimalStartLp());
+    const std::vector<BasisStatus> start{BasisStatus::AtLower, BasisStatus::Basic,
+                                         BasisStatus::AtLower, BasisStatus::Basic};
+    solver.setBasis(start);
+    return solver.solve();
+}
+
+}  // namespace
+
+TEST_CASE("DualSimplex: a warm optimum the model's units refute is solved again cold",
+          "[dual_simplex][warm_start]") {
+    // The default (#249): the gap fails the check, so the solve starts again
+    // from the slack basis, which puts x0 at the bound its cost asks for.
+    const LpResult result = solveFromNearlyOptimalStart(false);
+    REQUIRE(result.status == Status::Optimal);
+    CHECK(std::abs(result.objective - 0.99) < 1e-9);
+}
+
+TEST_CASE("DualSimplex: warm_verdict_as_cold keeps a warm optimum as a cold one is kept",
+          "[dual_simplex][warm_start]") {
+    // The start is returned as it stands, optimal within the dual tolerance,
+    // as a cold solve ending on it would be (#645).
+    const LpResult result = solveFromNearlyOptimalStart(true);
+    REQUIRE(result.status == Status::Optimal);
+    CHECK(result.iterations == 0);
+    CHECK(std::abs(result.objective - 1.0) < 1e-9);
+}
