@@ -2446,6 +2446,29 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     // The row whose repair pivot was rejected as numerically zero on fresh
     // factors, or -1. Cleared by the next basis change.
     Index repair_rejected_row = -1;
+    // The same for an ordinary pivot (#634), after HiGHS's taboo of a bad
+    // basis change: the entering columns whose pivot in row
+    // pivot_taboo_row, read by column from fresh factors, was numerically
+    // zero, though the pivot row (BTRAN, then the row of B^-1 N) offered it
+    // above kPivotTol. Fresh factors give the same row and column again, so
+    // without the taboo the ratio test picked the same column, the pivot was
+    // rejected and the basis refactorized, forever (scsd8 from a
+    // perturbed-dual basis: a row entry of -2.4e-7, round-off of large terms,
+    // against an exact zero by column). The ratio test skips them for that
+    // row, with its leaving variable, while the basis epoch they were
+    // rejected at lasts.
+    Index pivot_taboo_row = -1;
+    Index pivot_taboo_leaving = -1;
+    Int pivot_taboo_epoch = -1;
+    std::vector<Index> pivot_taboo_vars;
+    const auto pivotTabooApplies = [&](Index row) {
+        return row == pivot_taboo_row && pivot_taboo_epoch == basis_epoch &&
+               basis_[row] == pivot_taboo_leaving;
+    };
+    const auto isPivotTaboo = [&](Index k) {
+        return std::find(pivot_taboo_vars.begin(), pivot_taboo_vars.end(), k) !=
+               pivot_taboo_vars.end();
+    };
     // The basic variables' effective bounds by row, each the base bound with
     // its perturbation shift applied exactly as lowerBoundFast and
     // upperBoundFast compute it. updateRowsInfeasibility and CHUZR's
@@ -2639,6 +2662,22 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     // the drift does not build up over warm re-solves.
     const std::vector<Real> obj_at_entry(obj_.begin(), obj_.begin() + num_cols_);
     bool costs_moved = false;
+    // Cost shifting for dual feasibility (Phase 1), applied further down.
+    std::vector<Real> cost_shift(num_cols_, 0.0);
+    bool has_cost_shift = false;
+    // Mid-solve too, once neither the shifts nor the perturbation is on, the
+    // costs are put back exactly. Taking them off by subtraction leaves the
+    // rounding of the largest of them behind, and a start far from dual
+    // feasible can shift a cost by 5e15 (#634: maros-r7 from a perturbed-dual
+    // basis). The primal phase then priced on costs up to 7 off, and the
+    // ratio test's ray gain, read from them, reported Unbounded on a ray the
+    // true costs make worse.
+    auto restoreCostsWhenClear = [&]() {
+        if (costs_moved && !has_cost_perturb && !has_cost_shift) {
+            std::copy(obj_at_entry.begin(), obj_at_entry.end(), obj_.begin());
+            costs_moved = false;
+        }
+    };
     auto clearCostPerturbation = [&]() {
         if (!has_cost_perturb) {
             return;
@@ -2648,6 +2687,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         }
         cost_perturb.clear();
         has_cost_perturb = false;
+        restoreCostsWhenClear();
     };
     auto addCostShift = [&](Index j, Real shift) {
         if (!has_cost_perturb) {
@@ -2868,8 +2908,6 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     }
 
     // Cost shifting for dual feasibility (Phase 1).
-    std::vector<Real> cost_shift(num_cols_, 0.0);
-    bool has_cost_shift = false;
     auto clearCostShifts = [&]() {
         if (!has_cost_shift) {
             return;
@@ -2881,6 +2919,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             }
         }
         has_cost_shift = false;
+        restoreCostsWhenClear();
     };
     auto applyCostShifts = [&]() {
         clearCostShifts();
@@ -5424,6 +5463,10 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             collectCandidates(0, nnb);
             ratio_visited += static_cast<std::uint64_t>(nnb);
         }
+        const bool taboo_row = pivotTabooApplies(leaving_row);
+        if (taboo_row) {
+            std::erase_if(bfrt_cands, [&](const BfrtCand& c) { return isPivotTaboo(c.var); });
+        }
 
         // An empty ratio test proves infeasibility only if the entries it
         // skipped as too small (below kPivotTol, or rejected for relative
@@ -5441,7 +5484,8 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 const Index k = nonbasic_[pos];
                 const Real alpha = pivot_row_alpha[k];
                 const BasisStatus st = var_status_[k];
-                if (std::abs(alpha) < kRepairPivotTol || st == BasisStatus::Fixed) {
+                if (std::abs(alpha) < kRepairPivotTol || st == BasisStatus::Fixed ||
+                    (taboo_row && isPivotTaboo(k))) {
                     continue;
                 }
                 // The move that helps: x_k up when sigma * alpha < 0.
@@ -5795,6 +5839,15 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             // so then only refactorize and try it again.
             if (repair_pivot && lu_.numUpdates() == 0) {
                 repair_rejected_row = leaving_row;
+            }
+            if (!repair_pivot && lu_.numUpdates() == 0) {
+                if (!pivotTabooApplies(leaving_row)) {
+                    pivot_taboo_row = leaving_row;
+                    pivot_taboo_leaving = basis_[leaving_row];
+                    pivot_taboo_epoch = basis_epoch;
+                    pivot_taboo_vars.clear();
+                }
+                pivot_taboo_vars.push_back(entering_var);
             }
             undoBoundFlips();
             // Numerically degenerate pivot. Refactorize and retry.
