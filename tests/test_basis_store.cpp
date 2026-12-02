@@ -381,6 +381,9 @@ TEST_CASE("BasisStore: solves the LP relaxation of a model with integers", "[bas
     LpProblem semi = base;
     semi.col_type[0] = VarType::SemiContinuous;
     CHECK_THROWS_AS(store.solve(semi), std::invalid_argument);
+    LpProblem sos = base;
+    sos.native_sos1.push_back({0, 1});
+    CHECK_THROWS_AS(store.solve(sos), std::invalid_argument);
 }
 
 TEST_CASE("BasisStore: capacity 0 stores nothing, a bad share throws", "[basis_store]") {

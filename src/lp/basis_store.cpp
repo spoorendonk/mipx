@@ -388,7 +388,8 @@ BasisStoreResult BasisStore::solve(const LpProblem& lp, const DualSimplexOptions
     const bool has_semi = std::any_of(lp.col_type.begin(), lp.col_type.end(), [](VarType t) {
         return t == VarType::SemiContinuous || t == VarType::SemiInteger;
     });
-    if (has_semi || !lp.sos_constraints.empty() || !lp.indicator_constraints.empty()) {
+    if (has_semi || !lp.sos_constraints.empty() || lp.hasNativeSos() ||
+        !lp.indicator_constraints.empty()) {
         throw std::invalid_argument(
             "BasisStore::solve: semi-continuous columns, SOS and indicators have no LP form");
     }
@@ -431,25 +432,27 @@ BasisStoreResult BasisStore::solve(const LpProblem& lp, const DualSimplexOptions
     warm.warm_verdict_as_cold = out.key_matched;
     run.solver = loadedSolver(warm, work);
 
-    // The iterations of the cold solves, the guard's expectation, if any ran.
-    std::optional<Int> cold_iterations;
+    // The iterations of each cold solve that ran, for the guard's expectation:
+    // the guard's or a keyless member's, and one without presolve.
+    std::vector<Int> cold_iterations;
     LpResult res;
     if (out.key_matched) {
         const Entry& entry = pick(*family, point, model, out);
         run.solver->setBasis(startFrom(entry, work, run.col_map, run.row_map, out));
         out.warm_started = true;
         out.cap = guardCap(*family, iteration_limit);
-        cold_iterations = guardedSolve(*run.solver, iteration_limit, res, out);
+        if (const auto cold = guardedSolve(*run.solver, iteration_limit, res, out)) {
+            cold_iterations.push_back(*cold);
+        }
     } else {
         run.solver->setIterationLimit(iteration_limit);
         res = run.solver->solve();
-        cold_iterations = res.iterations;
+        cold_iterations.push_back(res.iterations);
     }
     if (res.status == Status::Optimal) {
-        const auto again =
-            liftAndCheck(model, work, presolver, base, iteration_limit, run, res, out);
-        if (again) {
-            cold_iterations = cold_iterations.value_or(0) + *again;
+        if (const auto again =
+                liftAndCheck(model, work, presolver, base, iteration_limit, run, res, out)) {
+            cold_iterations.push_back(*again);
         }
     }
     if (res.status == Status::Optimal) {
@@ -470,8 +473,8 @@ BasisStoreResult BasisStore::solve(const LpProblem& lp, const DualSimplexOptions
         family->num_cols = model.num_cols;
         family->num_rows = model.num_rows;
     }
-    if (cold_iterations) {
-        family->cold_iterations += *cold_iterations;
+    for (const Int iterations : cold_iterations) {
+        family->cold_iterations += iterations;
         ++family->cold_solves;
     }
     if (options_.capacity > 0) {
