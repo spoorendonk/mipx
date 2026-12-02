@@ -329,6 +329,17 @@ struct DualSimplexOptions {
     bool enable_stall_cost_perturbation = false;
     Int cost_perturbation_stall_pivots = 8;
     Int cost_perturbation_stall_max_activations = 3;
+    // The same stall perturbation as a guard that is on by default (#640):
+    // in a pass that got no cost perturbation at entry (a warm start), a run
+    // of cost_perturbation_hard_stall_pivots zero dual steps fires it even
+    // with enable_stall_cost_perturbation off, sharing its streak, its
+    // activation count and limit, its tenfold growth and its removal. A
+    // warm start on an LP with almost every cost zero can otherwise take
+    // zero dual steps without end (#640: neos-5195221-niemur restarted from
+    // the solver's own intermediate basis). 128 is above the longest runs
+    // #427 saw on warm solves (30 on MIP node LPs, 60 on column-generation
+    // sequences), so those take the same path. 0 or less: off.
+    Int cost_perturbation_hard_stall_pivots = 128;
 
     // Deterministic anti-degeneracy reduced-cost perturbation.
     bool enable_dual_perturbation = false;

@@ -3835,13 +3835,19 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         // feasible, so the duals stay as they are and only those reduced
         // costs change. It joins cost_perturb and comes off with it. Zero
         // steps in a cleanup, where it does not fire, are not counted.
+        // The hard-stall guard (#640) fires it at a longer run, without the
+        // option, in a pass that got no perturbation at entry.
         if (in_cleanup_phase) {
             stall_cost_streak = 0;
         }
-        if (options_.enable_stall_cost_perturbation &&
-            options_.cost_perturbation_stall_pivots > 0 &&
+        const bool stall_cost_opt_in = options_.enable_stall_cost_perturbation &&
+                                       options_.cost_perturbation_stall_pivots > 0 &&
+                                       stall_cost_streak >= options_.cost_perturbation_stall_pivots;
+        const bool stall_cost_guard =
+            !initial_cost_perturb && options_.cost_perturbation_hard_stall_pivots > 0 &&
+            stall_cost_streak >= options_.cost_perturbation_hard_stall_pivots;
+        if ((stall_cost_opt_in || stall_cost_guard) &&
             options_.cost_perturbation_multiplier > 0.0 && !in_cleanup_phase &&
-            stall_cost_streak >= options_.cost_perturbation_stall_pivots &&
             stall_cost_activations < options_.cost_perturbation_stall_max_activations) {
             stall_cost_streak = 0;
             const Real base = costPerturbationBase() * std::pow(10.0, stall_cost_activations);

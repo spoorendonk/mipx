@@ -1815,6 +1815,109 @@ TEST_CASE("DualSimplex: a warm start that stalls recovers under the stall cost p
     }
 }
 
+// The hard-stall guard (#640): a restart from the solver's own intermediate
+// basis, on an LP with 2 nonzero costs over 600 columns. The cold solve is
+// perturbed; the restart, loaded with setBasis into a fresh solver, is not,
+// and almost every reduced cost is 0. Without the guard it takes zero dual
+// steps until the limit (seed 48 at half the cold count was picked for that:
+// 24209 zero steps of 24210 at 30 times the cold count); with it, at the
+// defaults, it ends at the cold optimum in fewer pivots than the cold solve.
+TEST_CASE("DualSimplex: a restart from an intermediate basis escapes a zero dual step stall",
+          "[dual_simplex][degeneracy]") {
+    constexpr Index m = 400;
+    constexpr Index n = 600;
+    uint32_t s = 48;
+    auto next = [&s]() {
+        s = s * 1103515245u + 12345u;
+        return (s >> 16) & 0x7fffu;
+    };
+    LpProblem lp;
+    lp.name = "warm_stall";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = n;
+    lp.num_rows = m;
+    lp.obj.assign(n, 0.0);
+    for (int k = 0; k < 2; ++k) {
+        const Real cost = 0.1 + static_cast<Real>(next() % 8u) * 0.1;
+        lp.obj[next() % static_cast<uint32_t>(n)] = cost;
+    }
+    lp.col_lower.assign(n, 0.0);
+    lp.col_upper.assign(n, 1.0);
+    lp.col_type.assign(n, VarType::Continuous);
+    // Equality rows (two in three) and >= rows, all satisfied by a random
+    // point in the box, three +-1 entries per column.
+    std::vector<Real> x0(n);
+    for (Index j = 0; j < n; ++j) {
+        x0[j] = static_cast<Real>(next() % 1000u) / 1000.0;
+    }
+    std::vector<Triplet> trips;
+    std::vector<Real> activity(m, 0.0);
+    for (Index j = 0; j < n; ++j) {
+        for (int k = 0; k < 3; ++k) {
+            const auto i = static_cast<Index>(next() % static_cast<uint32_t>(m));
+            const Real v = (next() % 2u) != 0u ? 1.0 : -1.0;
+            trips.push_back({i, j, v});
+            activity[i] += v * x0[j];
+        }
+    }
+    lp.matrix = SparseMatrix(m, n, std::move(trips));
+    lp.row_lower.resize(m);
+    lp.row_upper.resize(m);
+    for (Index i = 0; i < m; ++i) {
+        if (next() % 3u == 0u) {
+            lp.row_lower[i] = activity[i] - 0.1;
+            lp.row_upper[i] = kInf;
+        } else {
+            lp.row_lower[i] = activity[i];
+            lp.row_upper[i] = activity[i];
+        }
+    }
+
+    DualSimplexSolver cold;
+    cold.setVerbose(false);
+    cold.load(lp);
+    const LpResult cold_result = cold.solve();
+    REQUIRE(cold_result.status == Status::Optimal);
+    REQUIRE(cold.getDegeneracyStats().cost_perturbed);
+    const Int cold_iters = cold_result.iterations;
+    REQUIRE(cold_iters > 100);
+
+    DualSimplexSolver partial;
+    partial.setVerbose(false);
+    partial.setIterationLimit((cold_iters + 1) / 2);
+    partial.load(lp);
+    REQUIRE(partial.solve().status == Status::IterLimit);
+    const std::vector<BasisStatus> basis = partial.getBasis();
+
+    auto restart = [&](Int hard_stall_pivots) {
+        DualSimplexSolver solver;
+        solver.setVerbose(false);
+        DualSimplexOptions opts = solver.getOptions();
+        opts.cost_perturbation_hard_stall_pivots = hard_stall_pivots;
+        solver.setOptions(opts);
+        solver.setIterationLimit(10 * cold_iters);
+        solver.load(lp);
+        solver.setBasis(basis);
+        const LpResult result = solver.solve();
+        return std::pair{result, solver.getDegeneracyStats()};
+    };
+    CHECK(DualSimplexOptions{}.cost_perturbation_hard_stall_pivots == 128);
+    CHECK(DualSimplexOptions::legacy().cost_perturbation_hard_stall_pivots == 128);
+
+    const auto [off, off_stats] = restart(0);
+    CHECK(off.status == Status::IterLimit);
+    CHECK(off_stats.max_dual_zero_step_streak >= 128);
+    CHECK(off_stats.stall_cost_perturbations == 0);
+
+    const auto [on, on_stats] = restart(DualSimplexOptions{}.cost_perturbation_hard_stall_pivots);
+    REQUIRE(on.status == Status::Optimal);
+    CHECK_FALSE(on_stats.cost_perturbed);
+    CHECK(on_stats.stall_cost_perturbations >= 1);
+    CHECK(on_stats.cost_perturbation_removals >= 1);
+    CHECK(on.iterations <= 3 * cold_iters);
+    CHECK_THAT(on.objective, WithinRel(cold_result.objective, 1e-6));
+}
+
 // The cost perturbation's shape variants (#428), each opt-in, on a cold
 // covering LP with zero costs on every third column and the rest spread over
 // 1..1000 (so the HiGHS shape damps C and ByTheBook does not): every variant,
