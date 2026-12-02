@@ -1468,9 +1468,11 @@ LpResult DualSimplexSolver::solveWithColdFallback(const Deadline& deadline, bool
     // (#249's measurements, #282). solve()'s unscaled clean-up still re-solves
     // a scaled cold Optimal or Infeasible the model's units refute (#307,
     // #306, #305), and solve() withdraws to Error an Infeasible whose ray
-    // fails after it (#318). Under warm_verdict_as_cold a warm verdict gets
-    // the same treatment and no more (#645).
-    if (!warm || options_.warm_verdict_as_cold) {
+    // fails after it (#318). Under warm_verdict_as_cold a warm Optimal whose
+    // point holds gets the same treatment and no more (#645); one whose point
+    // misses, and an Infeasible, still get the check and the cold start.
+    if (!warm ||
+        (options_.warm_verdict_as_cold && res.status == Status::Optimal && primalHoldsUnscaled())) {
         return res;
     }
     if (verdictHolds()) {

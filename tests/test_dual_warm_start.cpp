@@ -3,7 +3,8 @@
 // mipx-dual-start-bench does, and starts the solve from a basis the bench
 // wrote with --write-starts (tests/data/dual_start/, its header gives the
 // format). A start only changes the path, so the warm solve must reach the
-// cold optimum.
+// cold optimum. The last two cases build a small LP whose start the
+// model's units refute though it is optimal within the tolerances (#645).
 
 #include "mipx/dual_simplex.h"
 #include "mipx/io.h"
@@ -119,12 +120,14 @@ TEST_CASE("DualSimplex: warm start from a perturbed-dual basis reaches scsd8's o
 
 namespace {
 
-// min -1e-8 x0 + x1  s.t.  x1 >= 1,  x0 <= 2e6,  x0 in [0, 1e6], x1 in [0, 10],
+// min -1e-8 x0 + x1  s.t.  4 x1 >= 4,  x0 / 4 <= 5e5,  x0 in [0, 1e6], x1 in [0, 10],
 // and the start with x1 basic, x0 at its lower bound and the second row's
 // logical basic. Its reduced cost on x0 is -1e-8, inside the dual tolerance,
 // so the start is optimal to the solver, but the duality gap it leaves in the
 // model's units, 1e-8 times x0's range, is 0.01 (pilot87's own optimal basis
 // fails the check the same way, #645). The optimum is 0.99, at x0 = 1e6.
+// The coefficients are not 1, so the solver scales the LP, as it did pilot87,
+// and the refuted optimum goes through solve()'s unscaled clean-up.
 LpProblem nearlyOptimalStartLp() {
     LpProblem lp;
     lp.name = "nearly_optimal_start";
@@ -135,13 +138,18 @@ LpProblem nearlyOptimalStartLp() {
     lp.col_upper = {1e6, 10.0};
     lp.col_type = {VarType::Continuous, VarType::Continuous};
     lp.num_rows = 2;
-    lp.row_lower = {1.0, -kInf};
-    lp.row_upper = {kInf, 2e6};
-    lp.matrix = SparseMatrix(2, 2, {1.0, 1.0}, {1, 0}, {0, 1, 2});
+    lp.row_lower = {4.0, -kInf};
+    lp.row_upper = {kInf, 5e5};
+    lp.matrix = SparseMatrix(2, 2, {4.0, 0.25}, {1, 0}, {0, 1, 2});
     return lp;
 }
 
-LpResult solveFromNearlyOptimalStart(bool warm_verdict_as_cold) {
+struct StartRun {
+    LpResult result;
+    bool scaled = false;
+};
+
+StartRun solveFromNearlyOptimalStart(bool warm_verdict_as_cold) {
     DualSimplexSolver solver;
     solver.setVerbose(false);
     DualSimplexOptions opts = solver.getOptions();
@@ -151,7 +159,10 @@ LpResult solveFromNearlyOptimalStart(bool warm_verdict_as_cold) {
     const std::vector<BasisStatus> start{BasisStatus::AtLower, BasisStatus::Basic,
                                          BasisStatus::AtLower, BasisStatus::Basic};
     solver.setBasis(start);
-    return solver.solve();
+    StartRun run;
+    run.result = solver.solve();
+    run.scaled = solver.isScaled();
+    return run;
 }
 
 }  // namespace
@@ -160,7 +171,8 @@ TEST_CASE("DualSimplex: a warm optimum the model's units refute is solved again 
           "[dual_simplex][warm_start]") {
     // The default (#249): the gap fails the check, so the solve starts again
     // from the slack basis, which puts x0 at the bound its cost asks for.
-    const LpResult result = solveFromNearlyOptimalStart(false);
+    const auto [result, scaled] = solveFromNearlyOptimalStart(false);
+    CHECK(scaled);
     REQUIRE(result.status == Status::Optimal);
     CHECK(std::abs(result.objective - 0.99) < 1e-9);
 }
@@ -169,7 +181,8 @@ TEST_CASE("DualSimplex: warm_verdict_as_cold keeps a warm optimum as a cold one 
           "[dual_simplex][warm_start]") {
     // The start is returned as it stands, optimal within the dual tolerance,
     // as a cold solve ending on it would be (#645).
-    const LpResult result = solveFromNearlyOptimalStart(true);
+    const auto [result, scaled] = solveFromNearlyOptimalStart(true);
+    CHECK(scaled);
     REQUIRE(result.status == Status::Optimal);
     CHECK(result.iterations == 0);
     CHECK(std::abs(result.objective - 1.0) < 1e-9);

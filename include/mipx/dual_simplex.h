@@ -542,17 +542,20 @@ struct DualSimplexOptions {
     // next solve starts cold. Off by default pending a timed comparison.
     bool keep_basis_on_row_removal = false;
 
-    // Hold a warm start's verdict to what a cold one is held to (#645):
-    // solve()'s clean-up on the unscaled model from its basis when the
-    // model's units refute it, and no more. Without this, a warm verdict must
-    // pass that check itself or goes to a cold start from the slack basis
-    // (#241, #249). The check is knowingly stricter than the tolerances
-    // (#282): pilot87's own optimal basis, loaded with setBasis, is refuted
-    // by a reduced cost of -7e-8 on a nonbasic column with a range of 7.5e5,
-    // and was solved again in 9828 iterations against 9618 cold. Meant for a
-    // fresh LP warm started from the basis of a similar one (#639), not for a
-    // basis reached through pivots after addRows, which the check is for.
-    // Off by default.
+    // Hold a warm Optimal whose point holds in the model's units
+    // (primalHoldsUnscaled()) to what a cold one is held to (#645): solve()'s
+    // clean-up on the unscaled model from its basis when its multipliers are
+    // refuted, and no more; on a model left unscaled, nothing, as a cold
+    // verdict. Without this, a warm verdict must pass the multiplier check
+    // itself or goes to a cold start from the slack basis (#241, #249). The
+    // check is knowingly stricter than the tolerances (#282): pilot87's own
+    // optimal basis, loaded with setBasis, is refuted by a reduced cost of
+    // -7e-8 on a nonbasic column with a range of 7.5e5, and was solved again
+    // in 9828 iterations against 9618 cold. Every other warm verdict that
+    // fails its check (an Optimal whose point misses, an Infeasible whose ray
+    // fails) still gets the cold start. Meant for a fresh LP warm started
+    // from the basis of a similar one (#639), not for a basis reached
+    // through pivots after addRows, which the check is for. Off by default.
     bool warm_verdict_as_cold = false;
 
     /// enable_bfrt and enable_adaptive_bfrt, the unset ones as `pricing` has
@@ -1057,7 +1060,8 @@ private:
     void rescaleKeepingBasis();
     LpResult solveFromCurrentBasis(const Deadline& deadline);
     // solve() less the unscaled clean-up: a warm verdict that fails its check
-    // gets a cold re-solve. `checked` says the verdict returned passed
+    // gets a cold re-solve, but for the Optimal that warm_verdict_as_cold
+    // passes to the clean-up (#645). `checked` says the verdict returned passed
     // verdictHolds(), so the clean-up need not run it again.
     LpResult solveWithColdFallback(const Deadline& deadline, bool& checked);
     // A cold solve through the box dual phase 1 (options_.box_phase1): the
