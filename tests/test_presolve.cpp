@@ -4872,3 +4872,48 @@ TEST_CASE("Presolve: proven implied equations take each entry's own bound", "[pr
         CHECK(impliedInOneRound(second, true, true) == 0);
     }
 }
+
+TEST_CASE("Presolve: rowMapping names each reduced row's original row", "[presolve]") {
+    // min -x - y - z over x, y, z in [0, 10], with rows
+    //   r0: x + y <= 8,  r1: 2y <= 6 (a singleton row, removed),
+    //   r2: x + z >= 1,  r3: y + z <= 9.
+    LpProblem lp;
+    lp.sense = Sense::Minimize;
+    lp.num_cols = 3;
+    lp.obj = {-1.0, -1.0, -1.0};
+    lp.col_lower = {0.0, 0.0, 0.0};
+    lp.col_upper = {10.0, 10.0, 10.0};
+    lp.col_type.assign(3, VarType::Continuous);
+    lp.col_names = {"x", "y", "z"};
+    lp.num_rows = 4;
+    lp.row_lower = {-kInf, -kInf, 1.0, -kInf};
+    lp.row_upper = {8.0, 6.0, kInf, 9.0};
+    lp.row_names = {"r0", "r1", "r2", "r3"};
+    lp.matrix = SparseMatrix(4, 3,
+                             {{0, 0, 1.0},
+                              {0, 1, 1.0},
+                              {1, 1, 2.0},
+                              {2, 0, 1.0},
+                              {2, 2, 1.0},
+                              {3, 1, 1.0},
+                              {3, 2, 1.0}});
+
+    Presolver presolver;
+    const LpProblem reduced = presolver.presolve(lp);
+    REQUIRE_FALSE(presolver.isInfeasible());
+    const auto& rows = presolver.rowMapping();
+    REQUIRE(static_cast<Index>(rows.size()) == reduced.num_rows);
+    for (Index ii = 0; ii < reduced.num_rows; ++ii) {
+        REQUIRE(rows[ii] >= 0);
+        REQUIRE(rows[ii] < lp.num_rows);
+        CHECK(reduced.row_names[ii] == lp.row_names[rows[ii]]);
+        if (ii > 0) {
+            CHECK(rows[ii - 1] < rows[ii]);
+        }
+    }
+    CHECK(std::find(rows.begin(), rows.end(), 1) == rows.end());
+
+    // A second presolve on the same Presolver starts the mapping afresh.
+    const LpProblem again = presolver.presolve(lp);
+    CHECK(static_cast<Index>(presolver.rowMapping().size()) == again.num_rows);
+}

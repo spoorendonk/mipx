@@ -4535,6 +4535,7 @@ LpProblem Presolver::presolve(const LpProblem& problem) {
     // Reset state so one Presolver instance can be reused safely.
     postsolve_stack_.clear();
     col_mapping_.clear();
+    row_mapping_.clear();
     orig_num_cols_ = 0;
     stats_ = PresolveStats{};
     infeasible_ = false;
@@ -4967,6 +4968,8 @@ LpProblem Presolver::presolve(const LpProblem& problem) {
         postsolve_stack_.clear();
         col_mapping_.resize(problem.num_cols);
         std::iota(col_mapping_.begin(), col_mapping_.end(), 0);
+        row_mapping_.resize(problem.num_rows);
+        std::iota(row_mapping_.begin(), row_mapping_.end(), 0);
         stats_ = {};
         infeasible_ = false;
         return problem;
@@ -5178,17 +5181,17 @@ LpProblem Presolver::buildReducedProblem(const LpProblem& lp, const std::vector<
     }
 
     // Build row mapping.
-    std::vector<Index> row_mapping;  // new -> orig
+    row_mapping_.clear();  // new -> orig
     std::vector<Index> orig_row_to_new(lp.num_rows, -1);
     for (Index i = 0; i < lp.num_rows; ++i) {
         if (!row_removed[i]) {
-            orig_row_to_new[i] = static_cast<Index>(row_mapping.size());
-            row_mapping.push_back(i);
+            orig_row_to_new[i] = static_cast<Index>(row_mapping_.size());
+            row_mapping_.push_back(i);
         }
     }
 
     Index new_cols = static_cast<Index>(col_mapping_.size());
-    Index new_rows = static_cast<Index>(row_mapping.size());
+    Index new_rows = static_cast<Index>(row_mapping_.size());
 
     LpProblem result;
     result.name = lp.name;
@@ -5231,7 +5234,7 @@ LpProblem Presolver::buildReducedProblem(const LpProblem& lp, const std::vector<
     result.row_names.resize(new_rows);
 
     for (Index ii = 0; ii < new_rows; ++ii) {
-        Index i = row_mapping[ii];
+        Index i = row_mapping_[ii];
         result.row_lower[ii] = lp.row_lower[i];
         result.row_upper[ii] = lp.row_upper[i];
         if (i < static_cast<Index>(lp.row_names.size())) {
@@ -5242,7 +5245,7 @@ LpProblem Presolver::buildReducedProblem(const LpProblem& lp, const std::vector<
     // Build new matrix.
     std::vector<Triplet> triplets;
     for (Index ii = 0; ii < new_rows; ++ii) {
-        Index orig_row = row_mapping[ii];
+        Index orig_row = row_mapping_[ii];
         for (const auto [orig_col, value] : work_->row(orig_row)) {
             if (col_removed[orig_col]) {
                 continue;
