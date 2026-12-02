@@ -287,7 +287,8 @@ struct DualSimplexOptions {
 
     // Variants of the perturbation's shape (#428), each opt-in (the logical
     // jitter's default follows the pricing, #642); the defaults are the shape
-    // above. They change the stall-triggered one below too.
+    // above. The shape and the stream change the stall-triggered one below
+    // too; the jitter does not, as that one moves only structurals.
     //
     // ByTheBook sizes column j's move as multiplier * (1e-5 |c_j| +
     // 1e-7 max|c| + 10 * the dual tolerance) * (1 + u_j), after the account of

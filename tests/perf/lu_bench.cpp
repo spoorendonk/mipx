@@ -260,9 +260,11 @@ int main(int argc, char** argv) {
 
     DualSimplexSolver dual;
     // The path that reached the recorded bases, so the solver's defaults
-    // (#609) do not move them.
+    // (#609) do not move them, nor the logical jitter pure DSE now gets by
+    // default (#642).
     DualSimplexOptions dopts = DualSimplexOptions::legacy();
     dopts.pricing = opt.pricing;
+    dopts.cost_perturbation_logical_jitter = false;
     dopts.lu_forrest_tomlin = opt.forrest_tomlin;
     dopts.lu_dense_switch_density = opt.dense_switch;
     dual.setOptions(dopts);

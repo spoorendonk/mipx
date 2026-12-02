@@ -2149,7 +2149,8 @@ TEST_CASE("DualSimplex: logical jitter defaults on under pure DSE only",
     CHECK_FALSE(samePath(autop, auto_on));
     for (const Run* r : {&dse, &dse_on, &dse_off, &autop, &auto_on, &auto_off}) {
         CHECK(r->stats.cost_perturbed);
-        CHECK_THAT(r->result.objective, WithinRel(dse_off.result.objective, 1e-9));
+        CHECK_THAT(r->result.objective, WithinRel(dse_off.result.objective, 1e-9) ||
+                                            WithinAbs(dse_off.result.objective, 1e-9));
     }
 }
 

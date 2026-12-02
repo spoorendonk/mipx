@@ -273,7 +273,8 @@ adjacency, supernodes) the mean of N more factorizations with
 `SparseLU::setFactorProfiling` on, with their mean total as
 `profiled_seconds`, so the profile's own cost shows. `--dual-pricing`, `--dual-lu-update` and
 `--dual-lu-dense-switch` take `mipx-solve`'s values. The pivots run under
-`DualSimplexOptions::legacy()`, so #609's defaults leave the bases as they were.
+`DualSimplexOptions::legacy()` with the logical jitter off, so neither #609's
+defaults nor pure DSE's default jitter (#642) moves the bases.
 `--dual-lu-prepass on`
 turns on the singleton pre-pass (`SparseLU::setSingletonPrepass`) for the
 timed factorizations only, so both settings factorize the same basis; its
