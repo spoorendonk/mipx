@@ -1173,9 +1173,13 @@ private:
     std::vector<Real> row_scale_;  // size num_rows
     std::vector<Real> col_scale_;  // size num_cols
     bool scaled_ = false;
-    // Scaling dropped a nonzero entry since load(), so what it unscales to is
-    // not the model (#602).
+    // Scaling dropped a nonzero entry since load(), or added rows or columns
+    // summed duplicate entries in scaled units, so what it unscales to is not
+    // the model within round-off (#602).
     bool scaling_dropped_ = false;
+    // Times the data was scaled since load(): each scaling and its unscaling
+    // add their roundings to every entry, side and bound (#602).
+    Index scalings_ = 0;
 
     // Basis representation.
     // basis_[i] = variable index (0..numVars-1) in basis position i.

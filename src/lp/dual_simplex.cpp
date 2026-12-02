@@ -238,6 +238,7 @@ bool DualSimplexSolver::loadUntil(const LpProblem& problem, const Deadline& dead
     row_upper_ = problem.row_upper;
     matrix_ = problem.matrix;
     scaling_dropped_ = false;
+    scalings_ = 0;
 
     // Apply scaling.
     if (options_.enable_scaling) {
@@ -806,6 +807,7 @@ bool DualSimplexSolver::applyScaling(const Deadline& deadline) {
     factors_available_ = false;
     dse_weights_valid_ = false;
     matrix_ = std::move(*scaled);
+    ++scalings_;
 
     // Scale bounds: row bounds *= row_scale, col bounds /= col_scale (since x = C * x').
     for (Index i = 0; i < num_rows_; ++i) {
@@ -1662,8 +1664,9 @@ bool DualSimplexSolver::dualRayMeetsContract() const {
 
 // Whether dual_ray_ is a Farkas proof for the model, beyond round-off. Read
 // during the unscaled clean-up (scaled_ false), on the entries, sides and
-// bounds the scaling round trip gives back: each within kData, relative, of
-// the model's, unless scaling dropped an entry, which leaves no proof. So each
+// bounds the scaling round trips give back: each within kData, relative, of
+// the model's, unless scaling dropped an entry or summed duplicates, which
+// leaves no proof. So each
 // quantity is an interval, and the proof has to hold at its worst end (#602's
 // reviews: a column's two entries an ulp apart can come back equal, and a d_j
 // of exactly zero is then no proof that x_j may not grow):
@@ -1679,14 +1682,18 @@ bool DualSimplexSolver::dualRayMeetsContract() const {
 // long double sums' own error. A deadline that passes leaves no proof.
 bool DualSimplexSolver::dualRayProves(const Deadline& deadline) const {
     using Wide = long double;
-    if (scaled_ || scaling_dropped_ || deadline.passed()) {
+    if (scaled_ || scaling_dropped_ || deadline.passed() ||
+        dual_ray_.size() != static_cast<std::size_t>(num_rows_)) {
         return false;
     }
     constexpr Wide kInfW = std::numeric_limits<Wide>::infinity();
-    // An entry, side or bound comes back through at most four roundings to
-    // double (scaled, then unscaled, each by one or two factors): within
-    // 2 eps of the model's, relative. Twice that.
-    constexpr Wide kData = 4.0L * std::numeric_limits<Real>::epsilon();
+    // Each scaling and its unscaling round an entry, side or bound to double
+    // at most four times (by one or two factors each way): within 2 eps of
+    // what they were given, relative. Rescaling (rescaleKeepingBasis())
+    // repeats the round trip on the data, so it is 2 eps per scaling since
+    // load(). Twice that.
+    const Wide kData = 4.0L * static_cast<Wide>(std::max<Index>(scalings_, 1)) *
+                       std::numeric_limits<Real>::epsilon();
     // A long double sum of n products is within (n + 1) kSum of their
     // absolute sum.
     constexpr Wide kSum = std::numeric_limits<Wide>::epsilon();
@@ -2103,6 +2110,10 @@ bool DualSimplexSolver::primalHoldsUnscaled(bool tight) const {
 // that misses absolutely is not put back over an Infeasible whose ray is a
 // proof beyond round-off, since what it holds only relatively can miss a row
 // by far more than the model's infeasibility (#602, by 300 on sides of 3e10).
+// The proof's margin is round-off, not the primal tolerance, so a model
+// infeasible by less than the tolerance is Infeasible here too. A proof that
+// needs a bound implied by the rows can still fail dualRayMeetsContract() in
+// solve(), and is then withdrawn to Error, not put back as Optimal.
 //
 // An Infeasible whose ray fails the getDualRay() contract in the model's
 // units (dualRayMeetsContract()) is cleaned up the same way (#305): on scaled
@@ -7401,7 +7412,10 @@ void DualSimplexSolver::addRows(std::span<const Index> starts, std::span<const I
             }
         }
     }
+    const auto entries = static_cast<Index>(triplets.size());
     matrix_ = SparseMatrix(num_rows_, num_cols_, std::move(triplets));
+    // Duplicates are summed in scaled units: no rounding of the model's sum.
+    scaling_dropped_ |= matrix_.numNonzeros() < entries;
 
     // Extend basis: new slack variables enter as basic.
     Index new_total = numVars();
@@ -7955,7 +7969,10 @@ void DualSimplexSolver::addCols(std::span<const Index> starts, std::span<const I
         }
     }
     num_cols_ += k;
+    const auto entries = static_cast<Index>(triplets.size());
     matrix_ = SparseMatrix(num_rows_, num_cols_, std::move(triplets));
+    // Duplicates are summed in scaled units: no rounding of the model's sum.
+    scaling_dropped_ |= matrix_.numNonzeros() < entries;
 
     for (Index t = 0; t < k; ++t) {
         const Real c = (sense_ == Sense::Maximize) ? -obj[t] : obj[t];
