@@ -237,6 +237,7 @@ bool DualSimplexSolver::loadUntil(const LpProblem& problem, const Deadline& dead
     row_lower_ = problem.row_lower;
     row_upper_ = problem.row_upper;
     matrix_ = problem.matrix;
+    scaling_dropped_ = false;
 
     // Apply scaling.
     if (options_.enable_scaling) {
@@ -793,7 +794,11 @@ bool DualSimplexSolver::applyScaling(const Deadline& deadline) {
     // Scale the matrix: A' = R * A * C where R = diag(row_scale_), C = diag(col_scale_).
     auto scaled = copySimplexMatrix(matrix_, false, deadline, [&](Index row, Index col, Real a) {
         const Real val = a * row_scale_[row] * col_scale_[col];
-        return std::abs(val) > kZeroTol ? val : 0.0;
+        if (std::abs(val) > kZeroTol) {
+            return val;
+        }
+        scaling_dropped_ |= a != 0.0;
+        return 0.0;
     });
     if (!scaled || deadline.passed()) {
         return false;
@@ -1655,6 +1660,186 @@ bool DualSimplexSolver::dualRayMeetsContract() const {
     return alpha - beta > -kUnscaledRelTol * std::max(1.0L, mag);
 }
 
+// Whether dual_ray_ is a Farkas proof for the model, beyond round-off. Read
+// during the unscaled clean-up (scaled_ false), on the entries, sides and
+// bounds the scaling round trip gives back: each within kData, relative, of
+// the model's, unless scaling dropped an entry, which leaves no proof. So each
+// quantity is an interval, and the proof has to hold at its worst end (#602's
+// reviews: a column's two entries an ulp apart can come back equal, and a d_j
+// of exactly zero is then no proof that x_j may not grow):
+// - d_j = sum_i y_i a_ij lies within r_j of what is summed, r_j the data and
+//   summation error on sum_i |y_i a_ij|. The least d_j x_j over x_j's box is
+//   concave in d_j, so it is least at an end of d_j's interval: an end above
+//   zero needs a lower bound on x_j, one below zero an upper bound.
+// - Where the column has no such bound, a row may imply one: (side less the
+//   other columns' extreme activity over their boxes) / a, loosened by its
+//   error. Without either the ray proves nothing.
+// - beta, the row-side bound of y^T A x, is raised by its error.
+// alpha - beta must then exceed kResolvableRelTol of the largest term and the
+// long double sums' own error. A deadline that passes leaves no proof.
+bool DualSimplexSolver::dualRayProves(const Deadline& deadline) const {
+    using Wide = long double;
+    if (scaled_ || scaling_dropped_ || deadline.passed()) {
+        return false;
+    }
+    constexpr Wide kInfW = std::numeric_limits<Wide>::infinity();
+    // An entry, side or bound comes back through at most four roundings to
+    // double (scaled, then unscaled, each by one or two factors): within
+    // 2 eps of the model's, relative. Twice that.
+    constexpr Wide kData = 4.0L * std::numeric_limits<Real>::epsilon();
+    // A long double sum of n products is within (n + 1) kSum of their
+    // absolute sum.
+    constexpr Wide kSum = std::numeric_limits<Wide>::epsilon();
+    const auto n = static_cast<std::size_t>(num_cols_);
+    std::vector<Wide> d(n, 0.0L);
+    std::vector<Wide> d_abs(n, 0.0L);  // sum_i |y_i a_ij|
+    std::vector<Index> d_count(n, 0);
+    Wide beta = 0.0L;
+    Wide beta_abs = 0.0L;
+    Wide mag = 0.0L;  // the largest term of alpha or beta
+    Index count = 0;  // their number
+    for (Index i = 0; i < num_rows_; ++i) {
+        if (i % 64 == 0 && deadline.passed()) {
+            return false;
+        }
+        const Wide yi = dual_ray_[static_cast<std::size_t>(i)];
+        if (yi == 0.0L) {
+            continue;
+        }
+        const Real side = yi > 0.0L ? row_upper_[i] : row_lower_[i];
+        if (!std::isfinite(side)) {
+            return false;
+        }
+        const Wide t = yi * side;
+        beta += t;
+        beta_abs += std::abs(t);
+        mag = std::max(mag, std::abs(t));
+        ++count;
+        const auto rv = matrix_.row(i);
+        for (Index k = 0; k < rv.size(); ++k) {
+            const auto u = static_cast<std::size_t>(rv.indices[k]);
+            const Wide p = yi * rv.values[k];
+            d[u] += p;
+            d_abs[u] += std::abs(p);
+            ++d_count[u];
+        }
+    }
+    const auto radius = [&](std::size_t u) {
+        return (kData + static_cast<Wide>(d_count[u] + 1) * kSum) * d_abs[u];
+    };
+    // Whether an end of d_j's interval needs a bound x_j does not have.
+    const auto needsLower = [&](std::size_t u) {
+        return d_abs[u] > 0.0L && d[u] + radius(u) > 0.0L && !std::isfinite(col_lower_[u]);
+    };
+    const auto needsUpper = [&](std::size_t u) {
+        return d_abs[u] > 0.0L && d[u] - radius(u) < 0.0L && !std::isfinite(col_upper_[u]);
+    };
+    // The tightest bounds the rows imply where a needed one is missing,
+    // loosened by their error.
+    std::vector<Wide> implied_lower(n, -kInfW);
+    std::vector<Wide> implied_upper(n, kInfW);
+    for (Index i = 0; i < num_rows_; ++i) {
+        if (i % 64 == 0 && deadline.passed()) {
+            return false;
+        }
+        const auto rv = matrix_.row(i);
+        bool wanted = false;
+        for (Index k = 0; k < rv.size() && !wanted; ++k) {
+            const auto u = static_cast<std::size_t>(rv.indices[k]);
+            wanted = needsLower(u) || needsUpper(u);
+        }
+        if (!wanted) {
+            continue;
+        }
+        // Entry k's term at the row's largest activity over the boxes (w 0)
+        // or its smallest (w 1); infinite where the bound it takes is.
+        const auto term = [&](Index k, int w) -> Wide {
+            const Real a = rv.values[k];
+            const Index j = rv.indices[k];
+            const Real b = (w == 0) == (a > 0.0) ? col_upper_[j] : col_lower_[j];
+            return std::isfinite(b) ? Wide{a} * b : kInfW;
+        };
+        Wide sum[2] = {0.0L, 0.0L};  // the finite terms'
+        Wide sum_abs[2] = {0.0L, 0.0L};
+        Index inf[2] = {0, 0};
+        for (Index k = 0; k < rv.size(); ++k) {
+            for (int w = 0; w < 2; ++w) {
+                const Wide t = term(k, w);
+                if (std::isfinite(t)) {
+                    sum[w] += t;
+                    sum_abs[w] += std::abs(t);
+                } else {
+                    ++inf[w];
+                }
+            }
+        }
+        // The side's error, each term's (two data, so 2 kData), the sums',
+        // and a's own on the quotient: within 3 kData + (len + 3) kSum of
+        // the terms and the side over |a|. Twice that.
+        const Wide tol = 2.0L * (3.0L * kData + static_cast<Wide>(rv.size() + 3) * kSum);
+        for (Index k = 0; k < rv.size(); ++k) {
+            const auto u = static_cast<std::size_t>(rv.indices[k]);
+            const Real a = rv.values[k];
+            for (int want_lower = 1; want_lower >= 0; --want_lower) {
+                if (a == 0.0 || !(want_lower != 0 ? needsLower(u) : needsUpper(u))) {
+                    continue;
+                }
+                // a x_j >= lo less the others' largest activity, a bound below
+                // where a > 0 and above where a < 0; a x_j <= up less their
+                // smallest, the other way round.
+                const bool from_lower_side = (want_lower != 0) == (a > 0.0);
+                const Real side = from_lower_side ? row_lower_[i] : row_upper_[i];
+                if (!std::isfinite(side)) {
+                    continue;
+                }
+                const int w = from_lower_side ? 0 : 1;
+                const Wide own = term(k, w);
+                const bool own_finite = std::isfinite(own);
+                if (inf[w] > (own_finite ? 0 : 1)) {
+                    continue;
+                }
+                const Wide bound = (side - (sum[w] - (own_finite ? own : 0.0L))) / a;
+                const Wide err = tol * (sum_abs[w] + std::abs(side)) / std::abs(a);
+                if (want_lower != 0) {
+                    implied_lower[u] = std::max(implied_lower[u], bound - err);
+                } else {
+                    implied_upper[u] = std::min(implied_upper[u], bound + err);
+                }
+            }
+        }
+    }
+    Wide alpha = 0.0L;
+    Wide alpha_abs = 0.0L;
+    for (Index j = 0; j < num_cols_; ++j) {
+        const auto u = static_cast<std::size_t>(j);
+        if (d_abs[u] == 0.0L) {
+            continue;
+        }
+        const Real lo = col_lower_[j];
+        const Real up = col_upper_[j];
+        const Wide lower = std::isfinite(lo) ? lo - kData * std::abs(lo) : implied_lower[u];
+        const Wide upper = std::isfinite(up) ? up + kData * std::abs(up) : implied_upper[u];
+        const auto least = [&](Wide dj) -> Wide {
+            if (dj > 0.0L) {
+                return dj * lower;
+            }
+            return dj < 0.0L ? dj * upper : 0.0L;
+        };
+        const Wide r = radius(u);
+        const Wide t = std::min(least(d[u] - r), least(d[u] + r));
+        if (!std::isfinite(t)) {
+            return false;
+        }
+        alpha += t;
+        alpha_abs += std::abs(t);
+        mag = std::max(mag, std::abs(t));
+        ++count;
+    }
+    const Wide beta_up = beta + (kData + static_cast<Wide>(count + 1) * kSum) * beta_abs;
+    const Wide sums = static_cast<Wide>(count + 2) * kSum * (alpha_abs + beta_abs);
+    return mag > 0.0L && alpha - beta_up > std::max(Wide{kResolvableRelTol} * mag, sums);
+}
+
 // The optimum read back in the model's units: rows within a relative
 // kUnscaledRelTol of their sides, no multiplier of the wrong sign on a side or
 // bound that is infinite, and c^T x within kUnscaledRelTol of the Lagrangian
@@ -1914,7 +2099,10 @@ bool DualSimplexSolver::primalHoldsUnscaled(bool tight) const {
 // strictness, not the optimum's (#282), and the ray is unchecked. A scaled
 // point that held, with multipliers that held, refuted only absolutely
 // (#304), is kept the same way, and put back also when the clean-up's point
-// misses absolutely or its multipliers fail.
+// misses absolutely or its multipliers fail. One exception to both: a point
+// that misses absolutely is not put back over an Infeasible whose ray is a
+// proof beyond round-off, since what it holds only relatively can miss a row
+// by far more than the model's infeasibility (#602, by 300 on sides of 3e10).
 //
 // An Infeasible whose ray fails the getDualRay() contract in the model's
 // units (dualRayMeetsContract()) is cleaned up the same way (#305): on scaled
@@ -1937,12 +2125,13 @@ LpResult DualSimplexSolver::cleanUpUnscaled(LpResult res, const Deadline& deadli
     // Refuted only by the absolute check: a certified optimum whose point
     // misses rows or bounds by more than kUnscaledAbsTol (#304).
     bool tight_only = false;
+    bool tight_held = false;
     if (res.status == Status::Optimal) {
         // The absolute check is never looser than the relative one, so a
         // point that holds it holds relatively too: one pass on the common
         // path, every warm B&B node's. A point that holds relatively but
         // misses absolutely is cleaned up too, and kept as one that holds.
-        const bool tight_held = primalHoldsUnscaled(true);
+        tight_held = primalHoldsUnscaled(true);
         primal_held = tight_held || primalHoldsUnscaled();
         if (primal_held && (checked || optimumHoldsUnscaled())) {
             if (tight_held) {
@@ -2007,6 +2196,10 @@ LpResult DualSimplexSolver::cleanUpUnscaled(LpResult res, const Deadline& deadli
     iter_limit_ = iter_limit - res.iterations;
     LpResult clean = solveFromCurrentBasis(deadline);
     iter_limit_ = iter_limit;
+    // Read before the scaling is put back, on the model the ray was found on,
+    // and only where it decides between the ray and a point to put back.
+    const bool proved_infeasible = scaled_point && clean.status == Status::Infeasible &&
+                                   !tight_held && dualRayProves(deadline);
 
     matrix_ = std::move(matrix);
     row_lower_ = std::move(row_lower);
@@ -2025,9 +2218,9 @@ LpResult DualSimplexSolver::cleanUpUnscaled(LpResult res, const Deadline& deadli
     // A certified optimum refuted only absolutely is traded only for a point
     // that holds absolutely, with multipliers that hold (#304): the unscaled
     // factors can read an ill-conditioned basis's point worse.
-    const bool restore =
-        scaled_point && (clean.status != Status::Optimal || !primalHoldsUnscaled() ||
-                         (tight_only && (!primalHoldsUnscaled(true) || !optimumHoldsUnscaled())));
+    const bool restore = scaled_point && !proved_infeasible &&
+                         (clean.status != Status::Optimal || !primalHoldsUnscaled() ||
+                          (tight_only && (!primalHoldsUnscaled(true) || !optimumHoldsUnscaled())));
     if (restore) {
         // The unscaled factors of an ill-conditioned basis can read its point
         // worse than the scaled ones did (cuts seed 45269): a dual refutation
@@ -7203,6 +7396,8 @@ void DualSimplexSolver::addRows(std::span<const Index> starts, std::span<const I
             }
             if (std::abs(val) > kZeroTol) {
                 triplets.push_back({row, indices[p], val});
+            } else {
+                scaling_dropped_ |= values[p] != 0.0;
             }
         }
     }
@@ -7754,6 +7949,8 @@ void DualSimplexSolver::addCols(std::span<const Index> starts, std::span<const I
             const Real val = scaled_ ? values[p] * row_scale_[i] * cs[t] : values[p];
             if (std::abs(val) > kZeroTol) {
                 triplets.push_back({i, old_cols + t, val});
+            } else {
+                scaling_dropped_ |= values[p] != 0.0;
             }
         }
     }

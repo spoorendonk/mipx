@@ -783,9 +783,10 @@ TEST_CASE("CLI: --lp-folding lifts through presolve on every backend", "[cli]") 
 
 TEST_CASE("CLI: --lp-folding solves again for a verdict it does not take", "[cli]") {
     // Infeasible and unbounded verdicts come from the unfolded LP. The last
-    // LP is #602's, twice: its dual simplex Optimal misses a row, so a lifted
-    // point is not taken. It goes with #602.
-    const std::string bad = " -333333323.3333334 ";
+    // LP is twice one whose dual simplex Optimal misses a row by 3.8e-6, so a
+    // lifted point is not taken: #602 leaves it so, as no ray proves it
+    // infeasible (it is feasible, and its optimum is 2^17, not 0). A fix of
+    // that Optimal needs another case here.
     struct Case {
         std::string text;
         std::string reason;
@@ -793,12 +794,12 @@ TEST_CASE("CLI: --lp-folding solves again for a verdict it does not take", "[cli
     const std::vector<Case> cases = {
         {"min\n obj: x + y\nst\n a: x + y >= 4\n b: x + y <= 3\nend\n", "has no optimum"},
         {"max\n obj: x + y\nst\n a: x + y - z - w <= 4\nend\n", "has no optimum"},
-        {"min\n obj:" + bad + "x" + bad + "y\nst\n" +
-             " a: -333334333.3333334 x = -333334666.33383334\n" +
-             " b: -333334333.3333334 y = -333334666.33383334\n" +
-             " c: -33333333333.633335 x <= -33333366633.63334\n" +
-             " d: -33333333333.633335 y <= -33333366633.63334\nbounds\n" +
-             " x <= 1.0000009899970308\n y <= 1.0000009899970308\n x >= -inf\n y >= -inf\nend\n",
+        {"min\n obj: z + w\nst\n"
+         " a: 1048576 x + 500000 z = 1048576\n"
+         " b: 1048576 x + 500000.00000000006 z >= 1048576.0000038147\n"
+         " c: 1048576 y + 500000 w = 1048576\n"
+         " d: 1048576 y + 500000.00000000006 w >= 1048576.0000038147\n"
+         "bounds\n x free\n y free\nend\n",
          "Lifted point misses"},
     };
     const std::string path = (std::filesystem::temp_directory_path() /

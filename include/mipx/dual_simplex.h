@@ -1123,6 +1123,9 @@ private:
     // unscaled model from its basis (#307, #306, #305).
     LpResult cleanUpUnscaled(LpResult res, const Deadline& deadline, bool checked);
     bool dualRayMeetsContract() const;
+    // A Farkas proof for the model beyond round-off, read on the unscaled
+    // clean-up's model; not the contract's tolerances (#602).
+    bool dualRayProves(const Deadline& deadline) const;
     bool optimumHoldsUnscaled() const;
     // `tight`: absolute, as pointViolation() reads a point (#304).
     bool primalHoldsUnscaled(bool tight = false) const;
@@ -1170,6 +1173,9 @@ private:
     std::vector<Real> row_scale_;  // size num_rows
     std::vector<Real> col_scale_;  // size num_cols
     bool scaled_ = false;
+    // Scaling dropped a nonzero entry since load(), so what it unscales to is
+    // not the model (#602).
+    bool scaling_dropped_ = false;
 
     // Basis representation.
     // basis_[i] = variable index (0..numVars-1) in basis position i.

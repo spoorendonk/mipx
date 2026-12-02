@@ -1831,6 +1831,107 @@ TEST_CASE("Regression #306: a clean-up that misses a row keeps the scaled optimu
          {5, 6, 1625}}));
 }
 
+// Infeasible, with a gap too thin for checkFarkas' 1e-9 margin: the ray is held
+// to the getDualRay() contract only.
+void requireInfeasible(const LpProblem& lp) {
+    DualSimplexSolver solver;
+    const LpResult res = solveLiteral(solver, lp);
+    INFO(describe(lp));
+    REQUIRE(res.status == Status::Infeasible);
+    CHECK(checkFarkas(lp, solver.getDualRay(), true) == "");
+}
+
+TEST_CASE("Regression #602: a proved infeasibility is not traded for a point that misses",
+          "[lp_validity]") {
+    // Exactly infeasible: the equality needs x0 9e-9 above its bound. The
+    // scaled Optimal sits on the bound and holds its rows relatively (9e-9 of
+    // sides of 3.3e10), so it was put back over the clean-up's Infeasible,
+    // with a row missed by 300.
+    SECTION("seed 11329 reduced, one column") {
+        requireCertifiedInfeasible(
+            literalLp(Sense::Minimize, 0.0, {-333333323.3333334}, {-kInf}, {1.0000009899970308},
+                      {-333334666.33383334, -kInf}, {-333334666.33383334, -33333366633.63334},
+                      {{0, 0, -333334333.3333334}, {1, 0, -33333333333.633335}}));
+    }
+    SECTION("seed 11329 reduced, two columns: infeasible by 1.5e-12 of its terms") {
+        requireInfeasible(literalLp(
+            Sense::Minimize, 0.0, {-333333323.3333334, 0.0}, {-kInf, -3.0166656686666666},
+            {kInf, -3.016665656663696}, {-333334666.33383334, -kInf, 6.049994},
+            {-333334666.33383334, -33333366633.63334, 6.049994},
+            {{0, 0, -333334333.3333334}, {1, 0, -33333333333.633335}, {2, 0, -3.0}, {2, 1, -3.0}}));
+    }
+    SECTION("seed 11329") {
+        requireCertifiedInfeasible(literalLp(Sense::Minimize, 0.0, {10.0, -1.0, 0.0, -10000.0},
+                                             {-kInf, -kInf, -kInf, -kInf}, {kInf, kInf, 97.0, 1e-4},
+                                             {-0.47, -998.5, -kInf, 6.049994, -10000.00999},
+                                             {-0.47, -998.5, -0.3, 6.049994, -10000.00999},
+                                             {{0, 1, -1.0},
+                                              {0, 2, -0.01},
+                                              {1, 0, -1000.0},
+                                              {1, 1, 3.0},
+                                              {1, 3, -10000.0},
+                                              {2, 0, -0.3},
+                                              {2, 3, -1e6},
+                                              {3, 0, -3.0},
+                                              {3, 2, -3.0},
+                                              {4, 0, -10000.0},
+                                              {4, 3, 0.3}}));
+    }
+}
+
+TEST_CASE("Regression #602: an approximate ray is no proof over a point that misses",
+          "[lp_validity]") {
+    // Feasible, with a scaled Optimal that misses a row by 3.8e-6; neither may
+    // become Infeasible. The clean-up's ray meets its contract on both.
+    DualSimplexSolver solver;
+    SECTION("a column unbounded where the ray has 2^-32 of its terms: z = 16384") {
+        const LpProblem lp =
+            literalLp(Sense::Minimize, 0.0, {0.0, 1.0}, {1.0, 0.0}, {1.0, kInf}, {0x1p20 + 0x1p-18},
+                      {kInf}, {{0, 0, 0x1p20}, {0, 1, 0x1p-32}});
+        CHECK(solveLiteral(solver, lp).status != Status::Infeasible);
+    }
+    SECTION("scaling drops the entry that makes it feasible: z = 0.25") {
+        const LpProblem lp = literalLp(Sense::Minimize, 0.0, {0.0, 1.0}, {1.0, 0.0}, {1.0, kInf},
+                                       {0x1p20 + 0x1p-18, -kInf}, {kInf, 0x1p54},
+                                       {{0, 0, 0x1p20}, {0, 1, 0x1p-16}, {1, 1, 0x1p54}});
+        CHECK(solveLiteral(solver, lp).status != Status::Infeasible);
+    }
+    // The second row less the first is 2^-34 z >= 2^-18, so z >= 2^16; x free.
+    // Scaling and unscaling round the two entries of z, which differ by an
+    // ulp, so the ray's d_z can come out exactly zero, and z is unbounded on
+    // the side that d_z's round-off reaches.
+    const auto rounded_equal = [](Real z_lower) {
+        constexpr Real a = 0x1p20;
+        return literalLp(Sense::Minimize, 0.0, {0.0, 1.0}, {-kInf, z_lower}, {kInf, kInf},
+                         {a, a + 0x1p-18}, {a, kInf},
+                         {{0, 0, a}, {0, 1, 500000.0}, {1, 0, a}, {1, 1, 500000.0 + 0x1p-34}});
+    };
+    SECTION("scaling rounds two entries equal: z free") {
+        CHECK(solveLiteral(solver, rounded_equal(-kInf)).status != Status::Infeasible);
+    }
+    SECTION("scaling rounds two entries equal: z >= 0") {
+        CHECK(solveLiteral(solver, rounded_equal(0.0)).status != Status::Infeasible);
+    }
+}
+
+TEST_CASE("Regression #602: an entry addCols drops is no proof either", "[lp_validity]") {
+    // The z = 0.25 model above with z added by addCols(), whose own scaling
+    // drops z's small entry in the first row.
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    solver.setIterationLimit(10000);
+    solver.load(literalLp(Sense::Minimize, 0.0, {0.0}, {1.0}, {1.0}, {0x1p20 + 0x1p-18, -kInf},
+                          {kInf, 0x1p54}, {{0, 0, 0x1p20}}));
+    const std::vector<Index> starts = {0};
+    const std::vector<Index> rows = {0, 1};
+    const std::vector<Real> values = {0x1p-16, 0x1p54};
+    const std::vector<Real> obj = {1.0};
+    const std::vector<Real> lower = {0.0};
+    const std::vector<Real> upper = {kInf};
+    solver.addCols(starts, rows, values, obj, lower, upper);
+    CHECK(solver.solve().status != Status::Infeasible);
+}
+
 // An Infeasible whose ray fails the contract after the unscaled clean-up is
 // withdrawn to Error, with no ray left to read (#318).
 void requireErrorWithoutRay(const LpProblem& lp) {
