@@ -19,18 +19,73 @@ using namespace nb::literals;
 
 namespace {
 
-/// The dual simplex as Python's DualSimplexSolver. It keeps the loaded
-/// model's dimensions so that set_basis can raise on a basis setBasis would
-/// ignore without a word (the wrong length, or not one Basic per row).
+/// Raises ValueError unless every array of `lp` has the length its counts
+/// give: the solvers index them by num_cols and num_rows without a check, and
+/// Python can assign a list of any length to each.
+void checkSizes(const mipx::LpProblem& lp) {
+    const auto check = [](std::size_t got, mipx::Index want, const char* name) {
+        if (got != static_cast<std::size_t>(want)) {
+            throw std::invalid_argument(std::string("LpProblem.") + name + " has " +
+                                        std::to_string(got) + " entries, want " +
+                                        std::to_string(want));
+        }
+    };
+    if (lp.num_cols < 0 || lp.num_rows < 0) {
+        throw std::invalid_argument("LpProblem: num_cols and num_rows must be 0 or more");
+    }
+    check(lp.obj.size(), lp.num_cols, "obj");
+    check(lp.col_lower.size(), lp.num_cols, "col_lower");
+    check(lp.col_upper.size(), lp.num_cols, "col_upper");
+    check(lp.col_type.size(), lp.num_cols, "col_type");
+    check(lp.row_lower.size(), lp.num_rows, "row_lower");
+    check(lp.row_upper.size(), lp.num_rows, "row_upper");
+    if (lp.matrix.numRows() != lp.num_rows || lp.matrix.numCols() != lp.num_cols) {
+        throw std::invalid_argument("LpProblem: the matrix is not num_rows by num_cols");
+    }
+}
+
+/// The dual simplex as Python's DualSimplexSolver. The C++ solver reads its
+/// solution arrays unchecked: after a load and before a solve they are empty
+/// or the previous model's, and its getBasis() returns statuses left from
+/// before a load or clearBasis(). So this keeps whether there is a solution
+/// and a basis of the loaded model, and the model's dimensions, so that
+/// set_basis can raise on a basis setBasis would ignore without a word (the
+/// wrong length, or not one Basic per row).
 class PyDualSimplex {
 public:
+    PyDualSimplex() { solver_.setVerbose(false); }
+
     void load(const mipx::LpProblem& problem) {
+        checkSizes(problem);
+        solved_ = false;
+        has_basis_ = false;
         solver_.load(problem);  // copies the model; nothing refers to `problem` after
+        // Sizes the solution arrays and statuses to this model, so that no
+        // getter reads past them, even after a solve stopped before its setup.
+        // The next solve starts cold from the crash basis, as after load().
+        solver_.clearBasis();
         num_cols_ = problem.num_cols;
         num_rows_ = problem.num_rows;
+        loaded_ = true;
+    }
+
+    mipx::LpResult solve() {
+        if (!loaded_) {
+            throw std::runtime_error("solve: load a problem first");
+        }
+        // The GIL stays held, as in MipSolver.solve: released, another thread
+        // could call into this solver mid-solve.
+        const mipx::LpResult result = solver_.solve();
+        solved_ = true;
+        const auto basis = solver_.getBasis();
+        has_basis_ = std::count(basis.begin(), basis.end(), mipx::BasisStatus::Basic) == num_rows_;
+        return result;
     }
 
     void setBasis(const std::vector<mipx::BasisStatus>& basis) {
+        if (!loaded_) {
+            throw std::runtime_error("set_basis: load a problem first");
+        }
         const auto want = static_cast<std::size_t>(num_cols_) + static_cast<std::size_t>(num_rows_);
         if (basis.size() != want) {
             throw std::invalid_argument("set_basis: got " + std::to_string(basis.size()) +
@@ -44,9 +99,36 @@ public:
                                         std::to_string(num_rows_) + ")");
         }
         solver_.setBasis(basis);
+        solved_ = false;  // the values are no longer those of a solve
+        has_basis_ = true;
     }
 
-    PyDualSimplex() { solver_.setVerbose(false); }
+    void clearBasis() {
+        solver_.clearBasis();
+        solved_ = false;
+        has_basis_ = false;
+    }
+
+    [[nodiscard]] std::vector<mipx::BasisStatus> getBasis() const {
+        return has_basis_ ? solver_.getBasis() : std::vector<mipx::BasisStatus>{};
+    }
+
+    [[nodiscard]] mipx::Real getObjective() const {
+        requireSolve("get_objective");
+        return solver_.getObjective();
+    }
+    [[nodiscard]] std::vector<mipx::Real> getPrimalValues() const {
+        requireSolve("get_primal_values");
+        return solver_.getPrimalValues();
+    }
+    [[nodiscard]] std::vector<mipx::Real> getDualValues() const {
+        requireSolve("get_dual_values");
+        return solver_.getDualValues();
+    }
+    [[nodiscard]] std::vector<mipx::Real> getReducedCosts() const {
+        requireSolve("get_reduced_costs");
+        return solver_.getReducedCosts();
+    }
 
     void setTimeLimit(double seconds) {
         mipx::DualSimplexOptions options = solver_.getOptions();
@@ -58,9 +140,19 @@ public:
     [[nodiscard]] const mipx::DualSimplexSolver& solver() const { return solver_; }
 
 private:
+    void requireSolve(const char* what) const {
+        if (!solved_) {
+            throw std::runtime_error(std::string(what) +
+                                     ": no solve since the last load, set_basis or clear_basis");
+        }
+    }
+
     mipx::DualSimplexSolver solver_;
     mipx::Index num_cols_ = 0;
     mipx::Index num_rows_ = 0;
+    bool loaded_ = false;
+    bool solved_ = false;     // the solution arrays are of a solve of the loaded model
+    bool has_basis_ = false;  // getBasis() is of the loaded model
 };
 
 }  // namespace
@@ -164,29 +256,26 @@ NB_MODULE(_core, m) {
                               "continuous. Quiet unless set_verbose(True).")
         .def(nb::init<>())
         .def("load", &PyDualSimplex::load, "problem"_a,
-             "Load a copy of `problem`, dropping any basis.")
-        .def(
-            "solve", [](PyDualSimplex& self) { return self.solver().solve(); },
-            "Solve from the current basis, or cold from a crash basis when there is none.")
+             "Load a copy of `problem`, dropping any basis and solution. Raises ValueError "
+             "when an array's length does not match num_cols or num_rows.")
+        .def("solve", &PyDualSimplex::solve,
+             "Solve from the current basis, or cold from a crash basis when there is none.")
         .def("get_status", [](const PyDualSimplex& self) { return self.solver().getStatus(); })
-        .def("get_objective",
-             [](const PyDualSimplex& self) { return self.solver().getObjective(); })
-        .def("get_primal_values",
-             [](const PyDualSimplex& self) { return self.solver().getPrimalValues(); })
-        .def("get_dual_values",
-             [](const PyDualSimplex& self) { return self.solver().getDualValues(); })
-        .def("get_reduced_costs",
-             [](const PyDualSimplex& self) { return self.solver().getReducedCosts(); })
-        .def(
-            "get_basis", [](const PyDualSimplex& self) { return self.solver().getBasis(); },
-            "One BasisStatus per column, then one per row; empty before the first solve "
-            "or set_basis after a load.")
+        // The value getters raise RuntimeError until a solve since the last
+        // load, set_basis or clear_basis.
+        .def("get_objective", &PyDualSimplex::getObjective)
+        .def("get_primal_values", &PyDualSimplex::getPrimalValues)
+        .def("get_dual_values", &PyDualSimplex::getDualValues)
+        .def("get_reduced_costs", &PyDualSimplex::getReducedCosts)
+        .def("get_basis", &PyDualSimplex::getBasis,
+             "One BasisStatus per column, then one per row, of the loaded model; empty "
+             "until a solve or set_basis since the last load or clear_basis.")
         .def("set_basis", &PyDualSimplex::setBasis, "basis"_a,
              "Start the next solve from `basis`: one BasisStatus per column, then one per "
-             "row, with exactly one Basic per row. Raises ValueError otherwise.")
-        .def(
-            "clear_basis", [](PyDualSimplex& self) { self.solver().clearBasis(); },
-            "Forget the basis, so the next solve starts cold.")
+             "row, with exactly one Basic per row. Raises ValueError otherwise, RuntimeError "
+             "before a load.")
+        .def("clear_basis", &PyDualSimplex::clearBasis,
+             "Forget the basis, so the next solve starts cold.")
         .def(
             "set_iteration_limit",
             [](PyDualSimplex& self, mipx::Int limit) { self.solver().setIterationLimit(limit); },
@@ -244,6 +333,7 @@ NB_MODULE(_core, m) {
             "solve",
             [](BasisStore& self, const LpProblem& problem, mipx::Int iteration_limit,
                double time_limit) {
+                checkSizes(problem);
                 mipx::DualSimplexOptions options;
                 options.max_solve_seconds = time_limit;
                 return self.solve(problem, options, iteration_limit);
@@ -253,7 +343,8 @@ NB_MODULE(_core, m) {
             "Solve the LP relaxation of `problem` with the dual simplex, warm from a stored "
             "basis of its structure if there is one, and store its optimal basis. "
             "iteration_limit holds per solve, time_limit (negative for none) for the call. "
-            "Raises ValueError on semi-continuous columns, SOS or indicators.")
+            "Raises ValueError on mismatched array lengths, semi-continuous columns, SOS or "
+            "indicators.")
         .def_static("structure_key", &BasisStore::structureKey, "problem"_a)
         .def("size", &BasisStore::size, "key"_a, "Bases stored under `key`.")
         .def("num_keys", &BasisStore::numKeys)

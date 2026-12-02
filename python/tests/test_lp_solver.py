@@ -107,6 +107,51 @@ def test_set_basis_refuses_a_basis_the_solver_would_ignore(tmp_path: Path) -> No
     assert solver.solve().status == mipx.Status.Optimal
 
 
+def test_values_and_basis_are_only_of_a_solve_of_the_loaded_model(tmp_path: Path) -> None:
+    base = write_family_base(tmp_path / "base.lp")
+    solver = mipx.DualSimplexSolver()
+    with pytest.raises(RuntimeError, match="load"):
+        solver.solve()
+    lp = member(base, 4, 0.1)
+    solver.load(lp)
+    for getter in (
+        solver.get_objective,
+        solver.get_primal_values,
+        solver.get_dual_values,
+        solver.get_reduced_costs,
+    ):
+        with pytest.raises(RuntimeError, match="no solve"):
+            getter()
+    assert solver.solve().status == mipx.Status.Optimal
+    assert len(solver.get_basis()) == lp.num_cols + lp.num_rows
+
+    solver.clear_basis()
+    assert solver.get_basis() == []
+    with pytest.raises(RuntimeError, match="no solve"):
+        solver.get_primal_values()
+
+    # A smaller model loaded into a solver that solved a larger one: no basis,
+    # no values of the old model.
+    small = tmp_path / "small.lp"
+    small.write_text("Minimize\n obj: x + y\nSubject To\n r: x + y >= 1\nEnd\n")
+    assert solver.solve().status == mipx.Status.Optimal
+    solver.load(mipx.read_lp(str(small)))
+    assert solver.get_basis() == []
+    with pytest.raises(RuntimeError, match="no solve"):
+        solver.get_primal_values()
+    assert solver.solve().objective == pytest.approx(1.0)
+    assert len(solver.get_primal_values()) == 2
+
+
+def test_mismatched_array_lengths_raise(tmp_path: Path) -> None:
+    lp = member(write_family_base(tmp_path / "base.lp"), 5, 0.1)
+    lp.obj = lp.obj[:-1]
+    with pytest.raises(ValueError, match="obj"):
+        mipx.DualSimplexSolver().load(lp)
+    with pytest.raises(ValueError, match="obj"):
+        mipx.BasisStore().solve(lp)
+
+
 def test_iteration_limit_stops_the_solve(tmp_path: Path) -> None:
     lp = member(write_family_base(tmp_path / "base.lp"), 3, 0.1)
     solver = mipx.DualSimplexSolver()
