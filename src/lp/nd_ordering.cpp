@@ -6,15 +6,14 @@
 #include <bit>
 #include <cassert>
 #include <cstddef>
+#include <limits>
 #include <utility>
 
-// A recursive bisection approach: partition the graph into two halves with a
-// small separator; recursively order each half, then number the separator last.
-// This gives O(n log n) fill for 2D meshes and good fill for general graphs.
-//
-// We use a simple multilevel-ish BFS-based bisection (Kernighan-Lin style
-// refinement omitted for simplicity; the quality is sufficient for the
-// problems encountered in barrier).
+// Recursive bisection: split the graph at a small separator, order each half,
+// then number the separator last. The separator is the median level of a
+// breadth-first search, with no refinement; on low-diameter graphs it is
+// large, and AMD's fill was smaller on Netlib and far smaller on fast0507,
+// so the barrier's Auto ordering takes AMD (#632).
 
 namespace mipx::detail {
 
@@ -25,7 +24,7 @@ constexpr std::size_t kLeafNodes = 64;
 // A subgraph in compressed columns, both triangles, in local node numbers.
 struct LocalGraph {
     Index n = 0;
-    std::vector<Index> starts;
+    std::vector<Index> starts;  // amdOrder() takes Index offsets
     std::vector<Index> neighbours;
 
     [[nodiscard]] std::span<const Index> adjacent(Index u) const {
@@ -142,23 +141,30 @@ private:
         if (nodes.size() <= kLeafNodes) {
             return orderByAmd(nodes, localGraph(nodes));
         }
+        // The subgraph and `nodes` are released before recursing, so the
+        // frames do not hold one copy of the graph per level.
         Bisection split;
+        std::vector<std::vector<Index>> comps;
         {
             const LocalGraph g = localGraph(nodes);
-            std::vector<std::vector<Index>> comps = components(g, nodes);
-            if (comps.size() > 1) {
-                for (auto& comp : comps) {
-                    if (!orderSubgraph(std::move(comp), depth)) {
-                        return false;
-                    }
+            comps = components(g, nodes);
+            if (comps.size() == 1) {
+                comps.clear();
+                if (depth >= max_depth_) {
+                    ++info_.depth_limited;
+                    return orderByAmd(nodes, g);
                 }
-                return true;
+                split = bisect(g, nodes);
             }
-            if (depth >= max_depth_) {
-                ++info_.depth_limited;
-                return orderByAmd(nodes, g);
+        }
+        std::vector<Index>().swap(nodes);
+        if (!comps.empty()) {
+            for (auto& comp : comps) {
+                if (!orderSubgraph(std::move(comp), depth)) {
+                    return false;
+                }
             }
-            split = bisect(g, nodes);
+            return true;
         }
         if (!orderSubgraph(std::move(split.part0), depth + 1) ||
             !orderSubgraph(std::move(split.part1), depth + 1)) {
@@ -183,6 +189,9 @@ private:
                     g.neighbours.push_back(local_[other]);
                 }
             }
+            // Both triangles: twice the input's off-diagonal entries.
+            assert(g.neighbours.size() <=
+                   static_cast<std::size_t>(std::numeric_limits<Index>::max()));
             g.starts.push_back(static_cast<Index>(g.neighbours.size()));
         }
         for (const Index node : nodes) {

@@ -1477,6 +1477,59 @@ TEST_CASE("Sparse NE screened ordering takes a factor that fits the memory cap",
     CHECK(solver->lastError().find("ND: ") != std::string::npos);
 }
 
+TEST_CASE("Sparse NE screened ordering takes ND where its factor is smaller",
+          "[barrier][ordering][sparse-ne]") {
+    // The same construction on a 10x10x10 grid, where ND's factor is the
+    // smaller (AMD needs 600,000 bytes, ND 580,604). Auto takes AMD first
+    // (#632), so this covers Screened's switches to its alternate.
+    constexpr Index kSide = 10;
+    constexpr Index kRows = kSide * kSide * kSide;
+    std::vector<Triplet> entries;
+    Index num_cols = 0;
+    const auto addEdge = [&](Index first, Index second) {
+        entries.push_back({first, num_cols, 1.0});
+        entries.push_back({second, num_cols++, 1.0});
+    };
+    for (Index row = 0; row < kRows; ++row) {
+        entries.push_back({row, num_cols++, 1.0});
+        if (row % kSide + 1 < kSide) {
+            addEdge(row, row + 1);
+        }
+        if (row / kSide % kSide + 1 < kSide) {
+            addEdge(row, row + kSide);
+        }
+        if (row + kSide * kSide < kRows) {
+            addEdge(row, row + kSide * kSide);
+        }
+    }
+    const SparseMatrix matrix(kRows, num_cols, std::move(entries));
+    auto solver = createCpuSparseCholeskySolver();
+    BarrierOptions opts;
+    opts.verbose = false;
+    opts.ordering = BarrierOrdering::Amd;
+    REQUIRE(solver->setup(matrix, kRows, num_cols, opts));
+    const auto amd = solver->factorStats();
+    opts.ordering = BarrierOrdering::Nd;
+    REQUIRE(solver->setup(matrix, kRows, num_cols, opts));
+    const auto nd = solver->factorStats();
+    REQUIRE(nd.factor_flops < amd.factor_flops);
+
+    // Both fit: the alternate's smaller factor replaces the first.
+    opts.ordering = BarrierOrdering::Screened;
+    REQUIRE(solver->setup(matrix, kRows, num_cols, opts));
+    CHECK(solver->factorStats().nnz_l == nd.nnz_l);
+    CHECK(solver->factorStats().factor_flops == nd.factor_flops);
+
+    // Only ND fits: the first fails the cap and the alternate is taken.
+    opts.ne_max_bytes = 590'000;
+    opts.ordering = BarrierOrdering::Amd;
+    REQUIRE_FALSE(solver->setup(matrix, kRows, num_cols, opts));
+    opts.ordering = BarrierOrdering::Screened;
+    REQUIRE(solver->setup(matrix, kRows, num_cols, opts));
+    CHECK(solver->factorStats().nnz_l == nd.nnz_l);
+    CHECK(solver->factorStats().factor_flops == nd.factor_flops);
+}
+
 TEST_CASE("BarrierSolver: AMD ordering with augmented backend", "[barrier][ordering]") {
     auto lp = buildSimpleLp();
     BarrierSolver solver;
