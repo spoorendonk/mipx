@@ -469,10 +469,10 @@ struct DualSimplexOptions {
     // heuristics, so the default waits on an LP and MIP benchmark.
     bool row_price_actual_work = false;
     // Fill ActualWorkStats (#622): a second work counter, by phase, that
-    // charges the loops for the entries they visit. Off by default. It is
-    // a report: workUnits(), LpResult::work_units and every rule that
-    // reads them (the DSE fallback, the MIP's limits) are unchanged by it,
-    // so the path is too.
+    // charges the loops for the entries they visit. Off by default; a work
+    // limit (setWorkLimit, #651) opens it too. It is a report: workUnits(),
+    // LpResult::work_units and every rule that reads them (the DSE
+    // fallback, the MIP's limits) are unchanged by it, so the path is too.
     bool actual_work_counter = false;
     // Also time each phase of it (a clock read a lap), for calibrating
     // the charges. Needs actual_work_counter. Off by default.
@@ -680,18 +680,28 @@ public:
     void clearBasis() { dropBasis(); }
     [[nodiscard]] Int getIterationLimit() const { return iter_limit_; }
     /// A cap on the work count W of one solve() (#651), 0 for none (the
-    /// default). W is counted from the start of solve(): the work-unit
-    /// ticks (workUnits(), LU's included) plus, for each factorization,
+    /// default). W is counted from the start of solve(): the actual work
+    /// counter's ticks (getActualWorkStats(), entries visited, the LU's own
+    /// ticks included) plus, for each factorization,
     /// SparseLU::lastRefactorWork() and the refactor overhead (2 nnz of
-    /// [A | -I]). It is checked at the head of each dual iteration, beside
-    /// the iteration limit, and reaching it ends the solve as the iteration
-    /// limit does, with Status::IterLimit. Unlike iterations, W tracks what
-    /// the iterations cost: a stalled warm start whose iterations each
-    /// refactor runs out of W long before it runs out of iterations.
+    /// [A | -I]). A solve() opens that counter under a limit or under
+    /// DualSimplexOptions::actual_work_counter; it only adds, so the path
+    /// is the same either way. W is checked at the head of each dual
+    /// iteration, beside the iteration limit, and reaching it ends the solve
+    /// as the iteration limit does, with Status::IterLimit. Unlike
+    /// iterations, W tracks what the iterations cost: a stalled warm start
+    /// whose iterations each refactor runs out of W long before it runs out
+    /// of iterations.
     void setWorkLimit(std::uint64_t limit) { work_limit_ = limit; }
     [[nodiscard]] std::uint64_t workLimit() const { return work_limit_; }
-    /// W of the last solve().
+    /// W of the last solve(); 0 when it ran with the counter closed (no
+    /// limit and no actual_work_counter).
     [[nodiscard]] std::uint64_t solveWork() const { return last_solve_work_; }
+    /// W of the last solve() up to its first dual iteration's limit check:
+    /// loading the basis, the start factorization, the perturbations and
+    /// the other passes before the loop. 0 with the counter closed, and
+    /// equal to solveWork() when no iteration's check was reached.
+    [[nodiscard]] std::uint64_t setupWork() const { return setup_work_; }
     void getColBounds(Index col, Real& lower, Real& upper) const;
     void setVerbose(bool v) { verbose_ = v; }
     void setOptions(const DualSimplexOptions& options);
@@ -771,14 +781,16 @@ public:
     [[nodiscard]] const RowPriceStats& getRowPriceStats() const { return row_price_stats_; }
 
     /// Work of the most recent solve(), all of its internal passes included,
-    /// by phase (#622), under actual_work_counter; zero without it.
+    /// by phase (#622), under actual_work_counter or a work limit; zero
+    /// without either.
     /// A unit is one entry, row or candidate visited, with no weights. `loops`
     /// is what the simplex loops do, charged next to each loop; `lu` is the
     /// LU's own ticks (the same charges workUnits() takes) spent in the phase.
     /// Factorization is charged as the LU charges it, its fill only, so
-    /// Rebuild's units understate the elimination's time. Rare passes are not
-    /// charged: the dual infeasibility repair, the cost and bound
-    /// perturbations, the LP's setup. LU work from before the call is not in.
+    /// Rebuild's units understate the elimination's time (the work limit's W
+    /// adds the elimination's own count). The passes before the loop, the
+    /// dual infeasibility repair and the cost and bound perturbations are
+    /// charged to Other (#651). LU work from before the call is not in.
     struct ActualWorkStats {
         enum Phase : std::uint8_t {
             Rebuild,       // factorization, x_B and duals from scratch
@@ -1181,19 +1193,22 @@ private:
     Index box_true_num_boxed_ = 0;
     Int iterations_ = 0;
     Int iter_limit_ = 1000000;
-    // setWorkLimit's cap (0: none), totalWork() at the start of solve(), and
-    // the last solve()'s W.
+    // setWorkLimit's cap (0: none), lu_.totalRefactorWork() at the start of
+    // solve(), and the last solve()'s W and setup W.
     std::uint64_t work_limit_ = 0;
     std::uint64_t solve_work_mark_ = 0;
     std::uint64_t last_solve_work_ = 0;
-    // Monotone within a solve(): work_ takes LU's ticks in as LU resets
-    // them, so the sum is unchanged by the transfer. resetWorkUnits() lowers
-    // it, but runs only between solves.
-    [[nodiscard]] std::uint64_t totalWork() const {
-        return work_.ticks() + lu_.workUnits().ticks() + lu_.totalRefactorWork();
+    std::uint64_t setup_work_ = 0;
+    bool setup_work_taken_ = false;
+    // W so far in this solve(), while the actual work counter is open: its
+    // ticks, the LU ticks no lap has handed out yet, and the eliminations'.
+    [[nodiscard]] std::uint64_t solveWorkSoFar() const {
+        return actual_work_.ticks() + (lu_.workUnits().ticks() - actual_lu_mark_) +
+               (lu_.totalRefactorWork() - solve_work_mark_);
     }
+    // The counter is open whenever a limit is set.
     [[nodiscard]] bool workLimitReached() const {
-        return work_limit_ > 0 && totalWork() - solve_work_mark_ >= work_limit_;
+        return work_limit_ > 0 && solveWorkSoFar() >= work_limit_;
     }
     bool loaded_ = false;
     bool has_basis_ = false;          // true after first solve or setBasis()

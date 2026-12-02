@@ -54,7 +54,9 @@
 // header is kHeader. Column work is the arm's work count W, every solve of
 // the call added up (DualSimplexSolver::solveWork(), #651); warm_work and
 // work_cap are the store's warm solve's W and the guard's work cap on it;
-// fired says which cap of the guard fired: none, iter or work. A summary on
+// fired says which cap of the guard fired: none, iter or work, or skip when
+// the family's warm setup work alone reached the work cap and the member was
+// solved cold without a warm attempt. A summary on
 // stderr gives, per block, eps and config, the geometric mean over members
 // of median store / median cold over reps, in wall, in instructions and in
 // W, and the largest member's wall ratio.
@@ -272,6 +274,7 @@ struct Solve {
 DualSimplexOptions dualOptions(double time_limit) {
     DualSimplexOptions o;
     o.max_solve_seconds = time_limit;
+    o.actual_work_counter = true;  // the cold arm's W, as the store opens it
     return o;
 }
 
@@ -403,7 +406,12 @@ public:
         failed_ = failed_ || !ok;
         const BasisStoreResult& b = s.store;
         const std::uint64_t work = is_store ? b.work : s.work;
-        const char* fired = !b.guard_fired ? "none" : (b.work_cap_fired ? "work" : "iter");
+        const char* fired = "none";
+        if (b.warm_skipped) {
+            fired = "skip";
+        } else if (b.guard_fired) {
+            fired = b.work_cap_fired ? "work" : "iter";
+        }
         char buf[1024];
         std::snprintf(
             buf, sizeof(buf),

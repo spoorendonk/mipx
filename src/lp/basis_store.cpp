@@ -299,6 +299,7 @@ std::optional<ColdCost> guardedSolve(DualSimplexSolver& solver, Int limit, LpRes
     solver.setWorkLimit(0);
     out.warm_iterations = res.iterations;
     out.warm_work = solver.solveWork();
+    out.warm_setup_work = solver.setupWork();
     out.work += out.warm_work;
     const bool verdict = res.status == Status::Optimal || res.status == Status::Infeasible ||
                          res.status == Status::Unbounded || res.status == Status::TimeLimit;
@@ -392,6 +393,14 @@ std::uint64_t BasisStore::guardWorkCap(const Family& family) const {
     return std::max<std::uint64_t>(1, static_cast<std::uint64_t>(cap));
 }
 
+bool BasisStore::setupReachesCap(const Family& family, std::uint64_t work_cap) {
+    if (work_cap == 0 || family.warm_setups <= 0) {
+        return false;
+    }
+    return static_cast<double>(family.warm_setup_work) >=
+           static_cast<double>(work_cap) * static_cast<double>(family.warm_setups);
+}
+
 void BasisStore::store(std::uint64_t key, const LpProblem& lp, std::vector<Real> point,
                        std::span<const BasisStatus> basis, std::span<const Index> col_map,
                        std::span<const Index> row_map) {
@@ -438,6 +447,8 @@ BasisStoreResult BasisStore::solve(const LpProblem& lp, const DualSimplexOptions
     DualSimplexOptions base = options;
     base.deadline = options.deadline.limitBy(Deadline::after(options.max_solve_seconds));
     base.max_solve_seconds = -1.0;
+    // Every solve's work count W, for the guard's expectations (#651).
+    base.actual_work_counter = true;
 
     BasisStoreResult out;
     const std::uint64_t key = structureKey(model);
@@ -472,14 +483,19 @@ BasisStoreResult BasisStore::solve(const LpProblem& lp, const DualSimplexOptions
     std::vector<ColdCost> cold_costs;
     LpResult res;
     if (out.key_matched) {
+        out.work_cap = guardWorkCap(*family);
+        out.warm_skipped = setupReachesCap(*family, out.work_cap);
+    }
+    if (out.key_matched && !out.warm_skipped) {
         const Entry& entry = pick(*family, point, model, out);
         run.solver->setBasis(startFrom(entry, work, run.col_map, run.row_map, out));
         out.warm_started = true;
         out.cap = guardCap(*family, iteration_limit);
-        out.work_cap = guardWorkCap(*family);
         if (const auto cold = guardedSolve(*run.solver, iteration_limit, res, out)) {
             cold_costs.push_back(*cold);
         }
+        family->warm_setup_work += out.warm_setup_work;
+        ++family->warm_setups;
     } else {
         run.solver->setIterationLimit(iteration_limit);
         res = run.solver->solve();

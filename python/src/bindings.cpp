@@ -53,7 +53,14 @@ void checkSizes(const mipx::LpProblem& lp) {
 /// wrong length, or not one Basic per row).
 class PyDualSimplex {
 public:
-    PyDualSimplex() { solver_.setVerbose(false); }
+    PyDualSimplex() {
+        solver_.setVerbose(false);
+        // solve_work() counts every solve, limited or not (#651); the
+        // counter only adds, so the path is unchanged.
+        mipx::DualSimplexOptions options = solver_.getOptions();
+        options.actual_work_counter = true;
+        solver_.setOptions(options);
+    }
 
     void load(const mipx::LpProblem& problem) {
         checkSizes(problem);
@@ -292,6 +299,9 @@ NB_MODULE(_core, m) {
         .def(
             "solve_work", [](const PyDualSimplex& self) { return self.solver().solveWork(); },
             "The work count of the last solve.")
+        .def(
+            "setup_work", [](const PyDualSimplex& self) { return self.solver().setupWork(); },
+            "The last solve's work count before its first iteration's limit check.")
         .def("set_time_limit", &PyDualSimplex::setTimeLimit, "seconds"_a,
              "Wall-clock limit per solve; negative for none (the default).")
         .def(
@@ -335,6 +345,8 @@ NB_MODULE(_core, m) {
         .def_ro("warm_work", &BasisStoreResult::warm_work)
         .def_ro("work_cap", &BasisStoreResult::work_cap)
         .def_ro("work_cap_fired", &BasisStoreResult::work_cap_fired)
+        .def_ro("warm_setup_work", &BasisStoreResult::warm_setup_work)
+        .def_ro("warm_skipped", &BasisStoreResult::warm_skipped)
         .def_ro("start_basics_kept", &BasisStoreResult::start_basics_kept)
         .def_ro("start_basics_dropped", &BasisStoreResult::start_basics_dropped);
 

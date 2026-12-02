@@ -1161,17 +1161,22 @@ LpResult DualSimplexSolver::solve() {
     actual_work_ = ActualWorkStats{};
     // LU ticks from before this call (edits, tableau rows) are not its work.
     actual_lu_mark_ = lu_.workUnits().ticks();
-    // The work limit's count (#651) starts here and covers every pass.
-    solve_work_mark_ = totalWork();
+    // The work limit's count W (#651) starts here and covers every pass.
+    solve_work_mark_ = lu_.totalRefactorWork();
+    setup_work_ = 0;
+    setup_work_taken_ = false;
     struct WorkScope {
         DualSimplexSolver& s;
         ~WorkScope() {
             s.lapWork(ActualWorkStats::Other);  // what followed the last pass
+            s.last_solve_work_ = s.actual_work_open_ ? s.solveWorkSoFar() : 0;
+            if (!s.setup_work_taken_) {
+                s.setup_work_ = s.last_solve_work_;
+            }
             s.actual_work_open_ = false;
-            s.last_solve_work_ = s.totalWork() - s.solve_work_mark_;
         }
     } work_scope{*this};
-    actual_work_open_ = options_.actual_work_counter;
+    actual_work_open_ = options_.actual_work_counter || work_limit_ > 0;
     if (actual_work_open_ && options_.actual_work_times) {
         actual_time_mark_ = std::chrono::steady_clock::now();
     }
@@ -2672,6 +2677,11 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     // Cost shifting for dual feasibility (Phase 1), applied further down.
     std::vector<Real> cost_shift(num_cols_, 0.0);
     bool has_cost_shift = false;
+    // Charge (#651): the copy of the costs and the shifts' zeroing.
+    const auto num_cols_u = static_cast<std::uint64_t>(num_cols_);
+    const auto num_vars_u = static_cast<std::uint64_t>(numVars());
+    const auto nnz_u = static_cast<std::uint64_t>(matrix_.numNonzeros());
+    chargeWork(ActualWorkStats::Other, 2 * num_cols_u);
     // Mid-solve too, once neither the shifts nor the perturbation is on, the
     // costs are put back exactly. Taking them off by subtraction leaves the
     // rounding of the largest of them behind, and a start far from dual
@@ -2692,6 +2702,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         for (Index j = 0; j < num_cols_; ++j) {
             obj_[j] -= cost_perturb[static_cast<std::size_t>(j)];
         }
+        chargeWork(ActualWorkStats::Other, num_cols_u);
         cost_perturb.clear();
         has_cost_perturb = false;
         restoreCostsWhenClear();
@@ -2699,6 +2710,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     auto addCostShift = [&](Index j, Real shift) {
         if (!has_cost_perturb) {
             cost_perturb.assign(static_cast<std::size_t>(num_cols_), 0.0);
+            chargeWork(ActualWorkStats::Other, num_cols_u);
             has_cost_perturb = true;
         }
         cost_perturb[static_cast<std::size_t>(j)] += shift;
@@ -2715,6 +2727,8 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     // also moves y when a logical was shifted.
     auto correctDualInfeasibilities = [&](bool* shifted = nullptr) -> bool {
         bool flipped = false;
+        // Charge: the nonbasics, and below the row of each logical shifted.
+        chargeWork(ActualWorkStats::Other, nonbasic_.size());
         for (Index k : nonbasic_) {
             const BasisStatus st = var_status_[k];
             Real move = 0.0;
@@ -2756,6 +2770,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                     for (Index p = 0; p < rv.size(); ++p) {
                         addCostShift(rv.indices[p], delta * rv.values[p]);
                     }
+                    chargeWork(ActualWorkStats::Other, static_cast<std::uint64_t>(rv.size()));
                 }
                 reduced_cost_[k] = new_rc;
                 if (shifted != nullptr) {
@@ -2777,6 +2792,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     for (Real c : obj_at_entry) {
         max_abs_cost_at_entry = std::max(max_abs_cost_at_entry, std::abs(c));
     }
+    chargeWork(ActualWorkStats::Other, num_cols_u);
     // u_k in [0, 1) for variable k (logicals after the columns): the
     // multiplicative hash, or the k-th draw of a splitmix64 stream seeded
     // with cost_perturbation_seed (#428), which is counter based and so needs
@@ -2812,6 +2828,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                     ++num_boxed;
                 }
             }
+            chargeWork(ActualWorkStats::Other, num_vars_u);
         }
         if (static_cast<Real>(num_boxed) < 0.01 * static_cast<Real>(numVars())) {
             bigc = std::min(bigc, 1.0);
@@ -2878,7 +2895,10 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                         obj_[j] += d;
                     }
                 }
+                chargeWork(ActualWorkStats::Other, static_cast<std::uint64_t>(num_rows_) + nnz_u);
             }
+            // Charge: the columns' perturbation and its zeroing.
+            chargeWork(ActualWorkStats::Other, 2 * num_cols_u);
             has_cost_perturb = true;
             initial_cost_perturb = true;
             degeneracy_stats_.cost_perturbed = true;
@@ -2925,12 +2945,14 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 cost_shift[j] = 0.0;
             }
         }
+        chargeWork(ActualWorkStats::Other, num_cols_u);
         has_cost_shift = false;
         restoreCostsWhenClear();
     };
     auto applyCostShifts = [&]() {
         clearCostShifts();
         Int shifted = 0;
+        chargeWork(ActualWorkStats::Other, num_cols_u);
         for (Index j = 0; j < num_cols_; ++j) {
             if (var_status_[j] == BasisStatus::Basic) {
                 continue;
@@ -3036,6 +3058,9 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
 
             var_perturb_base[ks] = base_mag * log_weight * coeff_scale * bound_scale;
         }
+        // Charge: the bounds' copy, the column maxima (zeroing and the
+        // entries) and the bases (zeroing and the loop).
+        chargeWork(ActualWorkStats::Other, 3 * num_vars_u + num_cols_u + nnz_u);
     }
 
     SparseWorkVector pivot_row_alpha(numVars());
@@ -3223,6 +3248,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         Real& norm = col_norms[static_cast<std::size_t>(j)];
         norm = (norm <= kZeroTol) ? 1.0 : std::sqrt(norm);
     }
+    chargeWork(ActualWorkStats::Other, num_vars_u + num_cols_u + nnz_u);
     const bool use_dual_phase_norm_weight = num_rows_ >= 2000;
     // Static entering-score normalization for primal-feasible/dual-infeasible phase:
     // score(k) = rc(k)^2 / col_norm(k), where slacks have norm 1.
@@ -3280,6 +3306,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             infeasible_rows.push_back(i);
         }
     }
+    chargeWork(ActualWorkStats::Other, 2 * static_cast<std::uint64_t>(num_rows_));
     // Flag: when true, the infeasible set must be fully rebuilt using current
     // perturbed bounds before the next CHUZR scan. Set by any code path that
     // changes bounds or primals globally but cannot call rebuildInfeasibleSet
@@ -3514,6 +3541,8 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         row_bounds_valid = false;
         std::fill(lower_bound_perturb_.begin(), lower_bound_perturb_.end(), 0.0);
         std::fill(upper_bound_perturb_.begin(), upper_bound_perturb_.end(), 0.0);
+        chargeWork(ActualWorkStats::Other, static_cast<std::uint64_t>(lower_bound_perturb_.size() +
+                                                                      upper_bound_perturb_.size()));
     };
 
     auto snapNonbasicToBounds = [&]() -> bool {
@@ -3521,6 +3550,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             return false;
         }
         nonbasic_off_bounds = false;
+        chargeWork(ActualWorkStats::Other, nonbasic_.size());
         for (Index k : nonbasic_) {
             const std::size_t ks = static_cast<std::size_t>(k);
             // The outward perturbation widens fixed variables too (HiGHS
@@ -3576,6 +3606,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         const Index n = numVars();
         lower_bound_perturb_.assign(static_cast<std::size_t>(n), 0.0);
         upper_bound_perturb_.assign(static_cast<std::size_t>(n), 0.0);
+        chargeWork(ActualWorkStats::Other, 3 * num_vars_u);  // the zeroing, the loop
 
         for (Index k = 0; k < n; ++k) {
             const std::size_t ks = static_cast<std::size_t>(k);
@@ -3635,6 +3666,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         const Index n = numVars();
         lower_bound_perturb_.assign(static_cast<std::size_t>(n), 0.0);
         upper_bound_perturb_.assign(static_cast<std::size_t>(n), 0.0);
+        chargeWork(ActualWorkStats::Other, 3 * num_vars_u);  // the zeroing, the loop
         for (Index k = 0; k < n; ++k) {
             const std::size_t ks = static_cast<std::size_t>(k);
             // splitmix64 of k: r in [0, 1), the same on every solve.
@@ -3667,6 +3699,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     // Feasibility of the current basis for the unperturbed LP: every basic
     // within its true bounds, every nonbasic's reduced cost of the right sign.
     auto basicsWithinBaseBounds = [&]() -> bool {
+        chargeWork(ActualWorkStats::Other, static_cast<std::uint64_t>(num_rows_));
         for (Index i = 0; i < num_rows_; ++i) {
             const Index bk = basis_[i];
             const Real xk = primal_[bk];
@@ -3678,6 +3711,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         return true;
     };
     auto nonbasicsDualFeasible = [&]() -> bool {
+        chargeWork(ActualWorkStats::Other, nonbasic_.size());
         for (Index k : nonbasic_) {
             const Real rc = reduced_cost_[k];
             const BasisStatus st = var_status_[k];
@@ -3746,6 +3780,10 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         if (deadline.passed()) {
             status_ = stoppedStatus(deadline);
             break;
+        }
+        if (!setup_work_taken_) {
+            setup_work_taken_ = true;
+            setup_work_ = actual_work_open_ ? solveWorkSoFar() : 0;
         }
         if (workLimitReached()) {
             status_ = Status::IterLimit;

@@ -477,6 +477,8 @@ TEST_CASE("BasisStore: the same family twice gives the same work, picks and answ
             CHECK(a.warm_work == b.warm_work);
             CHECK(a.work_cap == b.work_cap);
             CHECK(a.work_cap_fired == b.work_cap_fired);
+            CHECK(a.warm_setup_work == b.warm_setup_work);
+            CHECK(a.warm_skipped == b.warm_skipped);
             CHECK(a.guard_fired == b.guard_fired);
             CHECK(a.picked_age == b.picked_age);
             CHECK(a.pick_distance == b.pick_distance);
@@ -489,12 +491,83 @@ TEST_CASE("BasisStore: the same family twice gives the same work, picks and answ
     }
 }
 
+TEST_CASE("BasisStore: a family whose warm setup reaches the work cap is solved cold",
+          "[basis_store]") {
+    // A work cap of 1: the first warm solve reaches it at its first
+    // iteration's check, so its setup work alone is the cap; the next member
+    // skips the warm attempt.
+    const LpProblem base = baseLp();
+    BasisStoreOptions opts;
+    opts.guard_share = 1e-12;
+    opts.guard_floor = 0;
+    BasisStore store(opts);
+    checkAgainstCold(base, store.solve(base));
+    const LpProblem lp1 = member(base, 51, 0.6);
+    const BasisStoreResult first = store.solve(lp1);
+    checkAgainstCold(lp1, first);
+    REQUIRE(first.work_cap == 1);
+    CHECK(first.warm_started);
+    CHECK_FALSE(first.warm_skipped);
+    CHECK(first.work_cap_fired);
+    CHECK(first.warm_iterations == 0);
+    CHECK(first.warm_setup_work >= 1);
+    CHECK(first.warm_setup_work <= first.warm_work);  // then the work after the loop
+    const LpProblem lp2 = member(base, 52, 0.6);
+    const BasisStoreResult second = store.solve(lp2);
+    checkAgainstCold(lp2, second);
+    CHECK(second.key_matched);
+    CHECK(second.warm_skipped);
+    CHECK_FALSE(second.warm_started);
+    CHECK_FALSE(second.guard_fired);
+    CHECK(second.picked_age == -1);
+    CHECK(second.warm_iterations == 0);
+    CHECK(second.work_cap > 0);
+}
+
+TEST_CASE("DualSimplexSolver: setupWork is W up to the first iteration's check",
+          "[basis_store][dual_simplex]") {
+    const LpProblem lp = baseLp();
+    DualSimplexOptions opts;
+    opts.actual_work_counter = true;
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    solver.setOptions(opts);
+    solver.load(lp);
+    const LpResult res = solver.solve();
+    REQUIRE(res.status == Status::Optimal);
+    REQUIRE(res.iterations > 0);
+    CHECK(solver.setupWork() > 0);
+    CHECK(solver.setupWork() < solver.solveWork());
+    // A cap at the setup's work stops the solve at its first check.
+    DualSimplexSolver capped;
+    capped.setVerbose(false);
+    capped.setOptions(opts);
+    capped.load(lp);
+    capped.setWorkLimit(solver.setupWork());
+    const LpResult stopped = capped.solve();
+    CHECK(stopped.status == Status::IterLimit);
+    CHECK(stopped.iterations == 0);
+    CHECK(capped.setupWork() == solver.setupWork());
+    // With the counter closed and no limit, no W is counted.
+    opts.actual_work_counter = false;
+    DualSimplexSolver closed;
+    closed.setVerbose(false);
+    closed.setOptions(opts);
+    closed.load(lp);
+    REQUIRE(closed.solve().iterations == res.iterations);
+    CHECK(closed.solveWork() == 0);
+    CHECK(closed.setupWork() == 0);
+}
+
 TEST_CASE("DualSimplexSolver: the work limit ends a solve as the iteration limit does",
           "[basis_store][dual_simplex]") {
     const LpProblem lp = baseLp();
     const auto solved = [&](std::uint64_t limit) {
         auto solver = std::make_unique<DualSimplexSolver>();
         solver->setVerbose(false);
+        DualSimplexOptions opts;
+        opts.actual_work_counter = true;  // W counted without a limit too
+        solver->setOptions(opts);
         solver->load(lp);
         if (limit > 0) {
             solver->setWorkLimit(limit);

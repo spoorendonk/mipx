@@ -41,7 +41,11 @@ struct BasisStoreOptions {
     /// (DualSimplexSolver::setWorkLimit, #651) at
     /// max(guard_floor * W / E, ceil(guard_share * W)), W the mean work of
     /// the same cold solves; whichever cap it reaches first drops the start.
-    /// No work cap while those solves took no iterations or no work.
+    /// No work cap while those solves took no iterations or no work. A
+    /// family whose warm solves' mean setup work (DualSimplexSolver::
+    /// setupWork(), before the first iteration) is at least the work cap is
+    /// solved cold without a warm attempt: the start would cost the cap
+    /// before its first iteration.
     double guard_share = 0.1;
     Int guard_floor = 50;
 };
@@ -74,6 +78,11 @@ struct BasisStoreResult {
     std::uint64_t work_cap = 0;
     /// The guard fired on the work cap, with iterations left under `cap`.
     bool work_cap_fired = false;
+    /// The warm solve's setup work (DualSimplexSolver::setupWork()).
+    std::uint64_t warm_setup_work = 0;
+    /// The key matched, but the family's mean warm setup work was at least
+    /// the work cap: solved cold, no start loaded.
+    bool warm_skipped = false;
     /// Basics the completion took from the mapped start, and gave back.
     Index start_basics_kept = 0;
     Index start_basics_dropped = 0;
@@ -136,6 +145,9 @@ private:
         std::int64_t cold_iterations = 0;
         std::int64_t cold_solves = 0;
         std::uint64_t cold_work = 0;  // their work counts added up
+        // Warm solves run, and their setup work added up.
+        std::int64_t warm_setups = 0;
+        std::uint64_t warm_setup_work = 0;
     };
 
     /// The family's basis to start from, by options_.pick; sets the result's
@@ -151,6 +163,8 @@ private:
     [[nodiscard]] Int guardCap(const Family& family, Int iteration_limit) const;
     /// The guard's work cap on a warm solve of `family`, 0 for none.
     [[nodiscard]] std::uint64_t guardWorkCap(const Family& family) const;
+    /// Whether the family's mean warm setup work reaches `work_cap` (> 0).
+    [[nodiscard]] static bool setupReachesCap(const Family& family, std::uint64_t work_cap);
     /// Stores `basis`, of the reduced LP given by the maps, under `key`.
     void store(std::uint64_t key, const LpProblem& lp, std::vector<Real> point,
                std::span<const BasisStatus> basis, std::span<const Index> col_map,
