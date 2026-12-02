@@ -272,7 +272,10 @@ DualSimplexOptions dualOptions(double time_limit) {
 /// The cold arm, as the header describes it; mirrors BasisStore::solve()'s
 /// path for a member without a stored basis, less the store.
 Solve coldSolve(const LpProblem& model, double time_limit) {
-    const DualSimplexOptions options = dualOptions(time_limit);
+    // One deadline over every solve of the call, as BasisStore::solve() sets.
+    DualSimplexOptions options = dualOptions(time_limit);
+    options.deadline = options.deadline.limitBy(Deadline::after(options.max_solve_seconds));
+    options.max_solve_seconds = -1.0;
     Solve s;
     Presolver presolver;
     const LpProblem reduced = presolver.presolve(model);
@@ -430,7 +433,10 @@ public:
             }
             auto& r = ratios[{block, eps, config}];
             r.first.push_back(median(t.first) / median(cold->second.first));
-            r.second.push_back(median(t.second) / median(cold->second.second));
+            // -1 instructions (perf_event_open refused) gives nan, not 1.
+            const double cold_instr = median(cold->second.second);
+            const double instr = median(t.second);
+            r.second.push_back(cold_instr > 0.0 && instr > 0.0 ? instr / cold_instr : std::nan(""));
         }
         std::fprintf(stderr,
                      "summary: instance,block,eps,config,members,wall_geomean,"
@@ -598,15 +604,13 @@ void runSequence(const Options& opt, InstrCounter& counter, Report& report) {
     std::snprintf(name, sizeof(name), "%g/%s", opt.shares.front(), pickName(opt.picks.front()));
     config.name = name;
     const DualSimplexOptions options = dualOptions(opt.time_limit);
+    // One copy of the store alive at a time: a column-generation sequence
+    // adds a key at most solves, so a copy per member would grow as its square.
     BasisStore store(config.options);
-    std::vector<BasisStore> before;
-    for (const auto& m : members) {
-        before.push_back(store);
-        (void)store.solve(m, options);
-    }
     for (std::size_t k = 0; k < members.size(); ++k) {
-        measure(opt, counter, report, "seq", 0.0, static_cast<int>(k), members[k], {before[k]},
+        measure(opt, counter, report, "seq", 0.0, static_cast<int>(k), members[k], {store},
                 {config});
+        (void)store.solve(members[k], options);
     }
 }
 
