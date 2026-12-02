@@ -29,9 +29,15 @@ struct BasisStoreOptions {
     /// The guard caps a warm solve at max(guard_floor, ceil(guard_share * E))
     /// iterations, E the mean iterations of the family's cold solves; at the
     /// cap the start is dropped and the member solved cold. E counts the
-    /// cold solves that ended Optimal. #648 measures the share; it must be
-    /// 0 or more (BasisStore's constructor throws otherwise).
-    double guard_share = 1.0;
+    /// cold solves that ended Optimal. It must be 0 or more (BasisStore's
+    /// constructor throws otherwise). 0.1 from mipx-basis-store-bench's
+    /// families (#648): the worst member stayed at 1.18x cold, where 0.2 and
+    /// 0.3 broke the 1.3x ceiling (pilot, d2q06c); 0.2 kept more wins at
+    /// eps 0.1 (held-out geomean 0.26 against 0.39). The cap counts
+    /// iterations, not their cost: on momentum1 the capped warm iterations
+    /// stall at about 50x a cold one's cost and the member takes up to 4x
+    /// cold (#650).
+    double guard_share = 0.1;
     Int guard_floor = 50;
 };
 
