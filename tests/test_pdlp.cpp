@@ -2042,8 +2042,8 @@ TEST_CASE("PdlpSolver: polishing on GPU matches CPU", "[pdlp][polishing][gpu]") 
 }
 
 TEST_CASE("PdlpSolver: an empty row that excludes 0 makes a column-free LP infeasible", "[pdlp]") {
-    // Presolve can leave an emptied row it could neither drop nor call
-    // infeasible (#236); with no columns the shortcut must still read it.
+    // Presolve drops or refutes a row it empties (#659), but an LP loaded
+    // as is may still have one; with no columns the shortcut must read it.
     for (const Real upper : {-9e-6, 0.0}) {
         LpProblem lp;
         lp.num_cols = 0;

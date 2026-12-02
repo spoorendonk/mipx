@@ -3443,8 +3443,8 @@ TEST_CASE("Presolve: an emptied row is dropped within its slack, refuted past it
     // 1e-3 over: past 1e-6, within the slack of 10. It used to stay for the
     // LP, which reads any excess past its own tolerance as infeasible (#659).
     for (const Index rounds : {20, 1}) {
-        // With one round the row is emptied in the last one, and only the
-        // end-of-round scan sees it.
+        // Fixing x0 empties the row before the singleton-row pass, which
+        // drops it in either case; the next test reaches the end-of-round scan.
         CAPTURE(rounds);
         Presolver presolver;
         presolver.setMaxRounds(rounds);
@@ -3461,6 +3461,57 @@ TEST_CASE("Presolve: an emptied row is dropped within its slack, refuted past it
         refuter.presolve(buildEmptiedLargeRowProblem(1e9 - 100.0));
         CHECK(refuter.isInfeasible());
     }
+}
+
+namespace {
+
+/// r0: x0 + x1 >= 2, r1: 1e9 x0 + 1e9 x1 <= 2e9 - excess, x in [0, 1]^2,
+/// min x0 + x1. The forcing-row pass, after the singleton-row one, fixes
+/// both columns at 1 through r0 and leaves r1 empty, `excess` over its side
+/// against a slack of 1e-8 times its 2e9 side, 20.
+LpProblem buildForcedEmptiedRowProblem(Real excess) {
+    LpProblem lp;
+    lp.name = "forced_emptied_row";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = 2;
+    lp.obj = {1.0, 1.0};
+    lp.col_lower = {0.0, 0.0};
+    lp.col_upper = {1.0, 1.0};
+    lp.col_type = {VarType::Continuous, VarType::Continuous};
+    lp.col_names = {"x0", "x1"};
+    lp.num_rows = 2;
+    lp.row_lower = {2.0, -kInf};
+    lp.row_upper = {kInf, 2e9 - excess};
+    lp.row_names = {"r0", "r1"};
+    lp.matrix = SparseMatrix(
+        2, 2, std::vector<Triplet>{{0, 0, 1.0}, {0, 1, 1.0}, {1, 0, 1e9}, {1, 1, 1e9}});
+    return lp;
+}
+
+}  // namespace
+
+TEST_CASE("Presolve: a row emptied in the last round is dropped by the end-of-round scan",
+          "[presolve]") {
+    // One round: forcing empties r1 after the singleton-row pass has run,
+    // so only the end-of-round scan sees it (#659).
+    Presolver presolver;
+    presolver.setMaxRounds(1);
+    const LpProblem reduced = presolver.presolve(buildForcedEmptiedRowProblem(1e-3));
+    INFO(formatPresolveRuleChanges(presolver.stats())
+         << " rows " << reduced.num_rows << " cols " << reduced.num_cols);
+    REQUIRE_FALSE(presolver.isInfeasible());
+    REQUIRE(presolver.stats().forcing_row_changes > 0);
+    CHECK(presolver.stats().singleton_row_changes == 0);
+    CHECK(reduced.num_rows == 0);
+    const auto full = presolver.postsolve(std::vector<Real>(reduced.num_cols, 0.0));
+    REQUIRE(full.size() == 2);
+    CHECK(full[0] == 1.0);
+    CHECK(full[1] == 1.0);
+
+    Presolver refuter;
+    refuter.setMaxRounds(1);
+    refuter.presolve(buildForcedEmptiedRowProblem(100.0));
+    CHECK(refuter.isInfeasible());
 }
 
 TEST_CASE("Regression #659: a badly scaled feasible LP solves through the default presolve",
@@ -3547,6 +3598,16 @@ TEST_CASE("Regression #659: a badly scaled feasible LP solves through the defaul
         }
         CHECK_THAT(objectiveAt(lp, full), WithinAbs(-2147482649.0, 1e-9 * 2147482649.0));
     }
+
+    // End to end, with presolve on. The postsolved point may miss a row by
+    // more than the final check's 1e-6, in which case the solver solves
+    // again without presolve; either way the answer is the optimum.
+    MipSolver solver;
+    solver.setVerbose(false);
+    solver.load(lp);
+    const auto result = solver.solve();
+    REQUIRE(result.status == Status::Optimal);
+    CHECK_THAT(result.objective, WithinAbs(-2147482649.0, 1e-9 * 2147482649.0));
 }
 
 /// Issue #215's reproducer: x0 has a domain narrower than the presolve
