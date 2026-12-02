@@ -1,5 +1,5 @@
 #!/bin/sh
-# wcp: pre-push base=5a866f2f57de
+# wcp: pre-push base=c5ae5b1dff22
 # Linear history on the trunk, then the review receipt.
 #
 # A real file in this repository, not a shim — see the note in `commit-msg` for
@@ -733,7 +733,9 @@ EOF
 # Skipped when the push changes only documentation: `*.md` other than
 # CLAUDE.md (its blocks are this CI's commands), LICENSE, .gitignore. A project
 # whose tests read such a file (a parameter table a test checks against the
-# code, say) names it in the optional `ci-code` block, one extended regex per
+# code, say, or the sources of a docs build run as a test: `^docs/` and
+# `^README\.md$` for a Sphinx site built from them with `-W`, #1251) names it
+# in the optional `ci-code` block, one extended regex per
 # line, trailing blanks ignored (#227): a changed path matching a line counts as
 # code, and so does every path when a line is one grep cannot read, so a bad
 # line gates rather than skips. The block is read from the pushed commit, as
@@ -4194,10 +4196,13 @@ ci_plan() {
 	fi
 	if [ -z "$code" ]; then
 		ci_kind=docs
+		# Name the way out (#1251): a project whose test or docs build reads
+		# a Markdown file learns of `ci-code` from the push that skipped it.
+		docs_why="which changes only documentation (a \`ci-code\` block under ## Build & Test makes a path code, for Markdown a test or a docs build reads)"
 		if printf '%s\n' "$claude" | extract_block precheck | grep -q .; then
-			ci_note="=== Local CI: only the precheck for $(printf '%.12s' "$1"), which changes only documentation ==="
+			ci_note="=== Local CI: only the precheck for $(printf '%.12s' "$1"), $docs_why ==="
 		else
-			ci_note="=== Local CI: skipped for $(printf '%.12s' "$1"), which changes only documentation ==="
+			ci_note="=== Local CI: skipped for $(printf '%.12s' "$1"), $docs_why ==="
 		fi
 	elif stamped_hooks_only "$CI_CHANGED" "$1"; then
 		ci_kind=smoke
