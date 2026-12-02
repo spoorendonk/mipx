@@ -1663,7 +1663,8 @@ bool DualSimplexSolver::dualRayMeetsContract() const {
 }
 
 // Whether dual_ray_ is a Farkas proof for the model, beyond round-off. Read
-// during the unscaled clean-up (scaled_ false), on the entries, sides and
+// on the scaled data through its scales, or during the unscaled clean-up
+// (scaled_ false), on the entries, sides and
 // bounds the scaling round trips give back: each within kData, relative, of
 // the model's, unless scaling dropped an entry or summed duplicates, which
 // leaves no proof. So each
@@ -1680,9 +1681,9 @@ bool DualSimplexSolver::dualRayMeetsContract() const {
 // - beta, the row-side bound of y^T A x, is raised by its error.
 // alpha - beta must then exceed kResolvableRelTol of the largest term and the
 // long double sums' own error. A deadline that passes leaves no proof.
-bool DualSimplexSolver::dualRayProves(const Deadline& deadline) const {
+bool DualSimplexSolver::dualRayProves(const Deadline& deadline, bool contract_d) const {
     using Wide = long double;
-    if (scaled_ || scaling_dropped_ || deadline.passed() ||
+    if (scaling_dropped_ || deadline.passed() ||
         dual_ray_.size() != static_cast<std::size_t>(num_rows_)) {
         return false;
     }
@@ -1691,9 +1692,19 @@ bool DualSimplexSolver::dualRayProves(const Deadline& deadline) const {
     // at most four times (by one or two factors each way): within 2 eps of
     // what they were given, relative. Rescaling (rescaleKeepingBasis())
     // repeats the round trip on the data, so it is 2 eps per scaling since
-    // load(). Twice that.
+    // load(). Twice that. On scaled data (#655) the scaled values are read
+    // back in long double, which adds no double rounding to the round trip.
     const Wide kData = 4.0L * static_cast<Wide>(std::max<Index>(scalings_, 1)) *
                        std::numeric_limits<Real>::epsilon();
+    // The model's entries, sides and bounds, read through the scales when the
+    // data is scaled; dual_ray_ is in the model's units either way.
+    const auto rowScale = [&](Index i) -> Wide { return scaled_ ? row_scale_[i] : 1.0L; };
+    const auto colScale = [&](Index j) -> Wide { return scaled_ ? col_scale_[j] : 1.0L; };
+    const auto entry = [&](Index i, Index j, Real a) -> Wide {
+        return Wide{a} / (rowScale(i) * colScale(j));
+    };
+    const auto rowSide = [&](Index i, Real side) -> Wide { return Wide{side} / rowScale(i); };
+    const auto colBound = [&](Index j, Real bound) -> Wide { return Wide{bound} * colScale(j); };
     // A long double sum of n products is within (n + 1) kSum of their
     // absolute sum.
     constexpr Wide kSum = std::numeric_limits<Wide>::epsilon();
@@ -1717,7 +1728,7 @@ bool DualSimplexSolver::dualRayProves(const Deadline& deadline) const {
         if (!std::isfinite(side)) {
             return false;
         }
-        const Wide t = yi * side;
+        const Wide t = yi * rowSide(i, side);
         beta += t;
         beta_abs += std::abs(t);
         mag = std::max(mag, std::abs(t));
@@ -1725,7 +1736,7 @@ bool DualSimplexSolver::dualRayProves(const Deadline& deadline) const {
         const auto rv = matrix_.row(i);
         for (Index k = 0; k < rv.size(); ++k) {
             const auto u = static_cast<std::size_t>(rv.indices[k]);
-            const Wide p = yi * rv.values[k];
+            const Wide p = yi * entry(i, rv.indices[k], rv.values[k]);
             d[u] += p;
             d_abs[u] += std::abs(p);
             ++d_count[u];
@@ -1761,10 +1772,10 @@ bool DualSimplexSolver::dualRayProves(const Deadline& deadline) const {
         // Entry k's term at the row's largest activity over the boxes (w 0)
         // or its smallest (w 1); infinite where the bound it takes is.
         const auto term = [&](Index k, int w) -> Wide {
-            const Real a = rv.values[k];
             const Index j = rv.indices[k];
-            const Real b = (w == 0) == (a > 0.0) ? col_upper_[j] : col_lower_[j];
-            return std::isfinite(b) ? Wide{a} * b : kInfW;
+            const Wide a = entry(i, j, rv.values[k]);
+            const Real b = (w == 0) == (a > 0.0L) ? col_upper_[j] : col_lower_[j];
+            return std::isfinite(b) ? a * colBound(j, b) : kInfW;
         };
         Wide sum[2] = {0.0L, 0.0L};  // the finite terms'
         Wide sum_abs[2] = {0.0L, 0.0L};
@@ -1786,19 +1797,20 @@ bool DualSimplexSolver::dualRayProves(const Deadline& deadline) const {
         const Wide tol = 2.0L * (3.0L * kData + static_cast<Wide>(rv.size() + 3) * kSum);
         for (Index k = 0; k < rv.size(); ++k) {
             const auto u = static_cast<std::size_t>(rv.indices[k]);
-            const Real a = rv.values[k];
+            const Wide a = entry(i, rv.indices[k], rv.values[k]);
             for (int want_lower = 1; want_lower >= 0; --want_lower) {
-                if (a == 0.0 || !(want_lower != 0 ? needsLower(u) : needsUpper(u))) {
+                if (a == 0.0L || !(want_lower != 0 ? needsLower(u) : needsUpper(u))) {
                     continue;
                 }
                 // a x_j >= lo less the others' largest activity, a bound below
                 // where a > 0 and above where a < 0; a x_j <= up less their
                 // smallest, the other way round.
-                const bool from_lower_side = (want_lower != 0) == (a > 0.0);
-                const Real side = from_lower_side ? row_lower_[i] : row_upper_[i];
-                if (!std::isfinite(side)) {
+                const bool from_lower_side = (want_lower != 0) == (a > 0.0L);
+                const Real scaled_side = from_lower_side ? row_lower_[i] : row_upper_[i];
+                if (!std::isfinite(scaled_side)) {
                     continue;
                 }
+                const Wide side = rowSide(i, scaled_side);
                 const int w = from_lower_side ? 0 : 1;
                 const Wide own = term(k, w);
                 const bool own_finite = std::isfinite(own);
@@ -1822,8 +1834,8 @@ bool DualSimplexSolver::dualRayProves(const Deadline& deadline) const {
         if (d_abs[u] == 0.0L) {
             continue;
         }
-        const Real lo = col_lower_[j];
-        const Real up = col_upper_[j];
+        const Wide lo = colBound(j, col_lower_[j]);
+        const Wide up = colBound(j, col_upper_[j]);
         const Wide lower = std::isfinite(lo) ? lo - kData * std::abs(lo) : implied_lower[u];
         const Wide upper = std::isfinite(up) ? up + kData * std::abs(up) : implied_upper[u];
         const auto least = [&](Wide dj) -> Wide {
@@ -1835,6 +1847,12 @@ bool DualSimplexSolver::dualRayProves(const Deadline& deadline) const {
         const Wide r = radius(u);
         const Wide t = std::min(least(d[u] - r), least(d[u] + r));
         if (!std::isfinite(t)) {
+            // A column without the bound its d_j needs: no proof, unless
+            // `contract_d` reads it as the contract does, as zero (the
+            // contract has already bounded its |d_j| by kPivotTol).
+            if (contract_d) {
+                continue;
+            }
             return false;
         }
         alpha += t;
@@ -1844,6 +1862,9 @@ bool DualSimplexSolver::dualRayProves(const Deadline& deadline) const {
     }
     const Wide beta_up = beta + (kData + static_cast<Wide>(count + 1) * kSum) * beta_abs;
     const Wide sums = static_cast<Wide>(count + 2) * kSum * (alpha_abs + beta_abs);
+    if (contract_d) {
+        return mag > 0.0L && alpha - beta_up > sums;
+    }
     return mag > 0.0L && alpha - beta_up > std::max(Wide{kResolvableRelTol} * mag, sums);
 }
 
@@ -2121,10 +2142,17 @@ bool DualSimplexSolver::primalHoldsUnscaled(bool tight) const {
 // round-off, and the unscaled re-solve from the same basis repairs most such
 // rays. It has no point to put back: a clean-up that stops on a limit is
 // withdrawn to Error here, and solve() withdraws a ray that still fails to
-// Error (#318).
+// Error (#318). One that meets the contract but is no Farkas proof beyond
+// round-off (dualRayProves()) is cleaned up too: the contract's margin is
+// relative to the ray's terms, and on rows of 1e10 it admits rays of feasible
+// models, which the unscaled re-solve finds Optimal (#655). Its verdict is
+// traded only for an Optimal whose point holds; on anything else the verdict
+// and its ray are put back. The strict proof fails on most rays that a free
+// column's round-off d_j touches, so it cannot replace the contract.
 //
 // `checked` means solve()'s fallback already ran verdictHolds() on this
-// verdict and it passed, so only an Optimal's point is checked here.
+// verdict and it passed, so only an Optimal's point and an Infeasible's proof
+// are checked here.
 //
 // On default, with no option to turn it off (#313): it fires only on a
 // verdict the model's units refute.
@@ -2150,8 +2178,18 @@ LpResult DualSimplexSolver::cleanUpUnscaled(LpResult res, const Deadline& deadli
             }
             tight_only = true;
         }
-    } else if (res.status != Status::Infeasible || checked || dualRayMeetsContract()) {
+    } else if (res.status != Status::Infeasible) {
         return res;
+    }
+    // An Infeasible whose ray meets the contract but is no proof beyond
+    // round-off (#655): the clean-up may find the model Optimal, and the
+    // verdict and its ray are put back if it does not.
+    bool ray_met = false;
+    if (res.status == Status::Infeasible) {
+        ray_met = checked || dualRayMeetsContract();
+        if (ray_met && dualRayProves(deadline, /*contract_d=*/true)) {
+            return res;
+        }
     }
     // With no budget left, a point that held stands, and so does an
     // Infeasible: solve() withdraws its failing ray to Error, not to a limit,
@@ -2189,6 +2227,10 @@ LpResult DualSimplexSolver::cleanUpUnscaled(LpResult res, const Deadline& deadli
         bool dse_weights_valid;
     };
     std::optional<Point> scaled_point;
+    std::vector<Real> met_ray;
+    if (ray_met) {
+        met_ray = dual_ray_;
+    }
     if (primal_held) {
         scaled_point = Point{primal_,        dual_,       reduced_cost_,     var_status_,
                              basis_,         nonbasic_,   basis_pos_,        nonbasic_pos_,
@@ -2232,6 +2274,18 @@ LpResult DualSimplexSolver::cleanUpUnscaled(LpResult res, const Deadline& deadli
     const bool restore = scaled_point && !proved_infeasible &&
                          (clean.status != Status::Optimal || !primalHoldsUnscaled() ||
                           (tight_only && (!primalHoldsUnscaled(true) || !optimumHoldsUnscaled())));
+    // An Infeasible whose ray met the contract is traded only for an Optimal
+    // whose point holds absolutely: the unscaled re-solve can end on a ray
+    // that fails the contract where the scaled one met it (Regression #237's
+    // astronomically long step), and that would be withdrawn to Error; and a
+    // point that holds only relatively can miss a row of an exactly
+    // infeasible model by far more than its infeasibility (#602, #655).
+    if (ray_met && (clean.status != Status::Optimal || !primalHoldsUnscaled(true))) {
+        status_ = Status::Infeasible;
+        clean.status = Status::Infeasible;
+        dual_ray_ = std::move(met_ray);
+        primal_ray_.clear();
+    }
     if (restore) {
         // The unscaled factors of an ill-conditioned basis can read its point
         // worse than the scaled ones did (cuts seed 45269): a dual refutation

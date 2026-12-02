@@ -1879,6 +1879,49 @@ TEST_CASE("Regression #602: a proved infeasibility is not traded for a point tha
     }
 }
 
+TEST_CASE("Regression #655: a ray that meets the contract but proves nothing is cleaned up",
+          "[lp_validity]") {
+    // Feasible, integer data, rows of 1e10. The scaled solve ended Infeasible
+    // on a ray the contract admits: its margin is relative to the ray's terms.
+    SECTION("feasible at (1, 1, 0); the ray's gap is exactly zero") {
+        // The rows also hold within 1e-9 at (0, 1 + 1e-8, 2.1e-10), whose
+        // objective is lower: x2 enters r1 by 3.3e10.
+        requireCertifiedOptimal(literalLp(
+            Sense::Minimize, 0.0, {1073741825.0, -33333333333.0, -333334333.0}, {0.0, -kInf, 0.0},
+            {1.0, 3.0, kInf}, {0.0, -4.0, -kInf, -333334336.0}, {0.0, -4.0, 300.0, -333334336.0},
+            {{0, 2, -3.0},
+             {1, 0, -7.0},
+             {1, 1, 3.0},
+             {1, 2, -33333333333.0},
+             {2, 0, 333334333.0},
+             {2, 1, -333334333.0},
+             {2, 2, -1000.0},
+             {3, 0, -3.0},
+             {3, 1, -333334333.0},
+             {3, 2, 1073741825.0}}));
+    }
+    SECTION("feasible at (-1, -1, 0, 2), every row tight; a free side's d_j is round-off") {
+        const LpProblem lp =
+            literalLp(Sense::Minimize, 0.0, {-1000.0, -1.0, -7.0, -1073741825.0},
+                      {-2.0, -2.0, -kInf, -kInf}, {-1.0, -1.0, 2.0, 2.0},
+                      {666668663.0, 2001.0, -kInf, -999.0}, {kInf, 2001.0, 3221225475.0, kInf},
+                      {{0, 0, 3.0},
+                       {0, 2, -1.0},
+                       {0, 3, 333334333.0},
+                       {1, 1, -1.0},
+                       {1, 3, 1000.0},
+                       {2, 0, -1073741825.0},
+                       {2, 2, -333334333.0},
+                       {2, 3, 1073741825.0},
+                       {3, 0, 1000.0},
+                       {3, 1, -7.0},
+                       {3, 3, -3.0}});
+        requireCertifiedOptimal(lp);
+        DualSimplexSolver solver;
+        CHECK(std::abs(solveLiteral(solver, lp).objective + 2147482649.0) <= 1e-12 * 2147482649.0);
+    }
+}
+
 TEST_CASE("Regression #602: an approximate ray is no proof over a point that misses",
           "[lp_validity]") {
     // Feasible, with a scaled Optimal that misses a row by 3.8e-6; neither may
