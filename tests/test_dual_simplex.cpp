@@ -1818,10 +1818,12 @@ TEST_CASE("DualSimplex: a warm start that stalls recovers under the stall cost p
 // The hard-stall guard (#640): a restart from the solver's own intermediate
 // basis, on an LP with 2 nonzero costs over 600 columns. The cold solve is
 // perturbed; the restart, loaded with setBasis into a fresh solver, is not,
-// and almost every reduced cost is 0. Without the guard it takes zero dual
-// steps until the limit (seed 48 at half the cold count was picked for that:
-// 24209 zero steps of 24210 at 30 times the cold count); with it, at the
-// defaults, it ends at the cold optimum in fewer pivots than the cold solve.
+// and almost every reduced cost is 0. Seed 48, restarted at half the cold
+// count, was picked because without the guard it took zero dual steps until
+// the limit (24209 of 24210 pivots at 30 times the cold count, in a Release
+// build). The guard-off arm asserts only the run the guard needs, as another
+// build may pivot differently; at the defaults the restart ends at the cold
+// optimum within 3 times the cold count (591 pivots against 807 when picked).
 TEST_CASE("DualSimplex: a restart from an intermediate basis escapes a zero dual step stall",
           "[dual_simplex][degeneracy]") {
     constexpr Index m = 400;
@@ -1905,7 +1907,6 @@ TEST_CASE("DualSimplex: a restart from an intermediate basis escapes a zero dual
     CHECK(DualSimplexOptions::legacy().cost_perturbation_hard_stall_pivots == 128);
 
     const auto [off, off_stats] = restart(0);
-    CHECK(off.status == Status::IterLimit);
     CHECK(off_stats.max_dual_zero_step_streak >= 128);
     CHECK(off_stats.stall_cost_perturbations == 0);
 
