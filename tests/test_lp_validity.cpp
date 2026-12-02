@@ -1885,7 +1885,9 @@ TEST_CASE("Regression #655: a ray that meets the contract but proves nothing is 
     // on a ray the contract admits: its margin is relative to the ray's terms.
     SECTION("feasible at (1, 1, 0); the ray's gap is exactly zero") {
         // The rows also hold within 1e-9 at (0, 1 + 1e-8, 2.1e-10), whose
-        // objective is lower: x2 enters r1 by 3.3e10.
+        // objective, -3.3333e10, is 3% below the exact -32259591508: x2
+        // enters r1 by 3.3e10. The simplex returns that tolerance optimum,
+        // so the objective is not pinned, only the certificate.
         requireCertifiedOptimal(literalLp(
             Sense::Minimize, 0.0, {1073741825.0, -33333333333.0, -333334333.0}, {0.0, -kInf, 0.0},
             {1.0, 3.0, kInf}, {0.0, -4.0, -kInf, -333334336.0}, {0.0, -4.0, 300.0, -333334336.0},

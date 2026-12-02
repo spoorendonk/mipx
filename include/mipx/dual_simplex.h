@@ -1125,11 +1125,12 @@ private:
     bool dualRayMeetsContract() const;
     // A Farkas proof for the model beyond round-off, read in the model's
     // units on scaled or unscaled data; not the contract's tolerances (#602,
-    // #655). `contract_d`, for a ray that meets the contract: a d_j on a
-    // column without the bound it would need counts as zero, as the contract
-    // reads it (round-off no ray computed in floating point avoids on a free
-    // basic column), and the gap need only exceed the sums' round-off. Then
-    // it is no proof, only a screen of the contract's gap margin.
+    // #655). `contract_d`, for a ray that meets the contract: a column
+    // without the bound its d_j interval needs counts as zero, near the
+    // contract's reading (round-off no ray computed in floating point avoids
+    // on a free basic column), and the gap need only exceed the sums'
+    // round-off. Then it is no proof, only a screen of the contract's gap
+    // margin.
     bool dualRayProves(const Deadline& deadline, bool contract_d = false) const;
     bool optimumHoldsUnscaled() const;
     // `tight`: absolute, as pointViolation() reads a point (#304).

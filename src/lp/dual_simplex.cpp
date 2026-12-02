@@ -1847,9 +1847,12 @@ bool DualSimplexSolver::dualRayProves(const Deadline& deadline, bool contract_d)
         const Wide r = radius(u);
         const Wide t = std::min(least(d[u] - r), least(d[u] + r));
         if (!std::isfinite(t)) {
-            // A column without the bound its d_j needs: no proof, unless
-            // `contract_d` reads it as the contract does, as zero (the
-            // contract has already bounded its |d_j| by kPivotTol).
+            // A column without the bound one end of its d_j interval needs:
+            // no proof, unless `contract_d` reads it as zero, near what the
+            // contract does (it bounds such a |d_j| by kPivotTol of the
+            // ray's largest term). On a one-sided column whose interval
+            // straddles zero this also drops the finite end's term, which
+            // the contract counts: a looser screen, so fewer clean-ups.
             if (contract_d) {
                 continue;
             }
@@ -2143,10 +2146,11 @@ bool DualSimplexSolver::primalHoldsUnscaled(bool tight) const {
 // rays. It has no point to put back: a clean-up that stops on a limit is
 // withdrawn to Error here, and solve() withdraws a ray that still fails to
 // Error (#318). One that meets the contract but is no Farkas proof beyond
-// round-off (dualRayProves()) is cleaned up too: the contract's margin is
-// relative to the ray's terms, and on rows of 1e10 it admits rays of feasible
-// models, which the unscaled re-solve finds Optimal (#655). Its verdict is
-// traded only for an Optimal whose point holds; on anything else the verdict
+// round-off (dualRayProves(), read as a screen) is cleaned up too: the
+// contract's margin is relative to the ray's terms, and on rows of 1e10 it
+// admits rays of feasible models, which the unscaled re-solve finds Optimal
+// (#655). Its verdict is traded only for an Optimal whose point passes the
+// tight check (primalHoldsUnscaled(true)); on anything else the verdict
 // and its ray are put back. The strict proof fails on most rays that a free
 // column's round-off d_j touches, so it cannot replace the contract.
 //
@@ -2183,11 +2187,13 @@ LpResult DualSimplexSolver::cleanUpUnscaled(LpResult res, const Deadline& deadli
     }
     // An Infeasible whose ray meets the contract but is no proof beyond
     // round-off (#655): the clean-up may find the model Optimal, and the
-    // verdict and its ray are put back if it does not.
+    // verdict and its ray are put back if it does not. Where scaling dropped
+    // or summed entries the screen can never pass, and every infeasible node
+    // would pay for a re-solve: the verdict stands there as before.
     bool ray_met = false;
     if (res.status == Status::Infeasible) {
         ray_met = checked || dualRayMeetsContract();
-        if (ray_met && dualRayProves(deadline, /*contract_d=*/true)) {
+        if (ray_met && (scaling_dropped_ || dualRayProves(deadline, /*contract_d=*/true))) {
             return res;
         }
     }
