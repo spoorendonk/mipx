@@ -5458,14 +5458,22 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         }
         adaptive_harris_stats_.rejected_pivots += fused.rejected;
 
+        // Taboo columns leave the ordinary candidates only: the repair scan
+        // below still admits them, as a repair pivot rejected on fresh
+        // factors is held off by repair_rejected_row instead.
+        const bool taboo_row = pivotTabooApplies(leaving_row);
+        const auto dropTaboo = [&] {
+            if (taboo_row) {
+                std::erase_if(bfrt_cands, [&](const BfrtCand& c) { return isPivotTaboo(c.var); });
+            }
+        };
+        dropTaboo();
+
         // Fallback to full scan if partial scan found no eligible entering candidates.
         if (did_partial_scan && bfrt_cands.empty()) {
             collectCandidates(0, nnb);
             ratio_visited += static_cast<std::uint64_t>(nnb);
-        }
-        const bool taboo_row = pivotTabooApplies(leaving_row);
-        if (taboo_row) {
-            std::erase_if(bfrt_cands, [&](const BfrtCand& c) { return isPivotTaboo(c.var); });
+            dropTaboo();
         }
 
         // An empty ratio test proves infeasibility only if the entries it
@@ -5484,8 +5492,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 const Index k = nonbasic_[pos];
                 const Real alpha = pivot_row_alpha[k];
                 const BasisStatus st = var_status_[k];
-                if (std::abs(alpha) < kRepairPivotTol || st == BasisStatus::Fixed ||
-                    (taboo_row && isPivotTaboo(k))) {
+                if (std::abs(alpha) < kRepairPivotTol || st == BasisStatus::Fixed) {
                     continue;
                 }
                 // The move that helps: x_k up when sigma * alpha < 0.
