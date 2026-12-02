@@ -30,8 +30,14 @@
 // Then a fresh solver with the same defaults loads the reduced LP, takes the
 // basis (setBasis) and solves. Arms: "cold", "optimal_basis" (the cold
 // solve's own basis, a check of the warm path) and "sigma=<s>" per level and
-// seed. A start only changes the path, so every arm must reach the cold
-// solve's status and objective; the row's obj_rel_diff says how close.
+// seed (--seeds draws, 0 to N-1; sigma = 0 has one, as it draws nothing).
+// Draw `seed` of the level at position p of --sigmas seeds the generator
+// (std::mt19937_64) with 618 + 1000 p + seed, so a row reproduces with the
+// same --sigmas list, not with another list holding the same level. A start
+// only changes the path, so every arm must reach the cold solve's status and
+// objective; the row's obj_rel_diff says how close. The solver may re-solve
+// a warm start cold when its answer fails the unscaled check; those
+// iterations count against the start.
 //
 // One CSV row per arm on stdout (with --csv, appended there too):
 //   instance,arm,sigma,seed,status,objective,obj_rel_diff,iterations,
@@ -122,7 +128,13 @@ Options parse(int argc, char** argv) {
         } else if (arg == "--sigmas") {
             opt.sigmas = parseList(value());
         } else if (arg == "--seeds") {
-            opt.seeds = static_cast<int>(parsePositive(arg, value()));
+            const std::string text = value();
+            char* end = nullptr;
+            const long v = std::strtol(text.c_str(), &end, 10);
+            if (text.empty() || end != text.c_str() + text.size() || v < 1 || v > 1000) {
+                pb::usageError(kUsage, "--seeds takes a whole number from 1 to 1000");
+            }
+            opt.seeds = static_cast<int>(v);
         } else if (arg == "--k") {
             opt.k = parsePositive(arg, value());
         } else if (arg == "--time-limit") {
@@ -301,6 +313,13 @@ Start startFromDuals(const LpProblem& lp, std::span<const Real> c, std::span<con
         if (i < m) {
             start.basis[n + i] = BasisStatus::Basic;
         }
+    }
+    // setBasis ignores a basis without m basics, which would turn the arm
+    // into a cold solve without saying so.
+    const auto basics = std::count(start.basis.begin(), start.basis.end(), BasisStatus::Basic);
+    if (basics != m) {
+        std::fprintf(stderr, "Error: the start has %td basics, not %d\n", basics, m);
+        std::exit(pb::kExitCheckFailed);
     }
     return start;
 }
