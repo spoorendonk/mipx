@@ -6,6 +6,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
 #include <cstdint>
+#include <stdexcept>
 #include <vector>
 
 using namespace mipx;
@@ -290,6 +291,116 @@ TEST_CASE("BasisStore: a member whose presolve keeps other columns", "[basis_sto
         checkAgainstCold(removed, got);
         CHECK(got.warm_started);
     }
+}
+
+TEST_CASE("BasisStore: a member whose presolve keeps other rows", "[basis_store]") {
+    // Capacity row 1 with room past every column's bound is redundant.
+    const Index cap_row = kCoverRows + 1;
+    const LpProblem binding = baseLp();
+    LpProblem loose = baseLp();
+    loose.row_upper[cap_row] = 1e6;
+    REQUIRE(BasisStore::structureKey(binding) == BasisStore::structureKey(loose));
+    Presolver pr;
+    (void)pr.presolve(binding);
+    const std::vector<Index> binding_rows = pr.rowMapping();
+    (void)pr.presolve(loose);
+    const std::vector<Index> loose_rows = pr.rowMapping();
+    REQUIRE(std::find(binding_rows.begin(), binding_rows.end(), cap_row) != binding_rows.end());
+    REQUIRE(std::find(loose_rows.begin(), loose_rows.end(), cap_row) == loose_rows.end());
+
+    SECTION("the stored basis lacks a row the member keeps") {
+        BasisStore store;
+        checkAgainstCold(loose, store.solve(loose));
+        const BasisStoreResult got = store.solve(binding);
+        checkAgainstCold(binding, got);
+        CHECK(got.warm_started);
+    }
+    SECTION("the member lacks a row the stored basis has") {
+        BasisStore store;
+        checkAgainstCold(binding, store.solve(binding));
+        const BasisStoreResult got = store.solve(loose);
+        checkAgainstCold(loose, got);
+        CHECK(got.warm_started);
+    }
+}
+
+TEST_CASE("BasisStore: a member presolve leaves whole after one it reduced", "[basis_store]") {
+    // Three dense >= rows over x0..x2 with positive costs leave presolve
+    // nothing; x3, only in x0 + x3 <= 8, goes with a cost of +1 (dual
+    // fixing) and stays with -1.
+    const auto lpWith = [](Real cost3) {
+        LpProblem lp;
+        lp.num_cols = 4;
+        lp.num_rows = 4;
+        lp.obj = {3.0, 2.0, 4.0, cost3};
+        lp.col_lower.assign(4, 0.0);
+        lp.col_upper.assign(4, 10.0);
+        lp.col_type.assign(4, VarType::Continuous);
+        lp.row_lower = {4.0, 5.0, 6.0, -kInf};
+        lp.row_upper = {kInf, kInf, kInf, 8.0};
+        lp.matrix = SparseMatrix(4, 4,
+                                 {{0, 0, 1.0},
+                                  {0, 1, 2.0},
+                                  {0, 2, 1.0},
+                                  {1, 0, 2.0},
+                                  {1, 1, 1.0},
+                                  {1, 2, 3.0},
+                                  {2, 0, 1.0},
+                                  {2, 1, 3.0},
+                                  {2, 2, 2.0},
+                                  {3, 0, 1.0},
+                                  {3, 3, 1.0}});
+        return lp;
+    };
+    const LpProblem reduced = lpWith(1.0);
+    const LpProblem whole = lpWith(-1.0);
+    BasisStore store;
+    const BasisStoreResult first = store.solve(reduced);
+    checkAgainstCold(reduced, first);
+    REQUIRE(first.presolved);
+    const BasisStoreResult got = store.solve(whole);
+    checkAgainstCold(whole, got);
+    REQUIRE_FALSE(got.presolved);
+    CHECK(got.warm_started);
+    // And back: the identity-mapped basis onto a reduced member.
+    const BasisStoreResult back = store.solve(lpWith(2.0));
+    checkAgainstCold(lpWith(2.0), back);
+    CHECK(back.presolved);
+    CHECK(back.warm_started);
+}
+
+TEST_CASE("BasisStore: solves the LP relaxation of a model with integers", "[basis_store]") {
+    const LpProblem base = baseLp();
+    LpProblem mip = base;
+    mip.col_type.assign(mip.col_type.size(), VarType::Integer);
+    BasisStore store;
+    for (std::uint64_t s = 1; s <= 3; ++s) {
+        const BasisStoreResult got = store.solve(member(mip, s, 0.1));
+        checkAgainstCold(member(base, s, 0.1), got);
+    }
+    LpProblem semi = base;
+    semi.col_type[0] = VarType::SemiContinuous;
+    CHECK_THROWS_AS(store.solve(semi), std::invalid_argument);
+}
+
+TEST_CASE("BasisStore: capacity 0 stores nothing, a bad share throws", "[basis_store]") {
+    const LpProblem base = baseLp();
+    BasisStoreOptions opts;
+    opts.capacity = 0;
+    BasisStore store(opts);
+    for (std::uint64_t s = 1; s <= 2; ++s) {
+        const LpProblem lp = member(base, s, 0.1);
+        const BasisStoreResult got = store.solve(lp);
+        checkAgainstCold(lp, got);
+        CHECK_FALSE(got.key_matched);
+    }
+    CHECK(store.size(BasisStore::structureKey(base)) == 0);
+
+    BasisStoreOptions bad;
+    bad.guard_share = std::nan("");
+    CHECK_THROWS_AS(BasisStore(bad), std::invalid_argument);
+    bad.guard_share = -0.1;
+    CHECK_THROWS_AS(BasisStore(bad), std::invalid_argument);
 }
 
 TEST_CASE("BasisStore: the guard drops the start and returns the cold answer", "[basis_store]") {

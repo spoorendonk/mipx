@@ -192,7 +192,11 @@ Index completeBasis(const LpProblem& lp, std::span<BasisStatus> basis) {
     return kept;
 }
 
-BasisStore::BasisStore(BasisStoreOptions options) : options_(options) {}
+BasisStore::BasisStore(BasisStoreOptions options) : options_(options) {
+    if (!(options_.guard_share >= 0.0)) {  // NaN included
+        throw std::invalid_argument("BasisStore: guard_share must be 0 or more");
+    }
+}
 
 std::uint64_t BasisStore::structureKey(const LpProblem& lp) {
     std::uint64_t h = 0;
@@ -259,6 +263,88 @@ std::vector<BasisStatus> BasisStore::startFrom(const Entry& entry, const LpProbl
     return start;
 }
 
+namespace {
+
+std::unique_ptr<DualSimplexSolver> loadedSolver(const DualSimplexOptions& options,
+                                                const LpProblem& problem) {
+    auto solver = std::make_unique<DualSimplexSolver>();
+    solver->setVerbose(false);
+    solver->setOptions(options);
+    solver->load(problem);
+    return solver;
+}
+
+/// A solve's solver and the maps from its LP's ids to the model's.
+struct Run {
+    std::unique_ptr<DualSimplexSolver> solver;
+    std::vector<Index> col_map;
+    std::vector<Index> row_map;
+};
+
+/// The warm solve, capped at out.cap. A capped solve that ends without a
+/// verdict (on IterLimit, or on Error, which a repair retry run out of the
+/// cap gives, #539) drops the start and solves cold within `limit`. Returns
+/// the cold solve's iterations if one ran.
+std::optional<Int> guardedSolve(DualSimplexSolver& solver, Int limit, LpResult& res,
+                                BasisStoreResult& out) {
+    solver.setIterationLimit(out.cap);
+    res = solver.solve();
+    out.warm_iterations = res.iterations;
+    const bool verdict = res.status == Status::Optimal || res.status == Status::Infeasible ||
+                         res.status == Status::Unbounded || res.status == Status::TimeLimit;
+    if (verdict || out.cap >= limit) {
+        return std::nullopt;
+    }
+    out.guard_fired = true;
+    solver.clearBasis();
+    solver.setIterationLimit(limit);
+    const LpResult cold = solver.solve();
+    res.status = cold.status;
+    res.objective = cold.objective;
+    res.iterations += cold.iterations;
+    res.work_units += cold.work_units;
+    return cold.iterations;
+}
+
+/// After an Optimal on `work`: the point on `model`, postsolved when `work`
+/// is presolved, and checked there as the CLI checks it. Only a miss presolve
+/// added, past the reduced point's own by more than 1e-6, sends `model` to
+/// be solved again without presolve; `run` then holds that solve. Returns
+/// the iterations of that solve if one ran.
+std::optional<Int> liftAndCheck(const LpProblem& model, const LpProblem& work,
+                                const Presolver& presolver, const DualSimplexOptions& options,
+                                Int limit, Run& run, LpResult& res, BasisStoreResult& out) {
+    std::vector<Real> x = run.solver->getPrimalValues();
+    if (!out.presolved) {
+        out.primals = std::move(x);
+        return std::nullopt;
+    }
+    std::vector<Real> lifted = presolver.postsolve(x);
+    const Real loaded_miss = pointHoldsModel(model, lifted) ? 0.0 : pointViolation(model, lifted);
+    const Real reduced_miss = loaded_miss > 0.0 ? pointViolation(work, x) : 0.0;
+    if (loaded_miss <= reduced_miss + 1e-6) {
+        out.primals = std::move(lifted);
+        return std::nullopt;
+    }
+    out.resolved_without_presolve = true;
+    out.presolved = false;
+    run.col_map = identity(model.num_cols);
+    run.row_map = identity(model.num_rows);
+    run.solver = loadedSolver(options, model);
+    run.solver->setIterationLimit(limit);
+    const LpResult again = run.solver->solve();
+    res.status = again.status;
+    res.objective = again.objective;
+    res.iterations += again.iterations;
+    res.work_units += again.work_units;
+    if (again.status == Status::Optimal) {
+        out.primals = run.solver->getPrimalValues();
+    }
+    return again.iterations;
+}
+
+}  // namespace
+
 Int BasisStore::guardCap(const Family& family, Int iteration_limit) const {
     const double expected = family.cold_solves > 0 ? static_cast<double>(family.cold_iterations) /
                                                          static_cast<double>(family.cold_solves)
@@ -298,16 +384,35 @@ void BasisStore::store(std::uint64_t key, const LpProblem& lp, std::vector<Real>
 
 BasisStoreResult BasisStore::solve(const LpProblem& lp, const DualSimplexOptions& options,
                                    Int iteration_limit) {
+    // The LP relaxation: presolve takes a model with integers as a MIP.
+    const bool has_semi = std::any_of(lp.col_type.begin(), lp.col_type.end(), [](VarType t) {
+        return t == VarType::SemiContinuous || t == VarType::SemiInteger;
+    });
+    if (has_semi || !lp.sos_constraints.empty() || !lp.indicator_constraints.empty()) {
+        throw std::invalid_argument(
+            "BasisStore::solve: semi-continuous columns, SOS and indicators have no LP form");
+    }
+    LpProblem relaxed;
+    if (lp.hasIntegers()) {
+        relaxed = lp;
+        relaxed.col_type.assign(relaxed.col_type.size(), VarType::Continuous);
+    }
+    const LpProblem& model = lp.hasIntegers() ? relaxed : lp;
+    // One time budget for every solve below.
+    DualSimplexOptions base = options;
+    base.deadline = options.deadline.limitBy(Deadline::after(options.max_solve_seconds));
+    base.max_solve_seconds = -1.0;
+
     BasisStoreResult out;
-    const std::uint64_t key = structureKey(lp);
-    std::vector<Real> point = pointOf(lp);
+    const std::uint64_t key = structureKey(model);
+    std::vector<Real> point = pointOf(model);
     Family* family = nullptr;
     if (auto it = families_.find(key); it != families_.end()) {
         family = &it->second;
-        if (family->num_cols != lp.num_cols || family->num_rows != lp.num_rows) {
+        if (family->num_cols != model.num_cols || family->num_rows != model.num_rows) {
             *family = Family{};  // a hash collision: start the family again
-            family->num_cols = lp.num_cols;
-            family->num_rows = lp.num_rows;
+            family->num_cols = model.num_cols;
+            family->num_rows = model.num_rows;
         }
     }
     out.key_matched = family != nullptr && !family->entries.empty();
@@ -315,100 +420,62 @@ BasisStoreResult BasisStore::solve(const LpProblem& lp, const DualSimplexOptions
     // Presolve as the CLI does: an infeasible verdict or no reduction solves
     // the model as given.
     Presolver presolver;
-    LpProblem reduced = presolver.presolve(lp);
+    LpProblem reduced = presolver.presolve(model);
     out.presolved = !presolver.isInfeasible() &&
                     (presolver.stats().vars_removed > 0 || presolver.stats().rows_removed > 0);
-    const LpProblem& work = out.presolved ? reduced : lp;
-    std::vector<Index> col_map = out.presolved ? presolver.colMapping() : identity(lp.num_cols);
-    std::vector<Index> row_map = out.presolved ? presolver.rowMapping() : identity(lp.num_rows);
+    const LpProblem& work = out.presolved ? reduced : model;
+    Run run;
+    run.col_map = out.presolved ? presolver.colMapping() : identity(model.num_cols);
+    run.row_map = out.presolved ? presolver.rowMapping() : identity(model.num_rows);
+    DualSimplexOptions warm = base;
+    warm.warm_verdict_as_cold = out.key_matched;
+    run.solver = loadedSolver(warm, work);
 
-    DualSimplexOptions opts = options;
-    opts.warm_verdict_as_cold = out.key_matched;
-    auto solver = std::make_unique<DualSimplexSolver>();
-    solver->setVerbose(false);
-    solver->setOptions(opts);
-    solver->load(work);
-
-    // The iterations of a cold solve, the guard's expectation, if one ran.
+    // The iterations of the cold solves, the guard's expectation, if any ran.
     std::optional<Int> cold_iterations;
     LpResult res;
     if (out.key_matched) {
-        const Entry& entry = pick(*family, point, lp, out);
-        solver->setBasis(startFrom(entry, work, col_map, row_map, out));
+        const Entry& entry = pick(*family, point, model, out);
+        run.solver->setBasis(startFrom(entry, work, run.col_map, run.row_map, out));
         out.warm_started = true;
         out.cap = guardCap(*family, iteration_limit);
-        solver->setIterationLimit(out.cap);
-        res = solver->solve();
-        out.warm_iterations = res.iterations;
-        if (res.status == Status::IterLimit && out.cap < iteration_limit) {
-            out.guard_fired = true;
-            solver->clearBasis();
-            solver->setIterationLimit(iteration_limit);
-            const LpResult cold = solver->solve();
-            cold_iterations = cold.iterations;
-            res.status = cold.status;
-            res.objective = cold.objective;
-            res.iterations += cold.iterations;
-            res.work_units += cold.work_units;
-        }
+        cold_iterations = guardedSolve(*run.solver, iteration_limit, res, out);
     } else {
-        solver->setIterationLimit(iteration_limit);
-        res = solver->solve();
+        run.solver->setIterationLimit(iteration_limit);
+        res = run.solver->solve();
         cold_iterations = res.iterations;
     }
-
-    // Postsolve and check on the model as given, as the CLI does: only a
-    // miss presolve added, past the reduced point's own by more than 1e-6,
-    // sends the model to be solved again without presolve.
-    if (res.status == Status::Optimal && out.presolved) {
-        std::vector<Real> x = solver->getPrimalValues();
-        std::vector<Real> lifted = presolver.postsolve(x);
-        const Real loaded_miss = pointHoldsModel(lp, lifted) ? 0.0 : pointViolation(lp, lifted);
-        const Real reduced_miss = loaded_miss > 0.0 ? pointViolation(work, x) : 0.0;
-        if (loaded_miss <= reduced_miss + 1e-6) {
-            out.primals = std::move(lifted);
-        } else {
-            out.resolved_without_presolve = true;
-            out.presolved = false;
-            col_map = identity(lp.num_cols);
-            row_map = identity(lp.num_rows);
-            solver = std::make_unique<DualSimplexSolver>();
-            solver->setVerbose(false);
-            solver->setOptions(options);
-            solver->load(lp);
-            solver->setIterationLimit(iteration_limit);
-            const LpResult again = solver->solve();
-            res.status = again.status;
-            res.iterations += again.iterations;
-            res.work_units += again.work_units;
-            if (again.status == Status::Optimal) {
-                out.primals = solver->getPrimalValues();
-            }
+    if (res.status == Status::Optimal) {
+        const auto again =
+            liftAndCheck(model, work, presolver, base, iteration_limit, run, res, out);
+        if (again) {
+            cold_iterations = cold_iterations.value_or(0) + *again;
         }
-    } else if (res.status == Status::Optimal) {
-        out.primals = solver->getPrimalValues();
     }
     if (res.status == Status::Optimal) {
-        res.objective = lp.obj_offset;
-        for (Index j = 0; j < lp.num_cols; ++j) {
-            res.objective += lp.obj[j] * out.primals[j];
+        res.objective = model.obj_offset;
+        for (Index j = 0; j < model.num_cols; ++j) {
+            res.objective += model.obj[j] * out.primals[j];
         }
-        out.violation = pointHoldsModel(lp, out.primals) ? 0.0 : pointViolation(lp, out.primals);
+        out.violation =
+            pointHoldsModel(model, out.primals) ? 0.0 : pointViolation(model, out.primals);
     }
     out.result = res;
-
-    const bool keep = res.status == Status::Optimal && options_.capacity > 0;
-    if (family == nullptr && keep) {
-        family = &families_[key];
-        family->num_cols = lp.num_cols;
-        family->num_rows = lp.num_rows;
+    if (res.status != Status::Optimal) {
+        return out;
     }
-    if (family != nullptr && cold_iterations) {
+
+    if (family == nullptr) {
+        family = &families_[key];
+        family->num_cols = model.num_cols;
+        family->num_rows = model.num_rows;
+    }
+    if (cold_iterations) {
         family->cold_iterations += *cold_iterations;
         ++family->cold_solves;
     }
-    if (keep) {
-        store(key, lp, std::move(point), solver->getBasis(), col_map, row_map);
+    if (options_.capacity > 0) {
+        store(key, model, std::move(point), run.solver->getBasis(), run.col_map, run.row_map);
     }
     return out;
 }

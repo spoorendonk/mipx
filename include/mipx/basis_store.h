@@ -28,16 +28,17 @@ struct BasisStoreOptions {
     Pick pick = Pick::Latest;
     /// The guard caps a warm solve at max(guard_floor, ceil(guard_share * E))
     /// iterations, E the mean iterations of the family's cold solves; at the
-    /// cap the start is dropped and the member solved cold. #648 measures
-    /// the share.
+    /// cap the start is dropped and the member solved cold. E counts the
+    /// cold solves that ended Optimal. #648 measures the share; it must be
+    /// 0 or more (BasisStore's constructor throws otherwise).
     double guard_share = 1.0;
     Int guard_floor = 50;
 };
 
 /// What BasisStore::solve() did, and its answer on the model as given.
 struct BasisStoreResult {
-    /// Status and objective on the model as given; iterations of every solve
-    /// below added up.
+    /// Status, and on Optimal the objective on the model as given (else the
+    /// solver's on the LP it solved); iterations of every solve added up.
     LpResult result;
     /// The optimal point on the model as given (postsolved), else empty.
     std::vector<Real> primals;
@@ -73,8 +74,12 @@ struct BasisStoreResult {
 /// with the default options, the picked basis mapped onto its reduced LP by
 /// id, completed (completeBasis()), loaded with setBasis and solved with
 /// warm_verdict_as_cold (#645) under the guard. The answer is postsolved and
-/// checked on the model as given, as the CLI checks it; only an Optimal that
-/// holds is stored. The LP relaxation is solved: integrality is ignored.
+/// checked on the model as given, as the CLI checks it, and the basis of an
+/// Optimal accepted there is stored. The LP relaxation is solved: integer
+/// columns are taken as continuous; semi-continuous columns, SOS and
+/// indicators make solve() throw std::invalid_argument. One time limit,
+/// options.max_solve_seconds and options.deadline, holds every solve of a
+/// call (the warm one, the guard's cold one, one without presolve).
 class BasisStore {
 public:
     explicit BasisStore(BasisStoreOptions options = {});
@@ -110,8 +115,8 @@ private:
         Index num_cols = 0;
         Index num_rows = 0;
         std::deque<Entry> entries;  // oldest first
-        Int cold_iterations = 0;
-        Int cold_solves = 0;
+        std::int64_t cold_iterations = 0;
+        std::int64_t cold_solves = 0;
     };
 
     /// The family's basis to start from, by options_.pick; sets the result's

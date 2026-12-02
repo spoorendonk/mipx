@@ -472,7 +472,7 @@ public:
     [[nodiscard]] const std::vector<Index>& colMapping() const { return col_mapping_; }
 
     /// Access the row mapping (presolved row -> original row), as colMapping()
-    /// for columns; meaningful only when isInfeasible() is false.
+    /// is for columns.
     [[nodiscard]] const std::vector<Index>& rowMapping() const { return row_mapping_; }
 
     /// Set maximum number of presolve rounds.
