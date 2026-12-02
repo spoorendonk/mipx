@@ -285,8 +285,9 @@ struct DualSimplexOptions {
     bool enable_cost_perturbation = true;
     Real cost_perturbation_multiplier = 1.0;
 
-    // Variants of the perturbation's shape (#428), each opt-in; the defaults
-    // are the shape above. They change the stall-triggered one below too.
+    // Variants of the perturbation's shape (#428), each opt-in (the logical
+    // jitter's default follows the pricing, #642); the defaults are the shape
+    // above. They change the stall-triggered one below too.
     //
     // ByTheBook sizes column j's move as multiplier * (1e-5 |c_j| +
     // 1e-7 max|c| + 10 * the dual tolerance) * (1 + u_j), after the account of
@@ -308,7 +309,13 @@ struct DualSimplexOptions {
     // only, and it comes off with it. A move under an ulp of c_j (|c_j|
     // around 1e4 and up) rounds away, so on large costs it is weaker than
     // HiGHS's; with the HiGHS shape and every cost zero there is none.
-    bool cost_perturbation_logical_jitter = false;
+    // Unset, it is on under pure DSE (pricing SteepestEdge) and off under the
+    // other pricings, as logicalJitterEnabled() reads it (#642): pure DSE has
+    // no Devex fallback, and at a dual-feasible y = 0 its deterministic row
+    // choices can swap zero-cost logicals, every step zero, forever
+    // (supportcase42's LP relaxation, a 600-pivot cycle). Off elsewhere, as
+    // #428 timed it neutral and kept it off (#644).
+    std::optional<bool> cost_perturbation_logical_jitter;
 
     // Stall-triggered cost perturbation (#427), for the warm starts the one
     // above skips. Off by default. A run of cost_perturbation_stall_pivots
@@ -541,6 +548,10 @@ struct DualSimplexOptions {
     }
     [[nodiscard]] bool adaptiveBfrtEnabled() const {
         return enable_adaptive_bfrt.value_or(pricing != PricingStrategy::Auto);
+    }
+    /// cost_perturbation_logical_jitter, unset as `pricing` has it (#642).
+    [[nodiscard]] bool logicalJitterEnabled() const {
+        return cost_perturbation_logical_jitter.value_or(pricing == PricingStrategy::SteepestEdge);
     }
 
     /// The defaults before #609, all of them; the CLI's --legacy-lp-defaults.

@@ -2647,10 +2647,10 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     // under 1% of the variables are boxed; each structural with a finite
     // bound moves by (1 + |c_j|) * 5e-7 * C * (1 + u_j), u_j in [0, 1), the
     // way that keeps it dual feasible at that bound. HiGHS also gives the
-    // logicals a +-5e-13 jitter; logicals here have no cost slot, so that is
-    // opt-in (cost_perturbation_logical_jitter, #428), through the rows, as
-    // are the other shapes of #428. The perturbation comes off once the
-    // perturbed LP is optimal.
+    // logicals a +-5e-13 jitter; logicals here have no cost slot, so that
+    // goes through the rows (cost_perturbation_logical_jitter, #428), on by
+    // default under pure DSE only (#642), and the other shapes of #428 are
+    // opt-in. The perturbation comes off once the perturbed LP is optimal.
     std::vector<Real> cost_perturb;
     bool has_cost_perturb = false;
     // Whether the start-of-pass perturbation below was made, as opposed to
@@ -2859,7 +2859,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             degeneracy_stats_.cost_perturbation_base = base;
             // HiGHS's jitter on the logicals' zero costs (#428), through the
             // structurals of each row, as correctDualInfeasibilities does.
-            if (options_.cost_perturbation_logical_jitter) {
+            if (options_.logicalJitterEnabled()) {
                 const Real row_base = options_.cost_perturbation_multiplier * 1e-12;
                 for (Index i = 0; i < num_rows_; ++i) {
                     const Real jitter = (0.5 - costPerturbationRandom(num_cols_ + i)) * row_base;

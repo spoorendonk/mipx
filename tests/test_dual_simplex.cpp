@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -1960,7 +1961,8 @@ TEST_CASE("DualSimplex: cost perturbation shape variants reach the unperturbed o
     CHECK(defaults.enable_cost_perturbation);
     CHECK(defaults.cost_perturbation_shape == Shape::HiGHS);
     CHECK_FALSE(defaults.cost_perturbation_seeded_random);
-    CHECK_FALSE(defaults.cost_perturbation_logical_jitter);
+    CHECK_FALSE(defaults.cost_perturbation_logical_jitter.has_value());
+    CHECK_FALSE(defaults.logicalJitterEnabled());  // Auto: off (#642)
 
     struct Run {
         LpResult result;
@@ -2033,6 +2035,122 @@ TEST_CASE("DualSimplex: cost perturbation shape variants reach the unperturbed o
     CHECK(zero_book.stats.cost_perturbed);
     CHECK_THAT(zero_highs.result.objective, WithinAbs(0.0, 1e-9));
     CHECK_THAT(zero_book.result.objective, WithinAbs(0.0, 1e-9));
+}
+
+// The logical jitter's default follows the pricing (#642, decided in #644):
+// on under pure DSE, which has no Devex fallback and cycled forever among
+// zero-cost logicals at y = 0 on supportcase42's LP relaxation, and off under
+// Auto and Devex, whose paths stay as they were. An explicit value wins
+// either way, and legacy() resolves the same. The LP has free zero-cost
+// columns and costs >= 0 elsewhere, so the slack basis is dual feasible at
+// y = 0 and the logicals tie at d = 0; on it the jitter changes the path
+// under both pricings, so a default that did not resolve would show.
+TEST_CASE("DualSimplex: logical jitter defaults on under pure DSE only",
+          "[dual_simplex][degeneracy]") {
+    {
+        DualSimplexOptions o;
+        for (const PricingStrategy p :
+             {PricingStrategy::Auto, PricingStrategy::Devex, PricingStrategy::SteepestEdge}) {
+            INFO("pricing " << static_cast<int>(p));
+            o.pricing = p;
+            o.cost_perturbation_logical_jitter.reset();
+            CHECK(o.logicalJitterEnabled() == (p == PricingStrategy::SteepestEdge));
+            o.cost_perturbation_logical_jitter = true;
+            CHECK(o.logicalJitterEnabled());
+            o.cost_perturbation_logical_jitter = false;
+            CHECK_FALSE(o.logicalJitterEnabled());
+            DualSimplexOptions legacy = DualSimplexOptions::legacy();
+            legacy.pricing = p;
+            CHECK_FALSE(legacy.cost_perturbation_logical_jitter.has_value());
+            CHECK(legacy.logicalJitterEnabled() == (p == PricingStrategy::SteepestEdge));
+        }
+    }
+
+    constexpr Index m = 20;
+    constexpr Index nfree = m / 4 + 1;
+    constexpr Index n = nfree + m;
+    LpProblem lp;
+    lp.name = "free_zero_cost";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = n;
+    lp.num_rows = m;
+    lp.obj.assign(n, 0.0);
+    lp.col_lower.assign(n, 0.0);
+    lp.col_upper.assign(n, kInf);
+    lp.col_type.assign(n, VarType::Continuous);
+    unsigned s = 3;
+    auto next = [&]() {
+        s = s * 1103515245u + 12345u;
+        return (s >> 8) & 0xffffu;
+    };
+    for (Index j = 0; j < nfree; ++j) {
+        lp.col_lower[j] = -kInf;
+    }
+    for (Index j = nfree; j < n; ++j) {
+        lp.obj[j] = 1.0 + static_cast<Real>(next() % 4);
+    }
+    std::vector<Triplet> trips;
+    for (Index i = 0; i < m; ++i) {
+        for (Index j = 0; j < n; ++j) {
+            if (next() % (j < nfree ? 8u : 16u) < 2u) {
+                const Real sign = next() % 2 != 0 ? 1.0 : -1.0;
+                trips.push_back({i, j, sign * (1.0 + static_cast<Real>(next() % 3))});
+            }
+        }
+        trips.push_back({i, nfree + i, 1.0});
+    }
+    lp.matrix = SparseMatrix(m, n, std::move(trips));
+    lp.row_lower.assign(m, -kInf);
+    lp.row_upper.assign(m, kInf);
+    for (Index i = 0; i < m; ++i) {
+        const unsigned kind = next() % 10;
+        if (kind < 4) {
+            lp.row_upper[i] = 0.0;
+        } else if (kind < 7) {
+            lp.row_lower[i] = 1.0 + static_cast<Real>(next() % 5);
+        } else {
+            lp.row_lower[i] = 0.0;
+        }
+    }
+
+    struct Run {
+        LpResult result;
+        DualSimplexSolver::DegeneracyStats stats;
+        std::vector<Real> x;
+    };
+    auto solveWith = [&](PricingStrategy pricing, std::optional<bool> jitter) {
+        DualSimplexSolver solver;
+        solver.setVerbose(false);
+        DualSimplexOptions opts = solver.getOptions();
+        opts.pricing = pricing;
+        opts.cost_perturbation_logical_jitter = jitter;
+        solver.setOptions(opts);
+        solver.load(lp);
+        const LpResult result = solver.solve();
+        INFO("pricing " << static_cast<int>(pricing) << " jitter "
+                        << (jitter ? (*jitter ? "on" : "off") : "unset"));
+        REQUIRE(result.status == Status::Optimal);
+        return Run{result, solver.getDegeneracyStats(), solver.getPrimalValues()};
+    };
+    auto samePath = [](const Run& a, const Run& b) {
+        return a.result.iterations == b.result.iterations &&
+               a.stats.dual_pivots == b.stats.dual_pivots &&
+               a.stats.dual_zero_steps == b.stats.dual_zero_steps && a.x == b.x;
+    };
+    const Run dse = solveWith(PricingStrategy::SteepestEdge, std::nullopt);
+    const Run dse_on = solveWith(PricingStrategy::SteepestEdge, true);
+    const Run dse_off = solveWith(PricingStrategy::SteepestEdge, false);
+    const Run autop = solveWith(PricingStrategy::Auto, std::nullopt);
+    const Run auto_on = solveWith(PricingStrategy::Auto, true);
+    const Run auto_off = solveWith(PricingStrategy::Auto, false);
+    CHECK(samePath(dse, dse_on));
+    CHECK_FALSE(samePath(dse, dse_off));
+    CHECK(samePath(autop, auto_off));
+    CHECK_FALSE(samePath(autop, auto_on));
+    for (const Run* r : {&dse, &dse_on, &dse_off, &autop, &auto_on, &auto_off}) {
+        CHECK(r->stats.cost_perturbed);
+        CHECK_THAT(r->result.objective, WithinRel(dse_off.result.objective, 1e-9));
+    }
 }
 
 TEST_CASE("DualSimplex: singular warm-start basis recovers to valid solve",
