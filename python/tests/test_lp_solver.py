@@ -169,6 +169,7 @@ def test_work_limit_stops_the_solve(tmp_path: Path) -> None:
     assert free.solve().status == mipx.Status.Optimal
     work = free.solve_work()
     assert work > 0
+    assert 0 < free.setup_work() <= work
 
     capped = mipx.DualSimplexSolver()
     capped.load(lp)
@@ -199,6 +200,9 @@ def test_store_warm_starts_a_family_and_solves_a_new_structure_cold(tmp_path: Pa
         assert not got.work_cap_fired
         assert got.work >= got.warm_work
         assert (got.work_cap > 0) == warm
+        assert not got.warm_skipped
+        assert (got.warm_setup_work > 0) == warm
+        assert got.warm_setup_work <= got.warm_work
     key = mipx.BasisStore.structure_key(member(base, 13, 0.1))
     assert store.num_keys() == 1
     assert store.size(key) == 2
