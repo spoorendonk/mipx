@@ -48,6 +48,12 @@
 // A warm arm's time limit is --warm-time-factor (default 4) times the cold
 // solve's seconds, at least 2 s and at most --time-limit: a start that takes
 // that long has not helped.
+//
+// --write-starts DIR writes each sigma arm's start basis, of the presolved LP
+// as setBasis takes it, to DIR/<instance>_sigma<s>_seed<k>.bas (#634): a
+// first line "<cols> <rows>", then one letter per variable, columns then row
+// logicals, 100 to a line: B basic, L at lower, U at upper, X fixed, F free.
+// A regression test reads one back with the same presolve to hold a start.
 
 #include "lp/rank_revealing_lu.h"
 #include "mipx/deadline.h"
@@ -74,7 +80,8 @@ namespace pb = mipx::presolve_bench;
 constexpr const char* kUsage =
     "Usage: mipx-dual-start-bench MODEL [--name NAME] [--format auto|mps|lp]\n"
     "         [--csv FILE] [--no-presolve] [--sigmas S1,S2,...] [--seeds N]\n"
-    "         [--k K] [--time-limit SECONDS] [--warm-time-factor F]\n";
+    "         [--k K] [--time-limit SECONDS] [--warm-time-factor F]\n"
+    "         [--write-starts DIR]\n";
 
 struct Options {
     pb::CommonOptions common;
@@ -84,6 +91,7 @@ struct Options {
     double k = 3.0;
     double time_limit = 60.0;
     double warm_time_factor = 4.0;
+    std::string write_starts;
 };
 
 std::vector<double> parseList(const std::string& text) {
@@ -141,6 +149,8 @@ Options parse(int argc, char** argv) {
             opt.time_limit = parsePositive(arg, value());
         } else if (arg == "--warm-time-factor") {
             opt.warm_time_factor = parsePositive(arg, value());
+        } else if (arg == "--write-starts") {
+            opt.write_starts = value();
         } else {
             pb::usageError(kUsage, "unknown argument " + arg);
         }
@@ -324,6 +334,45 @@ Start startFromDuals(const LpProblem& lp, std::span<const Real> c, std::span<con
     return start;
 }
 
+/// Writes `basis` in the file format the header describes.
+void writeStart(const std::string& path, const std::vector<BasisStatus>& basis, Index n, Index m) {
+    std::ofstream out(path);
+    if (!out) {
+        std::fprintf(stderr, "Error: cannot write %s\n", path.c_str());
+        std::exit(pb::kExitUsage);
+    }
+    out << n << ' ' << m << '\n';
+    constexpr std::size_t kPerLine = 100;
+    for (std::size_t v = 0; v < basis.size(); ++v) {
+        char letter = 'B';
+        switch (basis[v]) {
+            case BasisStatus::Basic:
+                letter = 'B';
+                break;
+            case BasisStatus::AtLower:
+                letter = 'L';
+                break;
+            case BasisStatus::AtUpper:
+                letter = 'U';
+                break;
+            case BasisStatus::Fixed:
+                letter = 'X';
+                break;
+            case BasisStatus::Free:
+                letter = 'F';
+                break;
+        }
+        out << letter;
+        if ((v + 1) % kPerLine == 0 || v + 1 == basis.size()) {
+            out << '\n';
+        }
+    }
+    if (!out) {
+        std::fprintf(stderr, "Error: cannot write %s\n", path.c_str());
+        std::exit(pb::kExitUsage);
+    }
+}
+
 struct Out {
     std::string instance;
     const LpProblem* lp = nullptr;
@@ -480,6 +529,11 @@ int main(int argc, char** argv) {
                 }
             }
             const Start start = startFromDuals(lp, c, y, sigma, ybar, opt.k);
+            if (!opt.write_starts.empty()) {
+                char file[96];
+                std::snprintf(file, sizeof(file), "_sigma%g_seed%d.bas", sigma, seed);
+                writeStart(opt.write_starts + "/" + instance + file, start.basis, n, m);
+            }
             const Run warm = solve(lp, warm_limit, &start.basis);
             Index structurals = 0;
             const double overlap = basisStats(start.basis, structurals);
