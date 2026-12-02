@@ -286,6 +286,20 @@ entries, so the fills compare (#570). The
 source's header comment has the columns. A smoke test runs both on a small
 master; the times gate nothing.
 
+## Dual Simplex Start From Approximate Duals (#618)
+
+`mipx-dual-start-bench MODEL` (`EXCLUDE_FROM_ALL`; `cmake --build build
+--target mipx-dual-start-bench`) asks whether duals of a known accuracy make
+a better dual simplex start than the cold one. It presolves the LP, solves
+the reduced LP cold, perturbs the optimal duals by relative noise
+(`--sigmas`, default `0,1e-4,1e-3,1e-2,1e-1`, `--seeds` draws each), builds a
+start basis from the perturbed reduced costs, as the barrier's crossover
+start completes its candidates, and solves again from it with the same
+defaults. One CSV row per arm: iterations, work units and seconds beside the
+cold solve's, and the status and objective, which a start must not change.
+The source's header comment has the noise model, the basis rule and the
+columns. Iterations are the measure; the seconds are one run each.
+
 ## Presolve Matrix (Smoke + Internal)
 
 Run presolve correctness/performance comparisons against HiGHS across a matrix

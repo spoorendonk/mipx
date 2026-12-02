@@ -210,6 +210,13 @@ if(MIPX_BUILD_CLI)
     target_link_libraries(mipx-lp-edit-bench PRIVATE mipx)
     mipx_set_compiler_flags(mipx-lp-edit-bench)
 
+    # Dual simplex iterations from a start basis built from approximate
+    # duals, against a cold solve (#618).
+    add_executable(mipx-dual-start-bench EXCLUDE_FROM_ALL tests/perf/dual_start_bench.cpp)
+    target_link_libraries(mipx-dual-start-bench PRIVATE mipx)
+    target_include_directories(mipx-dual-start-bench PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    mipx_set_compiler_flags(mipx-dual-start-bench)
+
     add_executable(mipx-root-heuristic-deadline-bench EXCLUDE_FROM_ALL
                    tests/perf/root_heuristic_deadline_bench.cpp)
     target_link_libraries(mipx-root-heuristic-deadline-bench PRIVATE mipx)
