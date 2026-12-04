@@ -712,9 +712,9 @@ switch BFRT to its adaptive gate. `dse` keeps pure DSE's logical jitter
 of a warm solve keeps its own pricing (`--primal-devex`).
 
 The DSE weight options (#665) set the `DualSimplexOptions` fields of the same
-names for both dual arms, all off by default, as `mipx-solve`'s
-`--dual-retain-dse-weights`, `--dual-dse-exact-pivot-weight` and
-`--dual-dse-fallback` do: `--dse-retain-weights` (`retain_dse_weights`),
+names for both dual arms, leaving the defaults (off, and the `cost` rule)
+when not given, as `mipx-solve`'s `--dual-retain-dse-weights`,
+`--dual-dse-exact-pivot-weight` and `--dual-dse-fallback` do: `--dse-retain-weights` (`retain_dse_weights`),
 `--dse-exact-pivot-weight` (`dse_exact_pivot_weight`), `--dse-exact-init`
 (`dse_exact_init`) and `--dse-fallback cost|highs` (`dse_fallback_rule`, which
 only `auto` reads).

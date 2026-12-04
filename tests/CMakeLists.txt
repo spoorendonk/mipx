@@ -172,7 +172,8 @@ if(TARGET mipx-lpseq-replay)
         COMMAND mipx-lpseq-replay "${PROJECT_SOURCE_DIR}/tests/data/lpseq/grid1"
             --arm dual-warm --arm dual-cold --pricing auto --dse-fallback highs
             --dse-retain-weights --dse-exact-pivot-weight
-            --csv "${CMAKE_CURRENT_BINARY_DIR}/lpseq_grid1_dse_auto.csv")
+            --csv "${CMAKE_CURRENT_BINARY_DIR}/lpseq_grid1_dse_auto.csv"
+            --work-csv "${CMAKE_CURRENT_BINARY_DIR}/lpseq_grid1_dse_auto_work.csv")
     add_test(NAME "LP sequence replay: grid1 with retained, exact-pivot DSE weights, pure DSE"
         COMMAND mipx-lpseq-replay "${PROJECT_SOURCE_DIR}/tests/data/lpseq/grid1"
             --arm dual-warm --arm dual-cold --pricing dse --dse-exact-init

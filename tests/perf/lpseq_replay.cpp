@@ -12,7 +12,8 @@
 // --dual-stats-csv FILE writes pivot counts for the dual arms separately.
 // --edit-csv FILE times dual-warm's edit calls per op (#442):
 //   after,arm,op,items,basic,seconds
-// --work-csv FILE writes the dual arms' solve seconds by phase (#662).
+// --work-csv FILE writes the dual arms' solve seconds by phase (#662) and
+// their DSE-to-Devex fallbacks by reason (#665).
 // Exit 0 when every solve of every arm matches the recorded status and
 // objective (relative to max(1, |recorded|), within --rel-tol, 1e-6, or for
 // pdlp --pdlp-rel-tol, 1e-4), 1 when one does not, 2 on a usage or format
