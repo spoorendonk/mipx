@@ -2878,23 +2878,22 @@ Index Presolver::activityBoundTightening(LpProblem& lp, std::vector<bool>& col_r
         ++stats_.rows_examined;
 
         const auto rv = work_->row(i);
-        // Compensated, so a term much larger than the rest of the row (a
-        // bound of 1e17, say) is taken back out exactly below.
-        CompensatedSum act_min;
-        CompensatedSum act_max;
+        // In double-double with every product's error (ProductSum), so a
+        // term much larger than the rest of the row (a bound of 1e17, say)
+        // is taken back out exactly below, and the bound derived from the
+        // rest is rounded outward past what the sums miss (#669).
+        ProductSum act_min;
+        ProductSum act_max;
         Index inf_min_count = 0;
         Index inf_max_count = 0;
         Index inf_min_col = -1;
         Index inf_max_col = -1;
-        // a * x at the bound that gives the row its min (at_min) or max
-        // activity; infinite when that bound is huge (kHugeBound), so the
-        // residual activities below never subtract a 1e30 term back out.
-        auto contrib = [&](Real a, Index j, bool at_min) {
-            const Real b = (a > 0) == at_min ? lp.col_lower[j] : lp.col_upper[j];
-            if (std::abs(b) >= kHugeBound) {
-                return (a > 0) == (b > 0) ? kInf : -kInf;
-            }
-            return a * b;
+        // The bound of x_j that gives the row its min (at_min) or max
+        // activity; its term counts as infinite when that bound is huge
+        // (kHugeBound), so the residual activities below never subtract a
+        // 1e30 term back out.
+        auto boundAt = [&](Real a, Index j, bool at_min) {
+            return (a > 0) == at_min ? lp.col_lower[j] : lp.col_upper[j];
         };
 
         for (const auto [j, a] : rv) {
@@ -2905,20 +2904,20 @@ Index Presolver::activityBoundTightening(LpProblem& lp, std::vector<bool>& col_r
                 continue;  // 0 * 1e30 would otherwise count as infinite.
             }
 
-            Real contrib_min = contrib(a, j, true);
-            Real contrib_max = contrib(a, j, false);
+            const Real b_min = boundAt(a, j, true);
+            const Real b_max = boundAt(a, j, false);
 
-            if (std::isinf(contrib_min)) {
+            if (std::abs(b_min) >= kHugeBound) {
                 ++inf_min_count;
                 inf_min_col = j;
             } else {
-                act_min.add(contrib_min);
+                act_min.add(a, b_min);
             }
-            if (std::isinf(contrib_max)) {
+            if (std::abs(b_max) >= kHugeBound) {
                 ++inf_max_count;
                 inf_max_col = j;
             } else {
-                act_max.add(contrib_max);
+                act_max.add(a, b_max);
             }
         }
 
@@ -2930,26 +2929,14 @@ Index Presolver::activityBoundTightening(LpProblem& lp, std::vector<bool>& col_r
                 continue;
             }
 
-            bool res_min_finite = false;
-            bool res_max_finite = false;
-            Real res_min = -kInf;
-            Real res_max = kInf;
-
-            if (inf_min_count == 0) {
-                res_min_finite = true;
-                res_min = act_min.without(contrib(a, j, true));
-            } else if (inf_min_count == 1 && inf_min_col == j) {
-                res_min_finite = true;
-                res_min = act_min.value();
-            }
-
-            if (inf_max_count == 0) {
-                res_max_finite = true;
-                res_max = act_max.without(contrib(a, j, false));
-            } else if (inf_max_count == 1 && inf_max_col == j) {
-                res_max_finite = true;
-                res_max = act_max.value();
-            }
+            // Finite when every other term of the row is; in_sum says
+            // whether x_j's own term is in the sum, to be taken back out.
+            const bool res_min_finite =
+                inf_min_count == 0 || (inf_min_count == 1 && inf_min_col == j);
+            const bool res_max_finite =
+                inf_max_count == 0 || (inf_max_count == 1 && inf_max_col == j);
+            const bool min_in_sum = inf_min_count == 0;
+            const bool max_in_sum = inf_max_count == 0;
 
             // Huge sides count as infinite too, and a huge derived bound is
             // dropped: either would only put a 1e30-sized finite bound where
@@ -2958,15 +2945,25 @@ Index Presolver::activityBoundTightening(LpProblem& lp, std::vector<bool>& col_r
             const bool has_row_upper = std::abs(lp.row_upper[i]) < kHugeBound;
             Real new_ub = kInf;
             if (a > 0 && has_row_upper && res_min_finite) {
-                new_ub = (lp.row_upper[i] - res_min) / a;
+                new_ub = outwardResidualQuotient(lp.row_upper[i], act_min, a, boundAt(a, j, true),
+                                                 min_in_sum, true);
             } else if (a < 0 && has_row_lower && res_max_finite) {
-                new_ub = (lp.row_lower[i] - res_max) / a;
+                new_ub = outwardResidualQuotient(lp.row_lower[i], act_max, a, boundAt(a, j, false),
+                                                 max_in_sum, true);
             }
             Real new_lb = -kInf;
             if (a > 0 && has_row_lower && res_max_finite) {
-                new_lb = (lp.row_lower[i] - res_max) / a;
+                new_lb = outwardResidualQuotient(lp.row_lower[i], act_max, a, boundAt(a, j, false),
+                                                 max_in_sum, false);
             } else if (a < 0 && has_row_upper && res_min_finite) {
-                new_lb = (lp.row_upper[i] - res_min) / a;
+                new_lb = outwardResidualQuotient(lp.row_upper[i], act_min, a, boundAt(a, j, true),
+                                                 min_in_sum, false);
+            }
+            if (std::isnan(new_ub)) {
+                new_ub = kInf;
+            }
+            if (std::isnan(new_lb)) {
+                new_lb = -kInf;
             }
             if (std::abs(new_ub) >= kHugeBound) {
                 new_ub = kInf;
