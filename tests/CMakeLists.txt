@@ -165,6 +165,19 @@ if(TARGET mipx-lpseq-replay)
             "-DSTATS=${CMAKE_CURRENT_BINARY_DIR}/lpseq_grid1_dual_stats.csv"
             "-DREFACTOR=${CMAKE_CURRENT_BINARY_DIR}/lpseq_grid1_refactor.csv"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/check_lpseq_dual_stats.cmake")
+    # The DSE weight options (#665) on both dual arms: retained weights with
+    # the exact pivot weight, under auto with HiGHS's switch rule and under
+    # pure DSE with exact initial weights.
+    add_test(NAME "LP sequence replay: grid1 with retained, exact-pivot DSE weights, auto"
+        COMMAND mipx-lpseq-replay "${PROJECT_SOURCE_DIR}/tests/data/lpseq/grid1"
+            --arm dual-warm --arm dual-cold --pricing auto --dse-fallback highs
+            --dse-retain-weights --dse-exact-pivot-weight
+            --csv "${CMAKE_CURRENT_BINARY_DIR}/lpseq_grid1_dse_auto.csv")
+    add_test(NAME "LP sequence replay: grid1 with retained, exact-pivot DSE weights, pure DSE"
+        COMMAND mipx-lpseq-replay "${PROJECT_SOURCE_DIR}/tests/data/lpseq/grid1"
+            --arm dual-warm --arm dual-cold --pricing dse --dse-exact-init
+            --dse-retain-weights --dse-exact-pivot-weight --dse-fallback cost
+            --csv "${CMAKE_CURRENT_BINARY_DIR}/lpseq_grid1_dse_pure.csv")
     # A hand-written sequence with known optima for the ops grid1 has none
     # of (bounds, costs, coefficients, an infeasible solve), and one whose
     # out-of-range index must be a format error.

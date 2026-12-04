@@ -580,7 +580,8 @@ recorded status and objective.
 ./build/mipx-lpseq-replay tests/data/lpseq/grid1 \
     --arm dual-warm --arm dual-cold --arm barrier --arm barrier-hsd --arm pdlp \
     [--barrier-ne dense|sparse] [--primal-devex|--no-primal-devex] [--primal-bound-perturbation] \
-    [--dual-keep-basis-on-row-removal] [--pricing auto|dse|devex] [--warm-box-phase1] [--csv out.csv] \
+    [--dual-keep-basis-on-row-removal] [--pricing auto|dse|devex] [--warm-box-phase1] \
+    [--dse-retain-weights] [--dse-exact-pivot-weight] [--dse-exact-init] [--dse-fallback cost|highs] [--csv out.csv] \
     [--dual-stats-csv dual.csv] [--refactor-csv refactor.csv] [--edit-csv edit.csv] [--work-csv work.csv]
 ```
 
@@ -710,13 +711,22 @@ switch BFRT to its adaptive gate. `dse` keeps pure DSE's logical jitter
 (`logicalJitterEnabled()`, #642), its guard against cycling. The primal phase
 of a warm solve keeps its own pricing (`--primal-devex`).
 
+The DSE weight options (#665) set the `DualSimplexOptions` fields of the same
+names for both dual arms, all off by default, as `mipx-solve`'s
+`--dual-retain-dse-weights`, `--dual-dse-exact-pivot-weight` and
+`--dual-dse-fallback` do: `--dse-retain-weights` (`retain_dse_weights`),
+`--dse-exact-pivot-weight` (`dse_exact_pivot_weight`), `--dse-exact-init`
+(`dse_exact_init`) and `--dse-fallback cost|highs` (`dse_fallback_rule`, which
+only `auto` reads).
+
 `--work-csv FILE` (#662) writes one row per solve and dual arm with the
 solve's seconds by phase, from `DualSimplexSolver::ActualWorkStats` (see its
-comments in `dual_simplex.h`), and the iteration of its first DSE-to-Devex
-fallback (`-1` for none):
+comments in `dual_simplex.h`), the iteration of its first DSE-to-Devex
+fallback (`-1` for none), and its fallbacks by reason
+(`DualSimplexSolver::DseFallbackStats`, #665):
 
 ```text
-seq,arm,iterations,rebuild_s,pricing_s,row_solve_s,row_price_s,ratio_test_s,column_solve_s,flip_update_s,primal_update_s,dual_update_s,weight_update_s,lu_update_s,other_s,dse_fallback_iteration
+seq,arm,iterations,rebuild_s,pricing_s,row_solve_s,row_price_s,ratio_test_s,column_solve_s,flip_update_s,primal_update_s,dual_update_s,weight_update_s,lu_update_s,other_s,dse_fallback_iteration,dse_fallbacks_cost,dse_fallbacks_degenerate,dse_fallbacks_density,dse_fallbacks_weight_error
 ```
 
 It turns on `actual_work_counter` and `actual_work_times` for the dual arms.

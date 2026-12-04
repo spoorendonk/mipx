@@ -71,12 +71,19 @@ struct Options {
     std::string work_csv;
     PricingStrategy pricing = DualSimplexOptions{}.pricing;  // --pricing (#662)
     bool warm_box_phase1 = false;                            // --warm-box-phase1 (#664)
+    // DSE weight handling (#665): --dse-retain-weights, --dse-exact-pivot-weight,
+    // --dse-exact-init, --dse-fallback cost|highs.
+    DseFallbackRule dse_fallback_rule = DualSimplexOptions{}.dse_fallback_rule;
+    bool dse_retain_weights = false;
+    bool dse_exact_pivot_weight = false;
+    bool dse_exact_init = false;
 };
 
 // --work-csv: a dual arm's solve time by phase (#662), the seconds of
 // DualSimplexSolver::ActualWorkStats under actual_work_times, one column per
 // phase in its order, named as ActualWorkStats::name gives it, then the
-// iteration of the solve's first DSE-to-Devex fallback (-1 for none).
+// iteration of the solve's first DSE-to-Devex fallback (-1 for none) and the
+// solve's fallbacks by reason (DualSimplexSolver::DseFallbackStats, #665).
 void writeWorkHeader(std::ostream& out) {
     using W = DualSimplexSolver::ActualWorkStats;
     out << "seq,arm,iterations";
@@ -86,7 +93,8 @@ void writeWorkHeader(std::ostream& out) {
         std::ranges::transform(n, n.begin(), [](unsigned char c) { return std::tolower(c); });
         out << ',' << n << "_s";
     }
-    out << ",dse_fallback_iteration\n";
+    out << ",dse_fallback_iteration,dse_fallbacks_cost,dse_fallbacks_degenerate,"
+           "dse_fallbacks_density,dse_fallbacks_weight_error\n";
 }
 
 void writeWorkRow(std::ostream& out, const std::string& seq, const std::string& arm, Int iterations,
@@ -95,7 +103,9 @@ void writeWorkRow(std::ostream& out, const std::string& seq, const std::string& 
     for (const auto& e : dual.getActualWorkStats().phase) {
         out << ',' << e.seconds;
     }
-    out << ',' << dual.getDseFallbackStats().first_fallback_iteration << '\n';
+    const auto& fb = dual.getDseFallbackStats();
+    out << ',' << fb.first_fallback_iteration << ',' << fb.cost << ',' << fb.degenerate << ','
+        << fb.density << ',' << fb.weight_error << '\n';
 }
 
 // --refactor-csv: a dual arm's factorizations of one solve by trigger (#517),
@@ -131,6 +141,10 @@ DualSimplexOptions dualOptions(const Options& o) {
     d.enable_adaptive_bfrt = d.adaptiveBfrtEnabled();
     d.pricing = o.pricing;
     d.warm_box_phase1 = o.warm_box_phase1;
+    d.retain_dse_weights = o.dse_retain_weights;
+    d.dse_exact_pivot_weight = o.dse_exact_pivot_weight;
+    d.dse_exact_init = o.dse_exact_init;
+    d.dse_fallback_rule = o.dse_fallback_rule;
     // A report only: the counters leave the path unchanged, the clock reads
     // add their own time to every solve.
     d.actual_work_counter = !o.work_csv.empty();
@@ -493,7 +507,8 @@ void usage() {
            "[--dual-keep-basis-on-row-removal] [--rel-tol T] [--pdlp-rel-tol T] [--csv FILE] "
            "[--dual-stats-csv FILE] "
            "[--refactor-csv FILE] [--edit-csv FILE] [--work-csv FILE] "
-           "[--pricing auto|dse|devex] [--warm-box-phase1]\n";
+           "[--pricing auto|dse|devex] [--warm-box-phase1] [--dse-retain-weights] "
+           "[--dse-exact-pivot-weight] [--dse-exact-init] [--dse-fallback cost|highs]\n";
 }
 
 }  // namespace
@@ -537,6 +552,22 @@ int main(int argc, char** argv) {
             opt.primal_bound_perturbation = true;
         } else if (a == "--warm-box-phase1") {
             opt.warm_box_phase1 = true;
+        } else if (a == "--dse-retain-weights") {
+            opt.dse_retain_weights = true;
+        } else if (a == "--dse-exact-pivot-weight") {
+            opt.dse_exact_pivot_weight = true;
+        } else if (a == "--dse-exact-init") {
+            opt.dse_exact_init = true;
+        } else if (a == "--dse-fallback" && i + 1 < argc) {
+            const std::string v = argv[++i];
+            if (v == "cost") {
+                opt.dse_fallback_rule = DseFallbackRule::Cost;
+            } else if (v == "highs") {
+                opt.dse_fallback_rule = DseFallbackRule::HiGHS;
+            } else {
+                usage();
+                return 2;
+            }
         } else if (a == "--dual-keep-basis-on-row-removal") {
             opt.keep_basis_on_row_removal = true;
         } else if (a == "--rel-tol" && i + 1 < argc) {
