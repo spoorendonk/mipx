@@ -1802,12 +1802,56 @@ TEST_CASE("DualSimplex: the warm box phase 1 keeps a re-solve after addCols off 
     // infeasible and have no upper bound. Warm, the default takes primal
     // pivots for them; with warm_box_phase1 the box pass and the main pass
     // reach the same optimum, 2.4 on the two pairs, with dual pivots alone.
+    // Through setBasis on a fresh solver too, which leaves no factors, so the
+    // check factorizes the basis itself.
     const std::vector<Index> starts = {0, 2, 4};
     const std::vector<Index> indices = {0, 1, 2, 3, 0, 1, 2, 3};
     const std::vector<Real> values(8, 1.0);
     const std::vector<Real> obj = {1.2, 1.2, 2.5};
     const std::vector<Real> lower(3, 0.0);
     const std::vector<Real> upper(3, kInf);
+    for (const bool via_set_basis : {false, true}) {
+        for (const bool warm_box : {false, true}) {
+            CAPTURE(via_set_basis, warm_box);
+            DualSimplexSolver solver;
+            solver.setVerbose(false);
+            auto opts = solver.getOptions();
+            opts.warm_box_phase1 = warm_box;
+            solver.setOptions(opts);
+            solver.load(singletonCover());
+            if (via_set_basis) {
+                DualSimplexSolver first;
+                first.setVerbose(false);
+                first.load(singletonCover());
+                REQUIRE(first.solve().status == Status::Optimal);
+                solver.setBasis(first.getBasis());
+            } else {
+                REQUIRE(solver.solve().status == Status::Optimal);
+            }
+            solver.addCols(starts, indices, values, obj, lower, upper);
+            const auto result = solver.solve();
+            REQUIRE(result.status == Status::Optimal);
+            CHECK_THAT(result.objective, WithinAbs(2.4, 1e-9));
+            const auto& stats = solver.getDegeneracyStats();
+            CHECK_FALSE(solver.basisStartStats().cold_start);
+            CHECK(stats.dual_pivots + stats.primal_pivots + stats.retry_iterations ==
+                  result.iterations);
+            if (warm_box) {
+                CHECK(stats.box_phase1_iterations > 0);
+                CHECK(stats.primal_pivots == 0);
+            } else {
+                CHECK(stats.box_phase1_iterations == 0);
+                CHECK(stats.primal_pivots > 0);
+            }
+        }
+    }
+}
+
+TEST_CASE("DualSimplex: the warm box phase 1 runs when only a logical is dual infeasible",
+          "[dual_simplex][degeneracy][warm]") {
+    // Row 0 of the singleton cover loses its lower bound: its logical, at
+    // that bound with d = y_0 = 1, now lacks the bound it asks for, and no
+    // structural is dual infeasible. x_0 drops to 0: optimum 3.
     for (const bool warm_box : {false, true}) {
         CAPTURE(warm_box);
         DualSimplexSolver solver;
@@ -1817,12 +1861,11 @@ TEST_CASE("DualSimplex: the warm box phase 1 keeps a re-solve after addCols off 
         solver.setOptions(opts);
         solver.load(singletonCover());
         REQUIRE(solver.solve().status == Status::Optimal);
-        solver.addCols(starts, indices, values, obj, lower, upper);
+        solver.setRowBounds(0, -kInf, kInf);
         const auto result = solver.solve();
         REQUIRE(result.status == Status::Optimal);
-        CHECK_THAT(result.objective, WithinAbs(2.4, 1e-9));
+        CHECK_THAT(result.objective, WithinAbs(3.0, 1e-9));
         const auto& stats = solver.getDegeneracyStats();
-        CHECK_FALSE(solver.basisStartStats().cold_start);
         CHECK(stats.dual_pivots + stats.primal_pivots + stats.retry_iterations ==
               result.iterations);
         if (warm_box) {
@@ -1830,14 +1873,13 @@ TEST_CASE("DualSimplex: the warm box phase 1 keeps a re-solve after addCols off 
             CHECK(stats.primal_pivots == 0);
         } else {
             CHECK(stats.box_phase1_iterations == 0);
-            CHECK(stats.primal_pivots > 0);
         }
     }
 }
 
 TEST_CASE("DualSimplex: the warm box phase 1 is skipped when flips settle the warm start",
           "[dual_simplex][degeneracy][warm]") {
-    // The same re-solve with columns no lacking bound makes dual infeasible:
+    // The same re-solve with columns that no lacking bound makes dual infeasible:
     // a boxed pair (0 <= x <= 1, d = -0.8), which a bound flip settles, and an
     // unattractive lower-only pair (cost 3, d = 1). The option changes
     // nothing.

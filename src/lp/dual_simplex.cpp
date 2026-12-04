@@ -1285,9 +1285,11 @@ bool DualSimplexSolver::warmBasisNeedsBoxPhase1(const Deadline& deadline) {
     // The factors a solve leaves describe its basis_, and an edit that
     // changes the basis matrix (addRows, setBasis) drops them; addCols keeps
     // them, as the basic columns are unchanged.
+    // Otherwise it factorizes, counted as a start; the pass then counts its
+    // own start too.
+    lapWork(ActualWorkStats::Other);
     if (!factors_available_ || lu_.dimension() != num_rows_) {
         try {
-            lapWork(ActualWorkStats::Other);
             const bool factored =
                 buildBasisMatrixSource(deadline) && refactorize(deadline, &RefactorStats::start);
             lapWork(ActualWorkStats::Rebuild);
@@ -1296,6 +1298,7 @@ bool DualSimplexSolver::warmBasisNeedsBoxPhase1(const Deadline& deadline) {
             }
         } catch (const std::runtime_error&) {
             // A singular basis: the main pass's own factorization repairs it.
+            lapWork(ActualWorkStats::Rebuild);
             factors_available_ = false;
             return false;
         }
@@ -1470,6 +1473,26 @@ LpResult DualSimplexSolver::solveWithBoxPhase1(const Deadline& deadline, bool wa
     }
     for (Index i = 0; i < num_rows_; ++i) {
         boxBounds(row_lower_[i], row_upper_[i]);
+    }
+    if (warm) {
+        // Each nonbasic on the box bound its reduced cost asks for, as the
+        // cold crash basis puts it: the box pass then starts dual feasible,
+        // and primal infeasible wherever a nonbasic sits off zero. Left to
+        // reconcileNonbasicStatus, nonbasics would sit at zero (free ones at
+        // -1000), and a start whose only dual infeasibilities are logicals,
+        // which the cost shifts never cover, would end the pass at once.
+        // The check left the factors of this basis.
+        computeDuals();
+        for (Index k : nonbasic_) {
+            const bool structural = k < num_cols_;
+            const Index i = k - num_cols_;
+            const Real lo = structural ? col_lower_[k] : row_lower_[i];
+            const Real up = structural ? col_upper_[k] : row_upper_[i];
+            if (lo != up) {
+                var_status_[k] =
+                    reduced_cost_[k] >= 0.0 ? BasisStatus::AtLower : BasisStatus::AtUpper;
+            }
+        }
     }
     // Every variable is boxed, so every ratio test may flip bounds.
     options_.enable_bfrt = true;
