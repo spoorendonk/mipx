@@ -48,8 +48,8 @@ struct LpFold {
     [[nodiscard]] std::vector<Real> lift(std::span<const Real> folded) const;
     /// The original row duals: each row takes its class's dual over the
     /// class size, in whatever sign convention @p folded has. @p folded has
-    /// one value per folded row (lazy rows' solver has fewer: zero the rest),
-    /// else std::invalid_argument.
+    /// one value per folded row (LazyRowsResult::duals has; a lazy rows
+    /// solver's own getDualValues() has fewer), else std::invalid_argument.
     [[nodiscard]] std::vector<Real> liftDuals(std::span<const Real> folded) const;
     /// The original reduced costs: each column takes its class's reduced
     /// cost over the class size. One value per folded column, else
@@ -72,7 +72,9 @@ struct LpFold {
 /// std::invalid_argument; their sign does not matter), built as PDLP's
 /// crossover builds one, then the dual simplex from it. Loads @p lp into
 /// @p simplex, which keeps its options but for its deadline, limited by
-/// @p deadline, and, after Optimal, the optimal basis, point and duals.
+/// @p deadline's time (its stop flag stops the build and load, the simplex's
+/// own stop_flag the solve), and, after Optimal, the optimal basis, point
+/// and duals.
 /// Unlike PDLP's, an optimum from a cold start is returned too: its
 /// basisStartStats() tell whether the basis held or the solve started cold.
 /// TimeLimit when @p deadline passes before the basis is built and loaded.

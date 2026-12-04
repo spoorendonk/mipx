@@ -2223,8 +2223,9 @@ int main(int argc, char* argv[]) {
             // unfolded LP in the time left (#654). Its optimum replaces the
             // lifted point; on anything else the lifted point, already
             // checked, stands. The clean-up runs on the default options, as
-            // PDLP's does, not on the --dual-* flags, and its pivots count
-            // in the iterations only, not in the pivot and refactor lines.
+            // PDLP's does, not on the --dual-* flags, and its pivots and work
+            // count in the iterations and work units, not in the pivot and
+            // refactor lines.
             auto crossOver = [&] {
                 std::fflush(stdout);
                 if (run.reduced_costs.size() != static_cast<std::size_t>(fold->problem.num_cols)) {

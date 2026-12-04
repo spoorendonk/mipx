@@ -616,7 +616,16 @@ TEST_CASE("LP folding: a cycle's dual lifts to the original's", "[lp_folding]") 
     CHECK_THROWS_AS(fold->liftDuals(two), std::invalid_argument);
     CHECK_THROWS_AS(fold->liftReducedCosts(std::span<const Real>{}), std::invalid_argument);
     DualSimplexSolver simplex;
-    CHECK_THROWS_AS(crossoverLifted(lp, two, two, simplex, Deadline{}), std::invalid_argument);
+    const std::vector<Real> five(5, 0.5);
+    CHECK_THROWS_AS(crossoverLifted(lp, two, five, simplex, Deadline{}), std::invalid_argument);
+    CHECK_THROWS_AS(crossoverLifted(lp, five, two, simplex, Deadline{}), std::invalid_argument);
+    // The deadline given limits the clean-up's too.
+    simplex.setVerbose(false);
+    CHECK_FALSE(simplex.getOptions().deadline.isSet());
+    const std::vector<Real> reduced(5, 0.0);
+    CHECK(crossoverLifted(lp, five, reduced, simplex, Deadline::after(3600.0)).status ==
+          Status::Optimal);
+    CHECK(simplex.getOptions().deadline.isSet());
 }
 
 TEST_CASE("LP folding: lifted duals are an optimal dual of the original", "[lp_folding]") {
