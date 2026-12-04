@@ -16,6 +16,8 @@
 #include <map>
 #include <numeric>
 #include <random>
+#include <span>
+#include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -609,6 +611,12 @@ TEST_CASE("LP folding: a cycle's dual lifts to the original's", "[lp_folding]") 
     const std::vector<Real> folded_reduced = {0.0};
     CHECK(fold->liftDuals(folded_dual) == std::vector<Real>(5, 0.5));
     CHECK(fold->liftReducedCosts(folded_reduced) == std::vector<Real>(5, 0.0));
+    // One value per folded row or column, as for crossover one per column.
+    const std::vector<Real> two = {2.5, 0.0};
+    CHECK_THROWS_AS(fold->liftDuals(two), std::invalid_argument);
+    CHECK_THROWS_AS(fold->liftReducedCosts(std::span<const Real>{}), std::invalid_argument);
+    DualSimplexSolver simplex;
+    CHECK_THROWS_AS(crossoverLifted(lp, two, two, simplex, Deadline{}), std::invalid_argument);
 }
 
 TEST_CASE("LP folding: lifted duals are an optimal dual of the original", "[lp_folding]") {

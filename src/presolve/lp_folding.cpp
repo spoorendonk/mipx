@@ -9,6 +9,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <stdexcept>
 #include <string>
 #include <utility>
 
@@ -330,7 +331,11 @@ std::string nameAt(const std::vector<std::string>& names, Index k) {
 }
 
 /// Each member of a class takes its class's value over the class size.
-std::vector<Real> shareByClass(std::span<const Index> classes, std::span<const Real> folded) {
+std::vector<Real> shareByClass(std::span<const Index> classes, Index num_classes,
+                               std::span<const Real> folded, const char* size_error) {
+    if (folded.size() != static_cast<std::size_t>(num_classes)) {
+        throw std::invalid_argument(size_error);
+    }
     std::vector<Index> members(folded.size(), 0);
     for (const Index c : classes) {
         ++members[c];
@@ -353,21 +358,31 @@ std::vector<Real> LpFold::lift(std::span<const Real> folded) const {
 }
 
 std::vector<Real> LpFold::liftDuals(std::span<const Real> folded) const {
-    return shareByClass(row_class, folded);
+    return shareByClass(row_class, problem.num_rows, folded, "liftDuals: one value per folded row");
 }
 
 std::vector<Real> LpFold::liftReducedCosts(std::span<const Real> folded) const {
-    return shareByClass(col_class, folded);
+    return shareByClass(col_class, problem.num_cols, folded,
+                        "liftReducedCosts: one value per folded column");
 }
 
 LpResult crossoverLifted(const LpProblem& lp, std::span<const Real> primal,
                          std::span<const Real> reduced_costs, DualSimplexSolver& simplex,
                          const Deadline& deadline) {
+    const auto n = static_cast<std::size_t>(lp.num_cols);
+    if (primal.size() != n || reduced_costs.size() != n) {
+        throw std::invalid_argument("crossoverLifted: one value per column");
+    }
     const auto basis = crossoverBasis(lp, primal, reduced_costs, deadline);
     if (!basis) {
         return {Status::TimeLimit, 0.0, 0, 0.0};
     }
-    simplex.load(lp);
+    auto options = simplex.getOptions();
+    options.deadline = options.deadline.limitBy(deadline);
+    simplex.setOptions(options);
+    if (!simplex.loadUntil(lp, deadline)) {
+        return {Status::TimeLimit, 0.0, 0, 0.0};
+    }
     return solveCrossoverBasis(simplex, *basis);
 }
 

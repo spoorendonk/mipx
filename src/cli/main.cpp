@@ -2222,7 +2222,9 @@ int main(int argc, char* argv[]) {
             // From the lifted point and reduced costs to a basis of the
             // unfolded LP in the time left (#654). Its optimum replaces the
             // lifted point; on anything else the lifted point, already
-            // checked, stands.
+            // checked, stands. The clean-up runs on the default options, as
+            // PDLP's does, not on the --dual-* flags, and its pivots count
+            // in the iterations only, not in the pivot and refactor lines.
             auto crossOver = [&] {
                 std::fflush(stdout);
                 if (run.reduced_costs.size() != static_cast<std::size_t>(fold->problem.num_cols)) {
@@ -2231,16 +2233,14 @@ int main(int argc, char* argv[]) {
                 }
                 const double time_left =
                     time_limit >= 0.0 ? std::max(0.0, time_limit - secondsSince(t0)) : -1.0;
-                const auto deadline = mipx::Deadline::after(time_left);
                 mipx::DualSimplexSolver simplex;
-                auto options =
-                    legacy_lp_defaults ? mipx::DualSimplexOptions::legacy() : simplex.getOptions();
-                options.deadline = deadline;
-                simplex.setOptions(options);
+                if (legacy_lp_defaults) {
+                    simplex.setOptions(mipx::DualSimplexOptions::legacy());
+                }
                 simplex.setVerbose(false);
                 const auto cleanup = mipx::crossoverLifted(
                     working, run.primals, fold->liftReducedCosts(run.reduced_costs), simplex,
-                    deadline);
+                    mipx::Deadline::after(time_left));
                 run.result.iterations += cleanup.iterations;
                 run.result.work_units += cleanup.work_units;
                 if (cleanup.status == mipx::Status::Optimal) {
