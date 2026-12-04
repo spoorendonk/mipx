@@ -1,5 +1,5 @@
 #!/bin/sh
-# wcp: pre-push base=2c04cd77e057
+# wcp: pre-push base=a6581dc929cf
 # Linear history on the trunk, then the review receipt.
 #
 # A real file in this repository, not a shim — see the note in `commit-msg` for
@@ -744,16 +744,24 @@ EOF
 # `CTEST_PARALLEL_LEVEL`, `OMP_NUM_THREADS`), which the build admission and
 # `hooks.localCiCpus` change after the clone set it.
 #
-# Skipped when the push changes only documentation: `*.md` other than
+# Without a `docs` block, skipped when the push changes only prose: `*.md` other than
 # CLAUDE.md (its blocks are this CI's commands), LICENSE, .gitignore. A project
 # whose tests read such a file (a parameter table a test checks against the
-# code, say, or the sources of a docs build run as a test: `^docs/` and
-# `^README\.md$` for a Sphinx site built from them with `-W`, #1251) names it
+# code, say, or the sources of a docs build when there is no `docs` block,
+# #1251) names it
 # in the optional `ci-code` block, one extended regex per
 # line, trailing blanks ignored (#227): a changed path matching a line counts as
 # code, and so does every path when a line is one grep cannot read, so a bad
 # line gates rather than skips. The block is read from the pushed commit, as
 # every block is, so the hook stays wcp's own.
+#
+# **A docs gate** (#1326). A project with local CI can opt in with a `docs`
+# block under `## Build & Test` alongside a `build` or `test` block. A push
+# changing only prose or paths under `docs/` runs that block in the pushed
+# worktree after any precheck. A path
+# named by `ci-code` still gets the full gate. Root CLAUDE.md counts as prose
+# when the full-gate blocks are unchanged from the push's comparison base.
+# The full gate still runs its own build, lint and tests as written.
 #
 # **A precheck** (#610). An optional `precheck` block holds the checks that
 # take seconds and need no build (a formatter, a linter of scripts, a docs
@@ -776,8 +784,8 @@ EOF
 # runs in a new worktree, as without one, and says so. Not pinned to
 # `hooks.localCiCpus`, which is the build's. A `ci-env` variable the commit's
 # build needs is asked for before its precheck. It runs on a push that
-# changes only documentation as well, and alone there: it is the part of the
-# gate a documentation change can break; and on a smoke gate's commit. Not
+# changes only documentation as well, alone when no `docs` block is configured,
+# and on a smoke gate's commit. Not
 # in a lint-only run (`PRE_PUSH_LINT_ONLY=1`), repeated only to fill the lint
 # cache. A commit whose CLAUDE.md has neither a `build` nor a `test` block
 # gets none of the local CI, the precheck included.
@@ -819,9 +827,9 @@ EOF
 #     base <the commit the lint compared the push with, or ->
 #     toolchain <this host's toolchain fingerprint, or ->
 #     smoke 1                   (a smoke gate's only, #465)
-#     result pass
+#     result pass               (or docs-pass for a docs gate, #1326)
 #
-# A smoke gate's receipt says so, so nothing reads it as a full gate's.
+# The distinct docs result keeps older receipt readers from accepting it.
 #
 # The toolchain fingerprint (#380) is the one wcp recorded in this host's
 # profile (`fingerprint = "..."` in `$XDG_CONFIG_HOME/wcp/host.toml`, #367),
@@ -3397,7 +3405,7 @@ test_step_jobs() {
 	err "=== Local CI: test at $ci_test_jobs jobs (test_jobs $WCP_TEST_JOBS) ==="
 }
 
-# Builds and tests commit `$1`; runs only its precheck when `$2` is `precheck`.
+# Builds and tests commit `$1`; runs just the named step when given `$2`.
 local_ci() {
 	sha=$1
 	ci_steps=${2:-}
@@ -3953,16 +3961,20 @@ gate_toolchain() {
 # Records that the local CI passed on commit `$1`, its lint compared with `$2`
 # (empty for none), under the configuration `$3` (`gate_config`, read before
 # the CI ran; empty when it could not be), on the toolchain `$4`
-# (`gate_toolchain`, empty for none), as `refs/gates/$1`; a smoke gate's
-# (#465) when `$5` is `smoke`. A receipt that cannot be written is said, not a
+# (`gate_toolchain`, empty for none), as `refs/gates/$1`. A narrow gate names
+# its kind (`smoke` or `docs`) in `$5`. A receipt that cannot be written is said, not a
 # refusal: the gate itself passed.
 gate_receipt() {
 	gate_smoke=''
-	[ "${5:-}" != smoke ] || gate_smoke='smoke 1\n'
+	gate_result=pass
+	case ${5:-} in
+	smoke) gate_smoke='smoke 1\n' ;;
+	docs) gate_result=docs-pass ;;
+	esac
 	if [ -z "$3" ] || ! tree=$(git rev-parse -q --verify "$1^{tree}") ||
 		! config=$(printf '%s\n' "$3" | git hash-object --stdin) ||
-		! receipt=$(printf 'gate receipt\n\ntree %s\nconfig %s\nbase %s\ntoolchain %s\n%bresult pass\n' \
-			"$tree" "$config" "${2:--}" "${4:--}" "$gate_smoke" |
+		! receipt=$(printf 'gate receipt\n\ntree %s\nconfig %s\nbase %s\ntoolchain %s\n%bresult %s\n' \
+			"$tree" "$config" "${2:--}" "${4:--}" "$gate_smoke" "$gate_result" |
 			GIT_AUTHOR_NAME='pre-push gate' GIT_AUTHOR_EMAIL='gate@pre-push.invalid' \
 				GIT_COMMITTER_NAME='pre-push gate' GIT_COMMITTER_EMAIL='gate@pre-push.invalid' \
 				git commit-tree --no-gpg-sign "$tree" -p "$1") ||
@@ -4227,9 +4239,19 @@ load_ci_env
 linted=''
 shas=$(printf '%s\n' "$pushed" | awk 'NF { print $1 }' | awk '!seen[$0]++')
 
+# Can root CLAUDE.md count as prose? Compare the gate's inputs as extracted
+# by the hook. An unreadable or ambiguous base cannot establish equality.
+full_ci_blocks_unchanged() {
+	[ -n "$1" ] && before=$(git show "$1:CLAUDE.md" 2>/dev/null) || return 1
+	for tag in clean build lint test lint-every lint-no-includers ci-code ci-env precheck quick; do
+		[ "$(printf '%s\n' "$before" | extract_block "$tag")" = \
+			"$(printf '%s\n' "$2" | extract_block "$tag")" ] || return 1
+	done
+}
+
 # What the local CI does for commit `$1`, saying nothing: `ci_kind` is `none`
-# (no CLAUDE.md, or neither a `build` nor a `test` block), `docs` (only
-# documentation changed), `smoke` ("A smoke gate for wcp's own hooks") or
+# (no CLAUDE.md, or neither a `build` nor a `test` block), `skip` (only
+# documentation changed, no docs gate), `docs`, `smoke` ("A smoke gate for wcp's own hooks") or
 # `full`, and `ci_note` what is to be said of it. Sets `claude` to its
 # CLAUDE.md, `CI_CHANGED` to what it changes, and `CI_SHA` and `CI_BASE`.
 ci_plan() {
@@ -4247,19 +4269,38 @@ ci_plan() {
 		ci_note="=== Local CI: skipped for $(printf '%.12s' "$1"), which has no CLAUDE.md ==="
 		return 0
 	fi
+	docs_gate=''
+	if printf '%s\n' "$claude" | extract_block docs | grep -q '[^[:space:]]'; then
+		docs_gate=1
+	fi
 	if ! printf '%s\n' "$claude" | extract_block build | grep -q . &&
 		! printf '%s\n' "$claude" | extract_block test | grep -q .; then
+		if [ -n "$docs_gate" ] && [ "$mode" != false ]; then
+			err "Push blocked: CLAUDE.md has no \`build\` or \`test\` block for its \`docs\` gate."
+			return 1
+		fi
 		ci_note="=== Local CI: skipped for $(printf '%.12s' "$1"), whose CLAUDE.md has neither a \`build\` nor a \`test\` block under ## Build & Test ==="
 		return 0
 	fi
-	code=$(printf '%s\n' "$CI_CHANGED" |
-		awk '$0 == "CLAUDE.md" || !($0 == "" || /\.md$/ || $0 == "LICENSE" || $0 == ".gitignore")')
+	code=$(printf '%s\n' "$CI_CHANGED" | awk -v docs="$docs_gate" '
+		docs && /^docs\// { next }
+		(!docs && $0 == "CLAUDE.md") || !($0 == "" || /\.md$/ || $0 == "LICENSE" || $0 == ".gitignore")')
+	if [ -z "$code" ] && [ -n "$docs_gate" ] &&
+		printf '%s\n' "$CI_CHANGED" | grep -qx 'CLAUDE\.md' &&
+		! full_ci_blocks_unchanged "$CI_BASE" "$claude"; then
+		code=CLAUDE.md
+	fi
 	if [ -z "$code" ]; then
 		code=$(ci_code_match "$claude")
 		[ -z "$code" ] || ci_note="=== Local CI: runs for $(printf '%.12s' "$1"), which changes only documentation, but $code ==="
 	fi
-	if [ -z "$code" ]; then
+	if [ -z "$code" ] && [ -n "$docs_gate" ] && [ -n "$CI_CHANGED" ]; then
 		ci_kind=docs
+		if [ "$CI_LINT_ONLY" != 1 ]; then
+			ci_note="=== Local CI: docs gate only for $(printf '%.12s' "$1") (a \`ci-code\` block under ## Build & Test makes a path code) ==="
+		fi
+	elif [ -z "$code" ]; then
+		ci_kind=skip
 		# Name the way out (#1251): a project whose test or docs build reads
 		# a Markdown file learns of `ci-code` from the push that skipped it.
 		docs_why="which changes only documentation (a \`ci-code\` block under ## Build & Test makes a path code, for Markdown a test or a docs build reads)"
@@ -4280,12 +4321,12 @@ ci_plan() {
 # lint-only run, which is repeated only to fill the lint cache.
 if [ "$mode" != false ] && [ -z "$prechecked" ] && [ "$CI_LINT_ONLY" != 1 ]; then
 	for sha in $shas; do
-		ci_plan "$sha"
+		ci_plan "$sha" || exit 1
 		[ "$ci_kind" != none ] || continue
 		printf '%s\n' "$claude" | extract_block precheck | grep -q . || continue
 		# A variable the commit's build needs is asked for first, as clearly
 		# as without a precheck, not after one that may need it too.
-		[ "$ci_kind" != full ] || check_ci_env "$sha" || exit 1
+		case $ci_kind in full | docs) check_ci_env "$sha" || exit 1 ;; esac
 		# Called on its own, never as a condition: in one, `set -e` would be
 		# off for everything the block runs.
 		local_ci "$sha" precheck
@@ -4302,7 +4343,7 @@ if [ -n "$precheck_only" ]; then
 fi
 
 for sha in $shas; do
-	ci_plan "$sha"
+	ci_plan "$sha" || exit 1
 	# Said, not silent (#318): a merge queue's runner gates through this hook,
 	# and its log is all that tells a gate that ran nothing from one that passed.
 	if [ "$ci_kind" = none ]; then
@@ -4314,7 +4355,9 @@ for sha in $shas; do
 		break
 	fi
 	[ -z "$ci_note" ] || err "$ci_note"
-	[ "$ci_kind" != docs ] || continue
+	[ "$ci_kind" != skip ] || continue
+	# The docs block runs no lint cache fill for a lint-only push.
+	[ "$ci_kind" != docs ] || [ "$CI_LINT_ONLY" != 1 ] || continue
 	# "A smoke gate for wcp's own hooks": nothing built, so no admission, and
 	# no variable a build would need.
 	if [ "$ci_kind" = smoke ]; then
@@ -4346,7 +4389,9 @@ for sha in $shas; do
 	gate_tools=$(gate_toolchain) || gate_tools=''
 	# Called on its own, never as a condition: in one, `set -e` would be off
 	# for everything the blocks run.
-	local_ci "$sha"
+	gate_steps=''
+	[ "$ci_kind" != docs ] || gate_steps=docs
+	local_ci "$sha" "$gate_steps"
 	if [ $? != 0 ]; then
 		err "Push blocked by the local CI. Fix it; the review receipt stays until you commit again."
 		exit 1
@@ -4360,7 +4405,7 @@ for sha in $shas; do
 		err "pre-push: no gate receipt for $(printf '%.12s' "$sha"): the environment sets${ci_env_past%' '} past what hooks.localCiEnv gives the local CI, which the receipt's configuration would not record; a merge queue gates the push itself."
 		continue
 	fi
-	gate_receipt "$sha" "$CI_BASE" "$gate_conf" "$gate_tools"
+	gate_receipt "$sha" "$CI_BASE" "$gate_conf" "$gate_tools" "$gate_steps"
 done
 
 if [ "$CI_LINT_ONLY" = 1 ]; then
