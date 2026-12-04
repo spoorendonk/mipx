@@ -811,6 +811,25 @@ Index Presolver::removeSingletonRows(LpProblem& lp, std::vector<bool>& col_remov
             }
         }
 
+        // A continuous bound the row implies past the column's opposite bound
+        // by no more than kTol of the row's activity crosses by rounding
+        // only: the column's own bound meets the row to within kTol, so it
+        // is taken as the row's (#599's change 4). Through a coefficient of
+        // 0.01, a side 2e-10 off by the rounding of a fixed column's
+        // outward bound crossed by 2e-8 and read as infeasible (#669, seed
+        // 4343 with dominated columns).
+        if (lp.col_type[singleton_col] == VarType::Continuous) {
+            const Real a_abs = std::abs(singleton_coeff);
+            const Real lb = lp.col_lower[singleton_col];
+            const Real ub = lp.col_upper[singleton_col];
+            if (new_lb > ub && a_abs * (new_lb - ub) <= kTol) {
+                new_lb = ub;
+            }
+            if (new_ub < lb && a_abs * (lb - new_ub) <= kTol) {
+                new_ub = lb;
+            }
+        }
+
         // The gap guard below reads the bounds as the row implies them.
         const Real implied_lb = new_lb;
         const Real implied_ub = new_ub;

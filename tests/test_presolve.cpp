@@ -2288,6 +2288,50 @@ TEST_CASE("Presolve: a near-fixed column stays when an equation would move anoth
     CHECK_THAT(objective, WithinAbs(directOptimum(lp), 1e-9 * 306.0));
 }
 
+TEST_CASE("Presolve: a singleton row crossing a bound by rounding only meets it", "[presolve]") {
+    // #669, #599's seed 4343 with dominated columns: min -x0 + 0.01 x1 + 1e4
+    // x3, -0.01 x0 + 0.01 x1 + 1e4 x2 - 1000 x3 >= -490499.5085. x0 is
+    // fixed at an outward-rounded bound one ulp out, and the row left with
+    // x1 alone implied x1 >= 1e4 + 2e-8 through 0.01, past x1 <= 1e4:
+    // presolve called the LP infeasible.
+    const auto lp = buildScaledLp({-1.0, 0.01, 0.0, 10000.0}, {-kInf, -kInf, -49.0, -0.5},
+                                  {kInf, 10000.0, 51.001, 100.501}, {-490499.5085}, {kInf},
+                                  {{0, 3, -1000.0}, {0, 2, 10000.0}, {0, 1, 0.01}, {0, 0, -0.01}});
+    PresolveOptions options;
+    options.enable_dominated_columns = true;
+    Presolver presolver;
+    const auto [objective, holds] = presolvedObjective(lp, presolver, options);
+    CHECK(holds);
+    const Real direct = directOptimum(lp);
+    CHECK_THAT(objective, WithinAbs(direct, 1e-9 * std::max(1.0, std::abs(direct))));
+}
+
+TEST_CASE("Presolve: single-equation dual fixing leaves no rounding-only crossing", "[presolve]") {
+    // #669, #599's seed 30404 with single-equation dual fixing: a column
+    // fixed at a bound rounded outward left a singleton row that crossed
+    // the other column's bound by rounding only, read as infeasible.
+    const auto lp = buildScaledLp({0.0, 0.0, 2.0}, {10000.0, 0.0, -49.0}, {kInf, 101.001, -47.999},
+                                  {-100000.04999995099, 1005100.0, 997599.0, 49489996.0},
+                                  {kInf, 1005100.0, kInf, kInf},
+                                  {{0, 2, -0.001},
+                                   {0, 0, -10.0},
+                                   {1, 1, 10000.0},
+                                   {1, 0, 100.0},
+                                   {1, 2, 100.0},
+                                   {2, 0, 100.0},
+                                   {2, 2, 49.0},
+                                   {3, 2, -1000000.0},
+                                   {3, 1, -3.0},
+                                   {3, 0, 49.0}});
+    PresolveOptions options;
+    options.enable_single_equation_dual_fixing = true;
+    Presolver presolver;
+    const auto [objective, holds] = presolvedObjective(lp, presolver, options);
+    CHECK(holds);
+    const Real direct = directOptimum(lp);
+    CHECK_THAT(objective, WithinAbs(direct, 1e-9 * std::max(1.0, std::abs(direct))));
+}
+
 TEST_CASE("Presolve: doubleton equality skips fill-creating substitutions", "[presolve]") {
     auto lp = buildDoubletonNoFillProblem();
 
