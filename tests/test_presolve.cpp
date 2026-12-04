@@ -2412,6 +2412,33 @@ TEST_CASE("Presolve: activity tightening rounds a bound through a small coeffici
     CHECK_THAT(objective, WithinAbs(directOptimum(lp), 1e-9 * 546.0));
 }
 
+TEST_CASE("Presolve: a near-fixed column stays when an equation would move another far",
+          "[presolve]") {
+    // #669, #599's seed 166355. Tightening through row 1, 1e6 x0 + 0.001 x2
+    // = -2999995.950001, leaves x0 a width of 5e-15, its bounds rounded
+    // outward. Fixed at its lower end, x0 moved row 1's side by 5e-9 and
+    // so x2 by 5e-6, past its upper bound: presolve called the LP
+    // infeasible.
+    const auto lp = buildScaledLp({0.3, -1.0, -0.3, 0.001}, {-kInf, 4.0, 900.0, -49.0001},
+                                  {kInf, 5.001, kInf, kInf},
+                                  {-kInf, -2999995.950001, 49000450.99951, -kInf, -998.997},
+                                  {46.0, -2999995.950001, kInf, 999999990.0, -997.0},
+                                  {{0, 0, 1.0},
+                                   {0, 3, -1.0},
+                                   {1, 0, 1000000.0},
+                                   {1, 2, 0.001},
+                                   {2, 1, 100.0},
+                                   {2, 3, -1000000.0},
+                                   {3, 2, 1000000.0},
+                                   {3, 1, -2.0},
+                                   {4, 2, -1.0},
+                                   {4, 0, -1.0}});
+    Presolver presolver;
+    const auto [objective, holds] = presolvedObjective(lp, presolver);
+    CHECK(holds);
+    CHECK_THAT(objective, WithinAbs(directOptimum(lp), 1e-9 * 306.0));
+}
+
 TEST_CASE("Presolve: doubleton equality skips fill-creating substitutions", "[presolve]") {
     auto lp = buildDoubletonNoFillProblem();
 
