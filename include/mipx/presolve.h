@@ -411,6 +411,12 @@ struct PresolveOptions {
     /// then has them, which earlier passes may have rounded. Off by default
     /// (#621).
     bool enable_proven_implied_equations = false;
+    /// With enable_implied_equations, make only those rows equations whose
+    /// gap (side to least or greatest activity, either way) is small in every
+    /// column's units too: the gap divided by the column's |coefficient|,
+    /// capped at its width, at most 1e-9 times the larger of 1 and |b|, b
+    /// the bound the column takes in that activity. Off by default (#658).
+    bool enable_column_gap_implied_equations = false;
     /// Run root probing inside the reduction loop (fixings + implication-based
     /// coefficient strengthening). Off by default: probing is the most
     /// expensive pass and its default is decided by benchmarking.

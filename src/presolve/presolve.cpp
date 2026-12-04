@@ -2551,6 +2551,31 @@ bool activityProvenAt(const Row& row, Skip skip, const LpProblem& lp, Real side,
     return hi + low >= 0.0;
 }
 
+/// Whether the gap between a row's side and its least (`least`) or greatest
+/// activity is small in every active column's own units (#658). Column j
+/// with coefficient a sits at bound b in that activity; the row lets it move
+/// off b by up to gap / |a|, or its width if less, and the equation can push
+/// it as far. That move must be within kColumnGapTol, relative to |b| beyond
+/// 1. A gap of 7e-9 is small in a row's units but moves x by 7e-3 in
+/// 1e-6 x <= 1.007e-6 over x >= 1 (#621's B).
+template <typename Row, typename Skip>
+bool gapSmallInColumns(const Row& row, Skip skip, const LpProblem& lp, Real gap, bool least) {
+    constexpr Real kColumnGapTol = 1e-9;
+    for (const auto [j, a] : row) {
+        if (skip(j) || a == 0.0) {
+            continue;
+        }
+        const Real lb = lp.col_lower[j];
+        const Real ub = lp.col_upper[j];
+        const Real b = (a > 0.0) == least ? lb : ub;
+        const Real move = std::min(gap / std::abs(a), ub - lb);
+        if (!(move <= kColumnGapTol * std::max(1.0, std::abs(b)))) {
+            return false;
+        }
+    }
+    return true;
+}
+
 }  // namespace
 
 Index Presolver::detectImpliedEquations(LpProblem& lp, std::vector<bool>& col_removed,
@@ -2608,18 +2633,21 @@ Index Presolver::detectImpliedEquations(LpProblem& lp, std::vector<bool>& col_re
         }
 
         const auto removed = [&](Index j) { return static_cast<bool>(col_removed[j]); };
-        const auto holds = [&](Real side, bool least) {
-            return !options_.enable_proven_implied_equations ||
-                   activityProvenAt(rv, removed, lp, side, least);
+        const auto holds = [&](Real side, Real activity, bool least) {
+            return (!options_.enable_proven_implied_equations ||
+                    activityProvenAt(rv, removed, lp, side, least)) &&
+                   (!options_.enable_column_gap_implied_equations ||
+                    gapSmallInColumns(rv, removed, lp, std::abs(side - activity), least));
         };
         if (!std::isinf(lp.row_upper[i]) && !has_inf_min &&
-            std::abs(act_min - lp.row_upper[i]) <= kTol && holds(lp.row_upper[i], true)) {
+            std::abs(act_min - lp.row_upper[i]) <= kTol && holds(lp.row_upper[i], act_min, true)) {
             lp.row_lower[i] = lp.row_upper[i];
             ++changes;
             next_dirty_rows[i] = 1;
             markColsInRow(*work_, i, col_removed, next_dirty_cols);
         } else if (!std::isinf(lp.row_lower[i]) && !has_inf_max &&
-                   std::abs(act_max - lp.row_lower[i]) <= kTol && holds(lp.row_lower[i], false)) {
+                   std::abs(act_max - lp.row_lower[i]) <= kTol &&
+                   holds(lp.row_lower[i], act_max, false)) {
             lp.row_upper[i] = lp.row_lower[i];
             ++changes;
             next_dirty_rows[i] = 1;

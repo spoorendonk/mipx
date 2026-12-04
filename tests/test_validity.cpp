@@ -861,6 +861,9 @@ std::vector<PresolveCase> presolveCases() {
     PresolveOptions proven_implied = o;
     proven_implied.enable_proven_implied_equations = true;
     cases.push_back({"proven implied equations (opt-in)", proven_implied});
+    PresolveOptions column_gap_implied = o;
+    column_gap_implied.enable_column_gap_implied_equations = true;
+    cases.push_back({"column-gap implied equations (opt-in)", column_gap_implied});
     PresolveOptions all = o;
     all.enable_coefficient_tightening = true;
     all.enable_probing = true;

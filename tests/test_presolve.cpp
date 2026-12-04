@@ -5011,11 +5011,12 @@ LpProblem impliedRowModel(Real a, Real b, Real x_lower, Real side, bool at_upper
 }
 
 /// One round's implied-equation count, forcing rows off as they come first.
-Index impliedInOneRound(const LpProblem& lp, bool on, bool proven) {
+Index impliedInOneRound(const LpProblem& lp, bool on, bool proven, bool column_gap = false) {
     PresolveOptions options;
     options.enable_forcing_rows = false;
     options.enable_implied_equations = on;
     options.enable_proven_implied_equations = proven;
+    options.enable_column_gap_implied_equations = column_gap;
     Presolver presolver;
     presolver.setMaxRounds(1);
     presolver.setOptions(options);
@@ -5025,7 +5026,7 @@ Index impliedInOneRound(const LpProblem& lp, bool on, bool proven) {
 
 }  // namespace
 
-TEST_CASE("Presolve: implied equations off or proven keep B's optimum", "[presolve]") {
+TEST_CASE("Presolve: implied equations off, proven or column gap keep B's optimum", "[presolve]") {
     SECTION("no presolve") {
         for (const BadlyScaledVariant& v : badlyScaledVariants()) {
             INFO("wide " << v.wide << " scale " << v.scale << " reversed " << v.reversed);
@@ -5045,6 +5046,11 @@ TEST_CASE("Presolve: implied equations off or proven keep B's optimum", "[presol
     SECTION("proven") {
         PresolveOptions options;
         options.enable_proven_implied_equations = true;
+        checkBadlyScaledB(options, everyVariant);
+    }
+    SECTION("column gap") {
+        PresolveOptions options;
+        options.enable_column_gap_implied_equations = true;
         checkBadlyScaledB(options, everyVariant);
     }
     SECTION("default, the other eight") {
@@ -5161,6 +5167,57 @@ TEST_CASE("Presolve: proven implied equations count an underflowed product error
             impliedRowModelOf({0.5, 1.0}, {3.0 * tiny, 0.0}, {kInf, kInf}, 2.0 * tiny, at_upper);
         CHECK(impliedInOneRound(lp, true, false) == 1);
         CHECK(impliedInOneRound(lp, true, true) == 0);
+    }
+}
+
+TEST_CASE("Presolve: column-gap implied equations measure the gap in each column", "[presolve]") {
+    CHECK_FALSE(PresolveOptions{}.enable_column_gap_implied_equations);
+    const auto column = [](const LpProblem& lp) {
+        return impliedInOneRound(lp, true, false, true);
+    };
+    for (const bool at_upper : {true, false}) {
+        INFO("at_upper " << at_upper);
+        // 3 x + y <= side over x >= 2, y >= 0: least activity 6.
+        CHECK(column(impliedRowModel(3.0, 1.0, 2.0, 6.0, at_upper)) == 1);
+        CHECK(impliedInOneRound(impliedRowModel(3.0, 1.0, 2.0, 6.0, at_upper), false, false,
+                                true) == 0);
+        // 5e-10 of slack moves y by 5e-10 and x by a third of it.
+        const LpProblem small = impliedRowModel(3.0, 1.0, 2.0, 6.0 + 5e-10, at_upper);
+        CHECK(column(small) == 1);
+        CHECK(impliedInOneRound(small, true, true) == 0);
+        // 5e-9 moves y by 5e-9, past 1e-9: the default pass converts it.
+        const LpProblem slack = impliedRowModel(3.0, 1.0, 2.0, 6.0 + 5e-9, at_upper);
+        CHECK(impliedInOneRound(slack, true, false) == 1);
+        CHECK(column(slack) == 0);
+        // So does a row 5e-9 past its side.
+        CHECK(column(impliedRowModel(3.0, 1.0, 2.0, 6.0 - 5e-9, at_upper)) == 0);
+        // x + 10 y: 5e-9 moves x by 5e-9, within 1e-9 of x's bound 10 scaled
+        // by it, and not of a bound 1.
+        CHECK(column(impliedRowModel(1.0, 10.0, 10.0, 10.0 + 5e-9, at_upper)) == 1);
+        CHECK(column(impliedRowModel(1.0, 10.0, 1.0, 1.0 + 5e-9, at_upper)) == 0);
+        // 3 x + 0.01 y over x >= 2, y >= 100: 5e-9 would move y by 5e-7,
+        // past 1e-9 scaled by 100, but a width of 5e-8 caps it (and is too
+        // wide for y to be fixed first).
+        const auto capped = [&](Real y_upper) {
+            const Real s = at_upper ? 1.0 : -1.0;
+            const Real side = 7.0 + 5e-9;
+            return rowsModel(
+                {-1.0, -1.0}, {2.0, 100.0}, {kInf, y_upper},
+                {{at_upper ? -kInf : -side, at_upper ? side : kInf, {{0, s * 3.0}, {1, s * 0.01}}},
+                 {-kInf, 5.0, {{0, 1.0}, {1, -1.0}}},
+                 {-kInf, 200.0, {{0, -1.0}, {1, 1.0}}}});
+        };
+        CHECK(impliedInOneRound(capped(100.0 + 5e-8), true, false) == 1);
+        CHECK(column(capped(100.0 + 5e-8)) == 1);
+        CHECK(column(capped(101.0)) == 0);
+        // A coefficient of -1 scales by y's upper bound: 3 x - y over
+        // y in [0, 10], and not in [0, 1].
+        const auto negative = [&](Real y_upper) {
+            return impliedRowModelOf({3.0, -1.0}, {2.0, 0.0}, {kInf, y_upper}, 6.0 - y_upper + 5e-9,
+                                     at_upper);
+        };
+        CHECK(column(negative(10.0)) == 1);
+        CHECK(column(negative(1.0)) == 0);
     }
 }
 

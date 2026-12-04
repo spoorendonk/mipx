@@ -44,6 +44,7 @@ constexpr PresolveRuleFlag kPresolveRuleFlags[] = {
     {"dual-implied-equations", &mipx::PresolveOptions::enable_dual_implied_equations, true},
     {"implied-equations", &mipx::PresolveOptions::enable_implied_equations},
     {"proven-implied-equations", &mipx::PresolveOptions::enable_proven_implied_equations},
+    {"column-gap-implied-equations", &mipx::PresolveOptions::enable_column_gap_implied_equations},
     {"parallel-cols", &mipx::PresolveOptions::enable_parallel_cols},
     {"doubleton-fill-in", &mipx::PresolveOptions::enable_doubleton_fill_in},
     {"extended-dual-fixing", &mipx::PresolveOptions::enable_extended_dual_fixing},
@@ -162,6 +163,8 @@ void printUsage(FILE* out) {
                  "[--presolve-implied-equations|--no-presolve-implied-equations] "
                  "[--presolve-proven-implied-equations|"
                  "--no-presolve-proven-implied-equations] "
+                 "[--presolve-column-gap-implied-equations|"
+                 "--no-presolve-column-gap-implied-equations] "
                  "[--presolve-parallel-cols|--no-presolve-parallel-cols] "
                  "[--presolve-doubleton-fill-in|--no-presolve-doubleton-fill-in] "
                  "[--presolve-extended-dual-fixing|--no-presolve-extended-dual-fixing] "
