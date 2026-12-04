@@ -1387,8 +1387,8 @@ void DualSimplexSolver::beginDevexFramework(Index entered, Index left) {
 // differ, and the cost's sign would push its reduced cost to the wrong side.
 //
 // Warm (warm_box_phase1, #664), the box pass starts from the current basis,
-// its nonbasics put on their boxes' bounds as solveFromCurrentBasis
-// reconciles them, and is perturbed as a cold one is; the rest is the same.
+// each nonbasic on the box bound its reduced cost asks for, and is perturbed
+// as a cold one is; the rest is the same.
 // This is HiGHS's warm dual, which enters dual phase 1 whenever dual
 // infeasibilities remain after its flips (HEkkDual::solve).
 LpResult DualSimplexSolver::solveWithBoxPhase1(const Deadline& deadline, bool warm) {
@@ -1488,9 +1488,16 @@ LpResult DualSimplexSolver::solveWithBoxPhase1(const Deadline& deadline, bool wa
             const Index i = k - num_cols_;
             const Real lo = structural ? col_lower_[k] : row_lower_[i];
             const Real up = structural ? col_upper_[k] : row_upper_[i];
-            if (lo != up) {
-                var_status_[k] =
-                    reduced_cost_[k] >= 0.0 ? BasisStatus::AtLower : BasisStatus::AtUpper;
+            if (lo == up) {
+                continue;
+            }
+            const Real d = reduced_cost_[k];
+            if (std::abs(d) <= kDualTol && (lo == 0.0 || up == 0.0)) {
+                // Round-off at a degenerate warm optimum: the box end at
+                // zero, the true bound's side, adds no infeasibility.
+                var_status_[k] = lo == 0.0 ? BasisStatus::AtLower : BasisStatus::AtUpper;
+            } else {
+                var_status_[k] = d >= 0.0 ? BasisStatus::AtLower : BasisStatus::AtUpper;
             }
         }
     }
