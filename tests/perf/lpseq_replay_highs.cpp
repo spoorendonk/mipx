@@ -53,6 +53,9 @@ struct Options {
     double rel_tol = 1e-6;
     double ipm_rel_tol = 1e-5;
     std::string csv;
+    // simplex_dual_edge_weight_strategy (--dual-edge-weight, #662): -1
+    // choose (HiGHS's default, DSE that may switch to Devex), 1 Devex, 2 DSE.
+    int dual_edge_weight = -1;
 };
 
 // HiGHS reads an LP through limits mipx has none of: bounds and costs past
@@ -83,6 +86,8 @@ void configure(Highs& h, const Arm& arm, const Options& opt) {
                     h.setOptionValue("presolve", opt.presolve ? "on" : "off") == HighsStatus::kOk &&
                     h.setOptionValue("solver", arm.solver) == HighsStatus::kOk &&
                     h.setOptionValue("simplex_strategy", arm.strategy) == HighsStatus::kOk &&
+                    h.setOptionValue("simplex_dual_edge_weight_strategy", opt.dual_edge_weight) ==
+                        HighsStatus::kOk &&
                     h.setOptionValue("run_crossover", "off") == HighsStatus::kOk;
     if (!ok) {
         lpseq::fail("HiGHS refused an option of arm " + arm.name);
@@ -257,7 +262,8 @@ int run(Options& opt) {
 void usage() {
     std::cerr << "usage: mipx-lpseq-replay-highs DIR "
                  "[--arm simplex-warm|pami-warm|primal-warm|simplex-cold|ipx-cold|hipo-cold]... "
-                 "[--presolve] [--threads N] [--rel-tol T] [--ipm-rel-tol T] [--csv FILE]\n";
+                 "[--presolve] [--threads N] [--rel-tol T] [--ipm-rel-tol T] [--csv FILE] "
+                 "[--dual-edge-weight choose|devex|dse]\n";
 }
 
 }  // namespace
@@ -300,6 +306,18 @@ int main(int argc, char** argv) {
             opt.ipm_rel_tol = std::atof(argv[++i]);
         } else if (a == "--csv" && i + 1 < argc) {
             opt.csv = argv[++i];
+        } else if (a == "--dual-edge-weight" && i + 1 < argc) {
+            const std::string v = argv[++i];
+            if (v == "choose") {
+                opt.dual_edge_weight = -1;
+            } else if (v == "devex") {
+                opt.dual_edge_weight = 1;
+            } else if (v == "dse") {
+                opt.dual_edge_weight = 2;
+            } else {
+                usage();
+                return 2;
+            }
         } else if (!a.empty() && a[0] != '-' && opt.dir.empty()) {
             opt.dir = a;
         } else {

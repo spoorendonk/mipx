@@ -580,7 +580,8 @@ recorded status and objective.
 ./build/mipx-lpseq-replay tests/data/lpseq/grid1 \
     --arm dual-warm --arm dual-cold --arm barrier --arm barrier-hsd --arm pdlp \
     [--barrier-ne dense|sparse] [--primal-devex|--no-primal-devex] [--primal-bound-perturbation] \
-    [--dual-keep-basis-on-row-removal] [--csv out.csv] [--dual-stats-csv dual.csv] [--refactor-csv refactor.csv]
+    [--dual-keep-basis-on-row-removal] [--pricing auto|dse|devex] [--csv out.csv] \
+    [--dual-stats-csv dual.csv] [--refactor-csv refactor.csv] [--edit-csv edit.csv] [--work-csv work.csv]
 ```
 
 The version 1 format is implemented in [`lpseq_format.h`](lpseq_format.h).
@@ -690,6 +691,26 @@ of the deleted columns were basic (read before the call, outside its time).
 A basic deletion swaps in logicals on a fresh factorization, so it costs a
 refactorization more than a nonbasic one.
 
+`--pricing auto|dse|devex` (#662) sets `DualSimplexOptions::pricing` for both
+dual arms: `auto` (the default) is dual steepest edge with its fallback to
+Devex, `dse` is steepest edge without the fallback, `devex` is Devex alone.
+It chooses the dual's leaving-row rule only; the primal phase of a warm solve
+keeps its own pricing (`--primal-devex`).
+
+`--work-csv FILE` (#662) writes one row per solve and dual arm with the
+solve's seconds by phase, from `DualSimplexSolver::ActualWorkStats` (see its
+comments in `dual_simplex.h`), and the iteration of its first DSE-to-Devex
+fallback (`-1` for none):
+
+```text
+seq,arm,iterations,rebuild_s,pricing_s,row_solve_s,row_price_s,ratio_test_s,column_solve_s,flip_update_s,primal_update_s,dual_update_s,weight_update_s,lu_update_s,other_s,dse_fallback_iteration
+```
+
+It turns on `actual_work_counter` and `actual_work_times` for the dual arms.
+The counters leave the pivots unchanged, but reading the clock in every phase
+adds its own time to each solve, so compare the `--csv` seconds of two replays
+only when both ran with `--work-csv` or neither did.
+
 `mipx-lp-edit-bench` (`EXCLUDE_FROM_ALL`; `cmake --build build --target
 mipx-lp-edit-bench`) does the same for the solvers the replay loads afresh:
 on a kept barrier (presolve on and off) and PDLP solver, rounds of cost and
@@ -715,13 +736,19 @@ through its API, one thread unless `--threads N`:
 ```bash
 ./build/mipx-lpseq-replay-highs tests/data/lpseq/grid1 \
     --arm simplex-warm --arm primal-warm --arm simplex-cold --arm ipx-cold --arm hipo-cold \
-    [--presolve] [--threads N] [--csv out.csv]
+    [--presolve] [--threads N] [--dual-edge-weight choose|devex|dse] [--csv out.csv]
 ```
 
 `simplex-warm` (dual) and `primal-warm` keep one `Highs` across the changes.
 The `-cold` arms solve each LP on a fresh one (IPX and HiPO without
 crossover, held to `--ipm-rel-tol` 1e-5). Presolve is off unless `--presolve`.
 The mipx library never links HiGHS.
+
+`--dual-edge-weight choose|devex|dse` (#662) sets HiGHS's
+`simplex_dual_edge_weight_strategy` for every arm (-1, 1 or 2): `choose`, the
+default, starts on steepest edge and may switch to Devex; `devex` and `dse`
+fix the rule. Pair it with mipx's `--pricing` to compare iteration counts
+under the same dual pricing rule.
 
 `--threads N` sets HiGHS's `threads` option for every arm; it speeds up HiPO
 and `pami-warm`, which is `simplex-warm` on HiGHS's parallel dual simplex

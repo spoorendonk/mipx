@@ -12,6 +12,7 @@
 // --dual-stats-csv FILE writes pivot counts for the dual arms separately.
 // --edit-csv FILE times dual-warm's edit calls per op (#442):
 //   after,arm,op,items,basic,seconds
+// --work-csv FILE writes the dual arms' solve seconds by phase (#662).
 // Exit 0 when every solve of every arm matches the recorded status and
 // objective (relative to max(1, |recorded|), within --rel-tol, 1e-6, or for
 // pdlp --pdlp-rel-tol, 1e-4), 1 when one does not, 2 on a usage or format
@@ -25,7 +26,9 @@
 #include "mipx/lp_problem.h"
 #include "mipx/pdlp.h"
 
+#include <algorithm>
 #include <array>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -65,7 +68,34 @@ struct Options {
     std::string dual_stats_csv;
     std::string refactor_csv;
     std::string edit_csv;
+    std::string work_csv;
+    PricingStrategy pricing = DualSimplexOptions{}.pricing;  // --pricing (#662)
 };
+
+// --work-csv: a dual arm's solve time by phase (#662), the seconds of
+// DualSimplexSolver::ActualWorkStats under actual_work_times, one column per
+// phase in its order, named as ActualWorkStats::name gives it, then the
+// iteration of the solve's first DSE-to-Devex fallback (-1 for none).
+void writeWorkHeader(std::ostream& out) {
+    using W = DualSimplexSolver::ActualWorkStats;
+    out << "seq,arm,iterations";
+    for (std::size_t p = 0; p < W::kNumPhases; ++p) {
+        std::string n = W::name(p);
+        std::ranges::replace(n, ' ', '_');
+        std::ranges::transform(n, n.begin(), [](unsigned char c) { return std::tolower(c); });
+        out << ',' << n << "_s";
+    }
+    out << ",dse_fallback_iteration\n";
+}
+
+void writeWorkRow(std::ostream& out, const std::string& seq, const std::string& arm, Int iterations,
+                  const DualSimplexSolver& dual) {
+    out << seq << ',' << arm << ',' << iterations;
+    for (const auto& e : dual.getActualWorkStats().phase) {
+        out << ',' << e.seconds;
+    }
+    out << ',' << dual.getDseFallbackStats().first_fallback_iteration << '\n';
+}
 
 // --refactor-csv: a dual arm's factorizations of one solve by trigger (#517),
 // DualSimplexSolver::RefactorStats in its field order. cold_start is 1 when a
@@ -92,6 +122,11 @@ DualSimplexOptions dualOptions(const Options& o) {
     d.enable_primal_devex = o.primal_devex;
     d.enable_primal_bound_perturbation = o.primal_bound_perturbation;
     d.keep_basis_on_row_removal = o.keep_basis_on_row_removal;
+    d.pricing = o.pricing;
+    // A report only: the counters leave the path unchanged, the clock reads
+    // add their own time to every solve.
+    d.actual_work_counter = !o.work_csv.empty();
+    d.actual_work_times = !o.work_csv.empty();
     return d;
 }
 
@@ -282,8 +317,8 @@ int run(const Options& opt) {
     // opened and again once all are, as a dangling symlink can start
     // resolving to a file just created.
     namespace fs = std::filesystem;
-    const std::array<const std::string*, 4> outputs = {&opt.csv, &opt.dual_stats_csv,
-                                                       &opt.refactor_csv, &opt.edit_csv};
+    const std::array<const std::string*, 5> outputs = {
+        &opt.csv, &opt.dual_stats_csv, &opt.refactor_csv, &opt.edit_csv, &opt.work_csv};
     const auto same_existing_file = [](const std::string& a, const std::string& b) {
         return !a.empty() && !b.empty() && fs::exists(a) && fs::exists(b) && fs::equivalent(a, b);
     };
@@ -297,8 +332,8 @@ int run(const Options& opt) {
             for (std::size_t j = i + 1; j < outputs.size(); ++j) {
                 if (same(*outputs[i], *outputs[j])) {
                     lpseq::fail(
-                        "--csv, --dual-stats-csv, --refactor-csv and --edit-csv must name "
-                        "different files");
+                        "--csv, --dual-stats-csv, --refactor-csv, --edit-csv and --work-csv "
+                        "must name different files");
                 }
             }
         }
@@ -319,10 +354,12 @@ int run(const Options& opt) {
     std::ofstream dual_stats;
     std::ofstream refactor_csv;
     std::ofstream edit_csv;
+    std::ofstream work_csv;
     std::ofstream csv_file;
     open(dual_stats, opt.dual_stats_csv);
     open(refactor_csv, opt.refactor_csv);
     open(edit_csv, opt.edit_csv);
+    open(work_csv, opt.work_csv);
     open(csv_file, opt.csv);
 
     std::ostream* out = csv_file.is_open() ? static_cast<std::ostream*>(&csv_file) : &std::cout;
@@ -333,6 +370,9 @@ int run(const Options& opt) {
     }
     if (refactor_csv.is_open()) {
         refactor_csv << kRefactorCsvHeader;
+    }
+    if (work_csv.is_open()) {
+        writeWorkHeader(work_csv);
     }
 
     EditLog log;
@@ -400,6 +440,11 @@ int run(const Options& opt) {
                     writeRefactorRow(refactor_csv, op.seq, arm.name, r.iterations, *dual);
                 }
             }
+            if (work_csv.is_open()) {
+                if (const auto* dual = dynamic_cast<const DualSimplexSolver*>(s)) {
+                    writeWorkRow(work_csv, op.seq, arm.name, r.iterations, *dual);
+                }
+            }
         }
         added_columns = 0;
         log.after = op.seq;
@@ -422,6 +467,12 @@ int run(const Options& opt) {
             lpseq::fail(opt.refactor_csv + ": write failed");
         }
     }
+    if (work_csv.is_open()) {
+        work_csv.close();
+        if (!work_csv) {
+            lpseq::fail(opt.work_csv + ": write failed");
+        }
+    }
     return all_match ? 0 : 1;
 }
 
@@ -432,7 +483,8 @@ void usage() {
            "[--primal-bound-perturbation] "
            "[--dual-keep-basis-on-row-removal] [--rel-tol T] [--pdlp-rel-tol T] [--csv FILE] "
            "[--dual-stats-csv FILE] "
-           "[--refactor-csv FILE] [--edit-csv FILE]\n";
+           "[--refactor-csv FILE] [--edit-csv FILE] [--work-csv FILE] "
+           "[--pricing auto|dse|devex]\n";
 }
 
 }  // namespace
@@ -488,6 +540,20 @@ int main(int argc, char** argv) {
             opt.refactor_csv = argv[++i];
         } else if (a == "--edit-csv" && i + 1 < argc) {
             opt.edit_csv = argv[++i];
+        } else if (a == "--work-csv" && i + 1 < argc) {
+            opt.work_csv = argv[++i];
+        } else if (a == "--pricing" && i + 1 < argc) {
+            const std::string v = argv[++i];
+            if (v == "auto") {
+                opt.pricing = PricingStrategy::Auto;
+            } else if (v == "dse") {
+                opt.pricing = PricingStrategy::SteepestEdge;
+            } else if (v == "devex") {
+                opt.pricing = PricingStrategy::Devex;
+            } else {
+                usage();
+                return 2;
+            }
         } else if (!a.empty() && a[0] != '-' && opt.dir.empty()) {
             opt.dir = a;
         } else {
