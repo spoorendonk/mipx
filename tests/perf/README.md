@@ -694,8 +694,12 @@ refactorization more than a nonbasic one.
 `--pricing auto|dse|devex` (#662) sets `DualSimplexOptions::pricing` for both
 dual arms: `auto` (the default) is dual steepest edge with its fallback to
 Devex, `dse` is steepest edge without the fallback, `devex` is Devex alone.
-It chooses the dual's leaving-row rule only; the primal phase of a warm solve
-keeps its own pricing (`--primal-devex`).
+It changes the dual's leaving-row rule only. The options whose unset value
+follows `pricing` (`bfrtEnabled()`, `adaptiveBfrtEnabled()` and
+`logicalJitterEnabled()` in `dual_simplex.h`) keep the values the default rule
+gives them, so `dse` and `devex` here are not `mipx-solve`'s settings of the
+same name. The primal phase of a warm solve keeps its own pricing
+(`--primal-devex`).
 
 `--work-csv FILE` (#662) writes one row per solve and dual arm with the
 solve's seconds by phase, from `DualSimplexSolver::ActualWorkStats` (see its
@@ -747,8 +751,11 @@ The mipx library never links HiGHS.
 `--dual-edge-weight choose|devex|dse` (#662) sets HiGHS's
 `simplex_dual_edge_weight_strategy` for every arm (-1, 1 or 2): `choose`, the
 default, starts on steepest edge and may switch to Devex; `devex` and `dse`
-fix the rule. Pair it with mipx's `--pricing` to compare iteration counts
-under the same dual pricing rule.
+fix the rule. Pair `dse` or `devex` with the same mipx `--pricing` to compare
+iteration counts under one dual pricing rule. The two defaults do not pair.
+mipx's `auto` leaves DSE by `DualSimplexOptions::dse_fallback_rule` (DSE's
+share of the work by default), and HiGHS's `choose` leaves it by its own
+switch.
 
 `--threads N` sets HiGHS's `threads` option for every arm; it speeds up HiPO
 and `pami-warm`, which is `simplex-warm` on HiGHS's parallel dual simplex
