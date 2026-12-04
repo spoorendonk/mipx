@@ -687,13 +687,31 @@ Index Presolver::removeFixedVariables(LpProblem& lp, std::vector<bool>& col_remo
         // Crossed bounds (lb > ub, by at most kTol) are fixed regardless:
         // left in the model they make it infeasible outright, which is worse
         // than any displacement fixing them introduces.
+        //
+        // On an equation the shift moves the row's other columns too, by
+        // |a_kj / a_kl| of x_j's displacement for a column l of coefficient
+        // a_kl: through 0.001 a shift of 5e-9 moves x_l by 5e-6 and can cross
+        // its bounds (#669, seed 166355, a width of 5e-15 that activity
+        // tightening's outward rounding left on x_j). So there the factor
+        // takes the row's smallest other coefficient in too (#599's change
+        // 3). An inequality's other columns keep their room to within the
+        // side's shift, which its tolerance covers, and are not held to it:
+        // #621's LP B fixes y of width 2e-9 next to a coefficient of 1e-6.
         if (width > 0.0) {
             Real amplification = 1.0;
             for (const auto [row, a] : work_->col(j)) {
-                if (row_removed[row]) {
+                if (row_removed[row] || a == 0.0) {
                     continue;
                 }
-                amplification = std::max(amplification, std::abs(a));
+                Real smallest_other = 1.0;
+                if (lp.row_lower[row] == lp.row_upper[row]) {
+                    for (const auto [l, a_l] : work_->row(row)) {
+                        if (l != j && !col_removed[l] && a_l != 0.0) {
+                            smallest_other = std::min(smallest_other, std::abs(a_l));
+                        }
+                    }
+                }
+                amplification = std::max(amplification, std::abs(a) / smallest_other);
             }
             if (width * amplification > kTol) {
                 continue;
