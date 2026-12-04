@@ -2382,6 +2382,36 @@ TEST_CASE("Presolve: dominated columns and a cost under the dual tolerance (#674
     CHECK(std::abs(objective + 1.0000010000109998) <= 1e-9);
 }
 
+TEST_CASE("Presolve: activity tightening rounds a bound through a small coefficient outward",
+          "[presolve]") {
+    // #669, #599's seed 28184. Row 1, 0.001 x3 + 1e4 x2 = 99999999.997, with
+    // x2 <= 1e4 from row 5 bounds x3 above by (99999999.997 - 1e8) / 0.001:
+    // in plain doubles the numerator's rounding (7e-9) came out times 1e3,
+    // x3 <= -3.000006 cut off the optimum's x3 = -3, and the objective came
+    // out 546.13076 for 546.0700000278.
+    const auto lp = buildScaledLp(
+        {-1000.0, -1.0, 0.1, 1.0, 2.0}, {-kInf, -kInf, -kInf, -kInf, -0.0001},
+        {kInf, kInf, kInf, -3.0, kInf}, {-2.999993, 99999999.997, 0.0, 990.0, -kInf, -kInf},
+        {kInf, 99999999.997, kInf, kInf, 872.0, 100000000.0},
+        {{0, 3, 1.0},
+         {0, 0, -0.1},
+         {1, 3, 0.001},
+         {1, 2, 10000.0},
+         {2, 0, -1000.0},
+         {2, 4, -1000000.0},
+         {3, 2, 0.1},
+         {3, 0, 0.3},
+         {4, 3, 10.0},
+         {4, 1, 2.0},
+         {5, 2, 10000.0},
+         {5, 4, -49.0},
+         {5, 0, -0.01}});
+    Presolver presolver;
+    const auto [objective, holds] = presolvedObjective(lp, presolver);
+    CHECK(holds);
+    CHECK_THAT(objective, WithinAbs(directOptimum(lp), 1e-9 * 546.0));
+}
+
 TEST_CASE("Presolve: doubleton equality skips fill-creating substitutions", "[presolve]") {
     auto lp = buildDoubletonNoFillProblem();
 
