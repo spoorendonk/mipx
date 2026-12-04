@@ -31,6 +31,12 @@
 // variables of Lme (hashing, then comparing lists); (6) put the variables
 // back on the degree lists. A supervariable's members are numbered together,
 // right after its principal.
+//
+// With constraint sets (CAMD's rule; Davis, SuiteSparse CAMD), only the
+// variables of the current set sit on the degree lists; once they are all
+// eliminated, the next set's live variables go on at their current degrees.
+// A variable is mass-eliminated with, or merged into, only one of its own
+// set. Degrees of the other variables are kept up to date as without sets.
 
 namespace mipx {
 
@@ -185,6 +191,39 @@ bool amdOrder(Index n, std::span<const Index> col_starts, std::span<const Index>
         mtail[into] = mtail[from];
     };
 
+    // --- Constraint sets: each set's nodes, and the set being ordered ---
+    const std::span<const Index> cset = opts.constraint;
+    const bool constrained = !cset.empty();
+    assert(!constrained || cset.size() >= nn);
+    std::vector<Index> set_start;  // set s: set_nodes[set_start[s] .. set_start[s + 1])
+    std::vector<Index> set_nodes;
+    Index current = 0;
+    if (constrained) {
+        Index sets = 0;
+        for (Index i = 0; i < n; ++i) {
+            assert(cset[i] >= 0);
+            sets = std::max(sets, cset[i] + 1);
+        }
+        set_start.assign(static_cast<std::size_t>(sets) + 1, 0);
+        for (Index i = 0; i < n; ++i) {
+            ++set_start[static_cast<std::size_t>(cset[i]) + 1];
+        }
+        for (Index s = 0; s < sets; ++s) {
+            set_start[s + 1] += set_start[s];
+        }
+        set_nodes.resize(nn);
+        std::vector<Index> next(set_start.begin(), set_start.end() - 1);
+        for (Index i = 0; i < n; ++i) {
+            set_nodes[next[cset[i]]++] = i;
+        }
+        current = cset[0];
+        for (Index i = 1; i < n; ++i) {
+            current = std::min(current, cset[i]);
+        }
+    }
+    // On the degree lists: every variable, or the current set's.
+    const auto listed = [&](Index i) { return !constrained || cset[i] == current; };
+
     // --- Initialization: empty nodes first, dense nodes last ---
     Index dense = n;
     if (opts.dense_alpha >= 0.0) {
@@ -210,7 +249,7 @@ bool amdOrder(Index n, std::span<const Index> col_starts, std::span<const Index>
             elen[i] = kEmpty;
             ++nel;
             pe[i] = kEmpty;
-        } else {
+        } else if (listed(i)) {
             dinsert(i, len[i]);
         }
     }
@@ -231,6 +270,19 @@ bool amdOrder(Index n, std::span<const Index> col_starts, std::span<const Index>
         Index deg = mindeg;
         while (deg < n && head[deg] == kEmpty) {
             ++deg;
+        }
+        while (deg >= n) {
+            // The current set is done: list the next one's live variables
+            // (principal, not eliminated) at their degrees.
+            assert(constrained && current + 2 < static_cast<Index>(set_start.size()));
+            ++current;
+            for (Index q = set_start[current]; q < set_start[current + 1]; ++q) {
+                const Index i = set_nodes[q];
+                if (nv[i] > 0 && elen[i] >= 0) {
+                    dinsert(i, degree[i]);
+                    deg = std::min(deg, degree[i]);
+                }
+            }
         }
         mindeg = deg;
         const Index me = head[deg];
@@ -261,7 +313,9 @@ bool amdOrder(Index n, std::span<const Index> col_starts, std::span<const Index>
                     degme += nvi;
                     nv[i] = -nvi;
                     iw[static_cast<std::size_t>(++pme2)] = i;
-                    dremove(i);
+                    if (listed(i)) {
+                        dremove(i);
+                    }
                 }
             }
         } else {
@@ -347,7 +401,9 @@ bool amdOrder(Index n, std::span<const Index> col_starts, std::span<const Index>
                     degme += nvi;
                     nv[i] = -nvi;
                     iw[static_cast<std::size_t>(pfree++)] = i;
-                    dremove(i);
+                    if (listed(i)) {
+                        dremove(i);
+                    }
                 }
                 if (e != me) {
                     pe[e] = flip(me);
@@ -421,7 +477,7 @@ bool amdOrder(Index n, std::span<const Index> col_starts, std::span<const Index>
                     hash += static_cast<std::uint64_t>(j);
                 }
             }
-            if (elen[i] == 1 && p3 == pn) {
+            if (elen[i] == 1 && p3 == pn && (!constrained || cset[i] == cset[me])) {
                 // Adjacent to me alone: eliminated together with it.
                 pe[i] = flip(me);
                 const Index nvi = -nv[i];
@@ -468,7 +524,8 @@ bool amdOrder(Index n, std::span<const Index> col_starts, std::span<const Index>
                 Index jlast = i;
                 Index j = hnext[i];
                 while (j != kEmpty) {
-                    bool ok = len[j] == ln && elen[j] == eln;
+                    bool ok =
+                        len[j] == ln && elen[j] == eln && (!constrained || cset[j] == cset[i]);
                     for (Pos p = pe[j] + 1; ok && p <= pe[j] + ln - 1; ++p) {
                         if (w[iw[static_cast<std::size_t>(p)]] != wflg) {
                             ok = false;
@@ -504,8 +561,10 @@ bool amdOrder(Index n, std::span<const Index> col_starts, std::span<const Index>
             }
             nv[i] = nvi;
             const Index d = std::min(degree[i] + degme - nvi, nleft - nvi);
-            dinsert(i, d);
-            mindeg = std::min(mindeg, d);
+            if (listed(i)) {
+                dinsert(i, d);
+                mindeg = std::min(mindeg, d);
+            }
             degree[i] = d;
             iw[static_cast<std::size_t>(p++)] = i;
         }

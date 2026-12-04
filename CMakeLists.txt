@@ -204,6 +204,12 @@ if(MIPX_BUILD_CLI)
     target_link_libraries(mipx-lu-bench PRIVATE mipx)
     mipx_set_compiler_flags(mipx-lu-bench)
 
+    # AMD against nested dissection: fill of the barrier's systems (#633).
+    add_executable(mipx-ordering-bench EXCLUDE_FROM_ALL tests/perf/ordering_bench.cpp)
+    target_link_libraries(mipx-ordering-bench PRIVATE mipx)
+    target_include_directories(mipx-ordering-bench PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    mipx_set_compiler_flags(mipx-ordering-bench)
+
     # Cost and bound edits on a kept barrier and PDLP solver, timed against
     # the solve (#442).
     add_executable(mipx-lp-edit-bench EXCLUDE_FROM_ALL tests/perf/lp_edit_bench.cpp)

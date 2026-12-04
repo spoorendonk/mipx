@@ -11,15 +11,21 @@ namespace mipx::detail {
 /// What one ordering run did, for tests and diagnostics.
 struct NdInfo {
     Index max_depth = 0;      // bisections above the deepest subgraph
-    Index depth_limited = 0;  // subgraphs AMD ordered at the depth limit
+    Index depth_limited = 0;  // subgraphs left whole at the depth limit
+    Index unsplit = 0;        // subgraphs left whole as no separator split them well
 };
 
-/// Nested dissection ordering: bisect by breadth-first level sets, order both
-/// halves recursively and number the separator last; subgraphs of at most 64
-/// nodes are ordered by AMD. A subgraph is split into its connected components
-/// before it is bisected, and one still larger than 64 nodes after
-/// ndMaxDepth(n) bisections is ordered by AMD, so the recursion is
-/// logarithmic in n whatever the graph (#629).
+/// Nested dissection ordering: bisect at a multilevel vertex separator
+/// (ndSeparator, #633), dissect both parts recursively and number the
+/// separator after them. A subgraph is split into its connected components
+/// before it is bisected. One of at most 64 nodes is left whole, and so is
+/// one still larger after ndMaxDepth(n) bisections, so the recursion is
+/// logarithmic in n whatever the graph (#629), and one whose best separator
+/// is larger than its smaller part or than a fifth of its nodes. Dense nodes
+/// (AMD's rule) are taken out first and numbered last. The parts, separators
+/// and dense nodes become the constraint blocks of one constrained AMD
+/// (AmdOptions::constraint) over the whole graph, which orders within each
+/// block. The order is deterministic.
 ///
 /// The pattern is a symmetric matrix's in compressed columns: either triangle
 /// or both, duplicates and the diagonal ignored; col_starts has n + 1 entries

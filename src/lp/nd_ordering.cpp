@@ -1,30 +1,48 @@
 #include "nd_ordering.h"
 
 #include "mipx/amd_ordering.h"
+#include "nd_separator.h"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cassert>
+#include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <utility>
 
 // Recursive bisection: split the graph at a small separator, order each half,
-// then number the separator last. The separator is the median level of a
-// breadth-first search, with no refinement; on low-diameter graphs it is
-// large, and AMD's fill was smaller on Netlib and far smaller on fast0507,
-// so the barrier's Auto ordering takes AMD (#632).
+// then number the separator last. The separator is multilevel (#633,
+// nd_separator.h); the breadth-first level sets it replaced were large on
+// low-diameter graphs, which is why the barrier's Auto ordering took AMD
+// (#632).
 
 namespace mipx::detail {
 
 namespace {
 
 constexpr std::size_t kLeafNodes = 64;
+constexpr double kDenseAlpha = 10.0;  // AmdOptions::dense_alpha's default
+
+// Tuned on the Netlib set of #632 (#633): a subgraph whose separator holds
+// more than this share of its nodes, or more nodes than its smaller part, is
+// left whole for minimum degree. Without these limits ND's NE fill summed to
+// 1.034 of AMD's; with them 1.000.
+constexpr double kMaxSeparatorShare = 0.2;
+// Separators tried on a subgraph of more than kTrialNodes nodes, keeping the
+// smallest relative to its smaller part: summed NE fill 1.000 -> 0.987 of
+// AMD's, augmented 1.132 -> 1.126 (geometric mean 1.043 -> 1.015), and the
+// 10x10x10 grid's factor below AMD's again, for about five times the
+// separator time.
+constexpr int kSeparatorTrials = 5;
+constexpr Index kTrialNodes = 100;
 
 // A subgraph in compressed columns, both triangles, in local node numbers.
 struct LocalGraph {
     Index n = 0;
-    std::vector<Index> starts;  // amdOrder() takes Index offsets
+    std::vector<Index> starts;  // ndSeparator() takes Index offsets
     std::vector<Index> neighbours;
 
     [[nodiscard]] std::span<const Index> adjacent(Index u) const {
@@ -58,36 +76,39 @@ void breadthFirst(const LocalGraph& g, Index start, std::vector<Index>& dist,
     }
 }
 
-// Bisects a connected subgraph at the median level of a breadth-first search
-// from a pseudo-peripheral node; the separator is that level.
-Bisection bisect(const LocalGraph& g, std::span<const Index> nodes) {
-    std::vector<Index> dist;
-    std::vector<Index> queue;
-    queue.reserve(nodes.size());
-    const auto search = [&](Index start) {
-        dist.assign(nodes.size(), -1);
-        queue.clear();
-        breadthFirst(g, start, dist, queue);
-        return queue.back();  // a farthest node
-    };
-    search(search(search(0)));
-    assert(queue.size() == nodes.size());
-
-    Bisection split;
-    const Index median = dist[queue.back()] / 2;
-    for (Index u = 0; u < g.n; ++u) {
-        auto& side = dist[u] < median    ? split.part0
-                     : dist[u] == median ? split.separator
-                                         : split.part1;
-        side.push_back(nodes[u]);
+// A separator's size over its smaller part's: lower is better, and an empty
+// part is worst.
+double separatorCost(const std::vector<NdSide>& where) {
+    std::array<std::size_t, 3> count{};
+    for (const NdSide side : where) {
+        ++count[static_cast<std::size_t>(side)];
     }
+    const std::size_t smaller = std::min(count[0], count[1]);
+    return smaller == 0 ? std::numeric_limits<double>::infinity()
+                        : static_cast<double>(count[2]) / static_cast<double>(smaller);
+}
 
-    // With a part empty (two levels at most), fall back to a simple split.
-    if (split.part0.empty() || split.part1.empty()) {
-        const auto half = nodes.begin() + static_cast<std::ptrdiff_t>(nodes.size() / 2);
-        split.part0.assign(nodes.begin(), half);
-        split.part1.assign(half, nodes.end());
-        split.separator.clear();
+// Bisects a connected subgraph at a multilevel vertex separator, the best of
+// several on a large subgraph. `seed` is distinct for every bisection.
+Bisection bisect(const LocalGraph& g, std::span<const Index> nodes, std::uint64_t seed) {
+    const int trials = g.n > kTrialNodes ? kSeparatorTrials : 1;
+    std::vector<NdSide> where;
+    double best = std::numeric_limits<double>::infinity();
+    for (int t = 0; t < trials; ++t) {
+        auto trial = ndSeparator(g.n, g.starts, g.neighbours,
+                                 seed * kSeparatorTrials + static_cast<std::uint64_t>(t));
+        const double cost = separatorCost(trial);
+        if (where.empty() || cost < best) {
+            best = cost;
+            where = std::move(trial);
+        }
+    }
+    Bisection split;
+    for (Index u = 0; u < g.n; ++u) {
+        auto& part = where[u] == NdSide::Part0   ? split.part0
+                     : where[u] == NdSide::Part1 ? split.part1
+                                                 : split.separator;
+        part.push_back(nodes[u]);
     }
     return split;
 }
@@ -98,14 +119,17 @@ public:
         : adj_(std::move(adj)),
           deadline_(deadline),
           max_depth_(ndMaxDepth(static_cast<Index>(adj_.size()))),
-          local_(adj_.size(), -1) {
-        perm_.reserve(adj_.size());
-    }
+          local_(adj_.size(), -1),
+          block_(adj_.size(), 0) {}
 
-    // Orders the whole graph; false when the deadline passed.
-    bool run() {
+    // Assigns every node its constraint block, the `last` nodes (left out of
+    // adj) in the final one; false when the deadline passed.
+    bool run(std::span<const Index> last) {
         // Each component's nodes in breadth-first order.
         std::vector<bool> visited(adj_.size(), false);
+        for (const Index i : last) {
+            visited[i] = true;
+        }
         for (Index i = 0; i < static_cast<Index>(adj_.size()); ++i) {
             if (visited[i]) {
                 continue;
@@ -124,10 +148,14 @@ public:
                 return false;
             }
         }
+        block(last);
         return true;
     }
 
-    [[nodiscard]] std::vector<Index>& perm() { return perm_; }
+    // Each node's block: AMD eliminates block 0 first, then block 1, and so
+    // on. Blocks come in postorder: both parts of a bisection before its
+    // separator.
+    [[nodiscard]] std::vector<Index>& blocks() { return block_; }
     [[nodiscard]] const NdInfo& info() const { return info_; }
 
 private:
@@ -139,7 +167,8 @@ private:
         }
         info_.max_depth = std::max(info_.max_depth, depth);
         if (nodes.size() <= kLeafNodes) {
-            return orderByAmd(nodes, localGraph(nodes));
+            block(nodes);
+            return true;
         }
         // The subgraph and `nodes` are released before recursing, so the
         // frames do not hold one copy of the graph per level.
@@ -152,9 +181,21 @@ private:
                 comps.clear();
                 if (depth >= max_depth_) {
                     ++info_.depth_limited;
-                    return orderByAmd(nodes, g);
+                    block(nodes);
+                    return true;
                 }
-                split = bisect(g, nodes);
+                split = bisect(g, nodes, ++bisections_);
+                // No separator splits it well (a clique, say): minimum degree
+                // orders it as well as anything.
+                const std::size_t sep = split.separator.size();
+                if (std::min(split.part0.size(), split.part1.size()) <
+                        std::max<std::size_t>(sep, 1) ||
+                    static_cast<double>(sep) >
+                        kMaxSeparatorShare * static_cast<double>(nodes.size())) {
+                    ++info_.unsplit;
+                    block(nodes);
+                    return true;
+                }
             }
         }
         std::vector<Index>().swap(nodes);
@@ -171,8 +212,16 @@ private:
             return false;
         }
         // Separator is numbered last.
-        perm_.insert(perm_.end(), split.separator.begin(), split.separator.end());
+        block(split.separator);
         return true;
+    }
+
+    // Makes `nodes` the next constraint block.
+    void block(std::span<const Index> nodes) {
+        for (const Index v : nodes) {
+            block_[v] = blocks_;
+        }
+        ++blocks_;
     }
 
     LocalGraph localGraph(std::span<const Index> nodes) {
@@ -224,23 +273,13 @@ private:
         return comps;
     }
 
-    bool orderByAmd(std::span<const Index> nodes, const LocalGraph& g) {
-        std::vector<Index> order;
-        std::vector<Index> inverse;
-        if (!amdOrder(g.n, g.starts, g.neighbours, order, inverse, {}, nullptr, deadline_)) {
-            return false;
-        }
-        for (const Index u : order) {
-            perm_.push_back(nodes[u]);
-        }
-        return true;
-    }
-
     std::vector<std::vector<Index>> adj_;
     Deadline deadline_;
     Index max_depth_;
     std::vector<Index> local_;  // a node's number in localGraph(), else -1
-    std::vector<Index> perm_;
+    std::vector<Index> block_;
+    Index blocks_ = 0;
+    std::uint64_t bisections_ = 0;  // seeds each bisection's random choices
     NdInfo info_;
 };
 
@@ -269,20 +308,43 @@ bool ndOrder(Index n, std::span<const Index> col_starts, std::span<const Index> 
         a.erase(std::unique(a.begin(), a.end()), a.end());
     }
 
+    // Dense nodes leave the graph and are numbered last, by AMD's rule.
+    const auto dense_degree =
+        static_cast<std::size_t>(std::max(16.0, kDenseAlpha * std::sqrt(static_cast<double>(n))));
+    std::vector<Index> dense;
+    std::vector<char> is_dense(static_cast<std::size_t>(n), 0);
+    for (Index i = 0; i < n; ++i) {
+        if (adj[i].size() > dense_degree) {
+            dense.push_back(i);
+            is_dense[i] = 1;
+        }
+    }
+    if (!dense.empty()) {
+        for (auto& a : adj) {
+            std::erase_if(a, [&](Index v) { return is_dense[v] != 0; });
+        }
+        for (const Index i : dense) {
+            std::vector<Index>().swap(adj[i]);
+        }
+    }
+
     Dissection dissection(std::move(adj), deadline);
-    const bool done = dissection.run();
+    const bool done = dissection.run(dense);
     if (info != nullptr) {
         *info = dissection.info();
     }
-    perm = std::move(dissection.perm());
-    iperm.assign(static_cast<std::size_t>(n), 0);
     if (!done) {
+        perm.clear();
+        iperm.clear();
         return false;
     }
-    for (Index k = 0; k < n; ++k) {
-        iperm[perm[k]] = k;
-    }
-    return true;
+    // One constrained minimum degree over the whole graph orders within the
+    // blocks (as NESDIS + CAMD do in SuiteSparse), so a leaf's order sees the
+    // separators around it, which ordering each leaf on its own did not:
+    // Netlib augmented fill 1.217 -> 1.132 of AMD's.
+    AmdOptions opts;
+    opts.constraint = std::move(dissection.blocks());
+    return amdOrder(n, col_starts, row_indices, perm, iperm, opts, nullptr, deadline);
 }
 
 }  // namespace mipx::detail

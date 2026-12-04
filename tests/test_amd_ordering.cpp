@@ -311,6 +311,47 @@ TEST_CASE("AMD numbers indistinguishable nodes together", "[amd]") {
     }
 }
 
+TEST_CASE("Constrained AMD numbers every set before the next (#633)", "[amd]") {
+    const Graph g = grid(20);
+    for (unsigned seed = 1; seed <= 10; ++seed) {
+        std::mt19937 rng(seed);
+        std::uniform_int_distribution<Index> set(0, 3);
+        std::vector<Index> constraint(static_cast<std::size_t>(g.n));
+        for (Index& c : constraint) {
+            c = set(rng);
+        }
+        AmdOptions opts;
+        opts.constraint = constraint;
+        const auto perm = order(g, opts);
+        bool ordered = true;
+        for (Index k = 1; k < g.n; ++k) {
+            ordered = ordered && constraint[perm[k - 1]] <= constraint[perm[k]];
+        }
+        CHECK(ordered);
+    }
+}
+
+TEST_CASE("AMD with one constraint set orders as without (#633)", "[amd]") {
+    for (unsigned seed = 1; seed <= 10; ++seed) {
+        std::mt19937 rng(seed);
+        const Index n = std::uniform_int_distribution<Index>(1, 300)(rng);
+        std::bernoulli_distribution keep(0.03);
+        std::vector<std::pair<Index, Index>> e;
+        for (Index i = 0; i < n; ++i) {
+            for (Index j = 0; j < i; ++j) {
+                if (keep(rng)) {
+                    e.emplace_back(i, j);
+                }
+            }
+        }
+        const Graph g = fromEdges(n, e);
+        const std::vector<Index> one(static_cast<std::size_t>(n), 0);
+        AmdOptions opts;
+        opts.constraint = one;
+        CHECK(order(g, opts) == order(g));
+    }
+}
+
 TEST_CASE("AMD handles empty and isolated nodes", "[amd]") {
     CHECK(order(fromEdges(1, {})).size() == 1);
     const Graph g = fromEdges(10, {{2, 3}, {3, 7}});

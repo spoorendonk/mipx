@@ -17,6 +17,7 @@ add_library(mipx STATIC
     lp/barrier_presolve.cpp
     lp/amd_ordering.cpp
     lp/nd_ordering.cpp
+    lp/nd_separator.cpp
     lp/sparse_cholesky.cpp
     lp/pdlp.cpp
     io/mps_reader.cpp

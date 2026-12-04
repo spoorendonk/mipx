@@ -1,7 +1,10 @@
 #include "lp/nd_ordering.h"
+#include "lp/nd_separator.h"
+#include "mipx/amd_ordering.h"
 #include "mipx/sparse_cholesky.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <catch2/catch_test_macros.hpp>
 #include <random>
@@ -12,6 +15,8 @@ using namespace mipx;
 using mipx::detail::NdInfo;
 using mipx::detail::ndMaxDepth;
 using mipx::detail::ndOrder;
+using mipx::detail::ndSeparator;
+using mipx::detail::NdSide;
 
 namespace {
 
@@ -76,7 +81,93 @@ Graph pathsOnHub(Index count, Index length) {
     return fromEdges(1 + count * length, edges);
 }
 
+// The edges of a k1 x k2 x k3 grid graph.
+std::vector<std::pair<Index, Index>> gridEdges(Index k1, Index k2, Index k3) {
+    std::vector<std::pair<Index, Index>> edges;
+    const auto id = [&](Index a, Index b, Index c) { return (a * k2 + b) * k3 + c; };
+    for (Index a = 0; a < k1; ++a) {
+        for (Index b = 0; b < k2; ++b) {
+            for (Index c = 0; c < k3; ++c) {
+                if (a + 1 < k1) {
+                    edges.emplace_back(id(a, b, c), id(a + 1, b, c));
+                }
+                if (b + 1 < k2) {
+                    edges.emplace_back(id(a, b, c), id(a, b + 1, c));
+                }
+                if (c + 1 < k3) {
+                    edges.emplace_back(id(a, b, c), id(a, b, c + 1));
+                }
+            }
+        }
+    }
+    return edges;
+}
+
+// Both directions of every edge, in compressed form, as ndSeparator takes them.
+struct Adjacency {
+    std::vector<Index> starts;
+    std::vector<Index> neighbours;
+};
+
+Adjacency adjacency(Index n, const std::vector<std::pair<Index, Index>>& edges) {
+    std::vector<std::vector<Index>> adj(static_cast<std::size_t>(n));
+    for (const auto& [a, b] : edges) {
+        adj[a].push_back(b);
+        adj[b].push_back(a);
+    }
+    Adjacency g;
+    g.starts.push_back(0);
+    for (const auto& a : adj) {
+        g.neighbours.insert(g.neighbours.end(), a.begin(), a.end());
+        g.starts.push_back(static_cast<Index>(g.neighbours.size()));
+    }
+    return g;
+}
+
+std::size_t amdFill(const Graph& g) {
+    std::vector<Index> perm;
+    std::vector<Index> iperm;
+    REQUIRE(amdOrder(g.n, g.col_starts, g.rows, perm, iperm));
+    return nnzL(g, perm);
+}
+
 }  // namespace
+
+TEST_CASE("ndSeparator separates a grid into balanced parts (#633)", "[nd]") {
+    constexpr Index k = 40;
+    const auto edges = gridEdges(k, k, 1);
+    const Index n = k * k;
+    const Adjacency g = adjacency(n, edges);
+    for (const std::uint64_t seed : {1U, 2U, 3U}) {
+        INFO("seed " << seed);
+        const auto where = ndSeparator(n, g.starts, g.neighbours, seed);
+        REQUIRE(where.size() == static_cast<std::size_t>(n));
+        bool separated = true;
+        for (const auto& [a, b] : edges) {
+            const bool across = (where[a] == NdSide::Part0 && where[b] == NdSide::Part1) ||
+                                (where[a] == NdSide::Part1 && where[b] == NdSide::Part0);
+            separated = separated && !across;
+        }
+        CHECK(separated);
+        std::array<Index, 3> count{};
+        for (const NdSide side : where) {
+            ++count[static_cast<std::size_t>(side)];
+        }
+        CHECK(count[0] * 10 <= n * 6);
+        CHECK(count[1] * 10 <= n * 6);
+        // A straight cut has k nodes; allow some ragging.
+        CHECK(count[2] <= 3 * k / 2);
+        CHECK(ndSeparator(n, g.starts, g.neighbours, seed) == where);
+    }
+}
+
+TEST_CASE("ND fills a 3D grid less than AMD (#633)", "[nd]") {
+    constexpr Index k = 15;
+    const Graph g = fromEdges(k * k * k, gridEdges(k, k, k));
+    NdInfo info;
+    const auto perm = order(g, info);
+    CHECK(nnzL(g, perm) < amdFill(g));
+}
 
 TEST_CASE("ND returns a valid permutation on random patterns", "[nd]") {
     for (unsigned seed = 1; seed <= 30; ++seed) {
@@ -113,10 +204,13 @@ TEST_CASE("ND splits a subgraph of many components before it bisects it (#629)",
     }
 }
 
-TEST_CASE("ND bounds its depth on a connected graph that splits unevenly (#629)", "[nd]") {
+TEST_CASE("ND stays shallow on a connected graph that splits unevenly (#629)", "[nd]") {
     // Pairs (s_i, v_i), s_i adjacent to its v_i and to every later pair: a
     // search from v_i has levels {v_i}, {s_i and earlier}, all the rest, and
-    // the rest is connected, so each bisection peels a few nodes off.
+    // the rest is connected, so a breadth-first bisection peeled a few nodes
+    // off per level, down to the depth bound. Separators that small against
+    // their smaller part are declined now (#633), and minimum degree orders
+    // the graph whole.
     constexpr Index kPairs = 400;
     const auto s = [](Index i) { return 2 * (kPairs - 1 - i); };
     std::vector<std::pair<Index, Index>> edges;
@@ -130,8 +224,8 @@ TEST_CASE("ND bounds its depth on a connected graph that splits unevenly (#629)"
     const Graph g = fromEdges(2 * kPairs, edges);
     NdInfo info;
     const auto perm = order(g, info);
-    CHECK(info.max_depth == ndMaxDepth(g.n));
-    CHECK(info.depth_limited == 1);
+    CHECK(info.max_depth <= 2);
+    CHECK(info.depth_limited == 0);
     // The graph is chordal, so a perfect order has no fill; this one has little.
     CHECK(nnzL(g, perm) <= g.rows.size() + g.rows.size() / 50);
 }
