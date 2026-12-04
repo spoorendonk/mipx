@@ -1150,9 +1150,9 @@ private:
     // #655). `contract_d`, for a ray that meets the contract: a column
     // without the bound its d_j interval needs counts as zero, near the
     // contract's reading (round-off no ray computed in floating point avoids
-    // on a free basic column), and the gap need only exceed the sums'
-    // round-off. Then it is no proof, only a screen of the contract's gap
-    // margin.
+    // on a free basic column). Then it is no proof, only a screen of the
+    // contract's gap margin. Either way the gap need only exceed the sums'
+    // round-off (#670).
     bool dualRayProves(const Deadline& deadline, bool contract_d = false) const;
     bool optimumHoldsUnscaled() const;
     // `tight`: absolute, as pointViolation() reads a point (#304).

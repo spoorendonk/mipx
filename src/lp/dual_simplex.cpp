@@ -1776,8 +1776,12 @@ bool DualSimplexSolver::dualRayMeetsContract() const {
 //   other columns' extreme activity over their boxes) / a, loosened by its
 //   error. Without either the ray proves nothing.
 // - beta, the row-side bound of y^T A x, is raised by its error.
-// alpha - beta must then exceed kResolvableRelTol of the largest term and the
-// long double sums' own error. A deadline that passes leaves no proof.
+// alpha - beta must then exceed the long double sums' own error, and nothing
+// more: the margin is round-off, not a share of the largest term. A ray that
+// multiplies a row by 2e4 to prove a gap of 1e-5 has terms of 2e7, so 1e-12 of
+// them refused a proof a hundred times its error, and the clean-up put back a
+// point that misses a row by 1e-5 (#670). A deadline that passes leaves no
+// proof.
 bool DualSimplexSolver::dualRayProves(const Deadline& deadline, bool contract_d) const {
     using Wide = long double;
     if (scaling_dropped_ || deadline.passed() ||
@@ -1811,7 +1815,7 @@ bool DualSimplexSolver::dualRayProves(const Deadline& deadline, bool contract_d)
     std::vector<Index> d_count(n, 0);
     Wide beta = 0.0L;
     Wide beta_abs = 0.0L;
-    Wide mag = 0.0L;  // the largest term of alpha or beta
+    Wide mag = 0.0L;  // the largest term of alpha or beta: none, no proof (#545)
     Index count = 0;  // their number
     for (Index i = 0; i < num_rows_; ++i) {
         if (i % 64 == 0 && deadline.passed()) {
@@ -1962,10 +1966,7 @@ bool DualSimplexSolver::dualRayProves(const Deadline& deadline, bool contract_d)
     }
     const Wide beta_up = beta + (kData + static_cast<Wide>(count + 1) * kSum) * beta_abs;
     const Wide sums = static_cast<Wide>(count + 2) * kSum * (alpha_abs + beta_abs);
-    if (contract_d) {
-        return mag > 0.0L && alpha - beta_up > sums;
-    }
-    return mag > 0.0L && alpha - beta_up > std::max(Wide{kResolvableRelTol} * mag, sums);
+    return mag > 0.0L && alpha - beta_up > sums;
 }
 
 // The optimum read back in the model's units: rows within a relative

@@ -1877,6 +1877,28 @@ TEST_CASE("Regression #602: a proved infeasibility is not traded for a point tha
                                               {4, 0, -10000.0},
                                               {4, 3, 0.3}}));
     }
+    // #621's infeas 21532, exactly infeasible. The ray r1 + 2e4 r3 proves a
+    // gap of 9.85e-6 with terms of 2e7, a hundred times its round-off, but
+    // 1e-12 of those terms refused it, and the clean-up put back a point that
+    // misses r1 by 1e-5.
+    SECTION("#670: a proof whose gap is 5e-13 of its terms") {
+        requireInfeasible(literalLp(
+            Sense::Minimize, 0.0, {-10000.0, -1.0, 0.5, 0.0, 1.0},
+            {990.0, 100.0, 0.0, 0.4999999975, 0.5}, {kInf, 110.0, 5e-9, 0.5000000025, 0.5000000099},
+            {-kInf, -94999.99999, 49.4, -1000.25, -kInf}, {-1.0, kInf, 49.4, kInf, -150.0},
+            {{0, 2, -0.001},
+             {0, 4, -2.0},
+             {1, 1, -1000.0},
+             {1, 3, 10000.0},
+             {2, 0, -0.0001},
+             {2, 3, 100.0},
+             {2, 4, -1.0},
+             {3, 1, -10.0},
+             {3, 2, 0.001},
+             {3, 3, -0.5},
+             {4, 1, -2.0},
+             {4, 3, 100.0}}));
+    }
 }
 
 TEST_CASE("Regression #655: a ray that meets the contract but proves nothing is cleaned up",
