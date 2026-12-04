@@ -3180,8 +3180,13 @@ namespace {
 
 // n x (n + extra): a basis (columns 0..n-1) with a dominant diagonal and
 // `offdiag` random off-diagonals per column, which fill most of the active
-// submatrix, and `extra` sparse entering columns.
-SparseMatrix heavyFillBasis(Index n, Index extra, int offdiag, unsigned seed) {
+// submatrix, and `extra` sparse entering columns. The draws come from the
+// standard library's distributions, which libstdc++ and libc++ implement
+// differently, so the pattern differs by platform (#663). `cyclic` adds row
+// (j + 1) mod n to each basis column j, a cycle through every row and column
+// that makes the basis irreducible whatever was drawn: detectBTF finds a
+// single block and no singleton is left for the pre-pass.
+SparseMatrix heavyFillBasis(Index n, Index extra, int offdiag, unsigned seed, bool cyclic = false) {
     std::mt19937 rng(seed);
     std::uniform_int_distribution<Index> row_dist(0, n - 1);
     std::uniform_real_distribution<Real> val_dist(-1.0, 1.0);
@@ -3189,11 +3194,17 @@ SparseMatrix heavyFillBasis(Index n, Index extra, int offdiag, unsigned seed) {
     for (Index j = 0; j < n + extra; ++j) {
         const Index diag = j < n ? j : row_dist(rng);
         trips.push_back({diag, j, 4.0 + val_dist(rng)});
+        const Index next = (j + 1) % n;
+        bool has_next = !cyclic || j >= n || next == diag;
         for (int e = 0; e < (j < n ? offdiag : 3); ++e) {
             const Index r = row_dist(rng);
             if (r != diag) {
                 trips.push_back({r, j, 0.5 * val_dist(rng)});
+                has_next = has_next || r == next;
             }
+        }
+        if (!has_next) {
+            trips.push_back({next, j, 0.5});
         }
     }
     return SparseMatrix(n, n + extra, trips);
@@ -3523,15 +3534,19 @@ TEST_CASE("SparseLU: fast setup's kernel-local kernel gives the same factors", "
     // same, bit for bit: both sides of the fast pivot search's dimension
     // (500; below it, n = 90, under detectBTF's minimum, so no BTF
     // permutation) and of detectBTF's cap, kernels with fill, the dense
-    // tail, batched bucket moves, FT updates after it.
+    // tail, batched bucket moves, FT updates after it. At n = 300 detectBTF
+    // runs on heavy fill, so that one is cyclic and has no BTF permutation on
+    // any standard library (#663); it peels nothing. At 700 and 1500
+    // detectBTF's cap rules BTF out, and any singleton rows drawn there give
+    // a real renumbering.
     const Index n = GENERATE(Index{90}, Index{300}, Index{700}, Index{1500});
     const int kind = GENERATE(0, 1);  // 0: heavy fill, 1: slack-heavy with a kernel
     const Real dense_switch = GENERATE(0.0, 0.3);
     const bool batched = GENERATE(false, true);
     const bool ft = GENERATE(false, true);
     CAPTURE(n, kind, dense_switch, batched, ft);
-    const SparseMatrix A =
-        kind == 0 ? heavyFillBasis(n, 0, 6, 5790U) : slackHeavyMatrix(n, n / 6, 4, 5791U);
+    const SparseMatrix A = kind == 0 ? heavyFillBasis(n, 0, 6, 5790U, /*cyclic=*/n == 300)
+                                     : slackHeavyMatrix(n, n / 6, 4, 5791U);
     std::vector<Index> basis(static_cast<std::size_t>(n));
     if (kind == 0) {
         std::iota(basis.begin(), basis.end(), 0);
