@@ -11,6 +11,7 @@
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <cmath>
 #include <filesystem>
+#include <iomanip>
 #include <limits>
 #include <random>
 #include <string>
@@ -4826,6 +4827,85 @@ TEST_CASE("Presolve: dual implied equations keep the status and optimum of rando
     CHECK(optimal > 100);
     CHECK(unbounded > 50);
     CHECK(infeasible > 10);
+}
+
+TEST_CASE("Presolve: a substituted cost the equation's dual cancels keeps no residue",
+          "[presolve]") {
+    // Substituting x_j out of b x_j + a x_k + ... = t leaves x_k the cost
+    // c - d a / b. Each LP below has an equation whose dual cancels a free
+    // column's cost exactly; doubleton aggregation took it as
+    // c + d (-a / b), and the cost kept the rounding of a / b, about 1e-16:
+    // the reduced LP was, exactly, unbounded where the original has an
+    // optimum (#598). That residue was seen with FP contraction on (the
+    // default; clang fuses the update into an fma). Without it the old
+    // update may round to 0 here, and the old code then passes this test.
+    struct Case {
+        const char* name;
+        LpProblem lp;
+        bool rule;
+        Real optimum;
+    };
+    const std::vector<Case> cases = {
+        // #598's seed 105739 with its row 2 given as the equation.
+        {"105739's equation",
+         rowsModel({1.0, 0.0, 3.0}, {-kInf, -kInf, -kInf}, {kInf, 97.0, kInf},
+                   {{13.9, kInf, {{2, -7.0}, {0, -2.0}, {1, -1.0}}},
+                    {2.995, kInf, {{1, -1.0}, {0, -0.001}}},
+                    {4.0, 4.0, {{0, -1.0}, {2, -3.0}}}}),
+         false, -4.0},
+        // #598's seed 179348 with its row 0 given as the equation.
+        {"179348's equation",
+         rowsModel({-2.0, 0.001, -1.0, 0.0}, {-kInf, -kInf, -kInf, -kInf},
+                   {1000.0, kInf, 10000.0, kInf},
+                   {{-999999.9, -999999.9, {{2, -100.0}, {1, 0.1}}},
+                    {-kInf, 493000.0, {{2, 49.0}, {3, 0.3}}},
+                    {-1100.0, kInf, {{0, -1.0}, {3, -0.01}}}}),
+         false, -11999.999},
+        // #598's seed 31421, whose row 0 the dual implied equations rule
+        // makes the equation.
+        {"31421 under the rule",
+         rowsModel({0.0, 0.01, -10.0}, {-100.0, -kInf, -kInf}, {kInf, 100.0, kInf},
+                   {{-999.9, kInf, {{0, -0.1}, {2, -1.0}, {1, 0.001}}},
+                    {1.000001, kInf, {{2, 0.001}, {1, -10.0}}}}),
+         true, -10099.0},
+    };
+    for (const Case& c : cases) {
+        INFO(c.name);
+        Real direct = 0.0;
+        REQUIRE(solveDirect(c.lp, &direct) == Status::Optimal);
+        CHECK_THAT(direct, WithinRel(c.optimum, 1e-9));
+        PresolveOptions options;
+        options.enable_dual_implied_equations = c.rule;
+        Presolver presolver;
+        presolver.setOptions(options);
+        const LpProblem reduced = presolver.presolve(c.lp);
+        REQUIRE_FALSE(presolver.isInfeasible());
+        // The simplex takes a 1e-16 cost for 0 and solves the reduced LP
+        // right; an exact solve, as #598's sweep makes, does not. A tiny
+        // cost left here is the data's own (in 179348's, 0.001 times 100
+        // is not 0.1 in binary), and in these LPs no row bounds a column
+        // on the side its bounds leave open, so such a cost must point at
+        // a finite bound. It does not hold of every LP.
+        for (Index j = 0; j < reduced.num_cols; ++j) {
+            const Real cost = reduced.obj[j];
+            INFO("reduced column " << j << " cost " << std::setprecision(17) << cost << " in ["
+                                   << reduced.col_lower[j] << ", " << reduced.col_upper[j] << "]");
+            if (cost != 0.0 && std::abs(cost) < 1e-9) {
+                CHECK(std::isfinite(cost > 0.0 ? reduced.col_lower[j] : reduced.col_upper[j]));
+            }
+        }
+        std::vector<Real> x;
+        if (reduced.num_cols > 0) {
+            DualSimplexSolver solver;
+            solver.setVerbose(false);
+            solver.load(reduced);
+            REQUIRE(solver.solve().status == Status::Optimal);
+            x = solver.getPrimalValues();
+        }
+        const auto full = presolver.postsolve(x);
+        CHECK(pointViolation(c.lp, full) <= 1e-6);
+        CHECK_THAT(objectiveAt(c.lp, full), WithinRel(c.optimum, 1e-9));
+    }
 }
 
 namespace {

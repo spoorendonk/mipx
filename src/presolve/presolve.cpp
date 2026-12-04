@@ -68,6 +68,28 @@ namespace {
 // term, and taking it back out leaves 0 where the rest of the row was (#300).
 constexpr Real kHugeBound = 1e20;
 
+// The cost c of a column x_k once x_j, of cost d, is substituted out of an
+// equation b x_j + a x_k + ... = t: c - d a / b, taken as (c b - d a) / b
+// with the numerator by Kahan's 2x2 determinant, to within 1.5 ulp: the
+// cost is within about 3 units of roundoff of the data's, relatively (short
+// of underflow), and exactly 0 when that is. Rounded in steps
+// (c - d (a / b), c - (d a) / b), a cost the equation's row dual cancels
+// exactly kept a rounding residue, 1e-16 times the cost, on a free column:
+// the reduced LP was unbounded where the original had an optimum (#598).
+// When c b or d a overflows, the cost is c - d (a / b), which d a's
+// overflow does not reach; d = 0 leaves c as it is, not rounded through
+// c b / b.
+inline Real substitutedCost(Real c, Real d, Real a, Real b) {
+    if (d == 0.0) {
+        return c;
+    }
+    const Real w = d * a;
+    const Real e = std::fma(-d, a, w);  // w - d a, exactly
+    const Real f = std::fma(c, b, -w);  // c b - w, rounded once
+    const Real cost = (f + e) / b;
+    return std::isfinite(cost) ? cost : c - d * (a / b);
+}
+
 inline void markRowsTouchingCol(const PresolveMatrix& m, Index col,
                                 const std::vector<bool>& row_removed,
                                 std::vector<uint8_t>& dirty_rows) {
@@ -1143,7 +1165,7 @@ Index Presolver::substituteFreeColSingletons(LpProblem& lp, std::vector<bool>& c
         if (cj != 0.0) {
             lp.obj_offset += cj * t / a;
             for (std::size_t k = 0; k < row_cols.size(); ++k) {
-                lp.obj[row_cols[k]] -= cj * row_coeffs[k] / a;
+                lp.obj[row_cols[k]] = substitutedCost(lp.obj[row_cols[k]], cj, row_coeffs[k], a);
             }
             lp.obj[j] = 0.0;
         }
@@ -1469,7 +1491,8 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
         }
 
         lp.obj_offset += lp.obj[best_elim] * alpha;
-        lp.obj[best_keep] += lp.obj[best_elim] * beta;
+        lp.obj[best_keep] =
+            substitutedCost(lp.obj[best_keep], lp.obj[best_elim], best_a_keep, best_a_elim);
         lp.obj[best_elim] = 0.0;
         next_dirty_cols[best_keep] = 1;
 
@@ -1847,7 +1870,7 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
         if (cj != 0.0) {
             lp.obj_offset += cj * t / a;
             for (std::size_t n = 0; n < row_cols.size(); ++n) {
-                lp.obj[row_cols[n]] -= cj * row_coeffs[n] / a;
+                lp.obj[row_cols[n]] = substitutedCost(lp.obj[row_cols[n]], cj, row_coeffs[n], a);
             }
             lp.obj[j] = 0.0;
         }
