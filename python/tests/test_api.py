@@ -60,6 +60,51 @@ def test_solve_mps_alias_reads_lp_format_too() -> None:
     assert result.objective == pytest.approx(3.0)
 
 
+def presolved_mip_solve(name: str) -> mipx.MipResult:
+    solver = mipx.MipSolver()
+    solver.set_verbose(False)
+    solver.set_presolve(True)
+    solver.load(mipx.read_lp(str(data_path(name))))
+    return solver.solve()
+
+
+def test_lp_whose_postsolved_point_misses_a_1e9_row_is_solved_again() -> None:
+    # Issue #673: presolve's point misses r0 (activity 1e9) by about 0.03;
+    # the binding must not return it, through MipSolver or solve_file.
+    name = "presolve_misses_row_1e9_lp.lp"
+    model = mipx.read_lp(str(data_path(name)))
+    for result in (
+        presolved_mip_solve(name),
+        mipx.solve_file(str(data_path(name)), verbose=False),
+    ):
+        assert result.status == mipx.Status.Optimal
+        assert result.objective == pytest.approx(999999999 / 999999, rel=1e-12)
+        x = dict(zip(model.col_names, result.solution, strict=True))
+        assert abs(x["x2"] - x["x1"] - 1e9) <= 1e-6
+        assert abs(x["x2"] - 1e6 * x["x1"] - 1) <= 1e-6
+
+    # BasisStore presolves too, and checks by the CLI's rule.
+    stored = mipx.BasisStore().solve(model)
+    assert stored.result.status == mipx.Status.Optimal
+    assert stored.resolved_without_presolve
+    assert stored.violation <= 1e-6
+
+
+def test_infeasible_seed_lp_stays_infeasible_with_presolve() -> None:
+    # Issue #673: seed 118972 of #603's generator. Presolve calls it infeasible
+    # today; this guards the pending #668, whose doubleton pivot lets presolve
+    # call it feasible with a point that misses the model.
+    name = "presolve_infeasible_seed_lp.lp"
+    for result in (
+        presolved_mip_solve(name),
+        mipx.solve_file(str(data_path(name)), verbose=False),
+    ):
+        assert result.status == mipx.Status.Infeasible
+        assert len(result.solution) == 0
+    stored = mipx.BasisStore().solve(mipx.read_lp(str(data_path(name))))
+    assert stored.result.status == mipx.Status.Infeasible
+
+
 def test_sos2_adjacent_intervals_can_be_selected_before_load() -> None:
     path = str(data_path("mps_sos.mps"))
     model = mipx.read_mps(path)

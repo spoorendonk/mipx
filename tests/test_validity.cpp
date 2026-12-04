@@ -2581,6 +2581,69 @@ TEST_CASE("Regression #257: MipSolver checks an LP's postsolved point", "[validi
     CHECK(pointViolation(lp, std::vector<Real>{0.0}) == kInf);
 }
 
+TEST_CASE("Regression #673: MipSolver checks a 1e9-activity LP's postsolved point", "[validity]") {
+    // tests/data/presolve_misses_row_1e9_lp.lp: presolve removes every row
+    // and column, and the postsolved point misses r0, whose activity is 1e9,
+    // by about 0.03. The CLI solves it again without presolve; MipSolver,
+    // which the Python binding calls, must not return that point either.
+    constexpr auto C = VarType::Continuous;
+    const LpProblem lp = makeModel(Sense::Minimize, {1, 0}, {0, 0}, {kInf, kInf}, {C, C},
+                                   {{-1, 1}, {-1e6, 1}}, {1e9, 1}, {1e9, 1});
+    Presolver presolver;
+    const LpProblem reduced = presolver.presolve(lp);
+    REQUIRE_FALSE(presolver.isInfeasible());
+    REQUIRE(reduced.num_cols == 0);
+    CHECK(pointViolation(lp, presolver.postsolve({})) > 1e-6);
+
+    requirePresolveAgrees(lp);
+    MipSolver solver;
+    solver.setVerbose(false);
+    solver.load(lp);
+    const auto result = solver.solve();
+    INFO(describe(result.solution) << " status " << static_cast<int>(result.status));
+    CHECK(pointFeasible(lp, result.solution, kFeasTol));
+    CHECK(std::abs(result.objective - 999999999.0 / 999999.0) <= 1e-9 * 1000.0);
+}
+
+TEST_CASE("Regression #673: MipSolver keeps #668's infeasible seeds infeasible", "[validity]") {
+    // Exactly infeasible LPs from #603's generator (seeds 11230, 45924,
+    // 116738, 118972). Today presolve itself calls them infeasible, so this
+    // guards the pending #668: its doubleton pivot lets presolve call them
+    // feasible (the rows it substitutes into cancel, and the forcing and
+    // empty-row tests excuse the miss at the row's scale), with a postsolved
+    // point that misses the model as loaded by 1e-5 to 5. The check must
+    // catch that point, so presolve or not the answer is Infeasible.
+    constexpr auto C = VarType::Continuous;
+    const std::vector<LpProblem> seeds = {
+        makeModel(Sense::Minimize, {7, -49}, {-kInf, -kInf}, {10000, -3}, {C, C},
+                  {{0.01, 1}, {-1, -10000}, {-1000000, -10000}, {1, 2}},
+                  {-kInf, 20000.02001, -10009969971.0, 9994},
+                  {97.000107, kInf, -9999970000.0, 9994}),
+        makeModel(Sense::Minimize, {-10, 0}, {1000, 5}, {1001.001, kInf}, {C, C},
+                  {{-10, 10}, {-3, 10}, {-49, 1000000}, {-7, 0.3}, {-0.001, -10000}},
+                  {-9950, -2953.95, 4951004.9520000005, -6998.5, -50000.94998899999},
+                  {-9950, -2950, kInf, kInf, kInf}),
+        makeModel(Sense::Minimize, {1, -49}, {-kInf, 0}, {kInf, 100.001}, {C, C},
+                  {{-0.01, 10000}, {-7, 1000}, {-1, 7}, {0.001, 1000000}},
+                  {-10, -kInf, -1000.001, -kInf}, {kInf, -7000, -1000.001, 1.000009}),
+        makeModel(Sense::Minimize, {-1, 3}, {1000, -kInf}, {kInf, 5}, {C, C},
+                  {{-0.1, 1}, {-1, 1}, {1, -100}}, {-kInf, -995, 500.0005}, {-95, -995, kInf}),
+    };
+    for (const LpProblem& lp : seeds) {
+        INFO(describe(lp));
+        for (const bool presolve : {true, false}) {
+            INFO("presolve " << presolve);
+            MipSolver solver;
+            solver.setVerbose(false);
+            solver.setPresolve(presolve);
+            solver.load(lp);
+            const auto result = solver.solve();
+            CHECK(result.status == Status::Infeasible);
+            CHECK(result.solution.empty());
+        }
+    }
+}
+
 TEST_CASE("Regression #244: presolve keeps the rows of an all-integer MIP", "[validity]") {
     constexpr auto I = VarType::Integer;
     LpProblem lp =

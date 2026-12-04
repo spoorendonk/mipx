@@ -312,6 +312,28 @@ TEST_CASE("CLI: an LP whose postsolved point misses a row is solved again", "[cl
     }
 }
 
+TEST_CASE("CLI: the #673 LPs are checked as MipSolver and Python check them", "[cli]") {
+    // The same models the MipSolver and Python tests take (#673): a
+    // postsolved point that misses a row of activity 1e9 by about 0.03, and
+    // an infeasible LP that #668's doubleton pivot would let presolve call
+    // feasible (presolve calls it infeasible today).
+    const auto big =
+        runSolver("'" + testDataDir() + "/presolve_misses_row_1e9_lp.lp' --dual --quiet");
+    CHECK(big.exit_code == 0);
+    CHECK(big.mentions("Postsolved point misses the model as loaded"));
+    CHECK(big.mentions("Status: Optimal"));
+    const auto at = big.output.find("Objective: ");
+    REQUIRE(at != std::string::npos);
+    const double objective = std::stod(big.output.substr(at + 11));
+    CHECK(std::abs(objective - 999999999.0 / 999999.0) <= 1e-9 * 1000.0);
+
+    const auto seed =
+        runSolver("'" + testDataDir() + "/presolve_infeasible_seed_lp.lp' --dual --quiet");
+    CHECK(seed.exit_code == 0);
+    CHECK(seed.mentions("Status: Infeasible"));
+    CHECK_FALSE(seed.mentions("Status: Optimal"));
+}
+
 TEST_CASE("CLI: a MIP stopped before any incumbent reports no objective", "[cli]") {
     // Issue #224: MipResult::objective defaults to 0, and the MIP summary
     // printed it whether or not a solution existed. The model has no integer

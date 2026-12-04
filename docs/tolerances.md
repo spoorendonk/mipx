@@ -85,21 +85,29 @@ answers, and changing them alters behaviour on every model:
   slack into 0.05 through a coefficient of 4e6 (#244). The final point is
   therefore checked against the model as loaded, by the same test as every
   incumbent (`pointHoldsModel`), wherever `Presolver` runs ahead of a solve:
-  `MipSolver::solveMinimization`, which also solves models without integers,
-  and the LP path of `mipx-solve` (#257). There a point that fails is not
-  repaired. A backend holds its rows only to its own tolerance (PDLP's is
-  relative), so the CLI blames presolve only when the postsolved point
-  misses the loaded model by more than 1e-6 beyond the presolved point's
-  own worst miss (`pointViolation`). Then the model is solved again without
-  presolve on the same backend in the time left (the barrier takes no time
-  limit), and that answer stands as it would with `--no-presolve`; with no
-  time left the status is `Time limit`. The barrier's own presolve
-  (`BarrierPresolver`) is not covered; its answer holds what the barrier
-  holds. In `MipSolver` a point that fails is
-  re-solved with its integers fixed, cold. A MIP's repaired point keeps an
-  `Optimal` status only within the gap tolerance of the bound, since its
-  integers were optimal only for the reduced model. Failing that, the model
-  is solved again without presolve in the time and nodes left, and that
+  the LP path of `mipx-solve` (#257), `BasisStore::solve`, and
+  `MipSolver::solveMinimization`, which solves models without integers
+  too. The Python binding's `MipSolver`, `solve_file` and `BasisStore` go
+  through these, so they check the same way (#673). The CLI and
+  `BasisStore` do not repair a point that fails. A backend holds its rows
+  only to its own tolerance (PDLP's is relative), so they blame presolve
+  only when the postsolved point misses the loaded model by more than 1e-6
+  beyond the presolved point's own worst miss (`pointViolation`). Then the
+  model is solved again without presolve, in the CLI on the same backend in
+  the time left (the barrier takes no time limit), and that answer stands
+  as it would with `--no-presolve`; with no time left the CLI's status is
+  `Time limit`. The barrier's own presolve (`BarrierPresolver`) is not
+  covered; its answer holds what the barrier holds. `MipSolver`'s rule is
+  stricter: every point that fails the test, an LP's included, is
+  re-solved with its integers fixed, cold, by a dual simplex capped at
+  max(1000, 2(m + n)) iterations and, without native SOS, by no time
+  limit. For an LP that is a solve of the whole model without presolve.
+  So it rejects every point the CLI's rule rejects, and also one that
+  misses only by what the reduced point already missed. A MIP's repaired
+  point keeps an `Optimal` status only within the gap tolerance of the
+  bound, since its integers were optimal only for the reduced model. If
+  the repair fails, or a MIP's misses the gap, the model is solved again
+  without presolve in the time and nodes left, and that
   answer stands as it would with presolve off. With no limits left the
   status is the limit hit, with the repaired point or none. The observer
   sees the same gate (#245): an incumbent of the search, accepted against
@@ -120,7 +128,9 @@ answers, and changing them alters behaviour on every model:
   while every row held to its tolerance. Other solvers re-check the
   unscaled point and re-solve when it fails; this one does not. The CLI's
   check of a postsolved point (#257) re-solves only for a miss presolve
-  added, so it does not change this.
+  added, so it does not change this. `MipSolver`'s, with presolve on,
+  re-solves cold for any miss; if that point misses too, the solve without
+  presolve that follows stands as it is.
 - Models that are feasible, or infeasible, only within that tolerance can
   be answered either way, and a warm and a cold solve of one model can
   disagree. The LP audit counts these as tolerance calls, not failures.
