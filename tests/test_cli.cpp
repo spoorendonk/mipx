@@ -396,6 +396,7 @@ TEST_CASE("CLI: --help lists the feature flags", "[cli]") {
     CHECK(runSolver("'" + testDataDir() + "/cli_features.mps' --help").exit_code == 0);
     CHECK(run.mentions("--pre-lp-propagation|--no-pre-lp-propagation"));
     CHECK(run.mentions("--lp-folding"));
+    CHECK(run.mentions("--lp-folding-crossover"));
     CHECK(run.mentions("--lazy-rows"));
     CHECK(run.mentions("--dual-triangular-crash off|gub|network"));
     for (const char* flag :
@@ -668,6 +669,18 @@ TEST_CASE("CLI: --lp-folding folds, lifts and keeps the verdict", "[cli]") {
             CHECK(folded.mentions(c.verdict));
             CHECK_FALSE(plain.mentions("Folding:"));
             CHECK(folded.mentions("Folding:"));
+            // Crossover (#654) keeps the verdict, with lazy rows too, whose
+            // reduced costs come from a solve of some of the rows.
+            for (const char* lazy : {"", " --lazy-rows"}) {
+                INFO(lazy);
+                const auto crossed = runSolver("'" + path + "' --dual --quiet" + lazy +
+                                               " --lp-folding-crossover" + presolve);
+                CHECK(crossed.exit_code == 0);
+                CHECK(crossed.mentions(c.verdict));
+                CHECK(crossed.mentions("Crossover: optimal basis in") ==
+                      (&c == &cases.front() && !crossed.mentions("Folding: none")));
+                CHECK_FALSE(crossed.mentions("the lifted point stands"));
+            }
         }
         // Without presolve every case folds.
         CHECK_FALSE(runSolver("'" + path + "' --dual --quiet --lp-folding --no-presolve")
@@ -765,17 +778,24 @@ TEST_CASE("CLI: --lp-folding lifts through presolve on every backend", "[cli]") 
     }
     for (const char* backend : {"--dual", "--barrier", "--pdlp"}) {
         for (const char* presolve : {"", " --no-presolve"}) {
-            INFO(backend << presolve);
-            const auto run = runSolver("'" + path + "' " + backend + " --no-gpu --quiet" +
-                                       presolve + " --lp-folding");
-            CHECK(run.exit_code == 0);
-            CHECK(run.mentions(*presolve == '\0' ? "Folding: 1 rows, 1 cols"
-                                                 : "Folding: 4 rows, 4 cols"));
-            CHECK_FALSE(run.mentions("solving again"));
-            CHECK(run.mentions("Status: Optimal"));
-            const auto at = run.output.find("Objective: ");
-            REQUIRE(at != std::string::npos);
-            CHECK(std::abs(std::stod(run.output.substr(at + 11)) - 14.5) <= 1e-5 * 14.5);
+            // --lp-folding-crossover folds too, and crosses over from the
+            // lifted point to a basis without a cold start (#654).
+            for (const char* folding : {" --lp-folding", " --lp-folding-crossover"}) {
+                INFO(backend << presolve << folding);
+                const auto run = runSolver("'" + path + "' " + backend + " --no-gpu --quiet" +
+                                           presolve + folding);
+                CHECK(run.exit_code == 0);
+                CHECK(run.mentions(*presolve == '\0' ? "Folding: 1 rows, 1 cols"
+                                                     : "Folding: 4 rows, 4 cols"));
+                CHECK_FALSE(run.mentions("solving again"));
+                CHECK(run.mentions("Status: Optimal"));
+                const bool crossover = std::string_view(folding) == " --lp-folding-crossover";
+                CHECK(run.mentions("Crossover: optimal basis in") == crossover);
+                CHECK_FALSE(run.mentions("from a cold start"));
+                const auto at = run.output.find("Objective: ");
+                REQUIRE(at != std::string::npos);
+                CHECK(std::abs(std::stod(run.output.substr(at + 11)) - 14.5) <= 1e-5 * 14.5);
+            }
         }
     }
     std::filesystem::remove(path);

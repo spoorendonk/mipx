@@ -1,12 +1,16 @@
 #pragma once
 
 #include "mipx/lp_problem.h"
+#include "mipx/lp_solver.h"
 
 #include <optional>
 #include <span>
 #include <vector>
 
 namespace mipx {
+
+class Deadline;
+class DualSimplexSolver;
 
 /// An LP with the rows and columns merged that colour refinement cannot tell
 /// apart (#612): Grohe, Kersting, Mladenov, Selman, "Dimension Reduction via
@@ -20,9 +24,17 @@ namespace mipx {
 /// folded LP is infeasible (unbounded) exactly when the original is and has
 /// its optimal value.
 ///
-/// A lifted point is in general not a basic solution, and there are no duals:
-/// do not fold where a basis or duals are needed (MIP nodes, warm starts,
-/// column generation).
+/// Duals lift too (#654): each row takes its class's dual over the class
+/// size, and each column its class's reduced cost over the class size. For
+/// row class R and column class C, with A_RC the folded coefficient (one row
+/// of R summed over C), each column of C sums to |R| A_RC / |C| over R, so
+/// c_j - sum_i a_ij y_i = (|C| c_j - sum_R A_RC Y_R) / |C| = D_C / |C|.
+/// The signs and the bounds and sides they sit at are the folded LP's, so a
+/// lifted optimal pair is an optimal pair, with the same dual objective.
+///
+/// A lifted point is in general not a basic solution: do not fold where a
+/// basis is needed (MIP nodes, warm starts, column generation) without
+/// crossoverLifted() after it.
 struct LpFold {
     /// One column per column class, its variable the value every column of the
     /// class takes; one row per row class.
@@ -34,6 +46,12 @@ struct LpFold {
 
     /// The original point: each column takes its class's value.
     [[nodiscard]] std::vector<Real> lift(std::span<const Real> folded) const;
+    /// The original row duals: each row takes its class's dual over the
+    /// class size, in whatever sign convention @p folded has.
+    [[nodiscard]] std::vector<Real> liftDuals(std::span<const Real> folded) const;
+    /// The original reduced costs: each column takes its class's reduced
+    /// cost over the class size.
+    [[nodiscard]] std::vector<Real> liftReducedCosts(std::span<const Real> folded) const;
 };
 
 /// Fold @p lp by the coarsest equitable partition. Nullopt when nothing
@@ -45,5 +63,17 @@ struct LpFold {
 /// data. Coefficients, costs, bounds and sides are compared exactly, with no
 /// tolerance. O(nnz log n) and not interruptible: it takes no deadline.
 [[nodiscard]] std::optional<LpFold> foldLp(const LpProblem& lp);
+
+/// Crossover from a lifted optimum to a basis of @p lp (#654), as PDLP's
+/// crossover does from its own: a basis from @p primal and @p reduced_costs
+/// (whose sign does not matter), then the dual simplex from it. Loads @p lp
+/// into @p simplex, which keeps the options it has (set its deadline there
+/// too) and, after Optimal, the optimal basis, point and duals. Its
+/// basisStartStats() tell whether the basis held or the solve started cold.
+/// TimeLimit, with nothing loaded, when @p deadline passes before the basis
+/// is built. Opt-in: nothing calls it but the CLI's --lp-folding-crossover.
+[[nodiscard]] LpResult crossoverLifted(const LpProblem& lp, std::span<const Real> primal,
+                                       std::span<const Real> reduced_costs,
+                                       DualSimplexSolver& simplex, const Deadline& deadline);
 
 }  // namespace mipx

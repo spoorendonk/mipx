@@ -1,6 +1,7 @@
 // LP folding by colour refinement (#612): the fold, its lift, and that the
 // folded LP has the original's status and optimal value.
 
+#include "mipx/deadline.h"
 #include "mipx/dual_simplex.h"
 #include "mipx/lp_folding.h"
 #include "mipx/presolve.h"
@@ -99,6 +100,51 @@ LpProblem copiesOf(const std::vector<Col>& cols, const std::vector<Row>& rows, I
         std::swap(all_rows[i], all_rows[mipx::test::validityInt(rng, 0, static_cast<int>(i))]);
     }
     return makeLp(all_cols, all_rows);
+}
+
+struct SymmetricLp {
+    LpProblem lp;
+    Index block_cols = 0;  ///< Columns of the block that is copied.
+};
+
+/// 2 to 5 copies of a random block of up to 4 columns and 4 rows, with up to
+/// 2 coupling rows; optimal, infeasible and unbounded all come up.
+SymmetricLp randomSymmetricLp(std::uint64_t trial) {
+    std::mt19937 rng(static_cast<std::uint32_t>(1000 + trial));
+    const auto pick = [&](int low, int high) { return mipx::test::validityInt(rng, low, high); };
+    const Index n = pick(1, 4);
+    std::vector<Col> cols;
+    for (Index j = 0; j < n; ++j) {
+        Col c;
+        c.cost = pick(-3, 3);
+        c.lower = pick(0, 3) == 0 ? -kInf : pick(-3, 0);
+        c.upper = pick(0, 3) == 0 ? kInf : pick(1, 4);
+        cols.push_back(c);
+    }
+    const auto randomRow = [&] {
+        Row row;
+        for (Index j = 0; j < n; ++j) {
+            if (const int v = pick(-2, 3); v != 0) {
+                row.terms.emplace_back(j, v);
+            }
+        }
+        const int side = pick(-4, 8);
+        if (pick(0, 1) == 0) {
+            row.upper = side;
+        } else {
+            row.lower = side;
+        }
+        return row;
+    };
+    std::vector<Row> rows;
+    for (int i = pick(1, 4); i > 0; --i) {
+        rows.push_back(randomRow());
+    }
+    std::vector<Row> coupling;
+    for (int i = pick(0, 2); i > 0; --i) {
+        coupling.push_back(randomRow());
+    }
+    return {copiesOf(cols, rows, pick(2, 5), trial, coupling), n};
 }
 
 struct Solved {
@@ -524,43 +570,7 @@ TEST_CASE("LP folding: random symmetric LPs keep status and optimum", "[lp_foldi
     int infeasible = 0;
     int unbounded = 0;
     for (std::uint64_t trial = 0; trial < 400; ++trial) {
-        std::mt19937 rng(static_cast<std::uint32_t>(1000 + trial));
-        const auto pick = [&](int low, int high) {
-            return mipx::test::validityInt(rng, low, high);
-        };
-        const Index n = pick(1, 4);
-        std::vector<Col> cols;
-        for (Index j = 0; j < n; ++j) {
-            Col c;
-            c.cost = pick(-3, 3);
-            c.lower = pick(0, 3) == 0 ? -kInf : pick(-3, 0);
-            c.upper = pick(0, 3) == 0 ? kInf : pick(1, 4);
-            cols.push_back(c);
-        }
-        const auto randomRow = [&] {
-            Row row;
-            for (Index j = 0; j < n; ++j) {
-                if (const int v = pick(-2, 3); v != 0) {
-                    row.terms.emplace_back(j, v);
-                }
-            }
-            const int side = pick(-4, 8);
-            if (pick(0, 1) == 0) {
-                row.upper = side;
-            } else {
-                row.lower = side;
-            }
-            return row;
-        };
-        std::vector<Row> rows;
-        for (int i = pick(1, 4); i > 0; --i) {
-            rows.push_back(randomRow());
-        }
-        std::vector<Row> coupling;
-        for (int i = pick(0, 2); i > 0; --i) {
-            coupling.push_back(randomRow());
-        }
-        const LpProblem lp = copiesOf(cols, rows, pick(2, 5), trial, coupling);
+        const auto [lp, n] = randomSymmetricLp(trial);
         INFO("trial " << trial);
         const auto fold = foldLp(lp);
         REQUIRE(fold.has_value());
@@ -583,6 +593,118 @@ TEST_CASE("LP folding: random symmetric LPs keep status and optimum", "[lp_foldi
     CHECK(optimal > 100);
     CHECK(infeasible > 20);
     CHECK(unbounded > 20);
+}
+
+TEST_CASE("LP folding: a cycle's dual lifts to the original's", "[lp_folding]") {
+    // The folded LP, min 5 y with 2 y >= 1, has dual 5/2: each of the five
+    // rows takes 1/2, and each column 1 - 1/2 - 1/2 = 0.
+    std::vector<Row> rows;
+    for (Index i = 0; i < 5; ++i) {
+        rows.push_back({1.0, {{i, 1.0}, {(i + 1) % 5, 1.0}}, kInf});
+    }
+    const LpProblem lp = makeLp(std::vector<Col>(5, {1.0, 0.0, 1.0}), rows);
+    const auto fold = foldLp(lp);
+    REQUIRE(fold.has_value());
+    const std::vector<Real> folded_dual = {2.5};
+    const std::vector<Real> folded_reduced = {0.0};
+    CHECK(fold->liftDuals(folded_dual) == std::vector<Real>(5, 0.5));
+    CHECK(fold->liftReducedCosts(folded_reduced) == std::vector<Real>(5, 0.0));
+}
+
+TEST_CASE("LP folding: lifted duals are an optimal dual of the original", "[lp_folding]") {
+    // The original's reduced costs at the lifted duals are the lifted reduced
+    // costs, and with the lifted point they meet dual feasibility and
+    // complementary slackness: each sign agrees with the bound or side the
+    // point is at. The LPs minimize, so d = c - A^T y >= 0 at a lower bound
+    // and y >= 0 at a lower side, the dual simplex's convention.
+    int checked = 0;
+    for (std::uint64_t trial = 0; trial < 400; ++trial) {
+        const auto [lp, n] = randomSymmetricLp(trial);
+        INFO("trial " << trial);
+        const auto fold = foldLp(lp);
+        REQUIRE(fold.has_value());
+        DualSimplexSolver solver;
+        solver.setVerbose(false);
+        solver.load(fold->problem);
+        if (solver.solve().status != Status::Optimal) {
+            continue;
+        }
+        ++checked;
+        const auto x = fold->lift(solver.getPrimalValues());
+        const auto y = fold->liftDuals(solver.getDualValues());
+        const auto d = fold->liftReducedCosts(solver.getReducedCosts());
+        REQUIRE(y.size() == static_cast<std::size_t>(lp.num_rows));
+        REQUIRE(d.size() == static_cast<std::size_t>(lp.num_cols));
+        constexpr Real kTol = 1e-7;
+        std::vector<Real> priced = lp.obj;
+        for (Index i = 0; i < lp.num_rows; ++i) {
+            const auto row = lp.matrix.row(i);
+            Real activity = 0.0;
+            for (Index k = 0; k < row.size(); ++k) {
+                priced[row.indices[k]] -= row.values[k] * y[i];
+                activity += row.values[k] * x[row.indices[k]];
+            }
+            INFO("row " << i << " activity " << activity << " dual " << y[i]);
+            if (activity > lp.row_lower[i] + kTol) {
+                CHECK(y[i] <= kTol);
+            }
+            if (activity < lp.row_upper[i] - kTol) {
+                CHECK(y[i] >= -kTol);
+            }
+        }
+        for (Index j = 0; j < lp.num_cols; ++j) {
+            INFO("column " << j << " value " << x[j] << " reduced cost " << d[j]);
+            CHECK_THAT(priced[j], WithinAbs(d[j], kTol));
+            if (x[j] > lp.col_lower[j] + kTol) {
+                CHECK(d[j] <= kTol);
+            }
+            if (x[j] < lp.col_upper[j] - kTol) {
+                CHECK(d[j] >= -kTol);
+            }
+        }
+    }
+    CHECK(checked > 100);
+}
+
+TEST_CASE("LP folding: crossover from the lifted point finds an optimal basis", "[lp_folding]") {
+    int crossed = 0;
+    for (std::uint64_t trial = 0; trial < 400; ++trial) {
+        const auto [lp, n] = randomSymmetricLp(trial);
+        INFO("trial " << trial);
+        const auto fold = foldLp(lp);
+        REQUIRE(fold.has_value());
+        DualSimplexSolver folded;
+        folded.setVerbose(false);
+        folded.load(fold->problem);
+        if (folded.solve().status != Status::Optimal) {
+            continue;
+        }
+        ++crossed;
+        const auto x = fold->lift(folded.getPrimalValues());
+        DualSimplexSolver simplex;
+        simplex.setVerbose(false);
+        const LpResult result = crossoverLifted(
+            lp, x, fold->liftReducedCosts(folded.getReducedCosts()), simplex, Deadline{});
+        REQUIRE(result.status == Status::Optimal);
+        const Real tolerance = 1e-6 * std::max(1.0, std::abs(objectiveAt(lp, x)));
+        CHECK_THAT(result.objective, WithinAbs(objectiveAt(lp, x), tolerance));
+        CHECK(pointHoldsModel(lp, simplex.getPrimalValues()));
+        const auto starts = simplex.basisStartStats();
+        CHECK_FALSE(starts.cold_start);
+        CHECK_FALSE(starts.singular_recovery);
+        const auto basis = simplex.getBasis();
+        CHECK(std::ranges::count(basis, BasisStatus::Basic) == lp.num_rows);
+    }
+    CHECK(crossed > 100);
+}
+
+TEST_CASE("LP folding: crossover stops on a passed deadline", "[lp_folding]") {
+    const auto [lp, n] = randomSymmetricLp(0);
+    const std::vector<Real> zero(static_cast<std::size_t>(lp.num_cols), 0.0);
+    DualSimplexSolver simplex;
+    simplex.setVerbose(false);
+    CHECK(crossoverLifted(lp, zero, zero, simplex, Deadline::after(0.0)).status ==
+          Status::TimeLimit);
 }
 
 TEST_CASE("LP folding: badly scaled LPs keep status and optimum", "[lp_folding]") {

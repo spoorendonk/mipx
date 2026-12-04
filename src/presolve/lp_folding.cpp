@@ -1,5 +1,9 @@
 #include "mipx/lp_folding.h"
 
+#include "../lp/lp_crossover.h"
+#include "mipx/deadline.h"
+#include "mipx/dual_simplex.h"
+
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -325,6 +329,19 @@ std::string nameAt(const std::vector<std::string>& names, Index k) {
     return static_cast<std::size_t>(k) < names.size() ? names[k] : std::string{};
 }
 
+/// Each member of a class takes its class's value over the class size.
+std::vector<Real> shareByClass(std::span<const Index> classes, std::span<const Real> folded) {
+    std::vector<Index> members(folded.size(), 0);
+    for (const Index c : classes) {
+        ++members[c];
+    }
+    std::vector<Real> out(classes.size());
+    for (std::size_t k = 0; k < out.size(); ++k) {
+        out[k] = folded[classes[k]] / static_cast<Real>(members[classes[k]]);
+    }
+    return out;
+}
+
 }  // namespace
 
 std::vector<Real> LpFold::lift(std::span<const Real> folded) const {
@@ -333,6 +350,25 @@ std::vector<Real> LpFold::lift(std::span<const Real> folded) const {
         x[j] = folded[col_class[j]];
     }
     return x;
+}
+
+std::vector<Real> LpFold::liftDuals(std::span<const Real> folded) const {
+    return shareByClass(row_class, folded);
+}
+
+std::vector<Real> LpFold::liftReducedCosts(std::span<const Real> folded) const {
+    return shareByClass(col_class, folded);
+}
+
+LpResult crossoverLifted(const LpProblem& lp, std::span<const Real> primal,
+                         std::span<const Real> reduced_costs, DualSimplexSolver& simplex,
+                         const Deadline& deadline) {
+    const auto basis = crossoverBasis(lp, primal, reduced_costs, deadline);
+    if (!basis) {
+        return {Status::TimeLimit, 0.0, 0, 0.0};
+    }
+    simplex.load(lp);
+    return solveCrossoverBasis(simplex, *basis);
 }
 
 std::optional<LpFold> foldLp(const LpProblem& lp) {

@@ -1,5 +1,6 @@
 #include "../io/file_suffix.h"
 #include "mipx/barrier.h"
+#include "mipx/deadline.h"
 #include "mipx/dual_simplex.h"
 #include "mipx/io.h"
 #include "mipx/lazy_rows.h"
@@ -206,7 +207,7 @@ void printUsage(FILE* out) {
                  "[--dual-fused-update-passes|--dual-no-fused-update-passes] "
                  "[--dual-fused-chuzc|--dual-no-fused-chuzc] "
                  "[--legacy-lp-defaults] [--dual-path-stats] [--dual-work-times] "
-                 "[--lp-folding] "
+                 "[--lp-folding] [--lp-folding-crossover] "
                  "[--lazy-rows] "
                  "[--search-stable|--search-default|--search-aggressive] "
                  "[--root-heur-max-int-inf N] [--root-heur-max-int-vars N] "
@@ -449,6 +450,9 @@ int main(int argc, char* argv[]) {
     // Merges the rows and columns of an LP that colour refinement cannot tell
     // apart, after presolve (foldLp, #612).
     bool lp_folding = false;
+    // With lp_folding, crosses over from the lifted point and reduced costs
+    // to a basis of the unfolded LP (crossoverLifted, #654).
+    bool lp_folding_crossover = false;
     // Solves LPs with lazy rows (solveLazyRows, #617); the dual simplex only.
     bool lazy_rows = false;
 
@@ -1087,6 +1091,9 @@ int main(int argc, char* argv[]) {
             // Read before the loop: flags beside it win, whatever the order.
         } else if (arg == "--lp-folding") {
             lp_folding = true;
+        } else if (arg == "--lp-folding-crossover") {
+            lp_folding = true;
+            lp_folding_crossover = true;
         } else if (arg == "--lazy-rows") {
             lazy_rows = true;
         } else if (arg == "--dual-path-stats") {
@@ -1923,6 +1930,8 @@ int main(int argc, char* argv[]) {
             struct LpRun {
                 mipx::LpResult result;
                 std::vector<mipx::Real> primals;
+                // Under --lp-folding-crossover only.
+                std::vector<mipx::Real> reduced_costs;
                 bool used_gpu = false;
                 std::string error;
                 // Set by the dual simplex only: which pivot-row kernel ran.
@@ -2032,6 +2041,9 @@ int main(int argc, char* argv[]) {
                     solver.load(model);
                     run.result = solver.solve();
                     run.primals = solver.getPrimalValues();
+                    if (lp_folding_crossover) {
+                        run.reduced_costs = solver.getReducedCosts();
+                    }
                     run.used_gpu = solver.usedGpu();
                     run.error = solver.lastError();
                     return run;
@@ -2049,6 +2061,9 @@ int main(int argc, char* argv[]) {
                     solver.load(model);
                     run.result = solver.solve();
                     run.primals = solver.getPrimalValues();
+                    if (lp_folding_crossover) {
+                        run.reduced_costs = solver.getReducedCosts();
+                    }
                     run.used_gpu = solver.usedGpu();
                     return run;
                 }
@@ -2156,6 +2171,11 @@ int main(int argc, char* argv[]) {
                     run.primals = solver.getPrimalValues();
                     readCounts(run, solver);
                 }
+                if (lp_folding_crossover) {
+                    // Lazy rows' solver keeps every column, so these are the
+                    // model's: a row left out has no dual.
+                    run.reduced_costs = solver.getReducedCosts();
+                }
                 return run;
             };
 
@@ -2199,6 +2219,46 @@ int main(int argc, char* argv[]) {
                 addCounts(run, earlier);
             };
 
+            // From the lifted point and reduced costs to a basis of the
+            // unfolded LP in the time left (#654). Its optimum replaces the
+            // lifted point; on anything else the lifted point, already
+            // checked, stands.
+            auto crossOver = [&] {
+                std::fflush(stdout);
+                if (run.reduced_costs.size() != static_cast<std::size_t>(fold->problem.num_cols)) {
+                    log.log("Crossover: no reduced costs; the lifted point stands\n\n");
+                    return;
+                }
+                const double time_left =
+                    time_limit >= 0.0 ? std::max(0.0, time_limit - secondsSince(t0)) : -1.0;
+                const auto deadline = mipx::Deadline::after(time_left);
+                mipx::DualSimplexSolver simplex;
+                auto options =
+                    legacy_lp_defaults ? mipx::DualSimplexOptions::legacy() : simplex.getOptions();
+                options.deadline = deadline;
+                simplex.setOptions(options);
+                simplex.setVerbose(false);
+                const auto cleanup = mipx::crossoverLifted(
+                    working, run.primals, fold->liftReducedCosts(run.reduced_costs), simplex,
+                    deadline);
+                run.result.iterations += cleanup.iterations;
+                run.result.work_units += cleanup.work_units;
+                if (cleanup.status == mipx::Status::Optimal) {
+                    run.primals = simplex.getPrimalValues();
+                    run.result.objective = cleanup.objective;
+                    const auto starts = simplex.basisStartStats();
+                    log.log(
+                        "Crossover: optimal basis in %d iterations%s\n\n",
+                        static_cast<int>(cleanup.iterations),
+                        starts.cold_start || starts.singular_recovery ? ", from a cold start" : "");
+                } else {
+                    const bool limit = cleanup.status == mipx::Status::TimeLimit ||
+                                       cleanup.status == mipx::Status::IterLimit;
+                    log.log("Crossover: %s; the lifted point stands\n\n",
+                            limit ? "stopped on a limit" : "no optimal basis");
+                }
+            };
+
             if (run.lazy) {
                 // Before any solve below replaces `run`.
                 const auto& ls = *run.lazy;
@@ -2236,6 +2296,9 @@ int main(int argc, char* argv[]) {
                 if (lifted_miss == 0.0 ||
                     (lp_mode == LpMode::Pdlp && lifted_miss <= folded_miss + 1e-6)) {
                     run.primals = std::move(lifted);
+                    if (lp_folding_crossover) {
+                        crossOver();
+                    }
                 } else {
                     std::fflush(stdout);
                     log.log(
