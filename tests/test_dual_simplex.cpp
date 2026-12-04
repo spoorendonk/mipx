@@ -1772,6 +1772,108 @@ TEST_CASE("DualSimplex: the box phase 1 is skipped on a dual feasible slack basi
     CHECK(iterations[0] == iterations[1]);
 }
 
+namespace {
+
+// A set cover over four elements, min 1'x over x_i >= 0 covering each
+// element once, solved by singletons: optimum 4 with y = 1 on every row.
+LpProblem singletonCover() {
+    LpProblem lp;
+    lp.name = "singleton_cover";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = 4;
+    lp.obj = {1.0, 1.0, 1.0, 1.0};
+    lp.col_lower = {0.0, 0.0, 0.0, 0.0};
+    lp.col_upper = {kInf, kInf, kInf, kInf};
+    lp.col_type.assign(4, VarType::Continuous);
+    lp.num_rows = 4;
+    lp.row_lower = {1.0, 1.0, 1.0, 1.0};
+    lp.row_upper = {kInf, kInf, kInf, kInf};
+    lp.matrix = SparseMatrix(4, 4, {1.0, 1.0, 1.0, 1.0}, {0, 1, 2, 3}, {0, 1, 2, 3, 4});
+    return lp;
+}
+
+}  // namespace
+
+TEST_CASE("DualSimplex: the warm box phase 1 keeps a re-solve after addCols off the primal phase",
+          "[dual_simplex][degeneracy][warm]") {
+    // Column generation's re-solve (#664): the optimal singleton basis stays
+    // primal feasible after addCols, but the new pairs {0,1}, {2,3} (cost
+    // 1.2, d = -0.8) and the quad {0,1,2,3} (cost 2.5, d = -1.5) are dual
+    // infeasible and have no upper bound. Warm, the default takes primal
+    // pivots for them; with warm_box_phase1 the box pass and the main pass
+    // reach the same optimum, 2.4 on the two pairs, with dual pivots alone.
+    const std::vector<Index> starts = {0, 2, 4};
+    const std::vector<Index> indices = {0, 1, 2, 3, 0, 1, 2, 3};
+    const std::vector<Real> values(8, 1.0);
+    const std::vector<Real> obj = {1.2, 1.2, 2.5};
+    const std::vector<Real> lower(3, 0.0);
+    const std::vector<Real> upper(3, kInf);
+    for (const bool warm_box : {false, true}) {
+        CAPTURE(warm_box);
+        DualSimplexSolver solver;
+        solver.setVerbose(false);
+        auto opts = solver.getOptions();
+        opts.warm_box_phase1 = warm_box;
+        solver.setOptions(opts);
+        solver.load(singletonCover());
+        REQUIRE(solver.solve().status == Status::Optimal);
+        solver.addCols(starts, indices, values, obj, lower, upper);
+        const auto result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        CHECK_THAT(result.objective, WithinAbs(2.4, 1e-9));
+        const auto& stats = solver.getDegeneracyStats();
+        CHECK_FALSE(solver.basisStartStats().cold_start);
+        CHECK(stats.dual_pivots + stats.primal_pivots + stats.retry_iterations ==
+              result.iterations);
+        if (warm_box) {
+            CHECK(stats.box_phase1_iterations > 0);
+            CHECK(stats.primal_pivots == 0);
+        } else {
+            CHECK(stats.box_phase1_iterations == 0);
+            CHECK(stats.primal_pivots > 0);
+        }
+    }
+}
+
+TEST_CASE("DualSimplex: the warm box phase 1 is skipped when flips settle the warm start",
+          "[dual_simplex][degeneracy][warm]") {
+    // The same re-solve with columns no lacking bound makes dual infeasible:
+    // a boxed pair (0 <= x <= 1, d = -0.8), which a bound flip settles, and an
+    // unattractive lower-only pair (cost 3, d = 1). The option changes
+    // nothing.
+    const std::vector<Index> starts = {0, 2};
+    const std::vector<Index> indices = {0, 1, 2, 3};
+    const std::vector<Real> values(4, 1.0);
+    const std::vector<Real> obj = {1.2, 3.0};
+    const std::vector<Real> lower(2, 0.0);
+    const std::vector<Real> upper = {1.0, kInf};
+    Int iterations[2] = {0, 0};
+    Real objective[2] = {0.0, 0.0};
+    for (const bool warm_box : {false, true}) {
+        CAPTURE(warm_box);
+        DualSimplexSolver solver;
+        solver.setVerbose(false);
+        auto opts = solver.getOptions();
+        opts.warm_box_phase1 = warm_box;
+        solver.setOptions(opts);
+        solver.load(singletonCover());
+        REQUIRE(solver.solve().status == Status::Optimal);
+        solver.addCols(starts, indices, values, obj, lower, upper);
+        const auto result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        CHECK_THAT(result.objective, WithinAbs(3.2, 1e-9));
+        CHECK(solver.getDegeneracyStats().box_phase1_iterations == 0);
+        iterations[warm_box ? 1 : 0] = result.iterations;
+        objective[warm_box ? 1 : 0] = result.objective;
+    }
+    CHECK(iterations[0] == iterations[1]);
+    CHECK(objective[0] == objective[1]);
+}
+
+TEST_CASE("DualSimplex: warm_box_phase1 is off by default", "[dual_simplex]") {
+    CHECK_FALSE(DualSimplexOptions{}.warm_box_phase1);
+}
+
 // The stall-triggered cost perturbation (#427) on a warm start. A covering
 // LP, min c'x over sum_{j in S_i} x_j >= 1, 0 <= x <= 1, with a zero cost on
 // every fourth column: solved first with the rows slack (row lower 0), then

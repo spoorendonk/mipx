@@ -145,6 +145,17 @@ struct DualSimplexOptions {
     // panel, 10 took greenbea's box pass from 9098 to 5542 iterations, and
     // anything from 10 to 30 kept greenbea's total under 2x HiGHS's.
     Real box_phase1_cost_perturbation_scale = 10.0;
+    // The box dual phase 1 on a warm start (#664), off by default. A warm
+    // solve first prices its starting basis; when a nonbasic variable's
+    // reduced cost asks for a bound it lacks (a lower-only one with d_j < 0,
+    // an upper-only one with d_j > 0, a free one with d_j != 0), it runs the
+    // box pass warm from that basis, with box_phase1's boxes and its scaled
+    // cost perturbation, and then the main pass from the box pass's basis,
+    // as a cold start does. Boxed variables never trigger it: bound flips
+    // settle them. Without it such a start, primal feasible after addCols,
+    // spends its pivots in the primal phase. Independent of box_phase1,
+    // which covers cold starts only.
+    bool warm_box_phase1 = false;
     bool enable_partial_pricing = false;
     // Bound flips in the dual ratio test on every LP, and the gate that holds
     // them back until the primal infeasibility is high or stalled. Unset, the
@@ -1112,13 +1123,20 @@ private:
     // passes to the clean-up (#645). `checked` says the verdict returned passed
     // verdictHolds(), so the clean-up need not run it again.
     LpResult solveWithColdFallback(const Deadline& deadline, bool& checked);
-    // A cold solve through the box dual phase 1 (options_.box_phase1): the
-    // box pass, then the main pass warm from its basis.
-    LpResult solveWithBoxPhase1(const Deadline& deadline);
+    // A solve through the box dual phase 1: the box pass, then the main pass
+    // warm from its basis. Cold (options_.box_phase1) from the crash basis, or
+    // warm (options_.warm_box_phase1, #664) from the current one; either way
+    // only when the start needs it, else the main pass alone.
+    LpResult solveWithBoxPhase1(const Deadline& deadline, bool warm);
     // Whether the all-slack basis's reduced costs (the costs) ask for a bound
     // some column lacks: a lower-only column with c_j < 0, an upper-only one
     // with c_j > 0, or a free one with c_j != 0.
     bool allSlackBasisNeedsBoxPhase1() const;
+    // The same test on the current warm basis, every nonbasic variable
+    // priced from its factors (refactorized first when there are none).
+    // False when the basis cannot be factorized: the main pass then deals
+    // with it as without the box pass.
+    bool warmBasisNeedsBoxPhase1(const Deadline& deadline);
     // An Optimal or Infeasible the model's units refute gets a re-solve of the
     // unscaled model from its basis (#307, #306, #305).
     LpResult cleanUpUnscaled(LpResult res, const Deadline& deadline, bool checked);

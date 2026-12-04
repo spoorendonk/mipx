@@ -580,7 +580,7 @@ recorded status and objective.
 ./build/mipx-lpseq-replay tests/data/lpseq/grid1 \
     --arm dual-warm --arm dual-cold --arm barrier --arm barrier-hsd --arm pdlp \
     [--barrier-ne dense|sparse] [--primal-devex|--no-primal-devex] [--primal-bound-perturbation] \
-    [--dual-keep-basis-on-row-removal] [--pricing auto|dse|devex] [--csv out.csv] \
+    [--dual-keep-basis-on-row-removal] [--pricing auto|dse|devex] [--warm-box-phase1] [--csv out.csv] \
     [--dual-stats-csv dual.csv] [--refactor-csv refactor.csv] [--edit-csv edit.csv] [--work-csv work.csv]
 ```
 
@@ -650,13 +650,20 @@ options for both dual arms. Without either `--primal-devex` or
 `DualSimplexOptions::keep_basis_on_row_removal`, which matters only to
 `dual-warm`: a `del_rows` op then keeps its basis instead of dropping it
 whenever a removed row's logical is nonbasic or basic at another row's
-position. Use separate replays to compare each option with
+position. `--warm-box-phase1` (#664) sets
+`DualSimplexOptions::warm_box_phase1`, which also matters only to
+`dual-warm`: a warm start whose reduced costs ask for a bound some nonbasic
+lacks then runs the box dual phase 1 from that basis before the main pass.
+Use separate replays to compare each option with
 the default. `--dual-stats-csv` writes one row per solve and dual arm to a
 separate file with these columns.
 
 ```text
-seq,arm,added_columns,dual_pivots,primal_pivots,primal_degenerate_pivots,primal_bound_perturbation_activations
+seq,arm,added_columns,dual_pivots,primal_pivots,primal_degenerate_pivots,primal_bound_perturbation_activations,box_phase1_iterations
 ```
+
+`box_phase1_iterations` counts the box dual phase 1's iterations, which the
+pivot counts include (0 when it did not run).
 
 `added_columns` counts all `add_cols` entries since the previous solve,
 excluding columns loaded from the initial snapshot. To measure warm primal

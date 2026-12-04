@@ -70,6 +70,7 @@ struct Options {
     std::string edit_csv;
     std::string work_csv;
     PricingStrategy pricing = DualSimplexOptions{}.pricing;  // --pricing (#662)
+    bool warm_box_phase1 = false;                            // --warm-box-phase1 (#664)
 };
 
 // --work-csv: a dual arm's solve time by phase (#662), the seconds of
@@ -129,6 +130,7 @@ DualSimplexOptions dualOptions(const Options& o) {
     d.enable_bfrt = d.bfrtEnabled();
     d.enable_adaptive_bfrt = d.adaptiveBfrtEnabled();
     d.pricing = o.pricing;
+    d.warm_box_phase1 = o.warm_box_phase1;
     // A report only: the counters leave the path unchanged, the clock reads
     // add their own time to every solve.
     d.actual_work_counter = !o.work_csv.empty();
@@ -372,7 +374,7 @@ int run(const Options& opt) {
     *out << lpseq::kCsvHeader;
     if (dual_stats.is_open()) {
         dual_stats << "seq,arm,added_columns,dual_pivots,primal_pivots,primal_degenerate_pivots,"
-                      "primal_bound_perturbation_activations\n";
+                      "primal_bound_perturbation_activations,box_phase1_iterations\n";
     }
     if (refactor_csv.is_open()) {
         refactor_csv << kRefactorCsvHeader;
@@ -438,7 +440,8 @@ int run(const Options& opt) {
                     dual_stats << op.seq << ',' << arm.name << ',' << added_columns << ','
                                << stats.dual_pivots << ',' << stats.primal_pivots << ','
                                << stats.primal_degenerate_pivots << ','
-                               << stats.primal_bound_perturbation_activations << '\n';
+                               << stats.primal_bound_perturbation_activations << ','
+                               << stats.box_phase1_iterations << '\n';
                 }
             }
             if (refactor_csv.is_open()) {
@@ -490,7 +493,7 @@ void usage() {
            "[--dual-keep-basis-on-row-removal] [--rel-tol T] [--pdlp-rel-tol T] [--csv FILE] "
            "[--dual-stats-csv FILE] "
            "[--refactor-csv FILE] [--edit-csv FILE] [--work-csv FILE] "
-           "[--pricing auto|dse|devex]\n";
+           "[--pricing auto|dse|devex] [--warm-box-phase1]\n";
 }
 
 }  // namespace
@@ -532,6 +535,8 @@ int main(int argc, char** argv) {
             opt.primal_devex = false;
         } else if (a == "--primal-bound-perturbation") {
             opt.primal_bound_perturbation = true;
+        } else if (a == "--warm-box-phase1") {
+            opt.warm_box_phase1 = true;
         } else if (a == "--dual-keep-basis-on-row-removal") {
             opt.keep_basis_on_row_removal = true;
         } else if (a == "--rel-tol" && i + 1 < argc) {

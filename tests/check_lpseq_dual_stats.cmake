@@ -13,7 +13,7 @@ endif()
 
 file(STRINGS "${STATS}" rows)
 list(POP_FRONT rows header)
-if(NOT header STREQUAL "seq,arm,added_columns,dual_pivots,primal_pivots,primal_degenerate_pivots,primal_bound_perturbation_activations")
+if(NOT header STREQUAL "seq,arm,added_columns,dual_pivots,primal_pivots,primal_degenerate_pivots,primal_bound_perturbation_activations,box_phase1_iterations")
     message(FATAL_ERROR "Unexpected dual stats CSV header")
 endif()
 list(LENGTH rows count)
@@ -21,15 +21,16 @@ if(NOT count EQUAL 18)
     message(FATAL_ERROR "Expected two dual rows for each of the nine solves, got ${count}")
 endif()
 foreach(row IN LISTS rows)
-    if(NOT row MATCHES "^[0-9]+,dual-(warm|cold),[0-9]+,[0-9]+,[0-9]+,[0-9]+,[0-9]+$")
+    if(NOT row MATCHES "^[0-9]+,dual-(warm|cold),[0-9]+,[0-9]+,[0-9]+,[0-9]+,[0-9]+,[0-9]+$")
         message(FATAL_ERROR "Unexpected dual stats row: ${row}")
     endif()
 endforeach()
 
 # Solve 3 adds 21 columns and exercises primal bound perturbation.
 # Solve 4 adds 7 more. Both arms see the new columns and the count resets.
+# Warm, the box dual phase 1 is off by default (#664).
 string(JOIN "\n" data ${rows})
-if(NOT data MATCHES "\n3,dual-warm,21,[0-9]+,[1-9][0-9]*,[0-9]+,[1-9][0-9]*\n"
+if(NOT data MATCHES "\n3,dual-warm,21,[0-9]+,[1-9][0-9]*,[0-9]+,[1-9][0-9]*,0\n"
    OR NOT data MATCHES "\n3,dual-cold,21,"
    OR NOT data MATCHES "\n4,dual-warm,7,"
    OR NOT data MATCHES "\n4,dual-cold,7,")
@@ -59,6 +60,21 @@ endforeach()
 string(JOIN "\n" data ${rows})
 if(NOT data MATCHES "\n2,dual-warm,[0-9]+,0,")
     message(FATAL_ERROR "The dual-warm solve of seq 2 did not start warm")
+endif()
+
+# --warm-box-phase1 (#664): the warm re-solve after solve 3's columns runs
+# the box dual phase 1 first, and every solve still matches.
+execute_process(
+    COMMAND "${REPLAY}" "${SEQUENCE}" --arm dual-warm --warm-box-phase1
+        --dual-stats-csv "${STATS}"
+    RESULT_VARIABLE result OUTPUT_QUIET ERROR_VARIABLE replay_error)
+if(NOT result STREQUAL "0")
+    message(FATAL_ERROR "grid1 replay with --warm-box-phase1 failed (${result}): ${replay_error}")
+endif()
+file(STRINGS "${STATS}" rows)
+string(JOIN "\n" data ${rows})
+if(NOT data MATCHES "\n3,dual-warm,21,[0-9]+,[0-9]+,[0-9]+,[0-9]+,[1-9][0-9]*\n")
+    message(FATAL_ERROR "--warm-box-phase1 ran no box pass on grid1's solve 3")
 endif()
 
 file(READ "${STATS}" saved_stats)

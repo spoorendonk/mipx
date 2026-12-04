@@ -1281,6 +1281,59 @@ bool DualSimplexSolver::allSlackBasisNeedsBoxPhase1() const {
     return false;
 }
 
+bool DualSimplexSolver::warmBasisNeedsBoxPhase1(const Deadline& deadline) {
+    // The factors a solve leaves describe its basis_, and an edit that
+    // changes the basis matrix (addRows, setBasis) drops them; addCols keeps
+    // them, as the basic columns are unchanged.
+    if (!factors_available_ || lu_.dimension() != num_rows_) {
+        try {
+            lapWork(ActualWorkStats::Other);
+            const bool factored =
+                buildBasisMatrixSource(deadline) && refactorize(deadline, &RefactorStats::start);
+            lapWork(ActualWorkStats::Rebuild);
+            if (!factored) {
+                return false;
+            }
+        } catch (const std::runtime_error&) {
+            // A singular basis: the main pass's own factorization repairs it.
+            factors_available_ = false;
+            return false;
+        }
+    }
+    std::vector<Real> y(static_cast<std::size_t>(num_rows_), 0.0);
+    for (Index i = 0; i < num_rows_; ++i) {
+        y[static_cast<std::size_t>(i)] = varCost(basis_[i]);
+    }
+    lu_.btran(y);
+    // Charge: as computeDuals, each variable, the rows and the nonbasic
+    // structurals' columns priced.
+    std::uint64_t visited =
+        static_cast<std::uint64_t>(numVars()) + 2 * static_cast<std::uint64_t>(num_rows_);
+    bool needs = false;
+    for (Index k : nonbasic_) {
+        Real d = 0.0;
+        if (k < num_cols_) {
+            d = obj_[k];
+            const auto cv = matrix_.col(k);
+            visited += static_cast<std::uint64_t>(cv.size());
+            for (Index p = 0; p < cv.size(); ++p) {
+                d -= y[static_cast<std::size_t>(cv.indices[p])] * cv.values[p];
+            }
+        } else {
+            d = y[static_cast<std::size_t>(k - num_cols_)];
+        }
+        const bool has_lower = varLower(k) != -kInf;
+        const bool has_upper = varUpper(k) != kInf;
+        if ((!has_upper && d < -kDualTol) || (!has_lower && d > kDualTol)) {
+            needs = true;
+            break;
+        }
+    }
+    chargeWork(ActualWorkStats::Rebuild, visited);
+    lapWork(ActualWorkStats::Rebuild);
+    return needs;
+}
+
 void DualSimplexSolver::beginDevexFramework(Index entered, Index left) {
     // HEkkDual::initialiseDevexFramework.
     // Charge: the weights and the reference flag of each variable.
@@ -1329,14 +1382,27 @@ void DualSimplexSolver::beginDevexFramework(Index entered, Index left) {
 // boxed nonbasic's perturbation by the bound it sits on rather than by its
 // cost as HiGHS's initialiseCost does: off the slack basis the two can
 // differ, and the cost's sign would push its reduced cost to the wrong side.
-LpResult DualSimplexSolver::solveWithBoxPhase1(const Deadline& deadline) {
-    // The crash passes, off by default, can move the start off the all-slack
-    // basis the check prices; with either on, the box pass always runs.
-    const bool crash_moves_start =
-        (options_.enable_structural_crash && options_.structural_crash_max_swaps > 0) ||
-        (options_.enable_idiot_crash && options_.idiot_crash_passes > 0);
-    if (!crash_moves_start && !allSlackBasisNeedsBoxPhase1()) {
-        return solveFromCurrentBasis(deadline);
+//
+// Warm (warm_box_phase1, #664), the box pass starts from the current basis,
+// its nonbasics put on their boxes' bounds as solveFromCurrentBasis
+// reconciles them, and is perturbed as a cold one is; the rest is the same.
+// This is HiGHS's warm dual, which enters dual phase 1 whenever dual
+// infeasibilities remain after its flips (HEkkDual::solve).
+LpResult DualSimplexSolver::solveWithBoxPhase1(const Deadline& deadline, bool warm) {
+    if (warm) {
+        if (!warmBasisNeedsBoxPhase1(deadline)) {
+            return solveFromCurrentBasis(deadline);
+        }
+    } else {
+        // The crash passes, off by default, can move the start off the
+        // all-slack basis the check prices; with either on, the box pass
+        // always runs.
+        const bool crash_moves_start =
+            (options_.enable_structural_crash && options_.structural_crash_max_swaps > 0) ||
+            (options_.enable_idiot_crash && options_.idiot_crash_passes > 0);
+        if (!crash_moves_start && !allSlackBasisNeedsBoxPhase1()) {
+            return solveFromCurrentBasis(deadline);
+        }
     }
 
     const auto boxBounds = [](Real& lo, Real& up) {
@@ -1466,9 +1532,10 @@ LpResult DualSimplexSolver::solveWithBoxPhase1(const Deadline& deadline) {
 LpResult DualSimplexSolver::solveWithColdFallback(const Deadline& deadline, bool& checked) {
     const bool warm = has_basis_;
     if (!warm && options_.box_phase1) {
-        return solveWithBoxPhase1(deadline);
+        return solveWithBoxPhase1(deadline, /*warm=*/false);
     }
-    LpResult res = solveFromCurrentBasis(deadline);
+    LpResult res = warm && options_.warm_box_phase1 ? solveWithBoxPhase1(deadline, /*warm=*/true)
+                                                    : solveFromCurrentBasis(deadline);
     // A warm basis can carry the solve into a corner its tolerances cannot
     // see out of: ill-conditioned pivots after addRows left optima that miss
     // rows or optimality badly in the model's own units, and Farkas rows that
@@ -3108,8 +3175,9 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         }
         return (1.0 + u) * (abs_c + 1.0) * base;
     };
-    if ((cold_start || box_phase1_main_pass_) && options_.enable_cost_perturbation &&
-        options_.cost_perturbation_multiplier > 0.0) {
+    // A warm box pass (#664) is perturbed as a cold one.
+    if ((cold_start || box_phase1_pass_ || box_phase1_main_pass_) &&
+        options_.enable_cost_perturbation && options_.cost_perturbation_multiplier > 0.0) {
         const Real base = costPerturbationBase();
         if (base > 0.0) {
             cost_perturb.assign(static_cast<std::size_t>(num_cols_), 0.0);
