@@ -122,12 +122,12 @@ DualSimplexOptions dualOptions(const Options& o) {
     d.enable_primal_devex = o.primal_devex;
     d.enable_primal_bound_perturbation = o.primal_bound_perturbation;
     d.keep_basis_on_row_removal = o.keep_basis_on_row_removal;
-    // --pricing changes the pricing rule alone: the options whose unset
-    // value follows `pricing` (the ratio test's BFRT mode, the logical
-    // jitter) keep the values the default rule gives them.
+    // --pricing leaves the ratio test alone: the BFRT mode, whose unset value
+    // follows `pricing`, keeps what the default rule gives it. The logical
+    // jitter still follows `pricing`: pure DSE's guard against cycling
+    // (#642), part of that rule.
     d.enable_bfrt = d.bfrtEnabled();
     d.enable_adaptive_bfrt = d.adaptiveBfrtEnabled();
-    d.cost_perturbation_logical_jitter = d.logicalJitterEnabled();
     d.pricing = o.pricing;
     // A report only: the counters leave the path unchanged, the clock reads
     // add their own time to every solve.

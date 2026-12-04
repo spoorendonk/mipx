@@ -694,12 +694,14 @@ refactorization more than a nonbasic one.
 `--pricing auto|dse|devex` (#662) sets `DualSimplexOptions::pricing` for both
 dual arms: `auto` (the default) is dual steepest edge with its fallback to
 Devex, `dse` is steepest edge without the fallback, `devex` is Devex alone.
-It changes the dual's leaving-row rule only. The options whose unset value
-follows `pricing` (`bfrtEnabled()`, `adaptiveBfrtEnabled()` and
-`logicalJitterEnabled()` in `dual_simplex.h`) keep the values the default rule
-gives them, so `dse` and `devex` here are not `mipx-solve`'s settings of the
-same name. The primal phase of a warm solve keeps its own pricing
-(`--primal-devex`).
+It changes the dual's leaving-row rule and leaves the ratio test alone. The
+BFRT mode, whose unset value follows `pricing` (`bfrtEnabled()` and
+`adaptiveBfrtEnabled()` in `dual_simplex.h`), keeps the default rule's value.
+So `dse` and `devex` here are not `mipx-solve --dual-pricing dse|devex`, which,
+without a BFRT flag of their own (`--dual-bfrt`, `--dual-adaptive-bfrt`), also
+switch BFRT to its adaptive gate. `dse` keeps pure DSE's logical jitter
+(`logicalJitterEnabled()`, #642), its guard against cycling. The primal phase
+of a warm solve keeps its own pricing (`--primal-devex`).
 
 `--work-csv FILE` (#662) writes one row per solve and dual arm with the
 solve's seconds by phase, from `DualSimplexSolver::ActualWorkStats` (see its
