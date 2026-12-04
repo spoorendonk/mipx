@@ -190,27 +190,42 @@ TEST_CASE("ND returns a valid permutation on random patterns", "[nd]") {
 }
 
 TEST_CASE("ND splits a subgraph of many components before it bisects it (#629)", "[nd]") {
-    // Once the hub is the separator, 20,000 components are left. Bisecting
-    // them together peels one off per level, 20,000 levels deep.
-    for (const Index length : {1, 3}) {
-        INFO("length " << length);
-        const Graph g = pathsOnHub(20000, length);
-        NdInfo info;
-        const auto perm = order(g, info);
-        CHECK(info.max_depth <= 2);
-        CHECK(info.depth_limited == 0);
-        // Each path is eliminated towards the hub: no fill but the hub's row.
-        CHECK(nnzL(g, perm) <= g.rows.size() + static_cast<std::size_t>(g.n));
-    }
+    // Once the hub is in a separator, 1,500 components are left. Bisecting
+    // them together peels one off per level, 1,500 levels deep. The hub's
+    // degree stays under the dense threshold (10 * sqrt(30,001) ~ 1,732), so
+    // it is dissected, not taken out first.
+    const Graph g = pathsOnHub(1500, 20);
+    NdInfo info;
+    const auto perm = order(g, info);
+    CHECK(info.max_depth >= 1);
+    CHECK(info.max_depth <= 8);
+    CHECK(info.depth_limited == 0);
+    // Each path is eliminated towards the hub: little fill but the hub's row.
+    CHECK(nnzL(g, perm) <= g.rows.size() + static_cast<std::size_t>(g.n));
 }
 
-TEST_CASE("ND stays shallow on a connected graph that splits unevenly (#629)", "[nd]") {
+TEST_CASE("ND leaves whole a graph no separator splits (#633)", "[nd]") {
+    constexpr Index kNodes = 100;  // degree 99, under the dense threshold of 100
+    std::vector<std::pair<Index, Index>> edges;
+    for (Index i = 0; i < kNodes; ++i) {
+        for (Index j = i + 1; j < kNodes; ++j) {
+            edges.emplace_back(i, j);
+        }
+    }
+    const Graph g = fromEdges(kNodes, edges);
+    NdInfo info;
+    order(g, info);
+    CHECK(info.unsplit == 1);
+    CHECK(info.max_depth == 0);
+}
+
+TEST_CASE("ND orders a graph that is mostly dense nodes with little fill (#629)", "[nd]") {
     // Pairs (s_i, v_i), s_i adjacent to its v_i and to every later pair: a
     // search from v_i has levels {v_i}, {s_i and earlier}, all the rest, and
     // the rest is connected, so a breadth-first bisection peeled a few nodes
-    // off per level, down to the depth bound. Separators that small against
-    // their smaller part are declined now (#633), and minimum degree orders
-    // the graph whole.
+    // off per level, down to the depth bound. Now most s_i are dense (more
+    // than 10 * sqrt(800) neighbours) and numbered last, and what is left
+    // falls apart into small components.
     constexpr Index kPairs = 400;
     const auto s = [](Index i) { return 2 * (kPairs - 1 - i); };
     std::vector<std::pair<Index, Index>> edges;
@@ -224,7 +239,7 @@ TEST_CASE("ND stays shallow on a connected graph that splits unevenly (#629)", "
     const Graph g = fromEdges(2 * kPairs, edges);
     NdInfo info;
     const auto perm = order(g, info);
-    CHECK(info.max_depth <= 2);
+    CHECK(info.max_depth == 0);
     CHECK(info.depth_limited == 0);
     // The graph is chordal, so a perfect order has no fill; this one has little.
     CHECK(nnzL(g, perm) <= g.rows.size() + g.rows.size() / 50);

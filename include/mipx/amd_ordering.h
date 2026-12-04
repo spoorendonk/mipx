@@ -19,7 +19,7 @@ struct AmdOptions {
     // pattern's size; less means more compactions, never a different order.
     double elbow_room = 0.2;
     // Constrained ordering (CAMD's rule, #633): when not empty, n entries,
-    // constraint[i] >= 0 the set of node i, and every node of a set is
+    // constraint[i] in [0, n) the set of node i, and every node of a set is
     // numbered before any of a higher set, by least approximate degree within
     // it. Nodes without neighbours still go first and dense nodes last.
     std::span<const Index> constraint;

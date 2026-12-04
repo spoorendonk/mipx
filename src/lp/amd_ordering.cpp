@@ -165,7 +165,9 @@ bool amdOrder(Index n, std::span<const Index> col_starts, std::span<const Index>
         }
         return wflg;
     };
+    Index on_lists = 0;  // variables on the degree lists
     auto dinsert = [&](Index i, Index deg) {
+        ++on_lists;
         const Index inext = head[deg];
         if (inext != kEmpty) {
             dlast[inext] = i;
@@ -175,6 +177,7 @@ bool amdOrder(Index n, std::span<const Index> col_starts, std::span<const Index>
         head[deg] = i;
     };
     auto dremove = [&](Index i) {
+        --on_lists;
         const Index ilast = dlast[i];
         const Index inext = dnext[i];
         if (inext != kEmpty) {
@@ -201,7 +204,7 @@ bool amdOrder(Index n, std::span<const Index> col_starts, std::span<const Index>
     if (constrained) {
         Index sets = 0;
         for (Index i = 0; i < n; ++i) {
-            assert(cset[i] >= 0);
+            assert(cset[i] >= 0 && cset[i] < n);
             sets = std::max(sets, cset[i] + 1);
         }
         set_start.assign(static_cast<std::size_t>(sets) + 1, 0);
@@ -267,26 +270,31 @@ bool amdOrder(Index n, std::span<const Index> col_starts, std::span<const Index>
             return false;
         }
         // --- 1. Pivot of least approximate degree ---
-        Index deg = mindeg;
-        while (deg < n && head[deg] == kEmpty) {
-            ++deg;
-        }
-        while (deg >= n) {
+        while (on_lists == 0) {
             // The current set is done: list the next one's live variables
-            // (principal, not eliminated) at their degrees.
+            // (principal, not eliminated) at their degrees. Counting the
+            // listed variables, not scanning the empty lists, keeps this
+            // O(n) over all sets, however many there are.
             assert(constrained && current + 2 < static_cast<Index>(set_start.size()));
             ++current;
+            mindeg = n;
             for (Index q = set_start[current]; q < set_start[current + 1]; ++q) {
                 const Index i = set_nodes[q];
                 if (nv[i] > 0 && elen[i] >= 0) {
                     dinsert(i, degree[i]);
-                    deg = std::min(deg, degree[i]);
+                    mindeg = std::min(mindeg, degree[i]);
                 }
             }
         }
+        Index deg = mindeg;
+        while (head[deg] == kEmpty) {
+            ++deg;
+        }
+        assert(deg < n);
         mindeg = deg;
         const Index me = head[deg];
         {
+            --on_lists;
             const Index inext = dnext[me];
             if (inext != kEmpty) {
                 dlast[inext] = kEmpty;

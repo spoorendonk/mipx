@@ -343,7 +343,7 @@ bool ndOrder(Index n, std::span<const Index> col_starts, std::span<const Index> 
     // separators around it, which ordering each leaf on its own did not:
     // Netlib augmented fill 1.217 -> 1.132 of AMD's.
     AmdOptions opts;
-    opts.constraint = std::move(dissection.blocks());
+    opts.constraint = dissection.blocks();
     return amdOrder(n, col_starts, row_indices, perm, iperm, opts, nullptr, deadline);
 }
 
