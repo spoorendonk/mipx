@@ -5927,6 +5927,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
 
         // Fallback to full scan if partial scan found no eligible entering candidates.
         if (did_partial_scan && bfrt_cands.empty()) {
+            did_partial_scan = false;  // the candidates are the full set now
             collectCandidates(0, nnb);
             ratio_visited += static_cast<std::uint64_t>(nnb);
             dropTaboo();
@@ -6206,16 +6207,20 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         if (!groups_ok) {
             lapWork(ActualWorkStats::RatioTest);
             // HiGHS rebuilds when no group forms; refactorize and choose again.
-            // The same row failing again, on a full scan, on the pass right
-            // after its rebuild fails on the values that rebuild computed,
-            // and another would compute them again: stop rather than retry to
-            // the iteration limit (#676). A partial scan's next chunk may
-            // still form a group, so it is not counted.
-            if (!did_partial_scan) {
-                if (no_group_pass == loop_pass - 1 && no_group_row == leaving_row) {
+            // The same row failing again on a full scan, with only failed
+            // passes on it since its last full-scan failure, fails on the
+            // values that rebuild computed, and another would compute them
+            // again: stop rather than retry to the iteration limit (#676). A
+            // partial chunk's failure proves nothing, as the next chunk may
+            // still form a group, but it keeps the chain going: full scans
+            // come only every partial_pricing_full_scan_freq iterations.
+            if (no_group_pass == loop_pass - 1 && no_group_row == leaving_row) {
+                if (!did_partial_scan) {
                     status_ = Status::Error;
                     break;
                 }
+                no_group_pass = loop_pass;
+            } else if (!did_partial_scan) {
                 no_group_pass = loop_pass;
                 no_group_row = leaving_row;
             }
