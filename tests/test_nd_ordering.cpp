@@ -169,6 +169,35 @@ TEST_CASE("ND fills a 3D grid less than AMD (#633)", "[nd]") {
     CHECK(nnzL(g, perm) < amdFill(g));
 }
 
+TEST_CASE("ND fills a banded augmented system no more than AMD (#671)", "[nd]") {
+    // The augmented system [D A'; A D] of a staircase A, as maros-r7's: each
+    // column touches a few consecutive rows near its own place. Separators
+    // there take column nodes, and the dissection filled up to 1.5 times
+    // AMD's; the fill test leaves such subgraphs whole for minimum degree.
+    Index undone = 0;
+    for (unsigned seed = 1; seed <= 5; ++seed) {
+        INFO("seed " << seed);
+        std::mt19937 rng(seed);
+        constexpr Index kRows = 300;
+        constexpr Index kCols = 3 * kRows;
+        std::uniform_int_distribution<Index> width(2, 12);
+        std::vector<std::pair<Index, Index>> edges;
+        for (Index j = 0; j < kCols; ++j) {
+            const Index first = std::min(j / 3, kRows - 2);
+            const Index last = std::min(first + width(rng), kRows);
+            for (Index i = first; i < last; ++i) {
+                edges.emplace_back(j, kCols + i);
+            }
+        }
+        const Graph g = fromEdges(kCols + kRows, edges);
+        NdInfo info;
+        const auto perm = order(g, info);
+        CHECK(nnzL(g, perm) <= amdFill(g));
+        undone += info.filled_more;
+    }
+    CHECK(undone > 0);
+}
+
 TEST_CASE("ND returns a valid permutation on random patterns", "[nd]") {
     for (unsigned seed = 1; seed <= 30; ++seed) {
         std::mt19937 rng(seed);

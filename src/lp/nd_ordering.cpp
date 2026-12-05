@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <utility>
 
 // Recursive bisection: split the graph at a small separator, order each half,
@@ -86,6 +87,48 @@ double separatorCost(const std::vector<NdSide>& where) {
     const std::size_t smaller = std::min(count[0], count[1]);
     return smaller == 0 ? std::numeric_limits<double>::infinity()
                         : static_cast<double>(count[2]) / static_cast<double>(smaller);
+}
+
+// Elimination tree of g under the order perm (Liu's algorithm with path
+// compression; Davis 2006, cs_etree).
+std::vector<Index> eliminationTree(const LocalGraph& g, std::span<const Index> perm,
+                                   std::span<const Index> iperm) {
+    std::vector<Index> parent(static_cast<std::size_t>(g.n), -1);
+    std::vector<Index> ancestor(static_cast<std::size_t>(g.n), -1);
+    for (Index k = 0; k < g.n; ++k) {
+        for (const Index v : g.adjacent(perm[k])) {
+            for (Index i = iperm[v]; i != -1 && i < k;) {
+                const Index next = ancestor[i];
+                ancestor[i] = k;
+                if (next == -1) {
+                    parent[i] = k;
+                }
+                i = next;
+            }
+        }
+    }
+    return parent;
+}
+
+// nnz(L), diagonal included, in the first `lead` columns of g's factor under
+// the order perm, from the row subtrees (Davis 2006, cs_ereach); a walk
+// stops at the first column past them, as its ancestors all are.
+std::size_t leadingFill(const LocalGraph& g, Index lead, std::span<const Index> perm,
+                        std::span<const Index> iperm) {
+    const std::vector<Index> parent = eliminationTree(g, perm, iperm);
+    auto fill = static_cast<std::size_t>(lead);
+    std::vector<Index> mark(static_cast<std::size_t>(g.n), -1);
+    for (Index k = 0; k < g.n; ++k) {
+        mark[k] = k;
+        for (const Index v : g.adjacent(perm[k])) {
+            for (Index j = iperm[v]; j >= 0 && j < std::min(k, lead) && mark[j] != k;
+                 j = parent[j]) {
+                mark[j] = k;
+                ++fill;
+            }
+        }
+    }
+    return fill;
 }
 
 // Bisects a connected subgraph at a multilevel vertex separator, the best of
@@ -170,8 +213,9 @@ private:
             block(nodes);
             return true;
         }
-        // The subgraph and `nodes` are released before recursing, so the
-        // frames do not hold one copy of the graph per level.
+        // The subgraph is released before recursing, so the frames do not
+        // hold one copy of the graph per level; a bisection keeps `nodes`
+        // for its fill test, one list of the nodes per level.
         Bisection split;
         std::vector<std::vector<Index>> comps;
         {
@@ -198,8 +242,8 @@ private:
                 }
             }
         }
-        std::vector<Index>().swap(nodes);
         if (!comps.empty()) {
+            std::vector<Index>().swap(nodes);
             for (auto& comp : comps) {
                 if (!orderSubgraph(std::move(comp), depth)) {
                     return false;
@@ -207,13 +251,106 @@ private:
             }
             return true;
         }
+        // The subgraph's blocks are the last ones made, from first_block on.
+        const Index first_block = blocks_;
         if (!orderSubgraph(std::move(split.part0), depth + 1) ||
             !orderSubgraph(std::move(split.part1), depth + 1)) {
             return false;
         }
         // Separator is numbered last.
         block(split.separator);
+        // Keep the dissection only if it fills less than minimum degree on
+        // the whole subgraph (#671): on banded and staircase models, maros-r7
+        // most of all, separators that take column nodes of the augmented
+        // system filled far more than AMD. Netlib (#632 set) augmented fill
+        // 1.126 -> 0.951 of AMD's, NE 0.987 -> 0.976.
+        const auto dissected = subgraphFill(nodes, first_block);
+        const auto whole = subgraphFill(nodes, -1);
+        if (!dissected || !whole) {
+            return false;
+        }
+        if (*whole <= *dissected) {
+            ++info_.filled_more;
+            blocks_ = first_block;
+            block(nodes);
+        }
         return true;
+    }
+
+    // nnz(L) in the columns of `nodes` (diagonal included) when constrained
+    // AMD orders them before their other neighbours (the halo: separators
+    // above, numbered later), in the blocks they have from first_block on, or
+    // in one block when first_block < 0. No order of `nodes` changes the fill
+    // among the halo, and no node outside `nodes` and its halo changes AMD's
+    // choices within `nodes`, so this compares the two as the final
+    // constrained AMD orders them, up to its tie-breaking. Empty when the
+    // deadline passed.
+    std::optional<std::size_t> subgraphFill(std::span<const Index> unsorted, Index first_block) {
+        // In the graph's order, so that at the root, without a halo, one
+        // block is exactly AMD's order.
+        std::vector<Index> nodes(unsorted.begin(), unsorted.end());
+        std::sort(nodes.begin(), nodes.end());
+        const auto inner = static_cast<Index>(nodes.size());
+        const LocalGraph g = haloGraph(nodes);
+        std::vector<Index> sets(static_cast<std::size_t>(g.n), 0);
+        Index halo_set = 1;
+        if (first_block >= 0) {
+            halo_set = blocks_ - first_block;
+            for (Index u = 0; u < inner; ++u) {
+                sets[u] = block_[nodes[u]] - first_block;
+            }
+        }
+        std::fill(sets.begin() + inner, sets.end(), halo_set);
+        AmdOptions opts;
+        opts.dense_alpha = -1.0;
+        opts.constraint = sets;
+        std::vector<Index> perm;
+        std::vector<Index> iperm;
+        if (!amdOrder(g.n, g.starts, g.neighbours, perm, iperm, opts, nullptr, deadline_)) {
+            return std::nullopt;
+        }
+        return leadingFill(g, inner, perm, iperm);
+    }
+
+    // `nodes` (sorted) and their halo, numbered locally in that order, the
+    // halo as met; edges within the halo are left out, as they change
+    // nothing in the columns of `nodes`.
+    LocalGraph haloGraph(std::span<const Index> nodes) {
+        const auto inner = static_cast<Index>(nodes.size());
+        for (Index u = 0; u < inner; ++u) {
+            local_[nodes[u]] = u;
+        }
+        LocalGraph g;
+        std::vector<Index> halo;
+        std::vector<std::vector<Index>> halo_adj;
+        g.starts.push_back(0);
+        for (Index u = 0; u < inner; ++u) {
+            for (const Index other : adj_[nodes[u]]) {
+                if (local_[other] < 0) {
+                    local_[other] = inner + static_cast<Index>(halo.size());
+                    halo.push_back(other);
+                    halo_adj.emplace_back();
+                }
+                const Index v = local_[other];
+                g.neighbours.push_back(v);
+                if (v >= inner) {
+                    halo_adj[v - inner].push_back(u);
+                }
+            }
+            g.starts.push_back(static_cast<Index>(g.neighbours.size()));
+        }
+        for (const auto& a : halo_adj) {
+            g.neighbours.insert(g.neighbours.end(), a.begin(), a.end());
+            g.starts.push_back(static_cast<Index>(g.neighbours.size()));
+        }
+        for (const Index v : nodes) {
+            local_[v] = -1;
+        }
+        for (const Index v : halo) {
+            local_[v] = -1;
+        }
+        g.n = inner + static_cast<Index>(halo.size());
+        return g;
     }
 
     // Makes `nodes` the next constraint block.

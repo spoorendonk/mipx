@@ -13,6 +13,7 @@ struct NdInfo {
     Index max_depth = 0;      // bisections above the deepest subgraph
     Index depth_limited = 0;  // subgraphs left whole at the depth limit
     Index unsplit = 0;        // subgraphs left whole as no separator split them well
+    Index filled_more = 0;    // dissections undone as they filled more than AMD (#671)
 };
 
 /// Nested dissection ordering: bisect at a multilevel vertex separator
@@ -21,11 +22,14 @@ struct NdInfo {
 /// before it is bisected. One of at most 64 nodes is left whole, and so is
 /// one still larger after ndMaxDepth(n) bisections, so the recursion is
 /// logarithmic in n whatever the graph (#629), and one whose best separator
-/// is larger than its smaller part or than a fifth of its nodes. Dense nodes
-/// (AMD's rule) are taken out first and numbered last. The parts, separators
-/// and dense nodes become the constraint blocks of one constrained AMD
-/// (AmdOptions::constraint) over the whole graph, which orders within each
-/// block. The order is deterministic.
+/// is larger than its smaller part or than a fifth of its nodes. A bisected
+/// subgraph is also left whole, bottom-up, when constrained AMD on it alone
+/// (its neighbours outside numbered last) fills fewer of its columns than its
+/// dissection does (#671), so on a connected graph without dense nodes the
+/// fill is AMD's or, up to AMD's tie-breaking, less. Dense nodes (AMD's rule) are taken out first
+/// and numbered last. The parts, separators and dense nodes become the
+/// constraint blocks of one constrained AMD (AmdOptions::constraint) over the
+/// whole graph, which orders within each block. The order is deterministic.
 ///
 /// The pattern is a symmetric matrix's in compressed columns: either triangle
 /// or both, duplicates and the diagonal ignored; col_starts has n + 1 entries
