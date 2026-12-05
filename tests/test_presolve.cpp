@@ -2,6 +2,7 @@
 #include "mipx/io.h"
 #include "mipx/mip_solver.h"
 #include "mipx/presolve.h"
+#include "presolve/compensated_sum.h"
 #include "presolve/dependent_equations.h"
 #include "presolve/presolve_matrix.h"
 #include "test_paths.hpp"
@@ -2259,6 +2260,60 @@ TEST_CASE("Presolve: activity tightening rounds a bound through a small coeffici
     const auto [objective, holds] = presolvedObjective(lp, presolver);
     CHECK(holds);
     CHECK_THAT(objective, WithinAbs(directOptimum(lp), 1e-9 * 546.0));
+}
+
+TEST_CASE("Presolve: an outward bound is the tightest double past the exact quotient",
+          "[presolve]") {
+    // #669, seed 161713's row 3: -1e6 x0 + 0.001 x2 <= 49000000.0005 with
+    // x2 >= 0.5. The stored side is 49000000.0005 + 1.1e-9, so x0 >=
+    // -49 - 1.1e-15: the tightest double below is -49 less one ulp. The
+    // product 0.001 * 0.5 carries an error of 1e-20, and rounding the
+    // 4.9e7 numerator outward by its own ulp gave two ulps.
+    ProductSum sum;
+    sum.add(0.001, 0.5);
+    const Real lower = outwardResidualQuotient(49000000.0005, sum, -1e6, 0.0, false, false);
+    CHECK(lower == std::nextafter(-49.0, -kInf));
+    // Exact data stays exact: (4 - 0) / 1 is 4 from either side.
+    ProductSum zero;
+    zero.add(1.0, 0.0);
+    CHECK(outwardResidualQuotient(4.0, zero, 1.0, 0.0, true, true) == 4.0);
+    CHECK(outwardResidualQuotient(4.0, zero, 1.0, 0.0, true, false) == 4.0);
+}
+
+TEST_CASE("Presolve: a bound tightened past its column's exact value is not left in the LP",
+          "[presolve]") {
+    // #669, #599's seed 161713 in the defaults. x0 >= -49 - 2 ulp from
+    // row 3 kept x0 in the reduced LP, and the dual simplex retried its
+    // pivot to the iteration limit and returned a point 7e-6 outside row 0
+    // as optimal (#676): -1001060.357 for -1001059.3388017486.
+    const auto lp =
+        buildScaledLp({7.0, -1000000.0, -7.0}, {-kInf, 1.0, 0.5}, {-48.0, kInf, 100.501},
+                      {-kInf, -kInf, -5007.004997, -kInf, -53.5, -22.7},
+                      {-5048.99, 2.5, kInf, 49000000.0005, kInf, kInf},
+                      {{0, 0, 1.0},
+                       {0, 1, 0.01},
+                       {0, 2, -10000.0},
+                       {1, 2, 1.0},
+                       {1, 1, 1.0},
+                       {2, 1, -7.0},
+                       {2, 2, -10000.0},
+                       {3, 2, 0.001},
+                       {3, 0, -1000000.0},
+                       {4, 2, -7.0},
+                       {4, 1, -49.0},
+                       {5, 0, 0.3},
+                       {5, 1, -1.0}});
+    Presolver presolver;
+    const LpProblem reduced = presolver.presolve(lp);
+    REQUIRE_FALSE(presolver.isInfeasible());
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    solver.load(reduced);
+    const auto result = solver.solve();
+    REQUIRE(result.status == Status::Optimal);
+    const auto full = presolver.postsolve(solver.getPrimalValues());
+    CHECK(pointHoldsModel(lp, full));
+    CHECK_THAT(objectiveAt(lp, full), WithinAbs(-1001059.3388017486, 1e-9 * 1001059.0));
 }
 
 TEST_CASE("Presolve: a near-fixed column stays when an equation would move another far",
