@@ -1621,7 +1621,19 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
         tightenKeptBound(elim_lb, true);
         tightenKeptBound(elim_ub, false);
 
-        if (lp.col_lower[best_keep] > lp.col_upper[best_keep] + kTol) {
+        // A continuous x_k's bounds crossed by more than kTol, but by no
+        // more than kTol of the row's activity plus a few ulps of the terms
+        // folded into its side, cross by the side's rounding only, as a
+        // singleton row's may (removeSingletonRows). A fixing of 1e6 x 5
+        // folded into the side rounds it by 5e-10, and through 0.001 the
+        // projection crossed x_k's own bound by 5e-7 (#669, seed 187707 with
+        // the combined opt-ins).
+        const Real crossing = lp.col_lower[best_keep] - lp.col_upper[best_keep];
+        const bool side_rounding_only =
+            crossing > kTol && lp.col_type[best_keep] == VarType::Continuous &&
+            std::abs(best_a_keep) * crossing <=
+                kTol + 4.0 * std::numeric_limits<Real>::epsilon() * row_scale_[i];
+        if (crossing > kTol && !side_rounding_only) {
             infeasible_ = true;
             return changes;
         }
@@ -1630,8 +1642,17 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
         // within its bounds but for the projection's outward rounding (a few
         // ulps of x_e's bound), and so on the row, while x_k misses its own
         // bound by at most kTol. Its own side would put x_e off by up to
-        // kTol |beta| (5e-5 on the #257 model with x1 >= 1 + 5e-9).
-        if (lp.col_lower[best_keep] > lp.col_upper[best_keep]) {
+        // kTol |beta| (5e-5 on the #257 model with x1 >= 1 + 5e-9). Past
+        // kTol, by the side's rounding only, x_k's own side wins when |beta|
+        // < 1: x_e then misses its bound by the crossing times |beta|, less
+        // than x_k would miss its own.
+        if (side_rounding_only && std::abs(beta) < 1.0) {
+            if (upper_projected && !lower_projected) {
+                lp.col_upper[best_keep] = lp.col_lower[best_keep];
+            } else {
+                lp.col_lower[best_keep] = lp.col_upper[best_keep];
+            }
+        } else if (crossing > 0.0) {
             if (upper_projected && !lower_projected) {
                 lp.col_lower[best_keep] = lp.col_upper[best_keep];
             } else {
