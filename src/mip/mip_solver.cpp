@@ -2471,15 +2471,25 @@ bool MipSolver::isAcceptableIncumbent(std::span<const Real> x) const {
 std::optional<HeuristicSolution> MipSolver::integralNodeIncumbent(std::span<const Real> x,
                                                                   Real node_obj, double& work_units,
                                                                   Deadline deadline,
-                                                                  Status* completion_status) const {
-    return completeIncumbent(problem_, x, node_obj, work_units, deadline, completion_status);
+                                                                  Status* completion_status,
+                                                                  Int* lp_iterations) const {
+    return completeIncumbent(problem_, x, node_obj, work_units, deadline, completion_status,
+                             lp_iterations);
 }
 
-std::optional<HeuristicSolution> MipSolver::completeIncumbent(const LpProblem& model,
-                                                              std::span<const Real> x,
-                                                              Real node_obj, double& work_units,
-                                                              Deadline deadline,
-                                                              Status* completion_status) const {
+std::optional<HeuristicSolution> MipSolver::repairPostsolvedPoint(std::span<const Real> x, Real obj,
+                                                                  Deadline deadline,
+                                                                  double& work_units,
+                                                                  Int& lp_iterations,
+                                                                  Status& completion_status) const {
+    const bool is_mip = problem_.hasIntegers() || problem_.hasNativeSos();
+    return integralNodeIncumbent(x, obj, work_units, is_mip ? Deadline{} : deadline,
+                                 &completion_status, &lp_iterations);
+}
+
+std::optional<HeuristicSolution> MipSolver::completeIncumbent(
+    const LpProblem& model, std::span<const Real> x, Real node_obj, double& work_units,
+    Deadline deadline, Status* completion_status, Int* lp_iterations) const {
     if (completion_status != nullptr) {
         *completion_status = Status::Optimal;
     }
@@ -2537,6 +2547,9 @@ std::optional<HeuristicSolution> MipSolver::completeIncumbent(const LpProblem& m
         completion.load(fixed);
         const auto result = completion.solve();
         work_units += result.work_units;
+        if (lp_iterations != nullptr) {
+            *lp_iterations += result.iterations;
+        }
         if (completion_status != nullptr) {
             *completion_status = result.status;
         }
@@ -5655,7 +5668,7 @@ MipResult MipSolver::solveMinimization(bool allow_subtree_history) {
         return stopped;
     }
     const auto t0 = std::chrono::steady_clock::now();
-    const auto repair_deadline = native_sos ? Deadline::after(time_limit_) : Deadline{};
+    const auto repair_deadline = Deadline::after(time_limit_);
     MipResult result = solveMinimizationOnce(allow_subtree_history);
     if (result.status == Status::Unbounded && native_sos) {
         return confirmNativeSosUnbounded(std::move(result));
@@ -5667,11 +5680,12 @@ MipResult MipSolver::solveMinimization(bool allow_subtree_history) {
     }
     branch_subtree_history_.clear();
     double repair_work = 0.0;
-    // Existing formulations finish checking a point already found (#351).
-    // Native SOS repair can run another LP, inside the original deadline.
-    auto repaired = integralNodeIncumbent(result.solution, result.objective, repair_work,
-                                          repair_deadline, nullptr);
+    Int repair_iterations = 0;
+    Status repair_status = Status::Optimal;
+    auto repaired = repairPostsolvedPoint(result.solution, result.objective, repair_deadline,
+                                          repair_work, repair_iterations, repair_status);
     result.work_units += repair_work;
+    result.lp_iterations += repair_iterations;
     const double elapsed =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     result.time_seconds = std::max(result.time_seconds, elapsed);
@@ -5702,7 +5716,14 @@ MipResult MipSolver::solveMinimization(bool allow_subtree_history) {
         result.gap = kInf;
         result.gap_limit_reached = false;
     }
-    const double time_left = time_limit_ - elapsed;
+    // An LP repair the deadline stopped used the time left (#675). It ends
+    // as an LP stopped on time does (#336), with no bound: the first run's
+    // came from the reduced model, whose answer missed the model as loaded.
+    const bool repair_timed_out = repair_status == Status::TimeLimit;
+    if (repair_timed_out) {
+        result.best_bound = -kInf;
+    }
+    const double time_left = repair_timed_out ? 0.0 : time_limit_ - elapsed;
     const Int nodes_left = node_limit_ - result.nodes;
     if (time_left <= 0.0 || nodes_left <= 0) {
         result.status = time_left <= 0.0 ? Status::TimeLimit : Status::NodeLimit;
@@ -6214,7 +6235,8 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         // The pool checks its points against the reduced model, and a
         // postsolved point can still miss the model as loaded (#245). Report
         // it checked there, repaired with its integers fixed, or not at all.
-        // The repair's work is the observer's, not the search's.
+        // The repair's work is the observer's, not the search's. It finishes
+        // a point already found, so it runs to its iteration cap (#351, #675).
         pool.setObserver([&](const HeuristicSolution& solution, const std::string& source) {
             record_bench_incumbent(solution.objective, source.c_str());
             const LpProblem& loaded =
@@ -6222,9 +6244,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             std::vector<Real> x =
                 did_presolve ? presolver.postsolve(solution.values) : solution.values;
             double observer_work = 0.0;
-            const auto deadline = native_sos ? Deadline::after(timeLeft()) : Deadline{};
-            auto checked =
-                completeIncumbent(loaded, x, solution.objective, observer_work, deadline);
+            auto checked = completeIncumbent(loaded, x, solution.objective, observer_work);
             if (checked.has_value()) {
                 incumbent_observer_(checked->values, source);
             }

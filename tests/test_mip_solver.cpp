@@ -3,6 +3,7 @@
 #include "../src/mip/subtree_history.h"
 #include "mipx/io.h"
 #include "mipx/mip_solver.h"
+#include "mipx/presolve.h"
 #include "perf/slow_root_set_cover.hpp"
 #include "test_paths.hpp"
 
@@ -16,6 +17,7 @@
 #include <filesystem>
 #include <limits>
 #include <numeric>
+#include <span>
 #include <stdexcept>
 #include <utility>
 
@@ -27,6 +29,11 @@ namespace mipx::test {
 struct MipSolverRestartAccess {
     static const auto& conflictScores(const MipSolver& solver) { return solver.conflict_scores_; }
     static auto overheadBudget() { return MipSolver::OverheadBudget{}; }
+    static auto repairPostsolvedPoint(const MipSolver& solver, std::span<const Real> x, Real obj,
+                                      Deadline deadline, double& work_units, Int& lp_iterations,
+                                      Status& status) {
+        return solver.repairPostsolvedPoint(x, obj, deadline, work_units, lp_iterations, status);
+    }
 };
 }  // namespace mipx::test
 
@@ -1087,6 +1094,156 @@ TEST_CASE("MipSolver: a zero time limit stops in the root with no bound", "[mip]
     CHECK(result.nodes <= 1);
     CHECK(result.best_bound == -kInf);
     checkSetCoverIncumbent(lp, result.solution);
+}
+
+namespace {
+
+// min obj x over one row row_lower <= a x <= row_upper, the postsolve
+// repair's model in the tests below.
+LpProblem buildOneRowModel(std::vector<Real> obj, std::vector<Real> lower, std::vector<Real> upper,
+                           std::vector<VarType> types, std::vector<Real> row, Real row_lower,
+                           Real row_upper) {
+    LpProblem lp;
+    lp.sense = Sense::Minimize;
+    lp.num_cols = static_cast<Index>(obj.size());
+    lp.obj = std::move(obj);
+    lp.col_lower = std::move(lower);
+    lp.col_upper = std::move(upper);
+    lp.col_type = std::move(types);
+    lp.num_rows = 1;
+    lp.row_lower = {row_lower};
+    lp.row_upper = {row_upper};
+    std::vector<Triplet> trips;
+    for (Index j = 0; j < lp.num_cols; ++j) {
+        trips.push_back({0, j, row[j]});
+    }
+    lp.matrix = SparseMatrix(1, lp.num_cols, std::move(trips));
+    return lp;
+}
+
+}  // namespace
+
+TEST_CASE("MipSolver: an LP's postsolve repair stops at the deadline, a MIP's does not",
+          "[mip][time_limit]") {
+    // #675: an LP's repair is a cold solve of the whole model and gets the
+    // time left. A MIP's finishes an incumbent already found, when the tree
+    // has used the time, so it keeps no deadline (#351).
+    constexpr auto C = VarType::Continuous;
+    const auto passed = Deadline::after(0.0);
+    REQUIRE(passed.passed());
+    {
+        const LpProblem lp = buildOneRowModel({1, 1}, {0, 0}, {10, 10}, {C, C}, {1, 2}, 3, kInf);
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.load(lp);
+        const std::vector<Real> x = {1.0, 0.0};  // misses the row by 2
+        double work = 0.0;
+        Int iterations = 0;
+        auto status = Status::Optimal;
+        CHECK_FALSE(test::MipSolverRestartAccess::repairPostsolvedPoint(solver, x, 1.0, passed,
+                                                                        work, iterations, status)
+                        .has_value());
+        CHECK(status == Status::TimeLimit);
+        CHECK(iterations == 0);
+
+        const auto repaired = test::MipSolverRestartAccess::repairPostsolvedPoint(
+            solver, x, 1.0, Deadline{}, work, iterations, status);
+        REQUIRE(repaired.has_value());
+        CHECK(status == Status::Optimal);
+        CHECK(iterations > 0);
+        CHECK_THAT(repaired->objective, WithinAbs(1.5, 1e-9));
+    }
+    {
+        const LpProblem mip =
+            buildOneRowModel({0, 1}, {0, 0}, {5, 10}, {VarType::Integer, C}, {1, 1}, 2.5, 2.5);
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.load(mip);
+        const std::vector<Real> x = {1.0, 1.4};  // misses the row by 0.1
+        double work = 0.0;
+        Int iterations = 0;
+        auto status = Status::Optimal;
+        const auto repaired = test::MipSolverRestartAccess::repairPostsolvedPoint(
+            solver, x, 1.4, passed, work, iterations, status);
+        REQUIRE(repaired.has_value());
+        CHECK(status == Status::Optimal);
+        CHECK(repaired->values[0] == 1.0);
+        CHECK_THAT(repaired->values[1], WithinAbs(1.5, 1e-9));
+    }
+    {
+        // Native SOS joins the MIP rule: its repair once had a deadline too.
+        LpProblem sos = buildOneRowModel({1, 2}, {0, 0}, {10, 10}, {C, C}, {1, 1}, 3, kInf);
+        sos.native_sos1 = {{0, 1}};
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.load(sos);
+        const std::vector<Real> x = {2.0, 0.0};  // misses the row by 1
+        double work = 0.0;
+        Int iterations = 0;
+        auto status = Status::Optimal;
+        const auto repaired = test::MipSolverRestartAccess::repairPostsolvedPoint(
+            solver, x, 2.0, passed, work, iterations, status);
+        REQUIRE(repaired.has_value());
+        CHECK(status == Status::Optimal);
+        CHECK_THAT(repaired->values[0], WithinAbs(3.0, 1e-9));
+        CHECK(repaired->values[1] == 0.0);
+    }
+}
+
+TEST_CASE("MipSolver: an LP's postsolve repair counts its iterations and stops at the time limit",
+          "[mip][time_limit]") {
+    // tests/data/presolve_misses_row_1e9_lp.lp (#673): presolve removes every
+    // row and column, so the reduced run takes no iteration, and the
+    // postsolved point misses r0. Its repair's iterations are the run's (#675).
+    LpProblem lp = buildOneRowModel({1, 0}, {0, 0}, {kInf, kInf},
+                                    {VarType::Continuous, VarType::Continuous}, {-1, 1}, 1e9, 1e9);
+    lp.num_rows = 2;
+    lp.row_lower = {1e9, 1};
+    lp.row_upper = {1e9, 1};
+    lp.matrix = SparseMatrix(2, 2, {{0, 0, -1}, {0, 1, 1}, {1, 0, -1e6}, {1, 1, 1}});
+    Presolver presolver;
+    REQUIRE(presolver.presolve(lp).num_cols == 0);
+    const auto postsolved = presolver.postsolve({});
+
+    MipSolver repairer;
+    repairer.setVerbose(false);
+    repairer.load(lp);
+    double work = 0.0;
+    Int repair_iterations = 0;
+    auto status = Status::Optimal;
+    const auto repaired = test::MipSolverRestartAccess::repairPostsolvedPoint(
+        repairer, postsolved, 0.0, Deadline{}, work, repair_iterations, status);
+    REQUIRE(repaired.has_value());
+    REQUIRE(repair_iterations > 0);
+
+    MipSolver solver;
+    solver.setVerbose(false);
+    solver.setNumThreads(1);
+    solver.load(lp);
+    const auto result = solver.solve();
+    REQUIRE(result.status == Status::Optimal);
+    CHECK(result.lp_iterations == repair_iterations);
+
+    // With no time left the reduced run still ends Optimal (presolve has no
+    // deadline here and takes no iteration), but its repair is a cold solve
+    // of the LP: it stops at once, and the run reports the time limit with
+    // no point and no bound. Presolve's own limits are then 0 too, and it
+    // must still empty the model, or the run would stop before the repair.
+    PresolveOptions no_time;
+    no_time.probing_time_limit = 0.0;
+    no_time.dependent_equations_time_limit = 0.0;
+    Presolver timed_presolver;
+    timed_presolver.setOptions(no_time);
+    REQUIRE(timed_presolver.presolve(lp).num_cols == 0);
+    MipSolver timed;
+    timed.setVerbose(false);
+    timed.setNumThreads(1);
+    timed.setTimeLimit(0.0);
+    timed.load(lp);
+    const auto stopped = timed.solve();
+    CHECK(stopped.status == Status::TimeLimit);
+    CHECK(stopped.solution.empty());
+    CHECK(stopped.best_bound == -kInf);
 }
 
 TEST_CASE("Subtree history aggregates completed directions through the serial queue",

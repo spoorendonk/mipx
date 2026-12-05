@@ -1056,16 +1056,29 @@ private:
     // passes the gate, else the LP completion of its integer values when that
     // passes, else nothing. The completion's work is added to work_units.
     // The completion LP stops by `deadline` (#351), and its status goes to
-    // `*completion_status` when given (Optimal when no LP was needed).
+    // `*completion_status` when given (Optimal when no LP was needed). Its
+    // simplex iterations are added to `*lp_iterations` when given.
     std::optional<HeuristicSolution> integralNodeIncumbent(std::span<const Real> x, Real node_obj,
                                                            double& work_units, Deadline deadline,
-                                                           Status* completion_status) const;
+                                                           Status* completion_status,
+                                                           Int* lp_iterations = nullptr) const;
     /// integralNodeIncumbent() against `model`, the gate being
     /// heuristic_detail::isFeasiblePoint on it.
     std::optional<HeuristicSolution> completeIncumbent(const LpProblem& model,
                                                        std::span<const Real> x, Real node_obj,
                                                        double& work_units, Deadline deadline = {},
-                                                       Status* completion_status = nullptr) const;
+                                                       Status* completion_status = nullptr,
+                                                       Int* lp_iterations = nullptr) const;
+    /// solveMinimization()'s repair of a postsolved point that misses the
+    /// model as loaded (#675). An LP's repair is a cold solve of the whole
+    /// model and stops by `deadline`: `completion_status` is then TimeLimit,
+    /// also when the deadline had passed before its LP started. A MIP's finishes
+    /// an incumbent already found, after the tree used the time, and runs to
+    /// its iteration cap (#351). Work and iterations are added to the totals.
+    std::optional<HeuristicSolution> repairPostsolvedPoint(std::span<const Real> x, Real obj,
+                                                           Deadline deadline, double& work_units,
+                                                           Int& lp_iterations,
+                                                           Status& completion_status) const;
 
     // Compute optimality gap.
     Real computeGap(Real incumbent, Real best_bound) const;
