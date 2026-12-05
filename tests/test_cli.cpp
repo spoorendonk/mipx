@@ -344,6 +344,7 @@ struct SolutionFile {
     std::string status;
     std::string objective;
     std::vector<std::pair<std::string, double>> columns;
+    std::string output;  ///< What the run printed.
 };
 
 /// Solve `model` with `args` and --write-solution, and read the file back.
@@ -356,6 +357,7 @@ SolutionFile solveToFile(const std::string& model, const std::string& args) {
     INFO(run.output);
     REQUIRE(run.exit_code == 0);
     SolutionFile file;
+    file.output = run.output;
     std::ifstream in(path);
     REQUIRE(in.good());
     std::string label;
@@ -415,16 +417,20 @@ TEST_CASE("CLI: --write-solution writes the LP's point in the model as loaded", 
     struct Case {
         const char* file;
         const char* args;
-        double tol;  ///< The largest miss the point may have.
+        double tol;        ///< The largest miss the point may have.
+        const char* path;  ///< What the run must print to show its path.
     };
-    for (const Case& c : {Case{"presolve_activity_bounds.lp", "--dual", 0.0},
-                          Case{"presolve_activity_bounds.lp", "--dual --no-presolve", 0.0},
-                          Case{"presolve_misses_row_lp.lp", "--dual", 1e-6},
-                          Case{"lp_format.lp", "--barrier --no-gpu", 1e-6}}) {
+    for (const Case& c :
+         {Case{"presolve_activity_bounds.lp", "--dual", 1e-9, "Presolve: 1 vars removed"},
+          Case{"presolve_activity_bounds.lp", "--dual --no-presolve", 1e-9, "Status: Optimal"},
+          Case{"presolve_misses_row_lp.lp", "--dual", 1e-6,
+               "Postsolved point misses the model as loaded"},
+          Case{"lp_format.lp", "--barrier --no-gpu", 1e-6, "Status: Optimal"}}) {
         INFO(c.file << " " << c.args);
         const std::string model = testDataDir() + "/" + c.file;
-        const auto file = solveToFile(model, std::string(c.args) + " --quiet");
+        const auto file = solveToFile(model, c.args);
         const auto lp = mipx::readModel(model);
+        CHECK(file.output.find(c.path) != std::string::npos);
         CHECK(file.status == "Optimal");
         const auto x = pointOf(file, lp);
         CHECK(mipx::pointViolation(lp, x) <= c.tol);
@@ -442,6 +448,12 @@ TEST_CASE("CLI: --write-solution writes no point without one", "[cli]") {
         CHECK(sol.objective == "none");
         CHECK(sol.columns.empty());
     }
+    // A limit before any optimum: the barrier has no point to give.
+    const auto limit = solveToFile(testDataDir() + "/lp_format.lp",
+                                   "--barrier --no-gpu --no-presolve --time-limit 0 --quiet");
+    CHECK(limit.status == "Time limit");
+    CHECK(limit.objective == "none");
+    CHECK(limit.columns.empty());
 }
 
 TEST_CASE("CLI: --write-solution writes the MIP's incumbent", "[cli]") {
@@ -455,10 +467,32 @@ TEST_CASE("CLI: --write-solution writes the MIP's incumbent", "[cli]") {
 }
 
 TEST_CASE("CLI: --write-solution to a path it cannot write fails the run", "[cli]") {
-    const auto run = runSolver("'" + testDataDir() +
-                               "/tiny.lp' --quiet --write-solution '/nonexistent-dir/x.sol'");
+    // Before the solve, on the LP and the MIP path alike.
+    for (const char* file : {"lp_format.lp", "tiny.lp"}) {
+        INFO(file);
+        const auto run = runSolver("'" + testDataDir() + "/" + file +
+                                   "' --quiet --write-solution '/nonexistent-dir/x.sol'");
+        CHECK(run.exit_code != 0);
+        CHECK(run.mentions("cannot write the solution"));
+        CHECK_FALSE(run.mentions("Status:"));
+    }
+}
+
+TEST_CASE("CLI: --write-solution empties the file before the solve", "[cli]") {
+    // A run that stops before writing (here, an unreadable model) must not
+    // leave an earlier run's point to be read as its own.
+    const std::string path = (std::filesystem::temp_directory_path() /
+                              ("mipx_cli_stale_" + std::to_string(::getpid()) + ".sol"))
+                                 .string();
+    {
+        std::ofstream out(path, std::ios::trunc);
+        out << "Status: Optimal\nObjective: 1\nColumns: 1\nx 1\n";
+    }
+    const auto run =
+        runSolver("'" + testDataDir() + "/malformed.mps' --write-solution '" + path + "'");
     CHECK(run.exit_code != 0);
-    CHECK(run.mentions("cannot write the solution"));
+    CHECK(std::filesystem::file_size(path) == 0);
+    std::filesystem::remove(path);
 }
 
 TEST_CASE("CLI: a MIP stopped before any incumbent reports no objective", "[cli]") {

@@ -283,7 +283,8 @@ bool writeSolution(const std::string& path, const char* status, std::optional<do
             at < model.col_names.size() ? model.col_names[at] : "C" + std::to_string(j);
         std::fprintf(out, "%s %.17g\n", name.c_str(), (*point)[at]);
     }
-    return std::fclose(out) == 0;
+    const bool failed = std::ferror(out) != 0;
+    return std::fclose(out) == 0 && !failed;
 }
 
 // `option` takes the value given on the command line, if one was.
@@ -1298,6 +1299,17 @@ int main(int argc, char* argv[]) {
 
     if (!search_profile_explicit && num_threads > 1) {
         search_profile = mipx::SearchProfile::Aggressive;
+    }
+
+    // Emptied before the solve, so a run that stops early (an exception, a
+    // caller's timeout) leaves no earlier run's point behind, and a path that
+    // cannot be written fails at once rather than after the solve.
+    if (!solution_file.empty()) {
+        FILE* out = std::fopen(solution_file.c_str(), "w");
+        if (out == nullptr || std::fclose(out) != 0) {
+            std::fprintf(stderr, "Error: cannot write the solution to %s\n", solution_file.c_str());
+            return 1;
+        }
     }
 
     mipx::LpProblem lp;
@@ -2616,6 +2628,15 @@ int main(int argc, char* argv[]) {
                 const bool optimal = result.status == mipx::Status::Optimal;
                 const bool has_point =
                     optimal && loaded_point.size() == static_cast<std::size_t>(lp.num_cols);
+                if (optimal && !has_point) {
+                    // An optimum always carries a point of the loaded model;
+                    // a file saying Optimal with no columns would mislead.
+                    std::fprintf(stderr,
+                                 "Error: the optimum has %zu values for %d columns; no "
+                                 "solution written\n",
+                                 loaded_point.size(), static_cast<int>(lp.num_cols));
+                    return 1;
+                }
                 if (!writeSolution(solution_file, status_text,
                                    optimal ? std::optional<double>(obj) : std::nullopt, lp,
                                    has_point ? &loaded_point : nullptr)) {
