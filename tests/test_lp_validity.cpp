@@ -1999,6 +1999,82 @@ TEST_CASE("Regression #602: an entry addCols drops is no proof either", "[lp_val
     CHECK(solver.solve().status != Status::Infeasible);
 }
 
+TEST_CASE("Regression #682: exactly infeasible sweep LPs on the dual simplex", "[lp_validity]") {
+    MipSolver mip;
+    mip.setVerbose(false);
+    SECTION("seed3469: a proof that needs a bound implied through a free column") {
+        // r2, r3 and r4 give 4.999995 <= x1 <= 4.99999499900005; the ray
+        // 204.1 r2 + r3 + 102040.9 r4 proves a gap of 1e-3 against round-off
+        // of 1e-8. Its d_1 straddles zero within round-off, so it needs an
+        // upper bound on x1, which no row implies over the model's bounds,
+        // only over the free x0's implied ones. Refused, the clean-up put
+        // back the scaled point, which misses r3 by 1e-3.
+        const LpProblem lp = literalLp(
+            Sense::Minimize, 0.0, {0.0, 1000.0, 10.0}, {-kInf, -95.0, -103.0}, {kInf, kInf, 97.001},
+            {-kInf, -3.0050030000000003, 2499.9975, -5000024.99897, 43.999956},
+            {3000004.0, -3.0050030000000003 + 1.0020030000000002, kInf, kInf, 43.999956},
+            {{0, 0, -1000000.0},
+             {0, 2, 1.0},
+             {1, 0, 0.001},
+             {1, 1, -1.0},
+             {1, 2, -1.0},
+             {2, 0, -1000.0},
+             {2, 1, -100.0},
+             {3, 0, 10.0},
+             {3, 1, -1000000.0},
+             {4, 0, 2.0},
+             {4, 1, 10.0}});
+        // The gap is 1e-10 of the ray's terms, under checkFarkas' 1e-9.
+        requireInfeasible(lp);
+        mip.load(lp);
+        CHECK(mip.solve().status == Status::Infeasible);
+    }
+    SECTION("seed17472: infeasible below round-off, Optimal accepted") {
+        // x1 must exceed its bound of 1000 by 9.4e-13 (a few ulps). Rows
+        // alone need a miss of 9.4e-7. The Farkas sum 1e6 r2 + r0 has a gap
+        // of 0.97 on terms of 1e15, whose data round-off is about as large,
+        // so no proof beyond round-off exists, and an Optimal stands if its
+        // point is within the dual's check: kUnscaledAbsTol or
+        // kResolvableRelTol (1e-12) of the row's 1e9 terms (r2 is missed by
+        // 1.06e-6 today). Infeasible is right too, and ends the check.
+        const LpProblem lp =
+            literalLp(Sense::Minimize, 0.0, {-1.0, 0.0}, {-kInf, -kInf}, {kInf, 1000.0},
+                      {-kInf, 999999991.0, -1000000000.03}, {-970000.96999, kInf, -1000000000.03},
+                      {{0, 0, -10000.0},
+                       {0, 1, -1000.0},
+                       {1, 0, 3.0},
+                       {1, 1, 1000000.0},
+                       {2, 0, 0.01},
+                       {2, 1, -1000000.0}});
+        DualSimplexSolver solver;
+        const LpResult res = solveLiteral(solver, lp);
+        if (res.status == Status::Infeasible) {
+            return;
+        }
+        REQUIRE(res.status == Status::Optimal);
+        CHECK(std::abs(res.objective - 2.999903001) <= 1e-8);
+        const std::vector<Real> x = solver.getPrimalValues();
+        for (Index i = 0; i < lp.num_rows; ++i) {
+            CAPTURE(i);
+            const auto rv = lp.matrix.row(i);
+            Real act = 0.0;
+            Real mag = 0.0;
+            for (Index k = 0; k < rv.size(); ++k) {
+                const Real t = rv.values[k] * x[static_cast<std::size_t>(rv.indices[k])];
+                act += t;
+                mag = std::max(mag, std::abs(t));
+            }
+            const Real tol = std::max(1e-6, 1e-12 * mag);
+            CHECK(act >= lp.row_lower[i] - tol);
+            CHECK(act <= lp.row_upper[i] + tol);
+        }
+        CHECK(x[1] <= 1000.0);
+        mip.load(lp);
+        const Status mip_status = mip.solve().status;
+        CHECK((mip_status == Status::Optimal || mip_status == Status::Infeasible));
+    }
+}
+
 // An Infeasible whose ray fails the contract after the unscaled clean-up is
 // withdrawn to Error, with no ray left to read (#318).
 void requireErrorWithoutRay(const LpProblem& lp) {

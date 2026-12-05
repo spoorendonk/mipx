@@ -1774,7 +1774,9 @@ bool DualSimplexSolver::dualRayMeetsContract() const {
 //   zero needs a lower bound on x_j, one below zero an upper bound.
 // - Where the column has no such bound, a row may imply one: (side less the
 //   other columns' extreme activity over their boxes) / a, loosened by its
-//   error. Without either the ray proves nothing.
+//   error. Outside the screen, a box takes the rows' implied bounds where
+//   the model gives none, chained (#682). Without either the ray proves
+//   nothing.
 // - beta, the row-side bound of y^T A x, is raised by its error.
 // alpha - beta must then exceed the long double sums' own error, and nothing
 // more: the margin is round-off, not a share of the largest term. A ray that
@@ -1857,26 +1859,40 @@ bool DualSimplexSolver::dualRayProves(const Deadline& deadline, bool contract_d)
     // loosened by their error.
     std::vector<Wide> implied_lower(n, -kInfW);
     std::vector<Wide> implied_upper(n, kInfW);
-    for (Index i = 0; i < num_rows_; ++i) {
-        if (i % 64 == 0 && deadline.passed()) {
-            return false;
+    // A column's box: its own bound, else, once `chained`, one a row implies
+    // (#682).
+    bool chained = false;
+    const auto boxLower = [&](Index j) -> Wide {
+        if (std::isfinite(col_lower_[j])) {
+            return colBound(j, col_lower_[j]);
         }
+        return chained ? implied_lower[static_cast<std::size_t>(j)] : -kInfW;
+    };
+    const auto boxUpper = [&](Index j) -> Wide {
+        if (std::isfinite(col_upper_[j])) {
+            return colBound(j, col_upper_[j]);
+        }
+        return chained ? implied_upper[static_cast<std::size_t>(j)] : kInfW;
+    };
+    // Applied after the row, which then reads one box throughout.
+    struct Found {
+        std::size_t u;
+        bool lower;
+        Wide bound;
+    };
+    std::vector<Found> found_bounds;
+    // Row i's implied bounds for the columns `want` names (column, lower?),
+    // over the boxes above. Appends to `turned` each column one of whose
+    // bounds was infinite and is not now.
+    const auto implyFromRow = [&](Index i, const auto& want, std::vector<std::size_t>& turned) {
         const auto rv = matrix_.row(i);
-        bool wanted = false;
-        for (Index k = 0; k < rv.size() && !wanted; ++k) {
-            const auto u = static_cast<std::size_t>(rv.indices[k]);
-            wanted = needsLower(u) || needsUpper(u);
-        }
-        if (!wanted) {
-            continue;
-        }
         // Entry k's term at the row's largest activity over the boxes (w 0)
         // or its smallest (w 1); infinite where the bound it takes is.
         const auto term = [&](Index k, int w) -> Wide {
             const Index j = rv.indices[k];
             const Wide a = entry(i, j, rv.values[k]);
-            const Real b = (w == 0) == (a > 0.0L) ? col_upper_[j] : col_lower_[j];
-            return std::isfinite(b) ? a * colBound(j, b) : kInfW;
+            const Wide b = (w == 0) == (a > 0.0L) ? boxUpper(j) : boxLower(j);
+            return std::isfinite(b) ? a * b : kInfW;
         };
         Wide sum[2] = {0.0L, 0.0L};  // the finite terms'
         Wide sum_abs[2] = {0.0L, 0.0L};
@@ -1895,12 +1911,15 @@ bool DualSimplexSolver::dualRayProves(const Deadline& deadline, bool contract_d)
         // The side's error, each term's (two data, so 2 kData), the sums',
         // and a's own on the quotient: within 3 kData + (len + 3) kSum of
         // the terms and the side over |a|. Twice that.
+        // An implied bound is a box bound like the model's, so the same
+        // error covers terms that take one (#682): it was loosened by its own.
         const Wide tol = 2.0L * (3.0L * kData + static_cast<Wide>(rv.size() + 3) * kSum);
+        found_bounds.clear();
         for (Index k = 0; k < rv.size(); ++k) {
             const auto u = static_cast<std::size_t>(rv.indices[k]);
             const Wide a = entry(i, rv.indices[k], rv.values[k]);
             for (int want_lower = 1; want_lower >= 0; --want_lower) {
-                if (a == 0.0L || !(want_lower != 0 ? needsLower(u) : needsUpper(u))) {
+                if (a == 0.0L || !want(u, want_lower != 0)) {
                     continue;
                 }
                 // a x_j >= lo less the others' largest activity, a bound below
@@ -1920,13 +1939,103 @@ bool DualSimplexSolver::dualRayProves(const Deadline& deadline, bool contract_d)
                 }
                 const Wide bound = (side - (sum[w] - (own_finite ? own : 0.0L))) / a;
                 const Wide err = tol * (sum_abs[w] + std::abs(side)) / std::abs(a);
-                if (want_lower != 0) {
-                    implied_lower[u] = std::max(implied_lower[u], bound - err);
-                } else {
-                    implied_upper[u] = std::min(implied_upper[u], bound + err);
+                found_bounds.push_back(
+                    {u, want_lower != 0, want_lower != 0 ? bound - err : bound + err});
+            }
+        }
+        for (const Found& f : found_bounds) {
+            Wide& b = f.lower ? implied_lower[f.u] : implied_upper[f.u];
+            if (!std::isfinite(b) && std::isfinite(f.bound)) {
+                turned.push_back(f.u);
+            }
+            b = f.lower ? std::max(b, f.bound) : std::min(b, f.bound);
+        }
+    };
+    std::vector<std::size_t> turned;
+    const auto needed = [&](std::size_t u, bool lower) {
+        return lower ? needsLower(u) : needsUpper(u);
+    };
+    for (Index i = 0; i < num_rows_; ++i) {
+        if (i % 64 == 0 && deadline.passed()) {
+            return false;
+        }
+        const auto rv = matrix_.row(i);
+        bool wanted = false;
+        for (Index k = 0; k < rv.size() && !wanted; ++k) {
+            const auto u = static_cast<std::size_t>(rv.indices[k]);
+            wanted = needsLower(u) || needsUpper(u);
+        }
+        if (wanted) {
+            implyFromRow(i, needed, turned);
+        }
+    }
+    // A needed bound can hang on a bound the rows imply for another column,
+    // one with no bound of its own on the side its row takes (seed3469 of
+    // #603's sweep: no row bounds x1 >= -95 above over the model's bounds,
+    // only over the free x0's implied ones; refused, the proof put back a
+    // point that misses a row by 1e-3). The strict proof takes such bounds as
+    // boxes, for every column without its own bound on a side, in further
+    // rounds, until none it needs is missing or a round makes no bound
+    // finite: at most 2n + 1, as a bound once finite stays so. The first
+    // chained round reads every row with such a column; a later one only the
+    // rows of a column whose box gained a side in the round before, so a long
+    // chain costs its rows, not a pass over the matrix per link. The first
+    // pass reads only the model's bounds, as before. The screen
+    // (`contract_d`) reads a missing bound as zero, so it runs no further
+    // rounds.
+    const auto missing = [&] {
+        for (std::size_t u = 0; u < n; ++u) {
+            if ((needsLower(u) && !std::isfinite(implied_lower[u])) ||
+                (needsUpper(u) && !std::isfinite(implied_upper[u]))) {
+                return true;
+            }
+        }
+        return false;
+    };
+    const auto unbounded = [&](std::size_t u, bool lower) {
+        return !std::isfinite(lower ? col_lower_[u] : col_upper_[u]);
+    };
+    chained = true;
+    std::vector<Index> work;
+    if (!contract_d && missing()) {
+        for (Index i = 0; i < num_rows_; ++i) {
+            const auto rv = matrix_.row(i);
+            for (Index k = 0; k < rv.size(); ++k) {
+                const auto u = static_cast<std::size_t>(rv.indices[k]);
+                if (unbounded(u, true) || unbounded(u, false)) {
+                    work.push_back(i);
+                    break;
                 }
             }
         }
+    }
+    std::vector<char> queued(static_cast<std::size_t>(num_rows_), 0);
+    std::vector<Index> next;
+    std::size_t done = 0;
+    while (!work.empty()) {
+        turned.clear();
+        for (const Index i : work) {
+            if (done++ % 64 == 0 && deadline.passed()) {
+                return false;
+            }
+            implyFromRow(i, unbounded, turned);
+        }
+        if (!missing()) {
+            break;
+        }
+        next.clear();
+        for (const std::size_t u : turned) {
+            for (const Index i : matrix_.col(static_cast<Index>(u)).indices) {
+                if (queued[static_cast<std::size_t>(i)] == 0) {
+                    queued[static_cast<std::size_t>(i)] = 1;
+                    next.push_back(i);
+                }
+            }
+        }
+        for (const Index i : next) {
+            queued[static_cast<std::size_t>(i)] = 0;
+        }
+        work.swap(next);
     }
     Wide alpha = 0.0L;
     Wide alpha_abs = 0.0L;
