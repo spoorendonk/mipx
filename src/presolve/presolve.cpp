@@ -812,20 +812,25 @@ Index Presolver::removeSingletonRows(LpProblem& lp, std::vector<bool>& col_remov
         }
 
         // A continuous bound the row implies past the column's opposite bound
-        // by no more than kTol of the row's activity crosses by rounding
-        // only: the column's own bound meets the row to within kTol, so it
-        // is taken as the row's (#599's change 4). Through a coefficient of
-        // 0.01, a side 2e-10 off by the rounding of a fixed column's
-        // outward bound crossed by 2e-8 and read as infeasible (#669, seed
-        // 4343 with dominated columns).
+        // by no more than kTol of the row's activity, plus a few ulps of the
+        // terms folded into its side, crosses by rounding only: the column's
+        // own bound meets the row to within that, so it is taken as the
+        // row's (#599's change 4). Through a coefficient of 0.01, a side
+        // 2e-10 off by the rounding of a fixed column's outward bound crossed
+        // by 2e-8 and read as infeasible (#669, seed 4343 with dominated
+        // columns); a fixing of 1e6 x 1001.001 folded into a side at 1e9
+        // rounds by 2e-8, and through 0.3 crossed by 3e-8 (seed 114125 with
+        // single-equation dual fixing).
         if (lp.col_type[singleton_col] == VarType::Continuous) {
             const Real a_abs = std::abs(singleton_coeff);
             const Real lb = lp.col_lower[singleton_col];
             const Real ub = lp.col_upper[singleton_col];
-            if (new_lb > ub && a_abs * (new_lb - ub) <= kTol) {
+            const Real allowance =
+                kTol + 4.0 * std::numeric_limits<Real>::epsilon() * row_scale_[i];
+            if (new_lb > ub && a_abs * (new_lb - ub) <= allowance) {
                 new_lb = ub;
             }
-            if (new_ub < lb && a_abs * (lb - new_ub) <= kTol) {
+            if (new_ub < lb && a_abs * (lb - new_ub) <= allowance) {
                 new_ub = lb;
             }
         }
