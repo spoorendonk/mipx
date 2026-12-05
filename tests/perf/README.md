@@ -751,7 +751,7 @@ edits sequence on `barrier-hsd` with each `--barrier-ne` factor. See the
 [fixture recipe](../data/lpseq/grid1/README.md) for regeneration.
 
 **The HiGHS side** (#268): configure with `-DMIPX_BENCH_HIGHS=ON` (OFF by
-default; fetches HiGHS v1.16.0 with HiPO, needs a BLAS such as
+default; fetches HiGHS v1.16.1 with HiPO, needs a BLAS such as
 libopenblas-dev) to build `mipx-lpseq-replay-highs`. It reads the ops with
 the same parser (`lpseq_format.h`) and writes the same CSV, on HiGHS
 through its API, one thread unless `--threads N`:

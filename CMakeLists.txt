@@ -239,11 +239,11 @@ endif()
 # mipx-lpseq-replay-highs replays the same LP sequences on HiGHS through its
 # API (warm as well as cold), for comparison benches. Opt-in and OFF by
 # default; the mipx library never links HiGHS (CLAUDE.md, "No external
-# solver dependencies": bench targets only). HiGHS is the v1.16.0 release
+# solver dependencies": bench targets only). HiGHS is the v1.16.1 release
 # archive, pinned by hash, built static with HiPO (needs a BLAS, e.g.
 # libopenblas-dev).
 option(MIPX_BENCH_HIGHS
-       "Fetch HiGHS v1.16.0 for the LP sequence and presolve benches (bench only)"
+       "Fetch HiGHS v1.16.1 for the LP sequence, presolve and LU benches (bench only)"
        OFF)
 if(MIPX_BENCH_HIGHS)
     function(mipx_fetch_highs)
@@ -259,8 +259,8 @@ if(MIPX_BENCH_HIGHS)
         # dual simplex while still reporting "hipo".
         set(BUILD_SHARED_EXTRAS_LIB OFF)
         FetchContent_Declare(highs
-            URL https://github.com/ERGO-Code/HiGHS/archive/refs/tags/v1.16.0.tar.gz
-            URL_HASH SHA256=0fa9da512955fb08c6cca7bfb274ca12e8a0e8a12e44189bd6e0c355ce7701bc
+            URL https://github.com/ERGO-Code/HiGHS/archive/refs/tags/v1.16.1.tar.gz
+            URL_HASH SHA256=91c2c1ff3e062590f37fbc3e8f37d4107bae6e663fab63e1093bb3d209266a3b
             DOWNLOAD_EXTRACT_TIMESTAMP FALSE
             # Its headers as system ones for consumers, outside mipx's
             # warnings.

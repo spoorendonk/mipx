@@ -79,7 +79,7 @@ const char* statusName(HighsPresolveStatus s) {
     }
 }
 
-// HiGHS's presolve rules (v1.16.0), by their enum, so a HiGHS that renumbers
+// HiGHS's presolve rules (v1.16.1), by their enum, so a HiGHS that renumbers
 // or adds one fails to build here instead of mislabelling a column: an entry
 // left out is value-initialized, {0, nullptr}, and breaks the order check.
 constexpr std::array<std::pair<HighsInt, const char*>, kPresolveRuleCount> kRules = {{
