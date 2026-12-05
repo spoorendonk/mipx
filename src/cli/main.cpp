@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <filesystem>
 #include <limits>
 #include <optional>
 #include <string>
@@ -1305,6 +1306,13 @@ int main(int argc, char* argv[]) {
     // caller's timeout) leaves no earlier run's point behind, and a path that
     // cannot be written fails at once rather than after the solve.
     if (!solution_file.empty()) {
+        // Emptying the model's own file would destroy the input.
+        std::error_code same_error;
+        if (std::filesystem::equivalent(filename, solution_file, same_error)) {
+            std::fprintf(stderr, "Error: --write-solution names the model file %s\n",
+                         solution_file.c_str());
+            return 1;
+        }
         FILE* out = std::fopen(solution_file.c_str(), "w");
         if (out == nullptr || std::fclose(out) != 0) {
             std::fprintf(stderr, "Error: cannot write the solution to %s\n", solution_file.c_str());
@@ -1619,17 +1627,26 @@ int main(int argc, char* argv[]) {
             }
             // The solution holds the loaded columns first: linearizing SOS
             // and indicator constraints appends its own after them.
-            if (!solution_file.empty() &&
-                !writeSolution(
-                    solution_file, status_text,
-                    has_objective ? std::optional<double>(result.objective) : std::nullopt, lp,
+            if (!solution_file.empty()) {
+                const bool has_point =
                     result.solution.size() >= static_cast<std::size_t>(lp.num_cols) &&
-                            !result.solution.empty()
-                        ? &result.solution
-                        : nullptr)) {
-                std::fprintf(stderr, "Error: cannot write the solution to %s\n",
-                             solution_file.c_str());
-                return 1;
+                    !result.solution.empty();
+                if (result.status == mipx::Status::Optimal && lp.num_cols > 0 && !has_point) {
+                    // As on the LP path: Optimal with no columns would mislead.
+                    std::fprintf(stderr,
+                                 "Error: the optimum has %zu values for %d columns; no "
+                                 "solution written\n",
+                                 result.solution.size(), static_cast<int>(lp.num_cols));
+                    return 1;
+                }
+                if (!writeSolution(
+                        solution_file, status_text,
+                        has_objective ? std::optional<double>(result.objective) : std::nullopt, lp,
+                        has_point ? &result.solution : nullptr)) {
+                    std::fprintf(stderr, "Error: cannot write the solution to %s\n",
+                                 solution_file.c_str());
+                    return 1;
+                }
             }
             log.log("Nodes: %d\n", result.nodes);
             log.log("LP iterations: %d\n", result.lp_iterations);

@@ -495,6 +495,23 @@ TEST_CASE("CLI: --write-solution empties the file before the solve", "[cli]") {
     std::filesystem::remove(path);
 }
 
+TEST_CASE("CLI: --write-solution refuses the model's own file", "[cli]") {
+    // Emptying the file before the solve must not destroy the input, however
+    // the path is spelled.
+    const auto dir = std::filesystem::temp_directory_path();
+    const std::string name = "mipx_cli_self_" + std::to_string(::getpid()) + ".lp";
+    const auto model = dir / name;
+    std::filesystem::copy_file(testDataDir() + "/lp_format.lp", model,
+                               std::filesystem::copy_options::overwrite_existing);
+    const auto size = std::filesystem::file_size(model);
+    const auto run = runSolver("'" + model.string() + "' --quiet --write-solution '" +
+                               (dir / "." / name).string() + "'");
+    CHECK(run.exit_code != 0);
+    CHECK(run.mentions("names the model file"));
+    CHECK(std::filesystem::file_size(model) == size);
+    std::filesystem::remove(model);
+}
+
 TEST_CASE("CLI: a MIP stopped before any incumbent reports no objective", "[cli]") {
     // Issue #224: MipResult::objective defaults to 0, and the MIP summary
     // printed it whether or not a solution existed. The model has no integer
