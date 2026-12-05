@@ -102,16 +102,63 @@ inline Real outwardResidualQuotient(Real side, const ProductSum& sum, Real a, Re
         twoSumExact(small, x, small, r);
         err += std::abs(r);
     }
+    // The exact numerator is within `bound` of s2 + small.
+    const Real bound = (err + sum.dropped()) * (1.0 + 0x1p-48);
     Real num = 0.0;
     Real r = 0.0;
     twoSumExact(s2, small, num, r);
-    err = (err + std::abs(r) + sum.dropped()) * (1.0 + 0x1p-48);
-
-    // The exact numerator is within err of num: take its end that puts the
-    // quotient furthest out, rounded outward, then round the division the
-    // same way, by the sign of its exact remainder.
     const Real inf = std::numeric_limits<Real>::infinity();
     const bool num_up = upper == (a > 0.0);
+
+    // The tightest double q with q a past every numerator within `bound`
+    // of s2 + small, in the direction num_up (q a - N >= bound, or <=
+    // -bound), tested with q a - s2 - small kept exactly up to `res_err`.
+    // Rounding num itself outward would widen q by an ulp of the numerator
+    // over a, however small `bound` is: an ulp of -49 for an error of
+    // 1e-25 on 4.9e7 / -1e6 (#669, seed 161713).
+    const auto holds = [&](Real q) {
+        const Real p = q * a;
+        if (!std::isfinite(p)) {
+            return false;
+        }
+        const Real pe = std::fma(q, a, -p);
+        Real d = 0.0;
+        Real de = 0.0;
+        twoSumExact(p, -s2, d, de);
+        Real acc = 0.0;
+        Real res_err = 0.0;
+        for (const Real x : {d, de, pe, -small}) {
+            Real rr = 0.0;
+            twoSumExact(acc, x, acc, rr);
+            res_err += std::abs(rr);
+        }
+        const Real margin = (res_err + bound) * (1.0 + 0x1p-48);
+        return num_up ? acc >= margin : acc <= -margin;
+    };
+    {
+        Real q = num / a;
+        const Real out = upper ? inf : -inf;
+        const Real in = upper ? -inf : inf;
+        bool found = false;
+        for (int step = 0; step < 4 && std::isfinite(q); ++step) {
+            if (holds(q)) {
+                found = true;
+                break;
+            }
+            q = std::nextafter(q, out);
+        }
+        if (found) {
+            for (int step = 0; step < 4 && holds(std::nextafter(q, in)); ++step) {
+                q = std::nextafter(q, in);
+            }
+            return q;
+        }
+    }
+
+    // Fallback: the numerator's end that puts the quotient furthest out,
+    // rounded outward, then the division rounded the same way, by the sign
+    // of its exact remainder.
+    err = (err + std::abs(r) + sum.dropped()) * (1.0 + 0x1p-48);
     if (err > 0.0) {
         num = num_up ? num + err : num - err;
         num = std::nextafter(num, num_up ? inf : -inf);
