@@ -812,21 +812,20 @@ Index Presolver::removeSingletonRows(LpProblem& lp, std::vector<bool>& col_remov
         }
 
         // A continuous bound the row implies past the column's opposite bound
-        // by no more, in the row's activity, than a few ulps of the terms
-        // folded into its side crosses by that rounding only: the column's
+        // by no more, in the row's activity, than the rounding of its sides
+        // (sideRounding) crosses by that rounding only: the column's
         // own bound meets the row to within it, so it is taken as the row's
         // (#599's change 4). Through a coefficient of 0.01, a side 2e-10 off
         // by the rounding of a fixed column's outward bound crossed by 2e-8
         // and read as infeasible (#669, seed 4343 with dominated columns); a
         // fixing of 1e6 x 1001.001 folded into a side at 1e9 rounds by 2e-8,
         // and through 0.3 crossed by 3e-8 (seed 114125 with single-equation
-        // dual fixing). No tolerance is added: kTol of activity through a
-        // coefficient of 1e-6 is a crossing of 0.01, a real one.
+        // dual fixing).
         if (lp.col_type[singleton_col] == VarType::Continuous) {
             const Real a_abs = std::abs(singleton_coeff);
             const Real lb = lp.col_lower[singleton_col];
             const Real ub = lp.col_upper[singleton_col];
-            const Real allowance = 4.0 * std::numeric_limits<Real>::epsilon() * row_scale_[i];
+            const Real allowance = sideRounding(i);
             if (new_lb > ub && a_abs * (new_lb - ub) <= allowance) {
                 new_lb = ub;
             }
@@ -1355,6 +1354,9 @@ Index Presolver::removeZeroCostSingletons(LpProblem& lp, std::vector<bool>& col_
         if (up_kept) {
             row_scale_[i] = std::max(row_scale_[i], std::abs(ax_min));
         }
+        addSideRounding(
+            i, std::max(lo_kept ? std::abs(ax_max) : 0.0, up_kept ? std::abs(ax_min) : 0.0), new_lo,
+            new_up);
         next_dirty_rows[i] = 1;
         // A side gone infinite leaves the row one-sided, which singleton
         // columns and dual fixing take: the row's columns are looked at again.
@@ -1622,16 +1624,15 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
         tightenKeptBound(elim_ub, false);
 
         // A continuous x_k's bounds crossed by more than kTol, but in the
-        // row's activity by no more than a few ulps of the terms folded into
-        // its side, cross by the side's rounding only, as a singleton row's
+        // row's activity by no more than the rounding of its sides
+        // (sideRounding), cross by that rounding only, as a singleton row's
         // may (removeSingletonRows). A fixing of 1e6 x 5 folded into the side
         // rounds it by 5e-10, and through 0.001 the projection crossed x_k's
         // own bound by 5e-7 (#669, seed 187707 with the combined opt-ins).
         const Real crossing = lp.col_lower[best_keep] - lp.col_upper[best_keep];
-        const bool side_rounding_only =
-            crossing > kTol && lp.col_type[best_keep] == VarType::Continuous &&
-            std::abs(best_a_keep) * crossing <=
-                4.0 * std::numeric_limits<Real>::epsilon() * row_scale_[i];
+        const bool side_rounding_only = crossing > kTol &&
+                                        lp.col_type[best_keep] == VarType::Continuous &&
+                                        std::abs(best_a_keep) * crossing <= sideRounding(i);
         if (crossing > kTol && !side_rounding_only) {
             infeasible_ = true;
             return changes;
@@ -1644,8 +1645,11 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
         // kTol |beta| (5e-5 on the #257 model with x1 >= 1 + 5e-9). Past
         // kTol, by the side's rounding only, x_k's own side wins when |beta|
         // < 1: x_e then misses its bound by the crossing times |beta|, less
-        // than x_k would miss its own.
-        if (side_rounding_only && std::abs(beta) < 1.0) {
+        // than x_k would miss its own. It wins too when x_e is a singleton
+        // column: postsolve clamps x_e, which moves this row only, and by no
+        // more than the side's rounding, while nothing would move x_k back
+        // inside its own bound (#669 review).
+        if (side_rounding_only && (std::abs(beta) < 1.0 || col_active_nnz[best_elim] == 1)) {
             if (upper_projected && !lower_projected) {
                 lp.col_upper[best_keep] = lp.col_lower[best_keep];
             } else {
@@ -2235,6 +2239,24 @@ void Presolver::shiftRowSides(LpProblem& lp, Index row, Real shift) {
         lp.row_upper[row] -= shift;
     }
     row_scale_[row] = std::max(row_scale_[row], std::abs(shift));
+    addSideRounding(row, shift, lp.row_lower[row], lp.row_upper[row]);
+}
+
+void Presolver::addSideRounding(Index row, Real shift, Real lo, Real up) {
+    // The term itself is a rounded product (half an ulp of it), and each
+    // side's difference rounds by half an ulp of the new side. Summed, not
+    // maxed: k folds at a growing side round by up to k of them (#669 review).
+    Real side = 0.0;
+    for (const Real s : {lo, up}) {
+        if (std::isfinite(s)) {
+            side = std::max(side, std::abs(s));
+        }
+    }
+    row_rounding_[row] += std::numeric_limits<Real>::epsilon() * (std::abs(shift) + side);
+}
+
+Real Presolver::sideRounding(Index row) const {
+    return 4.0 * std::numeric_limits<Real>::epsilon() * row_scale_[row] + row_rounding_[row];
 }
 
 Index Presolver::removeForcingRows(LpProblem& lp, std::vector<bool>& col_removed,
@@ -3051,6 +3073,21 @@ Index Presolver::activityBoundTightening(LpProblem& lp, std::vector<bool>& col_r
             }
             if (std::abs(new_lb) >= kHugeBound) {
                 new_lb = -kInf;
+            }
+            // The quotient is rounded outward, so a continuous bound past the
+            // opposite one by no more, in the row's activity, than the
+            // rounding of the row's sides crosses by that rounding only, as a
+            // singleton row's may: it is taken as that bound (#669 review).
+            if (lp.col_type[j] == VarType::Continuous) {
+                const Real allowance = sideRounding(i);
+                const Real lb = lp.col_lower[j];
+                const Real ub = lp.col_upper[j];
+                if (new_lb > ub && std::abs(a) * (new_lb - ub) <= allowance) {
+                    new_lb = ub;
+                }
+                if (new_ub < lb && std::abs(a) * (lb - new_ub) <= allowance) {
+                    new_ub = lb;
+                }
             }
             if (lp.col_type[j] != VarType::Continuous) {
                 const Real round_tol = integerRoundTol(a, false);
@@ -4754,6 +4791,7 @@ LpProblem Presolver::presolve(const LpProblem& problem) {
     infeasible_ = !roundIntegerBounds(lp);
 
     row_scale_.assign(lp.num_rows, 1.0);
+    row_rounding_.assign(lp.num_rows, 0.0);
     for (Index i = 0; i < lp.num_rows; ++i) {
         for (const Real side : {lp.row_lower[i], lp.row_upper[i]}) {
             if (!std::isinf(side)) {
