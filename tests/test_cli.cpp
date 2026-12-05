@@ -10,8 +10,11 @@
 
 #if defined(MIPX_HAS_SOLVE_BINARY) && !defined(_WIN32)
 
+#include "mipx/io.h"
+#include "mipx/presolve.h"
 #include "test_paths.hpp"
 
+#include <algorithm>
 #include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
@@ -332,6 +335,130 @@ TEST_CASE("CLI: the #673 LPs are checked as MipSolver and Python check them", "[
     CHECK(seed.exit_code == 0);
     CHECK(seed.mentions("Status: Infeasible"));
     CHECK_FALSE(seed.mentions("Status: Optimal"));
+}
+
+namespace {
+
+/// What --write-solution wrote: its header lines and the point, by name.
+struct SolutionFile {
+    std::string status;
+    std::string objective;
+    std::vector<std::pair<std::string, double>> columns;
+};
+
+/// Solve `model` with `args` and --write-solution, and read the file back.
+SolutionFile solveToFile(const std::string& model, const std::string& args) {
+    const std::string path = (std::filesystem::temp_directory_path() /
+                              ("mipx_cli_solution_" + std::to_string(::getpid()) + ".sol"))
+                                 .string();
+    std::filesystem::remove(path);
+    const auto run = runSolver("'" + model + "' " + args + " --write-solution '" + path + "'");
+    INFO(run.output);
+    REQUIRE(run.exit_code == 0);
+    SolutionFile file;
+    std::ifstream in(path);
+    REQUIRE(in.good());
+    std::string label;
+    int count = -1;
+    in >> label >> file.status;
+    CHECK(label == "Status:");
+    // "Iteration limit", "Time limit", ... are two words.
+    if (file.status == "Iteration" || file.status == "Time" || file.status == "Node" ||
+        file.status == "Gap") {
+        std::string rest;
+        in >> rest;
+        file.status += " " + rest;
+    }
+    in >> label >> file.objective;
+    CHECK(label == "Objective:");
+    in >> label >> count;
+    CHECK(label == "Columns:");
+    std::string name;
+    std::string value;
+    while (in >> name >> value) {
+        file.columns.emplace_back(name, std::stod(value));
+    }
+    CHECK(static_cast<int>(file.columns.size()) == count);
+    in.close();
+    std::filesystem::remove(path);
+    return file;
+}
+
+/// The point of `file` in `model`'s column order, by name.
+std::vector<double> pointOf(const SolutionFile& file, const mipx::LpProblem& model) {
+    REQUIRE(file.columns.size() == static_cast<std::size_t>(model.num_cols));
+    std::vector<double> x;
+    for (mipx::Index j = 0; j < model.num_cols; ++j) {
+        const auto& [name, value] = file.columns[static_cast<std::size_t>(j)];
+        CHECK(name == model.col_names[static_cast<std::size_t>(j)]);
+        x.push_back(value);
+    }
+    return x;
+}
+
+double objectiveOf(const mipx::LpProblem& model, const std::vector<double>& x) {
+    double obj = model.obj_offset;
+    for (mipx::Index j = 0; j < model.num_cols; ++j) {
+        obj += model.obj[j] * x[static_cast<std::size_t>(j)];
+    }
+    return obj;
+}
+
+}  // namespace
+
+TEST_CASE("CLI: --write-solution writes the LP's point in the model as loaded", "[cli]") {
+    // Issue #672: the sweep drivers judge an Optimal on an infeasible LP by
+    // the returned point's miss of the model as loaded, so the file must hold
+    // that point: postsolved when presolve reduced the LP, the re-solve's
+    // when the postsolved point missed (#257's model), the solve's own with
+    // presolve off.
+    struct Case {
+        const char* file;
+        const char* args;
+        double tol;  ///< The largest miss the point may have.
+    };
+    for (const Case& c : {Case{"presolve_activity_bounds.lp", "--dual", 0.0},
+                          Case{"presolve_activity_bounds.lp", "--dual --no-presolve", 0.0},
+                          Case{"presolve_misses_row_lp.lp", "--dual", 1e-6},
+                          Case{"lp_format.lp", "--barrier --no-gpu", 1e-6}}) {
+        INFO(c.file << " " << c.args);
+        const std::string model = testDataDir() + "/" + c.file;
+        const auto file = solveToFile(model, std::string(c.args) + " --quiet");
+        const auto lp = mipx::readModel(model);
+        CHECK(file.status == "Optimal");
+        const auto x = pointOf(file, lp);
+        CHECK(mipx::pointViolation(lp, x) <= c.tol);
+        // The file's objective is the summary's, and the point's.
+        const double obj = std::stod(file.objective);
+        CHECK(std::abs(obj - objectiveOf(lp, x)) <= 1e-9 * std::max(1.0, std::abs(obj)));
+    }
+}
+
+TEST_CASE("CLI: --write-solution writes no point without one", "[cli]") {
+    for (const char* file : {"infeasible_lp.lp", "infeasible_mip.lp"}) {
+        INFO(file);
+        const auto sol = solveToFile(testDataDir() + "/" + file, "--quiet");
+        CHECK(sol.status == "Infeasible");
+        CHECK(sol.objective == "none");
+        CHECK(sol.columns.empty());
+    }
+}
+
+TEST_CASE("CLI: --write-solution writes the MIP's incumbent", "[cli]") {
+    const std::string model = testDataDir() + "/tiny.lp";
+    const auto file = solveToFile(model, "--threads 1 --quiet");
+    const auto lp = mipx::readModel(model);
+    CHECK(file.status == "Optimal");
+    const auto x = pointOf(file, lp);
+    CHECK(mipx::pointViolation(lp, x) <= 1e-6);
+    CHECK(std::abs(std::stod(file.objective) - objectiveOf(lp, x)) <= 1e-9);
+}
+
+TEST_CASE("CLI: --write-solution to a path it cannot write fails the run", "[cli]") {
+    const auto run = runSolver("'" + testDataDir() +
+                               "/tiny.lp' --quiet --write-solution '/nonexistent-dir/x.sol'");
+    CHECK(run.exit_code != 0);
+    CHECK(run.mentions("cannot write the solution"));
 }
 
 TEST_CASE("CLI: a MIP stopped before any incumbent reports no objective", "[cli]") {

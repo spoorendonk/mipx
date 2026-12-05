@@ -23,6 +23,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <vector>
 
 namespace {
 
@@ -226,7 +227,14 @@ void printUsage(FILE* out) {
                  "[--barrier-crossover-pushes] "
                  "[--gpu|--no-gpu] [--gpu-min-rows N] [--gpu-min-nnz N] "
                  "[--relax-integrality] "
-                 "[--verbose|--quiet] [--print-backend] [--print-det-heur-gate]\n"
+                 "[--verbose|--quiet] [--print-backend] [--print-det-heur-gate] "
+                 "[--write-solution FILE]\n"
+                 "\n"
+                 "--write-solution writes the status, the objective and the point, one "
+                 "\"name value\"\n"
+                 "line per column of the model as loaded, the values in %%.17g. Only an "
+                 "LP's optimum,\n"
+                 "or a MIP's incumbent, carries a point.\n"
                  "\n"
                  "The model file is read as MPS unless it ends in .lp, "
                  "ignoring any .gz/.bz2\n"
@@ -248,6 +256,34 @@ void printUsage(FILE* out) {
                  "--presolve-dual-implied-equations is experimental: on a badly scaled "
                  "LP it can\n"
                  "give a wrong optimum or call a feasible LP infeasible (mipx #598).\n");
+}
+
+/// --write-solution: the summary's status and objective, then one
+/// "name value" line per column of the model as loaded, so a caller can
+/// check the point against that model itself (#672). Values are %.17g, which
+/// reads back as the same double. With no point, no column lines follow.
+/// Returns false when the file cannot be written.
+bool writeSolution(const std::string& path, const char* status, std::optional<double> objective,
+                   const mipx::LpProblem& model, const std::vector<mipx::Real>* point) {
+    FILE* out = std::fopen(path.c_str(), "w");
+    if (out == nullptr) {
+        return false;
+    }
+    std::fprintf(out, "Status: %s\n", status);
+    if (objective) {
+        std::fprintf(out, "Objective: %.17g\n", *objective);
+    } else {
+        std::fprintf(out, "Objective: none\n");
+    }
+    const mipx::Index n = point != nullptr ? model.num_cols : 0;
+    std::fprintf(out, "Columns: %d\n", static_cast<int>(n));
+    for (mipx::Index j = 0; j < n; ++j) {
+        const auto at = static_cast<std::size_t>(j);
+        const std::string name =
+            at < model.col_names.size() ? model.col_names[at] : "C" + std::to_string(j);
+        std::fprintf(out, "%s %.17g\n", name.c_str(), (*point)[at]);
+    }
+    return std::fclose(out) == 0;
 }
 
 // `option` takes the value given on the command line, if one was.
@@ -279,6 +315,7 @@ int main(int argc, char* argv[]) {
     bool verbose = true;
     bool print_backend = false;
     bool print_det_heur_gate = false;
+    std::string solution_file;  ///< --write-solution; empty: none written.
     bool presolve = true;
     bool presolve_forcing_rows = true;
     bool presolve_dual_fixing = true;
@@ -802,6 +839,8 @@ int main(int argc, char* argv[]) {
             verbose = false;
         } else if (arg == "--print-backend") {
             print_backend = true;
+        } else if (arg == "--write-solution" && i + 1 < argc) {
+            solution_file = argv[++i];
         } else if (arg == "--print-det-heur-gate") {
             print_det_heur_gate = true;
         } else if (arg == "--barrier") {
@@ -1530,38 +1569,55 @@ int main(int argc, char* argv[]) {
                 log.log("Reliability branch score: product\n");
             }
 
+            const char* status_text = "Error";
             if (result.status == mipx::Status::Optimal && result.gap_limit_reached) {
-                log.log("Status: Gap limit\n");
+                status_text = "Gap limit";
             } else {
                 switch (result.status) {
                     case mipx::Status::Optimal:
-                        log.log("Status: Optimal\n");
+                        status_text = "Optimal";
                         break;
                     case mipx::Status::Infeasible:
-                        log.log("Status: Infeasible\n");
+                        status_text = "Infeasible";
                         break;
                     case mipx::Status::Unbounded:
-                        log.log("Status: Unbounded\n");
+                        status_text = "Unbounded";
                         break;
                     case mipx::Status::NodeLimit:
-                        log.log("Status: Node limit\n");
+                        status_text = "Node limit";
                         break;
                     case mipx::Status::TimeLimit:
-                        log.log("Status: Time limit\n");
+                        status_text = "Time limit";
                         break;
                     default:
-                        log.log("Status: Error\n");
                         break;
                 }
             }
+            log.log("Status: %s\n", status_text);
             // MipResult::objective defaults to 0, so a run that ends without an
             // incumbent (a limit hit first, or infeasibility) would print a
             // plausible-looking 0 (#224). Report it only with a solution.
             // An empty model solves to Optimal with no columns to report.
-            if (!result.solution.empty() || result.status == mipx::Status::Optimal) {
+            const bool has_objective =
+                !result.solution.empty() || result.status == mipx::Status::Optimal;
+            if (has_objective) {
                 log.log("Objective: %.10e\n", result.objective);
             } else {
                 log.log("Objective: none\n");
+            }
+            // The solution holds the loaded columns first: linearizing SOS
+            // and indicator constraints appends its own after them.
+            if (!solution_file.empty() &&
+                !writeSolution(
+                    solution_file, status_text,
+                    has_objective ? std::optional<double>(result.objective) : std::nullopt, lp,
+                    result.solution.size() >= static_cast<std::size_t>(lp.num_cols) &&
+                            !result.solution.empty()
+                        ? &result.solution
+                        : nullptr)) {
+                std::fprintf(stderr, "Error: cannot write the solution to %s\n",
+                             solution_file.c_str());
+                return 1;
             }
             log.log("Nodes: %d\n", result.nodes);
             log.log("LP iterations: %d\n", result.lp_iterations);
@@ -2327,6 +2383,11 @@ int main(int argc, char* argv[]) {
             // model to be solved again without presolve in the time left; that
             // answer stands as it would with --no-presolve.
             double obj = run.result.objective;
+            // The optimum in the model as loaded, for --write-solution: the
+            // postsolved point when it is taken, else the run's own, which a
+            // solve of `lp` (no presolve, or presolve's miss) leaves there.
+            std::vector<mipx::Real> loaded_point;
+            bool point_postsolved = false;
             if (did_presolve && run.result.status == mipx::Status::Optimal) {
                 auto postsolved = presolver.postsolve(run.primals);
                 const mipx::Real loaded_miss = mipx::pointHoldsModel(lp, postsolved)
@@ -2339,6 +2400,8 @@ int main(int argc, char* argv[]) {
                     for (mipx::Index j = 0; j < lp.num_cols; ++j) {
                         obj += lp.obj[j] * postsolved[j];
                     }
+                    loaded_point = std::move(postsolved);
+                    point_postsolved = true;
                 } else {
                     std::fflush(stdout);
                     log.log(
@@ -2348,6 +2411,9 @@ int main(int argc, char* argv[]) {
                     solveAgain(lp);
                     obj = run.result.objective;
                 }
+            }
+            if (!point_postsolved && run.result.status == mipx::Status::Optimal) {
+                loaded_point = run.primals;
             }
             const mipx::LpResult& result = run.result;
             const double solve_seconds = secondsSince(t0);
@@ -2546,6 +2612,18 @@ int main(int argc, char* argv[]) {
             log.log("Iterations: %d\n", result.iterations);
             log.log("Work units: %.2f\n", result.work_units);
             log.log("Time: %.2fs\n", solve_seconds);
+            if (!solution_file.empty()) {
+                const bool optimal = result.status == mipx::Status::Optimal;
+                const bool has_point =
+                    optimal && loaded_point.size() == static_cast<std::size_t>(lp.num_cols);
+                if (!writeSolution(solution_file, status_text,
+                                   optimal ? std::optional<double>(obj) : std::nullopt, lp,
+                                   has_point ? &loaded_point : nullptr)) {
+                    std::fprintf(stderr, "Error: cannot write the solution to %s\n",
+                                 solution_file.c_str());
+                    return 1;
+                }
+            }
         }
 
     } catch (const std::exception& e) {
