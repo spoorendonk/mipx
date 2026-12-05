@@ -2407,6 +2407,41 @@ TEST_CASE("Presolve: a crossing within a folded side's rounding meets the bound"
     CHECK_THAT(objective, WithinAbs(direct, 1e-9 * std::max(1.0, std::abs(direct))));
 }
 
+TEST_CASE("Presolve: a doubleton projection crossing by its side's rounding meets the bound",
+          "[presolve]") {
+    // #669, #599's seed 187707 with the combined opt-ins: -49 x4 - 1e6 x0
+    // + 0.001 x3 = -5000244.9995. Removing x0 folds 1e6 x 5 into the side,
+    // which rounds by 5e-10, and the doubleton left projects x4 <= 5.001
+    // onto x3 <= 0.5 - 5e-7, past x3 >= 0.5 by more than kTol: presolve
+    // called the LP infeasible.
+    const auto lp = buildScaledLp({0.01, 1000.0, 49.0, 0.3, -0.3}, {-kInf, -95.0, -kInf, 0.5, 5.0},
+                                  {kInf, 105.001, -48.9999, 1.501, 5.001},
+                                  {-kInf, -5000244.9995, -48999985.0, 254.9},
+                                  {-5000071.0, -5000244.9995, kInf, kInf},
+                                  {{0, 2, 1.0},
+                                   {0, 1, -3.0},
+                                   {0, 4, -1000000.0},
+                                   {1, 4, -49.0},
+                                   {1, 0, -1000000.0},
+                                   {1, 3, 0.001},
+                                   {2, 2, 1000000.0},
+                                   {2, 4, 3.0},
+                                   {3, 3, 10.0},
+                                   {3, 4, 49.0},
+                                   {3, 0, 1.0}});
+    PresolveOptions options;
+    options.enable_aggregator = true;
+    options.enable_free_col_substitution = true;
+    options.enable_doubleton_fill_in = true;
+    options.enable_single_equation_dual_fixing = true;
+    options.enable_dependent_equations = true;
+    Presolver presolver;
+    const auto [objective, holds] = presolvedObjective(lp, presolver, options);
+    CHECK(holds);
+    const Real direct = directOptimum(lp);
+    CHECK_THAT(objective, WithinAbs(direct, 1e-9 * std::max(1.0, std::abs(direct))));
+}
+
 TEST_CASE("Presolve: doubleton equality skips fill-creating substitutions", "[presolve]") {
     auto lp = buildDoubletonNoFillProblem();
 
