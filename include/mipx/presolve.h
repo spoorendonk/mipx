@@ -225,6 +225,10 @@ struct PresolveStats {
     /// tightened ones; bounds_tightened still counts them. The barrier pays
     /// a row for every column boxed by a bound it does not need (#279).
     Index implied_bounds_relaxed = 0;
+    /// Presolve emptied a row whose excess over its side was past 1e-6 but
+    /// within its row slack, and so returned the problem unreduced (#679,
+    /// #681). Every other count is then zero.
+    bool gave_up_emptied_row = false;
     Index rounds = 0;
     Index rounds_with_changes = 0;
     Index rows_examined = 0;
@@ -651,6 +655,11 @@ private:
     Deadline deadline_;
     Index max_rounds_ = 20;
     bool infeasible_ = false;
+    /// An emptied row was dropped with an excess in (kFeasTol, rowTol]:
+    /// within the slack, but too far for the postsolved point to hold the
+    /// model as loaded, and nothing tells presolve's rounding from a real
+    /// miss there. Unless presolve proves infeasibility, it gives up (#679).
+    bool emptied_row_in_band_ = false;
     bool probing_done_ = false;
     /// The working matrix (#326): every pass reads it, and every coefficient
     /// change is made in it; the input's matrix stays as given. Set only
@@ -665,6 +674,12 @@ private:
     /// sides carry the rounding of those terms, so an emptied row's rhs can be
     /// off zero by far more than an absolute kTol (#236).
     [[nodiscard]] Real rowTol(Index row) const { return kTol * row_scale_[row]; }
+    /// An emptied row `row`, `excess` over its side: infeasible past its
+    /// slack; otherwise dropped, and past kFeasTol it marks the run to give
+    /// up (#679). Returns false when infeasible.
+    bool acceptEmptiedRow(Index row, Real excess);
+    /// Hand back `problem` unreduced: empty postsolve stack, identity maps.
+    LpProblem giveUp(const LpProblem& problem);
 
     std::vector<Real> row_scale_;
 

@@ -702,17 +702,8 @@ Index Presolver::removeSingletonRows(LpProblem& lp, std::vector<bool>& col_remov
         Real singleton_coeff = 0.0;
 
         if (count == 0) {
-            // Empty row. Infeasible past its slack, dropped within it. The
-            // excess is the rounding of the terms folded into the row, which
-            // at a scale of 3e9 or a rescaled 2e17 is 1e-2 or 32 on an
-            // exactly feasible LP. Kept, the row has no entries for the LP
-            // to scale, so the LP reads any excess past its own absolute
-            // tolerance as infeasible: a claim the row slack does not make
-            // (#659). Postsolve's point may then miss the row by up to its
-            // slack, as any point the slack accepts may.
-            const Real excess = std::max(lp.row_lower[i], -lp.row_upper[i]);
-            if (excess > rowTol(i)) {
-                infeasible_ = true;
+            // Empty row: see acceptEmptiedRow.
+            if (!acceptEmptiedRow(i, std::max(lp.row_lower[i], -lp.row_upper[i]))) {
                 return changes;
             }
             removeActiveRow(*work_, i, col_removed, row_removed, row_active_nnz, col_active_nnz,
@@ -4592,6 +4583,7 @@ LpProblem Presolver::presolve(const LpProblem& problem) {
     orig_num_cols_ = 0;
     stats_ = PresolveStats{};
     infeasible_ = false;
+    emptied_row_in_band_ = false;
     probing_done_ = false;
 
     // Work on a copy.
@@ -4951,15 +4943,14 @@ LpProblem Presolver::presolve(const LpProblem& problem) {
             break;
         }
 
-        // Empty rows: infeasible past their slack, dropped within it, as in
-        // removeSingletonRows. A row emptied in the last round never reaches
-        // that pass, and kept, the LP would misread it (#659).
+        // Empty rows, as in removeSingletonRows: a row emptied in the last
+        // round never reaches that pass, and kept, the LP would misread it
+        // (#659).
         for (Index i = 0; i < lp.num_rows; ++i) {
             if (row_removed[i] || row_active_nnz[i] != 0) {
                 continue;
             }
-            if (lp.row_lower[i] > rowTol(i) || lp.row_upper[i] < -rowTol(i)) {
-                infeasible_ = true;
+            if (!acceptEmptiedRow(i, std::max(lp.row_lower[i], -lp.row_upper[i]))) {
                 break;
             }
             removeActiveRow(*work_, i, col_removed, row_removed, row_active_nnz, col_active_nnz,
@@ -5021,16 +5012,46 @@ LpProblem Presolver::presolve(const LpProblem& problem) {
         std::chrono::duration<Real>(std::chrono::steady_clock::now() - t0).count();
 
     if (deadline_.passed()) {
-        postsolve_stack_.clear();
-        col_mapping_.resize(problem.num_cols);
-        std::iota(col_mapping_.begin(), col_mapping_.end(), 0);
-        row_mapping_.resize(problem.num_rows);
-        std::iota(row_mapping_.begin(), row_mapping_.end(), 0);
-        stats_ = {};
-        infeasible_ = false;
-        return problem;
+        return giveUp(problem);
+    }
+    if (emptied_row_in_band_ && !infeasible_) {
+        LpProblem unreduced = giveUp(problem);
+        stats_.gave_up_emptied_row = true;
+        return unreduced;
     }
     return buildReducedProblem(lp, col_removed, row_removed);
+}
+
+bool Presolver::acceptEmptiedRow(Index row, Real excess) {
+    // Infeasible past the row slack. Within it, the excess may be the
+    // rounding of the terms folded into the row, which at a scale of 3e9 or
+    // a rescaled 2e17 is 1e-2 or 32 on an exactly feasible LP (#659). Kept,
+    // the row has no entries for the LP to scale, so the LP would read any
+    // excess past its own absolute tolerance as infeasible; so it is dropped.
+    // But past kFeasTol the drop can also hide a real miss: a doubleton
+    // rescales the row so its slack, in original units, exceeds the original
+    // row's, and the postsolved point misses an exactly infeasible model by
+    // up to 980 (#679). Nothing in the row tells the two apart, so presolve
+    // then gives up and hands on the model as loaded (#681).
+    if (excess > rowTol(row)) {
+        infeasible_ = true;
+        return false;
+    }
+    if (excess > heuristic_detail::kFeasTol) {
+        emptied_row_in_band_ = true;
+    }
+    return true;
+}
+
+LpProblem Presolver::giveUp(const LpProblem& problem) {
+    postsolve_stack_.clear();
+    col_mapping_.resize(problem.num_cols);
+    std::iota(col_mapping_.begin(), col_mapping_.end(), 0);
+    row_mapping_.resize(problem.num_rows);
+    std::iota(row_mapping_.begin(), row_mapping_.end(), 0);
+    stats_ = {};
+    infeasible_ = false;
+    return problem;
 }
 
 // Activity bound tightening and singleton rows write the bounds they derive

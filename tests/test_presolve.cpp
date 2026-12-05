@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <iomanip>
 #include <limits>
+#include <numeric>
 #include <random>
 #include <string>
 
@@ -3440,28 +3441,82 @@ LpProblem buildEmptiedLargeRowProblem(Real rhs) {
 
 }  // namespace
 
-TEST_CASE("Presolve: an emptied row is dropped within its slack, refuted past it", "[presolve]") {
-    // 1e-3 over: past 1e-6, within the slack of 10. It used to stay for the
-    // LP, which reads any excess past its own tolerance as infeasible (#659).
+namespace {
+
+/// Presolve gave `problem` back unreduced: no postsolve steps, identity maps.
+void checkGaveUp(Presolver& presolver, const LpProblem& problem, const LpProblem& reduced) {
+    REQUIRE_FALSE(presolver.isInfeasible());
+    CHECK(presolver.stats().gave_up_emptied_row);
+    std::vector<Index> cols(problem.num_cols);
+    std::iota(cols.begin(), cols.end(), 0);
+    std::vector<Index> rows(problem.num_rows);
+    std::iota(rows.begin(), rows.end(), 0);
+    CHECK(presolver.colMapping() == cols);
+    CHECK(presolver.rowMapping() == rows);
+    CHECK(reduced.num_rows == problem.num_rows);
+    CHECK(reduced.num_cols == problem.num_cols);
+    CHECK(reduced.row_upper == problem.row_upper);
+    std::vector<Real> x(problem.num_cols);
+    for (Index j = 0; j < problem.num_cols; ++j) {
+        x[j] = 0.5 + j;
+    }
+    CHECK(presolver.postsolve(x) == x);
+}
+
+}  // namespace
+
+TEST_CASE("Presolve: an emptied row is dropped within 1e-6, gives up in the slack, refuted past it",
+          "[presolve]") {
     for (const Index rounds : {20, 1}) {
         // Fixing x0 empties the row before the singleton-row pass, which
-        // drops it in either case; the next test reaches the end-of-round scan.
+        // sees it in either case; the next test reaches the end-of-round scan.
         CAPTURE(rounds);
+        // About 5e-7 over (1e9's ulp is 1.2e-7): dropped, reductions kept.
         Presolver presolver;
         presolver.setMaxRounds(rounds);
-        const LpProblem reduced = presolver.presolve(buildEmptiedLargeRowProblem(1e9 - 1e-3));
+        const LpProblem reduced = presolver.presolve(buildEmptiedLargeRowProblem(1e9 - 5e-7));
         REQUIRE_FALSE(presolver.isInfeasible());
+        CHECK_FALSE(presolver.stats().gave_up_emptied_row);
         CHECK(reduced.num_rows == 0);
         CHECK(reduced.num_cols == 0);
         const auto full = presolver.postsolve({});
         REQUIRE(full.size() == 1);
         CHECK(full[0] == 1.0);
 
+        // 1e-3 over: past 1e-6, within the slack of 10. Kept, the LP reads
+        // it as infeasible (#659); dropped, the point may miss a model that
+        // is infeasible (#679). Presolve hands on the model as loaded.
+        Presolver quitter;
+        quitter.setMaxRounds(rounds);
+        const LpProblem band = buildEmptiedLargeRowProblem(1e9 - 1e-3);
+        checkGaveUp(quitter, band, quitter.presolve(band));
+
         Presolver refuter;
         refuter.setMaxRounds(rounds);
         refuter.presolve(buildEmptiedLargeRowProblem(1e9 - 100.0));
         CHECK(refuter.isInfeasible());
     }
+}
+
+TEST_CASE("Presolve: an infeasibility proof after an emptied row in the slack still counts",
+          "[presolve]") {
+    // r0 empties 1e-3 over its side, then r1 (x1 >= 2, x1 in [0, 1]) proves
+    // the model infeasible. Giving up must not hide that.
+    LpProblem lp = buildEmptiedLargeRowProblem(1e9 - 1e-3);
+    lp.num_cols = 2;
+    lp.obj = {1.0, 0.0};
+    lp.col_lower = {1.0, 0.0};
+    lp.col_upper = {1.0, 1.0};
+    lp.col_type = {VarType::Continuous, VarType::Continuous};
+    lp.col_names = {"x0", "x1"};
+    lp.num_rows = 2;
+    lp.row_lower = {-kInf, 2.0};
+    lp.row_upper = {1e9 - 1e-3, kInf};
+    lp.row_names = {"r0", "r1"};
+    lp.matrix = SparseMatrix(2, 2, std::vector<Triplet>{{0, 0, 1e9}, {1, 1, 1.0}});
+    Presolver presolver;
+    presolver.presolve(lp);
+    CHECK(presolver.isInfeasible());
 }
 
 namespace {
@@ -3494,10 +3549,11 @@ LpProblem buildForcedEmptiedRowProblem(Real excess) {
 TEST_CASE("Presolve: a row emptied in the last round is dropped by the end-of-round scan",
           "[presolve]") {
     // One round: forcing empties r1 after the singleton-row pass has run,
-    // so only the end-of-round scan sees it (#659).
+    // so only the end-of-round scan sees it (#659). About 5e-7 over (2e9's
+    // ulp is 2.4e-7): dropped, reductions kept.
     Presolver presolver;
     presolver.setMaxRounds(1);
-    const LpProblem reduced = presolver.presolve(buildForcedEmptiedRowProblem(1e-3));
+    const LpProblem reduced = presolver.presolve(buildForcedEmptiedRowProblem(5e-7));
     INFO(formatPresolveRuleChanges(presolver.stats())
          << " rows " << reduced.num_rows << " cols " << reduced.num_cols);
     REQUIRE_FALSE(presolver.isInfeasible());
@@ -3508,6 +3564,14 @@ TEST_CASE("Presolve: a row emptied in the last round is dropped by the end-of-ro
     REQUIRE(full.size() == 2);
     CHECK(full[0] == 1.0);
     CHECK(full[1] == 1.0);
+    CHECK_FALSE(presolver.stats().gave_up_emptied_row);
+
+    // 1e-3 over, within the slack of 20: the scan gives up as the
+    // singleton-row pass does (#679).
+    Presolver quitter;
+    quitter.setMaxRounds(1);
+    const LpProblem band = buildForcedEmptiedRowProblem(1e-3);
+    checkGaveUp(quitter, band, quitter.presolve(band));
 
     Presolver refuter;
     refuter.setMaxRounds(1);
@@ -3522,7 +3586,8 @@ TEST_CASE("Regression #659: a badly scaled feasible LP solves through the defaul
     // a side of -0.0104 (forcing row) or -32 (doubleton equation, with
     // forcing rows off): its own rounding at a scale of 3e9, or 2e17 after
     // the doubleton rescaled the row. Within the row slack, the row was kept
-    // and the LP read it as Infeasible; it is now dropped.
+    // and the LP read it as Infeasible. It was then dropped, leaving a point
+    // 0.0104 off r2 (#659); past 1e-6, presolve now gives up instead (#679).
     LpProblem lp;
     lp.name = "issue659";
     lp.sense = Sense::Minimize;
@@ -3577,38 +3642,89 @@ TEST_CASE("Regression #659: a badly scaled feasible LP solves through the defaul
             CHECK(full[j] >= lp.col_lower[j] - 1e-9);
             CHECK(full[j] <= lp.col_upper[j] + 1e-9);
         }
-        // Each row within 1e-8 of its own magnitude: the miss a dropped
-        // row may leave.
-        for (Index i = 0; i < 4; ++i) {
-            CAPTURE(i);
-            const auto row = lp.matrix.row(i);
-            Real activity = 0.0;
-            Real magnitude = 1.0;
-            for (std::size_t k = 0; k < row.indices.size(); ++k) {
-                const Real term = row.values[k] * full[row.indices[k]];
-                activity += term;
-                magnitude = std::max(magnitude, std::abs(term));
-            }
-            for (const Real side : {lp.row_lower[i], lp.row_upper[i]}) {
-                if (std::isfinite(side)) {
-                    magnitude = std::max(magnitude, std::abs(side));
-                }
-            }
-            CHECK(activity >= lp.row_lower[i] - 1e-8 * magnitude);
-            CHECK(activity <= lp.row_upper[i] + 1e-8 * magnitude);
-        }
+        // The point holds the model as loaded: a row emptied past 1e-6 makes
+        // presolve give up rather than leave the miss in the point (#679).
+        CHECK(pointViolation(lp, full) <= 1e-6);
         CHECK_THAT(objectiveAt(lp, full), WithinAbs(-2147482649.0, 1e-9 * 2147482649.0));
     }
 
-    // End to end, with presolve on. The postsolved point may miss a row by
-    // more than the final check's 1e-6, in which case the solver solves
-    // again without presolve; either way the answer is the optimum.
+    // End to end, with presolve on.
     MipSolver solver;
     solver.setVerbose(false);
     solver.load(lp);
     const auto result = solver.solve();
     REQUIRE(result.status == Status::Optimal);
     CHECK_THAT(result.objective, WithinAbs(-2147482649.0, 1e-9 * 2147482649.0));
+}
+
+namespace {
+
+/// A minimization LP from #603's random sweep, rows as triplets.
+LpProblem buildSweepSeedLp(const char* name, std::vector<Real> obj, std::vector<Real> col_lower,
+                           std::vector<Real> col_upper, std::vector<Real> row_lower,
+                           std::vector<Real> row_upper, std::vector<Triplet> trips) {
+    LpProblem lp;
+    lp.name = name;
+    lp.sense = Sense::Minimize;
+    lp.num_cols = static_cast<Index>(obj.size());
+    lp.obj = std::move(obj);
+    lp.col_lower = std::move(col_lower);
+    lp.col_upper = std::move(col_upper);
+    lp.col_type = std::vector<VarType>(lp.num_cols, VarType::Continuous);
+    lp.num_rows = static_cast<Index>(row_lower.size());
+    lp.row_lower = std::move(row_lower);
+    lp.row_upper = std::move(row_upper);
+    lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, std::move(trips));
+    return lp;
+}
+
+}  // namespace
+
+TEST_CASE("Regression #679: exactly infeasible sweep LPs stay infeasible through presolve",
+          "[presolve]") {
+    // Seeds 359 and 1434 of #603's sweep, both exactly infeasible. A
+    // doubleton equation rescaled an emptied row to 5e11 and 1e17, so the
+    // excess dropped within that row's slack was 49 and 976 in original
+    // units: the reduced LP was empty, Optimal, and its postsolved point
+    // missed the model by 49 and 980. Presolve now gives up there.
+    const LpProblem seed359 =
+        buildSweepSeedLp("seed359", {0.001, -0.3}, {-50.0, -kInf}, {-47.999, 0.5001},
+                         {-4999.51, -kInf, 0.054, -48999451.0005, 48.9995},
+                         {-4999.51, 598.000598, 0.054, kInf, kInf},
+                         {{0, 0, -0.01},
+                          {0, 1, -10000.0},
+                          {1, 0, -2.0},
+                          {1, 1, 1000.0},
+                          {2, 1, 0.01},
+                          {2, 0, -0.001},
+                          {3, 0, 1000000.0},
+                          {3, 1, 1000.0},
+                          {4, 1, -0.001},
+                          {4, 0, -1.0}});
+    const LpProblem seed1434 = buildSweepSeedLp(
+        "seed1434", {-100.0, -1.0}, {1.0, -kInf}, {kInf, kInf},
+        {-100010000.1, -kInf, -kInf, -99999999.999}, {kInf, -9899.9599, -1021000.0, -99999999.999},
+        {{0, 1, -10000.0},
+         {0, 0, -10000.0},
+         {1, 0, 100.0},
+         {1, 1, -1.0},
+         {2, 0, -1000000.0},
+         {2, 1, -2.0},
+         {3, 0, 0.001},
+         {3, 1, -10000.0}});
+    for (const LpProblem* lp : {&seed359, &seed1434}) {
+        CAPTURE(lp->name);
+        Presolver presolver;
+        const LpProblem reduced = presolver.presolve(*lp);
+        if (presolver.isInfeasible()) {
+            continue;
+        }
+        CHECK(presolver.stats().gave_up_emptied_row);
+        DualSimplexSolver solver;
+        solver.setVerbose(false);
+        solver.load(reduced);
+        CHECK(solver.solve().status == Status::Infeasible);
+    }
 }
 
 /// Issue #215's reproducer: x0 has a domain narrower than the presolve

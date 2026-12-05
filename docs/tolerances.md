@@ -30,8 +30,8 @@ search keep every point that holds each row to the row slack and each
 bound to the crossing tolerance. Presolve's reductions that replace or drop
 a row (singleton rows, forcing, implied equations, duplicate and parallel
 rows) still test at an absolute 1e-8, which is stricter than the slack on
-large rows, though never stricter than 1e-6; an emptied row, which it drops
-within the row slack (#659), is the exception. Rounding
+large rows, though never stricter than 1e-6; an emptied row, refuted only
+past the row slack (#659), is the exception. Rounding
 error of the row's own arithmetic is not a reason to remove a point.
 Acceptance at 1e-6 is looser than that on rows of magnitude below 100. A
 point that violates such a row by between the slack and 1e-6 is accepted
@@ -50,15 +50,17 @@ Concretely:
   model. Presolve, which drops rows, relaxes its infeasibility claims and,
   for emptied rows alone, its drops. It keeps its absolute tests for bounds
   that replace a row (#210, #215). An emptied row is infeasible past its
-  row slack and dropped within it: kept, it has no entries for the LP to
-  scale, and the LP would read the rounding of the terms folded into it
-  (1e-2 at a scale of 3e9, an exactly feasible LP) as infeasible (#659). A
-  postsolved point may so miss the original row by up to that slack,
-  measured on the row as presolve left it: after a doubleton substitution,
-  the combined row's scale. The MIP's final check of that point against the
-  rows as loaded (#244) is absolute 1e-6, so a miss past 1e-6 makes it
-  solve the model again without presolve: slower, never a wrong answer. The
-  end-of-round scan's drops count in `rows_removed` but under no rule.
+  row slack and dropped within 1e-6. Between the two, presolve gives up and
+  hands on the model as loaded (`PresolveStats::gave_up_emptied_row`, as at
+  its deadline: no postsolve steps, identity maps), unless it proves the
+  model infeasible. Kept, the row has no entries for the LP to scale, and
+  the LP would read the rounding of the terms folded into it (1e-2 at a
+  scale of 3e9, an exactly feasible LP) as infeasible (#659). Dropped, it
+  can hide a real miss: after a doubleton substitution the row's scale, and
+  so its slack in original units, can be far above the original row's, and
+  an exactly infeasible LP came back Optimal at a point 980 off (#679).
+  Nothing in the row tells the two apart (#681). The end-of-round scan's
+  drops count in `rows_removed` but under no rule.
 
 ## Known divergences left as they are
 
