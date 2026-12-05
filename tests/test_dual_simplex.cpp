@@ -1583,6 +1583,45 @@ TEST_CASE("DualSimplex: an exhausted cleanup on an infeasible basis is not optim
     CHECK(solveWith(1) >= 1);
 }
 
+// Regression #676: in the unscaled clean-up the only BFRT candidate has a
+// dual slack near 1.4e9, which absorbs Td, so the Harris bound times its
+// alpha fell an ulp short of the slack and no group formed. Each refactor
+// found the same row: a million retries, then the scaled point, 7e-6 off r0,
+// stood as Optimal. The exact optimum is from an exact rational simplex.
+TEST_CASE("DualSimplex: a Harris bound that loses Td to round-off still forms a group",
+          "[dual_simplex][harris][bfrt]") {
+    LpProblem lp;
+    lp.name = "issue676";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = 3;
+    lp.obj = {7.0, -1000000.0, -7.0};
+    lp.col_lower = {-kInf, 1.0, 0.5};
+    lp.col_upper = {-48.0, kInf, 100.501};
+    lp.col_type.assign(3, VarType::Continuous);
+    lp.num_rows = 3;
+    lp.row_lower = {-kInf, -5007.004997, -kInf};
+    lp.row_upper = {-5048.99, kInf, 49000000.0005};
+    lp.matrix = SparseMatrix(3, 3, {1.0, 0.01, -10000.0, -7.0, -10000.0, -1000000.0, 0.001},
+                             {0, 1, 2, 1, 2, 0, 2}, {0, 3, 5, 7});
+
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    solver.load(lp);
+    const auto result = solver.solve();
+    REQUIRE(result.status == Status::Optimal);
+    constexpr Real kOptimum = -1001059.3388017486;
+    CHECK_THAT(result.objective, WithinRel(kOptimum, 1e-9));
+    CHECK(result.iterations <= 10);
+    CHECK(solver.getDegeneracyStats().retry_iterations == 0);
+    const auto x = solver.getPrimalValues();
+    REQUIRE(x.size() == 3);
+    CHECK_THAT(x[0], WithinAbs(-49.0, 1e-9));
+    CHECK_THAT(x[1], WithinAbs(1.00071283880175, 1e-9));
+    CHECK_THAT(x[2], WithinAbs(0.50000000071284, 1e-9));
+    // r0 holds absolutely, not only relatively.
+    CHECK(x[0] + 0.01 * x[1] - 10000.0 * x[2] <= -5048.99 + 1e-9);
+}
+
 // The degeneracy counters (#422) add up on a cold dual-phase solve and start
 // again with the next solve().
 TEST_CASE("DualSimplex: degeneracy stats count a cold solve's pivots",

@@ -3707,6 +3707,9 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     // re-arms it, since those recompute the duals.
     std::int64_t loop_pass = 0;
     std::int64_t dual_repair_pass = -2;
+    // The pass on which no Harris group formed, and its row (#676).
+    std::int64_t no_group_pass = -2;
+    Index no_group_row = -1;
     Int stall_restart_count = 0;
     Int best_pinf_count = std::numeric_limits<Int>::max();
     Int iters_since_pinf_improve = 0;
@@ -6148,8 +6151,10 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             Index prev_work_count = work_count;
             Real prev_remain_theta = kQuadInitialRemainTheta;
             Real prev_select_theta = select_theta;
+            bool ulp_raised = false;
             while (select_theta < kQuadMaxSelectTheta) {
                 Real remain_theta = kQuadInitialRemainTheta;
+                const Index pass_start = work_count;
                 ratio_visited += static_cast<std::uint64_t>(full_count - work_count);
                 for (Index i = work_count; i < full_count; ++i) {
                     const auto& c = bfrt_cands[static_cast<std::size_t>(i)];
@@ -6162,6 +6167,22 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                         remain_theta = (c.tight + td) / c.value;
                     }
                 }
+                // A pass that admits nothing, under a bound no higher than the
+                // one it used, is round-off: a tight above about 1e9 absorbs
+                // Td, so (tight + Td) / value times value can fall an ulp
+                // short of tight, and the candidate that set the bound never
+                // enters. HiGHS's chooseFinalWorkGroupQuad fails the row there
+                // and rebuilds, and fresh factors find the same row again
+                // (#676: a million retries on a 3x3 LP). Raise the bound one
+                // ulp instead: then theta * value exceeds tight exactly, so
+                // that candidate enters on the next pass. Once in a row, so
+                // the loop ends even if that reasoning ever fails.
+                if (work_count == pass_start && remain_theta <= select_theta && !ulp_raised) {
+                    select_theta = std::nextafter(remain_theta, kInf);
+                    ulp_raised = true;
+                    continue;
+                }
+                ulp_raised = false;
                 work_group.push_back(work_count);
                 select_theta = remain_theta;
                 if (work_count == prev_work_count && prev_select_theta == select_theta &&
@@ -6185,6 +6206,16 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         if (!groups_ok) {
             lapWork(ActualWorkStats::RatioTest);
             // HiGHS rebuilds when no group forms; refactorize and choose again.
+            // The same row failing again on the pass right after its rebuild
+            // fails on the values that rebuild computed, and another would
+            // compute them again: stop rather than retry to the iteration
+            // limit (#676).
+            if (no_group_pass == loop_pass - 1 && no_group_row == leaving_row) {
+                status_ = Status::Error;
+                break;
+            }
+            no_group_pass = loop_pass;
+            no_group_row = leaving_row;
             if (!factorBasis(&RefactorStats::no_bfrt_group)) {
                 break;
             }
