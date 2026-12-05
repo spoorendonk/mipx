@@ -2538,6 +2538,26 @@ TEST_CASE("Presolve: single-equation dual fixing leaves no rounding-only crossin
     CHECK_THAT(objective, WithinAbs(direct, 1e-9 * std::max(1.0, std::abs(direct))));
 }
 
+TEST_CASE("Presolve: a crossing within a folded side's rounding meets the bound", "[presolve]") {
+    // #669, #599's seed 114125 with single-equation dual fixing: -0.3 x1
+    // - 0.01 x2 + 1e6 x3 - 1e4 x4 = 1000000999.99. Fixing x3 at 1001.001
+    // folds 1e6 x 1001.001 into the side, which rounds by 2e-8 at 1e9, and
+    // the row left with x1 alone implied x1 one part in 1e14 past the
+    // upper bound tightening gave it, 3e-8 in row units, past kTol: presolve
+    // called the LP infeasible.
+    const auto lp =
+        buildScaledLp({0.0, -1.0, 0.01, -10.0, 10.0}, {-kInf, -kInf, 1.0, 900.0, -1.0},
+                      {0.5, kInf, 2.001, 1001.001, 100.001}, {1000000999.99}, {1000000999.99},
+                      {{0, 4, -10000.0}, {0, 1, -0.3}, {0, 2, -0.01}, {0, 3, 1000000.0}});
+    PresolveOptions options;
+    options.enable_single_equation_dual_fixing = true;
+    Presolver presolver;
+    const auto [objective, holds] = presolvedObjective(lp, presolver, options);
+    CHECK(holds);
+    const Real direct = directOptimum(lp);
+    CHECK_THAT(objective, WithinAbs(direct, 1e-9 * std::max(1.0, std::abs(direct))));
+}
+
 TEST_CASE("Presolve: doubleton equality skips fill-creating substitutions", "[presolve]") {
     auto lp = buildDoubletonNoFillProblem();
 
