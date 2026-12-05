@@ -71,6 +71,22 @@ struct ProductSum {
     }
 };
 
+/// sum - side, from the sum's hi and lo, rounded once; `err` bounds its
+/// distance from the exact difference. Taken as hi - side alone, a gap of
+/// 2e-6 at 1e10 rounded to 0 and made a row forcing that was not (#669,
+/// seed 32031).
+inline Real gapTo(const ProductSum& sum, Real side, Real& err) {
+    Real s = 0.0;
+    Real e = 0.0;
+    twoSumExact(sum.hi, -side, s, e);
+    Real t = 0.0;
+    Real r = 0.0;
+    twoSumExact(e, sum.lo, t, r);
+    const Real g = s + t;
+    err = (sum.dropped() + std::abs(r) + 0x1p-52 * std::abs(g)) * (1.0 + 0x1p-48);
+    return g;
+}
+
 /// The bound (side - (sum - a b)) / a, the sum's own term for x_j taken
 /// back out exactly, rounded outward (`upper`: toward +inf) past every
 /// rounding the sum and the quotient carry, and exact when they carry none:

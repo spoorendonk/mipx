@@ -3982,6 +3982,48 @@ TEST_CASE("Presolve: a row forcing only within tolerance is not reduced", "[pres
     CHECK(reduced.num_cols == 0);
 }
 
+/// r0: x0 + x1 + x2 <= 1e10 with x0 >= 1e10 and x1 >= x1_lb, min -x1, and a
+/// redundant "loose" row as above. With x1_lb = -5e-7 the row's least activity
+/// is 5e-7 under its side, past kTol, but 1e10 - 5e-7 rounds to 1e10: a plain
+/// sum read the row as forcing and pinned x1 at -5e-7, against an optimum at
+/// x1 = 0 (#669, seed 32031's forcing row at 1e10).
+static LpProblem buildRoundedForcingRowProblem(Real x1_lb) {
+    LpProblem lp;
+    lp.name = "rounded_forcing_row";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = 3;
+    lp.obj = {0.0, -1.0, 0.0};
+    lp.col_lower = {1e10, x1_lb, 0.0};
+    lp.col_upper = {2e10, 10.0, 10.0};
+    lp.col_type = {VarType::Continuous, VarType::Continuous, VarType::Continuous};
+    lp.col_names = {"x0", "x1", "x2"};
+
+    lp.num_rows = 2;
+    lp.row_lower = {-kInf, -kInf};
+    lp.row_upper = {1e10, 3e10};
+    lp.row_names = {"r0", "loose"};
+
+    std::vector<Triplet> trips = {
+        {0, 0, 1.0}, {0, 1, 1.0}, {0, 2, 1.0}, {1, 0, 1.0}, {1, 1, 1.0}, {1, 2, 1.0},
+    };
+    lp.matrix = SparseMatrix(2, 3, std::move(trips));
+    return lp;
+}
+
+TEST_CASE("Presolve: a forcing row's gap is taken from its exact activity", "[presolve]") {
+    Presolver presolver;
+    presolver.presolve(buildRoundedForcingRowProblem(-5e-7));
+    CHECK_FALSE(presolver.isInfeasible());
+    CHECK(presolver.stats().forcing_row_changes == 0);
+
+    // With x1 >= 0 the least activity meets the side exactly: forcing.
+    Presolver exact;
+    const auto reduced = exact.presolve(buildRoundedForcingRowProblem(0.0));
+    CHECK_FALSE(exact.isInfeasible());
+    CHECK(exact.stats().forcing_row_changes == 1);
+    CHECK(reduced.num_cols == 0);
+}
+
 namespace {
 
 /// 1e9 x0 <= rhs, x0 fixed at 1, min x0: fixing x0 empties the row and
