@@ -2429,6 +2429,30 @@ TEST_CASE("Presolve: an outward bound is the tightest double past the exact quot
     zero.add(1.0, 0.0);
     CHECK(outwardResidualQuotient(4.0, zero, 1.0, 0.0, true, true) == 4.0);
     CHECK(outwardResidualQuotient(4.0, zero, 1.0, 0.0, true, false) == 4.0);
+    // 1 / a for a = 3 and -3 is no double: each direction gives the double
+    // on its own side, and the two are one ulp apart.
+    const ProductSum empty;
+    for (const Real a : {3.0, -3.0}) {
+        CAPTURE(a);
+        const Real lo = outwardResidualQuotient(1.0, empty, a, 0.0, false, false);
+        const Real up = outwardResidualQuotient(1.0, empty, a, 0.0, false, true);
+        CHECK(std::nextafter(lo, kInf) == up);
+        // lo a <= 1 <= up a for a > 0, reversed for a < 0, exactly.
+        const Real lo_res = std::fma(lo, a, -1.0);
+        const Real up_res = std::fma(up, a, -1.0);
+        CHECK((a > 0.0 ? lo_res < 0.0 && up_res > 0.0 : lo_res > 0.0 && up_res < 0.0));
+    }
+}
+
+TEST_CASE("Presolve: a sum's gap to a side keeps what the sum rounded", "[presolve]") {
+    // #669, seed 32031's forcing row: 1e10 - 5e-7 rounds to 1e10, and the
+    // gap to a side of 1e10 is -5e-7, not 0.
+    ProductSum sum;
+    sum.add(1e10, 1.0);
+    sum.add(1.0, -5e-7);
+    Real err = 0.0;
+    CHECK(gapTo(sum, 1e10, err) == -5e-7);
+    CHECK(err < 1e-20);
 }
 
 TEST_CASE("Presolve: a bound tightened past its column's exact value is not left in the LP",
@@ -2591,6 +2615,24 @@ TEST_CASE("Presolve: a doubleton projection crossing by its side's rounding meet
     CHECK(holds);
     const Real direct = directOptimum(lp);
     CHECK_THAT(objective, WithinAbs(direct, 1e-9 * std::max(1.0, std::abs(direct))));
+}
+
+TEST_CASE("Presolve: a crossing past its side's rounding stays infeasible", "[presolve]") {
+    // kTol of activity through a coefficient of 1e-6 is a crossing of 0.01:
+    // a real one, not rounding (#669 review). Singleton row: 1e-6 x0 >=
+    // 1e-8 with x0 <= 0. Doubleton: 1e-6 x1 - 1e-6 x2 = 1e-8 puts x1 >=
+    // 0.01 past x1 <= 0; a loose row keeps both out of the singleton paths.
+    const auto singleton = buildScaledLp({1.0}, {-1.0}, {0.0}, {1e-8}, {kInf}, {{0, 0, 1e-6}});
+    Presolver singleton_presolver;
+    singleton_presolver.presolve(singleton);
+    CHECK(singleton_presolver.isInfeasible());
+
+    const auto doubleton =
+        buildScaledLp({1.0, 1.0}, {-1.0, 0.0}, {0.0, 1.0}, {1e-8, -kInf}, {1e-8, 10.0},
+                      {{0, 0, 1e-6}, {0, 1, -1e-6}, {1, 0, 1.0}, {1, 1, 1.0}});
+    Presolver doubleton_presolver;
+    doubleton_presolver.presolve(doubleton);
+    CHECK(doubleton_presolver.isInfeasible());
 }
 
 TEST_CASE("Presolve: doubleton equality skips fill-creating substitutions", "[presolve]") {

@@ -94,7 +94,9 @@ inline Real gapTo(const ProductSum& sum, Real side, Real& err) {
 /// coefficient a (b is the bound of x_j at which the sum took its term;
 /// `in_sum` false when the sum left the term out as infinite). Taken in
 /// plain doubles, the numerator's rounding came out times 1/|a|, a bound
-/// that could cut off the optimum (#669, seed 28184).
+/// that could cut off the optimum (#669, seed 28184). Requires a != 0; the
+/// result may be infinite, or NaN from inf - inf, which the caller reads as
+/// no bound.
 inline Real outwardResidualQuotient(Real side, const ProductSum& sum, Real a, Real b, bool in_sum,
                                     bool upper) {
     Real p = 0.0;
