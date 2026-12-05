@@ -52,6 +52,13 @@ DependentEquations findDependentEquations(const LpProblem& lp, const PresolveMat
                 ++size;
             }
         }
+        // An empty equation is left to the end-of-round scan, which judges
+        // its excess (#679): HiGHS removes empty rows before this pass, so
+        // it never sees one, and here two would be dependent, so one would
+        // go whatever its rhs.
+        if (size == 0) {
+            continue;
+        }
         equations.emplace_back(size, i);
     }
     if (equations.empty()) {

@@ -89,10 +89,11 @@ set_property(SOURCE test_barrier.cpp test_barrier_dense_cols.cpp test_barrier_ti
 # PDLP's restart policy and fixed-point residual, and the row price's nonbasic
 # row copy (src/lp/nonbasic_row_matrix.h, #549), the triangular crash
 # (src/lp/triangular_crash.h, #614), and nested dissection
-# (src/lp/nd_ordering.h, #629).
+# (src/lp/nd_ordering.h, #629), and presolve's dependent equations
+# (src/presolve/dependent_equations.h, #679).
 set_property(SOURCE test_presolve_matrix.cpp test_dual_bounds.cpp test_rank_revealing_lu.cpp
     test_pdlp.cpp test_pdlp_residual.cpp test_nonbasic_row_matrix.cpp test_triangular_crash.cpp
-    test_nd_ordering.cpp
+    test_nd_ordering.cpp test_presolve.cpp
     APPEND PROPERTY INCLUDE_DIRECTORIES
     ${PROJECT_SOURCE_DIR}/src
 )

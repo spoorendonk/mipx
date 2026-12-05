@@ -1994,6 +1994,11 @@ int main(int argc, char* argv[]) {
                 } else if (stats.vars_removed > 0 || stats.rows_removed > 0) {
                     did_presolve = true;
                 } else {
+                    if (stats.gave_up_emptied_row) {
+                        log.log(
+                            "Presolve: gave up, an emptied row missed its side past 1e-6 "
+                            "(#679)\n");
+                    }
                     working = lp;
                 }
             }

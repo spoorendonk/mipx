@@ -52,7 +52,9 @@ struct DependentEquations {
 /// column of a matrix with one row per LP column and one more, num_cols, for
 /// the rhs: its nonzeros on active columns, and row_lower in the rhs row when
 /// nonzero. The columns come ordered as HiGHS's equations set, by that size
-/// and then by row. Two known deviations, neither a correctness matter.
+/// and then by row. Empty equations are left out: HiGHS removes empty rows
+/// before this pass, and mipx's end-of-round scan judges them (#679). Two
+/// known deviations, neither a correctness matter.
 /// mipx reads the set from the current state; HiGHS builds it when it sets
 /// up its matrix or shrinks the problem (which it does right before this
 /// pass once half the rows or columns are gone) and in between only deletes,

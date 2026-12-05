@@ -679,7 +679,7 @@ private:
     /// up (#679). Returns false when infeasible.
     bool acceptEmptiedRow(Index row, Real excess);
     /// Hand back `problem` unreduced: empty postsolve stack, identity maps.
-    LpProblem giveUp(const LpProblem& problem);
+    [[nodiscard]] LpProblem giveUp(const LpProblem& problem);
 
     std::vector<Real> row_scale_;
 

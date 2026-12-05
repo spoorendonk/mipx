@@ -2,6 +2,8 @@
 #include "mipx/io.h"
 #include "mipx/mip_solver.h"
 #include "mipx/presolve.h"
+#include "presolve/dependent_equations.h"
+#include "presolve/presolve_matrix.h"
 #include "test_paths.hpp"
 
 #include <algorithm>
@@ -16,6 +18,7 @@
 #include <numeric>
 #include <random>
 #include <string>
+#include <tuple>
 
 using namespace mipx;
 using Catch::Matchers::WithinAbs;
@@ -3611,17 +3614,19 @@ TEST_CASE("Regression #659: a badly scaled feasible LP solves through the defaul
     no_forcing.enable_forcing_rows = false;
     PresolveOptions no_dual_fixing;
     no_dual_fixing.enable_dual_fixing = false;
-    const std::vector<std::pair<const char*, PresolveOptions>> option_sets = {
-        {"defaults", PresolveOptions{}},
-        {"no forcing rows", no_forcing},
-        {"no dual fixing", no_dual_fixing},
-        {"legacy", PresolveOptions::legacy()}};
-    for (const auto& [name, opts] : option_sets) {
+    // Whether each gives up: r2's excess is in the band under all four.
+    const std::vector<std::tuple<const char*, PresolveOptions, bool>> option_sets = {
+        {"defaults", PresolveOptions{}, true},
+        {"no forcing rows", no_forcing, true},
+        {"no dual fixing", no_dual_fixing, true},
+        {"legacy", PresolveOptions::legacy(), true}};
+    for (const auto& [name, opts, gives_up] : option_sets) {
         CAPTURE(name);
         Presolver presolver;
         presolver.setOptions(opts);
         const LpProblem reduced = presolver.presolve(lp);
         REQUIRE_FALSE(presolver.isInfeasible());
+        CHECK(presolver.stats().gave_up_emptied_row == gives_up);
         // No empty row is left for the LP to misread.
         for (Index i = 0; i < reduced.num_rows; ++i) {
             CHECK(reduced.matrix.row(i).indices.size() > 0);
@@ -3725,6 +3730,32 @@ TEST_CASE("Regression #679: exactly infeasible sweep LPs stay infeasible through
         solver.load(reduced);
         CHECK(solver.solve().status == Status::Infeasible);
     }
+}
+
+TEST_CASE("Presolve: dependent equations leave empty equations to the end-of-round scan",
+          "[presolve]") {
+    // Two empty equations, 0 = 1e-7 and 0 = 1e-3, are dependent as rhs
+    // vectors, so the LU would drop one of them whatever its excess and the
+    // scan would never judge it (#679). Row 2 keeps the factorization real.
+    LpProblem lp;
+    lp.name = "empty_equations";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = 1;
+    lp.obj = {1.0};
+    lp.col_lower = {0.0};
+    lp.col_upper = {10.0};
+    lp.col_type = {VarType::Continuous};
+    lp.col_names = {"x0"};
+    lp.num_rows = 3;
+    lp.row_lower = {1e-7, 1e-3, 1.0};
+    lp.row_upper = {1e-7, 1e-3, 1.0};
+    lp.row_names = {"r0", "r1", "r2"};
+    lp.matrix = SparseMatrix(3, 1, std::vector<Triplet>{{2, 0, 1.0}});
+    const PresolveMatrix work(lp.matrix);
+    const DependentEquations found = findDependentEquations(lp, work, std::vector<bool>(1, false),
+                                                            std::vector<bool>(3, false), 10.0);
+    CHECK_FALSE(found.timed_out);
+    CHECK(found.rows.empty());
 }
 
 /// Issue #215's reproducer: x0 has a domain narrower than the presolve

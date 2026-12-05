@@ -6093,6 +6093,11 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
                     stats.cols_examined);
             }
         } else {
+            if (verbose_ && stats.gave_up_emptied_row) {
+                log_.log(
+                    "Presolve: gave up, an emptied row missed its side past 1e-6 "
+                    "(#679)\n\n");
+            }
             working_problem = problem_;
         }
     } else {

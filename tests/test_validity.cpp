@@ -2397,9 +2397,8 @@ TEST_CASE("Regression #236: a point past a row presolve dropped is not returned 
     // A fixed column folded into the row leaves its rhs 9 (or 9e-6) short.
     // The emptied row's relative slack at 1e9 is about 10, so the review of
     // the first fix found presolve dropping it and returning x as Optimal.
-    // Presolve drops it again (#659), but the final point is checked against
-    // the rows as loaded (#244), which x misses by 9, past 1e-6, so the
-    // model is solved again without presolve and is infeasible.
+    // Its excess, 9 or 9e-6, is past 1e-6 but within that slack, so presolve
+    // now gives up (#679) and the model as loaded is infeasible.
     constexpr auto C = VarType::Continuous;
     for (const Real base : {1e3, 1e9}) {
         const Real x = base + (base > 1e6 ? 9.0 : 9e-6);
