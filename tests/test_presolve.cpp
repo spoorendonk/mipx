@@ -2484,6 +2484,99 @@ TEST_CASE("Presolve: a crossing past its side's rounding stays infeasible", "[pr
     CHECK(doubleton_presolver.isInfeasible());
 }
 
+TEST_CASE("Presolve: a crossing within many folds' rounding meets the bound", "[presolve]") {
+    // #669 review: k folds into a side round by up to k ulps of it, not four.
+    // 0.01 x0 + sum of 24 terms +-1e9 y_k >= 612.3582307884842, y_k fixed
+    // near 1, is exactly feasible at x0 = 1, but the folds round the side up
+    // by 1.06e-6, past four ulps of 1e9 (8.9e-7): the singleton row left
+    // implied x0 >= 1.0001 past x0 <= 1, read as infeasible.
+    const std::vector<Real> ys = {
+        1.0000007291637303, 1.000000901403837,  1.0000007886628737, 1.0000001049120328,
+        1.0000005130605132, 1.0000008396855264, 1.0000003713566912, 1.0000003109780664,
+        1.0000000275904313, 1.0000003226541594, 1.0000003401919457, 1.0000002721390047,
+        1.0000004561898095, 1.0000002466358637, 1.0000007923581506, 1.0000000129221007,
+        1.0000003705845302, 1.0000005340616553, 1.0000003835330062, 1.0000005560377758,
+        1.0000000910304152, 1.0000002122305887, 1.0000009419409253, 1.0000008796541806};
+    std::vector<Real> obj = {1.0};
+    std::vector<Real> lower = {0.0};
+    std::vector<Real> upper = {1.0};
+    std::vector<Triplet> entries = {{0, 0, 0.01}};
+    for (std::size_t k = 0; k < ys.size(); ++k) {
+        obj.push_back(0.0);
+        lower.push_back(ys[k]);
+        upper.push_back(ys[k]);
+        entries.push_back({0, static_cast<Index>(k + 1), k % 2 == 0 ? 1e9 : -1e9});
+    }
+    const auto lp = buildScaledLp(obj, lower, upper, {612.3582307884842}, {kInf}, entries);
+    Presolver presolver;
+    const auto [objective, holds] = presolvedObjective(lp, presolver);
+    CHECK(holds);
+    // The exact optimum is 1 - 9.1e-13. The direct simplex's sum of the
+    // +-1e9 terms rounds too, and through 0.01 it is 9e-6 off.
+    CHECK_THAT(objective, WithinAbs(1.0, 1e-9));
+}
+
+TEST_CASE("Presolve: a doubleton crossing by rounding keeps a singleton x_e's partner inside",
+          "[presolve]") {
+    // #669 review: 0.001 x0 + x1 + 1e9 x2 = 1000000790.6628736 with x2
+    // fixed at 1.0000007886628737. The exact side is 2 - 4.8e-8, and x1's
+    // upper bound is that less 0.001, rounded up. The fold rounds the side
+    // to 2, and x0 <= 1 projects onto x1 >= 1.999, past x1's bound by the
+    // fold's rounding only. Through |beta| = 1000 the projected side won,
+    // and x1 stayed 4.8e-8 outside its bound, as nothing in postsolve moves
+    // x1. x0 is a singleton column, so x1 takes its own bound and postsolve
+    // clamps x0.
+    const Real x1_upper = 1.9989999515712262;
+    const auto lp =
+        buildScaledLp({-1.0, 0.0, 0.0, 1.0}, {0.0, -kInf, 1.0000007886628737, 0.0},
+                      {1.0, x1_upper, 1.0000007886628737, 10.0}, {1000000790.6628736, -100.0},
+                      {1000000790.6628736, kInf},
+                      {{0, 0, 0.001}, {0, 1, 1.0}, {0, 2, 1e9}, {1, 1, 1.0}, {1, 3, 1.0}});
+    Presolver presolver;
+    presolver.setOptions(PresolveOptions{});
+    const LpProblem reduced = presolver.presolve(lp);
+    REQUIRE_FALSE(presolver.isInfeasible());
+    CHECK(presolver.stats().doubleton_eq_changes == 1);
+    std::vector<Real> x;
+    if (reduced.num_cols > 0) {
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.setPresolve(false);
+        solver.load(reduced);
+        const auto result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        x = result.solution;
+    }
+    const auto full = presolver.postsolve(x);
+    REQUIRE(full.size() == 4);
+    CHECK(full[1] <= x1_upper);
+    CHECK(full[0] <= 1.0);
+    CHECK(pointHoldsModel(lp, full));
+    CHECK_THAT(objectiveAt(lp, full), WithinAbs(directOptimum(lp), 1e-9));
+}
+
+TEST_CASE("Presolve: activity tightening crossing by rounding only meets the bound", "[presolve]") {
+    // #669 review: as the doubleton above, with a third column w in [-1, 0]
+    // (x3) on the row, so that activity tightening derives x1 >= 1.999 from
+    // x0 <= 1 and x3 <= 0, past x1's own upper bound by the fold's rounding
+    // only: it read as infeasible.
+    const Real x1_upper = 1.9989999515712262;
+    const auto lp = buildScaledLp({-1.0, 0.0, 0.0, 0.0}, {0.0, -kInf, 1.0000007886628737, -1.0},
+                                  {1.0, x1_upper, 1.0000007886628737, 0.0},
+                                  {1000000790.6628736, -100.0}, {1000000790.6628736, kInf},
+                                  {{0, 0, 0.001},
+                                   {0, 1, 1.0},
+                                   {0, 2, 1e9},
+                                   {0, 3, 1.0},
+                                   {1, 0, 1.0},
+                                   {1, 1, 1.0},
+                                   {1, 3, 1.0}});
+    Presolver presolver;
+    const auto [objective, holds] = presolvedObjective(lp, presolver);
+    CHECK(holds);
+    CHECK_THAT(objective, WithinAbs(directOptimum(lp), 1e-9));
+}
+
 TEST_CASE("Presolve: doubleton equality skips fill-creating substitutions", "[presolve]") {
     auto lp = buildDoubletonNoFillProblem();
 

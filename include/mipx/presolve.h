@@ -667,8 +667,19 @@ private:
     PresolveMatrix* work_ = nullptr;
 
     /// Subtract a fixed column's term from the row's finite sides, and keep
-    /// the term's size in the row's magnitude.
+    /// the term's size in the row's magnitude and its rounding in the row's.
     void shiftRowSides(LpProblem& lp, Index row, Real shift);
+    /// Add the rounding of a fold that left the row's sides at `lo` and `up`
+    /// (infinite ones ignored) to the row's: an ulp of the folded term,
+    /// `shift`, and of the larger new side, each twice what rounding to
+    /// nearest can lose.
+    void addSideRounding(Index row, Real shift, Real lo, Real up);
+    /// How far, in the row's activity, a bound the row implies may cross a
+    /// column's opposite bound by the rounding of the row's sides alone: four
+    /// ulps of its magnitude, plus the rounding of every term folded into its
+    /// sides (#669). Not a tolerance: kTol of activity through a coefficient
+    /// of 1e-6 would be a crossing of 0.01, a real one.
+    [[nodiscard]] Real sideRounding(Index row) const;
     /// Infeasibility tolerance of a row: kTol relative to its magnitude, the
     /// largest of 1, its original sides and every term folded into them. The
     /// sides carry the rounding of those terms, so an emptied row's rhs can be
@@ -682,6 +693,7 @@ private:
     [[nodiscard]] LpProblem giveUp(const LpProblem& problem);
 
     std::vector<Real> row_scale_;
+    std::vector<Real> row_rounding_;
 
     // Native SOS members must keep their values and positions, even when fixed.
     std::vector<bool> sos_member_;
