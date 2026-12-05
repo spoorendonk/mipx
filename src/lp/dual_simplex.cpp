@@ -6174,7 +6174,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 // enters. HiGHS's chooseFinalWorkGroupQuad fails the row there
                 // and rebuilds, and fresh factors find the same row again
                 // (#676: a million retries on a 3x3 LP). Raise the bound one
-                // ulp instead: then theta * value exceeds tight exactly, so
+                // ulp instead: then theta * value reaches tight + Td, so
                 // that candidate enters on the next pass. Once in a row, so
                 // the loop ends even if that reasoning ever fails.
                 if (work_count == pass_start && remain_theta <= select_theta && !ulp_raised) {
@@ -6206,16 +6206,19 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         if (!groups_ok) {
             lapWork(ActualWorkStats::RatioTest);
             // HiGHS rebuilds when no group forms; refactorize and choose again.
-            // The same row failing again on the pass right after its rebuild
-            // fails on the values that rebuild computed, and another would
-            // compute them again: stop rather than retry to the iteration
-            // limit (#676).
-            if (no_group_pass == loop_pass - 1 && no_group_row == leaving_row) {
-                status_ = Status::Error;
-                break;
+            // The same row failing again, on a full scan, on the pass right
+            // after its rebuild fails on the values that rebuild computed,
+            // and another would compute them again: stop rather than retry to
+            // the iteration limit (#676). A partial scan's next chunk may
+            // still form a group, so it is not counted.
+            if (!did_partial_scan) {
+                if (no_group_pass == loop_pass - 1 && no_group_row == leaving_row) {
+                    status_ = Status::Error;
+                    break;
+                }
+                no_group_pass = loop_pass;
+                no_group_row = leaving_row;
             }
-            no_group_pass = loop_pass;
-            no_group_row = leaving_row;
             if (!factorBasis(&RefactorStats::no_bfrt_group)) {
                 break;
             }
