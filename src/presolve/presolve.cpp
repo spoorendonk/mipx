@@ -2255,9 +2255,10 @@ Index Presolver::removeForcingRows(LpProblem& lp, std::vector<bool>& col_removed
 
         const auto rv = work_->row(i);
 
-        // Compute min/max activity for this row.
-        Real act_min = 0.0;
-        Real act_max = 0.0;
+        // Compute min/max activity for this row, each kept with its rounding:
+        // the tests below take the gap to a side from the exact sum (#669).
+        ProductSum act_min;
+        ProductSum act_max;
         bool has_inf_min = false;
         bool has_inf_max = false;
         // The row's magnitude: its sides, the terms folded into them, and
@@ -2282,37 +2283,56 @@ Index Presolver::removeForcingRows(LpProblem& lp, std::vector<bool>& col_removed
                 if (std::isinf(lb)) {
                     has_inf_min = true;
                 } else {
-                    act_min += a * lb;
+                    act_min.add(a, lb);
                 }
                 if (std::isinf(ub)) {
                     has_inf_max = true;
                 } else {
-                    act_max += a * ub;
+                    act_max.add(a, ub);
                 }
             } else {
                 if (std::isinf(ub)) {
                     has_inf_min = true;
                 } else {
-                    act_min += a * ub;
+                    act_min.add(a, ub);
                 }
                 if (std::isinf(lb)) {
                     has_inf_max = true;
                 } else {
-                    act_max += a * lb;
+                    act_max.add(a, lb);
                 }
             }
         }
+
+        // Each gap is an activity less a finite side, within its err_ of the
+        // exact difference. With either infinite the gap is never read.
+        const bool min_finite = !has_inf_min;
+        const bool max_finite = !has_inf_max;
+        const bool up_finite = !std::isinf(lp.row_upper[i]);
+        const bool lo_finite = !std::isinf(lp.row_lower[i]);
+        Real min_up_err = 0.0;
+        Real min_lo_err = 0.0;
+        Real max_lo_err = 0.0;
+        Real max_up_err = 0.0;
+        const Real min_up =
+            min_finite && up_finite ? gapTo(act_min, lp.row_upper[i], min_up_err) : 0.0;
+        const Real min_lo =
+            min_finite && lo_finite ? gapTo(act_min, lp.row_lower[i], min_lo_err) : 0.0;
+        const Real max_lo =
+            max_finite && lo_finite ? gapTo(act_max, lp.row_lower[i], max_lo_err) : 0.0;
+        const Real max_up =
+            max_finite && up_finite ? gapTo(act_max, lp.row_upper[i], max_up_err) : 0.0;
 
         // Infeasible only past kTol relative to the row's magnitude, as in
         // DomainPropagator: with terms near 1e9 the activity sums round by
         // more than an absolute kTol, and a model whose only point lies
         // exactly on the row read as infeasible (#236).
         const Real row_tol = kTol * scale;
-        if (!has_inf_min && !std::isinf(lp.row_upper[i]) && act_min > lp.row_upper[i] + row_tol) {
+        if (min_finite && up_finite && min_up - min_up_err > row_tol) {
             infeasible_ = true;
             return changes;
         }
-        if (!has_inf_max && !std::isinf(lp.row_lower[i]) && act_max < lp.row_lower[i] - row_tol) {
+        if (max_finite && lo_finite && max_lo + max_lo_err < -row_tol) {
             infeasible_ = true;
             return changes;
         }
@@ -2320,15 +2340,14 @@ Index Presolver::removeForcingRows(LpProblem& lp, std::vector<bool>& col_removed
         // A row is forcing when one of its extreme activities meets the opposite
         // row bound: every variable is then pinned at the bound that attains
         // that activity. near_* is that test at the plain primal tolerance --
-        // the shape the code had before issue #210.
-        const bool near_force_to_min =
-            !has_inf_min && !std::isinf(lp.row_upper[i]) &&
-            std::abs(act_min - lp.row_upper[i]) <= kTol &&
-            (std::isinf(lp.row_lower[i]) || act_min >= lp.row_lower[i] - kTol);
-        const bool near_force_to_max =
-            !has_inf_max && !std::isinf(lp.row_lower[i]) &&
-            std::abs(act_max - lp.row_lower[i]) <= kTol &&
-            (std::isinf(lp.row_upper[i]) || act_max <= lp.row_upper[i] + kTol);
+        // the shape the code had before issue #210 -- on the exact gap: a
+        // plain sum at 1e10 rounds a gap of 2e-6 to 0 (#669, seed 32031).
+        const bool near_force_to_min = min_finite && up_finite &&
+                                       std::abs(min_up) + min_up_err <= kTol &&
+                                       (!lo_finite || min_lo - min_lo_err >= -kTol);
+        const bool near_force_to_max = max_finite && lo_finite &&
+                                       std::abs(max_lo) + max_lo_err <= kTol &&
+                                       (!up_finite || max_up + max_up_err <= kTol);
 
         if (!near_force_to_min && !near_force_to_max) {
             continue;
@@ -2397,8 +2416,8 @@ Index Presolver::removeForcingRows(LpProblem& lp, std::vector<bool>& col_removed
             forcing_tol = std::min(forcing_tol, kTol * std::abs(a) / amplification);
         }
 
-        bool force_to_min = near_force_to_min && std::abs(act_min - lp.row_upper[i]) <= forcing_tol;
-        bool force_to_max = near_force_to_max && std::abs(act_max - lp.row_lower[i]) <= forcing_tol;
+        bool force_to_min = near_force_to_min && std::abs(min_up) + min_up_err <= forcing_tol;
+        bool force_to_max = near_force_to_max && std::abs(max_lo) + max_lo_err <= forcing_tol;
 
         if (near_force_to_min && near_force_to_max) {
             bool consistent = true;
