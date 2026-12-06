@@ -401,9 +401,12 @@ struct DualSimplexOptions {
     // the unperturbed LP; otherwise the solve goes on without the budget.
     Int bound_perturbation_cleanup_iter_limit = 500;
 
-    // A tighter dual tolerance at the final clean-up (#608). Off (0) by
-    // default; it takes effect when positive and below the dual feasibility
-    // tolerance (1e-7). A pass that would stop Optimal for the true costs (no
+    // A tighter dual tolerance at the final clean-up (#608). 1e-9 by default
+    // since #685 (0, as in legacy(), turns it off); it takes effect when
+    // positive and below the dual feasibility tolerance (1e-7). Without it,
+    // reduced costs left just under 1e-7 summed to 2.96e-6 of supportcase42's
+    // root LP objective (relative), against 6.7e-9 at 1e-9.
+    // A pass that would stop Optimal for the true costs (no
     // cost perturbation or shift on, the bound perturbation off and the
     // nonbasics on their bounds) prices once more from fresh duals and goes
     // on with its entering scan holding reduced costs to this tolerance: the
@@ -417,7 +420,7 @@ struct DualSimplexOptions {
     // spend the same iteration, time and work limits: one that runs out
     // during them ends the pass on that limit, not Optimal, and an improving
     // ray found among them is reported Unbounded.
-    Real final_dual_tolerance = 0.0;
+    Real final_dual_tolerance = 1e-9;
 
     // A priori outward bound perturbation for the primal phase (#425), after
     // HiGHS's HEkk::initialiseBound for its primal simplex and Bach, Black,
@@ -623,6 +626,7 @@ inline DualSimplexOptions DualSimplexOptions::legacy() {
     o.row_price_nonbasic_only = false;
     o.fused_update_passes = false;
     o.fused_chuzc = false;
+    o.final_dual_tolerance = 0.0;
     return o;
 }
 

@@ -16,6 +16,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -149,11 +150,18 @@ struct StartRun {
     bool scaled = false;
 };
 
-StartRun solveFromNearlyOptimalStart(bool warm_verdict_as_cold) {
+// The final dual tolerance (on by default, #685) would price x0 in during the
+// warm pass itself, so the verdict tests turn it off: they are about what is
+// done with a start optimal to 1e-7.
+StartRun solveFromNearlyOptimalStart(bool warm_verdict_as_cold,
+                                     std::optional<Real> final_dual_tolerance = 0.0) {
     DualSimplexSolver solver;
     solver.setVerbose(false);
     DualSimplexOptions opts = solver.getOptions();
     opts.warm_verdict_as_cold = warm_verdict_as_cold;
+    if (final_dual_tolerance) {
+        opts.final_dual_tolerance = *final_dual_tolerance;
+    }
     solver.setOptions(opts);
     solver.load(nearlyOptimalStartLp());
     const std::vector<BasisStatus> start{BasisStatus::AtLower, BasisStatus::Basic,
@@ -186,4 +194,17 @@ TEST_CASE("DualSimplex: warm_verdict_as_cold keeps a warm optimum as a cold one 
     REQUIRE(result.status == Status::Optimal);
     CHECK(result.iterations == 0);
     CHECK(std::abs(result.objective - 1.0) < 1e-9);
+}
+
+TEST_CASE("DualSimplex: the default final dual tolerance prices in a start's 1e-8 column",
+          "[dual_simplex][warm_start][final_dual_tol]") {
+    // With the defaults' final dual tolerance (#685), x0's -1e-8 enters in the
+    // warm pass, and the optimum is reached also under warm_verdict_as_cold.
+    for (const bool as_cold : {false, true}) {
+        INFO(as_cold);
+        const auto [result, scaled] = solveFromNearlyOptimalStart(as_cold, std::nullopt);
+        REQUIRE(result.status == Status::Optimal);
+        CHECK(result.iterations >= 1);
+        CHECK(std::abs(result.objective - 0.99) < 1e-9);
+    }
 }

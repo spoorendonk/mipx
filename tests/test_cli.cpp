@@ -1098,16 +1098,21 @@ TEST_CASE("CLI: --dual-row-price-actual-work reaches the dual simplex", "[cli]")
 
 TEST_CASE("CLI: --dual-final-dual-tol reaches the dual simplex", "[cli]") {
     const std::string base = "'" + testDataDir() + "/grid2_master_0001.mps' --dual --no-presolve ";
-    const auto off = runSolver(base + "--dual-path-stats");
+    // On at 1e-9 by default (#685); 0 and --legacy-lp-defaults turn it off.
+    const auto off = runSolver(base + "--dual-path-stats --dual-final-dual-tol 0");
+    const auto legacy = runSolver(base + "--dual-path-stats --legacy-lp-defaults");
     const auto on = runSolver(base + "--dual-path-stats --dual-final-dual-tol 1e-9");
-    for (const auto* run : {&off, &on}) {
+    const auto dflt = runSolver(base + "--dual-path-stats");
+    for (const auto* run : {&off, &legacy, &on, &dflt}) {
         CHECK(run->exit_code == 0);
         CHECK(run->mentions("Objective: 3.0407800000e+06"));
     }
     CHECK_FALSE(off.mentions("Path clean-up:"));
+    CHECK_FALSE(legacy.mentions("Path clean-up:"));
     CHECK(on.mentions("Path clean-up: final dual tolerance applied"));
+    CHECK(dflt.mentions("Path clean-up: final dual tolerance applied"));
 
-    for (const char* invalid : {"0", "-1e-9", "1e-7", "1e-9x", "x"}) {
+    for (const char* invalid : {"-1e-9", "1e-7", "1e-9x", "x"}) {
         INFO(invalid);
         const auto run = runSolver(base + "--dual-final-dual-tol " + invalid);
         CHECK(run.exit_code != 0);

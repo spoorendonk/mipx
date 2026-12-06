@@ -232,11 +232,12 @@ TEST_CASE("DualSimplex: a primal pivot invalidates retained DSE weights",
 
 // min x s.t. x >= 1, then a column z on the same row whose cost is 5e-8 less:
 // from the warm basis (x basic, y = 1) z prices at -5e-8, within the dual
-// tolerance 1e-7. The final clean-up's tighter tolerance (#608) enters it.
+// tolerance 1e-7. The final clean-up's tighter tolerance (#608) enters it; it
+// is on by default (#685) and off in legacy().
 TEST_CASE("DualSimplex: final dual tolerance enters a column within 1e-7",
           "[dual_simplex][final_dual_tol]") {
     constexpr Real kGap = 5e-8;
-    const auto run = [&](Real final_tol) {
+    const auto run = [&](std::optional<Real> final_tol, bool legacy = false) {
         LpProblem lp;
         lp.num_cols = 1;
         lp.obj = {1.0};
@@ -249,10 +250,12 @@ TEST_CASE("DualSimplex: final dual tolerance enters a column within 1e-7",
         lp.matrix = SparseMatrix(1, 1, std::vector<Triplet>{{0, 0, 1.0}});
         DualSimplexSolver solver;
         solver.setVerbose(false);
-        DualSimplexOptions options;
+        DualSimplexOptions options = legacy ? DualSimplexOptions::legacy() : DualSimplexOptions{};
         options.enable_scaling = false;
         options.enable_cost_perturbation = false;
-        options.final_dual_tolerance = final_tol;
+        if (final_tol) {
+            options.final_dual_tolerance = *final_tol;
+        }
         solver.setOptions(options);
         solver.load(lp);
         auto first = solver.solve();
@@ -274,8 +277,17 @@ TEST_CASE("DualSimplex: final dual tolerance enters a column within 1e-7",
             CHECK(stats.first_final_dual_pricing == -1);
         }
     }
-    SECTION("on: z enters") {
-        const auto [result, stats, x] = run(1e-9);
+    SECTION("legacy(): off") {
+        CHECK(DualSimplexOptions::legacy().final_dual_tolerance == 0.0);
+        const auto [result, stats, x] = run(std::nullopt, true);
+        REQUIRE(result.status == Status::Optimal);
+        CHECK(result.objective == 1.0);
+        CHECK(stats.final_dual_pricings == 0);
+    }
+    SECTION("on: z enters, at 1e-9 and by default") {
+        CHECK(DualSimplexOptions{}.final_dual_tolerance == 1e-9);
+        const auto tol = GENERATE(std::optional<Real>{1e-9}, std::optional<Real>{});
+        const auto [result, stats, x] = run(tol);
         REQUIRE(result.status == Status::Optimal);
         CHECK_THAT(result.objective, WithinAbs(1.0 - kGap, 1e-14));
         CHECK(stats.primal_pivots == 1);

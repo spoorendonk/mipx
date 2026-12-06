@@ -480,7 +480,7 @@ int main(int argc, char* argv[]) {
     std::optional<bool> dual_row_price_nonbasic;
     bool dual_retain_dse_weights = false;
     bool dual_dse_exact_pivot_weight = false;
-    double dual_final_dual_tol = 0.0;
+    std::optional<double> dual_final_dual_tol;
     bool dual_chuzr_division_free = false;
     std::optional<bool> dual_fused_update_passes;
     // Fuses CHUZC's passes over the candidates (DualSimplexOptions::fused_chuzc, #586).
@@ -1113,10 +1113,10 @@ int main(int argc, char* argv[]) {
             const char* value = argv[++i];
             char* end = nullptr;
             const double tol = std::strtod(value, &end);
-            if (end == value || *end != '\0' || !(tol > 0.0 && tol < 1e-7)) {
+            if (end == value || *end != '\0' || !(tol >= 0.0 && tol < 1e-7)) {
                 std::fprintf(stderr,
-                             "Invalid --dual-final-dual-tol value: %s (expected a tolerance in "
-                             "(0, 1e-7))\n",
+                             "Invalid --dual-final-dual-tol value: %s (expected 0 for off or a "
+                             "tolerance in (0, 1e-7))\n",
                              value);
                 return 1;
             }
@@ -2217,7 +2217,7 @@ int main(int argc, char* argv[]) {
                 setIfGiven(dopts.row_price_nonbasic_only, dual_row_price_nonbasic);
                 dopts.retain_dse_weights = dual_retain_dse_weights;
                 dopts.dse_exact_pivot_weight = dual_dse_exact_pivot_weight;
-                dopts.final_dual_tolerance = dual_final_dual_tol;
+                setIfGiven(dopts.final_dual_tolerance, dual_final_dual_tol);
                 if (lazy_rows) {
                     // Warm re-solves after rows are added need kept and exact
                     // weights (#630).
