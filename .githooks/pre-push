@@ -1,5 +1,5 @@
 #!/bin/sh
-# wcp: pre-push base=3629b9b48c99
+# wcp: pre-push base=43cb615b24e0
 # Linear history on the trunk, then the review receipt.
 #
 # A real file in this repository, not a shim — see the note in `commit-msg` for
@@ -678,13 +678,13 @@ EOF
 # one admission, in one scope of `build.slice`. `wcp build` sets `WCP_BUILD`
 # for what it runs, and a hook that finds it set (that run, or a queue
 # landing's push, already admitted at `land`) gates as it is, within the
-# admission it is in; so does the run the hook started, by a mark of its own,
-# under a `wcp build` too old to set `WCP_BUILD`. Within another admission,
+# admission it is in; so does the run the hook started, by a mark of its
+# own. Within another admission,
 # with `hooks.localCiCpus` set, the hook still runs itself again as
 # `wcp build`, told the list in `WCP_BUILD_CPUS`, a build nested in that
 # admission: it asks for no room, and keeps the local CI to those of the CPUs
-# the admission keeps to, through every benchmark re-pin (#493); a `wcp build`
-# from before that ignores it. The admission is charged for
+# the admission keeps to, through every benchmark re-pin (#493). The
+# admission is charged for
 # the CPUs `hooks.localCiCpus` names, `wcp build` run pinned to them, else for
 # every CPU the budget has room for (as any `CMD` that names no jobs), and
 # the jobs it sets (`MAKEFLAGS`, `CMAKE_BUILD_PARALLEL_LEVEL`, and
@@ -828,7 +828,7 @@ EOF
 #     smoke 1                   (a smoke gate's only, #465)
 #     result pass               (or docs-pass for a docs gate, #1326)
 #
-# The distinct docs result keeps older receipt readers from accepting it.
+# The distinct docs result keeps a docs gate's receipt from passing for a full one.
 #
 # The toolchain fingerprint (#380) is the one wcp recorded in this host's
 # profile (`fingerprint = "..."` in `$XDG_CONFIG_HOME/wcp/host.toml`, #367),
@@ -2224,8 +2224,8 @@ def record_at(cache: Cache, commit: str, test_dir: str) -> dict[str, str] | None
 def read_at(cache: Cache, commit: str, test_dir: str) -> set[str] | None:
     """What the configure read at `commit`, as its record's run kept it.
 
-    None, unknown, when the cache keeps none: a record from before #735, one
-    whose set was pruned while the record was not, or a write that failed. And
+    None, unknown, when the cache keeps none: a set pruned while its record
+    was not, or a write that failed. And
     when it keeps an empty one, what a configure that could not be read leaves,
     as `build_file_reason` takes an empty list.
     """
@@ -2944,11 +2944,6 @@ physical() { (cd "$1" 2>/dev/null && pwd -P); }
 #: The file in a CI directory naming the push that owns it: `<host> <pid>
 #: <pid namespace>` on its first line, the namespace empty where there is no
 #: `/proc`, and its start time on the second, empty where it cannot be read.
-#: A hook from before #198 reads the first line alone, which judges the owner
-#: as it always did, so hooks of either age can share a cache directory
-#: (#203). Hooks from #198 to #203 wrote all four on one line, with the
-#: namespace `-` (at first, nothing) where there is none. Their lines are
-#: read too.
 CI_OWNER='.local-ci-owner'
 
 # This process's pid namespace, where Linux names one: a pid is only alive or
@@ -3086,7 +3081,7 @@ left_alone() {
 
 # Whether lock directory `$1` was left by a push killed between making it and
 # writing its owner file: still the same directory, with no owner in it (no
-# file, or an empty one an older hook opened), `LOCK_GRACE` seconds on.
+# file, or an empty one), `LOCK_GRACE` seconds on.
 owner_unwritten() {
 	[ ! -s "$1/$CI_OWNER" ] && left_alone "$1" && [ ! -s "$1/$CI_OWNER" ]
 }
@@ -3112,15 +3107,11 @@ owner_gone() {
 	} <<EOF || { heredoc_lost; return 1; }
 $owner_text
 EOF
-	# The earliest one-line owner wrote an empty namespace as nothing between
-	# two blanks, which a split on blanks drops (#216).
-	case $first in *'  '*) first="${first%%  *} - ${first#*  }" ;; esac
 	# The same: `$first` ends in a newline, so the read fails only there.
-	read -r owner_host owner_pid owner_ns owner_start <<EOF || { heredoc_lost; return 1; }
+	read -r owner_host owner_pid owner_ns <<EOF || { heredoc_lost; return 1; }
 $first
 EOF
-	[ -n "$owner_start" ] || owner_start=$second
-	[ "$owner_ns" != - ] || owner_ns=''
+	owner_start=$second
 	host=$(uname -n 2>/dev/null) || host=''
 	[ -n "$host" ] && [ "$owner_host" = "$host" ] && [ "$owner_ns" = "$(pid_ns)" ] || return 1
 	case $owner_pid in '' | *[!0-9]*) return 1 ;; esac

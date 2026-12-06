@@ -1,5 +1,5 @@
 #!/bin/sh
-# wcp: pre-commit base=a9f3643efe4f
+# wcp: pre-commit base=2d1a67ddc5c4
 # Format, lint and type-check the Python half, and check the C++ half's format,
 # before the commit is made.
 #
@@ -150,6 +150,22 @@ sync_project=--no-install-project
 run() {
 	printf 'pre-commit: %s\n' "$*" >&2
 	"$@" || status=1
+}
+
+# **ruff's C901 is reported, never refused (#1427)**: complexity is the review's
+# to weigh, and it was a sixth of ruff's refusals. `$1`, the ruff found, checks
+# without it, and once that passes, again with refusals off, where all it can
+# say is what the first run left out. RUF100 goes with C901 from the first run:
+# with C901 off, it would call every `# noqa: C901` unused and refuse on that.
+# The report is ruff's stdout alone, its findings, not its warnings.
+lint() {
+	printf 'pre-commit: %s check --ignore C901,RUF100 .\n' "$1" >&2
+	if ! "$1" check --ignore C901,RUF100 .; then
+		status=1
+		return
+	fi
+	report=$("$1" check --exit-zero --quiet . 2>/dev/null)
+	[ -z "$report" ] || printf 'pre-commit: reported, not refused:\n%s\n' "$report" >&2
 }
 
 # Does the project configure this tool? `$1` is the tool, the rest its own
@@ -899,7 +915,7 @@ if [ -n "$python_ready" ]; then
 		unconfigured ruff "the format and lint checks were"
 	elif [ -n "$ruff" ]; then
 		run "$ruff" format --check .
-		run "$ruff" check .
+		lint "$ruff"
 	else
 		not_run ruff "the format and lint checks were"
 	fi

@@ -1,6 +1,6 @@
 #!/bin/sh
-# wcp: commit-msg base=fb8fed3cdae2
-# Conventional Commits, enforced.
+# wcp: commit-msg base=0767f30593a3
+# Conventional Commits, enforced; a subject over the limit, warned of.
 #
 # A real file in this repository, not a shim. `wcp init` copied it here from the
 # copy wcp carries; the `# wcp:` line above records which copy, so `wcp doctor`
@@ -88,14 +88,19 @@ EOF
 	exit 1
 fi
 
+# A long subject is warned of, not refused (#1427). wcp's PreToolUse hook denies
+# an agent's `git commit` over the limit before it runs, reading the limit from
+# the `MAX_SUBJECT=` line above (keep it on a line of its own), so the agent
+# rewrites it in the same turn and no hook runs; a commit made without wcp is
+# told here and goes through.
+#
 # Characters where the shell counts them and bytes where it does not — dash
 # counts bytes, bash counts characters. The two answers differ only for a
 # non-ASCII subject already within a few bytes of the limit, which is not worth
 # a second process per commit to reconcile.
 if [ ${#subject} -gt $MAX_SUBJECT ]; then
-	printf 'ERROR: subject is %s chars (max %s).\n' "${#subject}" "$MAX_SUBJECT" >&2
+	printf 'WARNING: subject is %s chars (max %s); keep it shorter next time.\n' "${#subject}" "$MAX_SUBJECT" >&2
 	printf '  %s\n' "$subject" >&2
-	exit 1
 fi
 
 exit 0
