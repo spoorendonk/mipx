@@ -134,7 +134,7 @@ Key options:
 | `--dual-triangular-crash M` | off | LP solves (`--dual`): on a cold start (the box pass's too) and on a stall restart, move off the slack basis by one dual simplex pivot (bound flips included) on each infeasible row of a set, in an order that leaves the basis triangular and a dual feasible start dual feasible: `gub` takes disjoint rows, `network` rows that scale and reflect to a network, `off` none; not with the idiot or structural crash (`DualSimplexOptions::triangular_crash`, #614); the `Triangular crash:` line (with `--verbose`) counts the rows and pivots, which are in no iteration count |
 | `--dual-pricing P` | auto | LP solves (`--dual`): the dual simplex's CHUZR pricing, one of `auto` (dual steepest edge with a Devex fallback), `dse` (steepest edge throughout) or `devex` (`DualSimplexOptions::pricing`) |
 | `--dual-dse-exact-pivot-weight` | off | LP solves (`--dual`): under DSE, take the leaving row's weight exactly from its BTRAN before updating the others, as HiGHS (`DualSimplexOptions::dse_exact_pivot_weight`); pair it with `--dual-pricing dse --dual-retain-dse-weights` |
-| `--dual-final-dual-tol T` | 1e-9 | LP solves (`--dual`): at the final clean-up, once optimal to the dual tolerance 1e-7 for the true costs, price from fresh duals and hold the reduced costs to `T` (in (0, 1e-7); 0 turns it off, as `--legacy-lp-defaults` does) for the rest of the pass (`DualSimplexOptions::final_dual_tolerance`, #608; on by default since #685); `--dual-path-stats` prints `Path clean-up:` when it was applied |
+| `--dual-final-dual-tol T` | 1e-9 | LP solves (`--dual`): at the final clean-up, once optimal to the dual tolerance 1e-7 for the true costs, price from fresh duals and hold the reduced costs to `T` (in (0, 1e-7); 0 turns it off, as `--legacy-lp-defaults` does) for the rest of the pass, or for at most 500 iterations of it (`final_dual_tolerance_iter_limit`), after which the pass goes on to an optimum at 1e-7 (`DualSimplexOptions::final_dual_tolerance`, #608; on by default since #685); `--dual-path-stats` prints `Path clean-up:` when it was applied |
 | `--dual-chuzr-division-free` | off | LP solves (`--dual`): CHUZR compares a row's merit against the best score times its weight and divides only on a new best, as HiGHS's `chooseNormal`; a near-tie may pick another row (`DualSimplexOptions::chuzr_division_free`, #562) |
 | `--dual-fused-update-passes` / `--dual-no-fused-update-passes` | on | LP solves (`--dual`): cheaper passes around the pivot column with the same results: under DSE the update vector's FTRAN runs in place on the BTRAN result and the weight update is one branch-free pass, dense on a dense pivot column; the dense pattern scan is branch-free (`DualSimplexOptions::fused_update_passes`, #587) |
 | `--dual-fused-chuzc` / `--dual-no-fused-chuzc` | on | LP solves (`--dual`): CHUZC computes each candidate's dual slack, Harris bound and checks as it collects it, as HiGHS's `choosePossible`, instead of in passes afterwards; the path is bit-identical to the serial candidate scan (`DualSimplexOptions::fused_chuzc`, #586) |
@@ -156,10 +156,11 @@ and plunging switches are off by default until benchmarks decide otherwise;
 leaving a flag out keeps the solver's own default.
 
 `--legacy-lp-defaults` restores the LP and presolve defaults before #609 as a
-whole (the final dual tolerance of #685 off among them), and flags beside it override it wherever they stand. On a MIP it
-changes nothing: a MIP's dual simplex keeps the old defaults either way (the
-MIP gate's gt2 is much slower on the new ones), and the one presolve rule that
-differs, dependent equations, runs on LPs only. The C++ forms are
+whole (the final dual tolerance of #685 off among them), and flags beside it
+override it wherever they stand. On a MIP it changes nothing: a MIP's dual
+simplex keeps the old defaults either way (the MIP gate's gt2 is much slower on
+the new ones), and the one presolve rule that differs, dependent equations,
+runs on LPs only. The C++ forms are
 `DualSimplexOptions::legacy()`, `PresolveOptions::legacy()` and
 `MipSolver::setLpOptions()`.
 

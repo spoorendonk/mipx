@@ -3850,6 +3850,9 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                                    options_.final_dual_tolerance < kDualTol && !box_phase1_pass_;
     bool final_dual_tol_applied = false;
     Real entering_dual_tol = kDualTol;
+    // iterations_ when it was applied: final_dual_tolerance_iter_limit
+    // counts from here (#685).
+    Int final_dual_tol_start = 0;
 
     auto saturatingIncrement = [](Int& value) {
         if (value < std::numeric_limits<Int>::max()) {
@@ -4272,6 +4275,16 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         if (workLimitReached()) {
             status_ = Status::IterLimit;
             break;
+        }
+
+        // The final dual tolerance's budget (#685): once it is spent, the
+        // entering scan goes back to kDualTol, and the pass stops Optimal at
+        // the first basis optimal to it.
+        if (entering_dual_tol < kDualTol &&
+            iterations_ - final_dual_tol_start >=
+                std::max<Int>(0, options_.final_dual_tolerance_iter_limit)) {
+            entering_dual_tol = kDualTol;
+            ++degeneracy_stats_.final_dual_budget_exhausted;
         }
 
         // Cleanup phase budget: once it is exhausted, either accept the
@@ -5025,6 +5038,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 if (final_dual_tol_on && !final_dual_tol_applied) {
                     final_dual_tol_applied = true;
                     entering_dual_tol = options_.final_dual_tolerance;
+                    final_dual_tol_start = iterations_;
                     ++degeneracy_stats_.final_dual_pricings;
                     if (degeneracy_stats_.first_final_dual_pricing < 0) {
                         degeneracy_stats_.first_final_dual_pricing = solveIterationCount();

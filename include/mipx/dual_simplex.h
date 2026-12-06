@@ -412,7 +412,8 @@ struct DualSimplexOptions {
     // on with its entering scan holding reduced costs to this tolerance: the
     // primal-feasible phase pivots on any nonbasic beyond it, and the pass
     // stops Optimal only when none is left, apart from columns the ray guard
-    // has priced out. It stays in force for the rest of the pass, and each
+    // has priced out. It stays in force for the rest of the pass (or until
+    // final_dual_tolerance_iter_limit runs out), and each
     // pass (cold retry, unscaled clean-up) applies it once of its own; a
     // cleanup whose budget runs out does not stop Optimal before it has been
     // applied. The box dual phase 1 pass is left as it is, and so is every
@@ -421,6 +422,15 @@ struct DualSimplexOptions {
     // during them ends the pass on that limit, not Optimal, and an improving
     // ray found among them is reported Unbounded.
     Real final_dual_tolerance = 1e-9;
+
+    // Iterations a pass may take with final_dual_tolerance in force (#685).
+    // Once they are spent, the entering scan goes back to the dual
+    // feasibility tolerance and the pass stops Optimal at the first basis
+    // optimal to it, so the clean-up cannot spend a whole iteration or time
+    // limit chasing reduced costs below 1e-7 (they are absolute, and the
+    // costs are not scaled). supportcase42 takes 64. A time limit reached
+    // within the budget still ends the pass on that limit.
+    Int final_dual_tolerance_iter_limit = 500;
 
     // A priori outward bound perturbation for the primal phase (#425), after
     // HiGHS's HEkk::initialiseBound for its primal simplex and Bach, Black,
@@ -603,7 +613,8 @@ struct DualSimplexOptions {
         return cost_perturbation_logical_jitter.value_or(pricing == PricingStrategy::SteepestEdge);
     }
 
-    /// The defaults before #609, all of them; the CLI's --legacy-lp-defaults.
+    /// The defaults before #609, all of them, and final_dual_tolerance off
+    /// (on since #685); the CLI's --legacy-lp-defaults.
     [[nodiscard]] static DualSimplexOptions legacy();
 };
 
@@ -983,6 +994,8 @@ public:
         // -1 when none did.
         Int final_dual_pricings = 0;
         Int first_final_dual_pricing = -1;
+        // Passes whose final_dual_tolerance_iter_limit ran out (#685).
+        Int final_dual_budget_exhausted = 0;
     };
     [[nodiscard]] const DegeneracyStats& getDegeneracyStats() const { return degeneracy_stats_; }
 

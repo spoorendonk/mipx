@@ -237,7 +237,8 @@ TEST_CASE("DualSimplex: a primal pivot invalidates retained DSE weights",
 TEST_CASE("DualSimplex: final dual tolerance enters a column within 1e-7",
           "[dual_simplex][final_dual_tol]") {
     constexpr Real kGap = 5e-8;
-    const auto run = [&](std::optional<Real> final_tol, bool legacy = false) {
+    const auto run = [&](std::optional<Real> final_tol, bool legacy = false,
+                         std::optional<Int> budget = std::nullopt) {
         LpProblem lp;
         lp.num_cols = 1;
         lp.obj = {1.0};
@@ -255,6 +256,9 @@ TEST_CASE("DualSimplex: final dual tolerance enters a column within 1e-7",
         options.enable_cost_perturbation = false;
         if (final_tol) {
             options.final_dual_tolerance = *final_tol;
+        }
+        if (budget) {
+            options.final_dual_tolerance_iter_limit = *budget;
         }
         solver.setOptions(options);
         solver.load(lp);
@@ -293,9 +297,18 @@ TEST_CASE("DualSimplex: final dual tolerance enters a column within 1e-7",
         CHECK(stats.primal_pivots == 1);
         CHECK(stats.final_dual_pricings == 1);
         CHECK(stats.first_final_dual_pricing == 0);
+        CHECK(stats.final_dual_budget_exhausted == 0);
         REQUIRE(x.size() == 2);
         CHECK(x[0] == 0.0);
         CHECK(x[1] == 1.0);
+    }
+    SECTION("a spent budget stops as 1e-7 would (#685)") {
+        const auto [result, stats, x] = run(std::nullopt, false, Int{0});
+        REQUIRE(result.status == Status::Optimal);
+        CHECK(result.objective == 1.0);
+        CHECK(stats.primal_pivots == 0);
+        CHECK(stats.final_dual_pricings == 1);
+        CHECK(stats.final_dual_budget_exhausted == 1);
     }
 }
 

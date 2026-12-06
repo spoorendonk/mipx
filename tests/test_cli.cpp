@@ -1103,7 +1103,9 @@ TEST_CASE("CLI: --dual-final-dual-tol reaches the dual simplex", "[cli]") {
     const auto legacy = runSolver(base + "--dual-path-stats --legacy-lp-defaults");
     const auto on = runSolver(base + "--dual-path-stats --dual-final-dual-tol 1e-9");
     const auto dflt = runSolver(base + "--dual-path-stats");
-    for (const auto* run : {&off, &legacy, &on, &dflt}) {
+    const auto legacy_on =
+        runSolver(base + "--dual-path-stats --legacy-lp-defaults --dual-final-dual-tol 1e-9");
+    for (const auto* run : {&off, &legacy, &on, &dflt, &legacy_on}) {
         CHECK(run->exit_code == 0);
         CHECK(run->mentions("Objective: 3.0407800000e+06"));
     }
@@ -1111,6 +1113,7 @@ TEST_CASE("CLI: --dual-final-dual-tol reaches the dual simplex", "[cli]") {
     CHECK_FALSE(legacy.mentions("Path clean-up:"));
     CHECK(on.mentions("Path clean-up: final dual tolerance applied"));
     CHECK(dflt.mentions("Path clean-up: final dual tolerance applied"));
+    CHECK(legacy_on.mentions("Path clean-up: final dual tolerance applied"));
 
     for (const char* invalid : {"-1e-9", "1e-7", "1e-9x", "x"}) {
         INFO(invalid);
