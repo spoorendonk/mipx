@@ -1,5 +1,5 @@
 #!/bin/sh
-# wcp: pre-commit base=2d1a67ddc5c4
+# wcp: pre-commit base=1b4f57104d99
 # Format, lint and type-check the Python half, and check the C++ half's format,
 # before the commit is made.
 #
@@ -114,7 +114,8 @@ sync_project=--no-install-project
 # with its defaults, which the code was never written to meet.
 #
 # The whole tree, not the staged files: mypy in particular cannot type-check a
-# file without the modules it imports.
+# file without the modules it imports. The tree the commit holds, though (see
+# "What the checks read").
 #
 # **An environment's own tools, never `uv run` and never PATH (#650).**
 # `uv run` syncs the project first, so after any change to `pyproject.toml` it
@@ -678,6 +679,20 @@ fix_staged() {
 	set +f
 }
 
+# A private temporary directory, `$fix_tmp`, made once and removed on exit.
+need_tmp() {
+	[ -z "$fix_tmp" ] || return 0
+	if ! fix_tmp=$(mktemp -d "${TMPDIR:-/tmp}/pre-commit.XXXXXX"); then
+		fix_tmp=''
+		return 1
+	fi
+	trap 'rm -rf "$fix_tmp"' EXIT
+	# dash runs no EXIT trap for a signal that kills it: exit, which does.
+	trap 'exit 129' HUP
+	trap 'exit 130' INT
+	trap 'exit 143' TERM
+}
+
 # Formats the index blob of partially staged `$1` with `$fix_blob`, and stages
 # what it makes in its place; the working tree is not touched.
 fix_index() {
@@ -686,13 +701,9 @@ fix_index() {
 	blob=${entry#* }
 	blob=${blob%% *}
 	[ -n "$entry" ] || return 0
-	if [ -z "$fix_tmp" ]; then
-		if ! fix_tmp=$(mktemp -d "${TMPDIR:-/tmp}/pre-commit.XXXXXX"); then
-			fix_tmp=''
-			printf 'pre-commit: mktemp failed, so %s was not formatted.\n' "$1" >&2
-			return 1
-		fi
-		trap 'rm -rf "$fix_tmp"' EXIT
+	if ! need_tmp; then
+		printf 'pre-commit: mktemp failed, so %s was not formatted.\n' "$1" >&2
+		return 1
 	fi
 	if ! git cat-file blob "$blob" >"$fix_tmp/in"; then
 		printf 'pre-commit: could not read the staged %s, so it was not formatted.\n' "$1" >&2
@@ -739,6 +750,178 @@ ruff_blob() {
 		"$ruff" format --force-exclude --stdin-filename="$1" - <"$3.fixed" >"$3"
 }
 
+# ------------------------------------------------------ what the checks read
+#
+# **A commit checks what it commits (#1466, decided on #1484).** Where a file
+# the checks read (`*.py`, `*.pyi`, `*.ipynb`, and the config files) differs
+# from what the index holds, or an untracked one that git does not ignore is
+# there, ruff and mypy run in a copy of the index, made once under `$TMPDIR`
+# with `git checkout-index`; otherwise in place, as a precheck always does. So
+# an unstaged violation does not refuse a commit, an unstaged fix does not let
+# one through, and an untracked file is never checked. A check run in the copy
+# is run as it would be here: from its top, on `.`, by the same path.
+#
+# - ruff runs there without its cache, whose entries are this checkout's.
+# - mypy gets the git-ignored loose `.py` and `.pyi` files too (a generated
+#   `_version.py`, say; not a `.venv` or a `build/`, which git lists as a
+#   directory), and this checkout's cache, unless the project sets its own.
+#   A project with a submodule, which the copy has nothing of, or with this
+#   checkout's own path in its config, is not type-checked there: the copy
+#   cannot stand for it, and the gate's precheck does it.
+# - A finding there refuses the commit. A tool that fails there (2 and up), as
+#   one that could not make the copy, is named and left to the gate: the copy
+#   is not this checkout, and a commit refused for its difference would be
+#   refused for nothing.
+# - LFS objects come out of the index as their pointers. Where one the checks
+#   read is what the index holds, the working tree's file, its content, takes
+#   the pointer's place; where one is not, the copy cannot stand for the
+#   commit, as one that could not be made.
+# - Left as the working tree has them: which tools the config files configure,
+#   and a `cache_dir` mypy's section sets; a file a project adds by its own patterns
+#   (ruff's `extend-include`) beyond those above, and one git is told not to
+#   look at (assume-unchanged, skip-worktree), do not make a copy.
+
+copy_dir=''
+copy_failed=''
+
+# Is there a file the checks read whose working-tree copy is not what the
+# index holds, or an untracked one git does not ignore?
+tree_differs() {
+	set -- '*.py' '*.pyi' '*.ipynb' '*.toml' '*.ini' '*.cfg' '*.gitignore'
+	git update-index -q --refresh >/dev/null 2>&1
+	[ -n "$(plain_git diff --name-only -- "$@" 2>/dev/null)" ] ||
+		[ -n "$(plain_git ls-files -o --exclude-standard -- "$@" 2>/dev/null)" ]
+}
+
+# Makes the copy of the index, `$copy_dir`, once; says so where it cannot.
+# ruff applies `.gitignore` only inside a git repository, so a tracked file
+# the project ignores, a vendored one say, would be checked there and not
+# here: a `.git` directory makes the copy one to it, with this clone's
+# `info/exclude`. Neither tool runs git, so it need hold nothing else.
+make_copy() {
+	[ -z "$copy_failed" ] || return 1
+	[ -z "$copy_dir" ] || return 0
+	copy_failed=1
+	if need_tmp && mkdir "$fix_tmp/index" &&
+		plain_git -c filter.lfs.process= -c filter.lfs.smudge=cat -c filter.lfs.required=false checkout-index -a --prefix="$fix_tmp/index/" &&
+		mkdir -p "$fix_tmp/index/.git/info"; then
+		exclude=$(git rev-parse --git-path info/exclude 2>/dev/null) &&
+			[ -f "$exclude" ] && cp -- "$exclude" "$fix_tmp/index/.git/info/exclude"
+		if why=$(lfs_in_copy "$fix_tmp/index"); then
+			copy_dir=$fix_tmp/index
+			copy_failed=''
+			return 0
+		fi
+		printf 'pre-commit: %s; the Python checks were left to the gate.\n' "$why" >&2
+		return 1
+	fi
+	echo "pre-commit: could not copy the index to check what is staged; the Python checks were left to the gate." >&2
+	return 1
+}
+
+# Puts in the copy `$1`, in place of its pointer, each LFS file the checks
+# read whose working-tree file is what the index holds; names the first one
+# that is not, or cannot be put there.
+lfs_in_copy() {
+	IFS='
+'
+	set -f
+	differing=$(plain_git -c core.quotePath=false diff --name-only -- '*.py' '*.pyi' '*.ipynb' 2>/dev/null)
+	for path in $(plain_git -c core.quotePath=false ls-files -- '*.py' '*.pyi' '*.ipynb' 2>/dev/null |
+		plain_git -c core.quotePath=false check-attr --cached --stdin filter 2>/dev/null | sed -n 's/: filter: lfs$//p'); do
+		case $path in
+		\"*)
+			echo "an LFS file the checks read has a name the copy of the index cannot take"
+			return 1
+			;;
+		esac
+		if printf '%s\n' "$differing" | grep -Fxq -- "$path"; then
+			echo "the LFS file $path is not what is staged, and the copy of the index holds only its pointer"
+			return 1
+		fi
+		if ! cp -p -- "$path" "$1/$path" 2>/dev/null; then
+			echo "the LFS file $path could not be put in the copy of the index"
+			return 1
+		fi
+	done
+}
+
+# Does mypy's own section of its config set `cache_dir`?
+mypy_sets_cache_dir() {
+	set --
+	for config in pyproject.toml mypy.ini .mypy.ini setup.cfg; do
+		[ ! -f "$config" ] || set -- "$@" "$config"
+	done
+	[ "$#" -gt 0 ] || return 1
+	awk '/^[[:space:]]*\[/ { in_mypy = ($0 ~ /^[[:space:]]*\[(tool[.])?mypy\][[:space:]]*$/) }
+		in_mypy && /^[[:space:]]*cache_dir[[:space:]]*=/ { found = 1 }
+		END { exit !found }' "$@" 2>/dev/null
+}
+
+# Why mypy cannot be run in the copy, if it cannot.
+copy_unfit() {
+	if plain_git ls-files --stage 2>/dev/null | grep -q '^160000 '; then
+		echo "the project has a submodule, which the copy of the index has nothing of"
+		return 0
+	fi
+	for config in pyproject.toml mypy.ini .mypy.ini setup.cfg; do
+		if [ -f "$config" ] && grep -Fq -- "$PWD" "$config"; then
+			echo "$config names this checkout's own path"
+			return 0
+		fi
+	done
+	return 1
+}
+
+# Copies the git-ignored loose `.py` and `.pyi` files into the copy.
+add_ignored() {
+	old_ifs=$IFS
+	IFS='
+'
+	set -f
+	for path in $(plain_git -c core.quotePath=false ls-files -o -i --exclude-standard --directory 2>/dev/null |
+		grep -E '[.]pyi?$'); do
+		IFS=$old_ifs
+		case $path in
+		\"*) continue ;;
+		*/*) mkdir -p -- "$copy_dir/${path%/*}" ;;
+		esac
+		cp -p -- "$path" "$copy_dir/$path" 2>/dev/null
+	done
+	IFS=$old_ifs
+	set +f
+}
+
+# Runs the check `$@` in the copy: a finding refuses the commit, a failure of
+# the tool there is named and left to the gate. Returns the check's status.
+run_in_copy() {
+	printf 'pre-commit: %s, on what is staged (a copy of the index)\n' "$*" >&2
+	checker=$1
+	shift
+	case $checker in
+	/*) ;;
+	*) checker=$PWD/$checker ;;
+	esac
+	(
+		cd "$copy_dir" 2>/dev/null || exit 2
+		"$checker" "$@"
+	)
+	checked=$?
+	case $checked in
+	0) ;;
+	1) status=1 ;;
+	*) printf 'pre-commit: %s failed in the copy of the index; that check was left to the gate.\n' "${checker##*/}" >&2 ;;
+	esac
+	return "$checked"
+}
+
+# `lint` in the copy: C901 and RUF100 are reported there too, never refused.
+lint_in_copy() {
+	run_in_copy "$1" check --no-cache --ignore C901,RUF100 . || return 0
+	report=$(cd "$copy_dir" 2>/dev/null && "$checker" check --no-cache --exit-zero --quiet . 2>/dev/null)
+	[ -z "$report" ] || printf 'pre-commit: reported, not refused:\n%s\n' "$report" >&2
+}
+
 python_ready=1
 if [ -n "$precheck" ] && ! precheck_environment "$@"; then
 	echo "pre-commit: the Python format, lint and type checks were not run." >&2
@@ -762,10 +945,10 @@ fi
 
 # ---------------------------------------------------------------------- C++
 #
-# The check reads every tracked file as the working tree has it, not the staged
-# blobs: a partially staged file is checked as it is on disk, so an unstaged
-# violation refuses the commit and an unstaged fix lets it through (#1466 is to
-# change that).
+# The check reads what the commit holds (#1466): the tracked files, those whose
+# working-tree copy is what the index holds on disk in one process, the others
+# from their index blobs, so an unstaged violation does not refuse a commit and
+# an unstaged fix does not let one through. A precheck checks them all on disk.
 
 # The precheck's environment holds what the commit's lock declares, a pinned
 # clang-format among it perhaps: after the `.venv`s below, before PATH.
@@ -832,8 +1015,8 @@ each_path() { grep -v '^$' | tr '\n' '\000' | xargs -0 "$@"; }
 # Module units (`.cppm`, `.ixx`, `.mxx`) count as sources; inline and template
 # bodies (`.inl`, `.ipp`, `.tpp`, `.tcc`) and CUDA headers as headers. Not
 # `.inc` or `.def`: those are often X-macro tables, which clang-format mangles.
-sources=$(git -c core.quotePath=false ls-files -- '*.c' '*.cc' '*.cpp' '*.cxx' '*.cppm' '*.ixx' '*.mxx' 2>/dev/null)
-headers=$(git -c core.quotePath=false ls-files -- '*.h' '*.hh' '*.hpp' '*.hxx' '*.inl' '*.ipp' '*.tpp' '*.tcc' '*.cuh' 2>/dev/null)
+sources=$(plain_git -c core.quotePath=false ls-files -- '*.c' '*.cc' '*.cpp' '*.cxx' '*.cppm' '*.ixx' '*.mxx' 2>/dev/null)
+headers=$(plain_git -c core.quotePath=false ls-files -- '*.h' '*.hh' '*.hpp' '*.hxx' '*.inl' '*.ipp' '*.tpp' '*.tcc' '*.cuh' 2>/dev/null)
 formattable=$(printf '%s\n%s\n' "$sources" "$headers" | grep -v '^$')
 
 # A format check that cannot be run, for the reason `$1`, with the advice `$2`:
@@ -881,6 +1064,27 @@ clang_blob() {
 	[ -s "$3" ] || cat "$2" >"$3"
 }
 
+# The format check of the index blob of `$1`, for a file whose working-tree
+# copy differs from it. A link or a submodule is the working tree's to check.
+check_blob() {
+	entry=$(index_entry "$1")
+	case $entry in
+	100644\ * | 100755\ *) ;;
+	'')
+		printf 'pre-commit: not checked, as git quotes its name: %s\n' "$1" >&2
+		return 0
+		;;
+	*) return 0 ;;
+	esac
+	blob=${entry#* }
+	blob=${blob%% *}
+	if ! need_tmp || ! git cat-file blob "$blob" >"$fix_tmp/check"; then
+		printf 'pre-commit: could not read the staged %s; its format check was left to the gate.\n' "$1" >&2
+		return 0
+	fi
+	clang-format --dry-run -Werror --assume-filename="$1" <"$fix_tmp/check"
+}
+
 # ------------------------------------------------------------------ the run
 
 if [ -n "$staged_python" ] && [ -n "$ruff" ]; then
@@ -911,20 +1115,38 @@ if [ -n "$deferred" ]; then
 fi
 
 if [ -n "$python_ready" ]; then
+	in_copy=''
+	if [ -z "$precheck" ] && { [ -n "$ruff" ] || configured mypy mypy.ini .mypy.ini setup.cfg:mypy; } &&
+		tree_differs; then
+		in_copy=1
+	fi
 	if ! configured ruff ruff.toml .ruff.toml; then
 		unconfigured ruff "the format and lint checks were"
-	elif [ -n "$ruff" ]; then
+	elif [ -z "$ruff" ]; then
+		not_run ruff "the format and lint checks were"
+	elif [ -z "$in_copy" ]; then
 		run "$ruff" format --check .
 		lint "$ruff"
-	else
-		not_run ruff "the format and lint checks were"
+	elif make_copy; then
+		run_in_copy "$ruff" format --check --no-cache .
+		lint_in_copy "$ruff"
 	fi
 	if ! configured mypy mypy.ini .mypy.ini setup.cfg:mypy; then
 		unconfigured mypy "the type check was"
-	elif locate mypy; then
-		run "$tool" .
-	else
+	elif ! locate mypy; then
 		not_run mypy "the type check was"
+	elif [ -z "$in_copy" ]; then
+		run "$tool" .
+	elif unfit=$(copy_unfit); then
+		printf 'pre-commit: mypy was not run on what is staged, as %s; the gate runs it.\n' "$unfit" >&2
+	elif make_copy; then
+		mypy=$tool
+		add_ignored
+		if [ -n "${MYPY_CACHE_DIR:-}" ] || mypy_sets_cache_dir; then
+			run_in_copy "$mypy" .
+		else
+			run_in_copy "$mypy" --cache-dir="$PWD/.mypy_cache" .
+		fi
 	fi
 fi
 
@@ -934,9 +1156,31 @@ elif ! clang_format_usable; then
 	format_not_run "$cf_problem" "$cf_advice"
 else
 	echo "pre-commit: clang-format --dry-run -Werror" >&2
-	# One process over every tracked file (xargs splits only at the argument
-	# limit): about a second for a whole tree.
-	printf '%s\n' "$formattable" | each_path clang-format --dry-run -Werror -- || status=1
+	# A commit checks what it commits: a file whose working-tree copy is not
+	# what the index holds is checked from its index blob, one by one.
+	in_place=$formattable
+	from_index=''
+	if [ -z "$precheck" ]; then
+		git update-index -q --refresh >/dev/null 2>&1
+		differ=$(unstaged)
+		in_place=$(lines_of "$formattable" "$differ" out)
+		from_index=$(lines_of "$formattable" "$differ" in)
+	fi
+	# One process over every other tracked file (xargs splits only at the
+	# argument limit): about a second for a whole tree.
+	if [ -n "$in_place" ]; then
+		printf '%s\n' "$in_place" | each_path clang-format --dry-run -Werror -- || status=1
+	fi
+	old_ifs=$IFS
+	IFS='
+'
+	set -f
+	for path in $from_index; do
+		IFS=$old_ifs
+		check_blob "$path" || status=1
+	done
+	IFS=$old_ifs
+	set +f
 fi
 
 if [ "$status" -ne 0 ] && [ -n "$precheck" ]; then
