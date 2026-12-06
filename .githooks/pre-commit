@@ -1,5 +1,5 @@
 #!/bin/sh
-# wcp: pre-commit base=269528b9c966
+# wcp: pre-commit base=a9f3643efe4f
 # Format, lint and type-check the Python half, and check the C++ half's format,
 # before the commit is made.
 #
@@ -31,6 +31,12 @@
 # `ctest -R '^clang_tidy:'` run uncached, on the project's schedule where it has
 # one, else by hand (#668). A project without them has no hook that runs
 # clang-tidy.
+#
+# **The formatters run first, and fix (#1423).** Before any check, a commit
+# has ruff's safe fixes and its format applied to the staged Python files, and
+# clang-format format the staged C++ ones where a top-level `.clang-format`
+# configures it, and says which it changed: see "Fix what is staged" below. A precheck
+# only checks.
 #
 # **Both halves run.** A binding is two languages that have to agree, and a
 # commit that formats one of them is a commit that half-checked itself. Neither
@@ -69,8 +75,10 @@ if [ -z "$precheck" ] && [ $# -gt 0 ]; then
 	exit 2
 fi
 
-# A staged quick block moves whole-tree checks to the gate's precheck (#1085).
-# Only the explicit --precheck invocation runs these checks in every worktree.
+# A staged quick block moves whole-tree checks to the gate's precheck (#1085):
+# after the staged files are formatted (see "Fix what is staged" below), a
+# commit stops. Only the explicit --precheck invocation runs these checks in
+# every worktree.
 # Match the quick reader's universal newlines without changing other CI blocks.
 ci_block() {
 	printf '%s\n' "$staged_claude" |
@@ -86,8 +94,9 @@ if [ -z "$precheck" ] && staged_claude=$(git show :CLAUDE.md 2>/dev/null) &&
 	has_ci_block quick &&
 	ci_block precheck | grep -Eq '^[[:space:]]*sh[[:space:]]+\.githooks/pre-commit[[:space:]]+--precheck([[:space:]]|$)' &&
 	{ has_ci_block build || has_ci_block test; }; then
-	echo "pre-commit: whole-tree checks run in the gate's precheck." >&2
-	exit 0
+	deferred=1
+else
+	deferred=''
 fi
 
 status=0
@@ -504,32 +513,243 @@ precheck_environment() {
 	synced=1
 }
 
+# ------------------------------------------------------- fix what is staged
+#
+# **The formatters run first, and fix (#1423).** A commit refused for its format
+# alone cost a turn to make again, and those were about half the refusals. So
+# before any check a commit formats the staged files a configured formatter
+# covers: a file staged whole in place, then added again; a partially staged
+# one from its index blob, the result written to the index alone
+# (`git hash-object -w`, `git update-index --cacheinfo`), so its unstaged part
+# stays as it is in the working tree. One line names what changed. A file a
+# formatter fails on is left as it was, with the command named, for the checks
+# after this, or the gate's, to report. Never under `--precheck`, whose
+# `--check` is the backstop, and never with a formatter the project does not
+# configure.
+#
+# `git commit <paths>` commits a temporary index that git made from HEAD and
+# those paths, and then installs the real one, which it holds locked as
+# `index.lock` beside it with the same paths added: the formatted files are
+# added to both, or the index would keep the unformatted ones staged.
+
+fixed=''
+fixed_index=''
+fix_tmp=''
+
+# The staged regular files that the pathspecs `$@` match, one per line: added,
+# copied, modified or retyped, never a link or a submodule. quotePath off, so a
+# non-ASCII path is listed as itself; one git quotes still, for a `"`, a `\` or
+# a control character in it, is named and left alone.
+staged_files() {
+	plain_git -c core.quotePath=false diff --cached --no-renames --diff-filter=ACMT --raw -- "$@" 2>/dev/null |
+		awk -F '\t' '{
+			split($1, m, " ")
+			if (m[2] != "100644" && m[2] != "100755") next
+			if (substr($2, 1, 1) == "\"") print "pre-commit: not formatted, as git quotes its name: " $2 | "cat >&2"
+			else print $2
+		}'
+}
+
+# git with its pathspecs read as written here, whatever `git --literal-pathspecs
+# commit` or the like exported to the hook.
+plain_git() {
+	GIT_LITERAL_PATHSPECS=0 GIT_GLOB_PATHSPECS=0 GIT_NOGLOB_PATHSPECS=0 GIT_ICASE_PATHSPECS=0 git "$@"
+}
+
+# The index entry of path `$1`: `MODE BLOB STAGE\tPATH`.
+index_entry() {
+	plain_git --literal-pathspecs ls-files --stage -- "$1"
+}
+
+# The paths whose working-tree file is not what the index holds.
+unstaged() {
+	git -c core.quotePath=false diff --name-only --no-renames 2>/dev/null
+}
+
+# The lines of `$1` that are lines of `$2` (`$3` is `in`) or are not (`out`).
+# On stdin, `$2` then `$1`, an empty line between: no path is empty, and a list
+# of thousands of paths would pass the limit of one environment string.
+lines_of() {
+	{
+		printf '%s\n' "$2"
+		echo
+		printf '%s\n' "$1"
+	} | awk -v want="$3" '
+		!past && $0 == "" { past = 1; next }
+		!past { seen[$0] = 1; next }
+		$0 != "" && (($0 in seen) == (want == "in"))'
+}
+
+# `git add`s the paths `$@`, to the real index too where git commits a
+# temporary one (see above); refuses the commit where that fails.
+stage_again() {
+	if ! plain_git --literal-pathspecs add -- "$@"; then
+		printf 'pre-commit: git add failed, which refuses the commit; formatted but not staged again: %s\n' "$*" >&2
+		status=1
+		return 1
+	fi
+	case ${GIT_INDEX_FILE:-} in
+	*/next-index-*.lock)
+		real=${GIT_INDEX_FILE%/*}/index.lock
+		# A subshell: an assignment before a function call can outlive it.
+		if [ ! -f "$real" ] ||
+			! (GIT_INDEX_FILE=$real && export GIT_INDEX_FILE && plain_git --literal-pathspecs add -- "$@"); then
+			printf 'pre-commit: the index outside this commit still holds these as they were staged: %s\n' "$*" >&2
+		fi
+		;;
+	esac
+}
+
+# Newline-separated `$1`, space-separated.
+spaced() {
+	printf '%s\n' "$1" | tr '\n' ' ' | sed 's/ $//'
+}
+
+# A formatter's run `$1` that failed, its output `$2`.
+fix_failed() {
+	[ -z "$2" ] || printf '%s\n' "$2" >&2
+	printf 'pre-commit: %s failed; what it could not format is left as it was.\n' "$1" >&2
+}
+
+# Formats the staged files `$1`, one per line: those staged whole by running
+# `$2 PATH...` on the working tree and adding what changed, the partially
+# staged ones by running `$3 PATH IN OUT` on each index blob. `$4` is the
+# command that formats one file, to name when that fails.
+fix_staged() {
+	fix_files=$1
+	fix_tree=$2
+	fix_blob=$3
+	fix_by=$4
+	[ -n "$fix_files" ] || return 0
+	# Stat data that is merely stale would read as an unstaged change.
+	git update-index -q --refresh >/dev/null 2>&1
+	before=$(unstaged)
+	whole=$(lines_of "$fix_files" "$before" out)
+	part=$(lines_of "$fix_files" "$before" in)
+	old_ifs=$IFS
+	set -f
+	if [ -n "$whole" ]; then
+		IFS='
+'
+		# shellcheck disable=SC2086 # one path per line
+		set -- $whole
+		IFS=$old_ifs
+		"$fix_tree" "$@"
+		changed=$(lines_of "$whole" "$(unstaged)" in)
+		if [ -n "$changed" ]; then
+			IFS='
+'
+			# shellcheck disable=SC2086 # one path per line
+			set -- $changed
+			IFS=$old_ifs
+			# A formatter that writes a new file and renames it over the old
+			# one, as clang-format does, leaves its mode to the umask.
+			for path; do
+				case $(index_entry "$path") in
+				100755\ *) [ -x "$path" ] || chmod +x -- "$path" ;;
+				esac
+			done
+			! stage_again "$@" || fixed="${fixed:+$fixed }$(spaced "$changed")"
+		fi
+	fi
+	IFS='
+'
+	for path in $part; do
+		IFS=$old_ifs
+		fix_index "$path"
+	done
+	IFS=$old_ifs
+	set +f
+}
+
+# Formats the index blob of partially staged `$1` with `$fix_blob`, and stages
+# what it makes in its place; the working tree is not touched.
+fix_index() {
+	entry=$(index_entry "$1")
+	mode=${entry%% *}
+	blob=${entry#* }
+	blob=${blob%% *}
+	[ -n "$entry" ] || return 0
+	if [ -z "$fix_tmp" ]; then
+		if ! fix_tmp=$(mktemp -d "${TMPDIR:-/tmp}/pre-commit.XXXXXX"); then
+			fix_tmp=''
+			printf 'pre-commit: mktemp failed, so %s was not formatted.\n' "$1" >&2
+			return 1
+		fi
+		trap 'rm -rf "$fix_tmp"' EXIT
+	fi
+	if ! git cat-file blob "$blob" >"$fix_tmp/in"; then
+		printf 'pre-commit: could not read the staged %s, so it was not formatted.\n' "$1" >&2
+		return 1
+	fi
+	# A formatter that empties a file has failed, whatever it exits with.
+	if ! "$fix_blob" "$1" "$fix_tmp/in" "$fix_tmp/out" 2>"$fix_tmp/err" ||
+		{ [ ! -s "$fix_tmp/out" ] && [ -s "$fix_tmp/in" ]; }; then
+		fix_failed "$fix_by, on the staged part of $1," "$(cat "$fix_tmp/err")"
+		return 1
+	fi
+	if ! made=$(git hash-object -w --no-filters -- "$fix_tmp/out") ||
+		{ [ "$made" != "$blob" ] && ! git update-index --cacheinfo "$mode,$made,$1"; }; then
+		printf 'pre-commit: could not stage the formatted %s; it is left as staged.\n' "$1" >&2
+		return 1
+	fi
+	[ "$made" = "$blob" ] || fixed_index="${fixed_index:+$fixed_index }$1"
+}
+
+# The one line naming what was formatted.
+report_fixed() {
+	if [ -n "$fixed_index" ]; then
+		printf 'pre-commit: formatted %s%sin the index alone, the working tree left as it was: %s\n' \
+			"$fixed" "${fixed:+; }" "$fixed_index" >&2
+	elif [ -n "$fixed" ]; then
+		printf 'pre-commit: formatted %s\n' "$fixed" >&2
+	fi
+}
+
+# ruff's safe fixes, then its format, as `fix_staged` runs them: on the working
+# tree, and on an index blob. `--force-exclude`, so a file the project excludes
+# is left alone although it is named; `--no-unsafe-fixes` whatever the
+# project's settings say. A fix that is left over is the check's to report.
+ruff_tree() {
+	if ! fix_said=$("$ruff" check --fix-only --no-unsafe-fixes --force-exclude -- "$@" 2>&1); then
+		fix_failed "$ruff check --fix-only --no-unsafe-fixes" "$fix_said"
+	fi
+	if ! fix_said=$("$ruff" format --force-exclude -- "$@" 2>&1); then
+		fix_failed "$ruff format" "$fix_said"
+	fi
+}
+ruff_blob() {
+	"$ruff" check --fix-only --no-unsafe-fixes --force-exclude --stdin-filename="$1" - <"$2" >"$3.fixed" &&
+		"$ruff" format --force-exclude --stdin-filename="$1" - <"$3.fixed" >"$3"
+}
+
+python_ready=1
 if [ -n "$precheck" ] && ! precheck_environment "$@"; then
 	echo "pre-commit: the Python format, lint and type checks were not run." >&2
 	status=1
-else
-	if ! configured ruff ruff.toml .ruff.toml; then
-		unconfigured ruff "the format and lint checks were"
-	elif locate ruff; then
-		run "$tool" format --check .
-		run "$tool" check .
-	else
-		not_run ruff "the format and lint checks were"
-	fi
-	if ! configured mypy mypy.ini .mypy.ini setup.cfg:mypy; then
-		unconfigured mypy "the type check was"
-	elif locate mypy; then
-		run "$tool" .
-	else
-		not_run mypy "the type check was"
-	fi
+	python_ready=''
+fi
+
+staged_python=''
+[ -n "$precheck" ] || staged_python=$(staged_files '*.py' '*.pyi')
+
+# Looked up once, for the fix and the checks, and before the C++ half puts its
+# directories on PATH. A commit whose whole-tree checks are deferred looks it up
+# only to fix what it stages.
+ruff=''
+ruff_wanted=''
+if [ -n "$python_ready" ] && configured ruff ruff.toml .ruff.toml &&
+	{ [ -z "$deferred" ] || [ -n "$staged_python" ]; }; then
+	ruff_wanted=1
+	! locate ruff || ruff=$tool
 fi
 
 # ---------------------------------------------------------------------- C++
 #
-# Every tracked file as the working tree has it, not the staged blobs: a
-# partially staged file is checked as it is on disk, so an unstaged violation
-# refuses the commit and an unstaged fix lets it through.
+# The check reads every tracked file as the working tree has it, not the staged
+# blobs: a partially staged file is checked as it is on disk, so an unstaged
+# violation refuses the commit and an unstaged fix lets it through (#1466 is to
+# change that).
 
 # The precheck's environment holds what the commit's lock declares, a pinned
 # clang-format among it perhaps: after the `.venv`s below, before PATH.
@@ -612,13 +832,90 @@ format_not_run() {
 	fi
 }
 
-if ! command -v clang-format >/dev/null 2>&1; then
-	format_not_run "clang-format is not on PATH" ''
-elif [ -z "$formattable" ]; then
+# Can the clang-format on PATH be run, at the pin? If not, says why in
+# `cf_problem`, and what to do in `cf_advice`. Asked once, when there is a file
+# to format.
+cf_asked=''
+cf_problem=''
+cf_advice=''
+clang_format_usable() {
+	if [ -z "$cf_asked" ]; then
+		cf_asked=1
+		if ! command -v clang-format >/dev/null 2>&1; then
+			cf_problem="clang-format is not on PATH"
+		elif [ -n "$pin" ] && found=$(format_version) && ! pinned "$found" "$pin"; then
+			cf_problem="$(command -v clang-format) is clang-format ${found:-of an unknown version}, not $pin as .clang-format-version pins"
+			cf_advice=" Put clang-format $pin first on PATH, or in .venv/bin: uv tool install clang-format==$(pin_spec "$pin"), say."
+		fi
+	fi
+	[ -z "$cf_problem" ]
+}
+
+# clang-format, as `fix_staged` runs it: on the working tree, and on an index
+# blob. `--fallback-style=none`, so a file no `.clang-format` covers is left
+# as it is.
+clang_tree() {
+	if ! fix_said=$(clang-format -i --style=file --fallback-style=none -- "$@" 2>&1); then
+		fix_failed "clang-format -i --style=file --fallback-style=none" "$fix_said"
+	fi
+}
+clang_blob() {
+	clang-format --style=file --fallback-style=none --assume-filename="$1" <"$2" >"$3" || return
+	# A file `.clang-format-ignore` names comes back empty: it is left as it is.
+	[ -s "$3" ] || cat "$2" >"$3"
+}
+
+# ------------------------------------------------------------------ the run
+
+if [ -n "$staged_python" ] && [ -n "$ruff" ]; then
+	fix_staged "$staged_python" ruff_tree ruff_blob \
+		"$ruff check --fix-only --no-unsafe-fixes, then $ruff format"
+elif [ -n "$staged_python" ] && [ -n "$ruff_wanted" ] && [ -n "$deferred" ]; then
+	echo "pre-commit: the staged Python files were not formatted." >&2
+fi
+
+staged_cpp=''
+[ -n "$precheck" ] ||
+	staged_cpp=$(staged_files '*.c' '*.cc' '*.cpp' '*.cxx' '*.cppm' '*.ixx' '*.mxx' \
+		'*.h' '*.hh' '*.hpp' '*.hxx' '*.inl' '*.ipp' '*.tpp' '*.tcc' '*.cuh')
+
+if [ -n "$staged_cpp" ] && [ ! -f .clang-format ] && [ ! -f _clang-format ]; then
+	echo "pre-commit: the project does not configure clang-format; the staged C++ files were not formatted." >&2
+elif [ -n "$staged_cpp" ] && clang_format_usable; then
+	fix_staged "$staged_cpp" clang_tree clang_blob "clang-format --style=file --fallback-style=none"
+elif [ -n "$staged_cpp" ] && [ -n "$deferred" ]; then
+	printf 'pre-commit: %s; the staged C++ files were not formatted.%s\n' "$cf_problem" "$cf_advice" >&2
+fi
+report_fixed
+
+if [ -n "$deferred" ]; then
+	echo "pre-commit: whole-tree checks run in the gate's precheck." >&2
+	[ "$status" -eq 0 ] || echo "Commit blocked: fix the failures above and commit again." >&2
+	exit "$status"
+fi
+
+if [ -n "$python_ready" ]; then
+	if ! configured ruff ruff.toml .ruff.toml; then
+		unconfigured ruff "the format and lint checks were"
+	elif [ -n "$ruff" ]; then
+		run "$ruff" format --check .
+		run "$ruff" check .
+	else
+		not_run ruff "the format and lint checks were"
+	fi
+	if ! configured mypy mypy.ini .mypy.ini setup.cfg:mypy; then
+		unconfigured mypy "the type check was"
+	elif locate mypy; then
+		run "$tool" .
+	else
+		not_run mypy "the type check was"
+	fi
+fi
+
+if [ -z "$formattable" ] && command -v clang-format >/dev/null 2>&1; then
 	: # nothing to format
-elif [ -n "$pin" ] && found=$(format_version) && ! pinned "$found" "$pin"; then
-	format_not_run "$(command -v clang-format) is clang-format ${found:-of an unknown version}, not $pin as .clang-format-version pins" \
-		" Put clang-format $pin first on PATH, or in .venv/bin: uv tool install clang-format==$(pin_spec "$pin"), say."
+elif ! clang_format_usable; then
+	format_not_run "$cf_problem" "$cf_advice"
 else
 	echo "pre-commit: clang-format --dry-run -Werror" >&2
 	# One process over every tracked file (xargs splits only at the argument
