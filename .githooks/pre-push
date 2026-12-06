@@ -1,5 +1,5 @@
 #!/bin/sh
-# wcp: pre-push base=f42ba423482a
+# wcp: pre-push base=3629b9b48c99
 # Linear history on the trunk, then the review receipt.
 #
 # A real file in this repository, not a shim — see the note in `commit-msg` for
@@ -648,7 +648,7 @@ EOF
 # queue's gate on the same host, then lints from the cache. Only with the
 # cache on, since with none a stopped lint could never finish; and a unit
 # with no dependency log, which has no cache key, is never left. A merge
-# queue's gate, on its runner's host or a gate worker, has no budget (#611):
+# queue's gate has no budget (#611):
 # its lint runs to the end in the gate that built for it, rather than its
 # build (and, with no `lint` block, its tests) running again for the units
 # left.
@@ -810,14 +810,12 @@ EOF
 #
 # **A push to the merge queue** (`refs/queue/*`, `wcp queue submit`) runs no
 # local CI, unless `PRE_PUSH_QUEUE_GATE=1`: the queue's runner gates what it
-# lands. For repositories without a `quick` block, `wcp queue submit` can
-# still set it for the legacy session gate. A repository with a `quick` block
-# runs its full precheck, build, tests and lint in the queue's landing gate
-# (#1085). Standalone pushes still run the local CI.
+# lands, its full precheck, build, tests and lint in the queue's landing gate
+# (#1085, #1446). Standalone pushes still run the local CI.
 #
 # **The gate receipt** (#296). When every step passed, the hook records it as
-# `refs/gates/<sha>`, which a merge queue's runner can land the commit on
-# without gating that tree again (#286). It is a commit object, which every
+# `refs/gates/<sha>`, by which a merge queue's runner verifies the result of
+# the gate it ran (#377). It is a commit object, which every
 # remote takes a ref to: the pushed commit's tree, the pushed commit as its
 # parent, author and committer `pre-push gate`, and the message
 #
@@ -3771,9 +3769,8 @@ local_ci() {
 		# is off for everything the subshell runs.
 		[ $? = 0 ] || ok=0
 		# A lint stopped at its budget fails the step; said once, explicitly,
-		# when nothing else of it failed, for a merge queue to gate it again
-		# with no budget rather than refuse it (#553). Since #611 a queue's
-		# gate has none: of its gates, only a worker's on an older wcp stops here.
+		# when nothing else of it failed (#553). Since #611 a queue's gate has
+		# no budget, so none of its gates stops here.
 		if [ -e "$CI_BUDGET_STOP" ]; then
 			[ "$ok" = 0 ] || err "=== Local CI: stopped only at the lint budget ==="
 			ok=0
@@ -4209,8 +4206,8 @@ while heredoc_read=1; read -r local_ref local_sha remote_ref remote_sha extra; d
 	refs/heads/*) ;;
 	refs/queue/*)
 		[ "${PRE_PUSH_QUEUE_GATE:-0}" = 1 ] || continue
-		# A legacy submitter can still ask for a dry-run gate of its entry.
-		# Preserve the runner's explicit precheck-only request on that ref.
+		# The runner's precheck asks for a dry run of an entry, precheck only
+		# (#623); any other gate of a `quick` block's entry is the runner's own.
 		if [ -z "$precheck_only" ] && git show "$local_sha:CLAUDE.md" 2>/dev/null | has_quick_block; then
 			err "=== Local CI: the quick block is the submit check; the runner gates it ==="
 			continue
