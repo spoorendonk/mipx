@@ -1,5 +1,5 @@
 #!/bin/sh
-# wcp: pre-push base=a6581dc929cf
+# wcp: pre-push base=f42ba423482a
 # Linear history on the trunk, then the review receipt.
 #
 # A real file in this repository, not a shim — see the note in `commit-msg` for
@@ -371,6 +371,7 @@ refuse_review() {
 	err "         it invokes no code-review skill (run from a subagent, it forks an agent without the rules) and starts no agent"
 	err "         for cross-CLI review, use read-only access and the selected provider's signed-in seat"
 	err "         every Codex reviewer gets the requirement and the diff inline, web search off: -c web_search=\"disabled\""
+	err "         one confirming a fix gets the findings and the fix's git show inline, not a link to look up"
 	err "         use the other if the selected reviewer cannot run, including at its usage limit"
 	err "         wait for review if neither can run"
 	err "         use medium effort for docs-only diffs and high otherwise"
@@ -1024,7 +1025,7 @@ dependents() {
 			hit = 0
 		}
 		$0 == "//" { ended++; next }
-		!ended { want[$0] = 1; next }
+		!ended { if ($0 != "") want[$0] = 1; next }
 		/^[^ ]/ { flush(); next }
 		/^    / {
 			d = norm(substr($0, 5))
@@ -3681,10 +3682,17 @@ local_ci() {
 	lint_block=$(printf '%s\n' "$claude" | extract_block lint)
 	# A trailing blank or CR would make a line silently match nothing.
 	CI_LINT_EVERY=$(printf '%s\n' "$claude" | extract_block lint-every | sed 's/[[:space:]]*$//')
-	CI_LINT_NO_INCLUDERS=$(lint_no_includers_lines "$(printf '%s\n' "$claude" |
-		extract_block lint-no-includers | sed 's/[[:space:]]*$//')")
 	# The precheck has run before this, on its own ("A precheck").
 	[ -n "$ci_steps" ] || ci_steps="clean build${lint_block:+ lint} test"
+	# Read where a lint may run, so a line grep cannot read is said once a push,
+	# not again by the precheck's run (#1276).
+	CI_LINT_NO_INCLUDERS=''
+	case " $ci_steps " in
+	*" lint "* | *" test "*)
+		CI_LINT_NO_INCLUDERS=$(lint_no_includers_lines "$(printf '%s\n' "$claude" |
+			extract_block lint-no-includers | sed 's/[[:space:]]*$//')")
+		;;
+	esac
 	for step in $ci_steps; do
 		# A warm worktree is kept so that its build is not thrown away.
 		if [ "$step" = clean ] && [ -n "$warm" ]; then
