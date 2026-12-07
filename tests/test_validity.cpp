@@ -2580,14 +2580,19 @@ TEST_CASE("Regression #257: MipSolver checks an LP's postsolved point", "[validi
     CHECK(pointViolation(lp, std::vector<Real>{0.0}) == kInf);
 }
 
-TEST_CASE("Regression #673: MipSolver checks a 1e9-activity LP's postsolved point", "[validity]") {
-    // tests/data/presolve_misses_row_1e9_lp.lp: presolve removes every row
-    // and column, and the postsolved point misses r0, whose activity is 1e9,
-    // by about 0.03. The CLI solves it again without presolve; MipSolver,
-    // which the Python binding calls, must not return that point either.
+TEST_CASE("Regression #673: MipSolver checks a large-activity LP's postsolved point",
+          "[validity]") {
+    // tests/data/presolve_misses_row_lp.lp: presolve removes every row and
+    // column, and the postsolved point misses r1, whose activity is 1e10, by
+    // about 1e-5, far inside the row's slack of 1e-8 x 1e10. The CLI solves
+    // it again without presolve; MipSolver, which the Python binding calls,
+    // must not return that point either. (#673's model at 1e9 missed by 0.03
+    // through the 1e-6 substitution #668 no longer takes; at 1e9 #668's
+    // outward projection misses by less than 1e-6, hence 1e10.)
     constexpr auto C = VarType::Continuous;
-    const LpProblem lp = makeModel(Sense::Minimize, {1, 0}, {0, 0}, {kInf, kInf}, {C, C},
-                                   {{-1, 1}, {-1e6, 1}}, {1e9, 1}, {1e9, 1});
+    const LpProblem lp =
+        makeModel(Sense::Minimize, {-1, 0, 0}, {-kInf, 0, 0}, {kInf, 10000000000.3, 1}, {C, C, C},
+                  {{1, 0, 1}, {-1e6, 1, 0}}, {-kInf, 1}, {20000, 1});
     Presolver presolver;
     const LpProblem reduced = presolver.presolve(lp);
     REQUIRE_FALSE(presolver.isInfeasible());
@@ -2601,14 +2606,14 @@ TEST_CASE("Regression #673: MipSolver checks a 1e9-activity LP's postsolved poin
     const auto result = solver.solve();
     INFO(describe(result.solution) << " status " << static_cast<int>(result.status));
     CHECK(pointFeasible(lp, result.solution, kFeasTol));
-    CHECK(std::abs(result.objective - 999999999.0 / 999999.0) <= 1e-9 * 1000.0);
+    CHECK(std::abs(result.objective + 9999.9999993) <= 1e-9 * 1e4);
 }
 
 TEST_CASE("Regression #673: MipSolver keeps #668's infeasible seeds infeasible", "[validity]") {
     // Exactly infeasible LPs from #603's generator (seeds 11230, 45924,
-    // 116738, 118972). Today presolve itself calls them infeasible, so this
-    // guards the pending #668: its doubleton pivot lets presolve call them
-    // feasible (the rows it substitutes into cancel, and the forcing and
+    // 116738, 118972). Presolve called them infeasible itself until #668,
+    // whose doubleton pivot lets it call them feasible (the rows it
+    // substitutes into cancel, and the forcing and
     // empty-row tests excuse the miss at the row's scale), with a postsolved
     // point that misses the model as loaded by 1e-5 to 5. The check must
     // catch that point, so presolve or not the answer is Infeasible.

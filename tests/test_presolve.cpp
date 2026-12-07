@@ -2031,6 +2031,164 @@ TEST_CASE("Presolve: a doubleton's bounds crossed within tolerance keep the row"
     CHECK(std::abs(full[0] + 10000.0 * full[1] - 10000.0) <= 1e-9 * 10000.0);
 }
 
+namespace {
+
+/// A small LP of #599's generator: `entries` are (row, col, value).
+LpProblem buildScaledLp(std::vector<Real> obj, std::vector<Real> col_lower,
+                        std::vector<Real> col_upper, std::vector<Real> row_lower,
+                        std::vector<Real> row_upper, const std::vector<Triplet>& entries) {
+    LpProblem lp;
+    lp.name = "scaled";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = static_cast<Index>(obj.size());
+    lp.num_rows = static_cast<Index>(row_lower.size());
+    lp.obj = std::move(obj);
+    lp.col_lower = std::move(col_lower);
+    lp.col_upper = std::move(col_upper);
+    lp.col_type = std::vector<VarType>(static_cast<std::size_t>(lp.num_cols), VarType::Continuous);
+    lp.row_lower = std::move(row_lower);
+    lp.row_upper = std::move(row_upper);
+    lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, entries);
+    return lp;
+}
+
+/// Presolve under `options`, the reduced LP solved, the point postsolved: its
+/// objective on `lp`, and whether it holds the model (relatively, as the
+/// CLI's check reads it).
+std::pair<Real, bool> presolvedObjective(const LpProblem& lp, Presolver& presolver,
+                                         const PresolveOptions& options = PresolveOptions{}) {
+    presolver.setOptions(options);
+    const LpProblem reduced = presolver.presolve(lp);
+    REQUIRE_FALSE(presolver.isInfeasible());
+    std::vector<Real> x;
+    if (reduced.num_cols > 0) {
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.setPresolve(false);
+        solver.load(reduced);
+        const auto result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        x = result.solution;
+    }
+    const auto full = presolver.postsolve(x);
+    REQUIRE(full.size() == static_cast<std::size_t>(lp.num_cols));
+    return {objectiveAt(lp, full), pointHoldsModel(lp, full)};
+}
+
+}  // namespace
+
+TEST_CASE("Presolve: a doubleton substitutes through the larger coefficient", "[presolve]") {
+    // #668, #599's seed 63434: min x2, 0.001 x0 + 1e6 x1 = 1e9 + 0.005,
+    // -49 x0 - 100 x1 - x2 = -100273, x0 <= 0. x2 = 272.9999995 - 48.9999999
+    // x0, so the optimum is 272.9999995 at x0 = 0. Substituted through 0.001,
+    // x0 = 1e12 + 5 - 1e9 x1 carried the rounding of 1e12 + 5 times 49 into
+    // the other row, and the optimum came out 272.9974; through 1e6, as
+    // HiGHS chooses, x1's rounding reaches it times 1e-4.
+    const auto lp =
+        buildScaledLp({0.0, 0.0, 1.0}, {-kInf, -kInf, -kInf}, {0.0, kInf, kInf},
+                      {1000000000.005, -100273.0}, {1000000000.005, -100273.0},
+                      {{0, 0, 0.001}, {0, 1, 1e6}, {1, 0, -49.0}, {1, 1, -100.0}, {1, 2, -1.0}});
+    Presolver presolver;
+    const auto [objective, holds] = presolvedObjective(lp, presolver);
+    CHECK(presolver.stats().doubleton_eq_changes >= 1);
+    CHECK(holds);
+    CHECK(std::abs(objective - 272.9999995) <= 1e-9 * 273.0);
+}
+
+TEST_CASE("Presolve: a doubleton leaves no cost residue on a free column", "[presolve]") {
+    // #599's seed 49050: min -1000 x0 + 7 x1, -1000 x0 + 7 x1 = -1000021,
+    // x0 <= x2, all free: the objective is the row, -1000021. Substituted
+    // through 7 with the cost rounded in steps, x0's cost -1000 + 1000 / 7 *
+    // 7 left 2.8e-14 on free x0 and the reduced LP was unbounded (#598's
+    // residue; a guard for #668's change of pivot rule).
+    const auto lp = buildScaledLp({-1000.0, 7.0, 0.0}, {-kInf, -kInf, -kInf}, {kInf, kInf, kInf},
+                                  {-1000021.0, -kInf}, {-1000021.0, 0.0},
+                                  {{0, 0, -1000.0}, {0, 1, 7.0}, {1, 0, 1.0}, {1, 2, -1.0}});
+    Presolver presolver;
+    const auto [objective, holds] = presolvedObjective(lp, presolver);
+    CHECK(holds);
+    CHECK(std::abs(objective + 1000021.0) <= 1e-9 * 1000021.0);
+}
+
+TEST_CASE("Presolve: a doubleton's projection allows for its bound's rounding", "[presolve]") {
+    // #668, #599's seed 90661: activity tightening leaves
+    // x0 >= 9999.9999989999978, a rounding (3e-13) above the optimum's x0. The doubleton row 0
+    // then projects it onto x1 through 1e6 / 49: exactly, that cut the
+    // optimum's x1 = -3.000000051 off at -3.000000044, and the optimum came
+    // out 260.99785 instead of 260.99750585. The projection takes the bound
+    // as good to four of its ulps.
+    const auto lp =
+        buildScaledLp({0.001, -100.0, -49.0}, {9900.0, -kInf, -99.0}, {10100.001, kInf, kInf},
+                      {-10000000146.0, -9690.1, -2.999, -102.000102, -kInf},
+                      {-10000000146.0, kInf, -2.999, kInf, 2996.0},
+                      {{0, 0, -1000000.0},
+                       {0, 1, 49.0},
+                       {1, 0, -1.0},
+                       {1, 1, -100.0},
+                       {1, 2, 10.0},
+                       {2, 1, 1.0},
+                       {2, 2, 0.001},
+                       {3, 0, -0.01},
+                       {3, 2, -2.0},
+                       {4, 0, 0.3},
+                       {4, 1, 1.0},
+                       {4, 2, -1.0}});
+    Presolver presolver;
+    const auto [objective, holds] = presolvedObjective(lp, presolver);
+    CHECK(presolver.stats().doubleton_eq_changes >= 1);
+    CHECK(holds);
+    CHECK(std::abs(objective - 260.9975058544995) <= 1e-9 * 261.0);
+}
+
+TEST_CASE("Presolve: a column narrowed by doubleton fill-in is fixed at its far end (#669)",
+          "[presolve]") {
+    // #668, #599's seed 155411, fill-in on: min -0.1 x0 - 7 x1 - 49 x2 + 100
+    // x3, x0 - x3 >= 999.5, 1e4 x0 + x2 = 9999951, 3 x0 - 0.1 x1 - 7 x2 - 1e4
+    // x3 = -1657.5016475. Through 1e4 with x2 filled into row 0, x3 is left
+    // a width of 1e-8, read as fixed at its far end, and x1 moves by 1e-3:
+    // 2315.8476 for 2315.8406. The pivot is HiGHS's; the fixing of a width
+    // within kTol at its far end is #669's.
+    const auto lp = buildScaledLp({-0.1, -7.0, -49.0, 100.0}, {900.0, 4.9999, -49.0001, 0.5},
+                                  {kInf, kInf, kInf, kInf}, {999.5, 9999951.0, -1657.5016475},
+                                  {kInf, 9999951.0, -1657.5016475},
+                                  {{0, 0, 1.0},
+                                   {0, 3, -1.0},
+                                   {1, 0, 1e4},
+                                   {1, 2, 1.0},
+                                   {2, 0, 3.0},
+                                   {2, 1, -0.1},
+                                   {2, 2, -7.0},
+                                   {2, 3, -1e4}});
+    PresolveOptions options;
+    options.enable_doubleton_fill_in = true;
+    Presolver presolver;
+    const auto [objective, holds] = presolvedObjective(lp, presolver, options);
+    CHECK(holds);
+    // Today's wrong answer, pinned so that any other failure shows: #669
+    // turns this into |objective - 2315.840572898999| <= 1e-9 * 2316.
+    CHECK(std::abs(objective - 2315.8476) <= 1e-3);
+}
+
+TEST_CASE("Presolve: dominated columns and a cost under the dual tolerance (#674)", "[presolve]") {
+    // #668, #599's seed 17246, dominated columns on: min -x0, 100 x0 - 0.001
+    // x1 <= 109, -x0 + 1e6 x1 >= 999999999.1, 1e6 x0 + 0.001 x1 =
+    // 1000002.000011, x0 >= 1, x1 free. Optimum -1.0000010000109998. Through
+    // HiGHS's pivot x0 is substituted out and x1 is left a cost of 1e-9,
+    // which the dominated-column test reads as zero.
+    const auto lp = buildScaledLp(
+        {-1.0, 0.0}, {1.0, -kInf}, {kInf, kInf}, {-kInf, 999999999.1, 1000002.000011},
+        {109.0, kInf, 1000002.000011},
+        {{0, 0, 100.0}, {0, 1, -0.001}, {1, 0, -1.0}, {1, 1, 1e6}, {2, 0, 1e6}, {2, 1, 0.001}});
+    PresolveOptions options;
+    options.enable_dominated_columns = true;
+    Presolver presolver;
+    const auto [objective, holds] = presolvedObjective(lp, presolver, options);
+    CHECK(holds);
+    // Today's wrong answer, pinned so that any other failure shows: #674
+    // turns this into |objective + 1.0000010000109998| <= 1e-9.
+    CHECK(std::abs(objective + 1.0) <= 1e-9);
+}
+
 TEST_CASE("Presolve: doubleton equality skips fill-creating substitutions", "[presolve]") {
     auto lp = buildDoubletonNoFillProblem();
 
@@ -2171,13 +2329,13 @@ TEST_CASE("Presolve: doubleton fill-in refuses an entry too small to insert", "[
     CHECK(presolver.stats().doubleton_fill_in == 0);
 }
 
-TEST_CASE("Presolve: doubleton fill-in keeps refusing a tiny ratio", "[presolve]") {
+TEST_CASE("Presolve: doubleton fill-in substitutes through the larger coefficient", "[presolve]") {
     // 2x + 1.5e-8 y = 1, 20x + w <= 40, y + z <= 3, y - z >= -4, x in
-    // [0, 10], y free. x, in fewer rows, is the column the score prefers, and
-    // filling r1 with y would take one entry of 1.5e-7, large enough to
-    // insert; but it projects x's bounds through 7.5e-9, too small (#244), so
-    // it stays refused with fill-in on. y goes instead, filling r2 and r3
-    // with x: two entries.
+    // [0, 10], y free. x goes, through 2, as HiGHS chooses (#668), filling
+    // r1 with y: one entry of -1.5e-7. Its bounds project onto y through
+    // 1 / 7.5e-9, exactly but for rounding outward, so none is dropped
+    // (#244's concern). Before #668 that ratio was refused, and y went
+    // through 1.5e-8, filling r2 and r3 with x: two entries.
     LpProblem lp;
     lp.name = "doubleton_tiny_ratio";
     lp.sense = Sense::Minimize;
@@ -2205,9 +2363,9 @@ TEST_CASE("Presolve: doubleton fill-in keeps refusing a tiny ratio", "[presolve]
     const LpProblem reduced = presolver.presolve(lp);
     REQUIRE_FALSE(presolver.isInfeasible());
     CHECK(presolver.stats().doubleton_eq_changes == 1);
-    CHECK(presolver.stats().doubleton_fill_in == 2);
-    // Postsolve recovers y through 1 / 1.5e-8, which scales x's error by
-    // 1.3e8: held to 1e-6, not the shared helper's 1e-9, so solved inline.
+    CHECK(presolver.stats().doubleton_fill_in == 1);
+    // y spans 1e9 here, so the point is held to 1e-6, not the shared
+    // helper's 1e-9, and solved inline.
     std::vector<Real> x;
     if (reduced.num_cols > 0) {
         MipSolver solver;
@@ -3591,6 +3749,9 @@ TEST_CASE("Regression #659: a badly scaled feasible LP solves through the defaul
     // the doubleton rescaled the row. Within the row slack, the row was kept
     // and the LP read it as Infeasible. It was then dropped, leaving a point
     // 0.0104 off r2 (#659); past 1e-6, presolve now gives up instead (#679).
+    // With forcing rows off, the doubletons pivot by #668's rule (through the
+    // larger coefficient), and presolve reduces the LP without giving up;
+    // the checks below hold its point to the model and the optimum.
     LpProblem lp;
     lp.name = "issue659";
     lp.sense = Sense::Minimize;
@@ -3614,10 +3775,10 @@ TEST_CASE("Regression #659: a badly scaled feasible LP solves through the defaul
     no_forcing.enable_forcing_rows = false;
     PresolveOptions no_dual_fixing;
     no_dual_fixing.enable_dual_fixing = false;
-    // Whether each gives up: r2's excess is in the band under all four.
+    // Whether each gives up: r2's excess is in the band under the other three.
     const std::vector<std::tuple<const char*, PresolveOptions, bool>> option_sets = {
         {"defaults", PresolveOptions{}, true},
-        {"no forcing rows", no_forcing, true},
+        {"no forcing rows", no_forcing, false},
         {"no dual fixing", no_dual_fixing, true},
         {"legacy", PresolveOptions::legacy(), true}};
     for (const auto& [name, opts, gives_up] : option_sets) {

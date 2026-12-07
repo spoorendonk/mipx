@@ -90,6 +90,51 @@ inline Real substitutedCost(Real c, Real d, Real a, Real b) {
     return std::isfinite(cost) ? cost : c - d * (a / b);
 }
 
+// The bound an equation a_e x_e + a_k x_k = t puts on x_k through x_e's bound
+// v: (t - a_e v) / a_k, as HiGHS 1.16.0's doubletonEq takes it (in
+// HighsCDouble), here rounded outward (`lower`: toward -inf) so that it
+// never cuts off a point of the row. a_e v is split into its rounded value
+// and its error (fma), t - a_e v by TwoSum, so the numerator is exact but
+// for the last two roundings; `slack` bounds the first of them generously,
+// two ulps the division's and the numerator's own. Taken through
+// t / a_e and a_k / a_e instead, as before #668, the rounding of t / a_e
+// came out times a_e / a_k: with a_k small against a_e it was the bound's
+// whole error, and the substitution had to go through the small
+// coefficient. NaN when a_e v or t - a_e v overflows; the caller then writes
+// no bound.
+//
+// v itself is taken as good to 4 of its ulps, not exact: a bound an earlier
+// pass derived is a rounded result, and the projection scales its error by
+// |a_e / a_k|. #668's seed 90661: activity tightening left
+// x0 >= 9999.9999989999978, 3e-13 above the optimum's x0, and through
+// a_e / a_k = 1e6 / 49 the exact projection cut the optimum's x1 off by
+// 7e-9. The widening applies to the model's own bounds too, as presolve does
+// not track which bounds it derived; a fixed x_e then leaves x_k a width of
+// about 8 ulps of v times |a_e / a_k| rather than fixed. Four ulps is what the
+// sweep's well-posed test moves every bound by, so a well-posed LP keeps its
+// optimum under the widening. The price: with x_k at such a bound, postsolve's
+// clamp of x_e moves the row by about 1e-15 max(|a_e v|, |t - a_e v|) (the
+// widening and the two final ulps), past the absolute
+// heuristic_detail::kFeasTol once that nears 1e9
+// (tests/data/presolve_misses_row_lp.lp); the CLI then solves again without
+// presolve.
+inline Real projectedBound(Real t, Real a_e, Real v, Real a_k, bool lower) {
+    const Real p = a_e * v;
+    const Real pe = std::fma(a_e, v, -p);  // a_e v - p, exactly
+    const Real s = t - p;
+    const Real bb = s - t;
+    const Real se = (t - (s - bb)) + (-p - bb);  // t - p - s, exactly
+    const Real numerator = s + (se - pe);
+    const Real inf = std::numeric_limits<Real>::infinity();
+    const Real v_ulp = std::nextafter(std::abs(v), inf) - std::abs(v);
+    const Real slack = 0x1p-100 * (std::abs(p) + std::abs(s)) + 4.0 * std::abs(a_e) * v_ulp;
+    const Real dir = lower ? -inf : inf;
+    Real q = numerator / a_k;
+    const Real widen = std::abs(slack / a_k);
+    q = lower ? q - widen : q + widen;
+    return std::nextafter(std::nextafter(q, dir), dir);
+}
+
 inline void markRowsTouchingCol(const PresolveMatrix& m, Index col,
                                 const std::vector<bool>& row_removed,
                                 std::vector<uint8_t>& dirty_rows) {
@@ -1353,15 +1398,6 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
             }
             score = col_active_nnz[elim_col];
             const Real ratio = a_keep / a_elim;
-            // The eliminated column's bounds live on as bounds of the kept
-            // one, projected through 1/ratio. A ratio too small to project
-            // through would drop them, and postsolve would then clamp the
-            // eliminated value off its equality (#244).
-            const bool elim_bounded =
-                !std::isinf(lp.col_lower[elim_col]) || !std::isinf(lp.col_upper[elim_col]);
-            if (elim_bounded && std::abs(ratio) <= kTol) {
-                return false;
-            }
 
             for (const auto [row, a_row_elim] : work_->col(elim_col)) {
                 if (row_removed[row] || row == i) {
@@ -1393,34 +1429,39 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
             return true;
         };
 
-        bool have_choice = false;
-        Index best_elim = -1;
-        Index best_keep = -1;
-        Real best_a_elim = 0.0;
-        Real best_a_keep = 0.0;
-        Index best_score = 0;
-
-        for (int pass = 0; pass < 2; ++pass) {
-            const Index elim_col = (pass == 0) ? c0 : c1;
-            const Index keep_col = (pass == 0) ? c1 : c0;
-            const Real a_elim = (pass == 0) ? a0 : a1;
-            const Real a_keep = (pass == 0) ? a1 : a0;
-            Index score = 0;
-            if (!candidateFeasible(elim_col, keep_col, a_elim, a_keep, score)) {
-                continue;
-            }
-            if (!have_choice || score < best_score) {
-                have_choice = true;
-                best_elim = elim_col;
-                best_keep = keep_col;
-                best_a_elim = a_elim;
-                best_a_keep = a_keep;
-                best_score = score;
-            }
-        }
-        if (!have_choice) {
+        Index score0 = 0;
+        Index score1 = 0;
+        const bool feasible0 = candidateFeasible(c0, c1, a0, a1, score0);
+        const bool feasible1 = candidateFeasible(c1, c0, a1, a0, score1);
+        if (!feasible0 && !feasible1) {
             continue;
         }
+        // Which column to substitute when both can be: HiGHS 1.16.0's rule
+        // for two continuous columns (HPresolve::doubletonEq): a singleton
+        // column first; else, with coefficients within a factor of 2, the
+        // sparser; else the larger coefficient, so that the kept column's
+        // ratio a_keep / a_elim is at most 1 in size. Substituting through
+        // the smaller coefficient scales the side's rounding by the ratio
+        // into every row of the substituted column (#668: 0.001 x0 + 1e6 x1
+        // = 1e9 + 0.005 put an error of 1e-2 on a side of 4.9e13).
+        bool elim_first = feasible0;
+        if (feasible0 && feasible1) {
+            const Real abs0 = std::abs(a0);
+            const Real abs1 = std::abs(a1);
+            if (score0 == 1) {
+                elim_first = true;
+            } else if (score1 == 1) {
+                elim_first = false;
+            } else if (score0 != score1 && std::max(abs0, abs1) <= 2.0 * std::min(abs0, abs1)) {
+                elim_first = score0 < score1;
+            } else {
+                elim_first = abs0 > abs1;
+            }
+        }
+        const Index best_elim = elim_first ? c0 : c1;
+        const Index best_keep = elim_first ? c1 : c0;
+        const Real best_a_elim = elim_first ? a0 : a1;
+        const Real best_a_keep = elim_first ? a1 : a0;
 
         const Real rhs = lp.row_upper[i];
         const Real alpha = rhs / best_a_elim;
@@ -1514,12 +1555,16 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
         bool lower_projected = false;
         bool upper_projected = false;
         auto tightenKeptBound = [&](Real bound, bool eliminated_lower) {
-            if (std::isinf(bound) || std::abs(beta) <= kTol) {
+            if (std::isinf(bound)) {
                 return;
             }
-            const Real implied = (bound - alpha) / beta;
             // x_e >= bound bounds x_k from below when beta > 0.
-            if ((beta > 0.0) == eliminated_lower) {
+            const bool kept_lower = (beta > 0.0) == eliminated_lower;
+            const Real implied = projectedBound(rhs, best_a_elim, bound, best_a_keep, kept_lower);
+            if (std::isnan(implied)) {
+                return;
+            }
+            if (kept_lower) {
                 if (implied > lp.col_lower[best_keep]) {
                     lp.col_lower[best_keep] = implied;
                     lower_projected = true;
@@ -1540,7 +1585,8 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
         }
         // Bounds crossed within kTol fix x_k, uncrossed so the reduced LP does
         // not read them as infeasible. The projected side wins: it keeps x_e
-        // within its bounds, and so on the row, while x_k misses its own
+        // within its bounds but for the projection's outward rounding (a few
+        // ulps of x_e's bound), and so on the row, while x_k misses its own
         // bound by at most kTol. Its own side would put x_e off by up to
         // kTol |beta| (5e-5 on the #257 model with x1 >= 1 + 5e-9).
         if (lp.col_lower[best_keep] > lp.col_upper[best_keep]) {

@@ -1192,15 +1192,16 @@ TEST_CASE("MipSolver: an LP's postsolve repair stops at the deadline, a MIP's do
 
 TEST_CASE("MipSolver: an LP's postsolve repair counts its iterations and stops at the time limit",
           "[mip][time_limit]") {
-    // tests/data/presolve_misses_row_1e9_lp.lp (#673): presolve removes every
+    // tests/data/presolve_misses_row_lp.lp (#673): presolve removes every
     // row and column, so the reduced run takes no iteration, and the
-    // postsolved point misses r0. Its repair's iterations are the run's (#675).
-    LpProblem lp = buildOneRowModel({1, 0}, {0, 0}, {kInf, kInf},
-                                    {VarType::Continuous, VarType::Continuous}, {-1, 1}, 1e9, 1e9);
+    // postsolved point misses r1. Its repair's iterations are the run's (#675).
+    LpProblem lp = buildOneRowModel({-1, 0, 0}, {-kInf, 0, 0}, {kInf, 10000000000.3, 1},
+                                    {VarType::Continuous, VarType::Continuous, VarType::Continuous},
+                                    {1, 0, 1}, -kInf, 20000);
     lp.num_rows = 2;
-    lp.row_lower = {1e9, 1};
-    lp.row_upper = {1e9, 1};
-    lp.matrix = SparseMatrix(2, 2, {{0, 0, -1}, {0, 1, 1}, {1, 0, -1e6}, {1, 1, 1}});
+    lp.row_lower = {-kInf, 1};
+    lp.row_upper = {20000, 1};
+    lp.matrix = SparseMatrix(2, 3, {{0, 0, 1}, {0, 2, 1}, {1, 0, -1e6}, {1, 1, 1}});
     Presolver presolver;
     REQUIRE(presolver.presolve(lp).num_cols == 0);
     const auto postsolved = presolver.postsolve({});

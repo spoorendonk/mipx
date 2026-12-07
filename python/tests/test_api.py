@@ -68,20 +68,21 @@ def presolved_mip_solve(name: str) -> mipx.MipResult:
     return solver.solve()
 
 
-def test_lp_whose_postsolved_point_misses_a_1e9_row_is_solved_again() -> None:
-    # Issue #673: presolve's point misses r0 (activity 1e9) by about 0.03;
+def test_lp_whose_postsolved_point_misses_a_1e10_row_is_solved_again() -> None:
+    # Issue #673: presolve's point misses r1 (activity 1e10) by about 1e-5;
     # the binding must not return it, through MipSolver or solve_file.
-    name = "presolve_misses_row_1e9_lp.lp"
+    name = "presolve_misses_row_lp.lp"
     model = mipx.read_lp(str(data_path(name)))
     for result in (
         presolved_mip_solve(name),
         mipx.solve_file(str(data_path(name)), verbose=False),
     ):
         assert result.status == mipx.Status.Optimal
-        assert result.objective == pytest.approx(999999999 / 999999, rel=1e-12)
+        assert result.objective == pytest.approx(-9999.9999993, rel=1e-12)
         x = dict(zip(model.col_names, result.solution, strict=True))
-        assert abs(x["x2"] - x["x1"] - 1e9) <= 1e-6
+        assert x["x1"] + x["x3"] <= 20000 + 1e-6
         assert abs(x["x2"] - 1e6 * x["x1"] - 1) <= 1e-6
+        assert x["x2"] <= 10000000000.3 + 1e-6
 
     # BasisStore presolves too, and checks by the CLI's rule.
     stored = mipx.BasisStore().solve(model)
@@ -91,9 +92,9 @@ def test_lp_whose_postsolved_point_misses_a_1e9_row_is_solved_again() -> None:
 
 
 def test_infeasible_seed_lp_stays_infeasible_with_presolve() -> None:
-    # Issue #673: seed 118972 of #603's generator. Presolve calls it infeasible
-    # today; this guards the pending #668, whose doubleton pivot lets presolve
-    # call it feasible with a point that misses the model.
+    # Issue #673: seed 118972 of #603's generator. Presolve called it infeasible
+    # until #668, whose doubleton pivot lets presolve call it feasible with a
+    # point that misses the model.
     name = "presolve_infeasible_seed_lp.lp"
     for result in (
         presolved_mip_solve(name),

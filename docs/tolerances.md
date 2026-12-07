@@ -116,11 +116,18 @@ answers, and changing them alters behaviour on every model:
   the reduced model, is postsolved and checked against the model as loaded
   before it is reported. If it fails, the observer gets its repair with the
   integers fixed, or no report. The search keeps the point it accepted.
-- Presolve does not eliminate a bounded column through a doubleton
-  equality whose ratio is at most 1e-8, as its bounds cannot be projected
-  onto the kept column, and it does not remove a forcing row while a live,
-  unfixed column has a coefficient of at most 1e-8 in it, as that column is
-  not pinned (#244). Both used to lose a constraint.
+- A doubleton equality `a_e x_e + a_k x_k = t` substitutes x_e out by
+  HiGHS 1.16.0's rule: a singleton column first, else the sparser of two
+  coefficients within a factor of 2, else the larger coefficient (#668).
+  x_e's bounds v live on as bounds of x_k (unless `a_e v` overflows),
+  `(t - a_e v) / a_k` with the numerator exact, rounded outward and widened
+  by 4 ulps of v times `|a_e / a_k|`, so a bound an earlier pass rounded
+  does not cut off the optimum through a large ratio. The price: with x_k at such a bound,
+  postsolve's clamp of x_e moves the row by about 1e-15 times
+  `max(|a_e v|, |t - a_e v|)`, past 1e-6 once that nears 1e9; the check of
+  the postsolved point above catches it. Presolve does not remove a forcing
+  row while a live, unfixed column has a coefficient of at most 1e-8 in it,
+  as that column is not pinned (#244); that used to lose a constraint.
 - A root cut round whose LP does not solve to optimality is removed again,
   and the root LP goes back to the previous round's (#240). The cuts are
   valid, so such an LP is a numerical failure, not a proof of infeasibility.

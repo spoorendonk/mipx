@@ -295,10 +295,10 @@ TEST_CASE("CLI: activity bound tightening is skipped for barrier LPs", "[cli][ba
 
 TEST_CASE("CLI: an LP whose postsolved point misses a row is solved again", "[cli]") {
     // Issue #257: the LP path postsolved and printed Optimal unchecked. The
-    // model's postsolve rebuilds x2 through a 1e6 coefficient from an x1 off
-    // by 3e-10, so a row misses by 3e-4 (the data file says how). It must be
-    // caught and the model solved again without presolve, on every LP
-    // backend.
+    // model's postsolve rebuilds x2 through a 1e6 coefficient from an x1 a
+    // few ulps past its exact bound, so a row misses by 1e-5 (the data file
+    // says how). It must be caught and the model solved again without
+    // presolve, on every LP backend.
     for (const char* backend : {"--dual", "--barrier", "--pdlp"}) {
         INFO(backend);
         const auto run = runSolver("'" + testDataDir() + "/presolve_misses_row_lp.lp' " + backend +
@@ -307,29 +307,18 @@ TEST_CASE("CLI: an LP whose postsolved point misses a row is solved again", "[cl
         CHECK(run.exit_code == 0);
         CHECK(run.mentions("Postsolved point misses the model as loaded"));
         CHECK(run.mentions("Status: Optimal"));
-        // PDLP's relative tolerance leaves it at 10.0000076.
         const auto at = run.output.find("Objective: ");
         REQUIRE(at != std::string::npos);
         const double objective = std::stod(run.output.substr(at + 11));
-        CHECK(std::abs(objective - 9999999.0 / 999999.0) <= 1e-6 * 10.0);
+        CHECK(std::abs(objective + 9999.9999993) <= 1e-6 * 1e4);
     }
 }
 
 TEST_CASE("CLI: the #673 LPs are checked as MipSolver and Python check them", "[cli]") {
-    // The same models the MipSolver and Python tests take (#673): a
-    // postsolved point that misses a row of activity 1e9 by about 0.03, and
-    // an infeasible LP that #668's doubleton pivot would let presolve call
-    // feasible (presolve calls it infeasible today).
-    const auto big =
-        runSolver("'" + testDataDir() + "/presolve_misses_row_1e9_lp.lp' --dual --quiet");
-    CHECK(big.exit_code == 0);
-    CHECK(big.mentions("Postsolved point misses the model as loaded"));
-    CHECK(big.mentions("Status: Optimal"));
-    const auto at = big.output.find("Objective: ");
-    REQUIRE(at != std::string::npos);
-    const double objective = std::stod(big.output.substr(at + 11));
-    CHECK(std::abs(objective - 999999999.0 / 999999.0) <= 1e-9 * 1000.0);
-
+    // The infeasible LP the MipSolver and Python tests take (#673), which
+    // presolve calls feasible since #668's doubleton pivot, with a point the
+    // check rejects. Their other model, a postsolved point that misses a row
+    // of activity 1e10 by about 1e-5, is the previous test's.
     const auto seed =
         runSolver("'" + testDataDir() + "/presolve_infeasible_seed_lp.lp' --dual --quiet");
     CHECK(seed.exit_code == 0);

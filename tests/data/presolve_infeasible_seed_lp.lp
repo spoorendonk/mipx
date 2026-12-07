@@ -1,5 +1,5 @@
 \ Seed 118972 of #603's random LP generator: exactly infeasible, and called
-\ so by presolve today. It guards the pending #668: with its
+\ so by presolve until #668. With #668's
 \ doubleton pivot, presolve substitutes the equality r1 into r2, which then
 \ cancels to -99 x0 >= -98999.9995, and the forcing and empty-row tests
 \ excuse the miss at the row's scale: presolve calls the LP feasible with a
