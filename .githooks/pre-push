@@ -1,5 +1,5 @@
 #!/bin/sh
-# wcp: pre-push base=46844c5e4d2e
+# wcp: pre-push base=cbd776c74026
 # Linear history on the trunk, then the review receipt.
 #
 # A real file in this repository, not a shim — see the note in `commit-msg` for
@@ -196,7 +196,8 @@ while heredoc_read=1; read -r local_ref local_sha remote_ref remote_sha extra; d
 	# The remedy has to name the branch it acts on: `git push origin
 	# feature:main` is refused while the author stands on `main`, and a bare
 	# `git rebase <sha>` there rewrites the wrong branch — worse for the
-	# `reset --hard`, which is the destructive half. Named only when the local
+	# `reset --keep`, which is the destructive half (`--keep`, not `--hard`, so a
+	# local change it would lose stops it, #1417). Named only when the local
 	# ref is a branch; for `HEAD:main`, and for the tag push nobody makes,
 	# there is no branch name to hand to `git rebase`.
 	case $local_ref in
@@ -219,7 +220,7 @@ while heredoc_read=1; read -r local_ref local_sha remote_ref remote_sha extra; d
 		[ -z "$fixups" ] || rebase=$squash
 		remedy=$(
 			printf 'Rebase them out and push the result:\n      %s\n' "$rebase"
-			printf '%s\n      git reset --hard %s   # then re-apply your commits' "$replay" "$base"
+			printf '%s\n      git reset --keep %s   # then re-apply your commits' "$replay" "$base"
 		)
 	else
 		found=$fixups
