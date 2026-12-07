@@ -1,5 +1,5 @@
 #!/bin/sh
-# wcp: pre-push base=43cb615b24e0
+# wcp: pre-push base=46844c5e4d2e
 # Linear history on the trunk, then the review receipt.
 #
 # A real file in this repository, not a shim — see the note in `commit-msg` for
@@ -22,7 +22,7 @@ TRUNKS='main master'
 #: Where review receipts live (#40): `refs/reviews/<sha>`, a ref named by the
 #: commit that was reviewed and pointing at it. Written by whoever reviewed,
 #: with the one line of git that CLAUDE.md documents; pushed with the branch,
-#: so the remote holds it; read here, by the wcp status line and by a CI step
+#: so the remote holds it; read here, by wcp's merge queue and by a CI step
 #: where a project adds the optional one in wcp's README. One spelling in
 #: every place is how the writer and the readers stay agreed about a ref none
 #: of them owns.
