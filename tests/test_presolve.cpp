@@ -2140,14 +2140,15 @@ TEST_CASE("Presolve: a doubleton's projection allows for its bound's rounding", 
     CHECK(std::abs(objective - 260.9975058544995) <= 1e-9 * 261.0);
 }
 
-TEST_CASE("Presolve: a column narrowed by doubleton fill-in is fixed at its far end (#669)",
+TEST_CASE("Presolve: a column narrowed by doubleton fill-in is fixed at its far end (#677)",
           "[presolve]") {
     // #668, #599's seed 155411, fill-in on: min -0.1 x0 - 7 x1 - 49 x2 + 100
     // x3, x0 - x3 >= 999.5, 1e4 x0 + x2 = 9999951, 3 x0 - 0.1 x1 - 7 x2 - 1e4
     // x3 = -1657.5016475. Through 1e4 with x2 filled into row 0, x3 is left
-    // a width of 1e-8, read as fixed at its far end, and x1 moves by 1e-3:
-    // 2315.8476 for 2315.8406. The pivot is HiGHS's; the fixing of a width
-    // within kTol at its far end is #669's.
+    // a width of 1e-8, and the default implied-equation pass turns row 0
+    // into an equation, which fixes x3 at its far end; x1 moves by 1e-3:
+    // 2315.8476 for 2315.8406. The pivot is HiGHS's; the implied-equation
+    // default is #677's.
     const auto lp = buildScaledLp({-0.1, -7.0, -49.0, 100.0}, {900.0, 4.9999, -49.0001, 0.5},
                                   {kInf, kInf, kInf, kInf}, {999.5, 9999951.0, -1657.5016475},
                                   {kInf, 9999951.0, -1657.5016475},
@@ -2164,9 +2165,50 @@ TEST_CASE("Presolve: a column narrowed by doubleton fill-in is fixed at its far 
     Presolver presolver;
     const auto [objective, holds] = presolvedObjective(lp, presolver, options);
     CHECK(holds);
-    // Today's wrong answer, pinned so that any other failure shows: #669
+    // Today's wrong answer, pinned so that any other failure shows: #677
     // turns this into |objective - 2315.840572898999| <= 1e-9 * 2316.
     CHECK(std::abs(objective - 2315.8476) <= 1e-3);
+}
+
+TEST_CASE("Presolve: doubleton fill-in through a 1e8 ratio loses an infeasibility (#686)",
+          "[presolve]") {
+    // #668, #599's seed 159520: x0 <= 0, x1 >= 0, -0.01 x1 - 1e6 x2 =
+    // -1000000001, and 1000 x1 - 3 x2 - 2 x0 <= -3000.00299 needs x0 >=
+    // 0.0015: infeasible exactly. With fill-in on, x2's 1e-11 fill-in entry
+    // refuses it as the pivot, x1 goes through ratio 1e8, and the 0.003 miss
+    // falls below the ulp of a row of scale 1e14. Presolve returns a feasible
+    // reduced LP whose postsolved point misses the row by 3.2e-3.
+    const auto lp = buildScaledLp({0.0, 0.0, 0.3}, {-kInf, 0.0, -kInf}, {0.0, kInf, kInf},
+                                  {0.0, -1000000001.0, 1.0, -kInf, -kInf, -300.0},
+                                  {kInf, -1000000001.0, kInf, -3000.00299, -49000.0, kInf},
+                                  {{0, 0, -1.0},
+                                   {0, 1, -0.001},
+                                   {1, 1, -0.01},
+                                   {1, 2, -1e6},
+                                   {2, 0, 0.01},
+                                   {2, 2, 0.001},
+                                   {3, 0, -2.0},
+                                   {3, 1, 1000.0},
+                                   {3, 2, -3.0},
+                                   {4, 0, 3.0},
+                                   {4, 1, -0.3},
+                                   {4, 2, -49.0},
+                                   {5, 0, -1e6},
+                                   {5, 1, 0.1},
+                                   {5, 2, -0.3}});
+    {
+        Presolver presolver;
+        presolver.presolve(lp);
+        CHECK(presolver.isInfeasible());
+    }
+    PresolveOptions options;
+    options.enable_doubleton_fill_in = true;
+    Presolver presolver;
+    const auto [objective, holds] = presolvedObjective(lp, presolver, options);
+    // Today's wrong answer, pinned so that any other failure shows: #686
+    // turns this into presolver.isInfeasible() with fill-in on.
+    CHECK_FALSE(holds);
+    CHECK(std::abs(objective - 300.0000003) <= 1e-6);
 }
 
 TEST_CASE("Presolve: dominated columns and a cost under the dual tolerance (#674)", "[presolve]") {
