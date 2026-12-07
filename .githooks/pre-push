@@ -1,5 +1,5 @@
 #!/bin/sh
-# wcp: pre-push base=cbd776c74026
+# wcp: pre-push base=3ef2d8c96baf
 # Linear history on the trunk, then the review receipt.
 #
 # A real file in this repository, not a shim — see the note in `commit-msg` for
@@ -746,6 +746,37 @@ EOF
 # `CTEST_PARALLEL_LEVEL`, `OMP_NUM_THREADS`), which the build admission and
 # `hooks.localCiCpus` change after the clone set it.
 #
+# **The host's gate profile** (#1723). A session's push and a merge queue's
+# landing run these blocks from different callers: the session's whole
+# environment and PATH, or the queue runner's few variables and the PATH its
+# unit started with. A host whose wcp host profile
+# (`$XDG_CONFIG_HOME/wcp/host.toml`, read as a file, so the hook still needs
+# no wcp) has a `[gate]` table gives every block the same environment
+# whoever runs it:
+#
+#     [gate]
+#     path = "/home/me/.local/bin:/usr/bin:/bin"
+#
+#     [gate.env]
+#     DUMPS = "/data/dumps"
+#
+# Each block then starts from an environment cleared of every variable but
+# `GATE_KEEP` (home, user, locale, temp directory, `XDG_*`, the build
+# admission's and the process marks wcp sets), `CI_*`, `WCP_BUILD_*`,
+# `hooks.localCiEnv`'s and `[gate.env]`'s, with PATH the table's `path` (the
+# checkout's `.venv/bin` still put first). `hooks.localCiEnv` and `[gate.env]`
+# then give their values whatever the caller set, so the `ci-env` block's
+# variables are those two's alone. The table is read line by line, as `wcp
+# host gate` writes it: `path = "..."` under `[gate]`, `NAME = "..."` under
+# `[gate.env]` (NAME as `hooks.localCiEnv` takes it, none of the kept ones, a
+# value with no `"`, `\` or tab, a leading `~/` as `$HOME`), blank and `#`
+# lines. Anything else there, no `path`, an empty value, or a name
+# `hooks.localCiEnv` sets to another value blocks the gate, naming the line,
+# so a variable a test would skip without is never missing on a host that
+# says it provides it. Without the table, nothing here changes. The hook's own
+# knobs (`PRE_PUSH_FULL_LINT`, `hooks.localCiCpus`) still come from the
+# caller: they change how fast or how far the lint reaches, not what passes.
+#
 # Without a `docs` block, skipped when the push changes only prose: `*.md` other than
 # CLAUDE.md (its blocks are this CI's commands), LICENSE, .gitignore. A project
 # whose tests read such a file (a parameter table a test checks against the
@@ -843,8 +874,10 @@ EOF
 #     host <uname -n>
 #     tidyFullOn <flags or all, as the lint reads it>
 #     localCiEnv <value>        (once per `hooks.localCiEnv` value, in git's order)
+#     gatePath <value>          (the gate profile's `path`, as written, #1723)
+#     gateEnv <NAME>=<value>    (once per `[gate.env]` line, as written, in its order)
 #
-# What runs is in the tree: the CLAUDE.md blocks, the committed hook. The
+# The last two only on a host with a `[gate]` table. What runs is in the tree: the CLAUDE.md blocks, the committed hook. The
 # hash holds what is not: the hook that ran, the machine (its compilers and
 # libraries), and the settings that change what the gate checks. Not in it:
 # `hooks.localCiCpus`, `hooks.localCiJobs` and the lint cache, which change
@@ -860,6 +893,16 @@ EOF
 
 #: The test-name prefix of a project's per-source clang-tidy tests.
 TIDY_TESTS='clang_tidy:'
+#: What a block keeps of its caller's environment on a host with a gate profile
+#: (#1723), beside `CI_*` and `WCP_BUILD_*`: who and where it runs, the build
+#: admission's parallelism, and the marks by which wcp finds what a gate
+#: started (#1348) and whose it is. Padded with spaces, for `case`.
+GATE_KEEP=' HOME USER LOGNAME SHELL LANG TMPDIR SSH_AUTH_SOCK XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME XDG_RUNTIME_DIR WCP_BUILD WCP_TEST_JOBS MAKEFLAGS CMAKE_BUILD_PARALLEL_LEVEL CTEST_PARALLEL_LEVEL OMP_NUM_THREADS CCACHE_BASEDIR WCP_GATE_JOB WCP_SESSION WCP_GROUP WCP_JOB WCP_UNOWNED WCP_MEMINFO PATH '
+#: This hook's own upper-case variables and the shell's (`hook_owns`), which a
+#: gate profile may not set and a block keeps, unexported, whatever its caller
+#: exported (#1723). A fixed list, so that a name is the hook's whoever runs it;
+#: `tests/test_githooks.py` holds it to every one the hook sets at its top level.
+HOOK_VARS=' TRUNKS RECEIPTS GATES SELF QUEUE_MARKS TIDY_TESTS GATE_KEEP HOOK_VARS LINT_BUDGET HEADER_LIKE BUILD_FILES CONFIGURE_LIKE LINT_CHUNK LINT_CHUNK_BYTES DURATION_AWK NORM_AWK GIT_PATH_AWK UNQUOTE_AWK LOCK_GRACE LOCK_MADE GATE_PROFILE_AWK CCACHE_STATSLOG IFS PS1 PS2 PS4 OPTIND OPTARG PWD OLDPWD PPID LINENO ENV CDPATH '
 #: Seconds one run's lint may take before it starts no more units, unless
 #: `hooks.lintBudget` says otherwise (#256): one push holds its build
 #: admission for about ten minutes of lint at most. A merge queue's gate has
@@ -3742,6 +3785,8 @@ local_ci() {
 			lint) ci_suite=lint ;;
 			*) unset -f ctest ;;
 			esac
+			# The same environment whoever pushes (#1723), before this hook's own.
+			gate_env_apply
 			PATH="$tools$PATH"
 			if [ -n "$venv" ]; then
 				Python_ROOT_DIR=$venv
@@ -3829,6 +3874,7 @@ local_ci() {
 # per branch (`CI_*`). Its other upper-case variables are set, so never
 # replaced. The letters are spelled out: a range collates by the locale, and
 # macOS's sh takes `[A-Z]` for lower case too under a UTF-8 one (#499).
+# A gate profile may not set those either (`hook_owns`, #1723).
 is_env_name() {
 	case $1 in '' | [0-9]* | *[!ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_]* | GIT_* | CI_*) return 1 ;; esac
 }
@@ -3871,7 +3917,17 @@ load_ci_env() {
 		value=${entry#*=}
 		case $value in "~/"*) [ -z "${HOME:-}" ] || value="$HOME/${value#"~/"}" ;; esac
 		eval "current=\${$name:-}"
-		if [ -n "$current" ]; then
+		# A name the gate profile gives already has its value (`load_gate_profile`).
+		case $gate_env_names in
+		*" $name "*)
+			[ "$current" = "$value" ] ||
+				gate_error="hooks.localCiEnv sets $name to another value than its [gate.env] line; keep one"
+			continue
+			;;
+		esac
+		# With a gate profile, the caller's value counts for nothing but the
+		# parallelism, which the admission sets (#1723).
+		if [ -n "$current" ] && { [ -z "$gate_on" ] || is_jobs_name "$name" || hook_owns "$name"; }; then
 			[ "$current" = "$value" ] || is_jobs_name "$name" || ci_env_over="$ci_env_over$name "
 			continue
 		fi
@@ -3911,8 +3967,16 @@ check_ci_env() {
 			continue
 		fi
 		eval "current=\${$name:-}"
+		# With a gate profile, a block sees only what it and hooks.localCiEnv give,
+		# and what it keeps of the caller's (`gate_env_apply`, #1723).
+		if [ -n "$gate_on" ]; then
+			case $ci_env_names$gate_env_names in
+			*" $name "*) ;;
+			*) is_jobs_name "$name" || gate_keeps "$name" || current='' ;;
+			esac
+		fi
 		if [ -n "$current" ]; then
-			case $ci_env_names$ci_env_past in
+			case $ci_env_names$gate_env_names$ci_env_past in
 			*" $name "*) ;;
 			*) is_jobs_name "$name" || ci_env_past="$ci_env_past$name " ;;
 			esac
@@ -3925,7 +3989,12 @@ check_ci_env() {
 		else
 			continue
 		fi
-		err "Push blocked: the local CI needs $name for $(printf '%.12s' "$1"): $why (CLAUDE.md's ci-env block). Set it for this clone with \`git config --add hooks.localCiEnv '$name=<value>'\`, or export it for this push."
+		if [ -n "$gate_on" ] && ! gate_keeps "$name" && ! hook_owns "$name"; then
+			how="in this host's gate profile with \`wcp host gate --env '$name=<value>'\`, or for this clone with \`git config --add hooks.localCiEnv '$name=<value>'\`"
+		else
+			how="for this clone with \`git config --add hooks.localCiEnv '$name=<value>'\`, or export it for this push"
+		fi
+		err "Push blocked: the local CI needs $name for $(printf '%.12s' "$1"): $why (CLAUDE.md's ci-env block). Set it $how."
 		env_ok=1
 	done <<LINES
 $lines
@@ -3942,17 +4011,166 @@ gate_config() {
 	case $full_on in '') full_on=flags ;; flags | all) ;; *) full_on=all ;; esac
 	printf 'hook %s\nhost %s\ntidyFullOn %s\n' "$self" "$(uname -n)" "$full_on"
 	git config --get-all hooks.localCiEnv 2>/dev/null | sed 's/^/localCiEnv /'
+	# The gate profile's lines, as written (#1723); a profile that does not read
+	# gates nothing, so leaves no receipt to configure.
+	[ -z "$gate_error" ] || return 1
+	[ -z "$gate_on" ] || printf '%s\n' "$gate_lines" | awk '
+		$1 == "path" { print "gatePath " substr($0, 6) }
+		$1 == "env" { n = $2; v = substr($0, length(n) + 6); print "gateEnv " n "=" v }'
+}
+
+# This host's wcp host profile (#367), where wcp writes it; fails when there is
+# no place to look.
+host_profile() {
+	case ${XDG_CONFIG_HOME:-} in
+	/*) printf '%s\n' "$XDG_CONFIG_HOME/wcp/host.toml" ;;
+	*) [ -n "${HOME:-}" ] || return 1; printf '%s\n' "$HOME/.config/wcp/host.toml" ;;
+	esac
 }
 
 # This host's toolchain fingerprint, from its wcp host profile (#367, #380);
 # nothing when it has none or it cannot be read.
 gate_toolchain() {
-	case ${XDG_CONFIG_HOME:-} in
-	/*) profile="$XDG_CONFIG_HOME/wcp/host.toml" ;;
-	*) [ -n "${HOME:-}" ] || return 0; profile="$HOME/.config/wcp/host.toml" ;;
-	esac
+	profile=$(host_profile) || return 0
 	[ -r "$profile" ] || return 0
 	sed -n 's/^fingerprint = "\([0-9a-f][0-9a-f]*\)"$/\1/p' "$profile" 2>/dev/null | head -n 1
+}
+
+# The gate profile's lines (#1723), from the host profile on stdin: `on` when it
+# has a `[gate]` or `[gate.env]` table, `path <value>`, `env <NAME> <value>` in
+# the file's order, and `error <why>` for each line the grammar the header's
+# "The host's gate profile" gives does not take. `wcp.app.gate.profile_lines`
+# reads it the same way.
+GATE_PROFILE_AWK='
+function bad(why) { print "error line " NR ": " why }
+{ l = $0; sub(/^[ \t]+/, "", l); sub(/[ \t\r]+$/, "", l) }
+l ~ /^\[/ {
+	sec = ""
+	if (l == "[gate]") sec = "gate"
+	else if (l == "[gate.env]") sec = "env"
+	else if (l ~ /^\[+[ \t]*"?gate"?[ \t]*[].]/) { sec = "bad"; bad("a table the gate profile does not take: " l) }
+	if (sec != "") on = 1
+	next
+}
+sec == "" || sec == "bad" || l == "" || l ~ /^#/ { next }
+{
+	if (!match(l, /^[A-Za-z_][A-Za-z0-9_]*/)) { bad("not NAME = \"VALUE\": " l); next }
+	key = substr(l, 1, RLENGTH); rest = substr(l, RLENGTH + 1)
+	if (rest !~ /^[ \t]*=[ \t]*"[^"\\\t]*"$/) { bad("not " key " = \"VALUE\" with no quote, backslash or tab in VALUE"); next }
+	v = rest; sub(/^[ \t]*=[ \t]*"/, "", v); sub(/"$/, "", v)
+	if (v == "") { bad(key " is empty"); next }
+	if (sec == "gate") {
+		if (key != "path") bad("[gate] takes only path, not " key)
+		else if (paths++) bad("path twice")
+		else print "path " v
+	} else if (seen[key]++) bad(key " twice")
+	else print "env " key " " v
+}
+END {
+	if (!on) exit
+	print "on"
+	if (!paths) print "error [gate] has no path"
+}'
+
+# Reads the host's gate profile (#1723): `gate_on` set when it has one,
+# `gate_path` its PATH, `gate_lines` its `path` and `env` lines (as
+# `GATE_PROFILE_AWK` prints them, for `gate_config`), `gate_env_names` the
+# names it gives (padded with spaces), each exported with its value whatever
+# the caller set, and `gate_error` why it does not read, for `gate_profile_ok`
+# to refuse the gate with.
+gate_on=''
+gate_path=''
+gate_lines=''
+gate_env_names=' '
+gate_error=''
+load_gate_profile() {
+	gate_file=$(host_profile) || return 0
+	[ -r "$gate_file" ] || return 0
+	parsed=$(awk "$GATE_PROFILE_AWK" <"$gate_file" 2>&1) || {
+		gate_on=1
+		gate_error="awk could not read it"
+		return 0
+	}
+	printf '%s\n' "$parsed" | grep -qx on || return 0
+	gate_on=1
+	gate_error=$(printf '%s\n' "$parsed" | sed -n 's/^error //p' | head -n 1)
+	[ -z "$gate_error" ] || return 0
+	gate_lines=$(printf '%s\n' "$parsed" | grep -E '^(path|env) ')
+	gate_path=$(printf '%s\n' "$gate_lines" | sed -n 's/^path //p')
+	heredoc_read=''
+	while heredoc_read=1; IFS= read -r line; do
+		case $line in "env "*) ;; *) continue ;; esac
+		name=${line#env }
+		value=${name#* }
+		name=${name%% *}
+		bad_name=''
+		is_env_name "$name" && ! gate_keeps "$name" && ! hook_owns "$name" || bad_name=1
+		case $name in PRE_PUSH_* | WCP_*) bad_name=1 ;; esac
+		if [ -n "$bad_name" ]; then
+			gate_error="[gate.env] cannot set $name: an upper-case NAME, neither GIT_*, CI_*, PRE_PUSH_*, WCP_*, one a block keeps of its caller's nor one of this hook's own"
+			return 0
+		fi
+		gate_env_names="$gate_env_names$name "
+		case $value in "~/"*) [ -z "${HOME:-}" ] || value="$HOME/${value#"~/"}" ;; esac
+		eval "$name=\$value"
+		export "$name"
+	done <<LINES
+$gate_lines
+LINES
+	[ -n "$heredoc_read" ] || { heredoc_lost; exit 1; }
+}
+
+# Whether variable `$1` is this hook's own: one with a lower-case letter, or
+# one of `HOOK_VARS` (`SELF`, `GATES`, `IFS`, ...). Neither a gate profile nor,
+# on a host with one, hooks.localCiEnv replaces it, and a block's environment
+# keeps it unexported (#1723). The letters are spelled out, as `is_env_name`'s.
+hook_owns() {
+	case $1 in *[abcdefghijklmnopqrstuvwxyz]*) return 0 ;; esac
+	case $HOOK_VARS in *" $1 "*) return 0 ;; esac
+	return 1
+}
+
+# Whether a block keeps variable `$1` of its caller's on a host with a gate
+# profile (`GATE_KEEP`).
+gate_keeps() {
+	case $1 in CI_* | WCP_BUILD_*) return 0 ;; esac
+	case $GATE_KEEP in *" $1 "*) return 0 ;; esac
+	return 1
+}
+
+# Refuses the gate, saying why and how to fix it, when the host's gate profile
+# does not read (`load_gate_profile`).
+gate_profile_ok() {
+	[ -n "$gate_error" ] || return 0
+	err "Push blocked: this host's gate profile ($gate_file) does not read: $gate_error. \`wcp host gate\` writes its [gate] table; see the pre-push hook's \"The host's gate profile\"."
+	return 1
+}
+
+# In a block's subshell, on a host with a gate profile (#1723): every variable
+# of the caller's unset but those `gate_keeps` keeps, those hooks.localCiEnv
+# and the profile give, and PATH the profile's.
+gate_env_apply() {
+	[ -n "$gate_on" ] || return 0
+	for name in $(env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p'); do
+		gate_keeps "$name" && continue
+		case $ci_env_names$gate_env_names in *" $name "*) continue ;; esac
+		# This hook's own variables (`hook_owns`), which a caller may have
+		# exported (`src`, `block`, `SELF`, ...), and its knobs stay for it and
+		# its `ctest` wrapper, unexported, so a block's commands never see them.
+		# Held in the function's own positional parameters, which no caller's
+		# variable can name.
+		case $name in PRE_PUSH_*) set -- "$name" ;; *) set -- ;; esac
+		[ $# = 1 ] || ! hook_owns "$name" || set -- "$name"
+		if [ $# = 1 ]; then
+			eval "set -- \"\$1\" \"\${$1}\""
+			unset "$1" 2>/dev/null || :
+			eval "$1=\$2"
+		else
+			unset "$name" 2>/dev/null || :
+		fi
+	done
+	PATH=$gate_path
+	export PATH
 }
 
 # Records that the local CI passed on commit `$1`, its lint compared with `$2`
@@ -4232,6 +4450,8 @@ EOF
 
 # A git boolean: off, false, no and 0 all turn it off.
 mode=$(git config --bool hooks.localCi 2>/dev/null) || mode=''
+# The profile's values first: hooks.localCiEnv may not set one otherwise.
+load_gate_profile
 load_ci_env
 linted=''
 shas=$(printf '%s\n' "$pushed" | awk 'NF { print $1 }' | awk '!seen[$0]++')
@@ -4324,6 +4544,7 @@ if [ "$mode" != false ] && [ -z "$prechecked" ] && [ "$CI_LINT_ONLY" != 1 ]; the
 		# A variable the commit's build needs is asked for first, as clearly
 		# as without a precheck, not after one that may need it too.
 		case $ci_kind in full | docs) check_ci_env "$sha" || exit 1 ;; esac
+		gate_profile_ok || exit 1
 		# Called on its own, never as a condition: in one, `set -e` would be
 		# off for everything the block runs.
 		local_ci "$sha" precheck
@@ -4371,6 +4592,7 @@ for sha in $shas; do
 	fi
 	# Before the admission: a push whose first commit is blocked here waits for no room.
 	check_ci_env "$sha" || exit 1
+	gate_profile_ok || exit 1
 	# "One admission" above; asked once, for the whole push, and not by the
 	# run it started. Within another admission, asked only to keep to
 	# `hooks.localCiCpus` there (#493).
