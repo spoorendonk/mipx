@@ -1,5 +1,5 @@
 #!/bin/sh
-# wcp: pre-commit base=1b4f57104d99
+# wcp: pre-commit base=0a164e5c525e
 # Format, lint and type-check the Python half, and check the C++ half's format,
 # before the commit is made.
 #
@@ -968,23 +968,34 @@ if common=$(git rev-parse --git-common-dir 2>/dev/null) &&
 fi
 [ ! -d .venv/bin ] || PATH="$PWD/.venv/bin:$PATH"
 
-# **The pinned version, when the project declares one**: the leading
-# `N[.N...]` of the first line of `.clang-format-version`, compared in as many
-# components as it names (#616): `22` takes any 22.x, `22.1.8` only 22.1.8,
-# not 22.1.7 or 22.1.80. It is the version `clang-format --version` prints,
-# not a wheel's: `22.1.8.1` would match no clang-format at all. A clang-format
-# of another version formats differently and would report violations in files
-# the commit never touched, so it is not run: the format check is skipped,
-# loudly, as for a missing tool, and a precheck fails. pre-push's lint holds
-# clang-tidy to the same pin. Without the file, whichever clang-format is found
-# is used.
+# **The pinned version, when the project declares one**: the version after
+# `clang-format` on the first line of `.checking-tools` that names it (#1734),
+# else, where that names none, the first line of `.clang-format-version`, the
+# pin before it (#616). Its leading `N[.N...]` is compared in as many
+# components as it names: `22` takes any 22.x, `22.1.8` only 22.1.8, not
+# 22.1.7 or 22.1.80. It is the version `clang-format --version` prints, not a
+# wheel's: `22.1.8.1` would match no clang-format at all. A clang-format of
+# another version formats differently and would report violations in files the
+# commit never touched, so it is not run: the format check is skipped, loudly,
+# as for a missing tool, and a precheck fails. pre-push's lint holds
+# clang-tidy to its own pin, read the same way. Without either file,
+# whichever clang-format is found is used.
 pin=''
-if [ -f .clang-format-version ]; then
+pin_file=''
+line=''
+if [ -f .checking-tools ]; then
+	line=$(sed -n 's/^[[:space:]]*clang-format[[:space:]][[:space:]]*\([^[:space:]#][^[:space:]#]*\).*/\1/p' .checking-tools | sed -n 1p)
+	[ -z "$line" ] || pin_file=.checking-tools pin_what='the clang-format pin of .checking-tools'
+fi
+if [ -z "$pin_file" ] && [ -f .clang-format-version ]; then
 	line=$(sed -n '1{s/^[[:space:]]*//;s/[[:space:]]*$//;p;}' .clang-format-version)
+	pin_file=.clang-format-version pin_what=.clang-format-version
+fi
+if [ -n "$pin_file" ]; then
 	case ${line%%.*} in
 	'' | *[!0-9]*)
-		printf 'pre-commit: .clang-format-version does not begin with a version ("%s"); the clang-format version was not checked.\n' \
-			"$line" >&2
+		printf 'pre-commit: %s does not begin with a version ("%s"); the clang-format version was not checked.\n' \
+			"$pin_what" "$line" >&2
 		;;
 	*) pin=$(printf '%s\n' "$line" | sed 's/^\([0-9][0-9]*\(\.[0-9][0-9]*\)*\).*/\1/') ;;
 	esac
@@ -1043,7 +1054,7 @@ clang_format_usable() {
 		if ! command -v clang-format >/dev/null 2>&1; then
 			cf_problem="clang-format is not on PATH"
 		elif [ -n "$pin" ] && found=$(format_version) && ! pinned "$found" "$pin"; then
-			cf_problem="$(command -v clang-format) is clang-format ${found:-of an unknown version}, not $pin as .clang-format-version pins"
+			cf_problem="$(command -v clang-format) is clang-format ${found:-of an unknown version}, not $pin as $pin_file pins"
 			cf_advice=" Put clang-format $pin first on PATH, or in .venv/bin: uv tool install clang-format==$(pin_spec "$pin"), say."
 		fi
 	fi

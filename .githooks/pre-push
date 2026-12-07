@@ -1,5 +1,5 @@
 #!/bin/sh
-# wcp: pre-push base=3ef2d8c96baf
+# wcp: pre-push base=50da19aea414
 # Linear history on the trunk, then the review receipt.
 #
 # A real file in this repository, not a shim — see the note in `commit-msg` for
@@ -1434,8 +1434,9 @@ lint_selection() {
 #   test's `TIMEOUT`, else the block's `ctest --timeout`, holds as under
 #   ctest. A run that says it could not read the configuration fails, though
 #   clang-tidy exits 0 after it.
-# - **The pin** (#616). `.clang-format-version` pins clang-tidy as it pins
-#   clang-format in pre-commit, in as many components as it names (the
+# - **The pin** (#616, #1734). The `clang-tidy` line of `.checking-tools`,
+#   else `.clang-format-version`, pins clang-tidy as pre-commit reads the
+#   clang-format pin, in as many components as it names (the
 #   version `--version` prints, not a wheel's `22.1.8.1`): a test
 #   whose clang-tidy (its command's own) is another version is skipped,
 #   loudly, neither tidied nor left to ctest, as its findings would not be
@@ -2053,31 +2054,50 @@ def tidy_version(exe: str) -> str:
 VERSION = r"[0-9]+(?:\.[0-9]+)*"
 
 
-def tidy_pin() -> str:
-    """The version `.clang-format-version` pins clang-tidy to (#616), else nothing.
+def tidy_pin() -> tuple[str, str]:
+    """The version clang-tidy is pinned to, and the file that pins it; else nothing.
 
-    Read as pre-commit reads it for clang-format: the leading `N[.N...]` of
-    its first line, whose major must be all digits.
+    Read as pre-commit reads the clang-format pin: the token after `clang-tidy`
+    on the first `.checking-tools` line that names it (#1734), else, where that
+    names none, the first line of `.clang-format-version` (#616); of either,
+    the leading `N[.N...]`, whose major must be all digits.
     """
+    line, source, what = "", "", ""
     try:
-        with open(os.path.join(E["CI_SRC"], ".clang-format-version"), encoding="utf-8", errors="replace") as f:
-            line = f.readline().strip()
+        with open(os.path.join(E["CI_SRC"], ".checking-tools"), encoding="utf-8", errors="replace") as f:
+            for raw in f:
+                # A version of at least one character: a bare name hides no later line.
+                found = re.match(r"[ \t\r\n\v\f]*clang-tidy[ \t\r\n\v\f]+([^ \t\r\n\v\f#]+)", raw)
+                if found:
+                    line = found.group(1)
+                    break
     except OSError:
-        return ""
+        pass
+    if line:
+        source, what = ".checking-tools", "the clang-tidy pin of .checking-tools"
+    else:
+        try:
+            with open(os.path.join(E["CI_SRC"], ".clang-format-version"), encoding="utf-8", errors="replace") as f:
+                line = f.readline().strip()
+        except OSError:
+            return "", ""
+        source = what = ".clang-format-version"
     if not re.fullmatch("[0-9]+", line.split(".")[0]):
-        say(f'lint: .clang-format-version does not begin with a version ("{line}"); the clang-tidy version was not checked')
-        return ""
+        say(f'lint: {what} does not begin with a version ("{line}"); the clang-tidy version was not checked')
+        return "", ""
     found = re.match(VERSION, line)
-    return found.group(0) if found else ""
+    return (found.group(0), source) if found else ("", "")
 
 
-def off_pin(units: list[Unit], pin: str) -> set[str]:
-    """The names of `units` whose clang-tidy is not `pin`, in every component it names.
+def off_pin(units: list[Unit], pinned: tuple[str, str]) -> set[str]:
+    """The names of `units` whose clang-tidy is not the pin, in every component it names.
 
+    `pinned` is `tidy_pin`'s: the version, and the file that pins it.
     Skipped, as pre-commit skips a clang-format of another version: its
     findings differ from the pinned one's either way. Each such clang-tidy is
     named once. A test whose command is not clang-tidy is not judged.
     """
+    pin, source = pinned
     off: dict[str, tuple[str, list[str]]] = {}
     for u in units:
         if not pin or not u.cmd or not TIDY_EXE.search(u.cmd[0]):
@@ -2091,7 +2111,7 @@ def off_pin(units: list[Unit], pin: str) -> set[str]:
     for exe, (version, names) in off.items():
         say(
             f"lint: {shutil.which(exe) or exe} is clang-tidy {version or 'of an unknown version'}, not {pin}"
-            f" as .clang-format-version pins; its {len(names)} {PREFIX} test(s) were skipped. Put clang-tidy"
+            f" as {source} pins; its {len(names)} {PREFIX} test(s) were skipped. Put clang-tidy"
             f" {pin} where the build finds it, first on PATH or in the checkout's .venv/bin"
             f" (uv tool install clang-tidy=={spec}, say), and configure the build again:"
             " its tests name the clang-tidy it found then."
