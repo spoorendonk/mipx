@@ -4180,7 +4180,8 @@ TEST_CASE("Regression #659: a badly scaled feasible LP solves through the defaul
     // and the LP read it as Infeasible. It was then dropped, leaving a point
     // 0.0104 off r2 (#659); past 1e-6, presolve now gives up instead (#679).
     // With forcing rows off, the doubletons pivot by #668's rule (through the
-    // larger coefficient), and presolve reduces the LP without giving up;
+    // larger coefficient), and presolve reduces the LP without giving up.
+    // Since #669's exact activities and side rounding no option set gives up;
     // the checks below hold its point to the model and the optimum.
     LpProblem lp;
     lp.name = "issue659";
@@ -4205,12 +4206,13 @@ TEST_CASE("Regression #659: a badly scaled feasible LP solves through the defaul
     no_forcing.enable_forcing_rows = false;
     PresolveOptions no_dual_fixing;
     no_dual_fixing.enable_dual_fixing = false;
-    // Whether each gives up: r2's excess is in the band under the other three.
+    // Whether each gives up: none does since #669 (the other three did on
+    // #679, with r2's excess in the band).
     const std::vector<std::tuple<const char*, PresolveOptions, bool>> option_sets = {
-        {"defaults", PresolveOptions{}, true},
+        {"defaults", PresolveOptions{}, false},
         {"no forcing rows", no_forcing, false},
-        {"no dual fixing", no_dual_fixing, true},
-        {"legacy", PresolveOptions::legacy(), true}};
+        {"no dual fixing", no_dual_fixing, false},
+        {"legacy", PresolveOptions::legacy(), false}};
     for (const auto& [name, opts, gives_up] : option_sets) {
         CAPTURE(name);
         Presolver presolver;
