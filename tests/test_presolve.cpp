@@ -2414,9 +2414,11 @@ TEST_CASE("Presolve: the aggregator refuses substitutions whose side rounding ex
     // as the pivot in r0. Substituting it moves r2's side to 1e10 and r3's
     // to 1e11, where they round by 4.4e-6 and 4.4e-5: the postsolved point
     // missed the LP by 3.0e-6 (pointViolation, worst at r2) and the
-    // objective by 3.7e-4 relative. A
-    // substitution may now add at most 1e-7 of side rounding to a row, so
-    // neither x2 nor x1 (whose shift puts r1's side at 1e15) goes. The test
+    // objective by 3.7e-4 relative. A row's rounding, side and coefficients,
+    // may now total at most 1e-7, so neither x2 nor x1 (whose shift puts
+    // r1's side at 1e15) goes; x2's fold also trips the coefficient term
+    // (r2's new x0 entry 1 + 1e6, eps 2e6 1e4 = 4.4e-6), so the side term
+    // is pinned by the #692 tests further down instead. The test
     // checks the aggregator makes no substitution at all here; with the
     // guard off it makes one and the objective is off again. A future sound
     // substitution of x0, x3 or x4 would also trip that count: then pin the
@@ -3614,14 +3616,15 @@ TEST_CASE("Presolve: the aggregator holds both sides of a ranged row (#692)", "[
 TEST_CASE("Presolve: the aggregator carries an equation's rounding through a later fold (#692)",
           "[presolve]") {
     // e1: x1 + y1 + z1 = t, e2: x1 + x2 + y2 + z2 = t + 3, R: 5 x2 + w <=
-    // 30, min x1 + x2 - w: x1 = t - 3, x2 = 3, w = 15. The aggregator folds
-    // x1 out of e1 into e2 first (its lines are shorter), which rounds e2's
-    // side by eps (t + 3), then x2 out of e2 into R: a shift of only 15,
-    // but R takes on e2's rounding five times over (#680). With t = 1e8 that
-    // is 1.1e-7, refused; with t = 1e6, 1.1e-9, taken. A check of the second
-    // fold's own rounding alone, as #691's was, sees about 6.7e-15 and takes
-    // it: the carried term is what it misses. The second fold's other terms
-    // sum to about 1.4e-13.
+    // 30, min x1 + x2 - w: t - 20, at x1 = t, x2 = 0, y2 + z2 = 3, w = 20
+    // for one. The aggregator folds x1 out of e1 into e2 first (its lines
+    // are shorter), which rounds e2's side by eps (t + 3), then x2 out of
+    // e2 into R: a shift of only 15, but R takes on e2's rounding five times
+    // over (#680). With t = 1e8 that is 1.1e-7, refused; with t = 1e6,
+    // 1.1e-9, taken. #691's check counted only what the fold grows the
+    // carried rounding by, four times e2's 2.2e-8 = 8.9e-8 (its side term
+    // is 6.7e-15), and took it. The second fold's other terms sum to about
+    // 1.4e-13.
     const auto model = [](Real t) {
         return rowsModel({1.0, 0.0, 0.0, 1.0, 0.0, 0.0, -1.0},
                          {-kInf, 0.0, 0.0, -kInf, 0.0, 0.0, 0.0},

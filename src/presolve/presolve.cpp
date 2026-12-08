@@ -2041,11 +2041,13 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
             // (#692). One allowance holds both sides of a ranged row: the side
             // term takes the larger new side, and the spent rounding is the
             // row's, not a side's. A row with no finite side holds anyway.
-            // |x_k| is bounded by x_k's
-            // finite bounds only: a free x_k counts 0 and a half-bounded one
-            // its finite bound, so for those the estimate is a floor, not a
-            // bound (x >= 0 with no upper bound counts nothing). Refusing them
-            // would refuse nearly every fold; activity bounds would do better.
+            // |x_k| is bounded by x_k's finite bounds only: a free x_k counts
+            // 0 and a half-bounded one its finite bound, so for those the
+            // estimate is a floor, not a bound (x >= 0 with no upper bound
+            // counts nothing). Refusing them would refuse nearly every fold;
+            // activity bounds would do better. The coefficient rounding is
+            // this budget's only: sideRounding, the snaps' tolerance, reads
+            // row_rounding_ alone.
             Real new_side = -1.0;
             for (const Real s : {lp.row_lower[r], lp.row_upper[r]}) {
                 if (std::abs(s) < kHugeBound) {
@@ -2099,7 +2101,11 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
             lp.obj[j] = 0.0;
         }
         for (std::size_t m = 0; m < other_rows.size(); ++m) {
-            shiftRowSides(lp, other_rows[m], shifts[m]);
+            // A zero shift moves no side and rounds nothing: the check
+            // charged it nothing, so nothing is recorded either.
+            if (shifts[m] != 0.0) {
+                shiftRowSides(lp, other_rows[m], shifts[m]);
+            }
             row_rounding_[other_rows[m]] += inherited[m];
             row_coef_rounding_[other_rows[m]] += coef_inherited[m];
         }
