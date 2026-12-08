@@ -3447,9 +3447,10 @@ Index Presolver::dualFixing(LpProblem& lp, std::vector<bool>& col_removed,
 // reduced cost d_j = c_j - sum_i a_ij y_i of x_j lies in
 // [c_j - sumUpper_j, c_j - sumLower_j] in every optimal dual. A lower bound
 // above the dual feasibility tolerance puts x_j at its lower bound in every
-// optimum (strongly dominated); one at or above -tolerance leaves an optimum
-// there (weakly dominated). The same upward. Either way x_j is fixed at
-// that bound when it is finite. HiGHS calls it as it presolves each column,
+// optimum (strongly dominated); one at or above minus a smaller tolerance,
+// scaled by x_j's width (#674, in the loop), leaves an optimum there (weakly
+// dominated). The same upward. Either way x_j is fixed at that bound when it
+// is finite. HiGHS calls it as it presolves each column,
 // before dual fixing, and here it is one pass before dual fixing.
 //
 // The bounds are derived once per pass (DualBounds recomputes; HiGHS keeps
@@ -3610,6 +3611,24 @@ Index Presolver::removeDominatedColumns(LpProblem& lp, std::vector<bool>& col_re
         // HiGHS's order: strong downward, strong upward, weak downward, weak
         // upward; the first that applies with a finite bound fixes x_j. A
         // weak one at an infinite bound may make x_j a forcing column.
+        //
+        // A weak fix at a bound is exact when d_j's bound has the sign that
+        // bound needs (dual_lower >= 0 at the lower). A wrong-side slack s up
+        // to tol, as HiGHS allows, can cost up to s * (upper - lower) of
+        // objective: one under the dual tolerance is not one that cannot
+        // matter. Seed 17246 (#674) loses 1e-6 that way: a cost of 1e-9 left
+        // by doubleton aggregation, on a column 1000 wide. So a weak fix at a
+        // finite bound allows tol / max(width, 1), at most tol of objective
+        // per fix (the order of error the solve's own dual tolerance
+        // allows), and only machine epsilon, for roundoff, when the far
+        // bound is infinite. A refused fix costs a reduction, never
+        // correctness. Deliberately stricter than HiGHS 1.16.0, whose weak
+        // test reads tol alone. The test for a forcing column, at an
+        // infinite near bound, keeps HiGHS's tol; it has its own.
+        const Real weak_tol = lower_finite && upper_finite ? tol / std::max(upper - lower, 1.0)
+                                                           : std::numeric_limits<Real>::epsilon();
+        const Real down_tol = lower_finite ? weak_tol : tol;
+        const Real up_tol = upper_finite ? weak_tol : tol;
         Real value = 0.0;
         bool fix = false;
         bool weak = false;
@@ -3621,7 +3640,7 @@ Index Presolver::removeDominatedColumns(LpProblem& lp, std::vector<bool>& col_re
             fix = upper_finite;
             value = upper;
         } else {
-            if (dual_lower >= -tol) {
+            if (dual_lower >= -down_tol) {
                 if (lower_finite) {
                     fix = weak = true;
                     value = lower;
@@ -3629,7 +3648,7 @@ Index Presolver::removeDominatedColumns(LpProblem& lp, std::vector<bool>& col_re
                     forcing = 1.0;
                 }
             }
-            if (!fix && forcing == 0.0 && dual_upper <= tol) {
+            if (!fix && forcing == 0.0 && dual_upper <= up_tol) {
                 if (upper_finite) {
                     fix = weak = true;
                     value = upper;

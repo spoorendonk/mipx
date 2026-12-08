@@ -2215,8 +2215,10 @@ TEST_CASE("Presolve: dominated columns and a cost under the dual tolerance (#674
     // #668, #599's seed 17246, dominated columns on: min -x0, 100 x0 - 0.001
     // x1 <= 109, -x0 + 1e6 x1 >= 999999999.1, 1e6 x0 + 0.001 x1 =
     // 1000002.000011, x0 >= 1, x1 free. Optimum -1.0000010000109998. Through
-    // HiGHS's pivot x0 is substituted out and x1 is left a cost of 1e-9,
-    // which the dominated-column test reads as zero.
+    // HiGHS's pivot x0 is substituted out and x1, in [1000.0000001,
+    // 2000.011], is left a cost of 1e-9. HiGHS's weak test reads that as
+    // zero and fixes x1 at its upper bound, 1e-6 off; the tolerance over
+    // x1's width does not.
     const auto lp = buildScaledLp(
         {-1.0, 0.0}, {1.0, -kInf}, {kInf, kInf}, {-kInf, 999999999.1, 1000002.000011},
         {109.0, kInf, 1000002.000011},
@@ -2226,9 +2228,7 @@ TEST_CASE("Presolve: dominated columns and a cost under the dual tolerance (#674
     Presolver presolver;
     const auto [objective, holds] = presolvedObjective(lp, presolver, options);
     CHECK(holds);
-    // Today's wrong answer, pinned so that any other failure shows: #674
-    // turns this into |objective + 1.0000010000109998| <= 1e-9.
-    CHECK(std::abs(objective + 1.0) <= 1e-9);
+    CHECK(std::abs(objective + 1.0000010000109998) <= 1e-9);
 }
 
 TEST_CASE("Presolve: doubleton equality skips fill-creating substitutions", "[presolve]") {
@@ -4601,20 +4601,43 @@ TEST_CASE("Presolve: dominated columns from implied row-dual bounds", "[presolve
         CHECK(presolver.stats().weakly_dominated_col_changes == 1);
         CHECK_FALSE(keepsColumn(presolver, 1));
     }
-    SECTION("a bound tighter than its side, from a weak fix, holds the next back") {
-        // min -5e-8 k - 4e-5 j: 1e-3 k + j <= 10, k >= 0, j in [0, 10]. k's
-        // dual constraint 1e-3 y0 <= -5e-8 sources y0 <= -5e-5, tighter than
-        // the side's y0 <= 0, and d_k = -5e-8 - 1e-3 y0 >= -5e-8 is within
-        // tol, so k is weakly fixed at 0. On that bound d_j = -4e-5 - y0
-        // would be at least 1e-5 and fix j at 0 too, though with k at 0 the
-        // optimum puts j at 10; so j waits for the next pass. (The weak fix
-        // itself gives up 1e-4 of objective: k's cost is within tol of 0,
-        // but k ranges up to 1e4.)
+    SECTION("a weak fix within tol but not within tol over the width is not made (#674)") {
+        // min -5e-8 k - 4e-5 j: 1e-3 k + j <= 10, k >= 0, j in [0, 10], no
+        // bound tightening (which would write k <= 1e4 in). d_k = -5e-8 -
+        // 1e-3 y0 >= -5e-8 is within tol, and HiGHS fixes k weakly at 0,
+        // giving up 1e-4 of objective: the optimum puts k at 1e4. k's upper
+        // bound is infinite, so only machine epsilon is allowed and k stays.
+        // j, on the bound y0 <= -5e-5 that k's dual constraint sources, has
+        // d_j >= 1e-5 and is fixed at 0, as in the optimum.
         const LpProblem lp = rowsModel({-5e-8, -4e-5}, {0.0, 0.0}, {kInf, 10.0},
                                        {{-kInf, 10.0, {{0, 1e-3}, {1, 1.0}}}});
         Presolver presolver;
         presolver.setMaxRounds(1);
-        presolver.setOptions(dominatedOptions(true));
+        PresolveOptions options = dominatedOptions(true);
+        options.enable_activity_bound_tightening = false;
+        const auto full = presolveSolvePostsolve(lp, presolver, options);
+        CHECK_THAT(objectiveAt(lp, full), WithinAbs(-5e-4, 1e-12));
+        CHECK(presolver.stats().dominated_col_changes == 1);
+        CHECK(presolver.stats().weakly_dominated_col_changes == 0);
+        CHECK(keepsColumn(presolver, 0));
+        CHECK_FALSE(keepsColumn(presolver, 1));
+    }
+    SECTION("a bound tighter than its side, from a weak fix, holds the next back") {
+        // min -4.9e-8 k - 4e-5 j: 1e-3 k + j <= 1e-3, k in [0, 2], j in
+        // [0, 10], no bound tightening. The row implies k <= 1, strictly, so
+        // k's dual constraint 1e-3 y0 <= -4.9e-8 sources y0 <= -4.9e-5,
+        // tighter than the side's y0 <= 0, and d_k = -4.9e-8 - 1e-3 y0 >=
+        // -4.9e-8 is within tol over k's width 2, so k is weakly fixed at 0
+        // (giving up 9e-9: the optimum puts k at 1). On that bound d_j =
+        // -4e-5 - y0 would be at least 9e-6 and fix j at 0 too, though with
+        // k at 0 the optimum puts j at 1e-3; so j waits for the next pass.
+        const LpProblem lp = rowsModel({-4.9e-8, -4e-5}, {0.0, 0.0}, {2.0, 10.0},
+                                       {{-kInf, 1e-3, {{0, 1e-3}, {1, 1.0}}}});
+        Presolver presolver;
+        presolver.setMaxRounds(1);
+        PresolveOptions options = dominatedOptions(true);
+        options.enable_activity_bound_tightening = false;
+        presolver.setOptions(options);
         static_cast<void>(presolver.presolve(lp));
         CHECK(presolver.stats().dominated_col_changes == 1);
         CHECK(presolver.stats().weakly_dominated_col_changes == 1);
