@@ -2412,8 +2412,9 @@ TEST_CASE("Presolve: the aggregator refuses substitutions whose side rounding ex
     // #599's seed 174381, exact optimum -2078219901.095983. Since #669's
     // tighter bounds, the aggregator's implied-free check takes x2 (not x1)
     // as the pivot in r0. Substituting it moves r2's side to 1e10 and r3's
-    // to 1e11, where they round by 4.4e-6 and 4.4e-5: the reduced optimum
-    // missed r2 by 3e-6 and the objective by 3.7e-4 relative. A
+    // to 1e11, where they round by 4.4e-6 and 4.4e-5: the postsolved point
+    // missed the LP by 3.0e-6 (pointViolation, worst at r2) and the
+    // objective by 3.7e-4 relative. A
     // substitution may now add at most 1e-7 of side rounding to a row, so
     // neither x2 nor x1 (whose shift puts r1's side at 1e15) goes. The test
     // checks the aggregator makes no substitution at all here; with the
@@ -2446,7 +2447,8 @@ TEST_CASE("Presolve: the aggregator refuses substitutions whose side rounding ex
         // 1.8 along r0, 0.9e-9 relative.
         CHECK(std::abs(objectiveAt(lp, run.x) - exact) <= 1e-8 * std::abs(exact));
         // r0's activity is a double near 1e10, an ulp 1.9e-6, so only the
-        // small rows are held to their sides: to 1e-9, where 2.4e-6 was missed.
+        // small rows are held to their sides: to 1e-9, where the unguarded
+        // aggregator's point missed r2 by about 3e-6.
         CHECK(rowMiss(lp, run.x, 2) <= 1e-9);
         CHECK(rowMiss(lp, run.x, 3) <= 1e-9);
     }
@@ -2503,7 +2505,9 @@ TEST_CASE("Presolve: the aggregator refuses a fold whose terms round at 1e11, si
 TEST_CASE("Presolve: the aggregator leaves LP 69087 a cost under the dual tolerance (#697)",
           "[presolve]") {
     // #599's seed 69087, exact optimum -29.16970836734694. The aggregator
-    // folds x0 out of r2 (#692 refuses x1, whose fold rounds r0 by 1.75e-7):
+    // folds x0 out of r2 (#692 refuses x1, whose fold rounds r0 by 1.75e-7
+    // once activity tightening has narrowed x0 to about [-69.4, -49]; over
+    // x0's original bound of 149 it would be 2.9e-7):
     // x1's substituted cost is then -3e-10, under the dual simplex's 1e-7
     // dual tolerance, over a range near 6.8e7, and the simplex stops 0.0204
     // short. The reduced LP's own optimum is the original's, and the point
@@ -3579,7 +3583,8 @@ TEST_CASE("Presolve: the aggregator holds both sides of a ranged row (#692)", "[
     // w = 8, R's upper side binding. Folding x moves the near side to 5,
     // eps (3e7 + 5) = 6.7e-9 of rounding, and a far side of -5e8 to
     // -5.3e8, eps (3e7 + 5.3e8) = 1.2e-7: past 1e-7, though the far side is
-    // slack at the optimum.
+    // slack at the optimum. #691's check already took the larger new side
+    // and refused both: this guards that the one budget keeps doing so.
     const auto model = [](Real lo, Real up, Real sign) {
         return rowsModel({1.0, 0.0, 0.0, -1.0}, {-kInf, 0.0, 0.0, 0.0}, {kInf, 10.0, 10.0, 20.0},
                          {{3e7, 3e7, {{0, 1.0}, {1, 1.0}, {2, 1.0}}},
@@ -3613,9 +3618,10 @@ TEST_CASE("Presolve: the aggregator carries an equation's rounding through a lat
     // x1 out of e1 into e2 first (its lines are shorter), which rounds e2's
     // side by eps (t + 3), then x2 out of e2 into R: a shift of only 15,
     // but R takes on e2's rounding five times over (#680). With t = 1e8 that
-    // is 1.1e-7, refused, though what the fold grows it by, four times
-    // e2's 2.2e-8, is not; with t = 1e6, 1.1e-9, taken. Nothing else in the
-    // second fold rounds by more than 1e-13.
+    // is 1.1e-7, refused; with t = 1e6, 1.1e-9, taken. A check of the second
+    // fold's own rounding alone, as #691's was, sees about 6.7e-15 and takes
+    // it: the carried term is what it misses. The second fold's other terms
+    // sum to about 1.4e-13.
     const auto model = [](Real t) {
         return rowsModel({1.0, 0.0, 0.0, 1.0, 0.0, 0.0, -1.0},
                          {-kInf, 0.0, 0.0, -kInf, 0.0, 0.0, 0.0},

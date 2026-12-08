@@ -1542,6 +1542,13 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
         // and that allowance times a large |a_r / a_e| would accept a real
         // crossing as rounding.
         const Real pivot_rounding = row_rounding_[i];
+        constexpr Real kEps = std::numeric_limits<Real>::epsilon();
+        Real keep_mag = 0.0;
+        for (const Real b : {lp.col_lower[best_keep], lp.col_upper[best_keep]}) {
+            if (std::abs(b) < kHugeBound) {
+                keep_mag = std::max(keep_mag, std::abs(b));
+            }
+        }
 
         // Substitute eliminated variable into objective: x_e = alpha + beta*x_k.
         for (const auto [row, a_row_elim] : work_->col(best_elim)) {
@@ -1572,7 +1579,16 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
             }
             const bool write = has_keep || a_row_elim != 0.0;
             const Real inherited = std::abs(a_row_elim / best_a_elim) * pivot_rounding;
-            const Real coef_inherited = std::abs(a_row_elim / best_a_elim) * row_coef_rounding_[i];
+            // Row i's carried coefficient rounding, plus this fold's own: an
+            // ulp of the product and of the sum in new_keep, times |x_k| over
+            // x_k's finite bounds, as the aggregator charges for its folds.
+            // Only the aggregator reads it, so without it nothing is kept.
+            Real coef_inherited = 0.0;
+            if (options_.enable_aggregator) {
+                coef_inherited =
+                    std::abs(a_row_elim / best_a_elim) * row_coef_rounding_[i] +
+                    kEps * (std::abs(a_row_elim * ratio) + std::abs(new_keep)) * keep_mag;
+            }
             if (!std::isfinite(inherited) || !std::isfinite(coef_inherited)) {
                 valid_updates = false;
                 break;
@@ -2009,8 +2025,9 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
             // kMaxShiftRounding: what the row has spent already, side and
             // coefficients, from every fold before this one (so several folds
             // into one row, each small, cannot add up past it), plus this
-            // one's: addSideRounding's term (shiftRowSides adds it below, full
-            // eps over |shift| and the larger new side), each new entry's (an
+            // one's: addSideRounding's term when the shift is not 0
+            // (shiftRowSides adds it below, full eps over |shift| and the
+            // larger new side; a zero shift moves no side), each new entry's (an
             // ulp of its product and of its sum, times |x_k| over x_k's finite
             // bounds), and the pivot row's spent rounding times |scale|, which
             // the fold hands on to row r even when the shift is 0 (#680). The
@@ -2052,9 +2069,9 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
             if (!valid) {
                 break;
             }
-            const Real total = row_rounding_[r] + row_coef_rounding_[r] +
-                               kEps * (std::abs(shift) + new_side) + rounding + coef_carried +
-                               coef_rounding;
+            const Real side_term = shift != 0.0 ? kEps * (std::abs(shift) + new_side) : 0.0;
+            const Real total = row_rounding_[r] + row_coef_rounding_[r] + side_term + rounding +
+                               coef_carried + coef_rounding;
             if (!std::isfinite(coef_carried + coef_rounding) ||
                 (new_side >= 0.0 && !(total <= kMaxShiftRounding))) {
                 valid = false;
