@@ -2053,11 +2053,10 @@ LpProblem buildScaledLp(std::vector<Real> obj, std::vector<Real> col_lower,
     return lp;
 }
 
-/// Presolve under `options`, the reduced LP solved, the point postsolved: its
-/// objective on `lp`, and whether it holds the model (relatively, as the
-/// CLI's check reads it).
-std::pair<Real, bool> presolvedObjective(const LpProblem& lp, Presolver& presolver,
-                                         const PresolveOptions& options = PresolveOptions{}) {
+/// Presolve under `options`, the reduced LP solved, and its point postsolved
+/// onto `lp`'s columns.
+std::vector<Real> presolvedPoint(const LpProblem& lp, Presolver& presolver,
+                                 const PresolveOptions& options = PresolveOptions{}) {
     presolver.setOptions(options);
     const LpProblem reduced = presolver.presolve(lp);
     REQUIRE_FALSE(presolver.isInfeasible());
@@ -2071,8 +2070,16 @@ std::pair<Real, bool> presolvedObjective(const LpProblem& lp, Presolver& presolv
         REQUIRE(result.status == Status::Optimal);
         x = result.solution;
     }
-    const auto full = presolver.postsolve(x);
+    auto full = presolver.postsolve(x);
     REQUIRE(full.size() == static_cast<std::size_t>(lp.num_cols));
+    return full;
+}
+
+/// presolvedPoint's objective on `lp`, and whether the point holds the model
+/// as pointHoldsModel reads it (absolute kFeasTol on plain-double sums).
+std::pair<Real, bool> presolvedObjective(const LpProblem& lp, Presolver& presolver,
+                                         const PresolveOptions& options = PresolveOptions{}) {
+    const auto full = presolvedPoint(lp, presolver, options);
     return {objectiveAt(lp, full), pointHoldsModel(lp, full)};
 }
 
@@ -2658,13 +2665,29 @@ TEST_CASE("Presolve: a crossing within many folds' rounding meets the bound", "[
         upper.push_back(ys[k]);
         entries.push_back({0, static_cast<Index>(k + 1), k % 2 == 0 ? 1e9 : -1e9});
     }
-    const auto lp = buildScaledLp(obj, lower, upper, {612.3582307884842}, {kInf}, entries);
+    const Real side = 612.3582307884842;
+    const auto lp = buildScaledLp(obj, lower, upper, {side}, {kInf}, entries);
     Presolver presolver;
-    const auto [objective, holds] = presolvedObjective(lp, presolver);
-    CHECK(holds);
+    const auto full = presolvedPoint(lp, presolver);
+    // The row is checked from its exact activity. pointHoldsModel's plain
+    // sum of the +-1e9 terms misses the exact one by about 1.03e-6 when each
+    // product is rounded and passes when each is fused into the sum, so its
+    // verdict depended on the host: it failed on the x86 gate runner only.
+    CAPTURE(full);
+    CHECK(full[0] >= -1e-6);
+    CHECK(full[0] <= 1.0 + 1e-6);
+    ProductSum activity;
+    activity.add(entries[0].val, full[0]);
+    for (std::size_t k = 1; k < full.size(); ++k) {
+        CHECK(full[k] == ys[k - 1]);
+        activity.add(entries[k].val, full[k]);
+    }
+    Real err = 0.0;
+    const Real gap = gapTo(activity, side, err);
+    CHECK(gap - err >= -1e-6);  // kFeasTol, as pointHoldsModel allows
     // The exact optimum is 1 - 9.1e-13. The direct simplex's sum of the
     // +-1e9 terms rounds too, and through 0.01 it is 9e-6 off.
-    CHECK_THAT(objective, WithinAbs(1.0, 1e-9));
+    CHECK_THAT(objectiveAt(lp, full), WithinAbs(1.0, 1e-9));
 }
 
 TEST_CASE("Presolve: a doubleton crossing by rounding keeps a singleton x_e's partner inside",
