@@ -1115,11 +1115,10 @@ TEST_CASE("CLI: --dual-final-dual-tol reaches the dual simplex", "[cli]") {
 
 TEST_CASE("CLI: the dual simplex's answers on #599's seeds 157364 and 86633 (#689)", "[cli]") {
     // test_presolve.cpp has both LPs' stories. 157364's exact optimum is
-    // -3.00000299999. The CLI's answer is pinned as it is today: its point
-    // holds the LP, so the postsolve check passes it (#693 flips this).
-    // 86633's is -48999999.99999993: without dual fixing the postsolved
-    // point misses r2, the row presolve drops as dominated, by 0.0015, and
-    // the CLI solves again without presolve.
+    // -3.00000299999, which the CLI returns since #693. 86633's is
+    // -48999999.99999993: without dual fixing the postsolved point misses
+    // r2, the row presolve drops as dominated, by 0.0015, and the CLI
+    // solves again without presolve.
     struct Case {
         std::string name;
         std::string mps;
@@ -1135,7 +1134,7 @@ TEST_CASE("CLI: the dual simplex's answers on #599's seeds 157364 and 86633 (#68
          " x2 r3 -3.0\n x2 r4 0.01\nRHS\n rhs r0 -3000002.99999\n rhs r1 -0.003\n"
          " rhs r2 -299.9993\n rhs r3 3.0\n rhs r4 -30000.0\nBOUNDS\n FR bnd x0\n"
          " LO bnd x1 -4.0\n UP bnd x1 -1.999\n FR bnd x2\nENDATA\n",
-         "", "Objective: -2.9999999998e+00", false},
+         "", "Objective: -3.0000030000e+00", false},
         {"86633",
          "NAME s86633\nROWS\n N obj\n L r0\n G r1\n G r2\nCOLUMNS\n x0 r0 1.0\n"
          " x0 r1 -0.1\n x0 r2 -1000.0\n x1 obj 1000000.0\n x1 r0 -0.001\n x1 r1 -1.0\n"

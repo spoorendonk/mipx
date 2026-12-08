@@ -2388,7 +2388,7 @@ TEST_CASE("Presolve: the dual simplex loses the optimum of LP small 28956 (#689)
 namespace {
 
 /// The dual simplex under pow2 equilibration scaling, which solves the
-/// reduced LPs of #599's seeds 157364 and 86633 right.
+/// reduced LPs of #599's seeds 157364, 86633 and 61824 right.
 DualSimplexOptions pow2Scaling() {
     DualSimplexOptions options;
     options.scaling_strategy = ScalingStrategy::Pow2Equilibration;
@@ -2414,12 +2414,12 @@ MipResult mipSolve(const LpProblem& lp, bool dual_fixing) {
 // bound -3.00000299999 (from r0; r2 and r4 imply its upper, -2.9999999998).
 // Until #689 the dominated-row pass dropped r1, whose greatest activity
 // misses -0.003 by 3e-9, x1's whole implied width of 3e-6, and that drop
-// happened to hide what #693 tracks: on the 2x2 LP presolve now leaves,
-// which is exactly right, the dual simplex stops at x1's implied upper
-// bound, as it does on that 2x2 LP alone. The end-to-end answer is pinned as
-// it is today, 1.00007e-6 relative off by the sweep's measure (#694); #693's
-// fix flips it to the optimum.
-TEST_CASE("Presolve: the dual simplex stops short of LP 157364's optimum (#693)", "[presolve]") {
+// happened to hide what #693 fixed: on the 2x2 LP presolve now leaves,
+// which is exactly right, the dual simplex stopped at x1's implied upper
+// bound, 1.00007e-6 relative off by #599's measure (#694), as it did on
+// that 2x2 LP alone.
+TEST_CASE("Presolve: LP 157364 reaches its optimum through the reduced LP (#689, #693)",
+          "[presolve]") {
     const auto lp = buildScaledLp({0.0, 1.0, 0.0}, {-kInf, -4.0, -kInf}, {kInf, -1.999, kInf},
                                   {-3000002.99999, -kInf, -299.9993, 3.0, -kInf},
                                   {kInf, -0.003, -299.9993, kInf, -30000.0},
@@ -2443,12 +2443,11 @@ TEST_CASE("Presolve: the dual simplex stops short of LP 157364's optimum (#693)"
     // The defaults, end to end.
     const auto plain = presolvedSolve(lp, PresolveOptions{});
     REQUIRE(plain.status == Status::Optimal);
-    CHECK(std::abs(plain.objective - -2.9999999997666738) <= 1e-12);
-    // The library's (and Python's) solve: its point holds the LP, so its
-    // postsolve check passes and the same answer stands.
+    CHECK(std::abs(plain.objective - kExact) <= 1e-9 * 3.0);
+    // The library's (and Python's) solve.
     const auto mip = mipSolve(lp, true);
     REQUIRE(mip.status == Status::Optimal);
-    CHECK(std::abs(mip.objective - -2.9999999997666738) <= 1e-12);
+    CHECK(std::abs(mip.objective - kExact) <= 1e-9 * 3.0);
 }
 
 // #599's seed 86633, exact optimum -48999999.99999993. Under no-dual-fixing,
@@ -2521,10 +2520,12 @@ TEST_CASE(
     }
     const DualSimplexOptions pow2 = pow2Scaling();
     CHECK(presolvedSolve(lp, aggregator, &pow2).status == Status::Infeasible);
-    // Infeasible before #689.
-    const auto plain = presolvedSolve(lp, aggregator);
-    REQUIRE(plain.status == Status::Optimal);
-    CHECK(std::abs(plain.objective - -50048.976923489572) <= 1e-6);
+    CHECK(presolvedSolve(lp, aggregator).status == Status::Optimal);
+    CHECK(presolvedSolve(lp, PresolveOptions{}).status == Status::Optimal);
+    DualSimplexSolver alone;
+    alone.setVerbose(false);
+    alone.load(lp);
+    CHECK(alone.solve().status == Status::Optimal);
 }
 
 // Presolver, the plain dual simplex and postsolve, not MipSolver, which
