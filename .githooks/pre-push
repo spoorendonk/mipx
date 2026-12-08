@@ -1,5 +1,5 @@
 #!/bin/sh
-# wcp: pre-push base=50da19aea414
+# wcp: pre-push base=6ff3754757e1
 # Linear history on the trunk, then the review receipt.
 #
 # A real file in this repository, not a shim — see the note in `commit-msg` for
@@ -4388,12 +4388,12 @@ admit() {
 		if [ -n "${WCP_BUILD:-}" ]; then
 			err "pre-push: wcp is not on PATH, so a benchmark may move the local CI off hooks.localCiCpus."
 		else
-			err "pre-push: wcp is not on PATH, so the local CI runs without waiting for room in the host's build budget."
+			err "pre-push: wcp is not on PATH, so the local CI runs without waiting for room in the host's build budget, and unbounded by [queue] gate_timeout and gate_quiet."
 		fi
 		return 0
 	fi
 	if ! admit_mark=$(mktemp "$(git rev-parse --absolute-git-dir)/wcp-build.XXXXXX" 2>/dev/null); then
-		err "pre-push: could not make a file in the git directory to hear from \`wcp build\` through, so the local CI runs without it."
+		err "pre-push: could not make a file in the git directory to hear from \`wcp build\` through, so the local CI runs without it, unbounded by [queue] gate_timeout and gate_quiet."
 		return 0
 	fi
 	# Charged for the CPUs the local CI is to run on (`hooks.localCiCpus`):
@@ -4406,7 +4406,9 @@ admit() {
 	else
 		set -- wcp build --priority push -- "$SELF" "$@"
 	fi
-	printf '%s\n' "$given" | WCP_HOOK_STARTED=$admit_mark "$@"
+	# Marked a push's gate (#1724): `wcp build` bounds it by the group's
+	# `[queue] gate_timeout` and `gate_quiet`, as the queue bounds its gates.
+	printf '%s\n' "$given" | WCP_HOOK_STARTED=$admit_mark WCP_PUSH_GATE=1 "$@"
 	admit_code=$?
 	admit_ran=$(cat "$admit_mark" 2>/dev/null) || admit_ran=''
 	rm -f "$admit_mark"
@@ -4417,7 +4419,7 @@ admit() {
 		[ "$admit_code" -ne 0 ] || refuse_moved
 		exit "$admit_code"
 	fi
-	err "pre-push: \`wcp build\` ended (exit $admit_code) without running the local CI, so it runs here without it."
+	err "pre-push: \`wcp build\` ended (exit $admit_code) without running the local CI, so it runs here without it, unbounded by [queue] gate_timeout and gate_quiet."
 }
 
 # What each branch update adds: `<sha> <path>` lines, `/unknown` for the path
