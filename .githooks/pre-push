@@ -1,5 +1,5 @@
 #!/bin/sh
-# wcp: pre-push base=4ee42d681a99
+# wcp: pre-push base=339e6f8c5fa8
 # Linear history on the trunk, then the review receipt.
 #
 # A real file in this repository, not a shim — see the note in `commit-msg` for
@@ -766,7 +766,8 @@ EOF
 # `GATE_KEEP` (home, user, locale, temp directory, `XDG_*`, the build
 # admission's and the process marks wcp sets), `CI_*`, `WCP_BUILD_*`,
 # `hooks.localCiEnv`'s and `[gate.env]`'s, with PATH the table's `path` (the
-# checkout's `.venv/bin` still put first). `hooks.localCiEnv` and `[gate.env]`
+# checkout's `.venv/bin` still put first, and before it the directory of a
+# clang-tidy `.checking-tools` pins, `tidy_pin_dir`). `hooks.localCiEnv` and `[gate.env]`
 # then give their values whatever the caller set, so the `ci-env` block's
 # variables are those two's alone. The table is read line by line, as `wcp
 # host gate` writes it: `path = "..."` under `[gate]`, `NAME = "..."` under
@@ -1440,9 +1441,13 @@ lint_selection() {
 #   else `.clang-format-version`, pins clang-tidy as pre-commit reads the
 #   clang-format pin, in as many components as it names (the
 #   version `--version` prints, not a wheel's `22.1.8.1`): a test
-#   whose clang-tidy (its command's own) is another version is skipped,
-#   loudly, neither tidied nor left to ctest, as its findings would not be
-#   the pinned one's. Where the runner cannot run, ctest runs them unchecked.
+#   whose clang-tidy (its command's own) is another version is neither
+#   tidied nor left to ctest, as its findings would not be the pinned one's.
+#   For a `.checking-tools` pin that fails the lint (#1736), naming the plain
+#   `uv` command that installs the pinned one in its version's directory of
+#   wcp's tools, which the local CI puts first on PATH (`tidy_pin_dir`); for
+#   the older file's, it is skipped, loudly. Where the runner cannot run,
+#   ctest runs them unchecked.
 # - **The cache.** A pass is stored with its output, a failure never. Its key
 #   is a sha256 over the runner's schema, `clang-tidy --version`, the command,
 #   the unit's compilation database entries, the configuration's bytes and the
@@ -2091,13 +2096,41 @@ def tidy_pin() -> tuple[str, str]:
     return (found.group(0), source) if found else ("", "")
 
 
+def tool_dir(tool: str, version: str) -> str:
+    """`tool` `version`'s own directory of pinned tools (#1735, #1736), as `tidy_pin_dir` spells it.
+
+    Under XDG_DATA_HOME where that is absolute, as the XDG spec reads it, else
+    under `$HOME/.local/share`.
+    """
+    data = E.get("XDG_DATA_HOME", "")
+    if not data.startswith("/"):
+        data = E.get("HOME", "") + "/.local/share"
+    return f"{data}/wcp/tools/{tool}/{version}"
+
+
+def quoted(word: str) -> str:
+    """`word` in single quotes, as `shell_quote` spells it, so it pastes into any shell."""
+    return "'" + word.replace("'", "'\\''") + "'"
+
+
+def install_command(pin: str) -> str:
+    """The plain `uv` command that installs clang-tidy `pin` in its version's directory."""
+    d = tool_dir("clang-tidy", pin)
+    return (
+        f"UV_TOOL_DIR={quoted(d)} UV_TOOL_BIN_DIR={quoted(d + '/bin')}"
+        f" uv tool install {quoted(f'clang-tidy=={pin}.*')}"
+    )
+
+
 def off_pin(units: list[Unit], pinned: tuple[str, str]) -> set[str]:
     """The names of `units` whose clang-tidy is not the pin, in every component it names.
 
-    `pinned` is `tidy_pin`'s: the version, and the file that pins it.
-    Skipped, as pre-commit skips a clang-format of another version: its
-    findings differ from the pinned one's either way. Each such clang-tidy is
-    named once. A test whose command is not clang-tidy is not judged.
+    `pinned` is `tidy_pin`'s: the version, and the file that pins it. Neither
+    tidied nor left to ctest: their findings differ from the pinned one's
+    either way. For a `.checking-tools` pin the caller fails the lint (#1736);
+    for the older file's they are skipped, as pre-commit skips a clang-format
+    of another version. Each such clang-tidy is named once. A test whose
+    command is not clang-tidy is not judged.
     """
     pin, source = pinned
     off: dict[str, tuple[str, list[str]]] = {}
@@ -2109,13 +2142,22 @@ def off_pin(units: list[Unit], pinned: tuple[str, str]) -> set[str]:
         if version == pin or version.startswith(pin + "."):
             continue
         off.setdefault(u.cmd[0], (version, []))[1].append(u.name)
-    spec = pin if pin.count(".") >= 2 else pin + ".*"
     for exe, (version, names) in off.items():
+        found = shutil.which(exe) or exe
+        what = f"lint: {found} is clang-tidy {version or 'of an unknown version'}, not {pin} as {source} pins"
+        if source == ".checking-tools":
+            again = " --force" if os.path.dirname(found) == tool_dir("clang-tidy", pin) + "/bin" else ""
+            say(
+                f"{what}, which fails the push; its {len(names)} {PREFIX} test(s) were not run."
+                f" Install it in its version's directory, which the local CI puts first on PATH:"
+                f" {install_command(pin)}{again}; a build configured before then (a warm worktree's)"
+                " needs configuring again: its tests name the clang-tidy it found then."
+            )
+            continue
         say(
-            f"lint: {shutil.which(exe) or exe} is clang-tidy {version or 'of an unknown version'}, not {pin}"
-            f" as {source} pins; its {len(names)} {PREFIX} test(s) were skipped. Put clang-tidy"
+            f"{what}; its {len(names)} {PREFIX} test(s) were skipped. Put clang-tidy"
             f" {pin} where the build finds it, first on PATH or in the checkout's .venv/bin"
-            f" (uv tool install clang-tidy=={spec}, say), and configure the build again:"
+            f" (uv tool install clang-tidy=={pin}.*, say), and configure the build again:"
             " its tests name the clang-tidy it found then."
         )
     return {name for _, names in off.values() for name in names}
@@ -2442,12 +2484,17 @@ def main() -> int:
 
     units = [Unit(t, test_dir) for t in listing.get("tests", []) if str(t.get("name", "")).startswith(PREFIX)]
     # Neither tidied nor left to ctest, and so in no configuration record.
-    skipped = off_pin(units, tidy_pin())
+    pinned = tidy_pin()
+    skipped = off_pin(units, pinned)
     units = [u for u in units if u.name not in skipped]
     # Named for the hook too: where the runner gives up below (exit 2), ctest
     # runs the rest, and these must stay skipped there.
     with open(E["CI_TIDY_SKIPPED"], "w", encoding="utf-8") as f:
         f.write("".join(name + "\n" for name in sorted(skipped)))
+    # Off a `.checking-tools` pin, the lint fails, never skips (#1736): the
+    # rest would not make the push pass, so they are not run either.
+    if skipped and pinned[1] == ".checking-tools":
+        return 1
     # Decoded as an environment variable is. One it cannot read is a fault: ctest lints.
     with open(E["CI_TIDY_CHANGED"], "rb") as raw:
         changed = [c for c in os.fsdecode(raw.read()).split("\n") if c]
@@ -2757,6 +2804,36 @@ PY
 
 # Where the runner names the tests it skipped for the pin, one per line.
 tidy_skipped() { printf '%s' "${CI_TIMINGS%/*}/tidy-skipped"; }
+
+# The clang-tidy the `.checking-tools` of worktree `$1` pins (#1736): sets
+# `tidy_pin_version` to the pin and `tidy_dir` to its version's directory of
+# wcp's tools, where pre-commit runs a pinned clang-format from (#1735):
+# `${XDG_DATA_HOME:-$HOME/.local/share}/wcp/tools/clang-tidy/<pin>`, a
+# relative XDG_DATA_HOME ignored as the XDG spec says. The pin is read as the
+# lint runner's `tidy_pin` reads it; neither is set without one, or for one
+# that is not a version, which the runner names.
+tidy_pin_dir() {
+	tidy_pin_version=''
+	tidy_dir=''
+	[ -f "$1/.checking-tools" ] || return 0
+	tp_line=$(sed -n 's/^[[:space:]]*clang-tidy[[:space:]][[:space:]]*\([^[:space:]#][^[:space:]#]*\).*/\1/p' \
+		"$1/.checking-tools" | sed -n 1p)
+	case ${tp_line%%.*} in '' | *[!0-9]*) return 0 ;; esac
+	tidy_pin_version=$(printf '%s\n' "$tp_line" | sed 's/^\([0-9][0-9]*\(\.[0-9][0-9]*\)*\).*/\1/')
+	tp_data=${XDG_DATA_HOME:-}
+	case $tp_data in /*) ;; *) tp_data="${HOME:-}/.local/share" ;; esac
+	tidy_dir="$tp_data/wcp/tools/clang-tidy/$tidy_pin_version"
+}
+
+# `$1` in single quotes, each `'` in it as `'\''`: a word that pastes into any shell.
+shell_quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+
+# The plain `uv` command that installs the pinned clang-tidy in `$tidy_dir`, as
+# the runner's `install_command` spells it, so a machine without wcp can run it.
+tidy_install_command() {
+	printf 'UV_TOOL_DIR=%s UV_TOOL_BIN_DIR=%s uv tool install %s' "$(shell_quote "$tidy_dir")" \
+		"$(shell_quote "$tidy_dir/bin")" "$(shell_quote "clang-tidy==$tidy_pin_version.*")"
+}
 
 # Runs the `clang_tidy:` tests in build directory `$1` itself, listed with the
 # block's arguments `$2`, through the runner below; prints the ones it leaves
@@ -3746,6 +3823,17 @@ local_ci() {
 	*" lint "* | *" test "*)
 		CI_LINT_NO_INCLUDERS=$(lint_no_includers_lines "$(printf '%s\n' "$claude" |
 			extract_block lint-no-includers | sed 's/[[:space:]]*$//')")
+		# The pinned clang-tidy first on the blocks' PATH (#1736), so the
+		# build's configure records it whoever pushes; missing, the push is
+		# blocked before anything is built, never linted with another.
+		tidy_pin_dir "$src"
+		if [ -n "$tidy_dir" ]; then
+			if [ ! -x "$tidy_dir/bin/clang-tidy" ]; then
+				err "Push blocked: clang-tidy $tidy_pin_version, as .checking-tools pins, is not installed at $tidy_dir/bin/clang-tidy. Install it: $(tidy_install_command)"
+				return 1
+			fi
+			tools="$tidy_dir/bin:$tools"
+		fi
 		;;
 	esac
 	for step in $ci_steps; do
