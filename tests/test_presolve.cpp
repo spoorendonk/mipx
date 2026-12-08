@@ -2222,12 +2222,14 @@ PresolveOptions kTolImpliedEquations() {
 
 }  // namespace
 
-// #658's four LPs (from #621's generators) that the kTol rule gets right
-// and the column-gap default (#677) gets wrong; skip and proven get them
-// wrong too. Each is pinned at today's wrong answer so that a change shows:
-// #689 holds them.
-TEST_CASE("Presolve: column-gap implied equations lose infeasible LP infeas 31345 (#689)",
-          "[presolve]") {
+// #658's four LPs (from #621's generators) that, at #677, the kTol rule got
+// right and the column-gap default got wrong, as did skipping the pass and
+// the proven rule. Each is pinned at today's answer so that a change shows:
+// #689 holds them. Since #669 the default gets 31345 right, and both rules
+// get 3679 wrong (#690).
+TEST_CASE(
+    "Presolve: column-gap implied equations keep infeasible LP infeas 31345 since #669 (#689)",
+    "[presolve]") {
     // Exactly infeasible, and stays so with every bound and side moved out by
     // 1e-9 plus 4 ulp.
     const auto lp = buildScaledLp(
@@ -2253,7 +2255,8 @@ TEST_CASE("Presolve: column-gap implied equations lose infeasible LP infeas 3134
          {5, 1, -10000.0},
          {5, 4, -0.001}});
     CHECK(presolvedSolve(lp, kTolImpliedEquations()).status == Status::Infeasible);
-    CHECK(presolvedSolve(lp, PresolveOptions{}).status == Status::Optimal);
+    // Optimal 0.03 before #669.
+    CHECK(presolvedSolve(lp, PresolveOptions{}).status == Status::Infeasible);
 }
 
 TEST_CASE("Presolve: column-gap implied equations lose infeasible LP tol 19830 (#689)",
@@ -2280,8 +2283,11 @@ TEST_CASE("Presolve: column-gap implied equations lose infeasible LP tol 19830 (
 
 TEST_CASE("Presolve: column-gap implied equations lose infeasible LP tol 3679 (#689)",
           "[presolve]") {
-    // x0 is in no row and its cost points at its open side, so a feasible
-    // LP would be unbounded: the default calls it so.
+    // Exactly infeasible: the point within the bounds whose worst row miss
+    // is smallest misses r1 and r3 by 9.9e-9 each (#690). x0 is in no row
+    // and its cost points at its open side, so a feasible LP would be
+    // unbounded: both rules call it so. The kTol rule read it Infeasible
+    // before #669.
     const auto lp = buildScaledLp(
         {-2.0, -0.01, 0.0, 0.0, 0.0}, {-9.5, 999.999999, 99.9999, 5.0, -1.0},
         {kInf, kInf, 100.000001, 5.0000000099, kInf}, {-5000.0, 0.0105, -kInf, -kInf, -kInf},
@@ -2298,7 +2304,7 @@ TEST_CASE("Presolve: column-gap implied equations lose infeasible LP tol 3679 (#
          {3, 4, 1e-4},
          {4, 2, -1e-5},
          {4, 4, 0.001}});
-    CHECK(presolvedSolve(lp, kTolImpliedEquations()).status == Status::Infeasible);
+    CHECK(presolvedSolve(lp, kTolImpliedEquations()).status == Status::Unbounded);
     CHECK(presolvedSolve(lp, PresolveOptions{}).status == Status::Unbounded);
 }
 
