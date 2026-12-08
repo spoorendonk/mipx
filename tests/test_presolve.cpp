@@ -2410,12 +2410,13 @@ MipResult mipSolve(const LpProblem& lp, bool dual_fixing) {
 
 }  // namespace
 
-// #599's seed 157364, exact optimum -3.00000299999 at x1's lower bound
-// -3.00000299999. Until #689 the dominated-row pass dropped r1, whose
-// greatest activity misses -0.003 by 3e-9, x1's whole width of 3e-6, and
-// that drop happened to hide what #693 tracks: on the 2x2 LP presolve now
-// leaves, which is exactly right, the dual simplex stops at x1's upper bound,
-// as it does on that LP without presolve. The end-to-end answer is pinned as
+// #599's seed 157364, exact optimum -3.00000299999 at x1's implied lower
+// bound -3.00000299999 (from r0; r2 and r4 imply its upper, -2.9999999998).
+// Until #689 the dominated-row pass dropped r1, whose greatest activity
+// misses -0.003 by 3e-9, x1's whole implied width of 3e-6, and that drop
+// happened to hide what #693 tracks: on the 2x2 LP presolve now leaves,
+// which is exactly right, the dual simplex stops at x1's implied upper
+// bound, as it does on that 2x2 LP alone. The end-to-end answer is pinned as
 // it is today, 1.00007e-6 relative off by the sweep's measure (#694); #693's
 // fix flips it to the optimum.
 TEST_CASE("Presolve: the dual simplex stops short of LP 157364's optimum (#693)", "[presolve]") {
@@ -2455,9 +2456,11 @@ TEST_CASE("Presolve: the dual simplex stops short of LP 157364's optimum (#693)"
 // 4.9e-9 short of its side, x0's whole width. Presolve now keeps it and the
 // reduced LP is exactly right, but the dual simplex returns a point that
 // misses r0 by 1e-7, inside its primal tolerance, which the 1e6 cost on x1
-// makes 100 of objective (the class of LP small 28956). The library's and
-// the CLI's check of the postsolved point catch it and solve again without
-// presolve; presolve and the simplex alone do not.
+// makes 100 of objective (#695, with LP small 28956). Postsolved, that
+// point misses r2, which presolve drops as dominated, by 0.0015: the CLI's
+// check catches it and solves again without presolve (test_cli.cpp), and
+// the library's solve returns the optimum too. Presolve and the simplex
+// alone do not.
 TEST_CASE("Presolve: the dual simplex's tolerance costs LP 86633 its optimum (#689)",
           "[presolve]") {
     const auto lp = buildScaledLp(

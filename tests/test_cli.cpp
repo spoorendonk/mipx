@@ -1118,7 +1118,8 @@ TEST_CASE("CLI: the dual simplex's answers on #599's seeds 157364 and 86633 (#68
     // -3.00000299999. The CLI's answer is pinned as it is today: its point
     // holds the LP, so the postsolve check passes it (#693 flips this).
     // 86633's is -48999999.99999993: without dual fixing the postsolved
-    // point misses r0 by 0.0015, and the CLI solves again without presolve.
+    // point misses r2, the row presolve drops as dominated, by 0.0015, and
+    // the CLI solves again without presolve.
     struct Case {
         std::string name;
         std::string mps;
