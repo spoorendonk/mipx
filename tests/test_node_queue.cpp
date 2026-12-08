@@ -2,7 +2,10 @@
 
 #include <array>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
+#include <cmath>
+#include <limits>
 
 using namespace mipx;
 
@@ -315,4 +318,102 @@ TEST_CASE("popById reports nodes removed by prune", "[node_queue]") {
     auto kept = q.popById(id_good);
     REQUIRE(kept.has_value());
     CHECK(kept->id == id_good);
+}
+
+TEST_CASE("NodeQueue preserves ascending-ID scans and bulk operations with sparse IDs",
+          "[node_queue]") {
+    const bool compact = GENERATE(false, true);
+    NodeQueue queue(NodePolicy::BestFirst, compact);
+    constexpr Int far_id = 1'000'000'000;
+    const auto node = [](Int id, Real bound) {
+        BnbNode result;
+        result.id = id;
+        result.lp_bound = bound;
+        return result;
+    };
+    auto incompatible = node(6, 1.0);
+    incompatible.bound_changes = {{0, 0.0, true}};
+    queue.replaceAll(
+        {node(far_id, 5.0), node(41, 7.0), incompatible, node(41, 1.0), node(-1, 2.0)});
+
+    std::vector<Int> visited;
+    queue.visitQueuedNodes([&](const BnbNode& node) { visited.push_back(node.id); });
+    CHECK(visited == std::vector<Int>{6, 41, far_id, far_id + 1, far_id + 2});
+    constexpr std::array incumbent{1.0};
+    constexpr std::array types{VarType::Integer};
+    CHECK(queue.incumbentCompatibleId(incumbent, types) == 41);
+    CHECK(queue.pruneWithIds(5.0) == std::vector<Int>{41, far_id});
+    CHECK(queue.incumbentCompatibleId(incumbent, types) == far_id + 1);
+    CHECK(queue.bestBound() == 1.0);
+
+    auto nodes = queue.takeAll();
+    REQUIRE(nodes.size() == 3);
+    CHECK(nodes[0].id == 6);
+    CHECK(nodes[1].id == far_id + 1);
+    CHECK(nodes[2].id == far_id + 2);
+    CHECK(queue.empty());
+    CHECK(queue.bestBound() == kInf);
+    std::swap(nodes[0], nodes[2]);
+    queue.replaceAll(std::move(nodes));
+    CHECK(queue.push(node(-1, 1.0)) == far_id + 3);
+    CHECK(queue.pop().id == 6);
+    CHECK(queue.pop().id == far_id + 1);
+    CHECK(queue.pop().id == far_id + 3);
+    CHECK(queue.pop().id == far_id + 2);
+}
+
+TEST_CASE("Compact NodeQueue matches existing policies through mixed removals and slot reuse",
+          "[node_queue]") {
+    NodeQueue legacy;
+    NodeQueue compact(NodePolicy::BestFirst, true);
+    constexpr std::array policies{NodePolicy::BestFirst, NodePolicy::DepthFirst,
+                                  NodePolicy::BestEstimate, NodePolicy::DepthBiased};
+    const auto compare = [&] {
+        REQUIRE(compact.size() == legacy.size());
+        const Real bound = legacy.bestBound();
+        if (std::isnan(bound)) {
+            CHECK(std::isnan(compact.bestBound()));
+        } else {
+            CHECK(compact.bestBound() == bound);
+        }
+        if (legacy.empty())
+            return;
+        for (const auto policy : policies) {
+            legacy.setPolicy(policy);
+            compact.setPolicy(policy);
+            REQUIRE(compact.nextId() == legacy.nextId());
+        }
+    };
+
+    for (Int i = 0; i < 180; ++i) {
+        BnbNode node;
+        node.depth = i % 8;
+        node.lp_bound = (i % 13 == 0) ? std::numeric_limits<Real>::quiet_NaN() : 1.0 + i % 9;
+        node.estimate = (i % 7 == 0) ? kInf : 1.0 + (3 * i) % 5;
+        const Int id = legacy.push(node);
+        REQUIRE(compact.push(node) == id);
+        if (i % 3 == 2) {
+            const Int target = (i * 11) % (i + 1);
+            const auto expected = legacy.popById(target);
+            const auto actual = compact.popById(target);
+            REQUIRE(actual.has_value() == expected.has_value());
+            if (actual)
+                CHECK(actual->id == expected->id);
+        }
+        if (i % 17 == 16)
+            REQUIRE(compact.pruneWithIds(7.0) == legacy.pruneWithIds(7.0));
+        compare();
+        if (i % 4 == 3 && !legacy.empty()) {
+            const auto policy = policies[(i / 4) % policies.size()];
+            legacy.setPolicy(policy);
+            compact.setPolicy(policy);
+            REQUIRE(compact.pop().id == legacy.pop().id);
+        }
+    }
+
+    while (!legacy.empty()) {
+        compare();
+        REQUIRE(compact.pop().id == legacy.pop().id);
+    }
+    compare();
 }

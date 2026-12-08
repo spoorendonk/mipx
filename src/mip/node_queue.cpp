@@ -6,7 +6,10 @@
 
 namespace mipx {
 
-NodeQueue::NodeQueue(NodePolicy policy) : policy_(policy) {}
+NodeQueue::NodeQueue(NodePolicy policy, bool compact_indexes) : policy_(policy) {
+    if (compact_indexes)
+        compact_.emplace();
+}
 
 namespace {
 
@@ -94,14 +97,142 @@ NodeQueue::NodeKey NodeQueue::makeKey(const BnbNode& node) {
     };
 }
 
+template <std::size_t Order, typename Less>
+void NodeQueue::CompactIndexes::Heap<Order, Less>::repair(std::vector<Entry>& entries,
+                                                          std::size_t position) {
+    const Int slot = slots[position];
+    const auto less = [&](Int a, Int b) { return Less{}(entries[a].key, entries[b].key); };
+    const auto move_to = [&](std::size_t to, Int moved) {
+        slots[to] = moved;
+        entries[moved].positions[Order] = static_cast<Int>(to);
+    };
+
+    // The displaced slot moves in just one direction. Move each neighbor into
+    // the hole and update its reverse index before advancing the hole.
+    if (position > 0 && less(slot, slots[(position - 1) / 2])) {
+        do {
+            const std::size_t parent = (position - 1) / 2;
+            move_to(position, slots[parent]);
+            position = parent;
+        } while (position > 0 && less(slot, slots[(position - 1) / 2]));
+    } else {
+        while (position < slots.size() / 2) {
+            std::size_t child = 2 * position + 1;
+            if (child + 1 < slots.size() && less(slots[child + 1], slots[child]))
+                ++child;
+            if (!less(slots[child], slot))
+                break;
+            move_to(position, slots[child]);
+            position = child;
+        }
+    }
+    move_to(position, slot);
+}
+
+template <std::size_t Order, typename Less>
+void NodeQueue::CompactIndexes::Heap<Order, Less>::insert(std::vector<Entry>& entries, Int slot) {
+    slots.push_back(slot);
+    repair(entries, slots.size() - 1);
+}
+
+template <std::size_t Order, typename Less>
+void NodeQueue::CompactIndexes::Heap<Order, Less>::erase(std::vector<Entry>& entries, Int slot) {
+    const auto position = static_cast<std::size_t>(entries[slot].positions[Order]);
+    const Int last = slots.back();
+    slots.pop_back();
+    if (position < slots.size()) {
+        slots[position] = last;
+        repair(entries, position);
+    }
+}
+
+void NodeQueue::CompactIndexes::prepareInsert() {
+    // Complete all potentially allocating vector growth before changing any
+    // index, so a failed allocation leaves the old active set intact.
+    const auto reserve_one = [](auto& values) {
+        if (values.size() == values.capacity())
+            values.reserve(values.size() + std::max<std::size_t>(1, values.size() / 2));
+    };
+    if (free_slot == kNoSlot)
+        reserve_one(entries);
+    reserve_one(best_bound.slots);
+    reserve_one(best_first.slots);
+    reserve_one(depth_first.slots);
+    reserve_one(best_estimate.slots);
+    reserve_one(depth_biased.slots);
+}
+
+Int NodeQueue::CompactIndexes::insert(const NodeKey& key) {
+    Int slot = free_slot;
+    if (slot == kNoSlot) {
+        slot = static_cast<Int>(entries.size());
+        entries.emplace_back();
+    } else {
+        free_slot = entries[slot].positions[0];
+    }
+    entries[slot].key = key;
+    best_bound.insert(entries, slot);
+    best_first.insert(entries, slot);
+    depth_first.insert(entries, slot);
+    best_estimate.insert(entries, slot);
+    depth_biased.insert(entries, slot);
+    return slot;
+}
+
+void NodeQueue::CompactIndexes::erase(Int slot) {
+    best_bound.erase(entries, slot);
+    best_first.erase(entries, slot);
+    depth_first.erase(entries, slot);
+    best_estimate.erase(entries, slot);
+    depth_biased.erase(entries, slot);
+    entries[slot].positions[0] = free_slot;
+    free_slot = slot;
+}
+
+void NodeQueue::CompactIndexes::clear() {
+    entries.clear();
+    best_bound.slots.clear();
+    best_first.slots.clear();
+    depth_first.slots.clear();
+    best_estimate.slots.clear();
+    depth_biased.slots.clear();
+    free_slot = kNoSlot;
+}
+
+Int NodeQueue::CompactIndexes::nextId(NodePolicy policy) const {
+    switch (policy) {
+        case NodePolicy::BestFirst:
+            return entries[best_first.slots.front()].key.id;
+        case NodePolicy::DepthFirst:
+            return entries[depth_first.slots.front()].key.id;
+        case NodePolicy::BestEstimate:
+            return entries[best_estimate.slots.front()].key.id;
+        case NodePolicy::DepthBiased:
+            return entries[depth_biased.slots.front()].key.id;
+    }
+    throw std::runtime_error("NodeQueue policy selection failed");
+}
+
+Real NodeQueue::CompactIndexes::bestBound() const {
+    if (best_bound.slots.empty())
+        return kInf;
+    return entries[best_bound.slots.front()].key.lp_bound;
+}
+
 void NodeQueue::insertNode(BnbNode node) {
     if (node.id < 0) {
         throw std::runtime_error("NodeQueue::insertNode() requires non-negative id");
     }
     const NodeKey key = makeKey(node);
-    auto [it, inserted] = nodes_.emplace(node.id, std::move(node));
+    if (compact_)
+        compact_->prepareInsert();
+    auto [it, inserted] = nodes_.try_emplace(key.id, std::move(node));
     if (!inserted) {
         throw std::runtime_error("NodeQueue duplicate node id");
+    }
+    if (compact_) {
+        it->second.compact_slot = compact_->insert(key);
+        return;
     }
     best_bound_.insert(key);
     best_first_.insert(key);
@@ -110,16 +241,17 @@ void NodeQueue::insertNode(BnbNode node) {
     depth_biased_.insert(key);
 }
 
-void NodeQueue::eraseById(Int id) {
-    auto it = nodes_.find(id);
-    if (it == nodes_.end())
-        return;
-    const NodeKey key = makeKey(it->second);
-    best_bound_.erase(key);
-    best_first_.erase(key);
-    depth_first_.erase(key);
-    best_estimate_.erase(key);
-    depth_biased_.erase(key);
+void NodeQueue::eraseNode(std::map<Int, StoredNode>::iterator it) {
+    if (compact_) {
+        compact_->erase(it->second.compact_slot);
+    } else {
+        const NodeKey key = makeKey(it->second.node);
+        best_bound_.erase(key);
+        best_first_.erase(key);
+        depth_first_.erase(key);
+        best_estimate_.erase(key);
+        depth_biased_.erase(key);
+    }
     nodes_.erase(it);
 }
 
@@ -134,6 +266,8 @@ Int NodeQueue::nextId() const {
     if (nodes_.empty()) {
         throw std::runtime_error("NodeQueue policy selection on empty queue");
     }
+    if (compact_)
+        return compact_->nextId(policy_);
     switch (policy_) {
         case NodePolicy::BestFirst:
             return best_first_.begin()->id;
@@ -187,11 +321,11 @@ std::optional<Int> NodeQueue::incumbentCompatibleId(std::span<const Real> incumb
         return decision.is_upper ? value <= decision.bound + tolerance
                                  : value >= decision.bound - tolerance;
     };
-    for (const auto& [id, node] : nodes_) {
+    for (const auto& [id, entry] : nodes_) {
         if (budget != nullptr && !budget->visit()) {
             break;
         }
-        if (std::ranges::all_of(node.bound_changes, compatible)) {
+        if (std::ranges::all_of(entry.node.bound_changes, compatible)) {
             return id;
         }
         if (budget != nullptr && budget->stopped) {
@@ -206,12 +340,14 @@ std::optional<BnbNode> NodeQueue::popById(Int id) {
     if (it == nodes_.end()) {
         return std::nullopt;
     }
-    BnbNode result = std::move(it->second);
-    eraseById(id);
+    BnbNode result = std::move(it->second.node);
+    eraseNode(it);
     return result;
 }
 
 Real NodeQueue::bestBound() const {
+    if (compact_)
+        return compact_->bestBound();
     if (best_bound_.empty())
         return kInf;
     return best_bound_.begin()->lp_bound;
@@ -232,49 +368,43 @@ void NodeQueue::prune(Real cutoff) {
 std::vector<Int> NodeQueue::pruneWithIds(Real cutoff) {
     std::vector<Int> to_erase;
     to_erase.reserve(nodes_.size() / 4 + 1);
-    for (const auto& [id, node] : nodes_) {
-        if (node.lp_bound >= cutoff)
+    for (const auto& [id, entry] : nodes_) {
+        if (entry.node.lp_bound >= cutoff)
             to_erase.push_back(id);
     }
     for (Int id : to_erase)
-        eraseById(id);
+        eraseNode(nodes_.find(id));
     return to_erase;
 }
 
 std::vector<BnbNode> NodeQueue::takeAll() {
     std::vector<BnbNode> out;
     out.reserve(nodes_.size());
-    for (auto& [id, node] : nodes_) {
+    for (auto& [id, entry] : nodes_) {
         static_cast<void>(id);
-        out.push_back(std::move(node));
+        out.push_back(std::move(entry.node));
     }
-    nodes_.clear();
-    best_bound_.clear();
-    best_first_.clear();
-    depth_first_.clear();
-    best_estimate_.clear();
-    depth_biased_.clear();
+    clear();
     return out;
 }
 
-void NodeQueue::replaceAll(std::vector<BnbNode> nodes) {
+void NodeQueue::clear() {
     nodes_.clear();
+    if (compact_)
+        compact_->clear();
     best_bound_.clear();
     best_first_.clear();
     depth_first_.clear();
     best_estimate_.clear();
     depth_biased_.clear();
+}
 
-    std::set<Int> seen_ids;
+void NodeQueue::replaceAll(std::vector<BnbNode> nodes) {
+    clear();
     for (auto& node : nodes) {
-        bool id_ok = (node.id >= 0) && !seen_ids.contains(node.id);
-        if (!id_ok) {
-            Int fresh_id = std::max<Int>(0, next_id_);
-            while (seen_ids.contains(fresh_id))
-                ++fresh_id;
-            node.id = fresh_id;
+        if (node.id < 0 || nodes_.contains(node.id)) {
+            node.id = next_id_;
         }
-        seen_ids.insert(node.id);
         next_id_ = std::max(next_id_, node.id + 1);
         insertNode(std::move(node));
     }

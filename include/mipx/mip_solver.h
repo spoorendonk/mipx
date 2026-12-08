@@ -478,6 +478,8 @@ public:
     /// Apply local forced-support fixings when solving a model with native SOS2 sets.
     void setSos2Propagation(bool enabled) { sos2_propagation_enabled_ = enabled; }
     void setNodeLimit(Int limit) { node_limit_ = limit; }
+    /// Opt in to compact indexed heaps for the branch-and-bound frontier.
+    void setCompactNodeQueue(bool enabled) { compact_node_queue_ = enabled; }
     void setTimeLimit(double seconds) { time_limit_ = seconds; }
     void setGapTolerance(Real tol) { gap_tol_ = tol; }
     void setVerbose(bool v) {
@@ -1287,6 +1289,7 @@ private:
     bool sos2_native_branching_ = false;
     bool sos2_propagation_enabled_ = false;
     Int node_limit_ = 1000000;
+    bool compact_node_queue_ = false;
     double time_limit_ = 3600.0;
     // Start of the current solveMinimizationOnce(): with time_limit_, the one
     // deadline every stage of the solve runs against (#336).

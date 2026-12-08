@@ -93,7 +93,7 @@ void printUsage(FILE* out) {
     std::fprintf(out,
                  "Usage: mipx-solve <model-file> [--format auto|mps|lp] "
                  "[--threads N] [--time-limit S] "
-                 "[--node-limit N] [--gap-tol G] [--no-cuts|--cuts] "
+                 "[--node-limit N] [--compact-node-queue] [--gap-tol G] [--no-cuts|--cuts] "
                  "[--no-presolve|--presolve] [--barrier|--pdlp|--dual|--concurrent-root] "
                  "[--conflicts|--no-conflicts] "
                  "[--conflict-watches|--no-conflict-watches] "
@@ -395,6 +395,7 @@ int main(int argc, char* argv[]) {
     auto branch_cutoff_score = mipx::BranchCutoffScoreMode::Off;
     std::optional<mipx::NodePolicy> serial_node_policy;
     const char* serial_node_policy_name = nullptr;
+    bool compact_node_queue = false;
     bool cut_strengthening = false;
     bool root_cut_recheck = false;
     bool root_cut_propagation = false;
@@ -515,6 +516,8 @@ int main(int argc, char* argv[]) {
             time_limit = std::atof(argv[++i]);
         } else if (arg == "--node-limit" && i + 1 < argc) {
             node_limit = static_cast<mipx::Int>(std::atoll(argv[++i]));
+        } else if (arg == "--compact-node-queue") {
+            compact_node_queue = true;
         } else if (arg == "--gap-tol" && i + 1 < argc) {
             gap_tol = std::atof(argv[++i]);
         } else if (arg == "--no-cuts") {
@@ -1486,6 +1489,7 @@ int main(int argc, char* argv[]) {
             solver.setBranchDualDegeneracyEnabled(branch_dual_degeneracy);
             solver.setBranchCutoffScoreMode(branch_cutoff_score);
             solver.setSerialNodePolicyOverride(serial_node_policy);
+            solver.setCompactNodeQueue(compact_node_queue);
             solver.setCutStrengthening(cut_strengthening);
             solver.setRootCutRecheck(root_cut_recheck);
             solver.setRootCutPropagationEnabled(root_cut_propagation);

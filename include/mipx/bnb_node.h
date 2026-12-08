@@ -6,6 +6,7 @@
 #include "mipx/deadline.h"
 #include "mipx/lp_solver.h"
 
+#include <array>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -61,7 +62,7 @@ enum class NodePolicy {
 /// Priority queue for branch-and-bound nodes.
 class NodeQueue {
 public:
-    explicit NodeQueue(NodePolicy policy = NodePolicy::BestFirst);
+    explicit NodeQueue(NodePolicy policy = NodePolicy::BestFirst, bool compact_indexes = false);
 
     /// Add a node to the queue. Assigns a unique id and returns it.
     Int push(BnbNode node);
@@ -108,7 +109,7 @@ public:
     template <typename Visit>
     void visitQueuedNodes(Visit visit) const {
         for (const auto& entry : nodes_) {
-            visit(entry.second);
+            visit(entry.second.node);
         }
     }
 
@@ -144,17 +145,61 @@ private:
         bool operator()(const NodeKey& a, const NodeKey& b) const;
     };
 
+    struct CompactIndexes {
+        static constexpr std::size_t kOrders = 5;
+
+        struct Entry {
+            NodeKey key;
+            std::array<Int, kOrders> positions{};
+        };
+
+        template <std::size_t Order, typename Less>
+        struct Heap {
+            std::vector<Int> slots;
+
+            void insert(std::vector<Entry>& entries, Int slot);
+            void erase(std::vector<Entry>& entries, Int slot);
+            void repair(std::vector<Entry>& entries, std::size_t position);
+        };
+
+        std::vector<Entry> entries;
+        Heap<0, BestBoundLess> best_bound;
+        Heap<1, BestFirstLess> best_first;
+        Heap<2, DepthFirstLess> depth_first;
+        Heap<3, BestEstimateLess> best_estimate;
+        Heap<4, DepthBiasedLess> depth_biased;
+
+        // A vacant entry links to the next vacant slot through positions[0].
+        static constexpr Int kNoSlot = -1;
+        Int free_slot = kNoSlot;
+
+        void prepareInsert();
+        Int insert(const NodeKey& key);
+        void erase(Int slot);
+        void clear();
+        Int nextId(NodePolicy policy) const;
+        Real bestBound() const;
+    };
+
+    struct StoredNode {
+        BnbNode node;
+        Int compact_slot = CompactIndexes::kNoSlot;
+    };
+
     [[nodiscard]] static NodeKey makeKey(const BnbNode& node);
     void insertNode(BnbNode node);
-    void eraseById(Int id);
+    void clear();
+
+    void eraseNode(std::map<Int, StoredNode>::iterator it);
 
     NodePolicy policy_;
-    std::map<Int, BnbNode> nodes_;
+    std::map<Int, StoredNode> nodes_;
     std::set<NodeKey, BestBoundLess> best_bound_;
     std::set<NodeKey, BestFirstLess> best_first_;
     std::set<NodeKey, DepthFirstLess> depth_first_;
     std::set<NodeKey, BestEstimateLess> best_estimate_;
     std::set<NodeKey, DepthBiasedLess> depth_biased_;
+    std::optional<CompactIndexes> compact_;
     Int next_id_ = 0;
 };
 

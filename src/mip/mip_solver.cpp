@@ -7974,7 +7974,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     if (search_profile_ == SearchProfile::Aggressive) {
         initial_policy = NodePolicy::BestEstimate;
     }
-    NodeQueue queue(initial_policy);
+    NodeQueue queue(initial_policy, compact_node_queue_);
 
     // Choose serial or parallel tree search.
     bool use_parallel = false;
