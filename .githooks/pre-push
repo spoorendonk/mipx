@@ -1,5 +1,5 @@
 #!/bin/sh
-# wcp: pre-push base=339551a54c4a
+# wcp: pre-push base=6fd02efe9996
 # Linear history on the trunk, then the review receipt.
 #
 # A real file in this repository, not a shim — see the note in `commit-msg` for
@@ -66,6 +66,13 @@ only) precheck_only=1 ;;
 done) prechecked=1 ;;
 esac
 unset PRE_PUSH_PRECHECK
+#: A merge queue's rerun of the tests its gate failed on (#1745; see "A rerun"):
+#: the file naming them, one per line; only a queue's gate's, which says it is
+#: with `PRE_PUSH_QUEUE_LANDING=1`. Read once and unset, as above; `admit`
+#: hands it to the run it starts.
+CI_RERUN=''
+[ "${PRE_PUSH_QUEUE_LANDING:-0}" != 1 ] || CI_RERUN=${PRE_PUSH_RERUN:-}
+unset PRE_PUSH_RERUN
 
 #: git passes the remote's name first; it goes into the push line printed below.
 remote_name=${1:-origin}
@@ -745,6 +752,22 @@ EOF
 # lands, its full precheck, build and tests in the queue's landing gate
 # (#1085, #1446). Standalone pushes still run the local CI.
 #
+# **A rerun** (#1745). A merge queue whose gate failed in the `test` step,
+# where the step's last output is pytest's short summary of the failed tests
+# (`FAILED <id>` and `ERROR <id>` lines) and its result line, gates the same
+# tip once more with `PRE_PUSH_RERUN=<file>`, the file naming
+# those tests one per line: the steps are then `clean build rerun`, and the
+# `rerun` block under `## Build & Test` runs in place of `test`,
+# each named test one argument of it (`"$@"`), its times on a line of their
+# own, "Local CI times (rerun)". Its gate receipt says `rerun 1`, which a
+# queue takes only from a rerun it asked for. A project opts in by having a
+# `rerun` block, e.g. `uv run pytest "$@"`. Under `set -e`, a step that ends
+# so failed in that pytest run alone: no command before it failed, none after
+# it ran; the `rerun` block should run what the `test` block runs after it
+# too. A `test` block that goes on past a failed command (`|| rc=1`), or whose
+# pytest fails for more than tests (a coverage threshold), should not opt in.
+# A push that is not a queue's rerun ignores the block.
+#
 # **The gate receipt** (#296). When every step passed, the hook records it as
 # `refs/gates/<sha>`, by which a merge queue's runner verifies the result of
 # the gate it ran (#377). It is a commit object, which every
@@ -758,6 +781,7 @@ EOF
 #     base <the commit the push was compared with, or ->
 #     toolchain <this host's toolchain fingerprint, or ->
 #     smoke 1                   (a smoke gate's only, #465)
+#     rerun 1                   (a rerun's only, #1745)
 #     result pass               (or docs-pass for a docs gate, #1326)
 #
 # The distinct docs result keeps a docs gate's receipt from passing for a full one.
@@ -1643,7 +1667,17 @@ local_ci() {
 		(
 			set -e
 			set +u
-			[ "$step" != test ] || test_step_jobs
+			case $step in
+			test) test_step_jobs ;;
+			rerun)
+				# The tests the queue's gate failed on, one argument each ("A rerun").
+				test_step_jobs
+				set --
+				while IFS= read -r ci_rerun_id; do
+					[ -z "$ci_rerun_id" ] || set -- "$@" "$ci_rerun_id"
+				done <"$CI_RERUN"
+				;;
+			esac
 			# The same environment whoever pushes (#1723), before this hook's own.
 			gate_env_apply
 			PATH="$tools$PATH"
@@ -1702,6 +1736,9 @@ local_ci() {
 	# for the gate's time, and a precheck alone for no gate run.
 	if [ "$ci_steps" = precheck ]; then
 		err "=== Local CI times (precheck):$summary; total $(duration $(($(now) - begun))) ==="
+	elif [ "${ci_steps##* }" = rerun ]; then
+		# Nor is a rerun's the gate's time ("A rerun").
+		err "=== Local CI times (rerun):$summary; total $(duration $(($(now) - begun))) ==="
 	else
 		err "=== Local CI times:$summary; total $(duration $(($(now) - begun))) ==="
 	fi
@@ -2026,6 +2063,7 @@ gate_receipt() {
 	case ${5:-} in
 	smoke) gate_smoke='smoke 1\n' ;;
 	docs) gate_result=docs-pass ;;
+	*rerun) gate_smoke='rerun 1\n' ;;
 	esac
 	if [ -z "$3" ] || ! tree=$(git rev-parse -q --verify "$1^{tree}") ||
 		! config=$(printf '%s\n' "$3" | git hash-object --stdin) ||
@@ -2229,7 +2267,9 @@ admit() {
 	fi
 	# Marked a push's gate (#1724): `wcp build` bounds it by the group's
 	# `[queue] gate_timeout` and `gate_quiet`, as the queue bounds its gates.
-	printf '%s\n' "$given" | WCP_HOOK_STARTED=$admit_mark WCP_PUSH_GATE=1 "$@"
+	# A rerun's file too ("A rerun"): unset above, that run would run every step.
+	printf '%s\n' "$given" | WCP_HOOK_STARTED=$admit_mark WCP_PUSH_GATE=1 \
+		PRE_PUSH_RERUN=$CI_RERUN "$@"
 	admit_code=$?
 	admit_ran=$(cat "$admit_mark" 2>/dev/null) || admit_ran=''
 	rm -f "$admit_mark"
@@ -2302,7 +2342,7 @@ shas=$(printf '%s\n' "$pushed" | awk 'NF { print $1 }' | awk '!seen[$0]++')
 # by the hook. An unreadable or ambiguous base cannot establish equality.
 full_ci_blocks_unchanged() {
 	[ -n "$1" ] && before=$(git show "$1:CLAUDE.md" 2>/dev/null) || return 1
-	for tag in clean build lint test lint-every lint-no-includers ci-code ci-env precheck quick; do
+	for tag in clean build lint test lint-every lint-no-includers ci-code ci-env precheck quick rerun; do
 		[ "$(printf '%s\n' "$before" | extract_block "$tag")" = \
 			"$(printf '%s\n' "$2" | extract_block "$tag")" ] || return 1
 	done
@@ -2446,6 +2486,7 @@ for sha in $shas; do
 	# for everything the blocks run.
 	gate_steps=''
 	[ "$ci_kind" != docs ] || gate_steps=docs
+	[ -z "$CI_RERUN" ] || [ "$ci_kind" != full ] || gate_steps='clean build rerun'
 	local_ci "$sha" "$gate_steps"
 	if [ $? != 0 ]; then
 		err "Push blocked by the local CI. Fix it; the review receipt stays until you commit again."
