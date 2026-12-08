@@ -6147,6 +6147,51 @@ TEST_CASE("Presolve: single-equation dual fixing tests its equation's activity e
     CHECK_THAT(objectiveAt(lp, full), WithinRel(optimum, 1e-8));
 }
 
+TEST_CASE("Presolve: single-equation dual fixing takes a row as redundant only exactly",
+          "[presolve]") {
+    // #598, seed 138512 under the dual implied equations rule and the
+    // aggregator stack: after earlier reductions, 1.999 <= 2 x0 - 0.001 x1
+    // had a least activity 4.35e-9 short of its side, but counted as
+    // redundant within kTol. It then did not lock x0 downward, x0 joined
+    // S+ of the equation x0 - 100 x1 = -98.999999, and fixing it at its
+    // lower bound left the LP exactly infeasible: presolve said infeasible.
+    // The redundancy test is now exact. Single-equation dual fixing off, the
+    // LP was right before and after.
+    const LpProblem lp = rowsModel({1.0, 100.0, 0.1}, {0.9999, -kInf, -1.0}, {kInf, kInf, kInf},
+                                   {{-kInf, 10.099, {{0, 0.1}, {1, -0.001}}},
+                                    {-0.01, -0.01, {{1, -0.01}, {2, 1.0}}},
+                                    {-kInf, -3.0, {{0, -3.0}, {2, -0.1}}},
+                                    {1.999, kInf, {{1, -0.001}, {0, 2.0}}},
+                                    {-kInf, 6.001006, {{0, 3.0}, {1, 3.0}}},
+                                    {-kInf, 1.000001, {{2, -10000.0}, {0, 1.0}}}});
+    const Real optimum = 100.999998999997;  // exact, from a rational simplex
+    for (const bool single_equation : {true, false}) {
+        CAPTURE(single_equation);
+        PresolveOptions options;
+        options.enable_dual_implied_equations = true;
+        options.enable_aggregator = true;
+        options.enable_free_col_substitution = true;
+        options.enable_doubleton_fill_in = true;
+        options.enable_dependent_equations = true;
+        options.enable_single_equation_dual_fixing = single_equation;
+        Presolver presolver;
+        presolver.setOptions(options);
+        const LpProblem reduced = presolver.presolve(lp);
+        REQUIRE_FALSE(presolver.isInfeasible());
+        std::vector<Real> x;
+        if (reduced.num_cols > 0) {
+            DualSimplexSolver solver;
+            solver.setVerbose(false);
+            solver.load(reduced);
+            REQUIRE(solver.solve().status == Status::Optimal);
+            x = solver.getPrimalValues();
+        }
+        const auto full = presolver.postsolve(x);
+        CHECK(pointViolation(lp, full) <= 1e-6);
+        CHECK_THAT(objectiveAt(lp, full), WithinRel(optimum, 1e-8));
+    }
+}
+
 namespace {
 
 struct BadlyScaledVariant {

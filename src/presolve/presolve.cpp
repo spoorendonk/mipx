@@ -3197,9 +3197,9 @@ Index Presolver::dualFixing(LpProblem& lp, std::vector<bool>& col_removed,
     Index changes = 0;
 
     // Each row's activity over its active columns, huge bounds infinite,
-    // summed on first use and updated as fixes take columns out of the row
-    // (the extended and single-equation cases), allocated on first use. No other
-    // bound changes in this pass.
+    // summed on first use and updated as fixes take columns out of the row,
+    // allocated on first use; the extended case reads it. No other bound
+    // changes in this pass.
     struct Activity {
         CompensatedSum min;
         CompensatedSum max;
@@ -3289,6 +3289,10 @@ Index Presolver::dualFixing(LpProblem& lp, std::vector<bool>& col_removed,
     // Equations the single-equation case has checked (#367), allocated on
     // first use; a fix clears the flag of each row it touches.
     std::vector<uint8_t> equation_checked;
+    // Each row's isRedundantRow verdict (0: not yet taken, 1: redundant,
+    // 2: not), allocated on first use; a fix clears it for each row it
+    // touches, as the row's sides move.
+    std::vector<uint8_t> row_redundant;
     // Fixes x_k at value, its term moved into its rows' sides.
     auto fixColumn = [&](Index k, Real value) {
         removeActiveColumn(*work_, k, col_removed, row_removed, row_active_nnz, col_active_nnz,
@@ -3307,6 +3311,9 @@ Index Presolver::dualFixing(LpProblem& lp, std::vector<bool>& col_removed,
             if (!equation_checked.empty()) {
                 // The row lost a column: HiGHS checks it again (markChangedRow).
                 equation_checked[row] = 0;
+            }
+            if (!row_redundant.empty()) {
+                row_redundant[row] = 0;
             }
             if (!activity.empty() && activity[row].valid && a != 0.0) {
                 // x_k's term leaves the row's activity, its value the sides
@@ -3342,15 +3349,49 @@ Index Presolver::dualFixing(LpProblem& lp, std::vector<bool>& col_removed,
     // Whether row r holds for any values of its columns within their bounds:
     // HiGHS's isRedundant, but by the columns' bounds only, where HiGHS's
     // implied row bounds also take implied column bounds, so fewer rows count
-    // as redundant here. The tests use kTol where HiGHS uses primal_feastol;
-    // both differences can only leave a column unfixed.
+    // as redundant here. The activities are summed as ProductSums and must
+    // meet the sides exactly, where HiGHS allows primal_feastol; both
+    // differences can only leave a column unfixed. Within kTol, a row whose
+    // least activity fell 4.35e-9 short of its side counted as redundant,
+    // so it did not lock a column it does lock, and fixing that column made
+    // the LP infeasible (#598, seed 138512). "Exactly" is against the
+    // current sides, which earlier fixes moved by a rounded a * value. The
+    // verdict is kept per row until a fix touches the row: checkColumn asks
+    // it of every row of every column of each equation checked.
+    auto isRedundantRowExact = [&](Index r) {
+        const bool has_lower = !std::isinf(lp.row_lower[r]);
+        const bool has_upper = !std::isinf(lp.row_upper[r]);
+        ProductSum act_min;
+        ProductSum act_max;
+        for (const auto [k, a] : work_->row(r)) {
+            if (col_removed[k] || a == 0.0) {
+                continue;
+            }
+            const Real min_bound = a > 0.0 ? lp.col_lower[k] : lp.col_upper[k];
+            const Real max_bound = a > 0.0 ? lp.col_upper[k] : lp.col_lower[k];
+            if ((has_lower && std::abs(min_bound) >= kHugeBound) ||
+                (has_upper && std::abs(max_bound) >= kHugeBound)) {
+                return false;
+            }
+            act_min.add(a, min_bound);
+            act_max.add(a, max_bound);
+        }
+        // Both tests are written to fail on a NaN gap (a product past
+        // DBL_MAX): such a row is not redundant.
+        Real err = 0.0;
+        if (has_lower && !(gapTo(act_min, lp.row_lower[r], err) >= err)) {
+            return false;
+        }
+        return !has_upper || gapTo(act_max, lp.row_upper[r], err) <= -err;
+    };
     auto isRedundantRow = [&](Index r) {
-        const Activity& act = rowActivity(r);
-        const bool lower_holds = std::isinf(lp.row_lower[r]) ||
-                                 (act.min_inf == 0 && act.min.value() >= lp.row_lower[r] - kTol);
-        const bool upper_holds = std::isinf(lp.row_upper[r]) ||
-                                 (act.max_inf == 0 && act.max.value() <= lp.row_upper[r] + kTol);
-        return lower_holds && upper_holds;
+        if (row_redundant.empty()) {
+            row_redundant.resize(static_cast<size_t>(lp.num_rows), 0);
+        }
+        if (row_redundant[r] == 0) {
+            row_redundant[r] = isRedundantRowExact(r) ? 1 : 2;
+        }
+        return row_redundant[r] == 1;
     };
     // Whether x_k, its coefficient in the equation's sign flipped by
     // direction, is pushed down by its cost and only locked upward by its
