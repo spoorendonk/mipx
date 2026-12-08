@@ -3580,6 +3580,26 @@ TEST_CASE("Presolve: the aggregator holds two folds into one row to one budget (
     }
 }
 
+TEST_CASE("Presolve: the aggregator charges and records nothing for a zero shift (#692)",
+          "[presolve]") {
+    // x1 + y1 + z1 = 0, x2 + y2 + z2 = 0, R: x1 + x2 + w <= 5e8, w in [0,
+    // 1e9], min x1 + x2 - w: x1 = x2 = -3, w = 5e8 + 6, R binding. Each
+    // fold of an x into R shifts its side by 0, so nothing rounds but the
+    // new y and z entries, eps 2 x 10 each. Recording eps 5e8 = 1.1e-7 of
+    // side rounding for the first fold would refuse the second.
+    const LpProblem lp =
+        rowsModel({1.0, 0.0, 0.0, 1.0, 0.0, 0.0, -1.0}, {-kInf, 0.0, 0.0, -kInf, 0.0, 0.0, 0.0},
+                  {kInf, 10.0, 10.0, kInf, 10.0, 10.0, 1e9},
+                  {{0.0, 0.0, {{0, 1.0}, {1, 1.0}, {2, 1.0}}},
+                   {-kInf, 3.0, {{1, 1.0}, {2, 1.0}}},
+                   {0.0, 0.0, {{3, 1.0}, {4, 1.0}, {5, 1.0}}},
+                   {-kInf, 3.0, {{4, 1.0}, {5, 1.0}}},
+                   {-kInf, 5e8, {{0, 1.0}, {3, 1.0}, {6, 1.0}}}});
+    Presolver presolver;
+    checkAggregated(lp, presolver);
+    CHECK(presolver.stats().aggregator_changes == 2);
+}
+
 TEST_CASE("Presolve: the aggregator holds both sides of a ranged row (#692)", "[presolve]") {
     // x + y + z = 3e7, R: lo <= x + w <= 3e7 + 5, min x - w: x = 3e7 - 3,
     // w = 8, R's upper side binding. Folding x moves the near side to 5,
