@@ -2296,9 +2296,10 @@ TEST_CASE(
 
 TEST_CASE("Presolve: dominated rows keep infeasible LP tol 19830 (#689)", "[presolve]") {
     // Exactly infeasible by r4 alone, 1e-7 x0 + 0.01 x1 >= 5.501e-8: its
-    // greatest activity, 5.001e-8, is 5e-9 short, within kTol. Dropped as
-    // dominated, the LP was called Optimal 993 in the defaults; the kTol rule
-    // read it Infeasible only because it made r3 and r5 equations.
+    // greatest activity, 5.001e-8, is 5e-9 short. Its least, 4.991e-8, is
+    // 5.1e-9 short, within kTol, and the row was dropped as dominated: the LP
+    // was called Optimal 993 in the defaults. The kTol rule read it
+    // Infeasible only because it made r3 and r5 equations.
     const auto lp = buildScaledLp({0.0, -1e-4, -1.0, 1000.0}, {0.5, -9e-09, -kInf, 0.999999},
                                   {0.5001, 0.0, 7.0, 1.000001},
                                   {1.0, 5.0, 1.05, -kInf, 5.5009999999999994e-08, -kInf},
