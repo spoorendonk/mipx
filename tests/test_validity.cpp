@@ -860,10 +860,15 @@ std::vector<PresolveCase> presolveCases() {
     cases.push_back({"implied equations off", no_implied});
     PresolveOptions proven_implied = o;
     proven_implied.enable_proven_implied_equations = true;
-    cases.push_back({"proven implied equations (opt-in)", proven_implied});
-    PresolveOptions column_gap_implied = o;
-    column_gap_implied.enable_column_gap_implied_equations = true;
-    cases.push_back({"column-gap implied equations (opt-in)", column_gap_implied});
+    proven_implied.enable_column_gap_implied_equations = false;
+    cases.push_back({"proven implied equations alone (opt-in)", proven_implied});
+    PresolveOptions proven_column_gap = proven_implied;
+    proven_column_gap.enable_column_gap_implied_equations = true;
+    cases.push_back({"proven and column-gap implied equations", proven_column_gap});
+    // The column-gap test is on by default (#677); off leaves the kTol rule.
+    PresolveOptions ktol_implied = o;
+    ktol_implied.enable_column_gap_implied_equations = false;
+    cases.push_back({"kTol-only implied equations (column gap off)", ktol_implied});
     PresolveOptions all = o;
     all.enable_coefficient_tightening = true;
     all.enable_probing = true;

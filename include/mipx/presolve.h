@@ -404,7 +404,8 @@ struct PresolveOptions {
     /// to be a default, or part of one, while that is open.
     bool enable_dual_implied_equations = false;
     /// Make a row an equation when its least (greatest) activity is within
-    /// kTol, 1e-8 in the row's own units, of its upper (lower) side. In a row
+    /// kTol, 1e-8 in the row's own units, of its upper (lower) side, and, by
+    /// default, enable_column_gap_implied_equations's test holds too. In a row
     /// with small coefficients that gap is not small in the columns, and the
     /// equation can cut off the optimum (#621). Off skips the pass; on by
     /// default.
@@ -419,8 +420,10 @@ struct PresolveOptions {
     /// gap (side to least or greatest activity, either way) is small in every
     /// column's units too: the gap divided by the column's |coefficient|,
     /// capped at its width, at most 1e-9 times the larger of 1 and |b|, b
-    /// the bound the column takes in that activity. Off by default (#658).
-    bool enable_column_gap_implied_equations = false;
+    /// the bound the column takes in that activity. With proven on too, a row
+    /// must pass both tests. On by default (#677; #658 made it); off keeps
+    /// only the kTol test in row units, the default before #677.
+    bool enable_column_gap_implied_equations = true;
     /// Run root probing inside the reduction loop (fixings + implication-based
     /// coefficient strengthening). Off by default: probing is the most
     /// expensive pass and its default is decided by benchmarking.
@@ -439,7 +442,8 @@ struct PresolveOptions {
     /// Off by default (#468).
     bool enable_mip_opposing_rows = false;
 
-    /// The defaults before #609; the CLI's --legacy-lp-defaults.
+    /// The defaults before #609; the CLI's --legacy-lp-defaults. Later
+    /// correctness defaults stay: enable_column_gap_implied_equations (#677).
     [[nodiscard]] static PresolveOptions legacy() {
         PresolveOptions o;
         o.enable_free_col_substitution = false;

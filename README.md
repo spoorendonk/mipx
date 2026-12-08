@@ -156,7 +156,9 @@ and plunging switches are off by default until benchmarks decide otherwise;
 leaving a flag out keeps the solver's own default.
 
 `--legacy-lp-defaults` restores the LP and presolve defaults before #609 as a
-whole (the final dual tolerance of #685 off among them), and flags beside it
+whole (the final dual tolerance of #685 off among them; the column-gap
+implied-equation test of #677 stays on, as the kTol rule it replaced gets
+well-posed LPs wrong), and flags beside it
 override it wherever they stand. On a MIP it changes nothing: a MIP's dual
 simplex keeps the old defaults either way (the MIP gate's gt2 is much slower on
 the new ones), and the one presolve rule that differs, dependent equations,

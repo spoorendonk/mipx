@@ -653,7 +653,7 @@ TEST_CASE("CLI: --presolve-probing reaches presolve", "[cli]") {
 
 // Issue #574: the LP presolve rules, each with a --presolve-<rule> flag, and
 // mipx-solve names the ones that differ from the defaults. Issue #609:
-// dependent equations are on by default.
+// dependent equations are on by default; #677: column-gap implied equations.
 TEST_CASE("CLI: each opt-in presolve rule flag reaches the presolve options", "[cli]") {
     const std::string model = "'" + testDataDir() + "/presolve_aggregator.lp' --dual --threads 1 ";
     const auto off = runSolver(model);
@@ -661,7 +661,8 @@ TEST_CASE("CLI: each opt-in presolve rule flag reaches the presolve options", "[
     CHECK_FALSE(off.mentions("Presolve opt-in rules:"));
     const auto help = runSolver("--help");
     CHECK_FALSE(off.mentions("Presolve default rules off:"));
-    for (const char* rule : {"dependent-equations", "implied-equations"}) {
+    for (const char* rule :
+         {"dependent-equations", "implied-equations", "column-gap-implied-equations"}) {
         INFO(rule);
         const std::string flag = std::string("--presolve-") + rule;
         const auto toggled = runSolver(model + "--no" + flag.substr(1));

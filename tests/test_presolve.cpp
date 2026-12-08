@@ -2140,15 +2140,14 @@ TEST_CASE("Presolve: a doubleton's projection allows for its bound's rounding", 
     CHECK(std::abs(objective - 260.9975058544995) <= 1e-9 * 261.0);
 }
 
-TEST_CASE("Presolve: a column narrowed by doubleton fill-in is fixed at its far end (#677)",
-          "[presolve]") {
+TEST_CASE("Presolve: a column narrowed by doubleton fill-in keeps its room (#677)", "[presolve]") {
     // #668, #599's seed 155411, fill-in on: min -0.1 x0 - 7 x1 - 49 x2 + 100
     // x3, x0 - x3 >= 999.5, 1e4 x0 + x2 = 9999951, 3 x0 - 0.1 x1 - 7 x2 - 1e4
     // x3 = -1657.5016475. Through 1e4 with x2 filled into row 0, x3 is left
-    // a width of 1e-8, and the default implied-equation pass turns row 0
-    // into an equation, which fixes x3 at its far end; x1 moves by 1e-3:
-    // 2315.8476 for 2315.8406. The pivot is HiGHS's; the implied-equation
-    // default is #677's.
+    // a width of 1e-8. The kTol rule alone (the default before #677) turns
+    // row 0 into an equation, which fixes x3 at its far end; x1 moves by
+    // 1e-3: 2315.8476 for 2315.8406. The column-gap test (#658), the
+    // default since #677, sees x3's move and keeps the row.
     const auto lp = buildScaledLp({-0.1, -7.0, -49.0, 100.0}, {900.0, 4.9999, -49.0001, 0.5},
                                   {kInf, kInf, kInf, kInf}, {999.5, 9999951.0, -1657.5016475},
                                   {kInf, 9999951.0, -1657.5016475},
@@ -2162,12 +2161,164 @@ TEST_CASE("Presolve: a column narrowed by doubleton fill-in is fixed at its far 
                                    {2, 3, -1e4}});
     PresolveOptions options;
     options.enable_doubleton_fill_in = true;
+    {
+        Presolver presolver;
+        const auto [objective, holds] = presolvedObjective(lp, presolver, options);
+        CHECK(holds);
+        CHECK(std::abs(objective - 2315.840572898999) <= 1e-9 * 2316.0);
+    }
+    // The kTol rule's wrong answer, pinned so that any other failure shows.
+    options.enable_column_gap_implied_equations = false;
     Presolver presolver;
     const auto [objective, holds] = presolvedObjective(lp, presolver, options);
     CHECK(holds);
-    // Today's wrong answer, pinned so that any other failure shows: #677
-    // turns this into |objective - 2315.840572898999| <= 1e-9 * 2316.
     CHECK(std::abs(objective - 2315.8476) <= 1e-3);
+}
+
+namespace {
+
+struct PresolvedSolve {
+    Status status;
+    /// The postsolved point's objective on the LP, when Optimal.
+    Real objective;
+};
+
+/// Presolve under `options`, then the dual simplex on the reduced LP:
+/// Infeasible when presolve says so, else the simplex's status.
+PresolvedSolve presolvedSolve(const LpProblem& lp, const PresolveOptions& options) {
+    Presolver presolver;
+    presolver.setOptions(options);
+    const LpProblem reduced = presolver.presolve(lp);
+    if (presolver.isInfeasible()) {
+        return {Status::Infeasible, kInf};
+    }
+    std::vector<Real> x;
+    if (reduced.num_cols > 0) {
+        DualSimplexSolver solver;
+        solver.setVerbose(false);
+        solver.load(reduced);
+        const Status status = solver.solve().status;
+        if (status != Status::Optimal) {
+            return {status, kInf};
+        }
+        x = solver.getPrimalValues();
+    }
+    return {Status::Optimal, objectiveAt(lp, presolver.postsolve(x))};
+}
+
+PresolveOptions kTolImpliedEquations() {
+    PresolveOptions options;
+    options.enable_column_gap_implied_equations = false;
+    return options;
+}
+
+}  // namespace
+
+// #658's four LPs (from #621's generators) that the kTol rule gets right
+// and the column-gap default (#677) gets wrong; skip and proven get them
+// wrong too. Each is pinned at today's wrong answer so that a change shows:
+// #689 holds them.
+TEST_CASE("Presolve: column-gap implied equations lose infeasible LP infeas 31345 (#689)",
+          "[presolve]") {
+    // Exactly infeasible, and stays so with every bound and side moved out by
+    // 1e-9 plus 4 ulp.
+    const auto lp = buildScaledLp(
+        {-0.01, 0.0, 0.0, 0.0, 0.0}, {-3.000000002, 0.499999995, 1.0, -kInf, 0.499999995},
+        {-3.0, 0.5, 11.0, kInf, 0.5},
+        {-kInf, -kInf, -15019.75, -kInf, -0.0006000000000000001, -5000.0005},
+        {1.41, -1.00000001, -15019.75, -4700.0, kInf, kInf},
+        {{0, 2, -0.1},
+         {0, 3, 1e-4},
+         {0, 4, 3.0},
+         {1, 1, 0.1},
+         {1, 2, -1.0},
+         {1, 4, -0.1},
+         {2, 0, 10.0},
+         {2, 1, 0.5},
+         {2, 2, -10000.0},
+         {2, 3, 0.1},
+         {2, 4, -10000.0},
+         {3, 3, 3.0},
+         {3, 4, -10000.0},
+         {4, 1, -0.001},
+         {4, 2, -1e-4},
+         {5, 1, -10000.0},
+         {5, 4, -0.001}});
+    CHECK(presolvedSolve(lp, kTolImpliedEquations()).status == Status::Infeasible);
+    CHECK(presolvedSolve(lp, PresolveOptions{}).status == Status::Optimal);
+}
+
+TEST_CASE("Presolve: column-gap implied equations lose infeasible LP tol 19830 (#689)",
+          "[presolve]") {
+    const auto lp = buildScaledLp({0.0, -1e-4, -1.0, 1000.0}, {0.5, -9e-09, -kInf, 0.999999},
+                                  {0.5001, 0.0, 7.0, 1.000001},
+                                  {1.0, 5.0, 1.05, -kInf, 5.5009999999999994e-08, -kInf},
+                                  {1.0, kInf, kInf, -5.999001e-06, kInf, -0.0070500099},
+                                  {{0, 1, 1000.0},
+                                   {0, 3, 1.0},
+                                   {1, 0, 10.0},
+                                   {1, 1, -1.0},
+                                   {2, 0, 0.1},
+                                   {2, 3, 1.0},
+                                   {3, 2, -1e-6},
+                                   {3, 3, 1e-6},
+                                   {4, 0, 1e-7},
+                                   {4, 1, 0.01},
+                                   {5, 0, -1e-4},
+                                   {5, 2, -0.001}});
+    CHECK(presolvedSolve(lp, kTolImpliedEquations()).status == Status::Infeasible);
+    CHECK(presolvedSolve(lp, PresolveOptions{}).status == Status::Optimal);
+}
+
+TEST_CASE("Presolve: column-gap implied equations lose infeasible LP tol 3679 (#689)",
+          "[presolve]") {
+    // x0 is in no row and its cost points at its open side, so a feasible
+    // LP would be unbounded: the default calls it so.
+    const auto lp = buildScaledLp(
+        {-2.0, -0.01, 0.0, 0.0, 0.0}, {-9.5, 999.999999, 99.9999, 5.0, -1.0},
+        {kInf, kInf, 100.000001, 5.0000000099, kInf}, {-5000.0, 0.0105, -kInf, -kInf, -kInf},
+        {kInf, kInf, -9.000049996000099, 0.9999990000009, -0.00199998001},
+        {{0, 3, -1000.0},
+         {0, 4, -0.1},
+         {1, 2, 1e-4},
+         {1, 3, 1e-4},
+         {2, 1, 0.001},
+         {2, 3, -1e-5},
+         {2, 4, 10.0},
+         {3, 1, 1e-7},
+         {3, 2, 0.01},
+         {3, 4, 1e-4},
+         {4, 2, -1e-5},
+         {4, 4, 0.001}});
+    CHECK(presolvedSolve(lp, kTolImpliedEquations()).status == Status::Infeasible);
+    CHECK(presolvedSolve(lp, PresolveOptions{}).status == Status::Unbounded);
+}
+
+TEST_CASE("Presolve: column-gap implied equations lose the optimum of LP small 28956 (#689)",
+          "[presolve]") {
+    // Exact optimum 6.99999988996665; the default gives 6.99998992, as the
+    // dual simplex does without presolve.
+    const auto lp =
+        buildScaledLp({100.0, 1.0, 0.0, 2.0, 0.0}, {-1e-09, -kInf, 999.999999, 4.9999999975, -kInf},
+                      {0.0, -2.999999, 1001.0, 5.0000000025, 1.000001},
+                      {498.999999999, 7.0, -kInf, 9990002.95}, {kInf, kInf, 14.9999, 9990002.95},
+                      {{0, 3, 100.0},
+                       {0, 4, -1.0},
+                       {1, 1, 1.0},
+                       {1, 4, 10.0},
+                       {2, 3, 3.0},
+                       {2, 4, -1e-4},
+                       {3, 0, 1.0},
+                       {3, 1, -1.0},
+                       {3, 2, 10000.0},
+                       {3, 3, -0.01},
+                       {3, 4, -10000.0}});
+    const auto ktol = presolvedSolve(lp, kTolImpliedEquations());
+    REQUIRE(ktol.status == Status::Optimal);
+    CHECK(std::abs(ktol.objective - 6.99999988996665) <= 1e-9 * 7.0);
+    const auto column = presolvedSolve(lp, PresolveOptions{});
+    REQUIRE(column.status == Status::Optimal);
+    CHECK(std::abs(column.objective - 6.99998992) <= 1e-7);
 }
 
 TEST_CASE("Presolve: doubleton fill-in through a 1e8 ratio loses an infeasibility (#686)",
@@ -5345,8 +5496,9 @@ std::vector<BadlyScaledVariant> badlyScaledVariants() {
     return out;
 }
 
-/// The variants of B that the default pass gets wrong: -8.993 at x = 1.007.
-bool defaultLosesB(const BadlyScaledVariant& v) {
+/// The variants of B that the kTol rule alone (column gap off, the default
+/// before #677) gets wrong: -8.993 at x = 1.007.
+bool kTolRuleLosesB(const BadlyScaledVariant& v) {
     return v.wide && v.scale <= 1.0;
 }
 
@@ -5384,6 +5536,8 @@ LpProblem impliedRowModel(Real a, Real b, Real x_lower, Real side, bool at_upper
 }
 
 /// One round's implied-equation count, forcing rows off as they come first.
+/// column_gap defaults to off, unlike PresolveOptions (#677), so `proven`
+/// tests that predicate alone.
 Index impliedInOneRound(const LpProblem& lp, bool on, bool proven, bool column_gap = false) {
     PresolveOptions options;
     options.enable_forcing_rows = false;
@@ -5416,26 +5570,29 @@ TEST_CASE("Presolve: implied equations off, proven or column gap keep B's optimu
         options.enable_implied_equations = false;
         checkBadlyScaledB(options, everyVariant);
     }
-    SECTION("proven") {
+    SECTION("proven alone") {
         PresolveOptions options;
         options.enable_proven_implied_equations = true;
+        options.enable_column_gap_implied_equations = false;
         checkBadlyScaledB(options, everyVariant);
     }
-    SECTION("column gap") {
+    SECTION("column gap, the default (#677)") {
+        checkBadlyScaledB(PresolveOptions{}, everyVariant);
+    }
+    SECTION("column gap off, the other eight") {
         PresolveOptions options;
-        options.enable_column_gap_implied_equations = true;
-        checkBadlyScaledB(options, everyVariant);
-    }
-    SECTION("default, the other eight") {
-        checkBadlyScaledB(PresolveOptions{},
-                          [](const BadlyScaledVariant& v) { return !defaultLosesB(v); });
+        options.enable_column_gap_implied_equations = false;
+        checkBadlyScaledB(options, [](const BadlyScaledVariant& v) { return !kTolRuleLosesB(v); });
     }
 }
 
-// The default pass loses the optimum of four variants (#621): when it is
-// fixed, this test tells by passing.
-TEST_CASE("Presolve: default implied equations keep B's optimum", "[presolve][!shouldfail]") {
-    checkBadlyScaledB(PresolveOptions{}, defaultLosesB);
+// The kTol rule alone loses the optimum of four variants (#621), which is
+// why it is no longer the default (#677): should it ever keep them, this test
+// tells by passing.
+TEST_CASE("Presolve: kTol-only implied equations keep B's optimum", "[presolve][!shouldfail]") {
+    PresolveOptions options;
+    options.enable_column_gap_implied_equations = false;
+    checkBadlyScaledB(options, kTolRuleLosesB);
 }
 
 TEST_CASE("Presolve: proven implied equations need a tight activity", "[presolve]") {
@@ -5544,7 +5701,7 @@ TEST_CASE("Presolve: proven implied equations count an underflowed product error
 }
 
 TEST_CASE("Presolve: column-gap implied equations measure the gap in each column", "[presolve]") {
-    CHECK_FALSE(PresolveOptions{}.enable_column_gap_implied_equations);
+    CHECK(PresolveOptions{}.enable_column_gap_implied_equations);
     const auto column = [](const LpProblem& lp) {
         return impliedInOneRound(lp, true, false, true);
     };
@@ -5558,7 +5715,8 @@ TEST_CASE("Presolve: column-gap implied equations measure the gap in each column
         const LpProblem small = impliedRowModel(3.0, 1.0, 2.0, 6.0 + 5e-10, at_upper);
         CHECK(column(small) == 1);
         CHECK(impliedInOneRound(small, true, true) == 0);
-        // 5e-9 moves y by 5e-9, past 1e-9: the default pass converts it.
+        // 5e-9 moves y by 5e-9, past 1e-9: the kTol rule converts it, the
+        // column-gap default does not.
         const LpProblem slack = impliedRowModel(3.0, 1.0, 2.0, 6.0 + 5e-9, at_upper);
         CHECK(impliedInOneRound(slack, true, false) == 1);
         CHECK(column(slack) == 0);
