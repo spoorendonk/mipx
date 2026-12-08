@@ -2174,6 +2174,19 @@ bool DualSimplexSolver::optimumHoldsUnscaled() const {
     for (Index j = 0; j < num_cols_; ++j) {
         dual_scale = std::max(dual_scale, d_mag[uz(j)]);
     }
+    // An infinite improving side contributes nothing to the Lagrangian
+    // bound below. A resolvable price on a movable nonbasic can hide a
+    // large gain there (#697), so also check the final cleanup's reach
+    // pricing floor (#693). Row i's logical has reduced cost yi_min[i].
+    const bool reach_pricing = scaled_ && options_.final_dual_tolerance > 0.0 &&
+                               options_.final_dual_tolerance < kDualTol &&
+                               options_.final_dual_tolerance_iter_limit > 0;
+    auto canPriceReach = [&](Index var, Real price) {
+        const BasisStatus st = var_status_[var];
+        return reach_pricing &&
+               (st == BasisStatus::Free || (st == BasisStatus::AtLower && price < 0.0) ||
+                (st == BasisStatus::AtUpper && price > 0.0));
+    };
     for (Index i = 0; i < num_rows_; ++i) {
         const Real yi = yi_min[uz(i)];
         if (yi == 0.0) {
@@ -2185,8 +2198,16 @@ bool DualSimplexSolver::optimumHoldsUnscaled() const {
             const Real t = yi * side / rs;
             dual_obj += t;
             gap_mag = std::max(gap_mag, std::abs(t));
-        } else if (std::abs(yi) * row_max[uz(i)] > kUnscaledRelTol * dual_scale) {
-            return false;
+        } else {
+            // The logical must pass the reach pricing floor in row units.
+            // Its effect on the structural prices must also clear round-off
+            // on the scale of their terms, as in the original sign check.
+            const Real tol = canPriceReach(num_cols_ + i, yi) && std::abs(yi) > kResolvableRelTol
+                                 ? kResolvableRelTol
+                                 : kUnscaledRelTol;
+            if (std::abs(yi) * row_max[uz(i)] > tol * dual_scale) {
+                return false;
+            }
         }
     }
     for (Index j = 0; j < num_cols_; ++j) {
@@ -2200,8 +2221,11 @@ bool DualSimplexSolver::optimumHoldsUnscaled() const {
             const Real t = dj * bound * cs;
             dual_obj += t;
             gap_mag = std::max(gap_mag, std::abs(t));
-        } else if (std::abs(dj) > kUnscaledRelTol * std::max(1.0, d_mag[uz(j)])) {
-            return false;
+        } else {
+            const Real tol = canPriceReach(j, dj) ? kResolvableRelTol : kUnscaledRelTol;
+            if (std::abs(dj) > tol * std::max(1.0, d_mag[uz(j)])) {
+                return false;
+            }
         }
     }
     return std::abs(primal_obj - dual_obj) <= kUnscaledRelTol * gap_mag + row_allow;

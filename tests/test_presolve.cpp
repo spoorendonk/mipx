@@ -2538,9 +2538,7 @@ struct AggregatorRun {
     Index aggregator_changes = 0;
 };
 
-AggregatorRun solveThroughPresolve(const LpProblem& lp, bool aggregator) {
-    PresolveOptions options;
-    options.enable_aggregator = aggregator;
+AggregatorRun solveThroughPresolve(const LpProblem& lp, const PresolveOptions& options) {
     Presolver presolver;
     presolver.setOptions(options);
     const LpProblem reduced = presolver.presolve(lp);
@@ -2603,7 +2601,7 @@ TEST_CASE("Presolve: the aggregator refuses substitutions whose side rounding ex
          {3, 4, 3.0}});
     const Real exact = -2078219901.095983;
     for (const bool aggregator : {false, true}) {
-        const auto run = solveThroughPresolve(lp, aggregator);
+        const auto run = solveThroughPresolve(lp, {.enable_aggregator = aggregator});
         CAPTURE(aggregator, run.aggregator_changes, pointViolation(lp, run.x));
         CHECK(run.aggregator_changes == 0);
         // The optimum, to 1e-8 relative: one ulp of x0 moves the objective by
@@ -2654,7 +2652,7 @@ TEST_CASE("Presolve: the aggregator refuses a fold whose terms round at 1e11, si
     lp.obj_offset = -9999989000000000.0;
     const Real exact = -2078219901.3041496;
     for (const bool aggregator : {false, true}) {
-        const auto run = solveThroughPresolve(lp, aggregator);
+        const auto run = solveThroughPresolve(lp, {.enable_aggregator = aggregator});
         CAPTURE(aggregator, run.aggregator_changes, pointViolation(lp, run.x));
         CHECK(run.aggregator_changes == 0);
         // The objective's terms near 1e16 cancel to 2e9: a few ulps of
@@ -2665,17 +2663,14 @@ TEST_CASE("Presolve: the aggregator refuses a fold whose terms round at 1e11, si
     }
 }
 
-TEST_CASE("Presolve: the aggregator leaves LP 69087 a cost under the dual tolerance (#697)",
-          "[presolve]") {
+TEST_CASE("Presolve: LP 69087 reaches its optimum with the aggregator (#697)", "[presolve]") {
     // #599's seed 69087, exact optimum -29.16970836734694. The aggregator
     // folds x0 out of r2 (#692 refuses x1, whose fold rounds r0 by 1.75e-7
     // once activity tightening has narrowed x0 to about [-69.4, -49]; over
     // x0's original bound of 149 it would be 2.9e-7):
-    // x1's substituted cost is then -3e-10, under the dual simplex's 1e-7
-    // dual tolerance, over a range near 6.8e7, and the simplex stops 0.0204
-    // short. The reduced LP's own optimum is the original's, and the point
-    // holds every row, so the postsolve check passes it. Pinned at today's
-    // wrong answer: #697. Defaults (no aggregator): right.
+    // x1's substituted cost is then -3e-10. It has no explicit upper bound,
+    // but r1 lets it move nearly 6.8e7 from the first feasible vertex. Skipping
+    // that price loses 0.0204 in the objective while every row still holds.
     const auto lp =
         buildScaledLp({0.001, 0.0, -0.3}, {-149.0, 1000.0, -103.0}, {kInf, kInf, 97.001},
                       {-kInf, -kInf, 48999721.0}, {-1013.0, 2431.0, 48999721.0},
@@ -2687,18 +2682,23 @@ TEST_CASE("Presolve: the aggregator leaves LP 69087 a cost under the dual tolera
                        {2, 1, -0.3},
                        {2, 2, -7.0}});
     const Real exact = -29.16970836734694;
-    const auto defaults = solveThroughPresolve(lp, false);
+    const auto defaults = solveThroughPresolve(lp, {});
     CAPTURE(objectiveAt(lp, defaults.x));
     CHECK(std::abs(objectiveAt(lp, defaults.x) - exact) <= 1e-9 * std::abs(exact));
-    // -29.1493007330073 here, 7e-4 relative off. Pinned as a band: where the
-    // simplex stops depends on its path.
-    const auto run = solveThroughPresolve(lp, true);
-    const Real off = std::abs(objectiveAt(lp, run.x) - exact) / std::abs(exact);
-    CAPTURE(run.aggregator_changes, off, pointViolation(lp, run.x));
-    CHECK(run.aggregator_changes == 1);
-    CHECK(pointViolation(lp, run.x) <= 1e-6);
-    CHECK(off > 1e-6);
-    CHECK(off < 1e-2);
+    for (const bool combined : {false, true}) {
+        PresolveOptions options;
+        options.enable_aggregator = true;
+        options.enable_free_col_substitution = combined;
+        options.enable_doubleton_fill_in = combined;
+        options.enable_single_equation_dual_fixing = combined;
+        options.enable_dependent_equations = combined;
+        const auto run = solveThroughPresolve(lp, options);
+        const Real objective = objectiveAt(lp, run.x);
+        CAPTURE(combined, run.aggregator_changes, objective, pointViolation(lp, run.x));
+        CHECK(run.aggregator_changes == 1);
+        CHECK(pointViolation(lp, run.x) <= 1e-6);
+        CHECK(std::abs(objective - exact) <= 1e-9 * std::abs(exact));
+    }
 }
 
 TEST_CASE("Presolve: doubleton fill-in through a 1e8 ratio loses an infeasibility (#686)",

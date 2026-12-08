@@ -416,11 +416,13 @@ struct DualSimplexOptions {
     // final_dual_tolerance_iter_limit runs out), and each
     // pass (cold retry, unscaled clean-up) applies it once of its own; a
     // cleanup whose budget runs out does not stop Optimal before it has been
-    // applied. The box dual phase 1 pass is left as it is, and so is every
-    // check of a verdict (the unscaled checks among them). The extra pivots
-    // spend the same iteration, time and work limits: one that runs out
-    // during them ends the pass on that limit, not Optimal, and an improving
-    // ray found among them is reported Unbounded.
+    // applied. The box dual phase 1 pass is left as it is. When this tolerance
+    // is in effect and the cleanup budget is positive, the verdict on a
+    // scaled solve also screens nonbasic reduced costs with an infinite
+    // improving side for reach pricing (#697). The extra pivots spend the
+    // same iteration, time and work limits: one that runs out during them
+    // ends the pass on that limit, not Optimal, and an improving ray found
+    // among them is reported Unbounded.
     Real final_dual_tolerance = 1e-9;
 
     // Iterations a pass may take with final_dual_tolerance in force (#685).

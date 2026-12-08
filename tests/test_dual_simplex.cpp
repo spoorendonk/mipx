@@ -4501,3 +4501,18 @@ TEST_CASE("DualSimplex: the unscaled clean-up enters a column by its reach (#693
         CHECK(solver.getDegeneracyStats().final_dual_reach_entries == 0);
     }
 }
+
+TEST_CASE("DualSimplex: a small structural price with no far bound triggers cleanup (#697)",
+          "[dual_simplex][final_dual_tol]") {
+    // The slack basis holds at x = 0. The cost is below even the final dual
+    // tolerance, but moving to the row's upper side gains 0.03.
+    const auto lp =
+        buildLp(Sense::Minimize, {-3e-10}, {0.0}, {kInf}, {-kInf}, {1e8}, {{0, 0, 1.0}});
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    solver.load(lp);
+    const LpResult res = solver.solve();
+    REQUIRE(res.status == Status::Optimal);
+    CHECK_THAT(res.objective, WithinAbs(-0.03, 1e-12));
+    CHECK(solver.getDegeneracyStats().final_dual_reach_entries == 1);
+}
