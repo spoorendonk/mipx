@@ -2482,6 +2482,51 @@ TEST_CASE("Presolve: the dual simplex's tolerance costs LP 86633 its optimum (#6
     CHECK(std::abs(mip.objective - kExact) <= 1e-9 * 4.9e7);
 }
 
+// #599's seed 61824 (its infeasible sweep), exactly infeasible: no point
+// holds all five rows, but one misses by less than the dual simplex's
+// primal tolerance. Under the aggregator (opt-in), presolve called it
+// Infeasible until #689; now it keeps every row and column, and its reduced
+// LP is exactly infeasible (#694, by #599's exact driver). The dual simplex
+// calls that Optimal, as it does without presolve and in the defaults
+// (#695); under pow2 scaling it says Infeasible. #695's fix flips the pin.
+TEST_CASE(
+    "Presolve: the dual simplex calls infeasible LP 61824 optimal under the aggregator (#695)",
+    "[presolve]") {
+    const auto lp = buildScaledLp(
+        {-10000.0, -49.0, 0.0}, {-kInf, -kInf, -1.0}, {kInf, 2.001, 1.001},
+        {-1.0, -49999.91, -kInf, 1000000.005, 1000.005}, {kInf, kInf, 1.05, 1000000.005, kInf},
+        {{0, 1, -1.0},
+         {0, 2, -10.0},
+         {1, 0, -10000.0},
+         {1, 1, -0.01},
+         {1, 2, -1000000.0},
+         {2, 0, 0.01},
+         {2, 1, 1.0},
+         {2, 2, -0.3},
+         {3, 0, 0.001},
+         {3, 1, 1000000.0},
+         {3, 2, -7.0},
+         {4, 0, 0.001},
+         {4, 1, 1000.0},
+         {4, 2, 0.1}});
+    PresolveOptions aggregator;
+    aggregator.enable_aggregator = true;
+    {
+        Presolver presolver;
+        presolver.setOptions(aggregator);
+        const LpProblem reduced = presolver.presolve(lp);
+        CHECK_FALSE(presolver.isInfeasible());
+        CHECK(reduced.num_rows == 5);
+        CHECK(reduced.num_cols == 3);
+    }
+    const DualSimplexOptions pow2 = pow2Scaling();
+    CHECK(presolvedSolve(lp, aggregator, &pow2).status == Status::Infeasible);
+    // Infeasible before #689.
+    const auto plain = presolvedSolve(lp, aggregator);
+    REQUIRE(plain.status == Status::Optimal);
+    CHECK(std::abs(plain.objective - -50048.976923489572) <= 1e-6);
+}
+
 // Presolver, the plain dual simplex and postsolve, not MipSolver, which
 // checks and repairs the point: #691 and #692 are about what Presolver plus a
 // simplex returns.
