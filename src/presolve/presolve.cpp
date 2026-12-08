@@ -1525,12 +1525,16 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
         struct RowUpdate {
             Index row = -1;
             Real shift = 0.0;
+            Real inherited = 0.0;  // row i's side rounding, carried in by the shift
             Real new_keep = 0.0;
             bool write = true;    // false: x_e's entry is an explicit zero
             bool insert = false;  // x_k is not yet an entry of this row
         };
         std::vector<RowUpdate> updates;
         bool valid_updates = true;
+        // alpha carries row i's side rounding over |a_e|, and each shift
+        // a_r alpha carries it times |a_r| into row r's sides (#680).
+        const Real pivot_rounding = sideRounding(i);
 
         // Substitute eliminated variable into objective: x_e = alpha + beta*x_k.
         for (const auto [row, a_row_elim] : work_->col(best_elim)) {
@@ -1560,7 +1564,12 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
                 break;
             }
             const bool write = has_keep || a_row_elim != 0.0;
-            updates.push_back({row, shift, new_keep, write, !has_keep && write});
+            const Real inherited = std::abs(a_row_elim / best_a_elim) * pivot_rounding;
+            if (!std::isfinite(inherited)) {
+                valid_updates = false;
+                break;
+            }
+            updates.push_back({row, shift, inherited, new_keep, write, !has_keep && write});
         }
         if (!valid_updates) {
             continue;
@@ -1574,6 +1583,7 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
 
         for (const auto& update : updates) {
             shiftRowSides(lp, update.row, update.shift);
+            row_rounding_[update.row] += update.inherited;
             // Exact, however small the change: on a row of small coefficients
             // a change below kTol is still the whole substitution (#244:
             // 1.875e-6 became 1.883e-6).
@@ -1648,7 +1658,11 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
         // than x_k would miss its own. It wins too when x_e is a singleton
         // column: postsolve clamps x_e, which moves this row only, and by no
         // more than the side's rounding, while nothing would move x_k back
-        // inside its own bound (#669 review).
+        // inside its own bound (#669 review). Otherwise (|beta| >= 1 and x_e
+        // on other rows) the projected side wins, and x_k stays outside its
+        // own bound by the crossing, at most sideRounding(i) / |a_k|: x_k's
+        // side would put x_e off its bound by |beta| times that, no less,
+        // and x_e's value moves every other row it was on (#680).
         if (side_rounding_only && (std::abs(beta) < 1.0 || col_active_nnz[best_elim] == 1)) {
             if (upper_projected && !lower_projected) {
                 lp.col_upper[best_keep] = lp.col_lower[best_keep];
@@ -1864,6 +1878,7 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
     std::vector<Index> other_rows;
     std::vector<Real> other_coeffs;
     std::vector<Real> shifts;
+    std::vector<Real> inherited;
     std::vector<Update> updates;
     Index fill_failures = 0;
 
@@ -1937,18 +1952,24 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
         }
 
         const Real t = lp.row_upper[i];
+        // t / a carries row i's side rounding over |a|, and each shift
+        // carries it times |a_rj| into row r's sides (#680).
+        const Real pivot_rounding = sideRounding(i);
         shifts.clear();
+        inherited.clear();
         updates.clear();
         bool valid = true;
         for (std::size_t m = 0; m < other_rows.size() && valid; ++m) {
             const Index r = other_rows[m];
             const Real scale = -other_coeffs[m] / a;
             const Real shift = other_coeffs[m] * t / a;
-            if (!std::isfinite(scale) || !std::isfinite(shift)) {
+            const Real rounding = std::abs(scale) * pivot_rounding;
+            if (!std::isfinite(scale) || !std::isfinite(shift) || !std::isfinite(rounding)) {
                 valid = false;
                 break;
             }
             shifts.push_back(shift);
+            inherited.push_back(rounding);
             for (std::size_t n = 0; n < row_cols.size(); ++n) {
                 const Index k = row_cols[n];
                 const bool has = work_->contains(r, k);
@@ -1979,6 +2000,7 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
         }
         for (std::size_t m = 0; m < other_rows.size(); ++m) {
             shiftRowSides(lp, other_rows[m], shifts[m]);
+            row_rounding_[other_rows[m]] += inherited[m];
         }
         // Safe to insert: no walk of these rows or columns is open.
         for (const Update& u : updates) {
@@ -2246,9 +2268,11 @@ void Presolver::addSideRounding(Index row, Real shift, Real lo, Real up) {
     // The term itself is a rounded product (half an ulp of it), and each
     // side's difference rounds by half an ulp of the new side. Summed, not
     // maxed: k folds at a growing side round by up to k of them (#669 review).
+    // A side at or past kHugeBound (1e30 as an MPS file stores infinity) is
+    // none: it would let the rounding-only snaps accept real crossings (#680).
     Real side = 0.0;
     for (const Real s : {lo, up}) {
-        if (std::isfinite(s)) {
+        if (std::abs(s) < kHugeBound) {
             side = std::max(side, std::abs(s));
         }
     }
@@ -4090,6 +4114,10 @@ Index Presolver::mergeMipOpposingRows(LpProblem& lp, const std::vector<bool>& co
                 continue;
             }
             lp.row_lower[keep] = lp.row_upper[keep];
+            // The new lower side is the removed row's upper one, negated: it
+            // carries that row's magnitude and rounding (#680).
+            row_scale_[keep] = std::max(row_scale_[keep], row_scale_[row]);
+            row_rounding_[keep] = std::max(row_rounding_[keep], row_rounding_[row]);
             next_dirty_rows[keep] = 1;
             markColsInRow(*work_, keep, col_removed, next_dirty_cols);
             removeActiveRow(*work_, row, col_removed, row_removed, row_active_nnz, col_active_nnz,
@@ -4685,6 +4713,7 @@ Index Presolver::tightenCoefficients(LpProblem& lp, std::vector<bool>& col_remov
 
                 Real new_a = a;
                 Real new_rhs = rhs;
+                Real d_used = 0.0;
                 if (a > 0.0) {
                     // Largest activity with x_j <= ub - 1, against the rhs.
                     const Real rest = total_max - a * ub;
@@ -4694,6 +4723,7 @@ Index Presolver::tightenCoefficients(LpProblem& lp, std::vector<bool>& col_remov
                     }
                     new_a = a - d;
                     new_rhs = rhs - d * ub;
+                    d_used = d;
                 } else if (a < 0.0) {
                     // Largest activity with x_j >= lb + 1, against the rhs.
                     const Real rest = total_max - a * lb;
@@ -4703,6 +4733,7 @@ Index Presolver::tightenCoefficients(LpProblem& lp, std::vector<bool>& col_remov
                     }
                     new_a = a + d;
                     new_rhs = rhs + d * lb;
+                    d_used = d;
                 } else {
                     continue;
                 }
@@ -4724,6 +4755,13 @@ Index Presolver::tightenCoefficients(LpProblem& lp, std::vector<bool>& col_remov
                 } else {
                     lp.row_lower[i] = -new_rhs;
                 }
+                // At x_j's split bound the rewritten row is the old one, but
+                // for the rounding of d times the bound, of the new side and
+                // of the new coefficient times the bound: the margin covers
+                // only the points off that bound (#680).
+                const Real split = a > 0.0 ? ub : lb;
+                addSideRounding(i, std::abs(d_used * split) + std::abs(new_a * split),
+                                lp.row_lower[i], lp.row_upper[i]);
 
                 work_->set(i, j, new_a_orig);
                 // Coefficient changes must be visible to later passes.
@@ -4792,9 +4830,11 @@ LpProblem Presolver::presolve(const LpProblem& problem) {
 
     row_scale_.assign(lp.num_rows, 1.0);
     row_rounding_.assign(lp.num_rows, 0.0);
+    // A side at or past kHugeBound is none, as the reductions read it: 1e30
+    // in the scale would make the row's tolerance 1e22 (#680).
     for (Index i = 0; i < lp.num_rows; ++i) {
         for (const Real side : {lp.row_lower[i], lp.row_upper[i]}) {
-            if (!std::isinf(side)) {
+            if (std::abs(side) < kHugeBound) {
                 row_scale_[i] = std::max(row_scale_[i], std::abs(side));
             }
         }

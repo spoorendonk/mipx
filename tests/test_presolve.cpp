@@ -2710,6 +2710,13 @@ TEST_CASE("Presolve: a crossing past its side's rounding stays infeasible", "[pr
     Presolver doubleton_presolver;
     doubleton_presolver.presolve(doubleton);
     CHECK(doubleton_presolver.isInfeasible());
+
+    // A side of 1e30, as an MPS file stores infinity, is none: in the row's
+    // magnitude it made the singleton row's rounding 9e14 (#680).
+    const auto huge_side = buildScaledLp({1.0}, {-1.0}, {0.0}, {1e-8}, {1e30}, {{0, 0, 1e-6}});
+    Presolver huge_presolver;
+    huge_presolver.presolve(huge_side);
+    CHECK(huge_presolver.isInfeasible());
 }
 
 TEST_CASE("Presolve: a crossing within many folds' rounding meets the bound", "[presolve]") {
@@ -2819,6 +2826,36 @@ TEST_CASE("Presolve: activity tightening crossing by rounding only meets the bou
     const auto [objective, holds] = presolvedObjective(lp, presolver);
     CHECK(holds);
     CHECK_THAT(objective, WithinAbs(directOptimum(lp), 1e-9));
+}
+
+TEST_CASE("Presolve: a substituted row inherits the pivot row's side rounding", "[presolve]") {
+    // #680: x0 + x1 + 1e9 x2 = 1000000790.6628736 with x2 fixed at
+    // 1.0000007886628737; the fold rounds the side to 2, exactly 2 - 4.8e-8.
+    // Substituting it into x0 + 2 x1 + 0.001 x3 <= 3 moves that error into
+    // the row's side, and with x1 >= 1 the row implies x3 <= 0 where exactly
+    // x3 <= 4.8e-5, past x3 >= 4e-5 by 4e-8 of activity. The row recorded
+    // only its own fold's rounding, about 4e-15, and presolve called the LP
+    // infeasible. Optimum x1 = 1, x3 = 4e-5.
+    const auto lp = buildScaledLp(
+        {0.0, 1.0, 0.0, 1.0}, {-kInf, 1.0, 1.0000007886628737, 4e-5},
+        {kInf, 10.0, 1.0000007886628737, 10.0}, {1000000790.6628736, -kInf},
+        {1000000790.6628736, 3.0},
+        {{0, 0, 1.0}, {0, 1, 1.0}, {0, 2, 1e9}, {1, 0, 1.0}, {1, 1, 2.0}, {1, 3, 0.001}});
+    PresolveOptions options;
+    SECTION("doubleton equation") {}
+    SECTION("aggregator") {
+        // The aggregator runs after activity tightening, which reads the
+        // same rounded side through x0's bound, derived from row 0, into row
+        // 1 (#688's case, not this one): off, so the substitution is reached.
+        options.enable_doubleton_aggregation = false;
+        options.enable_activity_bound_tightening = false;
+        options.enable_aggregator = true;
+    }
+    Presolver presolver;
+    const auto [objective, holds] = presolvedObjective(lp, presolver, options);
+    CHECK(presolver.stats().doubleton_eq_changes + presolver.stats().aggregator_changes == 1);
+    CHECK(holds);
+    CHECK_THAT(objective, WithinAbs(1.00004, 1e-9));
 }
 
 TEST_CASE("Presolve: doubleton equality skips fill-creating substitutions", "[presolve]") {
