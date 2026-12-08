@@ -1732,7 +1732,8 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
     constexpr Real kMinEntry = 10.0 * kTol;
     // The most side rounding one substitution may add to a row (#691). A
     // postsolved point may miss a row by kFeasTol (1e-6), and the reduced
-    // LP's solve takes up to its primal tolerance, 1e-7, of that. kTol
+    // LP's solve takes up to its primal tolerance (DualSimplexSolver's
+    // kPrimalTol, 1e-7) of that. kTol
     // (1e-8) would also refuse a side of 1.6e8 (7e-8), and the pivot taken
     // then can leave the simplex a worse reduced LP (#691's sweep).
     constexpr Real kMaxShiftRounding = 0.1 * heuristic_detail::kFeasTol;
@@ -1979,15 +1980,18 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
                 valid = false;
                 break;
             }
-            // What the substitution adds to the model's side rounding must
-            // stay within kMaxShiftRounding: addSideRounding's terms, and the
-            // pivot row's folds only as far as |scale| grows them (row i
-            // carried them already, #680). The postsolved point misses the
-            // original row r by what the reduced one misses plus that
-            // rounding, so a row whose side moves to 1e11 (4.4e-5 of
-            // rounding) can hold in the reduced LP and miss the original by
-            // more than the feasibility tolerance (#691). A row with no finite
-            // side holds anyway.
+            // What this substitution adds to row r's side rounding must stay
+            // within kMaxShiftRounding: addSideRounding's term (shiftRowSides
+            // adds it below, full eps over |shift| and the larger new side),
+            // and the pivot row's folds only as far as |scale| grows them
+            // (row i carried them already, #680). The postsolved point misses
+            // the original row r by what the reduced one misses plus all the
+            // rounding its sides carry, so a row whose side moves to 1e11
+            // (4.4e-5 of rounding) can hold in the reduced LP and miss the
+            // original by more than the feasibility tolerance (#691). The
+            // bound is per substitution: several into one row, each within
+            // it, can still add up past it. A row with no finite side holds
+            // anyway.
             Real new_side = -1.0;
             for (const Real s : {lp.row_lower[r], lp.row_upper[r]}) {
                 if (std::abs(s) < kHugeBound) {
