@@ -2256,9 +2256,12 @@ PresolveOptions kTolImpliedEquations() {
 
 // #658's four LPs (from #621's generators) that, at #677, the kTol rule got
 // right and the column-gap default got wrong, as did skipping the pass and
-// the proven rule. Each is pinned at today's answer so that a change shows:
-// #689 holds them. Since #669 the default gets 31345 right, and both rules
-// get 3679 wrong (#690).
+// the proven rule. Each is pinned at today's answer so that a change shows.
+// Since #669 the default gets 31345 right. 19830 and 3679 were lost by the
+// dominated-row pass, which dropped a side missed by up to kTol in the
+// row's activity however far that moves a column; since #689 it drops such
+// a side only if the miss is small in the columns' units too (#658's
+// measure), and both rules get them right. 28956 is the dual simplex's.
 TEST_CASE(
     "Presolve: column-gap implied equations keep infeasible LP infeas 31345 since #669 (#689)",
     "[presolve]") {
@@ -2291,8 +2294,11 @@ TEST_CASE(
     CHECK(presolvedSolve(lp, PresolveOptions{}).status == Status::Infeasible);
 }
 
-TEST_CASE("Presolve: column-gap implied equations lose infeasible LP tol 19830 (#689)",
-          "[presolve]") {
+TEST_CASE("Presolve: dominated rows keep infeasible LP tol 19830 (#689)", "[presolve]") {
+    // Exactly infeasible by r4 alone, 1e-7 x0 + 0.01 x1 >= 5.501e-8: its
+    // greatest activity, 5.001e-8, is 5e-9 short, within kTol. Dropped as
+    // dominated, the LP was called Optimal 993 in the defaults; the kTol rule
+    // read it Infeasible only because it made r3 and r5 equations.
     const auto lp = buildScaledLp({0.0, -1e-4, -1.0, 1000.0}, {0.5, -9e-09, -kInf, 0.999999},
                                   {0.5001, 0.0, 7.0, 1.000001},
                                   {1.0, 5.0, 1.05, -kInf, 5.5009999999999994e-08, -kInf},
@@ -2310,16 +2316,17 @@ TEST_CASE("Presolve: column-gap implied equations lose infeasible LP tol 19830 (
                                    {5, 0, -1e-4},
                                    {5, 2, -0.001}});
     CHECK(presolvedSolve(lp, kTolImpliedEquations()).status == Status::Infeasible);
-    CHECK(presolvedSolve(lp, PresolveOptions{}).status == Status::Optimal);
+    // Optimal 993 before #689.
+    CHECK(presolvedSolve(lp, PresolveOptions{}).status == Status::Infeasible);
 }
 
-TEST_CASE("Presolve: column-gap implied equations lose infeasible LP tol 3679 (#689)",
-          "[presolve]") {
+TEST_CASE("Presolve: dominated rows keep infeasible LP tol 3679 (#689)", "[presolve]") {
     // Exactly infeasible: the point within the bounds whose worst row miss
     // is smallest misses r1 and r3 by 9.9e-9 each (#690). x0 is in no row
     // and its cost points at its open side, so a feasible LP would be
-    // unbounded: both rules call it so. The kTol rule read it Infeasible
-    // before #669.
+    // unbounded, as both rules called it before #689: the dominated-row pass
+    // dropped r1, 1e-4 x2 + 1e-4 x3 >= 0.0105, whose least activity is 1e-8
+    // short, x3's whole width of 9.9e-9 in its units.
     const auto lp = buildScaledLp(
         {-2.0, -0.01, 0.0, 0.0, 0.0}, {-9.5, 999.999999, 99.9999, 5.0, -1.0},
         {kInf, kInf, 100.000001, 5.0000000099, kInf}, {-5000.0, 0.0105, -kInf, -kInf, -kInf},
@@ -2336,14 +2343,19 @@ TEST_CASE("Presolve: column-gap implied equations lose infeasible LP tol 3679 (#
          {3, 4, 1e-4},
          {4, 2, -1e-5},
          {4, 4, 0.001}});
-    CHECK(presolvedSolve(lp, kTolImpliedEquations()).status == Status::Unbounded);
-    CHECK(presolvedSolve(lp, PresolveOptions{}).status == Status::Unbounded);
+    CHECK(presolvedSolve(lp, kTolImpliedEquations()).status == Status::Infeasible);
+    CHECK(presolvedSolve(lp, PresolveOptions{}).status == Status::Infeasible);
 }
 
-TEST_CASE("Presolve: column-gap implied equations lose the optimum of LP small 28956 (#689)",
-          "[presolve]") {
+TEST_CASE("Presolve: the dual simplex loses the optimum of LP small 28956 (#689)", "[presolve]") {
     // Exact optimum 6.99999988996665; the default gives 6.99998992, as the
-    // dual simplex does without presolve.
+    // dual simplex does without presolve. Before #689 the dominated-row pass
+    // dropped r2, 3 x3 - 1e-4 x4 <= 14.9999, whose greatest activity is
+    // 7.5e-9 over; now presolve keeps the LP whole, and the simplex returns
+    // x3 7.5e-9 past its upper bound, within its feasibility tolerance of
+    // 1e-7, which the 1e4 entries of r3 make 1e-5 of objective. The kTol
+    // rule gets it right because it makes r2, tight at the optimum, an
+    // equation, and the doubleton step then takes x3 out.
     const auto lp =
         buildScaledLp({100.0, 1.0, 0.0, 2.0, 0.0}, {-1e-09, -kInf, 999.999999, 4.9999999975, -kInf},
                       {0.0, -2.999999, 1001.0, 5.0000000025, 1.000001},
@@ -4563,10 +4575,14 @@ TEST_CASE("Presolve: a row forcing only within tolerance is not reduced", "[pres
     // The guard must discriminate, not just disable the pass: the same row with
     // the tiny domain collapsed to a point is forcing exactly and still reduces.
     Presolver exact;
-    exact.presolve(buildNearForcingRowProblem(0.0));
+    const auto exact_reduced = exact.presolve(buildNearForcingRowProblem(0.0));
     CHECK_FALSE(exact.isInfeasible());
     CHECK(exact.stats().forcing_row_changes == 1);
-    CHECK(reduced.num_cols == 0);
+    CHECK(exact_reduced.num_cols == 0);
+    // The near row is not dropped as dominated either since #689: its
+    // activity misses 0 by 1e-10 at most, x0's whole width of 2e-8 in its
+    // units.
+    CHECK(reduced.num_rows == 1);
 }
 
 /// r0: x0 + x1 + x2 <= 1e10 with x0 >= 1e10 and x1 >= x1_lb, min -x1, and a

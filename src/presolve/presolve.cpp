@@ -2663,6 +2663,11 @@ Index Presolver::removeForcingRows(LpProblem& lp, std::vector<bool>& col_removed
     return changes;
 }
 
+namespace {
+template <typename Row, typename Skip>
+bool gapSmallInColumns(const Row& row, Skip skip, const LpProblem& lp, Real gap, bool least);
+}  // namespace
+
 Index Presolver::removeDominatedRows(LpProblem& lp, std::vector<bool>& col_removed,
                                      std::vector<bool>& row_removed,
                                      std::vector<Index>& row_active_nnz,
@@ -2719,11 +2724,22 @@ Index Presolver::removeDominatedRows(LpProblem& lp, std::vector<bool>& col_remov
             }
         }
 
-        // Row is redundant if activity bounds are within row bounds.
+        // Row is redundant if activity bounds are within row bounds. A side
+        // the activity misses by up to kTol is dropped only if that miss is
+        // small in every column's own units too (#689): in 1e-7 x0 + 0.01 x1
+        // >= 5.501e-8 over x0 <= 0.5001, x1 <= 0, the whole activity range
+        // lies 5e-9 below the side, and dropping the row loses the LP's only
+        // infeasibility; in 1e-4 x2 + 1e-4 x3 >= 0.0105 a gap of 1e-8 is
+        // x3's whole width of 9.9e-9.
+        const auto removed = [&](Index j) { return static_cast<bool>(col_removed[j]); };
+        const auto within = [&](Real activity, Real side, bool least) {
+            const Real miss = least ? side - activity : activity - side;
+            return miss <= 0.0 || (miss <= kTol && gapSmallInColumns(rv, removed, lp, miss, least));
+        };
         bool lb_redundant =
-            std::isinf(lp.row_lower[i]) || (!has_inf_min && act_min >= lp.row_lower[i] - kTol);
-        bool ub_redundant =
-            std::isinf(lp.row_upper[i]) || (!has_inf_max && act_max <= lp.row_upper[i] + kTol);
+            std::isinf(lp.row_lower[i]) || (!has_inf_min && within(act_min, lp.row_lower[i], true));
+        bool ub_redundant = std::isinf(lp.row_upper[i]) ||
+                            (!has_inf_max && within(act_max, lp.row_upper[i], false));
 
         if (lb_redundant && ub_redundant) {
             removeActiveRow(*work_, i, col_removed, row_removed, row_active_nnz, col_active_nnz,
