@@ -1733,9 +1733,9 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
     // The most side rounding one substitution may add to a row (#691). A
     // postsolved point may miss a row by kFeasTol (1e-6), and the reduced
     // LP's solve takes up to its primal tolerance (DualSimplexSolver's
-    // kPrimalTol, 1e-7) of that. kTol
-    // (1e-8) would also refuse a side of 1.6e8 (7e-8), and the pivot taken
-    // then can leave the simplex a worse reduced LP (#691's sweep).
+    // kPrimalTol, 1e-7) of that. kTol (1e-8) would also refuse a side of
+    // 1.6e8 (7e-8), and the pivot taken then can leave the simplex a worse
+    // reduced LP (#691's sweep).
     constexpr Real kMaxShiftRounding = 0.1 * heuristic_detail::kFeasTol;
     Index changes = 0;
 
