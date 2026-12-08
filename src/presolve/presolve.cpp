@@ -3409,33 +3409,37 @@ Index Presolver::dualFixing(LpProblem& lp, std::vector<bool>& col_removed,
         // T+: the equation's supremum over the columns outside S+ (and
         // integral ones), S^C+: its infimum over the continuous S+; T- and
         // S^C- the other way round.
-        CompensatedSum t_plus;
-        CompensatedSum t_minus;
-        CompensatedSum sc_plus;
-        CompensatedSum sc_minus;
+        // T+ + S^C+ and T- + S^C- are summed as ProductSums (exact products,
+        // a bound on the sum's error), and the tests below hold only if the
+        // exact sums meet them, with no tolerance: within kTol, T- +
+        // S^C- of 6.9999999989 passed for a side of 7 and fixed a column at
+        // a bound the equation's other column could not meet (#598, seed
+        // 12255).
+        ProductSum plus;
+        ProductSum minus;
         bool t_plus_finite = true;
         bool t_minus_finite = true;
         bool sc_plus_finite = true;
         bool sc_minus_finite = true;
-        const auto addActivity = [&](const EquationEntry& e, CompensatedSum& sum, bool& finite,
+        const auto addActivity = [&](const EquationEntry& e, ProductSum& sum, bool& finite,
                                      int direction) {
             const Real bound = direction * e.val > 0.0 ? lp.col_upper[e.col] : lp.col_lower[e.col];
             finite = finite && std::abs(bound) < kHugeBound;
             if (finite) {
-                sum.add(e.val * bound);
+                sum.add(e.val, bound);
             }
         };
         for (const EquationEntry& e : equation_entries) {
             const bool integral = lp.col_type[e.col] != VarType::Continuous;
             if (e.mark <= 0 || integral) {
-                addActivity(e, t_plus, t_plus_finite, 1);
+                addActivity(e, plus, t_plus_finite, 1);
             } else {
-                addActivity(e, sc_plus, sc_plus_finite, -1);
+                addActivity(e, plus, sc_plus_finite, -1);
             }
             if (e.mark >= 0 || integral) {
-                addActivity(e, t_minus, t_minus_finite, -1);
+                addActivity(e, minus, t_minus_finite, -1);
             } else {
-                addActivity(e, sc_minus, sc_minus_finite, 1);
+                addActivity(e, minus, sc_minus_finite, 1);
             }
             if ((num_minus == 0 || !t_plus_finite || !sc_plus_finite) &&
                 (num_plus == 0 || !t_minus_finite || !sc_minus_finite)) {
@@ -3446,11 +3450,19 @@ Index Presolver::dualFixing(LpProblem& lp, std::vector<bool>& col_removed,
         // all of S+ at the one that lowers it (HiGHS's fixCols).
         int direction = 0;
         const Real rhs = lp.row_lower[equation];
-        if (num_minus > 0 && t_plus_finite && sc_plus_finite &&
-            t_plus.value() + sc_plus.value() <= rhs + kTol) {
+        const auto atMost = [](const ProductSum& sum, Real side) {
+            Real err = 0.0;
+            const Real gap = gapTo(sum, side, err);
+            return gap <= -err;
+        };
+        const auto atLeast = [](const ProductSum& sum, Real side) {
+            Real err = 0.0;
+            const Real gap = gapTo(sum, side, err);
+            return gap >= err;
+        };
+        if (num_minus > 0 && t_plus_finite && sc_plus_finite && atMost(plus, rhs)) {
             direction = 1;
-        } else if (num_plus > 0 && t_minus_finite && sc_minus_finite &&
-                   t_minus.value() + sc_minus.value() >= rhs - kTol) {
+        } else if (num_plus > 0 && t_minus_finite && sc_minus_finite && atLeast(minus, rhs)) {
             direction = -1;
         }
         if (direction == 0) {

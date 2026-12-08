@@ -6113,6 +6113,40 @@ TEST_CASE("Presolve: a substituted cost the equation's dual cancels keeps no res
     }
 }
 
+TEST_CASE("Presolve: single-equation dual fixing tests its equation's activity exactly",
+          "[presolve]") {
+    // #598, seed 12255 under the dual implied equations rule: the rule makes
+    // 7 <= -0.001 x3 + 0.1 x4 an equation, and single-equation dual fixing
+    // took T- + S^C- = 6.9999999989 as at least its side 7 (within kTol). It
+    // fixed x4 at its lower bound, which forced x3 to a bound rows 0 and 1
+    // jointly exclude, and presolve said infeasible. The test is now exact.
+    const LpProblem lp = rowsModel({1.0, 0.0, 0.0, 0.01, 1.0}, {-kInf, 0.0, 0.4999, -kInf, -kInf},
+                                   {kInf, 1.001, kInf, 0.0, kInf},
+                                   {{-kInf, 0.501, {{2, 1.0}, {1, 0.001}, {3, -1000.0}}},
+                                    {-kInf, -500001.0, {{3, -1.0}, {2, -1e6}}},
+                                    {7.0, kInf, {{4, 0.1}, {3, -0.001}}},
+                                    {500000.099, kInf, {{1, -0.001}, {4, -2.0}, {0, 1e6}}}});
+    const Real optimum = 70.50014;  // exact, from a rational simplex
+    PresolveOptions options;
+    options.enable_dual_implied_equations = true;
+    options.enable_single_equation_dual_fixing = true;
+    Presolver presolver;
+    presolver.setOptions(options);
+    const LpProblem reduced = presolver.presolve(lp);
+    REQUIRE_FALSE(presolver.isInfeasible());
+    std::vector<Real> x;
+    if (reduced.num_cols > 0) {
+        DualSimplexSolver solver;
+        solver.setVerbose(false);
+        solver.load(reduced);
+        REQUIRE(solver.solve().status == Status::Optimal);
+        x = solver.getPrimalValues();
+    }
+    const auto full = presolver.postsolve(x);
+    CHECK(pointViolation(lp, full) <= 1e-6);
+    CHECK_THAT(objectiveAt(lp, full), WithinRel(optimum, 1e-8));
+}
+
 namespace {
 
 struct BadlyScaledVariant {
