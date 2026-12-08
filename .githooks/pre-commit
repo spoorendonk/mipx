@@ -1,5 +1,5 @@
 #!/bin/sh
-# wcp: pre-commit base=0a164e5c525e
+# wcp: pre-commit base=3c4e865cfbbf
 # Format, lint and type-check the Python half, and check the C++ half's format,
 # before the commit is made.
 #
@@ -21,7 +21,10 @@
 # `uv sync` that installs it, which needs no commit, and skipping the check let
 # commits land unchecked. That refuses the commit and says what to run, unless a
 # marker leaves the tool out on this host, where the sync would change nothing:
-# announced too (#652). The push gate and the review still stand behind them all.
+# announced too (#652). A clang-format `.checking-tools` pins is closed too
+# (#1735): it has one place to be, its version's own directory, and the hook
+# prints the command that installs it there. The push gate and the review still
+# stand behind them all.
 #
 # **Format only, for C++ (#178).** Tidying here ran a header's every includer at
 # commit and again at push. Where the project registers its `clang_tidy:` tests,
@@ -954,8 +957,9 @@ fi
 # clang-format among it perhaps: after the `.venv`s below, before PATH.
 [ -z "$precheck_env" ] || PATH="$precheck_env/bin:$PATH"
 
-# Prefer the project's pinned clang tools in `.venv/bin`, when it has them, over
-# whatever is on PATH: clang-format's output changes between major versions. A
+# Without a `.checking-tools` pin (below), prefer the project's clang tools in
+# `.venv/bin`, when it has them, over whatever is on PATH: clang-format's output
+# changes between major versions. A
 # linked worktree (`git worktree add`) has no `.venv` of its own, as it is
 # untracked, or one `uv run` made that holds only what the project declares, so
 # the main checkout's comes next: the directory holding the common git
@@ -980,6 +984,15 @@ fi
 # as for a missing tool, and a precheck fails. pre-push's lint holds
 # clang-tidy to its own pin, read the same way. Without either file,
 # whichever clang-format is found is used.
+#
+# **A `.checking-tools` pin names its binary too (#1735)**: the clang-format in
+# `${XDG_DATA_HOME:-$HOME/.local/share}/wcp/tools/clang-format/<pin>/bin`, never
+# `.venv/bin` or PATH, so a session and the queue's runner, on Linux or macOS,
+# check a commit with the same one. Missing, or of another version, it fails
+# the check, commit and precheck alike, naming the plain `uv` command that
+# installs it there (`install_command`).
+cf=clang-format
+cf_dir=''
 pin=''
 pin_file=''
 line=''
@@ -1000,10 +1013,18 @@ if [ -n "$pin_file" ]; then
 	*) pin=$(printf '%s\n' "$line" | sed 's/^\([0-9][0-9]*\(\.[0-9][0-9]*\)*\).*/\1/') ;;
 	esac
 fi
-# The version of the clang-format on PATH, `22.1.8`, or nothing when its
+if [ -n "$pin" ] && [ "$pin_file" = .checking-tools ]; then
+	# A relative XDG_DATA_HOME is ignored, as the XDG spec and wcp say: it
+	# would name a directory inside each checkout or gate worktree.
+	data_home=${XDG_DATA_HOME:-}
+	case $data_home in /*) ;; *) data_home="${HOME:-}/.local/share" ;; esac
+	cf_dir="$data_home/wcp/tools/clang-format/$pin"
+	cf="$cf_dir/bin/clang-format"
+fi
+# The version of the clang-format the hook runs, `22.1.8`, or nothing when its
 # `--version` line cannot be read.
 format_version() {
-	clang-format --version 2>/dev/null |
+	"$cf" --version 2>/dev/null |
 		sed -n 's/.*clang-format version \([0-9][0-9]*\(\.[0-9][0-9]*\)*\).*/\1/p' | sed -n 1p
 }
 # Is version `$1` pin `$2`, in every component the pin names?
@@ -1011,11 +1032,19 @@ pinned() {
 	case $1 in "$2" | "$2".*) return 0 ;; esac
 	return 1
 }
-# What to install for pin `$1`: a full version as it is, a partial one as a
-# wildcard (`==22` would take 22.0.0 alone).
-pin_spec() {
-	case $1 in *.*.*) printf '%s' "$1" ;; *) printf '%s.*' "$1" ;; esac
+# What to install for pin `$1`: always a wildcard, as `==22` would take 22.0.0
+# alone, and `==22.1.8` no wheel re-released as 22.1.8.1 (#1735).
+pin_spec() { printf '%s.*' "$1"; }
+# The command that installs pinned clang-format in `$cf_dir`: plain uv, so a
+# machine without wcp can run it. Its own tool directory keeps it apart from
+# the user's uv tools, and from every other version. Each word is quoted, so
+# it pastes into zsh too, whose NOMATCH refuses an unquoted `==22.*`.
+install_command() {
+	printf 'UV_TOOL_DIR=%s UV_TOOL_BIN_DIR=%s uv tool install %s' "$(shell_quote "$cf_dir")" \
+		"$(shell_quote "$cf_dir/bin")" "$(shell_quote "clang-format==$(pin_spec "$pin")")"
 }
+# `$1` in single quotes, each `'` in it as `'\''`.
+shell_quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 
 # Newline-separated paths on stdin, run as `xargs -0 ARGS... PATHS`: a path
 # with a space in it stays one path. `-0` is in POSIX since 2024, and GNU, BSD
@@ -1032,17 +1061,20 @@ formattable=$(printf '%s\n%s\n' "$sources" "$headers" | grep -v '^$')
 
 # A format check that cannot be run, for the reason `$1`, with the advice `$2`:
 # skipped, saying so; under `--precheck` a failure, when there is a file to
-# check (#636).
+# check (#636), as at commit for a clang-format `.checking-tools` pins (#1735).
 format_not_run() {
 	if [ -n "$precheck" ] && [ -n "$formattable" ]; then
 		printf 'pre-commit: %s, which fails a precheck; the format check was not run.%s\n' "$1" "$2" >&2
+		status=1
+	elif [ -n "$cf_dir" ] && [ -n "$formattable" ]; then
+		printf 'pre-commit: %s, which fails the commit; the format check was not run.%s\n' "$1" "$2" >&2
 		status=1
 	else
 		printf 'pre-commit: %s; the format check was skipped.%s\n' "$1" "$2" >&2
 	fi
 }
 
-# Can the clang-format on PATH be run, at the pin? If not, says why in
+# Can the clang-format the hook runs be run, at the pin? If not, says why in
 # `cf_problem`, and what to do in `cf_advice`. Asked once, when there is a file
 # to format.
 cf_asked=''
@@ -1051,11 +1083,18 @@ cf_advice=''
 clang_format_usable() {
 	if [ -z "$cf_asked" ]; then
 		cf_asked=1
-		if ! command -v clang-format >/dev/null 2>&1; then
+		if [ -n "$cf_dir" ] && [ ! -x "$cf" ]; then
+			cf_problem="clang-format $pin, as .checking-tools pins, is not installed at $cf"
+			cf_advice=" Install it: $(install_command)"
+		elif ! command -v "$cf" >/dev/null 2>&1; then
 			cf_problem="clang-format is not on PATH"
 		elif [ -n "$pin" ] && found=$(format_version) && ! pinned "$found" "$pin"; then
-			cf_problem="$(command -v clang-format) is clang-format ${found:-of an unknown version}, not $pin as $pin_file pins"
-			cf_advice=" Put clang-format $pin first on PATH, or in .venv/bin: uv tool install clang-format==$(pin_spec "$pin"), say."
+			cf_problem="$(command -v "$cf") is clang-format ${found:-of an unknown version}, not $pin as $pin_file pins"
+			if [ -n "$cf_dir" ]; then
+				cf_advice=" Install it again: $(install_command) --force"
+			else
+				cf_advice=" Put clang-format $pin first on PATH, or in .venv/bin: uv tool install clang-format==$(pin_spec "$pin"), say."
+			fi
 		fi
 	fi
 	[ -z "$cf_problem" ]
@@ -1065,12 +1104,12 @@ clang_format_usable() {
 # blob. `--fallback-style=none`, so a file no `.clang-format` covers is left
 # as it is.
 clang_tree() {
-	if ! fix_said=$(clang-format -i --style=file --fallback-style=none -- "$@" 2>&1); then
+	if ! fix_said=$("$cf" -i --style=file --fallback-style=none -- "$@" 2>&1); then
 		fix_failed "clang-format -i --style=file --fallback-style=none" "$fix_said"
 	fi
 }
 clang_blob() {
-	clang-format --style=file --fallback-style=none --assume-filename="$1" <"$2" >"$3" || return
+	"$cf" --style=file --fallback-style=none --assume-filename="$1" <"$2" >"$3" || return
 	# A file `.clang-format-ignore` names comes back empty: it is left as it is.
 	[ -s "$3" ] || cat "$2" >"$3"
 }
@@ -1093,7 +1132,7 @@ check_blob() {
 		printf 'pre-commit: could not read the staged %s; its format check was left to the gate.\n' "$1" >&2
 		return 0
 	fi
-	clang-format --dry-run -Werror --assume-filename="$1" <"$fix_tmp/check"
+	"$cf" --dry-run -Werror --assume-filename="$1" <"$fix_tmp/check"
 }
 
 # ------------------------------------------------------------------ the run
@@ -1114,6 +1153,10 @@ if [ -n "$staged_cpp" ] && [ ! -f .clang-format ] && [ ! -f _clang-format ]; the
 	echo "pre-commit: the project does not configure clang-format; the staged C++ files were not formatted." >&2
 elif [ -n "$staged_cpp" ] && clang_format_usable; then
 	fix_staged "$staged_cpp" clang_tree clang_blob "clang-format --style=file --fallback-style=none"
+elif [ -n "$staged_cpp" ] && [ -n "$deferred" ] && [ -n "$cf_dir" ]; then
+	printf 'pre-commit: %s, which fails the commit; the staged C++ files were not formatted.%s\n' \
+		"$cf_problem" "$cf_advice" >&2
+	status=1
 elif [ -n "$staged_cpp" ] && [ -n "$deferred" ]; then
 	printf 'pre-commit: %s; the staged C++ files were not formatted.%s\n' "$cf_problem" "$cf_advice" >&2
 fi
@@ -1161,7 +1204,7 @@ if [ -n "$python_ready" ]; then
 	fi
 fi
 
-if [ -z "$formattable" ] && command -v clang-format >/dev/null 2>&1; then
+if [ -z "$formattable" ] && command -v "$cf" >/dev/null 2>&1; then
 	: # nothing to format
 elif ! clang_format_usable; then
 	format_not_run "$cf_problem" "$cf_advice"
@@ -1180,7 +1223,7 @@ else
 	# One process over every other tracked file (xargs splits only at the
 	# argument limit): about a second for a whole tree.
 	if [ -n "$in_place" ]; then
-		printf '%s\n' "$in_place" | each_path clang-format --dry-run -Werror -- || status=1
+		printf '%s\n' "$in_place" | each_path "$cf" --dry-run -Werror -- || status=1
 	fi
 	old_ifs=$IFS
 	IFS='
