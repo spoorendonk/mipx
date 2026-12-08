@@ -2367,6 +2367,46 @@ TEST_CASE("Presolve: column-gap implied equations lose the optimum of LP small 2
     CHECK(std::abs(column.objective - 6.99998992) <= 1e-7);
 }
 
+// Presolver, the plain dual simplex and postsolve, not MipSolver, which
+// checks and repairs the point: #691 and #692 are about what Presolver plus a
+// simplex returns.
+namespace {
+
+struct AggregatorRun {
+    std::vector<Real> x;
+    Index aggregator_changes = 0;
+};
+
+AggregatorRun solveThroughPresolve(const LpProblem& lp, bool aggregator) {
+    PresolveOptions options;
+    options.enable_aggregator = aggregator;
+    Presolver presolver;
+    presolver.setOptions(options);
+    const LpProblem reduced = presolver.presolve(lp);
+    REQUIRE_FALSE(presolver.isInfeasible());
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    solver.load(reduced);
+    REQUIRE(solver.solve().status == Status::Optimal);
+    auto x = presolver.postsolve(solver.getPrimalValues());
+    REQUIRE(static_cast<Index>(x.size()) == lp.num_cols);
+    return {std::move(x), presolver.stats().aggregator_changes};
+}
+
+// How far x falls short of row i's sides, its activity summed in long double.
+Real rowMiss(const LpProblem& lp, const std::vector<Real>& x, Index i) {
+    long double activity = 0.0L;
+    const auto row = lp.matrix.row(i);
+    for (Index k = 0; k < row.size(); ++k) {
+        activity += static_cast<long double>(row.values[k]) * x[row.indices[k]];
+    }
+    const long double below = lp.row_lower[i] - activity;
+    const long double above = activity - lp.row_upper[i];
+    return static_cast<Real>(std::max({0.0L, below, above}));
+}
+
+}  // namespace
+
 TEST_CASE("Presolve: the aggregator refuses substitutions whose side rounding exceeds 1e-7 (#691)",
           "[presolve]") {
     // #599's seed 174381, exact optimum -2078219901.095983. Since #669's
@@ -2398,40 +2438,100 @@ TEST_CASE("Presolve: the aggregator refuses substitutions whose side rounding ex
          {3, 3, 0.01},
          {3, 4, 3.0}});
     const Real exact = -2078219901.095983;
-    // The plain dual simplex, not MipSolver, which checks and repairs the
-    // point: #691 is about what Presolver plus a simplex returns.
-    const auto postsolvedPoint = [&lp](bool aggregator) {
-        PresolveOptions options;
-        options.enable_aggregator = aggregator;
-        Presolver presolver;
-        presolver.setOptions(options);
-        const LpProblem reduced = presolver.presolve(lp);
-        REQUIRE_FALSE(presolver.isInfeasible());
-        if (aggregator) {
-            // The guard, not some other pivot, is what gets the optimum.
-            CHECK(presolver.stats().aggregator_changes == 0);
-        }
-        DualSimplexSolver solver;
-        solver.setVerbose(false);
-        solver.load(reduced);
-        REQUIRE(solver.solve().status == Status::Optimal);
-        auto x = presolver.postsolve(solver.getPrimalValues());
-        REQUIRE(static_cast<Index>(x.size()) == lp.num_cols);
-        return x;
-    };
-    // Points are not checked with pointHoldsModel: r0's activity is a
-    // double near 1e10 whose ulp, 1.9e-6, is past the 1e-6 allowance, so
-    // either verdict is rounding. The objective pins the defect. Both
-    // configurations: the optimum, to 1e-8 relative (one ulp of x0 moves the
-    // objective by 1.8 along r0, 0.9e-9 relative). Both measured 1.7e-10
-    // off on x86-64; the aggregator was 3.7e-4 off before #691.
-    const Real defaults = objectiveAt(lp, postsolvedPoint(false));
-    CAPTURE(defaults);
-    CHECK(std::abs(defaults - exact) <= 1e-8 * std::abs(exact));
-    const auto x = postsolvedPoint(true);
-    const Real aggregated = objectiveAt(lp, x);
-    CAPTURE(aggregated, pointViolation(lp, x));
-    CHECK(std::abs(aggregated - exact) <= 1e-8 * std::abs(exact));
+    for (const bool aggregator : {false, true}) {
+        const auto run = solveThroughPresolve(lp, aggregator);
+        CAPTURE(aggregator, run.aggregator_changes, pointViolation(lp, run.x));
+        CHECK(run.aggregator_changes == 0);
+        // The optimum, to 1e-8 relative: one ulp of x0 moves the objective by
+        // 1.8 along r0, 0.9e-9 relative.
+        CHECK(std::abs(objectiveAt(lp, run.x) - exact) <= 1e-8 * std::abs(exact));
+        // r0's activity is a double near 1e10, an ulp 1.9e-6, so only the
+        // small rows are held to their sides: to 1e-9, where 2.4e-6 was missed.
+        CHECK(rowMiss(lp, run.x, 2) <= 1e-9);
+        CHECK(rowMiss(lp, run.x, 3) <= 1e-9);
+    }
+}
+
+TEST_CASE("Presolve: the aggregator refuses a fold whose terms round at 1e11, side unmoved (#692)",
+          "[presolve]") {
+    // LP 174381 above with x1 = y1 + 9999989000000, so that r0's side is 0
+    // (set exactly) and its terms at the optimum, 1e10, cancel among the
+    // columns: 1e6 x0 against 0.001 y1. obj_offset keeps the objective at
+    // 174381's scale. 174381's r1, slack at the optimum, is dropped, so its
+    // r2 and r3 are r1 and r2 here. y1's upper bound sits between the
+    // optimum and the -9999986900998 that r0 implies, so the aggregator
+    // cannot take y1 and takes x2 out of r0, as in 174381; x0 <= 1e4, as
+    // 174381's tightening makes it, implies x2 >= 1. Exact optimum
+    // -2078219901.3041496 (by fractions of the doubles), at about
+    // x0 = 9999.997921782178, y1 = -9999986921780.1, x2 = 1.0000020782178218,
+    // x3 = 0, x4 = 1e4. That is 0.21 below 174381's: 0.001 as a double is
+    // 2.1e-20 above 0.001, so side 0 is 174381's r0 moved by 2.1e-7 and y1
+    // moves by 2.1e-4, finer than these decimals of the point resolve.
+    //
+    // With t = 0 no side moves and #691's side guard passes, but r2 gets
+    // -9999999.9 x0 - 0.01 y1, terms of 1e11, rounded: the simplex missed
+    // the reduced r2 by 1.9e-6, the original by 1.65e-6, and y1 slid 167
+    // along r0, 8e-5 relative off the objective. The fold's coefficient
+    // rounding, eps |scale a_ik| |x_k| at 1e11, is past 1e-7: refused.
+    auto lp = buildScaledLp({1.0, -1000.0, -1.0, 0.001, -1.0}, {9900.0, -1e13, 1.0, -kInf, -kInf},
+                            {10000.0, -9999986910000.0, kInf, 0.0, 10000.0},
+                            {0.0, 11000.0, 20999.97901}, {0.0, kInf, kInf},
+                            {{0, 0, 1e6},
+                             {0, 1, 0.001},
+                             {0, 2, -1000.0},
+                             {0, 4, -1.0},
+                             {1, 0, 1.0},
+                             {1, 2, 1000.0},
+                             {2, 0, 0.1},
+                             {2, 2, -10000.0},
+                             {2, 3, 0.01},
+                             {2, 4, 3.0}});
+    lp.obj_offset = -9999989000000000.0;
+    const Real exact = -2078219901.3041496;
+    for (const bool aggregator : {false, true}) {
+        const auto run = solveThroughPresolve(lp, aggregator);
+        CAPTURE(aggregator, run.aggregator_changes, pointViolation(lp, run.x));
+        CHECK(run.aggregator_changes == 0);
+        // The objective's terms near 1e16 cancel to 2e9: a few ulps of
+        // 1e16, 2 each, are 1e-9 relative.
+        CHECK(std::abs(objectiveAt(lp, run.x) - exact) <= 1e-8 * std::abs(exact));
+        CHECK(rowMiss(lp, run.x, 1) <= 1e-9);
+        CHECK(rowMiss(lp, run.x, 2) <= 1e-9);
+    }
+}
+
+TEST_CASE("Presolve: the aggregator leaves LP 69087 a cost under the dual tolerance (#697)",
+          "[presolve]") {
+    // #599's seed 69087, exact optimum -29.16970836734694. The aggregator
+    // folds x0 out of r2 (#692 refuses x1, whose fold rounds r0 by 1.75e-7):
+    // x1's substituted cost is then -3e-10, under the dual simplex's 1e-7
+    // dual tolerance, over a range near 6.8e7, and the simplex stops 0.0204
+    // short. The reduced LP's own optimum is the original's, and the point
+    // holds every row, so the postsolve check passes it. Pinned at today's
+    // wrong answer: #697. Defaults (no aggregator): right.
+    const auto lp =
+        buildScaledLp({0.001, 0.0, -0.3}, {-149.0, 1000.0, -103.0}, {kInf, kInf, 97.001},
+                      {-kInf, -kInf, 48999721.0}, {-1013.0, 2431.0, 48999721.0},
+                      {{0, 1, -1.0},
+                       {0, 2, 1.0},
+                       {1, 0, -49.0},
+                       {1, 2, -10.0},
+                       {2, 0, -1000000.0},
+                       {2, 1, -0.3},
+                       {2, 2, -7.0}});
+    const Real exact = -29.16970836734694;
+    const auto defaults = solveThroughPresolve(lp, false);
+    CAPTURE(objectiveAt(lp, defaults.x));
+    CHECK(std::abs(objectiveAt(lp, defaults.x) - exact) <= 1e-9 * std::abs(exact));
+    // -29.1493007330073 here, 7e-4 relative off. Pinned as a band: where the
+    // simplex stops depends on its path.
+    const auto run = solveThroughPresolve(lp, true);
+    const Real off = std::abs(objectiveAt(lp, run.x) - exact) / std::abs(exact);
+    CAPTURE(run.aggregator_changes, off, pointViolation(lp, run.x));
+    CHECK(run.aggregator_changes == 1);
+    CHECK(pointViolation(lp, run.x) <= 1e-6);
+    CHECK(off > 1e-6);
+    CHECK(off < 1e-2);
 }
 
 TEST_CASE("Presolve: doubleton fill-in through a 1e8 ratio loses an infeasibility (#686)",
@@ -2877,18 +2977,24 @@ TEST_CASE("Presolve: a substituted row inherits the pivot row's side rounding", 
         {1000000790.6628736, 3.0},
         {{0, 0, 1.0}, {0, 1, 1.0}, {0, 2, 1e9}, {1, 0, 1.0}, {1, 1, 2.0}, {1, 3, 0.001}});
     PresolveOptions options;
+    Index substitutions = 1;
     SECTION("doubleton equation") {}
     SECTION("aggregator") {
         // The aggregator runs after activity tightening, which reads the
         // same rounded side through x0's bound, derived from row 0, into row
         // 1 (#688's case, not this one): off, so the substitution is reached.
+        // It is refused: row 0's rounding, eps (1e9 + 2) = 2.2e-7 as
+        // recorded, would come into row 1 whole, past the aggregator's 1e-7
+        // (#692). The carry itself is tested with the aggregator's.
         options.enable_doubleton_aggregation = false;
         options.enable_activity_bound_tightening = false;
         options.enable_aggregator = true;
+        substitutions = 0;
     }
     Presolver presolver;
     const auto [objective, holds] = presolvedObjective(lp, presolver, options);
-    CHECK(presolver.stats().doubleton_eq_changes + presolver.stats().aggregator_changes == 1);
+    CHECK(presolver.stats().doubleton_eq_changes + presolver.stats().aggregator_changes ==
+          substitutions);
     CHECK(holds);
     CHECK_THAT(objective, WithinAbs(1.00004, 1e-9));
 }
@@ -3416,6 +3522,122 @@ TEST_CASE("Presolve: the aggregator refuses a substitution that cancels an entry
     Presolver presolver;
     checkAggregated(lp, presolver);
     CHECK(presolver.stats().aggregator_changes == 0);
+}
+
+namespace {
+
+/// How many substitutions the aggregator makes in `lp`, presolve only.
+Index aggregatorChanges(const LpProblem& lp) {
+    Presolver presolver;
+    presolver.setOptions(aggregatorOptions(true));
+    (void)presolver.presolve(lp);
+    REQUIRE_FALSE(presolver.isInfeasible());
+    return presolver.stats().aggregator_changes;
+}
+
+}  // namespace
+
+// #692: the aggregator holds a row's rounding, all folds into it together, to
+// 1e-7. Each model below folds a free x out of x + y + z = t (y + z <= 3 keeps
+// x in [t - 3, t]), so x's term moves the other row's side by t and rounds it
+// by eps (t + the new side), 2.2e-16 a unit.
+
+TEST_CASE("Presolve: the aggregator holds two folds into one row to one budget (#692)",
+          "[presolve]") {
+    // x1 + y1 + z1 = 2e8, x2 + y2 + z2 = 2e8, R: x1 + x2 + w <= 4e8 + 5, min
+    // x1 + x2 - w: x1 = x2 = 2e8 - 3, w = 11, R binding. Folding x1 into R
+    // moves its side to 2e8 + 5 and rounds it by eps (2e8 + 2e8) = 8.9e-8;
+    // folding x2 then adds eps (2e8 + 5) = 4.4e-8, 1.3e-7 in all. Each is
+    // under 1e-7, so #691's per-substitution check took both.
+    const auto model = [](VarType x1_type, VarType x2_type) {
+        LpProblem lp =
+            rowsModel({1.0, 0.0, 0.0, 1.0, 0.0, 0.0, -1.0}, {-kInf, 0.0, 0.0, -kInf, 0.0, 0.0, 0.0},
+                      {kInf, 10.0, 10.0, kInf, 10.0, 10.0, 20.0},
+                      {{2e8, 2e8, {{0, 1.0}, {1, 1.0}, {2, 1.0}}},
+                       {-kInf, 3.0, {{1, 1.0}, {2, 1.0}}},
+                       {2e8, 2e8, {{3, 1.0}, {4, 1.0}, {5, 1.0}}},
+                       {-kInf, 3.0, {{4, 1.0}, {5, 1.0}}},
+                       {-kInf, 4e8 + 5.0, {{0, 1.0}, {3, 1.0}, {6, 1.0}}}});
+        lp.col_type[0] = x1_type;
+        lp.col_type[3] = x2_type;
+        return lp;
+    };
+    SECTION("each fold alone, the other column integer: taken") {
+        CHECK(aggregatorChanges(model(VarType::Continuous, VarType::Integer)) == 1);
+        CHECK(aggregatorChanges(model(VarType::Integer, VarType::Continuous)) == 1);
+    }
+    SECTION("both: the second is refused") {
+        const LpProblem lp = model(VarType::Continuous, VarType::Continuous);
+        Presolver presolver;
+        checkAggregated(lp, presolver);
+        CHECK(presolver.stats().aggregator_changes == 1);
+    }
+}
+
+TEST_CASE("Presolve: the aggregator holds both sides of a ranged row (#692)", "[presolve]") {
+    // x + y + z = 3e7, R: lo <= x + w <= 3e7 + 5, min x - w: x = 3e7 - 3,
+    // w = 8, R's upper side binding. Folding x moves the near side to 5,
+    // eps (3e7 + 5) = 6.7e-9 of rounding, and a far side of -5e8 to
+    // -5.3e8, eps (3e7 + 5.3e8) = 1.2e-7: past 1e-7, though the far side is
+    // slack at the optimum.
+    const auto model = [](Real lo, Real up, Real sign) {
+        return rowsModel({1.0, 0.0, 0.0, -1.0}, {-kInf, 0.0, 0.0, 0.0}, {kInf, 10.0, 10.0, 20.0},
+                         {{3e7, 3e7, {{0, 1.0}, {1, 1.0}, {2, 1.0}}},
+                          {-kInf, 3.0, {{1, 1.0}, {2, 1.0}}},
+                          {lo, up, {{0, sign}, {3, sign}}}});
+    };
+    SECTION("one-sided: taken") {
+        const LpProblem lp = model(-kInf, 3e7 + 5.0, 1.0);
+        Presolver presolver;
+        checkAggregated(lp, presolver);
+        CHECK(presolver.stats().aggregator_changes == 1);
+    }
+    SECTION("a far lower side: refused") {
+        const LpProblem lp = model(-5e8, 3e7 + 5.0, 1.0);
+        Presolver presolver;
+        checkAggregated(lp, presolver);
+        CHECK(presolver.stats().aggregator_changes == 0);
+    }
+    SECTION("the same row negated, a far upper side: refused") {
+        const LpProblem lp = model(-3e7 - 5.0, 5e8, -1.0);
+        Presolver presolver;
+        checkAggregated(lp, presolver);
+        CHECK(presolver.stats().aggregator_changes == 0);
+    }
+}
+
+TEST_CASE("Presolve: the aggregator carries an equation's rounding through a later fold (#692)",
+          "[presolve]") {
+    // e1: x1 + y1 + z1 = t, e2: x1 + x2 + y2 + z2 = t + 3, R: 5 x2 + w <=
+    // 30, min x1 + x2 - w: x1 = t - 3, x2 = 3, w = 15. The aggregator folds
+    // x1 out of e1 into e2 first (its lines are shorter), which rounds e2's
+    // side by eps (t + 3), then x2 out of e2 into R: a shift of only 15,
+    // but R takes on e2's rounding five times over (#680). With t = 1e8 that
+    // is 1.1e-7, refused, though what the fold grows it by, four times
+    // e2's 2.2e-8, is not; with t = 1e6, 1.1e-9, taken. Nothing else in the
+    // second fold rounds by more than 1e-13.
+    const auto model = [](Real t) {
+        return rowsModel({1.0, 0.0, 0.0, 1.0, 0.0, 0.0, -1.0},
+                         {-kInf, 0.0, 0.0, -kInf, 0.0, 0.0, 0.0},
+                         {kInf, 10.0, 10.0, kInf, 10.0, 10.0, 20.0},
+                         {{t, t, {{0, 1.0}, {1, 1.0}, {2, 1.0}}},
+                          {-kInf, 3.0, {{1, 1.0}, {2, 1.0}}},
+                          {t + 3.0, t + 3.0, {{0, 1.0}, {3, 1.0}, {4, 1.0}, {5, 1.0}}},
+                          {-kInf, 3.0, {{4, 1.0}, {5, 1.0}}},
+                          {-kInf, 30.0, {{3, 5.0}, {6, 1.0}}}});
+    };
+    SECTION("t = 1e8: the second fold is refused") {
+        const LpProblem lp = model(1e8);
+        Presolver presolver;
+        checkAggregated(lp, presolver);
+        CHECK(presolver.stats().aggregator_changes == 1);
+    }
+    SECTION("t = 1e6: both are taken") {
+        const LpProblem lp = model(1e6);
+        Presolver presolver;
+        checkAggregated(lp, presolver);
+        CHECK(presolver.stats().aggregator_changes == 2);
+    }
 }
 
 namespace {

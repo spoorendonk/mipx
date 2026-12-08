@@ -698,6 +698,9 @@ private:
 
     std::vector<Real> row_scale_;
     std::vector<Real> row_rounding_;
+    /// The rounding the implied-free aggregator's substituted coefficients
+    /// put into a row's activity, carried on through later folds (#692).
+    std::vector<Real> row_coef_rounding_;
 
     // Native SOS members must keep their values and positions, even when fixed.
     std::vector<bool> sos_member_;
