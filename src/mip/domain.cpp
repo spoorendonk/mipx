@@ -715,8 +715,8 @@ bool DomainPropagator::propagateActivity(SparseVectorView rv, Real rl, Real ru, 
     // Save the endpoints that contributed to each activity sum. If an
     // earlier implication tightens the target itself, subtracting its live
     // contribution weakens the residual deduction from the saved endpoints.
-    const auto min_reasons = activityReasons(rv, true, deadline);
-    const auto max_reasons = activityReasons(rv, false, deadline);
+    BoundReasonTrail::ActivitySupports min_reasons{activityReasons(rv, true, deadline)};
+    BoundReasonTrail::ActivitySupports max_reasons{activityReasons(rv, false, deadline)};
     if (deadline != nullptr && deadline->passed()) {
         return true;
     }
@@ -779,13 +779,13 @@ bool DomainPropagator::propagateActivity(SparseVectorView rv, Real rl, Real ru, 
     const Real row_tol = kTol * scale;
     if (inf_min_count == 0 && act_min > ru + row_tol) {
         if (reasons_) {
-            reasons_->fail(source, min_reasons, row, scope);
+            reasons_->fail(source, min_reasons.ids, row, scope);
         }
         return false;
     }
     if (inf_max_count == 0 && act_max < rl - row_tol) {
         if (reasons_) {
-            reasons_->fail(source, max_reasons, row, scope);
+            reasons_->fail(source, max_reasons.ids, row, scope);
         }
         return false;
     }
@@ -866,9 +866,9 @@ bool DomainPropagator::propagateActivity(SparseVectorView rv, Real rl, Real ru, 
             recordChange(j);
             upper_[j] = new_ub;
             if (reasons_) {
-                reasons_->record({j, true, new_ub}, source,
-                                 {a > 0 ? min_reasons : max_reasons, static_cast<std::size_t>(k)},
-                                 row, scope, level);
+                reasons_->recordActivity({j, true, new_ub}, source,
+                                         a > 0 ? min_reasons : max_reasons,
+                                         static_cast<std::size_t>(k), row, scope, level);
             }
             changed = true;
         }
@@ -876,9 +876,9 @@ bool DomainPropagator::propagateActivity(SparseVectorView rv, Real rl, Real ru, 
             recordChange(j);
             lower_[j] = new_lb;
             if (reasons_) {
-                reasons_->record({j, false, new_lb}, source,
-                                 {a > 0 ? max_reasons : min_reasons, static_cast<std::size_t>(k)},
-                                 row, scope, level);
+                reasons_->recordActivity({j, false, new_lb}, source,
+                                         a > 0 ? max_reasons : min_reasons,
+                                         static_cast<std::size_t>(k), row, scope, level);
             }
             changed = true;
         }

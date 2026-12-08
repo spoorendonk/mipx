@@ -59,6 +59,59 @@ BoundReasonId BoundReasonTrail::record(BoundEndpoint endpoint, BoundReasonSource
         inheritScope(scope, reasons_[support].scope);
         level = std::max(level, reasons_[support].level);
     }
+    return append(endpoint, source, std::move(supports), source_index, scope, level, applied);
+}
+
+BoundReasonTrail::ActivitySummary BoundReasonTrail::summarizeActivity(
+    const std::vector<BoundReasonId>& ids) const {
+    ActivitySummary summary;
+    for (std::size_t k = 0; k < ids.size(); ++k) {
+        if (ids[k] == kNoBoundReason) {
+            continue;
+        }
+        const auto& reason = reasons_[ids[k]];
+        if (reason.scope.node_local) {
+            summary.another_local = summary.local_term != kNoBoundReason;
+            summary.local_term = k;
+        }
+        // A tie can occupy the runner-up slot: excluding the first extremum
+        // then leaves the same value from a different term.
+        if (reason.scope.cutoff < summary.cutoff) {
+            summary.next_cutoff = summary.cutoff;
+            summary.cutoff = reason.scope.cutoff;
+            summary.cutoff_term = k;
+        } else if (reason.scope.cutoff < summary.next_cutoff) {
+            summary.next_cutoff = reason.scope.cutoff;
+        }
+        if (reason.level > summary.level) {
+            summary.next_level = summary.level;
+            summary.level = reason.level;
+            summary.level_term = k;
+        } else if (reason.level > summary.next_level) {
+            summary.next_level = reason.level;
+        }
+    }
+    return summary;
+}
+
+void BoundReasonTrail::recordActivity(BoundEndpoint endpoint, BoundReasonSource source,
+                                      ActivitySupports& activity, std::size_t excluded,
+                                      Index source_index, BoundReasonScope scope, Int level) {
+    if (!activity.summary) {
+        activity.summary = activity.ids ? summarizeActivity(*activity.ids) : ActivitySummary{};
+    }
+    const auto& summary = *activity.summary;
+    scope.node_local |= summary.another_local ||
+                        (summary.local_term != kNoBoundReason && summary.local_term != excluded);
+    scope.cutoff = std::min(scope.cutoff,
+                            summary.cutoff_term == excluded ? summary.next_cutoff : summary.cutoff);
+    level = std::max(level, summary.level_term == excluded ? summary.next_level : summary.level);
+    append(endpoint, source, {activity.ids, excluded}, source_index, scope, level, true);
+}
+
+BoundReasonId BoundReasonTrail::append(BoundEndpoint endpoint, BoundReasonSource source,
+                                       BoundReasonSupports supports, Index source_index,
+                                       BoundReasonScope scope, Int level, bool applied) {
     auto& current_id = current_[endpoint.col][endpoint.is_upper];
     const auto id = reasons_.size();
     reasons_.push_back(

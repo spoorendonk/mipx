@@ -6,6 +6,7 @@
 #include <array>
 #include <cstddef>
 #include <initializer_list>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -100,12 +101,37 @@ public:
 private:
     friend class DomainPropagator;
 
+    struct ActivitySummary {
+        std::size_t local_term = kNoBoundReason;
+        bool another_local = false;
+        std::size_t cutoff_term = kNoBoundReason;
+        Real cutoff = kInf;
+        Real next_cutoff = kInf;
+        std::size_t level_term = kNoBoundReason;
+        Int level = std::numeric_limits<Int>::lowest();
+        Int next_level = std::numeric_limits<Int>::lowest();
+    };
+
+    // The summary is only needed during one propagation visit. The IDs can
+    // outlive the visit in any reasons that used the activity.
+    struct ActivitySupports {
+        BoundReasonSupports::Snapshot ids;
+        std::optional<ActivitySummary> summary = std::nullopt;
+    };
+
     void load(std::span<const Real> lower, std::span<const Real> upper);
     void pushCheckpoint();
     void popCheckpoint();
     BoundReasonId record(BoundEndpoint endpoint, BoundReasonSource source,
                          BoundReasonSupports supports = {}, Index source_index = -1,
                          BoundReasonScope scope = {}, Int level = 0, bool applied = true);
+    void recordActivity(BoundEndpoint endpoint, BoundReasonSource source,
+                        ActivitySupports& activity, std::size_t excluded, Index source_index,
+                        BoundReasonScope scope, Int level);
+    [[nodiscard]] ActivitySummary summarizeActivity(const std::vector<BoundReasonId>& ids) const;
+    BoundReasonId append(BoundEndpoint endpoint, BoundReasonSource source,
+                         BoundReasonSupports supports, Index source_index, BoundReasonScope scope,
+                         Int level, bool applied);
     void fail(BoundReasonSource source, BoundReasonSupports supports, Index source_index = -1,
               BoundReasonScope scope = {});
 

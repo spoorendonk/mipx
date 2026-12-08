@@ -14,6 +14,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
+#include <tuple>
 
 using namespace mipx;
 using Catch::Matchers::WithinAbs;
@@ -965,6 +966,110 @@ TEST_CASE("Bound reasons: cutoff and local proof scopes compose", "[domain][reas
     CHECK(conflict.source == BoundReasonSource::Objective);
     CHECK(conflict.scope.cutoff == 1.5);
     CHECK_FALSE(conflict.scope.node_local);
+}
+
+TEST_CASE("Bound reasons: shared row activity excludes each target from its scope",
+          "[domain][reasons]") {
+    const bool tied = GENERATE(false, true);
+    const bool minimum = GENERATE(false, true);
+    auto prob = makeProblem(6, 0, {}, {}, {}, {0, 0, 7, 0, 0, 0}, {10, 10, 20, 10, 10, 10});
+    DomainPropagator dp;
+    dp.load(prob, true);
+    dp.setReasonLevel(7);
+    dp.setBound(4, 1, 10);
+    dp.setBranchBound(5, false, 1, 3);
+    dp.setReasonLevel(11);
+    dp.setBound(3, 1, 9);
+
+    prob.obj = {1, 0, 0, 0, 1, 0};
+    ObjectivePropagator first;
+    first.load(prob);
+    dp.setObjectiveCutoff(&first, 5);
+    REQUIRE(dp.propagate());
+    prob.obj = tied ? std::vector<Real>{0, 1, 0, 0, 1, 0} : std::vector<Real>{0, 1, 0, 0, 0, 1};
+    ObjectivePropagator second;
+    second.load(prob);
+    dp.setObjectiveCutoff(&second, tied ? 5 : 6);
+    REQUIRE(dp.propagate());
+    dp.setObjectiveCutoff(nullptr, kInf);
+
+    const auto& trail = *dp.boundReasons();
+    const std::array snapshot{trail.current(0, true), trail.current(1, true),
+                              trail.current(2, false), kNoBoundReason};
+    REQUIRE(trail.reason(snapshot[0]).scope.node_local);
+    REQUIRE(trail.reason(snapshot[0]).scope.cutoff == 5);
+    REQUIRE(trail.reason(snapshot[0]).level == 7);
+    REQUIRE(trail.reason(snapshot[1]).scope.node_local == tied);
+    REQUIRE(trail.reason(snapshot[1]).scope.cutoff == (tied ? 5 : 6));
+    REQUIRE(trail.reason(snapshot[1]).level == (tied ? 7 : 3));
+    const auto scan = [&](std::size_t excluded) {
+        std::vector<BoundReasonId> ids;
+        BoundReasonScope scope;
+        Int level = 0;
+        for (std::size_t k = 0; k < snapshot.size(); ++k) {
+            if (k != excluded && snapshot[k] != kNoBoundReason) {
+                ids.push_back(snapshot[k]);
+                const auto& support = trail.reason(snapshot[k]);
+                scope.node_local |= support.scope.node_local;
+                scope.cutoff = std::min(scope.cutoff, support.scope.cutoff);
+                level = std::max(level, support.level);
+            }
+        }
+        return std::tuple{ids, scope, level};
+    };
+
+    // Both signs encode -x0 - x1 + x2 <= 0. The zero term has a local
+    // reason above either extremum and must contribute nothing.
+    Cut row{.indices = {0, 1, 2, 3},
+            .values = minimum ? std::vector<Real>{-1, -1, 1, 0} : std::vector<Real>{1, 1, -1, 0},
+            .lower = minimum ? -kInf : 0,
+            .upper = minimum ? 0 : kInf};
+    const std::array<const Cut*, 1> rows{&row};
+    const auto propagate_row = [&] {
+        Int visits = 1;
+        DomainPropagationWork work;
+        return dp.propagateWithInactiveCuts(visits, work, rows, 0, false);
+    };
+    const std::array before{trail.current(0, false), trail.current(1, false),
+                            trail.current(2, true)};
+    dp.pushCheckpoint();
+    REQUIRE(propagate_row());
+    const std::array tightened{trail.current(0, false), trail.current(1, false),
+                               trail.current(2, true)};
+    const auto check_tightenings = [&] {
+        for (std::size_t k = 0; k < tightened.size(); ++k) {
+            CAPTURE(k);
+            REQUIRE(tightened[k] != before[k]);
+            const auto& reason = trail.reason(tightened[k]);
+            const auto [ids, scope, level] = scan(k);
+            CHECK(reason.previous == before[k]);
+            CHECK(reason.scope.node_local == scope.node_local);
+            CHECK(reason.scope.cutoff == scope.cutoff);
+            CHECK(reason.level == level);
+            CHECK(std::ranges::equal(reason.supports.ids(), ids));
+        }
+    };
+    check_tightenings();
+
+    dp.pushCheckpoint();
+    if (minimum) {
+        row.upper = -5;
+    } else {
+        row.lower = 5;
+    }
+    REQUIRE_FALSE(propagate_row());
+    REQUIRE(trail.contradiction());
+    const auto [ids, scope, level] = scan(kNoBoundReason);
+    CHECK(trail.contradiction()->scope.node_local == scope.node_local);
+    CHECK(trail.contradiction()->scope.cutoff == scope.cutoff);
+    CHECK(std::ranges::equal(trail.contradiction()->supports.ids(), ids));
+    dp.popCheckpoint();
+    CHECK_FALSE(trail.contradiction());
+    check_tightenings();
+    dp.popCheckpoint();
+    CHECK(trail.current(0, false) == before[0]);
+    CHECK(trail.current(1, false) == before[1]);
+    CHECK(trail.current(2, true) == before[2]);
 }
 
 TEST_CASE("Bound reasons: unclassified bounds stay opaque", "[domain][reasons]") {
