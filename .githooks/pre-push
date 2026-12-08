@@ -1,5 +1,5 @@
 #!/bin/sh
-# wcp: pre-push base=6fd02efe9996
+# wcp: pre-push base=dbd7649bb6c8
 # Linear history on the trunk, then the review receipt.
 #
 # A real file in this repository, not a shim — see the note in `commit-msg` for
@@ -796,7 +796,8 @@ EOF
 #
 #     hook <git hash-object --no-filters of this hook's file, as it ran>
 #     host <uname -n>
-#     tidyFullOn <flags or all, as `hooks.tidyFullOn` reads; until #1744>
+#     tidyFullOn <flags or all, as `hooks.tidyFullOn` reads; read by no lint since
+#                #1742, kept for a queue host's wcp from before #1744 until #1741>
 #     localCiEnv <value>        (once per `hooks.localCiEnv` value, in git's order)
 #     gatePath <value>          (the gate profile's `path`, as written, #1723)
 #     gateEnv <NAME>=<value>    (once per `[gate.env]` line, as written, in its order)
@@ -2342,7 +2343,7 @@ shas=$(printf '%s\n' "$pushed" | awk 'NF { print $1 }' | awk '!seen[$0]++')
 # by the hook. An unreadable or ambiguous base cannot establish equality.
 full_ci_blocks_unchanged() {
 	[ -n "$1" ] && before=$(git show "$1:CLAUDE.md" 2>/dev/null) || return 1
-	for tag in clean build lint test lint-every lint-no-includers ci-code ci-env precheck quick rerun; do
+	for tag in clean build test ci-code ci-env precheck quick rerun; do
 		[ "$(printf '%s\n' "$before" | extract_block "$tag")" = \
 			"$(printf '%s\n' "$2" | extract_block "$tag")" ] || return 1
 	done
