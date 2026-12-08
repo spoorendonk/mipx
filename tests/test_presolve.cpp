@@ -6192,6 +6192,51 @@ TEST_CASE("Presolve: single-equation dual fixing takes a row as redundant only e
     }
 }
 
+TEST_CASE("Presolve: dual implied equations stay within kTol on seed 181828", "[presolve]") {
+    // #598, seed 181828: a tolerance limit of the opt-in rule, pinned as a
+    // band. With the rule, a later pass drops a row within kTol: the point
+    // misses the LP by 1.5e-9 of activity, and x0's cost of 1e6 makes that
+    // a relative error of 1.0017e-6 in the objective. The objective lies
+    // between the exact optimum and that of the LP with every finite side
+    // and bound moved out by kTol. With the rule off it is exact. The band
+    // catches a regression past kTol's reach; a fix lands inside it and
+    // does not show here.
+    const LpProblem lp = rowsModel({1e6, -10.0}, {-kInf, -kInf}, {kInf, 0.5},
+                                   {{-kInf, -0.04998995, {{1, -0.1}, {0, 2.0}}},
+                                    {-kInf, 499.9995, {{1, 1000.0}, {0, -1.0}}},
+                                    {-kInf, -0.04900005, {{1, -0.1}, {0, -100.0}}}});
+    const Real optimum = -14.998984901020105;  // exact, from a rational simplex
+    const Real relaxed = -14.999084911019095;  // exact, every side and bound out by kTol
+    for (const bool rule : {true, false}) {
+        CAPTURE(rule);
+        PresolveOptions options;
+        options.enable_dual_implied_equations = rule;
+        Presolver presolver;
+        presolver.setOptions(options);
+        const LpProblem reduced = presolver.presolve(lp);
+        REQUIRE_FALSE(presolver.isInfeasible());
+        std::vector<Real> x;
+        if (reduced.num_cols > 0) {
+            DualSimplexSolver solver;
+            solver.setVerbose(false);
+            solver.load(reduced);
+            REQUIRE(solver.solve().status == Status::Optimal);
+            x = solver.getPrimalValues();
+        }
+        const auto full = presolver.postsolve(x);
+        const Real objective = objectiveAt(lp, full);
+        CAPTURE(objective);
+        if (rule) {
+            CHECK(pointViolation(lp, full) <= 1e-8);
+            CHECK(objective >= relaxed);
+            CHECK(objective <= optimum + 1e-12);
+        } else {
+            CHECK(pointViolation(lp, full) <= 1e-9);
+            CHECK_THAT(objective, WithinRel(optimum, 1e-12));
+        }
+    }
+}
+
 namespace {
 
 struct BadlyScaledVariant {
