@@ -1739,6 +1739,38 @@ TEST_CASE("Presolve: coefficient tightening keeps the optimum of the #226 model"
     CHECK_THAT(result.objective, WithinAbs(101.0, 1e-6));
 }
 
+TEST_CASE("Presolve: coefficient tightening grows no side to kHugeBound", "[presolve]") {
+    // 0.3H x + 0.6H (y + z) <= 0.85H, H = 1e20 (kHugeBound), x integer in
+    // [-2, -1]: tightening x would raise the side to 1.1H, which the later
+    // passes read as none, and drop the row. (-1, 1, 1) breaks it by 0.05H
+    // (#680 review).
+    constexpr Real kH = 1e20;
+    LpProblem lp;
+    lp.name = "coeff_tight_huge";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = 3;
+    lp.obj = {-1.0, -1.0, -1.0};
+    lp.col_lower = {-2.0, 0.0, 0.0};
+    lp.col_upper = {-1.0, 1.0, 1.0};
+    lp.col_type = {VarType::Integer, VarType::Continuous, VarType::Continuous};
+    lp.num_rows = 1;
+    lp.row_lower = {-kInf};
+    lp.row_upper = {0.85 * kH};
+    lp.matrix = SparseMatrix(
+        1, 3, std::vector<Triplet>{{0, 0, 0.3 * kH}, {0, 1, 0.6 * kH}, {0, 2, 0.6 * kH}});
+
+    Presolver presolver;
+    PresolveOptions opts = presolver.options();
+    opts.enable_coefficient_tightening = true;
+    presolver.setOptions(opts);
+    const auto reduced = presolver.presolve(lp);
+
+    REQUIRE_FALSE(presolver.isInfeasible());
+    CHECK(presolver.stats().coeffs_tightened == 0);
+    REQUIRE(reduced.num_rows == 1);
+    CHECK(reduced.row_upper[0] == 0.85 * kH);
+}
+
 namespace {
 
 bool rowsHold(const LpProblem& lp, const std::vector<Real>& x, Real tol) {

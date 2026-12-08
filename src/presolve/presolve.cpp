@@ -4744,7 +4744,9 @@ Index Presolver::tightenCoefficients(LpProblem& lp, std::vector<bool>& col_remov
                 }
 
                 const Real new_a_orig = use_upper_side ? new_a : -new_a;
-                if (!std::isfinite(new_rhs) || !std::isfinite(new_a_orig)) {
+                // A side grown to kHugeBound or past would read as none in
+                // the later passes, a real constraint dropped (#680 review).
+                if (!(std::abs(new_rhs) < kHugeBound) || !std::isfinite(new_a_orig)) {
                     continue;
                 }
                 const Real old_rhs_bound = use_upper_side ? lp.row_upper[i] : lp.row_lower[i];
@@ -4765,11 +4767,8 @@ Index Presolver::tightenCoefficients(LpProblem& lp, std::vector<bool>& col_remov
                 // of the new coefficient times the bound: the margin covers
                 // only the points off that bound (#680).
                 const Real split = a > 0.0 ? ub : lb;
-                // A side grown to kHugeBound or past is none, as at the start.
-                if (std::abs(new_rhs) < kHugeBound) {
-                    row_scale_[i] =
-                        std::max({row_scale_[i], std::abs(new_rhs), std::abs(d_used * split)});
-                }
+                row_scale_[i] =
+                    std::max({row_scale_[i], std::abs(new_rhs), std::abs(d_used * split)});
                 addSideRounding(i, std::abs(d_used * split) + std::abs(new_a * split),
                                 lp.row_lower[i], lp.row_upper[i]);
 
