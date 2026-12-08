@@ -4760,6 +4760,8 @@ Index Presolver::tightenCoefficients(LpProblem& lp, std::vector<bool>& col_remov
                 // of the new coefficient times the bound: the margin covers
                 // only the points off that bound (#680).
                 const Real split = a > 0.0 ? ub : lb;
+                row_scale_[i] =
+                    std::max({row_scale_[i], std::abs(new_rhs), std::abs(d_used * split)});
                 addSideRounding(i, std::abs(d_used * split) + std::abs(new_a * split),
                                 lp.row_lower[i], lp.row_upper[i]);
 
