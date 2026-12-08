@@ -1,5 +1,5 @@
 #!/bin/sh
-# wcp: pre-commit base=017bf91f8d4e
+# wcp: pre-commit base=9d2c9bfa5740
 # Format, lint and type-check the Python half, and check the C++ half's format,
 # before the commit is made.
 #
@@ -562,7 +562,7 @@ fix_tmp=''
 # a control character in it, is named and left alone.
 staged_files() {
 	plain_git -c core.quotePath=false diff --cached --no-renames --diff-filter=ACMT --raw -- "$@" 2>/dev/null |
-		awk -F '\t' '{
+		LC_ALL=C awk -F '\t' '{
 			split($1, m, " ")
 			if (m[2] != "100644" && m[2] != "100755") next
 			if (substr($2, 1, 1) == "\"") print "pre-commit: not formatted, as git quotes its name: " $2 | "cat >&2"
@@ -576,14 +576,33 @@ plain_git() {
 	GIT_LITERAL_PATHSPECS=0 GIT_GLOB_PATHSPECS=0 GIT_NOGLOB_PATHSPECS=0 GIT_ICASE_PATHSPECS=0 git "$@"
 }
 
-# The index entry of path `$1`: `MODE BLOB STAGE\tPATH`.
+# The index entry of path `$1`: `TAG MODE BLOB STAGE\tPATH`.
 index_entry() {
-	plain_git --literal-pathspecs ls-files --stage -- "$1"
+	plain_git --literal-pathspecs ls-files -v --stage -- "$1"
 }
 
-# The paths whose working-tree file is not what the index holds.
+# The paths whose working-tree file can differ from the index, including
+# the fixed Git tags in `$1` that diff hides. Lowercase tags are
+# assume-unchanged, whether set explicitly or by core.ignoreStat.
+assume_tags=hsmrck
 unstaged() {
-	git -c core.quotePath=false diff --name-only --no-renames 2>/dev/null
+	tags=$1
+	shift
+	plain_git -c core.quotePath=false diff --name-only --no-renames -- "$@" 2>/dev/null
+	plain_git -c core.quotePath=false ls-files -v -- "$@" 2>/dev/null | LC_ALL=C sed -n "s/^[$tags] //p"
+}
+
+# Batch a list with one path per line. Filter blank lines in the byte locale
+# and check that input remains before starting xargs, which on some hosts
+# runs the tool even with no input.
+each_path() {
+	LC_ALL=C awk 'length' | (
+		IFS= read -r first_path || exit 0
+		{
+			printf '%s\000' "$first_path"
+			LC_ALL=C tr '\n' '\000'
+		} | xargs -0 "$@"
+	)
 }
 
 # The lines of `$1` that are lines of `$2` (`$3` is `in`) or are not (`out`).
@@ -594,16 +613,22 @@ lines_of() {
 		printf '%s\n' "$2"
 		echo
 		printf '%s\n' "$1"
-	} | awk -v want="$3" '
+	} | LC_ALL=C awk -v want="$3" '
 		!past && $0 == "" { past = 1; next }
 		!past { seen[$0] = 1; next }
 		$0 != "" && (($0 in seen) == (want == "in"))'
 }
 
+# Like plain_git, clear the exported pathspec modes before specifying literal.
+add_paths() {
+	printf '%s\n' "$@" |
+		GIT_GLOB_PATHSPECS=0 GIT_NOGLOB_PATHSPECS=0 GIT_ICASE_PATHSPECS=0 each_path git --literal-pathspecs add --
+}
+
 # `git add`s the paths `$@`, to the real index too where git commits a
 # temporary one (see above); refuses the commit where that fails.
 stage_again() {
-	if ! plain_git --literal-pathspecs add -- "$@"; then
+	if ! add_paths "$@"; then
 		printf 'pre-commit: git add failed, which refuses the commit; formatted but not staged again: %s\n' "$*" >&2
 		status=1
 		return 1
@@ -613,7 +638,7 @@ stage_again() {
 		real=${GIT_INDEX_FILE%/*}/index.lock
 		# A subshell: an assignment before a function call can outlive it.
 		if [ ! -f "$real" ] ||
-			! (GIT_INDEX_FILE=$real && export GIT_INDEX_FILE && plain_git --literal-pathspecs add -- "$@"); then
+			! (GIT_INDEX_FILE=$real && export GIT_INDEX_FILE && add_paths "$@"); then
 			printf 'pre-commit: the index outside this commit still holds these as they were staged: %s\n' "$*" >&2
 		fi
 		;;
@@ -643,7 +668,7 @@ fix_staged() {
 	[ -n "$fix_files" ] || return 0
 	# Stat data that is merely stale would read as an unstaged change.
 	git update-index -q --refresh >/dev/null 2>&1
-	before=$(unstaged)
+	before=$(unstaged "${assume_tags}S")
 	whole=$(lines_of "$fix_files" "$before" out)
 	part=$(lines_of "$fix_files" "$before" in)
 	old_ifs=$IFS
@@ -655,7 +680,7 @@ fix_staged() {
 		set -- $whole
 		IFS=$old_ifs
 		"$fix_tree" "$@"
-		changed=$(lines_of "$whole" "$(unstaged)" in)
+		changed=$(lines_of "$whole" "$(unstaged "$assume_tags")" in)
 		if [ -n "$changed" ]; then
 			IFS='
 '
@@ -666,7 +691,7 @@ fix_staged() {
 			# one, as clang-format does, leaves its mode to the umask.
 			for path; do
 				case $(index_entry "$path") in
-				100755\ *) [ -x "$path" ] || chmod +x -- "$path" ;;
+				?\ 100755\ *) [ -x "$path" ] || chmod +x -- "$path" ;;
 				esac
 			done
 			! stage_again "$@" || fixed="${fixed:+$fixed }$(spaced "$changed")"
@@ -700,6 +725,8 @@ need_tmp() {
 # what it makes in its place; the working tree is not touched.
 fix_index() {
 	entry=$(index_entry "$1")
+	tag=${entry%% *}
+	entry=${entry#* }
 	mode=${entry%% *}
 	blob=${entry#* }
 	blob=${blob%% *}
@@ -719,11 +746,32 @@ fix_index() {
 		return 1
 	fi
 	if ! made=$(git hash-object -w --no-filters -- "$fix_tmp/out") ||
-		{ [ "$made" != "$blob" ] && ! git update-index --cacheinfo "$mode,$made,$1"; }; then
+		{ [ "$made" != "$blob" ] && ! update_blob "$tag" "$mode,$made,$1" "$1"; }; then
 		printf 'pre-commit: could not stage the formatted %s; it is left as staged.\n' "$1" >&2
 		return 1
 	fi
 	[ "$made" = "$blob" ] || fixed_index="${fixed_index:+$fixed_index }$1"
+}
+
+# Replacing an index entry clears its flags. Git's update-index cannot set
+# both bits on a path in one invocation: restore skip-worktree separately
+# for a lowercase s, and refuse the commit if that restoration fails.
+update_blob() {
+	case $1 in
+	S)
+		git update-index --cacheinfo "$2" --skip-worktree -- "$3" || return 1
+		;;
+	[$assume_tags])
+		git update-index --cacheinfo "$2" --assume-unchanged -- "$3" || return 1
+		;;
+	*)
+		git update-index --cacheinfo "$2" || return 1
+		;;
+	esac
+	if [ "$1" = s ] && ! git update-index --skip-worktree -- "$3"; then
+		printf 'pre-commit: could not restore skip-worktree on %s, which refuses the commit.\n' "$3" >&2
+		status=1
+	fi
 }
 
 # The one line naming what was formatted.
@@ -741,10 +789,10 @@ report_fixed() {
 # is left alone although it is named; `--no-unsafe-fixes` whatever the
 # project's settings say. A fix that is left over is the check's to report.
 ruff_tree() {
-	if ! fix_said=$("$ruff" check --fix-only --no-unsafe-fixes --force-exclude -- "$@" 2>&1); then
+	if ! fix_said=$(printf '%s\n' "$@" | each_path "$ruff" check --fix-only --no-unsafe-fixes --force-exclude -- 2>&1); then
 		fix_failed "$ruff check --fix-only --no-unsafe-fixes" "$fix_said"
 	fi
-	if ! fix_said=$("$ruff" format --force-exclude -- "$@" 2>&1); then
+	if ! fix_said=$(printf '%s\n' "$@" | each_path "$ruff" format --force-exclude -- 2>&1); then
 		fix_failed "$ruff format" "$fix_said"
 	fi
 }
@@ -752,6 +800,36 @@ ruff_blob() {
 	"$ruff" check --fix-only --no-unsafe-fixes --force-exclude --stdin-filename="$1" - <"$2" >"$3.fixed" &&
 		"$ruff" format --force-exclude --stdin-filename="$1" - <"$3.fixed" >"$3"
 }
+
+# Ruff's explicit filenames bypass its include settings. Discover notebooks
+# from the tree as Ruff normally does and intersect with the staged paths.
+# Select from the directory in which Ruff can discover every staged notebook.
+notebook_dir() {
+	while IFS= read -r name; do
+		[ -f "$name" ] && [ ! -L "$name" ] && continue
+		make_copy || return 1
+		notebook_root=$copy_dir
+		break
+	done <<EOF
+$1
+EOF
+}
+
+ruff_notebooks() (
+	notebook_ruff=$ruff
+	case $notebook_ruff in
+	/*) ;;
+	*) notebook_ruff=$PWD/$notebook_ruff ;;
+	esac
+	cd "$notebook_root" && root=$(pwd -P) &&
+		found=$("$notebook_ruff" check --show-files .) || return 1
+	selected=$(printf '%s\n' "$found" | while IFS= read -r name; do
+		case $name in
+		"$root"/*.ipynb) printf '%s\n' "${name#"$root"/}" ;;
+		esac
+	done)
+	lines_of "$1" "$selected" in
+)
 
 # ------------------------------------------------------ what the checks read
 #
@@ -781,8 +859,10 @@ ruff_blob() {
 #   commit, as one that could not be made.
 # - Left as the working tree has them: which tools the config files configure,
 #   and a `cache_dir` mypy's section sets; a file a project adds by its own patterns
-#   (ruff's `extend-include`) beyond those above, and one git is told not to
-#   look at (assume-unchanged, skip-worktree), do not make a copy.
+#   (ruff's `extend-include`) beyond those above, and a skip-worktree file
+#   that is not also marked assume-unchanged, do not make a copy. An
+#   assume-unchanged file can have hidden edits, so a commit without deferred
+#   checks uses a copy even where core.ignoreStat set the flag automatically.
 
 copy_dir=''
 copy_failed=''
@@ -792,7 +872,7 @@ copy_failed=''
 tree_differs() {
 	set -- '*.py' '*.pyi' '*.ipynb' '*.toml' '*.ini' '*.cfg' '*.gitignore'
 	git update-index -q --refresh >/dev/null 2>&1
-	[ -n "$(plain_git diff --name-only -- "$@" 2>/dev/null)" ] ||
+	[ -n "$(unstaged "$assume_tags" "$@")" ] ||
 		[ -n "$(plain_git ls-files -o --exclude-standard -- "$@" 2>/dev/null)" ]
 }
 
@@ -803,15 +883,22 @@ tree_differs() {
 # `info/exclude`. Neither tool runs git, so it need hold nothing else.
 make_copy() {
 	[ -z "$copy_failed" ] || return 1
-	[ -z "$copy_dir" ] || return 0
+	copy_version=index
+	# Notebook discovery can make a copy before formatting changes the index.
+	# It is reusable only while the staged contents still match.
+	[ -z "$fixed$fixed_index" ] || copy_version=index-formatted
+	[ -z "$copy_dir" ] || [ "$copy_dir" != "$fix_tmp/$copy_version" ] || return 0
 	copy_failed=1
-	if need_tmp && mkdir "$fix_tmp/index" &&
-		plain_git -c filter.lfs.process= -c filter.lfs.smudge=cat -c filter.lfs.required=false checkout-index -a --prefix="$fix_tmp/index/" &&
-		mkdir -p "$fix_tmp/index/.git/info"; then
+	if need_tmp; then
+		copy_target=$fix_tmp/$copy_version
+	fi
+	if [ -n "$fix_tmp" ] && mkdir "$copy_target" &&
+		plain_git -c filter.lfs.process= -c filter.lfs.smudge=cat -c filter.lfs.required=false checkout-index -a --prefix="$copy_target/" &&
+		mkdir -p "$copy_target/.git/info"; then
 		exclude=$(git rev-parse --git-path info/exclude 2>/dev/null) &&
-			[ -f "$exclude" ] && cp -- "$exclude" "$fix_tmp/index/.git/info/exclude"
-		if why=$(lfs_in_copy "$fix_tmp/index"); then
-			copy_dir=$fix_tmp/index
+			[ -f "$exclude" ] && cp -- "$exclude" "$copy_target/.git/info/exclude"
+		if why=$(lfs_in_copy "$copy_target"); then
+			copy_dir=$copy_target
 			copy_failed=''
 			return 0
 		fi
@@ -829,7 +916,7 @@ lfs_in_copy() {
 	IFS='
 '
 	set -f
-	differing=$(plain_git -c core.quotePath=false diff --name-only -- '*.py' '*.pyi' '*.ipynb' 2>/dev/null)
+	differing=$(unstaged "$assume_tags" '*.py' '*.pyi' '*.ipynb')
 	for path in $(plain_git -c core.quotePath=false ls-files -- '*.py' '*.pyi' '*.ipynb' 2>/dev/null |
 		plain_git -c core.quotePath=false check-attr --cached --stdin filter 2>/dev/null | sed -n 's/: filter: lfs$//p'); do
 		case $path in
@@ -933,7 +1020,11 @@ if [ -n "$precheck" ] && ! precheck_environment "$@"; then
 fi
 
 staged_python=''
-[ -n "$precheck" ] || staged_python=$(staged_files '*.py' '*.pyi')
+staged_notebooks=''
+if [ -z "$precheck" ]; then
+	staged_python=$(staged_files '*.py' '*.pyi')
+	staged_notebooks=$(staged_files '*.ipynb')
+fi
 
 # Looked up once, for the fix and the checks, and before the C++ half puts its
 # directories on PATH. A commit whose whole-tree checks are deferred looks it up
@@ -941,9 +1032,24 @@ staged_python=''
 ruff=''
 ruff_wanted=''
 if [ -n "$python_ready" ] && configured ruff ruff.toml .ruff.toml &&
-	{ [ -z "$deferred" ] || [ -n "$staged_python" ]; }; then
-	ruff_wanted=1
-	! locate ruff || ruff=$tool
+	{ [ -z "$deferred" ] || [ -n "$staged_python$staged_notebooks" ]; }; then
+	if [ -n "$deferred" ] && [ -z "$staged_python" ]; then
+		# Without Ruff, we cannot tell whether it includes any of these notebooks.
+		! locate ruff 2>/dev/null || ruff=$tool
+	else
+		ruff_wanted=1
+		! locate ruff || ruff=$tool
+	fi
+fi
+
+if [ -n "$staged_notebooks" ] && [ -n "$ruff" ]; then
+	notebook_root=$PWD
+	if notebook_dir "$staged_notebooks" && notebooks=$(ruff_notebooks "$staged_notebooks"); then
+		[ -z "$notebooks" ] || staged_python="${staged_python:+$staged_python
+}$notebooks"
+	else
+		echo "pre-commit: could not discover Ruff's notebooks; leaving them as staged." >&2
+	fi
 fi
 
 # ---------------------------------------------------------------------- C++
@@ -1046,11 +1152,6 @@ install_command() {
 # `$1` in single quotes, each `'` in it as `'\''`.
 shell_quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 
-# Newline-separated paths on stdin, run as `xargs -0 ARGS... PATHS`: a path
-# with a space in it stays one path. `-0` is in POSIX since 2024, and GNU, BSD
-# and busybox have long had it.
-each_path() { grep -v '^$' | tr '\n' '\000' | xargs -0 "$@"; }
-
 # quotePath off, so a non-ASCII path is listed as itself rather than C-quoted.
 # Module units (`.cppm`, `.ixx`, `.mxx`) count as sources; inline and template
 # bodies (`.inl`, `.ipp`, `.tpp`, `.tcc`) and CUDA headers as headers. Not
@@ -1104,7 +1205,7 @@ clang_format_usable() {
 # blob. `--fallback-style=none`, so a file no `.clang-format` covers is left
 # as it is.
 clang_tree() {
-	if ! fix_said=$("$cf" -i --style=file --fallback-style=none -- "$@" 2>&1); then
+	if ! fix_said=$(printf '%s\n' "$@" | each_path "$cf" -i --style=file --fallback-style=none -- 2>&1); then
 		fix_failed "clang-format -i --style=file --fallback-style=none" "$fix_said"
 	fi
 }
@@ -1119,7 +1220,7 @@ clang_blob() {
 check_blob() {
 	entry=$(index_entry "$1")
 	case $entry in
-	100644\ * | 100755\ *) ;;
+	?\ 100644\ * | ?\ 100755\ *) ;;
 	'')
 		printf 'pre-commit: not checked, as git quotes its name: %s\n' "$1" >&2
 		return 0
@@ -1127,6 +1228,7 @@ check_blob() {
 	*) return 0 ;;
 	esac
 	blob=${entry#* }
+	blob=${blob#* }
 	blob=${blob%% *}
 	if ! need_tmp || ! git cat-file blob "$blob" >"$fix_tmp/check"; then
 		printf 'pre-commit: could not read the staged %s; its format check was left to the gate.\n' "$1" >&2
@@ -1140,7 +1242,7 @@ check_blob() {
 if [ -n "$staged_python" ] && [ -n "$ruff" ]; then
 	fix_staged "$staged_python" ruff_tree ruff_blob \
 		"$ruff check --fix-only --no-unsafe-fixes, then $ruff format"
-elif [ -n "$staged_python" ] && [ -n "$ruff_wanted" ] && [ -n "$deferred" ]; then
+elif [ -z "$ruff" ] && [ -n "$ruff_wanted" ] && [ -n "$deferred" ]; then
 	echo "pre-commit: the staged Python files were not formatted." >&2
 fi
 
@@ -1216,7 +1318,7 @@ else
 	from_index=''
 	if [ -z "$precheck" ]; then
 		git update-index -q --refresh >/dev/null 2>&1
-		differ=$(unstaged)
+		differ=$(unstaged "${assume_tags}S")
 		in_place=$(lines_of "$formattable" "$differ" out)
 		from_index=$(lines_of "$formattable" "$differ" in)
 	fi
