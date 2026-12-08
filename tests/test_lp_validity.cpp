@@ -1456,11 +1456,11 @@ TEST_CASE("Regression #698: the unscaled clean-up finds an improving ray", "[lp_
 }
 
 TEST_CASE("Regression #698: a finite row blocks the clean-up ray", "[lp_validity]") {
-    // Add x0 <= 1e-8 to the unbounded model. The ratio test still skips the
-    // tiny movement on that row, which the check of the returned ray sees.
+    // Add x0 <= 1e-12, giving an optimum of -7e-12 at x1 = 0. The ratio test
+    // skips the tiny movement on this row, which the ray check catches.
     const LpProblem lp =
         literalLp(Sense::Minimize, 0.0, {-7.0, 1.0, 0.0}, {-kInf, 0.0, -kInf}, {kInf, 1.001, kInf},
-                  {-kInf, -kInf, -kInf}, {-1.0e6, -0.999999, 1.0e-8},
+                  {-kInf, -kInf, -kInf}, {-1.0e6, -0.999999, 1.0e-12},
                   {{0, 0, 1.0},
                    {0, 1, -49.0},
                    {0, 2, -1000.0},
@@ -1469,7 +1469,33 @@ TEST_CASE("Regression #698: a finite row blocks the clean-up ray", "[lp_validity
                    {1, 2, -0.001},
                    {2, 0, 1.0}});
     DualSimplexSolver solver;
-    REQUIRE(solveLiteral(solver, lp).status == Status::Optimal);
+    const LpResult result = solveLiteral(solver, lp);
+    REQUIRE(result.status == Status::Optimal);
+    CHECK(solver.getPrimalRay().empty());
+    CHECK(std::abs(result.objective + 7.0e-12) <= 1.0e-18);
+    const auto x = solver.getPrimalValues();
+    CHECK(x[0] <= lp.row_upper[2] + 1.0e-18);
+    CHECK(checkOptimal(lp, x, solver.getDualValues(), result.objective) == "");
+}
+
+TEST_CASE("Regression #698: a clean-up ray needs a feasible point", "[lp_validity]") {
+    // The added row misses its upper bound by 1e-4 at the fixed x3 and x4.
+    // Unscaled computePrimals skips x3 = 1e-14 and finds the original model's
+    // improving direction, which also satisfies the new row. The model-unit
+    // check of the point still sees the violation and rejects Unbounded.
+    const LpProblem lp = literalLp(
+        Sense::Minimize, 0.0, {-7.0, 1.0, 0.0, 0.0, 0.0}, {-kInf, 0.0, -kInf, 1.0e-14, 1000.0},
+        {kInf, 1.001, kInf, 1.0e-14, 1000.0}, {-kInf, -kInf, -kInf}, {-1.0e6, -0.999999, 1000.0},
+        {{0, 0, 1.0},
+         {0, 1, -49.0},
+         {0, 2, -1000.0},
+         {1, 0, 1.0e6},
+         {1, 1, 0.3},
+         {1, 2, -0.001},
+         {2, 3, 1.0e10},
+         {2, 4, 1.0}});
+    DualSimplexSolver solver;
+    CHECK(solveLiteral(solver, lp).status != Status::Unbounded);
     CHECK(solver.getPrimalRay().empty());
 }
 
