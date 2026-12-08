@@ -1179,6 +1179,7 @@ private:
     // contract's gap margin. Either way the gap need only exceed the sums'
     // round-off (#670).
     bool dualRayProves(const Deadline& deadline, bool contract_d = false) const;
+    bool primalRayHoldsUnscaled(const Deadline& deadline) const;
     bool optimumHoldsUnscaled() const;
     // `tight`: absolute, as pointViolation() reads a point (#304).
     bool primalHoldsUnscaled(bool tight = false) const;
