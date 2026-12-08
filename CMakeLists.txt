@@ -177,6 +177,21 @@ option(MIPX_SIMD_REQUIRE_SUPPORTED
 option(MIPX_FP_CONTRACT_OFF
        "Disable CPU C++ FP contraction, use scalar dense LU and dual AXPY, and break tableau cut ties (GCC and Clang)"
        OFF)
+option(MIPX_RELEASE_LTO
+       "Enable link-time optimization and -fno-math-errno for CPU Release builds"
+       OFF)
+
+if(MIPX_RELEASE_LTO)
+    if(MIPX_CUDA_BACKEND_ENABLED)
+        message(FATAL_ERROR "MIPX_RELEASE_LTO requires a CPU-only build. Set MIPX_USE_GPU=OFF.")
+    endif()
+    mipx_check_cxx_flag("-fno-math-errno" mipx_has_no_math_errno)
+    if(NOT mipx_has_no_math_errno)
+        message(FATAL_ERROR "MIPX_RELEASE_LTO requires compiler support for -fno-math-errno.")
+    endif()
+    include(CheckIPOSupported)
+    check_ipo_supported(LANGUAGES CXX)
+endif()
 
 # --- Library ---
 

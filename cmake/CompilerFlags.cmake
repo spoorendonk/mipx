@@ -77,7 +77,17 @@ function(mipx_set_simd_flags target)
     endif()
 endfunction()
 
+function(mipx_set_release_lto target)
+    if(MIPX_RELEASE_LTO)
+        set_property(TARGET ${target} PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+        target_compile_options(${target} PRIVATE
+            "$<$<AND:$<CONFIG:Release>,$<COMPILE_LANGUAGE:CXX>>:-fno-math-errno>"
+        )
+    endif()
+endfunction()
+
 function(mipx_set_compiler_flags target)
+    mipx_set_release_lto(${target})
     # Use generator expressions so GCC/Clang flags only apply to CXX sources,
     # not CUDA sources compiled by nvcc.
     if(MIPX_FP_CONTRACT_OFF)
