@@ -2858,6 +2858,36 @@ TEST_CASE("Presolve: a substituted row inherits the pivot row's side rounding", 
     CHECK_THAT(objective, WithinAbs(1.00004, 1e-9));
 }
 
+TEST_CASE("Presolve: a substituted row inherits no rounding from an exact pivot side",
+          "[presolve]") {
+    // #680's infeasible sweep, seed 6882 (#599's generator), infeasible by
+    // 4.6e-4 exactly and with every side and bound moved out by 1e-9 + 4 ulp.
+    // Row 0's side is data, exact, but its 4 eps x 4.9e7 allowance, carried
+    // into the other rows through x0's 1e-2 coefficient (up to x 1e6), let
+    // a later snap read a real crossing as rounding: the LP was called
+    // feasible.
+    const auto lp = buildScaledLp({-0.3, 0.1, 0.0}, {-kInf, -kInf, -0.0001}, {5.0001, kInf, kInf},
+                                  {-48999993.05, -kInf, -49985.200000000004, 294.0, 146.9, -kInf},
+                                  {-48999993.05, 34.000034, kInf, 294.0, kInf, -5.0},
+                                  {{0, 0, -0.01},
+                                   {0, 1, 1000000.0},
+                                   {1, 0, -3.0},
+                                   {1, 2, -100.0},
+                                   {1, 1, -1.0},
+                                   {2, 0, -10000.0},
+                                   {2, 2, 7.0},
+                                   {2, 1, -0.3},
+                                   {3, 0, 49.0},
+                                   {3, 1, -1.0},
+                                   {4, 1, -3.0},
+                                   {4, 2, -100.0},
+                                   {5, 2, -7.0},
+                                   {5, 0, -1.0}});
+    PresolveOptions options;
+    options.enable_doubleton_fill_in = true;
+    CHECK(presolvedSolve(lp, options).status == Status::Infeasible);
+}
+
 TEST_CASE("Presolve: doubleton equality skips fill-creating substitutions", "[presolve]") {
     auto lp = buildDoubletonNoFillProblem();
 

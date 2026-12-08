@@ -1532,9 +1532,13 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
         };
         std::vector<RowUpdate> updates;
         bool valid_updates = true;
-        // alpha carries row i's side rounding over |a_e|, and each shift
-        // a_r alpha carries it times |a_r| into row r's sides (#680).
-        const Real pivot_rounding = sideRounding(i);
+        // alpha carries the rounding folded into row i's side over |a_e|,
+        // and each shift a_r alpha carries it times |a_r| into row r's
+        // sides (#680). Only the folds': shiftRowSides widens row r's scale
+        // by |a_r alpha|, which covers row i's own 4 eps x scale allowance,
+        // and that allowance times a large |a_r / a_e| would accept a real
+        // crossing as rounding.
+        const Real pivot_rounding = row_rounding_[i];
 
         // Substitute eliminated variable into objective: x_e = alpha + beta*x_k.
         for (const auto [row, a_row_elim] : work_->col(best_elim)) {
@@ -1952,9 +1956,10 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
         }
 
         const Real t = lp.row_upper[i];
-        // t / a carries row i's side rounding over |a|, and each shift
-        // carries it times |a_rj| into row r's sides (#680).
-        const Real pivot_rounding = sideRounding(i);
+        // t / a carries the rounding folded into row i's side over |a|, and
+        // each shift carries it times |a_rj| into row r's sides (#680). Only
+        // the folds', as in aggregateDoubletonEqualities.
+        const Real pivot_rounding = row_rounding_[i];
         shifts.clear();
         inherited.clear();
         updates.clear();
