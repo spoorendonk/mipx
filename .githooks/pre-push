@@ -1,5 +1,5 @@
 #!/bin/sh
-# wcp: pre-push base=6ff3754757e1
+# wcp: pre-push base=4ee42d681a99
 # Linear history on the trunk, then the review receipt.
 #
 # A real file in this repository, not a shim — see the note in `commit-msg` for
@@ -362,11 +362,13 @@ refuse_review() {
 		err "$(printf '%.12s' "$2") is not HEAD: check it out before the steps below, which name HEAD."
 	fi
 	# Spelled out in full, because the reader may never have seen this
-	# repository and there is no wcp command to send them to: wcp ships no
-	# reviewer and no way to record one. A review and two lines of git that
-	# work on any machine with git and nothing else installed.
+	# repository and may have no wcp: `wcp review` runs only in a session wcp
+	# manages, and wcp has no way to record a review. A review and two lines
+	# of git that work on any machine with git and nothing else installed.
 	err "Push blocked. Have this commit reviewed, then record it and push it with its receipt:"
-	err "      1. draw each round with equal odds between an Opus 5.5 subagent and read-only Codex gpt-6.2-sol"
+	err "      1. draw each round with equal odds between a Claude subagent and a read-only Codex reviewer"
+	err "         on the models your wcp group's [review] models names (wcp group show)"
+	err "         in a wcp-managed session, wcp review auto draws, falls back and counts rounds"
 	err "         on a host with only one of claude and codex installed, that one reviews every round"
 	err "         one fresh agent reviews the range directly; its prompt gives the range, the requirement and its rules"
 	err "         it invokes no code-review skill (run from a subagent, it forks an agent without the rules) and starts no agent"
@@ -378,7 +380,7 @@ refuse_review() {
 	err "         use medium effort for docs-only diffs and high otherwise"
 	err "         check every changed path for prose documentation, including both paths of renames"
 	err "         agent instructions, rules, templates and program or build inputs count as code"
-	err "         one cold reviewer at a time, at most two rounds with fixes between"
+	err "         one cold reviewer at a time, at most two rounds with fixes between, or [review] rounds"
 	err "      2. git update-ref \"$RECEIPTS/\$(git rev-parse HEAD)\" HEAD"
 	err "      3. git push --atomic $remote_name $refspec \"$RECEIPTS/\$(git rev-parse HEAD)\""
 	err "The receipt names the commit reviewed, so committing again needs a new review."
