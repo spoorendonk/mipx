@@ -2326,7 +2326,7 @@ TEST_CASE("Presolve: dominated rows keep infeasible LP tol 3679 (#689)", "[preso
     // and its cost points at its open side, so a feasible LP would be
     // unbounded, as both rules called it before #689: the dominated-row pass
     // dropped r1, 1e-4 x2 + 1e-4 x3 >= 0.0105, whose least activity is 1e-8
-    // short, x3's whole width of 9.9e-9 in its units.
+    // short: a move of 1e-4 in x2, and x3's whole width of 9.9e-9.
     const auto lp = buildScaledLp(
         {-2.0, -0.01, 0.0, 0.0, 0.0}, {-9.5, 999.999999, 99.9999, 5.0, -1.0},
         {kInf, kInf, 100.000001, 5.0000000099, kInf}, {-5000.0, 0.0105, -kInf, -kInf, -kInf},
@@ -4579,9 +4579,10 @@ TEST_CASE("Presolve: a row forcing only within tolerance is not reduced", "[pres
     CHECK_FALSE(exact.isInfeasible());
     CHECK(exact.stats().forcing_row_changes == 1);
     CHECK(exact_reduced.num_cols == 0);
-    // The near row is not dropped as dominated either since #689: its
-    // activity misses 0 by 1e-10 at most, x0's whole width of 2e-8 in its
-    // units.
+    // The near row is not dropped as dominated either since #689: once
+    // x1 and x2 are tightened to about [0, 1e-10], its activity misses 0
+    // by about 1e-10 below and 2e-10 above, x0's whole width of 2e-8 in
+    // its units.
     CHECK(reduced.num_rows == 1);
 }
 

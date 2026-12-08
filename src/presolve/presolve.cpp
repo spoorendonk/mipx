@@ -2666,6 +2666,21 @@ Index Presolver::removeForcingRows(LpProblem& lp, std::vector<bool>& col_removed
 namespace {
 template <typename Row, typename Skip>
 bool gapSmallInColumns(const Row& row, Skip skip, const LpProblem& lp, Real gap, bool least);
+
+/// Whether a row's least (`least`) or greatest activity, `activity`, holds
+/// its side for a row to go as redundant: meets it, or misses it by at most
+/// `tol` where that miss is small in every active column's own units too
+/// (#689). In 1e-7 x0 + 0.01 x1 >= 5.501e-8 over x0 <= 0.5001, x1 <= 0 the
+/// whole activity range lies 5e-9 below the side, and dropping the row loses
+/// the LP's only infeasibility; in 1e-4 x2 + 1e-4 x3 >= 0.0105 over x2 in
+/// [99.9999, 100.000001], x3 in [5, 5.0000000099] a miss of 1e-8 moves x2
+/// by 1e-4 and is x3's whole width.
+template <typename Row, typename Skip>
+bool sideHoldsForRedundancy(const Row& row, Skip skip, const LpProblem& lp, Real activity,
+                            Real side, bool least, Real tol) {
+    const Real miss = least ? side - activity : activity - side;
+    return miss <= 0.0 || (miss <= tol && gapSmallInColumns(row, skip, lp, miss, least));
+}
 }  // namespace
 
 Index Presolver::removeDominatedRows(LpProblem& lp, std::vector<bool>& col_removed,
@@ -2724,17 +2739,11 @@ Index Presolver::removeDominatedRows(LpProblem& lp, std::vector<bool>& col_remov
             }
         }
 
-        // Row is redundant if activity bounds are within row bounds. A side
-        // the activity misses by up to kTol is dropped only if that miss is
-        // small in every column's own units too (#689): in 1e-7 x0 + 0.01 x1
-        // >= 5.501e-8 over x0 <= 0.5001, x1 <= 0, the whole activity range
-        // lies 5e-9 below the side, and dropping the row loses the LP's only
-        // infeasibility; in 1e-4 x2 + 1e-4 x3 >= 0.0105 a gap of 1e-8 is
-        // x3's whole width of 9.9e-9.
+        // Row is redundant if activity bounds are within row bounds, within
+        // kTol only where that is small in the columns too (#689).
         const auto removed = [&](Index j) { return static_cast<bool>(col_removed[j]); };
         const auto within = [&](Real activity, Real side, bool least) {
-            const Real miss = least ? side - activity : activity - side;
-            return miss <= 0.0 || (miss <= kTol && gapSmallInColumns(rv, removed, lp, miss, least));
+            return sideHoldsForRedundancy(rv, removed, lp, activity, side, least, kTol);
         };
         bool lb_redundant =
             std::isinf(lp.row_lower[i]) || (!has_inf_min && within(act_min, lp.row_lower[i], true));
