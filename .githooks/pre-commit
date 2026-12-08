@@ -1,5 +1,5 @@
 #!/bin/sh
-# wcp: pre-commit base=3c4e865cfbbf
+# wcp: pre-commit base=017bf91f8d4e
 # Format, lint and type-check the Python half, and check the C++ half's format,
 # before the commit is made.
 #
@@ -981,7 +981,7 @@ fi
 # wheel's: `22.1.8.1` would match no clang-format at all. A clang-format of
 # another version formats differently and would report violations in files the
 # commit never touched, so it is not run: the format check is skipped, loudly,
-# as for a missing tool, and a precheck fails. pre-push's lint holds
+# as for a missing tool, and a precheck fails. The tidy runner holds
 # clang-tidy to its own pin, read the same way. Without either file,
 # whichever clang-format is found is used.
 #
