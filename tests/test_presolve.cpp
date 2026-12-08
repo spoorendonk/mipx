@@ -2367,16 +2367,15 @@ TEST_CASE("Presolve: column-gap implied equations lose the optimum of LP small 2
     CHECK(std::abs(column.objective - 6.99998992) <= 1e-7);
 }
 
-TEST_CASE(
-    "Presolve: the aggregator substitutes through a tightened bound and misses LP 174381 (#691)",
-    "[presolve]") {
+TEST_CASE("Presolve: the aggregator refuses a substitution that moves a side to 1e11 (#691)",
+          "[presolve]") {
     // #599's seed 174381, exact optimum -2078219901.095983. Since #669's
-    // tighter bounds, the aggregator's plain-double implied-free check takes
-    // x2 out of r0 instead of x1, and the reduced optimum misses r2 by 3e-6
-    // (the reduced point its model by 1.9e-6). The CLI's point check
-    // rejects it, but only just: presolve adds 1.1e-6 to the reduced point's
-    // miss, against the check's allowance of 1e-6. In-process, Presolver
-    // plus a simplex keeps it. Pinned at today's wrong answer: #691.
+    // tighter bounds, the aggregator's implied-free check takes x2 (not x1)
+    // as the pivot in r0. Substituting it moves r2's side to 1e10 and r3's
+    // to 1e11, where they round by 4.4e-6 and 4.4e-5: the reduced optimum
+    // missed r2 by 3e-6 and the objective by 3.7e-4 relative. A
+    // substitution may now add at most 1e-7 of side rounding to a row, so
+    // neither x2 nor x1 (whose shift puts r1's side at 1e15) goes.
     const auto lp = buildScaledLp(
         {1.0, -1000.0, -1.0, 0.001, -1.0}, {9900.0, -kInf, 1.0, -kInf, -kInf},
         {10001.001, kInf, kInf, 0.0, 10000.0}, {9999989000.0, -kInf, 11000.0, 20999.97901},
@@ -2412,23 +2411,19 @@ TEST_CASE(
         REQUIRE(static_cast<Index>(x.size()) == lp.num_cols);
         return x;
     };
-    // Points are not checked with pointHoldsModel: r0's activity, and the
-    // reduced r2's, is a double near 1e10 whose ulp, 1.9e-6, is past the
-    // 1e-6 allowance, and the aggregator's 3e-6 miss on r2 is about 1.5 such
-    // ulps, so either verdict is rounding. The objective pins the defect.
-    // The defaults: the optimum, to 1e-8 relative (one ulp of x0 moves the
-    // objective by 1.8 along r0, 0.9e-9 relative).
+    // Points are not checked with pointHoldsModel: r0's activity is a
+    // double near 1e10 whose ulp, 1.9e-6, is past the 1e-6 allowance, so
+    // either verdict is rounding. The objective pins the defect. Both
+    // configurations: the optimum, to 1e-8 relative (one ulp of x0 moves the
+    // objective by 1.8 along r0, 0.9e-9 relative). Here both are 1.7e-10
+    // off; the aggregator was 3.7e-4 off before #691.
     const Real defaults = objectiveAt(lp, postsolvedPoint(false));
     CAPTURE(defaults);
     CHECK(std::abs(defaults - exact) <= 1e-8 * std::abs(exact));
-    // The aggregator: -2077457269.92 here, 3.7e-4 relative off the optimum.
-    // Pinned as a band: its size depends on how the reduced r3's side at
-    // 1e11 rounds, so another platform may land elsewhere in it.
     const auto x = postsolvedPoint(true);
-    const Real off = std::abs(objectiveAt(lp, x) - exact) / std::abs(exact);
-    CAPTURE(off, pointViolation(lp, x));
-    CHECK(off > 1e-6);
-    CHECK(off < 1e-2);
+    const Real aggregated = objectiveAt(lp, x);
+    CAPTURE(aggregated, pointViolation(lp, x));
+    CHECK(std::abs(aggregated - exact) <= 1e-8 * std::abs(exact));
 }
 
 TEST_CASE("Presolve: doubleton fill-in through a 1e8 ratio loses an infeasibility (#686)",

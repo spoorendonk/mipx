@@ -1730,6 +1730,12 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
     // A changed or inserted entry must come out above this, as a doubleton
     // substitution's must (#343); HiGHS drops one at or below 1e-9 instead.
     constexpr Real kMinEntry = 10.0 * kTol;
+    // The most side rounding one substitution may add to a row (#691). A
+    // postsolved point may miss a row by kFeasTol (1e-6), and the reduced
+    // LP's solve takes up to its primal tolerance, 1e-7, of that. kTol
+    // (1e-8) would also refuse a side of 1.6e8 (7e-8), and the pivot taken
+    // then can leave the simplex a worse reduced LP (#691's sweep).
+    constexpr Real kMaxShiftRounding = 0.1 * heuristic_detail::kFeasTol;
     Index changes = 0;
 
     // Each row's activity over its active columns, huge bounds infinite,
@@ -1970,6 +1976,28 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
             const Real shift = other_coeffs[m] * t / a;
             const Real rounding = std::abs(scale) * pivot_rounding;
             if (!std::isfinite(scale) || !std::isfinite(shift) || !std::isfinite(rounding)) {
+                valid = false;
+                break;
+            }
+            // What the substitution adds to the model's side rounding must
+            // stay within kMaxShiftRounding: addSideRounding's terms, and the
+            // pivot row's folds only as far as |scale| grows them (row i
+            // carried them already, #680). The postsolved point misses the
+            // original row r by what the reduced one misses plus that
+            // rounding, so a row whose side moves to 1e11 (4.4e-5 of
+            // rounding) can hold in the reduced LP and miss the original by
+            // more than the feasibility tolerance (#691). A row with no finite
+            // side holds anyway.
+            Real new_side = -1.0;
+            for (const Real s : {lp.row_lower[r], lp.row_upper[r]}) {
+                if (std::abs(s) < kHugeBound) {
+                    new_side = std::max(new_side, std::abs(s - shift));
+                }
+            }
+            if (new_side >= 0.0 &&
+                std::numeric_limits<Real>::epsilon() * (std::abs(shift) + new_side) +
+                        std::max(0.0, rounding - pivot_rounding) >
+                    kMaxShiftRounding) {
                 valid = false;
                 break;
             }
