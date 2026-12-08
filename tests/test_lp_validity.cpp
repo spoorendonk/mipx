@@ -1438,6 +1438,41 @@ TEST_CASE("Regression #237: a small entry that blocks first is pivoted on, not o
     CHECK(std::abs(solveLiteral(solver, lp).objective - -22.21875) < 1e-6);
 }
 
+TEST_CASE("Regression #698: the unscaled clean-up finds an improving ray", "[lp_validity]") {
+    // Presolved #599 seed 81041. From x = (0, 0, 1000), the direction
+    // (1, 0, 1e9) holds row 1 and decreases row 0 and the objective.
+    const LpProblem lp = literalLp(
+        Sense::Minimize, 0.0, {-7.0, 1.0, 0.0}, {-kInf, 0.0, -kInf}, {kInf, 1.001, kInf},
+        {-kInf, -kInf}, {-1.0e6, -0.999999},
+        {{0, 0, 1.0}, {0, 1, -49.0}, {0, 2, -1000.0}, {1, 0, 1.0e6}, {1, 1, 0.3}, {1, 2, -0.001}});
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    solver.load(lp);
+    REQUIRE(solver.solve().status == Status::Unbounded);
+    const auto ray = solver.getPrimalRay();
+    REQUIRE(checkPrimalRay(lp, ray) == "");
+    CHECK(ray[0] > 0.0);
+    CHECK(std::abs(ray[2] - 1.0e9 * ray[0]) <= 1.0e-12 * ray[2]);
+}
+
+TEST_CASE("Regression #698: a finite row blocks the clean-up ray", "[lp_validity]") {
+    // Add x0 <= 1e-8 to the unbounded model. The ratio test still skips the
+    // tiny movement on that row, which the check of the returned ray sees.
+    const LpProblem lp =
+        literalLp(Sense::Minimize, 0.0, {-7.0, 1.0, 0.0}, {-kInf, 0.0, -kInf}, {kInf, 1.001, kInf},
+                  {-kInf, -kInf, -kInf}, {-1.0e6, -0.999999, 1.0e-8},
+                  {{0, 0, 1.0},
+                   {0, 1, -49.0},
+                   {0, 2, -1000.0},
+                   {1, 0, 1.0e6},
+                   {1, 1, 0.3},
+                   {1, 2, -0.001},
+                   {2, 0, 1.0}});
+    DualSimplexSolver solver;
+    REQUIRE(solveLiteral(solver, lp).status == Status::Optimal);
+    CHECK(solver.getPrimalRay().empty());
+}
+
 TEST_CASE("Regression #238: the primal ray does not outlive a change to the model",
           "[lp_validity]") {
     // min -x0 s.t. x0 - x1 <= 1, x >= 0: unbounded along r = (1, 1).

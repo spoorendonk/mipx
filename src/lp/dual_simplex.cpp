@@ -2333,14 +2333,13 @@ bool DualSimplexSolver::primalHoldsUnscaled(bool tight) const {
 // traded for less: with no budget left it stands, and it is put back when
 // the clean-up ends on anything but a point that holds (an Optimal that
 // misses, cuts seed 45269; Infeasible, which a feasible point contradicts; a
-// limit; Error), Unbounded included: the refutation may be the check's
-// strictness, not the optimum's (#282), and the ray is unchecked. A scaled
-// point that held, with multipliers that held, refuted only absolutely
-// (#304), is kept the same way, and put back also when the clean-up's point
-// misses absolutely or its multipliers fail. One exception to both: a point
-// that misses absolutely is not put back over an Infeasible whose ray is a
-// proof beyond round-off, since what it holds only relatively can miss a row
-// by far more than the model's infeasibility (#602, by 300 on sides of 3e10).
+// limit; Error), or when a reported Unbounded lacks a checked ray and a
+// tightly feasible point (#698). A scaled point with multipliers that held
+// but refuted only absolutely (#304) is kept the same way. It is also put
+// back when the clean-up's point misses absolutely or its multipliers fail.
+// A point that misses absolutely can give way to an Infeasible whose ray
+// proves infeasibility beyond round-off: what holds only relatively can miss
+// a row by far more than the model's infeasibility (#602, by 300 on sides of 3e10).
 // The proof's margin is round-off, not the primal tolerance, so a model
 // infeasible by less than the tolerance is Infeasible here too. A proof that
 // needs a bound implied by the rows can still fail dualRayMeetsContract() in
@@ -2475,10 +2474,12 @@ LpResult DualSimplexSolver::cleanUpUnscaled(LpResult res, const Deadline& deadli
         clean = solveFromCurrentBasis(deadline);
     }
     iter_limit_ = iter_limit;
-    // Read before the scaling is put back, on the model the ray was found on,
-    // and only where it decides between the ray and a point to put back.
+    // Check rays on the model the clean-up used before restoring scaling.
     const bool proved_infeasible = scaled_point && clean.status == Status::Infeasible &&
                                    !tight_held && dualRayProves(deadline);
+    const bool unbounded_holds = scaled_point && clean.status == Status::Unbounded &&
+                                 primalRayHoldsUnscaled(deadline) &&
+                                 (tight_held || primalHoldsUnscaled(true)) && !deadline.passed();
 
     matrix_ = std::move(matrix);
     row_lower_ = std::move(row_lower);
@@ -2497,7 +2498,7 @@ LpResult DualSimplexSolver::cleanUpUnscaled(LpResult res, const Deadline& deadli
     // A certified optimum refuted only absolutely is traded only for a point
     // that holds absolutely, with multipliers that hold (#304): the unscaled
     // factors can read an ill-conditioned basis's point worse.
-    const bool restore = scaled_point && !proved_infeasible &&
+    const bool restore = scaled_point && !proved_infeasible && !unbounded_holds &&
                          (clean.status != Status::Optimal || !primalHoldsUnscaled() ||
                           (tight_only && (!primalHoldsUnscaled(true) || !optimumHoldsUnscaled())));
     // An Infeasible whose ray met the contract is traded only for an Optimal
@@ -7455,6 +7456,63 @@ void DualSimplexSolver::storePrimalRay(std::span<const Real> pivot_col, Index en
         primal_ray_[static_cast<std::size_t>(k)] =
             dk * (scaled_ ? col_scale_[static_cast<std::size_t>(k)] : 1.0);
     }
+}
+
+// Recompute the exported direction's gain and row movements on the unscaled
+// model. The ratio test can skip a small pivot on a row that actually blocks
+// the ray. Allow cancellation at round-off of that row's own terms, so a
+// small entry that blocks on its own still counts (#698).
+bool DualSimplexSolver::primalRayHoldsUnscaled(const Deadline& deadline) const {
+    assert(!scaled_);
+    if (scaling_dropped_ || deadline.passed() ||
+        primal_ray_.size() != static_cast<std::size_t>(num_cols_)) {
+        return false;
+    }
+    using Wide = long double;
+    Wide gain = 0.0L;
+    Wide gain_mag = 0.0L;
+    for (Index j = 0; j < num_cols_; ++j) {
+        if (j % 4096 == 0 && deadline.passed()) {
+            return false;
+        }
+        const Wide d = primal_ray_[j];
+        if (!std::isfinite(d) || (d > 0.0L && col_upper_[j] != kInf) ||
+            (d < 0.0L && col_lower_[j] != -kInf)) {
+            return false;
+        }
+        const Wide term = obj_[j] * d;  // already in minimization terms
+        gain += term;
+        gain_mag += std::abs(term);
+    }
+    if (!std::isfinite(gain) || !(gain < -kRayGainRelTol * gain_mag)) {
+        return false;
+    }
+    // Account for coefficient scaling round trips and the wide dot product.
+    const Wide data_error =
+        4.0L * std::max<Index>(scalings_, 1) * std::numeric_limits<Real>::epsilon();
+    for (Index i = 0; i < num_rows_; ++i) {
+        if (i % 64 == 0 && deadline.passed()) {
+            return false;
+        }
+        const auto row = matrix_.row(i);
+        Wide movement = 0.0L;
+        Wide magnitude = 0.0L;
+        for (Index k = 0; k < row.size(); ++k) {
+            if (k % 4096 == 0 && k != 0 && deadline.passed()) {
+                return false;
+            }
+            const Wide term = static_cast<Wide>(row.values[k]) * primal_ray_[row.indices[k]];
+            movement += term;
+            magnitude += std::abs(term);
+        }
+        const Wide tol =
+            magnitude * (data_error + (1.0L + row.size()) * std::numeric_limits<Wide>::epsilon());
+        if (!std::isfinite(tol) || (movement > tol && row_upper_[i] != kInf) ||
+            (movement < -tol && row_lower_[i] != -kInf)) {
+            return false;
+        }
+    }
+    return !deadline.passed();
 }
 
 std::vector<Real> DualSimplexSolver::getPrimalRay() const {
