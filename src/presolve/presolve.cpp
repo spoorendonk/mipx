@@ -4647,6 +4647,14 @@ Index Presolver::tightenCoefficients(LpProblem& lp, std::vector<bool>& col_remov
                 }
                 rhs = -lp.row_lower[i];
             }
+            // A side at or past kHugeBound is none to the other passes: a
+            // reduction would make it a finite one, e.g. 2e30 x - 3e21 w <=
+            // 1e30 with w in [1, 2] (the rest cancels the margin) into a side
+            // near 0 (#680 review). The free-row pass drops such a row first
+            // today; this keeps the rule here too.
+            if (!(std::abs(rhs) < kHugeBound)) {
+                return;
+            }
 
             // Savelsbergh's coefficient tightening, in transformed <= form
             // a_j x_j + rest <= b. Split an integer column at its upper bound:

@@ -2892,8 +2892,9 @@ TEST_CASE("Presolve: a substituted row inherits the pivot row's side rounding", 
 
 TEST_CASE("Presolve: a substituted row inherits no rounding from an exact pivot side",
           "[presolve]") {
-    // #680's infeasible sweep, seed 6882 (#599's generator), infeasible by
-    // 4.6e-4 exactly and with every side and bound moved out by 1e-9 + 4 ulp.
+    // #680's infeasible sweep, seed 6882 (#599's generator) as generated:
+    // infeasible by 4.6e-4 exactly, and still with every side and bound
+    // moved out by 1e-9 + 4 ulp.
     // Row 0's side is data, exact, but its 4 eps x 4.9e7 allowance, carried
     // into the other rows through x0's 1e-2 coefficient (up to x 1e6), let
     // a later snap read a real crossing as rounding: the LP was called
@@ -2918,6 +2919,11 @@ TEST_CASE("Presolve: a substituted row inherits no rounding from an exact pivot 
     PresolveOptions options;
     options.enable_doubleton_fill_in = true;
     CHECK(presolvedSolve(lp, options).status == Status::Infeasible);
+    // The substitution is what this pins.
+    Presolver presolver;
+    presolver.setOptions(options);
+    presolver.presolve(lp);
+    CHECK(presolver.stats().doubleton_eq_changes >= 1);
 }
 
 TEST_CASE("Presolve: doubleton equality skips fill-creating substitutions", "[presolve]") {
