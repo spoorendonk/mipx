@@ -4046,7 +4046,11 @@ void checkGaveUp(Presolver& presolver, const LpProblem& problem, const LpProblem
     CHECK(presolver.rowMapping() == rows);
     CHECK(reduced.num_rows == problem.num_rows);
     CHECK(reduced.num_cols == problem.num_cols);
+    CHECK(reduced.row_lower == problem.row_lower);
     CHECK(reduced.row_upper == problem.row_upper);
+    CHECK(reduced.col_lower == problem.col_lower);
+    CHECK(reduced.col_upper == problem.col_upper);
+    CHECK(reduced.obj == problem.obj);
     std::vector<Real> x(problem.num_cols);
     for (Index j = 0; j < problem.num_cols; ++j) {
         x[j] = 0.5 + j;
@@ -4333,7 +4337,11 @@ TEST_CASE("Presolve: rows folded through a doubleton pivot give up; the LP reads
     // 1e9) is inside its slack kTol x scale. Presolve cannot tell that miss
     // from fold rounding it does not track, so it gives up (#679) and the
     // dual simplex reads the model as loaded. #688 tracks the rounding so
-    // that presolve can read these as infeasible itself.
+    // that presolve can read these as infeasible itself. The LP's own margin
+    // is thinner than the emptied row's miss: moving every row by 4.95e-6
+    // (118972) or 9.7e-6 (116738) makes it feasible. If the simplex check
+    // fails on those two, suspect the simplex's tolerances or scaling before
+    // presolve.
     const LpProblem seed11230 = buildScaledLp({7.0, -49.0}, {-kInf, -kInf}, {10000.0, -3.0},
                                               {-kInf, 20000.02001, -10009969971.0, 9994.0},
                                               {97.000107, kInf, -9999970000.0, 9994.0},
@@ -4373,10 +4381,11 @@ TEST_CASE("Presolve: rows folded through a doubleton pivot give up; the LP reads
     const LpProblem seed118972 = buildScaledLp(
         {-1.0, 3.0}, {1000.0, -kInf}, {kInf, 5.0}, {-kInf, -995.0, 500.0005}, {-95.0, -995.0, kInf},
         {{0, 0, -0.1}, {0, 1, 1.0}, {1, 0, -1.0}, {1, 1, 1.0}, {2, 0, 1.0}, {2, 1, -100.0}});
-    const std::pair<const char*, const LpProblem*> seeds[] = {{"11230", &seed11230},
-                                                              {"45924", &seed45924},
-                                                              {"116738", &seed116738},
-                                                              {"118972", &seed118972}};
+    const std::array<std::pair<const char*, const LpProblem*>, 4> seeds = {
+        {{"11230", &seed11230},
+         {"45924", &seed45924},
+         {"116738", &seed116738},
+         {"118972", &seed118972}}};
     for (const auto& [seed, lp] : seeds) {
         CAPTURE(seed);
         Presolver presolver;
@@ -4394,8 +4403,9 @@ TEST_CASE("Presolve: a bound derived through one row does not refute another (#6
     // #669's review: x + 3 y = 1e7 + 1 with y fixed at fl(1e7 / 3) is met
     // exactly by some x in [0, 10], and 1e4 x <= 9999.999995343387 allows it.
     // The bound the equation gives x carries its rounding into the second
-    // row, which no fold records: charging the emptied row only its own
-    // folds' rounding called this feasible LP infeasible.
+    // row, which no fold records: a change parked for #688 that charged the
+    // emptied row only its own folds' rounding called this feasible LP
+    // infeasible, and did not land (#687).
     const Real y = 1e7 / 3.0;
     const auto lp =
         buildScaledLp({0.0, 0.0}, {0.0, y}, {10.0, y}, {10000001.0, -kInf},
