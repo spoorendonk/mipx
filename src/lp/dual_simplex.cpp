@@ -2460,7 +2460,20 @@ LpResult DualSimplexSolver::cleanUpUnscaled(LpResult res, const Deadline& deadli
     // The unscaled clean-up begins its own HiGHS Devex framework (#568).
     devex_reference_.clear();
     iter_limit_ = iter_limit - res.iterations;
-    LpResult clean = solveFromCurrentBasis(deadline);
+    // A point that held, refuted by its multipliers or a duality gap, enters
+    // columns by their reach in the final dual tolerance phase (#693): the
+    // refutation can be a reduced cost under every tolerance on a column that
+    // can move far, which the re-solve would otherwise accept as it stands.
+    struct ReachPass {
+        bool& flag;
+        ~ReachPass() { flag = false; }
+    };
+    LpResult clean;
+    {
+        reach_cleanup_pass_ = primal_held && !tight_only;
+        const ReachPass reach_pass{reach_cleanup_pass_};
+        clean = solveFromCurrentBasis(deadline);
+    }
     iter_limit_ = iter_limit;
     // Read before the scaling is put back, on the model the ray was found on,
     // and only where it decides between the ray and a point to put back.
@@ -3853,6 +3866,11 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     // iterations_ when it was applied: final_dual_tolerance_iter_limit
     // counts from here (#685).
     Int final_dual_tol_start = 0;
+    // The objective change past which a column under entering_dual_tol still
+    // enters by its reach (kReachGainRelTol, #693): finite only while the
+    // final dual tolerance is in force in an unscaled clean-up of a refuted
+    // optimum.
+    Real reach_gain_tol = kInf;
 
     auto saturatingIncrement = [](Int& value) {
         if (value < std::numeric_limits<Int>::max()) {
@@ -4284,6 +4302,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             iterations_ - final_dual_tol_start >=
                 std::max<Int>(0, options_.final_dual_tolerance_iter_limit)) {
             entering_dual_tol = kDualTol;
+            reach_gain_tol = kInf;
             ++degeneracy_stats_.final_dual_budget_exhausted;
         }
 
@@ -4541,6 +4560,37 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 ub -= upper_perturb[static_cast<std::size_t>(k)];
             }
             return ub;
+        };
+        // A nonbasic column under the entering scan's tolerance that still
+        // enters by its reach (#693): rc of the improving sign, beyond
+        // kResolvableRelTol of its terms (c_k and a_ik y_i, or y_i for a
+        // logical), and rc times the move to its far bound, unbounded when
+        // there is none, past reach_gain_tol. Only while that is finite.
+        auto reachEnters = [&](Index k, Real rc) -> bool {
+            if (reach_gain_tol == kInf || rc == 0.0) {
+                return false;
+            }
+            const BasisStatus st = var_status_[k];
+            Real reach = kInf;
+            if (st == BasisStatus::AtLower && rc < 0.0) {
+                reach = upperBoundFast(k) - primal_[k];
+            } else if (st == BasisStatus::AtUpper && rc > 0.0) {
+                reach = primal_[k] - lowerBoundFast(k);
+            } else if (st != BasisStatus::Free) {
+                return false;
+            }
+            const Real abs_rc = std::abs(rc);
+            if (abs_rc * reach <= reach_gain_tol || abs_rc <= kResolvableRelTol) {
+                return false;
+            }
+            Real mag = k < num_cols_ ? std::abs(obj_[k]) : std::abs(dual_[k - num_cols_]);
+            if (k < num_cols_) {
+                const auto cv = matrix_.col(k);
+                for (Index p = 0; p < cv.size(); ++p) {
+                    mag = std::max(mag, std::abs(dual_[cv.indices[p]] * cv.values[p]));
+                }
+            }
+            return abs_rc > kResolvableRelTol * std::max(1.0, mag);
         };
 
         auto rebuildRowBounds = [&]() {
@@ -4905,7 +4955,8 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                                           bool dual_inf =
                                               (st == BasisStatus::AtLower && rc < -td) ||
                                               (st == BasisStatus::AtUpper && rc > td) ||
-                                              (st == BasisStatus::Free && std::abs(rc) > td);
+                                              (st == BasisStatus::Free && std::abs(rc) > td) ||
+                                              reachEnters(k, rc);
                                           if (!dual_inf || guardPriced(k)) {
                                               continue;
                                           }
@@ -4942,7 +4993,8 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                     BasisStatus st = var_status_[k];
                     bool dual_inf = (st == BasisStatus::AtLower && rc < -td) ||
                                     (st == BasisStatus::AtUpper && rc > td) ||
-                                    (st == BasisStatus::Free && std::abs(rc) > td);
+                                    (st == BasisStatus::Free && std::abs(rc) > td) ||
+                                    reachEnters(k, rc);
                     if (!dual_inf || guardPriced(k)) {
                         continue;
                     }
@@ -4956,6 +5008,9 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             }
 
             lapWork(ActualWorkStats::Pricing);
+            if (entering_p >= 0 && std::abs(worst_rc) <= td) {
+                ++degeneracy_stats_.final_dual_reach_entries;
+            }
 
             if (entering_p < 0) {
                 if (bound_perturb_active_ || nonbasic_off_bounds) {
@@ -5039,6 +5094,13 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                     final_dual_tol_applied = true;
                     entering_dual_tol = options_.final_dual_tolerance;
                     final_dual_tol_start = iterations_;
+                    if (reach_cleanup_pass_) {
+                        Real obj = 0.0;
+                        for (Index j = 0; j < num_cols_; ++j) {
+                            obj += obj_[j] * primal_[j];
+                        }
+                        reach_gain_tol = kReachGainRelTol * std::max(1.0, std::abs(obj));
+                    }
                     ++degeneracy_stats_.final_dual_pricings;
                     if (degeneracy_stats_.first_final_dual_pricing < 0) {
                         degeneracy_stats_.first_final_dual_pricing = solveIterationCount();

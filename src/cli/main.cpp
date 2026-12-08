@@ -2563,10 +2563,11 @@ int main(int argc, char* argv[]) {
                 if (ds.final_dual_pricings > 0) {
                     log.log(
                         "Path clean-up: final dual tolerance applied %d times, first at "
-                        "iteration %d; budget spent %d times\n",
+                        "iteration %d; budget spent %d times; picked by reach %d\n",
                         static_cast<int>(ds.final_dual_pricings),
                         static_cast<int>(ds.first_final_dual_pricing),
-                        static_cast<int>(ds.final_dual_budget_exhausted));
+                        static_cast<int>(ds.final_dual_budget_exhausted),
+                        static_cast<int>(ds.final_dual_reach_entries));
                 }
                 log.log("Path pricing: first DSE fallback at iteration %d\n",
                         static_cast<int>(run.dse_fallbacks->first_fallback_iteration));

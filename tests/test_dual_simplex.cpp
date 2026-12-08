@@ -4464,3 +4464,40 @@ TEST_CASE("DualSimplex: pow2 scaling drops factors that do not improve the matri
     CHECK(std::ranges::all_of(solver.rowScaleFactors(), [](Real f) { return f == 1.0; }));
     CHECK(solver.solve().status == Status::Optimal);
 }
+
+TEST_CASE("DualSimplex: the unscaled clean-up enters a column by its reach (#693)",
+          "[dual_simplex][final_dual_tol]") {
+    // #599's seed 157364, presolved. The scaled pass stops with x0 at its
+    // upper bound 3000.2 and d0 = 1e-9 (2e-10 scaled), under every dual
+    // tolerance; x0 is free below, and moving it to about 0 takes the
+    // objective from -2.9999999998 to the optimum -3.00000299999. The
+    // unscaled check refutes the gap, and the clean-up enters x0 by its reach.
+    const LpProblem lp =
+        buildLp(Sense::Minimize, {0.0, 1.0}, {-kInf, -3.0000029999900102},
+                {3000.2233261710671, -2.9999999997666738}, {-3000002.99999, -kInf}, {kInf, -0.003},
+                {{0, 0, -0.001}, {0, 1, 1000000.0}, {1, 0, -100.0}, {1, 1, 0.001}});
+    SECTION("defaults: the optimum") {
+        DualSimplexSolver solver;
+        solver.setVerbose(false);
+        solver.load(lp);
+        const LpResult res = solver.solve();
+        REQUIRE(res.status == Status::Optimal);
+        CHECK_THAT(res.objective, WithinAbs(-3.00000299999, 1e-9));
+        CHECK(solver.getDegeneracyStats().final_dual_reach_entries == 1);
+        const auto x = solver.getPrimalValues();
+        CHECK_THAT(x[0], WithinAbs(0.0, 1e-9));
+        CHECK(solver.getBasis()[0] == BasisStatus::Basic);
+    }
+    SECTION("final dual tolerance off: no reach entries, as before") {
+        DualSimplexOptions options;
+        options.final_dual_tolerance = 0.0;
+        DualSimplexSolver solver;
+        solver.setVerbose(false);
+        solver.setOptions(options);
+        solver.load(lp);
+        const LpResult res = solver.solve();
+        REQUIRE(res.status == Status::Optimal);
+        CHECK_THAT(res.objective, WithinAbs(-2.9999999997666738, 1e-12));
+        CHECK(solver.getDegeneracyStats().final_dual_reach_entries == 0);
+    }
+}

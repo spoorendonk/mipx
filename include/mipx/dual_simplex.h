@@ -996,6 +996,12 @@ public:
         Int first_final_dual_pricing = -1;
         // Passes whose final_dual_tolerance_iter_limit ran out (#685).
         Int final_dual_budget_exhausted = 0;
+        // Times the entering scan of an unscaled clean-up's final dual
+        // tolerance phase picked a column by its reach alone
+        // (kReachGainRelTol, #693). A pick need not end in a pivot: the
+        // first primal pivot of a pass can turn the bound perturbation on
+        // and price again.
+        Int final_dual_reach_entries = 0;
     };
     [[nodiscard]] const DegeneracyStats& getDegeneracyStats() const { return degeneracy_stats_; }
 
@@ -1266,6 +1272,10 @@ private:
     // initialiseCost is, and it stops at the perturbed optimum rather than
     // taking the perturbation off and cleaning up the box LP.
     bool box_phase1_pass_ = false;
+    // Set for the unscaled clean-up of an optimum whose multipliers the
+    // model's units refuted (cleanUpUnscaled(), #693): its final dual
+    // tolerance phase also enters a column by its reach (kReachGainRelTol).
+    bool reach_cleanup_pass_ = false;
     const Real* box_true_col_lower_ = nullptr;
     const Real* box_true_col_upper_ = nullptr;
     Index box_true_num_boxed_ = 0;
@@ -1381,6 +1391,15 @@ private:
     // largest term (#304).
     static constexpr Real kUnscaledAbsTol = 1e-6;
     static constexpr Real kResolvableRelTol = 1e-12;
+    // In the clean-up of an optimum whose duality gap the model's units
+    // refuted (reach_cleanup_pass_, #693), the final dual tolerance phase also
+    // enters a nonbasic column whose reduced cost is under final_dual_tolerance
+    // but of the improving sign, beyond kResolvableRelTol of its terms, if its
+    // move to the far bound (unbounded when there is none) would change the
+    // objective by more than kReachGainRelTol of max(1, |objective|): a
+    // thousandth of what the check allows, so a thousand left behind stay in.
+    // A reduced cost of 1e-9 on a column free to move 3000 left a gap of 3e-6.
+    static constexpr Real kReachGainRelTol = 1e-9;
     // addRows rescales the whole model when a new row's coefficients, in the
     // current column scaling, spread more than this or sit further than this
     // from 1.
