@@ -4325,6 +4325,86 @@ TEST_CASE("Regression #679: exactly infeasible sweep LPs stay infeasible through
     }
 }
 
+TEST_CASE("Presolve: rows folded through a doubleton pivot give up; the LP reads them infeasible",
+          "[presolve]") {
+    // #669, #599's exactly infeasible seeds that #668's doubleton pivot made
+    // feasible inside presolve. The equation folds its other column into rows
+    // of scale up to 1e10, and the emptied row's miss (5e-4 at 1e5 to 4.95 at
+    // 1e9) is inside its slack kTol x scale. Presolve cannot tell that miss
+    // from fold rounding it does not track, so it gives up (#679) and the
+    // dual simplex reads the model as loaded. #688 tracks the rounding so
+    // that presolve can read these as infeasible itself.
+    const LpProblem seed11230 = buildScaledLp({7.0, -49.0}, {-kInf, -kInf}, {10000.0, -3.0},
+                                              {-kInf, 20000.02001, -10009969971.0, 9994.0},
+                                              {97.000107, kInf, -9999970000.0, 9994.0},
+                                              {{0, 0, 0.01},
+                                               {0, 1, 1.0},
+                                               {1, 0, -1.0},
+                                               {1, 1, -10000.0},
+                                               {2, 0, -1000000.0},
+                                               {2, 1, -10000.0},
+                                               {3, 0, 1.0},
+                                               {3, 1, 2.0}});
+    const LpProblem seed45924 =
+        buildScaledLp({-10.0, 0.0}, {1000.0, 5.0}, {1001.001, kInf},
+                      {-9950.0, -2953.95, 4951004.9520000005, -6998.5, -50000.94998899999},
+                      {-9950.0, -2950.0, kInf, kInf, kInf},
+                      {{0, 0, -10.0},
+                       {0, 1, 10.0},
+                       {1, 0, -3.0},
+                       {1, 1, 10.0},
+                       {2, 0, -49.0},
+                       {2, 1, 1e6},
+                       {3, 0, -7.0},
+                       {3, 1, 0.3},
+                       {4, 0, -0.001},
+                       {4, 1, -1e4}});
+    const LpProblem seed116738 =
+        buildScaledLp({1.0, -49.0}, {-kInf, 0.0}, {kInf, 100.001}, {-10.0, -kInf, -1000.001, -kInf},
+                      {kInf, -7000.0, -1000.001, 1.000009},
+                      {{0, 0, -0.01},
+                       {0, 1, 10000.0},
+                       {1, 0, -7.0},
+                       {1, 1, 1000.0},
+                       {2, 0, -1.0},
+                       {2, 1, 7.0},
+                       {3, 0, 0.001},
+                       {3, 1, 1e6}});
+    const LpProblem seed118972 = buildScaledLp(
+        {-1.0, 3.0}, {1000.0, -kInf}, {kInf, 5.0}, {-kInf, -995.0, 500.0005}, {-95.0, -995.0, kInf},
+        {{0, 0, -0.1}, {0, 1, 1.0}, {1, 0, -1.0}, {1, 1, 1.0}, {2, 0, 1.0}, {2, 1, -100.0}});
+    const std::pair<const char*, const LpProblem*> seeds[] = {{"11230", &seed11230},
+                                                              {"45924", &seed45924},
+                                                              {"116738", &seed116738},
+                                                              {"118972", &seed118972}};
+    for (const auto& [seed, lp] : seeds) {
+        CAPTURE(seed);
+        Presolver presolver;
+        const LpProblem reduced = presolver.presolve(*lp);
+        checkGaveUp(presolver, *lp, reduced);
+        DualSimplexSolver solver;
+        solver.setVerbose(false);
+        solver.load(reduced);
+        CHECK(solver.solve().status == Status::Infeasible);
+    }
+}
+
+TEST_CASE("Presolve: a bound derived through one row does not refute another (#669 B1)",
+          "[presolve]") {
+    // #669's review: x + 3 y = 1e7 + 1 with y fixed at fl(1e7 / 3) is met
+    // exactly by some x in [0, 10], and 1e4 x <= 9999.999995343387 allows it.
+    // The bound the equation gives x carries its rounding into the second
+    // row, which no fold records: charging the emptied row only its own
+    // folds' rounding called this feasible LP infeasible.
+    const Real y = 1e7 / 3.0;
+    const auto lp =
+        buildScaledLp({0.0, 0.0}, {0.0, y}, {10.0, y}, {10000001.0, -kInf},
+                      {10000001.0, 9999.999995343387}, {{0, 0, 1.0}, {0, 1, 3.0}, {1, 0, 1e4}});
+    Presolver presolver;
+    presolver.presolve(lp);
+    CHECK_FALSE(presolver.isInfeasible());
+}
+
 TEST_CASE("Presolve: dependent equations leave empty equations to the end-of-round scan",
           "[presolve]") {
     // Two empty equations, 0 = 1e-7 and 0 = 1e-3, are dependent as rhs
