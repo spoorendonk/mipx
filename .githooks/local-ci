@@ -1,5 +1,5 @@
 #!/bin/sh
-# wcp: local-ci base=1783531f3372
+# wcp: local-ci base=96b2e6fc2a6f
 # The local CI of `pre-push`, which sources this file from beside itself once
 # its own checks pass (#1741): the project's `## Build & Test` blocks from
 # CLAUDE.md, run on the tip of each branch the push updates, and the gate
@@ -68,7 +68,7 @@ GATE_KEEP=' HOME USER LOGNAME SHELL LANG TMPDIR SSH_AUTH_SOCK XDG_CONFIG_HOME XD
 #: This hook's own upper-case variables and the shell's (`hook_owns`), which a
 #: gate profile may not set and a block keeps, unexported, whatever its caller
 #: exported (#1723). A fixed list, so that a name is the hook's whoever runs it;
-#: `tests/test_githooks.py` holds it to every one the hook and this file set at
+#: `tests/test_local_ci.py` holds it to every one the hook and this file set at
 #: their top level.
 HOOK_VARS=' TRUNKS RECEIPTS GATES SELF LOCAL_CI QUEUE_MARKS GATE_KEEP HOOK_VARS DURATION_AWK GIT_PATH_AWK LOCK_GRACE LOCK_MADE GATE_PROFILE_AWK CCACHE_STATSLOG IFS PS1 PS2 PS4 OPTIND OPTARG PWD OLDPWD PPID LINENO ENV CDPATH '
 
