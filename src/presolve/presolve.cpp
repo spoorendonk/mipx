@@ -5459,7 +5459,8 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
         }
     }
 
-    // The replay consumes the emptied-row observations and pass counters.
+    // The replay stops here. Only the original run can request it or build
+    // the reduced model.
     if (proof) {
         return {};
     }
@@ -5477,6 +5478,7 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
             dual_converted[i] != 0 && row_removed[i] ? 1 : 0;
     }
 
+    // A give-up discards LP postprocessing and its statistics.
     if (!infeasible_ && !emptied_row_in_band_ && lp_only) {
         if (options_.enable_dominated_columns) {
             stats_.implied_row_dual_bounds = timed(stats_.dual_bounds_seconds, [&] {

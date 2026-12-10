@@ -4849,10 +4849,17 @@ TEST_CASE("Presolve: an emptied row is refuted only for a certified miss in the 
         REQUIRE(full.size() == 1);
         CHECK(full[0] == 1.0);
 
-        // The first miss needs replay because it is within the slack of 10.
-        for (const Real excess : {1e-3, 100.0}) {
-            CAPTURE(excess);
-            presolver.presolve(buildEmptiedLargeRowProblem(1e9 - excess));
+        // Nine ulps at 1e9 exceed 1e-6. Widening the input side by one ulp
+        // takes the certified miss below 1e-6, so presolve still gives up.
+        const Real band_side = std::nextafter(1e9 - 1e-6, -kInf);
+        const auto band = buildEmptiedLargeRowProblem(band_side);
+        checkGaveUp(presolver, band, presolver.presolve(band));
+
+        // One more ulp makes the miss certifiable. A much larger miss
+        // exceeds the row slack of 10 and needs no replay.
+        for (const Real upper : {std::nextafter(band_side, -kInf), 1e9 - 100.0}) {
+            CAPTURE(upper);
+            presolver.presolve(buildEmptiedLargeRowProblem(upper));
             CHECK(presolver.isInfeasible());
             CHECK_FALSE(presolver.stats().gave_up_emptied_row);
         }
@@ -5144,13 +5151,17 @@ TEST_CASE("Presolve refutes emptied-row misses after a doubleton pivot (#669)", 
          {"45924", &seed45924},
          {"116738", &seed116738},
          {"118972", &seed118972}}};
+    // Match Presolver::kTol to measure the production replay's certificate.
+    constexpr Real kReplayBoundTolerance = 1e-8;
     for (const auto& [seed, lp] : seeds) {
         CAPTURE(seed);
         Presolver presolver;
         presolver.presolve(*lp);
         CHECK(presolver.isInfeasible());
         CHECK_FALSE(presolver.stats().gave_up_emptied_row);
-        CHECK(presolve_detail::PresolveProof::replay(*lp, presolver.options(), 20).excess > 1e-6);
+        CHECK(presolve_detail::PresolveProof::replay(*lp, presolver.options(), 20, {},
+                                                     kReplayBoundTolerance)
+                  .excess > 1e-6);
     }
 }
 
@@ -5241,8 +5252,7 @@ TEST_CASE("Presolve proof covers substitution cancellation and ranged pivots (#7
     CHECK(proof.forcing_changes == 1);
     CHECK(proof.excess == 0.0);
 
-    // The same reductions can certify a slightly tighter side. This also
-    // checks that an unavailable proof does not pass the feasible guard.
+    // Tighten the same side so these reductions can certify a real miss.
     lp.row_upper[1] -= cancellation ? 2.0 : 0.01;
     presolver.presolve(lp);
     CHECK(presolver.isInfeasible());
