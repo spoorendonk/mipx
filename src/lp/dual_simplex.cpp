@@ -1207,9 +1207,11 @@ LpResult DualSimplexSolver::solve() {
     // the next one starts where Auto's fallback left it, on Devex.
     auto_devex_pivots_ = 0;
     dse_stall_switched_ = false;
+    dse_stall_exact_init_ = false;
     struct StallSwitchScope {
         DualSimplexSolver& s;
         ~StallSwitchScope() {
+            s.dse_stall_exact_init_ = false;
             if (!s.dse_stall_switched_) {
                 return;
             }
@@ -3186,8 +3188,9 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             return;
         }
         constexpr Index kExactInitMinDim = 50;
-        if (options_.dse_exact_init && num_rows_ >= kExactInitMinDim &&
-            num_rows_ <= options_.dse_exact_init_max_dim) {
+        if (std::exchange(dse_stall_exact_init_, false) ||
+            (options_.dse_exact_init && num_rows_ >= kExactInitMinDim &&
+             num_rows_ <= options_.dse_exact_init_max_dim)) {
             exactDseWeights();
         } else {
             // Approximate: reset to 1.0 and let Goldfarb-Forrest converge.
@@ -7280,9 +7283,12 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 // weights are exact only at a slack basis, and from the
                 // stalled one they cost neos-787933 133k DSE pivots against
                 // 37k. The m BTRANs are few beside the >= 25 m pivots that
-                // the default threshold has already spent.
-                exactDseWeights();
-                dse_weights_valid_ = true;
+                // the default threshold has already spent. They wait for the
+                // next initialization (the CHUZR's, or a refactorization's),
+                // as this pivot's LU update may have left a refactorization
+                // due. A non-finite norm there falls back to unit weights.
+                dse_weights_valid_ = false;
+                dse_stall_exact_init_ = true;
                 devex_reset_count_ = 0;
                 devex_clamp_row_ = -1;
                 dse_pivots_since_init_ = 0;

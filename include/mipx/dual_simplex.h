@@ -100,8 +100,9 @@ struct DualSimplexOptions {
     // (m BTRANs) kept across refactorizations as retain_dse_weights keeps
     // them, and no fallback to Devex for the rest of the call (#712). Devex
     // can crawl where DSE does not: neos-787933's root LP hit the 1M-pivot
-    // cap on it and takes 6k pivots on DSE with kept weights, while weights
-    // reset to 1 at each refactorization stall too. Negative:
+    // cap on it, takes 6k pivots on DSE with kept weights from the slack
+    // basis (stalling too when weights reset to 1 at each refactorization),
+    // and 88k in all with this switch (50k of them Devex). Negative:
     // max(50000, 25 m), m the rows; 0: off.
     Int devex_stall_dse_switch_pivots = -1;
 
@@ -1360,6 +1361,9 @@ private:
     // was made (DSE then keeps its weights and does not fall back).
     Int auto_devex_pivots_ = 0;
     bool dse_stall_switched_ = false;
+    // The switch's DSE weights are still to be computed exactly, at the next
+    // weight initialization: the factorization then matches the basis.
+    bool dse_stall_exact_init_ = false;
     [[nodiscard]] bool retainDseWeights() const {
         return options_.retain_dse_weights || dse_stall_switched_;
     }

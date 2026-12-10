@@ -1115,12 +1115,16 @@ TEST_CASE("CLI: --dual-final-dual-tol reaches the dual simplex", "[cli]") {
 
 TEST_CASE("CLI: --dual-devex-stall-switch reaches the dual simplex", "[cli]") {
     const std::string base = "'" + testDataDir() + "/grid2_master_0001.mps' --dual --no-presolve ";
-    for (const char* pivots : {"-1", "0", "1"}) {
+    // Auto leaves DSE once on this model, in under the default's 50000
+    // pivots, so only a one-pivot threshold switches back.
+    for (const auto& [pivots, switches] :
+         {std::pair{"-1", "0"}, std::pair{"0", "0"}, std::pair{"1", "1"}}) {
         INFO(pivots);
         const auto run = runSolver(base + "--dual-devex-stall-switch " + pivots);
         CHECK(run.exit_code == 0);
         CHECK(run.mentions("Objective: 3.0407800000e+06"));
-        CHECK(run.mentions(" back to DSE on a Devex stall"));
+        CHECK(run.mentions("DSE fallbacks: 1 on cost"));
+        CHECK(run.mentions(std::string("; ") + switches + " back to DSE on a Devex stall"));
     }
     for (const char* invalid : {"-2", "1x", "x", "99999999999"}) {
         INFO(invalid);

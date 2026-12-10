@@ -38,6 +38,10 @@ struct DualSimplexPricingAccess {
 
     static Index pendingUpdates(const DualSimplexSolver& solver) { return solver.lu_.numUpdates(); }
 
+    // Auto's pricing state between calls: on DSE, or fallen back to Devex.
+    static bool dseActive(const DualSimplexSolver& solver) { return solver.dse_active_; }
+    static bool dseFellBack(const DualSimplexSolver& solver) { return solver.dse_fell_back_; }
+
     // ||B^{-T} e_i||^2 per row of the current basis, from its factors.
     static std::vector<Real> exactDseWeights(const DualSimplexSolver& solver) {
         const auto m = static_cast<std::size_t>(solver.num_rows_);
@@ -3246,10 +3250,16 @@ TEST_CASE("DualSimplex: Auto goes back to DSE after a Devex stall", "[dual_simpl
     const auto expected = devex.solve();
     REQUIRE(expected.status == Status::Optimal);
 
-    // A cost ratio of 0 makes the cost rule leave DSE at its first check;
-    // 3 Devex pivots after that count as a stall (#712).
+    // With a cost ratio of 0 and one-pivot windows, the cost rule (or the
+    // degenerate-streak rule) leaves DSE at the first DSE pivot it sees, so
+    // any DSE pivot after the switch would fall back again without the
+    // switch's guard. 3 Devex pivots after the fallback count as a stall.
+    using Access = mipx::test::DualSimplexPricingAccess;
     opts.pricing = PricingStrategy::Auto;
     opts.dse_fallback_cost_ratio = 0.0;
+    opts.dse_warmup_window = 1;
+    opts.dse_fallback_window = 1;
+    constexpr Int kSwitchPivots = 3;
     auto solveWith = [&](Int switch_pivots) {
         opts.devex_stall_dse_switch_pivots = switch_pivots;
         DualSimplexSolver solver;
@@ -3260,15 +3270,46 @@ TEST_CASE("DualSimplex: Auto goes back to DSE after a Devex stall", "[dual_simpl
         REQUIRE(result.status == Status::Optimal);
         CHECK(std::abs(result.objective - expected.objective) <=
               1e-9 * (1.0 + std::abs(expected.objective)));
+        // The switch lasts the call: Auto ends fallen back to Devex.
+        CHECK(Access::dseFellBack(solver));
+        CHECK_FALSE(Access::dseActive(solver));
+        const auto stats = solver.getDseFallbackStats();
+        return std::pair{result.iterations, stats};
+    };
+    const auto [off_pivots, off] = solveWith(0);
+    REQUIRE(off.cost + off.degenerate == 1);
+    CHECK(off.devex_stall_switches == 0);
+    const auto [pivots, switched] = solveWith(kSwitchPivots);
+    CHECK(switched.devex_stall_switches == 1);
+    // DSE pivots followed the switch, and none of them fell back.
+    CHECK(pivots > kSwitchPivots + 2);
+    CHECK(switched.cost + switched.degenerate == 1);
+}
+
+TEST_CASE("DualSimplex: the Devex stall switch holds under the HiGHS fallback rule",
+          "[dual_simplex][dse]") {
+    const auto lp = buildBoxedRangedLP(40, 120);
+
+    // A weight error threshold of 0 leaves DSE at the first check; back on
+    // DSE after the stall, the rule is not checked again (#712).
+    DualSimplexOptions opts = DualSimplexOptions::legacy();
+    opts.pricing = PricingStrategy::Auto;
+    opts.dse_fallback_rule = DseFallbackRule::HiGHS;
+    opts.dse_weight_log_error_threshold = 0.0;
+    auto fallbacksWith = [&](Int switch_pivots) {
+        opts.devex_stall_dse_switch_pivots = switch_pivots;
+        DualSimplexSolver solver;
+        solver.setVerbose(false);
+        solver.setOptions(opts);
+        solver.load(lp);
+        REQUIRE(solver.solve().status == Status::Optimal);
         return solver.getDseFallbackStats();
     };
-    const auto off = solveWith(0);
-    REQUIRE(off.cost > 0);
-    CHECK(off.devex_stall_switches == 0);
-    const auto switched = solveWith(3);
+    const auto off = fallbacksWith(0);
+    REQUIRE(off.weight_error + off.density == 1);
+    const auto switched = fallbacksWith(3);
     CHECK(switched.devex_stall_switches == 1);
-    // Back on DSE, the solve does not fall back again.
-    CHECK(switched.cost == 1);
+    CHECK(switched.weight_error + switched.density == 1);
 }
 
 TEST_CASE("DualSimplex: the HiGHS fallback rule leaves DSE on weight error",

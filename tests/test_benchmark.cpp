@@ -351,8 +351,9 @@ TEST_CASE("MIPLIB: neos-787933's relaxation gets past its Devex stall",
           "[benchmark][miplib][solve][dual_simplex]") {
     // Issue #712: on the MIP's LP options, Auto leaves DSE for Devex at
     // pivot 30 and Devex crawls: 572k pivots for this relaxation (unpresolved),
-    // 1M and the MIP's Status::Error after presolve. Back on DSE after the
-    // stall it takes 57k. The limit fails the crawl, not a slower machine.
+    // 1M and the MIP's Status::Error after presolve. Going back to DSE after
+    // 50k Devex pivots, it takes 57k in all. The limit fails the crawl, not a
+    // slower machine.
     const std::string path = testDataDir() + "/miplib/neos-787933.mps.gz";
     if (!fs::exists(path)) {
         SKIP("neos-787933 not downloaded. Run tests/data/download_miplib.sh");
