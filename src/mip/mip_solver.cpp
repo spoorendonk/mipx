@@ -5984,13 +5984,14 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         if (!presolve_) {
             sp += std::snprintf(sp, sizeof(settings) - (sp - settings), "presolve=off ");
         }
-        if (presolve_options_.enable_forcing_rows) {
+        const PresolveOptions presolve_options = presolveOptions();
+        if (presolve_options.enable_forcing_rows) {
             sp += std::snprintf(sp, sizeof(settings) - (sp - settings), "presolve_forcing=on ");
         }
-        if (presolve_options_.enable_dual_fixing) {
+        if (presolve_options.enable_dual_fixing) {
             sp += std::snprintf(sp, sizeof(settings) - (sp - settings), "presolve_dual_fixing=on ");
         }
-        if (presolve_options_.enable_coefficient_tightening) {
+        if (presolve_options.enable_coefficient_tightening) {
             sp += std::snprintf(sp, sizeof(settings) - (sp - settings),
                                 "presolve_coeff_tightening=on ");
         }
@@ -6061,7 +6062,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     }
     {
         // Presolve probing runs against the solve's deadline too (#336).
-        auto presolve_options = presolve_options_;
+        auto presolve_options = presolveOptions();
         presolve_options.probing_time_limit =
             std::min(presolve_options.probing_time_limit, timeLeft());
         presolve_options.enumeration_time_limit =

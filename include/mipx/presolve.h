@@ -495,6 +495,15 @@ struct PresolveOptions {
     /// until benchmarked.
     bool enable_aggregator_cancellation = false;
 
+    /// A MIP's defaults (#737): the member defaults above, which are an LP's,
+    /// with the rules that are on by default for MIPs only switched on.
+    /// MipSolver starts from these, and mipx-solve uses them on a MIP. A rule
+    /// goes on here rather than in its member default when a MIP panel
+    /// supports it and an LP gate does not (#716). None does yet.
+    [[nodiscard]] static PresolveOptions mip() { return {}; }
+
+    [[nodiscard]] bool operator==(const PresolveOptions&) const = default;
+
     /// The defaults before #609; the CLI's --legacy-lp-defaults. Later
     /// defaults stay: enable_column_gap_implied_equations (#677) and
     /// enable_doubleton_cancellation (#716).

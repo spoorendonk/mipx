@@ -489,7 +489,14 @@ public:
         log_.setEnabled(v);
     }
     void setPresolve(bool p) { presolve_ = p; }
-    void setRootPresolveOptions(const PresolveOptions& options) { presolve_options_ = options; }
+    /// The root presolve's options. Unset, a MIP takes PresolveOptions::mip()
+    /// and a plain LP PresolveOptions' defaults (#737); the getter returns
+    /// the MIP's. To change one rule, get these, change it and set them, so
+    /// the MIP defaults stay. Once set, they are used on an LP too.
+    void setRootPresolveOptions(const PresolveOptions& options) {
+        presolve_options_ = options;
+        presolve_options_set_ = true;
+    }
     [[nodiscard]] const PresolveOptions& getRootPresolveOptions() const {
         return presolve_options_;
     }
@@ -1313,7 +1320,8 @@ private:
     Real gap_tol_ = 1e-4;
     bool verbose_ = true;
     bool presolve_ = true;
-    PresolveOptions presolve_options_{};
+    PresolveOptions presolve_options_ = PresolveOptions::mip();
+    bool presolve_options_set_ = false;
     Int num_threads_ = 1;
 
     // Cutting plane parameters.
@@ -1340,6 +1348,10 @@ private:
     // lp_options_, or an LP's defaults when the caller set none.
     [[nodiscard]] DualSimplexOptions lpOptions() const {
         return loaded_lp_ && !lp_options_set_ ? DualSimplexOptions{} : lp_options_;
+    }
+    // presolve_options_, or an LP's defaults when the caller set none (#737).
+    [[nodiscard]] PresolveOptions presolveOptions() const {
+        return loaded_lp_ && !presolve_options_set_ ? PresolveOptions{} : presolve_options_;
     }
     bool legacy_crossover_simplex_ = true;
     bool dual_row_price_actual_work_ = false;

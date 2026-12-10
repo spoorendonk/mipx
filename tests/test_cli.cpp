@@ -661,7 +661,8 @@ TEST_CASE("CLI: --presolve-probing reaches presolve", "[cli]") {
 // Issue #574: the LP presolve rules, each with a --presolve-<rule> flag, and
 // mipx-solve names the ones that differ from the defaults. Issue #609:
 // dependent equations are on by default; #677: column-gap implied equations;
-// #716: doubleton cancellation; #733: enumeration.
+// #716: doubleton cancellation; #733: enumeration. #737 moved forcing rows,
+// dual fixing and coefficient tightening into the same table.
 TEST_CASE("CLI: each opt-in presolve rule flag reaches the presolve options", "[cli]") {
     const std::string model = "'" + testDataDir() + "/presolve_aggregator.lp' --dual --threads 1 ";
     const auto off = runSolver(model);
@@ -670,8 +671,8 @@ TEST_CASE("CLI: each opt-in presolve rule flag reaches the presolve options", "[
     const auto help = runSolver("--help");
     CHECK_FALSE(off.mentions("Presolve default rules off:"));
     for (const char* rule :
-         {"dependent-equations", "implied-equations", "column-gap-implied-equations",
-          "doubleton-cancellation", "enumeration"}) {
+         {"forcing-rows", "dual-fixing", "dependent-equations", "implied-equations",
+          "column-gap-implied-equations", "doubleton-cancellation", "enumeration"}) {
         INFO(rule);
         const std::string flag = std::string("--presolve-") + rule;
         const auto toggled = runSolver(model + "--no" + flag.substr(1));
@@ -684,9 +685,9 @@ TEST_CASE("CLI: each opt-in presolve rule flag reaches the presolve options", "[
         CHECK(help.mentions(flag + "|--no" + flag.substr(1)));
     }
     for (const char* rule :
-         {"aggregator", "free-col-substitution", "zero-cost-singletons", "dominated-columns",
-          "dual-implied-equations", "proven-implied-equations", "parallel-cols",
-          "doubleton-fill-in", "aggregator-cancellation", "extended-dual-fixing",
+         {"coeff-tightening", "aggregator", "free-col-substitution", "zero-cost-singletons",
+          "dominated-columns", "dual-implied-equations", "proven-implied-equations",
+          "parallel-cols", "doubleton-fill-in", "aggregator-cancellation", "extended-dual-fixing",
           "single-equation-dual-fixing"}) {
         INFO(rule);
         const std::string flag = std::string("--presolve-") + rule;
@@ -719,6 +720,67 @@ TEST_CASE("CLI: a MIP does not report the LP-only default presolve rules", "[cli
     // Implied equations (#621) runs on MIPs too.
     CHECK(runFeatures("--no-presolve-implied-equations --no-presolve-dependent-equations")
               .mentions("Presolve default rules off: implied-equations\n"));
+}
+
+// #737: a MIP's presolve starts from PresolveOptions::mip(), where a rule can
+// take another default than on an LP. The help names each such rule with its
+// MIP default; on either problem type, only a flag that moves a rule from
+// that type's default is reported, and the flags reach the MIP solver.
+TEST_CASE("CLI: a MIP takes the MIP presolve rule defaults", "[cli]") {
+    const auto help = runSolver("--help");
+    const std::string label = "Presolve rules whose default differs on a MIP from an LP's: ";
+    const auto at = help.output.find(label);
+    REQUIRE(at != std::string::npos);
+    const auto end = help.output.find(".\n", at);
+    REQUIRE(end != std::string::npos);
+    const std::string list = help.output.substr(at + label.size(), end - at - label.size());
+    CHECK((list == "none") == (mipx::PresolveOptions::mip() == mipx::PresolveOptions{}));
+
+    const auto mip_defaults = runFeatures("");
+    CHECK(mip_defaults.exit_code == 0);
+    CHECK_FALSE(mip_defaults.mentions("Presolve opt-in rules:"));
+    CHECK_FALSE(mip_defaults.mentions("Presolve default rules off:"));
+    const std::string lp = "'" + testDataDir() + "/presolve_aggregator.lp' --dual --threads 1 ";
+    for (std::size_t pos = 0; list != "none" && pos < list.size();) {
+        auto next = list.find(", ", pos);
+        if (next == std::string::npos) {
+            next = list.size();
+        }
+        const std::string item = list.substr(pos, next - pos);
+        pos = next + 2;
+        const auto space = item.rfind(' ');
+        REQUIRE(space != std::string::npos);
+        const std::string rule = item.substr(0, space);
+        const bool mip_on = item.substr(space + 1) == "on";
+        INFO(rule);
+        const std::string on = "--presolve-" + rule;
+        const std::string off = "--no-presolve-" + rule;
+        const std::string opt_in = "Presolve opt-in rules: " + rule + "\n";
+        const std::string turned_off = "Presolve default rules off: " + rule + "\n";
+        // The flag naming the MIP default is no change on a MIP, and the
+        // other one is; on an LP, the reverse.
+        const auto mip_same = runFeatures(mip_on ? on : off);
+        CHECK_FALSE(mip_same.mentions("Presolve opt-in rules:"));
+        CHECK_FALSE(mip_same.mentions("Presolve default rules off:"));
+        CHECK(runFeatures(mip_on ? off : on).mentions(mip_on ? turned_off : opt_in));
+        CHECK(runSolver(lp + (mip_on ? on : off)).mentions(mip_on ? opt_in : turned_off));
+        const auto lp_same = runSolver(lp + (mip_on ? off : on));
+        CHECK_FALSE(lp_same.mentions("Presolve opt-in rules:"));
+        CHECK_FALSE(lp_same.mentions("Presolve default rules off:"));
+    }
+
+    // The rules mipx-solve parsed apart before #737 still reach the MIP
+    // solver, which names them in its settings line.
+    const auto tightened = runFeatures("--presolve-coeff-tightening");
+    CHECK(tightened.mentions("Presolve opt-in rules: coeff-tightening\n"));
+    CHECK(tightened.mentions("presolve_coeff_tightening=on"));
+    CHECK_FALSE(mip_defaults.mentions("presolve_coeff_tightening=on"));
+    const auto plain = runFeatures("--no-presolve-forcing-rows --no-presolve-dual-fixing");
+    CHECK(plain.mentions("Presolve default rules off: forcing-rows dual-fixing\n"));
+    CHECK_FALSE(plain.mentions("presolve_forcing=on"));
+    CHECK_FALSE(plain.mentions("presolve_dual_fixing=on"));
+    CHECK(mip_defaults.mentions("presolve_forcing=on"));
+    CHECK(mip_defaults.mentions("presolve_dual_fixing=on"));
 }
 
 TEST_CASE("CLI: --legacy-lp-defaults restores the old defaults under any flag", "[cli]") {

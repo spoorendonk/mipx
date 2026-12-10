@@ -827,6 +827,20 @@ TEST_CASE("MipSolver: LP with no integers", "[mip]") {
     CHECK(result.nodes == 0);
 }
 
+// #737: the root presolve starts from the MIP defaults, which a caller's
+// options replace on a MIP and on an LP alike.
+TEST_CASE("MipSolver: root presolve options default to the MIP's", "[mip]") {
+    MipSolver solver;
+    CHECK(solver.getRootPresolveOptions() == PresolveOptions::mip());
+    solver.load(buildSimpleMip());
+    CHECK(solver.getRootPresolveOptions() == PresolveOptions::mip());
+    PresolveOptions options = solver.getRootPresolveOptions();
+    options.enable_coefficient_tightening = !options.enable_coefficient_tightening;
+    solver.setRootPresolveOptions(options);
+    CHECK(solver.getRootPresolveOptions() == options);
+    CHECK_FALSE(solver.getRootPresolveOptions() == PresolveOptions::mip());
+}
+
 TEST_CASE("MipSolver: integral LP relaxation", "[mip]") {
     auto lp = buildSimpleMip();
 

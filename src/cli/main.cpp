@@ -11,6 +11,7 @@
 #include "mipx/presolve.h"
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <chrono>
 #include <cmath>
@@ -29,7 +30,8 @@
 namespace {
 
 /// The presolve rules that mipx-solve turns on with --presolve-<flag> and
-/// off with --no-presolve-<flag> (#574). Each default is PresolveOptions's.
+/// off with --no-presolve-<flag> (#574). Each default is PresolveOptions's
+/// on an LP and PresolveOptions::mip()'s on a MIP (#737).
 struct PresolveRuleFlag {
     std::string_view flag;
     bool mipx::PresolveOptions::* option;
@@ -38,6 +40,9 @@ struct PresolveRuleFlag {
 };
 
 constexpr PresolveRuleFlag kPresolveRuleFlags[] = {
+    {"forcing-rows", &mipx::PresolveOptions::enable_forcing_rows},
+    {"dual-fixing", &mipx::PresolveOptions::enable_dual_fixing},
+    {"coeff-tightening", &mipx::PresolveOptions::enable_coefficient_tightening},
     {"aggregator", &mipx::PresolveOptions::enable_aggregator},
     {"free-col-substitution", &mipx::PresolveOptions::enable_free_col_substitution},
     {"zero-cost-singletons", &mipx::PresolveOptions::enable_zero_cost_singletons},
@@ -56,12 +61,18 @@ constexpr PresolveRuleFlag kPresolveRuleFlags[] = {
     {"enumeration", &mipx::PresolveOptions::enable_enumeration},
 };
 
-/// The kPresolveRuleFlags rules that are `on` in `options` and not by
-/// default, space-separated; empty when none is. Without `lp_only_rules`,
+constexpr std::size_t kNumPresolveRuleFlags = std::size(kPresolveRuleFlags);
+
+/// The kPresolveRuleFlags rules the command line set, by table index; unset
+/// ones take the problem type's default.
+using PresolveRuleSettings = std::array<std::optional<bool>, kNumPresolveRuleFlags>;
+
+/// The kPresolveRuleFlags rules that are `on` in `options` and not in
+/// `defaults`, space-separated; empty when none is. Without `lp_only_rules`,
 /// those that only run on LPs are left out.
-std::string formatPresolveRuleFlags(const mipx::PresolveOptions& options, bool on,
+std::string formatPresolveRuleFlags(const mipx::PresolveOptions& options,
+                                    const mipx::PresolveOptions& defaults, bool on,
                                     bool lp_only_rules) {
-    const mipx::PresolveOptions defaults;
     std::string out;
     for (const auto& rule : kPresolveRuleFlags) {
         if (options.*rule.option == on && defaults.*rule.option != on &&
@@ -75,21 +86,58 @@ std::string formatPresolveRuleFlags(const mipx::PresolveOptions& options, bool o
     return out;
 }
 
-/// Set the rule `arg` names in `options`; false when it names none.
-bool parsePresolveRuleFlag(std::string_view arg, mipx::PresolveOptions& options) {
+/// Record the rule `arg` names in `settings`; false when it names none.
+bool parsePresolveRuleFlag(std::string_view arg, PresolveRuleSettings& settings) {
     const bool on = !arg.starts_with("--no-");
     const std::string_view prefix = on ? "--presolve-" : "--no-presolve-";
     if (!arg.starts_with(prefix)) {
         return false;
     }
     arg.remove_prefix(prefix.size());
-    for (const auto& rule : kPresolveRuleFlags) {
-        if (arg == rule.flag) {
-            options.*rule.option = on;
+    for (std::size_t r = 0; r < kNumPresolveRuleFlags; ++r) {
+        if (arg == kPresolveRuleFlags[r].flag) {
+            settings[r] = on;
             return true;
         }
     }
     return false;
+}
+
+/// The presolve options a solve starts from: PresolveOptions' defaults on an
+/// LP, PresolveOptions::mip()'s on a MIP, with
+/// --legacy-lp-defaults's rules from PresolveOptions::legacy(), and the
+/// command line's `settings` over both, whatever their order.
+mipx::PresolveOptions resolvePresolveRules(bool mip, bool legacy,
+                                           const PresolveRuleSettings& settings) {
+    mipx::PresolveOptions options = mip ? mipx::PresolveOptions::mip() : mipx::PresolveOptions{};
+    const mipx::PresolveOptions lp_defaults;
+    const mipx::PresolveOptions legacy_defaults = mipx::PresolveOptions::legacy();
+    for (std::size_t r = 0; r < kNumPresolveRuleFlags; ++r) {
+        const auto option = kPresolveRuleFlags[r].option;
+        if (settings[r]) {
+            options.*option = *settings[r];
+        } else if (legacy && legacy_defaults.*option != lp_defaults.*option) {
+            options.*option = legacy_defaults.*option;
+        }
+    }
+    return options;
+}
+
+/// The kPresolveRuleFlags rules whose default on a MIP differs from an LP's,
+/// each as "<flag> on|off", comma-separated; "none" when none does.
+std::string formatMipPresolveDefaults() {
+    const mipx::PresolveOptions lp_defaults;
+    const mipx::PresolveOptions mip_defaults = mipx::PresolveOptions::mip();
+    std::string out;
+    for (const auto& rule : kPresolveRuleFlags) {
+        if (mip_defaults.*rule.option != lp_defaults.*rule.option) {
+            if (!out.empty()) {
+                out += ", ";
+            }
+            out += std::string(rule.flag) + (mip_defaults.*rule.option ? " on" : " off");
+        }
+    }
+    return out.empty() ? "none" : out;
 }
 
 void printUsage(FILE* out) {
@@ -268,6 +316,10 @@ void printUsage(FILE* out) {
                  "--presolve-dual-implied-equations is experimental: on a badly scaled "
                  "LP it can\n"
                  "give a wrong optimum or call a feasible LP infeasible (mipx #598).\n");
+    std::fprintf(out,
+                 "\n"
+                 "Presolve rules whose default differs on a MIP from an LP's: %s.\n",
+                 formatMipPresolveDefaults().c_str());
 }
 
 /// --write-solution: the summary's status and objective, then one
@@ -330,10 +382,7 @@ int main(int argc, char* argv[]) {
     bool print_det_heur_gate = false;
     std::string solution_file;  ///< --write-solution; empty: none written.
     bool presolve = true;
-    bool presolve_forcing_rows = true;
-    bool presolve_dual_fixing = true;
-    bool presolve_coefficient_tightening = false;
-    mipx::PresolveOptions presolve_rules;  ///< Carries the kPresolveRuleFlags rules.
+    PresolveRuleSettings presolve_rules;  ///< The kPresolveRuleFlags rules set.
     bool cuts_enabled = true;
     enum class LpMode { Dual, Barrier, Pdlp, Concurrent };
     LpMode lp_mode = LpMode::Dual;
@@ -518,9 +567,6 @@ int main(int argc, char* argv[]) {
 
     for (int i = 2; i < argc; ++i) {
         legacy_lp_defaults |= std::string_view(argv[i]) == "--legacy-lp-defaults";
-    }
-    if (legacy_lp_defaults) {
-        presolve_rules = mipx::PresolveOptions::legacy();
     }
 
     // Parse optional arguments.
@@ -843,18 +889,6 @@ int main(int argc, char* argv[]) {
             sos2_native_branching = true;
         } else if (arg == "--sos2-propagation") {
             sos2_propagation = true;
-        } else if (arg == "--presolve-forcing-rows") {
-            presolve_forcing_rows = true;
-        } else if (arg == "--no-presolve-forcing-rows") {
-            presolve_forcing_rows = false;
-        } else if (arg == "--presolve-dual-fixing") {
-            presolve_dual_fixing = true;
-        } else if (arg == "--no-presolve-dual-fixing") {
-            presolve_dual_fixing = false;
-        } else if (arg == "--presolve-coeff-tightening") {
-            presolve_coefficient_tightening = true;
-        } else if (arg == "--no-presolve-coeff-tightening") {
-            presolve_coefficient_tightening = false;
         } else if (parsePresolveRuleFlag(arg, presolve_rules)) {
             // Parsed into presolve_rules.
         } else if (arg == "--verbose") {
@@ -1403,13 +1437,15 @@ int main(int argc, char* argv[]) {
             lp.indicator_constraints.clear();
         }
         mipx::Logger log;
-        mipx::PresolveOptions presolve_opts;
-        for (const auto& rule : kPresolveRuleFlags) {
-            presolve_opts.*rule.option = presolve_rules.*rule.option;
-        }
-        presolve_opts.enable_forcing_rows = presolve_forcing_rows;
-        presolve_opts.enable_dual_fixing = presolve_dual_fixing;
-        presolve_opts.enable_coefficient_tightening = presolve_coefficient_tightening;
+        // SOS and indicator constraints on continuous columns still make a
+        // MIP: MipSolver linearizes them with binaries, where the LP path
+        // would drop them (#254).
+        const bool is_mip =
+            lp.hasIntegers() || lp.hasNativeSos() || mipx::hasAdvancedModelFeatures(lp);
+        const mipx::PresolveOptions presolve_defaults =
+            is_mip ? mipx::PresolveOptions::mip() : mipx::PresolveOptions{};
+        mipx::PresolveOptions presolve_opts =
+            resolvePresolveRules(is_mip, legacy_lp_defaults, presolve_rules);
         presolve_opts.enable_probing = presolve_probing;
         if (presolve_probing_rounds) {
             presolve_opts.probing_max_rounds = *presolve_probing_rounds;
@@ -1427,23 +1463,20 @@ int main(int argc, char* argv[]) {
                 std::max(1.0, std::min(0.01 * time_limit, 100.0));
         }
         if (presolve && verbose) {
-            if (const auto rules = formatPresolveRuleFlags(presolve_opts, true, true);
+            if (const auto rules =
+                    formatPresolveRuleFlags(presolve_opts, presolve_defaults, true, true);
                 !rules.empty()) {
                 log.log("Presolve opt-in rules: %s\n", rules.c_str());
             }
             // Switching an LP-only default rule off changes nothing on a MIP.
-            const bool is_lp =
-                !lp.hasIntegers() && !lp.hasNativeSos() && !mipx::hasAdvancedModelFeatures(lp);
-            if (const auto rules = formatPresolveRuleFlags(presolve_opts, false, is_lp);
+            if (const auto rules =
+                    formatPresolveRuleFlags(presolve_opts, presolve_defaults, false, !is_mip);
                 !rules.empty()) {
                 log.log("Presolve default rules off: %s\n", rules.c_str());
             }
         }
 
-        // SOS and indicator constraints on continuous columns still make a
-        // MIP: MipSolver linearizes them with binaries, where the LP path
-        // would drop them (#254).
-        if (lp.hasIntegers() || lp.hasNativeSos() || mipx::hasAdvancedModelFeatures(lp)) {
+        if (is_mip) {
             // MIP solve — MipSolver prints its own banner.
             mipx::MipSolver solver;
             const bool collect_rapid_learning_bench_stats =

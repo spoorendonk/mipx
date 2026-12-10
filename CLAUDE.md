@@ -467,6 +467,11 @@ Regression gates and benchmark scripts for Netlib LP, MIPLIB MIP, Mittelman, and
 - LP defaults changed in #609: `DualSimplexOptions::legacy()` and
   `PresolveOptions::legacy()` are the old ones, and `MipSolver` starts from
   `DualSimplexOptions::legacy()`.
+- `PresolveOptions`' member defaults are an LP's; `PresolveOptions::mip()`
+  holds a MIP's (#737). A presolve rule that a MIP panel supports but an LP
+  gate does not (e.g. the aggregator breaks the barrier on Netlib pilot4)
+  goes on there, not in its member default. `MipSolver` and `mipx-solve`
+  start a MIP from it.
 - Dual simplex uses Devex pricing + bound flipping ratio test (BFRT).
 - Debug builds enable ASan + UBSan automatically.
 - No external solver dependencies — everything from scratch. One exception,
