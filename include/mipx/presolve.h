@@ -241,6 +241,10 @@ struct PresolveStats {
     /// partitioning rows, and the columns that fixed (#734).
     Index enumeration_rows_normalised = 0;
     Index enumeration_normalise_fixings = 0;
+    /// With clique merging (#741): set packing rows deleted as dominated by
+    /// a merged clique, and nonzeros lifted into rows.
+    Index enumeration_rows_deleted = 0;
+    Index enumeration_lifted_nonzeros = 0;
     Index probing_changes = 0;
     Index probing_fixings = 0;
     Index probing_coeff_strengthenings = 0;
@@ -463,6 +467,11 @@ struct PresolveOptions {
     /// none by default, as in HiGHS. MipSolver caps it at the solve's time
     /// left.
     double enumeration_time_limit = std::numeric_limits<double>::infinity();
+    /// With enable_enumeration, HiGHS's clique merging at the end of each
+    /// enumeration call (#741): extend the clique table's cliques, delete
+    /// the set packing rows a merged clique dominates and lift the merged
+    /// literals into the rows. Not with the proof log.
+    bool enumeration_clique_merging = true;
     /// Run root probing inside the reduction loop (fixings + implication-based
     /// coefficient strengthening). Off by default: probing is the most
     /// expensive pass and its default is decided by benchmarking.
@@ -703,10 +712,12 @@ private:
     // Enumeration presolve (enable_enumeration): tightens the integer
     // columns' bounds to those every feasible assignment of a short binary
     // row implies, and substitutes out the binary columns its clique table
-    // finds equal or complementary to another (#733). Returns the bounds
-    // tightened plus the columns substituted.
+    // finds equal or complementary to another (#733), and with clique
+    // merging deletes dominated set packing rows and lifts entries into rows
+    // (#741). Returns the bounds tightened, the columns substituted, the
+    // rows deleted and the entries lifted.
     Index enumerationPass(LpProblem& lp, std::vector<bool>& col_removed,
-                          const std::vector<bool>& row_removed, std::vector<Index>& row_active_nnz,
+                          std::vector<bool>& row_removed, std::vector<Index>& row_active_nnz,
                           std::vector<Index>& col_active_nnz, std::vector<uint8_t>& next_dirty_rows,
                           std::vector<uint8_t>& next_dirty_cols);
     // HiGHS's normaliseCliqueRows, at the enumeration's first call (#734): a

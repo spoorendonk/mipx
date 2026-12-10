@@ -401,7 +401,8 @@ std::vector<CandidateRow> candidateRows(const LpProblem& problem, const Rows& ro
 }  // namespace
 
 RowEnumeration enumerateRowSolutions(const LpProblem& problem, const Deadline& deadline,
-                                     PresolveCliqueTable* table, CliqueExtraction extraction) {
+                                     PresolveCliqueTable* table, CliqueExtraction extraction,
+                                     bool merge_cliques) {
     RowEnumeration result;
     result.lower = problem.col_lower;
     result.upper = problem.col_upper;
@@ -640,14 +641,23 @@ RowEnumeration enumerateRowSolutions(const LpProblem& problem, const Deadline& d
     }
 
     if (table != nullptr) {
-        // HiGHS's finaliseProbing (without #735's clique merging) and the
-        // start of applyConflictGraphSubstitutions: after a later call's
-        // set packing rows are read in, a fixing of one column of a
-        // substitution fixes the other, and a substitution of a fixed column
-        // is dropped, the fixing kept.
+        // HiGHS's finaliseProbing and the start of
+        // applyConflictGraphSubstitutions: after a later call's set packing
+        // rows are read in, the cliques are merged (#741), a fixing of one
+        // column of a substitution fixes the other, and a substitution of a
+        // fixed column is dropped, the fixing kept.
         table->cleanupFixed(domain);
         if (!domain.infeasible() && extraction == CliqueExtraction::kSetPacking) {
             table->extractCliques(domain, problem, false);
+        }
+        if (!domain.infeasible() && merge_cliques) {
+            table->runCliqueMerging(domain, problem.matrix.numNonzeros());
+            result.deleted_rows = std::move(table->getDeletedRows());
+            table->getDeletedRows().clear();
+            for (const auto& [row, v] : table->getCliqueExtensions()) {
+                result.lifted.push_back({row, v.col, v.val == 0});
+            }
+            table->getCliqueExtensions().clear();
         }
         if (!domain.infeasible()) {
             table->fixSubstitutedCols(domain);

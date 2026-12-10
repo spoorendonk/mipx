@@ -661,7 +661,8 @@ TEST_CASE("CLI: --presolve-probing reaches presolve", "[cli]") {
 // Issue #574: the LP presolve rules, each with a --presolve-<rule> flag, and
 // mipx-solve names the ones that differ from the defaults. Issue #609:
 // dependent equations are on by default; #677: column-gap implied equations;
-// #716: doubleton cancellation; #733: enumeration. #737 moved forcing rows,
+// #716: doubleton cancellation; #733: enumeration; #741: its clique
+// merging. #737 moved forcing rows,
 // dual fixing and coefficient tightening into the same table.
 TEST_CASE("CLI: each opt-in presolve rule flag reaches the presolve options", "[cli]") {
     const std::string model = "'" + testDataDir() + "/presolve_aggregator.lp' --dual --threads 1 ";
@@ -672,7 +673,8 @@ TEST_CASE("CLI: each opt-in presolve rule flag reaches the presolve options", "[
     CHECK_FALSE(off.mentions("Presolve default rules off:"));
     for (const char* rule :
          {"forcing-rows", "dual-fixing", "dependent-equations", "implied-equations",
-          "column-gap-implied-equations", "doubleton-cancellation", "enumeration"}) {
+          "column-gap-implied-equations", "doubleton-cancellation", "enumeration",
+          "enumeration-clique-merging"}) {
         INFO(rule);
         const std::string flag = std::string("--presolve-") + rule;
         const auto toggled = runSolver(model + "--no" + flag.substr(1));

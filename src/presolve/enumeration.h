@@ -64,6 +64,17 @@ struct RowEnumeration {
         bool complement = false;
     };
     std::vector<Substitution> substitutions;
+    /// With clique merging (#741): the set packing rows a merged clique
+    /// dominates (HiGHS's getDeletedRows), and the literals lifted into
+    /// rows (getCliqueExtensions), x_col, or 1 - x_col when complement.
+    /// Empty without merging.
+    std::vector<Index> deleted_rows;
+    struct Lifted {
+        Index row = -1;
+        Index col = -1;
+        bool complement = false;
+    };
+    std::vector<Lifted> lifted;
 };
 
 /// Which of the problem's rows enumerateRowSolutions reads into its clique
@@ -114,12 +125,15 @@ enum class CliqueExtraction {
 /// or the number of substitutions (HiGHS's numFails test). `extraction`
 /// reads the rows' cliques into the table (see CliqueExtraction): all rows
 /// after the input bounds are propagated, the set packing rows after HiGHS's
-/// cleanupFixed at the end. The call ends with HiGHS's cleanupFixed and
+/// cleanupFixed at the end. The call ends with HiGHS's cleanupFixed, its
+/// runCliqueMerging when `merge_cliques` (#741: the deleted rows and lifted
+/// entries are returned and cleared from the table), and
 /// fixSubstitutedCols, returns the substitutions of unfixed columns and
 /// clears them from the table. The table's columns must be those of
 /// `problem`. Without a table the pass is the bound part alone.
 RowEnumeration enumerateRowSolutions(const LpProblem& problem, const Deadline& deadline,
                                      PresolveCliqueTable* table = nullptr,
-                                     CliqueExtraction extraction = CliqueExtraction::kNone);
+                                     CliqueExtraction extraction = CliqueExtraction::kNone,
+                                     bool merge_cliques = false);
 
 }  // namespace mipx

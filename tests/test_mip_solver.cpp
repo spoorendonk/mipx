@@ -137,6 +137,11 @@ TEST_CASE("Serial branch trace maps presolved columns and enforces the cap", "[m
     solver.setStrongBranchingEnabled(strong);
     solver.setSymmetryEnabled(false);
     solver.setGapTolerance(0.0);
+    // Clique merging (#741) turns each triangle into one clique row, and the
+    // root LP is then integral: keep the triangles so the tree branches.
+    PresolveOptions presolve = PresolveOptions::mip();
+    presolve.enumeration_clique_merging = false;
+    solver.setRootPresolveOptions(presolve);
     solver.load(problem);
     const auto control = solver.solve();
     REQUIRE(control.status == Status::Optimal);

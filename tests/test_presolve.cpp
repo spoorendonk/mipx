@@ -4938,7 +4938,70 @@ LpProblem buildCliqueNormalisationMip() {
     return lp;
 }
 
+/// Three binaries pairwise in conflict through three set packing rows (#741):
+///   x0 + x1 <= 1,   x0 + l2 <= 1,   x1 + l2 <= 1,
+/// where l2 is x2, or 1 - x2 when `complement` (the rows x0 - x2 <= 0 and
+/// x1 - x2 <= 0). Clique merging extends one row's clique by the third
+/// literal, lifts it into that row and deletes the other two. Each column's
+/// cost pulls it against the rows.
+LpProblem buildCliqueMergingMip(bool complement) {
+    LpProblem lp;
+    lp.name = complement ? "clique_merging_complement" : "clique_merging";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = 3;
+    lp.obj = {-2.0, -3.0, complement ? 1.0 : -4.0};
+    lp.col_lower.assign(3, 0.0);
+    lp.col_upper.assign(3, 1.0);
+    lp.col_type.assign(3, VarType::Binary);
+    lp.num_rows = 3;
+    const Real a2 = complement ? -1.0 : 1.0;
+    const Real rhs2 = complement ? 0.0 : 1.0;
+    lp.row_lower.assign(3, -kInf);
+    lp.row_upper = {1.0, rhs2, rhs2};
+    std::vector<Triplet> trips = {
+        {0, 0, 1.0}, {0, 1, 1.0}, {1, 0, 1.0}, {1, 2, a2}, {2, 1, 1.0}, {2, 2, a2},
+    };
+    lp.matrix = SparseMatrix(3, 3, std::move(trips));
+    return lp;
+}
+
 }  // namespace
+
+TEST_CASE("Presolve: enumeration's clique merging deletes rows and lifts an entry", "[presolve]") {
+    for (const bool complement : {false, true}) {
+        INFO("complement " << complement);
+        const LpProblem lp = buildCliqueMergingMip(complement);
+
+        PresolveOptions options = enumerationOptions();
+        options.enumeration_clique_merging = false;
+        Presolver baseline;
+        baseline.setOptions(options);
+        baseline.presolve(lp);
+        REQUIRE_FALSE(baseline.isInfeasible());
+        CHECK(baseline.stats().enumeration_rows_deleted == 0);
+        CHECK(baseline.stats().enumeration_lifted_nonzeros == 0);
+
+        options.enumeration_clique_merging = true;
+        Presolver presolver;
+        presolver.setOptions(options);
+        const LpProblem reduced = presolver.presolve(lp);
+        REQUIRE_FALSE(presolver.isInfeasible());
+        CHECK(presolver.stats().enumeration_rows_deleted == 2);
+        CHECK(presolver.stats().enumeration_lifted_nonzeros == 1);
+        // One row is left: the merged clique x0 + x1 + l2 <= 1.
+        REQUIRE(reduced.num_rows == 1);
+        REQUIRE(reduced.num_cols == 3);
+        const auto row = reduced.matrix.row(0);
+        REQUIRE(row.size() == 3);
+        Index num_comp = 0;
+        for (Index k = 0; k < row.size(); ++k) {
+            CHECK(std::abs(row.values[k]) == 1.0);
+            num_comp += row.values[k] < 0.0 ? 1 : 0;
+        }
+        CHECK(num_comp == (complement ? 1 : 0));
+        CHECK(reduced.row_upper[0] == 1.0 - static_cast<Real>(num_comp));
+    }
+}
 
 TEST_CASE("Presolve: enumeration's first call normalises clique rows", "[presolve]") {
     const LpProblem lp = buildCliqueNormalisationMip();
@@ -5095,7 +5158,8 @@ TEST_CASE("Presolve: enumeration's reductions survive postsolve", "[presolve]") 
     for (const LpProblem& lp :
          {buildProbingFixingMip(), buildEnumerationBoundMip(),
           buildEnumerationSubstitutionMip(false), buildEnumerationSubstitutionMip(true),
-          buildEnumerationCliqueFixingMip(), buildCliqueNormalisationMip()}) {
+          buildEnumerationCliqueFixingMip(), buildCliqueNormalisationMip(),
+          buildCliqueMergingMip(false), buildCliqueMergingMip(true)}) {
         INFO(lp.name);
         MipSolver direct_solver;
         direct_solver.setVerbose(false);
