@@ -45,6 +45,7 @@
 #include "mipx/implication_graph.h"
 #include "mipx/probing.h"
 #include "mipx/variable_bounds.h"
+#include "presolve_clique_table.h"
 #include "presolve_matrix.h"
 #include "presolve_proof.h"
 
@@ -56,6 +57,7 @@
 #include <cstring>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <numeric>
 #include <stdexcept>
 #include <unordered_map>
@@ -68,6 +70,10 @@ struct Presolver::WorkingState : PresolveMatrix {
         : PresolveMatrix(matrix), proof(ledger) {}
 
     presolve_detail::PresolveProof* const proof;
+    /// The enumeration presolve's clique table (#733), made at its first
+    /// call and kept across its calls, as HiGHS keeps its presolve clique
+    /// table for the presolve run.
+    std::unique_ptr<PresolveCliqueTable> clique_table;
 };
 
 namespace {
@@ -4900,8 +4906,10 @@ LpProblem Presolver::propagationView(const LpProblem& lp, const std::vector<bool
     return view;
 }
 
-Index Presolver::enumerationPass(LpProblem& lp, const std::vector<bool>& col_removed,
+Index Presolver::enumerationPass(LpProblem& lp, std::vector<bool>& col_removed,
                                  const std::vector<bool>& row_removed,
+                                 std::vector<Index>& row_active_nnz,
+                                 std::vector<Index>& col_active_nnz,
                                  std::vector<uint8_t>& next_dirty_rows,
                                  std::vector<uint8_t>& next_dirty_cols) {
     // The budget is for all of the pass's calls: stats_ holds the earlier
@@ -4909,8 +4917,26 @@ Index Presolver::enumerationPass(LpProblem& lp, const std::vector<bool>& col_rem
     const Deadline deadline = deadline_.limitBy(Deadline::after(
         std::max(0.0, options_.enumeration_time_limit - stats_.enumeration_seconds)));
     const LpProblem view = propagationView(lp, col_removed, row_removed);
-    const RowEnumeration found = enumerateRowSolutions(view, deadline);
+
+    // The clique table lives for the presolve call. Columns removed since
+    // the last call, or no longer binary, leave it here (HiGHS eliminates
+    // them as presolve removes them; the cliques left are the same).
+    auto& table = work_->clique_table;
+    if (!table) {
+        table = std::make_unique<PresolveCliqueTable>(lp.num_cols);
+    }
+    std::vector<std::uint8_t> keep(static_cast<std::size_t>(lp.num_cols), 0);
+    for (Index j = 0; j < lp.num_cols; ++j) {
+        keep[static_cast<std::size_t>(j)] = !col_removed[j] &&
+                                            lp.col_type[j] != VarType::Continuous &&
+                                            lp.col_lower[j] == 0.0 && lp.col_upper[j] == 1.0;
+    }
+    table->rebuild(keep);
+    table->setMaxEntries(view.matrix.numNonzeros());
+
+    const RowEnumeration found = enumerateRowSolutions(view, deadline, table.get());
     stats_.enumeration_rows += found.rows_enumerated;
+    stats_.enumeration_cliques += found.cliques_found;
     if (found.infeasible) {
         infeasible_ = true;
         return 0;
@@ -4949,7 +4975,110 @@ Index Presolver::enumerationPass(LpProblem& lp, const std::vector<bool>& col_rem
             ++stats_.enumeration_fixings;
         }
     }
+
+    // HiGHS's applyConflictGraphSubstitutions, after the bounds. A
+    // substitution has no source row for the proof log to derive it from,
+    // so with the log on none is made; skipping one only forgoes it.
+    if (work_->proof != nullptr) {
+        return changes;
+    }
+    auto isFreeBinary = [&](Index j) {
+        return !col_removed[j] && lp.col_type[j] != VarType::Continuous && lp.col_lower[j] == 0.0 &&
+               lp.col_upper[j] == 1.0;
+    };
+    for (const RowEnumeration::Substitution& sub : found.substitutions) {
+        if (!isFreeBinary(sub.substcol) || !isFreeBinary(sub.replace) ||
+            sub.substcol == sub.replace || isSosMember(sub.substcol)) {
+            continue;
+        }
+        if (substituteBinaryColumn(lp, sub.substcol, sub.replace, sub.complement, col_removed,
+                                   row_removed, row_active_nnz, col_active_nnz, next_dirty_rows,
+                                   next_dirty_cols)) {
+            ++stats_.enumeration_substitutions;
+            ++stats_.vars_removed;
+            ++changes;
+        }
+    }
     return changes;
+}
+
+bool Presolver::substituteBinaryColumn(LpProblem& lp, Index s, Index r, bool complement,
+                                       std::vector<bool>& col_removed,
+                                       const std::vector<bool>& row_removed,
+                                       std::vector<Index>& row_active_nnz,
+                                       std::vector<Index>& col_active_nnz,
+                                       std::vector<uint8_t>& next_dirty_rows,
+                                       std::vector<uint8_t>& next_dirty_cols) {
+    // x_s = offset + scale x_r: row i's a_s x_s becomes a_s scale x_r with
+    // a_s offset moved to its sides. Both are exact for scale +-1 and offset
+    // 0 or 1; only the merged coefficient a_r + a_s scale rounds.
+    const Real scale = complement ? -1.0 : 1.0;
+    const Real offset = complement ? 1.0 : 0.0;
+    struct RowUpdate {
+        Index row = -1;
+        Real a_s = 0.0;
+        Real shift = 0.0;
+        Real new_r = 0.0;
+        bool insert = false;  // x_r is not yet an entry of the row
+        bool erase = false;   // x_r cancels out of the row exactly
+        bool write = true;    // false: x_s's entry is an explicit zero, x_r absent
+    };
+    std::vector<RowUpdate> updates;
+    for (const auto [row, a_s] : work_->col(s)) {
+        if (row_removed[row]) {
+            continue;
+        }
+        const bool has_r = work_->contains(row, r);
+        const Real a_r = has_r ? work_->coeff(row, r) : 0.0;
+        const Real new_r = a_r + a_s * scale;
+        // A sum that nearly cancels leaves a coefficient made of rounding,
+        // as the doubleton substitution refuses one (#343).
+        if (new_r != 0.0 && std::abs(new_r) <= 10.0 * kTol) {
+            return false;
+        }
+        updates.push_back({row, a_s, a_s * offset, new_r, !has_r && new_r != 0.0,
+                           has_r && a_r != 0.0 && new_r == 0.0, has_r || a_s != 0.0});
+    }
+
+    lp.obj_offset += lp.obj[s] * offset;
+    lp.obj[r] = substitutedCost(lp.obj[r], lp.obj[s], -scale, 1.0);
+    lp.obj[s] = 0.0;
+    next_dirty_cols[r] = 1;
+
+    constexpr Real kEps = std::numeric_limits<Real>::epsilon();
+    for (const RowUpdate& update : updates) {
+        if (update.shift != 0.0) {
+            shiftRowSides(lp, update.row, update.shift);
+        }
+        // The merged coefficient's own rounding, times |x_r| <= 1, as the
+        // doubleton substitution charges its folds.
+        if (options_.enable_aggregator) {
+            row_coef_rounding_[update.row] +=
+                kEps * (std::abs(update.a_s) + std::abs(update.new_r));
+        }
+        // This fold keeps no per-entry errors (#729).
+        row_coef_rel_[update.row] = std::numeric_limits<Real>::infinity();
+        if (update.erase) {
+            if (work_->erase(update.row, r)) {
+                --row_active_nnz[update.row];
+                --col_active_nnz[r];
+            }
+        } else if (update.write) {
+            work_->set(update.row, r, update.new_r);
+            if (update.insert) {
+                ++row_active_nnz[update.row];
+                ++col_active_nnz[r];
+            }
+        }
+        next_dirty_rows[update.row] = 1;
+        markColsInRow(*work_, update.row, col_removed, next_dirty_cols);
+    }
+
+    removeActiveColumn(*work_, s, col_removed, row_removed, row_active_nnz, col_active_nnz,
+                       next_dirty_rows, next_dirty_cols);
+    postsolve_stack_.push(
+        PostsolveDoubletonEquality{s, r, 1.0, -scale, offset, lp.col_lower[s], lp.col_upper[s]});
+    return true;
 }
 
 Index Presolver::probingPass(LpProblem& lp, const std::vector<bool>& col_removed,
@@ -5622,13 +5751,15 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
         // re-trigger the loop.
         if (options_.enable_enumeration && !lp_only && enumeration_productive_ &&
             total_changes == 0 && !infeasible_) {
+            const Index substitutions_before = stats_.enumeration_substitutions;
             ch = timed(stats_.enumeration_seconds, [&] {
-                return enumerationPass(lp, col_removed, row_removed, next_dirty_rows,
-                                       next_dirty_cols);
+                return enumerationPass(lp, col_removed, row_removed, row_active_nnz, col_active_nnz,
+                                       next_dirty_rows, next_dirty_cols);
             });
             enumeration_productive_ = ch > 0;
             stats_.enumeration_changes += ch;
-            stats_.bounds_tightened += ch;
+            stats_.bounds_tightened +=
+                ch - (stats_.enumeration_substitutions - substitutions_before);
             total_changes += ch;
             if (infeasible_) {
                 ++stats_.rounds;

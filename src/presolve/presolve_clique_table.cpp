@@ -27,6 +27,32 @@ void PresolveCliqueTable::resize(Index ncols) {
     col_deleted_.resize(n, 0);
 }
 
+// HiGHS's rebuild, without its column renumbering: mipx's presolve keeps
+// column indices, so `keep` names the columns that stay (HiGHS's
+// orig2reducedcol != -1, isBinary and isColLinearlyTransformable).
+void PresolveCliqueTable::rebuild(const std::vector<std::uint8_t>& keep) {
+    PresolveCliqueTable fresh(static_cast<Index>(col_deleted_.size()));
+    fresh.setinPresolveProbingFlag(in_presolve_probing_);
+    for (Clique& c : cliques_) {
+        if (c.start == -1) {
+            continue;
+        }
+        const Index num_active = c.numActive();
+        const auto first = cliqueentries_.begin() + c.start;
+        const auto newend = std::remove_if(first, cliqueentries_.begin() + c.end, [&](CliqueVar v) {
+            return col_deleted_[at(v.col)] != 0 || keep[at(v.col)] == 0;
+        });
+        const auto numvars = static_cast<Index>(newend - first);
+        // Preserve equality if all active entries survive, else relax to <=.
+        if (numvars <= 1) {
+            continue;
+        }
+        const Index origin = c.origin != kNoOrigin ? -1 : kNoOrigin;
+        fresh.doAddClique(&*first, numvars, numvars == num_active && c.equality, origin);
+    }
+    *this = std::move(fresh);
+}
+
 std::uint64_t PresolveCliqueTable::edgeKey(CliqueVar v1, CliqueVar v2) {
     // HiGHS's sortedEdge: the literal of the lower column first.
     if (v1.col > v2.col) {

@@ -32,6 +32,7 @@
 namespace mipx {
 
 class Deadline;
+class PresolveCliqueTable;
 struct LpProblem;
 
 /// What enumerateRowSolutions found.
@@ -52,6 +53,17 @@ struct RowEnumeration {
     Index rows_enumerated = 0;
     /// Assignments propagated, feasible or not.
     Index assignments = 0;
+    /// Cliques handed to the clique table (HiGHS's numCliquesFound).
+    Index cliques_found = 0;
+    /// x_substcol = x_replace (or 1 - x_replace when complement): the clique
+    /// table's substitutions whose columns the bounds leave unfixed, in the
+    /// order to apply them. Empty without a table.
+    struct Substitution {
+        Index substcol = -1;
+        Index replace = -1;
+        bool complement = false;
+    };
+    std::vector<Substitution> substitutions;
 };
 
 /// HiGHS's enumeration presolve (#715). Candidate rows have only binary
@@ -76,13 +88,21 @@ struct RowEnumeration {
 ///   those that probing found; HiGHS divides the score by one more than the
 ///   column's probes so far, mipx has none to count;
 /// - the tie-break is a hash of the row index, not HiGHS's random stream;
-/// - HiGHS also adds a clique when no feasible assignment has two columns
-///   at 1 (or two at 0), and substitutes a column out when two columns take
-///   equal or complementary values in every feasible assignment; mipx's
-///   presolve has no clique table and no such substitution, so neither is
-///   done, and a row counts as productive only if it tightens a bound;
 /// - each tightening is propagated through the problem at once, where
 ///   HiGHS's next row propagates it under each of its assignments.
-RowEnumeration enumerateRowSolutions(const LpProblem& problem, const Deadline& deadline);
+///
+/// With a clique table (#733), as HiGHS: each assignment propagates through
+/// the rows and the table's implications; a row whose feasible assignments
+/// have at most one column at 1 (or at 0) adds the clique of all its
+/// columns (an equation when the count never varies), and two columns equal
+/// or complementary in every feasible assignment add a size-two equation
+/// clique, which records a substitution once its complement is in the table
+/// too; a row is productive when it changes a bound, the number of cliques
+/// or the number of substitutions (HiGHS's numFails test). The call ends with
+/// HiGHS's cleanupFixed and fixSubstitutedCols, returns the substitutions of
+/// unfixed columns and clears them from the table. The table's columns must
+/// be those of `problem`. Without a table the pass is the bound part alone.
+RowEnumeration enumerateRowSolutions(const LpProblem& problem, const Deadline& deadline,
+                                     PresolveCliqueTable* table = nullptr);
 
 }  // namespace mipx

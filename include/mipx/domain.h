@@ -160,6 +160,10 @@ public:
     [[nodiscard]] Int numTightened() const;
     /// Collect distinct columns tightened since the last checkpoint, in column order.
     void collectTightenedColumns(std::vector<Index>& columns) const;
+    /// The bound-change trail: its length and the column of its i-th entry
+    /// (popCheckpoint truncates it), for a caller that reacts to each change.
+    [[nodiscard]] std::size_t numChanges() const { return changes_.size(); }
+    [[nodiscard]] Index changedColumn(std::size_t i) const { return changes_[i].col; }
 
 private:
     void setBound(Index col, Real lower, Real upper, std::span<const BranchDecision> path,

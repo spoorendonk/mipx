@@ -6,6 +6,7 @@
 #include "presolve/compensated_sum.h"
 #include "presolve/dependent_equations.h"
 #include "presolve/enumeration.h"
+#include "presolve/presolve_clique_table.h"
 #include "presolve/presolve_matrix.h"
 #include "presolve/presolve_proof.h"
 #include "presolve/proof_interval.h"
@@ -4814,7 +4815,142 @@ LpProblem buildEnumerationBoundMip() {
     return lp;
 }
 
+/// x - y = 0 (or x + y = 1 with `complement`), y + z <= 1; x, y, z binary,
+/// min -2x + y - z; then buildEnumerationBoundMip's model on columns 3..5,
+/// whose bound keeps the enumeration productive for a second call.
+/// Enumerating the first row finds x = y (x = 1 - y), which no other
+/// reduction removes: the columns are binary, and each has a lock against
+/// its cost. x + y = 1 is also the row's clique, so the table records
+/// x = 1 - y at once; x = y needs the equation clique of an earlier call
+/// (HiGHS's addClique records a substitution only when the complemented
+/// clique is in the table already).
+LpProblem buildEnumerationSubstitutionMip(bool complement) {
+    LpProblem lp;
+    lp.name = complement ? "enumeration_complement" : "enumeration_identical";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = 6;
+    lp.obj = {-2.0, 1.0, -1.0, 1.0, 1.0, -1.0};
+    lp.col_lower = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    lp.col_upper = {1.0, 1.0, 1.0, 1.0, 1.0, 10.0};
+    lp.col_type = {VarType::Binary, VarType::Binary, VarType::Binary,
+                   VarType::Binary, VarType::Binary, VarType::Integer};
+    lp.num_rows = 4;
+    lp.row_lower = {complement ? 1.0 : 0.0, -kInf, -kInf, -kInf};
+    lp.row_upper = {complement ? 1.0 : 0.0, 1.0, 1.0, 3.0};
+    std::vector<Triplet> trips = {
+        {0, 0, 1.0},  {0, 1, complement ? 1.0 : -1.0},
+        {1, 1, 1.0},  {1, 2, 1.0},
+        {2, 3, 1.0},  {2, 4, 1.0},
+        {3, 5, 1.0},  {3, 3, -2.0},
+        {3, 4, -2.0},
+    };
+    lp.matrix = SparseMatrix(4, 6, std::move(trips));
+    return lp;
+}
+
+/// Binaries a, b, c, d, e (0..4), continuous y in [0, 2] (5) and t in
+/// [0, 1] (6):
+///   P: a + 1.5b + 2c <= 2.5   L1: a + b - y <= 1   L2: a + b + y <= 2
+///   Q: a + d + e >= 1         N1: d - t <= 0       N2: d + t <= 1
+///                             N3: e - t <= 0       N4: e + t <= 1
+/// L1 and L2 forbid a = b = 1, and N1 to N4 forbid d = 1 and e = 1, but
+/// propagating one column's fixing through them changes nothing. P and Q
+/// are the only candidate rows. Enumerating P finds the clique a + b + c
+/// <= 1; enumerating Q then fixes a = 1, and only the clique fixes b = 0.
+/// P ranks first: its clique read off the row, {b, c}, gives it a second
+/// score, and Q has none. Enumerated after a = 1, P would fix b itself.
+LpProblem buildEnumerationCliqueFixingMip() {
+    LpProblem lp;
+    lp.name = "enumeration_clique_fixing";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = 7;
+    lp.obj = {1.0, -1.0, -1.0, 1.0, 1.0, 0.0, 0.0};
+    lp.col_lower.assign(7, 0.0);
+    lp.col_upper = {1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 1.0};
+    lp.col_type.assign(7, VarType::Binary);
+    lp.col_type[5] = VarType::Continuous;
+    lp.col_type[6] = VarType::Continuous;
+    lp.num_rows = 8;
+    lp.row_lower = {-kInf, -kInf, -kInf, 1.0, -kInf, -kInf, -kInf, -kInf};
+    lp.row_upper = {2.5, 1.0, 2.0, kInf, 0.0, 1.0, 0.0, 1.0};
+    std::vector<Triplet> trips = {
+        {0, 0, 1.0}, {0, 1, 1.5},  {0, 2, 2.0},   // P
+        {1, 0, 1.0}, {1, 1, 1.0},  {1, 5, -1.0},  // L1
+        {2, 0, 1.0}, {2, 1, 1.0},  {2, 5, 1.0},   // L2
+        {3, 0, 1.0}, {3, 3, 1.0},  {3, 4, 1.0},   // Q
+        {4, 3, 1.0}, {4, 6, -1.0},                // N1
+        {5, 3, 1.0}, {5, 6, 1.0},                 // N2
+        {6, 4, 1.0}, {6, 6, -1.0},                // N3
+        {7, 4, 1.0}, {7, 6, 1.0},                 // N4
+    };
+    lp.matrix = SparseMatrix(8, 7, std::move(trips));
+    return lp;
+}
+
 }  // namespace
+
+TEST_CASE("Enumeration: a found clique fixes a column the rows leave free", "[presolve]") {
+    const LpProblem lp = buildEnumerationCliqueFixingMip();
+
+    const RowEnumeration rows_only = enumerateRowSolutions(lp, Deadline{});
+    REQUIRE_FALSE(rows_only.infeasible);
+    CHECK(rows_only.lower[0] == 1.0);
+    CHECK(rows_only.upper[1] == 1.0);
+
+    PresolveCliqueTable table(lp.num_cols);
+    const RowEnumeration found = enumerateRowSolutions(lp, Deadline{}, &table);
+    REQUIRE_FALSE(found.infeasible);
+    CHECK(found.cliques_found >= 1);
+    CHECK(found.lower[0] == 1.0);
+    CHECK(found.upper[1] == 0.0);
+    CHECK(found.upper[2] == 0.0);
+}
+
+TEST_CASE("Enumeration: a table records equal and complementary columns", "[presolve]") {
+    for (const bool complement : {false, true}) {
+        INFO("complement " << complement);
+        const LpProblem lp = buildEnumerationSubstitutionMip(complement);
+        PresolveCliqueTable table(lp.num_cols);
+        RowEnumeration found = enumerateRowSolutions(lp, Deadline{}, &table);
+        REQUIRE_FALSE(found.infeasible);
+        CHECK(found.cliques_found >= 1);
+        if (!complement) {
+            // The first call leaves the equation clique (1 - x) + y = 1 in
+            // the table; the second finds it again, complemented.
+            CHECK(found.substitutions.empty());
+            found = enumerateRowSolutions(lp, Deadline{}, &table);
+            REQUIRE_FALSE(found.infeasible);
+        }
+        REQUIRE(found.substitutions.size() == 1);
+        const auto& sub = found.substitutions.front();
+        CHECK(((sub.substcol == 0 && sub.replace == 1) || (sub.substcol == 1 && sub.replace == 0)));
+        CHECK(sub.complement == complement);
+        // Without a table the pass is the bound part alone.
+        CHECK(enumerateRowSolutions(lp, Deadline{}).substitutions.empty());
+    }
+}
+
+TEST_CASE("Presolve: enumeration substitutes equal and complementary binaries", "[presolve]") {
+    for (const bool complement : {false, true}) {
+        INFO("complement " << complement);
+        const LpProblem lp = buildEnumerationSubstitutionMip(complement);
+
+        Presolver baseline;
+        baseline.presolve(lp);
+        REQUIRE_FALSE(baseline.isInfeasible());
+        CHECK(columnKept(baseline.colMapping(), 0));
+        CHECK(columnKept(baseline.colMapping(), 1));
+
+        Presolver presolver;
+        presolver.setOptions(enumerationOptions());
+        presolver.presolve(lp);
+        REQUIRE_FALSE(presolver.isInfeasible());
+        CHECK(presolver.stats().enumeration_substitutions == 1);
+        CHECK(presolver.stats().enumeration_cliques >= 1);
+        CHECK_FALSE(
+            (columnKept(presolver.colMapping(), 0) && columnKept(presolver.colMapping(), 1)));
+    }
+}
 
 TEST_CASE("Enumeration: bounds hold over every feasible row assignment", "[presolve]") {
     const LpProblem lp = buildEnumerationBoundMip();
@@ -4875,7 +5011,10 @@ TEST_CASE("Presolve: enumeration reports infeasibility", "[presolve]") {
 }
 
 TEST_CASE("Presolve: enumeration's reductions survive postsolve", "[presolve]") {
-    for (const LpProblem& lp : {buildProbingFixingMip(), buildEnumerationBoundMip()}) {
+    for (const LpProblem& lp :
+         {buildProbingFixingMip(), buildEnumerationBoundMip(),
+          buildEnumerationSubstitutionMip(false), buildEnumerationSubstitutionMip(true),
+          buildEnumerationCliqueFixingMip()}) {
         INFO(lp.name);
         MipSolver direct_solver;
         direct_solver.setVerbose(false);

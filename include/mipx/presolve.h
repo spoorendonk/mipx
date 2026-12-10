@@ -233,6 +233,10 @@ struct PresolveStats {
     Index enumeration_fixings = 0;
     /// Rows whose assignments it enumerated in full, over its calls.
     Index enumeration_rows = 0;
+    /// Cliques it handed to its clique table, and the binary columns it
+    /// substituted out as equal or complementary to another (#733).
+    Index enumeration_cliques = 0;
+    Index enumeration_substitutions = 0;
     Index probing_changes = 0;
     Index probing_fixings = 0;
     Index probing_coeff_strengthenings = 0;
@@ -681,11 +685,24 @@ private:
                       std::vector<uint8_t>& next_dirty_cols);
     // Enumeration presolve (enable_enumeration): tightens the integer
     // columns' bounds to those every feasible assignment of a short binary
-    // row implies. Returns the bounds tightened.
-    Index enumerationPass(LpProblem& lp, const std::vector<bool>& col_removed,
-                          const std::vector<bool>& row_removed,
-                          std::vector<uint8_t>& next_dirty_rows,
+    // row implies, and substitutes out the binary columns its clique table
+    // finds equal or complementary to another (#733). Returns the bounds
+    // tightened plus the columns substituted.
+    Index enumerationPass(LpProblem& lp, std::vector<bool>& col_removed,
+                          const std::vector<bool>& row_removed, std::vector<Index>& row_active_nnz,
+                          std::vector<Index>& col_active_nnz, std::vector<uint8_t>& next_dirty_rows,
                           std::vector<uint8_t>& next_dirty_cols);
+    // x_s = offset + scale x_r for binary columns s and r (scale 1, offset 0
+    // or scale -1, offset 1), from the enumeration's clique table: moves
+    // x_s's entries and cost onto x_r and removes x_s. Returns false, and
+    // changes nothing, when a merged coefficient would come out tiny.
+    bool substituteBinaryColumn(LpProblem& lp, Index s, Index r, bool complement,
+                                std::vector<bool>& col_removed,
+                                const std::vector<bool>& row_removed,
+                                std::vector<Index>& row_active_nnz,
+                                std::vector<Index>& col_active_nnz,
+                                std::vector<uint8_t>& next_dirty_rows,
+                                std::vector<uint8_t>& next_dirty_cols);
     // The current reduced problem in `lp`'s indexing, for probing and
     // enumeration: removed rows vacuous, removed columns at [0, 0] and out
     // of the matrix, the working coefficients in it, a zero objective.

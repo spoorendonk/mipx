@@ -141,6 +141,14 @@ public:
 
     void resize(Index ncols);
 
+    /// HiGHS's rebuild: a fresh table holding each clique's literals whose
+    /// column is kept (keep[col] != 0, one entry per column) and not deleted;
+    /// cliques left with fewer than two are dropped, an equation that lost an
+    /// active literal becomes an inequality, and a row origin becomes -1
+    /// (HiGHS's: from a row, which is no longer tracked). Substitutions are
+    /// not carried over.
+    void rebuild(const std::vector<std::uint8_t>& keep);
+
     void setinPresolveProbingFlag(bool in_presolve_probing) {
         in_presolve_probing_ = in_presolve_probing;
     }
