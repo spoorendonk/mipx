@@ -827,18 +827,39 @@ TEST_CASE("MipSolver: LP with no integers", "[mip]") {
     CHECK(result.nodes == 0);
 }
 
-// #737: the root presolve starts from the MIP defaults, which a caller's
-// options replace on a MIP and on an LP alike.
-TEST_CASE("MipSolver: root presolve options default to the MIP's", "[mip]") {
-    MipSolver solver;
-    CHECK(solver.getRootPresolveOptions() == PresolveOptions::mip());
-    solver.load(buildSimpleMip());
-    CHECK(solver.getRootPresolveOptions() == PresolveOptions::mip());
-    PresolveOptions options = solver.getRootPresolveOptions();
-    options.enable_coefficient_tightening = !options.enable_coefficient_tightening;
-    solver.setRootPresolveOptions(options);
-    CHECK(solver.getRootPresolveOptions() == options);
-    CHECK_FALSE(solver.getRootPresolveOptions() == PresolveOptions::mip());
+// #737: the root presolve of a MIP starts from PresolveOptions::mip() and
+// that of a plain LP from PresolveOptions' defaults; options a caller sets
+// are used as given on either. The getter returns the ones the solve uses.
+TEST_CASE("MipSolver: root presolve options default by problem type", "[mip]") {
+    auto lp = buildSimpleMip();
+    lp.col_type = {VarType::Continuous, VarType::Continuous};
+    const auto flipped = [](PresolveOptions options) {
+        options.enable_coefficient_tightening = !options.enable_coefficient_tightening;
+        return options;
+    };
+
+    MipSolver mip_solver;
+    CHECK(mip_solver.getRootPresolveOptions() == PresolveOptions::mip());
+    mip_solver.load(buildSimpleMip());
+    CHECK(mip_solver.getRootPresolveOptions() == PresolveOptions::mip());
+    // Get, change one rule, set: the MIP defaults stay.
+    mip_solver.setRootPresolveOptions(flipped(mip_solver.getRootPresolveOptions()));
+    CHECK(mip_solver.getRootPresolveOptions() == flipped(PresolveOptions::mip()));
+
+    MipSolver lp_solver;
+    lp_solver.load(lp);
+    CHECK(lp_solver.getRootPresolveOptions() == PresolveOptions{});
+    // Get, change one rule, set, on an LP: the LP defaults stay.
+    lp_solver.setRootPresolveOptions(flipped(lp_solver.getRootPresolveOptions()));
+    CHECK(lp_solver.getRootPresolveOptions() == flipped(PresolveOptions{}));
+
+    // Options set before load() are used as given on an LP too.
+    MipSolver set_first;
+    set_first.setRootPresolveOptions(flipped(PresolveOptions::mip()));
+    set_first.load(lp);
+    CHECK(set_first.getRootPresolveOptions() == flipped(PresolveOptions::mip()));
+    set_first.setVerbose(false);
+    CHECK(set_first.solve().status == Status::Optimal);
 }
 
 TEST_CASE("MipSolver: integral LP relaxation", "[mip]") {

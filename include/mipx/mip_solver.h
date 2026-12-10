@@ -490,16 +490,16 @@ public:
     }
     void setPresolve(bool p) { presolve_ = p; }
     /// The root presolve's options. Unset, a MIP takes PresolveOptions::mip()
-    /// and a plain LP PresolveOptions' defaults (#737); the getter returns
-    /// the MIP's. To change one rule, get these, change it and set them, so
-    /// the MIP defaults stay. Once set, they are used on an LP too.
+    /// and a plain LP PresolveOptions' defaults (#737); set, they are used as
+    /// given on either. The getter returns the ones a solve of the loaded
+    /// model would use (a MIP's before load()). To change one rule, load the
+    /// model, then get these, change it and set them, so the loaded model's
+    /// defaults stay.
     void setRootPresolveOptions(const PresolveOptions& options) {
         presolve_options_ = options;
         presolve_options_set_ = true;
     }
-    [[nodiscard]] const PresolveOptions& getRootPresolveOptions() const {
-        return presolve_options_;
-    }
+    [[nodiscard]] PresolveOptions getRootPresolveOptions() const { return presolveOptions(); }
     void setMaxCutRounds(Int r) { max_cut_rounds_ = r; }
     void setMaxCutsPerRound(Int c) { max_cuts_per_round_ = c; }
     void setCutsEnabled(bool e) { cuts_enabled_ = e; }
