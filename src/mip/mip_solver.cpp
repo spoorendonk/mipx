@@ -22,6 +22,7 @@
 #endif
 
 #include "../heuristics/common.h"
+#include "../heuristics/pre_root_feasibility_jump.h"
 #include "../lp/lp_crossover.h"
 #include "conflict_ray.h"
 #include "conflict_watches.h"
@@ -990,6 +991,7 @@ std::optional<HeuristicSolution> runLpLightFpr(
         sub_solver.setNumThreads(1);
         sub_solver.setHeuristicMode(HeuristicRuntimeMode::Deterministic);
         sub_solver.setHeuristicSeed(static_cast<uint64_t>(rng() ^ 0x9e3779b97f4a7c15ULL));
+        sub_solver.setPreRootFeasibilityJumpEnabled(false);
         sub_solver.setPreRootLpFreeEnabled(false);
         sub_solver.setPreRootLpLightEnabled(false);
         sub_solver.setPreRootPortfolioEnabled(false);
@@ -6433,6 +6435,46 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
 
     const bool pre_root_stage_enabled =
         (pre_root_lp_free_enabled_ || pre_root_lp_light_enabled_) && !discrete_vars.empty();
+    if (pre_root_feasibility_jump_enabled_ && !pre_root_stage_enabled && best_solution.empty() &&
+        !discrete_vars.empty() && !problem_.hasNativeSos()) {
+        const auto now = Deadline::Clock::now();
+        const auto deadline = Deadline::after(std::min(3.0, 0.25 * timeLeft(now)), now);
+        auto jump =
+            heuristic_detail::runPreRootFeasibilityJump(problem_, heuristic_seed_, deadline);
+        auto validationWork = [](const LpProblem& model) {
+            return static_cast<std::uint64_t>(model.matrix.numNonzeros()) + model.num_rows +
+                   model.num_cols;
+        };
+        bool accepted = false;
+        if (jump.solution) {
+            auto& candidate = *jump.solution;
+            jump.work += validationWork(problem_);
+            bool valid = isAcceptableIncumbent(candidate.values);
+            if (valid && using_transformed_problem) {
+                const auto checkLoaded = [&](std::span<const Real> point) {
+                    jump.work += validationWork(original_problem);
+                    return pointHoldsModel(original_problem, point);
+                };
+                valid = did_presolve ? checkLoaded(presolver.postsolve(candidate.values))
+                                     : checkLoaded(candidate.values);
+            }
+            if (valid) {
+                incumbent = candidate.objective;
+                best_solution = candidate.values;
+                solution_pool.submit(std::move(candidate), "pre_root_feasibility_jump", 0);
+                accepted = true;
+            }
+        }
+        total_work += static_cast<double>(jump.work) * 1e-6;
+        if (verbose_) {
+            log_.log("Pre-root feasibility jump: work=%llu stop=%s objective=%.10e\n",
+                     static_cast<unsigned long long>(jump.work),
+                     accepted
+                         ? "feasible"
+                         : (jump.solution ? "rejected" : (deadline.passed() ? "guard" : "search")),
+                     log_obj_sign_ * incumbent);
+        }
+    }
     if (pre_root_stage_enabled) {
         pre_root_stats_.enabled = true;
         pre_root_stats_.lp_light_enabled = pre_root_lp_light_enabled_;

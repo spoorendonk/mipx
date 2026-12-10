@@ -1,0 +1,457 @@
+#include "pre_root_feasibility_jump.h"
+
+#include "common.h"
+
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <limits>
+#include <random>
+#include <utility>
+#include <vector>
+
+namespace mipx::heuristic_detail {
+namespace {
+
+constexpr std::uint64_t kWorkPerNonzero = 256;
+constexpr Real kScoreTol = 1e-10;
+
+class DenseSet {
+public:
+    explicit DenseSet(Index size) : positions_(size, -1) {}
+
+    void set(Index index, bool present) {
+        const Index position = positions_[index];
+        if (present && position < 0) {
+            positions_[index] = size();
+            members_.push_back(index);
+        } else if (!present && position >= 0) {
+            swapPositions(position, size() - 1);
+            members_.pop_back();
+            positions_[index] = -1;
+        }
+    }
+
+    void swapPositions(Index left, Index right) {
+        std::swap(members_[left], members_[right]);
+        positions_[members_[left]] = left;
+        positions_[members_[right]] = right;
+    }
+
+    [[nodiscard]] Index operator[](Index position) const { return members_[position]; }
+    [[nodiscard]] Index size() const { return static_cast<Index>(members_.size()); }
+    [[nodiscard]] auto begin() const { return members_.begin(); }
+    [[nodiscard]] auto end() const { return members_.end(); }
+
+private:
+    std::vector<Index> positions_;
+    std::vector<Index> members_;
+};
+
+struct RowPenalty {
+    Real activity = 0.0;
+    Real lower_weight = 1.0;
+    Real upper_weight = 1.0;
+
+    [[nodiscard]] Real cost(Real at, Real lower, Real upper) const {
+        return lower_weight * std::max(0.0, lower - at) + upper_weight * std::max(0.0, at - upper);
+    }
+};
+
+struct Jump {
+    Real lower = 0.0;
+    Real upper = 0.0;
+    Real target = 0.0;
+    Real score = 0.0;
+    bool integral = false;
+};
+
+struct Breakpoint {
+    Real value;
+    Real slope_increase;
+};
+
+// Luteberget and Sartor, Feasibility Jump, sections 2.2–2.5.
+// The target is refreshed only for the variable that moves. Scores for
+// its neighbors stay current via the change in each shared row's contribution.
+class JumpSearch {
+public:
+    JumpSearch(const LpProblem& problem, std::uint64_t seed, Deadline deadline)
+        : problem_(problem),
+          deadline_(deadline),
+          limit_(kWorkPerNonzero * std::max(1, problem.matrix.numNonzeros()) +
+                 4ULL * (static_cast<std::uint64_t>(problem.num_rows) + problem.num_cols)),
+          rng_(seed),
+          values_(problem.num_cols),
+          jumps_(problem.num_cols),
+          rows_(problem.num_rows),
+          violated_(problem.num_rows),
+          improving_(problem.num_cols) {}
+
+    PreRootJumpResult run() {
+        if (!initialize()) {
+            return {std::nullopt, work_};
+        }
+        while (true) {
+            if (violated_.size() == 0) {
+                // A fresh CSR dot product can expose drift in the running sums.
+                // Rebuild scores only if that check finds violations to repair.
+                if (!recomputeActivities()) {
+                    break;
+                }
+                if (violated_.size() == 0) {
+                    if (!spend(values_.size())) {
+                        break;
+                    }
+                    const Real objective = computeObjective(problem_, values_);
+                    if (std::isfinite(objective)) {
+                        return {HeuristicSolution{std::move(values_), objective}, work_};
+                    }
+                    break;
+                }
+                if (!refreshAllJumps()) {
+                    break;
+                }
+            }
+            const Index next = improving_.size() == 0 ? escapeLocalMinimum() : sampleImproving();
+            if (next < 0 || !move(next)) {
+                break;
+            }
+        }
+        return {std::nullopt, work_};
+    }
+
+private:
+    bool spend(std::uint64_t visits) {
+        if (visits > limit_ - work_) {
+            return false;
+        }
+        work_ += visits;
+        if (work_ >= next_clock_check_) {
+            next_clock_check_ = work_ + 1024;
+            return !deadline_.passed();
+        }
+        return true;
+    }
+
+    bool initialize() {
+        for (Index j = 0; j < problem_.num_cols; ++j) {
+            if (!spend(1)) {
+                return false;
+            }
+            auto& jump = jumps_[j];
+            const VarType type = problem_.col_type[j];
+            if (type == VarType::SemiContinuous || type == VarType::SemiInteger) {
+                return false;  // A semicontinuous domain must be linearized first.
+            }
+            jump.integral = type != VarType::Continuous;
+            jump.lower = problem_.col_lower[j];
+            jump.upper = problem_.col_upper[j];
+            if (jump.integral) {
+                jump.lower = std::ceil(jump.lower);
+                jump.upper = std::floor(jump.upper);
+            }
+            if (!(jump.lower <= jump.upper)) {
+                return false;
+            }
+            values_[j] = std::clamp(0.0, jump.lower, jump.upper);
+            if (!std::isfinite(values_[j])) {
+                return false;
+            }
+        }
+        if (!recomputeActivities()) {
+            return false;
+        }
+        // The first column read may build CSC. Charge its passes even when
+        // another root phase has already built it, so the cap stays reproducible.
+        return violated_.size() == 0 ||
+               (spend(2ULL * problem_.matrix.numNonzeros() + problem_.num_cols) &&
+                refreshAllJumps());
+    }
+
+    bool recomputeActivities() {
+        for (Index i = 0; i < problem_.num_rows; ++i) {
+            const auto row = problem_.matrix.row(i);
+            if (!spend(1ULL + row.size())) {
+                return false;
+            }
+            Real activity = 0.0;
+            for (Index k = 0; k < row.size(); ++k) {
+                activity += row.values[k] * values_[row.indices[k]];
+            }
+            if (!std::isfinite(activity)) {
+                return false;
+            }
+            setActivity(i, activity);
+        }
+        return true;
+    }
+
+    void setActivity(Index i, Real activity) {
+        rows_[i].activity = activity;
+        violated_.set(i, activity < problem_.row_lower[i] - kFeasTol ||
+                             activity > problem_.row_upper[i] + kFeasTol);
+    }
+
+    bool refreshAllJumps() {
+        for (Index j = 0; j < problem_.num_cols; ++j) {
+            if (!refreshJump(j)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    bool refreshJump(Index j) {
+        const auto col = problem_.matrix.col(j);
+        if (!spend(1ULL + col.size())) {
+            return false;
+        }
+        auto& jump = jumps_[j];
+        const Real current = values_[j];
+        Real target = current;
+        if (col.size() > 0 && jump.lower < jump.upper) {
+            if (jump.integral && jump.upper - jump.lower == 1.0) {
+                target = current == jump.lower ? jump.upper : jump.lower;
+            } else if (!minimizeColumn(j, col, target)) {
+                return false;
+            }
+        }
+        jump.target = target;
+        jump.score = 0.0;
+        if (target != current) {
+            if (!spend(col.size())) {
+                return false;
+            }
+            for (Index k = 0; k < col.size(); ++k) {
+                const Index i = col.indices[k];
+                const auto& row = rows_[i];
+                const Real next = row.activity + col.values[k] * (target - current);
+                jump.score += row.cost(row.activity, problem_.row_lower[i], problem_.row_upper[i]) -
+                              row.cost(next, problem_.row_lower[i], problem_.row_upper[i]);
+            }
+        }
+        improving_.set(j, jump.score > kScoreTol);
+        return true;
+    }
+
+    bool minimizeColumn(Index j, SparseVectorView col, Real& target) {
+        const auto& jump = jumps_[j];
+        const Real current = values_[j];
+        points_.clear();
+        auto add = [&](Real value, Real increase) {
+            if (std::isfinite(value)) {
+                points_.push_back({value, increase});
+            }
+        };
+        Real slope = 0.0;
+        auto hinge = [&](Real bound, Real weight, Real rhs, Real coeff, bool on_left) {
+            if (!std::isfinite(bound) || coeff == 0.0) {
+                return;
+            }
+            const Real rise = weight * std::abs(coeff);
+            if (on_left) {
+                slope -= rise;
+            }
+            const Real point = current + (bound - rhs) / coeff;
+            if (jump.integral) {
+                // Interpolate the penalty across adjacent integers. Splitting
+                // the slope increase this way preserves the cost on the lattice.
+                const Real left = std::floor(point);
+                const Real fraction = point - left;
+                add(left, (1.0 - fraction) * rise);
+                if (fraction > 0.0) {
+                    add(left + 1.0, fraction * rise);
+                }
+            } else {
+                add(point, rise);
+            }
+        };
+        for (Index k = 0; k < col.size(); ++k) {
+            const Index i = col.indices[k];
+            const auto& row = rows_[i];
+            const Real coeff = col.values[k];
+            hinge(problem_.row_lower[i], row.lower_weight, row.activity, coeff, coeff > 0.0);
+            hinge(problem_.row_upper[i], row.upper_weight, row.activity, coeff, coeff < 0.0);
+        }
+        add(jump.lower, 0.0);
+        add(jump.upper, 0.0);
+        if (jump.integral) {
+            add(current - 1.0, 0.0);
+            add(current + 1.0, 0.0);
+        }
+        // An unbounded side has no endpoint. When there is also no distinct
+        // feasible breakpoint, give the column a finite alternative there.
+        if (!jump.integral && (!std::isfinite(jump.lower) || !std::isfinite(jump.upper)) &&
+            std::ranges::none_of(points_, [&](const auto& p) {
+                return p.value >= jump.lower && p.value <= jump.upper && p.value != current;
+            })) {
+            const Real step =
+                std::max(1.0, std::abs(current) * std::numeric_limits<Real>::epsilon());
+            if (!std::isfinite(jump.lower)) {
+                add(current - step, 0.0);
+            }
+            if (!std::isfinite(jump.upper)) {
+                add(current + step, 0.0);
+            }
+        }
+        if (!spend(points_.size() * (3 + std::bit_width(points_.size())))) {
+            return false;
+        }
+        std::ranges::sort(points_, {}, &Breakpoint::value);
+        // Integrate the slope out from the current value in both directions.
+        // This keeps costs near the current point independent of far bounds.
+        auto middle = points_.begin();
+        while (middle != points_.end() && middle->value < current) {
+            slope += middle->slope_increase;
+            ++middle;
+        }
+        Real best_cost = kInf;
+        const auto consider = [&](Real value, Real cost) {
+            if (value != current && (cost < best_cost || (cost == best_cost && value < target))) {
+                target = value;
+                best_cost = cost;
+            }
+        };
+        Real cost = 0.0;
+        Real previous = current;
+        Real left_slope = slope;
+        for (auto it = middle; it != points_.begin();) {
+            const auto& [value, increase] = *--it;
+            if (value < jump.lower) {
+                break;
+            }
+            cost += left_slope * (value - previous);
+            consider(value, cost);
+            left_slope -= increase;
+            previous = value;
+        }
+        cost = 0.0;
+        previous = current;
+        for (auto it = middle; it != points_.end() && it->value <= jump.upper; ++it) {
+            cost += slope * (it->value - previous);
+            consider(it->value, cost);
+            slope += it->slope_increase;
+            previous = it->value;
+        }
+        return true;
+    }
+
+    Index sampleImproving() {
+        const Index count = improving_.size();
+        const Index samples = sampleIndex(1000) == 0 ? 1 : std::min<Index>(25, count);
+        if (!spend(samples)) {
+            return -1;
+        }
+        Index best = improving_[0];
+        for (Index t = 0; t < samples; ++t) {
+            if (samples < count) {
+                improving_.swapPositions(t, t + sampleIndex(count - t));
+            }
+            const Index candidate = improving_[t];
+            if (t == 0 || jumps_[candidate].score > jumps_[best].score) {
+                best = candidate;
+            }
+        }
+        return best;
+    }
+
+    Index sampleIndex(Index count) {
+        return std::uniform_int_distribution<Index>(0, count - 1)(rng_);
+    }
+
+    Index escapeLocalMinimum() {
+        for (const Index i : violated_) {
+            const auto row = problem_.matrix.row(i);
+            if (!spend(1ULL + row.size())) {
+                return -1;
+            }
+            auto& penalty = rows_[i];
+            const bool lower = penalty.activity < problem_.row_lower[i] - kFeasTol;
+            (lower ? penalty.lower_weight : penalty.upper_weight) += 1.0;
+            const Real bound = lower ? problem_.row_lower[i] : problem_.row_upper[i];
+            const Real violation = lower ? bound - penalty.activity : penalty.activity - bound;
+            for (Index k = 0; k < row.size(); ++k) {
+                const Index j = row.indices[k];
+                auto& jump = jumps_[j];
+                const Real shift = row.values[k] * (jump.target - values_[j]);
+                jump.score += std::min(violation, lower ? shift : -shift);
+                improving_.set(j, jump.score > kScoreTol);
+            }
+        }
+        const auto row = problem_.matrix.row(violated_[sampleIndex(violated_.size())]);
+        if (!spend(row.size())) {
+            return -1;
+        }
+        Index best = -1;
+        for (const Index j : row.indices) {
+            if (jumps_[j].target != values_[j] &&
+                (best < 0 || jumps_[j].score > jumps_[best].score)) {
+                best = j;
+            }
+        }
+        return best;
+    }
+
+    bool move(Index moved) {
+        const Real change = jumps_[moved].target - values_[moved];
+        values_[moved] = jumps_[moved].target;
+        const auto col = problem_.matrix.col(moved);
+        for (Index k = 0; k < col.size(); ++k) {
+            const Index i = col.indices[k];
+            const auto row = problem_.matrix.row(i);
+            if (!spend(1ULL + row.size())) {
+                return false;
+            }
+            const Real old_activity = rows_[i].activity;
+            const Real new_activity = old_activity + col.values[k] * change;
+            if (!std::isfinite(new_activity)) {
+                return false;
+            }
+            const Real lower = problem_.row_lower[i];
+            const Real upper = problem_.row_upper[i];
+            const auto& penalty = rows_[i];
+            const Real base_change =
+                penalty.cost(new_activity, lower, upper) - penalty.cost(old_activity, lower, upper);
+            for (Index p = 0; p < row.size(); ++p) {
+                const Index j = row.indices[p];
+                auto& jump = jumps_[j];
+                if (j == moved || jump.target == values_[j]) {
+                    continue;
+                }
+                const Real shift = row.values[p] * (jump.target - values_[j]);
+                const Real shifted_change = penalty.cost(new_activity + shift, lower, upper) -
+                                            penalty.cost(old_activity + shift, lower, upper);
+                jump.score += base_change - shifted_change;
+                improving_.set(j, jump.score > kScoreTol);
+            }
+            setActivity(i, new_activity);
+        }
+        return refreshJump(moved);
+    }
+
+    const LpProblem& problem_;
+    Deadline deadline_;
+    std::uint64_t limit_;
+    std::uint64_t work_ = 0;
+    std::uint64_t next_clock_check_ = 0;
+    std::mt19937_64 rng_;
+    std::vector<Real> values_;
+    std::vector<Jump> jumps_;
+    std::vector<RowPenalty> rows_;
+    DenseSet violated_;
+    DenseSet improving_;
+    std::vector<Breakpoint> points_;
+};
+
+}  // namespace
+
+PreRootJumpResult runPreRootFeasibilityJump(const LpProblem& problem, std::uint64_t seed,
+                                            Deadline deadline) {
+    if (deadline.passed()) {
+        return {};
+    }
+    return JumpSearch(problem, seed, deadline).run();
+}
+
+}  // namespace mipx::heuristic_detail

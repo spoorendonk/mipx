@@ -57,6 +57,7 @@ add_library(mipx STATIC
     heuristics/aux_objective.cpp
     heuristics/zero_objective.cpp
     heuristics/feasibility_jump.cpp
+    heuristics/pre_root_feasibility_jump.cpp
     heuristics/crossover.cpp
     heuristics/proximity_search.cpp
     heuristics/undercover.cpp

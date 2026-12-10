@@ -177,6 +177,7 @@ void printUsage(FILE* out) {
                  "[--deterministic-batch-branching (deterministic TBB tree)] "
                  "[--heur-deterministic|--heur-opportunistic] "
                  "[--root-feasjump-restarts N] "
+                 "[--pre-root-fj|--no-pre-root-fj] "
                  "[--pre-root-lpfree|--no-pre-root-lpfree] [--pre-root-work W] "
                  "[--pre-root-rounds N] [--pre-root-no-early-stop] "
                  "[--pre-root-lplight|--no-pre-root-lplight] "
@@ -353,6 +354,7 @@ int main(int argc, char* argv[]) {
     mipx::Int root_heur_max_int_inf = 12;
     mipx::Int root_heur_max_int_vars = 96;
     std::optional<mipx::Int> root_feasjump_restarts;
+    std::optional<bool> pre_root_fj;
     bool pre_root_lpfree = false;
     double pre_root_work = 5.0e4;
     mipx::Int pre_root_rounds = 24;
@@ -904,6 +906,10 @@ int main(int argc, char* argv[]) {
                 return 1;
             }
             root_feasjump_restarts = restarts;
+        } else if (arg == "--pre-root-fj") {
+            pre_root_fj = true;
+        } else if (arg == "--no-pre-root-fj") {
+            pre_root_fj = false;
         } else if (arg == "--pre-root-lpfree") {
             pre_root_lpfree = true;
         } else if (arg == "--no-pre-root-lpfree") {
@@ -1478,6 +1484,9 @@ int main(int argc, char* argv[]) {
             solver.setRootHeuristicThresholds(root_heur_max_int_inf, root_heur_max_int_vars);
             if (root_feasjump_restarts) {
                 solver.setRootFeasibilityJumpRestarts(*root_feasjump_restarts);
+            }
+            if (pre_root_fj) {
+                solver.setPreRootFeasibilityJumpEnabled(*pre_root_fj);
             }
             solver.setPreRootLpFreeEnabled(pre_root_lpfree);
             solver.setPreRootLpFreeWorkBudget(pre_root_work);

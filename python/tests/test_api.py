@@ -205,6 +205,17 @@ def test_root_feasibility_jump_pass_limit() -> None:
             solver.set_root_feasibility_jump_restarts(passes)
 
 
+@pytest.mark.parametrize("enabled", (True, False))
+def test_pre_root_feasibility_jump_can_be_toggled(enabled: bool) -> None:
+    solver = mipx.MipSolver()
+    solver.set_verbose(False)
+    solver.set_pre_root_feasibility_jump_enabled(enabled)
+    solver.load(mipx.read_mps(str(data_path("cli_features.mps"))))
+    result = solver.solve()
+    assert result.status == mipx.Status.Optimal
+    assert result.objective == pytest.approx(-22.0)
+
+
 @pytest.mark.parametrize(
     "setting", ("set_root_cut_propagation_enabled", "set_root_inactive_cut_propagation_enabled")
 )

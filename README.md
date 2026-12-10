@@ -114,7 +114,8 @@ Key options:
 | `--root-flow-cover` | off | Separate singleton signed flow covers from explicit on/off links and continuous balance rows at the root |
 | `--sos1-native-branching` | off | Branch on which members may be nonzero in eligible SOS1 sets |
 | `--sos2-adjacent-intervals` | off | Linearize SOS2 with one binary per adjacent interval and a linear number of rows |
-| `--root-feasjump-restarts <n>` | 4 | Cap root feasibility-jump passes at 0 through 4, including the initial pass. Use 0 to skip the heuristic |
+| `--pre-root-fj` / `--no-pre-root-fj` | on | Seek a first feasible MIP point before the root LP with an nnz-scaled work cap. An explicitly enabled pre-root LP-free or LP-light portfolio takes precedence |
+| `--root-feasjump-restarts <n>` | 4 | Cap post-LP root feasibility-jump passes at 0 through 4, including the initial pass. Use 0 to skip these passes |
 | `--barrier` | off | Use barrier for root LP |
 | `--barrier-dualize off\|on\|auto` | off | With barrier, force the compact dual with `on` or compare estimated Newton-factor work in both orientations with `auto` |
 | `--pdlp` | off | Use PDLP for root LP |

@@ -1,3 +1,4 @@
+#include "../src/heuristics/pre_root_feasibility_jump.h"
 #include "../src/mip/conflict_ray.h"
 #include "../src/mip/conflict_watches.h"
 #include "../src/mip/subtree_history.h"
@@ -252,6 +253,7 @@ TEST_CASE("Serial branch trace reports the column a conflict override replaced",
     solver.setStrongBranchingEnabled(false);
     solver.setTreePresolveEnabled(false);
     solver.setSymmetryEnabled(false);
+    solver.setPreRootFeasibilityJumpEnabled(false);
     solver.setConflictsEnabled(true);
     solver.setGapTolerance(0.0);
     solver.setNodeLimit(256);
@@ -2353,6 +2355,7 @@ TEST_CASE("MipSolver: root cutoff feedback needs a validated incumbent", "[mip][
     solver.setRootCutoffFeedbackEnabled(true);
     solver.setRootCutPropagationRowBudget(row_budget);
     solver.setPropagationSchedulerEnabled(scheduled);
+    solver.setPreRootFeasibilityJumpEnabled(false);
     solver.setPreRootLpFreeEnabled(pre_root);
     solver.setMaxCutRounds(2);
     solver.setMaxCutsPerRound(1);
@@ -2393,6 +2396,80 @@ TEST_CASE("MipSolver: root cutoff feedback needs a validated incumbent", "[mip][
         CHECK(prices.exits[budget] == 1);
     }
     CHECK(solver.getExactRefinementStats().certificate_passed);
+}
+
+TEST_CASE("Pre-root Feasibility Jump publishes a feasible point before solving the LP",
+          "[mip][heuristics]") {
+    const bool binary = GENERATE(false, true);
+    LpProblem model;
+    model.num_cols = 2;
+    model.num_rows = 2;
+    model.obj = {1.0, 0.0};
+    model.col_lower = {0.0, 0.0};
+    if (binary) {
+        // Every initial flip trades one violation for another. Bumping the
+        // violated side of the first row lets the search leave that minimum.
+        model.col_type = {VarType::Binary, VarType::Binary};
+        model.col_upper = {1.0, 1.0};
+        model.row_lower = {1.0, 0.0};
+        model.row_upper = {kInf, 0.0};
+        model.matrix = SparseMatrix(2, 2, {{0, 0, 1.0}, {0, 1, 1.0}, {1, 0, 1.0}, {1, 1, -1.0}});
+    } else {
+        // The row kink at x = 6 1/3 requires an integer jump beyond a unit
+        // step, followed by a continuous jump to repair the equality.
+        model.col_type = {VarType::Integer, VarType::Continuous};
+        model.col_upper = {20.0, 0.25};
+        model.row_lower = {3.8, 4.5};
+        model.row_upper = {3.8, kInf};
+        model.matrix = SparseMatrix(2, 2, {{0, 0, 0.6}, {0, 1, 1.0}, {1, 0, 1.0}});
+    }
+
+    MipSolver solver;
+    solver.setVerbose(false);
+    solver.setPresolve(false);
+    solver.setSymmetryEnabled(false);
+    solver.setNumThreads(1);
+    solver.load(model);
+    std::vector<Real> first;
+    std::string first_source;
+    solver.setIncumbentObserver([&](std::span<const Real> point, const std::string& source) {
+        if (first.empty()) {
+            first.assign(point.begin(), point.end());
+            first_source = source;
+        }
+    });
+
+    const auto result = solver.solve();
+    REQUIRE(result.status == Status::Optimal);
+    CHECK(first_source == "pre_root_feasibility_jump");
+    REQUIRE(pointHoldsModel(model, first));
+    CHECK(first[0] == (binary ? 1.0 : 6.0));
+    CHECK_THAT(first[1], WithinAbs(binary ? 1.0 : 0.2, 1e-8));
+}
+
+TEST_CASE("Pre-root Feasibility Jump bounds deterministic work on conflicting rows",
+          "[mip][heuristics]") {
+    LpProblem model;
+    model.num_cols = 1;
+    model.num_rows = 2;
+    model.obj = {0.0};
+    model.col_type = {VarType::Binary};
+    model.col_lower = {0.0};
+    model.col_upper = {1.0};
+    model.row_lower = {1.0, -kInf};
+    model.row_upper = {kInf, 0.0};
+    model.matrix = SparseMatrix(2, 1, {{0, 0, 1.0}, {1, 0, 1.0}});
+
+    const auto first = heuristic_detail::runPreRootFeasibilityJump(model, 1, {});
+    const auto repeat = heuristic_detail::runPreRootFeasibilityJump(model, 1, {});
+    const auto expired =
+        heuristic_detail::runPreRootFeasibilityJump(model, 1, Deadline::after(0.0));
+    CHECK_FALSE(first.solution);
+    CHECK_FALSE(repeat.solution);
+    CHECK_FALSE(expired.solution);
+    CHECK(first.work > 0);
+    CHECK(first.work == repeat.work);
+    CHECK(expired.work == 0);
 }
 
 TEST_CASE("MipSolver: scheduled cut rounds make progress at a flat objective",
@@ -3178,6 +3255,7 @@ TEST_CASE("MipSolver: learned and aged conflict activity changes a tree branch",
     solver.setTreePresolveEnabled(false);
     solver.setStrongBranchingEnabled(false);
     solver.setSymmetryEnabled(false);
+    solver.setPreRootFeasibilityJumpEnabled(false);
     solver.setPlungeControls(1, 1.0);
     solver.setDirectionalInferenceEnabled(true);
     solver.setGapTolerance(0.0);
@@ -3602,6 +3680,7 @@ TEST_CASE("MipSolver learns from a feasible child above the incumbent", "[mip][c
     solver.setCutsEnabled(false);
     solver.setTreePresolveEnabled(false);
     solver.setStrongBranchingEnabled(false);
+    solver.setPreRootFeasibilityJumpEnabled(false);
     solver.setNumThreads(1);
     solver.load(model);
     const auto baseline = solver.solve();
@@ -3831,6 +3910,7 @@ TEST_CASE("Root LP look-ahead warms a real root split within a deterministic wor
     solver.setSymmetryEnabled(false);
     solver.setCutsEnabled(false);
     solver.setStrongBranchingEnabled(false);
+    solver.setPreRootFeasibilityJumpEnabled(false);
     solver.setNumThreads(1);
     solver.setGapTolerance(0);
     solver.load(model);
@@ -4117,6 +4197,7 @@ TEST_CASE("MipSolver: first child LP cutoffs use original columns and normalized
     solver.setTreePresolveEnabled(false);
     solver.setPreLpPropagationEnabled(false);
     solver.setTreePseudocostsEnabled(false);
+    solver.setPreRootFeasibilityJumpEnabled(false);
     solver.setNumThreads(1);
 
     SECTION("Optimal children count once and distinguish surviving and cutoff LPs") {
@@ -4750,6 +4831,7 @@ TEST_CASE("MipSolver: an incumbent improvement preserves spent restart work", "[
     solver.setPresolve(false);
     solver.setSymmetryEnabled(false);
     solver.setStrongBranchingEnabled(false);
+    solver.setPreRootFeasibilityJumpEnabled(false);
     solver.setRestartsEnabled(true);
     solver.setSerialNodePolicyOverride(NodePolicy::BestFirst);
     solver.setRestartControls(8, 2);
@@ -4885,6 +4967,7 @@ TEST_CASE("MipSolver: conflict restarts preserve open nodes and learned state",
     solver.setPresolve(false);
     solver.setTreePresolveEnabled(false);
     solver.setSymmetryEnabled(false);
+    solver.setPreRootFeasibilityJumpEnabled(false);
     solver.setBoundConflictLearningEnabled(true);
     solver.setGapTolerance(0.0);
     // Fix the queue order so that a policy reset consumes activity without
