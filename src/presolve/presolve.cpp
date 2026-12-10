@@ -1485,6 +1485,10 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
                     return false;
                 }
                 const Real new_keep = a_row_keep - a_row_elim * ratio;
+                if (new_keep == 0.0 && a_row_keep != 0.0 &&
+                    options_.enable_doubleton_cancellation) {
+                    continue;  // Exact cancellation: the entry is erased.
+                }
                 if (std::abs(new_keep) <= 10.0 * kTol) {
                     return false;
                 }
@@ -1551,6 +1555,7 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
             Real new_keep = 0.0;
             bool write = true;    // false: x_e's entry is an explicit zero
             bool insert = false;  // x_k is not yet an entry of this row
+            bool erase = false;   // x_k cancels out of this row exactly
         };
         std::vector<RowUpdate> updates;
         bool valid_updates = true;
@@ -1612,8 +1617,11 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
                 valid_updates = false;
                 break;
             }
-            updates.push_back(
-                {row, shift, inherited, coef_inherited, new_keep, write, !has_keep && write});
+            // As candidateFeasible admitted it, on the same arithmetic.
+            const bool erase = options_.enable_doubleton_cancellation && has_keep &&
+                               a_row_keep != 0.0 && new_keep == 0.0;
+            updates.push_back({row, shift, inherited, coef_inherited, new_keep, write && !erase,
+                               !has_keep && write, erase});
         }
         if (!valid_updates) {
             continue;
@@ -1643,6 +1651,11 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
                 ++row_active_nnz[update.row];
                 ++col_active_nnz[best_keep];
                 ++stats_.doubleton_fill_in;
+            }
+            if (update.erase && work_->erase(update.row, best_keep)) {
+                --row_active_nnz[update.row];
+                --col_active_nnz[best_keep];
+                ++stats_.doubleton_cancellations;
             }
             next_dirty_rows[update.row] = 1;
             markColsInRow(*work_, update.row, col_removed, next_dirty_cols);

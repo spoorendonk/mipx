@@ -210,6 +210,9 @@ struct PresolveStats {
     /// Entries a doubleton equation's substitution inserted into rows that
     /// did not hold the kept column (enable_doubleton_fill_in, #343).
     Index doubleton_fill_in = 0;
+    /// Entries a doubleton equation's substitution cancelled exactly and
+    /// erased (enable_doubleton_cancellation, #716).
+    Index doubleton_cancellations = 0;
     /// Implied-free columns substituted out of an equation, with it, by the
     /// aggregator (enable_aggregator, #348), and the entries it inserted.
     Index aggregator_changes = 0;
@@ -461,6 +464,13 @@ struct PresolveOptions {
     /// In a MIP, turn exactly opposing upper-only rows into one equation.
     /// Off by default (#468).
     bool enable_mip_opposing_rows = false;
+    /// Let a doubleton equation's substitution cancel x_k out of one of x_e's
+    /// rows, erasing the entry, instead of refusing the candidate (#716).
+    /// Only an exact 0.0 cancels, so no rounding is dropped; a result that is
+    /// tiny but nonzero is still refused. A transit node's x_in = x_out is
+    /// such a doubleton: substituting either one cancels the other in the
+    /// node's balance row. Off by default until benchmarked.
+    bool enable_doubleton_cancellation = false;
 
     /// The defaults before #609; the CLI's --legacy-lp-defaults. Later
     /// correctness defaults stay: enable_column_gap_implied_equations (#677).

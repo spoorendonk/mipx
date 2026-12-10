@@ -2219,6 +2219,37 @@ TEST_CASE("Presolve: a column narrowed by doubleton fill-in keeps its room (#677
     CHECK(std::abs(objective - 2315.8476) <= 1e-3);
 }
 
+TEST_CASE("Presolve: doubleton cancellation erases a transit node's entry (#716)", "[presolve]") {
+    // A transit node: x1 = x0 (row 0). Row 1 holds both with opposite signs,
+    // so substituting either cancels the other there exactly; row 2 is arc
+    // x1's capacity, which takes x0 by fill-in. min 3 x0 + x2 - x3 with
+    // x0 in [1, 10], x2 = 3 from row 1, x0 + x3 <= 5, x3 in [0, 4]: 2 at x0 = 1.
+    const auto lp = buildScaledLp({1.0, 2.0, 1.0, -1.0}, {1.0, 0.0, 0.0, 0.0},
+                                  {10.0, kInf, kInf, 4.0}, {0.0, 3.0, -kInf}, {0.0, 3.0, 5.0},
+                                  {{0, 0, -1.0},
+                                   {0, 1, 1.0},
+                                   {1, 0, 1.0},
+                                   {1, 1, -1.0},
+                                   {1, 2, 1.0},
+                                   {2, 1, 1.0},
+                                   {2, 3, 1.0}});
+    PresolveOptions options;
+    options.enable_doubleton_fill_in = true;
+    {
+        Presolver presolver;
+        const auto [objective, holds] = presolvedObjective(lp, presolver, options);
+        CHECK(presolver.stats().doubleton_eq_changes == 0);
+        CHECK(holds);
+        CHECK(std::abs(objective - 2.0) <= 1e-9);
+    }
+    options.enable_doubleton_cancellation = true;
+    Presolver presolver;
+    const auto [objective, holds] = presolvedObjective(lp, presolver, options);
+    CHECK(presolver.stats().doubleton_eq_changes >= 1);
+    CHECK(holds);
+    CHECK(std::abs(objective - 2.0) <= 1e-9);
+}
+
 namespace {
 
 struct PresolvedSolve {
@@ -6852,6 +6883,107 @@ TEST_CASE("Presolve: dual implied equations keep the status and optimum of rando
     CHECK(optimal > 100);
     CHECK(unbounded > 50);
     CHECK(infeasible > 10);
+}
+
+TEST_CASE("Presolve: doubleton cancellation keeps the status and optimum of random LPs (#716)",
+          "[presolve]") {
+    // Transit nodes: each LP has one to three doubleton equations
+    // c x_a - c x_b = r, most with a row that holds x_a and x_b with opposite
+    // coefficients d and -d, where substituting either column cancels the
+    // other exactly. Other rows are short and random; fill-in alternates by
+    // trial. A direct solve without presolve is the reference.
+    std::mt19937 rng(716);
+    auto pick = [&](int lo, int hi) {
+        return lo + static_cast<int>(rng() % static_cast<unsigned>(hi - lo + 1));
+    };
+    int optimal = 0;
+    int other = 0;
+    for (int trial = 0; trial < 4000; ++trial) {
+        const Index n = pick(3, 7);
+        std::vector<Real> obj;
+        std::vector<Real> lower;
+        std::vector<Real> upper;
+        for (Index j = 0; j < n; ++j) {
+            obj.push_back(pick(-2, 3));
+            const int kind = pick(0, 3);
+            lower.push_back(kind == 0 ? -kInf : Real(pick(-4, 0)));
+            upper.push_back(kind == 1 ? kInf : Real(pick(1, 5)));
+        }
+        std::vector<RowSpec> rows;
+        const int transits = pick(1, 3);
+        for (int t = 0; t < transits; ++t) {
+            const Index a = pick(0, n - 1);
+            const Index b = (a + pick(1, n - 1)) % n;
+            const Real c = pick(1, 3);
+            const Real r = pick(-2, 2);
+            rows.push_back({r, r, {{a, c}, {b, -c}}});
+            if (pick(0, 3) != 0) {
+                const Real d = pick(0, 1) == 0 ? Real(pick(1, 2)) : Real(-pick(1, 2));
+                RowSpec balance{-kInf, kInf, {{a, d}, {b, -d}}};
+                const Index e = pick(0, n - 1);
+                if (e != a && e != b) {
+                    balance.terms.emplace_back(e, Real(pick(1, 3)));
+                }
+                const Real rhs = pick(-3, 4);
+                const int side = pick(0, 2);
+                balance.lower = side == 1 ? -kInf : rhs;
+                balance.upper = side == 2 ? kInf : rhs + Real(pick(0, 2));
+                rows.push_back(balance);
+            }
+        }
+        const int extra = pick(0, 3);
+        for (int k = 0; k < extra; ++k) {
+            RowSpec row{-kInf, kInf, {}};
+            const Index p = pick(0, n - 1);
+            const Index q = (p + pick(1, n - 1)) % n;
+            row.terms = {{p, Real(pick(1, 3))}, {q, pick(0, 1) == 0 ? 1.0 : -2.0}};
+            const Real rhs = pick(-3, 6);
+            if (pick(0, 1) == 0) {
+                row.upper = rhs;
+            } else {
+                row.lower = rhs - 4.0;
+            }
+            rows.push_back(row);
+        }
+        const LpProblem lp = rowsModel(obj, lower, upper, rows);
+        Real direct = 0.0;
+        const Status want = solveDirect(lp, &direct);
+        REQUIRE(
+            (want == Status::Optimal || want == Status::Unbounded || want == Status::Infeasible));
+        Presolver presolver;
+        PresolveOptions options;
+        options.enable_doubleton_cancellation = true;
+        options.enable_doubleton_fill_in = (trial % 2) == 0;
+        presolver.setOptions(options);
+        const LpProblem reduced = presolver.presolve(lp);
+        if (presolver.stats().doubleton_cancellations == 0) {
+            continue;
+        }
+        INFO("trial " << trial);
+        Status got = Status::Infeasible;
+        std::vector<Real> x;
+        if (!presolver.isInfeasible()) {
+            DualSimplexSolver solver;
+            solver.setVerbose(false);
+            solver.load(reduced);
+            got = reduced.num_cols == 0 ? Status::Optimal : solver.solve().status;
+            x = reduced.num_cols == 0 ? std::vector<Real>{} : solver.getPrimalValues();
+        }
+        if (want == Status::Optimal) {
+            ++optimal;
+            REQUIRE(got == Status::Optimal);
+            const auto full = presolver.postsolve(x);
+            CHECK(pointViolation(lp, full) <= 1e-6);
+            CHECK_THAT(objectiveAt(lp, full),
+                       WithinAbs(direct, 1e-7 * std::max(1.0, std::abs(direct))));
+        } else {
+            ++other;
+            CHECK(got == want);
+        }
+    }
+    CAPTURE(optimal, other);
+    CHECK(optimal > 600);
+    CHECK(other > 1500);
 }
 
 TEST_CASE("Presolve: a substituted cost the equation's dual cancels keeps no residue",
