@@ -27,6 +27,8 @@
 
 #include "mipx/core.h"
 
+#include <cstdint>
+#include <limits>
 #include <vector>
 
 namespace mipx {
@@ -49,6 +51,11 @@ struct RowEnumeration {
     /// The deadline passed. The bounds hold what the rows enumerated in
     /// full had found; a row cut short contributes nothing.
     bool stopped_at_deadline = false;
+    /// The row visit limit was reached; as at the deadline.
+    bool stopped_at_work_limit = false;
+    /// Row visits of the call's propagation (DomainPropagator's unit); left
+    /// at 0 when the call proves the problem infeasible.
+    std::uint64_t row_visits = 0;
     /// Rows whose assignments were enumerated in full.
     Index rows_enumerated = 0;
     /// Assignments propagated, feasible or not.
@@ -133,9 +140,14 @@ enum class CliqueExtraction {
 /// fixSubstitutedCols, returns the substitutions of unfixed columns and
 /// clears them from the table. The table's columns must be those of
 /// `problem`. Without a table the pass is the bound part alone.
-RowEnumeration enumerateRowSolutions(const LpProblem& problem, const Deadline& deadline,
-                                     PresolveCliqueTable* table = nullptr,
-                                     CliqueExtraction extraction = CliqueExtraction::kNone,
-                                     bool merge_cliques = false);
+///
+/// The enumeration stops between assignments once its propagation has made
+/// `max_row_visits` row visits, or at the deadline (#736). The propagation
+/// before and after it, which neither stops, visits a row only when a bound
+/// change has queued it, as HiGHS's propagate does.
+RowEnumeration enumerateRowSolutions(
+    const LpProblem& problem, const Deadline& deadline, PresolveCliqueTable* table = nullptr,
+    CliqueExtraction extraction = CliqueExtraction::kNone, bool merge_cliques = false,
+    std::uint64_t max_row_visits = std::numeric_limits<std::uint64_t>::max());
 
 }  // namespace mipx

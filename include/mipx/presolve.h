@@ -245,6 +245,9 @@ struct PresolveStats {
     /// a merged clique, and nonzeros lifted into rows.
     Index enumeration_rows_deleted = 0;
     Index enumeration_lifted_nonzeros = 0;
+    /// Row visits of its propagation, over its calls, which
+    /// enumeration_work_limit bounds (#736).
+    std::uint64_t enumeration_row_visits = 0;
     Index probing_changes = 0;
     Index probing_fixings = 0;
     Index probing_coeff_strengthenings = 0;
@@ -467,6 +470,16 @@ struct PresolveOptions {
     /// none by default, as in HiGHS. MipSolver caps it at the solve's time
     /// left.
     double enumeration_time_limit = std::numeric_limits<double>::infinity();
+    /// Row visits the enumeration's propagation may make in all its calls,
+    /// per presolve call, as a multiple of the problem's nonzeros at its
+    /// first call, and at least 100,000 (#736). Deterministic, unlike the
+    /// time limit: past it a call stops between assignments, as at its
+    /// deadline, and no further call runs. HiGHS's enumeration has no such
+    /// limit; its probing stops at max(100000, 10 * nonzeros) clique table
+    /// queries per call. Infinity removes it. MIPLIB air04's
+    /// productive calls need 25 times its nonzeros; at 30, ex10's presolve
+    /// takes 4.8 s instead of 44 s.
+    double enumeration_work_limit = 30.0;
     /// With enable_enumeration, HiGHS's clique merging at the end of each
     /// enumeration call (#741): extend the clique table's cliques, delete
     /// the set packing rows a merged clique dominates and lift the merged

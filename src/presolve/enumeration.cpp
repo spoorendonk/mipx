@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <span>
 #include <tuple>
 #include <utility>
@@ -45,8 +46,13 @@ constexpr std::int64_t kMaxImplicationSum = 100;
 /// bound (HiGHS reaches the same fixpoint).
 class PropagatorDomain final : public CliqueDomain {
 public:
-    PropagatorDomain(DomainPropagator& dp, const PresolveCliqueTable* table)
-        : dp_(dp), table_(table), mark_(dp.numChanges()) {}
+    PropagatorDomain(DomainPropagator& dp, const PresolveCliqueTable* table, Index num_rows)
+        : dp_(dp),
+          table_(table),
+          mark_(dp.numChanges()),
+          row_budget_(static_cast<Int>(std::min<std::int64_t>(
+              std::int64_t{DomainPropagator::kMaxRowRounds} * std::max<Index>(num_rows, 1),
+              std::numeric_limits<Int>::max()))) {}
 
     [[nodiscard]] Real lower(Index col) const override { return dp_.getLower(col); }
     [[nodiscard]] Real upper(Index col) const override { return dp_.getUpper(col); }
@@ -76,9 +82,22 @@ public:
     void markInfeasible() override { infeasible_ = true; }
     void propagate(std::vector<Index>& changed) override {
         while (!infeasible_) {
-            if (!dp_.propagate()) {
-                infeasible_ = true;
-                return;
+            // Past the first fixpoint every bound change queues its rows, so
+            // with none queued there is nothing to propagate. The propagator
+            // would sweep every row instead (#736: thousands of sweeps per
+            // call on ex10, one per clique added); HiGHS's propagate visits
+            // only the rows its changes marked.
+            if (!at_fixpoint_ || dp_.hasQueuedRows()) {
+                // DomainPropagator::propagate()'s own budget, with the
+                // visits it spends counted.
+                Int left = row_budget_;
+                const bool feasible = dp_.propagateWithRowBudget(left);
+                row_visits_ += static_cast<std::uint64_t>(row_budget_ - left);
+                if (!feasible) {
+                    infeasible_ = true;
+                    return;
+                }
+                at_fixpoint_ = true;
             }
             const std::size_t end = dp_.numChanges();
             for (std::size_t i = mark_; i < end && !infeasible_; ++i) {
@@ -106,11 +125,18 @@ public:
     /// checkpoint push or pop).
     void mark() { mark_ = dp_.numChanges(); }
     void clearInfeasible() { infeasible_ = false; }
+    /// Row visits of every propagate() so far.
+    [[nodiscard]] std::uint64_t rowVisits() const { return row_visits_; }
 
 private:
     DomainPropagator& dp_;
     const PresolveCliqueTable* table_;
     std::size_t mark_;
+    Int row_budget_;
+    std::uint64_t row_visits_ = 0;
+    /// The first propagate() has run: the propagator's every row has been
+    /// visited since load().
+    bool at_fixpoint_ = false;
     bool infeasible_ = false;
     std::vector<Index> scratch_;
 };
@@ -402,7 +428,7 @@ std::vector<CandidateRow> candidateRows(const LpProblem& problem, const Rows& ro
 
 RowEnumeration enumerateRowSolutions(const LpProblem& problem, const Deadline& deadline,
                                      PresolveCliqueTable* table, CliqueExtraction extraction,
-                                     bool merge_cliques) {
+                                     bool merge_cliques, std::uint64_t max_row_visits) {
     RowEnumeration result;
     result.lower = problem.col_lower;
     result.upper = problem.col_upper;
@@ -419,7 +445,7 @@ RowEnumeration enumerateRowSolutions(const LpProblem& problem, const Deadline& d
         result.stopped_at_deadline = true;
         return result;
     }
-    PropagatorDomain domain(dp, table);
+    PropagatorDomain domain(dp, table, problem.num_rows);
     if (!domain.propagate()) {
         result.infeasible = true;
         return result;
@@ -472,10 +498,23 @@ RowEnumeration enumerateRowSolutions(const LpProblem& problem, const Deadline& d
         worst_upper[j] = -kInf;
     };
 
-    Index fails = 0;
-    for (const CandidateRow& candidate : candidates) {
+    // The work limit first, so a run that reaches both reports the
+    // deterministic one.
+    const auto out_of_budget = [&] {
+        if (domain.rowVisits() >= max_row_visits) {
+            result.stopped_at_work_limit = true;
+            return true;
+        }
         if (deadline.passed()) {
             result.stopped_at_deadline = true;
+            return true;
+        }
+        return false;
+    };
+
+    Index fails = 0;
+    for (const CandidateRow& candidate : candidates) {
+        if (out_of_budget()) {
             break;
         }
         const Index row = candidate.row;
@@ -490,7 +529,7 @@ RowEnumeration enumerateRowSolutions(const LpProblem& problem, const Deadline& d
         worst_cols.clear();
         feasible_masks.clear();
         for (Index mask = 0; mask < num_assignments; ++mask) {
-            if (deadline.passed()) {
+            if (out_of_budget()) {
                 cut_short = true;
                 break;
             }
@@ -543,7 +582,6 @@ RowEnumeration enumerateRowSolutions(const LpProblem& problem, const Deadline& d
             for (const Index j : worst_cols) {
                 reset(j);
             }
-            result.stopped_at_deadline = true;
             break;
         }
         ++result.rows_enumerated;
@@ -675,6 +713,7 @@ RowEnumeration enumerateRowSolutions(const LpProblem& problem, const Deadline& d
         }
         table->clearSubstitutions();
     }
+    result.row_visits = domain.rowVisits();
     return result;
 }
 

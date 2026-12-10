@@ -164,6 +164,10 @@ public:
     /// (popCheckpoint truncates it), for a caller that reacts to each change.
     [[nodiscard]] std::size_t numChanges() const { return changes_.size(); }
     [[nodiscard]] Index changedColumn(std::size_t i) const { return changes_[i].col; }
+    /// Rows a bound change has queued for the next propagate(). With none,
+    /// propagate() sweeps every row; a caller whose domain is already at a
+    /// propagation fixpoint can skip that sweep, which finds nothing.
+    [[nodiscard]] bool hasQueuedRows() const { return !queue_.empty(); }
 
 private:
     void setBound(Index col, Real lower, Real upper, std::span<const BranchDecision> path,

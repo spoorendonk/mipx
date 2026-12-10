@@ -18,6 +18,7 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <iomanip>
 #include <limits>
@@ -5226,6 +5227,93 @@ TEST_CASE("Presolve: enumeration stops at its time limit", "[presolve]") {
     CHECK(presolver.stats().enumeration_changes == 0);
     CHECK(presolver.stats().enumeration_rows == 0);
     CHECK(columnKept(presolver.colMapping(), 0));
+}
+
+TEST_CASE("Enumeration: a work limit stops it between assignments", "[presolve]") {
+    // buildEnumerationBoundMip: propagation alone caps z at 7, the first
+    // row's assignments at 5.
+    const LpProblem lp = buildEnumerationBoundMip();
+    const RowEnumeration full = enumerateRowSolutions(lp, Deadline{});
+    REQUIRE_FALSE(full.infeasible);
+    CHECK_FALSE(full.stopped_at_work_limit);
+    CHECK(full.upper[2] == 5.0);
+
+    // With no visits to spend, it stops before the first assignment; the
+    // visits it reports are those of the propagation before it.
+    const RowEnumeration none =
+        enumerateRowSolutions(lp, Deadline{}, nullptr, CliqueExtraction::kNone, false, 0);
+    REQUIRE_FALSE(none.infeasible);
+    CHECK(none.stopped_at_work_limit);
+    CHECK_FALSE(none.stopped_at_deadline);
+    CHECK(none.assignments == 0);
+    CHECK(none.rows_enumerated == 0);
+    CHECK(none.upper[2] == 7.0);
+    REQUIRE(none.row_visits > 0);
+    CHECK(none.row_visits < full.row_visits);
+
+    // One visit more: the first assignment runs, the second does not, and
+    // the row cut short contributes nothing.
+    const RowEnumeration one = enumerateRowSolutions(
+        lp, Deadline{}, nullptr, CliqueExtraction::kNone, false, none.row_visits + 1);
+    REQUIRE_FALSE(one.infeasible);
+    CHECK(one.stopped_at_work_limit);
+    CHECK(one.assignments == 1);
+    CHECK(one.rows_enumerated == 0);
+    CHECK(one.lower == none.lower);
+    CHECK(one.upper == none.upper);
+}
+
+TEST_CASE("Enumeration: propagation at its fixpoint visits no row again", "[presolve]") {
+    // x_i + x_{i+1} <= 1 for i < n - 1: n - 1 cliques, none of which fixes
+    // anything. Each clique the table extracts calls the propagation; at the
+    // fixpoint it has no row to visit, where a full sweep would visit them
+    // all once per clique (#736).
+    constexpr Index n = 40;
+    LpProblem lp;
+    lp.name = "clique_chain";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = n;
+    lp.obj.assign(n, -1.0);
+    lp.col_lower.assign(n, 0.0);
+    lp.col_upper.assign(n, 1.0);
+    lp.col_type.assign(n, VarType::Binary);
+    lp.num_rows = n - 1;
+    lp.row_lower.assign(n - 1, -kInf);
+    lp.row_upper.assign(n - 1, 1.0);
+    std::vector<Triplet> trips;
+    for (Index i = 0; i + 1 < n; ++i) {
+        trips.push_back({i, i, 1.0});
+        trips.push_back({i, i + 1, 1.0});
+    }
+    lp.matrix = SparseMatrix(n - 1, n, std::move(trips));
+
+    PresolveCliqueTable table(lp.num_cols);
+    const RowEnumeration found =
+        enumerateRowSolutions(lp, Deadline{}, &table, CliqueExtraction::kAllRows, false, 0);
+    REQUIRE_FALSE(found.infeasible);
+    CHECK(table.numCliques() >= n - 1);
+    CHECK(found.row_visits <= static_cast<std::uint64_t>(2 * lp.num_rows));
+    for (Index j = 0; j < n; ++j) {
+        CHECK(found.lower[j] == 0.0);
+        CHECK(found.upper[j] == 1.0);
+    }
+}
+
+TEST_CASE("Presolve: enumeration's work limit has a floor", "[presolve]") {
+    // A factor of 0 still leaves 100,000 row visits, enough for a small
+    // model's every call.
+    for (const double factor : {0.0, std::numeric_limits<double>::infinity()}) {
+        INFO("factor " << factor);
+        PresolveOptions options = enumerationOptions();
+        options.enumeration_work_limit = factor;
+        Presolver presolver;
+        presolver.setOptions(options);
+        presolver.presolve(buildProbingFixingMip());
+        REQUIRE_FALSE(presolver.isInfeasible());
+        CHECK(presolver.stats().enumeration_changes >= 1);
+        CHECK(presolver.stats().enumeration_row_visits > 0);
+        CHECK_FALSE(columnKept(presolver.colMapping(), 0));
+    }
 }
 
 TEST_CASE("Presolve: enumeration reports infeasibility", "[presolve]") {

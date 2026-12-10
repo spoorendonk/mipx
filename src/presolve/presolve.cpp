@@ -83,6 +83,9 @@ struct Presolver::WorkingState : PresolveMatrix {
     /// and the rows that imply the equation must stay, so from here on no
     /// row the table records as deleted is deleted.
     bool substitution_skipped = false;
+    /// The row visits the enumeration's calls may make in all (#736), set
+    /// at its first call.
+    std::uint64_t enumeration_row_visit_budget = std::numeric_limits<std::uint64_t>::max();
 };
 
 namespace {
@@ -5163,8 +5166,9 @@ Index Presolver::enumerationPass(LpProblem& lp, std::vector<bool>& col_removed,
     // packing rows only, after the enumeration (in finaliseProbing). A
     // rewritten row is no combination of the rows the proof log tracks, so
     // with the log on no row is rewritten; that only forgoes the rewrite.
-    // The pass's time limit covers the rewrite too: past it, nothing runs.
-    if (deadline.passed()) {
+    // The pass's time and work limits cover the rewrite too: past either,
+    // nothing runs.
+    if (deadline.passed() || stats_.enumeration_row_visits >= work_->enumeration_row_visit_budget) {
         return 0;
     }
     const bool first_call = !work_->cliques_extracted;
@@ -5192,10 +5196,23 @@ Index Presolver::enumerationPass(LpProblem& lp, std::vector<bool>& col_removed,
     table->rebuild(keep);
     table->setMaxEntries(view.matrix.numNonzeros());
 
+    // The pass's work limit (#736), in row visits: a multiple of the first
+    // call's nonzeros, with HiGHS's probing floor of 100,000.
+    const double work_factor = options_.enumeration_work_limit;
+    if (first_call && std::isfinite(work_factor)) {
+        constexpr double kMinRowVisits = 100000.0;
+        const double limit =
+            std::max(kMinRowVisits, work_factor * static_cast<double>(view.matrix.numNonzeros()));
+        if (limit < static_cast<double>(work_->enumeration_row_visit_budget)) {
+            work_->enumeration_row_visit_budget = static_cast<std::uint64_t>(limit);
+        }
+    }
     const RowEnumeration found = enumerateRowSolutions(
         view, deadline, table.get(),
         first_call ? CliqueExtraction::kAllRows : CliqueExtraction::kSetPacking,
-        options_.enumeration_clique_merging && work_->proof == nullptr);
+        options_.enumeration_clique_merging && work_->proof == nullptr,
+        work_->enumeration_row_visit_budget - stats_.enumeration_row_visits);
+    stats_.enumeration_row_visits += found.row_visits;
     stats_.enumeration_rows += found.rows_enumerated;
     stats_.enumeration_cliques += found.cliques_found;
     if (found.infeasible) {
