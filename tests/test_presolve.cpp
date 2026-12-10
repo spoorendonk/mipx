@@ -4968,8 +4968,14 @@ static LpProblem buildNearForcingRowProblem(Real x0_ub) {
 TEST_CASE("Presolve: a row forcing only within tolerance is not reduced", "[presolve]") {
     // Data-free guard for issue #210, so the commit gate covers this reduction
     // even when the Netlib corpus is not downloaded. Before the fix this
-    // recorded one forcing-row reduction and pinned x0 at 2e-8.
+    // recorded one forcing-row reduction and pinned x0 at 2e-8. Both halves
+    // run without doubleton cancellation (#716): with x0 fixed at 0 below,
+    // it would take x1 + x2 = 0 first and empty the loose row, bypassing
+    // the forcing-row path this test guards.
+    PresolveOptions forcing_first;
+    forcing_first.enable_doubleton_cancellation = false;
     Presolver presolver;
+    presolver.setOptions(forcing_first);
     const auto reduced = presolver.presolve(buildNearForcingRowProblem(2e-8));
 
     CHECK_FALSE(presolver.isInfeasible());
@@ -4977,11 +4983,7 @@ TEST_CASE("Presolve: a row forcing only within tolerance is not reduced", "[pres
 
     // The guard must discriminate, not just disable the pass: the same row with
     // the tiny domain collapsed to a point is forcing exactly and still reduces.
-    // Doubleton cancellation (#716) would take x1 + x2 = 0 first, emptying
-    // the loose row, so it is off here to keep the forcing-row path covered.
     Presolver exact;
-    PresolveOptions forcing_first;
-    forcing_first.enable_doubleton_cancellation = false;
     exact.setOptions(forcing_first);
     const auto exact_reduced = exact.presolve(buildNearForcingRowProblem(0.0));
     CHECK_FALSE(exact.isInfeasible());
