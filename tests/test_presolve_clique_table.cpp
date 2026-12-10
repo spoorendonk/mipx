@@ -8,6 +8,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <utility>
 #include <vector>
 
@@ -314,12 +315,14 @@ TEST_CASE("PresolveCliqueTable: removed cliques free their slots and spaces",
 namespace {
 
 /// The id of the table's clique whose literals are exactly `lits`, or -1.
-/// The table must have removed no clique.
 Index findClique(const PresolveCliqueTable& table, std::vector<CV> lits) {
     const auto by_index = [](CV a, CV b) { return a.index() < b.index(); };
     std::sort(lits.begin(), lits.end(), by_index);
-    for (Index id = 0; id < table.numCliques(); ++id) {
+    for (Index id = 0; id < table.numCliqueSlots(); ++id) {
         const auto& c = table.clique(id);
+        if (c.start == -1) {
+            continue;
+        }
         std::vector<CV> have;
         for (Index pos = c.start; pos < c.end; ++pos) {
             have.push_back(table.entry(pos));
@@ -464,4 +467,116 @@ TEST_CASE("integralScale: scales values to integers as HiGHS's does", "[presolve
     CHECK(integralScale(multiples, kDelta, kDelta) == Catch::Approx(1.0 / 3.0));
     const std::vector<Real> irrational = {1.0, std::sqrt(2.0)};
     CHECK(integralScale(irrational, kDelta, kDelta) == 0.0);
+}
+
+TEST_CASE("PresolveCliqueTable: merging extends a row's clique and records the lifted entry",
+          "[presolve][clique_table]") {
+    PresolveCliqueTable table(3);
+    TestDomain dom(3, table);
+    table.addClique(dom, {CV{0, 1}, CV{1, 1}}, false, 0);
+    table.addClique(dom, {CV{0, 1}, CV{2, 1}});
+    table.addClique(dom, {CV{1, 1}, CV{2, 1}}, false, 5);
+    table.runCliqueMerging(dom, 100);
+    REQUIRE_FALSE(dom.infeasible());
+
+    // x2 extends row 0's clique, which then contains the other two.
+    CHECK(table.numCliques() == 1);
+    const Index merged = findClique(table, {CV{0, 1}, CV{1, 1}, CV{2, 1}});
+    REQUIRE(merged >= 0);
+    CHECK(table.clique(merged).origin == 0);
+    CHECK_FALSE(table.clique(merged).equality);
+    const auto& extensions = table.getCliqueExtensions();
+    REQUIRE(extensions.size() == 1);
+    CHECK(extensions[0].first == 0);
+    CHECK(extensions[0].second == CV{2, 1});
+    // Row 5's clique is contained in the extension: its row goes. The
+    // clique of no row goes without a record.
+    REQUIRE(table.getDeletedRows().size() == 1);
+    CHECK(table.getDeletedRows()[0] == 5);
+}
+
+TEST_CASE("PresolveCliqueTable: merging deletes a row another row's clique dominates",
+          "[presolve][clique_table]") {
+    PresolveCliqueTable table(3);
+    TestDomain dom(3, table);
+    table.addClique(dom, {CV{0, 1}, CV{1, 1}}, false, 0);
+    table.addClique(dom, {CV{0, 1}, CV{1, 1}, CV{2, 1}}, false, 1);
+    table.runCliqueMerging(dom, 100);
+    REQUIRE_FALSE(dom.infeasible());
+
+    REQUIRE(table.getDeletedRows().size() == 1);
+    CHECK(table.getDeletedRows()[0] == 0);
+    CHECK(table.getCliqueExtensions().empty());
+    CHECK(table.numCliques() == 1);
+    const Index kept = findClique(table, {CV{0, 1}, CV{1, 1}, CV{2, 1}});
+    REQUIRE(kept >= 0);
+    CHECK(table.clique(kept).origin == 1);
+}
+
+TEST_CASE("PresolveCliqueTable: merging sets an equation's extension literals to 0",
+          "[presolve][clique_table]") {
+    PresolveCliqueTable table(4);
+    TestDomain dom(4, table);
+    table.addClique(dom, {CV{0, 1}, CV{1, 1}, CV{2, 1}}, true, 0);
+    table.addClique(dom, {CV{0, 1}, CV{3, 1}});
+    table.addClique(dom, {CV{1, 1}, CV{3, 1}});
+    table.addClique(dom, {CV{2, 1}, CV{3, 1}});
+    REQUIRE(dom.upper(3) == 1.0);
+    table.runCliqueMerging(dom, 100);
+    REQUIRE_FALSE(dom.infeasible());
+
+    // One of x0, x1, x2 is 1, and x3 shares a clique with each.
+    CHECK(dom.upper(3) == 0.0);
+    CHECK(dom.lower(3) == 0.0);
+    CHECK(table.getDeletedRows().empty());
+    CHECK(table.getCliqueExtensions().empty());
+}
+
+TEST_CASE("PresolveCliqueTable: merging extends a rebuilt row's clique without a row",
+          "[presolve][clique_table]") {
+    PresolveCliqueTable table(3);
+    TestDomain dom(3, table);
+    table.addClique(dom, {CV{0, 1}, CV{1, 1}}, false, 3);
+    table.addClique(dom, {CV{0, 1}, CV{2, 1}});
+    table.addClique(dom, {CV{1, 1}, CV{2, 1}});
+    // After a rebuild the row is no longer tracked: origin -1.
+    table.rebuild(std::vector<std::uint8_t>(3, 1));
+    REQUIRE(table.clique(findClique(table, {CV{0, 1}, CV{1, 1}})).origin == -1);
+    table.runCliqueMerging(dom, 100);
+    REQUIRE_FALSE(dom.infeasible());
+
+    CHECK(table.numCliques() == 1);
+    const Index merged = findClique(table, {CV{0, 1}, CV{1, 1}, CV{2, 1}});
+    REQUIRE(merged >= 0);
+    CHECK(table.clique(merged).origin == PresolveCliqueTable::kNoOrigin);
+    CHECK(table.getDeletedRows().empty());
+    CHECK(table.getCliqueExtensions().empty());
+}
+
+TEST_CASE("PresolveCliqueTable: merging adds one of two candidates that share no clique",
+          "[presolve][clique_table]") {
+    PresolveCliqueTable table(4);
+    TestDomain dom(4, table);
+    table.addClique(dom, {CV{0, 1}, CV{1, 1}}, false, 0);
+    for (const Index cand : {2, 3}) {
+        table.addClique(dom, {CV{0, 1}, CV{cand, 1}});
+        table.addClique(dom, {CV{1, 1}, CV{cand, 1}});
+    }
+    table.runCliqueMerging(dom, 100);
+    REQUIRE_FALSE(dom.infeasible());
+
+    const auto& extensions = table.getCliqueExtensions();
+    REQUIRE(extensions.size() == 1);
+    CHECK(extensions[0].first == 0);
+    const CV lifted = extensions[0].second;
+    CHECK((lifted == CV{2, 1} || lifted == CV{3, 1}));
+    const Index other = lifted.col == 2 ? 3 : 2;
+    // The merged clique, and the two cliques of the candidate left out.
+    CHECK(table.numCliques() == 3);
+    const Index merged = findClique(table, {CV{0, 1}, CV{1, 1}, lifted});
+    REQUIRE(merged >= 0);
+    CHECK(table.clique(merged).origin == 0);
+    CHECK(findClique(table, {CV{0, 1}, CV{other, 1}}) >= 0);
+    CHECK(findClique(table, {CV{1, 1}, CV{other, 1}}) >= 0);
+    CHECK(table.getDeletedRows().empty());
 }

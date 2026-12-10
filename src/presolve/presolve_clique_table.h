@@ -29,6 +29,7 @@
 #include "mipx/core.h"
 
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <set>
 #include <unordered_map>
@@ -95,16 +96,26 @@ public:
 /// processInfeasibleVertices, propagateAndCleanup, vertexInfeasible,
 /// fixLastActiveAndRemove, recordSubstitution, replaceLiteral,
 /// resolveSubstitution, fixSubstitutedCols, addImplications, cleanupFixed,
-/// getNumImplications and the row extraction (extractCliques, #734). Not
-/// translated here: extractObjCliques (mipx's presolve knows no objective
-/// limit), clique merging (#735), separation, partitioning and the B&B's use
-/// of the table.
+/// getNumImplications, the row extraction (extractCliques, #734) and clique
+/// merging (runCliqueMerging, both overloads, with runCliqueSubsumption,
+/// cliqueSubsumption, collectCliques, queryNeighbourhood and
+/// shrinkToNeighbourhood, #735). Not translated here: extractObjCliques
+/// (mipx's presolve knows no objective limit), separation, partitioning and
+/// the B&B's use of the table.
 ///
 /// Deviations from HiGHS, none a correctness matter:
 /// - HiGHS keeps a literal's cliques in hash trees; here they are hash maps
 ///   (clique id to position) and hash sets for the size-two cliques, so the
 ///   order in which a literal's cliques are visited, and which of two
-///   common cliques findCommonCliqueId returns, can differ;
+///   common cliques findCommonCliqueId returns, can differ; in merging this
+///   also changes the order of the extension candidates and of the cliques
+///   that subsumption finds;
+/// - merging shuffles its candidates as HiGHS's HighsRandom::shuffle does
+///   (Fisher-Yates from the back), but from a splitmix64 stream of its own,
+///   so the shuffled order differs;
+/// - queryNeighbourhood is HiGHS's serial branch (the parallel one gives the
+///   same indices), and the count of neighbourhood queries, which only
+///   separation reads, is not kept;
 /// - addClique leaves out the pruning of the B&B's open nodes (presolve has
 ///   none) and the debug-solution check;
 /// - the domain is behind CliqueDomain, which applies the table's
@@ -237,6 +248,35 @@ public:
     [[nodiscard]] Index getNumImplications(Index col) const;
     [[nodiscard]] Index getNumImplications(Index col, bool val) const;
 
+    /// HiGHS's runCliqueMerging(globaldomain): extend each clique from a
+    /// row, or an equation, by the literals in a common clique with all of
+    /// its literals, greedily in a shuffled order. An equation's extension
+    /// literals are 0 (vertexInfeasible). A set packing clique is replaced
+    /// by its extension: the extension's literals are recorded with the
+    /// clique's origin row (getCliqueExtensions), the cliques it contains
+    /// are removed with their rows recorded as deleted (getDeletedRows), and
+    /// if a clique from another row already contains the extension, the
+    /// clique's own row is recorded as deleted instead. Then each clique of
+    /// origin -1 (from a row no longer tracked, see rebuild) is extended by
+    /// the per-clique overload and added back with no origin. Stops once the
+    /// table has grown by `num_model_nonzeros` entries (HiGHS's
+    /// numModelNonzeros of the global domain).
+    void runCliqueMerging(CliqueDomain& globaldomain, Index num_model_nonzeros);
+
+    /// HiGHS's runCliqueMerging(globaldomain, clique, equation): append to
+    /// `clique` a greedy, shuffled set of the unfixed literals in a common
+    /// clique with all of its literals. For an equation they are 0
+    /// (vertexInfeasible); otherwise runCliqueSubsumption removes the
+    /// table's cliques the result contains (empty if the table already has
+    /// it) and the literals fixed to 0 leave it.
+    void runCliqueMerging(CliqueDomain& globaldomain, std::vector<CliqueVar>& clique,
+                          bool equation = false);
+
+    /// The literals merging lifted into a row: (origin row, literal).
+    [[nodiscard]] std::vector<std::pair<Index, CliqueVar>>& getCliqueExtensions() {
+        return cliqueextensions_;
+    }
+
     [[nodiscard]] Index numCliques() const {
         return static_cast<Index>(cliques_.size() - freeslots_.size());
     }
@@ -247,6 +287,8 @@ public:
         return numCliques(CliqueVar{col, val ? 1 : 0});
     }
 
+    /// The clique slots, removed ones (start == -1) included, for tests.
+    [[nodiscard]] Index numCliqueSlots() const { return static_cast<Index>(cliques_.size()); }
     /// The clique's literals, for tests and later parts.
     [[nodiscard]] const Clique& clique(Index cliqueid) const {
         return cliques_[static_cast<std::size_t>(cliqueid)];
@@ -283,6 +325,34 @@ private:
     void recordSubstitution(Substitution substitution);
     void replaceLiteral(CliqueVar substituted_var, CliqueVar replacement_var);
 
+    /// The positions i in q[0, n) of the literals in a common clique with v,
+    /// ascending.
+    void queryNeighbourhood(std::vector<Index>& neighbourhood_inds, CliqueVar v, const CliqueVar* q,
+                            Index n) const;
+    /// Keep in q[0, n) only the literals in a common clique with v, in
+    /// order; returns how many.
+    Index shrinkToNeighbourhood(std::vector<Index>& neighbourhood_inds, CliqueVar v, CliqueVar* q,
+                                Index n) const;
+    /// Count, per clique, the literals of `clique` it holds, into
+    /// cliquehits_ and cliquehitinds_.
+    void collectCliques(const std::vector<CliqueVar>& clique);
+    /// HiGHS's cliqueSubsumption: `redundant` when a clique of the table
+    /// holds all of `clique` (`dominating_origin` its row, if it has one);
+    /// a clique all of whose active literals `clique` holds goes to
+    /// `remove_clique`, unless it is an equation, whose other literals of
+    /// `clique` are then infeasible.
+    void cliqueSubsumption(const std::vector<CliqueVar>& clique, bool& redundant,
+                           Index& dominating_origin,
+                           const std::function<void(Index)>& remove_clique);
+    /// HiGHS's runCliqueSubsumption: cliqueSubsumption of `clique`, without
+    /// its deleted columns, removing the cliques it contains without
+    /// recording their rows; returns how many it removed.
+    Index runCliqueSubsumption(const CliqueDomain& globaldom, std::vector<CliqueVar>& clique);
+    /// HiGHS's HighsRandom::integer: uniform in [0, sup).
+    Index randomInteger(Index sup);
+    /// HiGHS's HighsRandom::shuffle.
+    void shuffle(CliqueVar* data, Index n);
+
     std::vector<CliqueVar> cliqueentries_;
     // Per literal (CliqueVar::index()): its cliques of more than two
     // literals, each with the literal's position in cliqueentries_, and its
@@ -304,6 +374,13 @@ private:
     std::vector<Substitution> substitutions_;
     std::vector<Index> deletedrows_;
     std::vector<std::uint8_t> col_deleted_;
+
+    // Merging's scratch and its record of lifted entries.
+    std::vector<std::uint8_t> iscandidate_;
+    std::vector<Index> cliquehits_;
+    std::vector<Index> cliquehitinds_;
+    std::vector<std::pair<Index, CliqueVar>> cliqueextensions_;
+    std::uint64_t randstate_ = 0;
 
     Index nfixings_ = 0;
     Index num_entries_ = 0;

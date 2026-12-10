@@ -1166,4 +1166,399 @@ void PresolveCliqueTable::extractCliques(CliqueDomain& globaldom, const LpProble
     }
 }
 
+namespace {
+
+Index sizeOf(const std::vector<PresolveCliqueTable::CliqueVar>& vars) {
+    return static_cast<Index>(vars.size());
+}
+
+}  // namespace
+
+void PresolveCliqueTable::queryNeighbourhood(std::vector<Index>& neighbourhood_inds, CliqueVar v,
+                                             const CliqueVar* q, Index n) const {
+    neighbourhood_inds.clear();
+    if (numCliques(v) == 0) {
+        return;
+    }
+    for (Index i = 0; i < n; ++i) {
+        if (haveCommonClique(v, q[i])) {
+            neighbourhood_inds.push_back(i);
+        }
+    }
+}
+
+Index PresolveCliqueTable::shrinkToNeighbourhood(std::vector<Index>& neighbourhood_inds,
+                                                 CliqueVar v, CliqueVar* q, Index n) const {
+    queryNeighbourhood(neighbourhood_inds, v, q, n);
+    for (std::size_t i = 0; i < neighbourhood_inds.size(); ++i) {
+        q[i] = q[neighbourhood_inds[i]];
+    }
+    return static_cast<Index>(neighbourhood_inds.size());
+}
+
+void PresolveCliqueTable::collectCliques(const std::vector<CliqueVar>& clique) {
+    if (cliquehits_.size() < cliques_.size()) {
+        cliquehits_.resize(cliques_.size(), 0);
+    }
+    const auto hit = [&](Index cliqueid) {
+        if (cliquehits_[at(cliqueid)] == 0) {
+            cliquehitinds_.push_back(cliqueid);
+        }
+        ++cliquehits_[at(cliqueid)];
+    };
+    for (const CliqueVar v : clique) {
+        for (const auto& entry : inverted_[at(v.index())]) {
+            hit(entry.first);
+        }
+        for (const Index cliqueid : inverted_two_[at(v.index())]) {
+            hit(cliqueid);
+        }
+    }
+}
+
+void PresolveCliqueTable::cliqueSubsumption(const std::vector<CliqueVar>& clique, bool& redundant,
+                                            Index& dominating_origin,
+                                            const std::function<void(Index)>& remove_clique) {
+    collectCliques(clique);
+    redundant = false;
+    dominating_origin = kNoOrigin;
+
+    for (const Index cliqueid : cliquehitinds_) {
+        const Index hits = cliquehits_[at(cliqueid)];
+        cliquehits_[at(cliqueid)] = 0;
+        const Clique& c = cliques_[at(cliqueid)];
+
+        if (hits == sizeOf(clique)) {
+            // The table's clique holds all of `clique`.
+            redundant = true;
+            if (c.origin != kNoOrigin && c.origin != -1) {
+                dominating_origin = c.origin;
+            }
+        } else if (c.numActive() == hits) {
+            if (c.equality) {
+                // `clique` holds all of an equation's active literals, one of
+                // which is 1, so its other literals are 0.
+                const bool size_two = c.end - c.start == 2;
+                for (const CliqueVar v : clique) {
+                    const bool v_has_clique = size_two
+                                                  ? inverted_two_[at(v.index())].contains(cliqueid)
+                                                  : inverted_[at(v.index())].contains(cliqueid);
+                    if (!v_has_clique) {
+                        infeasvertexstack_.push_back(v);
+                    }
+                }
+            } else {
+                // `clique` holds all of the table's clique: it can go.
+                remove_clique(cliqueid);
+            }
+        }
+    }
+    cliquehitinds_.clear();
+}
+
+Index PresolveCliqueTable::runCliqueSubsumption(const CliqueDomain& globaldom,
+                                                std::vector<CliqueVar>& clique) {
+    std::erase_if(clique, [&](CliqueVar v) { return col_deleted_[at(v.col)] != 0; });
+    if (clique.size() <= 2) {
+        return 0;
+    }
+
+    Index nremoved = 0;
+    const auto remove_clique = [&](Index cliqueid) {
+        ++nremoved;
+        cliques_[at(cliqueid)].origin = kNoOrigin;
+        removeClique(cliqueid);
+    };
+    bool redundant = false;
+    Index dominating_origin = kNoOrigin;
+    cliqueSubsumption(clique, redundant, dominating_origin, remove_clique);
+    if (redundant) {
+        clique.clear();
+    }
+    if (!infeasvertexstack_.empty()) {
+        std::erase_if(clique, [&](CliqueVar v) { return globaldom.isFixed(v.col); });
+    }
+    return nremoved;
+}
+
+Index PresolveCliqueTable::randomInteger(Index sup) {
+    // splitmix64, then the high 32 bits scaled to [0, sup).
+    randstate_ += 0x9e3779b97f4a7c15ULL;
+    std::uint64_t z = randstate_;
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+    z ^= z >> 31;
+    return static_cast<Index>(((z >> 32) * static_cast<std::uint64_t>(sup)) >> 32);
+}
+
+void PresolveCliqueTable::shuffle(CliqueVar* data, Index n) {
+    for (Index i = n; i > 1; --i) {
+        const Index pos = randomInteger(i);
+        std::swap(data[pos], data[i - 1]);
+    }
+}
+
+void PresolveCliqueTable::runCliqueMerging(CliqueDomain& globaldomain,
+                                           std::vector<CliqueVar>& clique, bool equation) {
+    constexpr Index kNone = std::numeric_limits<Index>::max();
+    CliqueVar extensionstart;
+    Index numcliques = kNone;
+    iscandidate_.resize(inverted_.size(), 0);
+    std::vector<Index> neighbourhood_inds;
+    neighbourhood_inds.reserve(inverted_.size());
+
+    // Start from the unfixed literal with the fewest cliques.
+    const Index initial_size = sizeOf(clique);
+    for (Index i = 0; i != initial_size; ++i) {
+        if (globaldomain.isFixed(clique[at(i)].col)) {
+            continue;
+        }
+        const Index this_num_cliques = numCliques(clique[at(i)]);
+        if (this_num_cliques < numcliques) {
+            numcliques = this_num_cliques;
+            extensionstart = clique[at(i)];
+        }
+    }
+    if (numcliques == kNone) {
+        clique.clear();
+        return;
+    }
+
+    for (Index i = 0; i != initial_size; ++i) {
+        iscandidate_[at(clique[at(i)].index())] = 1;
+    }
+    const auto add_cands = [&](Index cliqueid) {
+        const Index start = cliques_[at(cliqueid)].start;
+        const Index end = cliques_[at(cliqueid)].end;
+        for (Index i = start; i != end; ++i) {
+            const CliqueVar u = cliqueentries_[at(i)];
+            if (iscandidate_[at(u.index())] != 0 || globaldomain.isFixed(u.col)) {
+                continue;
+            }
+            iscandidate_[at(u.index())] = 1;
+            clique.push_back(u);
+        }
+    };
+    for (const auto& entry : inverted_[at(extensionstart.index())]) {
+        add_cands(entry.first);
+    }
+    for (const Index cliqueid : inverted_two_[at(extensionstart.index())]) {
+        add_cands(cliqueid);
+    }
+    for (const CliqueVar v : clique) {
+        iscandidate_[at(v.index())] = 0;
+    }
+
+    // Keep the candidates in a common clique with each of the clique's
+    // other literals.
+    for (Index i = 0; i != initial_size && initial_size < sizeOf(clique); ++i) {
+        if (clique[at(i)] == extensionstart) {
+            continue;
+        }
+        const Index new_size =
+            initial_size + shrinkToNeighbourhood(neighbourhood_inds, clique[at(i)],
+                                                 clique.data() + initial_size,
+                                                 sizeOf(clique) - initial_size);
+        clique.resize(at(new_size));
+    }
+
+    // Then, in a shuffled order, each kept candidate keeps only the later
+    // ones it shares a clique with.
+    if (initial_size < sizeOf(clique)) {
+        shuffle(clique.data() + initial_size, sizeOf(clique) - initial_size);
+        Index i = initial_size;
+        while (i < sizeOf(clique)) {
+            const CliqueVar extvar = clique[at(i)];
+            i += 1;
+            const Index new_size = i + shrinkToNeighbourhood(neighbourhood_inds, extvar,
+                                                             clique.data() + i, sizeOf(clique) - i);
+            clique.resize(at(new_size));
+        }
+    }
+
+    if (equation) {
+        for (Index i = initial_size; i < sizeOf(clique); ++i) {
+            vertexInfeasible(globaldomain, clique[at(i)].col, clique[at(i)].val);
+        }
+    } else {
+        runCliqueSubsumption(globaldomain, clique);
+        if (!clique.empty()) {
+            std::erase_if(clique,
+                          [&](CliqueVar v) { return globaldomain.isFixedToVal(v.col, 1 - v.val); });
+        }
+    }
+
+    processInfeasibleVertices(globaldomain);
+}
+
+void PresolveCliqueTable::runCliqueMerging(CliqueDomain& globaldomain, Index num_model_nonzeros) {
+    std::vector<CliqueVar> extensionvars;
+    iscandidate_.resize(inverted_.size(), 0);
+    std::vector<Index> neighbourhood_inds;
+    neighbourhood_inds.reserve(inverted_.size());
+
+    const auto numcliqueslots = static_cast<Index>(cliques_.size());
+    const Index max_new_entries = num_entries_ + num_model_nonzeros;
+    bool have_non_model_cliques_to_merge = false;
+    for (Index k = 0; k != numcliqueslots; ++k) {
+        if (cliques_[at(k)].start == -1) {
+            continue;
+        }
+        if (!cliques_[at(k)].equality && cliques_[at(k)].origin == kNoOrigin) {
+            continue;
+        }
+        if (cliques_[at(k)].origin == -1) {
+            have_non_model_cliques_to_merge = true;
+            continue;
+        }
+        const Index start = cliques_[at(k)].start;
+        const Index numclqvars = cliques_[at(k)].end - start;
+        assert(numclqvars != 0);
+        if (numclqvars == 0) {
+            continue;
+        }
+        // cliqueentries_ is not changed until the clique is removed below.
+        const CliqueVar* clqvars = &cliqueentries_[at(start)];
+
+        // Start from the literal with the fewest cliques.
+        CliqueVar extensionstart = clqvars[0];
+        Index numcliques = numCliques(clqvars[0]);
+        for (Index i = 1; i != numclqvars; ++i) {
+            const Index this_num_cliques = numCliques(clqvars[i]);
+            if (this_num_cliques < numcliques) {
+                numcliques = this_num_cliques;
+                extensionstart = clqvars[i];
+            }
+        }
+
+        for (Index i = 0; i != numclqvars; ++i) {
+            iscandidate_[at(clqvars[i].index())] = 1;
+        }
+        const auto add_cands = [&](Index cliqueid) {
+            const Index cstart = cliques_[at(cliqueid)].start;
+            const Index cend = cliques_[at(cliqueid)].end;
+            for (Index i = cstart; i != cend; ++i) {
+                const CliqueVar u = cliqueentries_[at(i)];
+                if (iscandidate_[at(u.index())] != 0 || globaldomain.isFixed(u.col)) {
+                    continue;
+                }
+                iscandidate_[at(u.index())] = 1;
+                extensionvars.push_back(u);
+            }
+        };
+        for (const auto& entry : inverted_[at(extensionstart.index())]) {
+            add_cands(entry.first);
+        }
+        for (const Index cliqueid : inverted_two_[at(extensionstart.index())]) {
+            add_cands(cliqueid);
+        }
+        for (Index i = 0; i != numclqvars; ++i) {
+            iscandidate_[at(clqvars[i].index())] = 0;
+        }
+        for (const CliqueVar v : extensionvars) {
+            iscandidate_[at(v.index())] = 0;
+        }
+
+        // Keep the candidates in a common clique with each of the clique's
+        // other literals.
+        for (Index i = 0; i != numclqvars && !extensionvars.empty(); ++i) {
+            if (clqvars[i] == extensionstart) {
+                continue;
+            }
+            const Index new_size = shrinkToNeighbourhood(
+                neighbourhood_inds, clqvars[i], extensionvars.data(), sizeOf(extensionvars));
+            extensionvars.resize(at(new_size));
+        }
+
+        // Then, in a shuffled order, each kept candidate keeps only the later
+        // ones it shares a clique with.
+        if (!extensionvars.empty()) {
+            shuffle(extensionvars.data(), sizeOf(extensionvars));
+            Index i = 0;
+            while (i < sizeOf(extensionvars)) {
+                const CliqueVar extvar = extensionvars[at(i)];
+                i += 1;
+                const Index new_size =
+                    i + shrinkToNeighbourhood(neighbourhood_inds, extvar, extensionvars.data() + i,
+                                              sizeOf(extensionvars) - i);
+                extensionvars.resize(at(new_size));
+            }
+        }
+
+        if (cliques_[at(k)].equality) {
+            // One of the equation's literals is 1, so each extension literal
+            // is 0.
+            for (const CliqueVar v : extensionvars) {
+                vertexInfeasible(globaldomain, v.col, v.val);
+            }
+        } else {
+            // The clique's own row is not recorded as deleted on removal.
+            const Index originrow = cliques_[at(k)].origin;
+            cliques_[at(k)].origin = kNoOrigin;
+
+            const std::size_t num_extensions = extensionvars.size();
+            extensionvars.insert(extensionvars.end(), cliqueentries_.begin() + start,
+                                 cliqueentries_.begin() + cliques_[at(k)].end);
+            extensionvars.erase(
+                std::remove_if(extensionvars.begin() + static_cast<std::ptrdiff_t>(num_extensions),
+                               extensionvars.end(),
+                               [&](CliqueVar v) { return col_deleted_[at(v.col)] != 0; }),
+                extensionvars.end());
+            removeClique(k);
+
+            // The cliques the extension contains go, with their rows.
+            bool redundant = false;
+            Index dominating_origin = kNoOrigin;
+            cliqueSubsumption(extensionvars, redundant, dominating_origin,
+                              [this](Index cliqueid) { removeClique(cliqueid); });
+
+            if (!redundant) {
+                for (std::size_t i = 0; i < num_extensions; ++i) {
+                    cliqueextensions_.emplace_back(originrow, extensionvars[i]);
+                }
+                std::erase_if(extensionvars, [&](CliqueVar v) {
+                    return globaldomain.isFixedToVal(v.col, 1 - v.val);
+                });
+                if (extensionvars.size() > 1) {
+                    doAddClique(extensionvars.data(), sizeOf(extensionvars), false, originrow);
+                }
+            } else if (dominating_origin != kNoOrigin) {
+                // The extended clique is redundant: another row's clique
+                // holds it, so the row can go.
+                deletedrows_.push_back(originrow);
+            } else {
+                // The extended clique is redundant in the table, but its row
+                // is not necessarily, and rows this one dominates once
+                // lifted may have been deleted, so the lifted entries are
+                // recorded.
+                for (std::size_t i = 0; i < num_extensions; ++i) {
+                    cliqueextensions_.emplace_back(originrow, extensionvars[i]);
+                }
+            }
+        }
+
+        extensionvars.clear();
+        processInfeasibleVertices(globaldomain);
+
+        if (num_entries_ >= max_new_entries) {
+            break;
+        }
+    }
+
+    if (have_non_model_cliques_to_merge) {
+        for (Index k = 0; k != numcliqueslots; ++k) {
+            if (cliques_[at(k)].start == -1 || cliques_[at(k)].origin != -1) {
+                continue;
+            }
+            extensionvars.assign(cliqueentries_.begin() + cliques_[at(k)].start,
+                                 cliqueentries_.begin() + cliques_[at(k)].end);
+            removeClique(k);
+            runCliqueMerging(globaldomain, extensionvars);
+            if (extensionvars.size() > 1) {
+                doAddClique(extensionvars.data(), sizeOf(extensionvars));
+            }
+        }
+    }
+}
+
 }  // namespace mipx
