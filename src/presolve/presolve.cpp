@@ -1975,7 +1975,7 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
     std::vector<Real> other_coeffs;
     std::vector<Real> shifts;
     std::vector<Real> inherited;
-    std::vector<Real> coef_inherited;
+    std::vector<Real> coef_rounding_after;
     std::vector<Real> rel_after;
     std::vector<Real> rel_abs_after;
     std::vector<Real> bound_mags;
@@ -2120,7 +2120,7 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
         }
         shifts.clear();
         inherited.clear();
-        coef_inherited.clear();
+        coef_rounding_after.clear();
         rel_after.clear();
         rel_abs_after.clear();
         updates.clear();
@@ -2220,8 +2220,14 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
                 break;
             }
             const Real side_term = shift != 0.0 ? kEps * (std::abs(shift) + new_side) : 0.0;
+            // In #692's order: a sum in any other could round across the
+            // budget and refuse a fold this check took before #729.
+            const Real total = row_rounding_[r] + row_coef_rounding_[r] + side_term + rounding +
+                               coef_carried + coef_rounding;
             const Real side_spent = row_rounding_[r] + side_term + rounding;
-            const Real total = side_spent + row_coef_rounding_[r] + coef_carried + coef_rounding;
+            // Row r's coefficient rounding after the fold, as the per-entry
+            // estimate keeps it.
+            Real coef_after = row_coef_rounding_[r] + (coef_carried + coef_rounding);
             // Activity no coefficient carries: x_j's error term times t, and
             // the pivot row's own such error, times |scale|.
             const Real rel_abs = tracked ? row_coef_rel_abs_[r] + rel_rj * std::abs(shift) +
@@ -2236,8 +2242,13 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
             if (!accept && new_side >= 0.0 && side_spent <= kMaxShiftRounding &&
                 std::isfinite(rel_row) && std::isfinite(rel_abs)) {
                 const Real reach = oneSignedReach(r, j, shift, first_update);
-                accept =
-                    reach >= 0.0 && side_spent + rel_abs + rel_row * reach <= kMaxRelCoefRounding;
+                const Real coef_bound = rel_abs + rel_row * reach;
+                accept = reach >= 0.0 && side_spent + coef_bound <= kMaxRelCoefRounding;
+                // The bound that took it is the row's whole coefficient
+                // rounding: kept instead of the estimate, which may be
+                // infinite (x_k >= 0 unbounded above) and would make the
+                // doubleton fold refuse every later fold through row r.
+                coef_after = coef_bound;
             }
             if (!accept) {
                 valid = false;
@@ -2245,7 +2256,7 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
             }
             shifts.push_back(shift);
             inherited.push_back(rounding);
-            coef_inherited.push_back(coef_carried + coef_rounding);
+            coef_rounding_after.push_back(coef_after);
             rel_after.push_back(rel_row);
             rel_abs_after.push_back(rel_abs);
         }
@@ -2285,7 +2296,7 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
                 shiftRowSides(lp, other_rows[m], shifts[m]);
             }
             row_rounding_[other_rows[m]] += inherited[m];
-            row_coef_rounding_[other_rows[m]] += coef_inherited[m];
+            row_coef_rounding_[other_rows[m]] = coef_rounding_after[m];
             row_coef_rel_[other_rows[m]] = rel_after[m];
             row_coef_rel_abs_[other_rows[m]] = rel_abs_after[m];
             entry_coef_rel_.erase(entryKey(other_rows[m], j));
