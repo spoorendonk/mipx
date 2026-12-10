@@ -1,5 +1,6 @@
 #include "mipx/lp_problem.h"
 #include "mipx/separators.h"
+#include "mir_rounding.h"
 
 #include <algorithm>
 #include <cmath>
@@ -80,29 +81,7 @@ CmirResult applyCmir(const std::vector<Index>& row_indices, const std::vector<Re
         const Index j = mod_indices[k];
         const Real a = mod_values[k];
 
-        if (problem.col_type[j] == VarType::Continuous) {
-            // MIR treats the continuous part as a nonnegative slack on the
-            // right-hand side: from sum_I a_j x_j <= b + s with s >= 0,
-            //   sum_I (floor(a_j) + (f_j - f0)^+/(1 - f0)) x_j <= floor(b) + s/(1 - f0).
-            // Only negative coefficients form that slack (a_j y_j = -|a_j| y_j
-            // with y_j >= 0). A positive continuous term sits on the wrong side
-            // and can only be relaxed away: dropping it weakens the base row,
-            // which is valid because a_j y_j >= 0.
-            cut_values[k] = std::min(a, 0.0) / (1.0 - f0);
-        } else {
-            // Integer: apply MIR formula
-            Real fj = a - std::floor(a);
-            if (fj < 0.0)
-                fj += 1.0;
-            if (fj > 1.0 - kCoeffTol)
-                fj = 0.0;
-
-            if (fj <= f0 + kCoeffTol) {
-                cut_values[k] = std::floor(a);
-            } else {
-                cut_values[k] = std::floor(a) + (fj - f0) / (1.0 - f0);
-            }
-        }
+        cut_values[k] = mirCoefficient(a, f0, problem.col_type[j] == VarType::Continuous);
     }
 
     // Undo complementation in the cut coefficients.

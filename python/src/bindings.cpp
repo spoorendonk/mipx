@@ -502,6 +502,7 @@ NB_MODULE(_core, m) {
              "Limit total root propagation visits, including enabled inference producers. Zero "
              "keeps only the per-round limit.")
         .def("set_root_flow_cover_enabled", &MipSolver::setRootFlowCoverEnabled, "enabled"_a)
+        .def("set_root_aggregate_cuts", &MipSolver::setRootAggregateCuts, "enabled"_a)
         .def("set_num_threads", &MipSolver::setNumThreads, "threads"_a)
         .def("set_root_lp_policy", &MipSolver::setRootLpPolicy, "policy"_a)
         .def("set_parallel_mode", &MipSolver::setParallelMode, "mode"_a)

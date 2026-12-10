@@ -39,7 +39,7 @@ std::vector<Index> selectRootCuts(const CutPool& pool, const CutRoundPolicy& pol
                                   std::span<const Real> guide) {
     const auto ranked = recheck_violation
                             ? pool.violatedByEfficacy(primals, kDefaultCutMinViolation, guide)
-                            : pool.topByEfficacy(policy.max_cuts_per_round);
+                            : pool.topByEfficacy(policy.max_cuts_per_round, CutFamily::Aggregate);
     return selectByFamily(pool, policy, ranked, !recheck_violation);
 }
 
@@ -110,7 +110,8 @@ CutRoundPolicy CutManager::beginRound(Int round, bool is_root, Index depth,
     Int enabled_families = 0;
     for (std::size_t fi = 0; fi < family_kpis_.size(); ++fi) {
         const CutFamily family = static_cast<CutFamily>(fi);
-        if (family == CutFamily::Unknown || (!is_root && family == CutFamily::FlowCover))
+        if (family == CutFamily::Unknown ||
+            (!is_root && (family == CutFamily::FlowCover || family == CutFamily::Aggregate)))
             continue;
 
         bool enabled = false;
@@ -269,7 +270,8 @@ void CutManager::applyAutoAdjustments(bool is_root, Index depth, bool allow_carr
 bool CutManager::conservativeFamilyEnabled(CutFamily family, bool is_root, Index depth) const {
     if (family == CutFamily::Gomory || family == CutFamily::Mir)
         return true;
-    if (is_root && (family == CutFamily::Cover || family == CutFamily::FlowCover))
+    if (is_root && (family == CutFamily::Cover || family == CutFamily::FlowCover ||
+                    family == CutFamily::Aggregate))
         return true;
     if (!is_root && depth <= 2 && family == CutFamily::Cover)
         return true;

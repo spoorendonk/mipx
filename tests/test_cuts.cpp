@@ -151,6 +151,30 @@ TEST_CASE("Root cut recheck fills family quotas with violated uninstalled cuts",
     CHECK(selectRootCuts(pool, policy, new_point, true).empty());
 }
 
+TEST_CASE("Root cut ranking gives installed aggregates no candidate slot", "[cuts][aggregate]") {
+    CutPool pool;
+    Cut cut;
+    cut.indices = {0};
+    cut.values = {1.0};
+    cut.upper = 1.0;
+    cut.family = CutFamily::Aggregate;
+    cut.efficacy = 3.0;
+    REQUIRE(pool.addCut(cut));
+    cut.indices = {1};
+    cut.family = CutFamily::Gomory;
+    cut.efficacy = 2.0;
+    REQUIRE(pool.addCut(cut));
+
+    CutRoundPolicy policy;
+    policy.max_cuts_per_round = 1;
+    policy.family_enabled.fill(true);
+    const std::array<Real, 2> point{1.0, 3.0};
+    CHECK(selectRootCuts(pool, policy, point, false) == std::vector<Index>{0});
+    const std::array<Index, 1> installed{0};
+    pool.markInstalled(installed);
+    CHECK(selectRootCuts(pool, policy, point, false) == std::vector<Index>{1});
+}
+
 TEST_CASE("CutPool: parallelism filtering", "[cuts]") {
     CutPool pool;
     pool.setParallelismThreshold(0.95);
@@ -2652,6 +2676,9 @@ CutFamilyConfig onlyFamilyConfig(CutFamily family) {
         case CutFamily::MultiRow:
             config.multi_row = true;
             break;
+        case CutFamily::Aggregate:
+            config.aggregate = true;
+            break;
         case CutFamily::Unknown:
         case CutFamily::Count:
         default:
@@ -3057,4 +3084,88 @@ TEST_CASE("MipSolver: cut strengthening defaults off and keeps optima when on",
     solveBoth(buildFractionalMip());
     solveBoth(buildCmirValidityMip());
     solveBoth(buildStrongCgKnapsackMip());
+}
+
+TEST_CASE("Root aggregation cancels a free column before C-MIR", "[cuts][aggregate]") {
+    LpProblem problem;
+    problem.num_cols = 3;
+    problem.num_rows = 2;
+    problem.col_lower = {-kInf, -1.0, 0.0};
+    problem.col_upper = {kInf, 2.0, 2.0};
+    problem.col_type = {VarType::Continuous, VarType::Integer, VarType::Integer};
+    problem.row_lower = {-kInf, -kInf};
+    problem.row_upper = {5.5, 5.5};
+    problem.matrix = SparseMatrix(
+        2, 3, {{0, 0, 1.0}, {0, 1, 2.0}, {0, 2, 3.0}, {1, 0, -1.0}, {1, 1, 2.0}, {1, 2, 3.0}});
+
+    const std::array<Real, 3> point{0.0, 1.25, 1.0};
+    SeparatorManager separator;
+    separator.setConfig(onlyFamilyConfig(CutFamily::Aggregate));
+    DualSimplexSolver lp;
+    CutPool pool;
+    CutSeparationStats stats;
+    REQUIRE(separator.separate(lp, problem, point, pool, stats) == 1);
+    const Cut& cut = pool[0];
+    CHECK(cut.indices == std::vector<Index>{1, 2});
+    CHECK(cutViolation(cut, point) > 0.1);
+    for (Real y = -1.0; y <= 2.0; ++y) {
+        for (Real z = 0.0; z <= 2.0; ++z) {
+            if (2.0 * y + 3.0 * z <= 5.5) {
+                const std::array<Real, 3> feasible{0.0, y, z};
+                CHECK(cutViolation(cut, feasible) <= 1e-8);
+            }
+        }
+    }
+    separator.setLocalRows({1});
+    pool.clear();
+    CHECK(separator.separate(lp, problem, point, pool, stats) == 0);
+}
+
+TEST_CASE("Root aggregate cuts substitute signed continuous bounds", "[cuts][aggregate]") {
+    LpProblem problem;
+    problem.num_cols = 3;
+    problem.num_rows = 2;
+    problem.col_lower = {-kInf, 0.0, 0.0};
+    problem.col_upper = {kInf, 1.0, 0.0};
+    problem.col_type = {VarType::Continuous, VarType::Integer, VarType::Continuous};
+    problem.row_lower = {-kInf, 3.0};
+    problem.row_upper = {1.0, kInf};
+    problem.matrix = SparseMatrix(2, 3, {{0, 0, 1.0}, {0, 1, -4.0}, {1, 0, 1.0}, {1, 2, 1.0}});
+    // The slack in the linking row means it can only contribute a bound.
+    std::array<Real, 3> point{3.0, 0.525, 0.0};
+    Real feasible_lower = 3.0;
+    SECTION("Shift by a binary linking bound on an otherwise free column") {}
+    SECTION("Shift by a negative lower bound and retain the continuous residual") {
+        problem.col_lower[0] = -2.0;
+        problem.col_upper[0] = 5.0;
+        problem.row_lower[1] = -kInf;
+        problem.row_upper[1] = 2.5;
+        problem.matrix =
+            SparseMatrix(2, 3, {{0, 0, 1.0}, {0, 1, -4.0}, {1, 0, -1.0}, {1, 1, 2.0}, {1, 2, 1.0}});
+        point = {-2.0, 0.25, 0.0};
+        feasible_lower = -0.5;
+    }
+
+    SeparatorManager separator;
+    separator.setConfig(onlyFamilyConfig(CutFamily::Aggregate));
+    DualSimplexSolver lp;
+    CutPool pool;
+    CutSeparationStats stats;
+    const Int generated = separator.separate(lp, problem, point, pool, stats);
+    REQUIRE(generated > 0);
+    for (Index i = 0; i < generated; ++i) {
+        const Cut& cut = pool[i];
+        CHECK(cut.family == CutFamily::Aggregate);
+        CHECK(cutViolation(cut, point) > 1e-5);
+        const std::array<Real, 3> lower{feasible_lower, 1.0, 0.0};
+        const std::array<Real, 3> upper{5.0, 1.0, 0.0};
+        CHECK(cutViolation(cut, lower) <= 1e-8);
+        CHECK(cutViolation(cut, upper) <= 1e-8);
+        if (point[0] == -2.0) {
+            for (const Real x : {-2.0, 1.0}) {
+                const std::array<Real, 3> off{x, 0.0, 0.0};
+                CHECK(cutViolation(cut, off) <= 1e-8);
+            }
+        }
+    }
 }

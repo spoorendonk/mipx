@@ -274,6 +274,22 @@ def test_mip_solver_accepts_root_flow_cover_setting(tmp_path: Path) -> None:
     assert result.objective == pytest.approx(1.0)
 
 
+def test_mip_solver_accepts_root_aggregate_cut_setting(tmp_path: Path) -> None:
+    path = tmp_path / "aggregate.lp"
+    path.write_text(
+        "Minimize\n obj: y\nSubject To\n link: x - 4 y <= 1\n"
+        " demand: x + z >= 3\nBounds\n x free\n z = 0\nBinary\n y\nEnd\n"
+    )
+    solver = mipx.MipSolver()
+    solver.set_verbose(False)
+    solver.set_presolve(False)
+    solver.set_root_aggregate_cuts(True)
+    solver.load(mipx.read_lp(str(path)))
+    result = solver.solve()
+    assert result.status == mipx.Status.Optimal
+    assert result.objective == pytest.approx(1.0)
+
+
 @pytest.mark.parametrize(
     "call",
     [

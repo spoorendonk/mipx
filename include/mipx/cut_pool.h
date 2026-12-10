@@ -27,6 +27,7 @@ enum class CutFamily : Int {
     IntersectionCut,
     MultiRow,
     FlowCover,
+    Aggregate,
     Count,
 };
 
@@ -97,7 +98,9 @@ public:
     void purge(Int age_threshold, Index* next);
 
     /// Return indices of the top-k cuts by efficacy.
-    [[nodiscard]] std::vector<Index> topByEfficacy(Index k) const;
+    /// An installed cut of the specified family does not take a candidate slot.
+    [[nodiscard]] std::vector<Index> topByEfficacy(
+        Index k, CutFamily skip_installed_family = CutFamily::Unknown) const;
 
     /// Rank uninstalled cuts by insertion efficacy, breaking ties by index.
     [[nodiscard]] std::vector<Index> uninstalledByEfficacy() const;

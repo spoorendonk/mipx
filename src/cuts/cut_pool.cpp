@@ -40,6 +40,8 @@ const char* cutFamilyName(CutFamily family) {
             return "multirow";
         case CutFamily::FlowCover:
             return "flowcover";
+        case CutFamily::Aggregate:
+            return "aggregate";
         case CutFamily::Unknown:
         case CutFamily::Count:
         default:
@@ -234,11 +236,14 @@ void CutPool::purge(Int age_threshold, Index* next) {
     std::erase_if(cuts_, expired);
 }
 
-std::vector<Index> CutPool::topByEfficacy(Index k) const {
+std::vector<Index> CutPool::topByEfficacy(Index k, CutFamily skip_installed_family) const {
     std::vector<Index> indices;
     indices.reserve(cuts_.size());
     for (Index i = 0; i < size(); ++i) {
-        if (!cuts_[i].invalidated && !cuts_[i].cut.requiresCutoff()) {
+        const auto& [cut, installed, invalidated] = cuts_[i];
+        if (!invalidated && !cut.requiresCutoff() &&
+            (!installed || skip_installed_family == CutFamily::Unknown ||
+             cut.family != skip_installed_family)) {
             indices.push_back(i);
         }
     }

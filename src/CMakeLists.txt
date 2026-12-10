@@ -84,6 +84,7 @@ add_library(mipx STATIC
     cuts/tableau_cut.cpp
     cuts/cut_manager.cpp
     cuts/separators.cpp
+    cuts/aggregate.cpp
     cuts/cmir.cpp
     cuts/cut_strengthening.cpp
     cuts/flow_cover.cpp

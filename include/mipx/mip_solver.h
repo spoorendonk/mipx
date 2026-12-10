@@ -557,6 +557,9 @@ public:
             case CutFamily::FlowCover:
                 cut_family_config_.flow_cover = enabled;
                 break;
+            case CutFamily::Aggregate:
+                cut_family_config_.aggregate = enabled;
+                break;
             case CutFamily::Unknown:
             case CutFamily::Count:
             default:
@@ -567,6 +570,8 @@ public:
     [[nodiscard]] const CutFamilyConfig& getCutFamilyConfig() const { return cut_family_config_; }
     /// Separate singleton signed flow covers at the root. Off by default.
     void setRootFlowCoverEnabled(bool enabled) { cut_family_config_.flow_cover = enabled; }
+    /// Separate C-MIR and mixed covers from transformed model rows at the root.
+    void setRootAggregateCuts(bool enabled) { cut_family_config_.aggregate = enabled; }
     void setCutEffortMode(CutEffortMode mode) { cut_effort_mode_ = mode; }
     [[nodiscard]] CutEffortMode getCutEffortMode() const { return cut_effort_mode_; }
     void setCutWorkBudgets(double per_node, double per_round, double global) {

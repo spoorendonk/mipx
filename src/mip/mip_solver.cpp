@@ -3721,6 +3721,7 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
             SeparatorManager tree_separators;
             auto tree_config = cut_family_config_;
             tree_config.flow_cover = false;
+            tree_config.aggregate = false;
             tree_separators.setConfig(tree_config);
             // problem_ carries the global bounds, so strengthened cuts stay
             // eligible for promotion.
@@ -8488,6 +8489,7 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
     cut_manager.setFamilyEnabled(CutFamily::IntersectionCut, cut_family_config_.intersection_cut);
     cut_manager.setFamilyEnabled(CutFamily::MultiRow, cut_family_config_.multi_row);
     cut_manager.setFamilyEnabled(CutFamily::FlowCover, cut_family_config_.flow_cover);
+    cut_manager.setFamilyEnabled(CutFamily::Aggregate, cut_family_config_.aggregate);
 
     auto userFamilyEnabled = [&](CutFamily family) -> bool {
         switch (family) {
@@ -8519,6 +8521,8 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
                 return cut_family_config_.multi_row;
             case CutFamily::FlowCover:
                 return cut_family_config_.flow_cover;
+            case CutFamily::Aggregate:
+                return cut_family_config_.aggregate;
             case CutFamily::Unknown:
             case CutFamily::Count:
             default:
@@ -8619,6 +8623,7 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
         round_config.intersection_cut = familyEnabledThisRound(CutFamily::IntersectionCut);
         round_config.multi_row = familyEnabledThisRound(CutFamily::MultiRow);
         round_config.flow_cover = familyEnabledThisRound(CutFamily::FlowCover);
+        round_config.aggregate = familyEnabledThisRound(CutFamily::Aggregate);
         separators.setConfig(round_config);
         separators.setMaxCutsPerFamily(std::max<Int>(1, policy.max_cuts_per_round));
 
@@ -8941,7 +8946,8 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
             inference.implications.tightenings += inference_work.implications.tightenings;
             inference.inactive_cuts.tightenings += inference_work.inactive_cuts.tightenings;
         }
-        if (root_cut_recheck_ || inactive_propagation || scheduled_root) {
+        if (root_cut_recheck_ || inactive_propagation || scheduled_root ||
+            cut_family_config_.aggregate) {
             pool.markInstalled(selected_indices);
         }
         total_cuts += cuts_this_round;

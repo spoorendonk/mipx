@@ -65,6 +65,7 @@ struct CutFamilyConfig {
     bool multi_row = false;
     // Root only. Separation needs globally valid rows and column bounds.
     bool flow_cover = false;
+    bool aggregate = false;
 };
 
 class SeparatorManager {
@@ -163,6 +164,8 @@ private:
                          std::span<const Real> primals, CutPool& pool, CutFamilyStats& stats);
     Int separateFlowCover(const LpProblem& problem, std::span<const Real> primals, CutPool& pool,
                           CutFamilyStats& stats);
+    Int separateAggregates(const LpProblem& problem, std::span<const Real> primals, CutPool& pool,
+                           CutFamilyStats& stats);
 
     [[nodiscard]] bool isEnabled(CutFamily family) const;
 

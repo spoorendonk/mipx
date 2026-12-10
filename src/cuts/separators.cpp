@@ -114,6 +114,8 @@ bool SeparatorManager::isEnabled(CutFamily family) const {
             return config_.multi_row;
         case CutFamily::FlowCover:
             return config_.flow_cover;
+        case CutFamily::Aggregate:
+            return config_.aggregate;
         case CutFamily::Unknown:
         case CutFamily::Count:
         default:
@@ -169,6 +171,8 @@ Int SeparatorManager::separate(DualSimplexSolver& lp, const LpProblem& problem,
               [&](CutFamilyStats& s) { return separateMultiRow(lp, problem, primals, pool, s); });
     runFamily(CutFamily::FlowCover,
               [&](CutFamilyStats& s) { return separateFlowCover(problem, model_point, pool, s); });
+    runFamily(CutFamily::Aggregate,
+              [&](CutFamilyStats& s) { return separateAggregates(problem, primals, pool, s); });
 
     return total_added;
 }
