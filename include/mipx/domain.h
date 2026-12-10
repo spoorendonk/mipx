@@ -150,6 +150,12 @@ public:
     void pushCheckpoint();
     void popCheckpoint();
 
+    /// Skip a row visit that the row's stored activities prove to be a no-op
+    /// (#722). On by default; off visits every row in full, which the tests
+    /// compare against. Either way the bounds and the row budget come out the
+    /// same.
+    void setActivityFilter(bool enabled);
+
     /// Get number of tightened bounds since last checkpoint.
     [[nodiscard]] Int numTightened() const;
     /// Collect distinct columns tightened since the last checkpoint, in column order.
@@ -246,6 +252,40 @@ private:
     };
     std::vector<BoundChange> changes_;
     std::vector<Checkpoint> checkpoint_stack_;
+
+    // Stored row activities (#722). They only ever skip a row visit that the
+    // full visit in propagateActivity would leave without effect; every other
+    // visit runs in full and refreshes them, so they never decide a bound.
+    struct RowActivity {
+        Real min = 0.0;        // finite part of the minimum activity
+        Real max = 0.0;        // finite part of the maximum activity
+        Real magnitude = 0.0;  // sum of the finite |terms| of both
+        Real threshold = 0.0;  // at least max_j |a_j| times column j's range
+        Real error = 0.0;      // bound on each stored sum's distance from the exact one
+        Index inf_min = 0;     // infinite terms of the minimum activity
+        Index inf_max = 0;
+        bool tracked = false;  // set by the row's first full visit
+    };
+    struct PendingBounds {
+        Index col;
+        Real lower;
+        Real upper;
+    };
+    void resetActivities();
+    /// Fold the change stack's new entries into the stored activities.
+    void syncActivities();
+    void applyActivityDelta(Index col, Real old_lower, Real old_upper);
+    [[nodiscard]] bool rowIsQuiet(Index row) const;
+    [[nodiscard]] Real rangeTerm(Index col, Real a) const;
+    [[nodiscard]] bool crossed(Real lower, Real upper) const { return lower > upper + kTol; }
+
+    bool activity_filter_ = true;
+    std::vector<RowActivity> activity_;
+    std::size_t activity_synced_ = 0;  // entries of changes_ folded in
+    Index tracked_rows_ = 0;
+    Index crossed_cols_ = 0;  // columns with lower > upper + kTol
+    std::vector<bool> activity_mark_;
+    std::vector<PendingBounds> activity_pending_;
 
     std::optional<BoundReasonTrail> reasons_;
     Int reason_level_ = 0;

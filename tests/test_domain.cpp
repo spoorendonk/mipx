@@ -14,6 +14,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
+#include <random>
 #include <tuple>
 
 using namespace mipx;
@@ -1430,4 +1431,95 @@ TEST_CASE("Domain: exhausting a row budget does not report a contradiction", "[d
     CHECK_FALSE(dp.propagate(1));
     dp.popCheckpoint();
     CHECK(dp.getUpper(0) == 1.0);
+}
+
+TEST_CASE("Domain: stored row activities skip only visits without effect", "[domain]") {
+    // Random small MIPs, driven through the same bound changes, propagations
+    // and backtracks with the activity filter on and off (#722): the bounds,
+    // the verdicts and the change stacks must agree exactly.
+    std::mt19937 rng(722);
+    const auto pick = [&](const auto& values) {
+        return values[std::uniform_int_distribution<std::size_t>(0, values.size() - 1)(rng)];
+    };
+    const auto chance = [&](double p) { return std::uniform_real_distribution<>(0, 1)(rng) < p; };
+    const std::array<Real, 10> coefficients{-3.0, -2.0, -1.0, -0.5, 0.5, 1.0, 2.0, 3.0, 1e-3, 7.25};
+    const std::array<Real, 5> lowers{-kInf, -3.0, 0.0, 0.5, 2.0};
+    const std::array<Real, 5> uppers{kInf, 3.0, 5.0, 4.5, 2.0};
+    const std::array<Real, 7> sides{-6.0, -2.0, -0.5, 0.0, 1.0, 2.5, 6.0};
+    const std::array<VarType, 3> types{VarType::Continuous, VarType::Integer, VarType::Binary};
+
+    for (int instance = 0; instance < 300; ++instance) {
+        const Index n = std::uniform_int_distribution<Index>(3, 10)(rng);
+        const Index m = std::uniform_int_distribution<Index>(2, 8)(rng);
+        std::vector<Triplet> triplets;
+        for (Index i = 0; i < m; ++i) {
+            for (Index j = 0; j < n; ++j) {
+                if (chance(0.45)) {
+                    triplets.push_back({i, j, pick(coefficients)});
+                }
+            }
+        }
+        std::vector<Real> row_lower(m);
+        std::vector<Real> row_upper(m);
+        for (Index i = 0; i < m; ++i) {
+            row_lower[i] = chance(0.4) ? -kInf : pick(sides);
+            row_upper[i] = chance(0.4) ? kInf : std::max(row_lower[i], pick(sides));
+        }
+        std::vector<Real> col_lower(n);
+        std::vector<Real> col_upper(n);
+        std::vector<VarType> col_type(n);
+        for (Index j = 0; j < n; ++j) {
+            col_type[j] = pick(types);
+            if (col_type[j] == VarType::Binary) {
+                col_lower[j] = 0.0;
+                col_upper[j] = 1.0;
+            } else {
+                col_lower[j] = pick(lowers);
+                col_upper[j] = std::max(col_lower[j], pick(uppers));
+            }
+        }
+        const auto prob =
+            makeProblem(n, m, std::move(triplets), std::move(row_lower), std::move(row_upper),
+                        std::move(col_lower), std::move(col_upper), std::move(col_type));
+        DomainPropagator filtered;
+        DomainPropagator full;
+        filtered.load(prob);
+        full.load(prob);
+        full.setActivityFilter(false);
+
+        Index depth = 0;
+        for (int step = 0; step < 60; ++step) {
+            INFO("instance " << instance << " step " << step);
+            const double op = std::uniform_real_distribution<>(0, 1)(rng);
+            if (op < 0.2) {
+                filtered.pushCheckpoint();
+                full.pushCheckpoint();
+                ++depth;
+            } else if (op < 0.35 && depth > 0) {
+                filtered.popCheckpoint();
+                full.popCheckpoint();
+                --depth;
+            } else if (op < 0.7) {
+                const Index j = std::uniform_int_distribution<Index>(0, n - 1)(rng);
+                Real lower = filtered.getLower(j);
+                Real upper = filtered.getUpper(j);
+                const Real from = std::isinf(lower) ? -6.0 : lower;
+                const Real to = std::isinf(upper) ? 6.0 : upper;
+                // Mostly within the domain, sometimes past it (a crossing).
+                const Real value = std::uniform_real_distribution<>(from - 1.0, to + 1.0)(rng);
+                (chance(0.5) ? lower : upper) = chance(0.5) ? std::round(value) : value;
+                filtered.setBound(j, lower, upper);
+                full.setBound(j, lower, upper);
+            } else {
+                const Int budget = pick(std::array<Int, 4>{0, 1, 3, 10});
+                const bool feasible = filtered.propagate(budget);
+                REQUIRE(feasible == full.propagate(budget));
+            }
+            REQUIRE(filtered.numTightened() == full.numTightened());
+            for (Index j = 0; j < n; ++j) {
+                REQUIRE(filtered.getLower(j) == full.getLower(j));
+                REQUIRE(filtered.getUpper(j) == full.getUpper(j));
+            }
+        }
+    }
 }

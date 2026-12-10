@@ -41,6 +41,154 @@ void DomainPropagator::load(const LpProblem& problem, bool record_reasons, Index
 
     objective_tightenings_ = 0;
     objective_infeasible_ = false;
+    resetActivities();
+}
+
+void DomainPropagator::setActivityFilter(bool enabled) {
+    activity_filter_ = enabled;
+    resetActivities();
+}
+
+void DomainPropagator::resetActivities() {
+    activity_.clear();
+    activity_mark_.clear();
+    activity_pending_.clear();
+    activity_synced_ = changes_.size();
+    tracked_rows_ = 0;
+    crossed_cols_ = 0;
+    if (!activity_filter_) {
+        return;
+    }
+    activity_.assign(num_rows_, {});
+    activity_mark_.assign(num_cols_, false);
+    for (Index j = 0; j < num_cols_; ++j) {
+        crossed_cols_ += crossed(lower_[j], upper_[j]) ? 1 : 0;
+    }
+}
+
+Real DomainPropagator::rangeTerm(Index col, Real a) const {
+    const Real lb = lower_[col];
+    const Real ub = upper_[col];
+    // A crossed column is counted in crossed_cols_, which stops all skips.
+    if (a == 0 || crossed(lb, ub)) {
+        return 0.0;
+    }
+    Real range = std::max<Real>(ub - lb, 0.0);
+    // The full visit rounds a derived bound of an integer column to an
+    // integer, which can tighten past a fractional bound by up to one unit.
+    if (col_type_[col] != VarType::Continuous && ((std::isfinite(lb) && lb != std::floor(lb)) ||
+                                                  (std::isfinite(ub) && ub != std::floor(ub)))) {
+        range += 1.0;
+    }
+    return std::abs(a) * range;
+}
+
+void DomainPropagator::syncActivities() {
+    const std::size_t end = changes_.size();
+    if (activity_synced_ >= end) {
+        activity_synced_ = end;
+        return;
+    }
+    // A column's first new entry holds its bounds as of the last sync.
+    for (std::size_t i = activity_synced_; i < end; ++i) {
+        const auto& change = changes_[i];
+        if (!activity_mark_[change.col]) {
+            activity_mark_[change.col] = true;
+            activity_pending_.push_back({change.col, change.old_lower, change.old_upper});
+        }
+    }
+    activity_synced_ = end;
+    for (const auto& pending : activity_pending_) {
+        activity_mark_[pending.col] = false;
+        applyActivityDelta(pending.col, pending.lower, pending.upper);
+    }
+    activity_pending_.clear();
+}
+
+void DomainPropagator::applyActivityDelta(Index col, Real old_lower, Real old_upper) {
+    const Real new_lower = lower_[col];
+    const Real new_upper = upper_[col];
+    if (old_lower == new_lower && old_upper == new_upper) {
+        return;
+    }
+    crossed_cols_ +=
+        (crossed(new_lower, new_upper) ? 1 : 0) - (crossed(old_lower, old_upper) ? 1 : 0);
+    if (tracked_rows_ == 0) {
+        return;
+    }
+    constexpr Real kEps = std::numeric_limits<Real>::epsilon();
+    // Mirror the full visit's terms, products and classification exactly.
+    const auto update = [](Real& sum, Index& infinite, Real& magnitude, Real& error, Real from,
+                           Real to) {
+        if (std::isinf(from)) {
+            --infinite;
+        } else {
+            sum -= from;
+            magnitude -= std::abs(from);
+        }
+        if (std::isinf(to)) {
+            ++infinite;
+        } else {
+            sum += to;
+            magnitude += std::abs(to);
+        }
+        error += 4 * kEps * (std::abs(from) + std::abs(to) + std::abs(sum));
+    };
+    const auto cv = matrix_.col(col);
+    for (Index k = 0; k < cv.size(); ++k) {
+        RowActivity& row = activity_[cv.indices[k]];
+        if (!row.tracked) {
+            continue;
+        }
+        const Real a = cv.values[k];
+        const Real old_min = (a > 0) ? a * old_lower : a * old_upper;
+        const Real old_max = (a > 0) ? a * old_upper : a * old_lower;
+        const Real new_min = (a > 0) ? a * new_lower : a * new_upper;
+        const Real new_max = (a > 0) ? a * new_upper : a * new_lower;
+        update(row.min, row.inf_min, row.magnitude, row.error, old_min, new_min);
+        update(row.max, row.inf_max, row.magnitude, row.error, old_max, new_max);
+        row.magnitude = std::max<Real>(row.magnitude, 0.0);
+        row.threshold = std::max(row.threshold, rangeTerm(col, a));
+    }
+}
+
+bool DomainPropagator::rowIsQuiet(Index row) const {
+    const RowActivity& act = activity_[row];
+    if (!act.tracked) {
+        return false;
+    }
+    // The full visit returns here before looking at any column.
+    if (act.inf_min >= 2 && act.inf_max >= 2) {
+        return true;
+    }
+    // Otherwise it checks every column of the row for a crossing.
+    if (crossed_cols_ > 0) {
+        return false;
+    }
+    const Real rl = row_lower_[row];
+    const Real ru = row_upper_[row];
+    Real sides = 1.0;
+    if (!std::isinf(rl)) {
+        sides = std::max(sides, std::abs(rl));
+    }
+    if (!std::isinf(ru)) {
+        sides = std::max(sides, std::abs(ru));
+    }
+    // A lower bound on the full visit's row tolerance, which also counts the
+    // terms. A side can tighten column j only when its slack is below
+    // |a_j| times j's range, and fails only when the slack is negative. The
+    // margin covers the stored sums' drift and the full visit's own rounding.
+    constexpr Real kEps = std::numeric_limits<Real>::epsilon();
+    const Real row_tol = kTol * sides;
+    const auto n = static_cast<Real>(matrix_.row(row).size());
+    const Real need =
+        act.threshold + act.error + 4 * (n + 8) * kEps * (act.magnitude + sides + act.threshold);
+    // Written so that a NaN anywhere fails the test.
+    const bool upper_quiet =
+        ru == kInf || act.inf_min >= 2 || (act.inf_min == 0 && ru + row_tol - act.min >= need);
+    const bool lower_quiet =
+        rl == -kInf || act.inf_max >= 2 || (act.inf_max == 0 && act.max - rl + row_tol >= need);
+    return upper_quiet && lower_quiet;
 }
 
 bool DomainPropagator::prepareTimedPropagation(const Deadline& deadline) const {
@@ -633,12 +781,33 @@ void DomainPropagator::popCheckpoint() {
     checkpoint_stack_.pop_back();
     reason_level_ = level;
 
+    // Each undone column moves the stored activities from its bounds now to
+    // its restored ones.
+    if (activity_filter_) {
+        syncActivities();
+        for (auto i = static_cast<std::size_t>(target); i < changes_.size(); ++i) {
+            const Index col = changes_[i].col;
+            if (!activity_mark_[col]) {
+                activity_mark_[col] = true;
+                activity_pending_.push_back({col, lower_[col], upper_[col]});
+            }
+        }
+    }
+
     // Undo changes in reverse order.
     while (static_cast<Index>(changes_.size()) > target) {
         auto& c = changes_.back();
         lower_[c.col] = c.old_lower;
         upper_[c.col] = c.old_upper;
         changes_.pop_back();
+    }
+    if (activity_filter_) {
+        for (const auto& pending : activity_pending_) {
+            activity_mark_[pending.col] = false;
+            applyActivityDelta(pending.col, pending.lower, pending.upper);
+        }
+        activity_pending_.clear();
+        activity_synced_ = changes_.size();
     }
     if (reasons_) {
         reasons_->popCheckpoint();
@@ -712,6 +881,14 @@ bool DomainPropagator::propagateRow(Index row, InferencePass* pass, const Deadli
 bool DomainPropagator::propagateActivity(SparseVectorView rv, Real rl, Real ru, Index row,
                                          InferencePass* pass, PropagationWork* work,
                                          const Deadline* deadline, bool follow_implications) {
+    // A matrix row's stored activities can prove this visit a no-op (#722).
+    const bool track = row >= 0 && activity_filter_;
+    if (track) {
+        syncActivities();
+        if (rowIsQuiet(row)) {
+            return true;
+        }
+    }
     // Save the endpoints that contributed to each activity sum. If an
     // earlier implication tightens the target itself, subtracting its live
     // contribution weakens the residual deduction from the saved endpoints.
@@ -732,6 +909,8 @@ bool DomainPropagator::propagateActivity(SparseVectorView rv, Real rl, Real ru, 
     Index inf_max_count = 0;
     Index inf_min_col = -1;  // Valid only when inf_min_count == 1.
     Index inf_max_col = -1;
+    Real magnitude = 0.0;
+    Real threshold = 0.0;
     // The row's magnitude: its finite sides and its largest finite term.
     Real scale = 1.0;
     if (!std::isinf(rl)) {
@@ -768,6 +947,26 @@ bool DomainPropagator::propagateActivity(SparseVectorView rv, Real rl, Real ru, 
             act_max += contrib_max;
             scale = std::max(scale, std::abs(contrib_max));
         }
+
+        if (track) {
+            magnitude += std::isinf(contrib_min) ? 0.0 : std::abs(contrib_min);
+            magnitude += std::isinf(contrib_max) ? 0.0 : std::abs(contrib_max);
+            threshold = std::max(threshold, rangeTerm(j, a));
+        }
+    }
+
+    if (track) {
+        RowActivity& stored = activity_[row];
+        tracked_rows_ += stored.tracked ? 0 : 1;
+        constexpr Real kEps = std::numeric_limits<Real>::epsilon();
+        stored = {.min = act_min,
+                  .max = act_max,
+                  .magnitude = magnitude,
+                  .threshold = threshold,
+                  .error = static_cast<Real>(rv.size()) * kEps * magnitude,
+                  .inf_min = inf_min_count,
+                  .inf_max = inf_max_count,
+                  .tracked = true};
     }
 
     // The row holds to kTol relative to its magnitude (#236). An absolute
