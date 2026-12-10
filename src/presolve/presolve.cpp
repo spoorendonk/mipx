@@ -2024,8 +2024,15 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
         if (!implied) {
             return false;
         }
-        return !isIntegerCol(k) ||
-               (rowAllInteger(r, false) && rowCoefficientsIntegral(r, 1.0 / ark));
+        if (!isIntegerCol(k)) {
+            return true;
+        }
+        // Integral steps reach the side only when it is integral over a_rk
+        // too. HiGHS's row presolve has rounded an all-integer row's sides
+        // by then; mipx's need not have (#725 review).
+        const Real side = has_lower ? lp.row_lower[r] : lp.row_upper[r];
+        return rowAllInteger(r, false) && rowCoefficientsIntegral(r, 1.0 / ark) &&
+               fractionality(side / ark) <= kPrimalFeasTol;
     };
 
     // The side row i is held at as a pivot row, NaN when it is none (HiGHS's
