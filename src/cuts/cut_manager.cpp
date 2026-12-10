@@ -183,7 +183,7 @@ void CutManager::recordRound(
         const Int credited = allow_carried_cuts ? round.accepted : selected;
         const Int rejected = std::max<Int>(0, round.generated - credited);
 
-        kpi.attempted += round.attempted;
+        addAttempted(kpi.attempted, round.attempted);
         kpi.generated += round.generated;
         kpi.accepted += selected;
         kpi.rejected += rejected;

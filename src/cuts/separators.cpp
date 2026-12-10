@@ -545,6 +545,7 @@ Int SeparatorManager::separateClique(const LpProblem& problem, std::span<const R
                                      CutPool& pool, CutFamilyStats& stats) {
     Int accepted = 0;
     std::unordered_set<std::uint64_t> seen_pairs;
+    auto countAttempts = [&stats](std::int64_t pairs) { addAttempted(stats.attempted, pairs); };
 
     for (Index i = 0; i < problem.num_rows && accepted < max_cuts_per_family_ && !pastDeadline();
          ++i) {
@@ -589,8 +590,7 @@ Int SeparatorManager::separateClique(const LpProblem& problem, std::span<const R
         }
         if (largest + second <= rhs + 1e-9) {
             const auto n = static_cast<std::int64_t>(binaries.size());
-            const std::int64_t room = std::numeric_limits<Int>::max() - stats.attempted;
-            stats.attempted += static_cast<Int>(std::min(n * (n - 1) / 2, room));
+            countAttempts(n * (n - 1) / 2);
             continue;
         }
 
@@ -598,7 +598,7 @@ Int SeparatorManager::separateClique(const LpProblem& problem, std::span<const R
              p < static_cast<Index>(binaries.size()) && accepted < max_cuts_per_family_; ++p) {
             for (Index q = p + 1;
                  q < static_cast<Index>(binaries.size()) && accepted < max_cuts_per_family_; ++q) {
-                ++stats.attempted;
+                countAttempts(1);
                 const Index a = binaries[p].first;
                 const Index b = binaries[q].first;
                 const Real ca = binaries[p].second;
@@ -652,7 +652,7 @@ Int SeparatorManager::separateCliqueTableCover(const LpProblem& problem,
     // Charge only the candidates actually produced, not every clique in the
     // table. Counting the whole table would push the family past CutManager's
     // demotion threshold after a single round on any table of a few cliques.
-    stats.attempted += static_cast<Int>(scratch.size());
+    addAttempted(stats.attempted, scratch.size());
 
     Int accepted = 0;
     for (Index k = 0; k < scratch.size() && accepted < budget; ++k) {

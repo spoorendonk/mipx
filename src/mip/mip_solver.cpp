@@ -8650,7 +8650,7 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
         for (std::size_t fi = 0; fi < total_family_stats.families.size(); ++fi) {
             auto& dst = total_family_stats.families[fi];
             const auto& src = round_family_stats.families[fi];
-            dst.attempted += src.attempted;
+            addAttempted(dst.attempted, src.attempted);
             dst.generated += src.generated;
             dst.accepted += src.accepted;
             dst.efficacy_sum += src.efficacy_sum;

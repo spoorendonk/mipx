@@ -1659,6 +1659,25 @@ TEST_CASE("SeparatorManager: clique skips a row with no conflicting pair, counti
     CHECK(pool.size() == 0);
 }
 
+TEST_CASE("SeparatorManager: clique's attempted count saturates on a long row", "[cuts][clique]") {
+    // 70000 binaries hold 2.45e9 pairs, past Int's range. The row holds no
+    // conflicting pair, so the skip path counts them all at once. Clique reads
+    // only the point, so the LP is loaded, not solved.
+    constexpr Index kCols = 70000;
+    const LpProblem problem = buildBinaryKnapsack(kCols, 1.0, 2.5);
+    DualSimplexSolver solver;
+    solver.load(problem);
+    const std::vector<Real> primals(static_cast<std::size_t>(kCols), 0.5);
+    SeparatorManager manager;
+    manager.setConfig(cliqueOnlyConfig());
+    manager.setMaxCutsPerFamily(10);
+    CutPool pool;
+    CutSeparationStats stats;
+    manager.separate(solver, problem, primals, pool, stats);
+    CHECK(stats.at(CutFamily::Clique).attempted == std::numeric_limits<Int>::max());
+    CHECK(pool.size() == 0);
+}
+
 TEST_CASE("SeparatorManager: CMIR skips a row longer than HiGHS's integer row limit",
           "[cuts][cmir]") {
     // The limit is 1000 + 0.1 n integer entries (HiGHS's mod-k maxIntRowLen):

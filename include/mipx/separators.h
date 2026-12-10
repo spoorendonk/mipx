@@ -9,6 +9,8 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
+#include <limits>
 #include <span>
 #include <utility>
 #include <vector>
@@ -34,6 +36,13 @@ struct CutFamilyStats {
     // Rows added by successful cut rounds and still present at the end of the cut loop.
     Int installed = 0;
 };
+
+/// Adds `count` to an attempted counter, saturating at Int's maximum: a long
+/// row's candidate pairs alone can pass its range (190k binaries: 1.8e10).
+inline void addAttempted(Int& counter, std::int64_t count) {
+    const std::int64_t room = std::int64_t{std::numeric_limits<Int>::max()} - counter;
+    counter += static_cast<Int>(std::min(count, room));
+}
 
 struct CutSeparationStats {
     std::array<CutFamilyStats, static_cast<std::size_t>(CutFamily::Count)> families{};
