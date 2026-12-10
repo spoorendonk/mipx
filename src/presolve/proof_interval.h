@@ -7,8 +7,8 @@
 
 namespace mipx::presolve_detail {
 
-/// An outward enclosure of real values. Infinite endpoints denote a missing
-/// bound. Start from the loaded doubles, which are exact inputs to the proof.
+/// A nonempty outward enclosure of real values. Infinite endpoints denote a
+/// missing bound. Loaded finite doubles are exact inputs to the proof.
 struct ProofInterval {
     Real lower = -kInf;
     Real upper = kInf;
@@ -31,11 +31,11 @@ struct ProofInterval {
 /// fused operation so cancellation retains the product's low bits.
 [[nodiscard]] inline ProofInterval subtractProduct(ProofInterval side, ProofInterval coefficient,
                                                    ProofInterval bound) {
-    const auto at = [](Real side, Real a, Real x, Real direction) {
+    const auto at = [](Real endpoint, Real a, Real x, Real direction) {
         if (a == 0.0 || x == 0.0) {
-            return side;
+            return endpoint;
         }
-        return proofOutward(std::fma(-a, x, side), direction);
+        return proofOutward(std::fma(-a, x, endpoint), direction);
     };
 
     ProofInterval result{kInf, -kInf};

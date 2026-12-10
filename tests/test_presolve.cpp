@@ -5209,6 +5209,22 @@ TEST_CASE("Presolve proof includes other bounds in an activity residual (#707)",
     CHECK(x.upper < 18.50001);
 }
 
+TEST_CASE("Presolve proof uses both endpoints of a rounded coefficient (#707)", "[presolve]") {
+    using namespace mipx::presolve_detail;
+    const ProofInterval residual{-18.0, -6.0};
+    const auto positive = boundFromResidual(residual, {2.0, 3.0});
+    CHECK(positive.lower <= -9.0);
+    CHECK(positive.upper >= -2.0);
+    CHECK(positive.lower > -9.00001);
+    CHECK(positive.upper < -1.99999);
+
+    const auto negative = boundFromResidual(residual, {-3.0, -2.0});
+    CHECK(negative.lower <= 2.0);
+    CHECK(negative.upper >= 9.0);
+    CHECK(negative.lower > 1.99999);
+    CHECK(negative.upper < 9.00001);
+}
+
 TEST_CASE("Presolve proof carries both bound endpoints into a fold (#707)", "[presolve]") {
     using namespace mipx::presolve_detail;
     // An equality implies this asymmetric interval around a snapped value of 2.
@@ -5240,6 +5256,7 @@ TEST_CASE("Presolve proof propagates the rounding in B1's derived bound (#707)",
     const Real rhs = 9999.999995343387;
     REQUIRE(1e4 - rhs > 1e-6);  // With the working fixing x = 1, the row misses its side.
     const auto residual = subtractProduct(ProofInterval::point(rhs), ProofInterval::point(1e4), x);
+    CHECK(residual.lower <= 0.0);
     CHECK(residual.upper >= 0.0);
     CHECK(residual.upper < 1e-6);
 }
@@ -5260,11 +5277,33 @@ TEST_CASE("Presolve proof handles unbounded and indeterminate intervals (#707)",
     CHECK(no_bound.lower == -kInf);
     CHECK(no_bound.upper == kInf);
 
+    const auto unbounded_fold = subtractProduct({}, ProofInterval::point(1.0), {0.0, kInf});
+    CHECK(unbounded_fold.lower == -kInf);
+    CHECK(unbounded_fold.upper == kInf);
+
+    const auto unbounded_division = boundFromResidual({}, {2.0, kInf});
+    CHECK(unbounded_division.lower == -kInf);
+    CHECK(unbounded_division.upper == kInf);
+}
+
+TEST_CASE("Presolve proof widens past underflow and overflow (#707)", "[presolve]") {
+    using namespace mipx::presolve_detail;
     const auto underflow = subtractProduct(
         ProofInterval::point(0.0), ProofInterval::point(std::numeric_limits<Real>::denorm_min()),
         ProofInterval::point(0.5));
     CHECK(underflow.lower < 0.0);
     CHECK(underflow.upper >= 0.0);
+
+    const Real largest = std::numeric_limits<Real>::max();
+    const auto fold_overflow = subtractProduct(
+        ProofInterval::point(largest), ProofInterval::point(2.0), ProofInterval::point(-largest));
+    CHECK(fold_overflow.lower == largest);
+    CHECK(fold_overflow.upper == kInf);
+
+    const auto division_overflow =
+        boundFromResidual(ProofInterval::point(-largest), ProofInterval::point(0.5));
+    CHECK(division_overflow.lower == -kInf);
+    CHECK(division_overflow.upper == -largest);
 }
 
 TEST_CASE("Presolve: dependent equations leave empty equations to the end-of-round scan",
