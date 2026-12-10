@@ -56,6 +56,7 @@ constexpr PresolveRuleFlag kPresolveRuleFlags[] = {
     {"doubleton-fill-in", &mipx::PresolveOptions::enable_doubleton_fill_in},
     {"doubleton-cancellation", &mipx::PresolveOptions::enable_doubleton_cancellation},
     {"aggregator-cancellation", &mipx::PresolveOptions::enable_aggregator_cancellation},
+    {"sparsify", &mipx::PresolveOptions::enable_sparsify},
     {"extended-dual-fixing", &mipx::PresolveOptions::enable_extended_dual_fixing},
     {"single-equation-dual-fixing", &mipx::PresolveOptions::enable_single_equation_dual_fixing},
     {"enumeration", &mipx::PresolveOptions::enable_enumeration},
@@ -224,6 +225,7 @@ void printUsage(FILE* out) {
                  "[--presolve-doubleton-fill-in|--no-presolve-doubleton-fill-in] "
                  "[--presolve-doubleton-cancellation|--no-presolve-doubleton-cancellation] "
                  "[--presolve-aggregator-cancellation|--no-presolve-aggregator-cancellation] "
+                 "[--presolve-sparsify|--no-presolve-sparsify] "
                  "[--presolve-extended-dual-fixing|--no-presolve-extended-dual-fixing] "
                  "[--presolve-single-equation-dual-fixing|"
                  "--no-presolve-single-equation-dual-fixing] "

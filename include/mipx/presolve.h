@@ -221,6 +221,10 @@ struct PresolveStats {
     /// Entries the aggregator's substitutions cancelled exactly and erased
     /// (enable_aggregator_cancellation, #716).
     Index aggregator_cancellations = 0;
+    /// Rows that sparsify (enable_sparsify, #730) added an equation to, and
+    /// the entries that removed net of its fill-in.
+    Index sparsify_changes = 0;
+    Index sparsify_nonzeros_removed = 0;
     /// Zero-cost column singletons removed as their ranged row's or
     /// equation's slack (enable_zero_cost_singletons, #359).
     Index zero_cost_singleton_changes = 0;
@@ -289,6 +293,7 @@ struct PresolveStats {
     Real parallel_col_seconds = 0.0;
     Real free_col_substitution_seconds = 0.0;
     Real aggregator_seconds = 0.0;
+    Real sparsify_seconds = 0.0;
     Real zero_cost_singleton_seconds = 0.0;
     Real mip_singleton_stuffing_seconds = 0.0;
     Real implied_equation_seconds = 0.0;
@@ -520,6 +525,17 @@ struct PresolveOptions {
     /// entry's rounding is charged as any other fold's. Off by default
     /// until benchmarked.
     bool enable_aggregator_cancellation = false;
+    /// HiGHS's sparsify (#730, HPresolve::sparsify): add a multiple of an
+    /// equation to another row when that cancels more of the row's entries
+    /// than it fills in, moving the multiple of the equation's rhs into the
+    /// row's sides. The rows' solutions are those of the original, so the
+    /// primal postsolve has nothing to undo (a row dual, were it postsolved,
+    /// would take back y_eq += sum scale y_row). Runs once the reductions,
+    /// the aggregator included, reach a fixpoint, and again after probing.
+    /// A multiple, up to HiGHS's 1e3, also multiplies a reduced point's miss
+    /// of the equation into the original row. Off by default until
+    /// benchmarked.
+    bool enable_sparsify = false;
 
     /// A MIP's defaults (#737): the member defaults above, which are an LP's,
     /// with the rules that are on by default for MIPs only switched on.
@@ -707,6 +723,12 @@ private:
                                       std::vector<Index>& col_active_nnz,
                                       std::vector<uint8_t>& next_dirty_rows,
                                       std::vector<uint8_t>& next_dirty_cols);
+    /// Sparsify (enable_sparsify, #730): HiGHS's choice of rows and
+    /// multiples for each active equation, shortest first (see the
+    /// definition). Returns the rows changed.
+    Index sparsify(LpProblem& lp, std::vector<bool>& col_removed, std::vector<bool>& row_removed,
+                   std::vector<Index>& row_active_nnz, std::vector<Index>& col_active_nnz,
+                   std::vector<uint8_t>& next_dirty_rows, std::vector<uint8_t>& next_dirty_cols);
     Index stuffMipSingletonColumns(LpProblem& lp, const std::vector<bool>& col_removed,
                                    const std::vector<bool>& row_removed,
                                    const std::vector<Index>& row_active_nnz,
@@ -796,6 +818,9 @@ private:
     /// miss there. Unless presolve proves infeasibility, it gives up (#679).
     bool emptied_row_in_band_ = false;
     bool probing_done_ = false;
+    /// HiGHS's trySparsify: sparsify runs at the next fixpoint, once, and
+    /// again after probing.
+    bool sparsify_pending_ = true;
     /// The enumeration pass runs at a fixpoint only while its last call
     /// tightened a bound (HiGHS reruns it while it shrinks the problem).
     bool enumeration_productive_ = true;

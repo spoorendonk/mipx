@@ -58,6 +58,7 @@
 #include <cstring>
 #include <functional>
 #include <limits>
+#include <map>
 #include <memory>
 #include <numeric>
 #include <stdexcept>
@@ -493,6 +494,7 @@ constexpr PresolveRuleStat kRuleStats[] = {
     {"coeff_tightening", &PresolveStats::coeff_tightening_changes,
      &PresolveStats::coeff_tightening_seconds},
     {"aggregator", &PresolveStats::aggregator_changes, &PresolveStats::aggregator_seconds},
+    {"sparsify", &PresolveStats::sparsify_changes, &PresolveStats::sparsify_seconds},
     {"zero_cost_singleton", &PresolveStats::zero_cost_singleton_changes,
      &PresolveStats::zero_cost_singleton_seconds},
     // HiGHS's col_stuffing also handles cases outside this preferred-endpoint rule.
@@ -2377,6 +2379,284 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
         row_coeffs.clear();
     }
 
+    return changes;
+}
+
+// HiGHS 1.16.1's sparsify (HPresolve::sparsify, HPresolveSparsify.cpp), #730.
+// For each active equation, shortest first (HiGHS's equations set, ordered by
+// row length then index, as a snapshot), every other row r holding the
+// equation's sparsest column is a candidate: each entry of the equation that
+// r also holds proposes the multiple -a_rk / a_eq,k (at most 1e3 in size),
+// proposals within sqrt(1e-7) / |a_eq,k| of each other count as one when
+// their sum is at most 1e-9 and spoil it otherwise, and the multiple that
+// cancels the most entries (the smallest of equals) is taken when it cancels
+// more than r misses of the equation's columns. A miss is fill-in: at most
+// one, none when a continuous equation would fill an integer row, and never
+// a general integer column. Row r then takes the multiple of the equation,
+// its sides the multiple of the rhs, and a sum at or below 1e-9 cancels.
+// HiGHS's second scan, through the second sparsest column for rows without
+// the sparsest one, adds no row in 1.16.1: its loop also looks the sparsest
+// column up in the row, finds it missing and skips the row. It is left out.
+// Beyond HiGHS, a row whose rounding would pass the aggregator's budget
+// (kMaxShiftRounding, #691) is not changed.
+Index Presolver::sparsify(LpProblem& lp, std::vector<bool>& col_removed,
+                          std::vector<bool>& row_removed, std::vector<Index>& row_active_nnz,
+                          std::vector<Index>& col_active_nnz, std::vector<uint8_t>& next_dirty_rows,
+                          std::vector<uint8_t>& next_dirty_cols) {
+    // HiGHS's limits: the multiple's size, small_matrix_value, and
+    // sqrt(primal_feasibility_tolerance) at its default 1e-7.
+    constexpr Real kMaxScale = 1e3;
+    constexpr Real kSmallMatrixValue = 1e-9;
+    const Real min_nonzero_val = std::sqrt(1e-7);
+    constexpr Real kMaxShiftRounding = 0.1 * heuristic_detail::kFeasTol;
+    constexpr Real kEps = std::numeric_limits<Real>::epsilon();
+    Index changes = 0;
+
+    auto isInteger = [&](Index j) {
+        return lp.col_type[j] == VarType::Integer || lp.col_type[j] == VarType::Binary;
+    };
+    // HiGHS's rowsizeInteger, counted when first asked and again once the
+    // row changes.
+    std::vector<Index> row_int(lp.num_rows, -1);
+    auto rowInt = [&](Index r) {
+        if (row_int[r] < 0) {
+            Index n = 0;
+            for (const auto [k, v] : work_->row(r)) {
+                if (!col_removed[k] && v != 0.0 && isInteger(k)) {
+                    ++n;
+                }
+            }
+            row_int[r] = n;
+        }
+        return row_int[r];
+    };
+
+    std::vector<std::pair<Index, Index>> equations;
+    for (Index i = 0; i < lp.num_rows; ++i) {
+        if (!row_removed[i] && lp.row_lower[i] == lp.row_upper[i] &&
+            std::abs(lp.row_lower[i]) < kHugeBound) {
+            equations.emplace_back(row_active_nnz[i], i);
+        }
+    }
+    std::sort(equations.begin(), equations.end());
+
+    std::vector<std::pair<Index, Real>> eq_entries;
+    std::vector<Real> bound_mags;
+    std::map<Real, Index> possible_scales;
+    std::vector<std::pair<Index, Real>> sparsify_rows;
+    std::vector<Index> small_rows;
+    for (const auto& [unused_size, eqrow] : equations) {
+        if (infeasible_ || deadline_.passed()) {
+            break;
+        }
+        if (row_removed[eqrow] || lp.row_lower[eqrow] != lp.row_upper[eqrow]) {
+            continue;
+        }
+        eq_entries.clear();
+        for (const auto [k, v] : work_->row(eqrow)) {
+            if (!col_removed[k] && v != 0.0) {
+                eq_entries.emplace_back(k, v);
+            }
+        }
+        if (eq_entries.size() < 2) {
+            continue;
+        }
+        // HiGHS walks the row in column order; the first of equal lengths wins.
+        std::sort(eq_entries.begin(), eq_entries.end());
+        Index sparsest = -1;
+        Index sparsest_len = std::numeric_limits<Index>::max();
+        for (const auto& [k, v] : eq_entries) {
+            if (col_active_nnz[k] < sparsest_len) {
+                sparsest = k;
+                sparsest_len = col_active_nnz[k];
+            }
+        }
+
+        sparsify_rows.clear();
+        for (const auto [cand, cand_sparsest] : work_->col(sparsest)) {
+            if (cand == eqrow || row_removed[cand] || cand_sparsest == 0.0) {
+                continue;
+            }
+            possible_scales.clear();
+            Index misses = 0;
+            // No fill-in where a continuous equation would cancel a row that
+            // has integers: HiGHS saw cut performance deteriorate.
+            Index max_misses = 1;
+            if (rowInt(eqrow) == 0 && rowInt(cand) != 0) {
+                --max_misses;
+            }
+            for (const auto& [k, v] : eq_entries) {
+                Real cand_val = cand_sparsest;
+                if (k != sparsest) {
+                    cand_val = work_->coeff(cand, k);
+                    if (cand_val == 0.0) {
+                        if (isInteger(k) && lp.col_upper[k] - lp.col_lower[k] > 1.5) {
+                            misses = 2;  // No fill-in of general integers.
+                            break;
+                        }
+                        ++misses;
+                        if (misses > max_misses) {
+                            break;
+                        }
+                        continue;
+                    }
+                }
+                const Real scale = -cand_val / v;
+                if (std::abs(scale) > kMaxScale) {
+                    continue;
+                }
+                const Real tolerance = min_nonzero_val / std::abs(v);
+                const auto it = possible_scales.lower_bound(scale - tolerance);
+                if (it != possible_scales.end() && std::abs(it->first - scale) <= tolerance) {
+                    // A scale this close could leave a value below the
+                    // threshold: counted when this entry cancels under it,
+                    // marked numerically bad (-1) when not.
+                    if (it->second == -1) {
+                        continue;
+                    }
+                    if (std::abs(it->first * v + cand_val) <= kSmallMatrixValue) {
+                        it->second += 1;
+                    } else {
+                        it->second = -1;
+                    }
+                } else {
+                    possible_scales.emplace(scale, 1);
+                }
+            }
+            if (misses > max_misses || possible_scales.empty()) {
+                continue;
+            }
+            Index num_cancel = 0;
+            Real scale = 0.0;
+            for (const auto& [s, n] : possible_scales) {
+                if (n <= misses) {
+                    continue;
+                }
+                if (n > num_cancel || (n == num_cancel && std::abs(s) < std::abs(scale))) {
+                    scale = s;
+                    num_cancel = n;
+                }
+            }
+            if (num_cancel > misses) {
+                sparsify_rows.emplace_back(cand, scale);
+            }
+        }
+        if (sparsify_rows.empty()) {
+            continue;
+        }
+
+        const Real rhs = lp.row_lower[eqrow];
+        bound_mags.clear();
+        for (const auto& [k, v] : eq_entries) {
+            Real mag = 0.0;
+            for (const Real b : {lp.col_lower[k], lp.col_upper[k]}) {
+                if (std::abs(b) < kHugeBound) {
+                    mag = std::max(mag, std::abs(b));
+                }
+            }
+            bound_mags.push_back(mag);
+        }
+        small_rows.clear();
+        for (const auto& [r, scale] : sparsify_rows) {
+            // The rounding the row would spend, charged as the aggregator
+            // charges a fold (#691): the side's, the equation's carried side
+            // and coefficient rounding times |scale|, and per entry an ulp of
+            // the product and of the sum times |x_k|, or for a cancelled
+            // entry the value dropped and the product's ulp.
+            const Real shift = scale * rhs;
+            Real new_side = -1.0;
+            for (const Real s : {lp.row_lower[r], lp.row_upper[r]}) {
+                if (std::abs(s) < kHugeBound) {
+                    new_side = std::max(new_side, std::abs(std::fma(scale, rhs, s)));
+                }
+            }
+            const Real side_term = shift != 0.0 ? kEps * (std::abs(shift) + new_side) : 0.0;
+            const Real carried_side = std::abs(scale) * row_rounding_[eqrow];
+            const Real carried_coef = std::abs(scale) * row_coef_rounding_[eqrow];
+            Real coef_rounding = 0.0;
+            for (std::size_t n = 0; n < eq_entries.size(); ++n) {
+                const Index k = eq_entries[n].first;
+                const Real prod = scale * eq_entries[n].second;
+                const Real a_rk = work_->coeff(r, k);
+                const Real sum = a_rk + prod;
+                if (a_rk != 0.0 && std::abs(sum) <= kSmallMatrixValue) {
+                    coef_rounding += (std::abs(sum) + kEps * std::abs(prod)) * bound_mags[n];
+                } else {
+                    coef_rounding += kEps * (std::abs(prod) + std::abs(sum)) * bound_mags[n];
+                }
+            }
+            const Real total = row_rounding_[r] + row_coef_rounding_[r] + side_term + carried_side +
+                               carried_coef + coef_rounding;
+            if (!std::isfinite(shift) || !std::isfinite(total) ||
+                (new_side >= 0.0 && total > kMaxShiftRounding)) {
+                continue;
+            }
+
+            if (auto* proof = work_->proof) {
+                proof->addMultiple(r, eqrow, scale);
+            }
+            // HiGHS adds the multiple to the sides in double-double: one
+            // rounding, as fma's.
+            if (!std::isinf(lp.row_lower[r])) {
+                lp.row_lower[r] = std::fma(scale, rhs, lp.row_lower[r]);
+            }
+            if (!std::isinf(lp.row_upper[r])) {
+                lp.row_upper[r] = std::fma(scale, rhs, lp.row_upper[r]);
+            }
+            if (shift != 0.0) {
+                row_scale_[r] = std::max(row_scale_[r], std::abs(shift));
+                addSideRounding(r, shift, lp.row_lower[r], lp.row_upper[r]);
+            }
+            row_rounding_[r] += carried_side;
+            row_coef_rounding_[r] += carried_coef + coef_rounding;
+            // This fold keeps no per-entry errors (#729).
+            row_coef_rel_[r] = std::numeric_limits<Real>::infinity();
+            for (const auto& [k, v] : eq_entries) {
+                const Real prod = scale * v;
+                const bool has = work_->contains(r, k);
+                const Real a_rk = has ? work_->coeff(r, k) : 0.0;
+                const Real sum = a_rk + prod;
+                if (a_rk != 0.0 && std::abs(sum) <= kSmallMatrixValue) {
+                    if (work_->erase(r, k)) {
+                        --row_active_nnz[r];
+                        --col_active_nnz[k];
+                        ++stats_.sparsify_nonzeros_removed;
+                        next_dirty_cols[k] = 1;
+                    }
+                    continue;
+                }
+                if (sum == a_rk) {
+                    continue;  // prod is 0 or below an ulp of a_rk.
+                }
+                work_->set(r, k, sum);
+                if (!has) {
+                    ++row_active_nnz[r];
+                    ++col_active_nnz[k];
+                    --stats_.sparsify_nonzeros_removed;
+                }
+            }
+            row_int[r] = -1;
+            next_dirty_rows[r] = 1;
+            markColsInRow(*work_, r, col_removed, next_dirty_cols);
+            ++changes;
+            if (row_active_nnz[r] <= 2) {
+                small_rows.push_back(r);
+            }
+        }
+
+        // HiGHS removes the row singletons and doubleton equations this left
+        // before the next equation.
+        if (!small_rows.empty()) {
+            stats_.singleton_row_changes +=
+                removeSingletonRows(lp, col_removed, row_removed, row_active_nnz, col_active_nnz,
+                                    small_rows, next_dirty_rows, next_dirty_cols);
+            if (options_.enable_doubleton_aggregation && !infeasible_) {
+                stats_.doubleton_eq_changes += aggregateDoubletonEqualities(
+                    lp, col_removed, row_removed, row_active_nnz, col_active_nnz, small_rows,
+                    next_dirty_rows, next_dirty_cols);
+            }
+        }
+    }
     return changes;
 }
 
@@ -5764,6 +6044,7 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
     infeasible_ = false;
     emptied_row_in_band_ = false;
     probing_done_ = false;
+    sparsify_pending_ = true;
     enumeration_productive_ = true;
 
     // Work on a copy.
@@ -6041,6 +6322,20 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
             total_changes += ch;
         }
 
+        // Sparsify runs where HiGHS runs it, after the aggregator at a
+        // fixpoint (HiGHS: once the aggregator shrinks the problem by at
+        // most 0.05%), once, and again after probing.
+        if (options_.enable_sparsify && sparsify_pending_ && !infeasible_ &&
+            (total_changes == 0 || round + 1 == max_rounds_)) {
+            sparsify_pending_ = false;
+            ch = timed(stats_.sparsify_seconds, [&] {
+                return sparsify(lp, col_removed, row_removed, row_active_nnz, col_active_nnz,
+                                next_dirty_rows, next_dirty_cols);
+            });
+            stats_.sparsify_changes += ch;
+            total_changes += ch;
+        }
+
         // Scan once the other reductions have stalled. Columns that appeared
         // in an eliminated equation and another row can become singletons.
         if (options_.enable_mip_singleton_stuffing && options_.enable_dual_fixing && !native_sos &&
@@ -6106,6 +6401,7 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
         // fixing it finds re-triggers the loop.
         if (options_.enable_probing && !probing_done_ && total_changes == 0) {
             probing_done_ = true;
+            sparsify_pending_ = true;  // HiGHS's trySparsify after probing.
             ch = timed(stats_.probing_seconds, [&] {
                 return probingPass(lp, col_removed, row_removed, next_dirty_rows, next_dirty_cols);
             });

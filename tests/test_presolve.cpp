@@ -3592,6 +3592,290 @@ TEST_CASE("Presolve: aggregator cancellation erases an entry the fold cancels (#
     }
 }
 
+namespace {
+
+PresolveOptions sparsifyOptions(bool sparsify) {
+    PresolveOptions opts = aggregatorOptions(false);
+    opts.enable_sparsify = sparsify;
+    return opts;
+}
+
+/// Presolves `lp` with sparsify on, solves, postsolves (feasibility checked
+/// in presolveSolvePostsolve) and checks the objective against the direct
+/// optimum.
+void checkSparsified(const LpProblem& lp, Presolver& presolver) {
+    const auto full = presolveSolvePostsolve(lp, presolver, sparsifyOptions(true));
+    CHECK(pointViolation(lp, full) <= 1e-9);
+    const Real direct = directOptimum(lp);
+    CHECK_THAT(objectiveAt(lp, full), WithinAbs(direct, 1e-9 * std::max(1.0, std::abs(direct))));
+}
+
+/// e: x0 + x1 + x2 = 3, r1: x0 + x1 + x3 <= 5, r2: x2 + x4 <= 7, r3: x3 - x4
+/// >= -2, min x0 + 2 x1 + 3 x2 - x3 - x4, all in [0, 10]. Subtracting e from
+/// r1 cancels x0 and x1 and fills x2 in: -x2 + x3 <= 2.
+LpProblem oneMissModel() {
+    return rowsModel({1.0, 2.0, 3.0, -1.0, -1.0}, {0.0, 0.0, 0.0, 0.0, 0.0},
+                     {10.0, 10.0, 10.0, 10.0, 10.0},
+                     {{3.0, 3.0, {{0, 1.0}, {1, 1.0}, {2, 1.0}}},
+                      {-kInf, 5.0, {{0, 1.0}, {1, 1.0}, {3, 1.0}}},
+                      {-kInf, 7.0, {{2, 1.0}, {4, 1.0}}},
+                      {-2.0, kInf, {{3, 1.0}, {4, -1.0}}}});
+}
+
+}  // namespace
+
+TEST_CASE("Presolve: sparsify cancels an equation's entries and moves its rhs (#730)",
+          "[presolve]") {
+    // e: x0 + x1 + x2 = 3; r1: 2 x0 + 2 x1 + 2 x2 + x3 + x4 <= 10 becomes
+    // x3 + x4 <= 4 with -2 e; r2: x3 - x4 >= -2. The optimum is -1.
+    const LpProblem lp = rowsModel(
+        {1.0, 2.0, 3.0, -1.0, -1.0}, {0.0, 0.0, 0.0, 0.0, 0.0}, {10.0, 10.0, 10.0, 10.0, 10.0},
+        {{3.0, 3.0, {{0, 1.0}, {1, 1.0}, {2, 1.0}}},
+         {-kInf, 10.0, {{0, 2.0}, {1, 2.0}, {2, 2.0}, {3, 1.0}, {4, 1.0}}},
+         {-2.0, kInf, {{3, 1.0}, {4, -1.0}}}});
+    REQUIRE_THAT(directOptimum(lp), WithinAbs(-1.0, 1e-9));
+    SECTION("off by default") {
+        CHECK_FALSE(PresolveOptions{}.enable_sparsify);
+        CHECK_FALSE(PresolveOptions::mip().enable_sparsify);
+        Presolver presolver;
+        (void)presolveSolvePostsolve(lp, presolver, sparsifyOptions(false));
+        CHECK(presolver.stats().sparsify_changes == 0);
+    }
+    SECTION("on: three entries cancel, the side moves to 4, postsolved to the optimum") {
+        Presolver presolver;
+        presolver.setOptions(sparsifyOptions(true));
+        const LpProblem reduced = presolver.presolve(lp);
+        CHECK(presolver.stats().sparsify_changes == 1);
+        CHECK(presolver.stats().sparsify_nonzeros_removed == 3);
+        CHECK(reduced.matrix.numNonzeros() == 7);
+        bool moved = false;
+        for (Index i = 0; i < reduced.num_rows; ++i) {
+            moved = moved || (reduced.row_upper[i] == 4.0 && std::isinf(reduced.row_lower[i]));
+        }
+        CHECK(moved);
+        Presolver again;
+        checkSparsified(lp, again);
+    }
+}
+
+TEST_CASE("Presolve: sparsify fills in at most one entry (#730)", "[presolve]") {
+    SECTION("continuous: two cancel, one fills in") {
+        Presolver presolver;
+        checkSparsified(oneMissModel(), presolver);
+        CHECK(presolver.stats().sparsify_changes == 1);
+        CHECK(presolver.stats().sparsify_nonzeros_removed == 1);
+    }
+    SECTION("a binary may fill in") {
+        LpProblem lp = oneMissModel();
+        lp.col_type[2] = VarType::Binary;
+        lp.col_upper[2] = 1.0;
+        Presolver presolver;
+        checkSparsified(lp, presolver);
+        CHECK(presolver.stats().sparsify_changes == 1);
+    }
+    SECTION("a general integer never fills in") {
+        LpProblem lp = oneMissModel();
+        lp.col_type[2] = VarType::Integer;
+        Presolver presolver;
+        checkSparsified(lp, presolver);
+        CHECK(presolver.stats().sparsify_changes == 0);
+    }
+    SECTION("two misses: one cancel does not pay for them") {
+        // r1: x0 + x3 <= 5 holds one of e's entries and misses two.
+        LpProblem lp = rowsModel({1.0, 2.0, 3.0, -1.0, -1.0}, {0.0, 0.0, 0.0, 0.0, 0.0},
+                                 {10.0, 10.0, 10.0, 10.0, 10.0},
+                                 {{3.0, 3.0, {{0, 1.0}, {1, 1.0}, {2, 1.0}}},
+                                  {-kInf, 5.0, {{0, 1.0}, {3, 1.0}}},
+                                  {-kInf, 7.0, {{1, 1.0}, {2, 1.0}, {4, 1.0}}},
+                                  {-2.0, kInf, {{3, 1.0}, {4, -1.0}}}});
+        Presolver presolver;
+        checkSparsified(lp, presolver);
+        CHECK(presolver.stats().sparsify_changes == 0);
+    }
+}
+
+TEST_CASE("Presolve: a continuous equation fills no integer row (#730)", "[presolve]") {
+    // oneMissModel with x3 binary: r1 holds an integer, e none, so the miss
+    // of x2 is refused. With x2 also in r1 nothing is missed, and it cancels.
+    LpProblem lp = oneMissModel();
+    lp.col_type[3] = VarType::Binary;
+    lp.col_upper[3] = 1.0;
+    SECTION("a miss is refused") {
+        Presolver presolver;
+        checkSparsified(lp, presolver);
+        CHECK(presolver.stats().sparsify_changes == 0);
+    }
+    SECTION("no miss: taken") {
+        lp = rowsModel({1.0, 2.0, 3.0, -1.0, -1.0}, {0.0, 0.0, 0.0, 0.0, 0.0},
+                       {10.0, 10.0, 10.0, 1.0, 10.0},
+                       {{3.0, 3.0, {{0, 1.0}, {1, 1.0}, {2, 1.0}}},
+                        {-kInf, 5.0, {{0, 1.0}, {1, 1.0}, {2, 1.0}, {3, 1.0}, {4, 1.0}}},
+                        {-2.0, kInf, {{3, 1.0}, {4, -1.0}}}});
+        lp.col_type[3] = VarType::Binary;
+        Presolver presolver;
+        checkSparsified(lp, presolver);
+        CHECK(presolver.stats().sparsify_changes == 1);
+        CHECK(presolver.stats().sparsify_nonzeros_removed == 3);
+    }
+}
+
+TEST_CASE("Presolve: sparsify takes no multiple over 1e3 (#730)", "[presolve]") {
+    auto model = [](Real a) {
+        return rowsModel({1.0, 2.0, 3.0, -1.0, -1.0}, {0.0, 0.0, 0.0, 0.0, 0.0},
+                         {10.0, 10.0, 10.0, 10.0, 10.0},
+                         {{3.0, 3.0, {{0, 1.0}, {1, 1.0}, {2, 1.0}}},
+                          {-kInf, 3.0 * a + 4.0, {{0, a}, {1, a}, {2, a}, {3, 1.0}, {4, 1.0}}},
+                          {-2.0, kInf, {{3, 1.0}, {4, -1.0}}}});
+    };
+    SECTION("1e3: taken") {
+        Presolver presolver;
+        checkSparsified(model(1e3), presolver);
+        CHECK(presolver.stats().sparsify_changes == 1);
+    }
+    SECTION("2e3: refused") {
+        Presolver presolver;
+        checkSparsified(model(2e3), presolver);
+        CHECK(presolver.stats().sparsify_changes == 0);
+    }
+}
+
+TEST_CASE("Presolve: sparsify finds an infeasibility activity bounds do not (#730)", "[presolve]") {
+    // e: x0 + x1 - x2 = 0; r1: x0 + x1 - x2 + x3 <= -1 becomes x3 <= -1,
+    // against x3 >= 0. Activity bounds alone do not see it: r1 holds while
+    // x2 >= 1 + x0 + x1 + x3. r2 couples x3 and x4.
+    const LpProblem lp = rowsModel({1.0, 2.0, 3.0, -1.0, -1.0}, {0.0, 0.0, 0.0, 0.0, 0.0},
+                                   {10.0, 10.0, 10.0, 10.0, 10.0},
+                                   {{0.0, 0.0, {{0, 1.0}, {1, 1.0}, {2, -1.0}}},
+                                    {-kInf, -1.0, {{0, 1.0}, {1, 1.0}, {2, -1.0}, {3, 1.0}}},
+                                    {-2.0, kInf, {{3, 1.0}, {4, -1.0}}}});
+    SECTION("off: not infeasible") {
+        Presolver presolver;
+        presolver.setOptions(sparsifyOptions(false));
+        (void)presolver.presolve(lp);
+        CHECK_FALSE(presolver.isInfeasible());
+    }
+    SECTION("on: infeasible") {
+        Presolver presolver;
+        presolver.setOptions(sparsifyOptions(true));
+        (void)presolver.presolve(lp);
+        CHECK(presolver.stats().sparsify_changes == 1);
+        CHECK(presolver.isInfeasible());
+    }
+}
+
+TEST_CASE("Presolve proof carries sparsify's added multiple (#730)", "[presolve]") {
+    // e: x0 + x1 = 3, r1: x0 + x1 <= 2. r1 minus e empties r1 at 0 <= -1:
+    // a miss of 1 the proof certifies only with the multiple added.
+    const LpProblem lp =
+        rowsModel({0.0, 0.0}, {0.0, 0.0}, {10.0, 10.0},
+                  {{3.0, 3.0, {{0, 1.0}, {1, 1.0}}}, {-kInf, 2.0, {{0, 1.0}, {1, 1.0}}}});
+    SECTION("without the multiple, nothing is certified") {
+        presolve_detail::PresolveProof proof(lp);
+        proof.observeEmptiedRow(1, -kInf, -1.0, 1e-6);
+        CHECK(proof.certifiedExcess() == 0.0);
+    }
+    SECTION("with it, the miss is") {
+        presolve_detail::PresolveProof proof(lp);
+        proof.addMultiple(1, 0, -1.0);
+        proof.observeEmptiedRow(1, -kInf, -1.0, 1e-6);
+        CHECK_THAT(proof.certifiedExcess(), WithinAbs(1.0, 1e-12));
+    }
+    SECTION("a row added to itself is left alone") {
+        presolve_detail::PresolveProof proof(lp);
+        proof.addMultiple(1, 1, -1.0);
+        proof.observeEmptiedRow(1, -kInf, -1.0, 1e-6);
+        CHECK(proof.certifiedExcess() == 0.0);
+    }
+}
+
+TEST_CASE("Presolve: sparsify keeps the status and optimum of random LPs and MIPs (#730)",
+          "[presolve]") {
+    // Rows built as sums of a few equations' multiples plus noise, so that
+    // sparsify finds rows to cancel.
+    Index sparsified = 0;
+    for (std::uint32_t seed = 1; seed <= 40; ++seed) {
+        std::mt19937 rng(seed);
+        std::uniform_int_distribution<int> coef(-3, 3);
+        std::uniform_int_distribution<int> pick(0, 7);
+        const Index n = 8;
+        std::vector<Real> obj(n);
+        for (auto& c : obj) {
+            c = coef(rng);
+        }
+        std::vector<RowSpec> rows;
+        std::vector<std::vector<Real>> eqs;
+        for (int e = 0; e < 2; ++e) {
+            std::vector<Real> a(n, 0.0);
+            for (int t = 0; t < 3; ++t) {
+                const int v = coef(rng);
+                a[pick(rng)] = v == 0 ? 1.0 : static_cast<Real>(v);
+            }
+            RowSpec row{4.0, 4.0, {}};
+            for (Index j = 0; j < n; ++j) {
+                if (a[j] != 0.0) {
+                    row.terms.emplace_back(j, a[j]);
+                }
+            }
+            eqs.push_back(a);
+            rows.push_back(row);
+        }
+        for (int r = 0; r < 4; ++r) {
+            std::vector<Real> a(n, 0.0);
+            const Real m = static_cast<Real>(coef(rng));
+            for (Index j = 0; j < n; ++j) {
+                a[j] = m * eqs[r % 2][j];
+            }
+            for (int t = 0; t < 2; ++t) {
+                a[pick(rng)] += coef(rng);
+            }
+            RowSpec row{-kInf, 20.0 + 4.0 * m, {}};
+            for (Index j = 0; j < n; ++j) {
+                if (a[j] != 0.0) {
+                    row.terms.emplace_back(j, a[j]);
+                }
+            }
+            rows.push_back(row);
+        }
+        LpProblem lp = rowsModel(obj, std::vector<Real>(n, 0.0), std::vector<Real>(n, 5.0), rows);
+        const bool mip = seed % 2 == 0;
+        if (mip) {
+            for (Index j = 0; j < n; j += 2) {
+                lp.col_type[j] = VarType::Binary;
+                lp.col_upper[j] = 1.0;
+            }
+        }
+        CAPTURE(seed, mip);
+        MipSolver direct;
+        direct.setVerbose(false);
+        direct.setPresolve(false);
+        direct.load(lp);
+        const auto want = direct.solve();
+        Presolver presolver;
+        presolver.setOptions(sparsifyOptions(true));
+        const LpProblem reduced = presolver.presolve(lp);
+        sparsified += presolver.stats().sparsify_changes;
+        if (want.status != Status::Optimal) {
+            continue;
+        }
+        REQUIRE_FALSE(presolver.isInfeasible());
+        std::vector<Real> x;
+        if (reduced.num_cols > 0) {
+            MipSolver solver;
+            solver.setVerbose(false);
+            solver.setPresolve(false);
+            solver.load(reduced);
+            const auto got = solver.solve();
+            REQUIRE(got.status == Status::Optimal);
+            x = got.solution;
+        }
+        const auto full = presolver.postsolve(x);
+        CHECK(pointViolation(lp, full) <= 1e-6);
+        CHECK_THAT(objectiveAt(lp, full),
+                   WithinAbs(want.objective, 1e-6 * std::max(1.0, std::abs(want.objective))));
+    }
+    CHECK(sparsified >= 10);
+}
+
 TEST_CASE("Presolve: the aggregator stops after three fill refusals in a row", "[presolve]") {
     // `refused` copies of fillModel(4)'s rows (fill 13, length product 7 * 5),
     // then x + u1 + ... + u7 = 4 with x in four rows x + 2 u1 + ... + 2 u7 +

@@ -37,6 +37,8 @@ public:
 
     void fold(Index row, Index col);
     void substitute(Index row, Index pivot, Index col);
+    /// Row `row` takes `scale` times row `source` added (sparsify, #730).
+    void addMultiple(Index row, Index source, Real scale);
     void tightenFromRow(Index row, Index col);
     void tightenAllFromRow(Index row);
     void observeEmptiedRow(Index row, Real lower, Real upper, Real tolerance);

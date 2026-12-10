@@ -113,6 +113,23 @@ void PresolveProof::substitute(Index row, Index pivot, Index col) {
     }
 }
 
+void PresolveProof::addMultiple(Index row, Index source_row, Real scale) {
+    if (row == source_row || !std::isfinite(scale)) {
+        return;
+    }
+    Row& target = rows_[row];
+    const Row& source = rows_[source_row];
+    // The source's whole activity interval, as substitute takes it: every
+    // feasible point keeps the source's activity in it, so the sum's stays
+    // in the sum of the intervals.
+    const ProofInterval multiplier = ProofInterval::point(-scale);
+    target.sides = subtractProduct(target.sides, multiplier, source.sides);
+    for (const auto& [col, coefficient] : source.coefficients) {
+        auto entry = target.coefficients.try_emplace(col, kZero).first;
+        entry->second = subtractProduct(entry->second, multiplier, coefficient);
+    }
+}
+
 void PresolveProof::intersectBound(Index col, ProofInterval implied) {
     auto& bound = bounds_[col];
     const Real lower = std::max(bound.lower, implied.lower);

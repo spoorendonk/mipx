@@ -821,6 +821,9 @@ std::vector<PresolveCase> presolveCases() {
     PresolveOptions aggregator = o;
     aggregator.enable_aggregator = true;
     cases.push_back({"aggregator (opt-in)", aggregator});
+    PresolveOptions sparsify = o;
+    sparsify.enable_sparsify = true;
+    cases.push_back({"sparsify (opt-in)", sparsify});
     PresolveOptions zero_cost = o;
     zero_cost.enable_zero_cost_singletons = true;
     cases.push_back({"zero-cost singletons (opt-in)", zero_cost});
@@ -875,6 +878,7 @@ std::vector<PresolveCase> presolveCases() {
     all.enable_free_col_substitution = true;
     all.enable_doubleton_fill_in = true;
     all.enable_aggregator = true;
+    all.enable_sparsify = true;
     all.enable_zero_cost_singletons = true;
     all.enable_mip_singleton_stuffing = true;
     all.enable_mip_singleton_exchange = true;
@@ -925,6 +929,8 @@ std::vector<PresolveReduction> presolveReductions() {
          [](const PresolveOptions& o) { return o.enable_free_col_substitution; }},
         {"aggregator", &PresolveStats::aggregator_changes,
          [](const PresolveOptions& o) { return o.enable_aggregator; }},
+        {"sparsify", &PresolveStats::sparsify_changes,
+         [](const PresolveOptions& o) { return o.enable_sparsify; }},
         {"zero-cost singletons", &PresolveStats::zero_cost_singleton_changes,
          [](const PresolveOptions& o) { return o.enable_zero_cost_singletons; }},
         {"MIP singleton stuffing", &PresolveStats::mip_singleton_stuffing_changes,

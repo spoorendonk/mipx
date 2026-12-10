@@ -66,7 +66,8 @@ const std::string kUsage =
     "       [--csv FILE] [--check-postsolve [--solu FILE] [--rel-tol T] [--time-limit S]]\n"
     "       [--parallel-cols] [--free-col-substitution] [--doubleton-fill-in] [--aggregator]\n"
     "       [--zero-cost-singletons] [--extended-dual-fixing] [--single-equation-dual-fixing]\n"
-    "       [--dominated-columns] [--dependent-equations] [--dual-implied-equations]\n";
+    "       [--dominated-columns] [--dependent-equations] [--dual-implied-equations]\n"
+    "       [--sparsify]\n";
 
 struct Options {
     pb::CommonOptions common;
@@ -92,6 +93,8 @@ struct Options {
     bool dependent_equations = false;
     /// PresolveOptions::enable_dual_implied_equations (#594)
     bool dual_implied_equations = false;
+    /// PresolveOptions::enable_sparsify (#730)
+    bool sparsify = false;
     std::string solu;
     double rel_tol = 1e-6;
     double time_limit = -1.0;
@@ -132,6 +135,8 @@ Options parse(int argc, char** argv) {
             opt.dependent_equations = true;
         } else if (arg == "--dual-implied-equations") {
             opt.dual_implied_equations = true;
+        } else if (arg == "--sparsify") {
+            opt.sparsify = true;
         } else if (arg == "--solu") {
             opt.solu = value();
         } else if (arg == "--rel-tol") {
@@ -401,6 +406,7 @@ int main(int argc, char** argv) {
         popts.enable_dominated_columns = opt.dominated_columns;
         popts.enable_dependent_equations = opt.dependent_equations;
         popts.enable_dual_implied_equations = opt.dual_implied_equations;
+        popts.enable_sparsify = opt.sparsify;
         presolver.setOptions(popts);
         try {
             // Into a fresh LP, so freeing the last repeat's is not timed.
@@ -452,6 +458,7 @@ int main(int argc, char** argv) {
     row.addInt("dependent_equations_fictitious", st.dependent_equation_fictitious);
     row.addInt("dependent_equations_timeouts", st.dependent_equation_timeouts);
     row.addInt("dual_implied_equations_eliminated", st.dual_implied_equations_eliminated);
+    row.addInt("sparsify_nonzeros_removed", st.sparsify_nonzeros_removed);
     for (const PresolveRuleStat& rule : presolveRuleStats()) {
         row.addInt(std::string(rule.name) + "_changes", st.*rule.changes);
     }
