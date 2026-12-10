@@ -448,9 +448,13 @@ struct PresolveOptions {
     /// In a MIP, HiGHS's enumeration presolve (#715): once the other
     /// reductions stall, propagate every 0/1 assignment of up to 400 short
     /// pure binary rows and keep the column bounds that hold in all of the
-    /// feasible ones (see src/presolve/enumeration.h). Runs again at each
-    /// later fixpoint while its last call tightened a bound. Off by default.
-    bool enable_enumeration = false;
+    /// feasible ones (see src/presolve/enumeration.h); with #733 it also
+    /// keeps the cliques it finds and substitutes out columns equal or
+    /// complementary in every feasible one. Runs again at each later
+    /// fixpoint while its last call tightened a bound or substituted a
+    /// column. On by default since #733 (group rule 5: its smoke panel was
+    /// faster with the same objectives).
+    bool enable_enumeration = true;
     /// Seconds the enumeration's calls may take in all, per presolve call;
     /// none by default, as in HiGHS. MipSolver caps it at the solve's time
     /// left.

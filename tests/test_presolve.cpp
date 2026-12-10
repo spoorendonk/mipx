@@ -4315,6 +4315,9 @@ TEST_CASE("Presolve: exact opposing upper rows become one MIP equation", "[preso
     lp.col_type[0] = lp.col_type[1] = lp.col_type[2] = VarType::Binary;
     PresolveOptions options;
     options.enable_mip_opposing_rows = true;
+    // Enumeration (on by default since #733) would remove the rows this
+    // counts.
+    options.enable_enumeration = false;
     Index expected = 1;
     Real side = 1;
 
@@ -4617,8 +4620,12 @@ static bool columnKept(const std::vector<Index>& mapping, Index orig_col) {
 TEST_CASE("Presolve: probing fixes a variable other reductions miss", "[presolve]") {
     auto lp = buildProbingFixingMip();
 
-    // Without probing the variable survives presolve.
+    // Without probing the variable survives presolve. Enumeration (on by
+    // default since #733) fixes it too, so both runs leave it out.
+    PresolveOptions off;
+    off.enable_enumeration = false;
     Presolver baseline;
+    baseline.setOptions(off);
     auto reduced_off = baseline.presolve(lp);
     REQUIRE_FALSE(baseline.isInfeasible());
     CHECK(baseline.stats().probing_fixings == 0);
@@ -4626,7 +4633,7 @@ TEST_CASE("Presolve: probing fixes a variable other reductions miss", "[presolve
     CHECK(columnKept(baseline.colMapping(), 0));
 
     // With probing it is fixed to 0 and removed.
-    PresolveOptions options;
+    PresolveOptions options = off;
     options.enable_probing = true;
     Presolver presolver;
     presolver.setOptions(options);
@@ -4694,11 +4701,16 @@ TEST_CASE("Presolve: probing reports infeasibility", "[presolve]") {
     auto lp = buildProbingInfeasibleMip();
 
     // Neither branch of x is feasible, but no cheap reduction sees it.
+    // Enumeration (on by default since #733) sees it too, so both runs leave
+    // it out.
+    PresolveOptions off;
+    off.enable_enumeration = false;
     Presolver baseline;
+    baseline.setOptions(off);
     baseline.presolve(lp);
     CHECK_FALSE(baseline.isInfeasible());
 
-    PresolveOptions options;
+    PresolveOptions options = off;
     options.enable_probing = true;
     Presolver presolver;
     presolver.setOptions(options);
@@ -4790,6 +4802,13 @@ namespace {
 PresolveOptions enumerationOptions() {
     PresolveOptions options;
     options.enable_enumeration = true;
+    return options;
+}
+
+/// Enumeration is on by default since #733: the baselines switch it off.
+PresolveOptions withoutEnumeration() {
+    PresolveOptions options;
+    options.enable_enumeration = false;
     return options;
 }
 
@@ -4936,6 +4955,7 @@ TEST_CASE("Presolve: enumeration substitutes equal and complementary binaries", 
         const LpProblem lp = buildEnumerationSubstitutionMip(complement);
 
         Presolver baseline;
+        baseline.setOptions(withoutEnumeration());
         baseline.presolve(lp);
         REQUIRE_FALSE(baseline.isInfeasible());
         CHECK(columnKept(baseline.colMapping(), 0));
@@ -4975,6 +4995,7 @@ TEST_CASE("Presolve: enumeration fixes a variable other reductions miss", "[pres
     const LpProblem lp = buildProbingFixingMip();
 
     Presolver baseline;
+    baseline.setOptions(withoutEnumeration());
     baseline.presolve(lp);
     REQUIRE_FALSE(baseline.isInfeasible());
     CHECK(columnKept(baseline.colMapping(), 0));

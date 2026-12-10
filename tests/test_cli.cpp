@@ -569,11 +569,17 @@ TEST_CASE("CLI: --format rejects an unknown value", "[cli][io]") {
 // off by default and were unreachable from the command line. cli_features.mps
 // is built so that each one fires: a 3-clique of BV columns, an implication
 // chain (x4 <= x5, x4 <= x6, x5 + x6 <= 1) that only probing fixes, and a
-// knapsack that branches once cuts are off.
+// knapsack that branches once cuts are off. Enumeration (on by default since
+// #733) fixes x4 too and shrinks the clique, so the probing and clique
+// table runs switch it off (runFeaturesNoEnumeration).
 namespace {
 
 CliRun runFeatures(const std::string& flags) {
     return runSolver("'" + testDataDir() + "/cli_features.mps' --threads 1 " + flags);
+}
+
+CliRun runFeaturesNoEnumeration(const std::string& flags) {
+    return runFeatures("--no-presolve-enumeration " + flags);
 }
 
 }  // namespace
@@ -617,9 +623,9 @@ TEST_CASE("CLI: pre-LP propagation is opt-in", "[cli]") {
 }
 
 TEST_CASE("CLI: --probing reaches the solver", "[cli]") {
-    const auto off = runFeatures("");
-    const auto on = runFeatures("--probing");
-    const auto toggled = runFeatures("--probing --no-probing");
+    const auto off = runFeaturesNoEnumeration("");
+    const auto on = runFeaturesNoEnumeration("--probing");
+    const auto toggled = runFeaturesNoEnumeration("--probing --no-probing");
 
     CHECK(on.exit_code == 0);
     CHECK(on.mentions("Probing: "));
@@ -628,15 +634,16 @@ TEST_CASE("CLI: --probing reaches the solver", "[cli]") {
     CHECK_FALSE(toggled.mentions("Probing: "));
     // The budget knobs are passed through: one round is all it gets, and one
     // probe per round probes far fewer variables than the default budget.
-    CHECK(runFeatures("--probing --probing-rounds 1").mentions(" 1 rounds"));
+    CHECK(runFeaturesNoEnumeration("--probing --probing-rounds 1").mentions(" 1 rounds"));
     CHECK(on.mentions("Probing: 31 vars probed"));
-    CHECK(runFeatures("--probing --probing-probes 1").mentions("Probing: 2 vars probed"));
+    CHECK(runFeaturesNoEnumeration("--probing --probing-probes 1")
+              .mentions("Probing: 2 vars probed"));
 }
 
 TEST_CASE("CLI: --presolve-probing reaches presolve", "[cli]") {
-    const auto off = runFeatures("");
-    const auto on = runFeatures("--presolve-probing");
-    const auto toggled = runFeatures("--presolve-probing --no-presolve-probing");
+    const auto off = runFeaturesNoEnumeration("");
+    const auto on = runFeaturesNoEnumeration("--presolve-probing");
+    const auto toggled = runFeaturesNoEnumeration("--presolve-probing --no-presolve-probing");
 
     CHECK(on.exit_code == 0);
     // The rule list ends at "]" or goes on after a space.
@@ -646,15 +653,15 @@ TEST_CASE("CLI: --presolve-probing reaches presolve", "[cli]") {
     CHECK_FALSE(off.mentions("probing="));
     CHECK_FALSE(toggled.mentions("probing="));
     // A one-probe, one-round budget does not reach x4, so nothing is fixed.
-    CHECK_FALSE(runFeatures("--presolve-probing --presolve-probing-probes 1 "
-                            "--presolve-probing-rounds 1")
+    CHECK_FALSE(runFeaturesNoEnumeration("--presolve-probing --presolve-probing-probes 1 "
+                                         "--presolve-probing-rounds 1")
                     .mentions("probing="));
 }
 
 // Issue #574: the LP presolve rules, each with a --presolve-<rule> flag, and
 // mipx-solve names the ones that differ from the defaults. Issue #609:
 // dependent equations are on by default; #677: column-gap implied equations;
-// #716: doubleton cancellation.
+// #716: doubleton cancellation; #733: enumeration.
 TEST_CASE("CLI: each opt-in presolve rule flag reaches the presolve options", "[cli]") {
     const std::string model = "'" + testDataDir() + "/presolve_aggregator.lp' --dual --threads 1 ";
     const auto off = runSolver(model);
@@ -662,8 +669,9 @@ TEST_CASE("CLI: each opt-in presolve rule flag reaches the presolve options", "[
     CHECK_FALSE(off.mentions("Presolve opt-in rules:"));
     const auto help = runSolver("--help");
     CHECK_FALSE(off.mentions("Presolve default rules off:"));
-    for (const char* rule : {"dependent-equations", "implied-equations",
-                             "column-gap-implied-equations", "doubleton-cancellation"}) {
+    for (const char* rule :
+         {"dependent-equations", "implied-equations", "column-gap-implied-equations",
+          "doubleton-cancellation", "enumeration"}) {
         INFO(rule);
         const std::string flag = std::string("--presolve-") + rule;
         const auto toggled = runSolver(model + "--no" + flag.substr(1));
@@ -679,7 +687,7 @@ TEST_CASE("CLI: each opt-in presolve rule flag reaches the presolve options", "[
          {"aggregator", "free-col-substitution", "zero-cost-singletons", "dominated-columns",
           "dual-implied-equations", "proven-implied-equations", "parallel-cols",
           "doubleton-fill-in", "aggregator-cancellation", "extended-dual-fixing",
-          "single-equation-dual-fixing", "enumeration"}) {
+          "single-equation-dual-fixing"}) {
         INFO(rule);
         const std::string flag = std::string("--presolve-") + rule;
         const auto on = runSolver(model + flag);
@@ -760,9 +768,9 @@ TEST_CASE("CLI: --presolve-aggregator reaches presolve", "[cli]") {
 }
 
 TEST_CASE("CLI: --clique-table reaches the solver", "[cli]") {
-    const auto off = runFeatures("");
-    const auto on = runFeatures("--clique-table");
-    const auto toggled = runFeatures("--clique-table --no-clique-table");
+    const auto off = runFeaturesNoEnumeration("");
+    const auto on = runFeaturesNoEnumeration("--clique-table");
+    const auto toggled = runFeaturesNoEnumeration("--clique-table --no-clique-table");
 
     CHECK(on.exit_code == 0);
     CHECK(on.mentions("Clique table: 11 binaries"));
