@@ -42,6 +42,7 @@
 #include "mipx/presolve.h"
 
 #include "../heuristics/common.h"
+#include "cdouble.h"
 #include "compensated_sum.h"
 #include "dependent_equations.h"
 #include "dual_bounds.h"
@@ -65,6 +66,7 @@
 #include <map>
 #include <memory>
 #include <numeric>
+#include <set>
 #include <stdexcept>
 #include <unordered_map>
 #include <utility>
@@ -497,6 +499,8 @@ constexpr PresolveRuleStat kRuleStats[] = {
     {"empty_col", &PresolveStats::empty_col_changes, &PresolveStats::empty_col_seconds},
     {"coeff_tightening", &PresolveStats::coeff_tightening_changes,
      &PresolveStats::coeff_tightening_seconds},
+    {"integer_row_strengthening", &PresolveStats::integer_row_strengthening_changes,
+     &PresolveStats::integer_row_strengthening_seconds},
     {"aggregator", &PresolveStats::aggregator_changes, &PresolveStats::aggregator_seconds},
     {"sparsify", &PresolveStats::sparsify_changes, &PresolveStats::sparsify_seconds},
     {"zero_cost_singleton", &PresolveStats::zero_cost_singleton_changes,
@@ -6238,6 +6242,358 @@ Index Presolver::tightenCoefficients(LpProblem& lp, std::vector<bool>& col_remov
     return changes;
 }
 
+// HiGHS 1.16.1's integer-row strengthening in HPresolve::rowPresolve (#748),
+// in its order: the Chvátal–Gomory strengthening of an all-integer
+// inequality, then strengthenCoefs on each one-sided row. Translated in
+// HiGHS's compensated arithmetic (cdouble.h) and tolerances. Deviations,
+// none of them in the reductions' arithmetic:
+// - The activity bounds are of the column bounds. HiGHS's also take the
+//   implied bounds it keeps apart from them; mipx's activity bound
+//   tightening writes those into the column bounds.
+// - A redundant row is skipped. HiGHS removes it before the CG step and
+//   checks again before strengthenCoefs, which needs the row not redundant.
+// - HiGHS's other all-integer branch, scaling a row that a small scale
+//   makes integral and rounding its sides, is not ported: where it applies
+//   (the integral scale is not 0), the CG step does not run, as in HiGHS.
+// - A side at or past kHugeBound is none, as everywhere in mipx's presolve,
+//   and a reduction that would move a side there is not made.
+Index Presolver::strengthenIntegerRows(LpProblem& lp, const std::vector<bool>& col_removed,
+                                       const std::vector<bool>& row_removed,
+                                       std::vector<Index>& row_active_nnz,
+                                       std::vector<Index>& col_active_nnz,
+                                       const std::vector<Index>& dirty_rows,
+                                       std::vector<uint8_t>& next_dirty_rows,
+                                       std::vector<uint8_t>& next_dirty_cols) {
+    using cdouble_detail::CDouble;
+    // HiGHS's primal_feasibility_tolerance and small_matrix_value defaults,
+    // and its kHighsTiny.
+    constexpr Real kPrimalFeasTol = 1e-7;
+    constexpr Real kSmallMatrixValue = 1e-9;
+    constexpr Real kHighsTiny = 1e-14;
+    constexpr Real kInfinity = std::numeric_limits<Real>::infinity();
+
+    const auto finite = [](Real v) { return std::abs(v) < kHugeBound; };
+    const auto isIntegerCol = [&](Index j) {
+        return lp.col_type[j] == VarType::Integer || lp.col_type[j] == VarType::Binary;
+    };
+
+    Index changes = 0;
+    std::vector<Index> row_index;
+    std::vector<Real> row_coefs;
+    std::vector<Real> rounded_coefs;
+
+    // The row's activity bounds over the column bounds, summed as HiGHS's
+    // HighsLinearSumBounds sums them; infinite when a term is.
+    const auto activityBounds = [&](Real& sum_lower, Real& sum_upper) {
+        CDouble lower = 0.0;
+        CDouble upper = 0.0;
+        bool lower_inf = false;
+        bool upper_inf = false;
+        for (std::size_t k = 0; k < row_index.size(); ++k) {
+            const Index j = row_index[k];
+            const Real a = row_coefs[k];
+            const Real lb = lp.col_lower[j];
+            const Real ub = lp.col_upper[j];
+            const Real for_lower = a > 0.0 ? lb : ub;
+            const Real for_upper = a > 0.0 ? ub : lb;
+            if (finite(for_lower)) {
+                lower += a * CDouble(for_lower);
+            } else {
+                lower_inf = true;
+            }
+            if (finite(for_upper)) {
+                upper += a * CDouble(for_upper);
+            } else {
+                upper_inf = true;
+            }
+        }
+        sum_lower = lower_inf ? -kInfinity : static_cast<Real>(lower);
+        sum_upper = upper_inf ? kInfinity : static_cast<Real>(upper);
+    };
+
+    // The row's sides as HiGHS's model holds them: a side at or past
+    // kHugeBound is none.
+    const auto sides = [&](Index i, Real& lo, Real& up) {
+        lo = finite(lp.row_lower[i]) ? lp.row_lower[i] : -kInfinity;
+        up = finite(lp.row_upper[i]) ? lp.row_upper[i] : kInfinity;
+    };
+    // HiGHS's isRedundant.
+    const auto redundant = [&](Index i) {
+        Real lo = 0.0;
+        Real up = 0.0;
+        sides(i, lo, up);
+        Real sum_lower = 0.0;
+        Real sum_upper = 0.0;
+        activityBounds(sum_lower, sum_upper);
+        return sum_lower >= lo - kPrimalFeasTol && sum_upper <= up + kPrimalFeasTol;
+    };
+
+    // Write a_ij's new value, with its postsolve record (no primal work: the
+    // row keeps every integer point) and the bookkeeping of a coefficient
+    // change. A value HiGHS's addToMatrix would drop is erased.
+    const auto writeCoef = [&](Index i, std::size_t k, Real new_a, Real old_side, Real new_side) {
+        const Index j = row_index[k];
+        postsolve_stack_.push(
+            PostsolveCoeffTightening{i, j, row_coefs[k], new_a, old_side, new_side});
+        if (std::abs(new_a) <= kSmallMatrixValue) {
+            if (work_->erase(i, j)) {
+                --row_active_nnz[i];
+                --col_active_nnz[j];
+            }
+            next_dirty_cols[j] = 1;
+            new_a = 0.0;
+        } else {
+            work_->set(i, j, new_a);
+        }
+        row_coefs[k] = new_a;
+        markRowsTouchingCol(*work_, j, row_removed, next_dirty_rows);
+        ++stats_.coeffs_tightened;
+    };
+    // The bookkeeping of a row whose coefficients and side moved: `shift`
+    // is the largest term moved into the side.
+    const auto rowChanged = [&](Index i, Real shift) {
+        // Not a fold the relative error tracks (#729).
+        row_coef_rel_[i] = std::numeric_limits<Real>::infinity();
+        for (const Real s : {lp.row_lower[i], lp.row_upper[i]}) {
+            if (finite(s)) {
+                row_scale_[i] = std::max(row_scale_[i], std::abs(s));
+            }
+        }
+        row_scale_[i] = std::max(row_scale_[i], shift);
+        addSideRounding(i, shift, lp.row_lower[i], lp.row_upper[i]);
+        next_dirty_rows[i] = 1;
+        markColsInRow(*work_, i, col_removed, next_dirty_cols);
+        ++changes;
+        ++stats_.integer_row_strengthening_changes;
+    };
+
+    for (const Index i : dirty_rows) {
+        if (row_removed[i]) {
+            continue;
+        }
+        Real row_lo = 0.0;
+        Real row_up = 0.0;
+        sides(i, row_lo, row_up);
+        const bool lower_finite = row_lo != -kInfinity;
+        const bool upper_finite = row_up != kInfinity;
+        // An equation is HiGHS's other branch, a free row its free-row rule.
+        if ((!lower_finite && !upper_finite) || row_lo == row_up) {
+            continue;
+        }
+
+        row_index.clear();
+        row_coefs.clear();
+        bool any_integer = false;
+        bool all_integer = true;
+        for (const auto [j, a] : work_->row(i)) {
+            if (col_removed[j] || a == 0.0) {
+                continue;
+            }
+            row_index.push_back(j);
+            row_coefs.push_back(a);
+            if (isIntegerCol(j)) {
+                any_integer = true;
+            } else {
+                all_integer = false;
+            }
+        }
+        if (!any_integer || redundant(i)) {
+            continue;
+        }
+
+        // ---- Chvátal–Gomory strengthening --------------------------------
+        // See section 3.4 "Chvatal-Gomory strengthening of inequalities",
+        // Achterberg et al., Presolve Reductions in Mixed Integer
+        // Programming, INFORMS Journal on Computing 32(2):473-506.
+        const bool ranged = lower_finite && upper_finite;
+        if (all_integer && !ranged &&
+            integral_scale_detail::integralScale(
+                row_coefs, !lower_finite ? kPrimalFeasTol : kSmallMatrixValue,
+                !upper_finite ? kPrimalFeasTol : kSmallMatrixValue) == 0.0) {
+            constexpr Real kMaxDynamism = 1e5;
+            rounded_coefs.assign(row_coefs.size(), 0.0);
+            std::set<Real> scalars = {1.0};
+
+            // direction -1: a <= row, made a >= row; direction 1: a >= row.
+            const Real direction = upper_finite ? -1.0 : 1.0;
+            CDouble rhs = direction < 0.0 ? -row_up : row_lo;
+
+            // Reformulate the row to columns with lower bound 0: complement
+            // where the coefficient is negative, shift where positive.
+            Real min_abs = kInfinity;
+            Real max_abs = 0.0;
+            bool bounded = true;
+            for (std::size_t k = 0; k < row_coefs.size() && bounded; ++k) {
+                const Index j = row_index[k];
+                const Real val = direction * row_coefs[k];
+                const Real absval = std::abs(val);
+                min_abs = std::min(min_abs, absval);
+                max_abs = std::max(max_abs, absval);
+                if (val < 0.0 && finite(lp.col_upper[j])) {
+                    rhs -= val * CDouble(lp.col_upper[j]);
+                } else if (val > 0.0 && finite(lp.col_lower[j])) {
+                    rhs -= val * CDouble(lp.col_lower[j]);
+                } else {
+                    bounded = false;  // Cannot shift or complement.
+                }
+            }
+
+            // Round the row with scalar s: accept when no coefficient,
+            // relative to the side, is weaker and at least one is stronger.
+            CDouble rounded_rhs = 0.0;
+            const auto roundRow = [&](Real s) {
+                bool accept = false;
+                const CDouble scalar = s;
+                rounded_rhs = ceil(rhs * scalar - kPrimalFeasTol);
+                if (rounded_rhs <= kPrimalFeasTol) {
+                    return false;
+                }
+                const CDouble rhs_ratio = rhs / rounded_rhs;
+                for (std::size_t k = 0; k < row_coefs.size(); ++k) {
+                    // The sign of a complemented column's coefficient is not
+                    // flipped yet; take its absolute value.
+                    const Real abs_coef = std::abs(row_coefs[k]);
+                    rounded_coefs[k] = static_cast<Real>(ceil(abs_coef * scalar - kHighsTiny));
+                    const Real threshold = static_cast<Real>(rounded_coefs[k] * rhs_ratio);
+                    if (abs_coef < threshold - kSmallMatrixValue) {
+                        return false;
+                    }
+                    accept = accept || abs_coef > threshold + kSmallMatrixValue;
+                }
+                return accept;
+            };
+
+            if (bounded) {
+                // The scalars Achterberg et al. suggest.
+                if (max_abs / min_abs <= kMaxDynamism) {
+                    for (int t = 1; t <= 5; ++t) {
+                        scalars.emplace(t / max_abs);
+                        scalars.emplace(t / min_abs);
+                        scalars.emplace((2 * t - 1) / (2 * min_abs));
+                    }
+                }
+                bool tightened = false;
+                for (const Real s : scalars) {
+                    if (roundRow(s)) {
+                        tightened = true;
+                        break;
+                    }
+                }
+                if (tightened) {
+                    // Undo the shifting and complementing.
+                    Real shift = 0.0;
+                    for (std::size_t k = 0; k < row_coefs.size(); ++k) {
+                        const Index j = row_index[k];
+                        const Real val = direction * row_coefs[k];
+                        if (val < 0.0 && finite(lp.col_upper[j])) {
+                            rounded_coefs[k] = -rounded_coefs[k];
+                            rounded_rhs += rounded_coefs[k] * CDouble(lp.col_upper[j]);
+                            shift = std::max(shift, std::abs(rounded_coefs[k] * lp.col_upper[j]));
+                        } else if (val > 0.0 && finite(lp.col_lower[j])) {
+                            rounded_rhs += rounded_coefs[k] * CDouble(lp.col_lower[j]);
+                            shift = std::max(shift, std::abs(rounded_coefs[k] * lp.col_lower[j]));
+                        }
+                        rounded_coefs[k] *= direction;
+                    }
+                    rounded_rhs = rounded_rhs * direction;
+
+                    const Real new_side = static_cast<Real>(rounded_rhs);
+                    if (finite(new_side)) {
+                        Real& side = direction < 0.0 ? lp.row_upper[i] : lp.row_lower[i];
+                        const Real old_side = side;
+                        side = new_side;
+                        for (std::size_t k = 0; k < row_coefs.size(); ++k) {
+                            const Real delta =
+                                static_cast<Real>(CDouble(rounded_coefs[k]) - row_coefs[k]);
+                            if (std::abs(delta) > kSmallMatrixValue) {
+                                writeCoef(i, k, row_coefs[k] + delta, old_side, new_side);
+                            }
+                        }
+                        rowChanged(i, shift);
+                        ++stats_.integer_row_cg_strengthenings;
+                        // Drop the erased entries from the row's copy.
+                        for (std::size_t k = row_coefs.size(); k-- > 0;) {
+                            if (row_coefs[k] == 0.0) {
+                                row_coefs.erase(row_coefs.begin() + static_cast<std::ptrdiff_t>(k));
+                                row_index.erase(row_index.begin() + static_cast<std::ptrdiff_t>(k));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // HiGHS checks for redundancy again here.
+        if (redundant(i)) {
+            continue;
+        }
+
+        // ---- Coefficient strengthening (HiGHS's strengthenCoefs) ----------
+        // On a <= row (direction 1) with d = (largest activity) - (side) > 0,
+        // an integer coefficient a > d becomes d and the side drops by
+        // (a - d) u; one below -d becomes -d and the side moves by its lower
+        // bound. Each change keeps d, and the >= row (direction -1) is the
+        // mirror image.
+        // The changes are found first and made only if the side stays one.
+        struct CoefChange {
+            std::size_t k;
+            Real new_a;
+        };
+        std::vector<CoefChange> coef_changes;
+        const auto strengthenCoefs = [&](Real direction, CDouble max_abs_coef_value) {
+            Real& side = direction > 0.0 ? lp.row_upper[i] : lp.row_lower[i];
+            CDouble rhs = side;
+            Real shift = 0.0;
+            coef_changes.clear();
+            for (std::size_t k = 0; k < row_coefs.size(); ++k) {
+                const Index j = row_index[k];
+                if (!isIntegerCol(j)) {
+                    continue;
+                }
+                const Real val = direction * row_coefs[k];
+                const Real col_lower = lp.col_lower[j];
+                const Real col_upper = lp.col_upper[j];
+                if (val > static_cast<Real>(max_abs_coef_value) + kPrimalFeasTol) {
+                    // The activity bound is finite, so is the bound it took.
+                    const CDouble delta = direction * (max_abs_coef_value - val);
+                    coef_changes.push_back({k, row_coefs[k] + static_cast<Real>(delta)});
+                    rhs += delta * col_upper;
+                    shift = std::max(shift, std::abs(static_cast<Real>(delta) * col_upper));
+                } else if (val < -static_cast<Real>(max_abs_coef_value) - kPrimalFeasTol) {
+                    const CDouble delta = -direction * (max_abs_coef_value + val);
+                    coef_changes.push_back({k, row_coefs[k] + static_cast<Real>(delta)});
+                    rhs += delta * col_lower;
+                    shift = std::max(shift, std::abs(static_cast<Real>(delta) * col_lower));
+                }
+            }
+            const Real new_side = static_cast<Real>(rhs);
+            if (coef_changes.empty() || !finite(new_side)) {
+                return;
+            }
+            const Real old_side = side;
+            side = new_side;
+            for (const CoefChange& c : coef_changes) {
+                writeCoef(i, c.k, c.new_a, old_side, new_side);
+            }
+            rowChanged(i, shift);
+        };
+
+        // The CG step may have moved a side.
+        sides(i, row_lo, row_up);
+        Real sum_lower = 0.0;
+        Real sum_upper = 0.0;
+        activityBounds(sum_lower, sum_upper);
+        if (!lower_finite && upper_finite && sum_upper != kInfinity) {
+            strengthenCoefs(1.0, CDouble(sum_upper) - row_up);
+        }
+        if (!upper_finite && lower_finite && sum_lower != -kInfinity) {
+            strengthenCoefs(-1.0, row_lo - CDouble(sum_lower));
+        }
+    }
+
+    return changes;
+}
+
 // =============================================================================
 // Presolver — main entry point
 // =============================================================================
@@ -6520,6 +6876,17 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
         });
         stats_.empty_col_changes += ch;
         total_changes += ch;
+
+        // Valid for the integer points only, so not with the proof log,
+        // whose rows hold at every feasible point.
+        if (options_.enable_integer_row_strengthening && !lp_only && work_->proof == nullptr) {
+            ch = timed(stats_.integer_row_strengthening_seconds, [&] {
+                return strengthenIntegerRows(lp, col_removed, row_removed, row_active_nnz,
+                                             col_active_nnz, dirty_row_list, next_dirty_rows,
+                                             next_dirty_cols);
+            });
+            total_changes += ch;
+        }
 
         if (options_.enable_coefficient_tightening) {
             ch = timed(stats_.coeff_tightening_seconds, [&] {

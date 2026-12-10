@@ -6496,6 +6496,204 @@ TEST_CASE("Presolve aggregator substitutes an implied-integral integer column (#
     }
 }
 
+namespace {
+
+/// Integer-row strengthening (#748) alone: aggregatorOnlyOptions() with the
+/// aggregator off too.
+PresolveOptions integerRowStrengtheningOptions() {
+    PresolveOptions options = aggregatorOnlyOptions();
+    options.enable_aggregator = false;
+    options.enable_aggregator_cancellation = false;
+    options.enable_integer_row_strengthening = true;
+    return options;
+}
+
+/// One row a0 x0 + a1 x1 >= lower over integer columns in the given bounds,
+/// zero cost, presolved with integer-row strengthening alone: the reduced
+/// row's coefficients and lower side.
+struct ReducedRow {
+    Real a0 = 0.0;
+    Real a1 = 0.0;
+    Real lower = 0.0;
+    Real upper = 0.0;
+    Index cg = 0;
+    Index changes = 0;
+};
+
+ReducedRow strengthenOneRow(Real a0, Real a1, Real lower, Real upper, std::vector<Real> col_lower,
+                            std::vector<Real> col_upper, VarType type = VarType::Integer) {
+    // Each cost pulls its column against the row, so that the singleton
+    // column rule fixes neither.
+    const Real dir = lower > -kInf ? 1.0 : -1.0;
+    const auto against = [&](Real a) { return a > 0.0 ? dir : -dir; };
+    auto lp = buildScaledLp({against(a0), against(a1)}, std::move(col_lower), std::move(col_upper),
+                            {lower}, {upper}, {{0, 0, a0}, {0, 1, a1}});
+    makeInteger(lp, type);
+    Presolver presolver;
+    presolver.setOptions(integerRowStrengtheningOptions());
+    const LpProblem reduced = presolver.presolve(lp);
+    INFO(formatPresolveRuleChanges(presolver.stats()));
+    REQUIRE(reduced.num_rows == 1);
+    REQUIRE(reduced.num_cols == 2);
+    ReducedRow out;
+    const auto row = reduced.matrix.row(0);
+    for (Index k = 0; k < row.size(); ++k) {
+        (row.indices[k] == 0 ? out.a0 : out.a1) = row.values[k];
+    }
+    out.lower = reduced.row_lower[0];
+    out.upper = reduced.row_upper[0];
+    out.cg = presolver.stats().integer_row_cg_strengthenings;
+    out.changes = presolver.stats().integer_row_strengthening_changes;
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("Presolve integer-row strengthening rounds an inequality by Chvatal-Gomory (#748)",
+          "[presolve]") {
+    // 1/sqrt(2): no small scale makes it integral, so HiGHS's CG branch runs.
+    constexpr Real a = 0.7071067811865476;
+
+    SECTION("columns at lower bound 0") {
+        // a x0 + a x1 >= 0.5 over binaries is x0 + x1 >= 1; the scalar
+        // 1 / (2a) rounds it so.
+        const auto r = strengthenOneRow(a, a, 0.5, kInf, {0.0, 0.0}, {1.0, 1.0});
+        CHECK(r.cg == 1);
+        CHECK(r.a0 == 1.0);
+        CHECK(r.a1 == 1.0);
+        CHECK(r.lower == 1.0);
+        CHECK(r.upper == kInf);
+    }
+    SECTION("a complemented column") {
+        // -a x0 + a x1 >= 0.2 holds at (0, 1) only. Complemented, x0' =
+        // 1 - x0: a x0' + a x1 >= 0.2 + a, rounded by 1 / a to x0' + x1 >= 2,
+        // which is -x0 + x1 >= 1.
+        const auto r = strengthenOneRow(-a, a, 0.2, kInf, {0.0, 0.0}, {1.0, 1.0});
+        CHECK(r.cg == 1);
+        CHECK(r.a0 == -1.0);
+        CHECK(r.a1 == 1.0);
+        CHECK(r.lower == 1.0);
+    }
+    SECTION("a column shifted from lower bound 2") {
+        // a x0 + a x1 >= 2a + 0.2, x0 in [2, 5]: x0 + x1 >= 2.28, so >= 3.
+        // Shifted, x0' = x0 - 2: a x0' + a x1 >= 0.2, rounded to
+        // x0' + x1 >= 1, which is x0 + x1 >= 3.
+        const auto r = strengthenOneRow(a, a, 2.0 * a + 0.2, kInf, {2.0, 0.0}, {5.0, 1.0});
+        CHECK(r.cg == 1);
+        CHECK(r.a0 == 1.0);
+        CHECK(r.a1 == 1.0);
+        CHECK(r.lower == 3.0);
+    }
+    SECTION("a <= row") {
+        // a x0 + a x1 <= 1.2 a over binaries is x0 + x1 <= 1. As a >= row,
+        // complemented: a x0' + a x1' >= 0.8 a, rounded to x0' + x1' >= 1.
+        const auto r = strengthenOneRow(a, a, -kInf, 1.2 * a, {0.0, 0.0}, {1.0, 1.0});
+        CHECK(r.cg == 1);
+        CHECK(r.a0 == 1.0);
+        CHECK(r.a1 == 1.0);
+        CHECK(r.lower == -kInf);
+        CHECK(r.upper == 1.0);
+    }
+    SECTION("not when a small scale makes the row integral") {
+        // HiGHS scales such a row instead, which is not ported. Coefficient
+        // strengthening still runs: d = 0.5, so 1.5 becomes 0.5.
+        const auto r = strengthenOneRow(0.5, 1.5, 0.5, kInf, {0.0, 0.0}, {1.0, 1.0});
+        CHECK(r.cg == 0);
+        CHECK(r.a0 == 0.5);
+        CHECK(r.a1 == 0.5);
+        CHECK(r.lower == 0.5);
+    }
+    SECTION("not with a continuous column") {
+        auto lp = buildScaledLp({0.0, 0.0}, {0.0, 0.0}, {1.0, 1.0}, {0.5}, {kInf},
+                                {{0, 0, a}, {0, 1, a}});
+        lp.col_type[0] = VarType::Binary;
+        Presolver presolver;
+        presolver.setOptions(integerRowStrengtheningOptions());
+        static_cast<void>(presolver.presolve(lp));
+        CHECK(presolver.stats().integer_row_cg_strengthenings == 0);
+    }
+    SECTION("off by default") {
+        auto lp = buildScaledLp({0.0, 0.0}, {0.0, 0.0}, {1.0, 1.0}, {0.5}, {kInf},
+                                {{0, 0, a}, {0, 1, a}});
+        makeInteger(lp, VarType::Binary);
+        CHECK_FALSE(PresolveOptions{}.enable_integer_row_strengthening);
+        CHECK_FALSE(PresolveOptions::mip().enable_integer_row_strengthening);
+        Presolver presolver;
+        PresolveOptions options = integerRowStrengtheningOptions();
+        options.enable_integer_row_strengthening = false;
+        presolver.setOptions(options);
+        static_cast<void>(presolver.presolve(lp));
+        CHECK(presolver.stats().integer_row_strengthening_changes == 0);
+    }
+}
+
+TEST_CASE("Presolve integer-row strengthening strengthens coefficients without a margin (#748)",
+          "[presolve]") {
+    SECTION("x0 - 2 x1 <= 0 over binaries is x0 - x1 <= 0") {
+        // Largest activity 1, side 0: d = 1, and -2 becomes -1 exactly.
+        const auto r = strengthenOneRow(1.0, -2.0, -kInf, 0.0, {0.0, 0.0}, {1.0, 1.0});
+        CHECK(r.cg == 0);
+        CHECK(r.changes >= 1);
+        CHECK(r.a0 == 1.0);
+        CHECK(r.a1 == -1.0);
+        CHECK(r.upper == 0.0);
+    }
+    SECTION("a >= row, coefficient above d at the upper bound") {
+        // 3 x0 + x1 >= 1 over binaries: least activity 0, d = 1, and 3
+        // becomes 1: x0 + x1 >= 1.
+        const auto r = strengthenOneRow(3.0, 1.0, 1.0, kInf, {0.0, 0.0}, {1.0, 1.0});
+        CHECK(r.a0 == 1.0);
+        CHECK(r.a1 == 1.0);
+        CHECK(r.lower == 1.0);
+    }
+    SECTION("an integer column of a mixed row; the continuous one is kept") {
+        // 4 x0 + y <= 3, x0 binary, y in [0, 1]: largest activity 5, d = 2,
+        // so 4 x0 becomes 2 x0 and the side 3 - 2 = 1: 2 x0 + y <= 1.
+        auto lp = buildScaledLp({-1.0, -1.0}, {0.0, 0.0}, {1.0, 1.0}, {-kInf}, {3.0},
+                                {{0, 0, 4.0}, {0, 1, 1.0}});
+        lp.col_type[0] = VarType::Binary;
+        Presolver presolver;
+        presolver.setOptions(integerRowStrengtheningOptions());
+        const LpProblem reduced = presolver.presolve(lp);
+        REQUIRE(reduced.num_rows == 1);
+        CHECK(reduced.matrix.row(0).values[0] == 2.0);
+        CHECK(reduced.matrix.row(0).values[1] == 1.0);
+        CHECK(reduced.row_upper[0] == 1.0);
+    }
+}
+
+TEST_CASE("Presolve integer-row strengthening lets the aggregator substitute (#748)",
+          "[presolve]") {
+    // As physiciansched6-2's pairs: x0 - 2 x1 <= 0 and -x0 + x1 <= 0 over
+    // binaries say x0 = x1. With the -2 left, x0 is not implied integral
+    // through row 1 and the aggregator refuses it; strengthened to
+    // x0 - x1 <= 0, it substitutes. x1 + x2 >= 1; min x0 + 0.5 x1 + 2 x2 is
+    // 1.5 at x0 = x1 = 1, x2 = 0.
+    auto lp = buildScaledLp(
+        {1.0, 0.5, 2.0}, {0.0, 0.0, 0.0}, {1.0, 1.0, 1.0}, {-kInf, -kInf, 1.0}, {0.0, 0.0, kInf},
+        {{0, 0, 1.0}, {0, 1, -2.0}, {1, 0, -1.0}, {1, 1, 1.0}, {2, 1, 1.0}, {2, 2, 1.0}});
+    makeInteger(lp, VarType::Binary);
+    PresolveOptions options = aggregatorOnlyOptions();
+
+    SECTION("without it, refused") {
+        Presolver presolver;
+        const auto full = presolvedPoint(lp, presolver, options);
+        CHECK(presolver.stats().aggregator_changes == 0);
+        CHECK(pointHoldsModel(lp, full));
+    }
+    SECTION("with it, substituted") {
+        options.enable_integer_row_strengthening = true;
+        Presolver presolver;
+        const auto full = presolvedPoint(lp, presolver, options);
+        CHECK(presolver.stats().integer_row_strengthening_changes >= 1);
+        CHECK(presolver.stats().aggregator_changes >= 1);
+        CHECK(pointHoldsModel(lp, full));
+        CHECK_THAT(objectiveAt(lp, full), WithinAbs(1.5, 1e-9));
+        CHECK_THAT(full[0], WithinAbs(1.0, 1e-9));
+        CHECK_THAT(full[1], WithinAbs(1.0, 1e-9));
+    }
+}
+
 TEST_CASE("Presolve proof encloses a cancelled residual before projecting a bound (#707)",
           "[presolve]") {
     using namespace mipx::presolve_detail;

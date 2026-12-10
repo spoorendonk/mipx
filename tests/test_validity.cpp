@@ -806,6 +806,9 @@ std::vector<PresolveCase> presolveCases() {
     PresolveOptions coeff = o;
     coeff.enable_coefficient_tightening = true;
     cases.push_back({"coefficient tightening (opt-in)", coeff});
+    PresolveOptions integer_rows = o;
+    integer_rows.enable_integer_row_strengthening = true;
+    cases.push_back({"integer-row strengthening (opt-in)", integer_rows});
     PresolveOptions probing = o;
     probing.enable_probing = true;
     cases.push_back({"probing (opt-in)", probing});
@@ -874,6 +877,7 @@ std::vector<PresolveCase> presolveCases() {
     cases.push_back({"kTol-only implied equations (column gap off)", ktol_implied});
     PresolveOptions all = o;
     all.enable_coefficient_tightening = true;
+    all.enable_integer_row_strengthening = true;
     all.enable_probing = true;
     all.enable_free_col_substitution = true;
     all.enable_doubleton_fill_in = true;
@@ -965,8 +969,14 @@ std::vector<PresolveReduction> presolveReductions() {
         // columns doubleton equations and parallel rows take every equation
         // before them. The unit tests in test_presolve.cpp check them.
         {"empty columns", &PresolveStats::empty_col_changes, always},
+        // Integer-row strengthening runs first and makes the same reductions
+        // without the margin, leaving it none on the audit's models.
         {"coefficient tightening", &PresolveStats::coeff_tightening_changes,
-         [](const PresolveOptions& o) { return o.enable_coefficient_tightening; }},
+         [](const PresolveOptions& o) {
+             return o.enable_coefficient_tightening && !o.enable_integer_row_strengthening;
+         }},
+        {"integer-row strengthening", &PresolveStats::integer_row_strengthening_changes,
+         [](const PresolveOptions& o) { return o.enable_integer_row_strengthening; }},
         {"probing fixings", &PresolveStats::probing_fixings,
          [](const PresolveOptions& o) { return o.enable_probing; }},
         {"probing coefficient strengthening", &PresolveStats::probing_coeff_strengthenings,

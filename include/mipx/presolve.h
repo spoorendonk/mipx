@@ -191,6 +191,10 @@ struct PresolveStats {
     Index forcing_row_changes = 0;
     Index dominated_row_changes = 0;
     Index coeff_tightening_changes = 0;
+    /// Rows changed by enable_integer_row_strengthening (#748), of which
+    /// integer_row_cg_strengthenings by its Chvátal–Gomory rounding.
+    Index integer_row_strengthening_changes = 0;
+    Index integer_row_cg_strengthenings = 0;
     Index implied_equation_changes = 0;
     Index activity_bound_tightening_changes = 0;
     Index dual_fixing_changes = 0;
@@ -301,6 +305,7 @@ struct PresolveStats {
     Real dual_fixing_seconds = 0.0;
     Real empty_col_seconds = 0.0;
     Real coeff_tightening_seconds = 0.0;
+    Real integer_row_strengthening_seconds = 0.0;
     Real enumeration_seconds = 0.0;
     Real probing_seconds = 0.0;
     Real implied_bounds_relaxed_seconds = 0.0;
@@ -536,6 +541,23 @@ struct PresolveOptions {
     /// of the equation into the original row. Off for an LP: the barrier
     /// fails on Netlib pilot-ja with it. On for a MIP, in mip() (#746).
     bool enable_sparsify = false;
+    /// In a MIP, HiGHS's integer-row strengthening from its row presolve
+    /// (#748, HPresolve::rowPresolve). On an inequality whose columns are
+    /// all integer and whose coefficients no small scale makes integral, the
+    /// Chvátal–Gomory strengthening of Achterberg et al. 2020, section 3.4:
+    /// shift or complement the columns to lower bound 0, scale by one of a
+    /// few candidates, round the coefficients and the side up, and keep the
+    /// first rounding at least as strong in every coefficient and stronger
+    /// in one. Then, on a one-sided row with an integer column, HiGHS's
+    /// coefficient strengthening: an integer coefficient larger in size
+    /// than d, the gap from the row's largest activity to its side, becomes
+    /// d, and the side moves with it. Both keep every integer point and
+    /// carry no safety margin, so integral data gives integral rows:
+    /// x - 2y <= 0 over binaries becomes x - y <= 0, which the aggregator
+    /// can substitute through. enable_coefficient_tightening is the same
+    /// coefficient rule with a margin of 1e-9. Off by default until
+    /// benchmarked; not with the proof log.
+    bool enable_integer_row_strengthening = false;
 
     /// A MIP's defaults (#737): the member defaults above, which are an LP's,
     /// with the rules that are on by default for MIPs only switched on.
@@ -795,6 +817,13 @@ private:
                               std::vector<bool>& row_removed, const std::vector<Index>& dirty_rows,
                               std::vector<uint8_t>& next_dirty_rows,
                               std::vector<uint8_t>& next_dirty_cols);
+    Index strengthenIntegerRows(LpProblem& lp, const std::vector<bool>& col_removed,
+                                const std::vector<bool>& row_removed,
+                                std::vector<Index>& row_active_nnz,
+                                std::vector<Index>& col_active_nnz,
+                                const std::vector<Index>& dirty_rows,
+                                std::vector<uint8_t>& next_dirty_rows,
+                                std::vector<uint8_t>& next_dirty_cols);
 
     /// For an LP, puts back each column's original bound where presolve
     /// tightened it and a remaining row still implies the tightened one

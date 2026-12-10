@@ -43,6 +43,7 @@ constexpr PresolveRuleFlag kPresolveRuleFlags[] = {
     {"forcing-rows", &mipx::PresolveOptions::enable_forcing_rows},
     {"dual-fixing", &mipx::PresolveOptions::enable_dual_fixing},
     {"coeff-tightening", &mipx::PresolveOptions::enable_coefficient_tightening},
+    {"integer-row-strengthening", &mipx::PresolveOptions::enable_integer_row_strengthening},
     {"aggregator", &mipx::PresolveOptions::enable_aggregator},
     {"free-col-substitution", &mipx::PresolveOptions::enable_free_col_substitution},
     {"zero-cost-singletons", &mipx::PresolveOptions::enable_zero_cost_singletons},
@@ -210,6 +211,8 @@ void printUsage(FILE* out) {
                  "[--presolve-forcing-rows|--no-presolve-forcing-rows] "
                  "[--presolve-dual-fixing|--no-presolve-dual-fixing] "
                  "[--presolve-coeff-tightening|--no-presolve-coeff-tightening] "
+                 "[--presolve-integer-row-strengthening|"
+                 "--no-presolve-integer-row-strengthening] "
                  "[--presolve-aggregator|--no-presolve-aggregator] "
                  "[--presolve-free-col-substitution|--no-presolve-free-col-substitution] "
                  "[--presolve-zero-cost-singletons|--no-presolve-zero-cost-singletons] "
