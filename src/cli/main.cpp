@@ -50,6 +50,7 @@ constexpr PresolveRuleFlag kPresolveRuleFlags[] = {
     {"parallel-cols", &mipx::PresolveOptions::enable_parallel_cols},
     {"doubleton-fill-in", &mipx::PresolveOptions::enable_doubleton_fill_in},
     {"doubleton-cancellation", &mipx::PresolveOptions::enable_doubleton_cancellation},
+    {"aggregator-cancellation", &mipx::PresolveOptions::enable_aggregator_cancellation},
     {"extended-dual-fixing", &mipx::PresolveOptions::enable_extended_dual_fixing},
     {"single-equation-dual-fixing", &mipx::PresolveOptions::enable_single_equation_dual_fixing},
     {"enumeration", &mipx::PresolveOptions::enable_enumeration},

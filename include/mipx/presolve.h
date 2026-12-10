@@ -218,6 +218,9 @@ struct PresolveStats {
     /// aggregator (enable_aggregator, #348), and the entries it inserted.
     Index aggregator_changes = 0;
     Index aggregator_fill_in = 0;
+    /// Entries the aggregator's substitutions cancelled exactly and erased
+    /// (enable_aggregator_cancellation, #716).
+    Index aggregator_cancellations = 0;
     /// Zero-cost column singletons removed as their ranged row's or
     /// equation's slack (enable_zero_cost_singletons, #359).
     Index zero_cost_singleton_changes = 0;
@@ -472,6 +475,14 @@ struct PresolveOptions {
     /// such a doubleton: substituting either one cancels the other in the
     /// node's balance row. Off by default until benchmarked.
     bool enable_doubleton_cancellation = false;
+    /// Likewise for the aggregator (enable_aggregator): substituting x_j may
+    /// cancel an x_k of the equation out of another row of x_j exactly,
+    /// erasing the entry, instead of refusing the candidate (#716). On a
+    /// multicommodity network (MIPLIB's n5-3), an arc's total flow
+    /// z = sum_k x_k cancels each x_k from rows already holding it. The
+    /// entry's rounding is charged as any other fold's. Off by default
+    /// until benchmarked.
+    bool enable_aggregator_cancellation = false;
 
     /// The defaults before #609; the CLI's --legacy-lp-defaults. Later
     /// correctness defaults stay: enable_column_gap_implied_equations (#677).

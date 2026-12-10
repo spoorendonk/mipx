@@ -1965,6 +1965,7 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
         bool insert;
         // The new entry's relative error (#729).
         Real rel;
+        bool erase;  // x_k cancels out of the row exactly (#716)
     };
     // Each column of the pivot row, by its index in row_cols, and -1 for any
     // other column: set only while a candidate's folds are checked.
@@ -2196,14 +2197,27 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
                 const bool has = work_->contains(r, k);
                 const Real a_rk = has ? work_->coeff(r, k) : 0.0;
                 const Real value = a_rk + scale * row_coeffs[n];
-                if (!std::isfinite(value) || std::abs(value) <= kMinEntry) {
+                // An exact cancellation erases the entry (#716); the product's
+                // rounding it drops is charged below, as a kept entry's is.
+                const bool erase =
+                    options_.enable_aggregator_cancellation && a_rk != 0.0 && value == 0.0;
+                if (!erase && (!std::isfinite(value) || std::abs(value) <= kMinEntry)) {
                     valid = false;
                     break;
                 }
                 const Real prod = std::abs(scale * row_coeffs[n]);
                 coef_rounding += kEps * (prod + std::abs(value)) * bound_mags[n];
                 Real rel = kInfinity;
-                if (tracked) {
+                if (erase) {
+                    // No relative error describes an erased entry: unless its
+                    // terms carry none and the product is exact, the row's
+                    // per-entry estimate no longer covers its rounding.
+                    if (tracked &&
+                        (entryRel(r, k) != 0.0 || rel_rj + entryRel(i, k) != 0.0 ||
+                         std::fma(scale, row_coeffs[n], a_rk) != 0.0 || !scale_exact)) {
+                        rel_row = kInfinity;
+                    }
+                } else if (tracked) {
                     Real own = has ? 0.5 * kEps * (prod + std::abs(value))
                                    : std::abs(std::fma(scale, row_coeffs[n], -value));
                     if (!scale_exact) {
@@ -2214,7 +2228,7 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
                         std::abs(value);
                     rel_row = std::max(rel_row, rel);
                 }
-                updates.push_back({r, k, value, !has, rel});
+                updates.push_back({r, k, value, !has, rel, erase});
             }
             if (!valid) {
                 break;
@@ -2306,7 +2320,18 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
             if (u.rel > 0.0 && std::isfinite(u.rel)) {
                 entry_coef_rel_[entryKey(u.row, u.col)] = u.rel;
             } else {
+                // An erased entry's (#716) has rel infinite: its error goes too.
                 entry_coef_rel_.erase(entryKey(u.row, u.col));
+            }
+            if (u.erase) {
+                if (work_->erase(u.row, u.col)) {
+                    --row_active_nnz[u.row];
+                    --col_active_nnz[u.col];
+                    ++stats_.aggregator_cancellations;
+                    // Row r's walk below no longer reaches x_k.
+                    next_dirty_cols[u.col] = 1;
+                }
+                continue;
             }
             work_->set(u.row, u.col, u.value);
             if (u.insert) {

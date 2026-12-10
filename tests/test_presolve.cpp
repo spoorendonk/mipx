@@ -3558,6 +3558,37 @@ TEST_CASE("Presolve: the aggregator refuses a fill over ten", "[presolve]") {
     }
 }
 
+TEST_CASE("Presolve: aggregator cancellation erases an entry the fold cancels (#716)",
+          "[presolve]") {
+    // freeColumnModel with y in x's row x + w + y <= 5: substituting
+    // x = 4 - y - z there cancels y exactly, leaving w - z <= 1. The optimum
+    // is still -7, at x = 1 (y = 0, z = 3, w = v = 4).
+    const LpProblem lp = rowsModel({1.0, 0.0, 0.0, -1.0, -1.0}, {-kInf, 0.0, 0.0, 0.0, 0.0},
+                                   {kInf, 10.0, 10.0, 10.0, 10.0},
+                                   {{4.0, 4.0, {{0, 1.0}, {1, 1.0}, {2, 1.0}}},
+                                    {-kInf, 5.0, {{0, 1.0}, {3, 1.0}, {1, 1.0}}},
+                                    {-3.0, kInf, {{0, 1.0}, {4, -1.0}}},
+                                    {-kInf, 3.0, {{1, 1.0}, {2, 1.0}}}});
+    REQUIRE(std::abs(directOptimum(lp) + 7.0) <= 1e-9);
+    SECTION("off: the cancelling fold is refused") {
+        Presolver presolver;
+        checkAggregated(lp, presolver);
+        CHECK(presolver.stats().aggregator_changes == 0);
+        CHECK(presolver.stats().aggregator_cancellations == 0);
+    }
+    SECTION("on: y's entry is erased, z fills in, postsolved to the optimum") {
+        PresolveOptions options = aggregatorOptions(true);
+        options.enable_aggregator_cancellation = true;
+        Presolver presolver;
+        const auto full = presolveSolvePostsolve(lp, presolver, options);
+        CHECK(pointViolation(lp, full) <= 1e-6);
+        CHECK_THAT(objectiveAt(lp, full), WithinAbs(-7.0, 1e-9));
+        CHECK(presolver.stats().aggregator_changes == 1);
+        CHECK(presolver.stats().aggregator_cancellations == 1);
+        CHECK(presolver.stats().aggregator_fill_in == 3);
+    }
+}
+
 TEST_CASE("Presolve: the aggregator stops after three fill refusals in a row", "[presolve]") {
     // `refused` copies of fillModel(4)'s rows (fill 13, length product 7 * 5),
     // then x + u1 + ... + u7 = 4 with x in four rows x + 2 u1 + ... + 2 u7 +
@@ -7028,6 +7059,134 @@ TEST_CASE("Presolve: doubleton cancellation keeps the status and optimum of rand
     CAPTURE(optimal, other);
     CHECK(optimal > 600);
     CHECK(other > 1500);
+}
+
+TEST_CASE("Presolve: aggregator cancellation keeps the status and optimum of random LPs (#716)",
+          "[presolve]") {
+    // Each LP has an equation a_p x_p + sum a_k x_k = t with x_p free or
+    // boxed, and one to three rows of x_p, most holding one of the
+    // equation's x_k at -(d / a_p) a_k, where d is x_p's coefficient there,
+    // so that substituting x_p cancels x_k exactly (a_p is +-1 or +-2, so the
+    // arithmetic is exact). Other rows are short and random. A direct solve
+    // without presolve is the reference.
+    std::mt19937 rng(7160);
+    auto pick = [&](int lo, int hi) {
+        return lo + static_cast<int>(rng() % static_cast<unsigned>(hi - lo + 1));
+    };
+    auto sign = [&] { return pick(0, 1) == 0 ? 1.0 : -1.0; };
+    int optimal = 0;
+    int other = 0;
+    for (int trial = 0; trial < 4000; ++trial) {
+        const Index n = pick(4, 7);
+        std::vector<Real> obj;
+        std::vector<Real> lower;
+        std::vector<Real> upper;
+        for (Index j = 0; j < n; ++j) {
+            obj.push_back(pick(-2, 3));
+            const int kind = pick(0, 3);
+            lower.push_back(kind == 0 ? -kInf : Real(pick(-4, 0)));
+            upper.push_back(kind == 1 ? kInf : Real(pick(1, 5)));
+        }
+        if (pick(0, 1) == 0) {
+            lower[0] = -kInf;
+            upper[0] = kInf;
+        }
+        // The equation: x_0 and two or three of the others.
+        const Real a_p = sign() * Real(pick(1, 2));
+        RowSpec eq{0.0, 0.0, {{0, a_p}}};
+        std::vector<std::pair<Index, Real>> eq_terms;
+        const std::size_t eq_size = static_cast<std::size_t>(pick(2, 3));
+        for (Index k = 1; k < n && eq_terms.size() < eq_size; ++k) {
+            if (pick(0, 2) != 0) {
+                eq_terms.emplace_back(k, sign() * Real(pick(1, 3)));
+            }
+        }
+        if (eq_terms.empty()) {
+            eq_terms.emplace_back(1, 1.0);
+        }
+        for (const auto& term : eq_terms) {
+            eq.terms.push_back(term);
+        }
+        eq.lower = eq.upper = Real(pick(-3, 4));
+        std::vector<RowSpec> rows = {eq};
+        const int p_rows = pick(1, 3);
+        for (int m = 0; m < p_rows; ++m) {
+            const Real d = sign() * Real(pick(1, 2));
+            RowSpec row{-kInf, kInf, {{0, d}}};
+            std::vector<bool> used(static_cast<std::size_t>(n), false);
+            used[0] = true;
+            if (pick(0, 3) != 0) {
+                const auto& [k, a_k] = eq_terms[static_cast<std::size_t>(
+                    pick(0, static_cast<int>(eq_terms.size()) - 1))];
+                row.terms.emplace_back(k, -(d / a_p) * a_k);
+                used[static_cast<std::size_t>(k)] = true;
+            }
+            const Index e = pick(1, n - 1);
+            if (!used[static_cast<std::size_t>(e)]) {
+                row.terms.emplace_back(e, Real(pick(1, 3)));
+            }
+            const Real rhs = pick(-3, 4);
+            const int side = pick(0, 2);
+            row.lower = side == 1 ? -kInf : rhs;
+            row.upper = side == 2 ? kInf : rhs + Real(pick(0, 2));
+            rows.push_back(row);
+        }
+        const int extra = pick(0, 2);
+        for (int k = 0; k < extra; ++k) {
+            const Index p = pick(1, n - 1);
+            const Index q = 1 + (p + pick(0, n - 3)) % (n - 1);
+            RowSpec row{-kInf, kInf, {{p, Real(pick(1, 3))}}};
+            if (q != p) {
+                row.terms.emplace_back(q, pick(0, 1) == 0 ? 1.0 : -2.0);
+            }
+            const Real rhs = pick(-3, 6);
+            if (pick(0, 1) == 0) {
+                row.upper = rhs;
+            } else {
+                row.lower = rhs - 4.0;
+            }
+            rows.push_back(row);
+        }
+        const LpProblem lp = rowsModel(obj, lower, upper, rows);
+        Real direct = 0.0;
+        const Status want = solveDirect(lp, &direct);
+        REQUIRE(
+            (want == Status::Optimal || want == Status::Unbounded || want == Status::Infeasible));
+        Presolver presolver;
+        PresolveOptions options;
+        options.enable_aggregator = true;
+        options.enable_aggregator_cancellation = true;
+        options.enable_doubleton_aggregation = (trial % 2) == 0;
+        presolver.setOptions(options);
+        const LpProblem reduced = presolver.presolve(lp);
+        if (presolver.stats().aggregator_cancellations == 0) {
+            continue;
+        }
+        INFO("trial " << trial);
+        Status got = Status::Infeasible;
+        std::vector<Real> x;
+        if (!presolver.isInfeasible()) {
+            DualSimplexSolver solver;
+            solver.setVerbose(false);
+            solver.load(reduced);
+            got = reduced.num_cols == 0 ? Status::Optimal : solver.solve().status;
+            x = reduced.num_cols == 0 ? std::vector<Real>{} : solver.getPrimalValues();
+        }
+        if (want == Status::Optimal) {
+            ++optimal;
+            REQUIRE(got == Status::Optimal);
+            const auto full = presolver.postsolve(x);
+            CHECK(pointViolation(lp, full) <= 1e-6);
+            CHECK_THAT(objectiveAt(lp, full),
+                       WithinAbs(direct, 1e-7 * std::max(1.0, std::abs(direct))));
+        } else {
+            ++other;
+            CHECK(got == want);
+        }
+    }
+    CAPTURE(optimal, other);
+    CHECK(optimal > 100);
+    CHECK(other > 60);
 }
 
 TEST_CASE("Presolve: a substituted cost the equation's dual cancels keeps no residue",
