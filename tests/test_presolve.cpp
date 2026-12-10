@@ -6445,6 +6445,20 @@ TEST_CASE("Presolve aggregator substitutes a binary through a dual-implied inequ
     CHECK_THAT(full[0], WithinAbs(1.0, 1e-9));
     CHECK_THAT(full[1], WithinAbs(1.0, 1e-9));
 
+    SECTION("not at a side integral steps cannot reach") {
+        // #725 review: 2 x - 2 y >= 1, y + z = 3 over integers, min x: 1 at
+        // x = 1, y = 0, z = 3. Held at 1, row 0 would substitute y = x - 0.5
+        // (row 1 vouching for y's integrality) and make row 1 x + z = 3.5.
+        auto odd =
+            buildScaledLp({1.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, {10.0, 3.0, 3.0}, {1.0, 3.0},
+                          {kInf, 3.0}, {{0, 0, 2.0}, {0, 1, -2.0}, {1, 1, 1.0}, {1, 2, 1.0}});
+        makeInteger(odd, VarType::Integer);
+        Presolver odd_presolver;
+        const auto point = presolvedPoint(odd, odd_presolver, aggregatorOnlyOptions());
+        CHECK(pointHoldsModel(odd, point));
+        CHECK_THAT(objectiveAt(odd, point), WithinAbs(1.0, 1e-9));
+    }
+
     SECTION("not in an LP") {
         // The rule is a MIP's: as an LP no inequality is a pivot row.
         makeInteger(lp, VarType::Continuous);
