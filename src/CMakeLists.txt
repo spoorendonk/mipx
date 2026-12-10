@@ -76,6 +76,7 @@ add_library(mipx STATIC
     lp/lazy_rows.cpp
     presolve/presolve.cpp
     presolve/presolve_matrix.cpp
+    presolve/presolve_proof.cpp
     cuts/cut_pool.cpp
     cuts/gomory.cpp
     cuts/tableau_cut.cpp

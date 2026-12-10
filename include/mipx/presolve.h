@@ -14,6 +14,9 @@ namespace mipx {
 
 class VariableBoundStore;
 class PresolveMatrix;
+namespace presolve_detail {
+class PresolveProof;
+}
 
 // ---- Postsolve operations ---------------------------------------------------
 
@@ -493,6 +496,8 @@ public:
     [[nodiscard]] const PresolveOptions& options() const { return options_; }
 
 private:
+    friend class presolve_detail::PresolveProof;
+
     // Individual reductions. Return number of changes made.
     Index removeFixedVariables(LpProblem& lp, std::vector<bool>& col_removed,
                                std::vector<bool>& row_removed, std::vector<Index>& row_active_nnz,
@@ -669,6 +674,7 @@ private:
     /// change is made in it; the input's matrix stays as given. Set only
     /// while presolve() runs, to a matrix it owns.
     PresolveMatrix* work_ = nullptr;
+    presolve_detail::PresolveProof* proof_ = nullptr;  // Owned by the replay, if any.
 
     /// Subtract a fixed column's term from the row's finite sides, and keep
     /// the term's size in the row's magnitude and its rounding in the row's.
@@ -689,10 +695,10 @@ private:
     /// sides carry the rounding of those terms, so an emptied row's rhs can be
     /// off zero by far more than an absolute kTol (#236).
     [[nodiscard]] Real rowTol(Index row) const { return kTol * row_scale_[row]; }
-    /// An emptied row `row`, `excess` over its side: infeasible past its
+    /// An emptied row `row`: infeasible when its excess is past its
     /// slack; otherwise dropped, and past kFeasTol it marks the run to give
     /// up (#679). Returns false when infeasible.
-    bool acceptEmptiedRow(Index row, Real excess);
+    bool acceptEmptiedRow(const LpProblem& lp, Index row);
     /// Hand back `problem` unreduced: empty postsolve stack, identity maps.
     [[nodiscard]] LpProblem giveUp(const LpProblem& problem);
 

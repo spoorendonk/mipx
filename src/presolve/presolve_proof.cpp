@@ -1,0 +1,164 @@
+#include "presolve_proof.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace mipx::presolve_detail {
+namespace {
+
+// Working activity tests interpret these finite sentinels as unbounded.
+constexpr Real kHugeBound = 1e20;
+
+ProofInterval loadedRange(Real lower, Real upper) {
+    if (std::isnan(lower) || std::isnan(upper) || lower > upper) {
+        return {};
+    }
+    return {lower <= -kHugeBound ? -kInf : lower, upper >= kHugeBound ? kInf : upper};
+}
+
+bool finite(ProofInterval range) {
+    return std::isfinite(range.lower) && std::isfinite(range.upper);
+}
+
+constexpr ProofInterval kZero{0.0, 0.0};
+
+}  // namespace
+
+PresolveProof::PresolveProof(const LpProblem& problem)
+    : rows_(problem.num_rows), bounds_(problem.num_cols) {
+    for (Index col = 0; col < problem.num_cols; ++col) {
+        bounds_[col] = loadedRange(problem.col_lower[col], problem.col_upper[col]);
+    }
+    for (Index row = 0; row < problem.num_rows; ++row) {
+        Row& proof = rows_[row];
+        proof.sides = loadedRange(problem.row_lower[row], problem.row_upper[row]);
+        const auto loaded = problem.matrix.row(row);
+        for (Index entry = 0; entry < loaded.size(); ++entry) {
+            const Real a = loaded.values[entry];
+            if (a != 0.0) {
+                proof.coefficients.emplace_hint(proof.coefficients.end(), loaded.indices[entry],
+                                                ProofInterval::point(a));
+            }
+        }
+    }
+}
+
+PresolveProof::ReplayResult PresolveProof::replay(const LpProblem& problem,
+                                                  const PresolveOptions& options, Index max_rounds,
+                                                  Deadline deadline) {
+    if (deadline.passed()) {
+        return {};
+    }
+    PresolveProof proof(problem);
+    Presolver presolver;
+    presolver.setOptions(options);
+    presolver.setMaxRounds(max_rounds);
+    presolver.setDeadline(deadline);
+    presolver.proof_ = &proof;
+    presolver.presolve(problem);
+    const auto& stats = presolver.stats();
+    return deadline.passed() ? ReplayResult{}
+                             : ReplayResult{proof.certified_excess_, stats.doubleton_eq_changes,
+                                            stats.forcing_row_changes, stats.aggregator_changes};
+}
+
+void PresolveProof::fold(Index row, Index col) {
+    Row& target = rows_[row];
+    const auto term = target.coefficients.find(col);
+    if (term != target.coefficients.end()) {
+        target.sides = subtractProduct(target.sides, term->second, bounds_[col]);
+        target.coefficients.erase(term);
+    }
+}
+
+void PresolveProof::substitute(Index row, Index pivot, Index col) {
+    Row& target = rows_[row];
+    const Row& source = rows_[pivot];
+    const auto term = target.coefficients.find(col);
+    const auto divisor = source.coefficients.find(col);
+    if (term == target.coefficients.end() || divisor == source.coefficients.end() ||
+        !finite(divisor->second)) {
+        return;
+    }
+    const ProofInterval multiplier = boundFromResidual(term->second, divisor->second);
+    if (!finite(multiplier)) {
+        return;  // Keep the original variable if the interval pivot is unusable.
+    }
+
+    // a_rj/a_ij times the full activity interval of the pivot, even when
+    // the working pivot used one side of a ranged row as an equality.
+    target.sides = subtractProduct(target.sides, multiplier, source.sides);
+    target.coefficients.erase(term);
+    for (const auto& [other, coefficient] : source.coefficients) {
+        if (other != col) {
+            auto entry = target.coefficients.try_emplace(other, kZero).first;
+            // Keep the interval even if the working coefficient is now zero.
+            entry->second = subtractProduct(entry->second, multiplier, coefficient);
+        }
+    }
+}
+
+void PresolveProof::intersectBound(Index col, ProofInterval implied) {
+    auto& bound = bounds_[col];
+    const Real lower = std::max(bound.lower, implied.lower);
+    const Real upper = std::min(bound.upper, implied.upper);
+    // Keep an interval usable in a later row even if this inference crossed.
+    // Only the emptied-row check decides whether a miss is large enough.
+    if (lower <= upper && lower < kInf && upper > -kInf) {
+        bound = {lower, upper};
+    }
+}
+
+void PresolveProof::tightenFromRow(Index row, Index col) {
+    const Row& proof = rows_[row];
+    const auto term = proof.coefficients.find(col);
+    if (term == proof.coefficients.end() || !finite(term->second)) {
+        return;
+    }
+    auto residual = proof.sides;
+    for (const auto& [other, coefficient] : proof.coefficients) {
+        if (other != col) {
+            residual = subtractProduct(residual, coefficient, bounds_[other]);
+        }
+    }
+    intersectBound(col, boundFromResidual(residual, term->second));
+}
+
+void PresolveProof::tightenAllFromRow(Index row) {
+    const Row& proof = rows_[row];
+    // Prefix residuals and suffix activity give every leave-one-out bound in
+    // two linear scans. Both use the bounds from before this inference.
+    std::vector<ProofInterval> prefixes;
+    prefixes.reserve(proof.coefficients.size());
+    auto prefix = proof.sides;
+    for (const auto& [col, coefficient] : proof.coefficients) {
+        prefixes.push_back(prefix);
+        prefix = subtractProduct(prefix, coefficient, bounds_[col]);
+    }
+    auto suffix = kZero;
+    for (auto it = proof.coefficients.rbegin(); it != proof.coefficients.rend(); ++it) {
+        const auto& [col, coefficient] = *it;
+        const auto residual = subtractProduct(prefixes.back(), {-1.0, -1.0}, suffix);
+        prefixes.pop_back();
+        suffix = subtractProduct(suffix, coefficient, bounds_[col]);
+        if (finite(coefficient)) {
+            intersectBound(col, boundFromResidual(residual, coefficient));
+        }
+    }
+}
+
+void PresolveProof::observeEmptiedRow(Index row, Real lower, Real upper, Real tolerance) {
+    const Row& proof = rows_[row];
+    auto residual = proof.sides;
+    for (const auto& [col, coefficient] : proof.coefficients) {
+        residual = subtractProduct(residual, coefficient, bounds_[col]);
+    }
+    if (lower > tolerance) {
+        certified_excess_ = std::max(certified_excess_, std::min(lower, residual.lower));
+    }
+    if (-upper > tolerance) {
+        certified_excess_ = std::max(certified_excess_, std::min(-upper, -residual.upper));
+    }
+}
+
+}  // namespace mipx::presolve_detail

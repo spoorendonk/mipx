@@ -5,6 +5,7 @@
 #include "presolve/compensated_sum.h"
 #include "presolve/dependent_equations.h"
 #include "presolve/presolve_matrix.h"
+#include "presolve/presolve_proof.h"
 #include "presolve/proof_interval.h"
 #include "test_paths.hpp"
 
@@ -5161,6 +5162,7 @@ TEST_CASE("Presolve: rows folded through a doubleton pivot give up; the LP reads
         Presolver presolver;
         const LpProblem reduced = presolver.presolve(*lp);
         checkGaveUp(presolver, *lp, reduced);
+        CHECK(presolve_detail::PresolveProof::replay(*lp, presolver.options(), 20).excess > 1e-6);
         DualSimplexSolver solver;
         solver.setVerbose(false);
         solver.load(reduced);
@@ -5183,6 +5185,103 @@ TEST_CASE("Presolve: a bound derived through one row does not refute another (#6
     Presolver presolver;
     presolver.presolve(lp);
     CHECK_FALSE(presolver.isInfeasible());
+}
+
+TEST_CASE("Presolve proof covers substitution cancellation and ranged pivots (#708)",
+          "[presolve]") {
+    bool cancellation = true;
+    SECTION("S1, cancellation in a substituted coefficient") {}
+    SECTION("S2, a ranged pivot snapped to its upper side") {
+        cancellation = false;
+    }
+
+    const Real y = cancellation ? 3145728.0 : 1048576.0;
+    const Real x = cancellation ? -1048576.0 : -262144.0;
+    const Real pivot = cancellation ? 3.0 : 4.0;
+    const Real pivot_upper = cancellation ? 0.0 : 0x1p-28;
+    const Real a = cancellation ? 5e9 : 1e6;
+    const Real b = cancellation ? 1666666766.6666667 : 250100.0;
+    const Real upper = cancellation ? 314572800.25 : 104857600.0;
+    CHECK(pivot * x + y == 0.0);
+    CHECK(std::fma(b, y, a * x) == upper);
+
+    auto lp = buildScaledLp(
+        {0.0, 0.0, 0.0}, {-kInf, y, 0.0}, {kInf, kInf, 1.0}, {0.0, -kInf, -kInf, y + 1.0},
+        {pivot_upper, upper, y, kInf},
+        {{0, 0, pivot}, {0, 1, 1.0}, {1, 0, a}, {1, 1, b}, {2, 1, 1.0}, {3, 1, 1.0}, {3, 2, 1.0}});
+    Presolver presolver;
+    checkGaveUp(presolver, lp, presolver.presolve(lp));
+    const auto proof = presolve_detail::PresolveProof::replay(lp, presolver.options(), 20);
+    CHECK(proof.doubleton_changes == 1);
+    CHECK(proof.forcing_changes == 1);
+    CHECK(proof.excess == 0.0);
+
+    // The same reductions can certify a slightly tighter side. This also
+    // checks that an unavailable proof does not pass the feasible guard.
+    lp.row_upper[1] -= cancellation ? 2.0 : 0.01;
+    checkGaveUp(presolver, lp, presolver.presolve(lp));
+    CHECK(presolve_detail::PresolveProof::replay(lp, presolver.options(), 20).excess > 1e-6);
+}
+
+TEST_CASE("Presolve proof retains a coefficient rounded to zero (#708)", "[presolve]") {
+    // Exercise the ledger directly: the working aggregators currently reject
+    // new zero entries. Dropping this term would lose its value of -2 at y.
+    constexpr Real a = 0x1p30;
+    constexpr Real b = a / 3.0;
+    constexpr Real y = 3.0 * 0x1p25;
+    constexpr Real x = -0x1p25;
+    constexpr Real scale = 1e9;
+    CHECK(std::fma(-a, 1.0 / 3.0, b) == 0.0);
+    CHECK(std::fma(b, y, a * x) == -2.0);
+
+    const auto lp =
+        buildScaledLp({0.0, 0.0, 0.0}, {-kInf, y, 1.0}, {kInf, kInf, 1.0}, {0.0, -kInf, -kInf},
+                      {0.0, scale - 2.0, y},
+                      {{0, 0, 3.0}, {0, 1, 1.0}, {1, 0, a}, {1, 1, b}, {1, 2, scale}, {2, 1, 1.0}});
+    presolve_detail::PresolveProof proof(lp);
+    proof.substitute(1, 0, 0);
+    proof.fold(1, 2);
+    proof.observeEmptiedRow(1, -kInf, -2.0, 1e-6);
+    CHECK(proof.certifiedExcess() == 0.0);
+    proof.tightenFromRow(2, 1);
+    proof.fold(1, 1);
+    proof.observeEmptiedRow(1, -kInf, -2.0, 1e-6);
+    CHECK(proof.certifiedExcess() == 0.0);
+}
+
+TEST_CASE("Presolve proof carries a ranged pivot through the implied-free aggregator (#708)",
+          "[presolve]") {
+    // At x = -y/4, y = Y, z = 1, all three rows hold. Substituting x at
+    // the upper pivot side raises the nominal activity of row 1 by 500
+    // times the pivot width. Row 2 then forces y and z at their upper bounds.
+    constexpr Real y = 262144.0;
+    auto lp = buildScaledLp({0.0, 0.0, 0.0}, {-kInf, y - 1.0, 0.0}, {kInf, y, 1.0},
+                            {0.0, -kInf, y + 1.0}, {0x1p-28, y + 1.0, kInf},
+                            {{0, 0, 4.0},
+                             {0, 1, 1.0},
+                             {1, 0, 2000.0},
+                             {1, 1, 501.0},
+                             {1, 2, 1.0},
+                             {2, 0, 1.0},
+                             {2, 1, 1.25},
+                             {2, 2, 1.0}});
+    PresolveOptions options;
+    options.enable_aggregator = true;
+    options.enable_doubleton_aggregation = false;
+    options.enable_activity_bound_tightening = false;
+    options.enable_dual_fixing = false;
+
+    Presolver presolver;
+    presolver.setOptions(options);
+    checkGaveUp(presolver, lp, presolver.presolve(lp));
+    const auto proof = presolve_detail::PresolveProof::replay(lp, options, 20);
+    CHECK(proof.aggregator_changes == 1);
+    CHECK(proof.forcing_changes == 1);
+    CHECK(proof.excess == 0.0);
+
+    lp.row_upper[1] -= 1e-4;
+    checkGaveUp(presolver, lp, presolver.presolve(lp));
+    CHECK(presolve_detail::PresolveProof::replay(lp, options, 20).excess > 1e-6);
 }
 
 TEST_CASE("Presolve proof encloses a cancelled residual before projecting a bound (#707)",

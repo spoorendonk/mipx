@@ -45,6 +45,7 @@
 #include "mipx/probing.h"
 #include "mipx/variable_bounds.h"
 #include "presolve_matrix.h"
+#include "presolve_proof.h"
 
 #include <algorithm>
 #include <array>
@@ -731,6 +732,9 @@ Index Presolver::removeFixedVariables(LpProblem& lp, std::vector<bool>& col_remo
             if (row_removed[row]) {
                 continue;
             }
+            if (proof_) {
+                proof_->fold(row, j);
+            }
             shiftRowSides(lp, row, a * value);
             next_dirty_rows[row] = 1;
         }
@@ -766,7 +770,7 @@ Index Presolver::removeSingletonRows(LpProblem& lp, std::vector<bool>& col_remov
 
         if (count == 0) {
             // Empty row: see acceptEmptiedRow.
-            if (!acceptEmptiedRow(i, std::max(lp.row_lower[i], -lp.row_upper[i]))) {
+            if (!acceptEmptiedRow(lp, i)) {
                 return changes;
             }
             removeActiveRow(*work_, i, col_removed, row_removed, row_active_nnz, col_active_nnz,
@@ -787,6 +791,9 @@ Index Presolver::removeSingletonRows(LpProblem& lp, std::vector<bool>& col_remov
                 singleton_coeff = a;
                 break;
             }
+        }
+        if (proof_) {
+            proof_->tightenFromRow(i, singleton_col);
         }
 
         // Singleton row: row_lower <= a * x_j <= row_upper.
@@ -1344,6 +1351,9 @@ Index Presolver::removeZeroCostSingletons(LpProblem& lp, std::vector<bool>& col_
 
         removeActiveColumn(*work_, j, col_removed, row_removed, row_active_nnz, col_active_nnz,
                            next_dirty_rows, next_dirty_cols);
+        if (proof_) {
+            proof_->fold(i, j);
+        }
         lp.row_lower[i] = new_lo;
         lp.row_upper[i] = new_up;
         // The sides kept finite took a x_j's extremes in, as shiftRowSides
@@ -1607,6 +1617,9 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
         next_dirty_cols[best_keep] = 1;
 
         for (const auto& update : updates) {
+            if (proof_) {
+                proof_->substitute(update.row, i, best_elim);
+            }
             shiftRowSides(lp, update.row, update.shift);
             row_rounding_[update.row] += update.inherited;
             row_coef_rounding_[update.row] += update.coef_inherited;
@@ -1632,6 +1645,9 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
         // its bounds, and postsolve's clamp then moved x_e off the row; on
         // the #257 model x1 <= 1 was skipped against x1 <= 1 + 5e-9, and the
         // row missed by 5e-5 (#325).
+        if (proof_) {
+            proof_->tightenFromRow(i, best_keep);
+        }
         bool lower_projected = false;
         bool upper_projected = false;
         auto tightenKeptBound = [&](Real bound, bool eliminated_lower) {
@@ -2099,6 +2115,15 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
                 lp.obj[row_cols[n]] = substitutedCost(lp.obj[row_cols[n]], cj, row_coeffs[n], a);
             }
             lp.obj[j] = 0.0;
+        }
+        if (proof_) {
+            // The working aggregator omits explicit zeros from other_rows.
+            // A rounded zero may still carry a coefficient in the proof.
+            for (const auto [r, unused] : work_->col(j)) {
+                if (r != i && !row_removed[r]) {
+                    proof_->substitute(r, i, j);
+                }
+            }
         }
         for (std::size_t m = 0; m < other_rows.size(); ++m) {
             // A zero shift moves no side and rounds nothing: the check
@@ -2635,6 +2660,9 @@ Index Presolver::removeForcingRows(LpProblem& lp, std::vector<bool>& col_removed
         PostsolveForcingRow postsolve_op;
         postsolve_op.orig_row = i;
 
+        if (proof_) {
+            proof_->tightenAllFromRow(i);
+        }
         for (const auto& [j, fix_value] : fixings) {
             removeActiveColumn(*work_, j, col_removed, row_removed, row_active_nnz, col_active_nnz,
                                next_dirty_rows, next_dirty_cols);
@@ -2644,6 +2672,9 @@ Index Presolver::removeForcingRows(LpProblem& lp, std::vector<bool>& col_removed
             for (const auto [other_row, a] : work_->col(j)) {
                 if (row_removed[other_row] || other_row == i) {
                     continue;
+                }
+                if (proof_) {
+                    proof_->fold(other_row, j);
                 }
                 shiftRowSides(lp, other_row, a * fix_value);
                 next_dirty_rows[other_row] = 1;
@@ -3144,6 +3175,7 @@ Index Presolver::activityBoundTightening(LpProblem& lp, std::vector<bool>& col_r
         // rest is rounded outward past what the sums miss (#669).
         ProductSum act_min;
         ProductSum act_max;
+        bool row_tightened = false;
         Index inf_min_count = 0;
         Index inf_max_count = 0;
         Index inf_min_col = -1;
@@ -3273,11 +3305,15 @@ Index Presolver::activityBoundTightening(LpProblem& lp, std::vector<bool>& col_r
             }
 
             if (tightened) {
+                row_tightened = true;
                 ++changes;
                 ++stats_.bounds_tightened;
                 markRowsTouchingCol(*work_, j, row_removed, next_dirty_rows);
                 next_dirty_cols[j] = 1;
             }
+        }
+        if (proof_ && row_tightened) {
+            proof_->tightenAllFromRow(i);
         }
     }
 
@@ -5371,7 +5407,7 @@ LpProblem Presolver::presolve(const LpProblem& problem) {
             if (row_removed[i] || row_active_nnz[i] != 0) {
                 continue;
             }
-            if (!acceptEmptiedRow(i, std::max(lp.row_lower[i], -lp.row_upper[i]))) {
+            if (!acceptEmptiedRow(lp, i)) {
                 break;
             }
             removeActiveRow(*work_, i, col_removed, row_removed, row_active_nnz, col_active_nnz,
@@ -5411,6 +5447,11 @@ LpProblem Presolver::presolve(const LpProblem& problem) {
         }
     }
 
+    // The replay consumes the emptied-row observations and pass counters.
+    if (proof_) {
+        return {};
+    }
+
     for (Index i = 0; i < static_cast<Index>(dual_converted.size()); ++i) {
         stats_.dual_implied_equations_eliminated +=
             dual_converted[i] != 0 && row_removed[i] ? 1 : 0;
@@ -5443,7 +5484,7 @@ LpProblem Presolver::presolve(const LpProblem& problem) {
     return buildReducedProblem(lp, col_removed, row_removed);
 }
 
-bool Presolver::acceptEmptiedRow(Index row, Real excess) {
+bool Presolver::acceptEmptiedRow(const LpProblem& lp, Index row) {
     // Infeasible past the row slack. Within it, the excess may be the
     // rounding of the terms folded into the row, which at a scale of 3e9 or
     // a rescaled 2e17 is 1e-2 or 32 on an exactly feasible LP (#659). Kept,
@@ -5454,11 +5495,16 @@ bool Presolver::acceptEmptiedRow(Index row, Real excess) {
     // row's, and the postsolved point misses an exactly infeasible model by
     // up to 980 (#679). Nothing in the row tells the two apart, so presolve
     // then gives up and hands on the model as loaded (#681).
+    const Real excess = std::max(lp.row_lower[row], -lp.row_upper[row]);
     if (excess > rowTol(row)) {
         infeasible_ = true;
         return false;
     }
     if (excess > heuristic_detail::kFeasTol) {
+        if (proof_) {
+            proof_->observeEmptiedRow(row, lp.row_lower[row], lp.row_upper[row],
+                                      heuristic_detail::kFeasTol);
+        }
         emptied_row_in_band_ = true;
     }
     return true;
