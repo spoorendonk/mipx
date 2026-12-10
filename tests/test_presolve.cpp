@@ -3634,9 +3634,9 @@ TEST_CASE("Presolve: sparsify cancels an equation's entries and moves its rhs (#
          {-kInf, 10.0, {{0, 2.0}, {1, 2.0}, {2, 2.0}, {3, 1.0}, {4, 1.0}}},
          {-2.0, kInf, {{3, 1.0}, {4, -1.0}}}});
     REQUIRE_THAT(directOptimum(lp), WithinAbs(-1.0, 1e-9));
-    SECTION("off by default") {
+    SECTION("off by default on an LP, on for a MIP (#746)") {
         CHECK_FALSE(PresolveOptions{}.enable_sparsify);
-        CHECK_FALSE(PresolveOptions::mip().enable_sparsify);
+        CHECK(PresolveOptions::mip().enable_sparsify);
         Presolver presolver;
         (void)presolveSolvePostsolve(lp, presolver, sparsifyOptions(false));
         CHECK(presolver.stats().sparsify_changes == 0);

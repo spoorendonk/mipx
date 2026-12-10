@@ -533,16 +533,20 @@ struct PresolveOptions {
     /// would take back y_eq += sum scale y_row). Runs once the reductions,
     /// the aggregator included, reach a fixpoint, and again after probing.
     /// A multiple, up to HiGHS's 1e3, also multiplies a reduced point's miss
-    /// of the equation into the original row. Off by default until
-    /// benchmarked.
+    /// of the equation into the original row. Off for an LP: the barrier
+    /// fails on Netlib pilot-ja with it. On for a MIP, in mip() (#746).
     bool enable_sparsify = false;
 
     /// A MIP's defaults (#737): the member defaults above, which are an LP's,
     /// with the rules that are on by default for MIPs only switched on.
     /// MipSolver starts from these, and mipx-solve uses them on a MIP. A rule
     /// goes on here rather than in its member default when a MIP panel
-    /// supports it and an LP gate does not (#716). None does yet.
-    [[nodiscard]] static PresolveOptions mip() { return {}; }
+    /// supports it and an LP gate does not (#716). Sparsify does (#746).
+    [[nodiscard]] static PresolveOptions mip() {
+        PresolveOptions o;
+        o.enable_sparsify = true;
+        return o;
+    }
 
     [[nodiscard]] bool operator==(const PresolveOptions&) const = default;
 
