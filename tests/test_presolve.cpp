@@ -5022,9 +5022,17 @@ TEST_CASE("Presolve: a cover's row stays when its substitution is skipped", "[pr
     CHECK(presolver.stats().enumeration_substitutions == 0);
     CHECK(presolver.stats().enumeration_rows_deleted == 0);
     // x0 + x1 = 1 is kept: without it x0 = x1 = 0 would be feasible.
+    REQUIRE(presolver.colMapping().size() == static_cast<std::size_t>(reduced.num_cols));
     bool kept = false;
     for (Index i = 0; i < reduced.num_rows; ++i) {
-        kept = kept || (reduced.row_lower[i] == 1.0 && reduced.matrix.row(i).size() == 2);
+        const auto row = reduced.matrix.row(i);
+        if (reduced.row_lower[i] != 1.0 || reduced.row_upper[i] != 1.0 || row.size() != 2) {
+            continue;
+        }
+        const Index a = presolver.colMapping()[static_cast<std::size_t>(row.indices[0])];
+        const Index b = presolver.colMapping()[static_cast<std::size_t>(row.indices[1])];
+        kept = kept || (std::min(a, b) == 0 && std::max(a, b) == 1 && row.values[0] == 1.0 &&
+                        row.values[1] == 1.0);
     }
     CHECK(kept);
 }

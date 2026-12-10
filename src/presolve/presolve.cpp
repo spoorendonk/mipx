@@ -5243,6 +5243,41 @@ Index Presolver::enumerationPass(LpProblem& lp, std::vector<bool>& col_removed,
         return changes;
     }
 
+    // HiGHS's finaliseProbing, after its clique merging (#741): the lifted
+    // nonzeros are added, the substitutions made, and the dominated set
+    // packing rows deleted. HiGHS deletes the rows first; here they go last,
+    // as a substitution may be skipped (not a free binary, an SOS member, a
+    // coefficient that cancels), and some of the deleted rows are redundant
+    // only under the table's substitutions: from a skip on, no row is
+    // deleted. A lifted row, sum(clique literals) + literal <= 1, is implied
+    // by the rows the table read, and implies the row it replaces, so every
+    // point of the reduced problem meets the original rows. A deleted row is
+    // otherwise implied by a clique of a row that stays, given the fixings
+    // above, so it needs no postsolve beyond PostsolveDominatedRow (nothing
+    // to restore).
+    for (const RowEnumeration::Lifted& lift : found.lifted) {
+        // A literal fixed since, or already in the row, is left out: the
+        // table's literals are unfixed binaries of the view, absent from
+        // their origin row, so neither is expected.
+        if (row_removed[lift.row] || col_removed[lift.col] || work_->contains(lift.row, lift.col)) {
+            continue;
+        }
+        if (lift.complement) {
+            // 1 - x_col: the 1 moves to the sides.
+            shiftRowSides(lp, lift.row, 1.0);
+        }
+        work_->set(lift.row, lift.col, lift.complement ? -1.0 : 1.0);
+        ++row_active_nnz[lift.row];
+        ++col_active_nnz[lift.col];
+        // An exact unit entry: no fold the relative error tracks (#729).
+        row_coef_rel_[lift.row] = std::numeric_limits<Real>::infinity();
+        next_dirty_rows[lift.row] = 1;
+        markColsInRow(*work_, lift.row, col_removed, next_dirty_cols);
+        markRowsTouchingCol(*work_, lift.col, row_removed, next_dirty_rows);
+        ++stats_.enumeration_lifted_nonzeros;
+        ++changes;
+    }
+
     auto isFreeBinary = [&](Index j) {
         return !col_removed[j] && lp.col_type[j] != VarType::Continuous && lp.col_lower[j] == 0.0 &&
                lp.col_upper[j] == 1.0;
@@ -5264,18 +5299,6 @@ Index Presolver::enumerationPass(LpProblem& lp, std::vector<bool>& col_removed,
         }
     }
 
-    // HiGHS's finaliseProbing, after its clique merging (#741): the
-    // dominated set packing rows go and the lifted nonzeros are added.
-    // HiGHS substitutes after these; here the substitutions go first, as
-    // one may be skipped (not a free binary, an SOS member, a coefficient
-    // that cancels), and some of the deleted rows are redundant only under
-    // the table's substitutions: from a skip on, no row is deleted. A
-    // deleted row is otherwise implied by a clique of a row that stays,
-    // given the fixings above, so it needs no postsolve beyond
-    // PostsolveDominatedRow (nothing to restore). A lifted row,
-    // sum(clique literals) + literal <= 1, is implied by the rows the table
-    // read, and implies the row it replaces, so every point of the reduced
-    // problem meets the original rows.
     for (const Index row : found.deleted_rows) {
         if (work_->substitution_skipped || row_removed[row]) {
             continue;
@@ -5285,28 +5308,6 @@ Index Presolver::enumerationPass(LpProblem& lp, std::vector<bool>& col_removed,
         postsolve_stack_.push(PostsolveDominatedRow{row});
         ++stats_.rows_removed;
         ++stats_.enumeration_rows_deleted;
-        ++changes;
-    }
-    for (const RowEnumeration::Lifted& lift : found.lifted) {
-        // A literal fixed since, or already in the row, is left out: the
-        // table's literals are unfixed binaries of the view, absent from
-        // their origin row, so neither is expected.
-        if (row_removed[lift.row] || col_removed[lift.col] || work_->contains(lift.row, lift.col)) {
-            continue;
-        }
-        if (lift.complement) {
-            // 1 - x_col: the 1 moves to the sides.
-            shiftRowSides(lp, lift.row, 1.0);
-        }
-        work_->set(lift.row, lift.col, lift.complement ? -1.0 : 1.0);
-        ++row_active_nnz[lift.row];
-        ++col_active_nnz[lift.col];
-        // An exact unit entry: no fold the relative error tracks (#729).
-        row_coef_rel_[lift.row] = std::numeric_limits<Real>::infinity();
-        next_dirty_rows[lift.row] = 1;
-        markColsInRow(*work_, lift.row, col_removed, next_dirty_cols);
-        markRowsTouchingCol(*work_, lift.col, row_removed, next_dirty_rows);
-        ++stats_.enumeration_lifted_nonzeros;
         ++changes;
     }
     return changes;
