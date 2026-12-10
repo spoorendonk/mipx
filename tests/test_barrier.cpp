@@ -238,6 +238,58 @@ TEST_CASE("BarrierSolver CPU Cholesky: triangle LP", "[barrier][cpu-cholesky]") 
     CHECK_THAT(x[0] + x[1] + x[2], WithinAbs(7.5, 1e-4));
 }
 
+TEST_CASE("CPU normal equations: Newton refinement recovers A dz = rp at a huge z/s",
+          "[barrier][cpu-cholesky]") {
+    // #740: with z_0 / s_0 = 1e12 and rd_0 = 1, rhs = rp - A h is about
+    // 1e12 while rp is about 1, and dz = h + Theta A'dy cancels two such
+    // terms: refinement on M alone leaves A dz missing rp by 1e-5 to 1e-4.
+    // Refining on the whole Newton system brings it under the 1e-6 scaled
+    // residual that triggers refinement, here to 1e-9 or below. (At
+    // z_0 / s_0 = 1e16 the rest of M falls below the rounding of its 1e16
+    // entries, so no refinement with that factor helps.)
+    const SparseMatrix a(3, 6,
+                         std::vector<Triplet>{{0, 0, 1.0},
+                                              {0, 1, 2.0},
+                                              {0, 3, 1.0},
+                                              {1, 1, 1.0},
+                                              {1, 2, 3.0},
+                                              {1, 4, 1.0},
+                                              {2, 0, 1.0},
+                                              {2, 2, 1.0},
+                                              {2, 5, 1.0}});
+    const std::vector<Real> z = {1e6, 1.0, 2.0, 0.5, 1.0, 1.0};
+    const std::vector<Real> s = {1e-6, 1.0, 0.5, 2.0, 1.0, 1.0};
+    const std::vector<Real> rp = {1.0, -1.0, 0.5};
+    const std::vector<Real> rd = {1.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    const std::vector<Real> rc = {0.1, 0.1, 0.1, 0.1, 0.1, 0.1};
+    const bool sparse = GENERATE(false, true);
+    INFO((sparse ? "sparse" : "dense") << " normal equations");
+
+    auto primalMiss = [&](Int refine_steps) {
+        auto solver = sparse ? createCpuSparseCholeskySolver() : createCpuCholeskySolver();
+        BarrierOptions opts;
+        opts.newton_refine_steps = refine_steps;
+        REQUIRE(solver->setup(a, 3, 6, opts));
+        REQUIRE(solver->factorize(z, s, 1e-8));
+        std::vector<Real> dz(6), dy(3), ds(6);
+        REQUIRE(solver->solveNewton(rp, rd, rc, dz, dy, ds));
+        std::vector<Real> adz(3, 0.0);
+        a.multiply(dz, adz);
+        Real miss = 0.0;
+        for (Index i = 0; i < 3; ++i) {
+            miss = std::max(miss, std::abs(adz[i] - rp[i]));
+        }
+        return miss;
+    };
+    const Real unrefined = primalMiss(0);
+    const Real refined = primalMiss(2);
+    INFO("|A dz - rp|: " << unrefined << " unrefined, " << refined << " refined");
+    CHECK(unrefined > 1e-5);
+    CHECK(refined < 1e-8);
+    // The default (-1) refines on the sparse factor only.
+    CHECK(primalMiss(-1) == (sparse ? refined : unrefined));
+}
+
 TEST_CASE("BarrierSolver CPU Cholesky: equality rows and a dependent row converge",
           "[barrier][cpu-cholesky]") {
     // Issue #204. A balanced transportation LP: all supply and demand rows

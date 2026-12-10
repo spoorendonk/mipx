@@ -125,8 +125,11 @@ TEST_CASE("Sparse NE dense columns: Newton step matches the dense normal equatio
     BarrierOptions opts;
     opts.verbose = false;
     // Without refinement on the full M the Schur complement solve alone must
-    // be exact; with it (the default 2), it must stay so.
+    // be exact; with it (the default 2), it must stay so. The refinement on
+    // the whole Newton system is off in these comparisons: the sparse
+    // backend's default runs it and the dense one's does not (#740).
     opts.ir_steps = GENERATE(0, 2);
+    opts.newton_refine_steps = 0;
 
     auto ref = createCpuCholeskySolver();
     REQUIRE(ref->setup(A, kRows, n, opts));
@@ -156,6 +159,7 @@ TEST_CASE("Sparse NE dense columns: a small dense share still keeps the row",
     BarrierOptions opts;
     opts.verbose = false;
     opts.ir_steps = 0;
+    opts.newton_refine_steps = 0;
 
     auto ref = createCpuCholeskySolver();
     REQUIRE(ref->setup(A, kRows, n, opts));
@@ -184,6 +188,7 @@ TEST_CASE("Sparse NE dense columns: rows the dense columns carry almost alone ar
     BarrierOptions opts;
     opts.verbose = false;
     opts.ir_steps = 0;
+    opts.newton_refine_steps = 0;
 
     auto ref = createCpuCholeskySolver();
     REQUIRE(ref->setup(A, kRows, n, opts));
@@ -215,6 +220,7 @@ TEST_CASE("Sparse NE dense columns: a row dependent in M too is dropped as the f
     BarrierOptions opts;
     opts.verbose = false;
     opts.ir_steps = 0;
+    opts.newton_refine_steps = 0;
     constexpr Real kScale = 100.0;
     constexpr Real kReg = 1e-12;
 
@@ -270,6 +276,7 @@ TEST_CASE("Sparse NE dense columns: a row dependent in A_s only through an unrea
     BarrierOptions opts;
     opts.verbose = false;
     opts.ir_steps = 0;
+    opts.newton_refine_steps = 0;
 
     auto ref = createCpuCholeskySolver();
     REQUIRE(ref->setup(A, kRows, n, opts));
@@ -290,6 +297,7 @@ TEST_CASE("Sparse NE dense columns: past the Schur order cap they go back into t
     BarrierOptions opts;
     opts.verbose = false;
     opts.ir_steps = 0;
+    opts.newton_refine_steps = 0;
 
     auto ref = createCpuCholeskySolver();
     REQUIRE(ref->setup(A, kRows, n, opts));
@@ -314,6 +322,7 @@ TEST_CASE("Sparse NE dense columns: past the cap, a full factor that does not fi
     BarrierOptions opts;
     opts.verbose = false;
     opts.ir_steps = 0;
+    opts.newton_refine_steps = 0;
 
     auto ref = createCpuCholeskySolver();
     REQUIRE(ref->setup(A, kRows, n, opts));

@@ -284,6 +284,7 @@ void printUsage(FILE* out) {
                  "[--barrier-augmented] [--barrier-ne-lower-updates] "
                  "[--barrier-dualize off|on|auto] "
                  "[--barrier-dense-cols N] [--barrier-implicit-bounds] [--barrier-gondzio N] "
+                 "[--barrier-newton-refine N] "
                  "[--barrier-gpu-dense-cols N] "
                  "[--barrier-hsd] [--barrier-initial-point auto|mehrotra|hipo] "
                  "[--barrier-crossover-pushes] "
@@ -402,6 +403,7 @@ int main(int argc, char* argv[]) {
     bool barrier_hsd = false;
     auto barrier_initial_point = mipx::BarrierInitialPoint::Auto;
     mipx::Int barrier_gondzio = 0;
+    mipx::Int barrier_newton_refine = mipx::BarrierOptions{}.newton_refine_steps;
     mipx::PdlpOptions pdlp_options;
     bool relax_integrality = false;
     mipx::Int barrier_gpu_min_rows = 512;
@@ -1339,6 +1341,12 @@ int main(int argc, char* argv[]) {
             // (#293); 0 (the default) is off.
             barrier_gondzio =
                 static_cast<mipx::Int>(std::clamp<long long>(std::atoll(argv[++i]), 0, 1000));
+        } else if (arg == "--barrier-newton-refine" && i + 1 < argc) {
+            // At most N refinement steps on the whole Newton system of each
+            // CPU normal-equations solve (#740); 0 is off. Unset, the
+            // backend's default: on for the sparse factor, off for the dense.
+            barrier_newton_refine =
+                static_cast<mipx::Int>(std::clamp<long long>(std::atoll(argv[++i]), 0, 100));
         } else if (arg == "--barrier-hsd") {
             // The CPU IPM on the homogeneous self-dual model (#370).
             barrier_hsd = true;
@@ -2219,6 +2227,7 @@ int main(int argc, char* argv[]) {
                     bopts.implicit_upper_bounds = barrier_implicit_bounds;
                     bopts.crossover_pushes = barrier_crossover_pushes;
                     bopts.gondzio_correctors = barrier_gondzio;
+                    bopts.newton_refine_steps = barrier_newton_refine;
                     bopts.homogeneous = barrier_hsd;
                     bopts.initial_point = barrier_initial_point;
                     bopts.threads = std::max(1, num_threads);

@@ -471,8 +471,11 @@ public:
         m_ = m;
         n_ = n;
         ir_steps_ = opts.ir_steps;
+        newton_refine_steps_ =
+            opts.newton_refine_steps >= 0 ? opts.newton_refine_steps : defaultNewtonRefineSteps();
         theta_.assign(static_cast<size_t>(n), 0.0);
         s_copy_.assign(static_cast<size_t>(n), 0.0);
+        z_copy_.assign(static_cast<size_t>(n), 0.0);
         // M = sum_k theta_k a_k a_k' costs nnz(a_k)^2 per column k.
         col_nnz_.assign(static_cast<size_t>(n), 0.0);
         a_nnz_ = 0.0;
@@ -495,12 +498,154 @@ public:
         for (Index j = 0; j < n_; ++j) {
             theta_[j] = z[j] / std::max(s[j], 1e-20);
             s_copy_[j] = s[j];
+            z_copy_[j] = z[j];
         }
         return factorM();
     }
 
     bool solveNewton(std::span<const Real> rp, std::span<const Real> rd, std::span<const Real> rc,
                      std::span<Real> dz, std::span<Real> dy, std::span<Real> ds) override {
+        solveOnce(rp, rd, rc, dz, dy, ds);
+        if (newton_refine_steps_ > 0) {
+            refineNewton(rp, rd, rc, dz, dy, ds);
+        }
+        return true;
+    }
+
+protected:
+    virtual bool setupFactor(const BarrierOptions& opts) = 0;
+    // Form M from theta_ and reg_ and factor it.
+    virtual bool factorM() = 0;
+    // Overwrite b with M^{-1} b.
+    virtual void solveM(std::span<Real> b) const = 0;
+    // Flops of factoring M once formed, and of one solveM.
+    [[nodiscard]] virtual double factorMFlops() const = 0;
+    [[nodiscard]] virtual double solveMFlops() const = 0;
+    // The refinement steps on the whole Newton system that
+    // BarrierOptions::newton_refine_steps = -1 asks for.
+    [[nodiscard]] virtual Int defaultNewtonRefineSteps() const = 0;
+
+    // The cost estimates of FactorStats: forming and factoring M; and one
+    // solveNewton, i.e. 1 + ir_steps solves with M and 2 + 2 ir_steps
+    // products with A or A' (2 nnz(A) flops each). The refinement on the
+    // whole Newton system is left out: it runs only on an inaccurate solve,
+    // and its residual check is two more products.
+    // Columns in `left_out` are not formed into M (the sparse backend's dense
+    // columns).
+    void addCostEstimates(FactorStats& st, std::span<const Index> left_out = {}) const {
+        const double ir = static_cast<double>(std::max<Int>(ir_steps_, 0));
+        double form = form_flops_;
+        for (const Index j : left_out) {
+            form -= col_nnz_[static_cast<size_t>(j)] * col_nnz_[static_cast<size_t>(j)];
+        }
+        st.factor_flops = std::max(form, 0.0) + factorMFlops();
+        st.solve_flops = (1.0 + ir) * solveMFlops() + (2.0 + 2.0 * ir) * 2.0 * a_nnz_;
+    }
+
+    // A pivot that cancels to (near) zero relative to its diagonal marks a
+    // row linearly dependent on the earlier ones (or a row whose columns all
+    // sit at their bounds). Perturbing it to a tiny positive value makes dy
+    // blow up along that row, so it is set huge instead: the solve then leaves
+    // that component of dy at zero, which drops the dependent row from the
+    // step (the "Cholesky-infinity" rule of PCx and Wright's primal-dual
+    // book). M carries reg on its diagonal, so the test is net of reg.
+    static constexpr Real kDependentPivotTol = 1e-13;
+    static constexpr Real kInfinitePivot = 1e128;
+
+    // The scaled Newton residual below which refineNewton() leaves a
+    // direction alone. It catches a solve that misses by a real share of its
+    // right-hand side (greenbea: 20% of rp) and leaves the rest untouched: at
+    // 1e-10 refinement ran on nearly every solve and cost ~10% on the sparse
+    // backend's Netlib panel; at 1e-6, 75 of 90 instances keep their
+    // trajectory and their time (#740).
+    static constexpr Real kNewtonRefineTol = 1e-6;
+
+    const SparseMatrix* a_ = nullptr;
+    Index m_ = 0, n_ = 0;
+    Int ir_steps_ = 2;
+    Int newton_refine_steps_ = 0;
+    Real reg_ = 1e-8;
+    double a_nnz_ = 0.0;
+    double form_flops_ = 0.0;
+    std::vector<double> col_nnz_;
+    std::vector<Real> theta_;
+    std::vector<Real> s_copy_;
+    std::vector<Real> z_copy_;
+
+private:
+    static Real maxAbs(std::span<const Real> v) {
+        Real r = 0.0;
+        for (const Real x : v) {
+            r = std::max(r, std::abs(x));
+        }
+        return r;
+    }
+
+    // The residual of (dz, dy, ds) in A dz = rp, A'dy + ds = rd,
+    // S dz + Z ds = rc, into e1, e2, e3; returns the largest of the three
+    // infinity norms, each relative to 1 + its right-hand side's.
+    Real newtonResidual(std::span<const Real> rp, std::span<const Real> rd,
+                        std::span<const Real> rc, std::span<const Real> dz,
+                        std::span<const Real> dy, std::span<const Real> ds, std::vector<Real>& e1,
+                        std::vector<Real>& e2, std::vector<Real>& e3) const {
+        e1.assign(static_cast<size_t>(m_), 0.0);
+        a_->multiply(dz, e1);
+        for (Index i = 0; i < m_; ++i) {
+            e1[i] = rp[i] - e1[i];
+        }
+        e2.assign(static_cast<size_t>(n_), 0.0);
+        a_->multiplyTranspose(dy, e2);
+        e3.resize(static_cast<size_t>(n_));
+        for (Index j = 0; j < n_; ++j) {
+            e2[j] = rd[j] - e2[j] - ds[j];
+            e3[j] = rc[j] - s_copy_[j] * dz[j] - z_copy_[j] * ds[j];
+        }
+        return std::max({maxAbs(e1) / (1.0 + maxAbs(rp)), maxAbs(e2) / (1.0 + maxAbs(rd)),
+                         maxAbs(e3) / (1.0 + maxAbs(rc))});
+    }
+
+    // Iterative refinement on the whole Newton system (#740): solve again for
+    // the residual and add the correction, while that shrinks the residual.
+    // The refinement on M inside solveOnce() makes M dy = rhs hold to
+    // rounding relative to rhs, but rhs = rp - A h, and once some z_j / s_j
+    // is huge, |A h| is far above |rp| (greenbea: 1e9 against 0.3) and
+    // dz = h + Theta A'dy cancels two such terms. A dz then misses rp by a
+    // good share of rp itself, and the primal infeasibility climbs as mu
+    // falls. A correction that does not shrink the residual (or is not
+    // finite) is dropped, and refinement stops there: near the end, with s
+    // at its floor, a correction can blow up instead of converging.
+    void refineNewton(std::span<const Real> rp, std::span<const Real> rd, std::span<const Real> rc,
+                      std::span<Real> dz, std::span<Real> dy, std::span<Real> ds) {
+        Real err = newtonResidual(rp, rd, rc, dz, dy, ds, e1_, e2_, e3_);
+        cz_.resize(static_cast<size_t>(n_));
+        cy_.resize(static_cast<size_t>(m_));
+        cs_.resize(static_cast<size_t>(n_));
+        for (Int k = 0; k < newton_refine_steps_ && err > kNewtonRefineTol; ++k) {
+            solveOnce(e1_, e2_, e3_, cz_, cy_, cs_);
+            for (Index j = 0; j < n_; ++j) {
+                cz_[j] += dz[j];
+                cs_[j] += ds[j];
+            }
+            for (Index i = 0; i < m_; ++i) {
+                cy_[i] += dy[i];
+            }
+            const Real next = newtonResidual(rp, rd, rc, cz_, cy_, cs_, f1_, f2_, f3_);
+            if (!(next < err)) {
+                break;
+            }
+            std::ranges::copy(cz_, dz.begin());
+            std::ranges::copy(cy_, dy.begin());
+            std::ranges::copy(cs_, ds.begin());
+            e1_.swap(f1_);
+            e2_.swap(f2_);
+            e3_.swap(f3_);
+            err = next;
+        }
+    }
+
+    // One solve through M, refined on M ir_steps_ times.
+    void solveOnce(std::span<const Real> rp, std::span<const Real> rd, std::span<const Real> rc,
+                   std::span<Real> dz, std::span<Real> dy, std::span<Real> ds) const {
         // h[j] = rc[j]/s[j] - theta[j]*rd[j]
         std::vector<Real> h(static_cast<size_t>(n_));
         for (Index j = 0; j < n_; ++j) {
@@ -558,54 +703,12 @@ public:
         for (Index j = 0; j < n_; ++j) {
             ds[j] = rd[j] - at_dy[j];
         }
-
-        return true;
     }
 
-protected:
-    virtual bool setupFactor(const BarrierOptions& opts) = 0;
-    // Form M from theta_ and reg_ and factor it.
-    virtual bool factorM() = 0;
-    // Overwrite b with M^{-1} b.
-    virtual void solveM(std::span<Real> b) const = 0;
-    // Flops of factoring M once formed, and of one solveM.
-    [[nodiscard]] virtual double factorMFlops() const = 0;
-    [[nodiscard]] virtual double solveMFlops() const = 0;
-
-    // The cost estimates of FactorStats: forming and factoring M; and one
-    // solveNewton, i.e. 1 + ir_steps solves with M and 2 + 2 ir_steps
-    // products with A or A' (2 nnz(A) flops each).
-    // Columns in `left_out` are not formed into M (the sparse backend's dense
-    // columns).
-    void addCostEstimates(FactorStats& st, std::span<const Index> left_out = {}) const {
-        const double ir = static_cast<double>(std::max<Int>(ir_steps_, 0));
-        double form = form_flops_;
-        for (const Index j : left_out) {
-            form -= col_nnz_[static_cast<size_t>(j)] * col_nnz_[static_cast<size_t>(j)];
-        }
-        st.factor_flops = std::max(form, 0.0) + factorMFlops();
-        st.solve_flops = (1.0 + ir) * solveMFlops() + (2.0 + 2.0 * ir) * 2.0 * a_nnz_;
-    }
-
-    // A pivot that cancels to (near) zero relative to its diagonal marks a
-    // row linearly dependent on the earlier ones (or a row whose columns all
-    // sit at their bounds). Perturbing it to a tiny positive value makes dy
-    // blow up along that row, so it is set huge instead: the solve then leaves
-    // that component of dy at zero, which drops the dependent row from the
-    // step (the "Cholesky-infinity" rule of PCx and Wright's primal-dual
-    // book). M carries reg on its diagonal, so the test is net of reg.
-    static constexpr Real kDependentPivotTol = 1e-13;
-    static constexpr Real kInfinitePivot = 1e128;
-
-    const SparseMatrix* a_ = nullptr;
-    Index m_ = 0, n_ = 0;
-    Int ir_steps_ = 2;
-    Real reg_ = 1e-8;
-    double a_nnz_ = 0.0;
-    double form_flops_ = 0.0;
-    std::vector<double> col_nnz_;
-    std::vector<Real> theta_;
-    std::vector<Real> s_copy_;
+    // refineNewton()'s residuals (e for the kept direction, f for a
+    // candidate) and its candidate direction.
+    std::vector<Real> e1_, e2_, e3_, f1_, f2_, f3_;
+    std::vector<Real> cz_, cy_, cs_;
 };
 
 // ============================================================================
@@ -625,6 +728,9 @@ public:
     }
 
 private:
+    // Off: in a paired Netlib smoke it fixed nothing on this backend and cost
+    // perold 22% (#740).
+    [[nodiscard]] Int defaultNewtonRefineSteps() const override { return 0; }
     [[nodiscard]] double factorMFlops() const override {
         const auto m = static_cast<double>(m_);
         return m * m * m / 3.0;
@@ -888,6 +994,9 @@ public:
     }
 
 private:
+    // On: in a paired Netlib smoke it solved greenbea (an Error without it)
+    // and left the rest's time unchanged (#740).
+    [[nodiscard]] Int defaultNewtonRefineSteps() const override { return 2; }
     // The Cholesky factor of M_s; the dense columns' Schur complement adds to
     // both, and is left out of the estimate.
     [[nodiscard]] double factorMFlops() const override { return chol_.stats().factor_flops; }

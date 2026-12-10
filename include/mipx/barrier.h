@@ -97,7 +97,17 @@ struct BarrierOptions {
     // Use triangular BLAS updates between supernodes of the sparse CPU
     // normal-equations factor. Ignored without BLAS.
     bool ne_lower_updates = false;
+    // Refinement steps on M of each normal-equations solve.
     Int ir_steps = 2;
+    // Refinement steps on the whole Newton system of each CPU
+    // normal-equations solve (#740), after the ones on M: a step re-solves
+    // for the residual of A dz = rp, A'dy + ds = rd, S dz + Z ds = rc and is
+    // kept only when it shrinks it. Refining on M alone leaves dz's error:
+    // once z_j / s_j is huge, dz = h + Theta A'dy cancels two huge terms.
+    // It runs only on a solve whose scaled residual is above 1e-6. 0: off;
+    // -1: the backend's default, 2 on the sparse factor and 0 on the dense
+    // one (each the faster in a paired Netlib smoke; #740).
+    Int newton_refine_steps = -1;
     Int ruiz_iterations = 10;
     // Upper bounds inside the IPM (#299): a column with finite bounds, and a
     // ranged row's slack, stays one standard-form column with an upper bound,
