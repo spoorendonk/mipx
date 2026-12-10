@@ -1,124 +1,461 @@
+// The CMIR separator's cut generation is translated from HiGHS 1.16.1:
+// highs/mip/HighsCutGeneration.cpp (preprocessBaseInequality and
+// cmirCutGenerationHeuristic), #739. HiGHS's licence is in
+// src/presolve/presolve_clique_table.h.
+//
+// Deviations from HiGHS, none a correctness matter:
+// - The base inequality is one row (either side), with each column shifted to
+//   its finite lower bound or complemented to its finite upper bound; HiGHS's
+//   HighsTransformedLp can also substitute variable bounds.
+// - HiGHS computes the final cut in its double-double HighsCDouble; here in
+//   double. The cut then passes addViolatedCut's numerical screen.
+// - HiGHS's postprocessCut is not translated: a coefficient below kTinyCoef is
+//   relaxed away against its bound in the transformed space instead.
+
+#include "../presolve/integral_scale.h"
 #include "mipx/lp_problem.h"
 #include "mipx/separators.h"
-#include "mir_rounding.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <limits>
 #include <vector>
 
 namespace mipx {
 
 namespace {
 
-constexpr Real kIntTol = 1e-6;
 constexpr Real kCoeffTol = 1e-10;
 
-/// Apply MIR rounding to a single-row relaxation with complementation choices.
-/// Given: sum_j a_j x_j <= b  (all integer vars have 0/1 complementation flag)
-/// Complementing variable j means substituting x_j' = u_j - x_j.
-/// The MIR inequality is:
-///   sum_{j: f_j <= f0} f_j x_j + sum_{j: f_j > f0} (1-f_j)/(1-f0) * a_j_int x_j
-///   + sum_{continuous} max(a_j, 0)/f0 x_j + ... <= floor(b)
-/// where f0 = b - floor(b), f_j = a_j - floor(a_j).
-struct CmirResult {
-    std::vector<Index> indices;
-    std::vector<Real> values;
+// HiGHS's constants, at its default mip_feasibility_tolerance.
+constexpr Real kFeasTol = 1e-6;
+constexpr Real kHighsTiny = 1e-14;
+constexpr Real kHighsInvMacheps = 1.0 / std::numeric_limits<Real>::epsilon();
+constexpr Real kMaxCmirScale = 1e6;
+constexpr Real kF0Min = 0.005;
+constexpr Real kF0Max = 0.995;
+// HiGHS calls the heuristic with a minimum efficacy of 10 * feastol.
+constexpr Real kMinEfficacy = 10.0 * kFeasTol;
+// A transformed cut coefficient smaller than this is relaxed away.
+constexpr Real kTinyCoef = 1e-12;
+
+/// One base inequality sum_i vals[i] * x'_i <= rhs over transformed columns
+/// x'_i = sign[i] * x_{cols[i]} + offset[i], each in [0, upper[i]], with the
+/// point's value solval[i]. Complementing x'_i (flip) keeps that form.
+struct BaseInequality {
+    std::vector<Index> cols;
+    std::vector<Real> vals;
+    std::vector<Real> upper;
+    std::vector<Real> solval;
+    std::vector<Real> sign;
+    std::vector<Real> offset;
+    std::vector<char> integral;
     Real rhs = 0.0;
-    Real violation = 0.0;
-    bool valid = false;
+
+    [[nodiscard]] std::size_t size() const { return cols.size(); }
+
+    void clear() {
+        cols.clear();
+        vals.clear();
+        upper.clear();
+        solval.clear();
+        sign.clear();
+        offset.clear();
+        integral.clear();
+        rhs = 0.0;
+    }
+
+    /// HighsCutGeneration::flipComplementation: x'' = upper - x'.
+    void flip(std::size_t i) {
+        solval[i] = upper[i] - solval[i];
+        rhs -= upper[i] * vals[i];
+        vals[i] = -vals[i];
+        sign[i] = -sign[i];
+        offset[i] = upper[i] - offset[i];
+    }
+
+    /// Drop the zero coefficients, keeping the order of the rest.
+    void removeZeros() {
+        std::size_t out = 0;
+        for (std::size_t i = 0; i < size(); ++i) {
+            if (vals[i] == 0.0) {
+                continue;
+            }
+            cols[out] = cols[i];
+            vals[out] = vals[i];
+            upper[out] = upper[i];
+            solval[out] = solval[i];
+            sign[out] = sign[i];
+            offset[out] = offset[i];
+            integral[out] = integral[i];
+            ++out;
+        }
+        cols.resize(out);
+        vals.resize(out);
+        upper.resize(out);
+        solval.resize(out);
+        sign.resize(out);
+        offset.resize(out);
+        integral.resize(out);
+    }
+
+    /// HighsCutGeneration::updateViolationAndNorm.
+    void updateViolationAndNorm(std::size_t i, Real aj, Real& violation, Real& norm) const {
+        violation += aj * solval[i];
+        if (aj > 0 && solval[i] <= kFeasTol) {
+            return;
+        }
+        if (aj < 0 && solval[i] >= upper[i] - kFeasTol) {
+            return;
+        }
+        norm += aj * aj;
+    }
 };
 
-CmirResult applyCmir(const std::vector<Index>& row_indices, const std::vector<Real>& row_values,
-                     Real row_rhs, const LpProblem& problem, std::span<const Real> primals,
-                     const std::vector<bool>& complement) {
-    CmirResult result;
+/// Transform `side` * row <= `side_rhs` into a base inequality over columns
+/// at their lower bound, or complemented to their upper bound where the lower
+/// one is infinite. False when a column is free.
+bool transformRow(const LpProblem& problem, std::span<const Index> indices,
+                  std::span<const Real> values, Real side, Real side_rhs,
+                  std::span<const Real> primals, BaseInequality& base) {
+    base.clear();
+    base.rhs = side_rhs;
+    for (std::size_t p = 0; p < indices.size(); ++p) {
+        const Index j = indices[p];
+        const Real a = side * values[p];
+        if (std::abs(a) < kCoeffTol) {
+            continue;
+        }
+        const Real lb = problem.col_lower[j];
+        const Real ub = problem.col_upper[j];
+        const Real x = j < static_cast<Index>(primals.size()) ? primals[j] : 0.0;
+        Real val = 0.0;
+        Real sign = 0.0;
+        Real offset = 0.0;
+        Real upper = kInf;
+        if (std::isfinite(lb)) {
+            // x' = x - lb.
+            base.rhs -= a * lb;
+            val = a;
+            sign = 1.0;
+            offset = -lb;
+            upper = std::isfinite(ub) ? ub - lb : kInf;
+        } else if (std::isfinite(ub)) {
+            // x' = ub - x.
+            base.rhs -= a * ub;
+            val = -a;
+            sign = -1.0;
+            offset = ub;
+        } else {
+            return false;
+        }
+        base.cols.push_back(j);
+        base.vals.push_back(val);
+        base.upper.push_back(upper);
+        base.solval.push_back(std::clamp(sign * x + offset, 0.0, upper));
+        base.sign.push_back(sign);
+        base.offset.push_back(offset);
+        base.integral.push_back(0);
+    }
+    return base.size() > 0;
+}
 
-    // Build the modified row after complementation.
-    // For complemented integer var j: x_j' = u_j - x_j, so a_j x_j = a_j(u_j - x_j') = -a_j x_j' +
-    // a_j u_j New coefficient: -a_j, rhs adjusted by -a_j * u_j
-    Real mod_rhs = row_rhs;
-    std::vector<Index> mod_indices;
-    std::vector<Real> mod_values;
-    mod_indices.reserve(row_indices.size());
-    mod_values.reserve(row_indices.size());
+/// HighsCutGeneration::scale: multiply the inequality by a power of two that
+/// brings `max_abs_val` near 1, at most 2^10. Returns the factor.
+Real scaleBase(BaseInequality& base, Real max_abs_val) {
+    int expshift = 0;
+    std::frexp(max_abs_val, &expshift);
+    expshift = std::min(10, -expshift);
+    base.rhs = std::ldexp(base.rhs, expshift);
+    for (Real& v : base.vals) {
+        v = std::ldexp(v, expshift);
+    }
+    return std::ldexp(1.0, expshift);
+}
 
-    for (std::size_t k = 0; k < row_indices.size(); ++k) {
-        const Index j = row_indices[k];
-        Real a = row_values[k];
+/// HighsCutGeneration::preprocessBaseInequality. Returns false when the
+/// inequality is redundant or unusable. `initial_scale` is the factor the
+/// inequality was scaled by.
+bool preprocessBase(const LpProblem& problem, BaseInequality& base, Real& initial_scale) {
+    Real maxact = -kFeasTol;
+    Real max_abs_val = 0.0;
+    for (Real v : base.vals) {
+        max_abs_val = std::max(std::abs(v), max_abs_val);
+    }
+    initial_scale = scaleBase(base, max_abs_val);
 
-        if (complement[k] && problem.col_type[j] != VarType::Continuous) {
-            const Real ub = problem.col_upper[j];
-            if (!std::isfinite(ub)) {
-                result.valid = false;
-                return result;
+    std::size_t num_zeros = 0;
+    for (std::size_t i = 0; i < base.size(); ++i) {
+        // Integer columns with small coefficients are relaxed to continuous
+        // ones, for numerical safety.
+        base.integral[i] = problem.col_type[base.cols[i]] != VarType::Continuous &&
+                           std::abs(base.vals[i]) > 10.0 * kFeasTol;
+        if (base.integral[i] == 0) {
+            if (base.upper[i] < 2.0 * base.solval[i]) {
+                base.flip(i);
             }
-            // x_j' = u_j - x_j is nonnegative for x_j <= u_j.
-            mod_rhs -= a * ub;
-            a = -a;
-        } else if (problem.col_lower[j] < -kCoeffTol) {
-            // MIR is derived over nonnegative variables; a variable that can go
-            // negative invalidates both the integer rounding and the slack
-            // argument for the continuous terms.
-            result.valid = false;
-            return result;
-        }
-
-        mod_indices.push_back(j);
-        mod_values.push_back(a);
-    }
-
-    // Apply MIR rounding.
-    const Real f0 = mod_rhs - std::floor(mod_rhs);
-    if (f0 < kIntTol || f0 > 1.0 - kIntTol) {
-        result.valid = false;
-        return result;
-    }
-
-    Real cut_rhs = std::floor(mod_rhs);
-    std::vector<Real> cut_values(mod_indices.size(), 0.0);
-
-    for (std::size_t k = 0; k < mod_indices.size(); ++k) {
-        const Index j = mod_indices[k];
-        const Real a = mod_values[k];
-
-        cut_values[k] = mirCoefficient(a, f0, problem.col_type[j] == VarType::Continuous);
-    }
-
-    // Undo complementation in the cut coefficients.
-    for (std::size_t k = 0; k < mod_indices.size(); ++k) {
-        if (complement[k] && problem.col_type[mod_indices[k]] != VarType::Continuous) {
-            const Real ub = problem.col_upper[mod_indices[k]];
-            cut_rhs -= cut_values[k] * ub;
-            cut_values[k] = -cut_values[k];
+            // Relax positive continuous columns and those with small
+            // contributions.
+            if (base.vals[i] > 0.0 || std::abs(base.vals[i]) * base.upper[i] <= 10.0 * kFeasTol) {
+                if (base.vals[i] < 0.0) {
+                    if (!std::isfinite(base.upper[i])) {
+                        return false;
+                    }
+                    base.rhs -= base.vals[i] * base.upper[i];
+                }
+                ++num_zeros;
+                base.vals[i] = 0.0;
+                continue;
+            }
+        } else {
+            if (std::isfinite(base.upper[i]) &&
+                std::abs(base.vals[i] * base.upper[i]) > kHighsInvMacheps) {
+                return false;
+            }
+            if (base.vals[i] > 0.0) {
+                maxact += base.vals[i] * base.upper[i];
+            }
         }
     }
 
-    // Build sparse cut (drop near-zeros).
-    for (std::size_t k = 0; k < mod_indices.size(); ++k) {
-        if (std::abs(cut_values[k]) > kCoeffTol) {
-            result.indices.push_back(mod_indices[k]);
-            result.values.push_back(cut_values[k]);
+    const auto max_len = static_cast<std::size_t>(100 + 0.15 * problem.num_cols);
+    if (base.size() - num_zeros > max_len) {
+        const std::size_t num_cancel = base.size() - num_zeros - max_len;
+        std::vector<std::size_t> cancel;
+        for (std::size_t i = 0; i < base.size(); ++i) {
+            const Real slack = base.vals[i] > 0.0 ? base.solval[i] : base.upper[i] - base.solval[i];
+            if (slack <= kFeasTol) {
+                cancel.push_back(i);
+            }
+        }
+        if (cancel.size() < num_cancel) {
+            return false;
+        }
+        if (cancel.size() > num_cancel) {
+            std::partial_sort(cancel.begin(),
+                              cancel.begin() + static_cast<std::ptrdiff_t>(num_cancel),
+                              cancel.end(), [&](std::size_t a, std::size_t b) {
+                                  return std::abs(base.vals[a]) < std::abs(base.vals[b]);
+                              });
+        }
+        for (std::size_t k = 0; k < num_cancel; ++k) {
+            const std::size_t j = cancel[k];
+            if (base.vals[j] < 0.0) {
+                base.rhs -= base.vals[j] * base.upper[j];
+            } else {
+                maxact -= base.vals[j] * base.upper[j];
+            }
+            base.vals[j] = 0.0;
         }
     }
 
-    if (result.indices.empty()) {
-        result.valid = false;
-        return result;
+    base.removeZeros();
+    return maxact > base.rhs;
+}
+
+/// Violation and squared norm of the CMIR inequality for divisor `delta`, in
+/// HiGHS's efficacy measure. False when delta's rhs fraction is unusable.
+bool cmirEfficacy(const BaseInequality& base, const std::vector<std::size_t>& integer_inds,
+                  Real continuous_contribution, Real continuous_sqrnorm, Real delta,
+                  Real& efficacy) {
+    const Real scale = 1.0 / delta;
+    const Real scalrhs = base.rhs * scale;
+    const Real downrhs = std::floor(scalrhs);
+    const Real f0 = scalrhs - downrhs;
+    if (f0 < kF0Min || f0 > kF0Max) {
+        return false;
     }
+    const Real oneoveroneminusf0 = 1.0 / (1.0 - f0);
+    if (oneoveroneminusf0 > kMaxCmirScale) {
+        return false;
+    }
+    const Real contscale = scale * oneoveroneminusf0;
+    Real sqrnorm = contscale * contscale * continuous_sqrnorm;
+    Real viol = contscale * continuous_contribution - downrhs;
+    for (std::size_t j : integer_inds) {
+        const Real scalaj = base.vals[j] * scale;
+        const Real downaj = std::floor(scalaj + kHighsTiny);
+        const Real fj = scalaj - downaj;
+        const Real aj = downaj + std::max(0.0, (fj - f0) * oneoveroneminusf0);
+        base.updateViolationAndNorm(j, aj, viol, sqrnorm);
+    }
+    efficacy = viol / std::sqrt(sqrnorm);
+    return true;
+}
 
-    result.rhs = cut_rhs;
+/// HighsCutGeneration::cmirCutGenerationHeuristic, without its
+/// onlyInitialCMIRScale mode. On success `base` holds the cut. The
+/// complementation flips are quadratic in the row, so they stop, keeping the
+/// flips made so far, once `past_deadline` says so (#336).
+template <typename PastDeadline>
+bool cmirHeuristic(BaseInequality& base, Real initial_scale, const PastDeadline& past_deadline) {
+    Real continuous_contribution = 0.0;
+    Real continuous_sqrnorm = 0.0;
+    std::vector<Real> deltas;
+    deltas.reserve(base.size() + 3);
+    std::vector<std::size_t> integer_inds;
+    integer_inds.reserve(base.size());
+    Real maxabsdelta = 0.0;
 
-    // Compute violation: sum a_j x_j should be <= rhs; violation = lhs - rhs.
-    Real lhs = 0.0;
-    for (std::size_t k = 0; k < result.indices.size(); ++k) {
-        const Index j = result.indices[k];
-        if (j >= 0 && j < static_cast<Index>(primals.size())) {
-            lhs += result.values[k] * primals[j];
+    for (std::size_t i = 0; i < base.size(); ++i) {
+        if (base.integral[i] != 0) {
+            integer_inds.push_back(i);
+            if (base.upper[i] < 2.0 * base.solval[i]) {
+                base.flip(i);
+            }
+            if (base.solval[i] > kFeasTol) {
+                const Real delta = std::abs(base.vals[i]);
+                if (delta <= 1e-4 || delta == maxabsdelta) {
+                    continue;
+                }
+                maxabsdelta = std::max(maxabsdelta, delta);
+                deltas.push_back(delta);
+            }
+        } else {
+            base.updateViolationAndNorm(i, base.vals[i], continuous_contribution,
+                                        continuous_sqrnorm);
         }
     }
-    result.violation = lhs - result.rhs;
-    result.valid = true;
-    return result;
+
+    if (continuous_sqrnorm == 0.0 && deltas.size() > 1) {
+        const Real int_scale = integral_scale_detail::integralScale(deltas, kFeasTol, kHighsTiny);
+        if (int_scale != 0.0 && int_scale <= 1e4) {
+            const Real scalrhs = base.rhs * int_scale;
+            const Real f0 = scalrhs - std::floor(scalrhs);
+            if (f0 >= kF0Min && f0 <= kF0Max) {
+                deltas.push_back(1.0 / int_scale);
+            }
+        }
+    }
+
+    deltas.push_back(std::min(1.0, initial_scale));
+    deltas.push_back(maxabsdelta + std::min(1.0, initial_scale));
+
+    std::sort(deltas.begin(), deltas.end());
+    Real curdelta = deltas[0];
+    for (std::size_t i = 1; i < deltas.size(); ++i) {
+        if (deltas[i] - curdelta <= 10.0 * kFeasTol) {
+            deltas[i] = 0.0;
+        } else {
+            curdelta = deltas[i];
+        }
+    }
+    std::erase(deltas, 0.0);
+
+    Real bestdelta = -1.0;
+    Real bestefficacy = kMinEfficacy;
+    for (Real delta : deltas) {
+        Real efficacy = 0.0;
+        if (cmirEfficacy(base, integer_inds, continuous_contribution, continuous_sqrnorm, delta,
+                         efficacy) &&
+            efficacy > bestefficacy) {
+            bestdelta = delta;
+            bestefficacy = efficacy;
+        }
+    }
+    if (bestdelta == -1.0) {
+        return false;
+    }
+
+    // Try whether multiplying the best delta by 2, 4 or 8 is better.
+    const Real base_bestdelta = bestdelta;
+    for (int k = 1; k <= 3; ++k) {
+        const Real delta = base_bestdelta * static_cast<Real>(1 << k);
+        Real efficacy = 0.0;
+        if (cmirEfficacy(base, integer_inds, continuous_contribution, continuous_sqrnorm, delta,
+                         efficacy) &&
+            efficacy > bestefficacy) {
+            bestdelta = delta;
+            bestefficacy = efficacy;
+        }
+    }
+
+    // Try flipping the complementation of the integers.
+    for (std::size_t k : integer_inds) {
+        if (past_deadline()) {
+            break;
+        }
+        if (!std::isfinite(base.upper[k]) || base.solval[k] <= kFeasTol) {
+            continue;
+        }
+        base.flip(k);
+        Real efficacy = 0.0;
+        if (cmirEfficacy(base, integer_inds, continuous_contribution, continuous_sqrnorm, bestdelta,
+                         efficacy) &&
+            efficacy > bestefficacy) {
+            bestefficacy = efficacy;
+        } else {
+            base.flip(k);
+        }
+    }
+
+    const Real scale = 1.0 / bestdelta;
+    const Real scalrhs = base.rhs * scale;
+    const Real downrhs = std::floor(scalrhs);
+    const Real f0 = scalrhs - downrhs;
+    const Real oneoveroneminusf0 = 1.0 / (1.0 - f0);
+
+    base.rhs = downrhs * bestdelta;
+    for (std::size_t j = 0; j < base.size(); ++j) {
+        if (base.vals[j] == 0.0) {
+            continue;
+        }
+        if (base.integral[j] == 0) {
+            base.vals[j] = base.vals[j] > 0.0 ? 0.0 : base.vals[j] * oneoveroneminusf0;
+        } else {
+            const Real scalaj = scale * base.vals[j];
+            const Real downaj = std::floor(scalaj + kHighsTiny);
+            const Real fj = scalaj - downaj;
+            Real aj = downaj;
+            if (fj > f0) {
+                aj += (fj - f0) * oneoveroneminusf0;
+            }
+            base.vals[j] = aj * bestdelta;
+        }
+    }
+    return true;
+}
+
+/// Map the cut in `base`, sum vals[i] x'_i <= rhs in the scaled space, back
+/// to the original columns. A tiny coefficient is relaxed against x'_i's
+/// bounds first. False when the cut is empty or that relaxation needs an
+/// infinite bound.
+bool untransformCut(BaseInequality& base, Real initial_scale, Cut& cut) {
+    Real rhs = base.rhs;
+    std::vector<std::pair<Index, Real>> terms;
+    terms.reserve(base.size());
+    for (std::size_t i = 0; i < base.size(); ++i) {
+        const Real c = base.vals[i];
+        if (c == 0.0) {
+            continue;
+        }
+        if (std::abs(c) < kTinyCoef) {
+            // 0 <= x'_i <= upper[i].
+            if (c < 0.0) {
+                if (!std::isfinite(base.upper[i])) {
+                    return false;
+                }
+                rhs -= c * base.upper[i];
+            }
+            continue;
+        }
+        rhs -= c * base.offset[i];
+        terms.emplace_back(base.cols[i], c * base.sign[i] / initial_scale);
+    }
+    if (terms.empty()) {
+        return false;
+    }
+    std::sort(terms.begin(), terms.end());
+    cut.lower = -kInf;
+    cut.upper = rhs / initial_scale;
+    cut.indices.clear();
+    cut.values.clear();
+    for (const auto& [col, val] : terms) {
+        cut.indices.push_back(col);
+        cut.values.push_back(val);
+    }
+    return true;
 }
 
 }  // namespace
@@ -129,125 +466,54 @@ Int SeparatorManager::separateCmir(DualSimplexSolver& lp, const LpProblem& probl
     (void)lp;  // LP solver not needed for row-based CMIR.
     Int accepted = 0;
     // The longest integer row a row-based separator takes, as HiGHS's mod-k
-    // separator bounds it (maxIntRowLen, HighsModkSeparator.cpp). The greedy
-    // complementation below re-derives the row per flip, so it is quadratic in
-    // the row: an aggregated knapsack row of 190k binaries (turia, #738) took
-    // the whole time limit.
+    // separator bounds it (maxIntRowLen, HighsModkSeparator.cpp). The
+    // complementation flips below re-derive the row per flip, so they are
+    // quadratic in the row: an aggregated knapsack row of 190k binaries
+    // (turia, #738) took the whole time limit.
     const Index max_int_row_len = 1000 + static_cast<Index>(0.1 * problem.num_cols);
+    BaseInequality base;
 
     for (Index i = 0; i < problem.num_rows && accepted < max_cuts_per_family_ && !pastDeadline();
          ++i) {
-        if (problem.row_upper[i] >= kInf)
-            continue;
-        const Real rhs = problem.row_upper[i];
-        if (!std::isfinite(rhs))
-            continue;
-
         auto row = problem.matrix.row(i);
-        if (row.size() < 2)
+        if (row.size() < 2) {
             continue;
-
-        // Check row has at least one integer variable, and not too many.
+        }
         Index num_integer = 0;
-        std::vector<Index> row_indices;
-        std::vector<Real> row_values;
-        row_indices.reserve(static_cast<std::size_t>(row.size()));
-        row_values.reserve(static_cast<std::size_t>(row.size()));
-
         for (Index p = 0; p < row.size(); ++p) {
-            const Index j = row.indices[p];
-            const Real a = row.values[p];
-            if (std::abs(a) < kCoeffTol)
-                continue;
-            if (problem.col_type[j] != VarType::Continuous)
+            if (std::abs(row.values[p]) >= kCoeffTol &&
+                problem.col_type[row.indices[p]] != VarType::Continuous) {
                 ++num_integer;
-            row_indices.push_back(j);
-            row_values.push_back(a);
+            }
         }
-        if (num_integer == 0 || num_integer > max_int_row_len)
+        if (num_integer == 0 || num_integer > max_int_row_len) {
             continue;
-        ++stats.attempted;
-
-        // Try different complementation patterns.
-        // Optimal complementation: complement variable j if x_j > (l_j + u_j)/2.
-        // Also try no complementation as a baseline.
-        Real best_violation = min_violation_;
-        CmirResult best_result;
-
-        auto tryComplementation = [&](const std::vector<bool>& comp) {
-            auto res = applyCmir(row_indices, row_values, rhs, problem, primals, comp);
-            if (res.valid && res.violation > best_violation) {
-                best_violation = res.violation;
-                best_result = std::move(res);
-            }
-        };
-
-        // No complementation.
-        std::vector<bool> no_comp(row_indices.size(), false);
-        tryComplementation(no_comp);
-
-        // Optimal single-variable complementation: complement vars closer to upper bound.
-        std::vector<bool> opt_comp(row_indices.size(), false);
-        for (std::size_t k = 0; k < row_indices.size(); ++k) {
-            const Index j = row_indices[k];
-            if (problem.col_type[j] == VarType::Continuous)
-                continue;
-            const Real lb = problem.col_lower[j];
-            const Real ub = problem.col_upper[j];
-            if (!std::isfinite(ub))
-                continue;
-            const Real mid = 0.5 * (lb + ub);
-            if (j < static_cast<Index>(primals.size()) && primals[j] > mid) {
-                opt_comp[k] = true;
-            }
         }
-        tryComplementation(opt_comp);
 
-        // Greedy complementation: for each integer variable, try flipping.
-        std::vector<bool> greedy_comp = opt_comp;
-        for (std::size_t k = 0; k < row_indices.size() && accepted < max_cuts_per_family_; ++k) {
-            const Index j = row_indices[k];
-            if (problem.col_type[j] == VarType::Continuous)
-                continue;
-            if (!std::isfinite(problem.col_upper[j]))
-                continue;
-            // Each flip re-derives the whole row, so a long row is quadratic:
-            // check the deadline per flip too (#336).
-            if (pastDeadline())
+        // Each finite side is a base inequality: row <= upper, -row <= -lower.
+        for (const Real side : {1.0, -1.0}) {
+            if (accepted >= max_cuts_per_family_ || pastDeadline()) {
                 break;
-            greedy_comp[k] = !greedy_comp[k];
-            auto res = applyCmir(row_indices, row_values, rhs, problem, primals, greedy_comp);
-            if (res.valid && res.violation > best_violation) {
-                best_violation = res.violation;
-                best_result = std::move(res);
-            } else {
-                greedy_comp[k] = !greedy_comp[k];  // Revert.
             }
-        }
-
-        if (!best_result.valid)
-            continue;
-
-        // Sort indices for the cut.
-        std::vector<std::pair<Index, Real>> sorted_cut;
-        sorted_cut.reserve(best_result.indices.size());
-        for (std::size_t k = 0; k < best_result.indices.size(); ++k) {
-            sorted_cut.emplace_back(best_result.indices[k], best_result.values[k]);
-        }
-        std::sort(sorted_cut.begin(), sorted_cut.end(),
-                  [](const auto& a, const auto& b) { return a.first < b.first; });
-
-        Cut cut;
-        cut.family = CutFamily::Cmir;
-        cut.lower = -kInf;
-        cut.upper = best_result.rhs;
-        for (const auto& [idx, val] : sorted_cut) {
-            cut.indices.push_back(idx);
-            cut.values.push_back(val);
-        }
-
-        if (addViolatedCut(std::move(cut), primals, pool, stats)) {
-            ++accepted;
+            const Real side_rhs = side > 0.0 ? problem.row_upper[i] : -problem.row_lower[i];
+            if (!std::isfinite(side_rhs)) {
+                continue;
+            }
+            ++stats.attempted;
+            Real initial_scale = 1.0;
+            if (!transformRow(problem, row.indices, row.values, side, side_rhs, primals, base) ||
+                !preprocessBase(problem, base, initial_scale) ||
+                !cmirHeuristic(base, initial_scale, [this] { return pastDeadline(); })) {
+                continue;
+            }
+            Cut cut;
+            cut.family = CutFamily::Cmir;
+            if (!untransformCut(base, initial_scale, cut)) {
+                continue;
+            }
+            if (addViolatedCut(std::move(cut), primals, pool, stats)) {
+                ++accepted;
+            }
         }
     }
 

@@ -1575,18 +1575,20 @@ TEST_CASE("MipSolver: CMIR cuts do not cut off the optimum", "[cuts][cmir]") {
     CHECK_THAT(result.objective, WithinAbs(-41.0, 1e-6));
 }
 
-TEST_CASE("SeparatorManager: CMIR skips rows with negative lower bounds", "[cuts][cmir]") {
-    // MIR needs every variable nonnegative after complementation. A free
-    // integer column invalidates the rounding argument, so no cut may be
-    // produced from a row containing one.
+namespace {
+
+// One row over integers z in [z_lower, 5], y in [0, 10] and a continuous s in
+// [0, 10]: z + 2y + s <= 7.5, maximising z + y - s. The LP optimum is
+// z = 5, y = 1.25, s = 0.
+LpProblem buildCmirShiftedRow(Real z_lower, Real z_upper) {
     LpProblem lp;
-    lp.name = "cmir_negative_lower";
+    lp.name = "cmir_shifted_row";
     lp.sense = Sense::Minimize;
     lp.num_cols = 3;
     lp.num_rows = 1;
-    lp.obj = {-1.0, -1.0, -1.0};
-    lp.col_lower = {-5.0, 0.0, 0.0};
-    lp.col_upper = {5.0, 10.0, 10.0};
+    lp.obj = {-1.0, -1.0, 1.0};
+    lp.col_lower = {z_lower, 0.0, 0.0};
+    lp.col_upper = {z_upper, 10.0, 10.0};
     lp.col_type = {VarType::Integer, VarType::Integer, VarType::Continuous};
     lp.col_names = {"z", "y", "s"};
     lp.row_lower = {-kInf};
@@ -1594,20 +1596,127 @@ TEST_CASE("SeparatorManager: CMIR skips rows with negative lower bounds", "[cuts
     lp.row_names = {"R0"};
     std::vector<Triplet> trips = {{0, 0, 1.0}, {0, 1, 2.0}, {0, 2, 1.0}};
     lp.matrix = SparseMatrix(1, 3, std::move(trips));
+    return lp;
+}
 
+Real cutActivity(const Cut& cut, std::span<const Real> point) {
+    Real lhs = 0.0;
+    for (std::size_t k = 0; k < cut.indices.size(); ++k) {
+        lhs += cut.values[k] * point[static_cast<std::size_t>(cut.indices[k])];
+    }
+    return lhs;
+}
+
+}  // namespace
+
+TEST_CASE("SeparatorManager: CMIR shifts a column with a negative lower bound", "[cuts][cmir]") {
+    // MIR needs every variable nonnegative: z in [-5, 5] is shifted to
+    // z + 5 >= 0 first. Every cut keeps every integer-feasible point; the
+    // cut is linear in s, so s's two feasible extremes cover it.
+    const LpProblem lp = buildCmirShiftedRow(-5.0, 5.0);
     DualSimplexSolver solver;
     solver.load(lp);
-    auto result = solver.solve();
-    REQUIRE(result.status == Status::Optimal);
+    REQUIRE(solver.solve().status == Status::Optimal);
 
     CutPool pool;
     SeparatorManager manager;
     manager.setConfig(onlyCmirConfig());
     manager.setMaxCutsPerFamily(10);
-
     CutSeparationStats stats;
     manager.separate(solver, lp, solver.getPrimalValues(), pool, stats);
+    REQUIRE(pool.size() > 0);
+
+    for (Index c = 0; c < pool.size(); ++c) {
+        for (int z = -5; z <= 5; ++z) {
+            for (int y = 0; y <= 10; ++y) {
+                const Real s_max = std::min(10.0, 7.5 - z - 2.0 * y);
+                if (s_max < 0.0) {
+                    continue;
+                }
+                for (const Real s : {0.0, s_max}) {
+                    const std::vector<Real> x = {static_cast<Real>(z), static_cast<Real>(y), s};
+                    INFO("cut " << c << " z=" << z << " y=" << y << " s=" << s);
+                    CHECK(cutActivity(pool[c], x) <= pool[c].upper + 1e-7);
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("SeparatorManager: CMIR skips a row with a free column", "[cuts][cmir]") {
+    // A free integer column has no bound to shift or complement to, so the
+    // rounding argument has no nonnegative variable to work over.
+    const LpProblem lp = buildCmirShiftedRow(-kInf, kInf);
+    // A point with the row tight and y fractional.
+    const std::vector<Real> primals = {0.0, 3.75, 0.0};
+    DualSimplexSolver solver;
+    solver.load(lp);
+    CutPool pool;
+    SeparatorManager manager;
+    manager.setConfig(onlyCmirConfig());
+    manager.setMaxCutsPerFamily(10);
+    CutSeparationStats stats;
+    manager.separate(solver, lp, primals, pool, stats);
+    CHECK(stats.at(CutFamily::Cmir).attempted == 1);
     CHECK(pool.size() == 0);
+}
+
+TEST_CASE("SeparatorManager: CMIR divides an integral row by a coefficient", "[cuts][cmir]") {
+    // 5 x1 + 5 x2 - s <= 7, x integer in [0, 2], s >= 0: the right-hand side
+    // and every coefficient are integral, so no MIR comes from the row as it
+    // stands (f0 = 0). Divided by delta = 5 it gives
+    // x1 + x2 - s / 3 <= 1, which cuts off the LP point x1 + x2 = 1.4, s = 0
+    // (#739). The >= form of the same row gives the same cut.
+    for (const bool greater_equal : {false, true}) {
+        const Real sign = greater_equal ? -1.0 : 1.0;
+        LpProblem lp;
+        lp.name = "cmir_integral_row";
+        lp.sense = Sense::Minimize;
+        lp.num_cols = 3;
+        lp.num_rows = 1;
+        lp.obj = {-1.0, -1.0, 0.3};
+        lp.col_lower = {0.0, 0.0, 0.0};
+        lp.col_upper = {2.0, 2.0, kInf};
+        lp.col_type = {VarType::Integer, VarType::Integer, VarType::Continuous};
+        lp.col_names = {"x1", "x2", "s"};
+        lp.row_lower = {greater_equal ? -7.0 : -kInf};
+        lp.row_upper = {greater_equal ? kInf : 7.0};
+        lp.row_names = {"R0"};
+        std::vector<Triplet> trips = {{0, 0, sign * 5.0}, {0, 1, sign * 5.0}, {0, 2, -sign}};
+        lp.matrix = SparseMatrix(1, 3, std::move(trips));
+
+        DualSimplexSolver solver;
+        solver.load(lp);
+        REQUIRE(solver.solve().status == Status::Optimal);
+        const auto primals = solver.getPrimalValues();
+        REQUIRE_THAT(primals[0] + primals[1], WithinAbs(1.4, 1e-9));
+
+        CutPool pool;
+        SeparatorManager manager;
+        manager.setConfig(onlyCmirConfig());
+        manager.setMaxCutsPerFamily(10);
+        CutSeparationStats stats;
+        manager.separate(solver, lp, primals, pool, stats);
+        INFO("greater_equal=" << greater_equal);
+        REQUIRE(pool.size() == 1);
+        const Cut& cut = pool[0];
+        CHECK(cutActivity(cut, primals) > cut.upper + 0.1);
+        // x1 + x2 - s / 3 <= 1, up to a positive multiple.
+        REQUIRE(cut.indices == std::vector<Index>{0, 1, 2});
+        const Real scale = cut.values[0];
+        REQUIRE(scale > 0.0);
+        CHECK_THAT(cut.values[1] / scale, WithinAbs(1.0, 1e-9));
+        CHECK_THAT(cut.values[2] / scale, WithinAbs(-1.0 / 3.0, 1e-9));
+        CHECK_THAT(cut.upper / scale, WithinAbs(1.0, 1e-9));
+        for (int x1 = 0; x1 <= 2; ++x1) {
+            for (int x2 = 0; x2 <= 2; ++x2) {
+                const Real s_min = std::max(0.0, 5.0 * (x1 + x2) - 7.0);
+                const std::vector<Real> x = {static_cast<Real>(x1), static_cast<Real>(x2), s_min};
+                INFO("x1=" << x1 << " x2=" << x2);
+                CHECK(cutActivity(cut, x) <= cut.upper + 1e-7);
+            }
+        }
+    }
 }
 
 namespace {
@@ -2581,14 +2690,6 @@ CutPool separateTableauFamily(CutFamily family, DualSimplexSolver& lp, const LpP
         CHECK(isNumericallySafeCut(pool[ci]));
     }
     return pool;
-}
-
-Real cutActivity(const Cut& cut, std::span<const Real> point) {
-    Real lhs = 0.0;
-    for (std::size_t k = 0; k < cut.indices.size(); ++k) {
-        lhs += cut.values[k] * point[cut.indices[k]];
-    }
-    return lhs;
 }
 
 }  // namespace
