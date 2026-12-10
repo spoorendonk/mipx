@@ -1436,7 +1436,8 @@ TEST_CASE("Domain: exhausting a row budget does not report a contradiction", "[d
 TEST_CASE("Domain: stored row activities skip only visits without effect", "[domain]") {
     // Random small MIPs, driven through the same bound changes, propagations
     // and backtracks with the activity filter on and off (#722): the bounds,
-    // the verdicts and the change stacks must agree exactly.
+    // the verdicts and the tightening counts must agree exactly. Some carry
+    // terms near 1e7 beside small ones, to stress the filter's margins.
     std::mt19937 rng(722);
     const auto pick = [&](const auto& values) {
         return values[std::uniform_int_distribution<std::size_t>(0, values.size() - 1)(rng)];
@@ -1451,19 +1452,21 @@ TEST_CASE("Domain: stored row activities skip only visits without effect", "[dom
     for (int instance = 0; instance < 300; ++instance) {
         const Index n = std::uniform_int_distribution<Index>(3, 10)(rng);
         const Index m = std::uniform_int_distribution<Index>(2, 8)(rng);
+        const Real scale = chance(0.3) ? 1e7 : 1.0;
         std::vector<Triplet> triplets;
         for (Index i = 0; i < m; ++i) {
             for (Index j = 0; j < n; ++j) {
                 if (chance(0.45)) {
-                    triplets.push_back({i, j, pick(coefficients)});
+                    triplets.push_back({i, j, pick(coefficients) * (chance(0.4) ? scale : 1.0)});
                 }
             }
         }
         std::vector<Real> row_lower(m);
         std::vector<Real> row_upper(m);
         for (Index i = 0; i < m; ++i) {
-            row_lower[i] = chance(0.4) ? -kInf : pick(sides);
-            row_upper[i] = chance(0.4) ? kInf : std::max(row_lower[i], pick(sides));
+            const Real side_scale = chance(0.5) ? scale : 1.0;
+            row_lower[i] = chance(0.4) ? -kInf : pick(sides) * side_scale;
+            row_upper[i] = chance(0.4) ? kInf : std::max(row_lower[i], pick(sides) * side_scale);
         }
         std::vector<Real> col_lower(n);
         std::vector<Real> col_upper(n);
@@ -1483,12 +1486,13 @@ TEST_CASE("Domain: stored row activities skip only visits without effect", "[dom
                         std::move(col_lower), std::move(col_upper), std::move(col_type));
         DomainPropagator filtered;
         DomainPropagator full;
-        filtered.load(prob);
-        full.load(prob);
+        const bool reasons = chance(0.5);
+        filtered.load(prob, reasons);
+        full.load(prob, reasons);
         full.setActivityFilter(false);
 
         Index depth = 0;
-        for (int step = 0; step < 60; ++step) {
+        for (int step = 0; step < 150; ++step) {
             INFO("instance " << instance << " step " << step);
             const double op = std::uniform_real_distribution<>(0, 1)(rng);
             if (op < 0.2) {
@@ -1499,6 +1503,9 @@ TEST_CASE("Domain: stored row activities skip only visits without effect", "[dom
                 filtered.popCheckpoint();
                 full.popCheckpoint();
                 --depth;
+            } else if (op < 0.37) {
+                // Drop the stored activities mid-search; rows rebuild them.
+                filtered.setActivityFilter(true);
             } else if (op < 0.7) {
                 const Index j = std::uniform_int_distribution<Index>(0, n - 1)(rng);
                 Real lower = filtered.getLower(j);

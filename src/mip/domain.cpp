@@ -152,7 +152,7 @@ void DomainPropagator::applyActivityDelta(Index col, Real old_lower, Real old_up
     }
 }
 
-bool DomainPropagator::rowIsQuiet(Index row) const {
+bool DomainPropagator::rowIsQuiet(Index row, Real rl, Real ru, Index length) const {
     const RowActivity& act = activity_[row];
     if (!act.tracked) {
         return false;
@@ -165,8 +165,6 @@ bool DomainPropagator::rowIsQuiet(Index row) const {
     if (crossed_cols_ > 0) {
         return false;
     }
-    const Real rl = row_lower_[row];
-    const Real ru = row_upper_[row];
     Real sides = 1.0;
     if (!std::isinf(rl)) {
         sides = std::max(sides, std::abs(rl));
@@ -180,7 +178,7 @@ bool DomainPropagator::rowIsQuiet(Index row) const {
     // margin covers the stored sums' drift and the full visit's own rounding.
     constexpr Real kEps = std::numeric_limits<Real>::epsilon();
     const Real row_tol = kTol * sides;
-    const auto n = static_cast<Real>(matrix_.row(row).size());
+    const auto n = static_cast<Real>(length);
     const Real need =
         act.threshold + act.error + 4 * (n + 8) * kEps * (act.magnitude + sides + act.threshold);
     // Written so that a NaN anywhere fails the test.
@@ -882,10 +880,12 @@ bool DomainPropagator::propagateActivity(SparseVectorView rv, Real rl, Real ru, 
                                          InferencePass* pass, PropagationWork* work,
                                          const Deadline* deadline, bool follow_implications) {
     // A matrix row's stored activities can prove this visit a no-op (#722).
+    // A caller passing a row index passes that matrix row (the terms the
+    // stored sums track); a cut passes -1.
     const bool track = row >= 0 && activity_filter_;
     if (track) {
         syncActivities();
-        if (rowIsQuiet(row)) {
+        if (rowIsQuiet(row, rl, ru, rv.size())) {
             return true;
         }
     }

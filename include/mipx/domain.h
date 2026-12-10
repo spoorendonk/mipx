@@ -275,7 +275,9 @@ private:
     /// Fold the change stack's new entries into the stored activities.
     void syncActivities();
     void applyActivityDelta(Index col, Real old_lower, Real old_upper);
-    [[nodiscard]] bool rowIsQuiet(Index row) const;
+    /// True when a full visit of matrix row `row`, with sides rl and ru over
+    /// `length` terms, would leave everything as it is.
+    [[nodiscard]] bool rowIsQuiet(Index row, Real rl, Real ru, Index length) const;
     [[nodiscard]] Real rangeTerm(Index col, Real a) const;
     [[nodiscard]] bool crossed(Real lower, Real upper) const { return lower > upper + kTol; }
 
