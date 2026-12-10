@@ -51,6 +51,7 @@ constexpr PresolveRuleFlag kPresolveRuleFlags[] = {
     {"doubleton-fill-in", &mipx::PresolveOptions::enable_doubleton_fill_in},
     {"extended-dual-fixing", &mipx::PresolveOptions::enable_extended_dual_fixing},
     {"single-equation-dual-fixing", &mipx::PresolveOptions::enable_single_equation_dual_fixing},
+    {"enumeration", &mipx::PresolveOptions::enable_enumeration},
 };
 
 /// The kPresolveRuleFlags rules that are `on` in `options` and not by
@@ -172,6 +173,7 @@ void printUsage(FILE* out) {
                  "[--presolve-extended-dual-fixing|--no-presolve-extended-dual-fixing] "
                  "[--presolve-single-equation-dual-fixing|"
                  "--no-presolve-single-equation-dual-fixing] "
+                 "[--presolve-enumeration|--no-presolve-enumeration] "
                  "[--parallel-mode deterministic|opportunistic] [--seed N] "
                  "[--persistent-tree-workers (opportunistic TBB tree)] "
                  "[--deterministic-batch-branching (deterministic TBB tree)] "

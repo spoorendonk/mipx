@@ -41,6 +41,7 @@
 #include "compensated_sum.h"
 #include "dependent_equations.h"
 #include "dual_bounds.h"
+#include "enumeration.h"
 #include "mipx/implication_graph.h"
 #include "mipx/probing.h"
 #include "mipx/variable_bounds.h"
@@ -481,6 +482,7 @@ constexpr PresolveRuleStat kRuleStats[] = {
      &PresolveStats::mip_singleton_stuffing_seconds},
     {"mip_singleton_exchange", &PresolveStats::mip_singleton_exchange_changes,
      &PresolveStats::mip_singleton_exchange_seconds},
+    {"enumeration", &PresolveStats::enumeration_changes, &PresolveStats::enumeration_seconds},
     {"probing", &PresolveStats::probing_changes, &PresolveStats::probing_seconds},
     // HiGHS's bench calls the rule dependent_equations.
     {"dependent_equations", &PresolveStats::dependent_equation_changes,
@@ -4656,14 +4658,12 @@ inline bool isBinaryCol(const LpProblem& lp, Index col) {
 
 }  // namespace
 
-Index Presolver::probingPass(LpProblem& lp, const std::vector<bool>& col_removed,
-                             const std::vector<bool>& row_removed,
-                             std::vector<uint8_t>& next_dirty_rows,
-                             std::vector<uint8_t>& next_dirty_cols) {
-    // Probing view of the current reduced problem, in the same row/column
-    // indexing as `lp`: removed rows are made vacuous, removed columns are
-    // detached (their contribution has already been folded into the row
-    // bounds) and coefficient overrides are materialized. This is exactly what
+LpProblem Presolver::propagationView(const LpProblem& lp, const std::vector<bool>& col_removed,
+                                     const std::vector<bool>& row_removed) const {
+    // The current reduced problem, in the same row/column indexing as `lp`:
+    // removed rows are made vacuous, removed columns are detached (their
+    // contribution has already been folded into the row bounds) and
+    // coefficient overrides are materialized. This is exactly what
     // buildReducedProblem() produces, minus the reindexing.
     LpProblem view;
     view.sense = lp.sense;
@@ -4704,6 +4704,66 @@ Index Presolver::probingPass(LpProblem& lp, const std::vector<bool>& col_removed
         }
     }
     view.matrix = SparseMatrix(lp.num_rows, lp.num_cols, std::move(triplets));
+    return view;
+}
+
+Index Presolver::enumerationPass(LpProblem& lp, const std::vector<bool>& col_removed,
+                                 const std::vector<bool>& row_removed,
+                                 std::vector<uint8_t>& next_dirty_rows,
+                                 std::vector<uint8_t>& next_dirty_cols) {
+    // The budget is for all of the pass's calls: stats_ holds the earlier
+    // calls' time.
+    const Deadline deadline = deadline_.limitBy(Deadline::after(
+        std::max(0.0, options_.enumeration_time_limit - stats_.enumeration_seconds)));
+    const LpProblem view = propagationView(lp, col_removed, row_removed);
+    const RowEnumeration found = enumerateRowSolutions(view, deadline);
+    stats_.enumeration_rows += found.rows_enumerated;
+    if (found.infeasible) {
+        infeasible_ = true;
+        return 0;
+    }
+
+    // Only integer columns take the bounds, as probing below applies only
+    // integer fixings: a continuous column's propagated bound is implied by
+    // the rows, and keeping it out keeps the pass's effect to the integer
+    // domains. The integer bounds are whole numbers already
+    // (DomainPropagator rounds them).
+    Index changes = 0;
+    for (Index j = 0; j < lp.num_cols; ++j) {
+        if (col_removed[j] || lp.col_type[j] == VarType::Continuous) {
+            continue;
+        }
+        const Real lo = found.lower[static_cast<std::size_t>(j)];
+        const Real up = found.upper[static_cast<std::size_t>(j)];
+        const bool raise = lo > lp.col_lower[j] + kTol;
+        const bool lower_ub = up < lp.col_upper[j] - kTol;
+        if (!raise && !lower_ub) {
+            continue;
+        }
+        const Real new_lo = raise ? lo : lp.col_lower[j];
+        const Real new_up = lower_ub ? up : lp.col_upper[j];
+        if (new_lo > new_up + kTol) {
+            infeasible_ = true;
+            return changes;
+        }
+        const bool was_fixed = lp.col_upper[j] - lp.col_lower[j] <= kTol;
+        lp.col_lower[j] = new_lo;
+        lp.col_upper[j] = std::max(new_up, new_lo);
+        next_dirty_cols[j] = 1;
+        markRowsTouchingCol(*work_, j, row_removed, next_dirty_rows);
+        changes += (raise ? 1 : 0) + (lower_ub ? 1 : 0);
+        if (!was_fixed && lp.col_upper[j] - lp.col_lower[j] <= kTol) {
+            ++stats_.enumeration_fixings;
+        }
+    }
+    return changes;
+}
+
+Index Presolver::probingPass(LpProblem& lp, const std::vector<bool>& col_removed,
+                             const std::vector<bool>& row_removed,
+                             std::vector<uint8_t>& next_dirty_rows,
+                             std::vector<uint8_t>& next_dirty_cols) {
+    const LpProblem view = propagationView(lp, col_removed, row_removed);
 
     // Probing runs once per presolve call, so the budget is per call, not per
     // round.
@@ -5050,6 +5110,7 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
     infeasible_ = false;
     emptied_row_in_band_ = false;
     probing_done_ = false;
+    enumeration_productive_ = true;
 
     // Work on a copy.
     LpProblem lp = problem;
@@ -5354,6 +5415,28 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
             });
             stats_.mip_opposing_row_changes += ch;
             total_changes += ch;
+        }
+
+        // Enumeration runs at each fixpoint of the cheap reductions, before
+        // probing, while its last call tightened a bound; its tightenings
+        // re-trigger the loop.
+        if (options_.enable_enumeration && !lp_only && enumeration_productive_ &&
+            total_changes == 0 && !infeasible_) {
+            ch = timed(stats_.enumeration_seconds, [&] {
+                return enumerationPass(lp, col_removed, row_removed, next_dirty_rows,
+                                       next_dirty_cols);
+            });
+            enumeration_productive_ = ch > 0;
+            stats_.enumeration_changes += ch;
+            stats_.bounds_tightened += ch;
+            total_changes += ch;
+            if (infeasible_) {
+                ++stats_.rounds;
+                if (total_changes > 0) {
+                    ++stats_.rounds_with_changes;
+                }
+                break;
+            }
         }
 
         // Probing is the most expensive pass, so it runs once, on the first

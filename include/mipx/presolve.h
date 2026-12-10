@@ -5,6 +5,7 @@
 #include "mipx/lp_problem.h"
 
 #include <cstdint>
+#include <limits>
 #include <span>
 #include <string>
 #include <variant>
@@ -219,6 +220,12 @@ struct PresolveStats {
     /// Continuous singleton columns fixed at their preferred endpoint by
     /// MIP singleton stuffing (#450).
     Index mip_singleton_stuffing_changes = 0;
+    /// Column bounds the enumeration presolve tightened (#715), and of them
+    /// the columns it fixed.
+    Index enumeration_changes = 0;
+    Index enumeration_fixings = 0;
+    /// Rows whose assignments it enumerated in full, over its calls.
+    Index enumeration_rows = 0;
     Index probing_changes = 0;
     Index probing_fixings = 0;
     Index probing_coeff_strengthenings = 0;
@@ -267,6 +274,7 @@ struct PresolveStats {
     Real dual_fixing_seconds = 0.0;
     Real empty_col_seconds = 0.0;
     Real coeff_tightening_seconds = 0.0;
+    Real enumeration_seconds = 0.0;
     Real probing_seconds = 0.0;
     Real implied_bounds_relaxed_seconds = 0.0;
     /// Finite implied row-dual bounds (lower and upper counted apart) the
@@ -426,6 +434,16 @@ struct PresolveOptions {
     /// must pass both tests. On by default (#677; #658 made it); off keeps
     /// only the kTol test in row units, the default before #677.
     bool enable_column_gap_implied_equations = true;
+    /// In a MIP, HiGHS's enumeration presolve (#715): once the other
+    /// reductions stall, propagate every 0/1 assignment of up to 400 short
+    /// pure binary rows and keep the column bounds that hold in all of the
+    /// feasible ones (see src/presolve/enumeration.h). Runs again at each
+    /// later fixpoint while its last call tightened a bound. Off by default.
+    bool enable_enumeration = false;
+    /// Seconds the enumeration's calls may take in all, per presolve call;
+    /// none by default, as in HiGHS. MipSolver caps it at the solve's time
+    /// left.
+    double enumeration_time_limit = std::numeric_limits<double>::infinity();
     /// Run root probing inside the reduction loop (fixings + implication-based
     /// coefficient strengthening). Off by default: probing is the most
     /// expensive pass and its default is decided by benchmarking.
@@ -635,6 +653,18 @@ private:
     Index probingPass(LpProblem& lp, const std::vector<bool>& col_removed,
                       const std::vector<bool>& row_removed, std::vector<uint8_t>& next_dirty_rows,
                       std::vector<uint8_t>& next_dirty_cols);
+    // Enumeration presolve (enable_enumeration): tightens the integer
+    // columns' bounds to those every feasible assignment of a short binary
+    // row implies. Returns the bounds tightened.
+    Index enumerationPass(LpProblem& lp, const std::vector<bool>& col_removed,
+                          const std::vector<bool>& row_removed,
+                          std::vector<uint8_t>& next_dirty_rows,
+                          std::vector<uint8_t>& next_dirty_cols);
+    // The current reduced problem in `lp`'s indexing, for probing and
+    // enumeration: removed rows vacuous, removed columns at [0, 0] and out
+    // of the matrix, the working coefficients in it, a zero objective.
+    LpProblem propagationView(const LpProblem& lp, const std::vector<bool>& col_removed,
+                              const std::vector<bool>& row_removed) const;
     Index strengthenCoefficientsFromVarBounds(LpProblem& lp, const VariableBoundStore& vb_store,
                                               const std::vector<bool>& col_removed,
                                               const std::vector<bool>& row_removed,
@@ -671,6 +701,9 @@ private:
     /// miss there. Unless presolve proves infeasibility, it gives up (#679).
     bool emptied_row_in_band_ = false;
     bool probing_done_ = false;
+    /// The enumeration pass runs at a fixpoint only while its last call
+    /// tightened a bound (HiGHS reruns it while it shrinks the problem).
+    bool enumeration_productive_ = true;
     /// The working matrix (#326): every pass reads it, and every coefficient
     /// change is made in it; the input's matrix stays as given. Set only
     /// while presolve() runs, to its matrix and optional proof state.

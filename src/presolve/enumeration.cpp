@@ -1,0 +1,460 @@
+// Translated from HiGHS 1.16: highs/presolve/HPresolveEnumeration.cpp
+// (HPresolve::enumerateSolutions), with the probing score of
+// HPresolveProbing.cpp (HPresolve::computeProbingScore). HiGHS's licence is
+// in enumeration.h.
+
+#include "enumeration.h"
+
+#include "mipx/deadline.h"
+#include "mipx/domain.h"
+#include "mipx/lp_problem.h"
+
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <tuple>
+#include <utility>
+
+namespace mipx {
+
+namespace {
+
+// HiGHS's limits: the most unfixed binaries in a row, the most rows checked,
+// the overlap (percent of the shorter row) past which a row is too similar to
+// a better one, and the consecutive rows without a tightening it tolerates.
+constexpr std::size_t kMaxRowSize = 8;
+constexpr Index kMaxNumRowsChecked = 400;
+constexpr std::size_t kMaxPercentageRowOverlap = 50;
+constexpr Index kMaxNumFails = 6;
+
+// HiGHS's primal feasibility tolerance, for redundant rows and cliques.
+constexpr Real kFeasTol = 1e-6;
+
+// The score caps of HiGHS's computeProbingScore.
+constexpr std::int64_t kMaxImplicationProduct = 5000;
+constexpr std::int64_t kMaxImplicationSum = 100;
+
+std::uint64_t mix64(std::uint64_t x) {
+    // splitmix64's finalizer.
+    x ^= x >> 30;
+    x *= 0xbf58476d1ce4e5b9ULL;
+    x ^= x >> 27;
+    x *= 0x94d049bb133111ebULL;
+    x ^= x >> 31;
+    return x;
+}
+
+struct CandidateRow {
+    // Negated scores, so that the best rows come first.
+    double score = 0.0;
+    double score2 = 0.0;
+    std::uint64_t tie_breaker = 0;
+    // Row index, -1 once the row is removed as too similar.
+    Index row = -1;
+    std::uint64_t signature = 0;
+    Index num_binaries = 0;
+    // Binaries less the distinct signature bits.
+    Index num_coincidences = 0;
+
+    bool operator<(const CandidateRow& other) const {
+        return std::tie(score, score2, tie_breaker, row) <
+               std::tie(other.score, other.score2, other.tie_breaker, other.row);
+    }
+};
+
+/// The problem's rows read under bounds that the enumeration tightens.
+class Rows {
+public:
+    explicit Rows(const LpProblem& problem) : problem_(problem) {}
+
+    /// HiGHS's getBinaryRow: the row's unfixed columns into `vars`, sorted,
+    /// if all of them are binary and there are one to kMaxRowSize of them.
+    bool binaryRow(Index row, std::span<const Real> lower, std::span<const Real> upper,
+                   std::vector<Index>& vars) const {
+        vars.clear();
+        const auto r = problem_.matrix.row(row);
+        for (Index k = 0; k < r.size(); ++k) {
+            const Index j = r.indices[k];
+            if (lower[j] == upper[j]) {
+                continue;
+            }
+            if (!isBinary(j, lower, upper) || vars.size() >= kMaxRowSize) {
+                return false;
+            }
+            vars.push_back(j);
+        }
+        if (vars.empty()) {
+            return false;
+        }
+        std::ranges::sort(vars);
+        return true;
+    }
+
+    /// HiGHS's isRedundantRow: the row's activity range lies within its sides.
+    [[nodiscard]] bool redundant(Index row, std::span<const Real> lower,
+                                 std::span<const Real> upper) const {
+        const auto r = problem_.matrix.row(row);
+        Real min_activity = 0.0;
+        Real max_activity = 0.0;
+        for (Index k = 0; k < r.size(); ++k) {
+            const Index j = r.indices[k];
+            const Real a = r.values[k];
+            if (a == 0.0) {
+                continue;
+            }
+            min_activity += a * (a > 0.0 ? lower[j] : upper[j]);
+            max_activity += a * (a > 0.0 ? upper[j] : lower[j]);
+        }
+        const Real lo = problem_.row_lower[row];
+        const Real up = problem_.row_upper[row];
+        // An infinite bound makes an activity infinite (or NaN, which fails
+        // both tests), so the row is then redundant only on an infinite side.
+        const bool lower_redundant = lo == -kInf || min_activity >= lo - kFeasTol;
+        const bool upper_redundant = up == kInf || max_activity <= up + kFeasTol;
+        return lower_redundant && upper_redundant;
+    }
+
+    /// For each literal (2j for x_j = 1, 2j + 1 for x_j = 0), the
+    /// implications the cliques read off the rows give it: one for a clique
+    /// of two, the clique's size less one for a larger one, twice that for an
+    /// equation's (HiGHS's getNumImplications).
+    [[nodiscard]] std::vector<std::int64_t> cliqueImplications(std::span<const Real> lower,
+                                                               std::span<const Real> upper) const {
+        std::vector<std::int64_t> implications(2 * static_cast<std::size_t>(problem_.num_cols), 0);
+        struct Term {
+            Index literal;
+            Real weight;
+        };
+        std::vector<Term> terms;
+        for (Index i = 0; i < problem_.num_rows; ++i) {
+            const auto r = problem_.matrix.row(i);
+            Real shift = 0.0;
+            bool pure_binary = true;
+            Index unfixed = 0;
+            for (Index k = 0; k < r.size() && pure_binary; ++k) {
+                const Index j = r.indices[k];
+                if (lower[j] == upper[j]) {
+                    shift += r.values[k] * lower[j];
+                } else if (isBinary(j, lower, upper)) {
+                    ++unfixed;
+                } else {
+                    pure_binary = false;
+                }
+            }
+            if (!pure_binary || unfixed < 2) {
+                continue;
+            }
+            const Real lo = problem_.row_lower[i];
+            const Real up = problem_.row_upper[i];
+            const bool equation = lo == up;
+            // Each finite side as sum(sign * a_j x_j) <= rhs.
+            for (const Real sign : {1.0, -1.0}) {
+                const Real side = sign > 0.0 ? up : lo;
+                if (!std::isfinite(side)) {
+                    continue;
+                }
+                Real rhs = sign * (side - shift);
+                terms.clear();
+                for (Index k = 0; k < r.size(); ++k) {
+                    const Index j = r.indices[k];
+                    if (lower[j] == upper[j]) {
+                        continue;
+                    }
+                    const Real t = sign * r.values[k];
+                    if (t > 0.0) {
+                        terms.push_back({2 * j, t});
+                    } else if (t < 0.0) {
+                        // t x = -t (1 - x) + t: the complement, with -t on the side.
+                        terms.push_back({2 * j + 1, -t});
+                        rhs -= t;
+                    }
+                }
+                std::ranges::sort(terms,
+                                  [](const Term& a, const Term& b) { return a.weight > b.weight; });
+                // The largest weights whose every pair exceeds the side: with
+                // the weights descending, it is enough that the last two do.
+                std::size_t size = 0;
+                for (std::size_t p = 1; p < terms.size(); ++p) {
+                    if (terms[p - 1].weight + terms[p].weight <= rhs + kFeasTol) {
+                        break;
+                    }
+                    size = p + 1;
+                }
+                if (size < 2) {
+                    continue;
+                }
+                const bool exactly_one = equation && size == terms.size() &&
+                                         std::ranges::all_of(terms, [&](const Term& t) {
+                                             return std::abs(t.weight - rhs) <= kFeasTol;
+                                         });
+                const std::int64_t count =
+                    size == 2 ? 1 : static_cast<std::int64_t>(size - 1) * (exactly_one ? 2 : 1);
+                for (std::size_t p = 0; p < size; ++p) {
+                    implications[static_cast<std::size_t>(terms[p].literal)] += count;
+                }
+            }
+        }
+        return implications;
+    }
+
+private:
+    [[nodiscard]] bool isBinary(Index j, std::span<const Real> lower,
+                                std::span<const Real> upper) const {
+        return problem_.col_type[j] != VarType::Continuous && lower[j] == 0.0 && upper[j] == 1.0;
+    }
+
+    const LpProblem& problem_;
+};
+
+/// HiGHS's compileRows, sorted, then removeSimilarRows.
+std::vector<CandidateRow> candidateRows(const LpProblem& problem, const Rows& rows,
+                                        std::span<const Real> lower, std::span<const Real> upper) {
+    const auto implications = rows.cliqueImplications(lower, upper);
+    std::vector<CandidateRow> candidates;
+    std::vector<Index> vars;
+    for (Index i = 0; i < problem.num_rows; ++i) {
+        if (rows.redundant(i, lower, upper) || !rows.binaryRow(i, lower, upper, vars)) {
+            continue;
+        }
+        std::int64_t score = 0;
+        std::int64_t score2 = 0;
+        std::uint64_t signature = 0;
+        for (const Index j : vars) {
+            const std::int64_t up = implications[2 * static_cast<std::size_t>(j)];
+            const std::int64_t down = implications[2 * static_cast<std::size_t>(j) + 1];
+            score += std::min(kMaxImplicationProduct, up * down);
+            score2 += std::min(kMaxImplicationSum, up + down);
+            signature |= std::uint64_t{1} << (mix64(static_cast<std::uint64_t>(j)) >> 58);
+        }
+        const auto n = static_cast<double>(vars.size());
+        const auto num_binaries = static_cast<Index>(vars.size());
+        candidates.push_back({-static_cast<double>(score) / n, -static_cast<double>(score2) / n,
+                              mix64(static_cast<std::uint64_t>(i) ^ 0x9e3779b97f4a7c15ULL), i,
+                              signature, num_binaries,
+                              num_binaries - static_cast<Index>(std::popcount(signature))});
+    }
+    std::sort(candidates.begin(), candidates.end());
+    if (candidates.size() <= 1) {
+        return candidates;
+    }
+
+    // The smallest overlap that makes a row with `size` binaries too
+    // similar to one at least as long.
+    const auto required_overlap = [](std::size_t size) {
+        return ((kMaxPercentageRowOverlap + 1) * size + 99) / 100;
+    };
+    // A column in both rows sets the same signature bit in both, so the
+    // common bits are at least the overlap less the bits lost to coinciding
+    // columns in either row: this never rejects a similar pair.
+    const auto may_be_similar = [&](const CandidateRow& a, const CandidateRow& b) {
+        const Index coincidences = std::min(a.num_coincidences, b.num_coincidences);
+        const auto common = static_cast<Index>(std::popcount(a.signature & b.signature));
+        return static_cast<std::size_t>(common + coincidences) >=
+               required_overlap(static_cast<std::size_t>(std::min(a.num_binaries, b.num_binaries)));
+    };
+
+    std::vector<Index> vars2;
+    Index accepted = 0;
+    Index removed = 0;
+    for (std::size_t i = 0; i + 1 < candidates.size(); ++i) {
+        if (candidates[i].row == -1) {
+            continue;
+        }
+        if (++accepted >= kMaxNumRowsChecked) {
+            break;
+        }
+        rows.binaryRow(candidates[i].row, lower, upper, vars);
+        Index active = 0;
+        const Index removed_before = removed;
+        for (std::size_t ii = i + 1; ii < candidates.size(); ++ii) {
+            Index& row2 = candidates[ii].row;
+            if (row2 == -1) {
+                continue;
+            }
+            ++active;
+            if (!may_be_similar(candidates[i], candidates[ii])) {
+                continue;
+            }
+            rows.binaryRow(row2, lower, upper, vars2);
+            std::size_t overlap = 0;
+            for (std::size_t a = 0, b = 0; a < vars.size() && b < vars2.size();) {
+                if (vars[a] < vars2[b]) {
+                    ++a;
+                } else if (vars[a] > vars2[b]) {
+                    ++b;
+                } else {
+                    ++a;
+                    ++b;
+                    ++overlap;
+                }
+            }
+            if ((100 * overlap) / std::min(vars.size(), vars2.size()) > kMaxPercentageRowOverlap) {
+                ++removed;
+                row2 = -1;
+            }
+        }
+        // Stop once at most one of the rows after this one is left.
+        if (active - removed + removed_before <= 1) {
+            break;
+        }
+    }
+    std::erase_if(candidates, [](const CandidateRow& c) { return c.row == -1; });
+    if (candidates.size() > static_cast<std::size_t>(kMaxNumRowsChecked)) {
+        candidates.resize(static_cast<std::size_t>(kMaxNumRowsChecked));
+    }
+    return candidates;
+}
+
+}  // namespace
+
+RowEnumeration enumerateRowSolutions(const LpProblem& problem, const Deadline& deadline) {
+    RowEnumeration result;
+    result.lower = problem.col_lower;
+    result.upper = problem.col_upper;
+    const auto n = static_cast<std::size_t>(problem.num_cols);
+    if (n == 0 || problem.num_rows == 0) {
+        return result;
+    }
+
+    DomainPropagator dp;
+    dp.load(problem);
+    if (!dp.prepareTimedPropagation(deadline)) {
+        result.stopped_at_deadline = true;
+        return result;
+    }
+    if (!dp.propagate()) {
+        result.infeasible = true;
+        return result;
+    }
+    // The bounds of the base domain, kept in step with it.
+    std::vector<Real>& lower = result.lower;
+    std::vector<Real>& upper = result.upper;
+    const auto sync = [&] {
+        for (std::size_t j = 0; j < n; ++j) {
+            lower[j] = dp.getLower(static_cast<Index>(j));
+            upper[j] = dp.getUpper(static_cast<Index>(j));
+        }
+    };
+    sync();
+
+    const Rows rows(problem);
+    const auto candidates = candidateRows(problem, rows, lower, upper);
+
+    // Per column, the least lower and greatest upper bound over the feasible
+    // assignments so far, for the columns every one of them tightened
+    // (HiGHS's worst-case bounds).
+    std::vector<Real> worst_lower(n, kInf);
+    std::vector<Real> worst_upper(n, -kInf);
+    std::vector<Index> worst_cols;
+    // The assignment (numbered across rows) that last tightened each column.
+    std::vector<Index> stamp(n, -1);
+    std::vector<Index> vars;
+    std::vector<Index> changed;
+    const auto reset = [&](Index j) {
+        worst_lower[j] = kInf;
+        worst_upper[j] = -kInf;
+    };
+
+    Index fails = 0;
+    for (const CandidateRow& candidate : candidates) {
+        if (deadline.passed()) {
+            result.stopped_at_deadline = true;
+            break;
+        }
+        const Index row = candidate.row;
+        if (rows.redundant(row, lower, upper) || !rows.binaryRow(row, lower, upper, vars)) {
+            continue;
+        }
+
+        const std::size_t k = vars.size();
+        const Index num_assignments = Index{1} << k;
+        Index solutions = 0;
+        bool cut_short = false;
+        worst_cols.clear();
+        for (Index mask = 0; mask < num_assignments; ++mask) {
+            if (deadline.passed()) {
+                cut_short = true;
+                break;
+            }
+            dp.pushCheckpoint();
+            for (std::size_t b = 0; b < k; ++b) {
+                const Real value = ((mask >> (k - 1 - b)) & 1) != 0 ? 1.0 : 0.0;
+                dp.setBound(vars[b], value, value);
+            }
+            const Index assignment = result.assignments++;
+            if (dp.propagate()) {
+                dp.collectTightenedColumns(changed);
+                if (solutions == 0) {
+                    for (const Index j : changed) {
+                        worst_cols.push_back(j);
+                        worst_lower[j] = dp.getLower(j);
+                        worst_upper[j] = dp.getUpper(j);
+                    }
+                } else {
+                    for (const Index j : changed) {
+                        stamp[j] = assignment;
+                    }
+                    std::size_t p = 0;
+                    while (p < worst_cols.size()) {
+                        const Index j = worst_cols[p];
+                        bool drop = stamp[j] != assignment;
+                        if (!drop) {
+                            worst_lower[j] = std::min(worst_lower[j], dp.getLower(j));
+                            worst_upper[j] = std::max(worst_upper[j], dp.getUpper(j));
+                            drop = worst_lower[j] <= lower[j] && worst_upper[j] >= upper[j];
+                        }
+                        if (drop) {
+                            reset(j);
+                            worst_cols[p] = worst_cols.back();
+                            worst_cols.pop_back();
+                        } else {
+                            ++p;
+                        }
+                    }
+                }
+                ++solutions;
+            }
+            dp.popCheckpoint();
+        }
+        if (cut_short) {
+            for (const Index j : worst_cols) {
+                reset(j);
+            }
+            result.stopped_at_deadline = true;
+            break;
+        }
+        ++result.rows_enumerated;
+        if (solutions == 0) {
+            result.infeasible = true;
+            return result;
+        }
+
+        bool tightened = false;
+        for (const Index j : worst_cols) {
+            // DomainPropagator::setBound ignores a change within its kTol.
+            if (worst_lower[j] > lower[j] + DomainPropagator::kTol ||
+                worst_upper[j] < upper[j] - DomainPropagator::kTol) {
+                dp.setBound(j, std::max(worst_lower[j], lower[j]),
+                            std::min(worst_upper[j], upper[j]));
+                tightened = true;
+            }
+            reset(j);
+        }
+        if (tightened) {
+            if (!dp.propagate()) {
+                result.infeasible = true;
+                return result;
+            }
+            sync();
+            fails = 0;
+        } else if (++fails > kMaxNumFails) {
+            break;
+        }
+    }
+    return result;
+}
+
+}  // namespace mipx

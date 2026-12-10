@@ -1,9 +1,11 @@
+#include "mipx/deadline.h"
 #include "mipx/dual_simplex.h"
 #include "mipx/io.h"
 #include "mipx/mip_solver.h"
 #include "mipx/presolve.h"
 #include "presolve/compensated_sum.h"
 #include "presolve/dependent_equations.h"
+#include "presolve/enumeration.h"
 #include "presolve/presolve_matrix.h"
 #include "presolve/presolve_proof.h"
 #include "presolve/proof_interval.h"
@@ -4669,6 +4671,149 @@ TEST_CASE("Presolve: probing off leaves output untouched", "[presolve]") {
     CHECK(defaults.stats().probing_coeff_strengthenings == 0);
     CHECK(explicit_off.stats().probing_coeff_strengthenings == 0);
     CHECK(reduced_default.row_upper == reduced_off.row_upper);
+}
+
+// =============================================================================
+// Tests: Enumeration presolve (#715)
+// =============================================================================
+
+namespace {
+
+PresolveOptions enumerationOptions() {
+    PresolveOptions options;
+    options.enable_enumeration = true;
+    return options;
+}
+
+/// x + y <= 1, z - 2x - 2y <= 3; x, y binary, z integer in [0, 10]. Each
+/// assignment of the first row caps z at 3 or 5, while propagating the
+/// second row alone caps it at 7.
+LpProblem buildEnumerationBoundMip() {
+    LpProblem lp;
+    lp.name = "enumeration_bound";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = 3;
+    lp.obj = {1.0, 1.0, -1.0};
+    lp.col_lower = {0.0, 0.0, 0.0};
+    lp.col_upper = {1.0, 1.0, 10.0};
+    lp.col_type = {VarType::Binary, VarType::Binary, VarType::Integer};
+    lp.num_rows = 2;
+    lp.row_lower = {-kInf, -kInf};
+    lp.row_upper = {1.0, 3.0};
+    std::vector<Triplet> trips = {
+        {0, 0, 1.0}, {0, 1, 1.0}, {1, 2, 1.0}, {1, 0, -2.0}, {1, 1, -2.0},
+    };
+    lp.matrix = SparseMatrix(2, 3, std::move(trips));
+    return lp;
+}
+
+}  // namespace
+
+TEST_CASE("Enumeration: bounds hold over every feasible row assignment", "[presolve]") {
+    const LpProblem lp = buildEnumerationBoundMip();
+    const RowEnumeration found = enumerateRowSolutions(lp, Deadline{});
+    REQUIRE_FALSE(found.infeasible);
+    CHECK_FALSE(found.stopped_at_deadline);
+    CHECK(found.rows_enumerated >= 1);
+    CHECK(found.lower[0] == 0.0);
+    CHECK(found.upper[0] == 1.0);
+    CHECK(found.lower[1] == 0.0);
+    CHECK(found.upper[1] == 1.0);
+    CHECK(found.lower[2] == 0.0);
+    CHECK(found.upper[2] == 5.0);
+}
+
+TEST_CASE("Enumeration: a row with no feasible assignment is infeasible", "[presolve]") {
+    const RowEnumeration found = enumerateRowSolutions(buildProbingInfeasibleMip(), Deadline{});
+    CHECK(found.infeasible);
+}
+
+TEST_CASE("Presolve: enumeration fixes a variable other reductions miss", "[presolve]") {
+    const LpProblem lp = buildProbingFixingMip();
+
+    Presolver baseline;
+    baseline.presolve(lp);
+    REQUIRE_FALSE(baseline.isInfeasible());
+    CHECK(columnKept(baseline.colMapping(), 0));
+    CHECK(baseline.stats().enumeration_changes == 0);
+    CHECK(baseline.stats().enumeration_rows == 0);
+
+    Presolver presolver;
+    presolver.setOptions(enumerationOptions());
+    presolver.presolve(lp);
+    REQUIRE_FALSE(presolver.isInfeasible());
+    CHECK(presolver.stats().enumeration_fixings >= 1);
+    CHECK(presolver.stats().enumeration_changes >= 1);
+    CHECK(presolver.stats().enumeration_rows >= 1);
+    CHECK_FALSE(columnKept(presolver.colMapping(), 0));
+}
+
+TEST_CASE("Presolve: enumeration stops at its time limit", "[presolve]") {
+    PresolveOptions options = enumerationOptions();
+    options.enumeration_time_limit = 0.0;
+    Presolver presolver;
+    presolver.setOptions(options);
+    presolver.presolve(buildProbingFixingMip());
+    REQUIRE_FALSE(presolver.isInfeasible());
+    CHECK(presolver.stats().enumeration_changes == 0);
+    CHECK(presolver.stats().enumeration_rows == 0);
+    CHECK(columnKept(presolver.colMapping(), 0));
+}
+
+TEST_CASE("Presolve: enumeration reports infeasibility", "[presolve]") {
+    Presolver presolver;
+    presolver.setOptions(enumerationOptions());
+    presolver.presolve(buildProbingInfeasibleMip());
+    CHECK(presolver.isInfeasible());
+}
+
+TEST_CASE("Presolve: enumeration's reductions survive postsolve", "[presolve]") {
+    for (const LpProblem& lp : {buildProbingFixingMip(), buildEnumerationBoundMip()}) {
+        INFO(lp.name);
+        MipSolver direct_solver;
+        direct_solver.setVerbose(false);
+        direct_solver.load(lp);
+        const auto direct_result = direct_solver.solve();
+        REQUIRE(direct_result.status == Status::Optimal);
+
+        Presolver presolver;
+        presolver.setOptions(enumerationOptions());
+        const LpProblem reduced = presolver.presolve(lp);
+        REQUIRE_FALSE(presolver.isInfeasible());
+        CHECK(presolver.stats().enumeration_changes >= 1);
+
+        std::vector<Real> presolved_solution;
+        Real presolved_obj = reduced.obj_offset;
+        if (reduced.num_cols > 0) {
+            MipSolver solver;
+            solver.setVerbose(false);
+            solver.load(reduced);
+            const auto result = solver.solve();
+            REQUIRE(result.status == Status::Optimal);
+            presolved_solution = result.solution;
+            presolved_obj = result.objective;
+        }
+        CHECK_THAT(presolved_obj, WithinAbs(direct_result.objective, 1e-6));
+
+        const auto full = presolver.postsolve(presolved_solution);
+        REQUIRE(full.size() == static_cast<std::size_t>(lp.num_cols));
+        Real full_obj = 0.0;
+        for (Index j = 0; j < lp.num_cols; ++j) {
+            CHECK(full[j] >= lp.col_lower[j] - 1e-6);
+            CHECK(full[j] <= lp.col_upper[j] + 1e-6);
+            full_obj += lp.obj[j] * full[j];
+        }
+        for (Index i = 0; i < lp.num_rows; ++i) {
+            Real activity = 0.0;
+            const auto row = lp.matrix.row(i);
+            for (Index k = 0; k < row.size(); ++k) {
+                activity += row.values[k] * full[row.indices[k]];
+            }
+            CHECK(activity >= lp.row_lower[i] - 1e-6);
+            CHECK(activity <= lp.row_upper[i] + 1e-6);
+        }
+        CHECK_THAT(full_obj, WithinAbs(direct_result.objective, 1e-6));
+    }
 }
 
 // =============================================================================

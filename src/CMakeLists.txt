@@ -73,6 +73,7 @@ add_library(mipx STATIC
     heuristics/symmetry.cpp
     presolve/dependent_equations.cpp
     presolve/dual_bounds.cpp
+    presolve/enumeration.cpp
     presolve/lp_folding.cpp
     lp/lazy_rows.cpp
     presolve/presolve.cpp
