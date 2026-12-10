@@ -2234,7 +2234,7 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
                                                std::abs(scale) * row_coef_rel_abs_[i]
                                          : kInfinity;
             bool accept = std::isfinite(coef_carried + coef_rounding) &&
-                          (new_side < 0.0 || total <= kMaxShiftRounding);
+                          (!(new_side >= 0.0) || total <= kMaxShiftRounding);
             // Refused on the per-entry estimate: when every term a_rk x_k of
             // the folded row has one sign over x_k's bounds, sum |a_rk x_k|
             // is |activity|, at most the side it is bounded by, so the
