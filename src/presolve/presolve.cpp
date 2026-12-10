@@ -2218,9 +2218,8 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
                     // No relative error describes an erased entry: unless its
                     // terms carry none and the product is exact, the row's
                     // per-entry estimate no longer covers its rounding.
-                    if (tracked &&
-                        (entryRel(r, k) != 0.0 || rel_rj + entryRel(i, k) != 0.0 ||
-                         std::fma(scale, row_coeffs[n], a_rk) != 0.0 || !scale_exact)) {
+                    if (tracked && (entryRel(r, k) != 0.0 || rel_rj + entryRel(i, k) != 0.0 ||
+                                    std::fma(scale, row_coeffs[n], a_rk) != 0.0 || !scale_exact)) {
                         rel_row = kInfinity;
                     }
                 } else if (tracked) {
