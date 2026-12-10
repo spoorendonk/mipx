@@ -3739,6 +3739,87 @@ TEST_CASE("Presolve: sparsify takes no multiple over 1e3 (#730)", "[presolve]") 
     }
 }
 
+TEST_CASE("Presolve: sparsify refuses a scale bucket that leaves a small value (#730)",
+          "[presolve]") {
+    // r1's x1 coefficient proposes 1 + d, within sqrt(1e-7) of x0's 1: it
+    // cancels to 1e-9 or below and counts, or spoils the bucket.
+    auto model = [](Real d) {
+        return rowsModel({1.0, 2.0, 3.0, -1.0, -1.0}, {0.0, 0.0, 0.0, 0.0, 0.0},
+                         {10.0, 10.0, 10.0, 10.0, 10.0},
+                         {{3.0, 3.0, {{0, 1.0}, {1, 1.0}, {2, 1.0}}},
+                          {-kInf, 7.0, {{0, -1.0}, {1, -1.0 - d}, {2, -1.0}, {3, 1.0}, {4, 1.0}}},
+                          {-2.0, kInf, {{3, 1.0}, {4, -1.0}}}});
+    };
+    SECTION("1e-10: counted, three cancel") {
+        Presolver presolver;
+        checkSparsified(model(1e-10), presolver);
+        CHECK(presolver.stats().sparsify_changes == 1);
+        CHECK(presolver.stats().sparsify_nonzeros_removed == 3);
+    }
+    SECTION("1e-5: the bucket is spoiled, nothing changes") {
+        Presolver presolver;
+        checkSparsified(model(1e-5), presolver);
+        CHECK(presolver.stats().sparsify_changes == 0);
+    }
+}
+
+TEST_CASE("Presolve: sparsify skips a row past the aggregator's rounding budget (#730)",
+          "[presolve]") {
+    // e: x0 + x1 - x2 = 0 keeps the columns' bounds B; cancelling x0..x2
+    // out of r1 is charged an ulp of each product times B: 3 * 2.2e-16 * B,
+    // within 1e-7 at B = 1e6, past it at B = 1e9.
+    auto model = [](Real bound) {
+        return rowsModel({1.0, 2.0, 3.0, -1.0, -1.0}, {0.0, 0.0, 0.0, 0.0, 0.0},
+                         {bound, bound, bound, 10.0, 10.0},
+                         {{0.0, 0.0, {{0, 1.0}, {1, 1.0}, {2, -1.0}}},
+                          {-kInf, 5.0, {{0, 1.0}, {1, 1.0}, {2, -1.0}, {3, 1.0}, {4, 1.0}}},
+                          {-2.0, kInf, {{3, 1.0}, {4, -1.0}}}});
+    };
+    SECTION("1e6: taken") {
+        Presolver presolver;
+        checkSparsified(model(1e6), presolver);
+        CHECK(presolver.stats().sparsify_changes == 1);
+    }
+    SECTION("1e9: skipped") {
+        Presolver presolver;
+        checkSparsified(model(1e9), presolver);
+        CHECK(presolver.stats().sparsify_changes == 0);
+    }
+}
+
+TEST_CASE("Presolve: sparsify scans the first of the equation's sparsest columns (#730)",
+          "[presolve]") {
+    // x0 and x1 both have two entries, x2 three: HiGHS takes x0, the first in
+    // column order, so only r1 (through x0) is a candidate, not r2. Each
+    // cancels two and fills one in. Once r1 has x1, x1 is no longer the
+    // sparsest for r2 either.
+    const LpProblem lp = rowsModel({1.0, 2.0, 3.0, -1.0, -1.0}, {0.0, 0.0, 0.0, 0.0, 0.0},
+                                   {10.0, 10.0, 10.0, 10.0, 10.0},
+                                   {{3.0, 3.0, {{0, 1.0}, {1, 1.0}, {2, 1.0}}},
+                                    {-kInf, 5.0, {{0, 1.0}, {2, 1.0}, {3, 1.0}}},
+                                    {-kInf, 6.0, {{1, 1.0}, {2, 1.0}, {4, 1.0}}},
+                                    {-2.0, kInf, {{3, 1.0}, {4, -1.0}}}});
+    Presolver presolver;
+    presolver.setOptions(sparsifyOptions(true));
+    const LpProblem reduced = presolver.presolve(lp);
+    CHECK(presolver.stats().sparsify_changes == 1);
+    int seen = 0;
+    for (Index i = 0; i < reduced.num_rows; ++i) {
+        CAPTURE(reduced.row_names[i]);
+        if (reduced.row_names[i] == "r1") {
+            CHECK(reduced.row_upper[i] == 2.0);  // -x1 + x3 <= 2
+            ++seen;
+        }
+        if (reduced.row_names[i] == "r2") {
+            CHECK(reduced.row_upper[i] == 6.0);
+            ++seen;
+        }
+    }
+    CHECK(seen == 2);
+    Presolver again;
+    checkSparsified(lp, again);
+}
+
 TEST_CASE("Presolve: sparsify finds an infeasibility activity bounds do not (#730)", "[presolve]") {
     // e: x0 + x1 - x2 = 0; r1: x0 + x1 - x2 + x3 <= -1 becomes x3 <= -1,
     // against x3 >= 0. Activity bounds alone do not see it: r1 holds while

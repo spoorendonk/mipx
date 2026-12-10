@@ -2647,6 +2647,15 @@ Index Presolver::sparsify(LpProblem& lp, std::vector<bool>& col_removed,
         // HiGHS removes the row singletons and doubleton equations this left
         // before the next equation.
         if (!small_rows.empty()) {
+            // Their column fixings and substitutions change other rows'
+            // integer counts: those rows all hold a column of a small row.
+            for (const Index r : small_rows) {
+                for (const auto [k, unused_v] : work_->row(r)) {
+                    for (const auto [i, unused_a] : work_->col(k)) {
+                        row_int[i] = -1;
+                    }
+                }
+            }
             stats_.singleton_row_changes +=
                 removeSingletonRows(lp, col_removed, row_removed, row_active_nnz, col_active_nnz,
                                     small_rows, next_dirty_rows, next_dirty_cols);
