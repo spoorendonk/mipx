@@ -1147,11 +1147,9 @@ private:
     void convertValues(bool to_model);
     void rescaleKeepingBasis();
     LpResult solveFromCurrentBasis(const Deadline& deadline);
-    // solve() less the unscaled clean-up: a warm verdict that fails its check
-    // gets a cold re-solve, but for the Optimal that warm_verdict_as_cold
-    // passes to the clean-up (#645). `checked` says the verdict returned passed
-    // verdictHolds(), so the clean-up need not run it again.
-    LpResult solveWithColdFallback(const Deadline& deadline, bool& checked);
+    // Verify warm verdicts before accepting them. A failed reach screen alone
+    // gets a chance at unscaled clean-up before the cold retry.
+    LpResult solveWithColdFallback(const Deadline& deadline);
     // A solve through the box dual phase 1: the box pass, then the main pass
     // warm from its basis. Cold (options_.box_phase1) from the crash basis, or
     // warm (options_.warm_box_phase1, #664) from the current one; either way
@@ -1168,7 +1166,8 @@ private:
     bool warmBasisNeedsBoxPhase1(const Deadline& deadline);
     // An Optimal or Infeasible the model's units refute gets a re-solve of the
     // unscaled model from its basis (#307, #306, #305).
-    LpResult cleanUpUnscaled(LpResult res, const Deadline& deadline, bool checked);
+    enum class CleanupCheck { Unchecked, Checked, ReachOnly };
+    LpResult cleanUpUnscaled(LpResult res, const Deadline& deadline, CleanupCheck check);
     bool dualRayMeetsContract() const;
     // A Farkas proof for the model beyond round-off, read in the model's
     // units on scaled or unscaled data; not the contract's tolerances (#602,
@@ -1180,12 +1179,10 @@ private:
     // round-off (#670).
     bool dualRayProves(const Deadline& deadline, bool contract_d = false) const;
     bool primalRayHoldsUnscaled(const Deadline& deadline) const;
-    bool optimumHoldsUnscaled() const;
+    enum class UnscaledOptimality { Holds, ReachOnly, Failed };
+    UnscaledOptimality checkUnscaledOptimality() const;
     // `tight`: absolute, as pointViolation() reads a point (#304).
     bool primalHoldsUnscaled(bool tight = false) const;
-    // False for an Optimal or Infeasible status whose certificate fails the
-    // checks above; true for any other status.
-    bool verdictHolds() const;
     // Replace an uncertified verdict by `status`, a non-verdict, keeping the
     // point and the basis (#249).
     LpResult withdrawVerdict(LpResult res, Status status);

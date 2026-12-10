@@ -4516,3 +4516,77 @@ TEST_CASE("DualSimplex: a small structural price with no far bound triggers clea
     CHECK_THAT(res.objective, WithinAbs(-0.03, 1e-12));
     CHECK(solver.getDegeneracyStats().final_dual_reach_entries == 1);
 }
+
+TEST_CASE("DualSimplex: a warm reach-only failure tries unscaled cleanup (#711)",
+          "[dual_simplex][final_dual_tol]") {
+    const auto lp = buildLp(Sense::Minimize, {-3e-10, -3e-10}, {0.0, 0.0}, {kInf, kInf},
+                            {-kInf, -kInf}, {1e8, 2e8}, {{0, 0, 1.0}, {1, 1, 1.0}});
+    const std::vector warm_basis{BasisStatus::AtLower, BasisStatus::AtLower, BasisStatus::Basic,
+                                 BasisStatus::Basic};
+    DualSimplexOptions options;
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    SECTION("verified cleanup avoids a cold retry") {
+        solver.setOptions(options);
+        solver.load(lp);
+        REQUIRE(solver.isScaled());
+        solver.setBasis(warm_basis);
+        const LpResult res = solver.solve();
+        REQUIRE(res.status == Status::Optimal);
+        CHECK_THAT(res.objective, WithinAbs(-0.09, 1e-12));
+        CHECK(solver.checkedOptimalObjective().has_value());
+        CHECK(solver.getDegeneracyStats().final_dual_reach_entries == 2);
+        CHECK_FALSE(solver.basisStartStats().cold_start);
+    }
+    SECTION("cleanup that spends the solve budget restores the warm point") {
+        solver.setOptions(options);
+        solver.load(lp);
+        REQUIRE(solver.isScaled());
+        solver.setBasis(warm_basis);
+        solver.setIterationLimit(1);
+        const LpResult res = solver.solve();
+        CHECK(res.status == Status::IterLimit);
+        CHECK(res.iterations == 1);
+        CHECK(res.objective == 0.0);
+        CHECK(solver.getBasis() == warm_basis);
+        CHECK(solver.getDegeneracyStats().final_dual_reach_entries == 1);
+        CHECK_FALSE(solver.basisStartStats().cold_start);
+    }
+}
+
+TEST_CASE("DualSimplex: an unverified warm reach cleanup retries cold (#711)",
+          "[dual_simplex][final_dual_tol]") {
+    // Both x columns improve the warm basis of the y columns. Cleanup can
+    // price only one in, while the cold feasibility pass can select both.
+    const auto lp = buildLp(Sense::Minimize, {-3e-10, -3e-10, 0.0, 0.0}, {0.0, 0.0, 0.0, 0.0},
+                            {kInf, kInf, kInf, kInf}, {1e8, 2e8}, {1e8, 2e8},
+                            {{0, 0, 2.0}, {1, 1, 2.0}, {0, 2, 1.0}, {1, 3, 1.0}});
+    DualSimplexOptions options;
+    options.final_dual_tolerance_iter_limit = 1;
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    solver.setOptions(options);
+    solver.load(lp);
+    REQUIRE(solver.isScaled());
+    const std::vector warm_basis{BasisStatus::AtLower, BasisStatus::AtLower, BasisStatus::Basic,
+                                 BasisStatus::Basic,   BasisStatus::Fixed,   BasisStatus::Fixed};
+    solver.setBasis(warm_basis);
+    SECTION("the cold retry completes") {
+        const LpResult res = solver.solve();
+        REQUIRE(res.status == Status::Optimal);
+        CHECK_THAT(res.objective, WithinAbs(-0.045, 1e-12));
+        CHECK(solver.checkedOptimalObjective().has_value());
+        CHECK(res.iterations == 3);
+    }
+    SECTION("the cold retry gets only the remaining iterations") {
+        solver.setIterationLimit(2);
+        const LpResult res = solver.solve();
+        REQUIRE(res.status == Status::IterLimit);
+        CHECK(res.iterations == 2);
+        CHECK(res.objective == 0.0);
+        CHECK(solver.getBasis() == warm_basis);
+        CHECK(solver.getRefactorStats().cold_restore == 1);
+    }
+    CHECK(solver.getRefactorStats().unscaled_cleanup == 1);
+    CHECK(solver.basisStartStats().cold_start);
+}

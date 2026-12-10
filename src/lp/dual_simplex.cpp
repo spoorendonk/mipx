@@ -1194,11 +1194,9 @@ LpResult DualSimplexSolver::solve() {
     // A HiGHS Devex framework (#568) lasts one call, as HiGHS begins one at
     // each solve that starts on Devex.
     devex_reference_.clear();
-    bool checked = false;
     repair_overshot_ = false;
     box_phase1_ran_ = false;
-    LpResult res = solveWithColdFallback(deadline, checked);
-    res = cleanUpUnscaled(res, deadline, checked);
+    LpResult res = solveWithColdFallback(deadline);
     // Overshooting a primal repair row (#539) trusts the dual phase to find
     // an entry that repairs it, which the row check before the pivot only
     // approximates: the row changes with the pivot, and the dual ratio test
@@ -1230,9 +1228,7 @@ LpResult DualSimplexSolver::solve() {
         options_.box_phase1 = false;
         options_.triangular_crash = TriangularCrash::Off;
         repair_overshoot_enabled_ = false;
-        bool retry_checked = false;
-        LpResult retry = solveWithColdFallback(deadline, retry_checked);
-        retry = cleanUpUnscaled(retry, deadline, retry_checked);
+        LpResult retry = solveWithColdFallback(deadline);
         retry.iterations += res.iterations;
         retry.work_units += res.work_units;
         iterations_ = retry.iterations;
@@ -1244,7 +1240,6 @@ LpResult DualSimplexSolver::solve() {
             return withdrawVerdict(retry, Status::Error);
         }
         res = retry;
-        checked = retry_checked;
     }
     // An Infeasible whose ray fails the getDualRay() contract in the model's
     // units is no proof: that check is the certificate, not stricter than it,
@@ -1559,10 +1554,11 @@ LpResult DualSimplexSolver::solveWithBoxPhase1(const Deadline& deadline, bool wa
     return res;
 }
 
-LpResult DualSimplexSolver::solveWithColdFallback(const Deadline& deadline, bool& checked) {
+LpResult DualSimplexSolver::solveWithColdFallback(const Deadline& deadline) {
     const bool warm = has_basis_;
     if (!warm && options_.box_phase1) {
-        return solveWithBoxPhase1(deadline, /*warm=*/false);
+        return cleanUpUnscaled(solveWithBoxPhase1(deadline, /*warm=*/false), deadline,
+                               CleanupCheck::Unchecked);
     }
     LpResult res = warm && options_.warm_box_phase1 ? solveWithBoxPhase1(deadline, /*warm=*/true)
                                                     : solveFromCurrentBasis(deadline);
@@ -1578,7 +1574,7 @@ LpResult DualSimplexSolver::solveWithColdFallback(const Deadline& deadline, bool
     // limit or Error, the cold status on the restored warm point. The cold
     // verdict is returned as a first cold solve's is, not withdrawn: the check
     // is stricter than the certificate and rejects many correct cold verdicts
-    // (#249's measurements, #282). solve()'s unscaled clean-up still re-solves
+    // (#249's measurements, #282). The unscaled clean-up still re-solves
     // a scaled cold Optimal or Infeasible the model's units refute (#307,
     // #306, #305), and solve() withdraws to Error an Infeasible whose ray
     // fails after it (#318). Under warm_verdict_as_cold a warm Optimal whose
@@ -1586,14 +1582,27 @@ LpResult DualSimplexSolver::solveWithColdFallback(const Deadline& deadline, bool
     // misses, and an Infeasible, still get the check and the cold start.
     if (!warm ||
         (options_.warm_verdict_as_cold && res.status == Status::Optimal && primalHoldsUnscaled())) {
-        return res;
+        return cleanUpUnscaled(res, deadline, CleanupCheck::Unchecked);
     }
-    if (verdictHolds()) {
-        checked = true;
-        return res;
+    if (res.status == Status::Optimal) {
+        const auto optimality = checkUnscaledOptimality();
+        if (optimality == UnscaledOptimality::Holds) {
+            return cleanUpUnscaled(res, deadline, CleanupCheck::Checked);
+        }
+        if (optimality == UnscaledOptimality::ReachOnly && has_basis_ && primalHoldsUnscaled()) {
+            const LpResult clean = cleanUpUnscaled(res, deadline, CleanupCheck::ReachOnly);
+            if (clean.status == Status::Optimal || clean.status == Status::Infeasible ||
+                clean.status == Status::Unbounded) {
+                return clean;
+            }
+            // The clean-up restored the warm point. Carry its cost into the
+            // cold retry or the limit status if it spent the remaining budget.
+            res.iterations = clean.iterations;
+            res.work_units = clean.work_units;
+        }
+    } else if (res.status != Status::Infeasible || dualRayMeetsContract()) {
+        return cleanUpUnscaled(res, deadline, CleanupCheck::Checked);
     }
-    // A guard: the loop reaches a verdict only with iterations left, so today
-    // only the time and work limits can leave the cold start no budget.
     if (res.iterations >= iter_limit_ || workLimitReached()) {
         return withdrawVerdict(res, Status::IterLimit);
     }
@@ -1628,7 +1637,7 @@ LpResult DualSimplexSolver::solveWithColdFallback(const Deadline& deadline, bool
     iterations_ = cold.iterations;
     if (cold.status == Status::Optimal || cold.status == Status::Infeasible ||
         cold.status == Status::Unbounded) {
-        return cold;
+        return cleanUpUnscaled(cold, deadline, CleanupCheck::Unchecked);
     }
     primal_ = std::move(primal);
     dual_ = std::move(dual);
@@ -1669,17 +1678,6 @@ LpResult DualSimplexSolver::solveWithColdFallback(const Deadline& deadline, bool
     res.work_units = cold.work_units;
     res.objective = getObjective();
     return res;
-}
-
-bool DualSimplexSolver::verdictHolds() const {
-    switch (status_) {
-        case Status::Infeasible:
-            return dualRayMeetsContract();
-        case Status::Optimal:
-            return optimumHoldsUnscaled();
-        default:
-            return true;
-    }
 }
 
 LpResult DualSimplexSolver::withdrawVerdict(LpResult res, Status status) {
@@ -2109,7 +2107,7 @@ bool DualSimplexSolver::dualRayProves(const Deadline& deadline, bool contract_d)
 // any tolerance on a basic column far from its finite bound, which the
 // Lagrangian bound counts as d_j (x_j - bound_j). Loosening kUnscaledRelTol
 // would let more ill-conditioned optima through, so it stays.
-bool DualSimplexSolver::optimumHoldsUnscaled() const {
+DualSimplexSolver::UnscaledOptimality DualSimplexSolver::checkUnscaledOptimality() const {
     const auto uz = [](Index k) { return static_cast<std::size_t>(k); };
     const std::vector<Real> x = getPrimalValues();
     const std::vector<Real> y = getDualValues();
@@ -2156,7 +2154,7 @@ bool DualSimplexSolver::optimumHoldsUnscaled() const {
             mag = std::max(mag, std::abs(up));
         }
         if (act < lo - kUnscaledRelTol * mag || act > up + kUnscaledRelTol * mag) {
-            return false;
+            return UnscaledOptimality::Failed;
         }
         const Real side = yi > 0.0 ? lo : up;
         if (yi != 0.0 && std::isfinite(side)) {
@@ -2165,7 +2163,7 @@ bool DualSimplexSolver::optimumHoldsUnscaled() const {
             const Real comp_tol = 10.0 * std::abs(yi) * row_tol +
                                   kUnscaledRelTol * std::max(1.0, std::abs(yi * side));
             if (std::abs(yi) * slack > comp_tol) {
-                return false;
+                return UnscaledOptimality::Failed;
             }
             row_allow += std::abs(yi) * std::min(slack, row_tol);
         }
@@ -2187,6 +2185,7 @@ bool DualSimplexSolver::optimumHoldsUnscaled() const {
                (st == BasisStatus::Free || (st == BasisStatus::AtLower && price < 0.0) ||
                 (st == BasisStatus::AtUpper && price > 0.0));
     };
+    bool reach_only = false;
     for (Index i = 0; i < num_rows_; ++i) {
         const Real yi = yi_min[uz(i)];
         if (yi == 0.0) {
@@ -2202,12 +2201,12 @@ bool DualSimplexSolver::optimumHoldsUnscaled() const {
             // The logical must pass the reach pricing floor in row units.
             // Its effect on the structural prices must also clear round-off
             // on the scale of their terms, as in the original sign check.
-            const Real tol = canPriceReach(num_cols_ + i, yi) && std::abs(yi) > kResolvableRelTol
-                                 ? kResolvableRelTol
-                                 : kUnscaledRelTol;
-            if (std::abs(yi) * row_max[uz(i)] > tol * dual_scale) {
-                return false;
+            const Real effect = std::abs(yi) * row_max[uz(i)];
+            if (effect > kUnscaledRelTol * dual_scale) {
+                return UnscaledOptimality::Failed;
             }
+            reach_only |= canPriceReach(num_cols_ + i, yi) && std::abs(yi) > kResolvableRelTol &&
+                          effect > kResolvableRelTol * dual_scale;
         }
     }
     for (Index j = 0; j < num_cols_; ++j) {
@@ -2222,17 +2221,21 @@ bool DualSimplexSolver::optimumHoldsUnscaled() const {
             dual_obj += t;
             gap_mag = std::max(gap_mag, std::abs(t));
         } else {
-            const Real tol = canPriceReach(j, dj) ? kResolvableRelTol : kUnscaledRelTol;
-            if (std::abs(dj) > tol * std::max(1.0, d_mag[uz(j)])) {
-                return false;
+            const Real mag = std::max(1.0, d_mag[uz(j)]);
+            if (std::abs(dj) > kUnscaledRelTol * mag) {
+                return UnscaledOptimality::Failed;
             }
+            reach_only |= canPriceReach(j, dj) && std::abs(dj) > kResolvableRelTol * mag;
         }
     }
-    return std::abs(primal_obj - dual_obj) <= kUnscaledRelTol * gap_mag + row_allow;
+    if (!(std::abs(primal_obj - dual_obj) <= kUnscaledRelTol * gap_mag + row_allow)) {
+        return UnscaledOptimality::Failed;
+    }
+    return reach_only ? UnscaledOptimality::ReachOnly : UnscaledOptimality::Holds;
 }
 
 // The point read back in the model's units: every row within kUnscaledRelTol
-// of its sides, relative to its terms and sides (optimumHoldsUnscaled()'s row
+// of its sides, relative to its terms and sides (checkUnscaledOptimality()'s row
 // check), and every column within kUnscaledRelTol of its bounds, relative to
 // them and to x_j, or within as much as moves no row by more than its own
 // allowance (the #236 policy the LP audits hold bounds to).
@@ -2337,7 +2340,7 @@ bool DualSimplexSolver::primalHoldsUnscaled(bool tight) const {
 // (primalHoldsUnscaled(), #307), a point that holds but misses a row or bound
 // absolutely (primalHoldsUnscaled(true), #304; it counts as one that holds
 // below), or, on a point that holds, multipliers of the
-// wrong sign or a duality gap (optimumHoldsUnscaled(), #306): the scaled dual
+// wrong sign or a duality gap (checkUnscaledOptimality(), #306): the scaled dual
 // tolerance is kDualTol cs_j on column j in the model's units. It runs within
 // what is left of the iteration and time limits. Its own verdict is returned
 // unchecked, as a cold one is. The scaled model is put back exactly as it was
@@ -2384,16 +2387,20 @@ bool DualSimplexSolver::primalHoldsUnscaled(bool tight) const {
 // and its ray are put back. The strict proof fails on most rays that a free
 // column's round-off d_j touches, so it cannot replace the contract.
 //
-// `checked` means solve()'s fallback already ran verdictHolds() on this
-// verdict and it passed, so only an Optimal's point and an Infeasible's proof
-// are checked here.
+// Checked skips the optimality or ray contract check already passed by the
+// warm verdict. ReachOnly starts from a warm point that holds but has no
+// verified verdict. Restore that point and report failure unless the clean-up
+// verifies an optimum or a ray.
 //
 // On default, with no option to turn it off (#313): it fires only on a
 // verdict the model's units refute.
-LpResult DualSimplexSolver::cleanUpUnscaled(LpResult res, const Deadline& deadline, bool checked) {
+LpResult DualSimplexSolver::cleanUpUnscaled(LpResult res, const Deadline& deadline,
+                                            CleanupCheck check) {
     if (!scaled_ || !has_basis_) {
         return res;
     }
+    const bool reach_only = check == CleanupCheck::ReachOnly;
+    const bool checked = check == CleanupCheck::Checked;
     bool primal_held = false;
     // Refuted only by the absolute check: a certified optimum whose point
     // misses rows or bounds by more than kUnscaledAbsTol (#304).
@@ -2405,8 +2412,9 @@ LpResult DualSimplexSolver::cleanUpUnscaled(LpResult res, const Deadline& deadli
         // path, every warm B&B node's. A point that holds relatively but
         // misses absolutely is cleaned up too, and kept as one that holds.
         tight_held = primalHoldsUnscaled(true);
-        primal_held = tight_held || primalHoldsUnscaled();
-        if (primal_held && (checked || optimumHoldsUnscaled())) {
+        primal_held = tight_held || reach_only || primalHoldsUnscaled();
+        if (primal_held && !reach_only &&
+            (checked || checkUnscaledOptimality() == UnscaledOptimality::Holds)) {
             if (tight_held) {
                 return res;
             }
@@ -2430,7 +2438,7 @@ LpResult DualSimplexSolver::cleanUpUnscaled(LpResult res, const Deadline& deadli
     // With no budget left, a point that held stands, and so does an
     // Infeasible: solve() withdraws its failing ray to Error, not to a limit,
     // whose objective strong branching would read as a bound (#318).
-    const bool keep = primal_held || res.status == Status::Infeasible;
+    const bool keep = !reach_only && (primal_held || res.status == Status::Infeasible);
     if (res.iterations >= iter_limit_ || workLimitReached()) {
         return keep ? res : withdrawVerdict(res, Status::IterLimit);
     }
@@ -2499,8 +2507,8 @@ LpResult DualSimplexSolver::cleanUpUnscaled(LpResult res, const Deadline& deadli
     }
     iter_limit_ = iter_limit;
     // Check rays on the model the clean-up used before restoring scaling.
-    const bool proved_infeasible = scaled_point && clean.status == Status::Infeasible &&
-                                   !tight_held && dualRayProves(deadline);
+    bool proved_infeasible = scaled_point && clean.status == Status::Infeasible && !tight_held &&
+                             dualRayProves(deadline);
     const bool unbounded_holds = scaled_point && clean.status == Status::Unbounded &&
                                  primalRayHoldsUnscaled(deadline) &&
                                  (tight_held || primalHoldsUnscaled(true)) && !deadline.passed();
@@ -2519,12 +2527,27 @@ LpResult DualSimplexSolver::cleanUpUnscaled(LpResult res, const Deadline& deadli
     dse_weights_valid_ = false;  // the clean-up's weights describe the unscaled matrix
     convertValues(false);
     std::fill(devex_weights_.begin(), devex_weights_.end(), 1.0);
+    bool verified_optimal = false;
+    if (reach_only && clean.status == Status::Optimal && has_basis_) {
+        for (Index k : nonbasic_) {
+            reconcileNonbasicStatus(k);
+        }
+        verified_optimal =
+            primalHoldsUnscaled() && checkUnscaledOptimality() == UnscaledOptimality::Holds;
+        clean.objective = getObjective();
+    }
+    if (reach_only && proved_infeasible) {
+        proved_infeasible = dualRayMeetsContract();
+    }
     // A certified optimum refuted only absolutely is traded only for a point
     // that holds absolutely, with multipliers that hold (#304): the unscaled
     // factors can read an ill-conditioned basis's point worse.
-    const bool restore = scaled_point && !proved_infeasible && !unbounded_holds &&
-                         (clean.status != Status::Optimal || !primalHoldsUnscaled() ||
-                          (tight_only && (!primalHoldsUnscaled(true) || !optimumHoldsUnscaled())));
+    const bool restore =
+        scaled_point && !proved_infeasible && !unbounded_holds &&
+        (reach_only ? !verified_optimal
+                    : clean.status != Status::Optimal || !primalHoldsUnscaled() ||
+                          (tight_only && (!primalHoldsUnscaled(true) ||
+                                          checkUnscaledOptimality() != UnscaledOptimality::Holds)));
     // An Infeasible whose ray met the contract is traded only for an Optimal
     // whose point holds absolutely: the unscaled re-solve can end on a ray
     // that fails the contract where the scaled one met it (Regression #237's
@@ -2587,6 +2610,9 @@ LpResult DualSimplexSolver::cleanUpUnscaled(LpResult res, const Deadline& deadli
     clean.iterations += res.iterations;
     clean.work_units += res.work_units;
     iterations_ = clean.iterations;
+    if (reach_only && restore) {
+        return withdrawVerdict(clean, Status::Error);
+    }
     // A refuted Infeasible whose clean-up stops on a limit has no verdict and
     // a point of no standing: the dual-infeasible retry can reach Infeasible
     // from a basis that is not dual feasible, so its objective is no bound
@@ -7590,7 +7616,7 @@ std::optional<LpDualDegeneracy> DualSimplexSolver::measureDualDegeneracy() const
 
 std::optional<Real> DualSimplexSolver::checkedOptimalObjective() const {
     if (status_ != Status::Optimal || !optimal_basis_current_ || bound_perturb_active_ ||
-        !primalHoldsUnscaled() || !optimumHoldsUnscaled()) {
+        !primalHoldsUnscaled() || checkUnscaledOptimality() != UnscaledOptimality::Holds) {
         return std::nullopt;
     }
     const Real objective = getObjective();
