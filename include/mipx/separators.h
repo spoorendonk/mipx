@@ -37,9 +37,10 @@ struct CutFamilyStats {
     Int installed = 0;
 };
 
-/// Adds `count` to an attempted counter, saturating at Int's maximum: a long
-/// row's candidate pairs alone can pass its range (190k binaries: 1.8e10).
-inline void addAttempted(Int& counter, std::int64_t count) {
+/// Adds `count` to an attempted or generated counter, saturating at Int's
+/// maximum: a long row's candidate pairs alone can pass its range (190k
+/// binaries: 1.8e10).
+inline void addSaturated(Int& counter, std::int64_t count) {
     const std::int64_t room = std::int64_t{std::numeric_limits<Int>::max()} - counter;
     counter += static_cast<Int>(std::min(count, room));
 }

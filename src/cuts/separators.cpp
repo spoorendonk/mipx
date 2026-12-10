@@ -24,6 +24,11 @@ Real computeEfficacy(const Cut& cut, std::span<const Real> primals) {
     return cutViolation(cut, primals) / std::sqrt(norm_sq);
 }
 
+// Column j's value at the point, 0 past its end, as cutLhs reads it.
+Real primalAt(std::span<const Real> primals, Index j) {
+    return j >= 0 && j < static_cast<Index>(primals.size()) ? primals[j] : 0.0;
+}
+
 }  // namespace
 
 SeparatorManager::Strengthening SeparatorManager::maybeStrengthen(
@@ -53,7 +58,7 @@ void SeparatorManager::Strengthening::record(CutFamilyStats& stats) const {
 
 bool SeparatorManager::addViolatedCut(Cut cut, std::span<const Real> primals, CutPool& pool,
                                       CutFamilyStats& stats) const {
-    ++stats.generated;
+    addSaturated(stats.generated, 1);
     if (!isNumericallySafeCut(cut)) {
         return false;
     }
@@ -191,7 +196,7 @@ Int SeparatorManager::separateGomory(DualSimplexSolver& lp, const LpProblem& pro
     if (!strengthen_cuts_) {
         const Int accepted = gomory_.separate(lp, problem, primals, pool);
         stats.attempted += gs.candidate_rows;
-        stats.generated += gs.cuts_built;
+        addSaturated(stats.generated, gs.cuts_built);
         stats.accepted += gs.accepted;
         stats.efficacy_sum += gs.efficacy_sum;
         return accepted;
@@ -206,7 +211,7 @@ Int SeparatorManager::separateGomory(DualSimplexSolver& lp, const LpProblem& pro
     CutPool scratch;
     gomory_.separate(lp, problem, primals, scratch);
     stats.attempted += gs.candidate_rows;
-    stats.generated += gs.cuts_built;
+    addSaturated(stats.generated, gs.cuts_built);
     Int accepted = 0;
     for (Index k = 0; k < scratch.size(); ++k) {
         Cut cut = scratch[k];
@@ -545,7 +550,7 @@ Int SeparatorManager::separateClique(const LpProblem& problem, std::span<const R
                                      CutPool& pool, CutFamilyStats& stats) {
     Int accepted = 0;
     std::unordered_set<std::uint64_t> seen_pairs;
-    auto countAttempts = [&stats](std::int64_t pairs) { addAttempted(stats.attempted, pairs); };
+    auto countAttempts = [&stats](std::int64_t pairs) { addSaturated(stats.attempted, pairs); };
 
     for (Index i = 0; i < problem.num_rows && accepted < max_cuts_per_family_ && !pastDeadline();
          ++i) {
@@ -588,17 +593,49 @@ Int SeparatorManager::separateClique(const LpProblem& problem, std::span<const R
         if (!nonnegative || binaries.size() < 2) {
             continue;
         }
+        const auto n = static_cast<std::int64_t>(binaries.size());
         if (largest + second <= rhs + 1e-9) {
-            const auto n = static_cast<std::int64_t>(binaries.size());
             countAttempts(n * (n - 1) / 2);
             continue;
         }
 
-        for (Index p = 0;
-             p < static_cast<Index>(binaries.size()) && accepted < max_cuts_per_family_; ++p) {
-            for (Index q = p + 1;
-                 q < static_cast<Index>(binaries.size()) && accepted < max_cuts_per_family_; ++q) {
-                countAttempts(1);
+        // Only a pair with x_p + x_q - 1 >= min_violation_ can be pooled, so
+        // a binary below 1 + min_violation_ - max_j x_j pairs with none (#742).
+        // The pair walk visits the rest in row order, as a walk over every
+        // pair would meet them, and counts the pairs it skips as attempted.
+        // A conflicting pair goes into seen_pairs only once it is violated:
+        // the set then holds candidate cuts, not every conflicting pair of a
+        // long row (78 GB on one row of 70,000 binaries). A pair not violated
+        // here is not violated in a later row either, so the cuts are the same.
+        Real x_max = -kInf;
+        for (const auto& [j, a] : binaries) {
+            x_max = std::max(x_max, primalAt(primals, j));
+        }
+        const Real x_min = 1.0 + min_violation_ - x_max - 1e-9;
+        std::vector<Index> support;
+        for (Index p = 0; p < static_cast<Index>(binaries.size()); ++p) {
+            if (primalAt(primals, binaries[p].first) >= x_min) {
+                support.push_back(p);
+            }
+        }
+        // The pairs that precede (p, q), p < q, in row order: those of the
+        // first p binaries, then (p, p+1) .. (p, q-1).
+        auto pairsBefore = [n](std::int64_t p, std::int64_t q) {
+            return p * (n - 1) - p * (p - 1) / 2 + (q - p - 1);
+        };
+
+        std::int64_t walked = n * (n - 1) / 2;
+        bool stopped = false;
+        const auto m = static_cast<Index>(support.size());
+        for (Index sp = 0; sp < m && !stopped; ++sp) {
+            for (Index sq = sp + 1; sq < m; ++sq) {
+                const Index p = support[sp];
+                const Index q = support[sq];
+                if (pastDeadline()) {
+                    walked = pairsBefore(p, q);
+                    stopped = true;
+                    break;
+                }
                 const Index a = binaries[p].first;
                 const Index b = binaries[q].first;
                 const Real ca = binaries[p].second;
@@ -609,6 +646,13 @@ Int SeparatorManager::separateClique(const LpProblem& problem, std::span<const R
 
                 const Index lo = std::min(a, b);
                 const Index hi = std::max(a, b);
+                // addViolatedCut's violation test of x_lo + x_hi <= 1, taken
+                // first: coefficient strengthening never changes a cut on two
+                // binaries, so the test sees the cut addViolatedCut would.
+                if (std::max(0.0, primalAt(primals, lo) + primalAt(primals, hi) - 1.0) <
+                    min_violation_) {
+                    continue;
+                }
                 const std::uint64_t key =
                     (static_cast<std::uint64_t>(static_cast<std::uint32_t>(lo)) << 32U) |
                     static_cast<std::uint32_t>(hi);
@@ -624,9 +668,15 @@ Int SeparatorManager::separateClique(const LpProblem& problem, std::span<const R
                 cut.values = {1.0, 1.0};
                 if (addViolatedCut(std::move(cut), primals, pool, stats)) {
                     ++accepted;
+                    if (accepted >= max_cuts_per_family_) {
+                        walked = pairsBefore(p, q) + 1;
+                        stopped = true;
+                        break;
+                    }
                 }
             }
         }
+        countAttempts(walked);
     }
 
     accepted += separateCliqueTableCover(problem, primals, pool, stats, accepted);
@@ -652,7 +702,7 @@ Int SeparatorManager::separateCliqueTableCover(const LpProblem& problem,
     // Charge only the candidates actually produced, not every clique in the
     // table. Counting the whole table would push the family past CutManager's
     // demotion threshold after a single round on any table of a few cliques.
-    addAttempted(stats.attempted, scratch.size());
+    addSaturated(stats.attempted, scratch.size());
 
     Int accepted = 0;
     for (Index k = 0; k < scratch.size() && accepted < budget; ++k) {

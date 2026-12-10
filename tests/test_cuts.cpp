@@ -17,7 +17,9 @@
 #include <filesystem>
 #include <limits>
 #include <random>
+#include <set>
 #include <span>
+#include <utility>
 #include <vector>
 
 using namespace mipx;
@@ -1688,6 +1690,129 @@ TEST_CASE("SeparatorManager: clique's attempted count saturates on a long row", 
     manager.separate(solver, problem, primals, pool, stats);
     CHECK(stats.at(CutFamily::Clique).attempted == std::numeric_limits<Int>::max());
     CHECK(pool.size() == 0);
+}
+
+namespace {
+
+// Clique separation alone at @p primals, capped at @p max_cuts per family.
+CutFamilyStats separateCliqueAt(const LpProblem& problem, const std::vector<Real>& primals,
+                                Int max_cuts, CutPool& pool) {
+    DualSimplexSolver solver;
+    solver.load(problem);
+    SeparatorManager manager;
+    manager.setConfig(cliqueOnlyConfig());
+    manager.setMaxCutsPerFamily(max_cuts);
+    CutSeparationStats stats;
+    manager.separate(solver, problem, primals, pool, stats);
+    return stats.at(CutFamily::Clique);
+}
+
+std::set<std::pair<Index, Index>> pooledPairs(const CutPool& pool) {
+    std::set<std::pair<Index, Index>> pairs;
+    for (Index i = 0; i < pool.size(); ++i) {
+        REQUIRE(pool[i].indices.size() == 2);
+        pairs.insert({pool[i].indices[0], pool[i].indices[1]});
+    }
+    return pairs;
+}
+
+}  // namespace
+
+TEST_CASE("SeparatorManager: clique walks only the pairs a long conflicting row can violate",
+          "[cuts][clique]") {
+    // sum_j x_j <= 1.5 over 70000 binaries: every one of its 2.45e9 pairs
+    // conflicts. Walking and keeping them all grew to 78 GB (#742). Only
+    // x0, x5 and x9 are positive, so only their three pairs are walked and
+    // all three are violated; every pair still counts as attempted.
+    constexpr Index kCols = 70000;
+    const LpProblem problem = buildBinaryKnapsack(kCols, 1.0, 1.5);
+    std::vector<Real> primals(static_cast<std::size_t>(kCols), 0.0);
+    primals[0] = 0.8;
+    primals[5] = 0.7;
+    primals[9] = 0.6;
+    CutPool pool;
+    const CutFamilyStats stats = separateCliqueAt(problem, primals, 10, pool);
+    CHECK(pooledPairs(pool) == std::set<std::pair<Index, Index>>{{0, 5}, {0, 9}, {5, 9}});
+    CHECK(stats.accepted == 3);
+    CHECK(stats.generated == 3);
+    CHECK(stats.attempted == std::numeric_limits<Int>::max());
+}
+
+TEST_CASE("SeparatorManager: clique's capped pair walk counts the pairs up to its last cut",
+          "[cuts][clique]") {
+    // sum_j x_j <= 1.5 over 10 binaries, x2 = x4 = x7 = 0.9. The violated
+    // pairs in row order are (2,4), (2,7), (4,7); a cap of 2 stops at (2,7),
+    // the 22nd pair of the row (9 + 8 pairs start at x0 and x1, then
+    // (2,3)..(2,7)), as a walk over every pair would.
+    const LpProblem problem = buildBinaryKnapsack(10, 1.0, 1.5);
+    std::vector<Real> primals(10, 0.0);
+    primals[2] = primals[4] = primals[7] = 0.9;
+    CutPool pool;
+    const CutFamilyStats stats = separateCliqueAt(problem, primals, 2, pool);
+    CHECK(pooledPairs(pool) == std::set<std::pair<Index, Index>>{{2, 4}, {2, 7}});
+    CHECK(stats.attempted == 22);
+}
+
+TEST_CASE("SeparatorManager: clique's pair walk pools what a walk over every pair pools",
+          "[cuts][clique]") {
+    // Rows of random binaries and coefficients at a random point, against
+    // the reference: every pair in row order, first-seen pairs only, a pair
+    // pooled when it conflicts and x_p + x_q - 1 >= kDefaultCutMinViolation,
+    // stopping at the cap.
+    std::mt19937 rng(742);
+    std::uniform_real_distribution<Real> coef(0.2, 1.0);
+    std::uniform_real_distribution<Real> unit(0.0, 1.0);
+    for (int trial = 0; trial < 50; ++trial) {
+        constexpr Index kCols = 30;
+        constexpr Index kRows = 4;
+        LpProblem problem = buildBinaryKnapsack(kCols, 1.0, 1.0);
+        problem.num_rows = kRows;
+        problem.row_lower.assign(kRows, -kInf);
+        problem.row_upper.assign(kRows, 1.0);
+        std::vector<std::vector<std::pair<Index, Real>>> rows(kRows);
+        std::vector<Triplet> trips;
+        for (Index i = 0; i < kRows; ++i) {
+            for (Index j = 0; j < kCols; ++j) {
+                if (unit(rng) < 0.5) {
+                    const Real a = coef(rng);
+                    rows[i].push_back({j, a});
+                    trips.push_back({i, j, a});
+                }
+            }
+        }
+        problem.matrix = SparseMatrix(kRows, kCols, std::move(trips));
+        std::vector<Real> primals(kCols);
+        for (Real& x : primals) {
+            x = unit(rng) < 0.6 ? 0.0 : unit(rng);
+        }
+        const Int cap = trial % 2 == 0 ? 1000 : 3;
+
+        std::set<std::pair<Index, Index>> seen;
+        std::set<std::pair<Index, Index>> expected;
+        std::int64_t expected_attempted = 0;
+        for (const auto& row : rows) {
+            for (std::size_t p = 0; p < row.size() && std::ssize(expected) < cap; ++p) {
+                for (std::size_t q = p + 1; q < row.size() && std::ssize(expected) < cap; ++q) {
+                    ++expected_attempted;
+                    if (row[p].second + row[q].second <= 1.0 + 1e-9) {
+                        continue;
+                    }
+                    const std::pair<Index, Index> key{row[p].first, row[q].first};
+                    if (!seen.insert(key).second) {
+                        continue;
+                    }
+                    if (primals[key.first] + primals[key.second] - 1.0 >= kDefaultCutMinViolation) {
+                        expected.insert(key);
+                    }
+                }
+            }
+        }
+
+        CutPool pool;
+        const CutFamilyStats stats = separateCliqueAt(problem, primals, cap, pool);
+        CHECK(pooledPairs(pool) == expected);
+        CHECK(stats.attempted == expected_attempted);
+    }
 }
 
 TEST_CASE("SeparatorManager: CMIR skips a row longer than HiGHS's integer row limit",
