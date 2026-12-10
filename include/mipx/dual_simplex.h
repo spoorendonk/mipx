@@ -1164,8 +1164,9 @@ private:
     // False when the basis cannot be factorized: the main pass then deals
     // with it as without the box pass.
     bool warmBasisNeedsBoxPhase1(const Deadline& deadline);
-    // An Optimal or Infeasible the model's units refute gets a re-solve of the
-    // unscaled model from its basis (#307, #306, #305).
+    // Re-solve a refuted verdict in the model's units from its basis
+    // (#307, #306, #305). Checked skips a check already passed by the warm
+    // verdict. ReachOnly requires verification before replacing the warm point.
     enum class CleanupCheck { Unchecked, Checked, ReachOnly };
     LpResult cleanUpUnscaled(LpResult res, const Deadline& deadline, CleanupCheck check);
     bool dualRayMeetsContract() const;

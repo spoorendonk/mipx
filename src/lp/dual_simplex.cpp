@@ -2413,7 +2413,7 @@ LpResult DualSimplexSolver::cleanUpUnscaled(LpResult res, const Deadline& deadli
         // path, every warm B&B node's. A point that holds relatively but
         // misses absolutely is cleaned up too, and kept as one that holds.
         tight_held = primalHoldsUnscaled(true);
-        primal_held = tight_held || reach_only || primalHoldsUnscaled();
+        primal_held = tight_held || (!reach_only && primalHoldsUnscaled());
         if (primal_held && !reach_only &&
             (checked || checkUnscaledOptimality() == UnscaledOptimality::Holds)) {
             if (tight_held) {
@@ -2476,7 +2476,9 @@ LpResult DualSimplexSolver::cleanUpUnscaled(LpResult res, const Deadline& deadli
     if (ray_met) {
         met_ray = dual_ray_;
     }
-    if (primal_held) {
+    // The reach-only caller has checked the warm point. Always snapshot it
+    // before an unscaled solve can overwrite the point or its basis.
+    if (reach_only || primal_held) {
         scaled_point = Point{primal_,        dual_,       reduced_cost_,     var_status_,
                              basis_,         nonbasic_,   basis_pos_,        nonbasic_pos_,
                              devex_weights_, dse_active_, dse_weights_valid_};
@@ -2502,7 +2504,7 @@ LpResult DualSimplexSolver::cleanUpUnscaled(LpResult res, const Deadline& deadli
     };
     LpResult clean;
     {
-        reach_cleanup_pass_ = primal_held && !tight_only;
+        reach_cleanup_pass_ = reach_only || (primal_held && !tight_only);
         const ReachPass reach_pass{reach_cleanup_pass_};
         clean = solveFromCurrentBasis(deadline);
     }
@@ -2540,11 +2542,12 @@ LpResult DualSimplexSolver::cleanUpUnscaled(LpResult res, const Deadline& deadli
     if (reach_only && proved_infeasible) {
         proved_infeasible = dualRayMeetsContract();
     }
+    const bool valid_ray = proved_infeasible || unbounded_holds;
     // A certified optimum refuted only absolutely is traded only for a point
     // that holds absolutely, with multipliers that hold (#304): the unscaled
     // factors can read an ill-conditioned basis's point worse.
     const bool restore =
-        scaled_point && !proved_infeasible && !unbounded_holds &&
+        scaled_point && !valid_ray &&
         (reach_only ? !verified_optimal
                     : clean.status != Status::Optimal || !primalHoldsUnscaled() ||
                           (tight_only && (!primalHoldsUnscaled(true) ||
@@ -2611,7 +2614,7 @@ LpResult DualSimplexSolver::cleanUpUnscaled(LpResult res, const Deadline& deadli
     clean.iterations += res.iterations;
     clean.work_units += res.work_units;
     iterations_ = clean.iterations;
-    if (reach_only && restore) {
+    if (reach_only && !verified_optimal && !valid_ray) {
         return withdrawVerdict(clean, Status::Error);
     }
     // A refuted Infeasible whose clean-up stops on a limit has no verdict and
