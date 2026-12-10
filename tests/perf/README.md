@@ -581,7 +581,8 @@ recorded status and objective.
     --arm dual-warm --arm dual-cold --arm barrier --arm barrier-hsd --arm pdlp \
     [--barrier-ne dense|sparse] [--primal-devex|--no-primal-devex] [--primal-bound-perturbation] \
     [--dual-keep-basis-on-row-removal] [--pricing auto|dse|devex] [--warm-box-phase1] \
-    [--dse-retain-weights] [--dse-exact-pivot-weight] [--dse-exact-init] [--dse-fallback cost|highs] [--csv out.csv] \
+    [--dse-retain-weights|--no-dse-retain-weights] [--dse-exact-pivot-weight|--no-dse-exact-pivot-weight] \
+    [--dse-exact-init] [--dse-fallback cost|highs] [--csv out.csv] \
     [--dual-stats-csv dual.csv] [--refactor-csv refactor.csv] [--edit-csv edit.csv] [--work-csv work.csv]
 ```
 
@@ -712,12 +713,16 @@ switch BFRT to its adaptive gate. `dse` keeps pure DSE's logical jitter
 of a warm solve keeps its own pricing (`--primal-devex`).
 
 The DSE weight options (#665) set the `DualSimplexOptions` fields of the same
-names for both dual arms, leaving the defaults (off, and the `cost` rule)
-when not given, as `mipx-solve`'s `--dual-retain-dse-weights`,
-`--dual-dse-exact-pivot-weight` and `--dual-dse-fallback` do: `--dse-retain-weights` (`retain_dse_weights`),
-`--dse-exact-pivot-weight` (`dse_exact_pivot_weight`), `--dse-exact-init`
+names for both dual arms, leaving `DualSimplexOptions{}`'s defaults (since
+#666 kept and exact pivot weights on and the `highs` rule; exact
+initialization off) when not given, as `mipx-solve`'s
+`--dual-retain-dse-weights`, `--dual-dse-exact-pivot-weight` and
+`--dual-dse-fallback` do: `--dse-retain-weights` and `--no-dse-retain-weights`
+(`retain_dse_weights`), `--dse-exact-pivot-weight` and
+`--no-dse-exact-pivot-weight` (`dse_exact_pivot_weight`), `--dse-exact-init`
 (`dse_exact_init`) and `--dse-fallback cost|highs` (`dse_fallback_rule`, which
-only `auto` reads).
+only `auto` reads). `--no-dse-retain-weights --no-dse-exact-pivot-weight
+--dse-fallback cost` is the setting before #666.
 
 `--work-csv FILE` (#662) writes one row per solve and dual arm with the
 solve's seconds by phase, from `DualSimplexSolver::ActualWorkStats` (see its

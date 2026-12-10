@@ -112,6 +112,9 @@ static LpProblem buildDseRetentionLP() {
 static DualSimplexOptions dseRetentionOptions() {
     DualSimplexOptions options;
     options.retain_dse_weights = true;
+    // The weights these tests check are the updated ones, not the exact pivot
+    // weight the default stores since #666.
+    options.dse_exact_pivot_weight = false;
     options.pricing = PricingStrategy::SteepestEdge;
     options.enable_scaling = false;
     options.enable_cost_perturbation = false;
@@ -3256,6 +3259,7 @@ TEST_CASE("DualSimplex: Auto goes back to DSE after a Devex stall", "[dual_simpl
     // switch's guard. 3 Devex pivots after the fallback count as a stall.
     using Access = mipx::test::DualSimplexPricingAccess;
     opts.pricing = PricingStrategy::Auto;
+    opts.dse_fallback_rule = DseFallbackRule::Cost;
     opts.dse_fallback_cost_ratio = 0.0;
     opts.dse_warmup_window = 1;
     opts.dse_fallback_window = 1;
@@ -3385,6 +3389,7 @@ TEST_CASE("DualSimplex: HiGHS's Devex framework begins at the switch from DSE",
     // starts on DSE, so the switch begins the first framework.
     DualSimplexOptions opts;
     opts.pricing = PricingStrategy::Auto;
+    opts.dse_fallback_rule = DseFallbackRule::Cost;
     opts.dse_fallback_cost_ratio = 0.0;
     opts.devex_highs_framework = true;
     DualSimplexSolver solver;
@@ -3842,6 +3847,7 @@ TEST_CASE("DualSimplex: row_price_actual_work charges the kernel's own work",
         DualSimplexSolver solver;
         solver.setVerbose(false);
         DualSimplexOptions opts;
+        opts.dse_fallback_rule = DseFallbackRule::Cost;  // the rule that reads work units
         opts.row_price_actual_work = actual_work;
         opts.force_dense_pivot_row = force_dense;
         solver.setOptions(opts);

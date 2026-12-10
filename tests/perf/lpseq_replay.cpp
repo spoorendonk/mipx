@@ -73,10 +73,11 @@ struct Options {
     PricingStrategy pricing = DualSimplexOptions{}.pricing;  // --pricing (#662)
     bool warm_box_phase1 = false;                            // --warm-box-phase1 (#664)
     // DSE weight handling (#665): --dse-retain-weights, --dse-exact-pivot-weight,
-    // --dse-exact-init, --dse-fallback cost|highs.
+    // --dse-exact-init, --dse-fallback cost|highs, and --no-dse-retain-weights,
+    // --no-dse-exact-pivot-weight for the defaults before #666.
     DseFallbackRule dse_fallback_rule = DualSimplexOptions{}.dse_fallback_rule;
-    bool dse_retain_weights = false;
-    bool dse_exact_pivot_weight = false;
+    bool dse_retain_weights = DualSimplexOptions{}.retain_dse_weights;
+    bool dse_exact_pivot_weight = DualSimplexOptions{}.dse_exact_pivot_weight;
     bool dse_exact_init = false;
 };
 
@@ -508,8 +509,10 @@ void usage() {
            "[--dual-keep-basis-on-row-removal] [--rel-tol T] [--pdlp-rel-tol T] [--csv FILE] "
            "[--dual-stats-csv FILE] "
            "[--refactor-csv FILE] [--edit-csv FILE] [--work-csv FILE] "
-           "[--pricing auto|dse|devex] [--warm-box-phase1] [--dse-retain-weights] "
-           "[--dse-exact-pivot-weight] [--dse-exact-init] [--dse-fallback cost|highs]\n";
+           "[--pricing auto|dse|devex] [--warm-box-phase1] "
+           "[--dse-retain-weights|--no-dse-retain-weights] "
+           "[--dse-exact-pivot-weight|--no-dse-exact-pivot-weight] [--dse-exact-init] "
+           "[--dse-fallback cost|highs]\n";
 }
 
 }  // namespace
@@ -555,8 +558,12 @@ int main(int argc, char** argv) {
             opt.warm_box_phase1 = true;
         } else if (a == "--dse-retain-weights") {
             opt.dse_retain_weights = true;
+        } else if (a == "--no-dse-retain-weights") {
+            opt.dse_retain_weights = false;
         } else if (a == "--dse-exact-pivot-weight") {
             opt.dse_exact_pivot_weight = true;
+        } else if (a == "--no-dse-exact-pivot-weight") {
+            opt.dse_exact_pivot_weight = false;
         } else if (a == "--dse-exact-init") {
             opt.dse_exact_init = true;
         } else if (a == "--dse-fallback" && i + 1 < argc) {

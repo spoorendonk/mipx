@@ -109,7 +109,8 @@ void setLpPricingOptions(DualSimplexSolver& lp, const DualSimplexOptions& lp_opt
                          bool row_price_actual_work, bool retain_dse) {
     auto opts = lp_options;
     opts.row_price_actual_work = row_price_actual_work;
-    opts.retain_dse_weights = retain_dse;
+    // An LP's defaults keep them (#666); the search's, legacy(), do not.
+    opts.retain_dse_weights = lp_options.retain_dse_weights || retain_dse;
     lp.setOptions(opts);
 }
 
@@ -7129,7 +7130,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             solver.setVerbose(false);
             auto opts = solver.getOptions();
             opts.row_price_actual_work = dual_row_price_actual_work_;
-            opts.retain_dse_weights = dual_retain_dse_weights_;
+            opts.retain_dse_weights = lp_options_.retain_dse_weights || dual_retain_dse_weights_;
             opts.stop_flag = stop_flag;
             opts.max_solve_seconds = timeLeft();
             solver.setOptions(opts);

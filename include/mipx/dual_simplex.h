@@ -78,21 +78,22 @@ struct DualSimplexOptions {
     // fall back to Devex.
     Real dse_fallback_cost_ratio = 0.20;
     // Which rule moves Auto from DSE to Devex. Cost: the three controls above
-    // plus a degenerate streak of dse_fallback_window pivots (the default).
-    // HiGHS: HEkk::switchToDevex. An iteration is costly when the DSE FTRAN's
+    // plus a degenerate streak of dse_fallback_window pivots (legacy()'s).
+    // HiGHS (the default since #666, with retain_dse_weights and
+    // dse_exact_pivot_weight): HEkk::switchToDevex. An iteration is costly when the DSE FTRAN's
     // running density over the largest of the BTRAN's, the FTRAN's and the
     // pivot row's, squared, passes 1000 with the DSE density over 0.01, and
     // DSE gives way once over 5% of at least 0.1(m + n) iterations were
     // costly, or once the running log errors of the updated pivot weights
-    // against the exact ones sum past dse_weight_log_error_threshold. Opt-in
-    // (#536); it reads the exact pivot weight whether or not
+    // against the exact ones sum past dse_weight_log_error_threshold (#536);
+    // it reads the exact pivot weight whether or not
     // dse_exact_pivot_weight stores it. Pair it with retain_dse_weights: HiGHS
     // keeps its weights across a refactorization, and weights reset to 1
     // there count as weight error. Unlike HiGHS, the error is sampled once
     // per BTRAN (mipx has no 0.25 re-choose loop), the densities join their
     // averages on completed DSE pivots only, and the state restarts at each
     // pass (box pass, main pass, retry, unscaled clean-up), not once a solve.
-    DseFallbackRule dse_fallback_rule = DseFallbackRule::Cost;
+    DseFallbackRule dse_fallback_rule = DseFallbackRule::HiGHS;
     // HiGHS's dual_steepest_edge_weight_log_error_threshold.
     Real dse_weight_log_error_threshold = 10.0;
     // Under Auto, a solve() that has priced this many dual pivots on Devex
@@ -546,16 +547,18 @@ struct DualSimplexOptions {
     // Optional cooperative stop flag for externally orchestrated solves.
     const std::atomic<bool>* stop_flag = nullptr;
 
-    // Keep DSE weights for the current basis across reinversions and warm solves.
-    bool retain_dse_weights = false;
+    // Keep DSE weights for the current basis across reinversions and warm
+    // solves. On by default (#666); legacy() has it off.
+    bool retain_dse_weights = true;
 
     // Under DSE, replace the leaving row's updated weight with its exact
     // value ||B^{-T} e_p||^2 from the pivot row's BTRAN before the weights
     // are updated, as HiGHS does. The update reads that weight for every
     // row, so a stale one (the 1.0 reset, say) drives the others down to the
-    // clamp. Off by default; #536 has the A/B, which needs
-    // retain_dse_weights and PricingStrategy::SteepestEdge as well.
-    bool dse_exact_pivot_weight = false;
+    // clamp. #536 has the forced-DSE A/B. On by default with
+    // retain_dse_weights and DseFallbackRule::HiGHS (#666); legacy() has it
+    // off.
+    bool dse_exact_pivot_weight = true;
 
     // Cheaper passes around the pivot column, same results (#587). Under DSE
     // the update vector's FTRAN runs in place on the pivot row's BTRAN result
@@ -625,13 +628,17 @@ struct DualSimplexOptions {
         return cost_perturbation_logical_jitter.value_or(pricing == PricingStrategy::SteepestEdge);
     }
 
-    /// The defaults before #609, all of them, and final_dual_tolerance off
-    /// (on since #685); the CLI's --legacy-lp-defaults.
+    /// The defaults before #609, all of them, final_dual_tolerance off (on
+    /// since #685) and the DSE bundle off (on since #666): the Cost rule,
+    /// no kept or exact pivot weights; the CLI's --legacy-lp-defaults.
     [[nodiscard]] static DualSimplexOptions legacy();
 };
 
 inline DualSimplexOptions DualSimplexOptions::legacy() {
     DualSimplexOptions o;
+    o.dse_fallback_rule = DseFallbackRule::Cost;
+    o.retain_dse_weights = false;
+    o.dse_exact_pivot_weight = false;
     o.scaling_strategy = ScalingStrategy::Auto;
     o.enable_primal_devex = false;
     o.box_phase1 = false;

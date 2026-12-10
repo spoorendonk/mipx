@@ -1114,9 +1114,11 @@ TEST_CASE("CLI: --dual-final-dual-tol reaches the dual simplex", "[cli]") {
 }
 
 TEST_CASE("CLI: --dual-devex-stall-switch reaches the dual simplex", "[cli]") {
-    const std::string base = "'" + testDataDir() + "/grid2_master_0001.mps' --dual --no-presolve ";
-    // Auto leaves DSE once on this model, in under the default's 50000
-    // pivots, so only a one-pivot threshold switches back.
+    const std::string base =
+        "'" + testDataDir() +
+        "/grid2_master_0001.mps' --dual --no-presolve --dual-dse-fallback cost ";
+    // Under the cost rule Auto leaves DSE once on this model, in under the
+    // default's 50000 pivots, so only a one-pivot threshold switches back.
     for (const auto& [pivots, switches] :
          {std::pair{"-1", "0"}, std::pair{"0", "0"}, std::pair{"1", "1"}}) {
         INFO(pivots);

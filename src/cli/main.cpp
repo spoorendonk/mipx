@@ -206,7 +206,8 @@ void printUsage(FILE* out) {
                  "[--dual-dense-row-price] "
                  "[--dual-row-price-actual-work] "
                  "[--dual-row-price-nonbasic|--dual-no-row-price-nonbasic] "
-                 "[--dual-retain-dse-weights] [--dual-dse-exact-pivot-weight] "
+                 "[--dual-retain-dse-weights|--dual-no-retain-dse-weights] "
+                 "[--dual-dse-exact-pivot-weight|--dual-no-dse-exact-pivot-weight] "
                  "[--dual-devex-stall-switch N] "
                  "[--dual-chuzr-division-free] "
                  "[--dual-final-dual-tol T] "
@@ -481,10 +482,12 @@ int main(int argc, char* argv[]) {
     // Prices the row over nonbasic columns only (DualSimplexOptions::row_price_nonbasic_only,
     // #549).
     std::optional<bool> dual_row_price_nonbasic;
-    bool dual_retain_dse_weights = false;
+    // The DSE bundle's kept and exact pivot weights, on in an LP's defaults
+    // since #666 and off in a MIP's.
+    std::optional<bool> dual_retain_dse_weights;
     // DualSimplexOptions::devex_stall_dse_switch_pivots (#712).
     std::optional<mipx::Int> dual_devex_stall_switch;
-    bool dual_dse_exact_pivot_weight = false;
+    std::optional<bool> dual_dse_exact_pivot_weight;
     std::optional<double> dual_final_dual_tol;
     bool dual_chuzr_division_free = false;
     std::optional<bool> dual_fused_update_passes;
@@ -1114,6 +1117,8 @@ int main(int argc, char* argv[]) {
             dual_row_price_nonbasic = false;
         } else if (arg == "--dual-retain-dse-weights") {
             dual_retain_dse_weights = true;
+        } else if (arg == "--dual-no-retain-dse-weights") {
+            dual_retain_dse_weights = false;
         } else if (arg == "--dual-devex-stall-switch" && i + 1 < argc) {
             const char* value = argv[++i];
             char* end = nullptr;
@@ -1129,6 +1134,8 @@ int main(int argc, char* argv[]) {
             dual_devex_stall_switch = static_cast<mipx::Int>(pivots);
         } else if (arg == "--dual-dse-exact-pivot-weight") {
             dual_dse_exact_pivot_weight = true;
+        } else if (arg == "--dual-no-dse-exact-pivot-weight") {
+            dual_dse_exact_pivot_weight = false;
         } else if (arg == "--dual-final-dual-tol" && i + 1 < argc) {
             const char* value = argv[++i];
             char* end = nullptr;
@@ -1443,7 +1450,7 @@ int main(int argc, char* argv[]) {
             }
             solver.setCutsEnabled(cuts_enabled);
             solver.setDualRowPriceActualWork(dual_row_price_actual_work);
-            solver.setDualRetainDseWeights(dual_retain_dse_weights);
+            solver.setDualRetainDseWeights(dual_retain_dse_weights.value_or(false));
             if (dual_devex_stall_switch) {
                 auto lp_opts = solver.getLpOptions();
                 lp_opts.devex_stall_dse_switch_pivots = *dual_devex_stall_switch;
@@ -2243,9 +2250,9 @@ int main(int argc, char* argv[]) {
                 dopts.actual_work_counter = dual_path_stats;
                 dopts.actual_work_times = dual_work_times;
                 setIfGiven(dopts.row_price_nonbasic_only, dual_row_price_nonbasic);
-                dopts.retain_dse_weights = dual_retain_dse_weights;
+                setIfGiven(dopts.retain_dse_weights, dual_retain_dse_weights);
                 setIfGiven(dopts.devex_stall_dse_switch_pivots, dual_devex_stall_switch);
-                dopts.dse_exact_pivot_weight = dual_dse_exact_pivot_weight;
+                setIfGiven(dopts.dse_exact_pivot_weight, dual_dse_exact_pivot_weight);
                 setIfGiven(dopts.final_dual_tolerance, dual_final_dual_tol);
                 if (lazy_rows) {
                     // Warm re-solves after rows are added need kept and exact
