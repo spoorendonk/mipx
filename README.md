@@ -90,7 +90,7 @@ Key options:
 | `--time-limit <s>` | 3600 | Wall-clock time limit |
 | `--threads <n>` | 1 | Parallel tree-search threads |
 | `--gap-tol <g>` | 1e-4 | Relative optimality gap tolerance |
-| `--node-limit <n>` | 1000000 | Maximum branch-and-bound nodes |
+| `--node-limit <n>` | 10000000 | Maximum branch-and-bound nodes |
 | `--presolve` / `--no-presolve` | on | Presolve reductions |
 | `--cuts` / `--no-cuts` | on | Cutting planes |
 | `--conflict-watches` / `--no-conflict-watches` | off | Index learned path no-goods by watched bound conditions in the serial tree |

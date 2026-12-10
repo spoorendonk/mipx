@@ -542,23 +542,24 @@ NB_MODULE(_core, m) {
         return solver.solve();
     };
 
-    m.def("solve_file", solve_file, "filename"_a, "node_limit"_a = 1000000, "time_limit"_a = 3600.0,
-          "gap_tolerance"_a = 1e-4, "verbose"_a = false, "presolve"_a = true, "cuts"_a = true,
-          "threads"_a = 1, "heuristic_mode"_a = HeuristicRuntimeMode::Deterministic,
-          "heuristic_seed"_a = 1, "format"_a = mipx::ModelFormat::Auto,
-          "sos2_adjacent_intervals"_a = false, "sos2_native_branching"_a = false,
-          "sos2_propagation"_a = false, "sos1_native_branching"_a = false,
+    m.def("solve_file", solve_file, "filename"_a, "node_limit"_a = MipSolver::kDefaultNodeLimit,
+          "time_limit"_a = 3600.0, "gap_tolerance"_a = 1e-4, "verbose"_a = false,
+          "presolve"_a = true, "cuts"_a = true, "threads"_a = 1,
+          "heuristic_mode"_a = HeuristicRuntimeMode::Deterministic, "heuristic_seed"_a = 1,
+          "format"_a = mipx::ModelFormat::Auto, "sos2_adjacent_intervals"_a = false,
+          "sos2_native_branching"_a = false, "sos2_propagation"_a = false,
+          "sos1_native_branching"_a = false,
           "Read a model file (see read_model) and solve it with default MIP settings.");
 
     // The historical name. It never implied MPS-only in practice -- it now
     // reads like solve_file, so an .lp path is solved as LP rather than parsed
     // as MPS into an empty model -- and is kept so existing scripts keep
     // working.
-    m.def("solve_mps", solve_file, "filename"_a, "node_limit"_a = 1000000, "time_limit"_a = 3600.0,
-          "gap_tolerance"_a = 1e-4, "verbose"_a = false, "presolve"_a = true, "cuts"_a = true,
-          "threads"_a = 1, "heuristic_mode"_a = HeuristicRuntimeMode::Deterministic,
-          "heuristic_seed"_a = 1, "format"_a = mipx::ModelFormat::Auto,
-          "sos2_adjacent_intervals"_a = false, "sos2_native_branching"_a = false,
-          "sos2_propagation"_a = false, "sos1_native_branching"_a = false,
-          "Alias of solve_file, kept for compatibility.");
+    m.def("solve_mps", solve_file, "filename"_a, "node_limit"_a = MipSolver::kDefaultNodeLimit,
+          "time_limit"_a = 3600.0, "gap_tolerance"_a = 1e-4, "verbose"_a = false,
+          "presolve"_a = true, "cuts"_a = true, "threads"_a = 1,
+          "heuristic_mode"_a = HeuristicRuntimeMode::Deterministic, "heuristic_seed"_a = 1,
+          "format"_a = mipx::ModelFormat::Auto, "sos2_adjacent_intervals"_a = false,
+          "sos2_native_branching"_a = false, "sos2_propagation"_a = false,
+          "sos1_native_branching"_a = false, "Alias of solve_file, kept for compatibility.");
 }

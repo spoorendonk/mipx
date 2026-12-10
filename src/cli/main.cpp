@@ -313,7 +313,7 @@ int main(int argc, char* argv[]) {
     mipx::ModelFormat model_format = mipx::ModelFormat::Auto;
     int num_threads = 1;
     double time_limit = -1.0;  // negative = use solver default
-    mipx::Int node_limit = 1000000;
+    mipx::Int node_limit = mipx::MipSolver::kDefaultNodeLimit;
     double gap_tol = 1e-4;
     bool verbose = true;
     bool print_backend = false;

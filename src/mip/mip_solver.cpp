@@ -5970,7 +5970,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             sp += std::snprintf(sp, sizeof(settings) - (sp - settings), "gap=%.2f%% ",
                                 gap_tol_ * 100.0);
         }
-        if (node_limit_ != 1000000) {
+        if (node_limit_ != kDefaultNodeLimit) {
             sp += std::snprintf(sp, sizeof(settings) - (sp - settings), "nodes=%d ", node_limit_);
         }
         if (!presolve_) {

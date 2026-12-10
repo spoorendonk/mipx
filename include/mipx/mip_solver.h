@@ -462,6 +462,8 @@ class ConflictWatchIndex;
 
 class MipSolver {
 public:
+    static constexpr Int kDefaultNodeLimit = 10'000'000;
+
     MipSolver();
     ~MipSolver();
 
@@ -1288,7 +1290,7 @@ private:
     bool sos1_native_branching_ = false;
     bool sos2_native_branching_ = false;
     bool sos2_propagation_enabled_ = false;
-    Int node_limit_ = 1000000;
+    Int node_limit_ = kDefaultNodeLimit;
     bool compact_node_queue_ = false;
     double time_limit_ = 3600.0;
     // Start of the current solveMinimizationOnce(): with time_limit_, the one

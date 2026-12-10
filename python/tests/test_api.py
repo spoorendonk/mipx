@@ -182,6 +182,15 @@ def test_read_mps_unchanged_for_valid_mps() -> None:
     assert result.status == mipx.Status.Infeasible
 
 
+def test_solve_file_and_solve_mps_honor_explicit_node_limit() -> None:
+    path = str(data_path("no_incumbent_mip.lp"))
+    for solve in (mipx.solve_file, mipx.solve_mps):
+        limited = solve(path, node_limit=1, presolve=False, cuts=False)
+        assert limited.status == mipx.Status.NodeLimit
+        assert limited.nodes == 1
+        assert solve(path, presolve=False, cuts=False).status == mipx.Status.Infeasible
+
+
 def test_root_feasibility_jump_pass_limit() -> None:
     solver = mipx.MipSolver()
     solver.set_verbose(False)
