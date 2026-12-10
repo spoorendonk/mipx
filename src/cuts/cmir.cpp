@@ -128,6 +128,12 @@ Int SeparatorManager::separateCmir(DualSimplexSolver& lp, const LpProblem& probl
                                    CutFamilyStats& stats) {
     (void)lp;  // LP solver not needed for row-based CMIR.
     Int accepted = 0;
+    // The longest integer row a row-based separator takes, as HiGHS's mod-k
+    // separator bounds it (maxIntRowLen, HighsModkSeparator.cpp). The greedy
+    // complementation below re-derives the row per flip, so it is quadratic in
+    // the row: an aggregated knapsack row of 190k binaries (turia, #738) took
+    // the whole time limit.
+    const Index max_int_row_len = 1000 + static_cast<Index>(0.1 * problem.num_cols);
 
     for (Index i = 0; i < problem.num_rows && accepted < max_cuts_per_family_ && !pastDeadline();
          ++i) {
@@ -141,8 +147,8 @@ Int SeparatorManager::separateCmir(DualSimplexSolver& lp, const LpProblem& probl
         if (row.size() < 2)
             continue;
 
-        // Check row has at least one integer variable.
-        bool has_integer = false;
+        // Check row has at least one integer variable, and not too many.
+        Index num_integer = 0;
         std::vector<Index> row_indices;
         std::vector<Real> row_values;
         row_indices.reserve(static_cast<std::size_t>(row.size()));
@@ -154,11 +160,11 @@ Int SeparatorManager::separateCmir(DualSimplexSolver& lp, const LpProblem& probl
             if (std::abs(a) < kCoeffTol)
                 continue;
             if (problem.col_type[j] != VarType::Continuous)
-                has_integer = true;
+                ++num_integer;
             row_indices.push_back(j);
             row_values.push_back(a);
         }
-        if (!has_integer)
+        if (num_integer == 0 || num_integer > max_int_row_len)
             continue;
         ++stats.attempted;
 

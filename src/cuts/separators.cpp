@@ -560,6 +560,9 @@ Int SeparatorManager::separateClique(const LpProblem& problem, std::span<const R
         std::vector<std::pair<Index, Real>> binaries;
         binaries.reserve(static_cast<std::size_t>(row.size()));
         bool nonnegative = true;
+        // The two largest binary coefficients: no pair conflicts unless they do.
+        Real largest = 0.0;
+        Real second = 0.0;
         for (Index p = 0; p < row.size(); ++p) {
             const Index j = row.indices[p];
             const Real a = row.values[p];
@@ -569,9 +572,25 @@ Int SeparatorManager::separateClique(const LpProblem& problem, std::span<const R
             }
             if (isBinaryColumn(problem, j) && a > 1e-9) {
                 binaries.push_back({j, a});
+                if (a > largest) {
+                    second = largest;
+                    largest = a;
+                } else if (a > second) {
+                    second = a;
+                }
             }
         }
+        // Without a conflicting pair the pair loop below finds nothing, and it
+        // is quadratic: an aggregated knapsack row of 190k binaries (turia,
+        // #738) took the whole time limit in it. Its pairs still count as
+        // attempted, as the loop would count them, for the family's demotion.
         if (!nonnegative || binaries.size() < 2) {
+            continue;
+        }
+        if (largest + second <= rhs + 1e-9) {
+            const auto n = static_cast<std::int64_t>(binaries.size());
+            const std::int64_t room = std::numeric_limits<Int>::max() - stats.attempted;
+            stats.attempted += static_cast<Int>(std::min(n * (n - 1) / 2, room));
             continue;
         }
 

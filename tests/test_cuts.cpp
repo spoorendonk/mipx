@@ -1608,6 +1608,71 @@ TEST_CASE("SeparatorManager: CMIR skips rows with negative lower bounds", "[cuts
     CHECK(pool.size() == 0);
 }
 
+namespace {
+
+// max sum_j x_j over one knapsack row sum_j a_j x_j <= rhs of n binaries.
+LpProblem buildBinaryKnapsack(Index n, Real a, Real rhs) {
+    LpProblem lp;
+    lp.name = "binary_knapsack";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = n;
+    lp.num_rows = 1;
+    lp.obj.assign(static_cast<std::size_t>(n), -1.0);
+    lp.col_lower.assign(static_cast<std::size_t>(n), 0.0);
+    lp.col_upper.assign(static_cast<std::size_t>(n), 1.0);
+    lp.col_type.assign(static_cast<std::size_t>(n), VarType::Binary);
+    lp.row_lower = {-kInf};
+    lp.row_upper = {rhs};
+    std::vector<Triplet> trips;
+    for (Index j = 0; j < n; ++j) {
+        trips.push_back({0, j, a});
+    }
+    lp.matrix = SparseMatrix(1, n, std::move(trips));
+    return lp;
+}
+
+Int separateOnly(const LpProblem& problem, const CutFamilyConfig& config, CutFamily family,
+                 CutPool& pool) {
+    DualSimplexSolver solver;
+    solver.load(problem);
+    auto result = solver.solve();
+    REQUIRE(result.status == Status::Optimal);
+    SeparatorManager manager;
+    manager.setConfig(config);
+    manager.setMaxCutsPerFamily(10);
+    CutSeparationStats stats;
+    manager.separate(solver, problem, solver.getPrimalValues(), pool, stats);
+    return stats.at(family).attempted;
+}
+
+}  // namespace
+
+TEST_CASE("SeparatorManager: clique skips a row with no conflicting pair, counting its pairs",
+          "[cuts][clique]") {
+    // 3 x_j <= 7.5 over 40 binaries: no two coefficients exceed the side, so
+    // the row holds no clique. It is skipped without walking its pairs (#738),
+    // yet all 40 * 39 / 2 count as attempted, as the pair loop counted them.
+    CutPool pool;
+    const Int attempted = separateOnly(buildBinaryKnapsack(40, 3.0, 7.5), cliqueOnlyConfig(),
+                                       CutFamily::Clique, pool);
+    CHECK(attempted == 40 * 39 / 2);
+    CHECK(pool.size() == 0);
+}
+
+TEST_CASE("SeparatorManager: CMIR skips a row longer than HiGHS's integer row limit",
+          "[cuts][cmir]") {
+    // The limit is 1000 + 0.1 n integer entries (HiGHS's mod-k maxIntRowLen):
+    // 1110 for a 1100-column row, which is taken, and 1120 for a 1200-column
+    // row, which is not (#738).
+    CutPool short_pool;
+    CHECK(separateOnly(buildBinaryKnapsack(1100, 1.0, 7.5), onlyCmirConfig(), CutFamily::Cmir,
+                       short_pool) == 1);
+    CutPool long_pool;
+    CHECK(separateOnly(buildBinaryKnapsack(1200, 1.0, 7.5), onlyCmirConfig(), CutFamily::Cmir,
+                       long_pool) == 0);
+    CHECK(long_pool.size() == 0);
+}
+
 // ---------------------------------------------------------------------------
 // Strong CG validity.
 //
