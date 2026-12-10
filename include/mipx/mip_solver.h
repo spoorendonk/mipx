@@ -598,6 +598,9 @@ public:
     void setLegacyCrossoverSimplex(bool enabled) { legacy_crossover_simplex_ = enabled; }
     /// Charge dual-simplex pivot-row assembly for the work it performs.
     void setDualRowPriceActualWork(bool enabled) { dual_row_price_actual_work_ = enabled; }
+    /// Keep DSE weights in every dual simplex the search creates, overriding
+    /// the LP options' retain_dse_weights; until called, theirs applies (off
+    /// in legacy(), on in a pure LP's DualSimplexOptions{}, #666).
     void setDualRetainDseWeights(bool enabled) { dual_retain_dse_weights_ = enabled; }
     void setBarrierAlgorithm(BarrierAlgorithm algo) { barrier_algorithm_ = algo; }
     void setBarrierOrdering(BarrierOrdering ord) { barrier_ordering_ = ord; }
@@ -1331,7 +1334,8 @@ private:
     }
     bool legacy_crossover_simplex_ = true;
     bool dual_row_price_actual_work_ = false;
-    bool dual_retain_dse_weights_ = false;
+    // Unset: the LP options' own retain_dse_weights (#666).
+    std::optional<bool> dual_retain_dse_weights_;
     BarrierAlgorithm barrier_algorithm_ = BarrierAlgorithm::Auto;
     BarrierOrdering barrier_ordering_ = BarrierOrdering::Auto;
     BarrierDualize barrier_dualize_ = BarrierDualize::Off;

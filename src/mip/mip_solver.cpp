@@ -106,11 +106,12 @@ void setLpDeadline(DualSimplexSolver& lp, Deadline deadline) {
 }
 
 void setLpPricingOptions(DualSimplexSolver& lp, const DualSimplexOptions& lp_options,
-                         bool row_price_actual_work, bool retain_dse) {
+                         bool row_price_actual_work, std::optional<bool> retain_dse) {
     auto opts = lp_options;
     opts.row_price_actual_work = row_price_actual_work;
-    // An LP's defaults keep them (#666); the search's, legacy(), do not.
-    opts.retain_dse_weights = lp_options.retain_dse_weights || retain_dse;
+    // Unless setDualRetainDseWeights was called, the options' own value: an
+    // LP's defaults keep the weights (#666), the search's, legacy(), do not.
+    opts.retain_dse_weights = retain_dse.value_or(lp_options.retain_dse_weights);
     lp.setOptions(opts);
 }
 
@@ -864,7 +865,8 @@ struct LpLightGuide {
 // means no limit.
 std::optional<LpLightGuide> solveLpLightGuide(const LpProblem& problem, double seconds,
                                               const DualSimplexOptions& lp_options,
-                                              bool row_price_actual_work, bool retain_dse) {
+                                              bool row_price_actual_work,
+                                              std::optional<bool> retain_dse) {
 #ifdef MIPX_HAS_LP_LIGHT
     DualSimplexSolver lp;
     setLpPricingOptions(lp, lp_options, row_price_actual_work, retain_dse);
@@ -895,7 +897,7 @@ std::optional<HeuristicSolution> runLpLightFpr(
     const LpProblem& problem, std::span<const Index> discrete_vars,
     std::span<const Real> lp_primals, std::span<const Real> reduced_costs, std::mt19937_64& rng,
     Real incumbent, double& work_units, Deadline deadline, const DualSimplexOptions& lp_options,
-    bool row_price_actual_work, bool retain_dse) {
+    bool row_price_actual_work, std::optional<bool> retain_dse) {
     // Scylla-style LP-light FPR: LP-fractionality ranking + fix/propagate/repair,
     // with an in-repo mipx sub-MIP neighborhood polish step. The sub-MIP gets
     // the smaller of its own budget and the time `deadline` leaves (#355).
@@ -977,7 +979,9 @@ std::optional<HeuristicSolution> runLpLightFpr(
         MipSolver sub_solver;
         sub_solver.setDualRowPriceActualWork(row_price_actual_work);
         sub_solver.setLpOptions(lp_options);
-        sub_solver.setDualRetainDseWeights(retain_dse);
+        if (retain_dse) {
+            sub_solver.setDualRetainDseWeights(*retain_dse);
+        }
         sub_solver.setVerbose(false);
         sub_solver.setPresolve(false);
         sub_solver.setCutsEnabled(false);
@@ -7130,7 +7134,8 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             solver.setVerbose(false);
             auto opts = solver.getOptions();
             opts.row_price_actual_work = dual_row_price_actual_work_;
-            opts.retain_dse_weights = lp_options_.retain_dse_weights || dual_retain_dse_weights_;
+            opts.retain_dse_weights =
+                dual_retain_dse_weights_.value_or(lp_options_.retain_dse_weights);
             opts.stop_flag = stop_flag;
             opts.max_solve_seconds = timeLeft();
             solver.setOptions(opts);

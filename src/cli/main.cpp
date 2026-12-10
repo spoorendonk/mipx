@@ -1450,7 +1450,9 @@ int main(int argc, char* argv[]) {
             }
             solver.setCutsEnabled(cuts_enabled);
             solver.setDualRowPriceActualWork(dual_row_price_actual_work);
-            solver.setDualRetainDseWeights(dual_retain_dse_weights.value_or(false));
+            if (dual_retain_dse_weights) {
+                solver.setDualRetainDseWeights(*dual_retain_dse_weights);
+            }
             if (dual_devex_stall_switch) {
                 auto lp_opts = solver.getLpOptions();
                 lp_opts.devex_stall_dse_switch_pivots = *dual_devex_stall_switch;
