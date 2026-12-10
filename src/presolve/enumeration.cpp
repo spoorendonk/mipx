@@ -319,6 +319,8 @@ RowEnumeration enumerateRowSolutions(const LpProblem& problem, const Deadline& d
         return result;
     }
 
+    // The deadline is polled between assignments only: propagate() takes
+    // none, so its false is always a proof of infeasibility.
     DomainPropagator dp;
     dp.load(problem);
     if (!dp.prepareTimedPropagation(deadline)) {

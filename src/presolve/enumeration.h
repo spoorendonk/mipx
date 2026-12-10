@@ -65,7 +65,8 @@ struct RowEnumeration {
 /// through the whole problem; over the assignments propagation leaves
 /// feasible, each column's least lower bound and greatest upper bound are
 /// valid bounds of the problem, and replace its own where tighter. The pass
-/// stops after six consecutive rows that tighten nothing.
+/// stops at the seventh consecutive row that tightens nothing (HiGHS's
+/// numFails > maxNumFails, with maxNumFails = 6).
 ///
 /// Deviations from HiGHS, none a correctness matter:
 /// - the implication counts come from cliques read off the rows (each side
