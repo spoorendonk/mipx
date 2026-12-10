@@ -207,6 +207,7 @@ void printUsage(FILE* out) {
                  "[--dual-row-price-actual-work] "
                  "[--dual-row-price-nonbasic|--dual-no-row-price-nonbasic] "
                  "[--dual-retain-dse-weights] [--dual-dse-exact-pivot-weight] "
+                 "[--dual-devex-stall-switch N] "
                  "[--dual-chuzr-division-free] "
                  "[--dual-final-dual-tol T] "
                  "[--dual-fused-update-passes|--dual-no-fused-update-passes] "
@@ -481,6 +482,8 @@ int main(int argc, char* argv[]) {
     // #549).
     std::optional<bool> dual_row_price_nonbasic;
     bool dual_retain_dse_weights = false;
+    // DualSimplexOptions::devex_stall_dse_switch_pivots (#712).
+    std::optional<mipx::Int> dual_devex_stall_switch;
     bool dual_dse_exact_pivot_weight = false;
     std::optional<double> dual_final_dual_tol;
     bool dual_chuzr_division_free = false;
@@ -1111,6 +1114,19 @@ int main(int argc, char* argv[]) {
             dual_row_price_nonbasic = false;
         } else if (arg == "--dual-retain-dse-weights") {
             dual_retain_dse_weights = true;
+        } else if (arg == "--dual-devex-stall-switch" && i + 1 < argc) {
+            const char* value = argv[++i];
+            char* end = nullptr;
+            const long pivots = std::strtol(value, &end, 10);
+            if (end == value || *end != '\0' || pivots < -1 ||
+                pivots > std::numeric_limits<mipx::Int>::max()) {
+                std::fprintf(stderr,
+                             "Invalid --dual-devex-stall-switch value: %s (expected -1 for the "
+                             "default, 0 for off or a pivot count)\n",
+                             value);
+                return 1;
+            }
+            dual_devex_stall_switch = static_cast<mipx::Int>(pivots);
         } else if (arg == "--dual-dse-exact-pivot-weight") {
             dual_dse_exact_pivot_weight = true;
         } else if (arg == "--dual-final-dual-tol" && i + 1 < argc) {
@@ -1428,6 +1444,11 @@ int main(int argc, char* argv[]) {
             solver.setCutsEnabled(cuts_enabled);
             solver.setDualRowPriceActualWork(dual_row_price_actual_work);
             solver.setDualRetainDseWeights(dual_retain_dse_weights);
+            if (dual_devex_stall_switch) {
+                auto lp_opts = solver.getLpOptions();
+                lp_opts.devex_stall_dse_switch_pivots = *dual_devex_stall_switch;
+                solver.setLpOptions(lp_opts);
+            }
             if (lp_mode == LpMode::Barrier) {
                 solver.setRootLpPolicy(mipx::RootLpPolicy::BarrierRoot);
             } else if (lp_mode == LpMode::Pdlp) {
@@ -2070,6 +2091,8 @@ int main(int argc, char* argv[]) {
                     run.dse_fallbacks->density += earlier.dse_fallbacks->density;
                     run.dse_fallbacks->weight_error += earlier.dse_fallbacks->weight_error;
                     run.dse_fallbacks->devex_frameworks += earlier.dse_fallbacks->devex_frameworks;
+                    run.dse_fallbacks->devex_stall_switches +=
+                        earlier.dse_fallbacks->devex_stall_switches;
                 }
                 // Only the fields the Pivots and Box phase 1 lines print are
                 // summed; the others hold the re-solve's own counts.
@@ -2221,6 +2244,7 @@ int main(int argc, char* argv[]) {
                 dopts.actual_work_times = dual_work_times;
                 setIfGiven(dopts.row_price_nonbasic_only, dual_row_price_nonbasic);
                 dopts.retain_dse_weights = dual_retain_dse_weights;
+                setIfGiven(dopts.devex_stall_dse_switch_pivots, dual_devex_stall_switch);
                 dopts.dse_exact_pivot_weight = dual_dse_exact_pivot_weight;
                 setIfGiven(dopts.final_dual_tolerance, dual_final_dual_tol);
                 if (lazy_rows) {
@@ -2479,11 +2503,12 @@ int main(int argc, char* argv[]) {
                 // --dual-row-price-actual-work compares these (#379).
                 log.log(
                     "DSE fallbacks: %d on cost, %d on degeneracy, %d on density, %d on "
-                    "weight error\n",
+                    "weight error; %d back to DSE on a Devex stall\n",
                     static_cast<int>(run.dse_fallbacks->cost),
                     static_cast<int>(run.dse_fallbacks->degenerate),
                     static_cast<int>(run.dse_fallbacks->density),
-                    static_cast<int>(run.dse_fallbacks->weight_error));
+                    static_cast<int>(run.dse_fallbacks->weight_error),
+                    static_cast<int>(run.dse_fallbacks->devex_stall_switches));
                 if (dual_highs_devex_update || dual_highs_devex_framework) {
                     log.log("Devex frameworks: %d\n",
                             static_cast<int>(run.dse_fallbacks->devex_frameworks));

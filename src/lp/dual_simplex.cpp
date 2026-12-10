@@ -185,6 +185,15 @@ Int DualSimplexSolver::RefactorStats::* refactorTrigger(SparseLU::RefactorReason
 //  Load
 // ---------------------------------------------------------------------------
 
+Int DualSimplexSolver::devexStallSwitchPivots() const {
+    if (options_.devex_stall_dse_switch_pivots >= 0) {
+        return options_.devex_stall_dse_switch_pivots;
+    }
+    constexpr Int kMinPivots = 50000;
+    constexpr Int kPivotsPerRow = 25;
+    return std::max(kMinPivots, kPivotsPerRow * num_rows_);
+}
+
 void DualSimplexSolver::setOptions(const DualSimplexOptions& options) {
     if (options_.retain_dse_weights &&
         (!options.retain_dse_weights || options.pricing == PricingStrategy::Devex)) {
@@ -1194,6 +1203,25 @@ LpResult DualSimplexSolver::solve() {
     // A HiGHS Devex framework (#568) lasts one call, as HiGHS begins one at
     // each solve that starts on Devex.
     devex_reference_.clear();
+    // The switch back to DSE after a Devex stall (#712) lasts one call too:
+    // the next one starts where Auto's fallback left it, on Devex.
+    auto_devex_pivots_ = 0;
+    dse_stall_switched_ = false;
+    struct StallSwitchScope {
+        DualSimplexSolver& s;
+        ~StallSwitchScope() {
+            if (!s.dse_stall_switched_) {
+                return;
+            }
+            s.dse_stall_switched_ = false;
+            s.dse_fell_back_ = true;
+            s.dse_active_ = false;
+            s.dse_weights_valid_ = false;
+            std::fill(s.devex_weights_.begin(), s.devex_weights_.end(), 1.0);
+            s.devex_reset_count_ = 0;
+            s.devex_clamp_row_ = -1;
+        }
+    } stall_switch_scope{*this};
     repair_overshot_ = false;
     box_phase1_ran_ = false;
     LpResult res = solveWithColdFallback(deadline);
@@ -1663,7 +1691,7 @@ LpResult DualSimplexSolver::solveWithColdFallback(const Deadline& deadline) {
         has_basis_ = false;
         return cold;
     }
-    if (has_basis_ && options_.retain_dse_weights) {
+    if (has_basis_ && retainDseWeights()) {
         if (dse_weights_valid) {
             devex_weights_ = std::move(dse_weights);
         } else {
@@ -2581,7 +2609,7 @@ LpResult DualSimplexSolver::cleanUpUnscaled(LpResult res, const Deadline& deadli
         nonbasic_pos_ = std::move(scaled_point->nonbasic_pos);
         devex_weights_ = std::move(scaled_point->devex_weights);
         dse_weights_valid_ = scaled_point->dse_weights_valid;
-        if (options_.retain_dse_weights) {
+        if (retainDseWeights()) {
             dse_active_ = scaled_point->dse_active;
         }
         devex_clamp_row_ = kDevexClampAll;
@@ -3128,6 +3156,26 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     // mirroring HiGHS / CLP. Exact init is gated by an opt-in option, and
     // even when opted in we skip it for tiny bases where the m BTRANs are
     // pure overhead.
+    // Exact DSE weights for the current basis: w_i = ||B^{-T} e_i||^2 =
+    // ||rho_i||^2, m BTRANs.
+    auto exactDseWeights = [&]() {
+        std::vector<Real> ei(static_cast<std::size_t>(num_rows_), 0.0);
+        for (Index i = 0; i < num_rows_; ++i) {
+            std::fill(ei.begin(), ei.end(), 0.0);
+            ei[i] = 1.0;
+            lu_.btran(ei);
+            Real norm_sq = 0.0;
+            for (Index j = 0; j < num_rows_; ++j) {
+                norm_sq += ei[j] * ei[j];
+            }
+            if (retainDseWeights() && !std::isfinite(norm_sq)) {
+                // Fall back to the approximate initialization.
+                std::fill(devex_weights_.begin(), devex_weights_.end(), 1.0);
+                break;
+            }
+            devex_weights_[i] = std::max(kDualTol, norm_sq);
+        }
+    };
     auto initDseWeights = [&]() {
         if (!dse_active_) {
             return;
@@ -3140,29 +3188,13 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         constexpr Index kExactInitMinDim = 50;
         if (options_.dse_exact_init && num_rows_ >= kExactInitMinDim &&
             num_rows_ <= options_.dse_exact_init_max_dim) {
-            // Exact: w_i = ||B^{-T} e_i||^2 = ||rho_i||^2.
-            std::vector<Real> ei(static_cast<std::size_t>(num_rows_), 0.0);
-            for (Index i = 0; i < num_rows_; ++i) {
-                std::fill(ei.begin(), ei.end(), 0.0);
-                ei[i] = 1.0;
-                lu_.btran(ei);
-                Real norm_sq = 0.0;
-                for (Index j = 0; j < num_rows_; ++j) {
-                    norm_sq += ei[j] * ei[j];
-                }
-                if (options_.retain_dse_weights && !std::isfinite(norm_sq)) {
-                    // Fall back to the approximate initialization.
-                    std::fill(devex_weights_.begin(), devex_weights_.end(), 1.0);
-                    break;
-                }
-                devex_weights_[i] = std::max(kDualTol, norm_sq);
-            }
+            exactDseWeights();
         } else {
             // Approximate: reset to 1.0 and let Goldfarb-Forrest converge.
             std::fill(devex_weights_.begin(), devex_weights_.end(), 1.0);
         }
         devex_reset_count_ = 0;
-        dse_weights_valid_ = options_.retain_dse_weights;
+        dse_weights_valid_ = retainDseWeights();
     };
     initDseWeights();
     const bool highs_devex = options_.devex_highs_update || options_.devex_highs_framework;
@@ -4790,8 +4822,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         // ---- CHUZR: Find leaving variable (Devex pricing) ----
         // Reinitialize after an untracked pivot or an invalid weight update,
         // even when there was no reinversion.
-        if (options_.retain_dse_weights && dse_active_ && !dse_weights_valid_ &&
-            !infeasible_rows.empty()) {
+        if (retainDseWeights() && dse_active_ && !dse_weights_valid_ && !infeasible_rows.empty()) {
             initDseWeights();
         }
         Index leaving_row = -1;
@@ -4818,7 +4849,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         };
         // A very large retained weight can underflow the score. The violated
         // row must still be eligible to leave.
-        const bool underflow_floor = dse_active_ && options_.retain_dse_weights;
+        const bool underflow_floor = dse_active_ && retainDseWeights();
         auto scoreRow = [&](Index i) -> Real {
             const Real m = freshMerit(i);
             if (m > 0.0) {
@@ -5765,7 +5796,8 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         // stays right for the current basis whether or not this pivot is
         // taken, and the weight update below reads it (HiGHS's chooseRow).
         const bool highs_dse_switch = dse_active_ && options_.pricing == PricingStrategy::Auto &&
-                                      options_.dse_fallback_rule == DseFallbackRule::HiGHS;
+                                      options_.dse_fallback_rule == DseFallbackRule::HiGHS &&
+                                      !dse_stall_switched_;
         if (dse_active_ && (options_.dse_exact_pivot_weight || highs_dse_switch)) {
             Real exact_weight = 0.0;
             for (Index i : btran_work.touched()) {
@@ -7028,7 +7060,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 dse_weights_valid_ = false;
             }
             storeDseWeight(leaving_row, w_p / (d_p * d_p));
-            if (options_.retain_dse_weights && !dse_weights_valid_) {
+            if (retainDseWeights() && !dse_weights_valid_) {
                 std::fill(devex_weights_.begin(), devex_weights_.end(), 1.0);
             }
             // Every weight is now at least kDualTol.
@@ -7039,8 +7071,10 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
 
             ++dse_pivots_since_init_;
 
-            if (options_.pricing == PricingStrategy::Auto &&
-                options_.dse_fallback_rule == DseFallbackRule::HiGHS) {
+            if (dse_stall_switched_) {
+                // Back on DSE after a Devex stall (#712): no fallback again.
+            } else if (options_.pricing == PricingStrategy::Auto &&
+                       options_.dse_fallback_rule == DseFallbackRule::HiGHS) {
                 // HEkk::switchToDevex, after this iteration's densities join
                 // their running averages (updateOperationResultDensity).
                 auto& sw = highs_dse_switch_;
@@ -7232,6 +7266,29 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         lapWork(ActualWorkStats::LuUpdate);
 
         ++degeneracy_stats_.dual_pivots;
+        // Auto's Devex has stalled for long enough: back to DSE, with exact
+        // weights kept across refactorizations, for the rest of the call
+        // (#712).
+        if (!dse_active_ && dse_fell_back_ && options_.pricing == PricingStrategy::Auto &&
+            !dse_stall_switched_) {
+            const Int switch_pivots = devexStallSwitchPivots();
+            if (switch_pivots > 0 && ++auto_devex_pivots_ >= switch_pivots) {
+                dse_stall_switched_ = true;
+                dse_fell_back_ = false;
+                dse_active_ = true;
+                // Exact weights, whatever dse_exact_init_max_dim says: unit
+                // weights are exact only at a slack basis, and from the
+                // stalled one they cost neos-787933 133k DSE pivots against
+                // 37k. The m BTRANs are few beside the >= 25 m pivots that
+                // the default threshold has already spent.
+                exactDseWeights();
+                dse_weights_valid_ = true;
+                devex_reset_count_ = 0;
+                devex_clamp_row_ = -1;
+                dse_pivots_since_init_ = 0;
+                ++dse_fallback_stats_.devex_stall_switches;
+            }
+        }
         if (!bfrt_flipped.empty()) {
             degeneracy_stats_.bound_flips += static_cast<Int>(bfrt_flipped.size());
             ++degeneracy_stats_.flip_pivots;

@@ -95,6 +95,15 @@ struct DualSimplexOptions {
     DseFallbackRule dse_fallback_rule = DseFallbackRule::Cost;
     // HiGHS's dual_steepest_edge_weight_log_error_threshold.
     Real dse_weight_log_error_threshold = 10.0;
+    // Under Auto, a solve() that has priced this many dual pivots on Devex
+    // since falling back from DSE goes back to DSE, with exact weights
+    // (m BTRANs) kept across refactorizations as retain_dse_weights keeps
+    // them, and no fallback to Devex for the rest of the call (#712). Devex
+    // can crawl where DSE does not: neos-787933's root LP hit the 1M-pivot
+    // cap on it and takes 6k pivots on DSE with kept weights, while weights
+    // reset to 1 at each refactorization stall too. Negative:
+    // max(50000, 25 m), m the rows; 0: off.
+    Int devex_stall_dse_switch_pivots = -1;
 
     // DSE weight initialization.
     // Exact init (w_i = ||B^{-T} e_i||^2) requires m BTRANs and by default
@@ -893,6 +902,9 @@ public:
         // Not a fallback: the Devex frameworks begun under devex_highs_update
         // or devex_highs_framework (#568), the first one included.
         Int devex_frameworks = 0;
+        // Not a fallback: the switches back to DSE after a Devex stall,
+        // devex_stall_dse_switch_pivots (#712), at most one a call.
+        Int devex_stall_switches = 0;
         // Diagnostic (#589): the iteration of the solve (its pivots and
         // retries, as DegeneracyStats sums them, the switching pivot
         // included) at the first fallback to Devex, -1 when DSE was never
@@ -1343,6 +1355,15 @@ private:
     double dse_btran_work_ = 0.0;     // cumulative DSE BTRAN work in window
     double dse_total_work_ = 0.0;     // cumulative total iteration work in window
     Int dse_window_pivots_ = 0;       // pivots counted in current window
+    // devex_stall_dse_switch_pivots (#712), both for the current solve():
+    // the Devex dual pivots under Auto, and whether the switch back to DSE
+    // was made (DSE then keeps its weights and does not fall back).
+    Int auto_devex_pivots_ = 0;
+    bool dse_stall_switched_ = false;
+    [[nodiscard]] bool retainDseWeights() const {
+        return options_.retain_dse_weights || dse_stall_switched_;
+    }
+    [[nodiscard]] Int devexStallSwitchPivots() const;
     // DseFallbackRule::HiGHS state, reset at each solveFromCurrentBasis pass
     // (HiGHS's HEkk::initialiseControl resets it once a solve): running densities (as fractions of
     // m, or n for the pivot row's structurals), the costly DSE iterations, the running log errors

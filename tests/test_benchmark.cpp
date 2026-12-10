@@ -347,6 +347,33 @@ TEST_CASE("Netlib: LP solve objectives match .solu on curated set", "[benchmark]
     }
 }
 
+TEST_CASE("MIPLIB: neos-787933's relaxation gets past its Devex stall",
+          "[benchmark][miplib][solve][dual_simplex]") {
+    // Issue #712: on the MIP's LP options, Auto leaves DSE for Devex at
+    // pivot 30 and Devex crawls: 572k pivots for this relaxation (unpresolved),
+    // 1M and the MIP's Status::Error after presolve. Back on DSE after the
+    // stall it takes 57k. The limit fails the crawl, not a slower machine.
+    const std::string path = testDataDir() + "/miplib/neos-787933.mps.gz";
+    if (!fs::exists(path)) {
+        SKIP("neos-787933 not downloaded. Run tests/data/download_miplib.sh");
+    }
+    auto problem = readMps(path);
+    for (auto& t : problem.col_type) {
+        t = VarType::Continuous;
+    }
+
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    solver.setOptions(DualSimplexOptions::legacy());
+    solver.setIterationLimit(200000);
+    solver.load(problem);
+    const auto result = solver.solve();
+    REQUIRE(result.status == Status::Optimal);
+    // The relaxation's optimum, as #712's runs found it on every path.
+    CHECK_THAT(result.objective, WithinAbs(3.0, 1e-6));
+    CHECK(solver.getDseFallbackStats().devex_stall_switches == 1);
+}
+
 TEST_CASE("Netlib: pilot solves to its verified optimum through presolve",
           "[benchmark][netlib][solve]") {
     // Issue #206 reported pilot as solving below its optimum. It does not:

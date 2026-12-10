@@ -7428,6 +7428,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
 
     if (root_result.status != Status::Optimal) {
         if (verbose_) {
+            std::fflush(stdout);  // the LP solver's printf log comes first
             log_.log("Root LP failed: status %d\n", static_cast<int>(root_result.status));
         }
         MipResult result;

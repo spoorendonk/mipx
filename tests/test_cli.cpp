@@ -1113,6 +1113,23 @@ TEST_CASE("CLI: --dual-final-dual-tol reaches the dual simplex", "[cli]") {
     }
 }
 
+TEST_CASE("CLI: --dual-devex-stall-switch reaches the dual simplex", "[cli]") {
+    const std::string base = "'" + testDataDir() + "/grid2_master_0001.mps' --dual --no-presolve ";
+    for (const char* pivots : {"-1", "0", "1"}) {
+        INFO(pivots);
+        const auto run = runSolver(base + "--dual-devex-stall-switch " + pivots);
+        CHECK(run.exit_code == 0);
+        CHECK(run.mentions("Objective: 3.0407800000e+06"));
+        CHECK(run.mentions(" back to DSE on a Devex stall"));
+    }
+    for (const char* invalid : {"-2", "1x", "x", "99999999999"}) {
+        INFO(invalid);
+        const auto run = runSolver(base + "--dual-devex-stall-switch " + invalid);
+        CHECK(run.exit_code != 0);
+        CHECK(run.mentions("Invalid --dual-devex-stall-switch value"));
+    }
+}
+
 TEST_CASE("CLI: the dual simplex's answers on #599's seeds 157364 and 86633 (#689)", "[cli]") {
     // test_presolve.cpp has both LPs' stories. 157364's exact optimum is
     // -3.00000299999, which the CLI returns since #693. 86633's is

@@ -3234,6 +3234,43 @@ TEST_CASE("DualSimplex: the HiGHS fallback rule replaces the cost rule", "[dual_
     CHECK(highs.degenerate == 0);
 }
 
+TEST_CASE("DualSimplex: Auto goes back to DSE after a Devex stall", "[dual_simplex][dse]") {
+    const auto lp = buildBoxedRangedLP(40, 120);
+
+    DualSimplexOptions opts;
+    opts.pricing = PricingStrategy::Devex;
+    DualSimplexSolver devex;
+    devex.setVerbose(false);
+    devex.setOptions(opts);
+    devex.load(lp);
+    const auto expected = devex.solve();
+    REQUIRE(expected.status == Status::Optimal);
+
+    // A cost ratio of 0 makes the cost rule leave DSE at its first check;
+    // 3 Devex pivots after that count as a stall (#712).
+    opts.pricing = PricingStrategy::Auto;
+    opts.dse_fallback_cost_ratio = 0.0;
+    auto solveWith = [&](Int switch_pivots) {
+        opts.devex_stall_dse_switch_pivots = switch_pivots;
+        DualSimplexSolver solver;
+        solver.setVerbose(false);
+        solver.setOptions(opts);
+        solver.load(lp);
+        const auto result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        CHECK(std::abs(result.objective - expected.objective) <=
+              1e-9 * (1.0 + std::abs(expected.objective)));
+        return solver.getDseFallbackStats();
+    };
+    const auto off = solveWith(0);
+    REQUIRE(off.cost > 0);
+    CHECK(off.devex_stall_switches == 0);
+    const auto switched = solveWith(3);
+    CHECK(switched.devex_stall_switches == 1);
+    // Back on DSE, the solve does not fall back again.
+    CHECK(switched.cost == 1);
+}
+
 TEST_CASE("DualSimplex: the HiGHS fallback rule leaves DSE on weight error",
           "[dual_simplex][dse]") {
     const auto lp = buildBoxedRangedLP(40, 120);
