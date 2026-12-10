@@ -341,9 +341,9 @@ struct PresolveOptions {
     bool enable_doubleton_aggregation = true;
     /// Let a doubleton equation's substitution x_e = (r - a_k x_k) / a_e
     /// insert x_k into x_e's rows that do not hold it, instead of refusing
-    /// the candidate (#343). Off by default until benchmarked. No cap on the
-    /// entries added: one substitution never grows the active matrix (the
-    /// working matrix's pool of entries does grow; see
+    /// the candidate (#343). Off by default: #686 loses an infeasibility with
+    /// it on. No cap on the entries added: one substitution never grows the
+    /// active matrix (the working matrix's pool of entries does grow; see
     /// aggregateDoubletonEqualities). Nor on their size: an inserted entry
     /// is -a_row_e times the ratio a_k / a_e, however large, as a changed
     /// one already was without fill-in.
@@ -473,8 +473,11 @@ struct PresolveOptions {
     /// Only an exact 0.0 cancels, so no rounding is dropped; a result that is
     /// tiny but nonzero is still refused. A transit node's x_in = x_out is
     /// such a doubleton: substituting either one cancels the other in the
-    /// node's balance row. Off by default until benchmarked.
-    bool enable_doubleton_cancellation = false;
+    /// node's balance row. On by default (#716): on the #705 panel it lifts
+    /// beasleyC3's root LP from 152 to 184 and its 18 s gap from 80.8% to
+    /// 77.4%, the other 19 within noise. With enable_doubleton_fill_in too
+    /// the root LP reaches 238, but fill-in stays off for #686.
+    bool enable_doubleton_cancellation = true;
     /// Likewise for the aggregator (enable_aggregator): substituting x_j may
     /// cancel an x_k of the equation out of another row of x_j exactly,
     /// erasing the entry, instead of refusing the candidate (#716). On a
@@ -485,7 +488,8 @@ struct PresolveOptions {
     bool enable_aggregator_cancellation = false;
 
     /// The defaults before #609; the CLI's --legacy-lp-defaults. Later
-    /// correctness defaults stay: enable_column_gap_implied_equations (#677).
+    /// defaults stay: enable_column_gap_implied_equations (#677) and
+    /// enable_doubleton_cancellation (#716).
     [[nodiscard]] static PresolveOptions legacy() {
         PresolveOptions o;
         o.enable_free_col_substitution = false;

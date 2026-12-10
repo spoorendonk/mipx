@@ -2235,6 +2235,7 @@ TEST_CASE("Presolve: doubleton cancellation erases a transit node's entry (#716)
                                    {2, 3, 1.0}});
     PresolveOptions options;
     options.enable_doubleton_fill_in = true;
+    options.enable_doubleton_cancellation = false;
     {
         Presolver presolver;
         const auto [objective, holds] = presolvedObjective(lp, presolver, options);
@@ -4976,7 +4977,12 @@ TEST_CASE("Presolve: a row forcing only within tolerance is not reduced", "[pres
 
     // The guard must discriminate, not just disable the pass: the same row with
     // the tiny domain collapsed to a point is forcing exactly and still reduces.
+    // Doubleton cancellation (#716) would take x1 + x2 = 0 first, emptying
+    // the loose row, so it is off here to keep the forcing-row path covered.
     Presolver exact;
+    PresolveOptions forcing_first;
+    forcing_first.enable_doubleton_cancellation = false;
+    exact.setOptions(forcing_first);
     const auto exact_reduced = exact.presolve(buildNearForcingRowProblem(0.0));
     CHECK_FALSE(exact.isInfeasible());
     CHECK(exact.stats().forcing_row_changes == 1);

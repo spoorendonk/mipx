@@ -173,6 +173,8 @@ void printUsage(FILE* out) {
                  "--no-presolve-column-gap-implied-equations] "
                  "[--presolve-parallel-cols|--no-presolve-parallel-cols] "
                  "[--presolve-doubleton-fill-in|--no-presolve-doubleton-fill-in] "
+                 "[--presolve-doubleton-cancellation|--no-presolve-doubleton-cancellation] "
+                 "[--presolve-aggregator-cancellation|--no-presolve-aggregator-cancellation] "
                  "[--presolve-extended-dual-fixing|--no-presolve-extended-dual-fixing] "
                  "[--presolve-single-equation-dual-fixing|"
                  "--no-presolve-single-equation-dual-fixing] "

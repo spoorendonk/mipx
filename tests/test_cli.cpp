@@ -653,7 +653,8 @@ TEST_CASE("CLI: --presolve-probing reaches presolve", "[cli]") {
 
 // Issue #574: the LP presolve rules, each with a --presolve-<rule> flag, and
 // mipx-solve names the ones that differ from the defaults. Issue #609:
-// dependent equations are on by default; #677: column-gap implied equations.
+// dependent equations are on by default; #677: column-gap implied equations;
+// #716: doubleton cancellation.
 TEST_CASE("CLI: each opt-in presolve rule flag reaches the presolve options", "[cli]") {
     const std::string model = "'" + testDataDir() + "/presolve_aggregator.lp' --dual --threads 1 ";
     const auto off = runSolver(model);
@@ -661,8 +662,8 @@ TEST_CASE("CLI: each opt-in presolve rule flag reaches the presolve options", "[
     CHECK_FALSE(off.mentions("Presolve opt-in rules:"));
     const auto help = runSolver("--help");
     CHECK_FALSE(off.mentions("Presolve default rules off:"));
-    for (const char* rule :
-         {"dependent-equations", "implied-equations", "column-gap-implied-equations"}) {
+    for (const char* rule : {"dependent-equations", "implied-equations",
+                             "column-gap-implied-equations", "doubleton-cancellation"}) {
         INFO(rule);
         const std::string flag = std::string("--presolve-") + rule;
         const auto toggled = runSolver(model + "--no" + flag.substr(1));
@@ -677,8 +678,8 @@ TEST_CASE("CLI: each opt-in presolve rule flag reaches the presolve options", "[
     for (const char* rule :
          {"aggregator", "free-col-substitution", "zero-cost-singletons", "dominated-columns",
           "dual-implied-equations", "proven-implied-equations", "parallel-cols",
-          "doubleton-fill-in", "extended-dual-fixing", "single-equation-dual-fixing",
-          "enumeration"}) {
+          "doubleton-fill-in", "aggregator-cancellation", "extended-dual-fixing",
+          "single-equation-dual-fixing", "enumeration"}) {
         INFO(rule);
         const std::string flag = std::string("--presolve-") + rule;
         const auto on = runSolver(model + flag);
