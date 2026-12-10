@@ -4990,7 +4990,44 @@ LpProblem buildCliqueMergingRowlessMip() {
     return lp;
 }
 
+/// x0 + x1 = 1, x2 + x3 <= 1, binaries, x0 and x1 in an SOS1 set; minimise
+/// x0 + x1 - x2 - x3 (optimum 0). The equation's clique gives the table
+/// x1 = 1 - x0 and takes the row's clique out (HiGHS's foundCover). The
+/// substitution of an SOS member is skipped, so the row must stay (#741).
+LpProblem buildCliqueMergingSosMip() {
+    LpProblem lp;
+    lp.name = "clique_merging_sos";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = 4;
+    lp.obj = {1.0, 1.0, -1.0, -1.0};
+    lp.col_lower.assign(4, 0.0);
+    lp.col_upper.assign(4, 1.0);
+    lp.col_type.assign(4, VarType::Binary);
+    lp.num_rows = 2;
+    lp.row_lower = {1.0, -kInf};
+    lp.row_upper = {1.0, 1.0};
+    std::vector<Triplet> trips = {{0, 0, 1.0}, {0, 1, 1.0}, {1, 2, 1.0}, {1, 3, 1.0}};
+    lp.matrix = SparseMatrix(2, 4, std::move(trips));
+    lp.native_sos1 = {{0, 1}};
+    return lp;
+}
+
 }  // namespace
+
+TEST_CASE("Presolve: a cover's row stays when its substitution is skipped", "[presolve]") {
+    Presolver presolver;
+    presolver.setOptions(enumerationOptions());
+    const LpProblem reduced = presolver.presolve(buildCliqueMergingSosMip());
+    REQUIRE_FALSE(presolver.isInfeasible());
+    CHECK(presolver.stats().enumeration_substitutions == 0);
+    CHECK(presolver.stats().enumeration_rows_deleted == 0);
+    // x0 + x1 = 1 is kept: without it x0 = x1 = 0 would be feasible.
+    bool kept = false;
+    for (Index i = 0; i < reduced.num_rows; ++i) {
+        kept = kept || (reduced.row_lower[i] == 1.0 && reduced.matrix.row(i).size() == 2);
+    }
+    CHECK(kept);
+}
 
 TEST_CASE("Presolve: enumeration's clique merging deletes rows and lifts an entry", "[presolve]") {
     for (const bool complement : {false, true}) {

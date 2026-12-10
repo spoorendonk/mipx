@@ -78,6 +78,11 @@ struct Presolver::WorkingState : PresolveMatrix {
     /// HiGHS's cliquesExtracted: the enumeration's first call has normalised
     /// the clique rows and read every row's cliques into the table (#734).
     bool cliques_extracted = false;
+    /// A substitution the table found was not applied to the model (#741):
+    /// the table's literals then stand for columns the model still has,
+    /// and the rows that imply the equation must stay, so from here on no
+    /// row the table records as deleted is deleted.
+    bool substitution_skipped = false;
 };
 
 namespace {
@@ -5238,15 +5243,41 @@ Index Presolver::enumerationPass(LpProblem& lp, std::vector<bool>& col_removed,
         return changes;
     }
 
-    // HiGHS's finaliseProbing, after its clique merging (#741): first the
-    // dominated set packing rows go, then the lifted nonzeros are added,
-    // then the substitutions below. A deleted row is implied by a clique of
-    // a row that stays, given the fixings above, so it needs no postsolve
-    // beyond PostsolveDominatedRow (nothing to restore). A lifted row,
-    // sum(clique literals) + literal <= 1, implies the row it replaces, so
-    // every point of the reduced problem meets the original rows.
+    auto isFreeBinary = [&](Index j) {
+        return !col_removed[j] && lp.col_type[j] != VarType::Continuous && lp.col_lower[j] == 0.0 &&
+               lp.col_upper[j] == 1.0;
+    };
+    for (const RowEnumeration::Substitution& sub : found.substitutions) {
+        if (!isFreeBinary(sub.substcol) || !isFreeBinary(sub.replace) ||
+            sub.substcol == sub.replace || isSosMember(sub.substcol)) {
+            work_->substitution_skipped = true;
+            continue;
+        }
+        if (substituteBinaryColumn(lp, sub.substcol, sub.replace, sub.complement, col_removed,
+                                   row_removed, row_active_nnz, col_active_nnz, next_dirty_rows,
+                                   next_dirty_cols)) {
+            ++stats_.enumeration_substitutions;
+            ++stats_.vars_removed;
+            ++changes;
+        } else {
+            work_->substitution_skipped = true;
+        }
+    }
+
+    // HiGHS's finaliseProbing, after its clique merging (#741): the
+    // dominated set packing rows go and the lifted nonzeros are added.
+    // HiGHS substitutes after these; here the substitutions go first, as
+    // one may be skipped (not a free binary, an SOS member, a coefficient
+    // that cancels), and some of the deleted rows are redundant only under
+    // the table's substitutions: from a skip on, no row is deleted. A
+    // deleted row is otherwise implied by a clique of a row that stays,
+    // given the fixings above, so it needs no postsolve beyond
+    // PostsolveDominatedRow (nothing to restore). A lifted row,
+    // sum(clique literals) + literal <= 1, is implied by the rows the table
+    // read, and implies the row it replaces, so every point of the reduced
+    // problem meets the original rows.
     for (const Index row : found.deleted_rows) {
-        if (row_removed[row]) {
+        if (work_->substitution_skipped || row_removed[row]) {
             continue;
         }
         removeActiveRow(*work_, row, col_removed, row_removed, row_active_nnz, col_active_nnz,
@@ -5277,24 +5308,6 @@ Index Presolver::enumerationPass(LpProblem& lp, std::vector<bool>& col_removed,
         markRowsTouchingCol(*work_, lift.col, row_removed, next_dirty_rows);
         ++stats_.enumeration_lifted_nonzeros;
         ++changes;
-    }
-
-    auto isFreeBinary = [&](Index j) {
-        return !col_removed[j] && lp.col_type[j] != VarType::Continuous && lp.col_lower[j] == 0.0 &&
-               lp.col_upper[j] == 1.0;
-    };
-    for (const RowEnumeration::Substitution& sub : found.substitutions) {
-        if (!isFreeBinary(sub.substcol) || !isFreeBinary(sub.replace) ||
-            sub.substcol == sub.replace || isSosMember(sub.substcol)) {
-            continue;
-        }
-        if (substituteBinaryColumn(lp, sub.substcol, sub.replace, sub.complement, col_removed,
-                                   row_removed, row_active_nnz, col_active_nnz, next_dirty_rows,
-                                   next_dirty_cols)) {
-            ++stats_.enumeration_substitutions;
-            ++stats_.vars_removed;
-            ++changes;
-        }
     }
     return changes;
 }

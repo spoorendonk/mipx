@@ -336,15 +336,19 @@ bool PresolveCliqueTable::processNewEdge(CliqueDomain& globaldom, CliqueVar v1, 
         return false;
     }
     // Return if the complements are not in a clique.
-    if (!foundCover(globaldom, v1.complement(), v2.complement())) {
+    std::vector<Index> cover_rows;
+    if (!foundCover(globaldom, v1.complement(), v2.complement(), cover_rows)) {
         return false;
     }
     if (globaldom.infeasible()) {
         return true;
     }
 
-    foundCover(globaldom, v1, v2);
+    foundCover(globaldom, v1, v2, cover_rows);
     if (globaldom.isFixed(v1.col) || globaldom.isFixed(v2.col) || globaldom.infeasible()) {
+        // No substitution: the covers' rows stay (HiGHS deletes them; the
+        // equation they imply may fix the other column, which the table,
+        // without them, does not).
         return true;
     }
 
@@ -363,6 +367,9 @@ bool PresolveCliqueTable::processNewEdge(CliqueDomain& globaldom, CliqueVar v1, 
         substitution.replace = v1;
     }
     recordSubstitution(substitution);
+    // The covers' rows are implied once the substitution is applied, which
+    // the caller does before it deletes a row (#741).
+    deletedrows_.insert(deletedrows_.end(), cover_rows.begin(), cover_rows.end());
     return true;
 }
 
@@ -578,7 +585,8 @@ void PresolveCliqueTable::fixLastActiveAndRemove(CliqueDomain& globaldom, Index 
     removeClique(cliqueid);
 }
 
-bool PresolveCliqueTable::foundCover(CliqueDomain& globaldom, CliqueVar v1, CliqueVar v2) {
+bool PresolveCliqueTable::foundCover(CliqueDomain& globaldom, CliqueVar v1, CliqueVar v2,
+                                     std::vector<Index>& cover_rows) {
     Index commonclique = findCommonCliqueId(v1, v2);
     if (commonclique == -1) {
         return false;
@@ -596,7 +604,11 @@ bool PresolveCliqueTable::foundCover(CliqueDomain& globaldom, CliqueVar v1, Cliq
                 return true;
             }
         }
-        removeClique(commonclique);
+        const Index origin = cliques_[at(commonclique)].origin;
+        if (origin != kNoOrigin && origin != -1) {
+            cover_rows.push_back(origin);
+        }
+        removeClique(commonclique, false);
         commonclique = findCommonCliqueId(v1, v2);
     }
 

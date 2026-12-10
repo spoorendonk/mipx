@@ -65,7 +65,9 @@ struct RowEnumeration {
     };
     std::vector<Substitution> substitutions;
     /// With clique merging (#741): the set packing rows a merged clique
-    /// dominates (HiGHS's getDeletedRows), and the literals lifted into
+    /// dominates or a recorded substitution makes redundant (HiGHS's
+    /// getDeletedRows; the latter only once the substitutions of the table
+    /// are all applied), and the literals lifted into
     /// rows (getCliqueExtensions), x_col, or 1 - x_col when complement.
     /// Empty without merging.
     std::vector<Index> deleted_rows;

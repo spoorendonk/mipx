@@ -212,7 +212,13 @@ public:
         return s != 0 ? &substitutions_[static_cast<std::size_t>(s - 1)] : nullptr;
     }
 
-    bool foundCover(CliqueDomain& globaldom, CliqueVar v1, CliqueVar v2);
+    /// Removes the cliques holding both v1 and v2, fixing their other
+    /// literals to 0, and adds the removed cliques' rows to `cover_rows`
+    /// instead of recording them as deleted: such a row reduces to
+    /// v1 + v2 <= 1, which is redundant only once the substitution
+    /// processNewEdge derives from it is recorded (#741).
+    bool foundCover(CliqueDomain& globaldom, CliqueVar v1, CliqueVar v2,
+                    std::vector<Index>& cover_rows);
 
     void vertexInfeasible(CliqueDomain& globaldom, Index col, Index val);
 
