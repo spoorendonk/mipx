@@ -6034,6 +6034,89 @@ TEST_CASE("Presolve proof carries a ranged pivot through the implied-free aggreg
     CHECK(presolve_detail::PresolveProof::replay(lp, options, 20).excess > 1e-6);
 }
 
+namespace {
+
+/// The aggregator with the rules that would take #725's small models first
+/// (parallel rows, doubleton equations, implied equations, dual fixing,
+/// forcing rows, bound tightening, enumeration) off.
+PresolveOptions aggregatorOnlyOptions() {
+    PresolveOptions options;
+    options.enable_aggregator = true;
+    options.enable_aggregator_cancellation = true;
+    options.enable_parallel_rows = false;
+    options.enable_doubleton_aggregation = false;
+    options.enable_implied_equations = false;
+    options.enable_column_gap_implied_equations = false;
+    options.enable_dependent_equations = false;
+    options.enable_dual_fixing = false;
+    options.enable_forcing_rows = false;
+    options.enable_activity_bound_tightening = false;
+    options.enable_enumeration = false;
+    return options;
+}
+
+void makeInteger(LpProblem& lp, VarType type) {
+    std::fill(lp.col_type.begin(), lp.col_type.end(), type);
+}
+
+}  // namespace
+
+TEST_CASE("Presolve aggregator substitutes a binary through a dual-implied inequality (#725)",
+          "[presolve]") {
+    // x0 - x1 <= 0 and -x0 + x1 <= 0 over binaries: x0 = x1, as on
+    // physiciansched6-2. Row 1 alone bounds x0 below and implies x0 >= 0,
+    // and x0's cost is not negative: HiGHS's MIP rule holds row 1 at 0, and
+    // the aggregator substitutes through it. x1 + x2 >= 1; min x0 + 0.5 x1
+    // + 2 x2 is 1.5 at x0 = x1 = 1, x2 = 0.
+    auto lp = buildScaledLp(
+        {1.0, 0.5, 2.0}, {0.0, 0.0, 0.0}, {1.0, 1.0, 1.0}, {-kInf, -kInf, 1.0}, {0.0, 0.0, kInf},
+        {{0, 0, 1.0}, {0, 1, -1.0}, {1, 0, -1.0}, {1, 1, 1.0}, {2, 1, 1.0}, {2, 2, 1.0}});
+    makeInteger(lp, VarType::Binary);
+    Presolver presolver;
+    const auto full = presolvedPoint(lp, presolver, aggregatorOnlyOptions());
+    CHECK(presolver.stats().aggregator_changes >= 1);
+    CHECK(pointHoldsModel(lp, full));
+    CHECK_THAT(objectiveAt(lp, full), WithinAbs(1.5, 1e-9));
+    CHECK_THAT(full[0], WithinAbs(1.0, 1e-9));
+    CHECK_THAT(full[1], WithinAbs(1.0, 1e-9));
+
+    SECTION("not in an LP") {
+        // The rule is a MIP's: as an LP no inequality is a pivot row.
+        makeInteger(lp, VarType::Continuous);
+        Presolver lp_presolver;
+        const auto point = presolvedPoint(lp, lp_presolver, aggregatorOnlyOptions());
+        CHECK(lp_presolver.stats().aggregator_changes == 0);
+        CHECK(pointHoldsModel(lp, point));
+        CHECK_THAT(objectiveAt(lp, point), WithinAbs(1.5, 1e-9));
+    }
+}
+
+TEST_CASE("Presolve aggregator substitutes an implied-integral integer column (#725)",
+          "[presolve]") {
+    // x0 + 2 x1 = 6 over integers, x0 in [-100, 100], x1 in [0, 3]: row 0
+    // implies x0 in [0, 6], and x0 = 6 - 2 x1 stays integral (isImpliedIntegral's
+    // equation branch). x0 + x2 >= 4, min x0 + 3 x1 + x2: 4 at x1 = 1, x0 = 4.
+    auto lp = buildScaledLp({1.0, 3.0, 1.0}, {-100.0, 0.0, 0.0}, {100.0, 3.0, 10.0}, {6.0, 4.0},
+                            {6.0, kInf}, {{0, 0, 1.0}, {0, 1, 2.0}, {1, 0, 1.0}, {1, 2, 1.0}});
+    makeInteger(lp, VarType::Integer);
+    Presolver presolver;
+    const auto full = presolvedPoint(lp, presolver, aggregatorOnlyOptions());
+    CHECK(presolver.stats().aggregator_changes >= 1);
+    CHECK(pointHoldsModel(lp, full));
+    CHECK_THAT(objectiveAt(lp, full), WithinAbs(directOptimum(lp), 1e-9));
+
+    SECTION("a fractional side over the pivot is infeasible") {
+        // 2 x0 + 4 x1 = 6 + 1 holds no integer point: x0 = 3.5 - 2 x1.
+        lp.row_lower[0] = 7.0;
+        lp.row_upper[0] = 7.0;
+        lp.matrix = SparseMatrix(2, 3, {{0, 0, 2.0}, {0, 1, 4.0}, {1, 0, 1.0}, {1, 2, 1.0}});
+        Presolver infeasible;
+        infeasible.setOptions(aggregatorOnlyOptions());
+        static_cast<void>(infeasible.presolve(lp));
+        CHECK(infeasible.isInfeasible());
+    }
+}
+
 TEST_CASE("Presolve proof encloses a cancelled residual before projecting a bound (#707)",
           "[presolve]") {
     using namespace mipx::presolve_detail;

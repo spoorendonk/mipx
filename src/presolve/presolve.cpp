@@ -6,8 +6,12 @@
 //   HPresolve::dualFixing in highs/presolve/HPresolveDualFixing.cpp.
 // - Presolver::aggregateImpliedFreeColumns, its candidate order, pivot choice,
 //   fill-in limit and give-up rule: HPresolve::aggregator in
-//   highs/presolve/HPresolveAggregator.cpp. The implied-free test and the
-//   substitution are mipx's own.
+//   highs/presolve/HPresolveAggregator.cpp. Its implied-integral test, from
+//   HPresolve::isImpliedIntegral in highs/presolve/HPresolveImpliedInts.cpp,
+//   and its inequality pivot rows, from HPresolve::isDualImpliedFree,
+//   dualImpliedFreeGetRhsAndRowType and the MIP rule for implied row dual
+//   bounds in HPresolve::colPresolve (highs/presolve/HPresolve.cpp). The
+//   implied-free test and the substitution are mipx's own.
 // - Presolver::removeDominatedColumns, the dominated and forcing column tests:
 //   HPresolve::detectDominatedCol in highs/presolve/HPresolve.cpp.
 //
@@ -1874,6 +1878,39 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
         return act;
     };
 
+    // The bounds row r (x_j's coefficient a) implies on x_j over the other
+    // columns' bounds, infinite where it implies none.
+    auto impliedByRow = [&](Index r, Index j, Real a) -> std::pair<Real, Real> {
+        const Real lj = lp.col_lower[j];
+        const Real uj = lp.col_upper[j];
+        const Activity& act = rowActivity(r);
+        // The row's other terms: x_j's own taken back out.
+        const Real j_at_min = a > 0.0 ? lj : uj;
+        const Real j_at_max = a > 0.0 ? uj : lj;
+        Index inf_min = act.min_inf;
+        Index inf_max = act.max_inf;
+        Real r_min = 0.0;
+        Real r_max = 0.0;
+        if (std::abs(j_at_min) >= kHugeBound) {
+            --inf_min;
+            r_min = act.min.value();
+        } else {
+            r_min = act.min.without(a * j_at_min);
+        }
+        if (std::abs(j_at_max) >= kHugeBound) {
+            --inf_max;
+            r_max = act.max.value();
+        } else {
+            r_max = act.max.without(a * j_at_max);
+        }
+        // a x_j in [L - R_max, U - R_min].
+        const bool has_lower = std::abs(lp.row_lower[r]) < kHugeBound;
+        const bool has_upper = std::abs(lp.row_upper[r]) < kHugeBound;
+        const Real ax_lo = has_lower && inf_max == 0 ? lp.row_lower[r] - r_max : -kInf;
+        const Real ax_hi = has_upper && inf_min == 0 ? lp.row_upper[r] - r_min : kInf;
+        return {a > 0.0 ? ax_lo / a : ax_hi / a, a > 0.0 ? ax_hi / a : ax_lo / a};
+    };
+
     auto impliedFree = [&](Index j) -> bool {
         const Real lj = lp.col_lower[j];
         const Real uj = lp.col_upper[j];
@@ -1886,33 +1923,7 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
             if (row_removed[r] || a == 0.0) {
                 continue;
             }
-            const Activity& act = rowActivity(r);
-            // The row's other terms: x_j's own taken back out.
-            const Real j_at_min = a > 0.0 ? lj : uj;
-            const Real j_at_max = a > 0.0 ? uj : lj;
-            Index inf_min = act.min_inf;
-            Index inf_max = act.max_inf;
-            Real r_min = 0.0;
-            Real r_max = 0.0;
-            if (std::abs(j_at_min) >= kHugeBound) {
-                --inf_min;
-                r_min = act.min.value();
-            } else {
-                r_min = act.min.without(a * j_at_min);
-            }
-            if (std::abs(j_at_max) >= kHugeBound) {
-                --inf_max;
-                r_max = act.max.value();
-            } else {
-                r_max = act.max.without(a * j_at_max);
-            }
-            // a x_j in [L - R_max, U - R_min].
-            const bool has_lower = std::abs(lp.row_lower[r]) < kHugeBound;
-            const bool has_upper = std::abs(lp.row_upper[r]) < kHugeBound;
-            const Real ax_lo = has_lower && inf_max == 0 ? lp.row_lower[r] - r_max : -kInf;
-            const Real ax_hi = has_upper && inf_min == 0 ? lp.row_upper[r] - r_min : kInf;
-            const Real lo = a > 0.0 ? ax_lo / a : ax_hi / a;
-            const Real hi = a > 0.0 ? ax_hi / a : ax_lo / a;
+            const auto [lo, hi] = impliedByRow(r, j, a);
             if (std::isfinite(lo) && lo >= lj - kFreeTol) {
                 lower_implied = true;
             }
@@ -1930,6 +1941,186 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
                std::abs(lp.row_upper[i] - lp.row_lower[i]) <= kTol;
     };
 
+    auto isIntegerCol = [&](Index k) {
+        return lp.col_type[k] == VarType::Integer || lp.col_type[k] == VarType::Binary;
+    };
+    // HiGHS's fractionality, small_matrix_value and primal feasibility
+    // tolerance, as isImpliedIntegral and rowCoefficientsIntegral read them.
+    auto fractionality = [](Real x) { return std::abs(x - std::round(x)); };
+    constexpr Real kSmallMatrixValue = 1e-9;
+    constexpr Real kPrimalFeasTol = 1e-7;
+    const Real sense = lp.sense == Sense::Maximize ? -1.0 : 1.0;
+    // Inequality pivot rows (#725) are a MIP's only, as HiGHS's rule that
+    // finds them is. A row held at a side is met by some optimum, not by
+    // every feasible point, so with the proof log on, whose rows must hold
+    // at every one, none is taken.
+    const bool inequality_pivots = lp.hasIntegers() && work_->proof == nullptr;
+
+    auto isActive = [&](Index k, Real ak) { return !col_removed[k] && ak != 0.0; };
+    // HiGHS's rowsizeInteger[r] == rowsize[r], and rowsize[r] >= 2 when
+    // `at_least_two`.
+    auto rowAllInteger = [&](Index r, bool at_least_two) {
+        Index size = 0;
+        for (const auto [k, ak] : work_->row(r)) {
+            if (!isActive(k, ak)) {
+                continue;
+            }
+            if (!isIntegerCol(k)) {
+                return false;
+            }
+            ++size;
+        }
+        return !at_least_two || size >= 2;
+    };
+    auto rowCoefficientsIntegral = [&](Index r, Real scale) {
+        for (const auto [k, ak] : work_->row(r)) {
+            if (isActive(k, ak) && fractionality(ak * scale) > kSmallMatrixValue) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    // HiGHS's MIP rule in HPresolve::colPresolve ("integer columns cannot be
+    // used to tighten bounds on dual multipliers"), checked fresh for each
+    // pivot as impliedFree is. Column k makes one-sided row r's dual sign
+    // implied when r is the only row bounding x_k on one side (the one
+    // infinite term, over the rows' original dual bounds, of x_k's dual sum
+    // in that direction), r implies x_k's bound on that side, and x_k's cost
+    // does not push it away from that side. An integer x_k also needs r all
+    // integer, with coefficients integral over a_rk. Some optimum then meets
+    // r at its finite side: moving x_k toward that side, in integral steps
+    // for an integer x_k, costs nothing and leaves every other row of x_k
+    // satisfied until r is met. HiGHS's isLowerImplied takes its primal
+    // feasibility tolerance; impliedFree's kFreeTol is used here, as it is
+    // for the substituted column.
+    auto dualRuleHolds = [&](Index r, Index k, Real ark) -> bool {
+        if (isSosMember(k) || (lp.col_type[k] != VarType::Continuous && !isIntegerCol(k))) {
+            return false;
+        }
+        const bool has_lower = std::abs(lp.row_lower[r]) < kHugeBound;
+        const bool has_upper = std::abs(lp.row_upper[r]) < kHugeBound;
+        if (has_lower == has_upper) {
+            return false;  // ranged, an equation, or free: HiGHS's isRanged
+        }
+        // +1 when row r bounds x_k from below, -1 from above.
+        const int dir = (ark > 0.0) == has_lower ? 1 : -1;
+        if (dir * sense * lp.obj[k] < 0.0) {
+            return false;
+        }
+        for (const auto [s, as] : work_->col(k)) {
+            if (s == r || row_removed[s] || as == 0.0) {
+                continue;
+            }
+            const bool s_lower = std::abs(lp.row_lower[s]) < kHugeBound;
+            const bool s_upper = std::abs(lp.row_upper[s]) < kHugeBound;
+            if ((as > 0.0) == (dir > 0) ? s_lower : s_upper) {
+                return false;  // a second row bounds x_k on that side
+            }
+        }
+        const auto [lo, hi] = impliedByRow(r, k, ark);
+        const bool implied = dir > 0 ? std::isfinite(lo) && lo >= lp.col_lower[k] - kFreeTol
+                                     : std::isfinite(hi) && hi <= lp.col_upper[k] + kFreeTol;
+        if (!implied) {
+            return false;
+        }
+        return !isIntegerCol(k) ||
+               (rowAllInteger(r, false) && rowCoefficientsIntegral(r, 1.0 / ark));
+    };
+
+    // The side row i is held at as a pivot row, NaN when it is none (HiGHS's
+    // isDualImpliedFree and dualImpliedFreeGetRhsAndRowType): an equation at
+    // its upper side, and in a MIP a one-sided row that a column's dual rule
+    // holds at its finite side. HiGHS also takes a row whose implied dual
+    // bounds (its LP rule, mipx's DualBounds) fix its sign; computed once at
+    // the start of the pass they would go stale as it substitutes, and they
+    // find 2 rows where the MIP rule finds about 10,000 on physiciansched6-2.
+    constexpr Real kNoSide = std::numeric_limits<Real>::quiet_NaN();
+    auto pivotSide = [&](Index i) -> Real {
+        if (row_removed[i]) {
+            return kNoSide;
+        }
+        if (isEquation(i)) {
+            return lp.row_upper[i];
+        }
+        if (!inequality_pivots) {
+            return kNoSide;
+        }
+        for (const auto [k, ak] : work_->row(i)) {
+            if (isActive(k, ak) && dualRuleHolds(i, k, ak)) {
+                return std::abs(lp.row_lower[i]) < kHugeBound ? lp.row_lower[i] : lp.row_upper[i];
+            }
+        }
+        return kNoSide;
+    };
+
+    enum class Integral { No, Yes, Infeasible };
+    // HiGHS's isImpliedIntegral (HPresolveImpliedInts.cpp): an integer x_j
+    // stays integral once substituted when some equation of x_j has every
+    // other column integer, and its coefficients and side are integral over
+    // a_rj; with no equation of x_j all integer, when every row of x_j is all
+    // integer with coefficients integral over a_rj, whose sides it rounds
+    // (its dual detection). A rounded side cuts off no integer point, and
+    // one rounded past the other proves the model infeasible.
+    auto impliedIntegral = [&](Index j) -> Integral {
+        bool run_dual_detection = true;
+        for (const auto [r, a] : work_->col(j)) {
+            if (row_removed[r] || a == 0.0) {
+                continue;
+            }
+            if (!rowAllInteger(r, true)) {
+                run_dual_detection = false;
+                continue;
+            }
+            if (!isEquation(r)) {
+                continue;
+            }
+            run_dual_detection = false;
+            const Real scale = 1.0 / a;
+            if (!rowCoefficientsIntegral(r, scale)) {
+                continue;
+            }
+            if (fractionality(lp.row_upper[r] * scale) > kPrimalFeasTol) {
+                return Integral::Infeasible;
+            }
+            return Integral::Yes;
+        }
+        if (!run_dual_detection) {
+            return Integral::No;
+        }
+        for (const auto [r, a] : work_->col(j)) {
+            if (row_removed[r] || a == 0.0) {
+                continue;
+            }
+            const Real scale = 1.0 / a;
+            if (!rowCoefficientsIntegral(r, scale)) {
+                return Integral::No;
+            }
+            const Real abs_a = std::abs(a);
+            if (std::abs(lp.row_upper[r]) < kHugeBound) {
+                const Real upper =
+                    abs_a * std::floor(lp.row_upper[r] * std::abs(scale) + kPrimalFeasTol);
+                if (std::abs(lp.row_upper[r] - upper) > kSmallMatrixValue) {
+                    lp.row_upper[r] = upper;
+                    next_dirty_rows[r] = 1;
+                }
+            }
+            if (std::abs(lp.row_lower[r]) < kHugeBound) {
+                const Real lower =
+                    abs_a * std::ceil(lp.row_lower[r] * std::abs(scale) - kPrimalFeasTol);
+                if (std::abs(lp.row_lower[r] - lower) > kSmallMatrixValue) {
+                    lp.row_lower[r] = lower;
+                    next_dirty_rows[r] = 1;
+                }
+            }
+            // HiGHS leaves this to its next row presolve; mipx checks here.
+            if (lp.row_lower[r] > lp.row_upper[r] + kPrimalFeasTol) {
+                return Integral::Infeasible;
+            }
+        }
+        return Integral::Yes;
+    };
+
     struct Candidate {
         Index row;
         Index col;
@@ -1938,12 +2129,12 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
     std::vector<Candidate> candidates;
     std::vector<int8_t> free_status(lp.num_cols, -1);
     for (Index i = 0; i < lp.num_rows; ++i) {
-        if (!isEquation(i)) {
+        if (std::isnan(pivotSide(i))) {
             continue;
         }
         for (const auto [j, a] : work_->row(i)) {
             if (col_removed[j] || isSosMember(j) || std::abs(a) <= kTol ||
-                lp.col_type[j] != VarType::Continuous) {
+                (lp.col_type[j] != VarType::Continuous && !isIntegerCol(j))) {
                 continue;
             }
             if (free_status[j] < 0) {
@@ -2051,12 +2242,22 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
     for (const Candidate& cand : candidates) {
         const Index i = cand.row;
         const Index j = cand.col;
-        if (!isEquation(i) || col_removed[j] || !work_->contains(i, j)) {
+        if (col_removed[j] || !work_->contains(i, j) || std::isnan(pivotSide(i))) {
             continue;
         }
         const Real a = work_->coeff(i, j);
         if (std::abs(a) <= kTol || !std::isfinite(a) || !impliedFree(j)) {
             continue;
+        }
+        if (isIntegerCol(j)) {
+            const Integral integral = impliedIntegral(j);
+            if (integral == Integral::Infeasible) {
+                infeasible_ = true;
+                return changes;
+            }
+            if (integral == Integral::No) {
+                continue;
+            }
         }
         const Index row_size = row_active_nnz[i];
         const Index col_size = col_active_nnz[j];
@@ -2117,7 +2318,12 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
             }
         }
 
-        const Real t = lp.row_upper[i];
+        // The side row i is held at, read after impliedIntegral may have
+        // rounded it, as HiGHS's substituteFreeCol reads it.
+        const Real t = pivotSide(i);
+        if (std::isnan(t)) {
+            continue;
+        }
         // t / a carries the rounding folded into row i's side over |a|, and
         // each shift carries it times |a_rj| into row r's sides (#680). Only
         // the folds', as in aggregateDoubletonEqualities.
