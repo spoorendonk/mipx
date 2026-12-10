@@ -27,6 +27,8 @@ namespace mipx {
 namespace {
 
 constexpr Real kCoeffTol = 1e-10;
+// An integer column's bound within this of an integer is that integer.
+constexpr Real kIntBoundTol = 1e-9;
 
 // HiGHS's constants, at its default mip_feasibility_tolerance.
 constexpr Real kFeasTol = 1e-6;
@@ -124,11 +126,25 @@ bool transformRow(const LpProblem& problem, std::span<const Index> indices,
     for (std::size_t p = 0; p < indices.size(); ++p) {
         const Index j = indices[p];
         const Real a = side * values[p];
-        if (std::abs(a) < kCoeffTol) {
+        // An integer column's shift must be integral, or x' is not integer:
+        // round its bounds inward, as HiGHS's domain holds them.
+        const bool integer = problem.col_type[j] != VarType::Continuous;
+        const Real lb =
+            integer ? std::ceil(problem.col_lower[j] - kIntBoundTol) : problem.col_lower[j];
+        const Real ub =
+            integer ? std::floor(problem.col_upper[j] + kIntBoundTol) : problem.col_upper[j];
+        if (a == 0.0) {
             continue;
         }
-        const Real lb = problem.col_lower[j];
-        const Real ub = problem.col_upper[j];
+        if (std::abs(a) < kCoeffTol) {
+            // Relaxed against the bound that makes a * x smallest.
+            const Real bound = a > 0.0 ? lb : ub;
+            if (!std::isfinite(bound)) {
+                return false;
+            }
+            base.rhs -= a * bound;
+            continue;
+        }
         const Real x = j < static_cast<Index>(primals.size()) ? primals[j] : 0.0;
         Real val = 0.0;
         Real sign = 0.0;

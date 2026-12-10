@@ -1643,6 +1643,37 @@ TEST_CASE("SeparatorManager: CMIR shifts a column with a negative lower bound", 
     }
 }
 
+TEST_CASE("SeparatorManager: CMIR rounds an integer column's fractional bounds", "[cuts][cmir]") {
+    // z in [-4.5, 5.3] holds the integers -4..5. Shifting by -4.5 itself
+    // would make z + 4.5 non-integral and the rounding invalid.
+    const LpProblem lp = buildCmirShiftedRow(-4.5, 5.3);
+    // The LP point z = 5.3, y = 1.1, s = 0: the row is tight.
+    const std::vector<Real> primals = {5.3, 1.1, 0.0};
+    DualSimplexSolver solver;
+    solver.load(lp);
+    CutPool pool;
+    SeparatorManager manager;
+    manager.setConfig(onlyCmirConfig());
+    manager.setMaxCutsPerFamily(10);
+    CutSeparationStats stats;
+    manager.separate(solver, lp, primals, pool, stats);
+    for (Index c = 0; c < pool.size(); ++c) {
+        for (int z = -4; z <= 5; ++z) {
+            for (int y = 0; y <= 10; ++y) {
+                const Real s_max = std::min(10.0, 7.5 - z - 2.0 * y);
+                if (s_max < 0.0) {
+                    continue;
+                }
+                for (const Real s : {0.0, s_max}) {
+                    const std::vector<Real> x = {static_cast<Real>(z), static_cast<Real>(y), s};
+                    INFO("cut " << c << " z=" << z << " y=" << y << " s=" << s);
+                    CHECK(cutActivity(pool[c], x) <= pool[c].upper + 1e-7);
+                }
+            }
+        }
+    }
+}
+
 TEST_CASE("SeparatorManager: CMIR skips a row with a free column", "[cuts][cmir]") {
     // A free integer column has no bound to shift or complement to, so the
     // rounding argument has no nonnegative variable to work over.
