@@ -1660,11 +1660,23 @@ TEST_CASE("SeparatorManager: clique skips a row with no conflicting pair, counti
 }
 
 TEST_CASE("SeparatorManager: clique's attempted count saturates on a long row", "[cuts][clique]") {
-    // 70000 binaries hold 2.45e9 pairs, past Int's range. The row holds no
-    // conflicting pair, so the skip path counts them all at once. Clique reads
-    // only the point, so the LP is loaded, not solved.
+    // Row 0's 70000 binaries hold 2.45e9 pairs, past Int's range. It holds no
+    // conflicting pair, so the skip path counts them all at once. Row 1,
+    // x0 + x1 <= 1, is a conflicting pair, so the pair loop then counts on
+    // top of the saturated count. Clique reads only the point, so the LP is
+    // loaded, not solved.
     constexpr Index kCols = 70000;
-    const LpProblem problem = buildBinaryKnapsack(kCols, 1.0, 2.5);
+    LpProblem problem = buildBinaryKnapsack(kCols, 1.0, 2.5);
+    problem.num_rows = 2;
+    problem.row_lower = {-kInf, -kInf};
+    problem.row_upper = {2.5, 1.0};
+    std::vector<Triplet> trips;
+    for (Index j = 0; j < kCols; ++j) {
+        trips.push_back({0, j, 1.0});
+    }
+    trips.push_back({1, 0, 1.0});
+    trips.push_back({1, 1, 1.0});
+    problem.matrix = SparseMatrix(2, kCols, std::move(trips));
     DualSimplexSolver solver;
     solver.load(problem);
     const std::vector<Real> primals(static_cast<std::size_t>(kCols), 0.5);

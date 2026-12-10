@@ -1,6 +1,7 @@
 #include "mipx/cut_manager.h"
 
 #include <catch2/catch_test_macros.hpp>
+#include <limits>
 
 using namespace mipx;
 
@@ -83,6 +84,24 @@ TEST_CASE("CutManager AUTO credits a productive carried cut in a root probe", "[
     rejected_candidate.at(CutFamily::Cover).generated = 1;
     manager.recordRound(rejected_candidate, selected, 1.0, 1.0, 0.0, 1.0, true, 0, true);
     CHECK(manager.kpis()[cover].rejected == 1);
+}
+
+TEST_CASE("CutManager's attempted total saturates at Int's maximum", "[cuts][policy]") {
+    // A long clique row reports Int max attempted in one round (#738); the
+    // family's running total must stay there, not wrap negative.
+    CutManager manager;
+    const auto clique = static_cast<std::size_t>(CutFamily::Clique);
+    CutSeparationStats stats;
+    stats.at(CutFamily::Clique).attempted = 5;
+    std::array<Int, static_cast<std::size_t>(CutFamily::Count)> selected{};
+    manager.recordRound(stats, selected, 0.0, 1.0, 0.0, 1.0, true, 0);
+    CHECK(manager.kpis()[clique].attempted == 5);
+
+    stats.at(CutFamily::Clique).attempted = std::numeric_limits<Int>::max();
+    manager.recordRound(stats, selected, 0.0, 1.0, 0.0, 1.0, true, 0);
+    CHECK(manager.kpis()[clique].attempted == std::numeric_limits<Int>::max());
+    manager.recordRound(stats, selected, 0.0, 1.0, 0.0, 1.0, true, 0);
+    CHECK(manager.kpis()[clique].attempted == std::numeric_limits<Int>::max());
 }
 
 TEST_CASE("CutManager policy decisions are deterministic", "[cuts][policy]") {
