@@ -7065,8 +7065,9 @@ TEST_CASE("Presolve: aggregator cancellation keeps the status and optimum of ran
           "[presolve]") {
     // Each LP has an equation a_p x_p + sum a_k x_k = t with x_p free or
     // boxed, and one to three rows of x_p, most holding one of the
-    // equation's x_k at -(d / a_p) a_k, where d is x_p's coefficient there,
-    // so that substituting x_p cancels x_k exactly (a_p is +-1 or +-2, so the
+    // equation's x_k at (d / a_p) a_k, where d is x_p's coefficient there,
+    // so that substituting x_p = (t - sum a_k x_k) / a_p, which adds
+    // -(d / a_p) a_k, cancels x_k exactly (a_p is +-1 or +-2, so the
     // arithmetic is exact). Other rows are short and random. A direct solve
     // without presolve is the reference.
     std::mt19937 rng(7160);
@@ -7118,7 +7119,7 @@ TEST_CASE("Presolve: aggregator cancellation keeps the status and optimum of ran
             if (pick(0, 3) != 0) {
                 const auto& [k, a_k] = eq_terms[static_cast<std::size_t>(
                     pick(0, static_cast<int>(eq_terms.size()) - 1))];
-                row.terms.emplace_back(k, -(d / a_p) * a_k);
+                row.terms.emplace_back(k, (d / a_p) * a_k);
                 used[static_cast<std::size_t>(k)] = true;
             }
             const Index e = pick(1, n - 1);
@@ -7185,8 +7186,8 @@ TEST_CASE("Presolve: aggregator cancellation keeps the status and optimum of ran
         }
     }
     CAPTURE(optimal, other);
-    CHECK(optimal > 100);
-    CHECK(other > 60);
+    CHECK(optimal > 800);  // 1081 at seed 7160
+    CHECK(other > 700);    // 948
 }
 
 TEST_CASE("Presolve: a substituted cost the equation's dual cancels keeps no residue",
