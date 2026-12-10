@@ -16,6 +16,11 @@ ProofInterval loadedRange(Real lower, Real upper) {
     return {lower <= -kHugeBound ? -kInf : lower, upper >= kHugeBound ? kInf : upper};
 }
 
+ProofInterval relaxInput(ProofInterval range, Real tolerance) {
+    return {proofOutward(range.lower - tolerance, -kInf),
+            proofOutward(range.upper + tolerance, kInf)};
+}
+
 bool finite(ProofInterval range) {
     return std::isfinite(range.lower) && std::isfinite(range.upper);
 }
@@ -24,14 +29,25 @@ constexpr ProofInterval kZero{0.0, 0.0};
 
 }  // namespace
 
-PresolveProof::PresolveProof(const LpProblem& problem)
+PresolveProof::PresolveProof(const LpProblem& problem, Real bound_tolerance)
     : rows_(problem.num_rows), bounds_(problem.num_cols) {
     for (Index col = 0; col < problem.num_cols; ++col) {
-        bounds_[col] = loadedRange(problem.col_lower[col], problem.col_upper[col]);
+        auto range = loadedRange(problem.col_lower[col], problem.col_upper[col]);
+        // A column fixed by the input supplies its exact value. A bound on
+        // a movable column can already be tight to within kTol.
+        if (bound_tolerance > 0.0 && range.lower != range.upper) {
+            range = relaxInput(range, bound_tolerance);
+        }
+        bounds_[col] = range;
     }
     for (Index row = 0; row < problem.num_rows; ++row) {
         Row& proof = rows_[row];
         proof.sides = loadedRange(problem.row_lower[row], problem.row_upper[row]);
+        if (bound_tolerance > 0.0) {
+            // A side displaced by just one ulp in the input can acquire a
+            // much larger miss after subtracting another row.
+            proof.sides = relaxInput(proof.sides, 0.0);
+        }
         const auto loaded = problem.matrix.row(row);
         for (Index entry = 0; entry < loaded.size(); ++entry) {
             const Real a = loaded.values[entry];
@@ -45,11 +61,11 @@ PresolveProof::PresolveProof(const LpProblem& problem)
 
 PresolveProof::ReplayResult PresolveProof::replay(const LpProblem& problem,
                                                   const PresolveOptions& options, Index max_rounds,
-                                                  Deadline deadline) {
+                                                  Deadline deadline, Real bound_tolerance) {
     if (deadline.passed()) {
         return {};
     }
-    PresolveProof proof(problem);
+    PresolveProof proof(problem, bound_tolerance);
     Presolver presolver;
     presolver.setOptions(options);
     presolver.setMaxRounds(max_rounds);

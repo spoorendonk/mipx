@@ -5464,12 +5464,20 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
         return {};
     }
 
+    if (emptied_row_in_band_ && !infeasible_) {
+        // Carry the presolve bound tolerance through the certificate so
+        // reductions cannot amplify a small bound displacement into a miss.
+        const auto replay =
+            presolve_detail::PresolveProof::replay(problem, options_, max_rounds_, deadline_, kTol);
+        infeasible_ = replay.excess > heuristic_detail::kFeasTol;
+    }
+
     for (Index i = 0; i < static_cast<Index>(dual_converted.size()); ++i) {
         stats_.dual_implied_equations_eliminated +=
             dual_converted[i] != 0 && row_removed[i] ? 1 : 0;
     }
 
-    if (!infeasible_ && lp_only) {
+    if (!infeasible_ && !emptied_row_in_band_ && lp_only) {
         if (options_.enable_dominated_columns) {
             stats_.implied_row_dual_bounds = timed(stats_.dual_bounds_seconds, [&] {
                 DualBounds bounds;
@@ -5505,8 +5513,9 @@ bool Presolver::acceptEmptiedRow(const LpProblem& lp, Index row) {
     // But past kFeasTol the drop can also hide a real miss: a doubleton
     // rescales the row so its slack, in original units, exceeds the original
     // row's, and the postsolved point misses an exactly infeasible model by
-    // up to 980 (#679). Nothing in the row tells the two apart, so presolve
-    // then gives up and hands on the model as loaded (#681).
+    // up to 980 (#679). Replay the reductions with outward enclosures to
+    // certify a miss in this band (#709). If the replay cannot certify one,
+    // give up and hand on the model as loaded (#681).
     const Real excess = std::max(lp.row_lower[row], -lp.row_upper[row]);
     if (excess > rowTol(row)) {
         infeasible_ = true;

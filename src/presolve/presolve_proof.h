@@ -27,12 +27,13 @@ public:
         Index aggregator_changes = 0;
     };
 
-    explicit PresolveProof(const LpProblem& problem);
-    /// Replay reports the strongest miss and the reductions made along the way.
-    /// An expired deadline discards the replay.
+    explicit PresolveProof(const LpProblem& problem, Real bound_tolerance = 0.0);
+    /// With a positive bound tolerance, replay widens nonfixed input bounds
+    /// by that tolerance and input row sides by one ulp. An expired deadline
+    /// discards the replay.
     [[nodiscard]] static ReplayResult replay(const LpProblem& problem,
                                              const PresolveOptions& options, Index max_rounds,
-                                             Deadline deadline = {});
+                                             Deadline deadline = {}, Real bound_tolerance = 0.0);
 
     void fold(Index row, Index col);
     void substitute(Index row, Index pivot, Index col);

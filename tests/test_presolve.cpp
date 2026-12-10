@@ -4831,7 +4831,7 @@ void checkGaveUp(Presolver& presolver, const LpProblem& problem, const LpProblem
 
 }  // namespace
 
-TEST_CASE("Presolve: an emptied row is dropped within 1e-6, gives up in the slack, refuted past it",
+TEST_CASE("Presolve: an emptied row is refuted only for a certified miss in the slack",
           "[presolve]") {
     for (const Index rounds : {20, 1}) {
         // Fixing x0 empties the row before the singleton-row pass, which
@@ -4849,18 +4849,13 @@ TEST_CASE("Presolve: an emptied row is dropped within 1e-6, gives up in the slac
         REQUIRE(full.size() == 1);
         CHECK(full[0] == 1.0);
 
-        // 1e-3 over: past 1e-6, within the slack of 10. Kept, the LP reads
-        // it as infeasible (#659); dropped, the point may miss a model that
-        // is infeasible (#679). Presolve hands on the model as loaded.
-        Presolver quitter;
-        quitter.setMaxRounds(rounds);
-        const LpProblem band = buildEmptiedLargeRowProblem(1e9 - 1e-3);
-        checkGaveUp(quitter, band, quitter.presolve(band));
-
-        Presolver refuter;
-        refuter.setMaxRounds(rounds);
-        refuter.presolve(buildEmptiedLargeRowProblem(1e9 - 100.0));
-        CHECK(refuter.isInfeasible());
+        // The first miss needs replay because it is within the slack of 10.
+        for (const Real excess : {1e-3, 100.0}) {
+            CAPTURE(excess);
+            presolver.presolve(buildEmptiedLargeRowProblem(1e9 - excess));
+            CHECK(presolver.isInfeasible());
+            CHECK_FALSE(presolver.stats().gave_up_emptied_row);
+        }
     }
 }
 
@@ -4887,9 +4882,9 @@ TEST_CASE("Presolve: an infeasibility proof after an emptied row in the slack st
 
 namespace {
 
-/// r0: x0 + x1 >= 2, r1: 1e9 x0 + 1e9 x1 <= 2e9 - excess, x in [0, 1]^2,
+/// r0: x0 + x1 >= 2000, r1: 1e6 x0 + 1e6 x1 <= 2e9 - excess, x in [0, 1000]^2,
 /// min x0 + x1. The forcing-row pass, after the singleton-row one, fixes
-/// both columns at 1 through r0 and leaves r1 empty, `excess` over its side
+/// both columns at 1000 through r0 and leaves r1 empty, `excess` over its side
 /// against a slack of 1e-8 times its 2e9 side, 20.
 LpProblem buildForcedEmptiedRowProblem(Real excess) {
     LpProblem lp;
@@ -4898,15 +4893,15 @@ LpProblem buildForcedEmptiedRowProblem(Real excess) {
     lp.num_cols = 2;
     lp.obj = {1.0, 1.0};
     lp.col_lower = {0.0, 0.0};
-    lp.col_upper = {1.0, 1.0};
+    lp.col_upper = {1000.0, 1000.0};
     lp.col_type = {VarType::Continuous, VarType::Continuous};
     lp.col_names = {"x0", "x1"};
     lp.num_rows = 2;
-    lp.row_lower = {2.0, -kInf};
+    lp.row_lower = {2000.0, -kInf};
     lp.row_upper = {kInf, 2e9 - excess};
     lp.row_names = {"r0", "r1"};
     lp.matrix = SparseMatrix(
-        2, 2, std::vector<Triplet>{{0, 0, 1.0}, {0, 1, 1.0}, {1, 0, 1e9}, {1, 1, 1e9}});
+        2, 2, std::vector<Triplet>{{0, 0, 1.0}, {0, 1, 1.0}, {1, 0, 1e6}, {1, 1, 1e6}});
     return lp;
 }
 
@@ -4928,21 +4923,20 @@ TEST_CASE("Presolve: a row emptied in the last round is dropped by the end-of-ro
     CHECK(reduced.num_rows == 0);
     const auto full = presolver.postsolve(std::vector<Real>(reduced.num_cols, 0.0));
     REQUIRE(full.size() == 2);
-    CHECK(full[0] == 1.0);
-    CHECK(full[1] == 1.0);
+    CHECK(full[0] == 1000.0);
+    CHECK(full[1] == 1000.0);
     CHECK_FALSE(presolver.stats().gave_up_emptied_row);
 
-    // 1e-3 over, within the slack of 20: the scan gives up as the
-    // singleton-row pass does (#679).
-    Presolver quitter;
-    quitter.setMaxRounds(1);
-    const LpProblem band = buildForcedEmptiedRowProblem(1e-3);
-    checkGaveUp(quitter, band, quitter.presolve(band));
-
-    Presolver refuter;
-    refuter.setMaxRounds(1);
-    refuter.presolve(buildForcedEmptiedRowProblem(100.0));
-    CHECK(refuter.isInfeasible());
+    // The scan can distinguish a miss explained by the bound tolerance
+    // from a certified miss inside the row slack of 20.
+    const auto band = buildForcedEmptiedRowProblem(1e-3);
+    checkGaveUp(presolver, band, presolver.presolve(band));
+    for (const Real excess : {0.1, 100.0}) {
+        CAPTURE(excess);
+        presolver.presolve(buildForcedEmptiedRowProblem(excess));
+        CHECK(presolver.isInfeasible());
+        CHECK_FALSE(presolver.stats().gave_up_emptied_row);
+    }
 }
 
 TEST_CASE("Regression #659: a badly scaled feasible LP solves through the default presolve",
@@ -5100,19 +5094,12 @@ TEST_CASE("Regression #679: exactly infeasible sweep LPs stay infeasible through
     }
 }
 
-TEST_CASE("Presolve: rows folded through a doubleton pivot give up; the LP reads them infeasible",
-          "[presolve]") {
+TEST_CASE("Presolve refutes emptied-row misses after a doubleton pivot (#669)", "[presolve]") {
     // #669, #599's exactly infeasible seeds that #668's doubleton pivot made
     // feasible inside presolve. The equation folds its other column into rows
     // of scale up to 1e10, and the emptied row's miss (5e-4 at 1e5 to 4.95 at
-    // 1e9) is inside its slack kTol x scale. Presolve cannot tell that miss
-    // from fold rounding it does not track, so it gives up (#679) and the
-    // dual simplex reads the model as loaded. #688 tracks the rounding so
-    // that presolve can read these as infeasible itself. The LP's own margin
-    // is thinner than the emptied row's miss: moving every row by 4.95e-6
-    // (118972) or 9.7e-6 (116738) makes it feasible. If the simplex check
-    // fails on those two, suspect the simplex's tolerances or scaling before
-    // presolve.
+    // 1e9) is inside its slack kTol x scale. The outward replay certifies
+    // these misses, so presolve can establish infeasibility itself (#688).
     const LpProblem seed11230 = buildScaledLp({7.0, -49.0}, {-kInf, -kInf}, {10000.0, -3.0},
                                               {-kInf, 20000.02001, -10009969971.0, 9994.0},
                                               {97.000107, kInf, -9999970000.0, 9994.0},
@@ -5160,13 +5147,10 @@ TEST_CASE("Presolve: rows folded through a doubleton pivot give up; the LP reads
     for (const auto& [seed, lp] : seeds) {
         CAPTURE(seed);
         Presolver presolver;
-        const LpProblem reduced = presolver.presolve(*lp);
-        checkGaveUp(presolver, *lp, reduced);
+        presolver.presolve(*lp);
+        CHECK(presolver.isInfeasible());
+        CHECK_FALSE(presolver.stats().gave_up_emptied_row);
         CHECK(presolve_detail::PresolveProof::replay(*lp, presolver.options(), 20).excess > 1e-6);
-        DualSimplexSolver solver;
-        solver.setVerbose(false);
-        solver.load(reduced);
-        CHECK(solver.solve().status == Status::Infeasible);
     }
 }
 
@@ -5185,6 +5169,47 @@ TEST_CASE("Presolve: a bound derived through one row does not refute another (#6
     Presolver presolver;
     presolver.presolve(lp);
     CHECK_FALSE(presolver.isInfeasible());
+}
+
+TEST_CASE("Presolve gives up when an emptied-row miss amplifies input tolerance (#709)",
+          "[presolve]") {
+    Presolver presolver;
+    LpProblem lp;
+    SECTION("column bound, seed 172164") {
+        lp = buildScaledLp({0.001, -1.0}, {5.0, 0.5}, {kInf, 0.501}, {3.5, -kInf, -kInf, -0.0495},
+                           {kInf, 50001.5, 50024.4999755, kInf},
+                           {{0, 0, 1.0},
+                            {0, 1, -3.0},
+                            {1, 0, 10000.0},
+                            {1, 1, 3.0},
+                            {2, 0, 10000.0},
+                            {2, 1, 49.0},
+                            {3, 0, -0.01},
+                            {3, 1, 0.001}});
+    }
+    SECTION("row side, seed 174624") {
+        PresolveOptions options;
+        options.enable_parallel_rows = false;
+        presolver.setOptions(options);
+        lp = buildScaledLp({100.0, -7.0, 7.0}, {-kInf, -0.0001, -103.0}, {kInf, kInf, 97.001},
+                           {-kInf, 3000000.0, -10000.0, -9999.1, -kInf},
+                           {-20000.0, kInf, -10000.0, -9999.1, 490000.0},
+                           {{0, 0, -2.0},
+                            {0, 1, -1.0},
+                            {1, 1, -10000.0},
+                            {1, 2, -1000000.0},
+                            {2, 0, -1.0},
+                            {2, 1, 0.001},
+                            {3, 0, -1.0},
+                            {3, 1, -1.0},
+                            {3, 2, -0.3},
+                            {4, 0, 49.0},
+                            {4, 1, 0.1}});
+    }
+    // Both are exactly infeasible but accepted by the unpresolved simplex.
+    // A check only on the transformed row would change that outcome.
+    CHECK(presolve_detail::PresolveProof::replay(lp, presolver.options(), 20).excess > 1e-6);
+    checkGaveUp(presolver, lp, presolver.presolve(lp));
 }
 
 TEST_CASE("Presolve proof covers substitution cancellation and ranged pivots (#708)",
@@ -5219,7 +5244,8 @@ TEST_CASE("Presolve proof covers substitution cancellation and ranged pivots (#7
     // The same reductions can certify a slightly tighter side. This also
     // checks that an unavailable proof does not pass the feasible guard.
     lp.row_upper[1] -= cancellation ? 2.0 : 0.01;
-    checkGaveUp(presolver, lp, presolver.presolve(lp));
+    presolver.presolve(lp);
+    CHECK(presolver.isInfeasible());
     CHECK(presolve_detail::PresolveProof::replay(lp, presolver.options(), 20).excess > 1e-6);
 }
 
@@ -5280,7 +5306,8 @@ TEST_CASE("Presolve proof carries a ranged pivot through the implied-free aggreg
     CHECK(proof.excess == 0.0);
 
     lp.row_upper[1] -= 1e-4;
-    checkGaveUp(presolver, lp, presolver.presolve(lp));
+    presolver.presolve(lp);
+    CHECK(presolver.isInfeasible());
     CHECK(presolve_detail::PresolveProof::replay(lp, options, 20).excess > 1e-6);
 }
 
