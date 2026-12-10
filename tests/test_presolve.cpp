@@ -3767,7 +3767,7 @@ TEST_CASE("Presolve: sparsify skips a row past the aggregator's rounding budget 
           "[presolve]") {
     // e: x0 + x1 - x2 = 0 keeps the columns' bounds B; cancelling x0..x2
     // out of r1 is charged an ulp of each product times B: 3 * 2.2e-16 * B,
-    // within 1e-7 at B = 1e6, past it at B = 1e9.
+    // within 1e-7 at B = 1e8 (6.7e-8), past it at B = 1e9.
     auto model = [](Real bound) {
         return rowsModel({1.0, 2.0, 3.0, -1.0, -1.0}, {0.0, 0.0, 0.0, 0.0, 0.0},
                          {bound, bound, bound, 10.0, 10.0},
@@ -3775,9 +3775,9 @@ TEST_CASE("Presolve: sparsify skips a row past the aggregator's rounding budget 
                           {-kInf, 5.0, {{0, 1.0}, {1, 1.0}, {2, -1.0}, {3, 1.0}, {4, 1.0}}},
                           {-2.0, kInf, {{3, 1.0}, {4, -1.0}}}});
     };
-    SECTION("1e6: taken") {
+    SECTION("1e8: taken") {
         Presolver presolver;
-        checkSparsified(model(1e6), presolver);
+        checkSparsified(model(1e8), presolver);
         CHECK(presolver.stats().sparsify_changes == 1);
     }
     SECTION("1e9: skipped") {
