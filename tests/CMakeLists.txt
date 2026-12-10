@@ -24,6 +24,7 @@ add_executable(mipx-tests
     test_heuristics.cpp
     test_presolve.cpp
     test_presolve_matrix.cpp
+    test_presolve_clique_table.cpp
     test_dual_bounds.cpp
     test_lp_folding.cpp
     test_lazy_rows.cpp
@@ -92,7 +93,7 @@ set_property(SOURCE test_barrier.cpp test_barrier_dense_cols.cpp test_barrier_ti
 # (src/lp/nd_ordering.h, #629), presolve's dependent equations
 # (src/presolve/dependent_equations.h, #679), and activity tightening's
 # outward quotient (src/presolve/compensated_sum.h, #669).
-set_property(SOURCE test_presolve_matrix.cpp test_dual_bounds.cpp test_rank_revealing_lu.cpp
+set_property(SOURCE test_presolve_matrix.cpp test_presolve_clique_table.cpp test_dual_bounds.cpp test_rank_revealing_lu.cpp
     test_pdlp.cpp test_pdlp_residual.cpp test_nonbasic_row_matrix.cpp test_triangular_crash.cpp
     test_nd_ordering.cpp test_presolve.cpp
     APPEND PROPERTY INCLUDE_DIRECTORIES

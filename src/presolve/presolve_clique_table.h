@@ -1,0 +1,282 @@
+// Translated from HiGHS 1.16.1: highs/mip/HighsCliqueTable.h and
+// highs/mip/HighsCliqueTable.cpp, the part that presolve probing and the
+// enumeration presolve use (#732, part 1 of #723). HiGHS's licence:
+//
+// MIT License
+//
+// Copyright (c) 2026 HiGHS
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
+#pragma once
+
+#include "mipx/core.h"
+
+#include <cstdint>
+#include <limits>
+#include <set>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+namespace mipx {
+
+/// The domain a PresolveCliqueTable fixes columns in: HiGHS's global
+/// HighsDomain, as far as the clique table uses it.
+///
+/// HiGHS's HighsDomain::changeBound adds the clique table's implications
+/// (HighsCliqueTable::addImplications) whenever a binary column becomes
+/// fixed, from inside the bound change. Here the domain owns that: an
+/// implementation applies the table's implications for the binaries it
+/// fixes no later than in its next propagate(), so that propagate() reaches
+/// the same fixpoint of the rows and the cliques. HighsDomain::fixCol also
+/// propagates after raising a lower bound; an implementation may do so too,
+/// as it only moves deductions earlier.
+class CliqueDomain {
+public:
+    CliqueDomain() = default;
+    CliqueDomain(const CliqueDomain&) = delete;
+    CliqueDomain& operator=(const CliqueDomain&) = delete;
+    CliqueDomain(CliqueDomain&&) = delete;
+    CliqueDomain& operator=(CliqueDomain&&) = delete;
+    virtual ~CliqueDomain() = default;
+
+    [[nodiscard]] virtual Real lower(Index col) const = 0;
+    [[nodiscard]] virtual Real upper(Index col) const = 0;
+    /// Raise the lower bound to `value`, which is above it; a crossing marks
+    /// the domain infeasible.
+    virtual void changeLower(Index col, Real value) = 0;
+    /// Lower the upper bound to `value`, which is below it; a crossing marks
+    /// the domain infeasible.
+    virtual void changeUpper(Index col, Real value) = 0;
+    /// HighsDomain::fixCol: raise the lower bound to `value` if below it,
+    /// then lower the upper bound to it if above it and still feasible.
+    virtual void fixCol(Index col, Real value) = 0;
+    [[nodiscard]] virtual bool infeasible() const = 0;
+    virtual void markInfeasible() = 0;
+    /// Propagate to a fixpoint and append each column whose bounds that
+    /// changed (HiGHS reads them off its domain change stack).
+    virtual void propagate(std::vector<Index>& changed) = 0;
+
+    [[nodiscard]] bool isFixed(Index col) const { return lower(col) == upper(col); }
+    [[nodiscard]] bool isFixedToVal(Index col, Index val) const {
+        const auto v = static_cast<Real>(val);
+        return lower(col) == v && upper(col) == v;
+    }
+};
+
+/// HiGHS's clique table (HighsCliqueTable), presolve side: a set of cliques
+/// of literals, at most one of which is 1 (exactly one in an equation),
+/// with the fixings and the substitutions that adding them implies. It is
+/// local to presolve; the B&B keeps its own CliqueTable.
+///
+/// Translated: addClique (with fixAllVarsInClique and processNewEdge, which
+/// records a substitution when an edge and its complemented edge are both
+/// cliques), doAddClique, removeClique, fixCol, foundCover,
+/// processInfeasibleVertices, propagateAndCleanup, vertexInfeasible,
+/// fixLastActiveAndRemove, recordSubstitution, replaceLiteral,
+/// resolveSubstitution, fixSubstitutedCols, addImplications, cleanupFixed and
+/// getNumImplications. Not translated here: row extraction and clique
+/// merging (#734), separation, partitioning and the B&B's use of the table.
+///
+/// Deviations from HiGHS, none a correctness matter:
+/// - HiGHS keeps a literal's cliques in hash trees; here they are hash maps
+///   (clique id to position) and hash sets for the size-two cliques, so the
+///   order in which a literal's cliques are visited, and which of two
+///   common cliques findCommonCliqueId returns, can differ;
+/// - addClique leaves out the pruning of the B&B's open nodes (presolve has
+///   none) and the debug-solution check;
+/// - the domain is behind CliqueDomain, which applies the table's
+///   implications at its next propagate() rather than inside each bound
+///   change (see CliqueDomain).
+class PresolveCliqueTable {
+public:
+    /// HiGHS's CliqueVar: column `col` at value `val` (0 or 1).
+    struct CliqueVar {
+        Index col = 0;
+        Index val = 0;
+
+        [[nodiscard]] Index index() const { return 2 * col + val; }
+        [[nodiscard]] CliqueVar complement() const { return {col, 1 - val}; }
+        bool operator==(const CliqueVar& other) const { return index() == other.index(); }
+    };
+
+    struct Clique {
+        Index start = -1;
+        Index end = -1;
+        Index origin = kNoOrigin;
+        Index num_zero_fixed = 0;
+        bool equality = false;
+        [[nodiscard]] Index numActive() const { return end - start - num_zero_fixed; }
+    };
+
+    /// substcol = replace, read as a literal: replace.col, or 1 - replace.col
+    /// when replace.val is 0.
+    struct Substitution {
+        Index substcol = -1;
+        CliqueVar replace;
+    };
+
+    /// HiGHS's kHighsIInf origin: the clique comes from no row.
+    static constexpr Index kNoOrigin = std::numeric_limits<Index>::max();
+
+    explicit PresolveCliqueTable(Index ncols) { resize(ncols); }
+
+    void resize(Index ncols);
+
+    void setinPresolveProbingFlag(bool in_presolve_probing) {
+        in_presolve_probing_ = in_presolve_probing;
+    }
+
+    [[nodiscard]] Index getNumEntries() const { return num_entries_; }
+    [[nodiscard]] Index getNumFixings() const { return nfixings_; }
+
+    void setMaxEntries(Index num_nz) { max_entries_ = 2000000 + 10 * num_nz; }
+    [[nodiscard]] bool isFull() const { return num_entries_ >= max_entries_; }
+
+    /// Fix the literal v to 0 (its column to 1 - v.val).
+    bool fixCol(CliqueDomain& globaldom, CliqueVar v, bool do_process_infeasible_vertices = false);
+
+    /// The new edge v1-v2 of a clique being added: fix a column if an
+    /// endpoint's complement already conflicts with the other endpoint, and
+    /// record a substitution if the complemented edge is a clique too.
+    /// Returns true when the complements cover each other (the edge plus
+    /// its complement is a cover), so the clique's other literals are 0.
+    bool processNewEdge(CliqueDomain& globaldom, CliqueVar v1, CliqueVar v2);
+
+    void doAddClique(const CliqueVar* cliquevars, Index numcliquevars, bool equality = false,
+                     Index origin = kNoOrigin);
+
+    void addClique(CliqueDomain& globaldom, std::vector<CliqueVar> cliquevars,
+                   bool equality = false, Index origin = kNoOrigin);
+
+    void removeClique(Index cliqueid, bool record_deleted_row = true);
+
+    void fixLastActiveAndRemove(CliqueDomain& globaldom, Index cliqueid);
+
+    void resolveSubstitution(CliqueVar& v) const;
+    void resolveSubstitution(Index& col, Real& val, Real& offset) const;
+
+    [[nodiscard]] std::vector<Index>& getDeletedRows() { return deletedrows_; }
+
+    [[nodiscard]] const std::vector<Substitution>& getSubstitutions() const {
+        return substitutions_;
+    }
+
+    /// Remove the substitutions (e.g. after they have been applied to the
+    /// model) together with the columns' references to them.
+    void clearSubstitutions();
+
+    [[nodiscard]] const Substitution* getSubstitution(Index col) const {
+        const Index s = colsubstituted_[static_cast<std::size_t>(col)];
+        return s != 0 ? &substitutions_[static_cast<std::size_t>(s - 1)] : nullptr;
+    }
+
+    bool foundCover(CliqueDomain& globaldom, CliqueVar v1, CliqueVar v2);
+
+    void vertexInfeasible(CliqueDomain& globaldom, Index col, Index val);
+
+    [[nodiscard]] bool haveCommonClique(CliqueVar v1, CliqueVar v2) const {
+        if (v1.col == v2.col) {
+            return false;
+        }
+        return findCommonCliqueId(v1, v2) != -1;
+    }
+
+    void cleanupFixed(CliqueDomain& globaldom);
+
+    /// Fix the other column of each substitution with one fixed column. The
+    /// domain must be feasible.
+    void fixSubstitutedCols(CliqueDomain& globaldom);
+
+    /// The domain changes that fixing `col` to `val` implies.
+    void addImplications(CliqueDomain& domain, Index col, Index val) const;
+
+    [[nodiscard]] Index getNumImplications(Index col) const;
+    [[nodiscard]] Index getNumImplications(Index col, bool val) const;
+
+    [[nodiscard]] Index numCliques() const {
+        return static_cast<Index>(cliques_.size() - freeslots_.size());
+    }
+    [[nodiscard]] Index numCliques(CliqueVar v) const {
+        return numcliquesvar_[static_cast<std::size_t>(v.index())];
+    }
+    [[nodiscard]] Index numCliques(Index col, bool val) const {
+        return numCliques(CliqueVar{col, val ? 1 : 0});
+    }
+
+    /// The clique's literals, for tests and later parts.
+    [[nodiscard]] const Clique& clique(Index cliqueid) const {
+        return cliques_[static_cast<std::size_t>(cliqueid)];
+    }
+    [[nodiscard]] const CliqueVar& entry(Index pos) const {
+        return cliqueentries_[static_cast<std::size_t>(pos)];
+    }
+    [[nodiscard]] bool colDeleted(Index col) const {
+        return col_deleted_[static_cast<std::size_t>(col)] != 0;
+    }
+
+private:
+    struct SizeTwoLinks {
+        Index prev = -1;
+        Index next = -1;
+    };
+
+    static std::uint64_t edgeKey(CliqueVar v1, CliqueVar v2);
+
+    void addSizeTwoClique(Index cliqueid);
+    void removeSizeTwoClique(Index cliqueid);
+    void unlink(Index pos, Index cliqueid);
+    void link(Index pos, Index cliqueid);
+    [[nodiscard]] Index findCommonCliqueId(CliqueVar v1, CliqueVar v2) const;
+    void processInfeasibleVertices(CliqueDomain& globaldom);
+    void propagateAndCleanup(CliqueDomain& globaldom);
+    void recordSubstitution(Substitution substitution);
+    void replaceLiteral(CliqueVar substituted_var, CliqueVar replacement_var);
+
+    std::vector<CliqueVar> cliqueentries_;
+    // Per literal (CliqueVar::index()): its cliques of more than two
+    // literals, each with the literal's position in cliqueentries_, and its
+    // cliques of two.
+    std::vector<std::unordered_map<Index, Index>> inverted_;
+    std::vector<std::unordered_set<Index>> inverted_two_;
+    // One size-two clique per edge; all of them on the edge in a doubly
+    // linked list by clique id (-1 ends it).
+    std::unordered_map<std::uint64_t, Index> size_two_cliques_;
+    std::vector<SizeTwoLinks> size_two_links_;
+
+    std::set<std::pair<Index, Index>> freespaces_;
+    std::vector<Index> freeslots_;
+    std::vector<Clique> cliques_;
+    std::vector<Index> numcliquesvar_;
+    std::vector<CliqueVar> infeasvertexstack_;
+
+    std::vector<Index> colsubstituted_;
+    std::vector<Substitution> substitutions_;
+    std::vector<Index> deletedrows_;
+    std::vector<std::uint8_t> col_deleted_;
+
+    Index nfixings_ = 0;
+    Index num_entries_ = 0;
+    Index max_entries_ = std::numeric_limits<Index>::max();
+    bool in_presolve_probing_ = false;
+};
+
+}  // namespace mipx

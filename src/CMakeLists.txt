@@ -77,6 +77,7 @@ add_library(mipx STATIC
     presolve/lp_folding.cpp
     lp/lazy_rows.cpp
     presolve/presolve.cpp
+    presolve/presolve_clique_table.cpp
     presolve/presolve_matrix.cpp
     presolve/presolve_proof.cpp
     cuts/cut_pool.cpp
