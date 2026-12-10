@@ -8,6 +8,7 @@
 #include <limits>
 #include <span>
 #include <string>
+#include <unordered_map>
 #include <variant>
 #include <vector>
 
@@ -750,6 +751,16 @@ private:
     /// The rounding the implied-free aggregator's substituted coefficients
     /// put into a row's activity, carried on through later folds (#692).
     std::vector<Real> row_coef_rounding_;
+    /// The same rounding as a relative error (#729): every coefficient a fold
+    /// has produced in row r is off by at most row_coef_rel_[r] of its own
+    /// magnitude, plus row_coef_rel_abs_[r] of activity that no coefficient
+    /// carries (a carried error times a side). Infinite once anything but
+    /// the implied-free aggregator has changed one of the row's coefficients.
+    std::vector<Real> row_coef_rel_;
+    std::vector<Real> row_coef_rel_abs_;
+    /// Each coefficient's own relative error, by row << 32 | column, for the
+    /// entries the aggregator has produced; absent is exact.
+    std::unordered_map<std::uint64_t, Real> entry_coef_rel_;
 
     // Native SOS members must keep their values and positions, even when fixed.
     std::vector<bool> sos_member_;

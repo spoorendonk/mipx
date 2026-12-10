@@ -1640,6 +1640,8 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
             shiftRowSides(lp, update.row, update.shift);
             row_rounding_[update.row] += update.inherited;
             row_coef_rounding_[update.row] += update.coef_inherited;
+            // This fold keeps no per-entry errors (#729).
+            row_coef_rel_[update.row] = std::numeric_limits<Real>::infinity();
             // Exact, however small the change: on a row of small coefficients
             // a change below kTol is still the whole substitution (#244:
             // 1.875e-6 became 1.883e-6).
@@ -1798,7 +1800,24 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
     // 1.6e8 (7e-8), and the pivot taken then can leave the simplex a worse
     // reduced LP (#691's sweep).
     constexpr Real kMaxShiftRounding = 0.1 * heuristic_detail::kFeasTol;
+    // The budget, side and coefficients together, when the coefficients'
+    // rounding is bounded through a one-signed row's side instead (#729): a
+    // 9e8 row's coefficients round by u 9e8 = 1e-7 at a single ulp each, and
+    // the reduced LP's 1e-7 primal tolerance plus 5e-7 stays under kFeasTol.
+    // The side's own rounding keeps kMaxShiftRounding.
+    constexpr Real kMaxRelCoefRounding = 0.5 * heuristic_detail::kFeasTol;
+    constexpr Real kInfinity = std::numeric_limits<Real>::infinity();
     Index changes = 0;
+
+    // Entry (r, k)'s relative error, for a row whose errors are tracked.
+    auto entryKey = [](Index r, Index k) {
+        return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(r)) << 32) |
+               static_cast<std::uint32_t>(k);
+    };
+    auto entryRel = [&](Index r, Index k) -> Real {
+        const auto it = entry_coef_rel_.find(entryKey(r, k));
+        return it == entry_coef_rel_.end() ? 0.0 : it->second;
+    };
 
     // Each row's activity over its active columns, huge bounds infinite,
     // summed on first use and again once a substitution changes the row.
@@ -1944,7 +1963,12 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
         Index col;
         Real value;
         bool insert;
+        // The new entry's relative error (#729).
+        Real rel;
     };
+    // Each column of the pivot row, by its index in row_cols, and -1 for any
+    // other column: set only while a candidate's folds are checked.
+    std::vector<Index> pivot_pos(lp.num_cols, -1);
     std::vector<Index> row_cols;
     std::vector<Real> row_coeffs;
     std::vector<Index> other_rows;
@@ -1952,9 +1976,58 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
     std::vector<Real> shifts;
     std::vector<Real> inherited;
     std::vector<Real> coef_inherited;
+    std::vector<Real> rel_after;
+    std::vector<Real> rel_abs_after;
     std::vector<Real> bound_mags;
     std::vector<Update> updates;
     Index fill_failures = 0;
+
+    // How far the activity of row r, x_j folded out of it by `shift` and
+    // updates[first..] (pivot_pos marks their columns), can reach from 0 at a
+    // point that satisfies its new sides: the side its terms all point to,
+    // when every term a_rk x_k has one sign over x_k's bounds (x_k >= 0 or
+    // x_k <= 0). -1 when the terms' signs are mixed or that side is infinite.
+    auto oneSignedReach = [&](Index r, Index j, Real shift, std::size_t first) -> Real {
+        int sign = 0;
+        auto addTerm = [&](Index k, Real v) {
+            if (v == 0.0) {
+                return true;
+            }
+            int s = 0;
+            if (lp.col_lower[k] >= 0.0) {
+                s = v > 0.0 ? 1 : -1;
+            } else if (lp.col_upper[k] <= 0.0) {
+                s = v > 0.0 ? -1 : 1;
+            } else {
+                return false;
+            }
+            if (sign == 0) {
+                sign = s;
+            }
+            return sign == s;
+        };
+        for (const auto [k, v] : work_->row(r)) {
+            if (k == j || col_removed[k] || pivot_pos[k] >= 0) {
+                continue;
+            }
+            if (!addTerm(k, v)) {
+                return -1.0;
+            }
+        }
+        for (std::size_t u = first; u < updates.size(); ++u) {
+            if (!addTerm(updates[u].col, updates[u].value)) {
+                return -1.0;
+            }
+        }
+        if (sign == 0) {
+            return 0.0;
+        }
+        const Real side = sign > 0 ? lp.row_upper[r] : lp.row_lower[r];
+        if (std::abs(side) >= kHugeBound) {
+            return -1.0;
+        }
+        return std::abs(side - shift);
+    };
 
     for (const Candidate& cand : candidates) {
         const Index i = cand.row;
@@ -2048,7 +2121,12 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
         shifts.clear();
         inherited.clear();
         coef_inherited.clear();
+        rel_after.clear();
+        rel_abs_after.clear();
         updates.clear();
+        for (std::size_t n = 0; n < row_cols.size(); ++n) {
+            pivot_pos[row_cols[n]] = static_cast<Index>(n);
+        }
         bool valid = true;
         for (std::size_t m = 0; m < other_rows.size() && valid; ++m) {
             const Index r = other_rows[m];
@@ -2094,32 +2172,85 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
             }
             const Real coef_carried = std::abs(scale) * pivot_coef_rounding;
             Real coef_rounding = 0.0;
+            // #729: the same rounding as relative errors, entry by entry,
+            // while both rows' are tracked. A new entry a_rk + scale a_ik
+            // carries a_rk's error, x_j's (scale a_ik's share of a_rj's
+            // error, which x_j = (t - sum a_ik x_k) / a spreads over row i)
+            // and a_ik's (the pivot row's, carried as #692 carries it), plus
+            // its own rounding: for an insert the product's, exactly (0 when
+            // it is exact); for an update u = eps / 2 of the product and of
+            // the sum; and u of the product when the scale is not exactly
+            // -a_rj / a. Like the per-entry estimate, it is not a bound
+            // everywhere: a column another reduction takes out of the row
+            // later (a fixing) leaves its error behind uncounted, and so do
+            // the pivot row's entries in columns no longer active.
+            const bool tracked = std::isfinite(row_coef_rel_[r]) && std::isfinite(row_coef_rel_[i]);
+            // a_rj's error and the pivot a's (carried as the rest of row i's
+            // is) both reach the new entries through |a_rj x_j|.
+            const Real rel_rj = tracked ? entryRel(r, j) + entryRel(i, j) : kInfinity;
+            const bool scale_exact = std::fma(scale, a, other_coeffs[m]) == 0.0;
+            Real rel_row = tracked ? row_coef_rel_[r] : kInfinity;
+            const std::size_t first_update = updates.size();
             for (std::size_t n = 0; n < row_cols.size(); ++n) {
                 const Index k = row_cols[n];
                 const bool has = work_->contains(r, k);
-                const Real value = (has ? work_->coeff(r, k) : 0.0) + scale * row_coeffs[n];
+                const Real a_rk = has ? work_->coeff(r, k) : 0.0;
+                const Real value = a_rk + scale * row_coeffs[n];
                 if (!std::isfinite(value) || std::abs(value) <= kMinEntry) {
                     valid = false;
                     break;
                 }
-                coef_rounding +=
-                    kEps * (std::abs(scale * row_coeffs[n]) + std::abs(value)) * bound_mags[n];
-                updates.push_back({r, k, value, !has});
+                const Real prod = std::abs(scale * row_coeffs[n]);
+                coef_rounding += kEps * (prod + std::abs(value)) * bound_mags[n];
+                Real rel = kInfinity;
+                if (tracked) {
+                    Real own = has ? 0.5 * kEps * (prod + std::abs(value))
+                                   : std::abs(std::fma(scale, row_coeffs[n], -value));
+                    if (!scale_exact) {
+                        own += 0.5 * kEps * prod;
+                    }
+                    rel =
+                        (entryRel(r, k) * std::abs(a_rk) + (rel_rj + entryRel(i, k)) * prod + own) /
+                        std::abs(value);
+                    rel_row = std::max(rel_row, rel);
+                }
+                updates.push_back({r, k, value, !has, rel});
             }
             if (!valid) {
                 break;
             }
             const Real side_term = shift != 0.0 ? kEps * (std::abs(shift) + new_side) : 0.0;
-            const Real total = row_rounding_[r] + row_coef_rounding_[r] + side_term + rounding +
-                               coef_carried + coef_rounding;
-            if (!std::isfinite(coef_carried + coef_rounding) ||
-                (new_side >= 0.0 && !(total <= kMaxShiftRounding))) {
+            const Real side_spent = row_rounding_[r] + side_term + rounding;
+            const Real total = side_spent + row_coef_rounding_[r] + coef_carried + coef_rounding;
+            // Activity no coefficient carries: x_j's error term times t, and
+            // the pivot row's own such error, times |scale|.
+            const Real rel_abs = tracked ? row_coef_rel_abs_[r] + rel_rj * std::abs(shift) +
+                                               std::abs(scale) * row_coef_rel_abs_[i]
+                                         : kInfinity;
+            bool accept = std::isfinite(coef_carried + coef_rounding) &&
+                          (new_side < 0.0 || total <= kMaxShiftRounding);
+            // Refused on the per-entry estimate: when every term a_rk x_k of
+            // the folded row has one sign over x_k's bounds, sum |a_rk x_k|
+            // is |activity|, at most the side it is bounded by, so the
+            // coefficients' rounding is at most rel_row times that side.
+            if (!accept && new_side >= 0.0 && side_spent <= kMaxShiftRounding &&
+                std::isfinite(rel_row) && std::isfinite(rel_abs)) {
+                const Real reach = oneSignedReach(r, j, shift, first_update);
+                accept =
+                    reach >= 0.0 && side_spent + rel_abs + rel_row * reach <= kMaxRelCoefRounding;
+            }
+            if (!accept) {
                 valid = false;
                 break;
             }
             shifts.push_back(shift);
             inherited.push_back(rounding);
             coef_inherited.push_back(coef_carried + coef_rounding);
+            rel_after.push_back(rel_row);
+            rel_abs_after.push_back(rel_abs);
+        }
+        for (const Index k : row_cols) {
+            pivot_pos[k] = -1;
         }
         if (!valid) {
             continue;
@@ -2155,9 +2286,17 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
             }
             row_rounding_[other_rows[m]] += inherited[m];
             row_coef_rounding_[other_rows[m]] += coef_inherited[m];
+            row_coef_rel_[other_rows[m]] = rel_after[m];
+            row_coef_rel_abs_[other_rows[m]] = rel_abs_after[m];
+            entry_coef_rel_.erase(entryKey(other_rows[m], j));
         }
         // Safe to insert: no walk of these rows or columns is open.
         for (const Update& u : updates) {
+            if (u.rel > 0.0 && std::isfinite(u.rel)) {
+                entry_coef_rel_[entryKey(u.row, u.col)] = u.rel;
+            } else {
+                entry_coef_rel_.erase(entryKey(u.row, u.col));
+            }
             work_->set(u.row, u.col, u.value);
             if (u.insert) {
                 ++row_active_nnz[u.row];
@@ -4364,6 +4503,11 @@ Index Presolver::mergeMipOpposingRows(LpProblem& lp, const std::vector<bool>& co
             row_scale_[keep] = std::max(row_scale_[keep], row_scale_[row]);
             row_rounding_[keep] = std::max(row_rounding_[keep], row_rounding_[row]);
             row_coef_rounding_[keep] = std::max(row_coef_rounding_[keep], row_coef_rounding_[row]);
+            // The per-entry errors are keep's alone; the removed row's are
+            // not tracked under keep, so a rounded one leaves keep untracked.
+            if (row_coef_rel_[row] != 0.0 || row_coef_rel_abs_[row] != 0.0) {
+                row_coef_rel_[keep] = std::numeric_limits<Real>::infinity();
+            }
             next_dirty_rows[keep] = 1;
             markColsInRow(*work_, keep, col_removed, next_dirty_cols);
             removeActiveRow(*work_, row, col_removed, row_removed, row_active_nnz, col_active_nnz,
@@ -4901,6 +5045,8 @@ Index Presolver::strengthenCoefficientsFromVarBounds(LpProblem& lp,
                 PostsolveCoeffTightening{i, j, row_vals[k], res.new_coeff, rhs, new_rhs});
 
             work_->set(i, j, res.new_coeff);
+            // Not a fold the relative error tracks (#729).
+            row_coef_rel_[i] = std::numeric_limits<Real>::infinity();
             row_vals[k] = res.new_coeff;
             rhs = new_rhs;
             lp.row_upper[i] = new_rhs;
@@ -5080,6 +5226,8 @@ Index Presolver::tightenCoefficients(LpProblem& lp, std::vector<bool>& col_remov
                                 lp.row_lower[i], lp.row_upper[i]);
 
                 work_->set(i, j, new_a_orig);
+                // Not a fold the relative error tracks (#729).
+                row_coef_rel_[i] = std::numeric_limits<Real>::infinity();
                 // Coefficient changes must be visible to later passes.
                 markRowsTouchingCol(*work_, j, row_removed, next_dirty_rows);
                 markColsInRow(*work_, i, col_removed, next_dirty_cols);
@@ -5152,6 +5300,9 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
     row_scale_.assign(lp.num_rows, 1.0);
     row_rounding_.assign(lp.num_rows, 0.0);
     row_coef_rounding_.assign(lp.num_rows, 0.0);
+    row_coef_rel_.assign(lp.num_rows, 0.0);
+    row_coef_rel_abs_.assign(lp.num_rows, 0.0);
+    entry_coef_rel_.clear();
     // A side at or past kHugeBound is none, as the reductions read it: 1e30
     // in the scale would make the row's tolerance 1e22 (#680).
     for (Index i = 0; i < lp.num_rows; ++i) {

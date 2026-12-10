@@ -3894,7 +3894,51 @@ LpProblem slackEquationModel(std::vector<Real> obj, Real s_lo, Real s_up, Real x
         {{4.0, 4.0, {{0, 1.0}, {1, 1.0}, {2, 1.0}}}, {-kInf, 1.0, {{0, 1.0}, {1, -1.0}}}});
 }
 
+/// neos-4413714-turia's shape (#729): -c + 999.7 b1 + 999.3 b2 = 0 defines a
+/// free c, and R: scale c + w <= side, b in [0, b_up], w in [w_lo, inf), min
+/// -2 scale c - w. Folding c out of R inserts both b's at scale times their
+/// coefficient, and x_k's magnitude over b's bounds puts the per-entry
+/// estimate past 1e-7.
+LpProblem oneSignedFoldModel(Real scale, Real side, Real b_up, Real w_lo) {
+    return rowsModel(
+        {-2.0 * scale, 0.0, 0.0, -1.0}, {-kInf, 0.0, 0.0, w_lo}, {kInf, b_up, b_up, kInf},
+        {{0.0, 0.0, {{0, -1.0}, {1, 999.7}, {2, 999.3}}}, {-kInf, side, {{0, scale}, {3, 1.0}}}});
+}
+
 }  // namespace
+
+TEST_CASE(
+    "Presolve: the aggregator bounds a one-signed row's coefficient rounding by its side (#729)",
+    "[presolve]") {
+    // The fold's entries, about 1e9 each, round by eps (|scale a_ik| +
+    // |value|) |b| = 4.4e-7 each on the per-entry estimate. Each actually
+    // rounds by 4.5e-8, 4.5e-17 relative; every term of the folded R
+    // (999.7e6 b1 + 999.3e6 b2 + w, all at or above 0) is at least 0, so
+    // their rounding is at most 4.5e-17 of R's side, 1.5e9: 7e-8. w, bounded
+    // only below, is held by the side too.
+    SECTION("all terms one-signed: taken") {
+        const LpProblem lp = oneSignedFoldModel(1e6, 1.5e9, 1.0, 0.0);
+        const auto run = solveThroughPresolve(lp, aggregatorOptions(true));
+        CAPTURE(pointViolation(lp, run.x));
+        CHECK(run.aggregator_changes == 1);
+        CHECK(pointViolation(lp, run.x) <= 1e-6);
+        const Real direct = directOptimum(lp);
+        CHECK_THAT(objectiveAt(lp, run.x), WithinAbs(direct, 1e-9 * std::abs(direct)));
+    }
+    SECTION("w >= -1000 mixes the signs: refused") {
+        CHECK(aggregatorChanges(oneSignedFoldModel(1e6, 1.5e9, 1.0, -1000.0)) == 0);
+    }
+}
+
+TEST_CASE("Presolve: the aggregator charges an exact fold's coefficients nothing (#729)",
+          "[presolve]") {
+    // b in [0, 1e6] puts the per-entry estimate near 4.5e-4 either way. At
+    // scale 1024 every product is exact and the fold rounds nothing: taken
+    // at side 1e12. At scale 1000 each product rounds by about 4.5e-11 of
+    // 1e6, 4.5e-17 relative, 4.5e-5 at side 1e12: refused.
+    CHECK(aggregatorChanges(oneSignedFoldModel(1024.0, 1e12, 1e6, 0.0)) == 1);
+    CHECK(aggregatorChanges(oneSignedFoldModel(1000.0, 1e12, 1e6, 0.0)) == 0);
+}
 
 TEST_CASE("Presolve: a zero-cost singleton is removed as its equation's slack", "[presolve]") {
     SECTION("off by default") {
