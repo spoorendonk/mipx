@@ -237,6 +237,10 @@ struct PresolveStats {
     /// substituted out as equal or complementary to another (#733).
     Index enumeration_cliques = 0;
     Index enumeration_substitutions = 0;
+    /// Pure binary rows its first call rewrote as set packing or
+    /// partitioning rows, and the columns that fixed (#734).
+    Index enumeration_rows_normalised = 0;
+    Index enumeration_normalise_fixings = 0;
     Index probing_changes = 0;
     Index probing_fixings = 0;
     Index probing_coeff_strengthenings = 0;
@@ -705,6 +709,17 @@ private:
                           const std::vector<bool>& row_removed, std::vector<Index>& row_active_nnz,
                           std::vector<Index>& col_active_nnz, std::vector<uint8_t>& next_dirty_rows,
                           std::vector<uint8_t>& next_dirty_cols);
+    // HiGHS's normaliseCliqueRows, at the enumeration's first call (#734): a
+    // pure binary row whose binary points are those of a set packing row
+    // (or partitioning row, for an equation) is rewritten as one, after
+    // fixing the columns too large for the row alone. Returns the rows
+    // rewritten plus the columns fixed.
+    Index normaliseCliqueRows(LpProblem& lp, std::vector<bool>& col_removed,
+                              const std::vector<bool>& row_removed,
+                              std::vector<Index>& row_active_nnz,
+                              std::vector<Index>& col_active_nnz,
+                              std::vector<uint8_t>& next_dirty_rows,
+                              std::vector<uint8_t>& next_dirty_cols);
     // x_s = offset + scale x_r for binary columns s and r (scale 1, offset 0
     // or scale -1, offset 1), from the enumeration's clique table: moves
     // x_s's entries and cost onto x_r and removes x_s. Returns false, and

@@ -4876,8 +4876,10 @@ LpProblem buildEnumerationSubstitutionMip(bool complement) {
 /// propagating one column's fixing through them changes nothing. P and Q
 /// are the only candidate rows. Enumerating P finds the clique a + b + c
 /// <= 1; enumerating Q then fixes a = 1, and only the clique fixes b = 0.
-/// P ranks first: its clique read off the row, {b, c}, gives it a second
-/// score, and Q has none. Enumerated after a = 1, P would fix b itself.
+/// P ranks first: its cliques give it the higher second score, {b, c} read
+/// off the row without a table, and the table's extraction of every row
+/// (#734) {a, c} and {b, c}, against Q's one implication of a. Enumerated
+/// after a = 1, P would fix b itself.
 LpProblem buildEnumerationCliqueFixingMip() {
     LpProblem lp;
     lp.name = "enumeration_clique_fixing";
@@ -4906,7 +4908,64 @@ LpProblem buildEnumerationCliqueFixingMip() {
     return lp;
 }
 
+/// Five pure binary rows, three columns each, whose binary points are those
+/// of a set packing or partitioning row (#734):
+///   3 x0 + 3 x1 + 2 x2 <= 4          x0 + x1 + x2 <= 1
+///   6 x3 + 6 x4 + 4 x5 <= 8          x3 + x4 + x5 <= 1 (scaled by 1/2)
+///   3 x6 + 3 x7 + 3 x8 = 3           x6 + x7 + x8 = 1
+///   -3 x9 - 3 x10 - 2 x11 >= -4      x9 + x10 + x11 <= 1
+///   3 x12 - 3 x13 + 2 x14 <= 1       x12 - x13 + x14 <= 0
+/// Each column's cost pulls it against its row.
+LpProblem buildCliqueNormalisationMip() {
+    LpProblem lp;
+    lp.name = "clique_normalisation";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = 15;
+    lp.obj = {-1.0, -2.0, -3.0, -1.0, -2.0, -3.0, -1.0, -2.0,
+              -3.0, -1.0, -2.0, -3.0, -1.0, 2.0,  -3.0};
+    lp.col_lower.assign(15, 0.0);
+    lp.col_upper.assign(15, 1.0);
+    lp.col_type.assign(15, VarType::Binary);
+    lp.num_rows = 5;
+    lp.row_lower = {-kInf, -kInf, 3.0, -4.0, -kInf};
+    lp.row_upper = {4.0, 8.0, 3.0, kInf, 1.0};
+    std::vector<Triplet> trips = {
+        {0, 0, 3.0},   {0, 1, 3.0},   {0, 2, 2.0},  {1, 3, 6.0},   {1, 4, 6.0},
+        {1, 5, 4.0},   {2, 6, 3.0},   {2, 7, 3.0},  {2, 8, 3.0},   {3, 9, -3.0},
+        {3, 10, -3.0}, {3, 11, -2.0}, {4, 12, 3.0}, {4, 13, -3.0}, {4, 14, 2.0},
+    };
+    lp.matrix = SparseMatrix(5, 15, std::move(trips));
+    return lp;
+}
+
 }  // namespace
+
+TEST_CASE("Presolve: enumeration's first call normalises clique rows", "[presolve]") {
+    const LpProblem lp = buildCliqueNormalisationMip();
+
+    Presolver baseline;
+    baseline.setOptions(withoutEnumeration());
+    baseline.presolve(lp);
+    REQUIRE_FALSE(baseline.isInfeasible());
+    CHECK(baseline.stats().enumeration_rows_normalised == 0);
+
+    Presolver presolver;
+    presolver.setOptions(enumerationOptions());
+    const LpProblem reduced = presolver.presolve(lp);
+    REQUIRE_FALSE(presolver.isInfeasible());
+    CHECK(presolver.stats().enumeration_rows_normalised == 5);
+    // Every row left is a set packing or partitioning row.
+    for (Index i = 0; i < reduced.num_rows; ++i) {
+        INFO("row " << i);
+        const auto row = reduced.matrix.row(i);
+        Index num_comp = 0;
+        for (Index k = 0; k < row.size(); ++k) {
+            CHECK(std::abs(row.values[k]) == 1.0);
+            num_comp += row.values[k] < 0.0 ? 1 : 0;
+        }
+        CHECK(reduced.row_upper[i] == 1.0 - static_cast<Real>(num_comp));
+    }
+}
 
 TEST_CASE("Enumeration: a found clique fixes a column the rows leave free", "[presolve]") {
     const LpProblem lp = buildEnumerationCliqueFixingMip();
@@ -4917,7 +4976,8 @@ TEST_CASE("Enumeration: a found clique fixes a column the rows leave free", "[pr
     CHECK(rows_only.upper[1] == 1.0);
 
     PresolveCliqueTable table(lp.num_cols);
-    const RowEnumeration found = enumerateRowSolutions(lp, Deadline{}, &table);
+    const RowEnumeration found =
+        enumerateRowSolutions(lp, Deadline{}, &table, CliqueExtraction::kAllRows);
     REQUIRE_FALSE(found.infeasible);
     CHECK(found.cliques_found >= 1);
     CHECK(found.lower[0] == 1.0);
@@ -5035,7 +5095,7 @@ TEST_CASE("Presolve: enumeration's reductions survive postsolve", "[presolve]") 
     for (const LpProblem& lp :
          {buildProbingFixingMip(), buildEnumerationBoundMip(),
           buildEnumerationSubstitutionMip(false), buildEnumerationSubstitutionMip(true),
-          buildEnumerationCliqueFixingMip()}) {
+          buildEnumerationCliqueFixingMip(), buildCliqueNormalisationMip()}) {
         INFO(lp.name);
         MipSolver direct_solver;
         direct_solver.setVerbose(false);

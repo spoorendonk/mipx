@@ -3,9 +3,15 @@
 
 #include "presolve_clique_table.h"
 
+#include "mipx/lp_problem.h"
+
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <numeric>
+#include <unordered_map>
 #include <utility>
 
 namespace mipx {
@@ -895,6 +901,269 @@ Index PresolveCliqueTable::getNumImplications(Index col, bool val) const {
         numimplics += nimplics - 1;
     }
     return numimplics;
+}
+
+namespace {
+
+// HiGHS's mipdata feastol (the MIP feasibility tolerance) and epsilon, as
+// extractCliques reads them.
+constexpr Real kExtractFeasTol = 1e-6;
+constexpr Real kExtractEpsilon = 1e-9;
+
+// HighsDomain::isBinary: an integer column at [0, 1] in the domain.
+bool domainBinary(const LpProblem& problem, const CliqueDomain& dom, Index col) {
+    return problem.col_type[static_cast<std::size_t>(col)] != VarType::Continuous &&
+           dom.lower(col) == 0.0 && dom.upper(col) == 1.0;
+}
+
+}  // namespace
+
+void PresolveCliqueTable::extractRowCliques(CliqueDomain& globaldom, const LpProblem& problem,
+                                            const std::vector<Index>& inds,
+                                            const std::vector<Real>& vals,
+                                            const std::vector<std::int8_t>& complementation,
+                                            Real rhs, std::vector<Index>& perm,
+                                            std::vector<CliqueVar>& clique) {
+    perm.resize(inds.size());
+    std::iota(perm.begin(), perm.end(), 0);
+
+    const auto binaryend = std::partition(perm.begin(), perm.end(), [&](Index pos) {
+        return domainBinary(problem, globaldom, inds[at(pos)]);
+    });
+    const auto nbin = static_cast<Index>(binaryend - perm.begin());
+
+    // HiGHS derives variable bounds of the non-binary columns here
+    // (HighsImplications::addVLB/addVUB); mipx's presolve has no store for
+    // them, so they are left out.
+
+    // only one binary means we do have no cliques
+    if (nbin <= 1) {
+        return;
+    }
+
+    std::sort(perm.begin(), binaryend, [&](Index p1, Index p2) {
+        return std::make_pair(vals[at(p1)], p1) > std::make_pair(vals[at(p2)], p2);
+    });
+    const auto val_at = [&](Index k) { return vals[at(perm[at(k)])]; };
+    const auto literal = [&](Index pos) {
+        return CliqueVar{inds[at(pos)], complementation[at(pos)] == -1 ? 0 : 1};
+    };
+    // check if any cliques exists
+    if (val_at(0) + val_at(1) <= rhs + kExtractFeasTol) {
+        return;
+    }
+
+    // check if this is a set packing constraint (or easily transformable
+    // into one): the coefficients on the binary variables are all equal and
+    // the right hand side is strictly below two times their value, so
+    // relaxing out the non-binary variables, dividing by the value and
+    // rounding down the right hand side gives a set packing row
+    if (std::abs(val_at(0) - val_at(nbin - 1)) <= kExtractFeasTol &&
+        rhs < 2 * val_at(nbin - 1) - kExtractFeasTol) {
+        clique.clear();
+        for (Index j = 0; j != nbin; ++j) {
+            clique.push_back(literal(perm[at(j)]));
+        }
+        addClique(globaldom, clique);
+        return;
+    }
+
+    for (Index k = nbin - 1; k != 0; --k) {
+        const Real mincliqueval = rhs - val_at(k) + kExtractFeasTol;
+        const auto cliqueend = std::partition_point(
+            perm.begin(), perm.begin() + k, [&](Index p) { return vals[at(p)] > mincliqueval; });
+
+        // no clique for this variable
+        if (cliqueend == perm.begin()) {
+            continue;
+        }
+
+        clique.clear();
+        for (auto j = perm.begin(); j != cliqueend; ++j) {
+            clique.push_back(literal(*j));
+        }
+        clique.push_back(literal(perm[at(k)]));
+
+        if (clique.size() >= 2) {
+            addClique(globaldom, clique);
+            if (globaldom.infeasible()) {
+                return;
+            }
+        }
+
+        // further cliques are just subsets of this clique
+        if (cliqueend == perm.begin() + k) {
+            return;
+        }
+    }
+}
+
+void PresolveCliqueTable::extractCliques(CliqueDomain& globaldom, const LpProblem& problem,
+                                         bool transform_rows) {
+    std::vector<Index> inds;
+    std::vector<Real> vals;
+    std::vector<Index> perm;
+    std::vector<std::int8_t> complementation;
+    std::vector<CliqueVar> clique;
+    // HiGHS's entries hash table: the row's columns after substitution, each
+    // with its summed value, here in the order of first appearance.
+    std::vector<Index> entry_cols;
+    std::vector<Real> entry_vals;
+    std::unordered_map<Index, std::size_t> entry_pos;
+
+    for (Index i = 0; i < problem.num_rows; ++i) {
+        const auto row = problem.matrix.row(i);
+        const Real row_upper = problem.row_upper[at(i)];
+        const Real row_lower = problem.row_lower[at(i)];
+
+        // catch set packing and partitioning constraints that already have
+        // the form of a clique without transformations and add those cliques
+        // with the rows being recorded. only <= and = rows are checked because
+        // normaliseCliqueRows has already flipped >= rows to <= form.
+        if (row_upper < kInf) {
+            bool issetppc = true;
+            Real fixed_term = 0.0;
+            Index num_comp = 0;
+            for (Index k = 0; k < row.size(); ++k) {
+                const Index col = row.indices[k];
+                const Real val = row.values[k];
+
+                // handle fixed non-binary variables
+                if (!domainBinary(problem, globaldom, col) && globaldom.isFixed(col)) {
+                    fixed_term += val * globaldom.upper(col);
+                    continue;
+                }
+
+                // check if we have a set partitioning / packing row
+                issetppc = domainBinary(problem, globaldom, col) && std::abs(val) == 1.0;
+                if (!issetppc) {
+                    break;
+                }
+
+                // count number of complemented binaries (with coefficient -1)
+                if (val < 0) {
+                    ++num_comp;
+                }
+            }
+
+            if (issetppc) {
+                // subtract fixed term and round right-hand side
+                const Real rhs = std::floor(row_upper - fixed_term + kExtractFeasTol);
+
+                if (rhs == 1.0 - num_comp) {
+                    // subtract fixed term and round left-hand side if finite
+                    Real lhs = row_lower;
+                    if (lhs > -kInf) {
+                        lhs = std::ceil(lhs - fixed_term - kExtractFeasTol);
+                    }
+
+                    clique.clear();
+                    for (Index k = 0; k < row.size(); ++k) {
+                        const Index col = row.indices[k];
+                        const Index dir = row.values[k] > 0 ? 1 : 0;
+                        // skip non-binary variables (fixed, see previous
+                        // loop) and binaries that are fixed to "inactive"
+                        // values
+                        if (!domainBinary(problem, globaldom, col) ||
+                            globaldom.isFixedToVal(col, 1 - dir)) {
+                            continue;
+                        }
+                        clique.push_back({col, dir});
+                    }
+
+                    if (clique.size() >= 2) {
+                        addClique(globaldom, clique, rhs == lhs, i);
+                        if (globaldom.infeasible()) {
+                            return;
+                        }
+                    }
+                    continue;
+                }
+            }
+        }
+
+        if (!transform_rows || isFull()) {
+            continue;
+        }
+
+        Real offset = 0.0;
+        entry_cols.clear();
+        entry_vals.clear();
+        entry_pos.clear();
+        for (Index k = 0; k < row.size(); ++k) {
+            Index col = row.indices[k];
+            Real val = row.values[k];
+            resolveSubstitution(col, val, offset);
+            const auto [it, inserted] = entry_pos.try_emplace(col, entry_cols.size());
+            if (inserted) {
+                entry_cols.push_back(col);
+                entry_vals.push_back(val);
+            } else {
+                entry_vals[it->second] += val;
+            }
+        }
+
+        const auto check_row = [&](Real side, Real direction) {
+            if (direction * side == kInf) {
+                return;
+            }
+            Real rhs = direction * (side - offset);
+            inds.clear();
+            vals.clear();
+            complementation.clear();
+            bool freevar = false;
+            Index nbin = 0;
+
+            for (std::size_t e = 0; e < entry_cols.size(); ++e) {
+                const Index col = entry_cols[e];
+                const Real val = direction * entry_vals[e];
+
+                if (std::abs(val) < kExtractEpsilon) {
+                    continue;
+                }
+
+                if (domainBinary(problem, globaldom, col)) {
+                    ++nbin;
+                }
+
+                if (val < 0) {
+                    freevar = globaldom.upper(col) == kInf;
+                    if (freevar) {
+                        break;
+                    }
+                    vals.push_back(-val);
+                    inds.push_back(col);
+                    complementation.push_back(-1);
+                    rhs -= val * globaldom.upper(col);
+                } else {
+                    freevar = globaldom.lower(col) == -kInf;
+                    if (freevar) {
+                        break;
+                    }
+                    vals.push_back(val);
+                    inds.push_back(col);
+                    complementation.push_back(1);
+                    rhs -= val * globaldom.lower(col);
+                }
+            }
+
+            if (!freevar && nbin != 0) {
+                extractRowCliques(globaldom, problem, inds, vals, complementation, rhs, perm,
+                                  clique);
+            }
+        };
+
+        // HiGHS goes on with the other side and the other rows after an
+        // infeasible domain; stopping there changes nothing the caller uses.
+        check_row(row_upper, 1.0);
+        if (globaldom.infeasible()) {
+            return;
+        }
+        check_row(row_lower, -1.0);
+        if (globaldom.infeasible()) {
+            return;
+        }
+    }
 }
 
 }  // namespace mipx

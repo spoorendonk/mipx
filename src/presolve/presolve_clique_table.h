@@ -38,6 +38,8 @@
 
 namespace mipx {
 
+struct LpProblem;
+
 /// The domain a PresolveCliqueTable fixes columns in: HiGHS's global
 /// HighsDomain, as far as the clique table uses it.
 ///
@@ -92,9 +94,11 @@ public:
 /// cliques), doAddClique, removeClique, fixCol, foundCover,
 /// processInfeasibleVertices, propagateAndCleanup, vertexInfeasible,
 /// fixLastActiveAndRemove, recordSubstitution, replaceLiteral,
-/// resolveSubstitution, fixSubstitutedCols, addImplications, cleanupFixed and
-/// getNumImplications. Not translated here: row extraction and clique
-/// merging (#734), separation, partitioning and the B&B's use of the table.
+/// resolveSubstitution, fixSubstitutedCols, addImplications, cleanupFixed,
+/// getNumImplications and the row extraction (extractCliques, #734). Not
+/// translated here: extractObjCliques (mipx's presolve knows no objective
+/// limit), clique merging (#735), separation, partitioning and the B&B's use
+/// of the table.
 ///
 /// Deviations from HiGHS, none a correctness matter:
 /// - HiGHS keeps a literal's cliques in hash trees; here they are hash maps
@@ -210,6 +214,19 @@ public:
 
     void cleanupFixed(CliqueDomain& globaldom);
 
+    /// HiGHS's extractCliques(mipsolver, transformRows): every row of
+    /// `problem` that is a set packing or partitioning row over the domain's
+    /// binaries (an integer column at [0, 1]; a fixed non-binary moves to the
+    /// side) adds its clique with the row as origin, an equation's as an
+    /// equation. With `transform_rows`, and while the table is not full, each
+    /// other row's finite sides, as sum(a_j x_j) <= rhs over the columns'
+    /// bounds with negative terms complemented, add the cliques of its
+    /// binaries whose coefficients pairwise exceed the side. The variable
+    /// bounds HiGHS derives there for the non-binary columns are left out.
+    /// The rows' columns must be the table's.
+    void extractCliques(CliqueDomain& globaldom, const LpProblem& problem,
+                        bool transform_rows = true);
+
     /// Fix the other column of each substitution with one fixed column. The
     /// domain must be feasible.
     void fixSubstitutedCols(CliqueDomain& globaldom);
@@ -254,6 +271,13 @@ private:
     void unlink(Index pos, Index cliqueid);
     void link(Index pos, Index cliqueid);
     [[nodiscard]] Index findCommonCliqueId(CliqueVar v1, CliqueVar v2) const;
+    /// HiGHS's extractCliques overload for one side of one row, read as
+    /// sum(vals[p] y_p) <= rhs with each y_p the literal (inds[p],
+    /// complementation[p] == -1 ? 0 : 1) and every vals[p] positive.
+    void extractRowCliques(CliqueDomain& globaldom, const LpProblem& problem,
+                           const std::vector<Index>& inds, const std::vector<Real>& vals,
+                           const std::vector<std::int8_t>& complementation, Real rhs,
+                           std::vector<Index>& perm, std::vector<CliqueVar>& clique);
     void processInfeasibleVertices(CliqueDomain& globaldom);
     void propagateAndCleanup(CliqueDomain& globaldom);
     void recordSubstitution(Substitution substitution);

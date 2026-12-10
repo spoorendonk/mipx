@@ -1,7 +1,14 @@
+#include "mipx/lp_problem.h"
+#include "mipx/sparse_matrix.h"
+#include "presolve/integral_scale.h"
 #include "presolve/presolve_clique_table.h"
 
+#include <algorithm>
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <cmath>
 #include <cstddef>
+#include <utility>
 #include <vector>
 
 using mipx::Index;
@@ -302,4 +309,159 @@ TEST_CASE("PresolveCliqueTable: removed cliques free their slots and spaces",
     CHECK(table.clique(0).start == 0);
     CHECK(table.entry(0) == CV{0, 0});
     CHECK(table.haveCommonClique(CV{1, 0}, CV{2, 0}));
+}
+
+namespace {
+
+/// The id of the table's clique whose literals are exactly `lits`, or -1.
+/// The table must have removed no clique.
+Index findClique(const PresolveCliqueTable& table, std::vector<CV> lits) {
+    const auto by_index = [](CV a, CV b) { return a.index() < b.index(); };
+    std::sort(lits.begin(), lits.end(), by_index);
+    for (Index id = 0; id < table.numCliques(); ++id) {
+        const auto& c = table.clique(id);
+        std::vector<CV> have;
+        for (Index pos = c.start; pos < c.end; ++pos) {
+            have.push_back(table.entry(pos));
+        }
+        std::sort(have.begin(), have.end(), by_index);
+        if (have == lits) {
+            return id;
+        }
+    }
+    return -1;
+}
+
+/// Binaries x0..x11 and an integer z (12), fixed at 1 in the domain:
+///   r0: x0 + x1 + x2 <= 1             set packing
+///   r1: x3 + x4 + x5 = 1              set partitioning
+///   r2: x0 - x6 - x7 <= -1            x0 + (1 - x6) + (1 - x7) <= 1
+///   r3: 3 x8 + 3 x9 + 2 x0 <= 4       clique {x8, x9, x0} once transformed
+///   r4: 2 x6 + 2 x7 + 2 x8 >= 4       at most one of them at 0
+///   r5: x10 + x11 + z <= 2            set packing once z moves to the side
+mipx::LpProblem buildExtractionProblem() {
+    mipx::LpProblem lp;
+    lp.num_cols = 13;
+    lp.obj.assign(13, 0.0);
+    lp.col_lower.assign(13, 0.0);
+    lp.col_upper.assign(13, 1.0);
+    lp.col_upper[12] = 5.0;
+    lp.col_type.assign(13, mipx::VarType::Binary);
+    lp.col_type[12] = mipx::VarType::Integer;
+    lp.num_rows = 6;
+    lp.row_lower = {-mipx::kInf, 1.0, -mipx::kInf, -mipx::kInf, 4.0, -mipx::kInf};
+    lp.row_upper = {1.0, 1.0, -1.0, 4.0, mipx::kInf, 2.0};
+    std::vector<mipx::Triplet> trips = {
+        {0, 0, 1.0}, {0, 1, 1.0},  {0, 2, 1.0},  {1, 3, 1.0},  {1, 4, 1.0},  {1, 5, 1.0},
+        {2, 0, 1.0}, {2, 6, -1.0}, {2, 7, -1.0}, {3, 8, 3.0},  {3, 9, 3.0},  {3, 0, 2.0},
+        {4, 6, 2.0}, {4, 7, 2.0},  {4, 8, 2.0},  {5, 10, 1.0}, {5, 11, 1.0}, {5, 12, 1.0},
+    };
+    lp.matrix = mipx::SparseMatrix(6, 13, std::move(trips));
+    return lp;
+}
+
+}  // namespace
+
+TEST_CASE("PresolveCliqueTable: extractCliques reads set packing rows with their origin",
+          "[presolve][clique_table]") {
+    const mipx::LpProblem lp = buildExtractionProblem();
+    PresolveCliqueTable table(lp.num_cols);
+    TestDomain dom(lp.num_cols, table);
+    dom.fixCol(12, 1.0);
+    table.extractCliques(dom, lp, false);
+    REQUIRE_FALSE(dom.infeasible());
+    CHECK(table.numCliques() == 4);
+
+    const Index c0 = findClique(table, {CV{0, 1}, CV{1, 1}, CV{2, 1}});
+    REQUIRE(c0 >= 0);
+    CHECK(table.clique(c0).origin == 0);
+    CHECK_FALSE(table.clique(c0).equality);
+
+    const Index c1 = findClique(table, {CV{3, 1}, CV{4, 1}, CV{5, 1}});
+    REQUIRE(c1 >= 0);
+    CHECK(table.clique(c1).origin == 1);
+    CHECK(table.clique(c1).equality);
+
+    const Index c2 = findClique(table, {CV{0, 1}, CV{6, 0}, CV{7, 0}});
+    REQUIRE(c2 >= 0);
+    CHECK(table.clique(c2).origin == 2);
+    CHECK_FALSE(table.clique(c2).equality);
+
+    const Index c5 = findClique(table, {CV{10, 1}, CV{11, 1}});
+    REQUIRE(c5 >= 0);
+    CHECK(table.clique(c5).origin == 5);
+
+    // Without transforming, the knapsack rows give nothing.
+    CHECK_FALSE(table.haveCommonClique(CV{8, 1}, CV{9, 1}));
+    CHECK_FALSE(table.haveCommonClique(CV{6, 0}, CV{8, 0}));
+}
+
+TEST_CASE("PresolveCliqueTable: extractCliques transforms the other rows' sides",
+          "[presolve][clique_table]") {
+    const mipx::LpProblem lp = buildExtractionProblem();
+    PresolveCliqueTable table(lp.num_cols);
+    TestDomain dom(lp.num_cols, table);
+    dom.fixCol(12, 1.0);
+    table.extractCliques(dom, lp);
+    REQUIRE_FALSE(dom.infeasible());
+    CHECK(table.numCliques() == 6);
+
+    // 3 x8 + 3 x9 + 2 x0 <= 4: every pair exceeds the side.
+    const Index c3 = findClique(table, {CV{8, 1}, CV{9, 1}, CV{0, 1}});
+    REQUIRE(c3 >= 0);
+    CHECK(table.clique(c3).origin == PresolveCliqueTable::kNoOrigin);
+    // 2 x6 + 2 x7 + 2 x8 >= 4, complemented: (1 - x6) + (1 - x7) + (1 - x8)
+    // <= 1, a set packing row once divided by 2.
+    const Index c4 = findClique(table, {CV{6, 0}, CV{7, 0}, CV{8, 0}});
+    REQUIRE(c4 >= 0);
+    CHECK(table.clique(c4).origin == PresolveCliqueTable::kNoOrigin);
+    // No column fixed.
+    for (Index j = 0; j < 12; ++j) {
+        CHECK(dom.lower(j) == 0.0);
+        CHECK(dom.upper(j) == 1.0);
+    }
+}
+
+TEST_CASE("PresolveCliqueTable: extractCliques adds each nested clique of a knapsack row",
+          "[presolve][clique_table]") {
+    // 5 x0 + 4 x1 + 3 x2 + x3 <= 6: x0 pairs with x1 and x2, x3 with none,
+    // and x1 + x2 > 6 too, so one clique {x0, x1, x2}.
+    // 5 x4 + 3 x5 + 2 x6 <= 6: {x4, x5} and {x4, x6}, nested by size.
+    mipx::LpProblem lp;
+    lp.num_cols = 7;
+    lp.obj.assign(7, 0.0);
+    lp.col_lower.assign(7, 0.0);
+    lp.col_upper.assign(7, 1.0);
+    lp.col_type.assign(7, mipx::VarType::Binary);
+    lp.num_rows = 2;
+    lp.row_lower = {-mipx::kInf, -mipx::kInf};
+    lp.row_upper = {6.0, 6.0};
+    std::vector<mipx::Triplet> trips = {
+        {0, 0, 5.0}, {0, 1, 4.0}, {0, 2, 3.0}, {0, 3, 1.0}, {1, 4, 5.0}, {1, 5, 3.0}, {1, 6, 2.0},
+    };
+    lp.matrix = mipx::SparseMatrix(2, 7, std::move(trips));
+
+    PresolveCliqueTable table(lp.num_cols);
+    TestDomain dom(lp.num_cols, table);
+    table.extractCliques(dom, lp);
+    REQUIRE_FALSE(dom.infeasible());
+    CHECK(findClique(table, {CV{0, 1}, CV{1, 1}, CV{2, 1}}) >= 0);
+    CHECK_FALSE(table.haveCommonClique(CV{0, 1}, CV{3, 1}));
+    CHECK(table.haveCommonClique(CV{4, 1}, CV{5, 1}));
+    CHECK(table.haveCommonClique(CV{4, 1}, CV{6, 1}));
+    CHECK_FALSE(table.haveCommonClique(CV{5, 1}, CV{6, 1}));
+}
+
+TEST_CASE("integralScale: scales values to integers as HiGHS's does", "[presolve][clique_table]") {
+    using mipx::integral_scale_detail::integralScale;
+    constexpr Real kDelta = 1e-9;
+    const std::vector<Real> halves = {0.5, 1.5, 2.0};
+    CHECK(integralScale(halves, kDelta, kDelta) == 2.0);
+    const std::vector<Real> thirds = {1.0 / 3.0, 2.0 / 3.0};
+    CHECK(integralScale(thirds, kDelta, kDelta) == Catch::Approx(3.0));
+    // The scale also divides out the integers' common divisor.
+    const std::vector<Real> multiples = {3.0, 6.0, -9.0};
+    CHECK(integralScale(multiples, kDelta, kDelta) == Catch::Approx(1.0 / 3.0));
+    const std::vector<Real> irrational = {1.0, std::sqrt(2.0)};
+    CHECK(integralScale(irrational, kDelta, kDelta) == 0.0);
 }

@@ -66,6 +66,18 @@ struct RowEnumeration {
     std::vector<Substitution> substitutions;
 };
 
+/// Which of the problem's rows enumerateRowSolutions reads into its clique
+/// table: HiGHS's extractCliques of prepareProbing and finaliseProbing (#734).
+enum class CliqueExtraction {
+    kNone,
+    /// HiGHS's first call: every row, before the enumeration (and before
+    /// the rows are scored).
+    kAllRows,
+    /// HiGHS's later calls: only the set packing and partitioning rows,
+    /// after the enumeration.
+    kSetPacking,
+};
+
 /// HiGHS's enumeration presolve (#715). Candidate rows have only binary
 /// columns among their unfixed ones (an integer column at [0, 1]), between
 /// one and eight of them. They are ranked by the mean over their columns of
@@ -81,12 +93,13 @@ struct RowEnumeration {
 /// numFails > maxNumFails, with maxNumFails = 6).
 ///
 /// Deviations from HiGHS, none a correctness matter:
-/// - the implication counts come from cliques read off the rows (each side
-///   of a pure binary row, negative coefficients complemented, gives the
-///   literals of its largest coefficients whose every pair exceeds the side),
-///   where HiGHS reads its clique table, which also merges cliques and holds
-///   those that probing found; HiGHS divides the score by one more than the
-///   column's probes so far, mipx has none to count;
+/// - without a clique table the implication counts come from cliques read
+///   off the rows (each side of a pure binary row, negative coefficients
+///   complemented, gives the literals of its largest coefficients whose
+///   every pair exceeds the side); with one they are the table's, as HiGHS's,
+///   but HiGHS's table also holds the cliques its probing and clique merging
+///   found; HiGHS divides the score by one more than the column's probes so
+///   far, mipx has none to count;
 /// - the tie-break is a hash of the row index, not HiGHS's random stream;
 /// - each tightening is propagated through the problem at once, where
 ///   HiGHS's next row propagates it under each of its assignments.
@@ -98,11 +111,15 @@ struct RowEnumeration {
 /// or complementary in every feasible assignment add a size-two equation
 /// clique, which records a substitution once its complement is in the table
 /// too; a row is productive when it changes a bound, the number of cliques
-/// or the number of substitutions (HiGHS's numFails test). The call ends with
-/// HiGHS's cleanupFixed and fixSubstitutedCols, returns the substitutions of
-/// unfixed columns and clears them from the table. The table's columns must
-/// be those of `problem`. Without a table the pass is the bound part alone.
+/// or the number of substitutions (HiGHS's numFails test). `extraction`
+/// reads the rows' cliques into the table (see CliqueExtraction): all rows
+/// after the input bounds are propagated, the set packing rows after HiGHS's
+/// cleanupFixed at the end. The call ends with HiGHS's cleanupFixed and
+/// fixSubstitutedCols, returns the substitutions of unfixed columns and
+/// clears them from the table. The table's columns must be those of
+/// `problem`. Without a table the pass is the bound part alone.
 RowEnumeration enumerateRowSolutions(const LpProblem& problem, const Deadline& deadline,
-                                     PresolveCliqueTable* table = nullptr);
+                                     PresolveCliqueTable* table = nullptr,
+                                     CliqueExtraction extraction = CliqueExtraction::kNone);
 
 }  // namespace mipx

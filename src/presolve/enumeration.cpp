@@ -287,10 +287,22 @@ private:
     const LpProblem& problem_;
 };
 
-/// HiGHS's compileRows, sorted, then removeSimilarRows.
+/// HiGHS's compileRows, sorted, then removeSimilarRows. The implication
+/// counts are the clique table's when there is one (HiGHS's
+/// computeProbingScore), else those of the cliques read off the rows.
 std::vector<CandidateRow> candidateRows(const LpProblem& problem, const Rows& rows,
-                                        std::span<const Real> lower, std::span<const Real> upper) {
-    const auto implications = rows.cliqueImplications(lower, upper);
+                                        std::span<const Real> lower, std::span<const Real> upper,
+                                        const PresolveCliqueTable* table) {
+    std::vector<std::int64_t> implications;
+    if (table == nullptr) {
+        implications = rows.cliqueImplications(lower, upper);
+    }
+    const auto num_implications = [&](Index j, bool val) -> std::int64_t {
+        if (table != nullptr) {
+            return table->getNumImplications(j, val);
+        }
+        return implications[2 * static_cast<std::size_t>(j) + (val ? 0 : 1)];
+    };
     std::vector<CandidateRow> candidates;
     std::vector<Index> vars;
     for (Index i = 0; i < problem.num_rows; ++i) {
@@ -301,8 +313,8 @@ std::vector<CandidateRow> candidateRows(const LpProblem& problem, const Rows& ro
         std::int64_t score2 = 0;
         std::uint64_t signature = 0;
         for (const Index j : vars) {
-            const std::int64_t up = implications[2 * static_cast<std::size_t>(j)];
-            const std::int64_t down = implications[2 * static_cast<std::size_t>(j) + 1];
+            const std::int64_t up = num_implications(j, true);
+            const std::int64_t down = num_implications(j, false);
             score += std::min(kMaxImplicationProduct, up * down);
             score2 += std::min(kMaxImplicationSum, up + down);
             signature |= std::uint64_t{1} << (mix64(static_cast<std::uint64_t>(j)) >> 58);
@@ -389,7 +401,7 @@ std::vector<CandidateRow> candidateRows(const LpProblem& problem, const Rows& ro
 }  // namespace
 
 RowEnumeration enumerateRowSolutions(const LpProblem& problem, const Deadline& deadline,
-                                     PresolveCliqueTable* table) {
+                                     PresolveCliqueTable* table, CliqueExtraction extraction) {
     RowEnumeration result;
     result.lower = problem.col_lower;
     result.upper = problem.col_upper;
@@ -412,6 +424,15 @@ RowEnumeration enumerateRowSolutions(const LpProblem& problem, const Deadline& d
         return result;
     }
     if (table != nullptr) {
+        if (extraction == CliqueExtraction::kAllRows) {
+            // HiGHS's prepareProbing on its first call: the formulation's
+            // cliques, then propagation of what they fixed.
+            table->extractCliques(domain, problem);
+            if (domain.infeasible() || !domain.propagate()) {
+                result.infeasible = true;
+                return result;
+            }
+        }
         // HiGHS's prepareProbing ends with cleanupFixed.
         table->cleanupFixed(domain);
         if (domain.infeasible() || !domain.propagate()) {
@@ -431,7 +452,7 @@ RowEnumeration enumerateRowSolutions(const LpProblem& problem, const Deadline& d
     sync();
 
     const Rows rows(problem);
-    const auto candidates = candidateRows(problem, rows, lower, upper);
+    const auto candidates = candidateRows(problem, rows, lower, upper, table);
 
     // Per column, the least lower and greatest upper bound over the feasible
     // assignments so far, for the columns every one of them tightened
@@ -619,11 +640,15 @@ RowEnumeration enumerateRowSolutions(const LpProblem& problem, const Deadline& d
     }
 
     if (table != nullptr) {
-        // HiGHS's finaliseProbing (without part 3's clique merging) and the
-        // start of applyConflictGraphSubstitutions: a fixing of one column of
-        // a substitution fixes the other, and a substitution of a fixed
-        // column is dropped, the fixing kept.
+        // HiGHS's finaliseProbing (without #735's clique merging) and the
+        // start of applyConflictGraphSubstitutions: after a later call's
+        // set packing rows are read in, a fixing of one column of a
+        // substitution fixes the other, and a substitution of a fixed column
+        // is dropped, the fixing kept.
         table->cleanupFixed(domain);
+        if (!domain.infeasible() && extraction == CliqueExtraction::kSetPacking) {
+            table->extractCliques(domain, problem, false);
+        }
         if (!domain.infeasible()) {
             table->fixSubstitutedCols(domain);
         }

@@ -42,6 +42,7 @@
 #include "dependent_equations.h"
 #include "dual_bounds.h"
 #include "enumeration.h"
+#include "integral_scale.h"
 #include "mipx/implication_graph.h"
 #include "mipx/probing.h"
 #include "mipx/variable_bounds.h"
@@ -74,6 +75,9 @@ struct Presolver::WorkingState : PresolveMatrix {
     /// call and kept across its calls, as HiGHS keeps its presolve clique
     /// table for the presolve run.
     std::unique_ptr<PresolveCliqueTable> clique_table;
+    /// HiGHS's cliquesExtracted: the enumeration's first call has normalised
+    /// the clique rows and read every row's cliques into the table (#734).
+    bool cliques_extracted = false;
 };
 
 namespace {
@@ -4905,6 +4909,240 @@ LpProblem Presolver::propagationView(const LpProblem& lp, const std::vector<bool
     return view;
 }
 
+Index Presolver::normaliseCliqueRows(LpProblem& lp, std::vector<bool>& col_removed,
+                                     const std::vector<bool>& row_removed,
+                                     std::vector<Index>& row_active_nnz,
+                                     std::vector<Index>& col_active_nnz,
+                                     std::vector<uint8_t>& next_dirty_rows,
+                                     std::vector<uint8_t>& next_dirty_cols) {
+    // HiGHS's normaliseCliqueRows (HPresolveProbingUtil.cpp), its options at
+    // their defaults: the primal feasibility tolerance, the small matrix
+    // value, and its limits on the row's dynamism and scale.
+    constexpr Real kPrimalFeasTol = 1e-7;
+    constexpr Real kSmallMatrixValue = 1e-9;
+    constexpr Real kMaxDynamism = 1e5;
+    constexpr Real kMaxIntScale = 1e3;
+
+    struct NonZero {
+        Index index;
+        Real value;
+        int complementation;
+    };
+    auto isBinary = [&](Index j) {
+        return lp.col_type[j] != VarType::Continuous && lp.col_lower[j] == 0.0 &&
+               lp.col_upper[j] == 1.0;
+    };
+    Index changes = 0;
+    // A trivial fixing: the column's term, at `value`, moves to the sides
+    // of its rows.
+    auto fixAt = [&](Index col, Real value) {
+        removeActiveColumn(*work_, col, col_removed, row_removed, row_active_nnz, col_active_nnz,
+                           next_dirty_rows, next_dirty_cols);
+        lp.obj_offset += lp.obj[col] * value;
+        postsolve_stack_.push(PostsolveFixVariable{col, value});
+        for (const auto [r, a] : work_->col(col)) {
+            if (!row_removed[r]) {
+                shiftRowSides(lp, r, a * value);
+            }
+        }
+        ++changes;
+        ++stats_.vars_removed;
+        ++stats_.enumeration_normalise_fixings;
+    };
+
+    std::vector<Index> cols;
+    std::vector<Real> coefs;
+    std::vector<NonZero> nzs;
+    std::vector<Index> perm;
+    for (Index row = 0; row < lp.num_rows; ++row) {
+        if (row_removed[row] || row_active_nnz[row] <= 1) {
+            continue;
+        }
+        // The row's active entries; skip rows with a non-integer column,
+        // with an SOS member (which must stay in place, fixed or not), or
+        // that are not all binary.
+        cols.clear();
+        coefs.clear();
+        bool all_binary = true;
+        bool is_set_ppc = true;
+        Index n_comp = 0;
+        for (const auto [j, a] : work_->row(row)) {
+            if (col_removed[j] || a == 0.0) {
+                continue;
+            }
+            if (!isBinary(j) || isSosMember(j)) {
+                all_binary = false;
+                break;
+            }
+            cols.push_back(j);
+            coefs.push_back(a);
+            is_set_ppc = is_set_ppc && std::abs(a) == 1.0;
+            n_comp += a < 0.0 ? 1 : 0;
+        }
+        if (!all_binary || cols.size() <= 1) {
+            continue;
+        }
+
+        // The row's activity range over the binaries; skip redundant rows.
+        Real sum_lower = 0.0;
+        Real sum_upper = 0.0;
+        for (const Real a : coefs) {
+            (a < 0.0 ? sum_lower : sum_upper) += a;
+        }
+        if (sum_lower >= lp.row_lower[row] - kPrimalFeasTol &&
+            sum_upper <= lp.row_upper[row] + kPrimalFeasTol) {
+            continue;
+        }
+
+        // skip row if it is already setppc
+        if (is_set_ppc && lp.row_upper[row] == 1.0 - static_cast<Real>(n_comp)) {
+            continue;
+        }
+
+        // skip row if dynamism is too large
+        Real min_abs = kInf;
+        Real max_abs = 0.0;
+        for (const Real a : coefs) {
+            min_abs = std::min(min_abs, std::abs(a));
+            max_abs = std::max(max_abs, std::abs(a));
+        }
+        if (max_abs / min_abs > kMaxDynamism) {
+            continue;
+        }
+
+        // compute scaling factor that makes all coefficients integral
+        Real int_scale =
+            integral_scale_detail::integralScale(coefs, kSmallMatrixValue, kSmallMatrixValue);
+        if (int_scale == 0.0 || int_scale > kMaxIntScale) {
+            continue;
+        }
+
+        // the sides that are not redundant
+        Real lhs = -kInf;
+        Real rhs = kInf;
+        if (sum_lower < lp.row_lower[row] - kPrimalFeasTol) {
+            lhs = lp.row_lower[row];
+        }
+        if (sum_upper > lp.row_upper[row] + kPrimalFeasTol) {
+            rhs = lp.row_upper[row];
+        }
+
+        // transform the row to sum(value y) <= rhs (and >= lhs), with y the
+        // column or, for a negative scaled coefficient, its complement
+        const Real direction = rhs < kInf ? 1.0 : -1.0;
+        const Real scale = direction * int_scale;
+        nzs.clear();
+        Real update = 0.0;
+        for (std::size_t k = 0; k < cols.size(); ++k) {
+            const Real val = scale * coefs[k];
+            if (val < 0.0) {
+                nzs.push_back({cols[k], -val, -1});
+                update += val;  // times the upper bound, 1
+            } else {
+                nzs.push_back({cols[k], val, 1});
+            }
+        }
+        lhs *= scale;
+        rhs *= scale;
+        if (direction < 0.0) {
+            std::swap(lhs, rhs);
+        }
+        if (lhs > -kInf) {
+            lhs = std::ceil(lhs - update - kPrimalFeasTol);
+        }
+        if (rhs < kInf) {
+            rhs = std::floor(rhs - update + kPrimalFeasTol);
+        }
+
+        // after rounding, a ranged row may have become an equation; skip if
+        // still ranged and not an equation
+        const bool equation = rhs == lhs;
+        if (lhs > -kInf && rhs < kInf && !equation) {
+            continue;
+        }
+
+        // sort by descending coefficient value
+        const auto num_bin = static_cast<Index>(nzs.size());
+        perm.resize(nzs.size());
+        std::iota(perm.begin(), perm.end(), 0);
+        std::sort(perm.begin(), perm.end(),
+                  [&](Index a, Index b) { return nzs[a].value > nzs[b].value; });
+
+        // trivial fixings: variables with coefficient > rhs must be zero in
+        // the complemented space
+        Index start = 0;
+        for (Index j = 0; j < num_bin; ++j) {
+            const NonZero& nz = nzs[perm[j]];
+            if (nz.value <= rhs + kPrimalFeasTol) {
+                break;
+            }
+            fixAt(nz.index, nz.complementation == -1 ? 1.0 : 0.0);
+            ++start;
+        }
+
+        // skip row if there are less than two remaining variables or the two
+        // smallest remaining coefficients do not form a clique
+        if (num_bin - start < 2 ||
+            nzs[perm[num_bin - 2]].value + nzs[perm[num_bin - 1]].value <= rhs + kPrimalFeasTol) {
+            continue;
+        }
+
+        // for equations, normalisation to x1 + ... + xn = 1 is only valid
+        // for set partitioning rows where all coefficients equal rhs
+        if (equation && (nzs[perm[start]].value != nzs[perm[num_bin - 1]].value ||
+                         nzs[perm[start]].value != rhs)) {
+            continue;
+        }
+
+        // HiGHS's scaleStoredRow(row, scale, true): scale the sides (the
+        // fixings above have shifted them), swap them for a negative scale
+        // and round them to integers. The side kept below is the other one,
+        // which was redundant and stays so: over the binaries, scaled and
+        // rounded it is at most `update`, the least scaled activity, which
+        // is at most -numComp, the least activity of the rewritten row.
+        Real new_lower = lp.row_lower[row] * scale;
+        Real new_upper = lp.row_upper[row] * scale;
+        if (scale < 0.0) {
+            std::swap(new_lower, new_upper);
+        }
+        if (new_upper != kInf) {
+            new_upper = std::floor(new_upper + kPrimalFeasTol);
+        }
+        if (new_lower != -kInf) {
+            new_lower = std::ceil(new_lower - kPrimalFeasTol);
+        }
+
+        // normalize remaining coefficients to +-1
+        Index num_comp = 0;
+        for (Index j = start; j < num_bin; ++j) {
+            const NonZero& nz = nzs[perm[j]];
+            work_->set(row, nz.index, static_cast<Real>(nz.complementation));
+            num_comp += nz.complementation == -1 ? 1 : 0;
+            markRowsTouchingCol(*work_, nz.index, row_removed, next_dirty_rows);
+        }
+
+        // update row bounds
+        new_upper = 1.0 - static_cast<Real>(num_comp);
+        if (equation) {
+            new_lower = new_upper;
+        }
+        lp.row_lower[row] = new_lower;
+        lp.row_upper[row] = new_upper;
+        // The rewritten row is exact (unit coefficients, integer sides); it
+        // is no fold the relative error tracks (#729).
+        row_scale_[row] = std::max(row_scale_[row], std::abs(new_upper));
+        if (std::isfinite(new_lower)) {
+            row_scale_[row] = std::max(row_scale_[row], std::abs(new_lower));
+        }
+        row_coef_rel_[row] = std::numeric_limits<Real>::infinity();
+        next_dirty_rows[row] = 1;
+        markColsInRow(*work_, row, col_removed, next_dirty_cols);
+        ++changes;
+        ++stats_.enumeration_rows_normalised;
+    }
+    return changes;
+}
+
 Index Presolver::enumerationPass(LpProblem& lp, std::vector<bool>& col_removed,
                                  const std::vector<bool>& row_removed,
                                  std::vector<Index>& row_active_nnz,
@@ -4915,6 +5153,23 @@ Index Presolver::enumerationPass(LpProblem& lp, std::vector<bool>& col_removed,
     // calls' time.
     const Deadline deadline = deadline_.limitBy(Deadline::after(
         std::max(0.0, options_.enumeration_time_limit - stats_.enumeration_seconds)));
+
+    // HiGHS's prepareProbing: on the first call, normalise the clique rows
+    // and read every row's cliques into the table; later calls read the set
+    // packing rows only, after the enumeration (in finaliseProbing). A
+    // rewritten row is no combination of the rows the proof log tracks, so
+    // with the log on no row is rewritten; that only forgoes the rewrite.
+    // The pass's time limit covers the rewrite too: past it, nothing runs.
+    if (deadline.passed()) {
+        return 0;
+    }
+    const bool first_call = !work_->cliques_extracted;
+    work_->cliques_extracted = true;
+    Index changes = 0;
+    if (first_call && work_->proof == nullptr) {
+        changes += normaliseCliqueRows(lp, col_removed, row_removed, row_active_nnz, col_active_nnz,
+                                       next_dirty_rows, next_dirty_cols);
+    }
     const LpProblem view = propagationView(lp, col_removed, row_removed);
 
     // The clique table lives for the presolve call. Columns removed since
@@ -4933,12 +5188,14 @@ Index Presolver::enumerationPass(LpProblem& lp, std::vector<bool>& col_removed,
     table->rebuild(keep);
     table->setMaxEntries(view.matrix.numNonzeros());
 
-    const RowEnumeration found = enumerateRowSolutions(view, deadline, table.get());
+    const RowEnumeration found = enumerateRowSolutions(
+        view, deadline, table.get(),
+        first_call ? CliqueExtraction::kAllRows : CliqueExtraction::kSetPacking);
     stats_.enumeration_rows += found.rows_enumerated;
     stats_.enumeration_cliques += found.cliques_found;
     if (found.infeasible) {
         infeasible_ = true;
-        return 0;
+        return changes;
     }
 
     // Only integer columns take the bounds, as probing below applies only
@@ -4946,7 +5203,6 @@ Index Presolver::enumerationPass(LpProblem& lp, std::vector<bool>& col_removed,
     // the rows, and keeping it out keeps the pass's effect to the integer
     // domains. The integer bounds are whole numbers already
     // (DomainPropagator rounds them).
-    Index changes = 0;
     for (Index j = 0; j < lp.num_cols; ++j) {
         if (col_removed[j] || lp.col_type[j] == VarType::Continuous) {
             continue;
@@ -5750,15 +6006,18 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
         // re-trigger the loop.
         if (options_.enable_enumeration && !lp_only && enumeration_productive_ &&
             total_changes == 0 && !infeasible_) {
-            const Index substitutions_before = stats_.enumeration_substitutions;
+            const auto non_bound_changes = [&] {
+                return stats_.enumeration_substitutions + stats_.enumeration_rows_normalised +
+                       stats_.enumeration_normalise_fixings;
+            };
+            const Index non_bound_before = non_bound_changes();
             ch = timed(stats_.enumeration_seconds, [&] {
                 return enumerationPass(lp, col_removed, row_removed, row_active_nnz, col_active_nnz,
                                        next_dirty_rows, next_dirty_cols);
             });
             enumeration_productive_ = ch > 0;
             stats_.enumeration_changes += ch;
-            stats_.bounds_tightened +=
-                ch - (stats_.enumeration_substitutions - substitutions_before);
+            stats_.bounds_tightened += ch - (non_bound_changes() - non_bound_before);
             total_changes += ch;
             if (infeasible_) {
                 ++stats_.rounds;
