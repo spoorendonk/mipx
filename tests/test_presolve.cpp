@@ -5,6 +5,7 @@
 #include "presolve/compensated_sum.h"
 #include "presolve/dependent_equations.h"
 #include "presolve/presolve_matrix.h"
+#include "presolve/proof_interval.h"
 #include "test_paths.hpp"
 
 #include <algorithm>
@@ -5182,6 +5183,88 @@ TEST_CASE("Presolve: a bound derived through one row does not refute another (#6
     Presolver presolver;
     presolver.presolve(lp);
     CHECK_FALSE(presolver.isInfeasible());
+}
+
+TEST_CASE("Presolve proof encloses a cancelled residual before projecting a bound (#707)",
+          "[presolve]") {
+    using namespace mipx::presolve_detail;
+    // (1 + 2^-27)(1 - 2^-27) rounds to 1 in double, but its deficit is 2^-54.
+    const auto residual =
+        subtractProduct(ProofInterval::point(1.0), ProofInterval::point(1.0 + 0x1p-27),
+                        ProofInterval::point(1.0 - 0x1p-27));
+    const auto bound = boundFromResidual(residual, ProofInterval::point(-0x1p-4));
+    CHECK(bound.lower <= -0x1p-50);
+    CHECK(bound.upper >= -0x1p-50);
+    CHECK(bound.upper < 0.0);
+}
+
+TEST_CASE("Presolve proof includes other bounds in an activity residual (#707)", "[presolve]") {
+    using namespace mipx::presolve_detail;
+    // 2 x + 3 y - 4 z <= 20, with y >= 1 and -2 <= z <= 5, implies x <= 18.5.
+    const auto after_y = subtractProduct({-kInf, 20.0}, ProofInterval::point(3.0), {1.0, kInf});
+    const auto after_z = subtractProduct(after_y, ProofInterval::point(-4.0), {-2.0, 5.0});
+    const auto x = boundFromResidual(after_z, ProofInterval::point(2.0));
+    CHECK(x.lower == -kInf);
+    CHECK(x.upper >= 18.5);
+    CHECK(x.upper < 18.50001);
+}
+
+TEST_CASE("Presolve proof carries both bound endpoints into a fold (#707)", "[presolve]") {
+    using namespace mipx::presolve_detail;
+    // An equality implies this asymmetric interval around a snapped value of 2.
+    const auto bound = boundFromResidual({-4.5, -2.0}, ProofInterval::point(-2.0));
+    CHECK(bound.lower <= 1.0);
+    CHECK(bound.upper >= 2.25);
+    const auto residual =
+        subtractProduct(ProofInterval::point(-16.0), ProofInterval::point(-8.0), bound);
+    CHECK(residual.lower <= -8.0);
+    CHECK(residual.upper >= 2.0);
+    CHECK(residual.lower > -8.00001);
+    CHECK(residual.upper < 2.00001);
+
+    // This near-fixed interval has width below kTol. Snapping it to zero
+    // leaves up to 2^-7 of displacement in a row of coefficient 2^22.
+    const auto amplified = subtractProduct(ProofInterval::point(0.0), ProofInterval::point(0x1p22),
+                                           {-0x1p-30, 0x1p-29});
+    CHECK(amplified.lower <= -0x1p-7);
+    CHECK(amplified.upper >= 0x1p-8);
+}
+
+TEST_CASE("Presolve proof propagates the rounding in B1's derived bound (#707)", "[presolve]") {
+    using namespace mipx::presolve_detail;
+    const Real y = 1e7 / 3.0;
+    const auto x =
+        boundFromResidual(subtractProduct(ProofInterval::point(10000001.0),
+                                          ProofInterval::point(3.0), ProofInterval::point(y)),
+                          ProofInterval::point(1.0));
+    const Real rhs = 9999.999995343387;
+    REQUIRE(1e4 - rhs > 1e-6);  // With the working fixing x = 1, the row misses its side.
+    const auto residual = subtractProduct(ProofInterval::point(rhs), ProofInterval::point(1e4), x);
+    CHECK(residual.upper >= 0.0);
+    CHECK(residual.upper < 1e-6);
+}
+
+TEST_CASE("Presolve proof handles unbounded and indeterminate intervals (#707)", "[presolve]") {
+    using namespace mipx::presolve_detail;
+    const auto zero_coefficient =
+        subtractProduct(ProofInterval::point(4.0), ProofInterval::point(0.0), {});
+    CHECK(zero_coefficient.lower == 4.0);
+    CHECK(zero_coefficient.upper == 4.0);
+
+    const auto one_sided =
+        subtractProduct(ProofInterval::point(1.0), ProofInterval::point(2.0), {0.0, kInf});
+    CHECK(one_sided.lower == -kInf);
+    CHECK(one_sided.upper == 1.0);
+
+    const auto no_bound = boundFromResidual(ProofInterval::point(1.0), {-1.0, 1.0});
+    CHECK(no_bound.lower == -kInf);
+    CHECK(no_bound.upper == kInf);
+
+    const auto underflow = subtractProduct(
+        ProofInterval::point(0.0), ProofInterval::point(std::numeric_limits<Real>::denorm_min()),
+        ProofInterval::point(0.5));
+    CHECK(underflow.lower < 0.0);
+    CHECK(underflow.upper >= 0.0);
 }
 
 TEST_CASE("Presolve: dependent equations leave empty equations to the end-of-round scan",
