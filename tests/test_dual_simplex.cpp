@@ -4552,6 +4552,18 @@ TEST_CASE("DualSimplex: a warm reach-only failure tries unscaled cleanup (#711)"
         CHECK(solver.getDegeneracyStats().final_dual_reach_entries == 1);
         CHECK_FALSE(solver.basisStartStats().cold_start);
     }
+    SECTION("scaling off leaves the ordinary warm verdict in place") {
+        options.enable_scaling = false;
+        solver.setOptions(options);
+        solver.load(lp);
+        REQUIRE_FALSE(solver.isScaled());
+        solver.setBasis(warm_basis);
+        const LpResult res = solver.solve();
+        REQUIRE(res.status == Status::Optimal);
+        CHECK(res.objective == 0.0);
+        CHECK(solver.getDegeneracyStats().final_dual_reach_entries == 0);
+        CHECK_FALSE(solver.basisStartStats().cold_start);
+    }
 }
 
 TEST_CASE("DualSimplex: an unverified warm reach cleanup retries cold (#711)",
@@ -4563,6 +4575,14 @@ TEST_CASE("DualSimplex: an unverified warm reach cleanup retries cold (#711)",
                             {{0, 0, 2.0}, {1, 1, 2.0}, {0, 2, 1.0}, {1, 3, 1.0}});
     DualSimplexOptions options;
     options.final_dual_tolerance_iter_limit = 1;
+    options.actual_work_counter = true;
+    DualSimplexSolver cold;
+    cold.setVerbose(false);
+    cold.setOptions(options);
+    cold.load(lp);
+    const LpResult direct = cold.solve();
+    REQUIRE(direct.status == Status::Optimal);
+
     DualSimplexSolver solver;
     solver.setVerbose(false);
     solver.setOptions(options);
@@ -4576,7 +4596,9 @@ TEST_CASE("DualSimplex: an unverified warm reach cleanup retries cold (#711)",
         REQUIRE(res.status == Status::Optimal);
         CHECK_THAT(res.objective, WithinAbs(-0.045, 1e-12));
         CHECK(solver.checkedOptimalObjective().has_value());
-        CHECK(res.iterations == 3);
+        CHECK(res.iterations == direct.iterations + 1);
+        CHECK(res.work_units > direct.work_units);
+        CHECK(solver.basisStartStats().cold_start);
     }
     SECTION("the cold retry gets only the remaining iterations") {
         solver.setIterationLimit(2);
@@ -4586,7 +4608,34 @@ TEST_CASE("DualSimplex: an unverified warm reach cleanup retries cold (#711)",
         CHECK(res.objective == 0.0);
         CHECK(solver.getBasis() == warm_basis);
         CHECK(solver.getRefactorStats().cold_restore == 1);
+        CHECK(solver.basisStartStats().cold_start);
+    }
+    SECTION("the work budget also covers the warm pass and cleanup") {
+        REQUIRE(cold.solveWork() > 0);
+        solver.setWorkLimit(cold.solveWork());
+        const LpResult res = solver.solve();
+        REQUIRE(res.status == Status::IterLimit);
+        CHECK(res.objective == 0.0);
+        CHECK(solver.getBasis() == warm_basis);
+        CHECK(solver.solveWork() >= cold.solveWork());
     }
     CHECK(solver.getRefactorStats().unscaled_cleanup == 1);
-    CHECK(solver.basisStartStats().cold_start);
+}
+
+TEST_CASE("DualSimplex: a warm reach cleanup keeps a validated primal ray (#711)",
+          "[dual_simplex][final_dual_tol]") {
+    // The tiny cost is resolvable, and x can increase without a bound or row
+    // blocking it. The warm slack basis at x = 0 provides a feasible point.
+    const auto lp = buildLp(Sense::Minimize, {-3e-10}, {0.0}, {kInf}, {0.0}, {kInf}, {{0, 0, 1.0}});
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    solver.load(lp);
+    REQUIRE(solver.isScaled());
+    solver.setBasis(std::array{BasisStatus::AtLower, BasisStatus::Basic});
+    REQUIRE(solver.solve().status == Status::Unbounded);
+    const auto ray = solver.getPrimalRay();
+    REQUIRE(ray.size() == 1);
+    CHECK(ray[0] > 0.0);
+    CHECK(solver.getDegeneracyStats().final_dual_reach_entries == 1);
+    CHECK_FALSE(solver.basisStartStats().cold_start);
 }

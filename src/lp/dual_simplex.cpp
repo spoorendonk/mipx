@@ -1589,7 +1589,8 @@ LpResult DualSimplexSolver::solveWithColdFallback(const Deadline& deadline) {
         if (optimality == UnscaledOptimality::Holds) {
             return cleanUpUnscaled(res, deadline, CleanupCheck::Checked);
         }
-        if (optimality == UnscaledOptimality::ReachOnly && has_basis_ && primalHoldsUnscaled()) {
+        if (scaled_ && has_basis_ && optimality == UnscaledOptimality::ReachOnly &&
+            primalHoldsUnscaled()) {
             const LpResult clean = cleanUpUnscaled(res, deadline, CleanupCheck::ReachOnly);
             if (clean.status == Status::Optimal || clean.status == Status::Infeasible ||
                 clean.status == Status::Unbounded) {
