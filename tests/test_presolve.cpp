@@ -4965,6 +4965,31 @@ LpProblem buildCliqueMergingMip(bool complement) {
     return lp;
 }
 
+/// A clique of no row dominates two rows' cliques once merged (#741 review):
+///   2 x0 + 2 x2 + x4 <= 3,   x0 + x1 <= 1,   x1 + x2 <= 1,
+/// minimising -x0 - x1 - x2 - x4 (optimum -2). The first row is no set
+/// packing row, so its clique {x0, x2} has no origin and merging does not
+/// extend it: a set packing row is deleted only when the clique of a row
+/// that stays holds it, here the second row's, lifted by x2.
+LpProblem buildCliqueMergingRowlessMip() {
+    LpProblem lp;
+    lp.name = "clique_merging_rowless";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = 4;
+    lp.obj = {-1.0, -1.0, -1.0, -1.0};
+    lp.col_lower.assign(4, 0.0);
+    lp.col_upper.assign(4, 1.0);
+    lp.col_type.assign(4, VarType::Binary);
+    lp.num_rows = 3;
+    lp.row_lower.assign(3, -kInf);
+    lp.row_upper = {3.0, 1.0, 1.0};
+    std::vector<Triplet> trips = {
+        {0, 0, 2.0}, {0, 2, 2.0}, {0, 3, 1.0}, {1, 0, 1.0}, {1, 1, 1.0}, {2, 1, 1.0}, {2, 2, 1.0},
+    };
+    lp.matrix = SparseMatrix(3, 4, std::move(trips));
+    return lp;
+}
+
 }  // namespace
 
 TEST_CASE("Presolve: enumeration's clique merging deletes rows and lifts an entry", "[presolve]") {
@@ -5001,6 +5026,17 @@ TEST_CASE("Presolve: enumeration's clique merging deletes rows and lifts an entr
         CHECK(num_comp == (complement ? 1 : 0));
         CHECK(reduced.row_upper[0] == 1.0 - static_cast<Real>(num_comp));
     }
+}
+
+TEST_CASE("Presolve: clique merging deletes a row only under a row that stays", "[presolve]") {
+    Presolver presolver;
+    presolver.setOptions(enumerationOptions());
+    const LpProblem reduced = presolver.presolve(buildCliqueMergingRowlessMip());
+    REQUIRE_FALSE(presolver.isInfeasible());
+    // x1 + x2 <= 1 goes under x0 + x1 + x2 <= 1, the lifted second row.
+    CHECK(presolver.stats().enumeration_rows_deleted == 1);
+    CHECK(presolver.stats().enumeration_lifted_nonzeros == 1);
+    REQUIRE(reduced.num_rows == 2);
 }
 
 TEST_CASE("Presolve: enumeration's first call normalises clique rows", "[presolve]") {
@@ -5159,7 +5195,8 @@ TEST_CASE("Presolve: enumeration's reductions survive postsolve", "[presolve]") 
          {buildProbingFixingMip(), buildEnumerationBoundMip(),
           buildEnumerationSubstitutionMip(false), buildEnumerationSubstitutionMip(true),
           buildEnumerationCliqueFixingMip(), buildCliqueNormalisationMip(),
-          buildCliqueMergingMip(false), buildCliqueMergingMip(true)}) {
+          buildCliqueMergingMip(false), buildCliqueMergingMip(true),
+          buildCliqueMergingRowlessMip()}) {
         INFO(lp.name);
         MipSolver direct_solver;
         direct_solver.setVerbose(false);
