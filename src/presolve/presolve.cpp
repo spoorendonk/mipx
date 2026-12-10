@@ -62,6 +62,13 @@
 
 namespace mipx {
 
+struct Presolver::WorkingState : PresolveMatrix {
+    WorkingState(const SparseMatrix& matrix, presolve_detail::PresolveProof* ledger)
+        : PresolveMatrix(matrix), proof(ledger) {}
+
+    presolve_detail::PresolveProof* const proof;
+};
+
 namespace {
 
 // A finite bound this large (an MPS file's 1e30 for "none") counts as
@@ -732,8 +739,8 @@ Index Presolver::removeFixedVariables(LpProblem& lp, std::vector<bool>& col_remo
             if (row_removed[row]) {
                 continue;
             }
-            if (proof_) {
-                proof_->fold(row, j);
+            if (auto* proof = work_->proof) {
+                proof->fold(row, j);
             }
             shiftRowSides(lp, row, a * value);
             next_dirty_rows[row] = 1;
@@ -792,8 +799,8 @@ Index Presolver::removeSingletonRows(LpProblem& lp, std::vector<bool>& col_remov
                 break;
             }
         }
-        if (proof_) {
-            proof_->tightenFromRow(i, singleton_col);
+        if (auto* proof = work_->proof) {
+            proof->tightenFromRow(i, singleton_col);
         }
 
         // Singleton row: row_lower <= a * x_j <= row_upper.
@@ -1351,8 +1358,8 @@ Index Presolver::removeZeroCostSingletons(LpProblem& lp, std::vector<bool>& col_
 
         removeActiveColumn(*work_, j, col_removed, row_removed, row_active_nnz, col_active_nnz,
                            next_dirty_rows, next_dirty_cols);
-        if (proof_) {
-            proof_->fold(i, j);
+        if (auto* proof = work_->proof) {
+            proof->fold(i, j);
         }
         lp.row_lower[i] = new_lo;
         lp.row_upper[i] = new_up;
@@ -1617,8 +1624,8 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
         next_dirty_cols[best_keep] = 1;
 
         for (const auto& update : updates) {
-            if (proof_) {
-                proof_->substitute(update.row, i, best_elim);
+            if (auto* proof = work_->proof) {
+                proof->substitute(update.row, i, best_elim);
             }
             shiftRowSides(lp, update.row, update.shift);
             row_rounding_[update.row] += update.inherited;
@@ -1645,8 +1652,8 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
         // its bounds, and postsolve's clamp then moved x_e off the row; on
         // the #257 model x1 <= 1 was skipped against x1 <= 1 + 5e-9, and the
         // row missed by 5e-5 (#325).
-        if (proof_) {
-            proof_->tightenFromRow(i, best_keep);
+        if (auto* proof = work_->proof) {
+            proof->tightenFromRow(i, best_keep);
         }
         bool lower_projected = false;
         bool upper_projected = false;
@@ -2116,12 +2123,12 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
             }
             lp.obj[j] = 0.0;
         }
-        if (proof_) {
+        if (auto* proof = work_->proof) {
             // The working aggregator omits explicit zeros from other_rows.
             // A rounded zero may still carry a coefficient in the proof.
             for (const auto [r, unused] : work_->col(j)) {
                 if (r != i && !row_removed[r]) {
-                    proof_->substitute(r, i, j);
+                    proof->substitute(r, i, j);
                 }
             }
         }
@@ -2660,8 +2667,9 @@ Index Presolver::removeForcingRows(LpProblem& lp, std::vector<bool>& col_removed
         PostsolveForcingRow postsolve_op;
         postsolve_op.orig_row = i;
 
-        if (proof_) {
-            proof_->tightenAllFromRow(i);
+        auto* proof = work_->proof;
+        if (proof) {
+            proof->tightenAllFromRow(i);
         }
         for (const auto& [j, fix_value] : fixings) {
             removeActiveColumn(*work_, j, col_removed, row_removed, row_active_nnz, col_active_nnz,
@@ -2673,8 +2681,8 @@ Index Presolver::removeForcingRows(LpProblem& lp, std::vector<bool>& col_removed
                 if (row_removed[other_row] || other_row == i) {
                     continue;
                 }
-                if (proof_) {
-                    proof_->fold(other_row, j);
+                if (proof) {
+                    proof->fold(other_row, j);
                 }
                 shiftRowSides(lp, other_row, a * fix_value);
                 next_dirty_rows[other_row] = 1;
@@ -3312,8 +3320,8 @@ Index Presolver::activityBoundTightening(LpProblem& lp, std::vector<bool>& col_r
                 next_dirty_cols[j] = 1;
             }
         }
-        if (proof_ && row_tightened) {
-            proof_->tightenAllFromRow(i);
+        if (auto* proof = work_->proof; proof && row_tightened) {
+            proof->tightenAllFromRow(i);
         }
     }
 
@@ -5019,6 +5027,10 @@ Index Presolver::tightenCoefficients(LpProblem& lp, std::vector<bool>& col_remov
 // =============================================================================
 
 LpProblem Presolver::presolve(const LpProblem& problem) {
+    return presolveImpl(problem, nullptr);
+}
+
+LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::PresolveProof* proof) {
     // The reductions read every column as an interval and every constraint as
     // a row, so a semi column's {0} and SOS or indicator constraints would be
     // dropped silently (#231). MipSolver linearizes these before presolve.
@@ -5052,9 +5064,9 @@ LpProblem Presolver::presolve(const LpProblem& problem) {
         }
     }
     // lp.matrix stays the input's; the working matrix carries every change.
-    PresolveMatrix work(lp.matrix);
+    WorkingState work(lp.matrix, proof);
     struct WorkScope {
-        PresolveMatrix*& slot;
+        WorkingState*& slot;
         ~WorkScope() { slot = nullptr; }
     } work_scope{work_};
     work_ = &work;
@@ -5448,7 +5460,7 @@ LpProblem Presolver::presolve(const LpProblem& problem) {
     }
 
     // The replay consumes the emptied-row observations and pass counters.
-    if (proof_) {
+    if (proof) {
         return {};
     }
 
@@ -5501,9 +5513,9 @@ bool Presolver::acceptEmptiedRow(const LpProblem& lp, Index row) {
         return false;
     }
     if (excess > heuristic_detail::kFeasTol) {
-        if (proof_) {
-            proof_->observeEmptiedRow(row, lp.row_lower[row], lp.row_upper[row],
-                                      heuristic_detail::kFeasTol);
+        if (auto* proof = work_->proof) {
+            proof->observeEmptiedRow(row, lp.row_lower[row], lp.row_upper[row],
+                                     heuristic_detail::kFeasTol);
         }
         emptied_row_in_band_ = true;
     }

@@ -54,8 +54,7 @@ PresolveProof::ReplayResult PresolveProof::replay(const LpProblem& problem,
     presolver.setOptions(options);
     presolver.setMaxRounds(max_rounds);
     presolver.setDeadline(deadline);
-    presolver.proof_ = &proof;
-    presolver.presolve(problem);
+    presolver.presolveImpl(problem, &proof);
     const auto& stats = presolver.stats();
     return deadline.passed() ? ReplayResult{}
                              : ReplayResult{proof.certified_excess_, stats.doubleton_eq_changes,
@@ -153,10 +152,10 @@ void PresolveProof::observeEmptiedRow(Index row, Real lower, Real upper, Real to
     for (const auto& [col, coefficient] : proof.coefficients) {
         residual = subtractProduct(residual, coefficient, bounds_[col]);
     }
-    if (lower > tolerance) {
+    if (lower > tolerance && residual.lower > 0.0) {
         certified_excess_ = std::max(certified_excess_, std::min(lower, residual.lower));
     }
-    if (-upper > tolerance) {
+    if (-upper > tolerance && residual.upper < 0.0) {
         certified_excess_ = std::max(certified_excess_, std::min(-upper, -residual.upper));
     }
 }

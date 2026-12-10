@@ -13,8 +13,8 @@ namespace mipx::presolve_detail {
 /// transformed coefficients lies inside its side interval. The stored
 /// coefficient intervals enclose those exact coefficients.
 ///
-/// The working model supplies row and column indices only. In particular,
-/// objective-based fixings, side snaps, parallel merges, coefficient
+/// The working model chooses when and where to attempt an inference.
+/// Objective-based fixings, side snaps, parallel merges, coefficient
 /// tightening and probing never replace proof sides, bounds or coefficients.
 /// If a working reduction removes a term the proof still needs, it stays as a
 /// term in the original variable and needs a certified bound at the check.

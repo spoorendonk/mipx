@@ -13,7 +13,6 @@
 namespace mipx {
 
 class VariableBoundStore;
-class PresolveMatrix;
 namespace presolve_detail {
 class PresolveProof;
 }
@@ -497,6 +496,8 @@ public:
 
 private:
     friend class presolve_detail::PresolveProof;
+    struct WorkingState;
+    LpProblem presolveImpl(const LpProblem& problem, presolve_detail::PresolveProof* proof);
 
     // Individual reductions. Return number of changes made.
     Index removeFixedVariables(LpProblem& lp, std::vector<bool>& col_removed,
@@ -672,9 +673,8 @@ private:
     bool probing_done_ = false;
     /// The working matrix (#326): every pass reads it, and every coefficient
     /// change is made in it; the input's matrix stays as given. Set only
-    /// while presolve() runs, to a matrix it owns.
-    PresolveMatrix* work_ = nullptr;
-    presolve_detail::PresolveProof* proof_ = nullptr;  // Owned by the replay, if any.
+    /// while presolve() runs, to its matrix and optional proof state.
+    WorkingState* work_ = nullptr;
 
     /// Subtract a fixed column's term from the row's finite sides, and keep
     /// the term's size in the row's magnitude and its rounding in the row's.
