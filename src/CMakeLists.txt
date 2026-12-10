@@ -87,6 +87,7 @@ add_library(mipx STATIC
     cuts/separators.cpp
     cuts/aggregate.cpp
     cuts/cmir.cpp
+    cuts/cmir_legacy.cpp
     cuts/cut_strengthening.cpp
     cuts/flow_cover.cpp
     cuts/intersection_cut.cpp

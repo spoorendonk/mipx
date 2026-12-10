@@ -8618,6 +8618,7 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
         round_config.zero_half = familyEnabledThisRound(CutFamily::ZeroHalf);
         round_config.mixing = familyEnabledThisRound(CutFamily::Mixing);
         round_config.cmir = familyEnabledThisRound(CutFamily::Cmir);
+        round_config.cmir_delta_search = cut_family_config_.cmir_delta_search;
         round_config.strong_cg = familyEnabledThisRound(CutFamily::StrongCg);
         round_config.lifted_cover = familyEnabledThisRound(CutFamily::LiftedCover);
         round_config.mod_k = familyEnabledThisRound(CutFamily::ModK);

@@ -579,6 +579,8 @@ public:
     void setRootFlowCoverEnabled(bool enabled) { cut_family_config_.flow_cover = enabled; }
     /// Separate C-MIR and mixed covers from transformed model rows at the root.
     void setRootAggregateCuts(bool enabled) { cut_family_config_.aggregate = enabled; }
+    /// CMIR by HiGHS's cMIR heuristic (delta search, #739). Off by default.
+    void setCmirDeltaSearch(bool enabled) { cut_family_config_.cmir_delta_search = enabled; }
     void setCutEffortMode(CutEffortMode mode) { cut_effort_mode_ = mode; }
     [[nodiscard]] CutEffortMode getCutEffortMode() const { return cut_effort_mode_; }
     void setCutWorkBudgets(double per_node, double per_round, double global) {

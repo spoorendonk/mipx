@@ -1519,6 +1519,13 @@ CutFamilyConfig onlyCmirConfig() {
     return config;
 }
 
+// CMIR by HiGHS's cMIR heuristic (#739), opt-in.
+CutFamilyConfig onlyCmirDeltaSearchConfig() {
+    CutFamilyConfig config = onlyCmirConfig();
+    config.cmir_delta_search = true;
+    return config;
+}
+
 }  // namespace
 
 TEST_CASE("SeparatorManager: CMIR cuts keep every integer-feasible point", "[cuts][cmir]") {
@@ -1542,37 +1549,43 @@ TEST_CASE("SeparatorManager: CMIR cuts keep every integer-feasible point", "[cut
     auto result = lp.solve();
     REQUIRE(result.status == Status::Optimal);
 
-    CutPool pool;
-    SeparatorManager manager;
-    manager.setConfig(onlyCmirConfig());
-    manager.setMaxCutsPerFamily(10);
+    for (const bool delta_search : {false, true}) {
+        CutPool pool;
+        SeparatorManager manager;
+        manager.setConfig(delta_search ? onlyCmirDeltaSearchConfig() : onlyCmirConfig());
+        manager.setMaxCutsPerFamily(10);
 
-    CutSeparationStats stats;
-    manager.separate(lp, problem, lp.getPrimalValues(), pool, stats);
+        CutSeparationStats stats;
+        manager.separate(lp, problem, lp.getPrimalValues(), pool, stats);
 
-    for (Index c = 0; c < pool.size(); ++c) {
-        const Cut& cut = pool[c];
-        Real activity = 0.0;
-        for (std::size_t k = 0; k < cut.indices.size(); ++k) {
-            activity += cut.values[k] * x[static_cast<std::size_t>(cut.indices[k])];
+        for (Index c = 0; c < pool.size(); ++c) {
+            const Cut& cut = pool[c];
+            Real activity = 0.0;
+            for (std::size_t k = 0; k < cut.indices.size(); ++k) {
+                activity += cut.values[k] * x[static_cast<std::size_t>(cut.indices[k])];
+            }
+            INFO("delta_search=" << delta_search << " cut " << c << " activity " << activity
+                                 << " in [" << cut.lower << ", " << cut.upper << "]");
+            CHECK(activity <= cut.upper + 1e-7);
+            CHECK(activity >= cut.lower - 1e-7);
         }
-        INFO("cut " << c << " activity " << activity << " in [" << cut.lower << ", " << cut.upper
-                    << "]");
-        CHECK(activity <= cut.upper + 1e-7);
-        CHECK(activity >= cut.lower - 1e-7);
     }
 }
 
 TEST_CASE("MipSolver: CMIR cuts do not cut off the optimum", "[cuts][cmir]") {
     auto problem = buildCmirValidityMip();
 
-    MipSolver solver;
-    solver.setVerbose(false);
-    solver.load(problem);
-    auto result = solver.solve();
+    for (const bool delta_search : {false, true}) {
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.setCmirDeltaSearch(delta_search);
+        solver.load(problem);
+        auto result = solver.solve();
 
-    REQUIRE(result.status == Status::Optimal);
-    CHECK_THAT(result.objective, WithinAbs(-41.0, 1e-6));
+        INFO("delta_search=" << delta_search);
+        REQUIRE(result.status == Status::Optimal);
+        CHECK_THAT(result.objective, WithinAbs(-41.0, 1e-6));
+    }
 }
 
 namespace {
@@ -1620,7 +1633,7 @@ TEST_CASE("SeparatorManager: CMIR shifts a column with a negative lower bound", 
 
     CutPool pool;
     SeparatorManager manager;
-    manager.setConfig(onlyCmirConfig());
+    manager.setConfig(onlyCmirDeltaSearchConfig());
     manager.setMaxCutsPerFamily(10);
     CutSeparationStats stats;
     manager.separate(solver, lp, solver.getPrimalValues(), pool, stats);
@@ -1654,7 +1667,7 @@ TEST_CASE("SeparatorManager: CMIR rounds an integer column's fractional bounds",
     solver.load(lp);
     CutPool pool;
     SeparatorManager manager;
-    manager.setConfig(onlyCmirConfig());
+    manager.setConfig(onlyCmirDeltaSearchConfig());
     manager.setMaxCutsPerFamily(10);
     CutSeparationStats stats;
     manager.separate(solver, lp, primals, pool, stats);
@@ -1684,14 +1697,19 @@ TEST_CASE("SeparatorManager: CMIR skips a row with a free column", "[cuts][cmir]
     const std::vector<Real> primals = {0.0, 3.75, 0.0};
     DualSimplexSolver solver;
     solver.load(lp);
-    CutPool pool;
-    SeparatorManager manager;
-    manager.setConfig(onlyCmirConfig());
-    manager.setMaxCutsPerFamily(10);
-    CutSeparationStats stats;
-    manager.separate(solver, lp, primals, pool, stats);
-    CHECK(stats.at(CutFamily::Cmir).attempted == 1);
-    CHECK(pool.size() == 0);
+    for (const bool delta_search : {false, true}) {
+        CutPool pool;
+        SeparatorManager manager;
+        CutFamilyConfig config = onlyCmirConfig();
+        config.cmir_delta_search = delta_search;
+        manager.setConfig(config);
+        manager.setMaxCutsPerFamily(10);
+        CutSeparationStats stats;
+        manager.separate(solver, lp, primals, pool, stats);
+        INFO("delta_search=" << delta_search);
+        CHECK(stats.at(CutFamily::Cmir).attempted == 1);
+        CHECK(pool.size() == 0);
+    }
 }
 
 TEST_CASE("SeparatorManager: CMIR divides an integral row by a coefficient", "[cuts][cmir]") {
@@ -1724,13 +1742,24 @@ TEST_CASE("SeparatorManager: CMIR divides an integral row by a coefficient", "[c
         const auto primals = solver.getPrimalValues();
         REQUIRE_THAT(primals[0] + primals[1], WithinAbs(1.4, 1e-9));
 
+        INFO("greater_equal=" << greater_equal);
+        {
+            // The default CMIR, with no delta search, finds no cut here: the
+            // row as it stands has f0 = 0 (mik-250-20-75-4's rows, #739).
+            CutPool legacy_pool;
+            SeparatorManager legacy;
+            legacy.setConfig(onlyCmirConfig());
+            legacy.setMaxCutsPerFamily(10);
+            CutSeparationStats legacy_stats;
+            legacy.separate(solver, lp, primals, legacy_pool, legacy_stats);
+            CHECK(legacy_pool.size() == 0);
+        }
         CutPool pool;
         SeparatorManager manager;
-        manager.setConfig(onlyCmirConfig());
+        manager.setConfig(onlyCmirDeltaSearchConfig());
         manager.setMaxCutsPerFamily(10);
         CutSeparationStats stats;
         manager.separate(solver, lp, primals, pool, stats);
-        INFO("greater_equal=" << greater_equal);
         REQUIRE(pool.size() == 1);
         const Cut& cut = pool[0];
         CHECK(cutActivity(cut, primals) > cut.upper + 0.1);

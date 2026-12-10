@@ -65,6 +65,12 @@ struct CutFamilyConfig {
     bool zero_half = true;
     bool mixing = true;
     bool cmir = true;
+    // CMIR's cut generation: HiGHS's cMIR heuristic (bound substitution, a
+    // delta search, both row sides; #739) when on, the earlier single-row
+    // rounding with no delta when off. Off until a #705 panel smoke shows it
+    // better: it closes much of mik-250-20-75-4's gap, but its high-efficacy
+    // cuts displace Gomory and clique cuts on roll3000, swath1, enlight_hard.
+    bool cmir_delta_search = false;
     bool strong_cg = true;
     bool lifted_cover = true;
     bool mod_k = true;
@@ -161,6 +167,9 @@ private:
                        CutFamilyStats& stats);
     Int separateCmir(DualSimplexSolver& lp, const LpProblem& problem, std::span<const Real> primals,
                      CutPool& pool, CutFamilyStats& stats);
+    /// CMIR before #739, the default while config_.cmir_delta_search is off.
+    Int separateCmirLegacy(const LpProblem& problem, std::span<const Real> primals, CutPool& pool,
+                           CutFamilyStats& stats);
     Int separateStrongCg(DualSimplexSolver& lp, const LpProblem& problem,
                          std::span<const Real> primals, CutPool& pool, CutFamilyStats& stats);
     Int separateLiftedCover(const LpProblem& problem, std::span<const Real> primals, CutPool& pool,

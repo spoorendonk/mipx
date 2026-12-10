@@ -480,6 +480,9 @@ Int SeparatorManager::separateCmir(DualSimplexSolver& lp, const LpProblem& probl
                                    std::span<const Real> primals, CutPool& pool,
                                    CutFamilyStats& stats) {
     (void)lp;  // LP solver not needed for row-based CMIR.
+    if (!config_.cmir_delta_search) {
+        return separateCmirLegacy(problem, primals, pool, stats);
+    }
     Int accepted = 0;
     // The longest integer row a row-based separator takes, as HiGHS's mod-k
     // separator bounds it (maxIntRowLen, HighsModkSeparator.cpp). The
