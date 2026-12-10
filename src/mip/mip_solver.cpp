@@ -6453,8 +6453,19 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             if (valid && using_transformed_problem) {
                 const auto checkLoaded = [&](std::span<const Real> point) {
                     jump.work += validationWork(original_problem);
-                    return pointHoldsModel(original_problem, point);
+                    if (!pointHoldsModel(original_problem, point)) {
+                        return false;
+                    }
+                    jump.work += original_problem.num_cols;
+                    const Real loaded_objective =
+                        heuristic_detail::computeObjective(original_problem, point);
+                    // Like rapid learning, use the more conservative objective
+                    // for the cutoff if presolve changed the arithmetic.
+                    candidate.objective = std::max(candidate.objective, loaded_objective);
+                    return std::isfinite(loaded_objective);
                 };
+                // load() has already linearized model features in original_problem.
+                // Postsolve restores those columns too. Symmetry cuts only add rows.
                 valid = did_presolve ? checkLoaded(presolver.postsolve(candidate.values))
                                      : checkLoaded(candidate.values);
             }

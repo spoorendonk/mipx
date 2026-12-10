@@ -2472,6 +2472,48 @@ TEST_CASE("Pre-root Feasibility Jump bounds deterministic work on conflicting ro
     CHECK(expired.work == 0);
 }
 
+TEST_CASE("A root deadline keeps the pre-root Feasibility Jump incumbent",
+          "[mip][heuristics][time_limit]") {
+    const bool presolve = GENERATE(false, true);
+    LpProblem model;
+    model.num_cols = 5;
+    model.num_rows = 3;
+    model.obj = {1.0, 1.0, 1.0, 0.0, 2.0};
+    model.obj_offset = 5.0;
+    model.col_type = {VarType::Binary, VarType::Binary, VarType::Binary, VarType::SemiContinuous,
+                      VarType::Continuous};
+    model.col_lower = {0.0, 0.0, 0.0, 0.0, 3.0};
+    model.col_upper = {1.0, 1.0, 1.0, 4.0, 3.0};
+    model.col_semi_lower = {0.0, 0.0, 0.0, 2.0, 0.0};
+    model.row_lower = {1.0, 1.0, 1.0};
+    model.row_upper = {kInf, kInf, kInf};
+    model.matrix = SparseMatrix(
+        3, 5, {{0, 0, 1.0}, {0, 1, 1.0}, {1, 1, 1.0}, {1, 2, 1.0}, {2, 0, 1.0}, {2, 2, 1.0}});
+
+    MipSolver solver;
+    solver.setVerbose(false);
+    solver.setPresolve(presolve);
+    solver.setSymmetryEnabled(false);
+    solver.setNumThreads(1);
+    solver.load(model);
+    std::vector<Real> first;
+    solver.setIncumbentObserver([&](const std::vector<Real>& point, const std::string& source) {
+        REQUIRE(source == "pre_root_feasibility_jump");
+        first = point;
+        // Expire the deadline at publication so the test needs no timed race.
+        solver.setTimeLimit(0.0);
+    });
+
+    const auto result = solver.solve();
+    REQUIRE(result.status == Status::TimeLimit);
+    CHECK(result.best_bound == -kInf);
+    CHECK(result.lp_iterations == 0);
+    CHECK(result.solution == first);
+    REQUIRE(pointHoldsModel(linearizeModelFeatures(model), result.solution));
+    CHECK(result.solution[4] == 3.0);
+    CHECK(result.objective == 13.0);
+}
+
 TEST_CASE("MipSolver: scheduled cut rounds make progress at a flat objective",
           "[mip][cuts][domain]") {
     const bool scheduled = GENERATE(false, true);

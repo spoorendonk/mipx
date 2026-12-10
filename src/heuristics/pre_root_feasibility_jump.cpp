@@ -307,6 +307,7 @@ private:
             ++middle;
         }
         Real best_cost = kInf;
+        // Definition 1 takes the smallest minimizer, independent of sweep order.
         const auto consider = [&](Real value, Real cost) {
             if (value != current && (cost < best_cost || (cost == best_cost && value < target))) {
                 target = value;
