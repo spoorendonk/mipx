@@ -1644,11 +1644,12 @@ TEST_CASE("SeparatorManager: CMIR shifts a column with a negative lower bound", 
 }
 
 TEST_CASE("SeparatorManager: CMIR rounds an integer column's fractional bounds", "[cuts][cmir]") {
-    // z in [-4.5, 5.3] holds the integers -4..5. Shifting by -4.5 itself
-    // would make z + 4.5 non-integral and the rounding invalid.
-    const LpProblem lp = buildCmirShiftedRow(-4.5, 5.3);
-    // The LP point z = 5.3, y = 1.1, s = 0: the row is tight.
-    const std::vector<Real> primals = {5.3, 1.1, 0.0};
+    // z in [-4.5, 5.7] holds the integers -4..5. Complementing to 5.7 itself
+    // would make 5.7 - z non-integral and the rounding invalid: at this
+    // point it gives a cut that removes z = 5, y = 1, s = 0.
+    const LpProblem lp = buildCmirShiftedRow(-4.5, 5.7);
+    // The LP point z = 5, y = 1.25, s = 0: the row is tight.
+    const std::vector<Real> primals = {5.0, 1.25, 0.0};
     DualSimplexSolver solver;
     solver.load(lp);
     CutPool pool;
@@ -1657,6 +1658,7 @@ TEST_CASE("SeparatorManager: CMIR rounds an integer column's fractional bounds",
     manager.setMaxCutsPerFamily(10);
     CutSeparationStats stats;
     manager.separate(solver, lp, primals, pool, stats);
+    REQUIRE(pool.size() > 0);
     for (Index c = 0; c < pool.size(); ++c) {
         for (int z = -4; z <= 5; ++z) {
             for (int y = 0; y <= 10; ++y) {
