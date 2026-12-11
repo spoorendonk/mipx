@@ -6121,3 +6121,70 @@ TEST_CASE("MipSolver: issue 194 conflicting singleton rows stay infeasible",
     CHECK(without_presolve == Status::Infeasible);
     CHECK(with_presolve == without_presolve);
 }
+
+// Six copies of 6x + 10y + 15z = 31, integer in [0, 10], min x + y + z. The
+// only point is x = y = z = 1 (z odd, then 6x + 10y = 16). The root LP sets
+// z = 31/15, which no rounding repairs, and bound propagation fixes nothing.
+static LpProblem buildRensEqualityTriplesMip() {
+    constexpr Index kRows = 6;
+    LpProblem lp;
+    lp.name = "rens_equality_triples";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = 3 * kRows;
+    lp.obj.assign(lp.num_cols, 1.0);
+    lp.col_lower.assign(lp.num_cols, 0.0);
+    lp.col_upper.assign(lp.num_cols, 10.0);
+    lp.col_type.assign(lp.num_cols, VarType::Integer);
+    lp.num_rows = kRows;
+    lp.row_lower.assign(kRows, 31.0);
+    lp.row_upper.assign(kRows, 31.0);
+    std::vector<Triplet> trips;
+    for (Index i = 0; i < kRows; ++i) {
+        trips.push_back({i, 3 * i, 6.0});
+        trips.push_back({i, 3 * i + 1, 10.0});
+        trips.push_back({i, 3 * i + 2, 15.0});
+    }
+    lp.matrix = SparseMatrix(kRows, lp.num_cols, std::move(trips));
+    return lp;
+}
+
+static MipResult solveRensEqualityTriples(MipSolver& solver, bool rens) {
+    solver.setVerbose(false);
+    solver.setPresolve(false);
+    solver.setCutsEnabled(false);
+    solver.setNumThreads(1);
+    solver.setNodeLimit(1);
+    solver.setPreRootFeasibilityJumpEnabled(false);
+    solver.setPreRootLpFreeEnabled(false);
+    solver.setPreRootLpLightEnabled(false);
+    solver.setPreRootPortfolioEnabled(false);
+    solver.setRootHeuristicThresholds(1, 1);
+    solver.setSubMipRensEnabled(rens);
+    solver.load(buildRensEqualityTriplesMip());
+    return solver.solve();
+}
+
+TEST_CASE("MipSolver: root sub-MIP RENS finds an incumbent rounding misses", "[mip][rens]") {
+    MipSolver solver;
+    const auto result = solveRensEqualityTriples(solver, true);
+    const auto& stats = solver.getSubMipRensStats();
+    CHECK(stats.ran);
+    CHECK(stats.dive_nodes > 0);
+    CHECK(stats.incumbents > 0);
+    CHECK(stats.lp_iterations > 0);
+    REQUIRE_FALSE(result.solution.empty());
+    CHECK_THAT(result.objective, WithinAbs(18.0, 1e-7));
+}
+
+TEST_CASE("MipSolver: root sub-MIP RENS is off by default", "[mip][rens]") {
+    MipSolver plain;
+    plain.setVerbose(false);
+    plain.load(buildRensEqualityTriplesMip());
+    (void)plain.solve();
+    CHECK_FALSE(plain.getSubMipRensStats().ran);
+
+    MipSolver solver;
+    const auto result = solveRensEqualityTriples(solver, false);
+    CHECK_FALSE(solver.getSubMipRensStats().ran);
+    CHECK(result.solution.empty());
+}

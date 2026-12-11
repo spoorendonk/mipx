@@ -252,6 +252,7 @@ void printUsage(FILE* out) {
                  "[--heur-deterministic|--heur-opportunistic] "
                  "[--root-feasjump-restarts N] "
                  "[--pre-root-fj|--no-pre-root-fj] "
+                 "[--submip-rens|--no-submip-rens] "
                  "[--pre-root-lpfree|--no-pre-root-lpfree] [--pre-root-work W] "
                  "[--pre-root-rounds N] [--pre-root-no-early-stop] "
                  "[--pre-root-lplight|--no-pre-root-lplight] "
@@ -432,6 +433,7 @@ int main(int argc, char* argv[]) {
     mipx::Int root_heur_max_int_vars = 96;
     std::optional<mipx::Int> root_feasjump_restarts;
     std::optional<bool> pre_root_fj;
+    std::optional<bool> submip_rens;
     bool pre_root_lpfree = false;
     double pre_root_work = 5.0e4;
     mipx::Int pre_root_rounds = 24;
@@ -965,6 +967,10 @@ int main(int argc, char* argv[]) {
             pre_root_fj = true;
         } else if (arg == "--no-pre-root-fj") {
             pre_root_fj = false;
+        } else if (arg == "--submip-rens") {
+            submip_rens = true;
+        } else if (arg == "--no-submip-rens") {
+            submip_rens = false;
         } else if (arg == "--pre-root-lpfree") {
             pre_root_lpfree = true;
         } else if (arg == "--no-pre-root-lpfree") {
@@ -1540,6 +1546,9 @@ int main(int argc, char* argv[]) {
             }
             if (pre_root_fj) {
                 solver.setPreRootFeasibilityJumpEnabled(*pre_root_fj);
+            }
+            if (submip_rens) {
+                solver.setSubMipRensEnabled(*submip_rens);
             }
             solver.setPreRootLpFreeEnabled(pre_root_lpfree);
             solver.setPreRootLpFreeWorkBudget(pre_root_work);

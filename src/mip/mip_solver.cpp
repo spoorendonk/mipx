@@ -34,6 +34,7 @@
 #include "mipx/symmetry.h"
 #include "mipx/work_units.h"
 #include "root_cutoff_feedback.h"
+#include "sub_mip.h"
 #include "subtree_history.h"
 
 #ifdef MIPX_HAS_TBB
@@ -977,29 +978,14 @@ std::optional<HeuristicSolution> runLpLightFpr(
             sub.col_upper[j] = v;
         }
 
-        MipSolver sub_solver;
-        sub_solver.setDualRowPriceActualWork(row_price_actual_work);
-        sub_solver.setLpOptions(lp_options);
-        if (retain_dse) {
-            sub_solver.setDualRetainDseWeights(*retain_dse);
-        }
-        sub_solver.setVerbose(false);
-        sub_solver.setPresolve(false);
-        sub_solver.setCutsEnabled(false);
-        sub_solver.setNodeLimit(128);
-        sub_solver.setGapTolerance(0.0);
-        sub_solver.setNumThreads(1);
-        sub_solver.setHeuristicMode(HeuristicRuntimeMode::Deterministic);
-        sub_solver.setHeuristicSeed(static_cast<uint64_t>(rng() ^ 0x9e3779b97f4a7c15ULL));
-        sub_solver.setPreRootFeasibilityJumpEnabled(false);
-        sub_solver.setPreRootLpFreeEnabled(false);
-        sub_solver.setPreRootLpLightEnabled(false);
-        sub_solver.setPreRootPortfolioEnabled(false);
-        if (deadline.isSet()) {
-            sub_solver.setTimeLimit(time_left);
-        }
-        sub_solver.load(sub);
-        const auto sub_result = sub_solver.solve();
+        const auto sub_result =
+            solveSubMip(sub,
+                        {.lp_options = lp_options,
+                         .row_price_actual_work = row_price_actual_work,
+                         .retain_dse = retain_dse,
+                         .seed = static_cast<std::uint64_t>(rng() ^ 0x9e3779b97f4a7c15ULL),
+                         .node_limit = 128},
+                        deadline);
         const double sub_work = std::max(0.0, sub_result.work_units);
         submip_work_used += sub_work;
         work_units += sub_work;
@@ -7919,6 +7905,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     const auto root_heur_outcome =
         timeLeft() > 0.0 ? root_runtime.runRootPortfolio(root_ctx, incumbent, best_solution)
                          : RootHeuristicOutcome{};
+    const Int root_lp_iters = total_lp_iters;
     total_lp_iters += root_heur_outcome.lp_iterations;
     total_work += root_heur_outcome.work_units;
     if (verbose_) {
@@ -7955,7 +7942,24 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             root_heur_outcome.feasjump_passes);
     }
 
-    const bool root_basis_dirty = root_heur_outcome.basis_dirty;
+    // The root sub-MIP RENS (#718), opt-in: only a root the portfolio left
+    // without an incumbent.
+    submip_rens_stats_ = {};
+    if (submip_rens_enabled_ && incumbent == kInf && root_int_inf > 0 && timeLeft() > 0.0) {
+        runRootSubMipRens(lp, root_primals, root_lp_iters, solution_pool, incumbent, best_solution);
+        total_lp_iters += submip_rens_stats_.lp_iterations;
+        total_work += submip_rens_stats_.work_units;
+        if (verbose_) {
+            const auto& s = submip_rens_stats_;
+            log_.log(
+                "Sub-MIP RENS: ran=%d dive_nodes=%d backtracks=%d sub_mips=%d "
+                "sub_mip_nodes=%d fixing_rate=%.3f incumbents=%d lp_iters=%d work=%.3f\n",
+                s.ran ? 1 : 0, s.dive_nodes, s.backtracks, s.sub_mips, s.sub_mip_nodes,
+                s.fixing_rate, s.incumbents, s.lp_iterations, s.work_units);
+        }
+    }
+
+    const bool root_basis_dirty = root_heur_outcome.basis_dirty || submip_rens_stats_.ran;
     if (root_basis_dirty && !root_basis.empty()) {
         lp.setBasis(root_basis);
     }

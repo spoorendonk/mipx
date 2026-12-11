@@ -412,6 +412,21 @@ struct MipRapidLearningStats {
     std::uint64_t tree_conflict_cutoffs = 0;
 };
 
+/// The root sub-MIP RENS (#718): HiGHS's RENS, a dive that restricts the
+/// integer columns to the LP point's floor and ceiling until a target share is
+/// fixed, then a node-limited sub-MIP on what is left.
+struct MipSubMipRensStats {
+    bool ran = false;         // The dive started.
+    Int dive_nodes = 0;       // LP relaxations the dive evaluated.
+    Int backtracks = 0;       // Pruned dive nodes, flipped or popped.
+    Int sub_mips = 0;         // Sub-MIPs solved (a retry adds one).
+    Int sub_mip_nodes = 0;    // Their nodes.
+    Real fixing_rate = 0.0;   // The last sub-MIP's, or the dive's at its end.
+    Int incumbents = 0;       // Improving solutions found (dive LP or sub-MIP).
+    Int lp_iterations = 0;    // Dive LPs and sub-MIPs.
+    double work_units = 0.0;  // Dive LPs and sub-MIPs.
+};
+
 enum class RootLpLookaheadStop { NotRun, Exhausted, WorkLimit, Deadline, Allowance };
 
 struct MipRootLpLookaheadSample {
@@ -657,6 +672,9 @@ public:
     void setPreRootLpFreeEarlyStop(bool enabled) { pre_root_lp_free_early_stop_ = enabled; }
     void setPreRootLpLightEnabled(bool enabled) { pre_root_lp_light_enabled_ = enabled; }
     void setPreRootPortfolioEnabled(bool enabled) { pre_root_portfolio_enabled_ = enabled; }
+    /// Run the root sub-MIP RENS (#718) when the root portfolio leaves no
+    /// incumbent. A sub-MIP it starts never runs it again.
+    void setSubMipRensEnabled(bool enabled) { submip_rens_enabled_ = enabled; }
     void setSymmetryEnabled(bool enabled) { symmetry_enabled_ = enabled; }
     void setExactRefinementMode(ExactRefinementMode mode) { exact_refinement_mode_ = mode; }
     void setExactRefinementRationalCheck(bool enabled) {
@@ -951,6 +969,7 @@ public:
         root_rapid_learning_row_budget_ = std::max<Int>(0, rows);
     }
     const MipRapidLearningStats& getRapidLearningStats() const { return rapid_learning_stats_; }
+    const MipSubMipRensStats& getSubMipRensStats() const { return submip_rens_stats_; }
     /// Share an allowance across systematic probing, rapid learning and LP look-ahead.
     /// Empty disables the allowance.
     /// Throws std::invalid_argument unless the supplied fraction is in [0, 1].
@@ -1258,6 +1277,13 @@ private:
     [[nodiscard]] bool runRootRapidLearning(SolutionPool& solutions, const LpProblem* loaded,
                                             const Presolver* postsolve,
                                             const OverheadBudget::Phase& phase);
+    /// The root sub-MIP RENS (#718) on the root LP `lp`, whose bounds and
+    /// basis it puts back. It moves `incumbent` and `best_solution` and
+    /// submits to `solutions` when it improves on them. Fills
+    /// submip_rens_stats_.
+    void runRootSubMipRens(DualSimplexSolver& lp, std::span<const Real> root_primals,
+                           Int root_lp_iterations, SolutionPool& solutions, Real& incumbent,
+                           std::vector<Real>& best_solution);
     void runRootLpLookahead(const DualSimplexOptions& root_options,
                             std::span<const Real> root_primals,
                             std::span<const BasisStatus> root_basis, Real root_objective,
@@ -1376,6 +1402,7 @@ private:
     double pre_root_lp_free_work_budget_ = 5.0e4;
     bool pre_root_lp_light_enabled_ = false;
     bool pre_root_portfolio_enabled_ = true;
+    bool submip_rens_enabled_ = false;
     bool conflicts_enabled_ = true;
     bool conflict_activity_branching_enabled_ = false;
     bool conflict_watches_enabled_ = false;
@@ -1507,6 +1534,7 @@ private:
     Int root_rapid_learning_max_nodes_ = 128;
     Int root_rapid_learning_row_budget_ = 20000;
     MipRapidLearningStats rapid_learning_stats_{};
+    MipSubMipRensStats submip_rens_stats_{};
     bool root_learning_clauses_active_ = false;
     bool root_lp_lookahead_enabled_ = false;
     Int root_lp_lookahead_depth_ = 2;
