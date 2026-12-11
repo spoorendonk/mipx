@@ -1291,7 +1291,88 @@ Real objectiveAt(const LpProblem& lp, const std::vector<Real>& x) {
     return obj;
 }
 
+/// x0..x2 with rows 0 (a0 . x <= u0) and 1 (a1 . x >= l1), a1 = scale * a0,
+/// and a third row x0 - x1 <= 1.
+LpProblem parallelRowPairModel(VarType type, Real scale, Real u0, Real l1) {
+    LpProblem lp;
+    lp.name = "parallel_row_pair";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = 3;
+    lp.obj = {3.0, 2.0, 1.0};
+    lp.col_lower = {0.0, 0.0, 0.0};
+    lp.col_upper = {5.0, 5.0, 5.0};
+    lp.col_type = {type, type, type};
+    lp.num_rows = 3;
+    lp.row_lower = {-kInf, l1, -kInf};
+    lp.row_upper = {u0, kInf, 1.0};
+    std::vector<Triplet> trips = {{0, 0, 1.0},   {0, 1, 1.0},   {0, 2, 1.0}, {1, 0, scale},
+                                  {1, 1, scale}, {1, 2, scale}, {2, 0, 1.0}, {2, 1, -1.0}};
+    lp.matrix = SparseMatrix(3, 3, std::move(trips));
+    return lp;
+}
+
+PresolveOptions withParallelRowIntersection(bool on) {
+    PresolveOptions options;
+    options.enable_parallel_row_intersection = on;
+    return options;
+}
+
 }  // namespace
+
+TEST_CASE("Presolve: parallel rows intersect into an equation", "[presolve]") {
+    // sum <= 7 and 2 sum >= 14, neither containing the other: sum = 7, at
+    // x2 = 5, x1 = 2, x0 = 0, objective 9.
+    const auto type = GENERATE(VarType::Integer, VarType::Continuous);
+    const LpProblem lp = parallelRowPairModel(type, 2.0, 7.0, 14.0);
+    Presolver on;
+    const auto x = presolveSolvePostsolve(lp, on, withParallelRowIntersection(true));
+    CHECK(on.stats().parallel_row_intersections == 1);
+    CHECK_THAT(objectiveAt(lp, x), WithinAbs(9.0, 1e-9));
+    Presolver off;
+    const auto y = presolveSolvePostsolve(lp, off, withParallelRowIntersection(false));
+    CHECK(off.stats().parallel_row_intersections == 0);
+    CHECK_THAT(objectiveAt(lp, y), WithinAbs(9.0, 1e-9));
+}
+
+TEST_CASE("Presolve: antiparallel rows intersect into an equation", "[presolve]") {
+    // sum <= 7 and -sum <= -7, both upper sides (scale -1): sum = 7.
+    LpProblem lp = parallelRowPairModel(VarType::Integer, -1.0, 7.0, 0.0);
+    lp.row_lower[1] = -kInf;
+    lp.row_upper[1] = -7.0;
+    Presolver presolver;
+    const auto x = presolveSolvePostsolve(lp, presolver, withParallelRowIntersection(true));
+    CHECK(presolver.stats().parallel_row_intersections == 1);
+    CHECK_THAT(objectiveAt(lp, x), WithinAbs(9.0, 1e-9));
+}
+
+TEST_CASE("Presolve: disjoint parallel rows are infeasible", "[presolve]") {
+    // sum <= 1 and 2 sum >= 4: sum >= 2. Neither row is infeasible alone.
+    const LpProblem lp = parallelRowPairModel(VarType::Continuous, 2.0, 1.0, 4.0);
+    Presolver on;
+    on.setOptions(withParallelRowIntersection(true));
+    (void)on.presolve(lp);
+    CHECK(on.isInfeasible());
+    Presolver off;
+    off.setOptions(withParallelRowIntersection(false));
+    (void)off.presolve(lp);
+    CHECK_FALSE(off.isInfeasible());
+}
+
+TEST_CASE("Presolve: parallel sides crossing by rounding meet at one side", "[presolve]") {
+    // sum <= 7 and sum >= 7 + 1e-12: the lower side passes the upper by
+    // less than the row's tolerance, so it is clamped to 7, as HiGHS clamps.
+    const LpProblem lp = parallelRowPairModel(VarType::Continuous, 1.0, 7.0, 7.0 + 1e-12);
+    Presolver presolver;
+    presolver.setOptions(withParallelRowIntersection(true));
+    const LpProblem reduced = presolver.presolve(lp);
+    REQUIRE_FALSE(presolver.isInfeasible());
+    CHECK(presolver.stats().parallel_row_intersections == 1);
+    bool equation = false;
+    for (Index i = 0; i < reduced.num_rows; ++i) {
+        equation = equation || (reduced.row_lower[i] == 7.0 && reduced.row_upper[i] == 7.0);
+    }
+    CHECK(equation);
+}
 
 TEST_CASE("Presolve: a dominated parallel column is fixed at its bound", "[presolve]") {
     // c1 = 3 > 2 * c0: moving x1 down by t and x0 up by 2t keeps both rows and

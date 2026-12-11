@@ -5174,12 +5174,60 @@ Index Presolver::removeParallelRows(LpProblem& lp, std::vector<bool>& col_remove
                     ++changes;
                     ++stats_.rows_removed;
                     postsolve_stack_.push(PostsolveDominatedRow{j});
+                } else if (options_.enable_parallel_row_intersection) {
+                    if (!intersectParallelRow(lp, i, j, scale, j_to_i_lb, j_to_i_ub)) {
+                        return changes;
+                    }
+                    removeActiveRow(*work_, j, col_removed, row_removed, row_active_nnz,
+                                    col_active_nnz, next_dirty_rows, next_dirty_cols);
+                    next_dirty_rows[i] = 1;
+                    markColsInRow(*work_, i, col_removed, next_dirty_cols);
+                    ++changes;
+                    ++stats_.rows_removed;
+                    ++stats_.parallel_row_intersections;
+                    postsolve_stack_.push(PostsolveDominatedRow{j});
                 }
             }
         }
     }
 
     return changes;
+}
+
+bool Presolver::intersectParallelRow(LpProblem& lp, Index keep, Index rem, Real scale, Real lb,
+                                     Real ub) {
+    // HiGHS's detectParallelRowsAndCols: A_rem = scale * A_keep, and
+    // [lb, ub] is rem's sides in keep's terms. keep's sides become the
+    // intersection, so rem holds wherever keep does. A side crossing the
+    // other one by no more than the row's tolerance is clamped to it, as
+    // HiGHS clamps by its primal feasibility tolerance.
+    const Real inv = 1.0 / std::abs(scale);
+    row_scale_[keep] = std::max(row_scale_[keep], row_scale_[rem] * inv);
+    row_rounding_[keep] = std::max(row_rounding_[keep], row_rounding_[rem] * inv);
+    row_coef_rounding_[keep] = std::max(row_coef_rounding_[keep], row_coef_rounding_[rem] * inv);
+    // A side divided by scale rounds once more.
+    addSideRounding(keep, 0.0, lb, ub);
+    // rem's coefficients equal scale * keep's only to a tolerance, and its
+    // per-entry errors are not tracked under keep.
+    if (row_coef_rel_[rem] != 0.0 || row_coef_rel_abs_[rem] != 0.0 || std::abs(scale) != 1.0) {
+        row_coef_rel_[keep] = std::numeric_limits<Real>::infinity();
+    }
+    const Real tol = rowTol(keep);
+    if (ub < lp.row_upper[keep]) {
+        if (ub < lp.row_lower[keep] - tol) {
+            infeasible_ = true;
+            return false;
+        }
+        lp.row_upper[keep] = std::max(ub, lp.row_lower[keep]);
+    }
+    if (lb > lp.row_lower[keep]) {
+        if (lb > lp.row_upper[keep] + tol) {
+            infeasible_ = true;
+            return false;
+        }
+        lp.row_lower[keep] = std::min(lb, lp.row_upper[keep]);
+    }
+    return true;
 }
 
 // a x <= b and -a x <= -b intersect at a x = b. The same columns and

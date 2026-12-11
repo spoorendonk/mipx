@@ -212,6 +212,9 @@ struct PresolveStats {
     Index empty_col_changes = 0;
     Index duplicate_row_changes = 0;
     Index parallel_row_changes = 0;
+    /// Of parallel_row_changes, the rows removed by intersecting their sides
+    /// into the other's (#728).
+    Index parallel_row_intersections = 0;
     /// Parallel continuous columns fixed (dominated) or merged (#308).
     Index parallel_col_changes = 0;
     /// Implied-free column singletons substituted out with their row (#324).
@@ -594,6 +597,12 @@ struct PresolveOptions {
     /// coefficient rule with a margin of 1e-9. Off by default until
     /// benchmarked; not with the proof log.
     bool enable_integer_row_strengthening = false;
+    /// Two parallel rows whose sides neither contains the other's become one
+    /// row on the intersection of their sides, HiGHS's parallel-rows rule
+    /// (#728): x - y <= 0 and y - x <= 0 make the equation x = y. Without it
+    /// only a row whose sides contain the other's is removed. Needs
+    /// enable_parallel_rows.
+    bool enable_parallel_row_intersection = false;
 
     /// A MIP's defaults (#737): the member defaults above, which are an LP's,
     /// with the rules that are on by default for MIPs only switched on.
@@ -937,6 +946,11 @@ private:
     /// Subtract a fixed column's term from the row's finite sides, and keep
     /// the term's size in the row's magnitude and its rounding in the row's.
     void shiftRowSides(LpProblem& lp, Index row, Real shift);
+    /// Intersect row keep's sides with [lb, ub], the sides of a parallel row
+    /// rem (A_rem = scale * A_keep) in keep's terms, and carry rem's
+    /// magnitude and rounding over (#728). Returns false, with infeasible_
+    /// set, when the two sides are disjoint past the row's tolerance.
+    bool intersectParallelRow(LpProblem& lp, Index keep, Index rem, Real scale, Real lb, Real ub);
     /// Add the rounding of a fold that left the row's sides at `lo` and `up`
     /// (infinite ones ignored) to the row's: an ulp of the folded term,
     /// `shift`, and of the larger new side, each twice what rounding to
