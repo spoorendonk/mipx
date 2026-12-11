@@ -601,7 +601,8 @@ struct PresolveOptions {
     /// row on the intersection of their sides, HiGHS's parallel-rows rule
     /// (#728): x - y <= 0 and y - x <= 0 make the equation x = y. Without it
     /// only a row whose sides contain the other's is removed. Needs
-    /// enable_parallel_rows.
+    /// enable_parallel_rows; not with the proof log. Off by default: the
+    /// #705 smoke panel showed no gain.
     bool enable_parallel_row_intersection = false;
 
     /// A MIP's defaults (#737): the member defaults above, which are an LP's,
@@ -950,7 +951,8 @@ private:
     /// rem (A_rem = scale * A_keep) in keep's terms, and carry rem's
     /// magnitude and rounding over (#728). Returns false, with infeasible_
     /// set, when the two sides are disjoint past the row's tolerance.
-    bool intersectParallelRow(LpProblem& lp, Index keep, Index rem, Real scale, Real lb, Real ub);
+    bool intersectParallelRow(LpProblem& lp, Index keep, Index rem, Real scale, Real lb, Real ub,
+                              const std::vector<bool>& col_removed);
     /// Add the rounding of a fold that left the row's sides at `lo` and `up`
     /// (infinite ones ignored) to the row's: an ulp of the folded term,
     /// `shift`, and of the larger new side, each twice what rounding to

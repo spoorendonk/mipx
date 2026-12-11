@@ -5174,8 +5174,11 @@ Index Presolver::removeParallelRows(LpProblem& lp, std::vector<bool>& col_remove
                     ++changes;
                     ++stats_.rows_removed;
                     postsolve_stack_.push(PostsolveDominatedRow{j});
-                } else if (options_.enable_parallel_row_intersection) {
-                    if (!intersectParallelRow(lp, i, j, scale, j_to_i_lb, j_to_i_ub)) {
+                } else if (options_.enable_parallel_row_intersection && work_->proof == nullptr) {
+                    // Not with the proof log: keep's new sides come from
+                    // rem scaled, and a clamp relaxes rem by up to the
+                    // row's tolerance, neither of which the log derives.
+                    if (!intersectParallelRow(lp, i, j, scale, j_to_i_lb, j_to_i_ub, col_removed)) {
                         return changes;
                     }
                     removeActiveRow(*work_, j, col_removed, row_removed, row_active_nnz,
@@ -5195,7 +5198,7 @@ Index Presolver::removeParallelRows(LpProblem& lp, std::vector<bool>& col_remove
 }
 
 bool Presolver::intersectParallelRow(LpProblem& lp, Index keep, Index rem, Real scale, Real lb,
-                                     Real ub) {
+                                     Real ub, const std::vector<bool>& col_removed) {
     // HiGHS's detectParallelRowsAndCols: A_rem = scale * A_keep, and
     // [lb, ub] is rem's sides in keep's terms. keep's sides become the
     // intersection, so rem holds wherever keep does. A side crossing the
@@ -5205,11 +5208,18 @@ bool Presolver::intersectParallelRow(LpProblem& lp, Index keep, Index rem, Real 
     row_scale_[keep] = std::max(row_scale_[keep], row_scale_[rem] * inv);
     row_rounding_[keep] = std::max(row_rounding_[keep], row_rounding_[rem] * inv);
     row_coef_rounding_[keep] = std::max(row_coef_rounding_[keep], row_coef_rounding_[rem] * inv);
-    // A side divided by scale rounds once more.
-    addSideRounding(keep, 0.0, lb, ub);
-    // rem's coefficients equal scale * keep's only to a tolerance, and its
-    // per-entry errors are not tracked under keep.
-    if (row_coef_rel_[rem] != 0.0 || row_coef_rel_abs_[rem] != 0.0 || std::abs(scale) != 1.0) {
+    // A side divided by scale rounds once more; by +-1 it is exact.
+    if (std::abs(scale) != 1.0) {
+        addSideRounding(keep, 0.0, lb, ub);
+    }
+    // rem's coefficients were matched to scale * keep's within a tolerance,
+    // and its per-entry errors are not tracked under keep: keep stays
+    // tracked only when rem is exactly -keep or keep and carries no error.
+    Real exact_scale = 0.0;
+    const bool exact = std::abs(scale) == 1.0 &&
+                       rowsHaveScaledPattern(*work_, keep, rem, col_removed, 0.0, exact_scale) &&
+                       exact_scale == scale;
+    if (!exact || row_coef_rel_[rem] != 0.0 || row_coef_rel_abs_[rem] != 0.0) {
         row_coef_rel_[keep] = std::numeric_limits<Real>::infinity();
     }
     const Real tol = rowTol(keep);

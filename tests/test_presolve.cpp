@@ -1361,6 +1361,7 @@ TEST_CASE("Presolve: disjoint parallel rows are infeasible", "[presolve]") {
 TEST_CASE("Presolve: parallel sides crossing by rounding meet at one side", "[presolve]") {
     // sum <= 7 and sum >= 7 + 1e-12: the lower side passes the upper by
     // less than the row's tolerance, so it is clamped to 7, as HiGHS clamps.
+    // Row 0, the earlier of the pair, is the one kept, at its own side.
     const LpProblem lp = parallelRowPairModel(VarType::Continuous, 1.0, 7.0, 7.0 + 1e-12);
     Presolver presolver;
     presolver.setOptions(withParallelRowIntersection(true));
@@ -1372,6 +1373,22 @@ TEST_CASE("Presolve: parallel sides crossing by rounding meet at one side", "[pr
         equation = equation || (reduced.row_lower[i] == 7.0 && reduced.row_upper[i] == 7.0);
     }
     CHECK(equation);
+    // Postsolved, the removed row holds to within its 1e-12 crossing.
+    Presolver solved;
+    const auto x = presolveSolvePostsolve(lp, solved, withParallelRowIntersection(true));
+    CHECK_THAT(objectiveAt(lp, x), WithinAbs(9.0, 1e-9));
+}
+
+TEST_CASE("Presolve: a two-sided antiparallel row scaled by -2 intersects", "[presolve]") {
+    // sum <= 7 and -16 <= -2 sum <= -12, i.e. 6 <= sum <= 8: sum in [6, 7],
+    // so x2 = 5, x1 = 1, x0 = 0, objective 7. Both sides of the removed row
+    // swap and divide into the kept row's terms.
+    LpProblem lp = parallelRowPairModel(VarType::Integer, -2.0, 7.0, -16.0);
+    lp.row_upper[1] = -12.0;
+    Presolver presolver;
+    const auto x = presolveSolvePostsolve(lp, presolver, withParallelRowIntersection(true));
+    CHECK(presolver.stats().parallel_row_intersections == 1);
+    CHECK_THAT(objectiveAt(lp, x), WithinAbs(7.0, 1e-9));
 }
 
 TEST_CASE("Presolve: a dominated parallel column is fixed at its bound", "[presolve]") {
