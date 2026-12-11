@@ -36,7 +36,8 @@ struct BinaryProbing : TableReductions {
     Index failed_literals = 0;
     /// Size-two cliques handed to the table from the probes' implications.
     Index cliques_added = 0;
-    /// Bounds of non-binary columns tightened to the hull of both probes.
+    /// Bounds of non-binary columns tightened to the hull of both probes, in
+    /// the probes' domain (presolve counts what it applies).
     Index bounds_tightened = 0;
     /// The probe loop stopped at HiGHS's early abort (probingEarlyAbort):
     /// the deletions so far passed its threshold.

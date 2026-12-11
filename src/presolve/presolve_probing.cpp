@@ -242,6 +242,7 @@ BinaryProbing probeBinaries(const LpProblem& problem, const Deadline& deadline,
     BinaryProbing result;
     result.lower = problem.col_lower;
     result.upper = problem.col_upper;
+    result.continuous_bounds = true;
     const auto n = static_cast<std::size_t>(problem.num_cols);
     if (n == 0 || problem.num_rows == 0) {
         return result;

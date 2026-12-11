@@ -5761,12 +5761,14 @@ Index Presolver::applyTableReductions(LpProblem& lp, const TableReductions& foun
                                       std::vector<uint8_t>& next_dirty_rows,
                                       std::vector<uint8_t>& next_dirty_cols, TableCounts& counts) {
     Index changes = 0;
-    // Only integer columns take the bounds (HiGHS's finaliseProbing takes
-    // all): a continuous column's propagated bound is implied by the rows,
-    // and keeping it out keeps the pass's effect to the integer domains. The integer bounds are
-    // whole numbers already (DomainPropagator rounds them).
+    // Without found.continuous_bounds only integer columns take the bounds
+    // (HiGHS's finaliseProbing takes all): the enumeration's continuous
+    // bounds are propagated, so implied by the rows, and keeping them out
+    // keeps its effect to the integer domains. Probing's are not (a hull of
+    // two probes), so it takes them all. The integer bounds are whole numbers
+    // already (DomainPropagator rounds them).
     for (Index j = 0; j < lp.num_cols; ++j) {
-        if (col_removed[j] || lp.col_type[j] == VarType::Continuous) {
+        if (col_removed[j] || (!found.continuous_bounds && lp.col_type[j] == VarType::Continuous)) {
             continue;
         }
         const Real lo = found.lower[static_cast<std::size_t>(j)];
@@ -5788,8 +5790,10 @@ Index Presolver::applyTableReductions(LpProblem& lp, const TableReductions& foun
         next_dirty_cols[j] = 1;
         markRowsTouchingCol(*work_, j, row_removed, next_dirty_rows);
         changes += (raise ? 1 : 0) + (lower_ub ? 1 : 0);
-        if (!was_fixed && lp.col_upper[j] - lp.col_lower[j] <= kTol) {
-            ++counts.fixings;
+        if (lp.col_upper[j] - lp.col_lower[j] <= kTol) {
+            counts.fixings += was_fixed ? 0 : 1;
+        } else {
+            counts.bounds += (raise ? 1 : 0) + (lower_ub ? 1 : 0);
         }
     }
 
@@ -5907,7 +5911,8 @@ Index Presolver::cliqueProbingPass(LpProblem& lp, std::vector<bool>& col_removed
                                     col_active_nnz, next_dirty_rows, next_dirty_cols, counts);
     // HiGHS's probingNumDelCol += numVarsSubstituted.
     state.num_del_col += counts.substitutions;
-    stats_.clique_probing_bounds += found.bounds_tightened;
+    stats_.clique_probing_fixings += counts.fixings;
+    stats_.clique_probing_bounds += counts.bounds;
     stats_.clique_probing_substitutions += counts.substitutions;
     stats_.clique_probing_rows_deleted += counts.rows_deleted;
     stats_.clique_probing_lifted_nonzeros += counts.lifted;

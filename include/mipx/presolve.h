@@ -263,13 +263,15 @@ struct PresolveStats {
     Index probing_fixings = 0;
     Index probing_coeff_strengthenings = 0;
     /// enable_clique_probing (#726), over its calls: changes, binaries
-    /// probed, failed probes, size-two cliques added, hull bound
-    /// tightenings, and the substitutions, deleted rows and lifted nonzeros
-    /// of its clique table.
+    /// probed, failed probes, size-two cliques added, the columns fixed and
+    /// the bounds tightened on columns left unfixed (as applied to the
+    /// problem), and the substitutions, deleted rows and lifted nonzeros of
+    /// its clique table.
     Index clique_probing_changes = 0;
     Index clique_probing_probed = 0;
     Index clique_probing_failed = 0;
     Index clique_probing_cliques = 0;
+    Index clique_probing_fixings = 0;
     Index clique_probing_bounds = 0;
     Index clique_probing_substitutions = 0;
     Index clique_probing_rows_deleted = 0;
@@ -830,11 +832,14 @@ private:
     // What applyTableReductions applied.
     struct TableCounts {
         Index fixings = 0;
+        // Bounds tightened on columns left unfixed (HiGHS's numBndsTightened).
+        Index bounds = 0;
         Index substitutions = 0;
         Index rows_deleted = 0;
         Index lifted = 0;
     };
-    // HiGHS's finaliseProbing after the pass: the integer columns' bounds,
+    // HiGHS's finaliseProbing after the pass: the integer columns' bounds
+    // (every column's with found.continuous_bounds),
     // the lifted nonzeros, the substitutions and the deleted rows of
     // `found`. Returns the changes, the bound changes counted one per bound.
     Index applyTableReductions(LpProblem& lp, const TableReductions& found,

@@ -16,6 +16,10 @@ struct TableReductions {
     /// tightenings. Sized to the problem's columns.
     std::vector<Real> lower;
     std::vector<Real> upper;
+    /// Presolve applies the bounds of continuous columns too, not only of
+    /// integer ones: probing's hull of two probes is not implied by the
+    /// rows (HiGHS's finaliseProbing applies every column's bounds).
+    bool continuous_bounds = false;
     /// The pass proved the problem infeasible. The bounds are then
     /// meaningless.
     bool infeasible = false;

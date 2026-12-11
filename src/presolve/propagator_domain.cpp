@@ -9,43 +9,66 @@
 namespace mipx {
 
 void PropagatorDomain::propagate(std::vector<Index>& changed) {
-    while (!infeasible_) {
-        // Past the first fixpoint every bound change queues its rows, so
-        // with none queued there is nothing to propagate. The propagator
-        // would sweep every row instead (#736: thousands of sweeps per call
-        // on ex10, one per clique added); HiGHS's propagate visits only the
-        // rows its changes marked.
-        if (!at_fixpoint_ || dp_.hasQueuedRows()) {
-            // DomainPropagator::propagate()'s own budget, with the visits it
-            // spends counted.
-            Int left = row_budget_;
-            const bool feasible = dp_.propagateWithRowBudget(left);
-            row_visits_ += static_cast<std::uint64_t>(row_budget_ - left);
-            if (!feasible) {
-                infeasible_ = true;
-                return;
-            }
-            at_fixpoint_ = true;
-        }
+    // With the clique ranges recorded (probing), the table's implications
+    // of the binaries fixed since mark() come before the rows, and those of
+    // the binaries they fix in turn: HiGHS's changeBound applies them at
+    // once, so a binary that both the table and a row would fix is the
+    // table's (Reason::cliqueTable), which probing leaves out of its
+    // implications. The fixpoint is the same either way.
+    if (infeasible_ || (record_ranges_ && !addImplications(changed, true))) {
+        return;
+    }
+    while (sweepRows()) {
         const std::size_t end = dp_.numChanges();
-        for (std::size_t i = mark_; i < end && !infeasible_; ++i) {
-            const Index col = dp_.changedColumn(i);
-            changed.push_back(col);
-            const Real lo = dp_.getLower(col);
-            if (table_ != nullptr && lo == dp_.getUpper(col) && (lo == 0.0 || lo == 1.0)) {
-                const std::size_t begin = dp_.numChanges();
-                table_->addImplications(*this, col, static_cast<Index>(lo));
-                if (record_ranges_ && dp_.numChanges() != begin) {
-                    clique_ranges_.push_back({begin, dp_.numChanges(), col});
-                }
-            }
+        if (!addImplications(changed, record_ranges_)) {
+            return;
         }
-        mark_ = end;
         // Propagate again only if the implications changed a bound.
         if (dp_.numChanges() == end) {
             return;
         }
     }
+}
+
+bool PropagatorDomain::sweepRows() {
+    // Past the first fixpoint every bound change queues its rows, so with
+    // none queued there is nothing to propagate. The propagator would sweep
+    // every row instead (#736: thousands of sweeps per call on ex10, one per
+    // clique added); HiGHS's propagate visits only the rows its changes
+    // marked.
+    if (at_fixpoint_ && !dp_.hasQueuedRows()) {
+        return true;
+    }
+    // DomainPropagator::propagate()'s own budget, with the visits it spends
+    // counted.
+    Int left = row_budget_;
+    const bool feasible = dp_.propagateWithRowBudget(left);
+    row_visits_ += static_cast<std::uint64_t>(row_budget_ - left);
+    if (!feasible) {
+        infeasible_ = true;
+        return false;
+    }
+    at_fixpoint_ = true;
+    return true;
+}
+
+bool PropagatorDomain::addImplications(std::vector<Index>& changed, bool transitive) {
+    const std::size_t end = dp_.numChanges();
+    std::size_t i = mark_;
+    for (; i < (transitive ? dp_.numChanges() : end) && !infeasible_; ++i) {
+        const Index col = dp_.changedColumn(i);
+        changed.push_back(col);
+        const Real lo = dp_.getLower(col);
+        if (table_ != nullptr && lo == dp_.getUpper(col) && (lo == 0.0 || lo == 1.0)) {
+            const std::size_t begin = dp_.numChanges();
+            table_->addImplications(*this, col, static_cast<Index>(lo));
+            if (record_ranges_ && dp_.numChanges() != begin) {
+                clique_ranges_.push_back({begin, dp_.numChanges(), col});
+            }
+        }
+    }
+    mark_ = i;
+    return !infeasible_;
 }
 
 bool prepareCliqueTable(PropagatorDomain& domain, PresolveCliqueTable& table,

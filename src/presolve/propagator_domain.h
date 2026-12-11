@@ -19,7 +19,8 @@ struct LpProblem;
 /// clique table's implications of each binary it fixes; here propagate()
 /// alternates the propagator's fixpoint with the table's implications of the
 /// binaries fixed since mark(), until neither changes a bound (HiGHS reaches
-/// the same fixpoint).
+/// the same fixpoint). With the clique ranges recorded, the implications
+/// come first and transitively, as in HiGHS.
 class PropagatorDomain final : public CliqueDomain {
 public:
     /// The trail entries [begin, end) that the table's implications of
@@ -92,6 +93,15 @@ public:
     }
 
 private:
+    /// The propagator's fixpoint over the queued rows (all of them the first
+    /// time); false when infeasible.
+    bool sweepRows();
+    /// The table's implications of each binary fixed since the last call,
+    /// appending each changed column to `changed`: of the changes up to the
+    /// trail's end at the call, or with `transitive` also of those the
+    /// implications make. False when infeasible.
+    bool addImplications(std::vector<Index>& changed, bool transitive);
+
     DomainPropagator& dp_;
     const PresolveCliqueTable* table_;
     std::size_t mark_;

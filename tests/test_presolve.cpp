@@ -11,6 +11,7 @@
 #include "presolve/presolve_probing.h"
 #include "presolve/presolve_proof.h"
 #include "presolve/proof_interval.h"
+#include "presolve/propagator_domain.h"
 #include "test_paths.hpp"
 
 #include <algorithm>
@@ -5778,18 +5779,18 @@ LpProblem buildProbingImplicationMip() {
     return lp;
 }
 
-/// w - 5x <= 3, w + 5x <= 8; x binary, w integer in [0, 10]; min x - w.
-/// Each row alone caps w at 8; x = 0 and x = 1 each cap it at 3, so the
-/// hull of both probes does.
-LpProblem buildProbingHullMip() {
+/// w - 5x <= 3, w + 5x <= 8; x binary, w in [0, 10] (integer, or
+/// continuous); min x - w. Each row alone caps w at 8; x = 0 and x = 1 each
+/// cap it at 3, so the hull of both probes does.
+LpProblem buildProbingHullMip(VarType w_type = VarType::Integer) {
     LpProblem lp;
-    lp.name = "probing_hull";
+    lp.name = w_type == VarType::Continuous ? "probing_hull_continuous" : "probing_hull";
     lp.sense = Sense::Minimize;
     lp.num_cols = 2;
     lp.obj = {1.0, -1.0};
     lp.col_lower = {0.0, 0.0};
     lp.col_upper = {1.0, 10.0};
-    lp.col_type = {VarType::Binary, VarType::Integer};
+    lp.col_type = {VarType::Binary, w_type};
     lp.num_rows = 2;
     lp.row_lower = {-kInf, -kInf};
     lp.row_upper = {3.0, 8.0};
@@ -5827,6 +5828,80 @@ TEST_CASE("Probing: a non-binary column takes the hull of both probes", "[presol
     CHECK(found.upper[1] == 3.0);
     CHECK(found.lower[1] == 0.0);
     CHECK(found.upper[0] == 1.0);
+}
+
+TEST_CASE("Probing: the table's implications of the probed literal give no clique", "[presolve]") {
+    // x + y <= 1 is both a row and a clique of the table: x = 1 fixes y = 0
+    // through the table before the row sees it (HiGHS's
+    // Reason::cliqueTable), so probing re-adds nothing.
+    LpProblem lp;
+    lp.name = "probing_table_reason";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = 2;
+    lp.obj = {-1.0, -1.0};
+    lp.col_lower = {0.0, 0.0};
+    lp.col_upper = {1.0, 1.0};
+    lp.col_type = {VarType::Binary, VarType::Binary};
+    lp.num_rows = 1;
+    lp.row_lower = {-kInf};
+    lp.row_upper = {1.0};
+    std::vector<Triplet> trips = {{0, 0, 1.0}, {0, 1, 1.0}};
+    lp.matrix = SparseMatrix(1, 2, std::move(trips));
+
+    PresolveCliqueTable table(lp.num_cols);
+    ProbingState state;
+    const BinaryProbing found =
+        probeBinaries(lp, Deadline{}, table, CliqueExtraction::kAllRows, false, state);
+    REQUIRE_FALSE(found.infeasible);
+    CHECK(found.probed == 2);
+    CHECK(found.cliques_added == 0);
+    CHECK(table.haveCommonClique({0, 1}, {1, 1}));
+}
+
+TEST_CASE("Probing: clique ranges follow the trail across a failed probe", "[presolve]") {
+    // x + y <= 1, x + z <= 1, y + z >= 1: all three are cliques of the table.
+    const LpProblem lp = buildProbingFixingMip();
+    PresolveCliqueTable table(lp.num_cols);
+    DomainPropagator dp;
+    dp.load(lp);
+    REQUIRE(dp.prepareTimedPropagation(Deadline{}));
+    PropagatorDomain domain(dp, &table, lp.num_rows);
+    domain.recordCliqueRanges(true);
+    REQUIRE(prepareCliqueTable(domain, table, lp, CliqueExtraction::kAllRows));
+    REQUIRE(domain.cliqueRanges().empty());
+
+    // x = 1: the table fixes y = 0 and z = 0, then fails on y + z >= 1.
+    dp.pushCheckpoint();
+    domain.mark();
+    dp.setBound(0, 1.0, 1.0);
+    CHECK_FALSE(domain.propagate());
+    REQUIRE_FALSE(domain.cliqueRanges().empty());
+    CHECK(domain.cliqueRanges().front().col == 0);
+    dp.popCheckpoint();
+    domain.mark();
+    domain.clearInfeasible();
+    CHECK(domain.cliqueRanges().empty());
+
+    // y = 0: the table fixes z = 1, and z = 1 fixes x = 0, each in a range
+    // of its own literal, in trail order.
+    dp.pushCheckpoint();
+    domain.mark();
+    const std::size_t start = dp.numChanges();
+    dp.setBound(1, 0.0, 0.0);
+    REQUIRE(domain.propagate());
+    const auto& ranges = domain.cliqueRanges();
+    REQUIRE(ranges.size() == 2);
+    CHECK(ranges[0].col == 1);
+    CHECK(ranges[0].begin >= start);
+    CHECK(dp.changedColumn(ranges[0].begin) == 2);
+    CHECK(ranges[1].col == 2);
+    CHECK(ranges[1].begin == ranges[0].end);
+    CHECK(dp.changedColumn(ranges[1].begin) == 0);
+    CHECK(dp.getLower(2) == 1.0);
+    CHECK(dp.getUpper(0) == 0.0);
+    dp.popCheckpoint();
+    domain.mark();
+    CHECK(domain.cliqueRanges().empty());
 }
 
 TEST_CASE("Probing: a failed probe fixes the literal off", "[presolve]") {
@@ -5883,6 +5958,13 @@ TEST_CASE("Presolve: clique probing fixes and tightens what other reductions mis
     CHECK(presolver.stats().clique_probing_bounds >= 1);
     CHECK(presolver.stats().clique_probing_changes >= 1);
 
+    // A continuous column takes the hull too: the rows do not imply it.
+    Presolver continuous;
+    continuous.setOptions(cliqueProbingOptions());
+    continuous.presolve(buildProbingHullMip(VarType::Continuous));
+    REQUIRE_FALSE(continuous.isInfeasible());
+    CHECK(continuous.stats().clique_probing_bounds >= 1);
+
     Presolver fixing;
     fixing.setOptions(cliqueProbingOptions());
     fixing.presolve(buildProbingFixingMip());
@@ -5902,9 +5984,9 @@ TEST_CASE("Presolve: clique probing's reductions survive postsolve", "[presolve]
     for (const bool with_enumeration : {false, true}) {
         for (const LpProblem& lp :
              {buildProbingFixingMip(), buildProbingImplicationMip(), buildProbingHullMip(),
-              buildEnumerationBoundMip(), buildEnumerationSubstitutionMip(false),
-              buildEnumerationSubstitutionMip(true), buildCliqueMergingMip(false),
-              buildCliqueMergingMip(true)}) {
+              buildProbingHullMip(VarType::Continuous), buildEnumerationBoundMip(),
+              buildEnumerationSubstitutionMip(false), buildEnumerationSubstitutionMip(true),
+              buildCliqueMergingMip(false), buildCliqueMergingMip(true)}) {
             INFO(lp.name << " with_enumeration " << with_enumeration);
             MipSolver direct_solver;
             direct_solver.setVerbose(false);
