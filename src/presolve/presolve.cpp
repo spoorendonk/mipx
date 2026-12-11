@@ -5867,9 +5867,8 @@ Index Presolver::applyTableReductions(LpProblem& lp, const TableReductions& foun
             !isFreeBinary(sub.staycol) || s == sub.staycol || isSosMember(s)) {
             continue;
         }
-        if (substituteBinaryColumn(lp, s, sub.staycol, sub.offset, sub.scale, col_removed,
-                                   row_removed, row_active_nnz, col_active_nnz, next_dirty_rows,
-                                   next_dirty_cols)) {
+        if (substituteByBinary(lp, s, sub.staycol, sub.offset, sub.scale, col_removed, row_removed,
+                               row_active_nnz, col_active_nnz, next_dirty_rows, next_dirty_cols)) {
             ++counts.implied_substitutions;
             ++stats_.vars_removed;
             ++changes;
@@ -5882,10 +5881,9 @@ Index Presolver::applyTableReductions(LpProblem& lp, const TableReductions& foun
             work_->substitution_skipped = true;
             continue;
         }
-        if (substituteBinaryColumn(lp, sub.substcol, sub.replace, sub.complement ? 1.0 : 0.0,
-                                   sub.complement ? -1.0 : 1.0, col_removed, row_removed,
-                                   row_active_nnz, col_active_nnz, next_dirty_rows,
-                                   next_dirty_cols)) {
+        if (substituteByBinary(lp, sub.substcol, sub.replace, sub.complement ? 1.0 : 0.0,
+                               sub.complement ? -1.0 : 1.0, col_removed, row_removed,
+                               row_active_nnz, col_active_nnz, next_dirty_rows, next_dirty_cols)) {
             ++counts.substitutions;
             ++stats_.vars_removed;
             ++changes;
@@ -5954,13 +5952,13 @@ Index Presolver::cliqueProbingPass(LpProblem& lp, std::vector<bool>& col_removed
     return changes;
 }
 
-bool Presolver::substituteBinaryColumn(LpProblem& lp, Index s, Index r, Real offset, Real scale,
-                                       std::vector<bool>& col_removed,
-                                       const std::vector<bool>& row_removed,
-                                       std::vector<Index>& row_active_nnz,
-                                       std::vector<Index>& col_active_nnz,
-                                       std::vector<uint8_t>& next_dirty_rows,
-                                       std::vector<uint8_t>& next_dirty_cols) {
+bool Presolver::substituteByBinary(LpProblem& lp, Index s, Index r, Real offset, Real scale,
+                                   std::vector<bool>& col_removed,
+                                   const std::vector<bool>& row_removed,
+                                   std::vector<Index>& row_active_nnz,
+                                   std::vector<Index>& col_active_nnz,
+                                   std::vector<uint8_t>& next_dirty_rows,
+                                   std::vector<uint8_t>& next_dirty_cols) {
     // x_s = offset + scale x_r: row i's a_s x_s becomes a_s scale x_r with
     // a_s offset moved to its sides. For the clique table's scale +-1 and
     // offset 0 or 1 both are exact and only the merged coefficient

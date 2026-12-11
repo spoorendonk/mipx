@@ -314,7 +314,8 @@ BinaryProbing probeBinaries(const LpProblem& problem, const Deadline& deadline,
         const Index num_del_start = state.num_del_col;
         const auto calc_num_del = [&] {
             return state.num_del_col - num_del_start +
-                   static_cast<Index>(table.getSubstitutions().size());
+                   static_cast<Index>(result.implied_substitutions.size() +
+                                      table.getSubstitutions().size());
         };
         Index num_del = calc_num_del();
         std::int64_t splay_contingent =

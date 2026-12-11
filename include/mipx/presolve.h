@@ -867,15 +867,14 @@ private:
     // s binary too (scale 1, offset 0 or scale -1, offset 1), or from
     // probing's implications, s integer or continuous. Moves x_s's entries
     // and cost onto x_r and removes x_s, with a PostsolveDoubletonEquality.
-    // Returns false, and changes nothing, when a merged coefficient would
-    // come out tiny.
-    bool substituteBinaryColumn(LpProblem& lp, Index s, Index r, Real offset, Real scale,
-                                std::vector<bool>& col_removed,
-                                const std::vector<bool>& row_removed,
-                                std::vector<Index>& row_active_nnz,
-                                std::vector<Index>& col_active_nnz,
-                                std::vector<uint8_t>& next_dirty_rows,
-                                std::vector<uint8_t>& next_dirty_cols);
+    // Returns false, and changes nothing, when x_r's new coefficient in a
+    // row (a_r + a_s scale, a_r = 0 where x_r was absent) would come out
+    // tiny but not zero.
+    bool substituteByBinary(LpProblem& lp, Index s, Index r, Real offset, Real scale,
+                            std::vector<bool>& col_removed, const std::vector<bool>& row_removed,
+                            std::vector<Index>& row_active_nnz, std::vector<Index>& col_active_nnz,
+                            std::vector<uint8_t>& next_dirty_rows,
+                            std::vector<uint8_t>& next_dirty_cols);
     // The current reduced problem in `lp`'s indexing, for probing and
     // enumeration: removed rows vacuous, removed columns at [0, 0] and out
     // of the matrix, the working coefficients in it, a zero objective.

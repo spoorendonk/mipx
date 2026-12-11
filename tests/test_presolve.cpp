@@ -5868,6 +5868,35 @@ TEST_CASE("Probing: a non-binary column takes the hull of both probes", "[presol
     CHECK_THAT(hull.continuous_hulls[0].upper, WithinAbs(3.0, 1e-6));
 }
 
+TEST_CASE("Probing: a continuous column's hull bounds from two binaries merge", "[presolve]") {
+    // w - 5x <= 3, w + 5x <= 8: x's probes cap w at 3. w + 5z >= 2,
+    // w - 5z >= -3: z's probes lift w to 2. No row alone does either.
+    LpProblem lp;
+    lp.name = "probing_hull_merge";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = 3;
+    lp.obj = {1.0, -1.0, 1.0};
+    lp.col_lower = {0.0, 0.0, 0.0};
+    lp.col_upper = {1.0, 10.0, 1.0};
+    lp.col_type = {VarType::Binary, VarType::Continuous, VarType::Binary};
+    lp.num_rows = 4;
+    lp.row_lower = {-kInf, -kInf, 2.0, -3.0};
+    lp.row_upper = {3.0, 8.0, kInf, kInf};
+    std::vector<Triplet> trips = {{0, 1, 1.0}, {0, 0, -5.0}, {1, 1, 1.0}, {1, 0, 5.0},
+                                  {2, 1, 1.0}, {2, 2, 5.0},  {3, 1, 1.0}, {3, 2, -5.0}};
+    lp.matrix = SparseMatrix(4, 3, std::move(trips));
+
+    PresolveCliqueTable table(lp.num_cols);
+    ProbingState state;
+    const BinaryProbing found =
+        probeBinaries(lp, Deadline{}, table, CliqueExtraction::kAllRows, false, state);
+    REQUIRE_FALSE(found.infeasible);
+    REQUIRE(found.continuous_hulls.size() == 1);
+    CHECK(found.continuous_hulls[0].col == 1);
+    CHECK_THAT(found.continuous_hulls[0].lower, WithinAbs(2.0, 1e-6));
+    CHECK_THAT(found.continuous_hulls[0].upper, WithinAbs(3.0, 1e-6));
+}
+
 TEST_CASE("Probing: a column both probes fix at different values is substituted", "[presolve]") {
     const LpProblem lp = buildProbingSubstitutionMip();
     PresolveCliqueTable table(lp.num_cols);
@@ -5882,7 +5911,8 @@ TEST_CASE("Probing: a column both probes fix at different values is substituted"
     REQUIRE((sub.staycol == 0 || sub.staycol == 1));
     CHECK(sub.offset == (sub.staycol == 0 ? 1.0 : 3.0));
     CHECK(sub.scale == (sub.staycol == 0 ? 2.0 : -2.0));
-    // A substitution, not a hull: w keeps its bounds.
+    // A substitution, not a hull: w keeps the bounds the rows give it,
+    // [1, 3], and no hull bound is counted.
     CHECK(found.lower[2] == 1.0);
     CHECK(found.upper[2] == 3.0);
     CHECK(found.bounds_tightened == 0);

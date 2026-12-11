@@ -62,8 +62,9 @@ struct BinaryProbing : TableReductions {
 ///   (implied_substitutions; once per column in the call);
 /// - any other non-binary column both probes tighten takes the hull of the
 ///   two bounds.
-/// HiGHS's limits stop the loop: its early abort (the newly fixed columns
-/// and the table's substitutions pass max(1000, (rows + cols) / 20), or
+/// HiGHS's limits stop the loop: its early abort (the newly fixed columns,
+/// the implication substitutions and the table's substitutions pass
+/// max(1000, (rows + cols) / 20), or
 /// min of those after 2500 probes in the call), a full table or more than
 /// max(1e6, 2 nnz) new cliques or implications, the neighbourhood queries
 /// past their contingent, the probes past `state.probing_contingent`, or the
