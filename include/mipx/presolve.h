@@ -584,15 +584,22 @@ struct PresolveOptions {
     bool enable_sparsify = false;
     /// HiGHS's size gate on the presolve loop (#747, HPresolve::presolve's
     /// problemSizeReduction): the aggregator's changes hold the stages after
-    /// it (sparsify, the enumeration, probing, dependent equations) back to
-    /// another round only when it removed more than 0.05% of the rows or of
-    /// the columns, and sparsify's never, as HiGHS goes on after both. Every
-    /// change still sends the loop on. Without it, any change of theirs
-    /// holds those stages back, and their small tails can use up the 20
-    /// rounds first: on MIPLIB's piperout-08 with the aggregator, the
-    /// enumeration never ran and the root bound fell from 124959 to 99229.
-    /// Off by default: on its own it did not improve the MIP panel. On for a
-    /// MIP with the aggregator, in mip().
+    /// it (sparsify, MIP singleton stuffing and exchange, opposing rows, the
+    /// enumeration, probing, dependent equations) back to another round only
+    /// when it removed more than 0.05% of the rows or of the columns, and
+    /// sparsify's never, as HiGHS loops back after the aggregator only above
+    /// that threshold and never after sparsify. Every change still sends the
+    /// loop on. HiGHS runs its fast loop after sparsify and before those
+    /// stages; here they run in the same round on the problem as sparsify
+    /// left it, and the next round's reductions catch up. MIP singleton
+    /// stuffing, MIP singleton exchange and opposing rows have no HiGHS
+    /// counterpart there and take the same gate as the enumeration. Without
+    /// the gate, any change of the aggregator's or sparsify's holds those
+    /// stages back, and their small tails can use up the 20 rounds first: on
+    /// MIPLIB's piperout-08 with the aggregator, the enumeration never ran
+    /// and the root bound fell from 124959 to 99229. Off by default: on its
+    /// own it did not improve the MIP panel. On for a MIP with the
+    /// aggregator, in mip().
     bool enable_size_gate = false;
     /// In a MIP, HiGHS's integer-row strengthening from its row presolve
     /// (#748, HPresolve::rowPresolve). On an inequality whose columns are
@@ -627,7 +634,10 @@ struct PresolveOptions {
     /// the aggregator with cancellation, integer-row strengthening and the
     /// size gate do together (#747): on the #705 panel they solve app1-1 and
     /// raise the bound on neos-860300, neos-787933, beasleyC3 and roll3000,
-    /// at a worse incumbent on air05 and n5-3.
+    /// at a worse incumbent on air05 and n5-3. Coefficient tightening stays
+    /// off: it cost hypothyroid-k1 its incumbent, and its 1e-9 margin blocks
+    /// the aggregator's integer substitutions on physiciansched6-2 (#747,
+    /// x - 2y <= 0 becomes x - 1.000000002 y <= 0).
     [[nodiscard]] static PresolveOptions mip() {
         PresolveOptions o;
         o.enable_sparsify = true;
