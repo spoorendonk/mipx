@@ -56,6 +56,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cassert>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -481,6 +482,8 @@ constexpr PresolveRuleStat kRuleStats[] = {
     {"free_col_substitution", &PresolveStats::free_col_substitution_changes,
      &PresolveStats::free_col_substitution_seconds},
     {"doubleton_eq", &PresolveStats::doubleton_eq_changes, &PresolveStats::doubleton_eq_seconds},
+    {"equation_probing", &PresolveStats::equation_probing_changes,
+     &PresolveStats::equation_probing_seconds},
     {"forcing_row", &PresolveStats::forcing_row_changes, &PresolveStats::forcing_row_seconds},
     {"dominated_row", &PresolveStats::dominated_row_changes, &PresolveStats::dominated_row_seconds},
     {"duplicate_row", &PresolveStats::duplicate_row_changes, &PresolveStats::duplicate_row_seconds},
@@ -1788,6 +1791,165 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
                                                          best_a_keep, rhs, elim_lb, elim_ub});
     }
 
+    return changes;
+}
+
+// Simple probing on a single equation (#752), HiGHS 1.16.1's block in
+// HPresolve::rowPresolve (Achterberg et al. 2020, section 3.6). An equation
+// sum_j a_j x_j = b with finite least and greatest activity L and U, L + U =
+// 2b, and a column x_k, integer with u_k - l_k = 1 and |a_k| = U - b: x_k's
+// term spans half the activity range, the other columns together the other
+// half. With x_k where its term is greatest, the rest must sit at their least
+// activity, every x_j at the bound that gives it; with x_k at its other
+// bound, at their greatest. So x_j = u_j + (l_j - u_j)(x_k - l_k) where a_j
+// has a_k's sign and x_j = l_j + (u_j - l_j)(x_k - l_k) where it has the
+// other, which keeps x_j in [l_j, u_j] and integral where it was. Each x_j is
+// substituted out by that (a fixed one fixed), and the row, which then holds
+// identically, goes. As HiGHS: its tolerances, the first such x_k in the
+// row's order, the bounds taken before any substitution. HiGHS's are its
+// implied bounds; here activity tightening has already written them into
+// the column bounds. All or nothing: the substitutions are checked against
+// substituteByBinary's refusal first, as one refused after the row went
+// would leave its x_j unbound by it.
+Index Presolver::probeSingleEquations(LpProblem& lp, std::vector<bool>& col_removed,
+                                      std::vector<bool>& row_removed,
+                                      std::vector<Index>& row_active_nnz,
+                                      std::vector<Index>& col_active_nnz,
+                                      const std::vector<Index>& dirty_rows,
+                                      std::vector<uint8_t>& next_dirty_rows,
+                                      std::vector<uint8_t>& next_dirty_cols) {
+    // HiGHS's small_matrix_value and primal_feasibility_tolerance.
+    constexpr Real kSmallMatrixValue = 1e-9;
+    constexpr Real kPrimalFeasTol = 1e-7;
+    struct Term {
+        Index col;
+        Real a;
+        Real lower;
+        Real upper;
+    };
+    std::vector<Term> terms;
+    std::unordered_map<Index, Real> k_coef;
+    Index changes = 0;
+    for (Index i : dirty_rows) {
+        if (row_removed[i] || lp.row_lower[i] != lp.row_upper[i] || row_active_nnz[i] < 2) {
+            continue;
+        }
+        const Real b = lp.row_upper[i];
+        terms.clear();
+        ProductSum act_max;
+        ProductSum act_both;  // L + U
+        bool finite = true;
+        for (const auto [j, a] : work_->row(i)) {
+            if (col_removed[j] || a == 0.0) {
+                continue;
+            }
+            const Real lj = lp.col_lower[j];
+            const Real uj = lp.col_upper[j];
+            if (std::abs(lj) >= kHugeBound || std::abs(uj) >= kHugeBound) {
+                finite = false;
+                break;
+            }
+            terms.push_back({j, a, lj, uj});
+            act_max.add(a, a > 0.0 ? uj : lj);
+            act_both.add(a, lj);
+            act_both.add(a, uj);
+        }
+        if (!finite) {
+            continue;
+        }
+        Real err = 0.0;
+        if (!(std::abs(gapTo(act_both, 2.0 * b, err)) <= kSmallMatrixValue)) {
+            continue;
+        }
+        const Real bin_coef = std::abs(gapTo(act_max, b, err));
+        const Term* bin = nullptr;
+        for (const Term& t : terms) {
+            const VarType type = lp.col_type[t.col];
+            if (std::abs(std::abs(t.a) - bin_coef) <= kSmallMatrixValue &&
+                (type == VarType::Integer || type == VarType::Binary) &&
+                std::abs(t.upper - t.lower - 1.0) <= kPrimalFeasTol) {
+                bin = &t;
+                break;
+            }
+        }
+        if (bin == nullptr) {
+            continue;
+        }
+        const Index k = bin->col;
+        const Real a_k = bin->a;
+        const Real l_k = bin->lower;
+        // x_j = offset + scale x_k, as HiGHS's remDoubletonEq.
+        const auto substitution = [&](const Term& t) {
+            const Real direction = std::signbit(a_k) == std::signbit(t.a) ? 1.0 : -1.0;
+            const Real bound = direction > 0.0 ? t.upper : t.lower;
+            const Real scale = direction * (t.lower - t.upper);
+            return std::pair{bound - l_k * scale, scale};
+        };
+        // Replay substituteByBinary's refusal over the substitutions in turn,
+        // x_k's coefficient in each row as the earlier ones leave it.
+        k_coef.clear();
+        bool refused = false;
+        for (const Term& t : terms) {
+            if (t.col == k || t.lower == t.upper) {
+                continue;
+            }
+            const auto [offset, scale] = substitution(t);
+            for (const auto [row, a_s] : work_->col(t.col)) {
+                if (row_removed[row] || row == i) {
+                    continue;
+                }
+                const auto it = k_coef.find(row);
+                const Real a_r = it != k_coef.end()        ? it->second
+                                 : work_->contains(row, k) ? work_->coeff(row, k)
+                                                           : 0.0;
+                const Real new_r = a_r + a_s * scale;
+                if (binarySubstitutionRefused(new_r, a_s, offset)) {
+                    refused = true;
+                    break;
+                }
+                k_coef[row] = new_r;
+            }
+            if (refused) {
+                break;
+            }
+        }
+        if (refused) {
+            continue;
+        }
+
+        removeActiveRow(*work_, i, col_removed, row_removed, row_active_nnz, col_active_nnz,
+                        next_dirty_rows, next_dirty_cols);
+        postsolve_stack_.push(PostsolveDominatedRow{i});
+        ++stats_.rows_removed;
+        for (const Term& t : terms) {
+            if (t.col == k) {
+                continue;
+            }
+            if (t.lower == t.upper) {
+                const Index j = t.col;
+                const Real value = t.lower;
+                removeActiveColumn(*work_, j, col_removed, row_removed, row_active_nnz,
+                                   col_active_nnz, next_dirty_rows, next_dirty_cols);
+                for (const auto [row, a] : work_->col(j)) {
+                    if (row_removed[row]) {
+                        continue;
+                    }
+                    shiftRowSides(lp, row, a * value);
+                    next_dirty_rows[row] = 1;
+                }
+                lp.obj_offset += lp.obj[j] * value;
+                postsolve_stack_.push(PostsolveFixVariable{j, value});
+            } else {
+                const auto [offset, scale] = substitution(t);
+                [[maybe_unused]] const bool done = substituteByBinary(
+                    lp, t.col, k, offset, scale, col_removed, row_removed, row_active_nnz,
+                    col_active_nnz, next_dirty_rows, next_dirty_cols);
+                assert(done);
+            }
+            ++changes;
+            ++stats_.vars_removed;
+        }
+    }
     return changes;
 }
 
@@ -6209,8 +6371,7 @@ bool Presolver::substituteByBinary(LpProblem& lp, Index s, Index r, Real offset,
         const Real new_r = a_r + a_s * scale;
         // A sum that nearly cancels leaves a coefficient made of rounding,
         // as the doubleton substitution refuses one (#343).
-        if ((new_r != 0.0 && std::abs(new_r) <= 10.0 * kTol) || !std::isfinite(new_r) ||
-            !std::isfinite(a_s * offset)) {
+        if (binarySubstitutionRefused(new_r, a_s, offset)) {
             return false;
         }
         updates.push_back({row, a_s, a_s * offset, new_r, !has_r && new_r != 0.0,
@@ -7021,6 +7182,20 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
                                                     next_dirty_cols);
             });
             stats_.doubleton_eq_changes += ch;
+            total_changes += ch;
+        }
+
+        // Where HiGHS's rowPresolve runs it, after doubleton equations. On a
+        // MIP, as there an x_k exists; its substitutions, as the others',
+        // not with the proof log.
+        if (options_.enable_equation_probing && !lp_only && !native_sos &&
+            work_->proof == nullptr) {
+            ch = timed(stats_.equation_probing_seconds, [&] {
+                return probeSingleEquations(lp, col_removed, row_removed, row_active_nnz,
+                                            col_active_nnz, dirty_row_list, next_dirty_rows,
+                                            next_dirty_cols);
+            });
+            stats_.equation_probing_changes += ch;
             total_changes += ch;
         }
 

@@ -4,6 +4,7 @@
 #include "mipx/deadline.h"
 #include "mipx/lp_problem.h"
 
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <span>
@@ -215,6 +216,9 @@ struct PresolveStats {
     /// Of parallel_row_changes, the rows removed by intersecting their sides
     /// into the other's (#728).
     Index parallel_row_intersections = 0;
+    /// Columns substituted out (or fixed) by simple probing on a single
+    /// equation (enable_equation_probing, #752); each such equation goes too.
+    Index equation_probing_changes = 0;
     /// Parallel continuous columns fixed (dominated) or merged (#308).
     Index parallel_col_changes = 0;
     /// Implied-free column singletons substituted out with their row (#324).
@@ -312,6 +316,7 @@ struct PresolveStats {
     Real singleton_row_seconds = 0.0;
     Real singleton_col_seconds = 0.0;
     Real doubleton_eq_seconds = 0.0;
+    Real equation_probing_seconds = 0.0;
     Real forcing_row_seconds = 0.0;
     Real dominated_row_seconds = 0.0;
     Real duplicate_row_seconds = 0.0;
@@ -626,6 +631,15 @@ struct PresolveOptions {
     /// enable_parallel_rows; not with the proof log. Off by default: the
     /// #705 smoke panel showed no gain.
     bool enable_parallel_row_intersection = false;
+    /// Simple probing on a single equation (#752), HiGHS 1.16.1's rule in
+    /// rowPresolve (Achterberg et al. 2020, section 3.6): an equation whose
+    /// least and greatest activity lie symmetric about its side, holding a
+    /// binary x_k whose coefficient spans the gap from either to the side.
+    /// x_k at one bound forces every other column of the row to one of its
+    /// bounds, so each is substituted out as an affine function of x_k and
+    /// the row goes. On a MIP only; not with the proof log or native SOS.
+    /// Off by default until benchmarked.
+    bool enable_equation_probing = false;
 
     /// A MIP's defaults (#737): the member defaults above, which are an LP's,
     /// with the rules that are on by default for MIPs only switched on.
@@ -819,6 +833,14 @@ private:
                                        const std::vector<Index>& dirty_rows,
                                        std::vector<uint8_t>& next_dirty_rows,
                                        std::vector<uint8_t>& next_dirty_cols);
+    /// Simple probing on a single equation (enable_equation_probing, #752;
+    /// see the definition).
+    Index probeSingleEquations(LpProblem& lp, std::vector<bool>& col_removed,
+                               std::vector<bool>& row_removed, std::vector<Index>& row_active_nnz,
+                               std::vector<Index>& col_active_nnz,
+                               const std::vector<Index>& dirty_rows,
+                               std::vector<uint8_t>& next_dirty_rows,
+                               std::vector<uint8_t>& next_dirty_cols);
     /// The aggregator (enable_aggregator, #348): every active equation and
     /// implied-free continuous column in it, in HiGHS's order and under its
     /// pivot and fill limits (see the definition).
@@ -919,6 +941,13 @@ private:
                             std::vector<Index>& row_active_nnz, std::vector<Index>& col_active_nnz,
                             std::vector<uint8_t>& next_dirty_rows,
                             std::vector<uint8_t>& next_dirty_cols);
+    // substituteByBinary's refusal for one row: x_r's merged coefficient
+    // new_r nearly cancelling to rounding (#343), or new_r or the side's
+    // shift a_s offset not finite.
+    static bool binarySubstitutionRefused(Real new_r, Real a_s, Real offset) {
+        return (new_r != 0.0 && std::abs(new_r) <= 10.0 * kTol) || !std::isfinite(new_r) ||
+               !std::isfinite(a_s * offset);
+    }
     // The current reduced problem in `lp`'s indexing, for probing and
     // enumeration: removed rows vacuous, removed columns at [0, 0] and out
     // of the matrix, the working coefficients in it, a zero objective.

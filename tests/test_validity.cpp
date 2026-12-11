@@ -850,6 +850,11 @@ std::vector<PresolveCase> presolveCases() {
     PresolveOptions dual_substitution = o;
     dual_substitution.enable_dual_fixing_substitution = true;
     cases.push_back({"dual-fixing substitution (opt-in)", dual_substitution});
+    // Projects: the equation forces every substituted column to the value
+    // its substitution gives it.
+    PresolveOptions equation_probing = o;
+    equation_probing.enable_equation_probing = true;
+    cases.push_back({"equation probing (opt-in)", equation_probing});
     // Weak domination fixes a column with a zero reduced cost, so with no
     // objective it drops feasible points, as dual fixing does.
     PresolveOptions dominated = o;
@@ -897,6 +902,7 @@ std::vector<PresolveCase> presolveCases() {
     all.enable_dual_fixing_substitution = true;
     all.enable_dependent_equations = true;
     all.enable_dual_implied_equations = true;
+    all.enable_equation_probing = true;
     cases.push_back({"all opt-in but parallel columns and single equations", all});
     all.enable_parallel_cols = true;
     all.enable_single_equation_dual_fixing = true;
@@ -926,6 +932,8 @@ std::vector<PresolveReduction> presolveReductions() {
          [](const PresolveOptions& o) {
              return o.enable_doubleton_aggregation && o.enable_doubleton_fill_in;
          }},
+        {"equation probing", &PresolveStats::equation_probing_changes,
+         [](const PresolveOptions& o) { return o.enable_equation_probing; }},
         {"forcing rows", &PresolveStats::forcing_row_changes,
          [](const PresolveOptions& o) { return o.enable_forcing_rows; }},
         {"dominated rows", &PresolveStats::dominated_row_changes, always},
@@ -1180,6 +1188,13 @@ std::vector<LpProblem> presolveAuditModels() {
     // cardinality equation without changing which binary points are feasible.
     models.push_back(makeModel(Sense::Minimize, {1, 2, 3}, {0, 0, 0}, {1, 1, 1}, {B, B, B},
                                {{1, 1, 1}, {-1, -1, -1}}, {-kInf, -kInf}, {1, -1}));
+    // Simple probing on a single equation (#752): 2 x0 + x1 + x2 = 2 over
+    // binaries gives x1 = x2 = 1 - x0; then -4 x0 + x1 - x2 = -1 with an
+    // integer x1 in [0, 3] in a second row, so x1 = 3 x0 and x2 = 1 - x0.
+    models.push_back(makeModel(Sense::Minimize, {1, -2, 1, -1}, {0, 0, 0, 0}, {1, 1, 1, 1},
+                               {B, B, B, B}, {{2, 1, 1, 0}, {0, 1, 0, 1}}, {2, -kInf}, {2, 1}));
+    models.push_back(makeModel(Sense::Maximize, {1, 1, -1}, {0, 0, 0}, {1, 3, 1}, {B, I, B},
+                               {{-4, 1, -1}, {0, 1, 1}}, {-1, -kInf}, {-1, 3}));
     // Extended dual fixing (#366): x0 at zero cost with two down locks and
     // no up lock; x0 whose one down lock, a ranged row's lower side, holds at
     // x0 = 0 for any x1 >= 1; the same upward, maximizing.

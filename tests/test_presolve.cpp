@@ -1391,6 +1391,157 @@ TEST_CASE("Presolve: a two-sided antiparallel row scaled by -2 intersects", "[pr
     CHECK_THAT(objectiveAt(lp, x), WithinAbs(7.0, 1e-9));
 }
 
+namespace {
+
+/// Minimize obj . x over the dense rows `rows`.
+LpProblem denseRowModel(std::vector<Real> obj, std::vector<Real> lower, std::vector<Real> upper,
+                        std::vector<VarType> types, const std::vector<std::vector<Real>>& rows,
+                        std::vector<Real> row_lower, std::vector<Real> row_upper) {
+    LpProblem lp;
+    lp.sense = Sense::Minimize;
+    lp.num_cols = static_cast<Index>(obj.size());
+    lp.obj = std::move(obj);
+    lp.col_lower = std::move(lower);
+    lp.col_upper = std::move(upper);
+    lp.col_type = std::move(types);
+    lp.num_rows = static_cast<Index>(rows.size());
+    lp.row_lower = std::move(row_lower);
+    lp.row_upper = std::move(row_upper);
+    std::vector<Triplet> trips;
+    for (Index i = 0; i < lp.num_rows; ++i) {
+        for (Index j = 0; j < lp.num_cols; ++j) {
+            if (rows[i][j] != 0.0) {
+                trips.push_back({i, j, rows[i][j]});
+            }
+        }
+    }
+    lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, std::move(trips));
+    return lp;
+}
+
+/// Row 0 = `equation` == side over x0..x3 (bounds and types given), with
+/// x1 + x3 <= 1 and x0 + x2 + x3 >= 1 besides and cost (1, -2, 1, -1).
+LpProblem equationProbingModel(std::vector<Real> equation, Real side, std::vector<Real> lower,
+                               std::vector<Real> upper, std::vector<VarType> types) {
+    return denseRowModel({1, -2, 1, -1}, std::move(lower), std::move(upper), std::move(types),
+                         {std::move(equation), {0, 1, 0, 1}, {1, 0, 1, 1}}, {side, -kInf, 1},
+                         {side, 1, kInf});
+}
+
+PresolveOptions withEquationProbing(bool on) {
+    PresolveOptions options;
+    options.enable_equation_probing = on;
+    return options;
+}
+
+/// Presolves, solves and postsolves `lp` with simple probing on a single
+/// equation on and off: both postsolved points are feasible (checked by
+/// presolveSolvePostsolve) and reach the same objective. Returns the rule's
+/// change count, with the point it postsolved in `x`.
+Index equationProbingChanges(const LpProblem& lp, std::vector<Real>* x = nullptr) {
+    Presolver on;
+    const auto x_on = presolveSolvePostsolve(lp, on, withEquationProbing(true));
+    Presolver off;
+    const auto x_off = presolveSolvePostsolve(lp, off, withEquationProbing(false));
+    CHECK(off.stats().equation_probing_changes == 0);
+    CHECK_THAT(objectiveAt(lp, x_on), WithinAbs(objectiveAt(lp, x_off), 1e-9));
+    if (x != nullptr) {
+        *x = x_on;
+    }
+    return on.stats().equation_probing_changes;
+}
+
+constexpr VarType kB = VarType::Binary;
+constexpr VarType kI = VarType::Integer;
+constexpr VarType kC = VarType::Continuous;
+
+}  // namespace
+
+TEST_CASE("Presolve: equation probing substitutes a symmetric equation's columns", "[presolve]") {
+    // 2 x0 + x1 + x2 = 2: activity in [0, 4], x0 spans half of it, so
+    // x1 = x2 = 1 - x0. The optimum is x = (0, 1, 1, 0) at -1.
+    const LpProblem lp =
+        equationProbingModel({2, 1, 1, 0}, 2, {0, 0, 0, 0}, {1, 1, 1, 1}, {kB, kB, kB, kB});
+    std::vector<Real> x;
+    CHECK(equationProbingChanges(lp, &x) == 2);
+    CHECK_THAT(objectiveAt(lp, x), WithinAbs(-1.0, 1e-9));
+    CHECK_THAT(x[1], WithinAbs(1.0 - x[0], 1e-9));
+    CHECK_THAT(x[2], WithinAbs(1.0 - x[0], 1e-9));
+}
+
+TEST_CASE("Presolve: equation probing with a negative binary coefficient", "[presolve]") {
+    // -2 x0 + x1 - x2 = -1: activity in [-3, 1]. x1, of the other sign to
+    // x0, follows it (x1 = x0); x2, of its sign, opposes it (x2 = 1 - x0).
+    const LpProblem lp =
+        equationProbingModel({-2, 1, -1, 0}, -1, {0, 0, 0, 0}, {1, 1, 1, 1}, {kI, kB, kB, kB});
+    std::vector<Real> x;
+    CHECK(equationProbingChanges(lp, &x) == 2);
+    CHECK_THAT(x[1], WithinAbs(x[0], 1e-9));
+    CHECK_THAT(x[2], WithinAbs(1.0 - x[0], 1e-9));
+}
+
+TEST_CASE("Presolve: equation probing substitutes a non-binary integer column", "[presolve]") {
+    // 4 x0 + x1 + x2 = 4 with x1 in [0, 3]: activity in [0, 8], so
+    // x1 = 3 - 3 x0 and x2 = 1 - x0.
+    const LpProblem lp =
+        equationProbingModel({4, 1, 1, 0}, 4, {0, 0, 0, 0}, {1, 3, 1, 1}, {kB, kI, kB, kB});
+    std::vector<Real> x;
+    CHECK(equationProbingChanges(lp, &x) == 2);
+    CHECK_THAT(x[1], WithinAbs(3.0 - 3.0 * x[0], 1e-9));
+}
+
+TEST_CASE("Presolve: equation probing on an integer x_k in [2, 3]", "[presolve]") {
+    // 2 x0 + x1 + x2 = 6 with x0 in [2, 3]: activity in [4, 8], so
+    // x1 = x2 = 3 - x0, the offset carrying x0's lower bound.
+    const LpProblem lp =
+        equationProbingModel({2, 1, 1, 0}, 6, {2, 0, 0, 0}, {3, 1, 1, 1}, {kI, kB, kB, kB});
+    std::vector<Real> x;
+    CHECK(equationProbingChanges(lp, &x) == 2);
+    CHECK_THAT(x[1], WithinAbs(3.0 - x[0], 1e-9));
+    CHECK_THAT(x[2], WithinAbs(3.0 - x[0], 1e-9));
+}
+
+TEST_CASE("Presolve: equation probing substitutes a continuous column", "[presolve]") {
+    // As HiGHS: x_k is integral, so the rest sit at a bound, x2 too.
+    const LpProblem lp =
+        equationProbingModel({2, 1, 1, 0}, 2, {0, 0, 0, 0}, {1, 1, 1, 1}, {kB, kB, kC, kB});
+    std::vector<Real> x;
+    CHECK(equationProbingChanges(lp, &x) == 2);
+    CHECK_THAT(x[2], WithinAbs(1.0 - x[0], 1e-9));
+}
+
+TEST_CASE("Presolve: equation probing leaves an equation it cannot probe", "[presolve]") {
+    SECTION("asymmetric: activity in [0, 5] about 2") {
+        const LpProblem lp =
+            equationProbingModel({2, 1, 1, 1}, 2, {0, 0, 0, 0}, {1, 1, 1, 1}, {kB, kB, kB, kB});
+        CHECK(equationProbingChanges(lp) == 0);
+    }
+    SECTION("symmetric, but no coefficient spans half the range") {
+        const LpProblem lp =
+            equationProbingModel({1, 1, 1, 1}, 2, {0, 0, 0, 0}, {1, 1, 1, 1}, {kB, kB, kB, kB});
+        CHECK(equationProbingChanges(lp) == 0);
+    }
+    SECTION("the spanning column is continuous") {
+        const LpProblem lp =
+            equationProbingModel({2, 1, 1, 0}, 2, {0, 0, 0, 0}, {1, 1, 1, 1}, {kC, kB, kB, kB});
+        CHECK(equationProbingChanges(lp) == 0);
+    }
+}
+
+TEST_CASE("Presolve: equation probing refuses a row whole", "[presolve]") {
+    // 2 x0 + x1 + x2 = 2 with (1 + 1e-10) x0 + x2 + x3 <= 2: x2 = 1 - x0
+    // would leave x0 a coefficient of 1e-10 there, which substituteByBinary
+    // refuses. x1's substitution, before it in the row, is not made either.
+    // With 1.5 for 1 + 1e-10, both are made.
+    const auto model = [](Real a) {
+        return denseRowModel({1, -2, 1, -1}, {0, 0, 0, 0}, {1, 1, 1, 1}, {kB, kB, kB, kB},
+                             {{2, 1, 1, 0}, {0, 1, 0, 1}, {a, 0, 1, 1}}, {2, -kInf, -kInf},
+                             {2, 1, 1.5});
+    };
+    CHECK(equationProbingChanges(model(1 + 1e-10)) == 0);
+    CHECK(equationProbingChanges(model(1.5)) == 2);
+}
+
 TEST_CASE("Presolve: a dominated parallel column is fixed at its bound", "[presolve]") {
     // c1 = 3 > 2 * c0: moving x1 down by t and x0 up by 2t keeps both rows and
     // saves t, and x0 has no upper bound, so x1 = 0 at some optimum. The
