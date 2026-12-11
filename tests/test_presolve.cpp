@@ -5156,6 +5156,8 @@ TEST_CASE("Presolve: probing off leaves output untouched", "[presolve]") {
     CHECK(defaults.stats().probing_fixings == 0);
     CHECK(defaults.stats().probing_probed == 0);
     CHECK(explicit_off.stats().probing_probed == 0);
+    CHECK(defaults.stats().probing_calls == 0);
+    CHECK(explicit_off.stats().probing_calls == 0);
     CHECK(reduced_default.row_upper == reduced_off.row_upper);
 }
 
@@ -6062,27 +6064,31 @@ TEST_CASE("Presolve: clique probing fixes and tightens what other reductions mis
 namespace {
 
 /// x0 - x1 <= 0, x0 - x2 <= 0, x1 + x2 <= 1, which only probing x0 reads as
-/// x0 = 0, beside `pairs` set packing rows y_2k + y_2k+1 <= 1 it finds
-/// nothing in; all binary, min -sum.
-LpProblem buildProbingFixingAmongPairs(Index pairs) {
+/// x0 = 0, beside set packing rows y_a + y_b <= 1 over `ys` columns it finds
+/// nothing in: disjoint pairs (y_0, y_1), (y_2, y_3), ..., or with
+/// `complete` every pair; all binary, min -sum.
+LpProblem buildProbingFixingAmongPairs(Index ys, bool complete = false) {
     LpProblem lp;
     lp.name = "probing_fixing_among_pairs";
     lp.sense = Sense::Minimize;
-    lp.num_cols = 3 + 2 * pairs;
+    lp.num_cols = 3 + ys;
     lp.obj.assign(static_cast<std::size_t>(lp.num_cols), -1.0);
     lp.col_lower.assign(static_cast<std::size_t>(lp.num_cols), 0.0);
     lp.col_upper.assign(static_cast<std::size_t>(lp.num_cols), 1.0);
     lp.col_type.assign(static_cast<std::size_t>(lp.num_cols), VarType::Binary);
-    lp.num_rows = 3 + pairs;
-    lp.row_lower.assign(static_cast<std::size_t>(lp.num_rows), -kInf);
     lp.row_upper = {0.0, 0.0, 1.0};
     std::vector<Triplet> trips = {{0, 0, 1.0},  {0, 1, -1.0}, {1, 0, 1.0},
                                   {1, 2, -1.0}, {2, 1, 1.0},  {2, 2, 1.0}};
-    for (Index k = 0; k < pairs; ++k) {
-        lp.row_upper.push_back(1.0);
-        trips.push_back({3 + k, 3 + 2 * k, 1.0});
-        trips.push_back({3 + k, 4 + 2 * k, 1.0});
+    for (Index a = 0; a < ys; a += complete ? 1 : 2) {
+        for (Index b = a + 1; b < (complete ? ys : std::min(a + 2, ys)); ++b) {
+            const auto row = static_cast<Index>(lp.row_upper.size());
+            lp.row_upper.push_back(1.0);
+            trips.push_back({row, 3 + a, 1.0});
+            trips.push_back({row, 3 + b, 1.0});
+        }
     }
+    lp.num_rows = static_cast<Index>(lp.row_upper.size());
+    lp.row_lower.assign(static_cast<std::size_t>(lp.num_rows), -kInf);
     lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, std::move(trips));
     return lp;
 }
@@ -6097,19 +6103,34 @@ TEST_CASE("Presolve: probing reruns only after a call that shrank the problem", 
     // again and, finding nothing, stops.
     Presolver small;
     small.setOptions(cliqueProbingOptions());
-    small.presolve(buildProbingFixingAmongPairs(10));
+    small.presolve(buildProbingFixingAmongPairs(20));
     REQUIRE_FALSE(small.isInfeasible());
     CHECK_FALSE(columnKept(small.colMapping(), 0));
     CHECK(small.stats().probing_calls == 2);
 
+    // The columns alone: x0, fixed by the call and removed only by a later
+    // round, is 1 of 33 columns (3%), while the call deletes no row of the
+    // 438 (clique merging, which would merge the pairs, is off).
+    PresolveOptions no_merging = cliqueProbingOptions();
+    no_merging.enumeration_clique_merging = false;
+    Presolver columns;
+    columns.setOptions(no_merging);
+    columns.presolve(buildProbingFixingAmongPairs(30, true));
+    REQUIRE_FALSE(columns.isInfeasible());
+    CHECK_FALSE(columnKept(columns.colMapping(), 0));
+    CHECK(columns.stats().probing_rows_deleted == 0);
+    CHECK(columns.stats().probing_calls == 2);
+
     // x0 is 1 of 603 columns, and the two rows of the chain the clique
-    // table deletes 2 of 303: the call removes 0.7%, so it is the only one.
+    // table deletes 2 of 303: the call removes 0.7%, so it is the only one,
+    // with HiGHS's probe budget (1000 to start) not yet spent.
     Presolver large;
     large.setOptions(cliqueProbingOptions());
-    large.presolve(buildProbingFixingAmongPairs(300));
+    large.presolve(buildProbingFixingAmongPairs(600));
     REQUIRE_FALSE(large.isInfeasible());
     CHECK_FALSE(columnKept(large.colMapping(), 0));
     CHECK(large.stats().probing_calls == 1);
+    CHECK(large.stats().probing_probed < 1000);
 }
 
 TEST_CASE("Presolve: clique probing substitutes a column its probes fix", "[presolve]") {
