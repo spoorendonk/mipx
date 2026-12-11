@@ -648,7 +648,8 @@ TEST_CASE("CLI: --presolve-probing reaches presolve", "[cli]") {
     // It fixes x4 (and its clique table deletes and lifts rows).
     CHECK(on.mentions(" probing="));
     CHECK(on.mentions("fixed_var=1 "));
-    CHECK_FALSE(off.mentions("fixed_var=1 "));
+    CHECK_FALSE(off.mentions("fixed_var="));
+    CHECK_FALSE(toggled.mentions("fixed_var="));
     // Without probing nothing in presolve fixes x4, so no reduction is logged
     // (a rule that changed nothing is not printed).
     CHECK_FALSE(off.mentions("probing="));
