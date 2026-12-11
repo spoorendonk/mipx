@@ -131,8 +131,8 @@ Key options:
 | `--root-lp-lookahead-depth <n>` / `--root-lp-lookahead-work <n>` | 2 / 20000 | Explore two levels, or three with depth `3`, subject to the solve deadline. Share one work allowance across propagation and proof row visits, LP starts and simplex iterations. A zero work cap skips the stage |
 | `--root-learning-allowance <fraction> <work>` | off | Share an allowance across enabled systematic probing, rapid learning and LP look-ahead. With a finite solve limit use its fraction in [0, 1], capped by remaining time. With an infinite limit charge one unit per probing pair or rapid-learning node, look-ahead row or proof visit, LP start and simplex iteration |
 | `--restart-overhead-allowance <fraction> <work>` | off | Cap cumulative serial restart preparation. With a finite solve limit use its fraction in [0, 1], capped by remaining time. With an infinite limit charge one unit per preparation and one per queued node or path bound visited while looking for an incumbent-compatible node. Skip counts are per-node eligibility checks |
-| `--presolve-probing` / `--no-presolve-probing` | off | Probing pass inside presolve |
-| `--presolve-probing-rounds <n>` / `--presolve-probing-probes <n>` / `--presolve-probing-time <s>` | 2 / 5000 / 5 | Its budget, per presolve call |
+| `--presolve-probing` / `--no-presolve-probing` | off | HiGHS's presolve probing over the clique table, scheduled as HiGHS schedules it |
+| `--presolve-probing-time <s>` | 5 | Its time limit, for all its calls in one presolve call |
 | `--clique-table` / `--no-clique-table` | off | Root conflict graph and clique table (propagation, clique cuts) |
 | `--plunge-depth <n>` / `--no-plunge` | 0 (off) | Maximum consecutive dives after a branch; serial search only |
 | `--plunge-bound-quotient <q>` | 0.05 | Decline a dive whose bound is this far (relative) behind the best |

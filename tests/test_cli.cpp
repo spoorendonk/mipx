@@ -596,11 +596,10 @@ TEST_CASE("CLI: --help lists the feature flags", "[cli]") {
     CHECK(run.mentions("--dual-triangular-crash off|gub|network"));
     for (const char* flag :
          {"--probing", "--no-probing", "--probing-rounds", "--probing-probes", "--probing-time",
-          "--presolve-probing", "--no-presolve-probing", "--presolve-probing-rounds",
-          "--presolve-probing-probes", "--presolve-probing-time", "--clique-table",
-          "--no-clique-table", "--plunge-depth", "--no-plunge", "--plunge-bound-quotient",
-          "--dual-primal-devex", "--dual-no-primal-devex", "--dual-dense-row-price",
-          "--dual-row-price-actual-work"}) {
+          "--presolve-probing", "--no-presolve-probing", "--presolve-probing-time",
+          "--clique-table", "--no-clique-table", "--plunge-depth", "--no-plunge",
+          "--plunge-bound-quotient", "--dual-primal-devex", "--dual-no-primal-devex",
+          "--dual-dense-row-price", "--dual-row-price-actual-work"}) {
         INFO(flag);
         CHECK(run.mentions(flag));
     }
@@ -646,15 +645,15 @@ TEST_CASE("CLI: --presolve-probing reaches presolve", "[cli]") {
     const auto toggled = runFeaturesNoEnumeration("--presolve-probing --no-presolve-probing");
 
     CHECK(on.exit_code == 0);
-    // The rule list ends at "]" or goes on after a space.
-    CHECK((on.mentions("probing=1]") || on.mentions("probing=1 ")));
+    // It fixes x4 (and its clique table deletes and lifts rows).
+    CHECK(on.mentions(" probing="));
+    CHECK(on.mentions("fixed_var=1 "));
     // Without probing nothing in presolve fixes x4, so no reduction is logged
     // (a rule that changed nothing is not printed).
     CHECK_FALSE(off.mentions("probing="));
     CHECK_FALSE(toggled.mentions("probing="));
-    // A one-probe, one-round budget does not reach x4, so nothing is fixed.
-    CHECK_FALSE(runFeaturesNoEnumeration("--presolve-probing --presolve-probing-probes 1 "
-                                         "--presolve-probing-rounds 1")
+    // No time for probing: nothing is fixed.
+    CHECK_FALSE(runFeaturesNoEnumeration("--presolve-probing --presolve-probing-time 0")
                     .mentions("probing="));
 }
 
@@ -690,7 +689,7 @@ TEST_CASE("CLI: each opt-in presolve rule flag reaches the presolve options", "[
          {"coeff-tightening", "aggregator", "free-col-substitution", "zero-cost-singletons",
           "dominated-columns", "dual-implied-equations", "proven-implied-equations",
           "parallel-cols", "doubleton-fill-in", "aggregator-cancellation", "extended-dual-fixing",
-          "single-equation-dual-fixing", "clique-probing"}) {
+          "single-equation-dual-fixing", "probing"}) {
         INFO(rule);
         const std::string flag = std::string("--presolve-") + rule;
         const auto on = runSolver(model + flag);

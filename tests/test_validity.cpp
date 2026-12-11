@@ -979,8 +979,6 @@ std::vector<PresolveReduction> presolveReductions() {
          [](const PresolveOptions& o) { return o.enable_integer_row_strengthening; }},
         {"probing fixings", &PresolveStats::probing_fixings,
          [](const PresolveOptions& o) { return o.enable_probing; }},
-        {"probing coefficient strengthening", &PresolveStats::probing_coeff_strengthenings,
-         [](const PresolveOptions& o) { return o.enable_probing; }},
         // Runs on LPs only; presolveAuditModels() carries pure LPs for it.
         {"implied bounds relaxed", &PresolveStats::implied_bounds_relaxed, always},
     };

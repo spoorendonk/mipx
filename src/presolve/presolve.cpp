@@ -48,9 +48,6 @@
 #include "dual_bounds.h"
 #include "enumeration.h"
 #include "integral_scale.h"
-#include "mipx/implication_graph.h"
-#include "mipx/probing.h"
-#include "mipx/variable_bounds.h"
 #include "presolve_clique_table.h"
 #include "presolve_matrix.h"
 #include "presolve_probing.h"
@@ -515,8 +512,6 @@ constexpr PresolveRuleStat kRuleStats[] = {
      &PresolveStats::mip_singleton_exchange_seconds},
     {"enumeration", &PresolveStats::enumeration_changes, &PresolveStats::enumeration_seconds},
     {"probing", &PresolveStats::probing_changes, &PresolveStats::probing_seconds},
-    {"clique_probing", &PresolveStats::clique_probing_changes,
-     &PresolveStats::clique_probing_seconds},
     // HiGHS's bench calls the rule dependent_equations.
     {"dependent_equations", &PresolveStats::dependent_equation_changes,
      &PresolveStats::dependent_equation_seconds},
@@ -5906,18 +5901,17 @@ Index Presolver::applyTableReductions(LpProblem& lp, const TableReductions& foun
     return changes;
 }
 
-Index Presolver::cliqueProbingPass(LpProblem& lp, std::vector<bool>& col_removed,
-                                   std::vector<bool>& row_removed,
-                                   std::vector<Index>& row_active_nnz,
-                                   std::vector<Index>& col_active_nnz,
-                                   std::vector<uint8_t>& next_dirty_rows,
-                                   std::vector<uint8_t>& next_dirty_cols) {
+Index Presolver::probingPass(LpProblem& lp, std::vector<bool>& col_removed,
+                             std::vector<bool>& row_removed, std::vector<Index>& row_active_nnz,
+                             std::vector<Index>& col_active_nnz,
+                             std::vector<uint8_t>& next_dirty_rows,
+                             std::vector<uint8_t>& next_dirty_cols, bool& early_abort) {
+    early_abort = false;
     // probing_time_limit is for all of the pass's calls.
-    const Deadline deadline = deadline_.limitBy(Deadline::after(
-        std::max(0.0, options_.probing_time_limit - stats_.clique_probing_seconds)));
+    const Deadline deadline = deadline_.limitBy(
+        Deadline::after(std::max(0.0, options_.probing_time_limit - stats_.probing_seconds)));
     ProbingState& state = work_->probing_state;
-    // HiGHS's tryProbing needs probingContingent > numProbed.
-    if (deadline.passed() || state.probing_contingent <= state.num_probed) {
+    if (deadline.passed()) {
         return 0;
     }
     Index changes = 0;
@@ -5931,9 +5925,10 @@ Index Presolver::cliqueProbingPass(LpProblem& lp, std::vector<bool>& col_removed
         probeBinaries(view, deadline, table,
                       first_call ? CliqueExtraction::kAllRows : CliqueExtraction::kSetPacking,
                       options_.enumeration_clique_merging && work_->proof == nullptr, state);
-    stats_.clique_probing_probed += found.probed;
-    stats_.clique_probing_failed += found.failed_literals;
-    stats_.clique_probing_cliques += found.cliques_added;
+    stats_.probing_probed += found.probed;
+    stats_.probing_failed += found.failed_literals;
+    stats_.probing_cliques += found.cliques_added;
+    early_abort = found.early_abort;
     if (found.infeasible) {
         infeasible_ = true;
         return changes;
@@ -5943,12 +5938,12 @@ Index Presolver::cliqueProbingPass(LpProblem& lp, std::vector<bool>& col_removed
                                     col_active_nnz, next_dirty_rows, next_dirty_cols, counts);
     // HiGHS's probingNumDelCol += numVarsSubstituted.
     state.num_del_col += counts.substitutions + counts.implied_substitutions;
-    stats_.clique_probing_implied_substitutions += counts.implied_substitutions;
-    stats_.clique_probing_fixings += counts.fixings;
-    stats_.clique_probing_bounds += counts.bounds;
-    stats_.clique_probing_substitutions += counts.substitutions;
-    stats_.clique_probing_rows_deleted += counts.rows_deleted;
-    stats_.clique_probing_lifted_nonzeros += counts.lifted;
+    stats_.probing_implied_substitutions += counts.implied_substitutions;
+    stats_.probing_fixings += counts.fixings;
+    stats_.probing_bounds += counts.bounds;
+    stats_.probing_substitutions += counts.substitutions;
+    stats_.probing_rows_deleted += counts.rows_deleted;
+    stats_.probing_lifted_nonzeros += counts.lifted;
     return changes;
 }
 
@@ -6029,152 +6024,6 @@ bool Presolver::substituteByBinary(LpProblem& lp, Index s, Index r, Real offset,
     postsolve_stack_.push(
         PostsolveDoubletonEquality{s, r, 1.0, -scale, offset, lp.col_lower[s], lp.col_upper[s]});
     return true;
-}
-
-Index Presolver::probingPass(LpProblem& lp, const std::vector<bool>& col_removed,
-                             const std::vector<bool>& row_removed,
-                             std::vector<uint8_t>& next_dirty_rows,
-                             std::vector<uint8_t>& next_dirty_cols) {
-    const LpProblem view = propagationView(lp, col_removed, row_removed);
-
-    // Probing runs once per presolve call, so the budget is per call, not per
-    // round.
-    ProbingConfig config;
-    config.max_rounds = options_.probing_max_rounds;
-    config.max_probes_per_round = options_.probing_max_probes_per_round;
-    config.time_limit = options_.probing_time_limit;
-    if (deadline_.isSet()) {
-        config.time_limit = std::min(config.time_limit, deadline_.remainingSeconds());
-    }
-    // Equivalence and domination output has no consumer in presolve yet.
-    config.detect_equivalences = false;
-    config.detect_dominated = false;
-    config.learn_vubs = true;
-    config.learn_implications = true;
-
-    ImplicationGraph graph;
-    VariableBoundStore vb_store;
-    ProbingEngine engine;
-    const ProbingStats probing_stats = engine.probe(view, graph, vb_store, config);
-
-    // Both branches of some binary propagate to infeasibility: propagation only
-    // ever tightens valid bounds, so the model itself is infeasible.
-    if (probing_stats.infeasible) {
-        infeasible_ = true;
-        return 0;
-    }
-
-    Index changes = 0;
-
-    // Probing fixings ride the ordinary fixed-variable path: tightening the
-    // column bounds makes removeFixedVariables() remove the column and record
-    // the PostsolveFixVariable operation in the next round.
-    for (const auto& [var, value] : engine.fixings()) {
-        if (var < 0 || var >= lp.num_cols) {
-            continue;
-        }
-        if (col_removed[var]) {
-            continue;
-        }
-        if (value < lp.col_lower[var] - kTol || value > lp.col_upper[var] + kTol) {
-            infeasible_ = true;
-            return changes;
-        }
-        if (lp.col_upper[var] - lp.col_lower[var] <= kTol) {
-            continue;  // Already fixed.
-        }
-
-        lp.col_lower[var] = value;
-        lp.col_upper[var] = value;
-        next_dirty_cols[var] = 1;
-        markRowsTouchingCol(*work_, var, row_removed, next_dirty_rows);
-        ++changes;
-        ++stats_.probing_fixings;
-    }
-
-    changes += strengthenCoefficientsFromVarBounds(lp, vb_store, col_removed, row_removed,
-                                                   next_dirty_rows, next_dirty_cols);
-
-    return changes;
-}
-
-Index Presolver::strengthenCoefficientsFromVarBounds(LpProblem& lp,
-                                                     const VariableBoundStore& vb_store,
-                                                     const std::vector<bool>& col_removed,
-                                                     const std::vector<bool>& row_removed,
-                                                     std::vector<uint8_t>& next_dirty_rows,
-                                                     std::vector<uint8_t>& next_dirty_cols) {
-    if (vb_store.numVUBs() == 0 && vb_store.numVLBs() == 0) {
-        return 0;
-    }
-
-    Index changes = 0;
-    std::vector<Index> row_cols;
-    std::vector<Real> row_vals;
-
-    for (Index i = 0; i < lp.num_rows; ++i) {
-        if (row_removed[i]) {
-            continue;
-        }
-        // One-sided <= rows only: the reduction rewrites a coefficient, which
-        // would also move the other side of a ranged or equality row.
-        if (std::isinf(lp.row_upper[i])) {
-            continue;
-        }
-        if (!std::isinf(lp.row_lower[i])) {
-            continue;
-        }
-
-        row_cols.clear();
-        row_vals.clear();
-        for (const auto [j, a] : work_->row(i)) {
-            if (col_removed[j]) {
-                continue;
-            }
-            row_cols.push_back(j);
-            row_vals.push_back(a);
-        }
-        if (row_cols.size() < 2) {
-            continue;
-        }
-
-        Real rhs = lp.row_upper[i];
-        for (std::size_t k = 0; k < row_cols.size(); ++k) {
-            const Index j = row_cols[k];
-            if (!isBinaryCol(lp, j)) {
-                continue;
-            }
-
-            const auto res = vb_store.strengthenCoefficient(j, row_vals[k], rhs, row_cols, row_vals,
-                                                            lp.col_lower, lp.col_upper);
-            if (!res.strengthened) {
-                continue;
-            }
-
-            const Real new_rhs = rhs + res.rhs_delta;
-            if (!std::isfinite(new_rhs) || !std::isfinite(res.new_coeff)) {
-                continue;
-            }
-
-            postsolve_stack_.push(
-                PostsolveCoeffTightening{i, j, row_vals[k], res.new_coeff, rhs, new_rhs});
-
-            work_->set(i, j, res.new_coeff);
-            // Not a fold the relative error tracks (#729).
-            row_coef_rel_[i] = std::numeric_limits<Real>::infinity();
-            row_vals[k] = res.new_coeff;
-            rhs = new_rhs;
-            lp.row_upper[i] = new_rhs;
-
-            markRowsTouchingCol(*work_, j, row_removed, next_dirty_rows);
-            markColsInRow(*work_, i, col_removed, next_dirty_cols);
-            ++changes;
-            ++stats_.coeffs_tightened;
-            ++stats_.probing_coeff_strengthenings;
-        }
-    }
-
-    return changes;
 }
 
 Index Presolver::tightenCoefficients(LpProblem& lp, std::vector<bool>& col_removed,
@@ -6753,10 +6602,9 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
     stats_ = PresolveStats{};
     infeasible_ = false;
     emptied_row_in_band_ = false;
-    probing_done_ = false;
     sparsify_pending_ = true;
     enumeration_productive_ = true;
-    clique_probing_productive_ = true;
+    try_probing_ = true;
 
     // Work on a copy.
     LpProblem lp = problem;
@@ -7119,45 +6967,53 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
         }
 
         // HiGHS's probing over the clique table (#726) runs after the
-        // enumeration at each fixpoint of the cheap reductions while its
-        // last call changed something; its changes re-trigger the loop.
-        if (options_.enable_clique_probing && !lp_only && clique_probing_productive_ &&
-            total_changes == 0 && !infeasible_) {
+        // enumeration at a fixpoint of the cheap reductions, as HiGHS's
+        // tryProbing schedules it (#751): first once, then again while its
+        // probe budget lasts and its last call ended in its early abort or
+        // removed more than 1% of the rows or of the columns
+        // (problemSizeReduction; a column fixed counts as removed, as
+        // HiGHS's finaliseProbing removes it). Its changes re-trigger the
+        // loop.
+        if (options_.enable_probing && !lp_only && try_probing_ && total_changes == 0 &&
+            !infeasible_) {
             sparsify_pending_ = true;  // HiGHS's trySparsify after probing.
             const auto non_bound_changes = [&] {
-                return stats_.clique_probing_substitutions +
-                       stats_.clique_probing_implied_substitutions +
-                       stats_.clique_probing_rows_deleted + stats_.clique_probing_lifted_nonzeros +
+                return stats_.probing_substitutions + stats_.probing_implied_substitutions +
+                       stats_.probing_rows_deleted + stats_.probing_lifted_nonzeros +
                        stats_.enumeration_rows_normalised + stats_.enumeration_normalise_fixings;
             };
-            const Index non_bound_before = non_bound_changes();
-            ch = timed(stats_.clique_probing_seconds, [&] {
-                return cliqueProbingPass(lp, col_removed, row_removed, row_active_nnz,
-                                         col_active_nnz, next_dirty_rows, next_dirty_cols);
-            });
-            clique_probing_productive_ = ch > 0;
-            stats_.clique_probing_changes += ch;
-            stats_.bounds_tightened += ch - (non_bound_changes() - non_bound_before);
-            total_changes += ch;
-            if (infeasible_) {
-                ++stats_.rounds;
-                if (total_changes > 0) {
-                    ++stats_.rounds_with_changes;
+            const auto active_cols = [&] {
+                Index n = 0;
+                for (Index j = 0; j < lp.num_cols; ++j) {
+                    n += !col_removed[j] && lp.col_upper[j] - lp.col_lower[j] > kTol ? 1 : 0;
                 }
-                break;
-            }
-        }
-
-        // Probing is the most expensive pass, so it runs once, on the first
-        // round where the cheap reductions have reached their fixpoint. Any
-        // fixing it finds re-triggers the loop.
-        if (options_.enable_probing && !probing_done_ && total_changes == 0) {
-            probing_done_ = true;
-            sparsify_pending_ = true;  // HiGHS's trySparsify after probing.
+                return n;
+            };
+            const auto active_rows = [&] {
+                return static_cast<Index>(
+                    std::count(row_removed.begin(), row_removed.end(), false));
+            };
+            const auto reduction = [](Index before, Index after) {
+                return before > 0
+                           ? 100.0 * static_cast<Real>(before - after) / static_cast<Real>(before)
+                           : 0.0;
+            };
+            const Index cols_before = active_cols();
+            const Index rows_before = active_rows();
+            const Index non_bound_before = non_bound_changes();
+            bool early_abort = false;
             ch = timed(stats_.probing_seconds, [&] {
-                return probingPass(lp, col_removed, row_removed, next_dirty_rows, next_dirty_cols);
+                return probingPass(lp, col_removed, row_removed, row_active_nnz, col_active_nnz,
+                                   next_dirty_rows, next_dirty_cols, early_abort);
             });
+            const ProbingState& state = work_->probing_state;
+            const Real size_reduction = std::max(reduction(rows_before, active_rows()),
+                                                 reduction(cols_before, active_cols()));
+            try_probing_ = state.probing_contingent > state.num_probed &&
+                           (size_reduction > 1.0 || early_abort);
+            ++stats_.probing_calls;
             stats_.probing_changes += ch;
+            stats_.bounds_tightened += ch - (non_bound_changes() - non_bound_before);
             total_changes += ch;
             if (infeasible_) {
                 ++stats_.rounds;

@@ -62,7 +62,7 @@ constexpr PresolveRuleFlag kPresolveRuleFlags[] = {
     {"single-equation-dual-fixing", &mipx::PresolveOptions::enable_single_equation_dual_fixing},
     {"enumeration", &mipx::PresolveOptions::enable_enumeration},
     {"enumeration-clique-merging", &mipx::PresolveOptions::enumeration_clique_merging},
-    {"clique-probing", &mipx::PresolveOptions::enable_clique_probing},
+    {"probing", &mipx::PresolveOptions::enable_probing},
 };
 
 constexpr std::size_t kNumPresolveRuleFlags = std::size(kPresolveRuleFlags);
@@ -205,8 +205,7 @@ void printUsage(FILE* out) {
                  "[--root-lp-lookahead-depth 2|3] [--root-lp-lookahead-work N] "
                  "[--root-learning-allowance FRACTION WORK] "
                  "[--tree-branch-lookahead-probes N (serial tree)] "
-                 "[--presolve-probing|--no-presolve-probing] [--presolve-probing-rounds N] "
-                 "[--presolve-probing-probes N] [--presolve-probing-time S] "
+                 "[--presolve-probing-time S] "
                  "[--clique-table|--no-clique-table] "
                  "[--plunge-depth N|--no-plunge] [--plunge-bound-quotient Q] "
                  "[--presolve-forcing-rows|--no-presolve-forcing-rows] "
@@ -236,7 +235,7 @@ void printUsage(FILE* out) {
                  "[--presolve-enumeration|--no-presolve-enumeration] "
                  "[--presolve-enumeration-clique-merging|"
                  "--no-presolve-enumeration-clique-merging] "
-                 "[--presolve-clique-probing|--no-presolve-clique-probing] "
+                 "[--presolve-probing|--no-presolve-probing] "
                  "[--parallel-mode deterministic|opportunistic] [--seed N] "
                  "[--persistent-tree-workers (opportunistic TBB tree)] "
                  "[--deterministic-batch-branching (deterministic TBB tree)] "
@@ -499,9 +498,6 @@ int main(int argc, char* argv[]) {
     std::optional<mipx::Int> root_lp_lookahead_depth;
     std::optional<mipx::Int> root_lp_lookahead_work;
     mipx::Int tree_branch_lookahead_probes = 0;
-    bool presolve_probing = false;
-    std::optional<mipx::Int> presolve_probing_rounds;
-    std::optional<mipx::Int> presolve_probing_probes;
     std::optional<double> presolve_probing_time;
     bool clique_table_enabled = false;
     std::optional<mipx::Int> plunge_depth;
@@ -775,16 +771,6 @@ int main(int argc, char* argv[]) {
                 (arg == "--root-rapid-learning-nodes" ? rapid_learning_nodes
                                                       : rapid_learning_rows) = count;
             }
-        } else if (arg == "--presolve-probing") {
-            presolve_probing = true;
-        } else if (arg == "--no-presolve-probing") {
-            presolve_probing = false;
-        } else if (arg == "--presolve-probing-rounds" && i + 1 < argc) {
-            presolve_probing_rounds =
-                std::max<mipx::Int>(1, static_cast<mipx::Int>(std::atoll(argv[++i])));
-        } else if (arg == "--presolve-probing-probes" && i + 1 < argc) {
-            presolve_probing_probes =
-                std::max<mipx::Int>(1, static_cast<mipx::Int>(std::atoll(argv[++i])));
         } else if (arg == "--presolve-probing-time" && i + 1 < argc) {
             presolve_probing_time = std::max(0.0, std::atof(argv[++i]));
         } else if (arg == "--clique-table") {
@@ -1467,13 +1453,6 @@ int main(int argc, char* argv[]) {
             is_mip ? mipx::PresolveOptions::mip() : mipx::PresolveOptions{};
         mipx::PresolveOptions presolve_opts =
             resolvePresolveRules(is_mip, legacy_lp_defaults, presolve_rules);
-        presolve_opts.enable_probing = presolve_probing;
-        if (presolve_probing_rounds) {
-            presolve_opts.probing_max_rounds = *presolve_probing_rounds;
-        }
-        if (presolve_probing_probes) {
-            presolve_opts.probing_max_probes_per_round = *presolve_probing_probes;
-        }
         if (presolve_probing_time) {
             presolve_opts.probing_time_limit = *presolve_probing_time;
         }

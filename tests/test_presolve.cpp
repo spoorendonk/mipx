@@ -5087,7 +5087,7 @@ TEST_CASE("Presolve: probing reports infeasibility", "[presolve]") {
     CHECK(presolver.isInfeasible());
 }
 
-TEST_CASE("Presolve: probing-strengthened MIP matches direct solve", "[presolve]") {
+TEST_CASE("Presolve: probing-presolved MIP matches direct solve", "[presolve]") {
     auto lp = buildProbingStrengtheningMip();
 
     MipSolver direct_solver;
@@ -5102,9 +5102,7 @@ TEST_CASE("Presolve: probing-strengthened MIP matches direct solve", "[presolve]
     presolver.setOptions(options);
     auto reduced = presolver.presolve(lp);
     REQUIRE_FALSE(presolver.isInfeasible());
-
-    // The implication-based coefficient strengthening has a production caller.
-    CHECK(presolver.stats().probing_coeff_strengthenings >= 1);
+    CHECK(presolver.stats().probing_probed >= 1);
 
     std::vector<Real> presolved_solution;
     // MipSolver already folds obj_offset into the objective it reports, so an
@@ -5156,8 +5154,8 @@ TEST_CASE("Presolve: probing off leaves output untouched", "[presolve]") {
     CHECK(defaults.colMapping() == explicit_off.colMapping());
     CHECK(defaults.stats().probing_changes == 0);
     CHECK(defaults.stats().probing_fixings == 0);
-    CHECK(defaults.stats().probing_coeff_strengthenings == 0);
-    CHECK(explicit_off.stats().probing_coeff_strengthenings == 0);
+    CHECK(defaults.stats().probing_probed == 0);
+    CHECK(explicit_off.stats().probing_probed == 0);
     CHECK(reduced_default.row_upper == reduced_off.row_upper);
 }
 
@@ -5755,7 +5753,7 @@ namespace {
 PresolveOptions cliqueProbingOptions() {
     PresolveOptions options;
     options.enable_enumeration = false;
-    options.enable_clique_probing = true;
+    options.enable_probing = true;
     return options;
 }
 
@@ -6042,23 +6040,76 @@ TEST_CASE("Presolve: clique probing fixes and tightens what other reductions mis
     presolver.setOptions(cliqueProbingOptions());
     presolver.presolve(buildProbingHullMip());
     REQUIRE_FALSE(presolver.isInfeasible());
-    CHECK(presolver.stats().clique_probing_probed >= 1);
-    CHECK(presolver.stats().clique_probing_bounds >= 1);
-    CHECK(presolver.stats().clique_probing_changes >= 1);
+    CHECK(presolver.stats().probing_probed >= 1);
+    CHECK(presolver.stats().probing_bounds >= 1);
+    CHECK(presolver.stats().probing_changes >= 1);
 
     // A continuous column takes the hull too: the rows do not imply it.
     Presolver continuous;
     continuous.setOptions(cliqueProbingOptions());
     continuous.presolve(buildProbingHullMip(VarType::Continuous));
     REQUIRE_FALSE(continuous.isInfeasible());
-    CHECK(continuous.stats().clique_probing_bounds >= 1);
+    CHECK(continuous.stats().probing_bounds >= 1);
 
     Presolver fixing;
     fixing.setOptions(cliqueProbingOptions());
     fixing.presolve(buildProbingFixingMip());
     REQUIRE_FALSE(fixing.isInfeasible());
-    CHECK(fixing.stats().clique_probing_changes >= 1);
+    CHECK(fixing.stats().probing_changes >= 1);
     CHECK_FALSE(columnKept(fixing.colMapping(), 0));
+}
+
+namespace {
+
+/// x0 - x1 <= 0, x0 - x2 <= 0, x1 + x2 <= 1, which only probing x0 reads as
+/// x0 = 0, beside `pairs` set packing rows y_2k + y_2k+1 <= 1 it finds
+/// nothing in; all binary, min -sum.
+LpProblem buildProbingFixingAmongPairs(Index pairs) {
+    LpProblem lp;
+    lp.name = "probing_fixing_among_pairs";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = 3 + 2 * pairs;
+    lp.obj.assign(static_cast<std::size_t>(lp.num_cols), -1.0);
+    lp.col_lower.assign(static_cast<std::size_t>(lp.num_cols), 0.0);
+    lp.col_upper.assign(static_cast<std::size_t>(lp.num_cols), 1.0);
+    lp.col_type.assign(static_cast<std::size_t>(lp.num_cols), VarType::Binary);
+    lp.num_rows = 3 + pairs;
+    lp.row_lower.assign(static_cast<std::size_t>(lp.num_rows), -kInf);
+    lp.row_upper = {0.0, 0.0, 1.0};
+    std::vector<Triplet> trips = {{0, 0, 1.0},  {0, 1, -1.0}, {1, 0, 1.0},
+                                  {1, 2, -1.0}, {2, 1, 1.0},  {2, 2, 1.0}};
+    for (Index k = 0; k < pairs; ++k) {
+        lp.row_upper.push_back(1.0);
+        trips.push_back({3 + k, 3 + 2 * k, 1.0});
+        trips.push_back({3 + k, 4 + 2 * k, 1.0});
+    }
+    lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, std::move(trips));
+    return lp;
+}
+
+}  // namespace
+
+// HiGHS's tryProbing (#751): probing runs again only after a call that
+// removed more than 1% of the rows or of the columns (or ended in its early
+// abort).
+TEST_CASE("Presolve: probing reruns only after a call that shrank the problem", "[presolve]") {
+    // x0 is 1 of 23 columns: the call removes over 4%, so probing runs
+    // again and, finding nothing, stops.
+    Presolver small;
+    small.setOptions(cliqueProbingOptions());
+    small.presolve(buildProbingFixingAmongPairs(10));
+    REQUIRE_FALSE(small.isInfeasible());
+    CHECK_FALSE(columnKept(small.colMapping(), 0));
+    CHECK(small.stats().probing_calls == 2);
+
+    // x0 is 1 of 603 columns, and the two rows of the chain the clique
+    // table deletes 2 of 303: the call removes 0.7%, so it is the only one.
+    Presolver large;
+    large.setOptions(cliqueProbingOptions());
+    large.presolve(buildProbingFixingAmongPairs(300));
+    REQUIRE_FALSE(large.isInfeasible());
+    CHECK_FALSE(columnKept(large.colMapping(), 0));
+    CHECK(large.stats().probing_calls == 1);
 }
 
 TEST_CASE("Presolve: clique probing substitutes a column its probes fix", "[presolve]") {
@@ -6067,7 +6118,7 @@ TEST_CASE("Presolve: clique probing substitutes a column its probes fix", "[pres
     presolver.setOptions(cliqueProbingOptions());
     const LpProblem reduced = presolver.presolve(lp);
     REQUIRE_FALSE(presolver.isInfeasible());
-    CHECK(presolver.stats().clique_probing_implied_substitutions == 1);
+    CHECK(presolver.stats().probing_implied_substitutions == 1);
     CHECK_FALSE(columnKept(presolver.colMapping(), 2));
 
     // The rest of presolve solves what is left: x = 1, y = 0, w = 3.
