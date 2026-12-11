@@ -6952,6 +6952,24 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
         std::vector<uint8_t> next_dirty_rows(lp.num_rows, 0);
         std::vector<uint8_t> next_dirty_cols(lp.num_cols, 0);
 
+        // Empty rows, as in removeSingletonRows: a row emptied after that
+        // pass never reaches it, and kept, the LP would misread it (#659).
+        // Sets infeasible_ on one past its row slack.
+        const auto remove_emptied_rows = [&] {
+            for (Index i = 0; i < lp.num_rows; ++i) {
+                if (row_removed[i] || row_active_nnz[i] != 0) {
+                    continue;
+                }
+                if (!acceptEmptiedRow(lp, i)) {
+                    break;
+                }
+                removeActiveRow(*work_, i, col_removed, row_removed, row_active_nnz, col_active_nnz,
+                                next_dirty_rows, next_dirty_cols);
+                ++stats_.rows_removed;
+                postsolve_stack_.push(PostsolveDominatedRow{i});
+            }
+        };
+
         Index ch = timed(stats_.fixed_var_seconds, [&] {
             return removeFixedVariables(lp, col_removed, row_removed, row_active_nnz,
                                         col_active_nnz, dirty_col_list, next_dirty_rows,
@@ -7175,6 +7193,15 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
             }
         }
 
+        // With the size gate the stages below can run in the round of an
+        // aggregator or sparsify change, before the round's end has dropped
+        // the rows it emptied. Drop them first: the enumeration and probing
+        // propagate every row, and would read an emptied row whose sides
+        // miss zero within its slack (#659) as infeasible.
+        if (held_changes == 0 && total_changes > 0 && !infeasible_) {
+            remove_emptied_rows();
+        }
+
         // Scan once the other reductions have stalled. Columns that appeared
         // in an eliminated equation and another row can become singletons.
         if (options_.enable_mip_singleton_stuffing && options_.enable_dual_fixing && !native_sos &&
@@ -7318,21 +7345,7 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
             break;
         }
 
-        // Empty rows, as in removeSingletonRows: a row emptied in the last
-        // round never reaches that pass, and kept, the LP would misread it
-        // (#659).
-        for (Index i = 0; i < lp.num_rows; ++i) {
-            if (row_removed[i] || row_active_nnz[i] != 0) {
-                continue;
-            }
-            if (!acceptEmptiedRow(lp, i)) {
-                break;
-            }
-            removeActiveRow(*work_, i, col_removed, row_removed, row_active_nnz, col_active_nnz,
-                            next_dirty_rows, next_dirty_cols);
-            ++stats_.rows_removed;
-            postsolve_stack_.push(PostsolveDominatedRow{i});
-        }
+        remove_emptied_rows();
         if (infeasible_) {
             break;
         }

@@ -588,10 +588,11 @@ struct PresolveOptions {
     /// enumeration, probing, dependent equations) back to another round only
     /// when it removed more than 0.05% of the rows or of the columns, and
     /// sparsify's never, as HiGHS loops back after the aggregator only above
-    /// that threshold and never after sparsify. Every change still sends the
+    /// that threshold and never after sparsify. Their changes still send the
     /// loop on. HiGHS runs its fast loop after sparsify and before those
     /// stages; here they run in the same round on the problem as sparsify
-    /// left it, and the next round's reductions catch up. MIP singleton
+    /// left it, the rows it emptied dropped, and the next round's reductions
+    /// catch up. MIP singleton
     /// stuffing, MIP singleton exchange and opposing rows have no HiGHS
     /// counterpart there and take the same gate as the enumeration. Without
     /// the gate, any change of the aggregator's or sparsify's holds those

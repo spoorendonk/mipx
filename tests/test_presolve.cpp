@@ -3795,6 +3795,34 @@ TEST_CASE("Presolve: the size gate never holds probing back for sparsify (#747)"
     }
 }
 
+TEST_CASE("Presolve: probing after a gated aggregator never reads a row it emptied (#747)",
+          "[presolve]") {
+    // x + y + z = 400 with x free, and x + y + z >= 400 + 1e-7: substituting
+    // x cancels y and z out of the second row, leaving 0 >= 1e-7, within the
+    // row's slack (1e-8 of the 400 folded into it) and dropped as the
+    // rounding of the fold (#659). Under the gate probing runs in the same
+    // round; reading the emptied row, at its own scale of 1, it would call
+    // the model infeasible.
+    const LpProblem lp = withBinaryCycle({1.0, 0.0, 0.0}, {-kInf, 0.0, 0.0}, {kInf, 1000.0, 1000.0},
+                                         {{400.0, 400.0, {{0, 1.0}, {1, 1.0}, {2, 1.0}}},
+                                          {400.0 + 1e-7, kInf, {{0, 1.0}, {1, 1.0}, {2, 1.0}}}},
+                                         2001);
+    PresolveOptions options = aggregatorOptions(true);
+    options.enable_aggregator_cancellation = true;
+    options.enable_parallel_rows = false;
+    options.enable_size_gate = true;
+    options.enable_probing = true;
+    options.enable_enumeration = false;
+    options.enable_activity_bound_tightening = false;
+    Presolver presolver;
+    presolver.setOptions(options);
+    presolver.setMaxRounds(1);
+    (void)presolver.presolve(lp);
+    CHECK(presolver.stats().aggregator_changes == 1);
+    CHECK(presolver.stats().probing_calls == 1);
+    CHECK_FALSE(presolver.isInfeasible());
+}
+
 namespace {
 
 PresolveOptions sparsifyOptions(bool sparsify) {
