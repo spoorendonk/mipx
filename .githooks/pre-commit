@@ -1,5 +1,5 @@
 #!/bin/sh
-# wcp: pre-commit base=9d2c9bfa5740
+# wcp: pre-commit base=57954eb1d5e6
 # Format, lint and type-check the Python half, and check the C++ half's format,
 # before the commit is made.
 #
@@ -825,7 +825,7 @@ ruff_notebooks() (
 		found=$("$notebook_ruff" check --show-files .) || return 1
 	selected=$(printf '%s\n' "$found" | while IFS= read -r name; do
 		case $name in
-		"$root"/*.ipynb) printf '%s\n' "${name#"$root"/}" ;;
+		("$root"/*.ipynb) printf '%s\n' "${name#"$root"/}" ;;
 		esac
 	done)
 	lines_of "$1" "$selected" in
