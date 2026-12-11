@@ -265,8 +265,9 @@ struct PresolveStats {
     /// enable_clique_probing (#726), over its calls: changes, binaries
     /// probed, failed probes, size-two cliques added, the columns fixed and
     /// the bounds tightened on columns left unfixed (as applied to the
-    /// problem), and the substitutions, deleted rows and lifted nonzeros of
-    /// its clique table.
+    /// problem), the substitutions, deleted rows and lifted nonzeros of its
+    /// clique table, and its implication substitutions (a non-binary column
+    /// both probes of a binary fix, #750).
     Index clique_probing_changes = 0;
     Index clique_probing_probed = 0;
     Index clique_probing_failed = 0;
@@ -276,6 +277,7 @@ struct PresolveStats {
     Index clique_probing_substitutions = 0;
     Index clique_probing_rows_deleted = 0;
     Index clique_probing_lifted_nonzeros = 0;
+    Index clique_probing_implied_substitutions = 0;
     /// Bounds of an LP's columns that presolve tightened and then put back
     /// to their original value, as the remaining rows still imply the
     /// tightened ones; bounds_tightened still counts them. The barrier pays
@@ -837,10 +839,12 @@ private:
         Index substitutions = 0;
         Index rows_deleted = 0;
         Index lifted = 0;
+        // Probing's implication substitutions (not in substitutions).
+        Index implied_substitutions = 0;
     };
     // HiGHS's finaliseProbing after the pass: the integer columns' bounds
-    // and found.continuous_cols',
-    // the lifted nonzeros, the substitutions and the deleted rows of
+    // and found.continuous_hulls, the lifted nonzeros, probing's implication
+    // substitutions, the table's substitutions and the deleted rows of
     // `found`. Returns the changes, the bound changes counted one per bound.
     Index applyTableReductions(LpProblem& lp, const TableReductions& found,
                                std::vector<bool>& col_removed, std::vector<bool>& row_removed,
@@ -859,11 +863,13 @@ private:
                               std::vector<Index>& col_active_nnz,
                               std::vector<uint8_t>& next_dirty_rows,
                               std::vector<uint8_t>& next_dirty_cols);
-    // x_s = offset + scale x_r for binary columns s and r (scale 1, offset 0
-    // or scale -1, offset 1), from the enumeration's clique table: moves
-    // x_s's entries and cost onto x_r and removes x_s. Returns false, and
-    // changes nothing, when a merged coefficient would come out tiny.
-    bool substituteBinaryColumn(LpProblem& lp, Index s, Index r, bool complement,
+    // x_s = offset + scale x_r for a binary column r: from the clique table,
+    // s binary too (scale 1, offset 0 or scale -1, offset 1), or from
+    // probing's implications, s integer or continuous. Moves x_s's entries
+    // and cost onto x_r and removes x_s, with a PostsolveDoubletonEquality.
+    // Returns false, and changes nothing, when a merged coefficient would
+    // come out tiny.
+    bool substituteBinaryColumn(LpProblem& lp, Index s, Index r, Real offset, Real scale,
                                 std::vector<bool>& col_removed,
                                 const std::vector<bool>& row_removed,
                                 std::vector<Index>& row_active_nnz,

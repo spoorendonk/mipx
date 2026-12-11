@@ -57,8 +57,11 @@ struct BinaryProbing : TableReductions {
 ///   implications once it holds 100,000 entries plus the nonzeros), gives
 ///   the size-two clique of the probed literal and the complement of the
 ///   implied one;
-/// - a non-binary column both probes tighten takes the hull of the two
-///   bounds.
+/// - a non-binary column both probes fix, at values that differ, is
+///   substituted, x_j = lb_down + (lb_up - lb_down) x_col
+///   (implied_substitutions; once per column in the call);
+/// - any other non-binary column both probes tighten takes the hull of the
+///   two bounds.
 /// HiGHS's limits stop the loop: its early abort (the newly fixed columns
 /// and the table's substitutions pass max(1000, (rows + cols) / 20), or
 /// min of those after 2500 probes in the call), a full table or more than
@@ -67,17 +70,15 @@ struct BinaryProbing : TableReductions {
 /// deadline. Then HiGHS's finaliseProbing (see finaliseCliqueTable).
 ///
 /// Deviations from HiGHS:
-/// - a non-binary column both probes fix, at values that differ, is left as
-///   it is; HiGHS substitutes it (#749);
 /// - the table's implications of a binary a row fixes wait for the rows'
 ///   fixpoint (HiGHS applies them at the fixing), so a binary that such an
 ///   implication and another row both fix counts as the row's: once the
 ///   table is so large that all its implications are left out, the probe
 ///   keeps it (a valid, redundant clique). The probed literal's own
 ///   implications come first, as in HiGHS;
-/// - a continuous column takes only the hull bounds, not its propagated
-///   ones (HiGHS applies those its domain accepts, at least 30% of the
-///   range);
+/// - a continuous column takes only the hull bounds, on the sides the hull
+///   set, not its propagated ones (HiGHS applies those its domain accepts,
+///   at least 30% of the range);
 /// - the ties are broken by a hash of the column, not HiGHS's random stream;
 /// - HiGHS's dual-fix probing and lifting for probing (off by default) and
 ///   its variable bounds are not ported.

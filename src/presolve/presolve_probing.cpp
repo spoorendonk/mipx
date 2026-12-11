@@ -57,6 +57,7 @@ public:
           table_(table),
           result_(result),
           has_probed_(2 * static_cast<std::size_t>(problem.num_cols), 0),
+          col_substituted_(static_cast<std::size_t>(problem.num_cols), 0),
           max_entries_(100000 + problem.matrix.numNonzeros()) {}
 
     [[nodiscard]] bool isBinary(Index j) const {
@@ -102,21 +103,23 @@ public:
             const Real ub_up = std::min(dp_.getUpper(j), up_[u].upper);
             ++u;
             ++d;
-            if (isFixed(j)) {
+            if (col_substituted_[static_cast<std::size_t>(j)] != 0 || isFixed(j)) {
                 continue;
             }
             if (lb_down == ub_down && lb_up == ub_up && std::abs(lb_down - lb_up) > kFeasTol) {
-                // HiGHS substitutes j = lb_down + (lb_up - lb_down) x_col
-                // here (#749).
+                // Both probes fix x_j: x_j = lb_down + (lb_up - lb_down) x_col.
+                result_.implied_substitutions.push_back({j, col, lb_down, lb_up - lb_down});
+                col_substituted_[static_cast<std::size_t>(j)] = 1;
+                ++num_reductions;
                 continue;
             }
             const Real lb = std::min(lb_down, lb_up);
             const Real ub = std::max(ub_down, ub_up);
-            if (problem_.col_type[j] == VarType::Continuous &&
-                (lb > dp_.getLower(j) || ub < dp_.getUpper(j))) {
-                result_.continuous_cols.push_back(j);
-            }
+            const bool continuous = problem_.col_type[j] == VarType::Continuous;
             if (lb > dp_.getLower(j)) {
+                if (continuous) {
+                    result_.continuous_hulls.push_back({j, lb, kInf});
+                }
                 domain_.changeLower(j, lb);
                 ++num_reductions;
                 ++result_.bounds_tightened;
@@ -125,6 +128,9 @@ public:
                 }
             }
             if (ub < dp_.getUpper(j)) {
+                if (continuous) {
+                    result_.continuous_hulls.push_back({j, -kInf, ub});
+                }
                 domain_.changeUpper(j, ub);
                 ++num_reductions;
                 ++result_.bounds_tightened;
@@ -230,6 +236,8 @@ private:
     PresolveCliqueTable& table_;
     BinaryProbing& result_;
     std::vector<std::uint8_t> has_probed_;
+    /// HiGHS's colsubstituted: a column is substituted at most once.
+    std::vector<std::uint8_t> col_substituted_;
     Index max_entries_;
     std::int64_t num_implications_ = 0;
     std::vector<Implied> up_;
@@ -382,10 +390,22 @@ BinaryProbing probeBinaries(const LpProblem& problem, const Deadline& deadline,
         result.infeasible = true;
         return result;
     }
-    std::sort(result.continuous_cols.begin(), result.continuous_cols.end());
-    result.continuous_cols.erase(
-        std::unique(result.continuous_cols.begin(), result.continuous_cols.end()),
-        result.continuous_cols.end());
+    // One entry per column, its tightest hull bound on each side.
+    auto& hulls = result.continuous_hulls;
+    std::stable_sort(hulls.begin(), hulls.end(),
+                     [](const TableReductions::HullBound& a, const TableReductions::HullBound& b) {
+                         return a.col < b.col;
+                     });
+    std::size_t kept = 0;
+    for (const TableReductions::HullBound& hull : hulls) {
+        if (kept > 0 && hulls[kept - 1].col == hull.col) {
+            hulls[kept - 1].lower = std::max(hulls[kept - 1].lower, hull.lower);
+            hulls[kept - 1].upper = std::min(hulls[kept - 1].upper, hull.upper);
+        } else {
+            hulls[kept++] = hull;
+        }
+    }
+    hulls.resize(kept);
     finaliseCliqueTable(domain, dp, table, problem, extraction, merge_cliques, result);
     if (!result.infeasible) {
         result.row_visits = domain.rowVisits();

@@ -5761,23 +5761,29 @@ Index Presolver::applyTableReductions(LpProblem& lp, const TableReductions& foun
                                       std::vector<uint8_t>& next_dirty_rows,
                                       std::vector<uint8_t>& next_dirty_cols, TableCounts& counts) {
     Index changes = 0;
-    // The integer columns take the bounds, and of the continuous ones only
-    // found.continuous_cols (probing's hulls): a continuous column's
-    // propagated bound is implied by the rows, and keeping it out keeps the
-    // pass's effect to the integer domains (HiGHS applies those its domain's
-    // 30% filter accepted). The integer bounds are whole numbers already
-    // (DomainPropagator rounds them).
-    auto continuous = found.continuous_cols.begin();
+    // The integer columns take the bounds, and the continuous ones only
+    // found.continuous_hulls (probing's hulls, on the sides they set): a
+    // continuous column's propagated bound is implied by the rows, and
+    // keeping it out keeps the pass's effect to the integer domains (HiGHS
+    // applies those its domain's 30% filter accepted). The integer bounds
+    // are whole numbers already (DomainPropagator rounds them).
+    auto hull = found.continuous_hulls.begin();
     for (Index j = 0; j < lp.num_cols; ++j) {
-        const bool hull = continuous != found.continuous_cols.end() && *continuous == j;
-        if (hull) {
-            ++continuous;
+        Real lo = found.lower[static_cast<std::size_t>(j)];
+        Real up = found.upper[static_cast<std::size_t>(j)];
+        if (lp.col_type[j] == VarType::Continuous) {
+            while (hull != found.continuous_hulls.end() && hull->col < j) {
+                ++hull;
+            }
+            if (hull == found.continuous_hulls.end() || hull->col != j) {
+                continue;
+            }
+            lo = hull->lower;
+            up = hull->upper;
         }
-        if (col_removed[j] || (!hull && lp.col_type[j] == VarType::Continuous)) {
+        if (col_removed[j]) {
             continue;
         }
-        const Real lo = found.lower[static_cast<std::size_t>(j)];
-        const Real up = found.upper[static_cast<std::size_t>(j)];
         const bool raise = lo > lp.col_lower[j] + kTol;
         const bool lower_ub = up < lp.col_upper[j] - kTol;
         if (!raise && !lower_ub) {
@@ -5848,14 +5854,37 @@ Index Presolver::applyTableReductions(LpProblem& lp, const TableReductions& foun
         return !col_removed[j] && lp.col_type[j] != VarType::Continuous && lp.col_lower[j] == 0.0 &&
                lp.col_upper[j] == 1.0;
     };
+    // Probing's implication substitutions, before the table's
+    // (applyConflictGraphSubstitutions). No deleted row relies on one, so a
+    // skip only forgoes it. A fixed substituted column keeps its fixing.
+    // x_s's bounds go with it, as in HiGHS: both values it takes lie in the
+    // probes' domain, within the bounds the view had, and every row stays,
+    // so a point of the reduced problem meets those bounds and with them the
+    // tighter ones they imply.
+    for (const TableReductions::ImpliedSubstitution& sub : found.implied_substitutions) {
+        const Index s = sub.substcol;
+        if (col_removed[s] || lp.col_upper[s] - lp.col_lower[s] <= kTol ||
+            !isFreeBinary(sub.staycol) || s == sub.staycol || isSosMember(s)) {
+            continue;
+        }
+        if (substituteBinaryColumn(lp, s, sub.staycol, sub.offset, sub.scale, col_removed,
+                                   row_removed, row_active_nnz, col_active_nnz, next_dirty_rows,
+                                   next_dirty_cols)) {
+            ++counts.implied_substitutions;
+            ++stats_.vars_removed;
+            ++changes;
+        }
+    }
+
     for (const TableReductions::Substitution& sub : found.substitutions) {
         if (!isFreeBinary(sub.substcol) || !isFreeBinary(sub.replace) ||
             sub.substcol == sub.replace || isSosMember(sub.substcol)) {
             work_->substitution_skipped = true;
             continue;
         }
-        if (substituteBinaryColumn(lp, sub.substcol, sub.replace, sub.complement, col_removed,
-                                   row_removed, row_active_nnz, col_active_nnz, next_dirty_rows,
+        if (substituteBinaryColumn(lp, sub.substcol, sub.replace, sub.complement ? 1.0 : 0.0,
+                                   sub.complement ? -1.0 : 1.0, col_removed, row_removed,
+                                   row_active_nnz, col_active_nnz, next_dirty_rows,
                                    next_dirty_cols)) {
             ++counts.substitutions;
             ++stats_.vars_removed;
@@ -5915,7 +5944,8 @@ Index Presolver::cliqueProbingPass(LpProblem& lp, std::vector<bool>& col_removed
     changes += applyTableReductions(lp, found, col_removed, row_removed, row_active_nnz,
                                     col_active_nnz, next_dirty_rows, next_dirty_cols, counts);
     // HiGHS's probingNumDelCol += numVarsSubstituted.
-    state.num_del_col += counts.substitutions;
+    state.num_del_col += counts.substitutions + counts.implied_substitutions;
+    stats_.clique_probing_implied_substitutions += counts.implied_substitutions;
     stats_.clique_probing_fixings += counts.fixings;
     stats_.clique_probing_bounds += counts.bounds;
     stats_.clique_probing_substitutions += counts.substitutions;
@@ -5924,7 +5954,7 @@ Index Presolver::cliqueProbingPass(LpProblem& lp, std::vector<bool>& col_removed
     return changes;
 }
 
-bool Presolver::substituteBinaryColumn(LpProblem& lp, Index s, Index r, bool complement,
+bool Presolver::substituteBinaryColumn(LpProblem& lp, Index s, Index r, Real offset, Real scale,
                                        std::vector<bool>& col_removed,
                                        const std::vector<bool>& row_removed,
                                        std::vector<Index>& row_active_nnz,
@@ -5932,10 +5962,10 @@ bool Presolver::substituteBinaryColumn(LpProblem& lp, Index s, Index r, bool com
                                        std::vector<uint8_t>& next_dirty_rows,
                                        std::vector<uint8_t>& next_dirty_cols) {
     // x_s = offset + scale x_r: row i's a_s x_s becomes a_s scale x_r with
-    // a_s offset moved to its sides. Both are exact for scale +-1 and offset
-    // 0 or 1; only the merged coefficient a_r + a_s scale rounds.
-    const Real scale = complement ? -1.0 : 1.0;
-    const Real offset = complement ? 1.0 : 0.0;
+    // a_s offset moved to its sides. For the clique table's scale +-1 and
+    // offset 0 or 1 both are exact and only the merged coefficient
+    // a_r + a_s scale rounds; probing's arbitrary ones round in the product
+    // too, and shiftRowSides charges the side's rounding.
     struct RowUpdate {
         Index row = -1;
         Real a_s = 0.0;
@@ -5972,11 +6002,11 @@ bool Presolver::substituteBinaryColumn(LpProblem& lp, Index s, Index r, bool com
         if (update.shift != 0.0) {
             shiftRowSides(lp, update.row, update.shift);
         }
-        // The merged coefficient's own rounding, times |x_r| <= 1, as the
-        // doubleton substitution charges its folds.
+        // The product's and the merged coefficient's own rounding, times
+        // |x_r| <= 1, as the doubleton substitution charges its folds.
         if (options_.enable_aggregator) {
             row_coef_rounding_[update.row] +=
-                kEps * (std::abs(update.a_s) + std::abs(update.new_r));
+                kEps * (std::abs(update.a_s * scale) + std::abs(update.new_r));
         }
         // This fold keeps no per-entry errors (#729).
         row_coef_rel_[update.row] = std::numeric_limits<Real>::infinity();
@@ -7097,9 +7127,10 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
             total_changes == 0 && !infeasible_) {
             sparsify_pending_ = true;  // HiGHS's trySparsify after probing.
             const auto non_bound_changes = [&] {
-                return stats_.clique_probing_substitutions + stats_.clique_probing_rows_deleted +
-                       stats_.clique_probing_lifted_nonzeros + stats_.enumeration_rows_normalised +
-                       stats_.enumeration_normalise_fixings;
+                return stats_.clique_probing_substitutions +
+                       stats_.clique_probing_implied_substitutions +
+                       stats_.clique_probing_rows_deleted + stats_.clique_probing_lifted_nonzeros +
+                       stats_.enumeration_rows_normalised + stats_.enumeration_normalise_fixings;
             };
             const Index non_bound_before = non_bound_changes();
             ch = timed(stats_.clique_probing_seconds, [&] {

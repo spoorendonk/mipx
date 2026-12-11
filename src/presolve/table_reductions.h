@@ -1,6 +1,7 @@
 #pragma once
 
 #include "mipx/core.h"
+#include "mipx/lp_problem.h"
 
 #include <cstdint>
 #include <vector>
@@ -17,12 +18,29 @@ struct TableReductions {
     std::vector<Real> lower;
     std::vector<Real> upper;
     /// Presolve applies the integer columns' bounds, and of the continuous
-    /// columns only these, in increasing order: those probing's hull of two
-    /// probes tightened, which the rows do not imply. A continuous column's
-    /// propagated bound is implied by the rows; HiGHS's finaliseProbing
-    /// applies those its domain accepted (a tightening of at least 30% of
-    /// the range), which the propagator here does not filter.
-    std::vector<Index> continuous_cols;
+    /// columns only these, by increasing column: the bounds probing's hull
+    /// of two probes set, which the rows do not imply, one side each (the
+    /// other side is infinite). A continuous column's propagated bound is
+    /// implied by the rows; HiGHS's finaliseProbing applies those its domain
+    /// accepted (a tightening of at least 30% of the range), which the
+    /// propagator here does not filter, so none is applied.
+    struct HullBound {
+        Index col = -1;
+        Real lower = -kInf;
+        Real upper = kInf;
+    };
+    std::vector<HullBound> continuous_hulls;
+    /// x_substcol = offset + scale x_staycol, x_staycol binary: probing's
+    /// implication substitutions (HiGHS's HighsSubstitution), a non-binary
+    /// column that both probes of a binary fix, at different values. In the
+    /// order to apply them, before the clique table's. Empty without probing.
+    struct ImpliedSubstitution {
+        Index substcol = -1;
+        Index staycol = -1;
+        Real offset = 0.0;
+        Real scale = 0.0;
+    };
+    std::vector<ImpliedSubstitution> implied_substitutions;
     /// The pass proved the problem infeasible. The bounds are then
     /// meaningless.
     bool infeasible = false;

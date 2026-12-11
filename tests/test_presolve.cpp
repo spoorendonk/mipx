@@ -5799,6 +5799,28 @@ LpProblem buildProbingHullMip(VarType w_type = VarType::Integer) {
     return lp;
 }
 
+/// w - 2x >= 1, w + 2y <= 3, x + y >= 1; x, y binary, w integer in [0, 10];
+/// min x + 3y - w. x = 0 forces y = 1 and w = 1; x = 1 forces w >= 3, so
+/// y = 0 and w = 3: probing either binary substitutes w = 1 + 2x (or
+/// 3 - 2y), and in the first row w's coefficient cancels x's.
+LpProblem buildProbingSubstitutionMip() {
+    LpProblem lp;
+    lp.name = "probing_substitution";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = 3;
+    lp.obj = {1.0, 3.0, -1.0};
+    lp.col_lower = {0.0, 0.0, 0.0};
+    lp.col_upper = {1.0, 1.0, 10.0};
+    lp.col_type = {VarType::Binary, VarType::Binary, VarType::Integer};
+    lp.num_rows = 3;
+    lp.row_lower = {1.0, -kInf, 1.0};
+    lp.row_upper = {kInf, 3.0, kInf};
+    std::vector<Triplet> trips = {{0, 2, 1.0}, {0, 0, -2.0}, {1, 2, 1.0},
+                                  {1, 1, 2.0}, {2, 0, 1.0},  {2, 1, 1.0}};
+    lp.matrix = SparseMatrix(3, 3, std::move(trips));
+    return lp;
+}
+
 }  // namespace
 
 TEST_CASE("Probing: an implied binary adds a clique to the table", "[presolve]") {
@@ -5828,9 +5850,10 @@ TEST_CASE("Probing: a non-binary column takes the hull of both probes", "[presol
     CHECK(found.upper[1] == 3.0);
     CHECK(found.lower[1] == 0.0);
     CHECK(found.upper[0] == 1.0);
-    CHECK(found.continuous_cols.empty());
+    CHECK(found.continuous_hulls.empty());
 
-    // A continuous column's hull is listed for presolve to apply.
+    // A continuous column's hull is listed for presolve to apply, on the
+    // side it set only.
     const LpProblem continuous = buildProbingHullMip(VarType::Continuous);
     PresolveCliqueTable continuous_table(continuous.num_cols);
     ProbingState continuous_state;
@@ -5839,7 +5862,30 @@ TEST_CASE("Probing: a non-binary column takes the hull of both probes", "[presol
     REQUIRE_FALSE(hull.infeasible);
     // The propagator relaxes a continuous bound by its row tolerance.
     CHECK_THAT(hull.upper[1], WithinAbs(3.0, 1e-6));
-    CHECK(hull.continuous_cols == std::vector<Index>{1});
+    REQUIRE(hull.continuous_hulls.size() == 1);
+    CHECK(hull.continuous_hulls[0].col == 1);
+    CHECK(hull.continuous_hulls[0].lower == -kInf);
+    CHECK_THAT(hull.continuous_hulls[0].upper, WithinAbs(3.0, 1e-6));
+}
+
+TEST_CASE("Probing: a column both probes fix at different values is substituted", "[presolve]") {
+    const LpProblem lp = buildProbingSubstitutionMip();
+    PresolveCliqueTable table(lp.num_cols);
+    ProbingState state;
+    const BinaryProbing found =
+        probeBinaries(lp, Deadline{}, table, CliqueExtraction::kAllRows, false, state);
+    REQUIRE_FALSE(found.infeasible);
+    // w = 1 + 2x, or w = 3 - 2y: whichever binary is probed first.
+    REQUIRE(found.implied_substitutions.size() == 1);
+    const TableReductions::ImpliedSubstitution& sub = found.implied_substitutions[0];
+    CHECK(sub.substcol == 2);
+    REQUIRE((sub.staycol == 0 || sub.staycol == 1));
+    CHECK(sub.offset == (sub.staycol == 0 ? 1.0 : 3.0));
+    CHECK(sub.scale == (sub.staycol == 0 ? 2.0 : -2.0));
+    // A substitution, not a hull: w keeps its bounds.
+    CHECK(found.lower[2] == 1.0);
+    CHECK(found.upper[2] == 3.0);
+    CHECK(found.bounds_tightened == 0);
 }
 
 TEST_CASE("Probing: the table's implications of the probed literal give no clique", "[presolve]") {
@@ -5985,6 +6031,24 @@ TEST_CASE("Presolve: clique probing fixes and tightens what other reductions mis
     CHECK_FALSE(columnKept(fixing.colMapping(), 0));
 }
 
+TEST_CASE("Presolve: clique probing substitutes a column its probes fix", "[presolve]") {
+    const LpProblem lp = buildProbingSubstitutionMip();
+    Presolver presolver;
+    presolver.setOptions(cliqueProbingOptions());
+    const LpProblem reduced = presolver.presolve(lp);
+    REQUIRE_FALSE(presolver.isInfeasible());
+    CHECK(presolver.stats().clique_probing_implied_substitutions == 1);
+    CHECK_FALSE(columnKept(presolver.colMapping(), 2));
+
+    // The rest of presolve solves what is left: x = 1, y = 0, w = 3.
+    REQUIRE(reduced.num_cols == 0);
+    const auto full = presolver.postsolve({});
+    REQUIRE(full.size() == 3);
+    CHECK(full[0] == 1.0);
+    CHECK(full[1] == 0.0);
+    CHECK(full[2] == 3.0);
+}
+
 TEST_CASE("Presolve: clique probing reports infeasibility", "[presolve]") {
     Presolver presolver;
     presolver.setOptions(cliqueProbingOptions());
@@ -5996,9 +6060,10 @@ TEST_CASE("Presolve: clique probing's reductions survive postsolve", "[presolve]
     for (const bool with_enumeration : {false, true}) {
         for (const LpProblem& lp :
              {buildProbingFixingMip(), buildProbingImplicationMip(), buildProbingHullMip(),
-              buildProbingHullMip(VarType::Continuous), buildEnumerationBoundMip(),
-              buildEnumerationSubstitutionMip(false), buildEnumerationSubstitutionMip(true),
-              buildCliqueMergingMip(false), buildCliqueMergingMip(true)}) {
+              buildProbingHullMip(VarType::Continuous), buildProbingSubstitutionMip(),
+              buildEnumerationBoundMip(), buildEnumerationSubstitutionMip(false),
+              buildEnumerationSubstitutionMip(true), buildCliqueMergingMip(false),
+              buildCliqueMergingMip(true)}) {
             INFO(lp.name << " with_enumeration " << with_enumeration);
             MipSolver direct_solver;
             direct_solver.setVerbose(false);
