@@ -3565,7 +3565,10 @@ namespace {
 //   r2:   x - 3 b2        <= 0   (b2 = 0 => x <= 0)
 // x in [0, 3], s1, s2 in [0, 4]. min -10 b1 - 10 b2 + 5 s1 + 5 s2 - x: the LP
 // takes b1 = 5/9, b2 = 6/7 at s = 0; the integer optimum is -10.
-LpProblem buildProbingImpliedBoundMip() {
+// Fixing b2 = 1 also gives x <= 2 through r1. With @p lower_from_zero, a
+// fourth row gives the one form left:
+//   r3:   s1 + 3 b1      >= 3   (b1 = 0 => s1 >= 3)
+LpProblem buildProbingImpliedBoundMip(bool lower_from_zero = false) {
     LpProblem lp;
     lp.name = "probing_implied_bound";
     lp.sense = Sense::Minimize;
@@ -3579,15 +3582,17 @@ LpProblem buildProbingImpliedBoundMip() {
     lp.row_lower = {-kInf, -kInf, -kInf};
     lp.row_upper = {5.0, 6.0, 0.0};
     lp.row_names = {"r0", "r1", "r2"};
-    lp.matrix = SparseMatrix(3, 5,
-                             {{0, 0, 2.0},
-                              {0, 1, 9.0},
-                              {0, 3, -4.0},
-                              {1, 0, 3.0},
-                              {1, 2, 7.0},
-                              {1, 4, -2.0},
-                              {2, 0, 1.0},
-                              {2, 2, -3.0}});
+    std::vector<Triplet> entries = {{0, 0, 2.0}, {0, 1, 9.0},  {0, 3, -4.0}, {1, 0, 3.0},
+                                    {1, 2, 7.0}, {1, 4, -2.0}, {2, 0, 1.0},  {2, 2, -3.0}};
+    if (lower_from_zero) {
+        lp.num_rows = 4;
+        lp.row_lower.push_back(3.0);
+        lp.row_upper.push_back(kInf);
+        lp.row_names.emplace_back("r3");
+        entries.push_back({3, 3, 1.0});
+        entries.push_back({3, 1, 3.0});
+    }
+    lp.matrix = SparseMatrix(lp.num_rows, 5, std::move(entries));
     return lp;
 }
 
@@ -3656,10 +3661,12 @@ TEST_CASE("SeparatorManager: probing implied-bound cuts keep every integer-feasi
 
 TEST_CASE("SeparatorManager: probing implied-bound cuts of all four forms are valid",
           "[cuts][implbd]") {
-    // At a point with both binaries fractional and x, s at their bounds, every
-    // implication's cut form can be violated: b2 = 0 => x <= 0 gives
-    // x - 3 b2 <= 0, cut by x = 3, b2 = 1/2.
-    const auto problem = buildProbingImpliedBoundMip();
+    // At x = 3, b1 = b2 = 1/2, s = 0 each form has a violated cut:
+    //   b1 = 1 => s1 >= 1:  -s1 + b1 <= 0
+    //   b2 = 1 => x <= 2:    x + b2 <= 3
+    //   b2 = 0 => x <= 0:    x - 3 b2 <= 0
+    //   b1 = 0 => s1 >= 3:  -s1 - 3 b1 <= -3
+    const auto problem = buildProbingImpliedBoundMip(true);
     DualSimplexSolver lp;
     lp.load(problem);
     REQUIRE(lp.solve().status == Status::Optimal);
@@ -3670,13 +3677,20 @@ TEST_CASE("SeparatorManager: probing implied-bound cuts of all four forms are va
     manager.setConfig(impliedBoundConfig(true));
     CutSeparationStats stats;
     manager.separate(lp, problem, point, pool, stats);
-    bool upper_from_zero = false;
-    for (Index k = 0; k < pool.size(); ++k) {
-        const Cut& cut = pool[k];
-        upper_from_zero |= cut.indices.size() == 2 && cutCoef(cut, 0) == 1.0 &&
-                           cutCoef(cut, 2) == -3.0 && cut.upper == 0.0;
-    }
-    CHECK(upper_from_zero);
+    auto hasCut = [&](Index a, Real ca, Index b, Real cb, Real rhs) {
+        for (Index k = 0; k < pool.size(); ++k) {
+            const Cut& cut = pool[k];
+            if (cut.indices.size() == 2 && cutCoef(cut, a) == ca && cutCoef(cut, b) == cb &&
+                cut.upper == rhs && cut.lower == -kInf) {
+                return true;
+            }
+        }
+        return false;
+    };
+    CHECK(hasCut(3, -1.0, 1, 1.0, 0.0));
+    CHECK(hasCut(0, 1.0, 2, 1.0, 3.0));
+    CHECK(hasCut(0, 1.0, 2, -3.0, 0.0));
+    CHECK(hasCut(3, -1.0, 1, -3.0, -3.0));
     checkCutsKeepAllFeasiblePoints(problem, pool, 4);
 }
 
