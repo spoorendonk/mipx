@@ -888,6 +888,7 @@ std::vector<PresolveCase> presolveCases() {
     all.enable_doubleton_fill_in = true;
     all.enable_aggregator = true;
     all.enable_sparsify = true;
+    all.enable_size_gate = true;
     all.enable_zero_cost_singletons = true;
     all.enable_mip_singleton_stuffing = true;
     all.enable_mip_singleton_exchange = true;

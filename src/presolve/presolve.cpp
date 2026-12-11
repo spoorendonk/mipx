@@ -6910,6 +6910,24 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
     // HiGHS runs dependent equations on an LP only, too.
     bool dependent_equations_done = false;
 
+    // HiGHS's problemSizeReduction: the percentage of the rows or of the
+    // columns a stage removed, whichever is larger; a column fixed counts as
+    // removed, as HiGHS's fast loop removes it.
+    const auto active_cols = [&] {
+        Index n = 0;
+        for (Index j = 0; j < lp.num_cols; ++j) {
+            n += !col_removed[j] && lp.col_upper[j] - lp.col_lower[j] > kTol ? 1 : 0;
+        }
+        return n;
+    };
+    const auto active_rows = [&] {
+        return static_cast<Index>(std::count(row_removed.begin(), row_removed.end(), false));
+    };
+    const auto reduction = [](Index before, Index after) {
+        return before > 0 ? 100.0 * static_cast<Real>(before - after) / static_cast<Real>(before)
+                          : 0.0;
+    };
+
     // Iterative reduction loop.
     for (Index round = 0; round < max_rounds_ && !infeasible_ && !deadline_.passed(); ++round) {
         Index total_changes = 0;
@@ -7110,11 +7128,22 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
             total_changes += ch;
         }
 
+        // The changes that hold the stages below back to a later round. Any
+        // change sends the loop on (total_changes). With the size gate
+        // (#747), the aggregator's hold the stages below back only when it
+        // shrinks the problem by more than HiGHS's 0.05%, and sparsify's
+        // never: HiGHS's presolve loops back after the aggregator only then,
+        // and never after sparsify, so their small tails do not keep the
+        // enumeration and probing waiting until the rounds run out.
+        Index held_changes = total_changes;
+
         // The aggregator runs where HiGHS runs it, once the other reductions
         // have reached their fixpoint, and the loop goes on if it changes
         // anything; and in the last round, so it runs where the rounds run
         // out first.
-        if (options_.enable_aggregator && (total_changes == 0 || round + 1 == max_rounds_)) {
+        if (options_.enable_aggregator && (held_changes == 0 || round + 1 == max_rounds_)) {
+            const Index cols_before = active_cols();
+            const Index rows_before = active_rows();
             ch = timed(stats_.aggregator_seconds, [&] {
                 return aggregateImpliedFreeColumns(lp, col_removed, row_removed, row_active_nnz,
                                                    col_active_nnz, next_dirty_rows,
@@ -7122,13 +7151,18 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
             });
             stats_.aggregator_changes += ch;
             total_changes += ch;
+            if (!options_.enable_size_gate ||
+                std::max(reduction(rows_before, active_rows()),
+                         reduction(cols_before, active_cols())) > 0.05) {
+                held_changes += ch;
+            }
         }
 
         // Sparsify runs where HiGHS runs it, after the aggregator at a
         // fixpoint (HiGHS: once the aggregator shrinks the problem by at
         // most 0.05%), once, and again after probing.
         if (options_.enable_sparsify && sparsify_pending_ && !infeasible_ &&
-            (total_changes == 0 || round + 1 == max_rounds_)) {
+            (held_changes == 0 || round + 1 == max_rounds_)) {
             sparsify_pending_ = false;
             ch = timed(stats_.sparsify_seconds, [&] {
                 return sparsify(lp, col_removed, row_removed, row_active_nnz, col_active_nnz,
@@ -7136,12 +7170,15 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
             });
             stats_.sparsify_changes += ch;
             total_changes += ch;
+            if (!options_.enable_size_gate) {
+                held_changes += ch;
+            }
         }
 
         // Scan once the other reductions have stalled. Columns that appeared
         // in an eliminated equation and another row can become singletons.
         if (options_.enable_mip_singleton_stuffing && options_.enable_dual_fixing && !native_sos &&
-            !lp_only && total_changes == 0 && !infeasible_) {
+            !lp_only && held_changes == 0 && !infeasible_) {
             ch = timed(stats_.mip_singleton_stuffing_seconds, [&] {
                 return stuffMipSingletonColumns(lp, col_removed, row_removed, row_active_nnz,
                                                 col_active_nnz, next_dirty_cols);
@@ -7149,10 +7186,11 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
             stats_.mip_singleton_stuffing_changes += ch;
             stats_.bounds_tightened += ch;
             total_changes += ch;
+            held_changes += ch;
         }
 
         if (options_.enable_mip_singleton_exchange && !native_sos && !lp_only &&
-            total_changes == 0 && !infeasible_) {
+            held_changes == 0 && !infeasible_) {
             ch = timed(stats_.mip_singleton_exchange_seconds, [&] {
                 return fixMipSingletonExchanges(lp, col_removed, row_removed, col_active_nnz,
                                                 next_dirty_cols);
@@ -7160,22 +7198,24 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
             stats_.mip_singleton_exchange_changes += ch;
             stats_.bounds_tightened += ch;
             total_changes += ch;
+            held_changes += ch;
         }
 
-        if (options_.enable_mip_opposing_rows && !lp_only && total_changes == 0 && !infeasible_) {
+        if (options_.enable_mip_opposing_rows && !lp_only && held_changes == 0 && !infeasible_) {
             ch = timed(stats_.mip_opposing_row_seconds, [&] {
                 return mergeMipOpposingRows(lp, col_removed, row_removed, row_active_nnz,
                                             col_active_nnz, next_dirty_rows, next_dirty_cols);
             });
             stats_.mip_opposing_row_changes += ch;
             total_changes += ch;
+            held_changes += ch;
         }
 
         // Enumeration runs at each fixpoint of the cheap reductions, before
         // probing, while its last call tightened a bound; its tightenings
         // re-trigger the loop.
         if (options_.enable_enumeration && !lp_only && enumeration_productive_ &&
-            total_changes == 0 && !infeasible_) {
+            held_changes == 0 && !infeasible_) {
             const auto non_bound_changes = [&] {
                 return stats_.enumeration_substitutions + stats_.enumeration_rows_normalised +
                        stats_.enumeration_normalise_fixings;
@@ -7189,6 +7229,7 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
             stats_.enumeration_changes += ch;
             stats_.bounds_tightened += ch - (non_bound_changes() - non_bound_before);
             total_changes += ch;
+            held_changes += ch;
             if (infeasible_) {
                 ++stats_.rounds;
                 if (total_changes > 0) {
@@ -7206,29 +7247,13 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
         // (problemSizeReduction; a column fixed counts as removed, as
         // HiGHS's finaliseProbing removes it). Its changes re-trigger the
         // loop.
-        if (options_.enable_probing && !lp_only && try_probing_ && total_changes == 0 &&
+        if (options_.enable_probing && !lp_only && try_probing_ && held_changes == 0 &&
             !infeasible_) {
             sparsify_pending_ = true;  // HiGHS's trySparsify after probing.
             const auto non_bound_changes = [&] {
                 return stats_.probing_substitutions + stats_.probing_implied_substitutions +
                        stats_.probing_rows_deleted + stats_.probing_lifted_nonzeros +
                        stats_.enumeration_rows_normalised + stats_.enumeration_normalise_fixings;
-            };
-            const auto active_cols = [&] {
-                Index n = 0;
-                for (Index j = 0; j < lp.num_cols; ++j) {
-                    n += !col_removed[j] && lp.col_upper[j] - lp.col_lower[j] > kTol ? 1 : 0;
-                }
-                return n;
-            };
-            const auto active_rows = [&] {
-                return static_cast<Index>(
-                    std::count(row_removed.begin(), row_removed.end(), false));
-            };
-            const auto reduction = [](Index before, Index after) {
-                return before > 0
-                           ? 100.0 * static_cast<Real>(before - after) / static_cast<Real>(before)
-                           : 0.0;
             };
             const Index cols_before = active_cols();
             const Index rows_before = active_rows();
@@ -7247,6 +7272,7 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
             stats_.probing_changes += ch;
             stats_.bounds_tightened += ch - (non_bound_changes() - non_bound_before);
             total_changes += ch;
+            held_changes += ch;
             if (infeasible_) {
                 ++stats_.rounds;
                 if (total_changes > 0) {
@@ -7263,16 +7289,15 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
         // (problemSizeReduction, a percentage of the rows here, as only rows
         // go).
         if (options_.enable_dependent_equations && lp_only && !dependent_equations_done &&
-            (total_changes == 0 || round + 1 == max_rounds_)) {
+            (held_changes == 0 || round + 1 == max_rounds_)) {
             dependent_equations_done = true;
-            const Index active_rows =
-                static_cast<Index>(std::count(row_removed.begin(), row_removed.end(), false));
+            const Index rows_before = active_rows();
             ch = timed(stats_.dependent_equation_seconds, [&] {
                 return removeDependentEquations(lp, col_removed, row_removed, row_active_nnz,
                                                 col_active_nnz, next_dirty_rows, next_dirty_cols);
             });
             stats_.dependent_equation_changes += ch;
-            if (100.0 * static_cast<Real>(ch) > 0.05 * static_cast<Real>(active_rows)) {
+            if (100.0 * static_cast<Real>(ch) > 0.05 * static_cast<Real>(rows_before)) {
                 total_changes += ch;
             }
         }

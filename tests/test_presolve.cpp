@@ -3694,6 +3694,109 @@ TEST_CASE("Presolve: aggregator cancellation erases an entry the fold cancels (#
 
 namespace {
 
+/// The model of obj, lower, upper and rows, with n binaries b_k on a cycle of
+/// rows b_k + b_{k+1} <= 1 and min -sum b_k: rows no reduction the size gate
+/// tests below run touches, so the model's own rows make the round's changes.
+LpProblem withBinaryCycle(std::vector<Real> obj, std::vector<Real> lower, std::vector<Real> upper,
+                          std::vector<RowSpec> rows, Index n) {
+    const auto first = static_cast<Index>(obj.size());
+    for (Index k = 0; k < n; ++k) {
+        obj.push_back(-1.0);
+        lower.push_back(0.0);
+        upper.push_back(1.0);
+        rows.push_back({-kInf, 1.0, {{first + k, 1.0}, {first + (k + 1) % n, 1.0}}});
+    }
+    LpProblem lp = rowsModel(std::move(obj), std::move(lower), std::move(upper), rows);
+    for (Index k = 0; k < n; ++k) {
+        lp.col_type[static_cast<std::size_t>(first + k)] = VarType::Binary;
+    }
+    return lp;
+}
+
+/// One round of presolve with probing on (and the enumeration and activity
+/// bound tightening off: the latter would tighten the models' bounds in the
+/// round), so the stages that wait for a round without held changes run in
+/// it or not at all.
+PresolveStats oneRoundStats(const LpProblem& lp, PresolveOptions options) {
+    options.enable_probing = true;
+    options.enable_enumeration = false;
+    options.enable_activity_bound_tightening = false;
+    Presolver presolver;
+    presolver.setOptions(options);
+    presolver.setMaxRounds(1);
+    (void)presolver.presolve(lp);
+    return presolver.stats();
+}
+
+}  // namespace
+
+TEST_CASE("Presolve: the size gate holds probing back for an aggregator past 0.05% (#747)",
+          "[presolve]") {
+    // freeColumnModel with n binaries: HiGHS's presolve goes on from the
+    // aggregator to probing unless it removed more than 0.05% of the rows or
+    // the columns.
+    const auto padded = [](Index n) {
+        return withBinaryCycle({1.0, 0.0, 0.0, -1.0, -1.0}, {-kInf, 0.0, 0.0, 0.0, 0.0},
+                               {kInf, 10.0, 10.0, 10.0, 10.0},
+                               {{4.0, 4.0, {{0, 1.0}, {1, 1.0}, {2, 1.0}}},
+                                {-kInf, 5.0, {{0, 1.0}, {3, 1.0}}},
+                                {-3.0, kInf, {{0, 1.0}, {4, -1.0}}},
+                                {-kInf, 3.0, {{1, 1.0}, {2, 1.0}}}},
+                               n);
+    };
+    const auto run = [&](Index n, bool aggregator, bool gate) {
+        PresolveOptions options = aggregatorOptions(aggregator);
+        options.enable_size_gate = gate;
+        return oneRoundStats(padded(n), options);
+    };
+    SECTION("off by default on an LP, on for a MIP") {
+        CHECK_FALSE(PresolveOptions{}.enable_size_gate);
+        CHECK(PresolveOptions::mip().enable_size_gate);
+    }
+    SECTION("without the aggregator, probing runs in the round") {
+        const PresolveStats stats = run(3, false, true);
+        CHECK(stats.aggregator_changes == 0);
+        CHECK(stats.probing_calls == 1);
+    }
+    SECTION("1 of 7 rows: the substitution holds probing back") {
+        const PresolveStats stats = run(3, true, true);
+        CHECK(stats.aggregator_changes == 1);
+        CHECK(stats.probing_calls == 0);
+    }
+    SECTION("1 of 2005 rows: under 0.05%, probing runs in the same round") {
+        const PresolveStats stats = run(2001, true, true);
+        CHECK(stats.aggregator_changes == 1);
+        CHECK(stats.probing_calls == 1);
+    }
+    SECTION("without the gate, even 1 of 2005 rows holds probing back") {
+        const PresolveStats stats = run(2001, true, false);
+        CHECK(stats.aggregator_changes == 1);
+        CHECK(stats.probing_calls == 0);
+    }
+}
+
+TEST_CASE("Presolve: the size gate never holds probing back for sparsify (#747)", "[presolve]") {
+    // The first sparsify model below with three binaries: subtracting 2 e
+    // from r1 removes no row or column, and HiGHS goes on after sparsify.
+    const LpProblem lp = withBinaryCycle(
+        {1.0, 2.0, 3.0, -1.0, -1.0}, {0.0, 0.0, 0.0, 0.0, 0.0}, {10.0, 10.0, 10.0, 10.0, 10.0},
+        {{3.0, 3.0, {{0, 1.0}, {1, 1.0}, {2, 1.0}}},
+         {-kInf, 10.0, {{0, 2.0}, {1, 2.0}, {2, 2.0}, {3, 1.0}, {4, 1.0}}},
+         {-2.0, kInf, {{3, 1.0}, {4, -1.0}}}},
+        3);
+    for (const bool gate : {false, true}) {
+        INFO("size gate " << gate);
+        PresolveOptions options = aggregatorOptions(false);
+        options.enable_sparsify = true;
+        options.enable_size_gate = gate;
+        const PresolveStats stats = oneRoundStats(lp, options);
+        CHECK(stats.sparsify_changes == 1);
+        CHECK(stats.probing_calls == (gate ? 1 : 0));
+    }
+}
+
+namespace {
+
 PresolveOptions sparsifyOptions(bool sparsify) {
     PresolveOptions opts = aggregatorOptions(false);
     opts.enable_sparsify = sparsify;
@@ -7188,12 +7291,12 @@ TEST_CASE("Presolve integer-row strengthening rounds an inequality by Chvatal-Go
         // Coefficient strengthening may still change the binary's a.
         CHECK(presolver.stats().integer_row_cg_strengthenings == 0);
     }
-    SECTION("off by default") {
+    SECTION("off by default on an LP, on for a MIP (#747); off, the row stays") {
         auto lp = buildScaledLp({1.0, 1.0}, {0.0, 0.0}, {1.0, 1.0}, {0.5}, {kInf},
                                 {{0, 0, a}, {0, 1, a}});
         makeInteger(lp, VarType::Binary);
         CHECK_FALSE(PresolveOptions{}.enable_integer_row_strengthening);
-        CHECK_FALSE(PresolveOptions::mip().enable_integer_row_strengthening);
+        CHECK(PresolveOptions::mip().enable_integer_row_strengthening);
         Presolver presolver;
         PresolveOptions options = integerRowStrengtheningOptions();
         options.enable_integer_row_strengthening = false;

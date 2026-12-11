@@ -407,7 +407,9 @@ struct PresolveOptions {
     /// The aggregator (#348), after HiGHS's: substitute an implied-free
     /// continuous column out of an equation into every other row it is in,
     /// filling in, and remove both. Runs once the other passes reach a
-    /// fixpoint. Off by default until benchmarked.
+    /// fixpoint (see enable_size_gate). Off for an LP: it breaks the LP
+    /// barrier on Netlib pilot4 and perold (#716). On for a MIP, in mip()
+    /// (#747).
     bool enable_aggregator = false;
     /// Remove a zero-cost continuous column singleton whose row has both
     /// sides finite as that row's slack, widening the row's sides (#359,
@@ -566,8 +568,8 @@ struct PresolveOptions {
     /// erasing the entry, instead of refusing the candidate (#716). On a
     /// multicommodity network (MIPLIB's n5-3), an arc's total flow
     /// z = sum_k x_k cancels each x_k from rows already holding it. The
-    /// entry's rounding is charged as any other fold's. Off by default
-    /// until benchmarked.
+    /// entry's rounding is charged as any other fold's. Off for an LP, as
+    /// the aggregator is; on for a MIP, in mip() (#747).
     bool enable_aggregator_cancellation = false;
     /// HiGHS's sparsify (#730, HPresolve::sparsify): add a multiple of an
     /// equation to another row when that cancels more of the row's entries
@@ -580,6 +582,18 @@ struct PresolveOptions {
     /// of the equation into the original row. Off for an LP: the barrier
     /// fails on Netlib pilot-ja with it. On for a MIP, in mip() (#746).
     bool enable_sparsify = false;
+    /// HiGHS's size gate on the presolve loop (#747, HPresolve::presolve's
+    /// problemSizeReduction): the aggregator's changes hold the stages after
+    /// it (sparsify, the enumeration, probing, dependent equations) back to
+    /// another round only when it removed more than 0.05% of the rows or of
+    /// the columns, and sparsify's never, as HiGHS goes on after both. Every
+    /// change still sends the loop on. Without it, any change of theirs
+    /// holds those stages back, and their small tails can use up the 20
+    /// rounds first: on MIPLIB's piperout-08 with the aggregator, the
+    /// enumeration never ran and the root bound fell from 124959 to 99229.
+    /// Off by default: on its own it did not improve the MIP panel. On for a
+    /// MIP with the aggregator, in mip().
+    bool enable_size_gate = false;
     /// In a MIP, HiGHS's integer-row strengthening from its row presolve
     /// (#748, HPresolve::rowPresolve). On an inequality whose columns are
     /// all integer and whose coefficients no small scale makes integral, the
@@ -594,8 +608,8 @@ struct PresolveOptions {
     /// carry no safety margin, so integral data gives integral rows:
     /// x - 2y <= 0 over binaries becomes x - y <= 0, which the aggregator
     /// can substitute through. enable_coefficient_tightening is the same
-    /// coefficient rule with a margin of 1e-9. Off by default until
-    /// benchmarked; not with the proof log.
+    /// coefficient rule with a margin of 1e-9. Not with the proof log. Runs
+    /// on a MIP only; on for one in mip() (#747).
     bool enable_integer_row_strengthening = false;
     /// Two parallel rows whose sides neither contains the other's become one
     /// row on the intersection of their sides, HiGHS's parallel-rows rule
@@ -609,10 +623,18 @@ struct PresolveOptions {
     /// with the rules that are on by default for MIPs only switched on.
     /// MipSolver starts from these, and mipx-solve uses them on a MIP. A rule
     /// goes on here rather than in its member default when a MIP panel
-    /// supports it and an LP gate does not (#716). Sparsify does (#746).
+    /// supports it and an LP gate does not (#716). Sparsify does (#746), and
+    /// the aggregator with cancellation, integer-row strengthening and the
+    /// size gate do together (#747): on the #705 panel they solve app1-1 and
+    /// raise the bound on neos-860300, neos-787933, beasleyC3 and roll3000,
+    /// at a worse incumbent on air05 and n5-3.
     [[nodiscard]] static PresolveOptions mip() {
         PresolveOptions o;
         o.enable_sparsify = true;
+        o.enable_aggregator = true;
+        o.enable_aggregator_cancellation = true;
+        o.enable_integer_row_strengthening = true;
+        o.enable_size_gate = true;
         return o;
     }
 

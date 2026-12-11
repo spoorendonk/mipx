@@ -4281,6 +4281,12 @@ TEST_CASE("MipSolver: first child LP cutoffs use original columns and normalized
     solver.setTreePseudocostsEnabled(false);
     solver.setPreRootFeasibilityJumpEnabled(false);
     solver.setNumThreads(1);
+    // Integer-row strengthening (on for a MIP since #747) tightens both rows
+    // to x2 >= 2 x1 and x1 + x2 >= 1, which moves the LP to x1 = 1/3 and
+    // cuts the down child off at the incumbent.
+    PresolveOptions presolve_options = PresolveOptions::mip();
+    presolve_options.enable_integer_row_strengthening = false;
+    solver.setRootPresolveOptions(presolve_options);
 
     SECTION("Optimal children count once and distinguish surviving and cutoff LPs") {
         solver.setPresolve(GENERATE(false, true));

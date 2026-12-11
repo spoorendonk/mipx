@@ -570,16 +570,17 @@ TEST_CASE("CLI: --format rejects an unknown value", "[cli][io]") {
 // is built so that each one fires: a 3-clique of BV columns, an implication
 // chain (x4 <= x5, x4 <= x6, x5 + x6 <= 1) that only probing fixes, and a
 // knapsack that branches once cuts are off. Enumeration (on by default since
-// #733) fixes x4 too and shrinks the clique, so the probing and clique
-// table runs switch it off (runFeaturesNoEnumeration).
+// #733) fixes x4 too and shrinks the clique, and the aggregator (on for a MIP
+// since #747) substitutes two of the columns, so the probing and clique table
+// runs switch both off (runFeaturesForProbing).
 namespace {
 
 CliRun runFeatures(const std::string& flags) {
     return runSolver("'" + testDataDir() + "/cli_features.mps' --threads 1 " + flags);
 }
 
-CliRun runFeaturesNoEnumeration(const std::string& flags) {
-    return runFeatures("--no-presolve-enumeration " + flags);
+CliRun runFeaturesForProbing(const std::string& flags) {
+    return runFeatures("--no-presolve-enumeration --no-presolve-aggregator " + flags);
 }
 
 }  // namespace
@@ -622,9 +623,9 @@ TEST_CASE("CLI: pre-LP propagation is opt-in", "[cli]") {
 }
 
 TEST_CASE("CLI: --probing reaches the solver", "[cli]") {
-    const auto off = runFeaturesNoEnumeration("");
-    const auto on = runFeaturesNoEnumeration("--probing");
-    const auto toggled = runFeaturesNoEnumeration("--probing --no-probing");
+    const auto off = runFeaturesForProbing("");
+    const auto on = runFeaturesForProbing("--probing");
+    const auto toggled = runFeaturesForProbing("--probing --no-probing");
 
     CHECK(on.exit_code == 0);
     CHECK(on.mentions("Probing: "));
@@ -633,16 +634,15 @@ TEST_CASE("CLI: --probing reaches the solver", "[cli]") {
     CHECK_FALSE(toggled.mentions("Probing: "));
     // The budget knobs are passed through: one round is all it gets, and one
     // probe per round probes far fewer variables than the default budget.
-    CHECK(runFeaturesNoEnumeration("--probing --probing-rounds 1").mentions(" 1 rounds"));
+    CHECK(runFeaturesForProbing("--probing --probing-rounds 1").mentions(" 1 rounds"));
     CHECK(on.mentions("Probing: 31 vars probed"));
-    CHECK(runFeaturesNoEnumeration("--probing --probing-probes 1")
-              .mentions("Probing: 2 vars probed"));
+    CHECK(runFeaturesForProbing("--probing --probing-probes 1").mentions("Probing: 2 vars probed"));
 }
 
 TEST_CASE("CLI: --presolve-probing reaches presolve", "[cli]") {
-    const auto off = runFeaturesNoEnumeration("");
-    const auto on = runFeaturesNoEnumeration("--presolve-probing");
-    const auto toggled = runFeaturesNoEnumeration("--presolve-probing --no-presolve-probing");
+    const auto off = runFeaturesForProbing("");
+    const auto on = runFeaturesForProbing("--presolve-probing");
+    const auto toggled = runFeaturesForProbing("--presolve-probing --no-presolve-probing");
 
     CHECK(on.exit_code == 0);
     // It fixes x4 (and its clique table deletes and lifts rows).
@@ -655,8 +655,8 @@ TEST_CASE("CLI: --presolve-probing reaches presolve", "[cli]") {
     CHECK_FALSE(off.mentions("probing="));
     CHECK_FALSE(toggled.mentions("probing="));
     // No time for probing: nothing is fixed.
-    CHECK_FALSE(runFeaturesNoEnumeration("--presolve-probing --presolve-probing-time 0")
-                    .mentions("probing="));
+    CHECK_FALSE(
+        runFeaturesForProbing("--presolve-probing --presolve-probing-time 0").mentions("probing="));
 }
 
 // Issue #574: the LP presolve rules, each with a --presolve-<rule> flag, and
@@ -691,7 +691,7 @@ TEST_CASE("CLI: each opt-in presolve rule flag reaches the presolve options", "[
          {"coeff-tightening", "aggregator", "free-col-substitution", "zero-cost-singletons",
           "dominated-columns", "dual-implied-equations", "proven-implied-equations",
           "parallel-cols", "doubleton-fill-in", "aggregator-cancellation", "extended-dual-fixing",
-          "single-equation-dual-fixing", "probing"}) {
+          "single-equation-dual-fixing", "probing", "size-gate"}) {
         INFO(rule);
         const std::string flag = std::string("--presolve-") + rule;
         const auto on = runSolver(model + flag);
@@ -833,9 +833,9 @@ TEST_CASE("CLI: --presolve-aggregator reaches presolve", "[cli]") {
 }
 
 TEST_CASE("CLI: --clique-table reaches the solver", "[cli]") {
-    const auto off = runFeaturesNoEnumeration("");
-    const auto on = runFeaturesNoEnumeration("--clique-table");
-    const auto toggled = runFeaturesNoEnumeration("--clique-table --no-clique-table");
+    const auto off = runFeaturesForProbing("");
+    const auto on = runFeaturesForProbing("--clique-table");
+    const auto toggled = runFeaturesForProbing("--clique-table --no-clique-table");
 
     CHECK(on.exit_code == 0);
     CHECK(on.mentions("Clique table: 11 binaries"));
