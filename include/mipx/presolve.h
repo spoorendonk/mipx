@@ -206,6 +206,9 @@ struct PresolveStats {
     /// Of dual_fixing_changes, the columns fixed by the single-equation
     /// extension enable_single_equation_dual_fixing adds (#367).
     Index single_equation_dual_fixing_changes = 0;
+    /// Of dual_fixing_changes, the columns substituted out by a binary of
+    /// their single lock row (enable_dual_fixing_substitution, #727).
+    Index dual_fixing_substitution_changes = 0;
     Index empty_col_changes = 0;
     Index duplicate_row_changes = 0;
     Index parallel_row_changes = 0;
@@ -426,6 +429,14 @@ struct PresolveOptions {
     /// its cost push the same way, when the equation's activity bounds allow.
     /// Off by default (#609): false infeasible verdicts on the random sweeps.
     bool enable_single_equation_dual_fixing = false;
+    /// Dual fixing's substitution case on a MIP (#727; HiGHS's substituteCol
+    /// in dualFixing, Achterberg et al. 2020, section 4.4): a column x with
+    /// finite bounds and one row R locking it downward, its cost not, is
+    /// replaced by l + (u - l) z for the first binary z of R such that z = 0
+    /// leaves R redundant and z = 1 forces x = u through R; the same upward
+    /// with x = u + (l - u) z. Requires enable_dual_fixing; skipped with a
+    /// proof log. Off by default: the #727 solve smoke showed no gain.
+    bool enable_dual_fixing_substitution = false;
     /// Dominated columns from implied row-dual bounds, as HiGHS's
     /// detectDominatedCol (#361), on an LP: a column whose reduced cost the
     /// implied row-dual bounds (#375) keep positive (negative) is fixed at
@@ -852,8 +863,10 @@ private:
                               std::vector<uint8_t>& next_dirty_rows,
                               std::vector<uint8_t>& next_dirty_cols);
     // x_s = offset + scale x_r for a binary column r: from the clique table,
-    // s binary too (scale 1, offset 0 or scale -1, offset 1), or from
-    // probing's implications, s integer or continuous. Moves x_s's entries
+    // s binary too (scale 1, offset 0 or scale -1, offset 1), from probing's
+    // implications, s integer or continuous, or from dual fixing's
+    // substitution (#727; s with finite bounds l, u: offset l and scale
+    // u - l, or offset u and scale l - u). Moves x_s's entries
     // and cost onto x_r and removes x_s, with a PostsolveDoubletonEquality.
     // Returns false, and changes nothing, when x_r's new coefficient in a
     // row (a_r + a_s scale, a_r = 0 where x_r was absent) would come out

@@ -4380,6 +4380,151 @@ Index Presolver::dualFixing(LpProblem& lp, std::vector<bool>& col_removed,
         }
     };
 
+    // Dual fixing's substitution (#727), HiGHS 1.16.1's substituteCol in
+    // dualFixing (Achterberg et al. 2020, section 4.4). Row r is x_j's one
+    // lock downward (direction 1) or upward (-1), and x_j's cost does not
+    // lock it that way. Take the first binary z of r such that z = 0 leaves r
+    // redundant and z = 1 forces x_j to u_j (l_j upward) through r. With
+    // z = 0 nothing keeps x_j from l_j (u_j), where its cost is no worse;
+    // with z = 1 it is at u_j (l_j). So x_j = l_j + (u_j - l_j) z (x_j = u_j
+    // + (l_j - u_j) z) loses no optimum, and x_j is substituted out.
+    //
+    // HiGHS takes the bound z = 1 implies from every row holding x_j and z
+    // that gives x_j a lower (upper) bound: those lock it downward (upward),
+    // so r is the only one. Both tests are exact (ProductSum, #598) where
+    // HiGHS allows primal_feastol, which can only substitute less. An
+    // integer x_j is forced when r leaves it more than u_j - 1 (less than
+    // l_j + 1), as HiGHS rounds the implied bound of an integer column.
+    auto substituteFromLockRow = [&](Index j, Index r, int direction) -> bool {
+        // HiGHS's guards: r holds an integer column (z), at most 1000.
+        constexpr Index kMaxSubstRowSize = 1000;
+        if (row_active_nnz[r] > kMaxSubstRowSize) {
+            return false;
+        }
+        const Real lj = lp.col_lower[j];
+        const Real uj = lp.col_upper[j];
+        const Real aj = work_->coeff(r, j);
+        const bool has_lower = !std::isinf(lp.row_lower[r]);
+        const bool has_upper = !std::isinf(lp.row_upper[r]);
+        // x_j's range alone spans more than a ranged row's: r cannot be
+        // redundant whatever z is. A quick refusal; the exact test below
+        // decides the rest.
+        if (has_lower && has_upper &&
+            std::abs(aj) * (uj - lj) > lp.row_upper[r] - lp.row_lower[r]) {
+            return false;
+        }
+        // r's least and greatest activity over its columns' bounds.
+        ProductSum act_min;
+        ProductSum act_max;
+        Index min_inf = 0;
+        Index max_inf = 0;
+        for (const auto [k, a] : work_->row(r)) {
+            if (col_removed[k] || a == 0.0) {
+                continue;
+            }
+            const Real at_min = a > 0.0 ? lp.col_lower[k] : lp.col_upper[k];
+            const Real at_max = a > 0.0 ? lp.col_upper[k] : lp.col_lower[k];
+            if (std::abs(at_min) >= kHugeBound) {
+                ++min_inf;
+            } else {
+                act_min.add(a, at_min);
+            }
+            if (std::abs(at_max) >= kHugeBound) {
+                ++max_inf;
+            } else {
+                act_max.add(a, at_max);
+            }
+        }
+        // A binary z cannot take an infinite term out: r is never redundant.
+        if ((has_lower && min_inf > 0) || (has_upper && max_inf > 0)) {
+            return false;
+        }
+        // The side through which r bounds x_j that way: its upper side when
+        // direction a_j < 0, else its lower side.
+        const bool upper_side = static_cast<Real>(direction) * aj < 0.0;
+        const Real target = direction > 0 ? uj : lj;
+        const bool integral =
+            lp.col_type[j] != VarType::Continuous && std::floor(lj) == lj && std::floor(uj) == uj;
+        // The value x_j must be pushed past (integral), or to, at z = 1.
+        const Real test_value = integral ? target - static_cast<Real>(direction) : target;
+        const Real aj_min = aj > 0.0 ? lj : uj;
+        const Real aj_max = aj > 0.0 ? uj : lj;
+        for (const auto [z, az] : work_->row(r)) {
+            if (z == j || col_removed[z] || az == 0.0 || lp.col_type[z] == VarType::Continuous ||
+                lp.col_lower[z] != 0.0 || lp.col_upper[z] != 1.0) {
+                continue;
+            }
+            // z = 0: r's activity bounds with z's term at 0.
+            Real err = 0.0;
+            if (has_lower) {
+                ProductSum rest = act_min;
+                if (az < 0.0) {
+                    rest.add(-az, 1.0);
+                }
+                if (!(gapTo(rest, lp.row_lower[r], err) >= err)) {
+                    continue;
+                }
+            }
+            if (has_upper) {
+                ProductSum rest = act_max;
+                if (az > 0.0) {
+                    rest.add(-az, 1.0);
+                }
+                if (!(gapTo(rest, lp.row_upper[r], err) <= -err)) {
+                    continue;
+                }
+            }
+            // z = 1: r's least (greatest) activity with x_j at test_value.
+            // Written to fail on a NaN gap.
+            ProductSum forced = upper_side ? act_min : act_max;
+            forced.add(-aj, upper_side ? aj_min : aj_max);
+            const Real z_at = upper_side ? (az > 0.0 ? 0.0 : 1.0) : (az > 0.0 ? 1.0 : 0.0);
+            if (z_at != 0.0) {
+                forced.add(-az, z_at);
+            }
+            forced.add(az, 1.0);
+            forced.add(aj, test_value);
+            const Real gap = gapTo(forced, upper_side ? lp.row_upper[r] : lp.row_lower[r], err);
+            const bool forces = upper_side ? (integral ? gap > err : gap >= err)
+                                           : (integral ? gap < -err : gap <= -err);
+            if (!forces) {
+                continue;
+            }
+            const Real offset = direction > 0 ? lj : uj;
+            const Real scale = direction > 0 ? uj - lj : lj - uj;
+            if (!substituteByBinary(lp, j, z, offset, scale, col_removed, row_removed,
+                                    row_active_nnz, col_active_nnz, next_dirty_rows,
+                                    next_dirty_cols)) {
+                return false;
+            }
+            // x_j's rows lost its term, took z's merged one and moved their
+            // sides: what this pass keeps of them is stale.
+            for (const auto [row, a] : work_->col(j)) {
+                if (row_removed[row]) {
+                    continue;
+                }
+                if (!activity.empty()) {
+                    activity[row].valid = false;
+                }
+                if (!row_redundant.empty()) {
+                    row_redundant[row] = 0;
+                }
+                if (!equation_checked.empty()) {
+                    equation_checked[row] = 0;
+                }
+            }
+            ++changes;
+            ++stats_.vars_removed;
+            ++stats_.dual_fixing_substitution_changes;
+            return true;
+        }
+        return false;
+    };
+    // HiGHS substitutes only in a MIP's presolve; skipped with a proof log,
+    // as the enumeration's substitutions are.
+    const bool substitution_on =
+        options_.enable_dual_fixing_substitution && lp.hasIntegers() && work_->proof == nullptr;
+
     for (Index j : dirty_cols) {
         if (col_removed[j]) {
             continue;
@@ -4449,7 +4594,7 @@ Index Presolver::dualFixing(LpProblem& lp, std::vector<bool>& col_removed,
             fix_value = lp.col_upper[j];
         }
         // HiGHS's dualFixing skips a column fixed by its bounds.
-        if (!fixed && options_.enable_single_equation_dual_fixing &&
+        if (!fixed && (options_.enable_single_equation_dual_fixing || substitution_on) &&
             lp.col_lower[j] != lp.col_upper[j]) {
             // HiGHS's trigger: its locks count the cost as one, from no row,
             // so a single down (up) lock is one row's with the cost not
@@ -4458,29 +4603,46 @@ Index Presolver::dualFixing(LpProblem& lp, std::vector<bool>& col_removed,
             const Real cost = lp.sense == Sense::Minimize ? lp.obj[j] : -lp.obj[j];
             const Index highs_down = down_locks + (cost < 0.0 ? 1 : 0);
             const Index highs_up = up_locks + (cost > 0.0 ? 1 : 0);
-            if (highs_down > 0 && highs_up > 0) {
+            const bool single_down = highs_down == 1 && down_locks == 1;
+            const bool single_up = highs_up == 1 && up_locks == 1;
+            if (highs_down > 0 && highs_up > 0 && (single_down || single_up)) {
                 const auto isEquation = [&](Index r) {
                     return r >= 0 && lp.row_lower[r] == lp.row_upper[r];
                 };
                 Index equation = -1;
-                if (highs_down == 1 && down_locks == 1 && isEquation(down_lock_row)) {
-                    equation = down_lock_row;
-                } else if (highs_up == 1 && up_locks == 1 && isEquation(up_lock_row)) {
-                    equation = up_lock_row;
+                if (options_.enable_single_equation_dual_fixing) {
+                    if (single_down && isEquation(down_lock_row)) {
+                        equation = down_lock_row;
+                    } else if (single_up && isEquation(up_lock_row)) {
+                        equation = up_lock_row;
+                    }
+                    if (equation >= 0) {
+                        if (equation_checked.empty()) {
+                            equation_checked.resize(static_cast<size_t>(lp.num_rows), 0);
+                        }
+                        if (equation_checked[equation] != 0) {
+                            equation = -1;
+                        }
+                    }
                 }
                 if (equation >= 0) {
-                    if (equation_checked.empty()) {
-                        equation_checked.resize(static_cast<size_t>(lp.num_rows), 0);
+                    handleSingleEquation(equation);
+                    if (infeasible_) {
+                        return changes;
                     }
-                    if (equation_checked[equation] == 0) {
-                        handleSingleEquation(equation);
-                        if (infeasible_) {
-                            return changes;
-                        }
-                        equation_checked[equation] = 1;
-                        if (col_removed[j]) {
-                            continue;
-                        }
+                    equation_checked[equation] = 1;
+                    if (col_removed[j]) {
+                        continue;
+                    }
+                } else if (substitution_on && lp.col_lower[j] > -kHugeBound &&
+                           lp.col_upper[j] < kHugeBound) {
+                    // HiGHS tries the substitution where the single-equation
+                    // case does not run: no unchecked equation locks x_j.
+                    if (single_down && substituteFromLockRow(j, down_lock_row, 1)) {
+                        continue;
+                    }
+                    if (single_up && substituteFromLockRow(j, up_lock_row, -1)) {
+                        continue;
                     }
                 }
             }
@@ -5978,7 +6140,8 @@ bool Presolver::substituteByBinary(LpProblem& lp, Index s, Index r, Real offset,
         const Real new_r = a_r + a_s * scale;
         // A sum that nearly cancels leaves a coefficient made of rounding,
         // as the doubleton substitution refuses one (#343).
-        if (new_r != 0.0 && std::abs(new_r) <= 10.0 * kTol) {
+        if ((new_r != 0.0 && std::abs(new_r) <= 10.0 * kTol) || !std::isfinite(new_r) ||
+            !std::isfinite(a_s * offset)) {
             return false;
         }
         updates.push_back({row, a_s, a_s * offset, new_r, !has_r && new_r != 0.0,

@@ -7768,6 +7768,161 @@ TEST_CASE("Presolve: single-equation dual fixing fixes a side of an equation", "
     }
 }
 
+namespace {
+
+/// The options of the dual-fixing substitution tests (#727): dual fixing on,
+/// its other extensions off, the substitution as given.
+PresolveOptions dualSubstitutionOptions(bool on) {
+    PresolveOptions opts = extendedDualOptions(false);
+    opts.enable_dual_fixing_substitution = on;
+    return opts;
+}
+
+/// Presolves with the substitution on, solves and postsolves, checks the
+/// point against the original model and the direct optimum, and returns it.
+std::vector<Real> checkDualSubstitution(const LpProblem& lp, Presolver& presolver) {
+    auto full = presolveSolvePostsolve(lp, presolver, dualSubstitutionOptions(true));
+    CHECK(pointViolation(lp, full) <= 1e-9);
+    const Real direct = directOptimum(lp);
+    CHECK_THAT(objectiveAt(lp, full), WithinAbs(direct, 1e-9 * std::max(1.0, std::abs(direct))));
+    return full;
+}
+
+/// min x0 + z_cost z1 - y2 - y3: -x0 + z_coef z1 <= 0, x0 + y3 <= 6,
+/// x0 + 2 y2 <= 5; x0 in [0, 4], z1 and y2 binary, y3 in [0, 10]. x0's one
+/// down lock is row 0, its cost does not lock it down: z1 = 0 leaves row 0
+/// redundant, and z1 = 1 forces x0 >= z_coef. Once x0 = 4 z1, y2 may follow
+/// as 1 - z1 (4 z1 + 2 y2 <= 5), so the tests count at least one.
+LpProblem downSubstitutionModel(Real z_coef, Real z_cost) {
+    LpProblem lp = rowsModel({1.0, z_cost, -1.0, -1.0}, {0.0, 0.0, 0.0, 0.0}, {4.0, 1.0, 1.0, 10.0},
+                             {{-kInf, 0.0, {{0, -1.0}, {1, z_coef}}},
+                              {-kInf, 6.0, {{0, 1.0}, {3, 1.0}}},
+                              {-kInf, 5.0, {{0, 1.0}, {2, 2.0}}}});
+    lp.col_type[1] = VarType::Binary;
+    lp.col_type[2] = VarType::Binary;
+    return lp;
+}
+
+}  // namespace
+
+TEST_CASE("Presolve: dual-fixing substitution replaces a column by a binary", "[presolve]") {
+    SECTION("off, dual fixing leaves the column") {
+        const LpProblem lp = downSubstitutionModel(4.0, -12.0);
+        Presolver presolver;
+        presolveSolvePostsolve(lp, presolver, dualSubstitutionOptions(false));
+        CHECK(presolver.stats().dual_fixing_substitution_changes == 0);
+    }
+    SECTION("down: x0 = 4 z1, at z1 = 1") {
+        const LpProblem lp = downSubstitutionModel(4.0, -12.0);
+        Presolver presolver;
+        const auto full = checkDualSubstitution(lp, presolver);
+        CHECK(presolver.stats().dual_fixing_substitution_changes >= 1);
+        CHECK(presolver.stats().dual_fixing_changes >= 1);
+        CHECK_THAT(full[0], WithinAbs(4.0, 1e-12));
+        CHECK_THAT(full[1], WithinAbs(1.0, 1e-12));
+    }
+    SECTION("down: x0 = 4 z1, at z1 = 0") {
+        const LpProblem lp = downSubstitutionModel(4.0, -2.0);
+        Presolver presolver;
+        const auto full = checkDualSubstitution(lp, presolver);
+        CHECK(presolver.stats().dual_fixing_substitution_changes >= 1);
+        CHECK_THAT(full[0], WithinAbs(0.0, 1e-12));
+        CHECK_THAT(full[1], WithinAbs(0.0, 1e-12));
+    }
+    SECTION("up, maximizing: x0 = 4 - 4 z1") {
+        // max x0 + 12 z1 + y2 + y3: x0 + 4 z1 <= 4, x0 - y3 >= -2,
+        // x0 - 2 y2 >= -1. x0's one up lock is row 0, and z1 = 1 forces
+        // x0 <= 0 there.
+        LpProblem lp = rowsModel({1.0, 12.0, 1.0, 1.0}, {0.0, 0.0, 0.0, 0.0}, {4.0, 1.0, 1.0, 10.0},
+                                 {{-kInf, 4.0, {{0, 1.0}, {1, 4.0}}},
+                                  {-2.0, kInf, {{0, 1.0}, {3, -1.0}}},
+                                  {-1.0, kInf, {{0, 1.0}, {2, -2.0}}}});
+        lp.col_type[1] = VarType::Binary;
+        lp.col_type[2] = VarType::Binary;
+        lp.sense = Sense::Maximize;
+        Presolver presolver;
+        const auto full = checkDualSubstitution(lp, presolver);
+        CHECK(presolver.stats().dual_fixing_substitution_changes >= 1);
+        CHECK_THAT(full[0], WithinAbs(0.0, 1e-12));
+        CHECK_THAT(full[1], WithinAbs(1.0, 1e-12));
+    }
+    SECTION("a shifted range: x0 in [1, 4] becomes 1 + 3 z1") {
+        // -x0 + 3 z1 <= -1: z1 = 0 leaves x0 >= 1, its bound; z1 = 1 forces
+        // x0 >= 4.
+        LpProblem lp = downSubstitutionModel(3.0, -12.0);
+        lp.col_lower[0] = 1.0;
+        lp.row_upper[0] = -1.0;
+        Presolver presolver;
+        const auto full = checkDualSubstitution(lp, presolver);
+        CHECK(presolver.stats().dual_fixing_substitution_changes >= 1);
+        CHECK_THAT(full[0], WithinAbs(4.0, 1e-12));
+    }
+    SECTION("z1 = 1 not forcing x0 to its bound refuses it") {
+        // z1 = 1 implies x0 >= 3, short of 4.
+        const LpProblem lp = downSubstitutionModel(3.0, -12.0);
+        Presolver presolver;
+        checkDualSubstitution(lp, presolver);
+        CHECK(presolver.stats().dual_fixing_substitution_changes == 0);
+    }
+    SECTION("an integer x0 is forced by rounding") {
+        // x0 integer in [0, 3]: -2 x0 + 5 z1 <= 0 leaves x0 >= 2.5 at z1 = 1,
+        // so x0 = 3; continuous, it would not be forced.
+        for (const bool integral : {true, false}) {
+            LpProblem lp = downSubstitutionModel(5.0, -12.0);
+            lp.col_upper[0] = 3.0;
+            lp.matrix = SparseMatrix(
+                3, 4,
+                {{0, 0, -2.0}, {0, 1, 5.0}, {1, 0, 1.0}, {1, 3, 1.0}, {2, 0, 1.0}, {2, 2, 2.0}});
+            if (integral) {
+                lp.col_type[0] = VarType::Integer;
+            }
+            Presolver presolver;
+            const auto full = checkDualSubstitution(lp, presolver);
+            CHECK(presolver.stats().dual_fixing_substitution_changes == (integral ? 1 : 0));
+            if (integral) {
+                CHECK_THAT(full[0], WithinAbs(3.0 * full[1], 1e-12));
+            }
+        }
+    }
+    SECTION("z1 = 0 not leaving the row redundant refuses it") {
+        // A continuous w in [0, 1] in row 0, pushed up by its cost: at
+        // z1 = 0 the row still binds.
+        LpProblem lp = downSubstitutionModel(4.0, -12.0);
+        lp.num_cols = 5;
+        lp.obj.push_back(-1.0);
+        lp.col_lower.push_back(0.0);
+        lp.col_upper.push_back(1.0);
+        lp.col_type.push_back(VarType::Continuous);
+        lp.col_names.emplace_back("c4");
+        lp.matrix = SparseMatrix(3, 5,
+                                 {{0, 0, -1.0},
+                                  {0, 1, 4.0},
+                                  {0, 4, 1.0},
+                                  {1, 0, 1.0},
+                                  {1, 3, 1.0},
+                                  {2, 0, 1.0},
+                                  {2, 2, 2.0}});
+        Presolver presolver;
+        checkDualSubstitution(lp, presolver);
+        CHECK(presolver.stats().dual_fixing_substitution_changes == 0);
+    }
+    SECTION("no binary in the lock row refuses it") {
+        LpProblem lp = downSubstitutionModel(4.0, -12.0);
+        lp.col_type[1] = VarType::Continuous;
+        Presolver presolver;
+        checkDualSubstitution(lp, presolver);
+        CHECK(presolver.stats().dual_fixing_substitution_changes == 0);
+    }
+    SECTION("an LP is left alone") {
+        LpProblem lp = downSubstitutionModel(4.0, -12.0);
+        lp.col_type[1] = VarType::Continuous;
+        lp.col_type[2] = VarType::Continuous;
+        Presolver presolver;
+        presolveSolvePostsolve(lp, presolver, dualSubstitutionOptions(true));
+        CHECK(presolver.stats().dual_fixing_substitution_changes == 0);
+    }
+}
+
 TEST_CASE("Presolve: implied row-dual bounds behind the dominated-columns flag", "[presolve]") {
     // min 2x + z + w, x free, z, w in [0, 5]: x + z >= 1, x + w >= 1,
     // z + w <= 8. x's dual constraint y0 + y1 = 2 bounds y0, y1 <= 2 (#375).

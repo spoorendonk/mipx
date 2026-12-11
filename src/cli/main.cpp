@@ -60,6 +60,7 @@ constexpr PresolveRuleFlag kPresolveRuleFlags[] = {
     {"sparsify", &mipx::PresolveOptions::enable_sparsify},
     {"extended-dual-fixing", &mipx::PresolveOptions::enable_extended_dual_fixing},
     {"single-equation-dual-fixing", &mipx::PresolveOptions::enable_single_equation_dual_fixing},
+    {"dual-fixing-substitution", &mipx::PresolveOptions::enable_dual_fixing_substitution},
     {"enumeration", &mipx::PresolveOptions::enable_enumeration},
     {"enumeration-clique-merging", &mipx::PresolveOptions::enumeration_clique_merging},
     {"probing", &mipx::PresolveOptions::enable_probing},
@@ -232,6 +233,8 @@ void printUsage(FILE* out) {
                  "[--presolve-extended-dual-fixing|--no-presolve-extended-dual-fixing] "
                  "[--presolve-single-equation-dual-fixing|"
                  "--no-presolve-single-equation-dual-fixing] "
+                 "[--presolve-dual-fixing-substitution|"
+                 "--no-presolve-dual-fixing-substitution] "
                  "[--presolve-enumeration|--no-presolve-enumeration] "
                  "[--presolve-enumeration-clique-merging|"
                  "--no-presolve-enumeration-clique-merging] "

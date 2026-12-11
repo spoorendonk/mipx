@@ -845,6 +845,11 @@ std::vector<PresolveCase> presolveCases() {
     PresolveOptions single_equation = o;
     single_equation.enable_single_equation_dual_fixing = true;
     cases.push_back({"single-equation dual fixing (opt-in)", single_equation, false});
+    // Projects: z keeps its value, and a point with z = 0 moves x to the
+    // bound none of its rows but the redundant one keeps it from.
+    PresolveOptions dual_substitution = o;
+    dual_substitution.enable_dual_fixing_substitution = true;
+    cases.push_back({"dual-fixing substitution (opt-in)", dual_substitution});
     // Weak domination fixes a column with a zero reduced cost, so with no
     // objective it drops feasible points, as dual fixing does.
     PresolveOptions dominated = o;
@@ -888,6 +893,7 @@ std::vector<PresolveCase> presolveCases() {
     all.enable_mip_singleton_exchange = true;
     all.enable_mip_opposing_rows = true;
     all.enable_extended_dual_fixing = true;
+    all.enable_dual_fixing_substitution = true;
     all.enable_dependent_equations = true;
     all.enable_dual_implied_equations = true;
     cases.push_back({"all opt-in but parallel columns and single equations", all});
@@ -956,6 +962,10 @@ std::vector<PresolveReduction> presolveReductions() {
         {"single-equation dual fixing", &PresolveStats::single_equation_dual_fixing_changes,
          [](const PresolveOptions& o) {
              return o.enable_dual_fixing && o.enable_single_equation_dual_fixing;
+         }},
+        {"dual-fixing substitution", &PresolveStats::dual_fixing_substitution_changes,
+         [](const PresolveOptions& o) {
+             return o.enable_dual_fixing && o.enable_dual_fixing_substitution;
          }},
         // Runs on LPs only, as the put-back below.
         {"dominated columns", &PresolveStats::dominated_col_changes,
