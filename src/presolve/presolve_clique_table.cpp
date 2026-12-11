@@ -144,6 +144,7 @@ void PresolveCliqueTable::link(Index pos, Index cliqueid) {
 }
 
 Index PresolveCliqueTable::findCommonCliqueId(CliqueVar v1, CliqueVar v2) const {
+    ++num_neighbourhood_queries_;
     if (!inverted_two_[at(v1.index())].empty() && !inverted_two_[at(v2.index())].empty()) {
         const auto it = size_two_cliques_.find(edgeKey(v1, v2));
         if (it != size_two_cliques_.end()) {

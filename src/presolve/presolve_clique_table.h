@@ -169,6 +169,12 @@ public:
     }
 
     [[nodiscard]] Index getNumEntries() const { return num_entries_; }
+    /// HiGHS's numNeighbourhoodQueries: the common-clique lookups so far
+    /// (each findCommonCliqueId), which probing's work limit reads. A
+    /// rebuild starts it again at 0, as HiGHS's.
+    [[nodiscard]] std::int64_t numNeighbourhoodQueries() const {
+        return num_neighbourhood_queries_;
+    }
     [[nodiscard]] Index getNumFixings() const { return nfixings_; }
 
     void setMaxEntries(Index num_nz) { max_entries_ = 2000000 + 10 * num_nz; }
@@ -390,6 +396,7 @@ private:
 
     Index nfixings_ = 0;
     Index num_entries_ = 0;
+    mutable std::int64_t num_neighbourhood_queries_ = 0;
     Index max_entries_ = std::numeric_limits<Index>::max();
     bool in_presolve_probing_ = false;
 };

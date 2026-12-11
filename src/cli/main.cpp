@@ -62,6 +62,7 @@ constexpr PresolveRuleFlag kPresolveRuleFlags[] = {
     {"single-equation-dual-fixing", &mipx::PresolveOptions::enable_single_equation_dual_fixing},
     {"enumeration", &mipx::PresolveOptions::enable_enumeration},
     {"enumeration-clique-merging", &mipx::PresolveOptions::enumeration_clique_merging},
+    {"clique-probing", &mipx::PresolveOptions::enable_clique_probing},
 };
 
 constexpr std::size_t kNumPresolveRuleFlags = std::size(kPresolveRuleFlags);
@@ -235,6 +236,7 @@ void printUsage(FILE* out) {
                  "[--presolve-enumeration|--no-presolve-enumeration] "
                  "[--presolve-enumeration-clique-merging|"
                  "--no-presolve-enumeration-clique-merging] "
+                 "[--presolve-clique-probing|--no-presolve-clique-probing] "
                  "[--parallel-mode deterministic|opportunistic] [--seed N] "
                  "[--persistent-tree-workers (opportunistic TBB tree)] "
                  "[--deterministic-batch-branching (deterministic TBB tree)] "

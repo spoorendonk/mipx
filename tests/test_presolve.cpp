@@ -8,6 +8,7 @@
 #include "presolve/enumeration.h"
 #include "presolve/presolve_clique_table.h"
 #include "presolve/presolve_matrix.h"
+#include "presolve/presolve_probing.h"
 #include "presolve/presolve_proof.h"
 #include "presolve/proof_interval.h"
 #include "test_paths.hpp"
@@ -5739,6 +5740,217 @@ TEST_CASE("Presolve: enumeration's reductions survive postsolve", "[presolve]") 
             CHECK(activity <= lp.row_upper[i] + 1e-6);
         }
         CHECK_THAT(full_obj, WithinAbs(direct_result.objective, 1e-6));
+    }
+}
+
+// =============================================================================
+// Tests: HiGHS's presolve probing over the clique table (#726)
+// =============================================================================
+
+namespace {
+
+/// Clique probing alone: the enumeration, which would otherwise run first on
+/// the same table, is off.
+PresolveOptions cliqueProbingOptions() {
+    PresolveOptions options;
+    options.enable_enumeration = false;
+    options.enable_clique_probing = true;
+    return options;
+}
+
+/// x - z <= 0, z + y <= 1; x, y binary, z continuous in [0, 1]; min -x - y.
+/// No row is a clique of x and y (z is continuous), but x = 1 forces z = 1
+/// and so y = 0: probing x finds the clique x + y <= 1.
+LpProblem buildProbingImplicationMip() {
+    LpProblem lp;
+    lp.name = "probing_implication";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = 3;
+    lp.obj = {-1.0, -1.0, 0.0};
+    lp.col_lower = {0.0, 0.0, 0.0};
+    lp.col_upper = {1.0, 1.0, 1.0};
+    lp.col_type = {VarType::Binary, VarType::Binary, VarType::Continuous};
+    lp.num_rows = 2;
+    lp.row_lower = {-kInf, -kInf};
+    lp.row_upper = {0.0, 1.0};
+    std::vector<Triplet> trips = {{0, 0, 1.0}, {0, 2, -1.0}, {1, 2, 1.0}, {1, 1, 1.0}};
+    lp.matrix = SparseMatrix(2, 3, std::move(trips));
+    return lp;
+}
+
+/// w - 5x <= 3, w + 5x <= 8; x binary, w integer in [0, 10]; min x - w.
+/// Each row alone caps w at 8; x = 0 and x = 1 each cap it at 3, so the
+/// hull of both probes does.
+LpProblem buildProbingHullMip() {
+    LpProblem lp;
+    lp.name = "probing_hull";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = 2;
+    lp.obj = {1.0, -1.0};
+    lp.col_lower = {0.0, 0.0};
+    lp.col_upper = {1.0, 10.0};
+    lp.col_type = {VarType::Binary, VarType::Integer};
+    lp.num_rows = 2;
+    lp.row_lower = {-kInf, -kInf};
+    lp.row_upper = {3.0, 8.0};
+    std::vector<Triplet> trips = {{0, 1, 1.0}, {0, 0, -5.0}, {1, 1, 1.0}, {1, 0, 5.0}};
+    lp.matrix = SparseMatrix(2, 2, std::move(trips));
+    return lp;
+}
+
+}  // namespace
+
+TEST_CASE("Probing: an implied binary adds a clique to the table", "[presolve]") {
+    const LpProblem lp = buildProbingImplicationMip();
+    PresolveCliqueTable table(lp.num_cols);
+    ProbingState state;
+    const BinaryProbing found =
+        probeBinaries(lp, Deadline{}, table, CliqueExtraction::kAllRows, false, state);
+    REQUIRE_FALSE(found.infeasible);
+    CHECK(found.probed >= 1);
+    CHECK(found.cliques_added >= 1);
+    CHECK(table.haveCommonClique({0, 1}, {1, 1}));
+    // Probing sets no bound here: each literal stays feasible.
+    CHECK(found.upper[0] == 1.0);
+    CHECK(found.upper[1] == 1.0);
+    CHECK(state.num_probed == found.probed);
+}
+
+TEST_CASE("Probing: a non-binary column takes the hull of both probes", "[presolve]") {
+    const LpProblem lp = buildProbingHullMip();
+    PresolveCliqueTable table(lp.num_cols);
+    ProbingState state;
+    const BinaryProbing found =
+        probeBinaries(lp, Deadline{}, table, CliqueExtraction::kAllRows, false, state);
+    REQUIRE_FALSE(found.infeasible);
+    CHECK(found.bounds_tightened == 1);
+    CHECK(found.upper[1] == 3.0);
+    CHECK(found.lower[1] == 0.0);
+    CHECK(found.upper[0] == 1.0);
+}
+
+TEST_CASE("Probing: a failed probe fixes the literal off", "[presolve]") {
+    const LpProblem lp = buildProbingFixingMip();
+    PresolveCliqueTable table(lp.num_cols);
+    ProbingState state;
+    const BinaryProbing found =
+        probeBinaries(lp, Deadline{}, table, CliqueExtraction::kAllRows, false, state);
+    REQUIRE_FALSE(found.infeasible);
+    CHECK(found.upper[0] == 0.0);
+}
+
+TEST_CASE("Probing: both probes failing is infeasible", "[presolve]") {
+    const LpProblem lp = buildProbingInfeasibleMip();
+    PresolveCliqueTable table(lp.num_cols);
+    ProbingState state;
+    CHECK(
+        probeBinaries(lp, Deadline{}, table, CliqueExtraction::kAllRows, false, state).infeasible);
+}
+
+TEST_CASE("Probing: the probe budget carries over calls", "[presolve]") {
+    const LpProblem lp = buildProbingHullMip();
+    ProbingState state;
+    state.probing_contingent = -1;
+    PresolveCliqueTable table(lp.num_cols);
+    const BinaryProbing none =
+        probeBinaries(lp, Deadline{}, table, CliqueExtraction::kAllRows, false, state);
+    REQUIRE_FALSE(none.infeasible);
+    CHECK(none.probed == 0);
+    CHECK(none.upper[1] == 8.0);
+
+    // Probes add their bound changes to the budget, and each column counts
+    // its probes, which lowers its score in a later call.
+    state.probing_contingent = 1000;
+    const BinaryProbing one =
+        probeBinaries(lp, Deadline{}, table, CliqueExtraction::kSetPacking, false, state);
+    CHECK(one.probed == 1);
+    CHECK(state.num_probed == 1);
+    CHECK(state.num_probes[0] == 1);
+    CHECK(state.probing_contingent == 1001);
+}
+
+TEST_CASE("Presolve: clique probing fixes and tightens what other reductions miss", "[presolve]") {
+    Presolver baseline;
+    baseline.setOptions(withoutEnumeration());
+    baseline.presolve(buildProbingHullMip());
+    REQUIRE_FALSE(baseline.isInfeasible());
+
+    Presolver presolver;
+    presolver.setOptions(cliqueProbingOptions());
+    presolver.presolve(buildProbingHullMip());
+    REQUIRE_FALSE(presolver.isInfeasible());
+    CHECK(presolver.stats().clique_probing_probed >= 1);
+    CHECK(presolver.stats().clique_probing_bounds >= 1);
+    CHECK(presolver.stats().clique_probing_changes >= 1);
+
+    Presolver fixing;
+    fixing.setOptions(cliqueProbingOptions());
+    fixing.presolve(buildProbingFixingMip());
+    REQUIRE_FALSE(fixing.isInfeasible());
+    CHECK(fixing.stats().clique_probing_changes >= 1);
+    CHECK_FALSE(columnKept(fixing.colMapping(), 0));
+}
+
+TEST_CASE("Presolve: clique probing reports infeasibility", "[presolve]") {
+    Presolver presolver;
+    presolver.setOptions(cliqueProbingOptions());
+    presolver.presolve(buildProbingInfeasibleMip());
+    CHECK(presolver.isInfeasible());
+}
+
+TEST_CASE("Presolve: clique probing's reductions survive postsolve", "[presolve]") {
+    for (const bool with_enumeration : {false, true}) {
+        for (const LpProblem& lp :
+             {buildProbingFixingMip(), buildProbingImplicationMip(), buildProbingHullMip(),
+              buildEnumerationBoundMip(), buildEnumerationSubstitutionMip(false),
+              buildEnumerationSubstitutionMip(true), buildCliqueMergingMip(false),
+              buildCliqueMergingMip(true)}) {
+            INFO(lp.name << " with_enumeration " << with_enumeration);
+            MipSolver direct_solver;
+            direct_solver.setVerbose(false);
+            direct_solver.load(lp);
+            const auto direct_result = direct_solver.solve();
+            REQUIRE(direct_result.status == Status::Optimal);
+
+            PresolveOptions options = cliqueProbingOptions();
+            options.enable_enumeration = with_enumeration;
+            Presolver presolver;
+            presolver.setOptions(options);
+            const LpProblem reduced = presolver.presolve(lp);
+            REQUIRE_FALSE(presolver.isInfeasible());
+
+            std::vector<Real> presolved_solution;
+            Real presolved_obj = reduced.obj_offset;
+            if (reduced.num_cols > 0) {
+                MipSolver solver;
+                solver.setVerbose(false);
+                solver.load(reduced);
+                const auto result = solver.solve();
+                REQUIRE(result.status == Status::Optimal);
+                presolved_solution = result.solution;
+                presolved_obj = result.objective;
+            }
+            CHECK_THAT(presolved_obj, WithinAbs(direct_result.objective, 1e-6));
+
+            const auto full = presolver.postsolve(presolved_solution);
+            REQUIRE(full.size() == static_cast<std::size_t>(lp.num_cols));
+            Real full_obj = 0.0;
+            for (Index j = 0; j < lp.num_cols; ++j) {
+                CHECK(full[j] >= lp.col_lower[j] - 1e-6);
+                CHECK(full[j] <= lp.col_upper[j] + 1e-6);
+                full_obj += lp.obj[j] * full[j];
+            }
+            for (Index i = 0; i < lp.num_rows; ++i) {
+                Real activity = 0.0;
+                const auto row = lp.matrix.row(i);
+                for (Index k = 0; k < row.size(); ++k) {
+                    activity += row.values[k] * full[row.indices[k]];
+                }
+                CHECK(activity >= lp.row_lower[i] - 1e-6);
+                CHECK(activity <= lp.row_upper[i] + 1e-6);
+            }
+            CHECK_THAT(full_obj, WithinAbs(direct_result.objective, 1e-6));
+        }
     }
 }
 

@@ -53,6 +53,7 @@
 #include "mipx/variable_bounds.h"
 #include "presolve_clique_table.h"
 #include "presolve_matrix.h"
+#include "presolve_probing.h"
 #include "presolve_proof.h"
 
 #include <algorithm>
@@ -93,6 +94,8 @@ struct Presolver::WorkingState : PresolveMatrix {
     /// The row visits the enumeration's calls may make in all (#736), set
     /// at its first call.
     std::uint64_t enumeration_row_visit_budget = std::numeric_limits<std::uint64_t>::max();
+    /// HiGHS's probing members (#726), kept across the probing pass's calls.
+    ProbingState probing_state;
 };
 
 namespace {
@@ -512,6 +515,8 @@ constexpr PresolveRuleStat kRuleStats[] = {
      &PresolveStats::mip_singleton_exchange_seconds},
     {"enumeration", &PresolveStats::enumeration_changes, &PresolveStats::enumeration_seconds},
     {"probing", &PresolveStats::probing_changes, &PresolveStats::probing_seconds},
+    {"clique_probing", &PresolveStats::clique_probing_changes,
+     &PresolveStats::clique_probing_seconds},
     // HiGHS's bench calls the rule dependent_equations.
     {"dependent_equations", &PresolveStats::dependent_equation_changes,
      &PresolveStats::dependent_equation_seconds},
@@ -5667,9 +5672,10 @@ Index Presolver::enumerationPass(LpProblem& lp, std::vector<bool>& col_removed,
     const Deadline deadline = deadline_.limitBy(Deadline::after(
         std::max(0.0, options_.enumeration_time_limit - stats_.enumeration_seconds)));
 
-    // HiGHS's prepareProbing: on the first call, normalise the clique rows
-    // and read every row's cliques into the table; later calls read the set
-    // packing rows only, after the enumeration (in finaliseProbing). A
+    // HiGHS's prepareProbing (prepareCliqueTablePass): on the first call,
+    // normalise the clique rows and read every row's cliques into the table;
+    // later calls read the set packing rows only, after the enumeration (in
+    // finaliseProbing). A
     // rewritten row is no combination of the rows the proof log tracks, so
     // with the log on no row is rewritten; that only forgoes the rewrite.
     // The pass's time and work limits cover the rewrite too: past either,
@@ -5677,29 +5683,12 @@ Index Presolver::enumerationPass(LpProblem& lp, std::vector<bool>& col_removed,
     if (deadline.passed() || stats_.enumeration_row_visits >= work_->enumeration_row_visit_budget) {
         return 0;
     }
-    const bool first_call = !work_->cliques_extracted;
-    work_->cliques_extracted = true;
     Index changes = 0;
-    if (first_call && work_->proof == nullptr) {
-        changes += normaliseCliqueRows(lp, col_removed, row_removed, row_active_nnz, col_active_nnz,
-                                       next_dirty_rows, next_dirty_cols);
-    }
+    const bool first_call =
+        prepareCliqueTablePass(lp, col_removed, row_removed, row_active_nnz, col_active_nnz,
+                               next_dirty_rows, next_dirty_cols, changes);
     const LpProblem view = propagationView(lp, col_removed, row_removed);
-
-    // The clique table lives for the presolve call. Columns removed since
-    // the last call, or no longer binary, leave it here (HiGHS eliminates
-    // them as presolve removes them; the cliques left are the same).
     auto& table = work_->clique_table;
-    if (!table) {
-        table = std::make_unique<PresolveCliqueTable>(lp.num_cols);
-    }
-    std::vector<std::uint8_t> keep(static_cast<std::size_t>(lp.num_cols), 0);
-    for (Index j = 0; j < lp.num_cols; ++j) {
-        keep[static_cast<std::size_t>(j)] = !col_removed[j] &&
-                                            lp.col_type[j] != VarType::Continuous &&
-                                            lp.col_lower[j] == 0.0 && lp.col_upper[j] == 1.0;
-    }
-    table->rebuild(keep);
     table->setMaxEntries(view.matrix.numNonzeros());
 
     // The pass's work limit (#736), in row visits: a multiple of the first
@@ -5725,12 +5714,57 @@ Index Presolver::enumerationPass(LpProblem& lp, std::vector<bool>& col_removed,
         infeasible_ = true;
         return changes;
     }
+    TableCounts counts;
+    changes += applyTableReductions(lp, found, col_removed, row_removed, row_active_nnz,
+                                    col_active_nnz, next_dirty_rows, next_dirty_cols, counts);
+    stats_.enumeration_fixings += counts.fixings;
+    stats_.enumeration_substitutions += counts.substitutions;
+    stats_.enumeration_rows_deleted += counts.rows_deleted;
+    stats_.enumeration_lifted_nonzeros += counts.lifted;
+    return changes;
+}
 
-    // Only integer columns take the bounds, as probing below applies only
-    // integer fixings: a continuous column's propagated bound is implied by
-    // the rows, and keeping it out keeps the pass's effect to the integer
-    // domains. The integer bounds are whole numbers already
-    // (DomainPropagator rounds them).
+bool Presolver::prepareCliqueTablePass(LpProblem& lp, std::vector<bool>& col_removed,
+                                       std::vector<bool>& row_removed,
+                                       std::vector<Index>& row_active_nnz,
+                                       std::vector<Index>& col_active_nnz,
+                                       std::vector<uint8_t>& next_dirty_rows,
+                                       std::vector<uint8_t>& next_dirty_cols, Index& changes) {
+    const bool first_call = !work_->cliques_extracted;
+    work_->cliques_extracted = true;
+    if (first_call && work_->proof == nullptr) {
+        changes += normaliseCliqueRows(lp, col_removed, row_removed, row_active_nnz, col_active_nnz,
+                                       next_dirty_rows, next_dirty_cols);
+    }
+    // The clique table lives for the presolve call. Columns removed since
+    // the last call, or no longer binary, leave it here (HiGHS eliminates
+    // them as presolve removes them; the cliques left are the same).
+    auto& table = work_->clique_table;
+    if (!table) {
+        table = std::make_unique<PresolveCliqueTable>(lp.num_cols);
+    }
+    std::vector<std::uint8_t> keep(static_cast<std::size_t>(lp.num_cols), 0);
+    for (Index j = 0; j < lp.num_cols; ++j) {
+        keep[static_cast<std::size_t>(j)] = !col_removed[j] &&
+                                            lp.col_type[j] != VarType::Continuous &&
+                                            lp.col_lower[j] == 0.0 && lp.col_upper[j] == 1.0;
+    }
+    table->rebuild(keep);
+    return first_call;
+}
+
+Index Presolver::applyTableReductions(LpProblem& lp, const TableReductions& found,
+                                      std::vector<bool>& col_removed,
+                                      std::vector<bool>& row_removed,
+                                      std::vector<Index>& row_active_nnz,
+                                      std::vector<Index>& col_active_nnz,
+                                      std::vector<uint8_t>& next_dirty_rows,
+                                      std::vector<uint8_t>& next_dirty_cols, TableCounts& counts) {
+    Index changes = 0;
+    // Only integer columns take the bounds (HiGHS's finaliseProbing takes
+    // all): a continuous column's propagated bound is implied by the rows,
+    // and keeping it out keeps the pass's effect to the integer domains. The integer bounds are
+    // whole numbers already (DomainPropagator rounds them).
     for (Index j = 0; j < lp.num_cols; ++j) {
         if (col_removed[j] || lp.col_type[j] == VarType::Continuous) {
             continue;
@@ -5755,7 +5789,7 @@ Index Presolver::enumerationPass(LpProblem& lp, std::vector<bool>& col_removed,
         markRowsTouchingCol(*work_, j, row_removed, next_dirty_rows);
         changes += (raise ? 1 : 0) + (lower_ub ? 1 : 0);
         if (!was_fixed && lp.col_upper[j] - lp.col_lower[j] <= kTol) {
-            ++stats_.enumeration_fixings;
+            ++counts.fixings;
         }
     }
 
@@ -5778,7 +5812,7 @@ Index Presolver::enumerationPass(LpProblem& lp, std::vector<bool>& col_removed,
     // otherwise implied by a clique of a row that stays, given the fixings
     // above, so it needs no postsolve beyond PostsolveDominatedRow (nothing
     // to restore).
-    for (const RowEnumeration::Lifted& lift : found.lifted) {
+    for (const TableReductions::Lifted& lift : found.lifted) {
         // A literal fixed since, or already in the row, is left out: the
         // table's literals are unfixed binaries of the view, absent from
         // their origin row, so neither is expected.
@@ -5797,7 +5831,7 @@ Index Presolver::enumerationPass(LpProblem& lp, std::vector<bool>& col_removed,
         next_dirty_rows[lift.row] = 1;
         markColsInRow(*work_, lift.row, col_removed, next_dirty_cols);
         markRowsTouchingCol(*work_, lift.col, row_removed, next_dirty_rows);
-        ++stats_.enumeration_lifted_nonzeros;
+        ++counts.lifted;
         ++changes;
     }
 
@@ -5805,7 +5839,7 @@ Index Presolver::enumerationPass(LpProblem& lp, std::vector<bool>& col_removed,
         return !col_removed[j] && lp.col_type[j] != VarType::Continuous && lp.col_lower[j] == 0.0 &&
                lp.col_upper[j] == 1.0;
     };
-    for (const RowEnumeration::Substitution& sub : found.substitutions) {
+    for (const TableReductions::Substitution& sub : found.substitutions) {
         if (!isFreeBinary(sub.substcol) || !isFreeBinary(sub.replace) ||
             sub.substcol == sub.replace || isSosMember(sub.substcol)) {
             work_->substitution_skipped = true;
@@ -5814,7 +5848,7 @@ Index Presolver::enumerationPass(LpProblem& lp, std::vector<bool>& col_removed,
         if (substituteBinaryColumn(lp, sub.substcol, sub.replace, sub.complement, col_removed,
                                    row_removed, row_active_nnz, col_active_nnz, next_dirty_rows,
                                    next_dirty_cols)) {
-            ++stats_.enumeration_substitutions;
+            ++counts.substitutions;
             ++stats_.vars_removed;
             ++changes;
         } else {
@@ -5830,9 +5864,53 @@ Index Presolver::enumerationPass(LpProblem& lp, std::vector<bool>& col_removed,
                         next_dirty_rows, next_dirty_cols);
         postsolve_stack_.push(PostsolveDominatedRow{row});
         ++stats_.rows_removed;
-        ++stats_.enumeration_rows_deleted;
+        ++counts.rows_deleted;
         ++changes;
     }
+    return changes;
+}
+
+Index Presolver::cliqueProbingPass(LpProblem& lp, std::vector<bool>& col_removed,
+                                   std::vector<bool>& row_removed,
+                                   std::vector<Index>& row_active_nnz,
+                                   std::vector<Index>& col_active_nnz,
+                                   std::vector<uint8_t>& next_dirty_rows,
+                                   std::vector<uint8_t>& next_dirty_cols) {
+    // probing_time_limit is for all of the pass's calls.
+    const Deadline deadline = deadline_.limitBy(Deadline::after(
+        std::max(0.0, options_.probing_time_limit - stats_.clique_probing_seconds)));
+    ProbingState& state = work_->probing_state;
+    // HiGHS's tryProbing needs probingContingent > numProbed.
+    if (deadline.passed() || state.probing_contingent <= state.num_probed) {
+        return 0;
+    }
+    Index changes = 0;
+    const bool first_call =
+        prepareCliqueTablePass(lp, col_removed, row_removed, row_active_nnz, col_active_nnz,
+                               next_dirty_rows, next_dirty_cols, changes);
+    const LpProblem view = propagationView(lp, col_removed, row_removed);
+    PresolveCliqueTable& table = *work_->clique_table;
+    table.setMaxEntries(view.matrix.numNonzeros());
+    const BinaryProbing found =
+        probeBinaries(view, deadline, table,
+                      first_call ? CliqueExtraction::kAllRows : CliqueExtraction::kSetPacking,
+                      options_.enumeration_clique_merging && work_->proof == nullptr, state);
+    stats_.clique_probing_probed += found.probed;
+    stats_.clique_probing_failed += found.failed_literals;
+    stats_.clique_probing_cliques += found.cliques_added;
+    if (found.infeasible) {
+        infeasible_ = true;
+        return changes;
+    }
+    TableCounts counts;
+    changes += applyTableReductions(lp, found, col_removed, row_removed, row_active_nnz,
+                                    col_active_nnz, next_dirty_rows, next_dirty_cols, counts);
+    // HiGHS's probingNumDelCol += numVarsSubstituted.
+    state.num_del_col += counts.substitutions;
+    stats_.clique_probing_bounds += found.bounds_tightened;
+    stats_.clique_probing_substitutions += counts.substitutions;
+    stats_.clique_probing_rows_deleted += counts.rows_deleted;
+    stats_.clique_probing_lifted_nonzeros += counts.lifted;
     return changes;
 }
 
@@ -6640,6 +6718,7 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
     probing_done_ = false;
     sparsify_pending_ = true;
     enumeration_productive_ = true;
+    clique_probing_productive_ = true;
 
     // Work on a copy.
     LpProblem lp = problem;
@@ -6990,6 +7069,35 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
             });
             enumeration_productive_ = ch > 0;
             stats_.enumeration_changes += ch;
+            stats_.bounds_tightened += ch - (non_bound_changes() - non_bound_before);
+            total_changes += ch;
+            if (infeasible_) {
+                ++stats_.rounds;
+                if (total_changes > 0) {
+                    ++stats_.rounds_with_changes;
+                }
+                break;
+            }
+        }
+
+        // HiGHS's probing over the clique table (#726) runs after the
+        // enumeration at each fixpoint of the cheap reductions while its
+        // last call changed something; its changes re-trigger the loop.
+        if (options_.enable_clique_probing && !lp_only && clique_probing_productive_ &&
+            total_changes == 0 && !infeasible_) {
+            sparsify_pending_ = true;  // HiGHS's trySparsify after probing.
+            const auto non_bound_changes = [&] {
+                return stats_.clique_probing_substitutions + stats_.clique_probing_rows_deleted +
+                       stats_.clique_probing_lifted_nonzeros + stats_.enumeration_rows_normalised +
+                       stats_.enumeration_normalise_fixings;
+            };
+            const Index non_bound_before = non_bound_changes();
+            ch = timed(stats_.clique_probing_seconds, [&] {
+                return cliqueProbingPass(lp, col_removed, row_removed, row_active_nnz,
+                                         col_active_nnz, next_dirty_rows, next_dirty_cols);
+            });
+            clique_probing_productive_ = ch > 0;
+            stats_.clique_probing_changes += ch;
             stats_.bounds_tightened += ch - (non_bound_changes() - non_bound_before);
             total_changes += ch;
             if (infeasible_) {

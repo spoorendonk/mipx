@@ -15,6 +15,7 @@
 namespace mipx {
 
 class VariableBoundStore;
+struct TableReductions;
 namespace presolve_detail {
 class PresolveProof;
 }
@@ -261,6 +262,18 @@ struct PresolveStats {
     Index probing_changes = 0;
     Index probing_fixings = 0;
     Index probing_coeff_strengthenings = 0;
+    /// enable_clique_probing (#726), over its calls: changes, binaries
+    /// probed, failed probes, size-two cliques added, hull bound
+    /// tightenings, and the substitutions, deleted rows and lifted nonzeros
+    /// of its clique table.
+    Index clique_probing_changes = 0;
+    Index clique_probing_probed = 0;
+    Index clique_probing_failed = 0;
+    Index clique_probing_cliques = 0;
+    Index clique_probing_bounds = 0;
+    Index clique_probing_substitutions = 0;
+    Index clique_probing_rows_deleted = 0;
+    Index clique_probing_lifted_nonzeros = 0;
     /// Bounds of an LP's columns that presolve tightened and then put back
     /// to their original value, as the remaining rows still imply the
     /// tightened ones; bounds_tightened still counts them. The barrier pays
@@ -310,6 +323,7 @@ struct PresolveStats {
     Real integer_row_strengthening_seconds = 0.0;
     Real enumeration_seconds = 0.0;
     Real probing_seconds = 0.0;
+    Real clique_probing_seconds = 0.0;
     Real implied_bounds_relaxed_seconds = 0.0;
     /// Finite implied row-dual bounds (lower and upper counted apart) the
     /// enable_dominated_columns derivation found (#375).
@@ -505,6 +519,17 @@ struct PresolveOptions {
     Int probing_max_rounds = 2;
     Int probing_max_probes_per_round = 5000;
     double probing_time_limit = 5.0;  // seconds
+    /// HiGHS's presolve probing (#726; src/presolve/presolve_probing.h):
+    /// probe each binary at 1 and at 0 through the rows and the clique table
+    /// the enumeration shares, in HiGHS's order and under its limits; a
+    /// failed probe fixes the column, an implied binary adds a size-two
+    /// clique, and a non-binary column takes the hull of both probes'
+    /// bounds; the table's substitutions and merging then apply as after
+    /// the enumeration. Runs after the enumeration at each fixpoint of the
+    /// cheap reductions while its last call changed something and HiGHS's
+    /// probe budget lasts. Its calls share probing_time_limit. Off by
+    /// default (#749 decides).
+    bool enable_clique_probing = false;
     /// Derive column bounds from row activities inside the reduction loop.
     bool enable_activity_bound_tightening = true;
     /// Fix an expensive continuous column at its lower bound when a cheaper
@@ -783,6 +808,41 @@ private:
                           std::vector<bool>& row_removed, std::vector<Index>& row_active_nnz,
                           std::vector<Index>& col_active_nnz, std::vector<uint8_t>& next_dirty_rows,
                           std::vector<uint8_t>& next_dirty_cols);
+    // HiGHS's presolve probing over the enumeration's clique table
+    // (enable_clique_probing, #726): fixes the columns a failed probe rules
+    // out, tightens bounds to both probes' hull, and applies the table's
+    // substitutions and merging as enumerationPass does. Returns its changes.
+    Index cliqueProbingPass(LpProblem& lp, std::vector<bool>& col_removed,
+                            std::vector<bool>& row_removed, std::vector<Index>& row_active_nnz,
+                            std::vector<Index>& col_active_nnz,
+                            std::vector<uint8_t>& next_dirty_rows,
+                            std::vector<uint8_t>& next_dirty_cols);
+    // HiGHS's prepareProbing for enumerationPass and cliqueProbingPass: on
+    // the first call of either normaliseCliqueRows (adding its changes to
+    // `changes`), then the clique table, made on first use, rebuilt over the
+    // free binaries and sized to `view`. Returns whether this is the first
+    // call, which reads every row's cliques.
+    bool prepareCliqueTablePass(LpProblem& lp, std::vector<bool>& col_removed,
+                                std::vector<bool>& row_removed, std::vector<Index>& row_active_nnz,
+                                std::vector<Index>& col_active_nnz,
+                                std::vector<uint8_t>& next_dirty_rows,
+                                std::vector<uint8_t>& next_dirty_cols, Index& changes);
+    // What applyTableReductions applied.
+    struct TableCounts {
+        Index fixings = 0;
+        Index substitutions = 0;
+        Index rows_deleted = 0;
+        Index lifted = 0;
+    };
+    // HiGHS's finaliseProbing after the pass: the integer columns' bounds,
+    // the lifted nonzeros, the substitutions and the deleted rows of
+    // `found`. Returns the changes, the bound changes counted one per bound.
+    Index applyTableReductions(LpProblem& lp, const TableReductions& found,
+                               std::vector<bool>& col_removed, std::vector<bool>& row_removed,
+                               std::vector<Index>& row_active_nnz,
+                               std::vector<Index>& col_active_nnz,
+                               std::vector<uint8_t>& next_dirty_rows,
+                               std::vector<uint8_t>& next_dirty_cols, TableCounts& counts);
     // HiGHS's normaliseCliqueRows, at the enumeration's first call (#734): a
     // pure binary row whose binary points are those of a set packing row
     // (or partitioning row, for an equation) is rewritten as one, after
@@ -859,6 +919,8 @@ private:
     /// The enumeration pass runs at a fixpoint only while its last call
     /// tightened a bound (HiGHS reruns it while it shrinks the problem).
     bool enumeration_productive_ = true;
+    // enable_clique_probing's last call changed something (or none ran yet).
+    bool clique_probing_productive_ = true;
     /// The working matrix (#326): every pass reads it, and every coefficient
     /// change is made in it; the input's matrix stays as given. Set only
     /// while presolve() runs, to its matrix and optional proof state.

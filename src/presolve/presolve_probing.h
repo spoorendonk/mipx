@@ -1,0 +1,78 @@
+// Translated from HiGHS 1.16: highs/presolve/HPresolveProbing.cpp
+// (HPresolve::runProbing, computeProbingScore) and highs/mip/
+// HighsImplications.cpp (HighsImplications::runProbing,
+// computeImplications). HiGHS's licence is in enumeration.h.
+
+#pragma once
+
+#include "mipx/core.h"
+#include "table_reductions.h"
+
+#include <cstdint>
+#include <vector>
+
+namespace mipx {
+
+class Deadline;
+class PresolveCliqueTable;
+struct LpProblem;
+
+/// HiGHS's probing members of HPresolve, kept over the calls of one presolve:
+/// the probe budget, the probes so far, the columns probing deleted, and
+/// each column's probes (indexed by the problem's columns, which must stay
+/// the same over the calls).
+struct ProbingState {
+    std::int64_t probing_contingent = 1000;
+    Index num_probed = 0;
+    Index num_del_col = 0;
+    std::vector<Index> num_probes;
+};
+
+/// What probeBinaries found: the table's reductions and the call's counts.
+struct BinaryProbing : TableReductions {
+    /// Binaries probed (HiGHS's numProbed - oldNumProbed).
+    Index probed = 0;
+    /// Literals whose probe failed, fixed to the other value.
+    Index failed_literals = 0;
+    /// Size-two cliques handed to the table from the probes' implications.
+    Index cliques_added = 0;
+    /// Bounds of non-binary columns tightened to the hull of both probes.
+    Index bounds_tightened = 0;
+    /// The probe loop stopped at HiGHS's early abort (probingEarlyAbort):
+    /// the deletions so far passed its threshold.
+    bool early_abort = false;
+};
+
+/// HiGHS's presolve probing (#726), on `table`, whose columns must be those
+/// of `problem`. HiGHS's prepareProbing (see prepareCliqueTable), then each
+/// binary in order of its probing score (the product of the table's
+/// implications of its two literals, capped at 5000 and divided by one more
+/// than its earlier probes; their sum, capped at 100; then a hash of the
+/// column) is probed at 1 and at 0:
+/// - a literal whose propagation (rows and table) fails is infeasible:
+///   vertexInfeasible fixes the column to the other value;
+/// - each binary the probe fixes, other than through the table's own
+///   implications of the probed literal (or through any of the table's
+///   implications once it holds 100,000 entries plus the nonzeros), gives
+///   the size-two clique of the probed literal and the complement of the
+///   implied one;
+/// - a non-binary column both probes tighten takes the hull of the two
+///   bounds.
+/// HiGHS's limits stop the loop: its early abort (the newly fixed columns
+/// and the table's substitutions pass max(1000, (rows + cols) / 20), or
+/// min of those after 2500 probes in the call), a full table or more than
+/// max(1e6, 2 nnz) new cliques or implications, the neighbourhood queries
+/// past their contingent, the probes past `state.probing_contingent`, or the
+/// deadline. Then HiGHS's finaliseProbing (see finaliseCliqueTable).
+///
+/// Deviations from HiGHS:
+/// - a non-binary column both probes fix, at values that differ, is left as
+///   it is; HiGHS substitutes it (#749);
+/// - the ties are broken by a hash of the column, not HiGHS's random stream;
+/// - HiGHS's dual-fix probing and lifting for probing (off by default) and
+///   its variable bounds are not ported.
+BinaryProbing probeBinaries(const LpProblem& problem, const Deadline& deadline,
+                            PresolveCliqueTable& table, CliqueExtraction extraction,
+                            bool merge_cliques, ProbingState& state);
+
+}  // namespace mipx

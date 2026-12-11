@@ -74,6 +74,8 @@ add_library(mipx STATIC
     presolve/dependent_equations.cpp
     presolve/dual_bounds.cpp
     presolve/enumeration.cpp
+    presolve/presolve_probing.cpp
+    presolve/propagator_domain.cpp
     presolve/lp_folding.cpp
     lp/lazy_rows.cpp
     presolve/presolve.cpp

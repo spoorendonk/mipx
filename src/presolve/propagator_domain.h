@@ -1,0 +1,127 @@
+#pragma once
+
+#include "mipx/domain.h"
+#include "presolve_clique_table.h"
+#include "table_reductions.h"
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <vector>
+
+namespace mipx {
+
+struct LpProblem;
+
+/// The DomainPropagator as the clique table's domain, for the presolve
+/// passes over the table (enumeration, probing). HiGHS's changeBound adds the
+/// clique table's implications of each binary it fixes; here propagate()
+/// alternates the propagator's fixpoint with the table's implications of the
+/// binaries fixed since mark(), until neither changes a bound (HiGHS reaches
+/// the same fixpoint).
+class PropagatorDomain final : public CliqueDomain {
+public:
+    /// The trail entries [begin, end) that the table's implications of
+    /// fixing column `col` made: HiGHS's Reason::cliqueTable(col, val).
+    struct CliqueRange {
+        std::size_t begin = 0;
+        std::size_t end = 0;
+        Index col = -1;
+    };
+
+    PropagatorDomain(DomainPropagator& dp, const PresolveCliqueTable* table, Index num_rows)
+        : dp_(dp),
+          table_(table),
+          mark_(dp.numChanges()),
+          row_budget_(static_cast<Int>(std::min<std::int64_t>(
+              std::int64_t{DomainPropagator::kMaxRowRounds} * std::max<Index>(num_rows, 1),
+              std::numeric_limits<Int>::max()))) {}
+
+    [[nodiscard]] Real lower(Index col) const override { return dp_.getLower(col); }
+    [[nodiscard]] Real upper(Index col) const override { return dp_.getUpper(col); }
+    void changeLower(Index col, Real value) override {
+        if (value > dp_.getUpper(col) + DomainPropagator::kTol) {
+            infeasible_ = true;
+            return;
+        }
+        dp_.setBound(col, value, dp_.getUpper(col));
+    }
+    void changeUpper(Index col, Real value) override {
+        if (value < dp_.getLower(col) - DomainPropagator::kTol) {
+            infeasible_ = true;
+            return;
+        }
+        dp_.setBound(col, dp_.getLower(col), value);
+    }
+    void fixCol(Index col, Real value) override {
+        if (dp_.getLower(col) < value) {
+            changeLower(col, value);
+        }
+        if (!infeasible_ && dp_.getUpper(col) > value) {
+            changeUpper(col, value);
+        }
+    }
+    [[nodiscard]] bool infeasible() const override { return infeasible_; }
+    void markInfeasible() override { infeasible_ = true; }
+    void propagate(std::vector<Index>& changed) override;
+    /// propagate() without the changed columns; false when infeasible.
+    bool propagate() {
+        scratch_.clear();
+        propagate(scratch_);
+        return !infeasible_;
+    }
+    /// Start the changes propagate() reacts to at the trail's end (after a
+    /// checkpoint push or pop), and drop the clique ranges past it.
+    void mark() {
+        mark_ = dp_.numChanges();
+        while (!clique_ranges_.empty() && clique_ranges_.back().end > mark_) {
+            clique_ranges_.pop_back();
+        }
+    }
+    void clearInfeasible() { infeasible_ = false; }
+    /// Row visits of every propagate() so far.
+    [[nodiscard]] std::uint64_t rowVisits() const { return row_visits_; }
+    /// The trail ranges of the table's implications, in trail order, for
+    /// the trail as it stands (mark() after a checkpoint pop drops those
+    /// past it). Recorded only after recordCliqueRanges(true).
+    [[nodiscard]] const std::vector<CliqueRange>& cliqueRanges() const { return clique_ranges_; }
+    void recordCliqueRanges(bool on) {
+        record_ranges_ = on;
+        clique_ranges_.clear();
+    }
+
+private:
+    DomainPropagator& dp_;
+    const PresolveCliqueTable* table_;
+    std::size_t mark_;
+    Int row_budget_;
+    std::uint64_t row_visits_ = 0;
+    /// The first propagate() has run: the propagator's every row has been
+    /// visited since load().
+    bool at_fixpoint_ = false;
+    bool infeasible_ = false;
+    bool record_ranges_ = false;
+    std::vector<Index> scratch_;
+    std::vector<CliqueRange> clique_ranges_;
+};
+
+/// HiGHS's prepareProbing after its normaliseCliqueRows, for a pass whose
+/// domain has `problem`'s bounds: propagate them; on the first call
+/// (kAllRows) extract every row's cliques and propagate what they fixed;
+/// cleanupFixed and propagate. False when that proves infeasibility.
+bool prepareCliqueTable(PropagatorDomain& domain, PresolveCliqueTable& table,
+                        const LpProblem& problem, CliqueExtraction extraction);
+
+/// HiGHS's finaliseProbing and the start of applyConflictGraphSubstitutions:
+/// cleanupFixed; on a later call (kSetPacking) the set packing rows read in;
+/// with `merge_cliques` (#741) the cliques merged, the deleted rows and lifted
+/// entries moved to `out` and cleared from the table; a fixing of one column
+/// of a substitution fixes the other; propagate. Then `out` takes the
+/// domain's bounds and the substitutions of unfixed columns, which leave the
+/// table. Sets `out.infeasible` instead when a step proves infeasibility.
+void finaliseCliqueTable(PropagatorDomain& domain, const DomainPropagator& dp,
+                         PresolveCliqueTable& table, const LpProblem& problem,
+                         CliqueExtraction extraction, bool merge_cliques, TableReductions& out);
+
+}  // namespace mipx

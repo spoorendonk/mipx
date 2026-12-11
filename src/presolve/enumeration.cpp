@@ -9,6 +9,7 @@
 #include "mipx/domain.h"
 #include "mipx/lp_problem.h"
 #include "presolve_clique_table.h"
+#include "propagator_domain.h"
 
 #include <algorithm>
 #include <bit>
@@ -38,108 +39,6 @@ constexpr Real kFeasTol = 1e-6;
 // The score caps of HiGHS's computeProbingScore.
 constexpr std::int64_t kMaxImplicationProduct = 5000;
 constexpr std::int64_t kMaxImplicationSum = 100;
-
-/// The DomainPropagator as the clique table's domain. HiGHS's changeBound
-/// adds the clique table's implications of each binary it fixes; here
-/// propagate() alternates the propagator's fixpoint with the table's
-/// implications of the binaries fixed since mark(), until neither changes a
-/// bound (HiGHS reaches the same fixpoint).
-class PropagatorDomain final : public CliqueDomain {
-public:
-    PropagatorDomain(DomainPropagator& dp, const PresolveCliqueTable* table, Index num_rows)
-        : dp_(dp),
-          table_(table),
-          mark_(dp.numChanges()),
-          row_budget_(static_cast<Int>(std::min<std::int64_t>(
-              std::int64_t{DomainPropagator::kMaxRowRounds} * std::max<Index>(num_rows, 1),
-              std::numeric_limits<Int>::max()))) {}
-
-    [[nodiscard]] Real lower(Index col) const override { return dp_.getLower(col); }
-    [[nodiscard]] Real upper(Index col) const override { return dp_.getUpper(col); }
-    void changeLower(Index col, Real value) override {
-        if (value > dp_.getUpper(col) + DomainPropagator::kTol) {
-            infeasible_ = true;
-            return;
-        }
-        dp_.setBound(col, value, dp_.getUpper(col));
-    }
-    void changeUpper(Index col, Real value) override {
-        if (value < dp_.getLower(col) - DomainPropagator::kTol) {
-            infeasible_ = true;
-            return;
-        }
-        dp_.setBound(col, dp_.getLower(col), value);
-    }
-    void fixCol(Index col, Real value) override {
-        if (dp_.getLower(col) < value) {
-            changeLower(col, value);
-        }
-        if (!infeasible_ && dp_.getUpper(col) > value) {
-            changeUpper(col, value);
-        }
-    }
-    [[nodiscard]] bool infeasible() const override { return infeasible_; }
-    void markInfeasible() override { infeasible_ = true; }
-    void propagate(std::vector<Index>& changed) override {
-        while (!infeasible_) {
-            // Past the first fixpoint every bound change queues its rows, so
-            // with none queued there is nothing to propagate. The propagator
-            // would sweep every row instead (#736: thousands of sweeps per
-            // call on ex10, one per clique added); HiGHS's propagate visits
-            // only the rows its changes marked.
-            if (!at_fixpoint_ || dp_.hasQueuedRows()) {
-                // DomainPropagator::propagate()'s own budget, with the
-                // visits it spends counted.
-                Int left = row_budget_;
-                const bool feasible = dp_.propagateWithRowBudget(left);
-                row_visits_ += static_cast<std::uint64_t>(row_budget_ - left);
-                if (!feasible) {
-                    infeasible_ = true;
-                    return;
-                }
-                at_fixpoint_ = true;
-            }
-            const std::size_t end = dp_.numChanges();
-            for (std::size_t i = mark_; i < end && !infeasible_; ++i) {
-                const Index col = dp_.changedColumn(i);
-                changed.push_back(col);
-                const Real lo = dp_.getLower(col);
-                if (table_ != nullptr && lo == dp_.getUpper(col) && (lo == 0.0 || lo == 1.0)) {
-                    table_->addImplications(*this, col, static_cast<Index>(lo));
-                }
-            }
-            mark_ = end;
-            // Propagate again only if the implications changed a bound.
-            if (dp_.numChanges() == end) {
-                return;
-            }
-        }
-    }
-    /// propagate() without the changed columns; false when infeasible.
-    bool propagate() {
-        scratch_.clear();
-        propagate(scratch_);
-        return !infeasible_;
-    }
-    /// Start the changes propagate() reacts to at the trail's end (after a
-    /// checkpoint push or pop).
-    void mark() { mark_ = dp_.numChanges(); }
-    void clearInfeasible() { infeasible_ = false; }
-    /// Row visits of every propagate() so far.
-    [[nodiscard]] std::uint64_t rowVisits() const { return row_visits_; }
-
-private:
-    DomainPropagator& dp_;
-    const PresolveCliqueTable* table_;
-    std::size_t mark_;
-    Int row_budget_;
-    std::uint64_t row_visits_ = 0;
-    /// The first propagate() has run: the propagator's every row has been
-    /// visited since load().
-    bool at_fixpoint_ = false;
-    bool infeasible_ = false;
-    std::vector<Index> scratch_;
-};
 
 std::uint64_t mix64(std::uint64_t x) {
     // splitmix64's finalizer.
@@ -446,26 +345,10 @@ RowEnumeration enumerateRowSolutions(const LpProblem& problem, const Deadline& d
         return result;
     }
     PropagatorDomain domain(dp, table, problem.num_rows);
-    if (!domain.propagate()) {
+    if (table != nullptr ? !prepareCliqueTable(domain, *table, problem, extraction)
+                         : !domain.propagate()) {
         result.infeasible = true;
         return result;
-    }
-    if (table != nullptr) {
-        if (extraction == CliqueExtraction::kAllRows) {
-            // HiGHS's prepareProbing on its first call: the formulation's
-            // cliques, then propagation of what they fixed.
-            table->extractCliques(domain, problem);
-            if (domain.infeasible() || !domain.propagate()) {
-                result.infeasible = true;
-                return result;
-            }
-        }
-        // HiGHS's prepareProbing ends with cleanupFixed.
-        table->cleanupFixed(domain);
-        if (domain.infeasible() || !domain.propagate()) {
-            result.infeasible = true;
-            return result;
-        }
     }
     // The bounds of the base domain, kept in step with it.
     std::vector<Real>& lower = result.lower;
@@ -679,39 +562,10 @@ RowEnumeration enumerateRowSolutions(const LpProblem& problem, const Deadline& d
     }
 
     if (table != nullptr) {
-        // HiGHS's finaliseProbing and the start of
-        // applyConflictGraphSubstitutions: after a later call's set packing
-        // rows are read in, the cliques are merged (#741), a fixing of one
-        // column of a substitution fixes the other, and a substitution of a
-        // fixed column is dropped, the fixing kept.
-        table->cleanupFixed(domain);
-        if (!domain.infeasible() && extraction == CliqueExtraction::kSetPacking) {
-            table->extractCliques(domain, problem, false);
-        }
-        if (!domain.infeasible() && merge_cliques) {
-            table->runCliqueMerging(domain, problem.matrix.numNonzeros());
-            result.deleted_rows = std::move(table->getDeletedRows());
-            table->getDeletedRows().clear();
-            for (const auto& [row, v] : table->getCliqueExtensions()) {
-                result.lifted.push_back({row, v.col, v.val == 0});
-            }
-            table->getCliqueExtensions().clear();
-        }
-        if (!domain.infeasible()) {
-            table->fixSubstitutedCols(domain);
-        }
-        if (domain.infeasible() || !domain.propagate()) {
-            result.infeasible = true;
+        finaliseCliqueTable(domain, dp, *table, problem, extraction, merge_cliques, result);
+        if (result.infeasible) {
             return result;
         }
-        sync();
-        for (const auto& s : table->getSubstitutions()) {
-            if (dp.getLower(s.substcol) == dp.getUpper(s.substcol)) {
-                continue;
-            }
-            result.substitutions.push_back({s.substcol, s.replace.col, s.replace.val == 0});
-        }
-        table->clearSubstitutions();
     }
     result.row_visits = domain.rowVisits();
     return result;
