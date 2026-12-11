@@ -590,11 +590,11 @@ struct PresolveOptions {
     /// sparsify's never, as HiGHS loops back after the aggregator only above
     /// that threshold and never after sparsify. Their changes still send the
     /// loop on. HiGHS runs its fast loop after sparsify and before those
-    /// stages; here they run in the same round on the problem as sparsify
-    /// left it, the rows it emptied dropped, and the next round's reductions
-    /// catch up. MIP singleton
-    /// stuffing, MIP singleton exchange and opposing rows have no HiGHS
-    /// counterpart there and take the same gate as the enumeration. Without
+    /// stages; here they run in the same round on the problem as the
+    /// aggregator and sparsify left it, with the rows they emptied dropped,
+    /// and the next round's reductions catch up. MIP singleton stuffing, MIP
+    /// singleton exchange and opposing rows have no HiGHS counterpart there
+    /// and take the same gate as the enumeration. Without
     /// the gate, any change of the aggregator's or sparsify's holds those
     /// stages back, and their small tails can use up the 20 rounds first: on
     /// MIPLIB's piperout-08 with the aggregator, the enumeration never ran
