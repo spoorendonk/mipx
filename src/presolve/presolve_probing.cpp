@@ -112,6 +112,10 @@ public:
             }
             const Real lb = std::min(lb_down, lb_up);
             const Real ub = std::max(ub_down, ub_up);
+            if (problem_.col_type[j] == VarType::Continuous &&
+                (lb > dp_.getLower(j) || ub < dp_.getUpper(j))) {
+                result_.continuous_cols.push_back(j);
+            }
             if (lb > dp_.getLower(j)) {
                 domain_.changeLower(j, lb);
                 ++num_reductions;
@@ -242,7 +246,6 @@ BinaryProbing probeBinaries(const LpProblem& problem, const Deadline& deadline,
     BinaryProbing result;
     result.lower = problem.col_lower;
     result.upper = problem.col_upper;
-    result.continuous_bounds = true;
     const auto n = static_cast<std::size_t>(problem.num_cols);
     if (n == 0 || problem.num_rows == 0) {
         return result;
@@ -379,6 +382,10 @@ BinaryProbing probeBinaries(const LpProblem& problem, const Deadline& deadline,
         result.infeasible = true;
         return result;
     }
+    std::sort(result.continuous_cols.begin(), result.continuous_cols.end());
+    result.continuous_cols.erase(
+        std::unique(result.continuous_cols.begin(), result.continuous_cols.end()),
+        result.continuous_cols.end());
     finaliseCliqueTable(domain, dp, table, problem, extraction, merge_cliques, result);
     if (!result.infeasible) {
         result.row_visits = domain.rowVisits();

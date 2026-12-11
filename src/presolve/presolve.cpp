@@ -5761,14 +5761,19 @@ Index Presolver::applyTableReductions(LpProblem& lp, const TableReductions& foun
                                       std::vector<uint8_t>& next_dirty_rows,
                                       std::vector<uint8_t>& next_dirty_cols, TableCounts& counts) {
     Index changes = 0;
-    // Without found.continuous_bounds only integer columns take the bounds
-    // (HiGHS's finaliseProbing takes all): the enumeration's continuous
-    // bounds are propagated, so implied by the rows, and keeping them out
-    // keeps its effect to the integer domains. Probing's are not (a hull of
-    // two probes), so it takes them all. The integer bounds are whole numbers
-    // already (DomainPropagator rounds them).
+    // The integer columns take the bounds, and of the continuous ones only
+    // found.continuous_cols (probing's hulls): a continuous column's
+    // propagated bound is implied by the rows, and keeping it out keeps the
+    // pass's effect to the integer domains (HiGHS applies those its domain's
+    // 30% filter accepted). The integer bounds are whole numbers already
+    // (DomainPropagator rounds them).
+    auto continuous = found.continuous_cols.begin();
     for (Index j = 0; j < lp.num_cols; ++j) {
-        if (col_removed[j] || (!found.continuous_bounds && lp.col_type[j] == VarType::Continuous)) {
+        const bool hull = continuous != found.continuous_cols.end() && *continuous == j;
+        if (hull) {
+            ++continuous;
+        }
+        if (col_removed[j] || (!hull && lp.col_type[j] == VarType::Continuous)) {
             continue;
         }
         const Real lo = found.lower[static_cast<std::size_t>(j)];

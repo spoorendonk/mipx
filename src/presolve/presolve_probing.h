@@ -69,6 +69,15 @@ struct BinaryProbing : TableReductions {
 /// Deviations from HiGHS:
 /// - a non-binary column both probes fix, at values that differ, is left as
 ///   it is; HiGHS substitutes it (#749);
+/// - the table's implications of a binary a row fixes wait for the rows'
+///   fixpoint (HiGHS applies them at the fixing), so a binary that such an
+///   implication and another row both fix counts as the row's: once the
+///   table is so large that all its implications are left out, the probe
+///   keeps it (a valid, redundant clique). The probed literal's own
+///   implications come first, as in HiGHS;
+/// - a continuous column takes only the hull bounds, not its propagated
+///   ones (HiGHS applies those its domain accepts, at least 30% of the
+///   range);
 /// - the ties are broken by a hash of the column, not HiGHS's random stream;
 /// - HiGHS's dual-fix probing and lifting for probing (off by default) and
 ///   its variable bounds are not ported.

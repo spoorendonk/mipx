@@ -14,7 +14,9 @@ void PropagatorDomain::propagate(std::vector<Index>& changed) {
     // the binaries they fix in turn: HiGHS's changeBound applies them at
     // once, so a binary that both the table and a row would fix is the
     // table's (Reason::cliqueTable), which probing leaves out of its
-    // implications. The fixpoint is the same either way.
+    // implications. The fixpoint is the same either way. The implications of
+    // a binary a row fixes wait for the rows' fixpoint (HiGHS applies them
+    // inside the sweep).
     if (infeasible_ || (record_ranges_ && !addImplications(changed, true))) {
         return;
     }

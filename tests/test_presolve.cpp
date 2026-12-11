@@ -5828,6 +5828,18 @@ TEST_CASE("Probing: a non-binary column takes the hull of both probes", "[presol
     CHECK(found.upper[1] == 3.0);
     CHECK(found.lower[1] == 0.0);
     CHECK(found.upper[0] == 1.0);
+    CHECK(found.continuous_cols.empty());
+
+    // A continuous column's hull is listed for presolve to apply.
+    const LpProblem continuous = buildProbingHullMip(VarType::Continuous);
+    PresolveCliqueTable continuous_table(continuous.num_cols);
+    ProbingState continuous_state;
+    const BinaryProbing hull = probeBinaries(continuous, Deadline{}, continuous_table,
+                                             CliqueExtraction::kAllRows, false, continuous_state);
+    REQUIRE_FALSE(hull.infeasible);
+    // The propagator relaxes a continuous bound by its row tolerance.
+    CHECK_THAT(hull.upper[1], WithinAbs(3.0, 1e-6));
+    CHECK(hull.continuous_cols == std::vector<Index>{1});
 }
 
 TEST_CASE("Probing: the table's implications of the probed literal give no clique", "[presolve]") {

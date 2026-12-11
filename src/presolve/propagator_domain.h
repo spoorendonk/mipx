@@ -19,8 +19,9 @@ struct LpProblem;
 /// clique table's implications of each binary it fixes; here propagate()
 /// alternates the propagator's fixpoint with the table's implications of the
 /// binaries fixed since mark(), until neither changes a bound (HiGHS reaches
-/// the same fixpoint). With the clique ranges recorded, the implications
-/// come first and transitively, as in HiGHS.
+/// the same fixpoint). With the clique ranges recorded, the implications of
+/// the binaries fixed since mark() come first and transitively, as in
+/// HiGHS; those of a binary a row fixes still wait for the rows' fixpoint.
 class PropagatorDomain final : public CliqueDomain {
 public:
     /// The trail entries [begin, end) that the table's implications of

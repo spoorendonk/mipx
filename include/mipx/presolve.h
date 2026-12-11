@@ -839,7 +839,7 @@ private:
         Index lifted = 0;
     };
     // HiGHS's finaliseProbing after the pass: the integer columns' bounds
-    // (every column's with found.continuous_bounds),
+    // and found.continuous_cols',
     // the lifted nonzeros, the substitutions and the deleted rows of
     // `found`. Returns the changes, the bound changes counted one per bound.
     Index applyTableReductions(LpProblem& lp, const TableReductions& found,
