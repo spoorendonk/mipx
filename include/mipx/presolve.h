@@ -191,8 +191,10 @@ struct PresolveStats {
     Index forcing_row_changes = 0;
     Index dominated_row_changes = 0;
     Index coeff_tightening_changes = 0;
-    /// Rows changed by enable_integer_row_strengthening (#748), of which
-    /// integer_row_cg_strengthenings by its Chvátal–Gomory rounding.
+    /// Row changes by enable_integer_row_strengthening (#748): its
+    /// Chvátal–Gomory rounding (also counted in
+    /// integer_row_cg_strengthenings) and its coefficient strengthening each
+    /// count one, so a row both change counts two.
     Index integer_row_strengthening_changes = 0;
     Index integer_row_cg_strengthenings = 0;
     Index implied_equation_changes = 0;

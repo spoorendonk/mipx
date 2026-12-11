@@ -6603,17 +6603,22 @@ TEST_CASE("Presolve integer-row strengthening rounds an inequality by Chvatal-Go
         CHECK(r.a1 == 0.5);
         CHECK(r.lower == 0.5);
     }
+    // In the next two, each cost pulls its column against the row, as in
+    // strengthenOneRow, so the row reaches the rule.
     SECTION("not with a continuous column") {
-        auto lp = buildScaledLp({0.0, 0.0}, {0.0, 0.0}, {1.0, 1.0}, {0.5}, {kInf},
+        auto lp = buildScaledLp({1.0, 1.0}, {0.0, 0.0}, {1.0, 1.0}, {0.5}, {kInf},
                                 {{0, 0, a}, {0, 1, a}});
         lp.col_type[0] = VarType::Binary;
         Presolver presolver;
         presolver.setOptions(integerRowStrengtheningOptions());
-        static_cast<void>(presolver.presolve(lp));
+        const LpProblem reduced = presolver.presolve(lp);
+        REQUIRE(reduced.num_rows == 1);
+        REQUIRE(reduced.num_cols == 2);
+        // Coefficient strengthening may still change the binary's a.
         CHECK(presolver.stats().integer_row_cg_strengthenings == 0);
     }
     SECTION("off by default") {
-        auto lp = buildScaledLp({0.0, 0.0}, {0.0, 0.0}, {1.0, 1.0}, {0.5}, {kInf},
+        auto lp = buildScaledLp({1.0, 1.0}, {0.0, 0.0}, {1.0, 1.0}, {0.5}, {kInf},
                                 {{0, 0, a}, {0, 1, a}});
         makeInteger(lp, VarType::Binary);
         CHECK_FALSE(PresolveOptions{}.enable_integer_row_strengthening);
@@ -6622,8 +6627,11 @@ TEST_CASE("Presolve integer-row strengthening rounds an inequality by Chvatal-Go
         PresolveOptions options = integerRowStrengtheningOptions();
         options.enable_integer_row_strengthening = false;
         presolver.setOptions(options);
-        static_cast<void>(presolver.presolve(lp));
+        const LpProblem reduced = presolver.presolve(lp);
+        REQUIRE(reduced.num_rows == 1);
+        REQUIRE(reduced.num_cols == 2);
         CHECK(presolver.stats().integer_row_strengthening_changes == 0);
+        CHECK(reduced.row_lower[0] == 0.5);
     }
 }
 

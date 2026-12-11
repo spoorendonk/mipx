@@ -6276,6 +6276,20 @@ Index Presolver::strengthenIntegerRows(LpProblem& lp, const std::vector<bool>& c
     const auto isIntegerCol = [&](Index j) {
         return lp.col_type[j] == VarType::Integer || lp.col_type[j] == VarType::Binary;
     };
+    // An integer column's bounds rounded in, as HiGHS keeps them
+    // (HPresolve::changeColLower/Upper round with its MIP feasibility
+    // tolerance). mipx rounds them at presolve entry, but not every later
+    // tightening does, and the shift, the complement and strengthenCoefs's
+    // x <= u - 1 all need an integral bound.
+    constexpr Real kIntBoundTol = 1e-6;
+    const auto colLower = [&](Index j) {
+        const Real lb = lp.col_lower[j];
+        return isIntegerCol(j) ? std::ceil(lb - kIntBoundTol) : lb;
+    };
+    const auto colUpper = [&](Index j) {
+        const Real ub = lp.col_upper[j];
+        return isIntegerCol(j) ? std::floor(ub + kIntBoundTol) : ub;
+    };
 
     Index changes = 0;
     std::vector<Index> row_index;
@@ -6292,8 +6306,8 @@ Index Presolver::strengthenIntegerRows(LpProblem& lp, const std::vector<bool>& c
         for (std::size_t k = 0; k < row_index.size(); ++k) {
             const Index j = row_index[k];
             const Real a = row_coefs[k];
-            const Real lb = lp.col_lower[j];
-            const Real ub = lp.col_upper[j];
+            const Real lb = colLower(j);
+            const Real ub = colUpper(j);
             const Real for_lower = a > 0.0 ? lb : ub;
             const Real for_upper = a > 0.0 ? ub : lb;
             if (finite(for_lower)) {
@@ -6429,10 +6443,10 @@ Index Presolver::strengthenIntegerRows(LpProblem& lp, const std::vector<bool>& c
                 const Real absval = std::abs(val);
                 min_abs = std::min(min_abs, absval);
                 max_abs = std::max(max_abs, absval);
-                if (val < 0.0 && finite(lp.col_upper[j])) {
-                    rhs -= val * CDouble(lp.col_upper[j]);
-                } else if (val > 0.0 && finite(lp.col_lower[j])) {
-                    rhs -= val * CDouble(lp.col_lower[j]);
+                if (val < 0.0 && finite(colUpper(j))) {
+                    rhs -= val * CDouble(colUpper(j));
+                } else if (val > 0.0 && finite(colLower(j))) {
+                    rhs -= val * CDouble(colLower(j));
                 } else {
                     bounded = false;  // Cannot shift or complement.
                 }
@@ -6485,13 +6499,15 @@ Index Presolver::strengthenIntegerRows(LpProblem& lp, const std::vector<bool>& c
                     for (std::size_t k = 0; k < row_coefs.size(); ++k) {
                         const Index j = row_index[k];
                         const Real val = direction * row_coefs[k];
-                        if (val < 0.0 && finite(lp.col_upper[j])) {
+                        if (val < 0.0 && finite(colUpper(j))) {
+                            const Real ub = colUpper(j);
                             rounded_coefs[k] = -rounded_coefs[k];
-                            rounded_rhs += rounded_coefs[k] * CDouble(lp.col_upper[j]);
-                            shift = std::max(shift, std::abs(rounded_coefs[k] * lp.col_upper[j]));
-                        } else if (val > 0.0 && finite(lp.col_lower[j])) {
-                            rounded_rhs += rounded_coefs[k] * CDouble(lp.col_lower[j]);
-                            shift = std::max(shift, std::abs(rounded_coefs[k] * lp.col_lower[j]));
+                            rounded_rhs += rounded_coefs[k] * CDouble(ub);
+                            shift = std::max(shift, std::abs(rounded_coefs[k] * ub));
+                        } else if (val > 0.0 && finite(colLower(j))) {
+                            const Real lb = colLower(j);
+                            rounded_rhs += rounded_coefs[k] * CDouble(lb);
+                            shift = std::max(shift, std::abs(rounded_coefs[k] * lb));
                         }
                         rounded_coefs[k] *= direction;
                     }
@@ -6551,8 +6567,8 @@ Index Presolver::strengthenIntegerRows(LpProblem& lp, const std::vector<bool>& c
                     continue;
                 }
                 const Real val = direction * row_coefs[k];
-                const Real col_lower = lp.col_lower[j];
-                const Real col_upper = lp.col_upper[j];
+                const Real col_lower = colLower(j);
+                const Real col_upper = colUpper(j);
                 if (val > static_cast<Real>(max_abs_coef_value) + kPrimalFeasTol) {
                     // The activity bound is finite, so is the bound it took.
                     const CDouble delta = direction * (max_abs_coef_value - val);
