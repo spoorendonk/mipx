@@ -1,5 +1,5 @@
 #!/bin/sh
-# wcp: pre-push base=4040ca038f2f
+# wcp: pre-push base=b7915332655f
 # Linear history on the trunk, then the review receipt.
 #
 # A real file in this repository, not a shim — see the note in `commit-msg` for
@@ -618,6 +618,13 @@ LOCAL_CI=${SELF%/*}/local-ci
 if [ ! -r "$LOCAL_CI" ]; then
 	err "pre-push: $LOCAL_CI, the local CI this hook runs, is missing or unreadable."
 	err "Restore it with \`wcp init --force .githooks/local-ci\` (or from git), then push again."
+	exit 1
+fi
+# Parsed first: macOS's sh (bash 3.2) goes on past a syntax error in a sourced
+# script, and this hook would then pass the push with no local CI run (#1879).
+# By the shell this hook's first line names, not whichever `sh` PATH finds.
+if ! /bin/sh -n "$LOCAL_CI"; then
+	err "pre-push: $LOCAL_CI, the local CI this hook runs, does not parse (sh -n)."
 	exit 1
 fi
 . "$LOCAL_CI"
