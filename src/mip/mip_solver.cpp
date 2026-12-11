@@ -3708,6 +3708,7 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
             auto tree_config = cut_family_config_;
             tree_config.flow_cover = false;
             tree_config.aggregate = false;
+            tree_config.implied_bound_probing = false;  // root only (#754)
             tree_separators.setConfig(tree_config);
             // problem_ carries the global bounds, so strengthened cuts stay
             // eligible for promotion.
@@ -8623,6 +8624,7 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
         round_config.mixing = familyEnabledThisRound(CutFamily::Mixing);
         round_config.cmir = familyEnabledThisRound(CutFamily::Cmir);
         round_config.cmir_delta_search = cut_family_config_.cmir_delta_search;
+        round_config.implied_bound_probing = cut_family_config_.implied_bound_probing;
         round_config.strong_cg = familyEnabledThisRound(CutFamily::StrongCg);
         round_config.lifted_cover = familyEnabledThisRound(CutFamily::LiftedCover);
         round_config.mod_k = familyEnabledThisRound(CutFamily::ModK);

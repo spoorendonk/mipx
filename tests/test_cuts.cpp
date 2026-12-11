@@ -3553,3 +3553,148 @@ TEST_CASE("Root aggregate cuts substitute signed continuous bounds", "[cuts][agg
         }
     }
 }
+
+namespace {
+
+// mik-250-20-75-4's row shape in miniature (#754): each row carries a binary
+// with a large positive coefficient and an integer with a negative one, so the
+// single-row implied-bound scan rejects it, while fixing the binary to 1
+// propagates a lower bound onto the integer.
+//   r0: 2 x + 9 b1 - 4 s1 <= 5   (b1 = 1 => s1 >= 1)
+//   r1: 3 x + 7 b2 - 2 s2 <= 6   (b2 = 1 => s2 >= 1)
+//   r2:   x - 3 b2        <= 0   (b2 = 0 => x <= 0)
+// x in [0, 3], s1, s2 in [0, 4]. min -10 b1 - 10 b2 + 5 s1 + 5 s2 - x: the LP
+// takes b1 = 5/9, b2 = 6/7 at s = 0; the integer optimum is -10.
+LpProblem buildProbingImpliedBoundMip() {
+    LpProblem lp;
+    lp.name = "probing_implied_bound";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = 5;
+    lp.obj = {-1.0, -10.0, -10.0, 5.0, 5.0};
+    lp.col_lower = {0.0, 0.0, 0.0, 0.0, 0.0};
+    lp.col_upper = {3.0, 1.0, 1.0, 4.0, 4.0};
+    lp.col_type = std::vector<VarType>(5, VarType::Integer);
+    lp.col_names = {"x", "b1", "b2", "s1", "s2"};
+    lp.num_rows = 3;
+    lp.row_lower = {-kInf, -kInf, -kInf};
+    lp.row_upper = {5.0, 6.0, 0.0};
+    lp.row_names = {"r0", "r1", "r2"};
+    lp.matrix = SparseMatrix(3, 5,
+                             {{0, 0, 2.0},
+                              {0, 1, 9.0},
+                              {0, 3, -4.0},
+                              {1, 0, 3.0},
+                              {1, 2, 7.0},
+                              {1, 4, -2.0},
+                              {2, 0, 1.0},
+                              {2, 2, -3.0}});
+    return lp;
+}
+
+CutFamilyConfig impliedBoundConfig(bool probing) {
+    CutFamilyConfig config = onlyFamilyConfig(CutFamily::ImpliedBound);
+    config.implied_bound_probing = probing;
+    return config;
+}
+
+// True when the pool holds -s + c b <= 0 for columns s, b, scaled to s's
+// coefficient -1.
+bool poolHasLowerImplication(const CutPool& pool, Index s, Index b, Real c) {
+    for (Index k = 0; k < pool.size(); ++k) {
+        const Cut& cut = pool[k];
+        if (cut.indices.size() == 2 && cutCoef(cut, s) == -1.0 && cutCoef(cut, b) == c &&
+            cut.upper == 0.0 && cut.lower == -kInf) {
+            return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
+TEST_CASE("SeparatorManager: probing implied-bound cuts keep every integer-feasible point",
+          "[cuts][implbd]") {
+    const auto problem = buildProbingImpliedBoundMip();
+    DualSimplexSolver lp;
+    lp.load(problem);
+    REQUIRE(lp.solve().status == Status::Optimal);
+    const auto primals = lp.getPrimalValues();
+    REQUIRE_THAT(primals[1], WithinAbs(5.0 / 9.0, 1e-9));
+    REQUIRE_THAT(primals[2], WithinAbs(6.0 / 7.0, 1e-9));
+
+    SECTION("the probing mode cuts off the LP point with b = 1 => s >= 1") {
+        CutPool pool;
+        SeparatorManager manager;
+        manager.setConfig(impliedBoundConfig(true));
+        CutSeparationStats stats;
+        manager.separate(lp, problem, primals, pool, stats);
+        CHECK(poolHasLowerImplication(pool, 3, 1, 1.0));
+        CHECK(poolHasLowerImplication(pool, 4, 2, 1.0));
+        CHECK(stats.at(CutFamily::ImpliedBound).accepted == pool.size());
+        checkCutsKeepAllFeasiblePoints(problem, pool, 4);
+    }
+    SECTION("the single-row scan finds none on these rows") {
+        CutPool pool;
+        SeparatorManager manager;
+        manager.setConfig(impliedBoundConfig(false));
+        CutSeparationStats stats;
+        manager.separate(lp, problem, primals, pool, stats);
+        CHECK(pool.size() == 0);
+    }
+    SECTION("a second call separates from the implications the first stored") {
+        SeparatorManager manager;
+        manager.setConfig(impliedBoundConfig(true));
+        CutPool first;
+        CutSeparationStats stats;
+        manager.separate(lp, problem, primals, first, stats);
+        CutPool second;
+        manager.separate(lp, problem, primals, second, stats);
+        CHECK(second.size() == first.size());
+        CHECK(poolHasLowerImplication(second, 3, 1, 1.0));
+    }
+}
+
+TEST_CASE("SeparatorManager: probing implied-bound cuts of all four forms are valid",
+          "[cuts][implbd]") {
+    // At a point with both binaries fractional and x, s at their bounds, every
+    // implication's cut form can be violated: b2 = 0 => x <= 0 gives
+    // x - 3 b2 <= 0, cut by x = 3, b2 = 1/2.
+    const auto problem = buildProbingImpliedBoundMip();
+    DualSimplexSolver lp;
+    lp.load(problem);
+    REQUIRE(lp.solve().status == Status::Optimal);
+    const std::vector<Real> point = {3.0, 0.5, 0.5, 0.0, 0.0};
+
+    CutPool pool;
+    SeparatorManager manager;
+    manager.setConfig(impliedBoundConfig(true));
+    CutSeparationStats stats;
+    manager.separate(lp, problem, point, pool, stats);
+    bool upper_from_zero = false;
+    for (Index k = 0; k < pool.size(); ++k) {
+        const Cut& cut = pool[k];
+        upper_from_zero |= cut.indices.size() == 2 && cutCoef(cut, 0) == 1.0 &&
+                           cutCoef(cut, 2) == -3.0 && cut.upper == 0.0;
+    }
+    CHECK(upper_from_zero);
+    checkCutsKeepAllFeasiblePoints(problem, pool, 4);
+}
+
+TEST_CASE("MipSolver: probing implied-bound cuts keep the optimum", "[cuts][implbd]") {
+    const auto problem = buildProbingImpliedBoundMip();
+    for (const bool probing : {false, true}) {
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.setImpliedBoundProbing(probing);
+        solver.load(problem);
+        const auto result = solver.solve();
+        INFO("probing=" << probing);
+        REQUIRE(result.status == Status::Optimal);
+        CHECK_THAT(result.objective, WithinAbs(-10.0, 1e-6));
+    }
+}
+
+TEST_CASE("CutFamilyConfig defaults leave probing implied-bound cuts off", "[cuts][implbd]") {
+    CHECK_FALSE(CutFamilyConfig{}.implied_bound_probing);
+    CHECK_FALSE(MipSolver{}.getCutFamilyConfig().implied_bound_probing);
+}

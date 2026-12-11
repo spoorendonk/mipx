@@ -71,6 +71,11 @@ struct CutFamilyConfig {
     // better: it closes much of mik-250-20-75-4's gap, but its high-efficacy
     // cuts displace Gomory and clique cuts on roll3000, swath1, enlight_hard.
     bool cmir_delta_search = false;
+    // Implied-bound cuts from probing fractional binaries during separation
+    // (HiGHS's separateImpliedBounds, #754) in place of the row and
+    // variable-bound scan when on. Root only; off until a #705 panel smoke
+    // shows it better.
+    bool implied_bound_probing = false;
     bool strong_cg = true;
     bool lifted_cover = true;
     bool mod_k = true;
@@ -154,6 +159,10 @@ private:
                       CutFamilyStats& stats);
     Int separateImpliedBound(const LpProblem& problem, std::span<const Real> primals, CutPool& pool,
                              CutFamilyStats& stats);
+    /// The implied-bound family while config_.implied_bound_probing is on
+    /// (implied_bound_probing.cpp, #754).
+    Int separateImpliedBoundProbing(const LpProblem& problem, std::span<const Real> primals,
+                                    CutPool& pool, CutFamilyStats& stats);
     Int separateClique(const LpProblem& problem, std::span<const Real> primals, CutPool& pool,
                        CutFamilyStats& stats);
     /// Separate maximal-clique inequalities held in the attached clique table.
@@ -225,6 +234,18 @@ private:
     mutable unsigned deadline_polls_ = 0;
     mutable bool past_deadline_ = false;
     const LpProblem* problem_ = nullptr;  // set by separate() for maybeStrengthen
+
+    /// A bound that fixing a binary to 0 or 1 propagates to a non-binary
+    /// column: HiGHS's Implication, kept by separateImpliedBoundProbing
+    /// across the calls one manager makes.
+    struct ProbingImplication {
+        Index col = -1;
+        Real lower = -kInf;
+        Real upper = kInf;
+    };
+    // Indexed 2 * column + value; filled once per column, when it is probed.
+    std::vector<std::vector<ProbingImplication>> probing_implications_;
+    std::vector<std::uint8_t> probed_;  // per column
 };
 
 }  // namespace mipx

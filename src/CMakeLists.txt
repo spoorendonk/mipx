@@ -93,6 +93,7 @@ add_library(mipx STATIC
     cuts/cmir_legacy.cpp
     cuts/cut_strengthening.cpp
     cuts/flow_cover.cpp
+    cuts/implied_bound_probing.cpp
     cuts/intersection_cut.cpp
     cuts/lifted_covers.cpp
     cuts/mod_k.cpp

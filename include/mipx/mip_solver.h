@@ -596,6 +596,11 @@ public:
     void setRootAggregateCuts(bool enabled) { cut_family_config_.aggregate = enabled; }
     /// CMIR by HiGHS's cMIR heuristic (delta search, #739). Off by default.
     void setCmirDeltaSearch(bool enabled) { cut_family_config_.cmir_delta_search = enabled; }
+    /// Implied-bound cuts from probing fractional binaries at the root, as
+    /// HiGHS (#754). Off by default.
+    void setImpliedBoundProbing(bool enabled) {
+        cut_family_config_.implied_bound_probing = enabled;
+    }
     void setCutEffortMode(CutEffortMode mode) { cut_effort_mode_ = mode; }
     [[nodiscard]] CutEffortMode getCutEffortMode() const { return cut_effort_mode_; }
     void setCutWorkBudgets(double per_node, double per_round, double global) {
