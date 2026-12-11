@@ -7906,6 +7906,72 @@ TEST_CASE("Presolve: dual-fixing substitution replaces a column by a binary", "[
         checkDualSubstitution(lp, presolver);
         CHECK(presolver.stats().dual_fixing_substitution_changes == 0);
     }
+    SECTION("down through a row's lower side: x0 - 4 z1 >= 0") {
+        LpProblem lp = downSubstitutionModel(4.0, -12.0);
+        lp.row_lower[0] = 0.0;
+        lp.row_upper[0] = kInf;
+        lp.matrix = SparseMatrix(
+            3, 4, {{0, 0, 1.0}, {0, 1, -4.0}, {1, 0, 1.0}, {1, 3, 1.0}, {2, 0, 1.0}, {2, 2, 2.0}});
+        Presolver presolver;
+        const auto full = checkDualSubstitution(lp, presolver);
+        CHECK(presolver.stats().dual_fixing_substitution_changes >= 1);
+        CHECK_THAT(full[0], WithinAbs(4.0, 1e-12));
+        CHECK_THAT(full[1], WithinAbs(1.0, 1e-12));
+    }
+    SECTION("up through a row's lower side, maximizing: -x0 - 4 z1 >= -4") {
+        LpProblem lp = rowsModel({1.0, 12.0, 1.0, 1.0}, {0.0, 0.0, 0.0, 0.0}, {4.0, 1.0, 1.0, 10.0},
+                                 {{-4.0, kInf, {{0, -1.0}, {1, -4.0}}},
+                                  {-2.0, kInf, {{0, 1.0}, {3, -1.0}}},
+                                  {-1.0, kInf, {{0, 1.0}, {2, -2.0}}}});
+        lp.col_type[1] = VarType::Binary;
+        lp.col_type[2] = VarType::Binary;
+        lp.sense = Sense::Maximize;
+        Presolver presolver;
+        const auto full = checkDualSubstitution(lp, presolver);
+        CHECK(presolver.stats().dual_fixing_substitution_changes >= 1);
+        CHECK_THAT(full[0], WithinAbs(0.0, 1e-12));
+        CHECK_THAT(full[1], WithinAbs(1.0, 1e-12));
+    }
+    SECTION("an unbounded column on the forcing side refuses it") {
+        // min x0 + 0.5 y1 - 10 z2: x0 + y1 - 4 z2 >= 0, x0 in [0, 4],
+        // y1 >= 0, z2 binary. z2 = 0 leaves the row redundant, but at z2 = 1
+        // y1 can cover it: the optimum is x0 = 0, y1 = 4, z2 = 1 (-8), which
+        // x0 = 4 z2 would cut off (-6).
+        LpProblem lp = rowsModel({1.0, 0.5, -10.0}, {0.0, 0.0, 0.0}, {4.0, kInf, 1.0},
+                                 {{0.0, kInf, {{0, 1.0}, {1, 1.0}, {2, -4.0}}}});
+        lp.col_type[2] = VarType::Binary;
+        Presolver presolver;
+        const auto full = checkDualSubstitution(lp, presolver);
+        CHECK(presolver.stats().dual_fixing_substitution_changes == 0);
+        CHECK_THAT(objectiveAt(lp, full), WithinAbs(-8.0, 1e-9));
+    }
+    SECTION("a ranged lock row: -4 <= -x0 + 4 z1 <= 0") {
+        // z1 = 0 leaves both sides redundant, z1 = 1 forces x0 >= 4.
+        LpProblem lp = downSubstitutionModel(4.0, -12.0);
+        lp.row_lower[0] = -4.0;
+        Presolver presolver;
+        const auto full = checkDualSubstitution(lp, presolver);
+        CHECK(presolver.stats().dual_fixing_substitution_changes >= 1);
+        CHECK_THAT(full[0], WithinAbs(4.0, 1e-12));
+    }
+    SECTION("a ranged lock row narrower than x0's range refuses it") {
+        // -3 <= -x0 + 4 z1 <= 0: at z1 = 0, x0 = 4 breaks the lower side.
+        LpProblem lp = downSubstitutionModel(4.0, -12.0);
+        lp.row_lower[0] = -3.0;
+        Presolver presolver;
+        checkDualSubstitution(lp, presolver);
+        CHECK(presolver.stats().dual_fixing_substitution_changes == 0);
+    }
+    SECTION("with the single-equation extension on too") {
+        const LpProblem lp = downSubstitutionModel(4.0, -12.0);
+        PresolveOptions opts = dualSubstitutionOptions(true);
+        opts.enable_single_equation_dual_fixing = true;
+        Presolver presolver;
+        const auto full = presolveSolvePostsolve(lp, presolver, opts);
+        CHECK(pointViolation(lp, full) <= 1e-9);
+        CHECK_THAT(objectiveAt(lp, full), WithinAbs(directOptimum(lp), 1e-9));
+        CHECK(presolver.stats().dual_fixing_substitution_changes >= 1);
+    }
     SECTION("no binary in the lock row refuses it") {
         LpProblem lp = downSubstitutionModel(4.0, -12.0);
         lp.col_type[1] = VarType::Continuous;

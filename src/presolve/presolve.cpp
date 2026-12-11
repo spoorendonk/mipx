@@ -4442,6 +4442,13 @@ Index Presolver::dualFixing(LpProblem& lp, std::vector<bool>& col_removed,
         // The side through which r bounds x_j that way: its upper side when
         // direction a_j < 0, else its lower side.
         const bool upper_side = static_cast<Real>(direction) * aj < 0.0;
+        // The forcing test below reads r's least activity through its upper
+        // side, its greatest through its lower one: an infinite term there
+        // forces nothing (HiGHS's implied bound is then infinite). On a
+        // one-sided row the test above did not look at that count.
+        if (upper_side ? min_inf > 0 : max_inf > 0) {
+            return false;
+        }
         const Real target = direction > 0 ? uj : lj;
         const bool integral =
             lp.col_type[j] != VarType::Continuous && std::floor(lj) == lj && std::floor(uj) == uj;
@@ -4454,14 +4461,17 @@ Index Presolver::dualFixing(LpProblem& lp, std::vector<bool>& col_removed,
                 lp.col_lower[z] != 0.0 || lp.col_upper[z] != 1.0) {
                 continue;
             }
-            // z = 0: r's activity bounds with z's term at 0.
+            // z = 0: r's activity bounds with z's term at 0. Each gap is
+            // taken before err is read: gapTo sets err, and an operand of
+            // the comparison would be unsequenced with that write.
             Real err = 0.0;
             if (has_lower) {
                 ProductSum rest = act_min;
                 if (az < 0.0) {
                     rest.add(-az, 1.0);
                 }
-                if (!(gapTo(rest, lp.row_lower[r], err) >= err)) {
+                const Real gap = gapTo(rest, lp.row_lower[r], err);
+                if (!(gap >= err)) {
                     continue;
                 }
             }
@@ -4470,7 +4480,8 @@ Index Presolver::dualFixing(LpProblem& lp, std::vector<bool>& col_removed,
                 if (az > 0.0) {
                     rest.add(-az, 1.0);
                 }
-                if (!(gapTo(rest, lp.row_upper[r], err) <= -err)) {
+                const Real gap = gapTo(rest, lp.row_upper[r], err);
+                if (!(gap <= -err)) {
                     continue;
                 }
             }
