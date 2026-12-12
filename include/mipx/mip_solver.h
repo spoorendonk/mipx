@@ -423,7 +423,7 @@ struct MipRapidLearningStats {
 
 /// Probing under the incumbent's cutoff at the root (#763).
 struct MipCutoffProbingStats {
-    Int passes = 0;              // Passes that probed a column.
+    Int passes = 0;              // Passes run, one that had nothing left to probe included.
     CutoffProbingStats probing;  // Summed over the passes.
     Int columns_tightened = 0;
     Int lp_iterations = 0;  // The root LP's re-solves.
