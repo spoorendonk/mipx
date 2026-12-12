@@ -1,5 +1,5 @@
 #!/bin/sh
-# wcp: pre-push base=b7915332655f
+# wcp: pre-push base=e086b3edf9ee
 # Linear history on the trunk, then the review receipt.
 #
 # A real file in this repository, not a shim — see the note in `commit-msg` for
@@ -381,7 +381,7 @@ refuse_review() {
 	err "         one confirming a fix gets the findings and the fix's git show inline, not a link to look up"
 	err "         use the other if the selected reviewer cannot run, including at its usage limit"
 	err "         wait for review if neither can run"
-	err "         use medium effort for docs-only diffs and high otherwise"
+	err "         follow the group's [review] effort where configured"
 	err "         check every changed path for prose documentation, including both paths of renames"
 	err "         agent instructions, rules, templates and program or build inputs count as code"
 	err "         one cold reviewer at a time, at most two rounds with fixes between, or [review] rounds"
