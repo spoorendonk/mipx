@@ -608,6 +608,11 @@ public:
     /// Mod-k cuts from aggregated LP rows at the root, as HiGHS (#755). Off by
     /// default.
     void setModKAggregation(bool enabled) { cut_family_config_.mod_k_aggregation = enabled; }
+    /// Lifted covers of the base inequalities of setCmirDeltaSearch and
+    /// setModKAggregation, as HiGHS (#757). Off by default.
+    void setCutGenerationCovers(bool enabled) {
+        cut_family_config_.cut_generation_covers = enabled;
+    }
     void setCutEffortMode(CutEffortMode mode) { cut_effort_mode_ = mode; }
     [[nodiscard]] CutEffortMode getCutEffortMode() const { return cut_effort_mode_; }
     void setCutWorkBudgets(double per_node, double per_round, double global) {

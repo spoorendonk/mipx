@@ -10,8 +10,10 @@
 // rounding then loses nothing on the columns and gains 1/k on the side.
 //
 // Deviations from HiGHS, none a correctness matter:
-// - HiGHS first tries a lifted cover on the aggregation and takes the CMIR cut
-//   only if that is more efficacious; here it is the CMIR cut alone (#757).
+// - The lifted cover HiGHS tries first on the aggregation is opt-in (#757).
+// - HiGHS does not postprocess a cover it knows to be integral; here every cut
+//   is, which divides such a cover by a common factor and rounds. Coefficients
+//   below 1e-4 of the largest are relaxed away, which only weakens the cut.
 // - Cuts stop at the family's budget per round, and at the deadline.
 // - HiGHS strengthens every cut's coefficients; here SeparatorManager does, if
 //   told to (setStrengthenCuts).
@@ -169,10 +171,12 @@ IntegralSystem buildIntegralSystem(TransformedLp& trans_lp,
     return system;
 }
 
-/// HighsCutGeneration::generateCut with onlyInitialCMIRScale: the CMIR cut of
-/// the base inequality sum vals * z[inds] <= rhs, which is replaced by it.
+/// HighsCutGeneration::generateCut with onlyInitialCMIRScale: the CMIR cut, or
+/// the lifted cover, of the base inequality sum vals * z[inds] <= rhs, which is
+/// replaced by it.
 bool generateCut(TransformedLp& trans_lp, std::vector<Index>& inds, std::vector<Real>& vals,
-                 Real& rhs, BaseInequality& base, const std::function<bool()>& past_deadline) {
+                 Real& rhs, BaseInequality& base, bool lifted_covers, std::uint64_t tie_seed,
+                 const std::function<bool()>& past_deadline) {
     base.clear();
     bool ints_positive = true;
     if (!trans_lp.transform(inds, vals, rhs, base.upper, base.solval, ints_positive, false)) {
@@ -191,20 +195,11 @@ bool generateCut(TransformedLp& trans_lp, std::vector<Index>& inds, std::vector<
     if (!cut_generation::preprocessBase(base, trans_lp.numCols(), initial_scale)) {
         return false;
     }
-    bool has_unbounded_ints = false;
-    for (std::size_t i = 0; i < base.size(); ++i) {
-        has_unbounded_ints =
-            has_unbounded_ints || (base.integral[i] != 0 && !std::isfinite(base.upper[i]));
+    if (!ints_positive) {
+        cut_generation::complementToPositive(base);
     }
-    if (!has_unbounded_ints && !ints_positive) {
-        for (std::size_t i = 0; i < base.size(); ++i) {
-            if (base.integral[i] != 0 && base.vals[i] <= 0.0) {
-                base.flip(i);
-            }
-        }
-    }
-    if (!cut_generation::cmirHeuristic(base, initial_scale, CmirScales::InitialOnly,
-                                       past_deadline)) {
+    if (!cut_generation::tryGenerateCut(base, initial_scale, CmirScales::InitialOnly, lifted_covers,
+                                        tie_seed, past_deadline)) {
         return false;
     }
 
@@ -254,7 +249,8 @@ Int SeparatorManager::separateModKAggregation(DualSimplexSolver& lp, const LpPro
         ++stats.attempted;
         Real rhs = 0.0;
         trans_lp.aggregate(weights, negate, inds, vals, rhs);
-        if (!generateCut(trans_lp, inds, vals, rhs, base, past_deadline)) {
+        if (!generateCut(trans_lp, inds, vals, rhs, base, config_.cut_generation_covers,
+                         static_cast<std::uint64_t>(stats.attempted), past_deadline)) {
             return;
         }
         // Sorted by column, as the pool's other cuts.

@@ -32,6 +32,7 @@ add_executable(mipx-tests
     test_cut_manager.cpp
     test_gfk_solve.cpp
     test_mod_k_aggregation.cpp
+    test_cover_lifting.cpp
     flow_cover_test.cpp
     test_parallel.cpp
     test_symmetry.cpp
@@ -94,12 +95,13 @@ set_property(SOURCE test_barrier.cpp test_barrier_dense_cols.cpp test_barrier_ti
 # (src/lp/triangular_crash.h, #614), nested dissection
 # (src/lp/nd_ordering.h, #629), presolve's dependent equations
 # (src/presolve/dependent_equations.h, #679), activity tightening's
-# outward quotient (src/presolve/compensated_sum.h, #669), and the GF(k) solver
-# of mod-k cuts (src/cuts/gfk_solve.h, #756).
+# outward quotient (src/presolve/compensated_sum.h, #669), the GF(k) solver
+# of mod-k cuts (src/cuts/gfk_solve.h, #756), and the lifted covers of the
+# shared cut generation (src/cuts/cover_lifting.h, #757).
 set_property(SOURCE test_presolve_matrix.cpp test_presolve_clique_table.cpp test_dual_bounds.cpp test_rank_revealing_lu.cpp
     test_pdlp.cpp test_pdlp_residual.cpp test_nonbasic_row_matrix.cpp test_triangular_crash.cpp
     test_nd_ordering.cpp test_presolve.cpp test_gfk_solve.cpp
-    test_mod_k_aggregation.cpp
+    test_mod_k_aggregation.cpp test_cover_lifting.cpp
     APPEND PROPERTY INCLUDE_DIRECTORIES
     ${PROJECT_SOURCE_DIR}/src
 )

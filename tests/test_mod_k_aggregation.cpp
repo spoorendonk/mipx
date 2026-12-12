@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <cmath>
 #include <cstddef>
@@ -323,6 +324,9 @@ TEST_CASE("Mod-k aggregation: rows a cut may not use are left out", "[cuts][modk
 }
 
 TEST_CASE("Mod-k aggregation: cuts keep every feasible point", "[cuts][modk]") {
+    const bool covers = GENERATE(false, true);  // lifted covers (#757)
+    CutFamilyConfig config = onlyModKAggregation();
+    config.cut_generation_covers = covers;
     std::mt19937 rng(755);
     Int cuts_checked = 0;
     Int later_cuts = 0;
@@ -340,7 +344,7 @@ TEST_CASE("Mod-k aggregation: cuts keep every feasible point", "[cuts][modk]") {
         REQUIRE(!points.empty());
 
         SeparatorManager manager;
-        manager.setConfig(onlyModKAggregation());
+        manager.setConfig(config);
         if (trial % 4 != 0) {
             manager.setVariableBoundStore(&model.bounds);
         }
@@ -362,8 +366,8 @@ TEST_CASE("Mod-k aggregation: cuts keep every feasible point", "[cuts][modk]") {
             for (Index c = 0; c < pool.size(); ++c) {
                 const Cut& cut = pool[c];
                 const Real most = maxActivity(cut, points);
-                INFO("trial " << trial << " round " << round << " cut " << c << " reaches " << most
-                              << " of " << cut.upper);
+                INFO("covers " << covers << " trial " << trial << " round " << round << " cut " << c
+                               << " reaches " << most << " of " << cut.upper);
                 REQUIRE(cut.lower == -kInf);
                 REQUIRE(most <= cut.upper + 1e-6 * std::max(1.0, std::abs(cut.upper)));
                 REQUIRE(dot(cut.indices, cut.values, primals) > cut.upper);
@@ -385,12 +389,78 @@ TEST_CASE("Mod-k aggregation: cuts keep every feasible point", "[cuts][modk]") {
             }
         }
     }
-    INFO("checked " << cuts_checked << ", from later rounds " << later_cuts << ", on continuous "
-                    << cuts_on_continuous << ", tight " << tight_cuts);
+    INFO("covers " << covers << ", checked " << cuts_checked << ", from later rounds " << later_cuts
+                   << ", on continuous " << cuts_on_continuous << ", tight " << tight_cuts);
     CHECK(cuts_checked > 500);
     CHECK(later_cuts > 100);
     CHECK(cuts_on_continuous > 50);
     CHECK(tight_cuts > 100);
+}
+
+TEST_CASE("CMIR delta search: lifted covers reach the separator", "[cuts][cmir][cover]") {
+    CutFamilyConfig config = onlyModKAggregation();
+    config.mod_k = false;
+    config.mod_k_aggregation = false;
+    config.cmir = true;
+    config.cmir_delta_search = true;
+    CutFamilyConfig with_covers = config;
+    with_covers.cut_generation_covers = true;
+
+    SECTION("an integral cover is not rescaled") {
+        // The row's cover {x0, x1, x2}, lifted: x0 + x1 + x2 + x3 + 2 x4 <= 2.
+        const LpProblem problem = makeProblem(
+            {-5.0, -5.0, -4.0, -1.0, -1.0}, {0.0, 0.0, 0.0, 0.0, 0.0}, {1.0, 1.0, 1.0, 1.0, 1.0},
+            std::vector<VarType>(5, VarType::Binary), {{{5.0, 5.0, 5.0, 8.0, 10.0}, -kInf, 14.0}});
+        DualSimplexSolver lp;
+        lp.setVerbose(false);
+        lp.load(problem);
+        REQUIRE(lp.solve().status == Status::Optimal);
+        SeparatorManager manager;
+        manager.setConfig(with_covers);
+        CutPool pool;
+        CutSeparationStats stats;
+        REQUIRE(manager.separate(lp, problem, lp.getPrimalValues(), pool, stats) == 1);
+        CHECK(pool[0].values == std::vector<Real>{1.0, 1.0, 1.0, 1.0, 2.0});
+        CHECK(pool[0].upper == 2.0);
+    }
+    SECTION("cuts keep every feasible point") {
+        std::mt19937 rng(757);
+        Int cuts_checked = 0;
+        Int changed = 0;
+        for (int trial = 0; trial < 1500; ++trial) {
+            const RandomModel model = randomModel(rng);
+            DualSimplexSolver lp;
+            lp.setVerbose(false);
+            lp.load(model.problem);
+            if (lp.solve().status != Status::Optimal) {
+                continue;
+            }
+            const std::vector<Point> points = extremePoints(model);
+            const std::vector<Real> primals = lp.getPrimalValues();
+            CutPool pool;
+            CutPool pool_without;
+            CutSeparationStats stats;
+            SeparatorManager manager;
+            manager.setConfig(with_covers);
+            manager.separate(lp, model.problem, primals, pool, stats);
+            SeparatorManager manager_without;
+            manager_without.setConfig(config);
+            manager_without.separate(lp, model.problem, primals, pool_without, stats);
+            bool same = pool.size() == pool_without.size();
+            for (Index c = 0; c < pool.size(); ++c) {
+                const Cut& cut = pool[c];
+                INFO("trial " << trial << " cut " << c);
+                REQUIRE(maxActivity(cut, points) <=
+                        cut.upper + 1e-6 * std::max(1.0, std::abs(cut.upper)));
+                ++cuts_checked;
+                same = same && cut.values == pool_without[c].values;
+            }
+            changed += same ? 0 : 1;
+        }
+        INFO("checked " << cuts_checked << ", models changed " << changed);
+        CHECK(cuts_checked > 500);
+        CHECK(changed > 50);
+    }
 }
 
 TEST_CASE("TransformedLp: transforming there and back only relaxes", "[cuts][modk]") {
@@ -486,6 +556,7 @@ TEST_CASE("MipSolver: mod-k aggregation keeps the optimum", "[cuts][modk]") {
     CHECK_FALSE(CutFamilyConfig{}.mod_k_aggregation);
     CHECK_FALSE(MipSolver{}.getCutFamilyConfig().mod_k_aggregation);
 
+    const bool covers = GENERATE(false, true);  // lifted covers (#757)
     std::mt19937 rng(7552);
     for (int trial = 0; trial < 60; ++trial) {
         const RandomModel model = randomModel(rng);
@@ -500,9 +571,10 @@ TEST_CASE("MipSolver: mod-k aggregation keeps the optimum", "[cuts][modk]") {
         MipSolver solver;
         solver.setVerbose(false);
         solver.setModKAggregation(true);
+        solver.setCutGenerationCovers(covers);
         solver.load(model.problem);
         const auto result = solver.solve();
-        INFO("trial " << trial);
+        INFO("covers " << covers << " trial " << trial);
         REQUIRE(result.status == Status::Optimal);
         CHECK_THAT(result.objective, WithinAbs(best, 1e-5));
     }

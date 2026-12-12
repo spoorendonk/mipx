@@ -8,6 +8,7 @@
 #include "mipx/lp_problem.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <span>
 #include <vector>
@@ -19,6 +20,8 @@ namespace mipx::cut_generation {
 inline constexpr Real kFeasTol = 1e-6;
 inline constexpr Real kEpsilon = 1e-9;
 inline constexpr Real kHighsTiny = 1e-14;
+// HiGHS tries its cuts with a minimum efficacy of 10 * feastol.
+inline constexpr Real kMinEfficacy = 10.0 * kFeasTol;
 
 /// One base inequality sum_i vals[i] * x'_i <= rhs over transformed columns
 /// x'_i = sign[i] * x_{cols[i]} + offset[i], each in [0, upper[i]], with the
@@ -105,11 +108,25 @@ bool preprocessBase(BaseInequality& base, Index num_cols, Real& initial_scale);
 /// carry the divisor).
 enum class CmirScales { All, InitialOnly };
 
+/// Complement the integer columns with a negative coefficient, as HiGHS's
+/// covers need them. False, changing nothing, when an integer column has no
+/// finite upper bound, or one past HiGHS's integer range.
+bool complementToPositive(BaseInequality& base);
+
 /// HighsCutGeneration::cmirCutGenerationHeuristic. On success `base` holds the
-/// cut. The complementation flips are quadratic in the row, so they stop,
-/// keeping the flips made so far, once `past_deadline` says so (#336).
-bool cmirHeuristic(BaseInequality& base, Real initial_scale, CmirScales scales,
+/// cut, of an efficacy above `min_efficacy`. The complementation flips are quadratic in the row, so
+/// they stop, keeping the flips made so far, once `past_deadline` says so (#336).
+bool cmirHeuristic(BaseInequality& base, Real initial_scale, CmirScales scales, Real min_efficacy,
                    const std::function<bool()>& past_deadline);
+
+/// HighsCutGeneration::tryGenerateCut, with `lifted_covers` on: a lifted cover
+/// (cover_lifting.h, #757), and the CMIR cut in its place where that adds its
+/// own minimum efficacy to the cover's. Off, the CMIR cut alone. On success
+/// `base` holds the cut. `scale` is the base's initial scale on entry and the
+/// cut's on return: 1 for a cover whose coefficients are integral.
+/// `tie_seed` varies the covers between calls.
+bool tryGenerateCut(BaseInequality& base, Real& scale, CmirScales scales, bool lifted_covers,
+                    std::uint64_t tie_seed, const std::function<bool()>& past_deadline);
 
 /// HighsCutGeneration::postprocessCut, for the cut sum vals * x[inds] <= rhs
 /// over columns with the given global bounds: relax the small coefficients

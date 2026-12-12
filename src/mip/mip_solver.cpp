@@ -8641,6 +8641,7 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
         round_config.lifted_cover = familyEnabledThisRound(CutFamily::LiftedCover);
         round_config.mod_k = familyEnabledThisRound(CutFamily::ModK);
         round_config.mod_k_aggregation = cut_family_config_.mod_k_aggregation;
+        round_config.cut_generation_covers = cut_family_config_.cut_generation_covers;
         round_config.intersection_cut = familyEnabledThisRound(CutFamily::IntersectionCut);
         round_config.multi_row = familyEnabledThisRound(CutFamily::MultiRow);
         round_config.flow_cover = familyEnabledThisRound(CutFamily::FlowCover);
