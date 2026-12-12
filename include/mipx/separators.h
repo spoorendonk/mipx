@@ -84,9 +84,9 @@ struct CutFamilyConfig {
     // place of the single-row rounding when on. Root only; off until a #705
     // panel smoke shows it better.
     bool mod_k_aggregation = false;
-    // A lifted cover of each base inequality of the two modes above that take
-    // HiGHS's cut generation, cmir_delta_search and mod_k_aggregation, kept
-    // unless the CMIR cut is more efficacious (HiGHS's tryGenerateCut, #757).
+    // A lifted cover of each base inequality of the separators that take
+    // HiGHS's cut generation, cmir_delta_search, mod_k_aggregation and path,
+    // kept unless the CMIR cut is more efficacious (HiGHS's tryGenerateCut, #757).
     // No effect without one of them; off until a #705 panel smoke shows it
     // better.
     bool cut_generation_covers = false;
@@ -98,6 +98,9 @@ struct CutFamilyConfig {
     // Root only. Separation needs globally valid rows and column bounds.
     bool flow_cover = false;
     bool aggregate = false;
+    // CMIR and path mixing cuts of rows aggregated along paths of continuous
+    // columns (HiGHS's HighsPathSeparator, #761). Root only.
+    bool path = false;
 };
 
 class SeparatorManager {
@@ -210,6 +213,9 @@ private:
                           CutFamilyStats& stats);
     Int separateAggregates(const LpProblem& problem, std::span<const Real> primals, CutPool& pool,
                            CutFamilyStats& stats);
+    /// Path separator (path_separator.cpp, #761).
+    Int separatePath(DualSimplexSolver& lp, const LpProblem& problem, std::span<const Real> primals,
+                     CutPool& pool, CutFamilyStats& stats);
 
     [[nodiscard]] bool isEnabled(CutFamily family) const;
 

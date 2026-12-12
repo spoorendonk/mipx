@@ -171,54 +171,6 @@ IntegralSystem buildIntegralSystem(TransformedLp& trans_lp,
     return system;
 }
 
-/// HighsCutGeneration::generateCut with onlyInitialCMIRScale: the CMIR cut, or
-/// the lifted cover, of the base inequality sum vals * z[inds] <= rhs, which is
-/// replaced by it.
-bool generateCut(TransformedLp& trans_lp, std::vector<Index>& inds, std::vector<Real>& vals,
-                 Real& rhs, BaseInequality& base, bool lifted_covers, std::uint64_t tie_seed,
-                 const std::function<bool()>& past_deadline) {
-    base.clear();
-    bool ints_positive = true;
-    if (!trans_lp.transform(inds, vals, rhs, base.upper, base.solval, ints_positive, false)) {
-        return false;
-    }
-    base.cols = inds;
-    base.vals = vals;
-    base.rhs = rhs;
-    base.sign.assign(inds.size(), 1.0);
-    base.offset.assign(inds.size(), 0.0);
-    for (Index j : inds) {
-        base.integral.push_back(trans_lp.isIntegral(j) ? 1 : 0);
-    }
-
-    Real initial_scale = 1.0;
-    if (!cut_generation::preprocessBase(base, trans_lp.numCols(), initial_scale)) {
-        return false;
-    }
-    if (!ints_positive) {
-        cut_generation::complementToPositive(base);
-    }
-    if (!cut_generation::tryGenerateCut(base, initial_scale, CmirScales::InitialOnly, lifted_covers,
-                                        tie_seed, past_deadline)) {
-        return false;
-    }
-
-    // Undo the complementations: x'' = sign * x' + offset.
-    inds.clear();
-    vals.clear();
-    rhs = base.rhs;
-    for (std::size_t i = 0; i < base.size(); ++i) {
-        if (base.vals[i] != 0.0) {
-            rhs -= base.vals[i] * base.offset[i];
-            inds.push_back(base.cols[i]);
-            vals.push_back(base.vals[i] * base.sign[i]);
-        }
-    }
-    return trans_lp.untransform(inds, vals, rhs) &&
-           cut_generation::postprocessCut(inds, vals, rhs, trans_lp.lower(), trans_lp.upper(),
-                                          trans_lp.integral());
-}
-
 }  // namespace
 
 Int SeparatorManager::separateModKAggregation(DualSimplexSolver& lp, const LpProblem& problem,
@@ -249,8 +201,10 @@ Int SeparatorManager::separateModKAggregation(DualSimplexSolver& lp, const LpPro
         ++stats.attempted;
         Real rhs = 0.0;
         trans_lp.aggregate(weights, negate, inds, vals, rhs);
-        if (!generateCut(trans_lp, inds, vals, rhs, base, config_.cut_generation_covers,
-                         static_cast<std::uint64_t>(stats.attempted), past_deadline)) {
+        if (!cut_generation::generateCut(trans_lp, inds, vals, rhs, base, CmirScales::InitialOnly,
+                                         config_.cut_generation_covers,
+                                         static_cast<std::uint64_t>(stats.attempted),
+                                         past_deadline)) {
             return;
         }
         // Sorted by column, as the pool's other cuts.

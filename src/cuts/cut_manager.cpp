@@ -120,7 +120,8 @@ CutRoundPolicy CutManager::beginRound(Int round, bool is_root, Index depth,
     for (std::size_t fi = 0; fi < family_kpis_.size(); ++fi) {
         const CutFamily family = static_cast<CutFamily>(fi);
         if (family == CutFamily::Unknown ||
-            (!is_root && (family == CutFamily::FlowCover || family == CutFamily::Aggregate)))
+            (!is_root && (family == CutFamily::FlowCover || family == CutFamily::Aggregate ||
+                          family == CutFamily::Path)))
             continue;
 
         bool enabled = false;
@@ -280,7 +281,7 @@ bool CutManager::conservativeFamilyEnabled(CutFamily family, bool is_root, Index
     if (family == CutFamily::Gomory || family == CutFamily::Mir)
         return true;
     if (is_root && (family == CutFamily::Cover || family == CutFamily::FlowCover ||
-                    family == CutFamily::Aggregate))
+                    family == CutFamily::Aggregate || family == CutFamily::Path))
         return true;
     if (!is_root && depth <= 2 && family == CutFamily::Cover)
         return true;

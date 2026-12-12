@@ -86,10 +86,17 @@ public:
     /// integers are complemented to get positive coefficients, and it reports
     /// whether all did; otherwise to the closer bound. `prefer_vbds` prefers
     /// variable bounds over simple ones. False when a column is free or
-    /// nothing is left.
+    /// nothing is left. With `keep_bounds` (HiGHS's enforceSameBds), a column
+    /// kept by an earlier call since resetBounds() is measured from the same
+    /// bound again, so that the inequalities share their columns and one
+    /// untransform() serves a cut from several of them.
     bool transform(std::vector<Index>& inds, std::vector<Real>& vals, Real& rhs,
                    std::vector<Real>& upper, std::vector<Real>& solval, bool& ints_positive,
-                   bool prefer_vbds);
+                   bool prefer_vbds, bool keep_bounds = false);
+
+    /// Forget the bounds the columns were measured from, before a series of
+    /// transform() calls with `keep_bounds`: HiGHS's initMultiRowTransform.
+    void resetBounds();
 
     /// Rewrite the cut sum vals * z'[inds] <= rhs over columns transform()
     /// made to structural columns. False when a small coefficient cannot be

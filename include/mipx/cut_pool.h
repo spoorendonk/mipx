@@ -28,6 +28,7 @@ enum class CutFamily : Int {
     MultiRow,
     FlowCover,
     Aggregate,
+    Path,
     Count,
 };
 

@@ -42,6 +42,8 @@ const char* cutFamilyName(CutFamily family) {
             return "flowcover";
         case CutFamily::Aggregate:
             return "aggregate";
+        case CutFamily::Path:
+            return "path";
         case CutFamily::Unknown:
         case CutFamily::Count:
         default:

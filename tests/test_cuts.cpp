@@ -3094,6 +3094,9 @@ CutFamilyConfig onlyFamilyConfig(CutFamily family) {
         case CutFamily::Aggregate:
             config.aggregate = true;
             break;
+        case CutFamily::Path:
+            config.path = true;
+            break;
         case CutFamily::Unknown:
         case CutFamily::Count:
         default:

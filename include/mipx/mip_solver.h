@@ -594,6 +594,9 @@ public:
             case CutFamily::Aggregate:
                 cut_family_config_.aggregate = enabled;
                 break;
+            case CutFamily::Path:
+                cut_family_config_.path = enabled;
+                break;
             case CutFamily::Unknown:
             case CutFamily::Count:
             default:
@@ -616,8 +619,11 @@ public:
     /// Mod-k cuts from aggregated LP rows at the root, as HiGHS (#755). Off by
     /// default.
     void setModKAggregation(bool enabled) { cut_family_config_.mod_k_aggregation = enabled; }
-    /// Lifted covers of the base inequalities of setCmirDeltaSearch and
-    /// setModKAggregation, as HiGHS (#757). Off by default.
+    /// Cuts from rows aggregated along paths at the root, as HiGHS's path
+    /// separator (#761). Off by default.
+    void setPathCuts(bool enabled) { cut_family_config_.path = enabled; }
+    /// Lifted covers of the base inequalities of setCmirDeltaSearch,
+    /// setModKAggregation and setPathCuts, as HiGHS (#757). Off by default.
     void setCutGenerationCovers(bool enabled) {
         cut_family_config_.cut_generation_covers = enabled;
     }

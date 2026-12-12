@@ -358,7 +358,7 @@ TransformedLp::BoundType TransformedLp::chooseContinuousBound(Index j, Real val,
 
 bool TransformedLp::transform(std::vector<Index>& inds, std::vector<Real>& vals, Real& rhs,
                               std::vector<Real>& upper, std::vector<Real>& solval,
-                              bool& ints_positive, bool prefer_vbds) {
+                              bool& ints_positive, bool prefer_vbds, bool keep_bounds) {
     long double exact_rhs = rhs;
     std::size_t num_nz = inds.size();
     auto remove = [&](std::size_t i) {
@@ -384,14 +384,28 @@ bool TransformedLp::transform(std::vector<Index>& inds, std::vector<Real>& vals,
             return false;
         }
 
+        const BoundType old_type = bound_types_[col];
+        const bool kept = keep_bounds && old_type != BoundType::Unused;
         if (isIntegral(col) && usesSimpleBound(col)) {
             // Set below, once the variable bounds are substituted.
-            bound_types_[col] = chooseIntegerBound(col, val);
+            if (!kept) {
+                bound_types_[col] = chooseIntegerBound(col, val);
+            }
             ++i;
             continue;
         }
-        const BoundType type = isIntegral(col) ? chooseIntegerBound(col, val)
-                                               : chooseContinuousBound(col, val, prefer_vbds);
+        BoundType type = old_type;
+        if (!kept) {
+            type = isIntegral(col) ? chooseIntegerBound(col, val)
+                                   : chooseContinuousBound(col, val, prefer_vbds);
+        } else if (old_type == BoundType::SimpleLb || old_type == BoundType::SimpleUb) {
+            // The other simple bound is fine where it relaxes the column away.
+            if (lb_dist_[col] < ub_dist_[col] && val > 0.0) {
+                type = BoundType::SimpleLb;
+            } else if (ub_dist_[col] < lb_dist_[col] && val < 0.0) {
+                type = BoundType::SimpleUb;
+            }
+        }
         // The column's nonnegative distance from its bound has a nonnegative
         // coefficient: relax it away. Its old bound type stays, as another
         // base row may have kept the column under that type.
@@ -447,6 +461,9 @@ bool TransformedLp::transform(std::vector<Index>& inds, std::vector<Real>& vals,
     for (std::size_t j = 0; j < num_nz; ++j) {
         const Index col = inds[j];
         BoundType& type = bound_types_[col];
+        if (keep_bounds && type != BoundType::Unused) {
+            continue;
+        }
         if ((!isIntegral(col) && type != BoundType::Unused) || type == BoundType::VariableLb ||
             type == BoundType::VariableUb) {
             continue;
@@ -489,6 +506,10 @@ bool TransformedLp::transform(std::vector<Index>& inds, std::vector<Real>& vals,
 
     rhs = static_cast<Real>(exact_rhs);
     return num_nz > 0 || rhs < -kFeasTol;
+}
+
+void TransformedLp::resetBounds() {
+    std::ranges::fill(bound_types_, BoundType::Unused);
 }
 
 bool TransformedLp::untransform(std::vector<Index>& inds, std::vector<Real>& vals, Real& rhs) {

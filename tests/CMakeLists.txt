@@ -32,6 +32,7 @@ add_executable(mipx-tests
     test_cut_manager.cpp
     test_gfk_solve.cpp
     test_mod_k_aggregation.cpp
+    test_path_separator.cpp
     test_cover_lifting.cpp
     flow_cover_test.cpp
     test_parallel.cpp
@@ -101,7 +102,7 @@ set_property(SOURCE test_barrier.cpp test_barrier_dense_cols.cpp test_barrier_ti
 set_property(SOURCE test_presolve_matrix.cpp test_presolve_clique_table.cpp test_dual_bounds.cpp test_rank_revealing_lu.cpp
     test_pdlp.cpp test_pdlp_residual.cpp test_nonbasic_row_matrix.cpp test_triangular_crash.cpp
     test_nd_ordering.cpp test_presolve.cpp test_gfk_solve.cpp
-    test_mod_k_aggregation.cpp test_cover_lifting.cpp
+    test_mod_k_aggregation.cpp test_path_separator.cpp test_cover_lifting.cpp
     APPEND PROPERTY INCLUDE_DIRECTORIES
     ${PROJECT_SOURCE_DIR}/src
 )

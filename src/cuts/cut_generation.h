@@ -1,7 +1,7 @@
 #pragma once
 
-// Cut generation shared by the CMIR (#739) and the aggregating mod-k (#755)
-// separators, translated from HiGHS 1.16.1's highs/mip/HighsCutGeneration.cpp.
+// Cut generation shared by the CMIR (#739), the aggregating mod-k (#755) and
+// the path (#761) separators, translated from HiGHS 1.16.1's highs/mip/HighsCutGeneration.cpp.
 // HiGHS's licence is in src/presolve/presolve_clique_table.h.
 
 #include "mipx/core.h"
@@ -12,6 +12,10 @@
 #include <functional>
 #include <span>
 #include <vector>
+
+namespace mipx {
+class TransformedLp;
+}
 
 namespace mipx::cut_generation {
 
@@ -136,5 +140,12 @@ bool tryGenerateCut(BaseInequality& base, Real& scale, CmirScales scales, bool l
 bool postprocessCut(std::vector<Index>& inds, std::vector<Real>& vals, Real& rhs,
                     std::span<const Real> lower, std::span<const Real> upper,
                     std::span<const char> integral);
+
+/// HighsCutGeneration::generateCut: the cut, over structural columns, of the
+/// base inequality sum vals * z[inds] <= rhs over columns and slacks, which is
+/// replaced by it. `base` is scratch space.
+bool generateCut(TransformedLp& trans_lp, std::vector<Index>& inds, std::vector<Real>& vals,
+                 Real& rhs, BaseInequality& base, CmirScales scales, bool lifted_covers,
+                 std::uint64_t tie_seed, const std::function<bool()>& past_deadline);
 
 }  // namespace mipx::cut_generation
