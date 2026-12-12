@@ -83,6 +83,7 @@ add_library(mipx STATIC
     presolve/presolve_clique_table.cpp
     presolve/presolve_matrix.cpp
     presolve/presolve_proof.cpp
+    cuts/cover_lifting.cpp
     cuts/cut_generation.cpp
     cuts/cut_pool.cpp
     cuts/gfk_solve.cpp

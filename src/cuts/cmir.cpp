@@ -9,6 +9,7 @@
 //   double. The cut then passes addViolatedCut's numerical screen.
 // - HiGHS's postprocessCut is not applied: a coefficient below kTinyCoef is
 //   relaxed away against its bound in the transformed space instead.
+// - The lifted cover HiGHS tries first is opt-in (#757).
 
 #include "cut_generation.h"
 #include "mipx/lp_problem.h"
@@ -17,14 +18,15 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <vector>
 
 namespace mipx {
 
 using cut_generation::BaseInequality;
-using cut_generation::cmirHeuristic;
 using cut_generation::CmirScales;
 using cut_generation::preprocessBase;
+using cut_generation::tryGenerateCut;
 
 namespace {
 
@@ -186,8 +188,9 @@ Int SeparatorManager::separateCmir(DualSimplexSolver& lp, const LpProblem& probl
             Real initial_scale = 1.0;
             if (!transformRow(problem, row.indices, row.values, side, side_rhs, primals, base) ||
                 !preprocessBase(base, problem.num_cols, initial_scale) ||
-                !cmirHeuristic(base, initial_scale, CmirScales::All,
-                               [this] { return pastDeadline(); })) {
+                !tryGenerateCut(base, initial_scale, CmirScales::All, config_.cut_generation_covers,
+                                static_cast<std::uint64_t>(stats.attempted),
+                                [this] { return pastDeadline(); })) {
                 continue;
             }
             Cut cut;

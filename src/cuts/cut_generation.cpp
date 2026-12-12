@@ -4,10 +4,12 @@
 #include "cut_generation.h"
 
 #include "../presolve/integral_scale.h"
+#include "cover_lifting.h"
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 namespace mipx::cut_generation {
 
@@ -17,8 +19,8 @@ constexpr Real kHighsInvMacheps = 1.0 / std::numeric_limits<Real>::epsilon();
 constexpr Real kMaxCmirScale = 1e6;
 constexpr Real kF0Min = 0.005;
 constexpr Real kF0Max = 0.995;
-// HiGHS calls the heuristic with a minimum efficacy of 10 * feastol.
-constexpr Real kMinEfficacy = 10.0 * kFeasTol;
+// kHighsIInf: HiGHS takes an integer column's upper bound from here on as none.
+constexpr Real kMaxIntUpper = std::numeric_limits<std::int32_t>::max();
 
 /// HighsCutGeneration::scale's factor: the power of two that brings `val` near
 /// 1, at most 2^10, as its exponent.
@@ -148,7 +150,21 @@ bool preprocessBase(BaseInequality& base, Index num_cols, Real& initial_scale) {
     return maxact > base.rhs;
 }
 
-bool cmirHeuristic(BaseInequality& base, Real initial_scale, CmirScales scales,
+bool complementToPositive(BaseInequality& base) {
+    for (std::size_t i = 0; i < base.size(); ++i) {
+        if (base.integral[i] != 0 && base.upper[i] >= kMaxIntUpper) {
+            return false;
+        }
+    }
+    for (std::size_t i = 0; i < base.size(); ++i) {
+        if (base.integral[i] != 0 && base.vals[i] <= 0.0) {
+            base.flip(i);
+        }
+    }
+    return true;
+}
+
+bool cmirHeuristic(BaseInequality& base, Real initial_scale, CmirScales scales, Real min_efficacy,
                    const std::function<bool()>& past_deadline) {
     Real continuous_contribution = 0.0;
     Real continuous_sqrnorm = 0.0;
@@ -209,7 +225,7 @@ bool cmirHeuristic(BaseInequality& base, Real initial_scale, CmirScales scales,
     std::erase(deltas, 0.0);
 
     Real bestdelta = -1.0;
-    Real bestefficacy = kMinEfficacy;
+    Real bestefficacy = min_efficacy;
     for (Real delta : deltas) {
         Real efficacy = 0.0;
         if (cmirEfficacy(base, integer_inds, continuous_contribution, continuous_sqrnorm, delta,
@@ -278,6 +294,39 @@ bool cmirHeuristic(BaseInequality& base, Real initial_scale, CmirScales scales,
             }
             base.vals[j] = aj * bestdelta;
         }
+    }
+    return true;
+}
+
+bool tryGenerateCut(BaseInequality& base, Real& scale, CmirScales scales, bool lifted_covers,
+                    std::uint64_t tie_seed, const std::function<bool()>& past_deadline) {
+    if (!lifted_covers || !complementToPositive(base)) {
+        return cmirHeuristic(base, scale, scales, kMinEfficacy, past_deadline);
+    }
+
+    BaseInequality cover = base;
+    const CoverResult result = liftedCover(cover, tie_seed, past_deadline);
+    Real cover_efficacy = 0.0;
+    if (result != CoverResult::None) {
+        Real violation = -cover.rhs;
+        Real sqrnorm = 0.0;
+        for (std::size_t i = 0; i < cover.size(); ++i) {
+            cover.updateViolationAndNorm(i, cover.vals[i], violation, sqrnorm);
+        }
+        cover_efficacy = violation / std::sqrt(sqrnorm);
+    }
+    // False for a NaN efficacy, of 0 <= 0, which HiGHS lets pass.
+    const bool use_cover = cover_efficacy > kMinEfficacy;
+    const Real min_efficacy = use_cover ? kMinEfficacy + cover_efficacy : kMinEfficacy;
+    if (cmirHeuristic(base, scale, scales, min_efficacy, past_deadline)) {
+        return true;
+    }
+    if (!use_cover) {
+        return false;
+    }
+    base = std::move(cover);
+    if (result == CoverResult::IntegralCut) {
+        scale = 1.0;
     }
     return true;
 }

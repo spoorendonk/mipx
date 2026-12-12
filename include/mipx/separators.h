@@ -84,6 +84,12 @@ struct CutFamilyConfig {
     // place of the single-row rounding when on. Root only; off until a #705
     // panel smoke shows it better.
     bool mod_k_aggregation = false;
+    // A lifted cover of each base inequality of the two modes above that take
+    // HiGHS's cut generation, cmir_delta_search and mod_k_aggregation, kept
+    // unless the CMIR cut is more efficacious (HiGHS's tryGenerateCut, #757).
+    // No effect without one of them; off until a #705 panel smoke shows it
+    // better.
+    bool cut_generation_covers = false;
     // Off until benchmarked: before #219 these two families never built a
     // cut, so turning them on changes the default search. Both are dominated
     // by single-row cuts (see intersection_cut.cpp); #221 decides.
