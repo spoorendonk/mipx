@@ -164,6 +164,9 @@ public:
     /// (popCheckpoint truncates it), for a caller that reacts to each change.
     [[nodiscard]] std::size_t numChanges() const { return changes_.size(); }
     [[nodiscard]] Index changedColumn(std::size_t i) const { return changes_[i].col; }
+    /// Matrix entries read by full row visits and activity updates since
+    /// load(): a deterministic measure of the work done.
+    [[nodiscard]] std::uint64_t entriesVisited() const { return entries_visited_; }
     /// Rows a bound change has queued for the next propagate(). With none,
     /// propagate() sweeps every row; a caller whose domain is already at a
     /// propagation fixpoint can skip that sweep, which finds nothing.
@@ -289,6 +292,7 @@ private:
     [[nodiscard]] Real rangeTerm(Index col, Real a) const;
     [[nodiscard]] bool crossed(Real lower, Real upper) const { return lower > upper + kTol; }
 
+    std::uint64_t entries_visited_ = 0;
     bool activity_filter_ = true;
     std::vector<RowActivity> activity_;
     std::size_t activity_synced_ = 0;  // entries of changes_ folded in

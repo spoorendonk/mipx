@@ -71,7 +71,6 @@ ProbingStats ProbingEngine::probe(const LpProblem& problem, ImplicationGraph& gr
     for (Int round = 0; round < max_rounds; ++round) {
         ++stats.rounds;
         Int fixings_before = stats.fixings_found;
-        Int implications_before = stats.implications_found;
         Int probes_this_round = 0;
 
         // Build O(1) lookup for already-fixed variables.
@@ -90,6 +89,10 @@ ProbingStats ProbingEngine::probe(const LpProblem& problem, ImplicationGraph& gr
             }
             if (probes_this_round >= config.max_probes_per_round) {
                 stats.stopped_at_probe_limit = true;
+                break;
+            }
+            if (config.work_limit > 0 && stats.work >= config.work_limit) {
+                stats.stopped_at_work_limit = true;
                 break;
             }
 
@@ -130,10 +133,10 @@ ProbingStats ProbingEngine::probe(const LpProblem& problem, ImplicationGraph& gr
             }
         }
 
-        // Check if we learned anything new.
-        if (stats.fixings_found == fixings_before &&
-            stats.implications_found == implications_before) {
-            break;  // No progress, stop early.
+        // Fixings are all that a round hands to the next: without a new one,
+        // the next round would repeat this round's probes exactly.
+        if (stats.fixings_found == fixings_before || stats.stopped_at_work_limit) {
+            break;
         }
     }
 
@@ -176,27 +179,16 @@ bool ProbingEngine::probeVariable(Index var, const LpProblem& problem, DomainPro
                                   ProbingStats& stats, const ProbingConfig& config) {
     ++stats.variables_probed;
 
-    // Save base bounds for VUB/VLB learning.
-    std::vector<Real> base_lower;
-    std::vector<Real> base_upper;
-    if (config.learn_vubs) {
-        base_lower.reserve(problem.num_cols);
-        base_upper.reserve(problem.num_cols);
-        for (Index j = 0; j < problem.num_cols; ++j) {
-            base_lower.push_back(dp.getLower(j));
-            base_upper.push_back(dp.getUpper(j));
-        }
-    }
-
     // A partial propagation pass can still yield valid bound deductions.
     // A failed systematic branch needs a checked proof to yield a fixing.
-    std::vector<Index> changed_columns;
     std::array<bool, 2> infeasible{};
     for (const bool value : {false, true}) {
         if (config.deadline.passed()) {
             stats.stopped_at_deadline = true;
             break;
         }
+        const std::uint64_t entries_before = dp.entriesVisited();
+        const Int implications_before = stats.implications_found;
         dp.pushCheckpoint();
         ++stats.branches_probed[value];
         const Real bound = value ? 1.0 : 0.0;
@@ -226,27 +218,38 @@ bool ProbingEngine::probeVariable(Index var, const LpProblem& problem, DomainPro
             }
         } else {
             dp.setBound(var, bound, bound);
-            feasible = dp.propagate();
+            // propagate()'s own default budget, passed in to count the visits.
+            const Int budget = static_cast<Int>(
+                std::min<std::int64_t>(std::int64_t{DomainPropagator::kMaxRowRounds} *
+                                           std::max<Index>(problem.num_rows, 1),
+                                       std::numeric_limits<Int>::max()));
+            Int rows_left = budget;
+            feasible = dp.propagateWithRowBudget(rows_left);
+            stats.row_visits += budget - rows_left;
+            stats.work += budget - rows_left;
             infeasible[value] = !feasible;
         }
+        dp.collectTightenedColumns(changed_columns_);
+        probed_.clear();
+        for (const Index col : changed_columns_) {
+            probed_.push_back({col, dp.getLower(col), dp.getUpper(col)});
+        }
+        dp.popCheckpoint();
         if (feasible) {
             if (config.learn_implications) {
-                std::span<const Index> candidates = graph.binaryVars();
                 if (config.systematic_rows_per_branch > 0) {
-                    dp.collectTightenedColumns(changed_columns);
-                    candidates = changed_columns;
-                    stats.implication_candidates += changed_columns.size();
+                    stats.implication_candidates += probed_.size();
                 }
-                learnImplications(var, value, candidates, dp, graph, stats);
+                learnImplications(var, value, probed_, graph, stats);
             }
             if (config.learn_vubs) {
-                learnVariableBounds(var, value, problem, dp, vb_store, base_lower, base_upper,
-                                    stats);
+                learnVariableBounds(var, value, problem, probed_, dp, vb_store, stats);
             }
         } else {
             ++stats.infeasible_probes;
         }
-        dp.popCheckpoint();
+        stats.work += (dp.entriesVisited() - entries_before) +
+                      static_cast<std::uint64_t>(stats.implications_found - implications_before);
         if (config.deadline.passed()) {
             stats.stopped_at_deadline = true;
             break;
@@ -269,53 +272,34 @@ bool ProbingEngine::probeVariable(Index var, const LpProblem& problem, DomainPro
 }
 
 void ProbingEngine::learnImplications(Index fixed_var, bool fixed_val,
-                                      std::span<const Index> candidates, const DomainPropagator& dp,
-                                      ImplicationGraph& graph, ProbingStats& stats) {
-    for (Index j : candidates) {
-        if (j == fixed_var) {
+                                      std::span<const ProbedBounds> probed, ImplicationGraph& graph,
+                                      ProbingStats& stats) {
+    implied_.clear();
+    for (const auto& [col, lower, upper] : probed) {
+        if (col == fixed_var || !graph.isBinary(col)) {
             continue;
         }
-        if (!graph.isBinary(j)) {
-            continue;
+        if (lower > 1.0 - kTol) {
+            implied_.push_back({col, true});
         }
-
-        Real lb = dp.getLower(j);
-        Real ub = dp.getUpper(j);
-
-        // If binary variable j is fixed to 1 after propagation.
-        if (lb > 1.0 - kTol) {
-            Int before = graph.numImplications();
-            graph.addImplication(fixed_var, fixed_val, j, true);
-            Int after = graph.numImplications();
-            stats.implications_found += (after - before);
-        }
-        // If binary variable j is fixed to 0 after propagation.
-        if (ub < kTol) {
-            Int before = graph.numImplications();
-            graph.addImplication(fixed_var, fixed_val, j, false);
-            Int after = graph.numImplications();
-            stats.implications_found += (after - before);
+        if (upper < kTol) {
+            implied_.push_back({col, false});
         }
     }
+    stats.implications_found += graph.addImplications(fixed_var, fixed_val, implied_);
 }
 
 void ProbingEngine::learnVariableBounds(Index fixed_var, bool fixed_val, const LpProblem& problem,
-                                        DomainPropagator& dp, VariableBoundStore& vb_store,
-                                        const std::vector<Real>& base_lower,
-                                        const std::vector<Real>& base_upper, ProbingStats& stats) {
-    for (Index j = 0; j < problem.num_cols; ++j) {
-        if (j == fixed_var) {
-            continue;
-        }
+                                        std::span<const ProbedBounds> probed,
+                                        const DomainPropagator& base, VariableBoundStore& vb_store,
+                                        ProbingStats& stats) {
+    for (const auto& [j, new_lb, new_ub] : probed) {
         // VUBs/VLBs are primarily useful for non-binary variables.
-        if (isBinaryColumn(problem, j)) {
+        if (j == fixed_var || isBinaryColumn(problem, j)) {
             continue;
         }
-
-        Real new_lb = dp.getLower(j);
-        Real new_ub = dp.getUpper(j);
-        Real old_lb = base_lower[j];
-        Real old_ub = base_upper[j];
+        const Real old_lb = base.getLower(j);
+        const Real old_ub = base.getUpper(j);
 
         // If upper bound tightened, we learned a VUB.
         // x_j <= new_ub when y = fixed_val.

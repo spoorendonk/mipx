@@ -8,6 +8,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
+#include <memory>
 
 using namespace mipx;
 using Catch::Matchers::WithinAbs;
@@ -86,6 +87,52 @@ TEST_CASE("ImplicationGraph: duplicate implication not added", "[implication_gra
     Int count1 = graph.numImplications();
     CHECK(graph.addImplication(0, true, 1, false));  // duplicate
     CHECK(graph.numImplications() == count1);
+}
+
+TEST_CASE("ImplicationGraph: a batch stores what single additions store", "[implication_graph]") {
+    // Column 4 is not binary. Over the sequence the batches repeat a target,
+    // name the source itself, imply both values of x3 and meet implications
+    // that an earlier batch stored as a contrapositive.
+    const std::vector<Index> binaries = {0, 1, 2, 3, 5};
+    struct Batch {
+        Index from;
+        bool value;
+        std::vector<BinaryImplication> targets;
+    };
+    const std::vector<Batch> batches = {
+        {0, true, {{1, false}, {2, true}, {1, false}, {0, false}, {4, true}}},
+        {1, true, {{0, false}, {5, true}}},
+        {0, true, {{2, true}, {3, true}, {3, false}}},
+        {2, false, {{0, false}, {1, true}}},
+        {4, true, {{0, true}}},
+        {3, true, {}},
+    };
+
+    ImplicationGraph batched;
+    ImplicationGraph single;
+    batched.init(6, binaries);
+    single.init(6, binaries);
+    for (const auto& [from, value, targets] : batches) {
+        const Int before = single.numImplications();
+        for (const auto& [target, target_value] : targets) {
+            single.addImplication(from, value, target, target_value);
+        }
+        CHECK(batched.addImplications(from, value, targets) == single.numImplications() - before);
+        for (const Index col : binaries) {
+            for (const bool literal : {false, true}) {
+                const auto& got = batched.implications(col, literal);
+                const auto& expected = single.implications(col, literal);
+                REQUIRE(got.size() == expected.size());
+                for (std::size_t i = 0; i < got.size(); ++i) {
+                    CHECK(got[i].to_var == expected[i].to_var);
+                    CHECK(got[i].to_val == expected[i].to_val);
+                }
+            }
+        }
+    }
+    CHECK(batched.numImplications() == single.numImplications());
+    // x0=1 implies both values of x3.
+    CHECK(batched.detectFixings() == std::vector<std::pair<Index, bool>>{{0, false}});
 }
 
 TEST_CASE("ImplicationGraph: contradiction detection", "[implication_graph]") {
@@ -676,6 +723,116 @@ TEST_CASE("Probing: multiple rounds discover cascading fixings", "[probing]") {
 
     // Should discover some fixings.
     CHECK(stats.fixings_found >= 1);
+}
+
+TEST_CASE("Probing: a round without a new fixing is the last", "[probing]") {
+    // x0 + x1 <= 1: implications, but nothing to fix.
+    const auto feasible = makeProblem(2, 1, {{0, 0, 1.0}, {0, 1, 1.0}}, {-kInf}, {1.0}, {0.0, 0.0},
+                                      {1.0, 1.0}, {VarType::Binary, VarType::Binary});
+    ImplicationGraph graph;
+    VariableBoundStore vb_store;
+    ProbingEngine engine;
+    ProbingConfig config;
+    config.max_rounds = 5;
+    auto stats = engine.probe(feasible, graph, vb_store, config);
+    CHECK(stats.fixings_found == 0);
+    CHECK(stats.rounds == 1);
+    CHECK(stats.variables_probed == 2);
+
+    // 2 x0 <= 1 fixes x0 in the first round, so a second one runs, on x1 only.
+    const auto fixes =
+        makeProblem(2, 2, {{0, 0, 2.0}, {1, 0, 1.0}, {1, 1, 1.0}}, {-kInf, -kInf}, {1.0, 1.0},
+                    {0.0, 0.0}, {1.0, 1.0}, {VarType::Binary, VarType::Binary});
+    stats = engine.probe(fixes, graph, vb_store, config);
+    CHECK(stats.fixings_found == 1);
+    CHECK(stats.rounds == 2);
+    CHECK(stats.variables_probed == 3);
+}
+
+TEST_CASE("Probing: the work limit stops the pass at the same probe each time", "[probing]") {
+    // A chain x_j + x_{j+1} <= 1 over 20 binaries.
+    constexpr Index kCols = 20;
+    std::vector<Triplet> entries;
+    for (Index row = 0; row + 1 < kCols; ++row) {
+        entries.push_back({row, row, 1.0});
+        entries.push_back({row, row + 1, 1.0});
+    }
+    const auto prob =
+        makeProblem(kCols, kCols - 1, entries, std::vector<Real>(kCols - 1, -kInf),
+                    std::vector<Real>(kCols - 1, 1.0), std::vector<Real>(kCols, 0.0),
+                    std::vector<Real>(kCols, 1.0), std::vector<VarType>(kCols, VarType::Binary));
+    ImplicationGraph graph;
+    VariableBoundStore vb_store;
+    ProbingEngine engine;
+    ProbingConfig config;
+
+    const auto full = engine.probe(prob, graph, vb_store, config);
+    CHECK_FALSE(full.stopped_at_work_limit);
+    CHECK(full.variables_probed == kCols);
+    REQUIRE(full.work > 2);
+
+    config.work_limit = full.work / 2;
+    const auto capped = engine.probe(prob, graph, vb_store, config);
+    CHECK(capped.stopped_at_work_limit);
+    CHECK(capped.work >= config.work_limit);
+    CHECK(capped.work < full.work);
+    CHECK(capped.variables_probed < kCols);
+    const auto again = engine.probe(prob, graph, vb_store, config);
+    CHECK(again.work == capped.work);
+    CHECK(again.variables_probed == capped.variables_probed);
+
+    // The limit is checked before a probe, so the first always runs.
+    config.work_limit = 1;
+    CHECK(engine.probe(prob, graph, vb_store, config).variables_probed == 1);
+}
+
+TEST_CASE("Root probing keeps its implications only with a fixing", "[probing]") {
+    // x0 + x1 <= 1, x2 + 3 x0 <= 4 with x2 continuous. fix_row <= 1 on
+    // 2 x3 makes probing fix x3 at 0; at 2 it fixes nothing.
+    const auto solve = [](Real fix_row, auto&& configure) {
+        auto model = makeProblem(
+            4, 3, {{0, 0, 1.0}, {0, 1, 1.0}, {1, 2, 1.0}, {1, 0, 3.0}, {2, 3, 2.0}},
+            {-kInf, -kInf, -kInf}, {1.0, 4.0, fix_row}, {0.0, 0.0, 0.0, 0.0}, {1.0, 1.0, 4.0, 1.0},
+            {VarType::Binary, VarType::Binary, VarType::Continuous, VarType::Binary});
+        model.obj = {-1.0, -1.0, -1.0, -1.0};
+        auto solver = std::make_unique<MipSolver>();
+        solver->setPresolve(false);
+        solver->setProbingEnabled(true);
+        configure(*solver);
+        solver->load(model);
+        const auto result = solver->solve();
+        REQUIRE(result.status == Status::Optimal);
+        // x1 = 1, x2 = 4, and x3 = 1 where its row allows it.
+        CHECK_THAT(result.objective, WithinAbs(fix_row < 2.0 ? -5.0 : -6.0, 1e-9));
+        return solver;
+    };
+    const auto defaults = [](MipSolver&) {};
+
+    const auto without = solve(2.0, defaults);
+    CHECK(without->getProbingStats().fixings_found == 0);
+    CHECK(without->getProbingStats().implications_found > 0);
+    CHECK(without->getImplicationGraph().numImplications() == 0);
+
+    const auto with = solve(1.0, defaults);
+    CHECK(with->getProbingStats().fixings_found == 1);
+    CHECK(with->getImplicationGraph().numImplications() > 0);
+    CHECK(with->getProbingStats().vubs_found == 0);
+    CHECK(with->getProbingStats().work > 0);
+    CHECK_FALSE(with->getProbingStats().stopped_at_work_limit);
+
+    const auto no_implications =
+        solve(1.0, [](MipSolver& solver) { solver.setProbingImplications(false); });
+    CHECK(no_implications->getProbingStats().fixings_found == 1);
+    CHECK(no_implications->getImplicationGraph().numImplications() == 0);
+
+    const auto bounds =
+        solve(1.0, [](MipSolver& solver) { solver.setProbingVariableBounds(true); });
+    CHECK(bounds->getProbingStats().vubs_found > 0);
+    CHECK(bounds->getVariableBoundStore().hasVUB(2));
+
+    const auto limited = solve(1.0, [](MipSolver& solver) { solver.setProbingWorkLimit(1); });
+    CHECK(limited->getProbingStats().stopped_at_work_limit);
+    CHECK(limited->getProbingStats().variables_probed == 1);
 }
 
 TEST_CASE("Probing: empty binary set produces no work", "[probing]") {

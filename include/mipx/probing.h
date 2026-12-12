@@ -21,11 +21,14 @@ class DomainPropagator;
 struct ProbingStats {
     Int variables_probed = 0;
     std::array<Int, 2> branches_probed{};
-    std::uint64_t row_visits = 0;  // Measured in systematic mode.
+    std::uint64_t row_visits = 0;
+    // Row visits, the matrix entries read and the implications stored.
+    std::uint64_t work = 0;
     std::uint64_t implication_candidates = 0;
     bool skipped_unsupported_domains = false;
     bool stopped_at_deadline = false;
     bool stopped_at_probe_limit = false;
+    bool stopped_at_work_limit = false;
     Int fixings_found = 0;
     Int implications_found = 0;
     Int vubs_found = 0;
@@ -48,6 +51,7 @@ struct ProbingConfig {
     bool learn_vubs = true;            // Learn VUBs/VLBs from probing.
     bool learn_implications = true;    // Learn binary implications.
     double time_limit = 30.0;          // Time limit in seconds.
+    std::uint64_t work_limit = 0;      // Stop once ProbingStats::work reaches it (0 = none).
     // A positive row cap selects the systematic pass. Both branches receive
     // this allowance, and max_probes_per_round caps the complete pairs.
     Int systematic_rows_per_branch = 0;
@@ -101,16 +105,22 @@ private:
                        ImplicationGraph& graph, VariableBoundStore& vb_store, ProbingStats& stats,
                        const ProbingConfig& config);
 
-    /// Learn implications from bound changes after fixing a binary variable.
-    void learnImplications(Index fixed_var, bool fixed_val, std::span<const Index> candidates,
-                           const DomainPropagator& dp, ImplicationGraph& graph,
-                           ProbingStats& stats);
+    /// A column a probe tightened, with the bounds it got there.
+    struct ProbedBounds {
+        Index col;
+        Real lower;
+        Real upper;
+    };
 
-    /// Learn VUBs/VLBs from bound changes after fixing a binary variable.
+    /// Learn implications from the columns tightened by fixing a binary variable.
+    void learnImplications(Index fixed_var, bool fixed_val, std::span<const ProbedBounds> probed,
+                           ImplicationGraph& graph, ProbingStats& stats);
+
+    /// Learn VUBs/VLBs from the columns tightened by fixing a binary variable.
+    /// `base` holds the bounds without the fixing.
     void learnVariableBounds(Index fixed_var, bool fixed_val, const LpProblem& problem,
-                             DomainPropagator& dp, VariableBoundStore& vb_store,
-                             const std::vector<Real>& base_lower,
-                             const std::vector<Real>& base_upper, ProbingStats& stats);
+                             std::span<const ProbedBounds> probed, const DomainPropagator& base,
+                             VariableBoundStore& vb_store, ProbingStats& stats);
 
     /// Detect dominated variables from implication structure.
     void detectDominated(const ImplicationGraph& graph, ProbingStats& stats);
@@ -119,6 +129,11 @@ private:
     std::vector<BranchDecision> checked_conflicts_;
     std::vector<VariableEquivalence> equivalences_;
     std::vector<std::pair<Index, Index>> dominated_;
+
+    // Scratch of probeVariable.
+    std::vector<Index> changed_columns_;
+    std::vector<ProbedBounds> probed_;
+    std::vector<BinaryImplication> implied_;
 
     static constexpr Real kTol = 1e-8;
 };

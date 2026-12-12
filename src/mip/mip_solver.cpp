@@ -1682,6 +1682,9 @@ double MipSolver::timeLeft(Deadline::Clock::time_point now) const {
     return std::max(0.0, time_limit_ - spent);
 }
 
+// Work units per unit of ProbingStats::work, about the seconds it takes.
+static constexpr double kProbingWorkUnit = 1e-8;
+
 bool MipSolver::runRootProbing(const OverheadBudget::Phase* phase) {
     probing_stats_ = {};
     probing_stats_.enabled = true;
@@ -1695,12 +1698,15 @@ bool MipSolver::runRootProbing(const OverheadBudget::Phase* phase) {
     // Domination detection is O(n^2) and its output is not yet consumed by
     // branching/presolve, so leave it off by default.
     config.detect_dominated = false;
-    config.learn_vubs = true;
-    config.learn_implications = true;
+    config.learn_vubs = probing_variable_bounds_;
+    config.learn_implications = probing_implications_;
+    config.work_limit = probing_work_limit_;
     if (systematic_probing_enabled_) {
         config.max_probes_per_round = systematic_probing_max_pairs_;
         config.systematic_rows_per_branch = systematic_probing_rows_per_branch_;
+        config.learn_implications = true;
         config.learn_vubs = false;
+        config.work_limit = 0;
         if (phase != nullptr) {
             if (!phase->canStart()) {
                 probing_stats_.stopped_by_learning_allowance =
@@ -1739,6 +1745,8 @@ bool MipSolver::runRootProbing(const OverheadBudget::Phase* phase) {
     probing_stats_.equivalences_found = stats.equivalences_found;
     probing_stats_.rounds = stats.rounds;
     probing_stats_.time_seconds = stats.time_seconds;
+    probing_stats_.work = stats.work;
+    probing_stats_.stopped_at_work_limit = stats.stopped_at_work_limit;
     if (conflicts_enabled_ && num_threads_ <= 1) {
         // The pass visits each branch once, with an empty pool at the root.
         for (const auto& branch : engine.checkedConflicts()) {
@@ -1770,12 +1778,21 @@ bool MipSolver::runRootProbing(const OverheadBudget::Phase* phase) {
         }
     }
 
+    // Without a fixing, implications alone slowed or misled the tree on every
+    // instance of #762's panel they changed, so leave the solve as it is
+    // without probing.
+    if (!systematic_probing_enabled_ && fixings_applied == 0) {
+        implication_graph_ = {};
+    }
+
     if (verbose_ && (stats.variables_probed > 0)) {
         log_.log(
             "Probing: %d vars probed, %d fixings, %d implications, "
-            "%d VUBs, %d VLBs, %d equivalences, %d rounds, %.3fs\n",
+            "%d VUBs, %d VLBs, %d equivalences, %d rounds, %.3fs, work=%llu%s\n",
             stats.variables_probed, fixings_applied, stats.implications_found, stats.vubs_found,
-            stats.vlbs_found, stats.equivalences_found, stats.rounds, stats.time_seconds);
+            stats.vlbs_found, stats.equivalences_found, stats.rounds, stats.time_seconds,
+            static_cast<unsigned long long>(stats.work),
+            stats.stopped_at_work_limit ? " (limit)" : "");
     }
 
     return false;
@@ -6420,7 +6437,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
                           ? static_cast<double>(probing_stats_.row_visits +
                                                 probing_stats_.implication_candidates) *
                                 1e-6
-                          : probing_stats_.time_seconds;
+                          : static_cast<double>(probing_stats_.work) * kProbingWorkUnit;
         if (probing_infeasible) {
             MipResult result;
             result.status = Status::Infeasible;

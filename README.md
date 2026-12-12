@@ -126,8 +126,11 @@ Key options:
 | `--pdlp` | off | Use PDLP for root LP |
 | `--concurrent-root` | off | Race LP solvers at root |
 | `--quiet` | off | Suppress progress output |
-| `--probing` / `--no-probing` | off | Root probing in the solver (fixings, implications, variable bounds) |
+| `--probing` / `--no-probing` | off | Root probing in the solver. It applies the fixings it finds, and keeps its binary implications only when it found one |
 | `--probing-rounds <n>` / `--probing-probes <n>` / `--probing-time <s>` | 3 / 10000 / 30 | Rounds, probes per legacy round, and a time limit checked between pairs. Systematic probing uses its pair and row caps when a deterministic root allowance is active |
+| `--probing-work <n>` | 200000000 | Stop `--probing` after this much work (row visits, matrix entries read and implications stored), one to two seconds. Zero sets no limit |
+| `--probing-implications` / `--no-probing-implications` | on | Let the tree use the implications `--probing` keeps |
+| `--probing-vubs` / `--no-probing-vubs` | off | Give the variable bounds `--probing` learns to the cut separators |
 | `--systematic-probing` / `--no-systematic-probing` | off | Use a single checked root probing pass in column order. Learn binary fixings and implications and publish checked conflicts in serial search. Takes precedence over `--probing` |
 | `--systematic-probing-pairs <n>` / `--systematic-probing-rows <n>` | 128 / 10000 | Cap complete binary probe pairs and row visits per branch |
 | `--root-rapid-learning` / `--no-root-rapid-learning` | off | Search binary branches with row propagation before the root LP. Import checked global bounds, serial conflicts and validated incumbents. Stop after two consecutive eight-node blocks yield no new facts |

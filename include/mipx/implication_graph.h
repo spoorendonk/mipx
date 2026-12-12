@@ -2,6 +2,7 @@
 
 #include "mipx/core.h"
 
+#include <span>
 #include <vector>
 
 namespace mipx {
@@ -44,6 +45,11 @@ public:
     /// Add an implication: fixing `from_var` to `from_val` implies `to_var` = `to_val`.
     /// Returns false if a contradiction is detected (e.g., x=0 => x=1).
     bool addImplication(Index from_var, bool from_val, Index to_var, bool to_val);
+
+    /// Add one literal's implications and their contrapositives, as
+    /// addImplication does one at a time, in time linear in the literal's old
+    /// and new implications. Returns the number of implications stored.
+    Int addImplications(Index from_var, bool from_val, std::span<const BinaryImplication> targets);
 
     /// Get all implications triggered by fixing `var` to `val`.
     [[nodiscard]] const std::vector<BinaryImplication>& implications(Index var, bool val) const;
@@ -96,6 +102,7 @@ private:
     //                  adj_[2*i+1] = implications when var i is fixed to 1.
     std::vector<std::vector<BinaryImplication>> adj_;
     Int num_implications_ = 0;
+    std::vector<bool> target_mark_;  // Scratch of addImplications, all false between calls.
 
     static const std::vector<BinaryImplication> kEmpty;
 };

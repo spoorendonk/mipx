@@ -620,12 +620,28 @@ TEST_CASE("CLI: --help lists the feature flags", "[cli]") {
     CHECK(run.mentions("--lp-folding-crossover"));
     CHECK(run.mentions("--lazy-rows"));
     CHECK(run.mentions("--dual-triangular-crash off|gub|network"));
-    for (const char* flag :
-         {"--probing", "--no-probing", "--probing-rounds", "--probing-probes", "--probing-time",
-          "--presolve-probing", "--no-presolve-probing", "--presolve-probing-time",
-          "--clique-table", "--no-clique-table", "--plunge-depth", "--no-plunge",
-          "--plunge-bound-quotient", "--dual-primal-devex", "--dual-no-primal-devex",
-          "--dual-dense-row-price", "--dual-row-price-actual-work"}) {
+    for (const char* flag : {"--probing",
+                             "--no-probing",
+                             "--probing-rounds",
+                             "--probing-probes",
+                             "--probing-time",
+                             "--probing-work",
+                             "--probing-implications",
+                             "--no-probing-implications",
+                             "--probing-vubs",
+                             "--no-probing-vubs",
+                             "--presolve-probing",
+                             "--no-presolve-probing",
+                             "--presolve-probing-time",
+                             "--clique-table",
+                             "--no-clique-table",
+                             "--plunge-depth",
+                             "--no-plunge",
+                             "--plunge-bound-quotient",
+                             "--dual-primal-devex",
+                             "--dual-no-primal-devex",
+                             "--dual-dense-row-price",
+                             "--dual-row-price-actual-work"}) {
         INFO(flag);
         CHECK(run.mentions(flag));
     }
@@ -660,8 +676,15 @@ TEST_CASE("CLI: --probing reaches the solver", "[cli]") {
     // The budget knobs are passed through: one round is all it gets, and one
     // probe per round probes far fewer variables than the default budget.
     CHECK(runFeaturesForProbing("--probing --probing-rounds 1").mentions(" 1 rounds"));
-    CHECK(on.mentions("Probing: 31 vars probed"));
-    CHECK(runFeaturesForProbing("--probing --probing-probes 1").mentions("Probing: 2 vars probed"));
+    CHECK(on.mentions("Probing: 21 vars probed"));
+    CHECK(runFeaturesForProbing("--probing --probing-probes 1").mentions("Probing: 1 vars probed"));
+    // The work limit is checked between probes, so a limit of 1 allows one.
+    CHECK_FALSE(on.mentions("(limit)"));
+    const auto limited = runFeaturesForProbing("--probing --probing-work 1");
+    CHECK(limited.mentions("Probing: 1 vars probed"));
+    CHECK(limited.mentions("(limit)"));
+    CHECK_FALSE(on.mentions(" 0 implications"));
+    CHECK(runFeaturesForProbing("--probing --no-probing-implications").mentions(" 0 implications"));
 }
 
 TEST_CASE("CLI: --presolve-probing reaches presolve", "[cli]") {

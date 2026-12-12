@@ -203,7 +203,9 @@ void printUsage(FILE* out) {
                  "[--sos1-native-branching] "
                  "[--sos2-propagation] "
                  "[--probing|--no-probing] [--probing-rounds N] [--probing-probes N] "
-                 "[--probing-time S] "
+                 "[--probing-time S] [--probing-work N] "
+                 "[--probing-implications|--no-probing-implications] "
+                 "[--probing-vubs|--no-probing-vubs] "
                  "[--systematic-probing|--no-systematic-probing] "
                  "[--systematic-probing-pairs N] [--systematic-probing-rows N] "
                  "[--root-rapid-learning|--no-root-rapid-learning] "
@@ -510,6 +512,9 @@ int main(int argc, char* argv[]) {
     std::optional<mipx::Int> probing_rounds;
     std::optional<mipx::Int> probing_probes;
     std::optional<double> probing_time;
+    std::optional<std::uint64_t> probing_work;
+    std::optional<bool> probing_implications;
+    std::optional<bool> probing_vubs;
     bool systematic_probing = false;
     std::optional<mipx::Int> systematic_probing_pairs;
     std::optional<mipx::Int> systematic_probing_rows;
@@ -744,6 +749,17 @@ int main(int argc, char* argv[]) {
             probing_probes = static_cast<mipx::Int>(std::atoll(argv[++i]));
         } else if (arg == "--probing-time" && i + 1 < argc) {
             probing_time = std::atof(argv[++i]);
+        } else if (arg == "--probing-work" && i + 1 < argc) {
+            probing_work =
+                static_cast<std::uint64_t>(std::max<long long>(0, std::atoll(argv[++i])));
+        } else if (arg == "--probing-implications") {
+            probing_implications = true;
+        } else if (arg == "--no-probing-implications") {
+            probing_implications = false;
+        } else if (arg == "--probing-vubs") {
+            probing_vubs = true;
+        } else if (arg == "--no-probing-vubs") {
+            probing_vubs = false;
         } else if (arg == "--systematic-probing") {
             systematic_probing = true;
         } else if (arg == "--no-systematic-probing") {
@@ -1676,6 +1692,15 @@ int main(int argc, char* argv[]) {
             }
             if (probing_time) {
                 solver.setProbingTimeLimit(*probing_time);
+            }
+            if (probing_work) {
+                solver.setProbingWorkLimit(*probing_work);
+            }
+            if (probing_implications) {
+                solver.setProbingImplications(*probing_implications);
+            }
+            if (probing_vubs) {
+                solver.setProbingVariableBounds(*probing_vubs);
             }
             solver.setSystematicProbingEnabled(systematic_probing);
             if (systematic_probing_pairs) {

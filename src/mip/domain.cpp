@@ -41,6 +41,7 @@ void DomainPropagator::load(const LpProblem& problem, bool record_reasons, Index
 
     objective_tightenings_ = 0;
     objective_infeasible_ = false;
+    entries_visited_ = 0;
     resetActivities();
 }
 
@@ -135,6 +136,7 @@ void DomainPropagator::applyActivityDelta(Index col, Real old_lower, Real old_up
         error += 4 * kEps * (std::abs(from) + std::abs(to) + std::abs(sum));
     };
     const auto cv = matrix_.col(col);
+    entries_visited_ += cv.size();
     for (Index k = 0; k < cv.size(); ++k) {
         RowActivity& row = activity_[cv.indices[k]];
         if (!row.tracked) {
@@ -889,6 +891,7 @@ bool DomainPropagator::propagateActivity(SparseVectorView rv, Real rl, Real ru, 
             return true;
         }
     }
+    entries_visited_ += rv.size();
     // Save the endpoints that contributed to each activity sum. If an
     // earlier implication tightens the target itself, subtracting its live
     // contribution weakens the residual deduction from the saved endpoints.

@@ -379,6 +379,8 @@ struct MipProbingStats {
     bool stopped_by_learning_allowance = false;
     std::array<Int, 2> branches_probed{};
     std::uint64_t row_visits = 0;
+    std::uint64_t work = 0;  // ProbingStats::work.
+    bool stopped_at_work_limit = false;
     std::uint64_t implication_candidates = 0;
     Int checked_conflicts_published = 0;
     std::uint64_t tree_implication_fixings = 0;
@@ -988,6 +990,15 @@ public:
     void setProbingMaxProbesPerRound(Int probes) {
         probing_max_probes_per_round_ = std::max<Int>(1, probes);
     }
+    /// Stop root probing once its work (ProbingStats::work) reaches this; 0 = no limit.
+    void setProbingWorkLimit(std::uint64_t work) { probing_work_limit_ = work; }
+    /// Keep the binary implications root probing learns, for propagation,
+    /// branching and heuristics in the tree, when it also found a fixing;
+    /// without one they are dropped (#762). Its fixings apply either way.
+    void setProbingImplications(bool enabled) { probing_implications_ = enabled; }
+    /// Hand the variable bounds root probing learns to the cut separators.
+    /// Off by default: they weakened the root cuts on #762's panel.
+    void setProbingVariableBounds(bool enabled) { probing_variable_bounds_ = enabled; }
     /// Replace the legacy root probing pass with one bounded, checked pass.
     void setSystematicProbingEnabled(bool enabled) { systematic_probing_enabled_ = enabled; }
     void setSystematicProbingMaxPairs(Int pairs) {
@@ -1561,12 +1572,16 @@ private:
     bool symmetry_enabled_ = true;
 
     // Probing infrastructure.
+    // Off: better on the #705 panel, but the held-out check failed on its mean gap (#762).
     bool probing_enabled_ = false;
     bool systematic_probing_enabled_ = false;
     Int systematic_probing_max_pairs_ = 128;
     Int systematic_probing_rows_per_branch_ = 10000;
     Int probing_max_rounds_ = 3;
     double probing_time_limit_ = 30.0;
+    std::uint64_t probing_work_limit_ = 200'000'000;  // One to two seconds (#762).
+    bool probing_implications_ = true;
+    bool probing_variable_bounds_ = false;
     Int probing_max_probes_per_round_ = ProbingConfig{}.max_probes_per_round;
     ImplicationGraph implication_graph_;
     VariableBoundStore vb_store_;

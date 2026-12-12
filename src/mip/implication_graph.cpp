@@ -19,6 +19,7 @@ void ImplicationGraph::init(Index num_cols, const std::vector<Index>& binary_var
     }
     // Two slots per binary variable (value=0 and value=1).
     adj_.assign(2 * binary_vars.size(), {});
+    target_mark_.assign(2 * binary_vars.size(), false);
     num_implications_ = 0;
 }
 
@@ -85,6 +86,34 @@ bool ImplicationGraph::addImplication(Index from_var, bool from_val, Index to_va
     }
 
     return !contradiction;
+}
+
+Int ImplicationGraph::addImplications(Index from_var, bool from_val,
+                                      std::span<const BinaryImplication> targets) {
+    if (!hasIndex(from_var)) {
+        return 0;
+    }
+    const Index s = slot(from_var, from_val);
+    for (const auto& imp : adj_[s]) {
+        target_mark_[slot(imp.to_var, imp.to_val)] = true;
+    }
+    const Int before = num_implications_;
+    for (const auto& imp : targets) {
+        if (imp.to_var == from_var || !hasIndex(imp.to_var) ||
+            target_mark_[slot(imp.to_var, imp.to_val)]) {
+            continue;
+        }
+        target_mark_[slot(imp.to_var, imp.to_val)] = true;
+        adj_[s].push_back(imp);
+        // Every implication is stored with its contrapositive, so a new one's
+        // contrapositive is new as well.
+        adj_[slot(imp.to_var, !imp.to_val)].push_back({from_var, !from_val});
+        num_implications_ += 2;
+    }
+    for (const auto& imp : adj_[s]) {
+        target_mark_[slot(imp.to_var, imp.to_val)] = false;
+    }
+    return num_implications_ - before;
 }
 
 const std::vector<BinaryImplication>& ImplicationGraph::implications(Index var, bool val) const {
@@ -366,37 +395,25 @@ std::vector<VariableEquivalence> ImplicationGraph::detectEquivalences() const {
 std::vector<std::pair<Index, bool>> ImplicationGraph::detectFixings() const {
     std::vector<std::pair<Index, bool>> result;
     const Index n = static_cast<Index>(binary_vars_.size());
+    std::vector<bool> implied(adj_.size(), false);
+
+    // A literal leads to a contradiction if it implies both y=0 and y=1.
+    const auto contradicts = [&](Index literal) {
+        bool found = false;
+        for (const auto& imp : adj_[literal]) {
+            implied[slot(imp.to_var, imp.to_val)] = true;
+            found = found || implied[slot(imp.to_var, !imp.to_val)];
+        }
+        for (const auto& imp : adj_[literal]) {
+            implied[slot(imp.to_var, imp.to_val)] = false;
+        }
+        return found;
+    };
 
     for (Index i = 0; i < n; ++i) {
         Index var = binary_vars_[i];
-
-        // Check if var=0 leads to contradiction (implies both y=0 and y=1 for some y).
-        bool zero_infeasible = false;
-        for (const auto& imp1 : adj_[2 * i]) {
-            if (zero_infeasible) {
-                break;
-            }
-            for (const auto& imp2 : adj_[2 * i]) {
-                if (imp1.to_var == imp2.to_var && imp1.to_val != imp2.to_val) {
-                    zero_infeasible = true;
-                    break;
-                }
-            }
-        }
-
-        // Check if var=1 leads to contradiction.
-        bool one_infeasible = false;
-        for (const auto& imp1 : adj_[2 * i + 1]) {
-            if (one_infeasible) {
-                break;
-            }
-            for (const auto& imp2 : adj_[2 * i + 1]) {
-                if (imp1.to_var == imp2.to_var && imp1.to_val != imp2.to_val) {
-                    one_infeasible = true;
-                    break;
-                }
-            }
-        }
+        const bool zero_infeasible = contradicts(2 * i);
+        const bool one_infeasible = contradicts(2 * i + 1);
 
         if (zero_infeasible && !one_infeasible) {
             result.push_back({var, true});
