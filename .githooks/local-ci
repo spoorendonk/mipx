@@ -1,5 +1,5 @@
 #!/bin/sh
-# wcp: local-ci base=96b2e6fc2a6f
+# wcp: local-ci base=328373fdf8be
 # The local CI of `pre-push`, which sources this file from beside itself once
 # its own checks pass (#1741): the project's `## Build & Test` blocks from
 # CLAUDE.md, run on the tip of each branch the push updates, and the gate
@@ -536,7 +536,7 @@ warm_taken() {
 
 # In this repository's git (stdin of nothing), the warm worktree at `$1`
 # (`hooks.localCiWorktree`, #183) made or reused, locked for this push and
-# checked out at commit `$2`; its lock directory, which holds the timings, is
+# reset to commit `$2` but for `_deps`; its lock directory, which holds the timings, is
 # `$1.lock`. Fails, having said why, when it cannot be had; held by another
 # push, under `warm_try`, it fails unsaid, with `warm_busy` set (`warm_taken`).
 warm_worktree() {
@@ -615,21 +615,41 @@ warm_worktree() {
 		err "Push blocked: $1, which hooks.localCiWorktree names, is not a worktree of this repository; remove it or name another place."
 		return 1
 	fi
+	# The reset below deletes what git does not track, ignored files too, so
+	# never in a place someone works in (#1725): the main checkout, or a
+	# worktree with a branch checked out, which this hook's own never has.
+	admin=$(cd "$1" && unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE &&
+		git rev-parse --absolute-git-dir 2>/dev/null) || admin=''
+	in_use=''
+	if [ -z "$admin" ]; then
+		in_use='has no git directory that git can name'
+	elif [ "$(physical "$admin")" = "$ours" ]; then
+		in_use="is this repository's main checkout"
+	elif on_branch=$(cd "$1" && unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE &&
+		git symbolic-ref -q HEAD 2>/dev/null); then
+		in_use="has ${on_branch#refs/heads/} checked out"
+	fi
+	if [ -n "$in_use" ]; then
+		err "Push blocked: $1, which hooks.localCiWorktree names, $in_use, and the local CI deletes every untracked and ignored file there; name another place."
+		return 1
+	fi
 	# A push killed in its checkout leaves git's locks in the worktree's own
 	# git directory, or any in a submodule's under it, and every later
 	# checkout fails on them (#198). Holding the lock, this push is the only
 	# one at work here, so they are stale.
-	admin=$(cd "$1" && unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE &&
-		git rev-parse --absolute-git-dir 2>/dev/null) || admin=''
-	if [ -n "$admin" ]; then
-		rm -f "$admin/index.lock" "$admin/HEAD.lock"
-		[ ! -d "$admin/modules" ] ||
-			find "$admin/modules" -type f -name '*.lock' -exec rm -f {} + 2>/dev/null || :
-	fi
+	rm -f "$admin/index.lock" "$admin/HEAD.lock"
+	[ ! -d "$admin/modules" ] ||
+		find "$admin/modules" -type f -name '*.lock' -exec rm -f {} + 2>/dev/null || :
+	# Reset to the commit's own files, so that the gate says what it would in a
+	# new worktree (#1725): a build directory kept here held a dropped `-D`
+	# option in its `CMakeCache.txt`. But for `_deps`, what CMake's
+	# FetchContent downloaded, so that a gate needs no download host (#666;
+	# the owner's exception, #1753). Before 2.13.2, git deletes a `_deps` inside
+	# an untracked directory all the same, which costs a download.
 	if ! out=$(cd "$1" && unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE &&
-		git checkout -q --detach --force "$2" 2>&1 && git clean -ffdq 2>&1); then
+		git checkout -q --detach --force "$2" 2>&1 && git clean -ffdqx -e _deps 2>&1); then
 		err "$out"
-		err "Push blocked: could not check out $(printf '%.12s' "$2") in the warm local CI worktree $1."
+		err "Push blocked: could not reset the warm local CI worktree $1 to $(printf '%.12s' "$2") (its checkout, or the \`git clean\` after it); once what git names above is mended, or the worktree removed, push again."
 		return 1
 	fi
 }
@@ -778,8 +798,7 @@ local_ci() {
 	# checkout says too (#214).
 	if [ -f "$src/.gitmodules" ] && ! out=$(cd "$src" && unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE &&
 		export LC_ALL=C &&
-		git submodule update --init --recursive --force --quiet 2>&1 &&
-		git submodule --quiet foreach --recursive git clean -ffdq 2>&1); then
+		git submodule update --init --recursive --force --quiet 2>&1); then
 		err "$out"
 		case $out in
 		*"Unable to create '"*".lock': File exists"* | *'could not lock config file '*': File exists'*)
@@ -787,6 +806,14 @@ local_ci() {
 			;;
 		*) err "Push blocked: could not check out the submodules in the local CI worktree." ;;
 		esac
+		return 1
+	fi
+	# Said apart: a file that cannot be deleted is this host's trouble, and the
+	# queue drops an entry whose submodules cannot be checked out (#1725).
+	if [ -f "$src/.gitmodules" ] && ! out=$(cd "$src" && unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE &&
+		git submodule --quiet foreach --recursive git clean -ffdqx -e _deps 2>&1); then
+		err "$out"
+		err "Push blocked: could not clean the submodules in the local CI worktree $src; once what git names above is mended, or the worktree removed, push again."
 		return 1
 	fi
 	# This checkout's pinned tools, on PATH rather than linked in: a block that
@@ -881,9 +908,10 @@ local_ci() {
 		fi
 	fi
 	for step in $ci_steps; do
-		# A warm worktree is kept so that its build is not thrown away.
+		# A warm worktree was reset as it was taken (`warm_worktree`), and the
+		# block could delete the `_deps` that reset keeps.
 		if [ "$step" = clean ] && [ -n "$warm" ]; then
-			err "=== Local CI: clean skipped in the warm worktree $src (hooks.localCiWorktree) ==="
+			err "=== Local CI: clean skipped in the warm worktree $src (hooks.localCiWorktree), reset to the commit but for _deps ==="
 			continue
 		fi
 		block=$(printf '%s\n' "$claude" | extract_block "$step")
@@ -940,6 +968,14 @@ local_ci() {
 			if [ -n "$cache_log" ]; then
 				CCACHE_STATSLOG=$cache_log
 				export CCACHE_STATSLOG
+			fi
+			# mypy's cache, which the reset would delete each time, beside the
+			# warm worktree (#1725): mypy checks each entry against its source.
+			# Only there, where the lock keeps two prechecks from sharing it,
+			# and for this step alone: a `test` block may test how mypy is run.
+			if [ "$step" = precheck ] && [ -n "$warm" ] && [ -z "${MYPY_CACHE_DIR:-}" ]; then
+				MYPY_CACHE_DIR="$src.mypy_cache"
+				export MYPY_CACHE_DIR
 			fi
 			cd "$src"
 			unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
