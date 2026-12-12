@@ -1,0 +1,270 @@
+#include "mipx/cutoff_probing.h"
+#include "mipx/lp_problem.h"
+#include "mipx/mip_solver.h"
+
+#include <algorithm>
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
+#include <numeric>
+#include <random>
+
+using namespace mipx;
+using Catch::Matchers::WithinAbs;
+
+namespace {
+
+LpProblem binaryModel(std::vector<Real> obj, std::vector<Real> row_lower,
+                      std::vector<Real> row_upper, std::vector<Triplet> entries) {
+    LpProblem lp;
+    lp.sense = Sense::Minimize;
+    lp.num_cols = static_cast<Index>(obj.size());
+    lp.num_rows = static_cast<Index>(row_lower.size());
+    lp.obj = std::move(obj);
+    lp.col_lower.assign(lp.num_cols, 0.0);
+    lp.col_upper.assign(lp.num_cols, 1.0);
+    lp.col_type.assign(lp.num_cols, VarType::Binary);
+    lp.row_lower = std::move(row_lower);
+    lp.row_upper = std::move(row_upper);
+    lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, std::move(entries));
+    return lp;
+}
+
+std::vector<Index> allColumns(const LpProblem& lp) {
+    std::vector<Index> columns(lp.num_cols);
+    std::iota(columns.begin(), columns.end(), 0);
+    return columns;
+}
+
+/// Covering and packing rows over binaries and one integer column in [0, 3].
+/// Costs are halves or, when `fractional`, anything.
+LpProblem randomModel(std::mt19937& rng, Index binaries, Index rows, bool fractional) {
+    std::uniform_int_distribution<int> cost(1, 12);
+    std::uniform_int_distribution<int> coefficient(1, 5);
+    std::uniform_real_distribution<Real> unit(0.0, 1.0);
+    const Index n = binaries + 1;
+    std::vector<Real> obj;
+    for (Index j = 0; j < n; ++j) {
+        obj.push_back((unit(rng) < 0.2 ? -0.5 : 0.5) * cost(rng) + (fractional ? unit(rng) : 0.0));
+    }
+    std::vector<Triplet> entries;
+    std::vector<Real> lower;
+    std::vector<Real> upper;
+    for (Index i = 0; i < rows; ++i) {
+        Real sum = 0.0;
+        for (Index j = 0; j < n; ++j) {
+            if (unit(rng) < 0.4) {
+                const Real a = coefficient(rng);
+                entries.push_back({i, j, a});
+                sum += a;
+            }
+        }
+        const bool cover = unit(rng) < 0.7;
+        lower.push_back(cover ? std::floor(0.5 * sum) : -kInf);
+        upper.push_back(cover ? kInf : std::ceil(0.6 * sum));
+    }
+    LpProblem lp = binaryModel(std::move(obj), std::move(lower), std::move(upper), entries);
+    lp.col_type[binaries] = VarType::Integer;
+    lp.col_upper[binaries] = 3.0;
+    return lp;
+}
+
+struct Point {
+    std::vector<Real> x;
+    Real objective;
+};
+
+/// Every feasible point of a randomModel().
+std::vector<Point> enumerate(const LpProblem& lp) {
+    const Index binaries = lp.num_cols - 1;
+    std::vector<Point> points;
+    for (unsigned code = 0; code < (4U << binaries); ++code) {
+        Point point{std::vector<Real>(lp.num_cols), 0.0};
+        for (Index j = 0; j < binaries; ++j) {
+            point.x[j] = (code >> j) & 1U;
+        }
+        point.x[binaries] = code >> binaries;
+        bool feasible = true;
+        for (Index i = 0; i < lp.num_rows && feasible; ++i) {
+            const auto row = lp.matrix.row(i);
+            Real activity = 0.0;
+            for (Index k = 0; k < row.size(); ++k) {
+                activity += row.values[k] * point.x[row.indices[k]];
+            }
+            feasible = activity >= lp.row_lower[i] && activity <= lp.row_upper[i];
+        }
+        if (feasible) {
+            point.objective =
+                std::inner_product(point.x.begin(), point.x.end(), lp.obj.begin(), 0.0);
+            points.push_back(std::move(point));
+        }
+    }
+    return points;
+}
+
+}  // namespace
+
+TEST_CASE("Cutoff probing: a failed probe fixes through the cutoff only", "[cutoffprobe]") {
+    // a + b >= 1 and a + c >= 1: at a = 0 both b and c cost 2.
+    const LpProblem lp = binaryModel({3.0, 2.0, 2.0}, {1.0, 1.0}, {kInf, kInf},
+                                     {{0, 0, 1.0}, {0, 1, 1.0}, {1, 0, 1.0}, {1, 2, 1.0}});
+    const std::vector<Index> candidates{0};
+    std::vector<Real> lower;
+    std::vector<Real> upper;
+
+    const auto stats = probeUnderCutoff(lp, candidates, 4.0, lower, upper);
+    CHECK(stats.infeasible_down == 1);
+    CHECK(stats.infeasible_up == 0);
+    CHECK_FALSE(stats.infeasible);
+    // a = 1 costs 3, which leaves no room for b or c.
+    CHECK(lower == std::vector<Real>{1.0, 0.0, 0.0});
+    CHECK(upper == std::vector<Real>{1.0, 0.0, 0.0});
+    CHECK(stats.columns_fixed == 3);
+
+    const auto loose = probeUnderCutoff(lp, candidates, 100.0, lower, upper);
+    CHECK(loose.variables_probed == 1);
+    CHECK(loose.infeasible_down + loose.infeasible_up == 0);
+    CHECK(lower == lp.col_lower);
+    CHECK(upper == lp.col_upper);
+
+    CHECK(probeUnderCutoff(lp, candidates, 3.0, lower, upper).infeasible);
+}
+
+TEST_CASE("Cutoff probing: later probes use the implications of earlier ones", "[cutoffprobe]") {
+    // a = 1 forces p = q = 1 and those b = 1, but b = 0 alone only says
+    // p + q <= 1, and so nothing of a. With "b = 0 => a = 0" from a's probe,
+    // b = 0 costs c1 + c2 + d = 3.
+    enum : Index { a, b, p, q, c1, c2, d };
+    const LpProblem lp = binaryModel({0, 0, 0, 0, 1, 1, 1}, {0.0, 0.0, -kInf, 1.0, 1.0, 1.0},
+                                     {kInf, kInf, 1.0, kInf, kInf, kInf},
+                                     {{0, p, 1.0},
+                                      {0, a, -1.0},
+                                      {1, q, 1.0},
+                                      {1, a, -1.0},
+                                      {2, p, 1.0},
+                                      {2, q, 1.0},
+                                      {2, b, -1.0},
+                                      {3, a, 1.0},
+                                      {3, c1, 1.0},
+                                      {4, a, 1.0},
+                                      {4, c2, 1.0},
+                                      {5, b, 1.0},
+                                      {5, d, 1.0}});
+    std::vector<Real> lower;
+    std::vector<Real> upper;
+
+    const auto alone = probeUnderCutoff(lp, std::vector<Index>{b}, 3.0, lower, upper);
+    CHECK(alone.infeasible_down + alone.infeasible_up == 0);
+    CHECK(lower[b] == 0.0);
+
+    const auto after = probeUnderCutoff(lp, std::vector<Index>{a, b}, 3.0, lower, upper);
+    CHECK(after.infeasible_down == 1);
+    CHECK(lower[b] == 1.0);
+}
+
+TEST_CASE("Cutoff probing: the bounds keep every point better than the cutoff", "[cutoffprobe]") {
+    std::mt19937 rng(763);
+    Int fixed = 0;
+    Int failed = 0;
+    Int infeasible = 0;
+    Int kept = 0;
+    for (int trial = 0; trial < 300; ++trial) {
+        const LpProblem lp = randomModel(rng, 9, 7, trial % 2 == 0);
+        const auto points = enumerate(lp);
+        if (points.empty()) {
+            continue;
+        }
+        const Real best = std::ranges::min(points, {}, &Point::objective).objective;
+        for (const Real slack : {0.0, 0.5, 1.0, 2.5, 6.0}) {
+            const Real cutoff = best + slack;
+            std::vector<Real> lower;
+            std::vector<Real> upper;
+            const auto stats = probeUnderCutoff(lp, allColumns(lp), cutoff, lower, upper);
+            fixed += stats.columns_fixed;
+            failed += stats.infeasible_down + stats.infeasible_up;
+            infeasible += stats.infeasible;
+            for (const auto& point : points) {
+                if (point.objective >= cutoff - 1e-5) {
+                    continue;
+                }
+                INFO("trial " << trial << " cutoff " << cutoff << " point " << point.objective);
+                REQUIRE_FALSE(stats.infeasible);
+                ++kept;
+                for (Index j = 0; j < lp.num_cols; ++j) {
+                    REQUIRE(point.x[j] >= lower[j]);
+                    REQUIRE(point.x[j] <= upper[j]);
+                }
+            }
+        }
+    }
+    // The models must put the step to work for the check to mean anything.
+    CHECK(fixed > 500);
+    CHECK(failed > 500);
+    CHECK(infeasible > 100);
+    CHECK(kept > 500);
+}
+
+TEST_CASE("Cutoff probing: the solver still finds the optimum", "[cutoffprobe][mip]") {
+    std::mt19937 rng(7630);
+    Int refreshed = 0;
+    Int proved = 0;
+    for (int trial = 0; trial < 200; ++trial) {
+        const LpProblem lp = randomModel(rng, 11, 8, trial % 2 == 0);
+        const auto points = enumerate(lp);
+        MipSolver solver;
+        solver.setVerbose(false);
+        // So that the root is left fractional.
+        solver.setPresolve(false);
+        solver.setCutsEnabled(false);
+        solver.setCutoffProbing(true);
+        solver.load(lp);
+        const auto result = solver.solve();
+        INFO("trial " << trial);
+        if (points.empty()) {
+            CHECK(result.status == Status::Infeasible);
+            continue;
+        }
+        const Real best = std::ranges::min(points, {}, &Point::objective).objective;
+        REQUIRE(result.status == Status::Optimal);
+        // The solver's point may use its 1e-6 feasibility tolerance.
+        CHECK_THAT(result.objective, WithinAbs(best, 1e-5));
+        CHECK(result.best_bound <= best + 1e-5);
+        const auto& stats = solver.getCutoffProbingStats();
+        proved += stats.incumbent_optimal;
+        refreshed += stats.columns_tightened > 0 && !stats.incumbent_optimal;
+    }
+    CHECK(proved > 10);
+    CHECK(refreshed > 10);
+}
+
+TEST_CASE("Cutoff probing: the work limit stops it at the same point each time", "[cutoffprobe]") {
+    std::mt19937 rng(1);
+    const LpProblem lp = randomModel(rng, 40, 20, true);
+    std::vector<Real> lower;
+    std::vector<Real> upper;
+    const auto full = probeUnderCutoff(lp, allColumns(lp), 1e6, lower, upper);
+    REQUIRE(full.variables_probed == 40);
+    REQUIRE_FALSE(full.stopped_at_work_limit);
+
+    const auto half = probeUnderCutoff(lp, allColumns(lp), 1e6, lower, upper,
+                                       {.work_limit = full.work / 2, .deadline = {}});
+    CHECK(half.stopped_at_work_limit);
+    CHECK(half.variables_probed > 0);
+    CHECK(half.variables_probed < full.variables_probed);
+    const auto again = probeUnderCutoff(lp, allColumns(lp), 1e6, lower, upper,
+                                        {.work_limit = full.work / 2, .deadline = {}});
+    CHECK(again.variables_probed == half.variables_probed);
+    CHECK(again.work == half.work);
+}
+
+TEST_CASE("Cutoff probing: a semi-continuous column leaves the model alone", "[cutoffprobe]") {
+    LpProblem lp = binaryModel({3.0, 2.0, 2.0}, {1.0, 1.0}, {kInf, kInf},
+                               {{0, 0, 1.0}, {0, 1, 1.0}, {1, 0, 1.0}, {1, 2, 1.0}});
+    lp.col_type[2] = VarType::SemiContinuous;
+    lp.col_lower[2] = 0.5;
+    std::vector<Real> lower;
+    std::vector<Real> upper;
+    const auto stats = probeUnderCutoff(lp, std::vector<Index>{0}, 4.0, lower, upper);
+    CHECK(stats.variables_probed == 0);
+    CHECK(lower == lp.col_lower);
+    CHECK(upper == lp.col_upper);
+}

@@ -32,6 +32,7 @@ add_library(mipx STATIC
     mip/implication_graph.cpp
     mip/variable_bounds.cpp
     mip/probing.cpp
+    mip/cutoff_probing.cpp
     mip/rapid_learning.cpp
     mip/root_lp_lookahead.cpp
     mip/conflict_graph.cpp

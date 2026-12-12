@@ -197,6 +197,7 @@ void printUsage(FILE* out) {
                  "[--root-inactive-cut-propagation] "
                  "[--root-cut-propagation-row-budget N] [--root-flow-cover] "
                  "[--root-aggregate-cuts] [--cmir-delta-search] [--implbd-probing] "
+                 "[--cutoff-probing|--no-cutoff-probing] [--cutoff-probing-work N] "
                  "[--modk-aggregation] [--path-cuts] [--cutgen-covers] "
                  "[--root-cutoff-feedback] [--propagation-scheduler] "
                  "[--sos2-adjacent-intervals|--sos2-native-branching] "
@@ -509,6 +510,8 @@ int main(int argc, char* argv[]) {
     bool sos2_propagation = false;
     // Off by default in the solver; a numeric knob left unset keeps the
     // solver's own default, so a run without these flags is unchanged.
+    std::optional<bool> cutoff_probing;
+    std::optional<std::uint64_t> cutoff_probing_work;
     bool probing_enabled = false;
     std::optional<mipx::Int> probing_rounds;
     std::optional<mipx::Int> probing_probes;
@@ -740,6 +743,12 @@ int main(int argc, char* argv[]) {
         } else if (arg == "--help" || arg == "-h") {
             printUsage(stdout);
             return 0;
+        } else if (arg == "--cutoff-probing") {
+            cutoff_probing = true;
+        } else if (arg == "--no-cutoff-probing") {
+            cutoff_probing = false;
+        } else if (arg == "--cutoff-probing-work" && i + 1 < argc) {
+            cutoff_probing_work = std::strtoull(argv[++i], nullptr, 10);
         } else if (arg == "--probing") {
             probing_enabled = true;
         } else if (arg == "--no-probing") {
@@ -1687,6 +1696,12 @@ int main(int argc, char* argv[]) {
             solver.setModKAggregation(modk_aggregation);
             solver.setPathCuts(path_cuts);
             solver.setCutGenerationCovers(cutgen_covers);
+            if (cutoff_probing) {
+                solver.setCutoffProbing(*cutoff_probing);
+            }
+            if (cutoff_probing_work) {
+                solver.setCutoffProbingWorkLimit(*cutoff_probing_work);
+            }
             solver.setProbingEnabled(probing_enabled);
             if (probing_rounds) {
                 solver.setProbingMaxRounds(*probing_rounds);

@@ -164,8 +164,9 @@ public:
     /// (popCheckpoint truncates it), for a caller that reacts to each change.
     [[nodiscard]] std::size_t numChanges() const { return changes_.size(); }
     [[nodiscard]] Index changedColumn(std::size_t i) const { return changes_[i].col; }
-    /// Matrix entries read by full row visits and activity updates since
-    /// load(): a deterministic measure of the work done.
+    /// Entries read since load() by full visits of rows and the objective row,
+    /// by activity updates and in the implication graph: a deterministic
+    /// measure of the work done. Clique propagation is not counted.
     [[nodiscard]] std::uint64_t entriesVisited() const { return entries_visited_; }
     /// Rows a bound change has queued for the next propagate(). With none,
     /// propagate() sweeps every row; a caller whose domain is already at a

@@ -1685,6 +1685,106 @@ double MipSolver::timeLeft(Deadline::Clock::time_point now) const {
 // Work units per unit of ProbingStats::work, about the seconds it takes.
 static constexpr double kProbingWorkUnit = 1e-8;
 
+// Cutoff probing's passes over the root LP. Three took neos-860300's root bound
+// from 2131 (one pass) to 2214 in 0.7 s (#763).
+static constexpr Int kMaxCutoffProbingPasses = 3;
+
+MipSolver::CutoffProbingOutcome MipSolver::runRootCutoffProbing(DualSimplexSolver& lp,
+                                                                Real incumbent, RootRelaxation root,
+                                                                double& total_work) {
+    auto& total = cutoff_probing_stats_;
+    const auto start = std::chrono::steady_clock::now();
+    const auto finish = [&](CutoffProbingOutcome outcome) {
+        total.time_seconds +=
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        total.bound_after = root.bound;
+        total.incumbent_optimal = outcome == CutoffProbingOutcome::IncumbentOptimal;
+        return outcome;
+    };
+    if (total.passes == 0) {
+        total.bound_before = root.bound;
+    }
+
+    std::vector<Index> candidates;
+    for (Index j = 0; j < problem_.num_cols; ++j) {
+        if (isBinaryColumn(problem_, j) && !isIntegral(root.primals[j], kIntTol)) {
+            candidates.push_back(j);
+        }
+    }
+    const std::uint64_t spent = total.probing.work;
+    if (candidates.empty() ||
+        (cutoff_probing_work_limit_ > 0 && spent >= cutoff_probing_work_limit_)) {
+        return finish(CutoffProbingOutcome::Unchanged);
+    }
+
+    // A lattice of its own, as objective_lattice_ also changes how the tree
+    // prunes and stays an option.
+    const auto lattice = detectObjectiveLattice(problem_);
+    const Real cutoff = lattice.detected()
+                            ? lattice.pruneBound(incumbent) + ObjectivePropagator::kPruneTol
+                            : incumbent;
+    std::vector<Real> lower;
+    std::vector<Real> upper;
+    const auto stats = probeUnderCutoff(
+        problem_, candidates, cutoff, lower, upper,
+        {.work_limit = cutoff_probing_work_limit_ > 0 ? cutoff_probing_work_limit_ - spent : 0,
+         .deadline = Deadline::after(timeLeft())});
+    ++total.passes;
+    auto& sum = total.probing;
+    sum.variables_probed += stats.variables_probed;
+    sum.infeasible_up += stats.infeasible_up;
+    sum.infeasible_down += stats.infeasible_down;
+    sum.columns_fixed += stats.columns_fixed;
+    sum.implications += stats.implications;
+    sum.work += stats.work;
+    sum.stopped_at_work_limit = stats.stopped_at_work_limit;
+    sum.stopped_at_deadline = stats.stopped_at_deadline;
+    sum.infeasible = stats.infeasible;
+    total_work += static_cast<double>(stats.work) * kProbingWorkUnit;
+    if (stats.infeasible) {
+        return finish(CutoffProbingOutcome::IncumbentOptimal);
+    }
+
+    std::vector<Index> tightened;
+    for (Index j = 0; j < problem_.num_cols; ++j) {
+        if (lower[j] > problem_.col_lower[j] || upper[j] < problem_.col_upper[j]) {
+            tightened.push_back(j);
+        }
+    }
+    if (tightened.empty()) {
+        return finish(CutoffProbingOutcome::Unchanged);
+    }
+    const auto apply = [&] {
+        for (const Index j : tightened) {
+            std::swap(problem_.col_lower[j], lower[j]);
+            std::swap(problem_.col_upper[j], upper[j]);
+            lp.setColBounds(j, problem_.col_lower[j], problem_.col_upper[j]);
+        }
+    };
+    apply();
+    const auto result = lp.solve();
+    total.lp_iterations += result.iterations;
+    total_work += result.work_units;
+    if (result.status == Status::Infeasible) {
+        return finish(CutoffProbingOutcome::IncumbentOptimal);
+    }
+    if (result.status != Status::Optimal) {
+        // The root point may lie outside the new bounds, so without its
+        // successor go back to the old ones.
+        apply();
+        lp.setBasis(root.basis);
+        return finish(CutoffProbingOutcome::Unchanged);
+    }
+    total.columns_tightened += static_cast<Int>(tightened.size());
+    root.bound = result.objective;
+    root.primals = lp.getPrimalValues();
+    root.basis = lp.getBasis();
+    root.reduced_costs = lp.getReducedCosts();
+    return finish(result.objective >= lattice.pruneBound(incumbent)
+                      ? CutoffProbingOutcome::IncumbentOptimal
+                      : CutoffProbingOutcome::Refreshed);
+}
+
 bool MipSolver::runRootProbing(const OverheadBudget::Phase* phase) {
     probing_stats_ = {};
     probing_stats_.enabled = true;
@@ -5921,6 +6021,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     symmetry_stats_ = {};
     exact_refinement_stats_ = {};
     probing_stats_ = {};
+    cutoff_probing_stats_ = {};
     root_learning_clauses_active_ = false;
     implication_graph_ = {};
     vb_store_ = {};
@@ -7915,7 +8016,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     // yields the duals of a heuristic subproblem, which are not dual-feasible
     // for the root relaxation. Pairing those with root_primals/root_bound made
     // global reduced-cost fixing unsound and silently cut off optimal solutions.
-    const std::vector<Real> root_reduced_costs = lp.getReducedCosts();
+    std::vector<Real> root_reduced_costs = lp.getReducedCosts();
     // Without an optimal root LP (a cut back-out that did not re-solve) these
     // reduced costs prove nothing about root_primals and root_bound.
     const bool root_reduced_costs_valid = lp.getStatus() == Status::Optimal;
@@ -8057,43 +8158,85 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     // Suppress LP iteration logs during tree search.
     lp.setVerbose(false);
 
-    // Reduced-cost fixing: load engine and apply global fixings at root.
+    // Reduced-cost fixing: load engine and apply global fixings at root. These
+    // and cutoff probing's hold for every solution better than the incumbent,
+    // so a domain they empty proves the incumbent optimal.
     rc_fixer_.load(problem_);
-    if (incumbent < kInf && root_reduced_costs_valid) {
+    const auto fixByReducedCosts = [&]() -> bool {
+        std::vector<Index> rc_tightened;
         // root_reduced_costs is the snapshot taken with root_basis, not a fresh
         // lp.getReducedCosts(): the heuristic portfolio above may have left the
         // solver's cached duals belonging to one of its subproblems.
+        if (!rc_fixer_.applyGlobalFixing(root_reduced_costs, root_primals, root_bound, incumbent,
+                                         problem_.col_lower, problem_.col_upper, rc_tightened)) {
+            return false;
+        }
+        for (Index j : rc_tightened) {
+            lp.setColBounds(j, problem_.col_lower[j], problem_.col_upper[j]);
+        }
+        if (verbose_ && !rc_tightened.empty()) {
+            log_.log("Root RC fixing: %d global tightenings, %d fixings\n",
+                     rc_fixer_.stats().root_global_tightenings,
+                     rc_fixer_.stats().root_global_fixings);
+        }
+        return true;
+    };
+    bool incumbent_optimal = false;
+    bool root_resolved = false;
+    if (incumbent < kInf && root_reduced_costs_valid) {
         if (saved_root_lower.empty()) {
             saved_root_lower = problem_.col_lower;
             saved_root_upper = problem_.col_upper;
         }
-        std::vector<Index> rc_tightened;
-        bool rc_feasible =
-            rc_fixer_.applyGlobalFixing(root_reduced_costs, root_primals, root_bound, incumbent,
-                                        problem_.col_lower, problem_.col_upper, rc_tightened);
-        if (!rc_feasible) {
-            if (verbose_) {
-                log_.log("Root RC fixing detected infeasibility.\n");
+        incumbent_optimal = !fixByReducedCosts();
+        // Cutoff probing (#763), while a pass tightens the root LP.
+        for (Int pass = 0; cutoff_probing_enabled_ && !incumbent_optimal && timeLeft() > 0.0 &&
+                           pass < kMaxCutoffProbingPasses;
+             ++pass) {
+            const Int iterations_before = cutoff_probing_stats_.lp_iterations;
+            const auto outcome = runRootCutoffProbing(
+                lp, incumbent, {root_bound, root_primals, root_basis, root_reduced_costs},
+                total_work);
+            total_lp_iters += cutoff_probing_stats_.lp_iterations - iterations_before;
+            incumbent_optimal = outcome == CutoffProbingOutcome::IncumbentOptimal;
+            if (outcome != CutoffProbingOutcome::Refreshed) {
+                break;
             }
-            MipResult result;
-            result.status = Status::Infeasible;
-            result.nodes = 1;
-            result.lp_iterations = total_lp_iters;
-            result.work_units = canonicalReportedWork(total_work);
-            result.time_seconds = elapsed();
-            restoreProblem();
-            return result;
+            root_resolved = true;
+            incumbent_optimal = !fixByReducedCosts();
         }
-        if (!rc_tightened.empty()) {
-            for (Index j : rc_tightened) {
-                lp.setColBounds(j, problem_.col_lower[j], problem_.col_upper[j]);
-            }
-            if (verbose_) {
-                log_.log("Root RC fixing: %d global tightenings, %d fixings\n",
-                         rc_fixer_.stats().root_global_tightenings,
-                         rc_fixer_.stats().root_global_fixings);
-            }
+        if (verbose_ && cutoff_probing_stats_.passes > 0) {
+            const auto& s = cutoff_probing_stats_;
+            log_.log(
+                "Cutoff probing: passes=%d probed=%d infeasible=%d/%d tightened=%d fixed=%d "
+                "implications=%d bound=%.6f->%.6f lp_iters=%d %.3fs work=%llu%s%s\n",
+                s.passes, s.probing.variables_probed, s.probing.infeasible_up,
+                s.probing.infeasible_down, s.columns_tightened, s.probing.columns_fixed,
+                s.probing.implications, log_obj_sign_ * s.bound_before,
+                log_obj_sign_ * s.bound_after, s.lp_iterations, s.time_seconds,
+                static_cast<unsigned long long>(s.probing.work),
+                s.probing.stopped_at_work_limit ? " (limit)" : "",
+                s.incumbent_optimal ? " incumbent optimal" : "");
         }
+    }
+    if (incumbent_optimal) {
+        if (verbose_) {
+            log_.log("Root fixings leave nothing better than the incumbent.\n");
+        }
+        root_runtime.finish();
+        MipResult result;
+        result.status = Status::Optimal;
+        result.objective = incumbent;
+        result.best_bound = incumbent;
+        result.gap = 0.0;
+        result.nodes = 1;
+        result.lp_iterations = total_lp_iters;
+        result.work_units = canonicalReportedWork(total_work);
+        result.time_seconds = elapsed();
+        result.solution = std::move(best_solution);
+        applyPostsolve(result);
+        restoreProblem();
+        return result;
     }
 
     // Objective integrality (#261) on the problem the tree searches: after
@@ -8180,8 +8323,9 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
                 pseudocostNodeEstimate(branching_rule_, problem_, root_primals, root_bound);
             queue.push(std::move(left));
             queue.push(std::move(right));
-        } else if (problem_.hasNativeSos()) {
-            // The root point failed the incumbent gate beyond integrality and SOS support.
+        } else if (problem_.hasNativeSos() || root_resolved) {
+            // The root point failed the incumbent gate beyond integrality and SOS support,
+            // or cutoff probing's re-solve reached an integral point no gate has seen.
             // Let the tree's usual integral-node repair and branching handle it.
             queue.push(std::move(root_node));
         }

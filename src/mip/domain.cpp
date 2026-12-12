@@ -557,6 +557,7 @@ bool DomainPropagator::propagateObjective(bool follow_implications) {
     std::vector<ObjectivePropagator::BoundUpdate> updates;
     ObjectivePropagator::BoundUpdate crossing;
     const auto objective_row = objective_->row();
+    entries_visited_ += objective_row.size();
     const auto min_reasons = activityReasons(objective_row, true);
     const BoundReasonScope scope{.cutoff = objective_cutoff_};
     const auto record = [&](const ObjectivePropagator::BoundUpdate& upd, bool is_upper, Real value,
@@ -1151,6 +1152,7 @@ bool DomainPropagator::propagateImplications(Index col, InferencePass* pass) {
         // Determine the fixed value.
         bool fixed_val = (lower_[cur] > 0.5);
         const auto& imps = implication_graph_->implications(cur, fixed_val);
+        entries_visited_ += imps.size();
         for (const auto& imp : imps) {
             if (pass != nullptr) {
                 if (pass->inferenceAllowance() <= 0) {

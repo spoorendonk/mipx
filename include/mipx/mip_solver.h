@@ -8,6 +8,7 @@
 #include "mipx/core.h"
 #include "mipx/cut_manager.h"
 #include "mipx/cut_pool.h"
+#include "mipx/cutoff_probing.h"
 #include "mipx/deadline.h"
 #include "mipx/domain.h"
 #include "mipx/dual_simplex.h"
@@ -418,6 +419,18 @@ struct MipRapidLearningStats {
     Int incumbents_rejected = 0;
     std::uint64_t tree_conflict_tightenings = 0;
     std::uint64_t tree_conflict_cutoffs = 0;
+};
+
+/// Probing under the incumbent's cutoff at the root (#763).
+struct MipCutoffProbingStats {
+    Int passes = 0;              // Passes that probed a column.
+    CutoffProbingStats probing;  // Summed over the passes.
+    Int columns_tightened = 0;
+    Int lp_iterations = 0;  // The root LP's re-solves.
+    Real bound_before = -kInf;
+    Real bound_after = -kInf;
+    bool incumbent_optimal = false;  // Nothing better than the incumbent was left.
+    double time_seconds = 0.0;
 };
 
 /// The root sub-MIP RENS (#718): HiGHS's RENS, a dive that restricts the
@@ -990,6 +1003,12 @@ public:
         return exact_refinement_stats_;
     }
     const BranchingTelemetry& getBranchingStats() const { return branching_stats_; }
+    /// Probe the root LP's fractional binaries under the incumbent's cutoff
+    /// before the tree, and re-solve the root LP with what that fixes (#763).
+    /// Off by default.
+    void setCutoffProbing(bool enabled) { cutoff_probing_enabled_ = enabled; }
+    /// Stop it once its work (CutoffProbingStats::work) reaches this; 0 = no limit.
+    void setCutoffProbingWorkLimit(std::uint64_t work) { cutoff_probing_work_limit_ = work; }
     void setProbingEnabled(bool enabled) { probing_enabled_ = enabled; }
     void setProbingMaxRounds(Int rounds) { probing_max_rounds_ = std::max<Int>(1, rounds); }
     void setProbingTimeLimit(double seconds) { probing_time_limit_ = std::max(0.1, seconds); }
@@ -1024,6 +1043,7 @@ public:
         root_rapid_learning_row_budget_ = std::max<Int>(0, rows);
     }
     const MipRapidLearningStats& getRapidLearningStats() const { return rapid_learning_stats_; }
+    const MipCutoffProbingStats& getCutoffProbingStats() const { return cutoff_probing_stats_; }
     const MipSubMipRensStats& getSubMipRensStats() const { return submip_rens_stats_; }
     /// Share an allowance across systematic probing, rapid learning and LP look-ahead.
     /// Empty disables the allowance.
@@ -1340,6 +1360,21 @@ private:
     void runRootSubMipRens(DualSimplexSolver& lp, std::span<const Real> root_primals,
                            Int root_lp_iterations, SolutionPool& solutions, Real& incumbent,
                            std::vector<Real>& best_solution);
+    /// The root LP's optimum, all of one basis.
+    struct RootRelaxation {
+        Real& bound;
+        std::vector<Real>& primals;
+        std::vector<BasisStatus>& basis;
+        std::vector<Real>& reduced_costs;
+    };
+    enum class CutoffProbingOutcome { Unchanged, Refreshed, IncumbentOptimal };
+    /// One pass of probeUnderCutoff() on the root LP `lp`, which holds
+    /// root.basis. Refreshed: problem_'s bounds are tighter and `root` is the
+    /// optimum under them. IncumbentOptimal: nothing better than the incumbent
+    /// is left, and problem_, `lp` and `root` are no longer of use.
+    [[nodiscard]] CutoffProbingOutcome runRootCutoffProbing(DualSimplexSolver& lp, Real incumbent,
+                                                            RootRelaxation root,
+                                                            double& total_work);
     void runRootLpLookahead(const DualSimplexOptions& root_options,
                             std::span<const Real> root_primals,
                             std::span<const BasisStatus> root_basis, Real root_objective,
@@ -1578,6 +1613,10 @@ private:
     bool symmetry_enabled_ = true;
 
     // Probing infrastructure.
+    // Off: it closes hypothyroid-k1 at the root, but the held-out check had
+    // four instances with a worse gap and none with a better one (#763).
+    bool cutoff_probing_enabled_ = false;
+    std::uint64_t cutoff_probing_work_limit_ = 200'000'000;
     // Off: better on the #705 panel, but the held-out check failed on its mean gap (#762).
     bool probing_enabled_ = false;
     bool systematic_probing_enabled_ = false;
@@ -1597,6 +1636,7 @@ private:
     Int root_rapid_learning_max_nodes_ = 128;
     Int root_rapid_learning_row_budget_ = 20000;
     MipRapidLearningStats rapid_learning_stats_{};
+    MipCutoffProbingStats cutoff_probing_stats_{};
     MipSubMipRensStats submip_rens_stats_{};
     bool root_learning_clauses_active_ = false;
     bool root_lp_lookahead_enabled_ = false;

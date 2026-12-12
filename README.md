@@ -131,6 +131,8 @@ Key options:
 | `--probing-work <n>` | 200000000 | Stop `--probing` after this much work (row visits, matrix entries read and implications stored), one to two seconds. Zero sets no limit |
 | `--probing-implications` / `--no-probing-implications` | on | Let the tree use the implications `--probing` keeps |
 | `--probing-vubs` / `--no-probing-vubs` | off | Give the variable bounds `--probing` learns to the cut separators |
+| `--cutoff-probing` / `--no-cutoff-probing` | off | With an incumbent at the end of the root, probe the root LP's fractional binaries under its objective cutoff, apply the fixings and re-solve the root LP, in up to three passes |
+| `--cutoff-probing-work <n>` | 200000000 | Stop `--cutoff-probing` after this much work (matrix and objective entries read, implications followed and stored). Zero sets no limit |
 | `--systematic-probing` / `--no-systematic-probing` | off | Use a single checked root probing pass in column order. Learn binary fixings and implications and publish checked conflicts in serial search. Takes precedence over `--probing` |
 | `--systematic-probing-pairs <n>` / `--systematic-probing-rows <n>` | 128 / 10000 | Cap complete binary probe pairs and row visits per branch |
 | `--root-rapid-learning` / `--no-root-rapid-learning` | off | Search binary branches with row propagation before the root LP. Import checked global bounds, serial conflicts and validated incumbents. Stop after two consecutive eight-node blocks yield no new facts |
