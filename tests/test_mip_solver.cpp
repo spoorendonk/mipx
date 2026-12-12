@@ -5526,13 +5526,18 @@ TEST_CASE("MipSolver: the incumbent dive backtracks and closes the whole tree", 
         configurePlungeSolver(solver);
         solver.setNodeLimit(20000);
         solver.setIncumbentDive(dive_nodes);
+        Int branchings = 0;
+        solver.setSerialBranchObserver([&](const SerialBranchEvent&) { ++branchings; }, 20000);
         solver.load(lp);
         const auto result = solver.solve();
         CHECK(result.status == Status::Infeasible);
+        // The root and both children of every branching: no node is lost, none
+        // is processed twice.
+        CHECK(result.nodes == 1 + 2 * branchings);
         return std::pair{result.nodes, solver.getSearchStats()};
     };
 
-    const auto [off_nodes, off] = solve(0);
+    const auto off = solve(0).second;
     CHECK(off.incumbent_dives == 0);
     CHECK(off.incumbent_dive_nodes == 0);
     CHECK(off.incumbent_dive_backtracks == 0);
@@ -5540,15 +5545,15 @@ TEST_CASE("MipSolver: the incumbent dive backtracks and closes the whole tree", 
     // Without a node limit to speak of, one dive closes each child of the root.
     const auto [one_nodes, one] = solve(20000);
     CHECK(one.incumbent_dives == 2);
-    CHECK(one.incumbent_dive_nodes > 1);
     CHECK(one.incumbent_dive_backtracks > 0);
-    CHECK(one.plunge_nodes == 0);
+    CHECK(one.incumbent_dive_nodes == one_nodes - 1);
 
     // A dive past its node limit stops at its next dead end, not before.
     const auto [limited_nodes, limited] = solve(1);
     CHECK(limited.incumbent_dives > 1);
     CHECK(limited.incumbent_dive_nodes > limited.incumbent_dives);
     CHECK(limited.incumbent_dive_backtracks == 0);
+    CHECK(limited.incumbent_dive_nodes == limited_nodes - 1);
 
     const auto [repeat_nodes, repeat] = solve(1);
     CHECK(repeat_nodes == limited_nodes);
@@ -5610,11 +5615,17 @@ TEST_CASE("MipSolver: the incumbent dive stops at the first incumbent", "[mip][s
     solver.setPreRootFeasibilityJumpEnabled(false);
     solver.setNodeLimit(20000);
     solver.setIncumbentDive(100);
+    const bool plunge = GENERATE(false, true);
+    if (plunge) {
+        solver.setPlungeControls(4, 1e9);
+    }
     solver.load(lp);
     const auto result = solver.solve();
 
     REQUIRE(result.status == Status::Optimal);
     CHECK_THAT(result.objective, WithinAbs(equalityKnapsackOptimum(), 1e-9));
+    // The opt-in plunge takes over once there is an incumbent.
+    CHECK((solver.getSearchStats().plunge_nodes > 0) == plunge);
     const auto& stats = solver.getSearchStats();
     CHECK(stats.incumbent_dives > 0);
     CHECK(stats.incumbent_dive_nodes > 0);

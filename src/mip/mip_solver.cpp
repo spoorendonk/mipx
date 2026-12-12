@@ -308,7 +308,8 @@ Int selectDiveChild(const std::vector<BnbNode>& children, std::span<const Real> 
         std::cmp_greater_equal(var, root_primals.size())) {
         return selectPlungeChild(children, primals);
     }
-    return primals[var] >= root_primals[var] ? 1 : 0;
+    constexpr Real kTie = 1e-9;  // A re-solved LP repeats a value only up to roundoff.
+    return primals[var] >= root_primals[var] - kTie ? 1 : 0;
 }
 
 const char* exactRefinementModeName(ExactRefinementMode mode) {
