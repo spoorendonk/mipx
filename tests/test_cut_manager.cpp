@@ -104,6 +104,49 @@ TEST_CASE("CutManager's attempted total saturates at Int's maximum", "[cuts][pol
     CHECK(manager.kpis()[clique].attempted == std::numeric_limits<Int>::max());
 }
 
+TEST_CASE("CutManager root limits each replace only their own auto limit", "[cuts][policy]") {
+    const auto cover = static_cast<std::size_t>(CutFamily::Cover);
+    const auto clique = static_cast<std::size_t>(CutFamily::Clique);
+    const auto policyFor = [](const RootCutLimits& limits, Int round, bool is_root) {
+        CutManager manager;
+        manager.setRootLimits(limits);
+        manager.setFamilyEnabled(CutFamily::Clique, false);
+        return manager.beginRound(round, is_root, 0, 0.0, 0.0);
+    };
+
+    const auto base = policyFor({}, 0, true);
+    CHECK(base.max_cuts_per_round == 25);
+    CHECK(base.per_family_cap[cover] == 8);
+    CHECK(policyFor({}, 5, true).run);
+    CHECK_FALSE(policyFor({}, 6, true).run);
+
+    const auto rounds = policyFor({.rounds = 30}, 29, true);
+    CHECK(rounds.run);
+    CHECK(rounds.max_cuts_per_round == 25);
+    CHECK(rounds.per_family_cap[cover] == 8);
+    CHECK_FALSE(policyFor({.rounds = 30}, 30, true).run);
+    CHECK_FALSE(policyFor({.rounds = 2}, 2, true).run);
+
+    const auto cuts = policyFor({.cuts_per_round = 100}, 0, true);
+    CHECK(cuts.max_cuts_per_round == 100);
+    CHECK(cuts.per_family_cap[cover] == 8);
+    CHECK_FALSE(policyFor({.cuts_per_round = 100}, 6, true).run);
+
+    // Round 0 probes the disabled clique family, whose cap stays at one.
+    const auto family = policyFor({.cuts_per_family = 20}, 0, true);
+    CHECK(family.max_cuts_per_round == 25);
+    CHECK(family.per_family_cap[cover] == 20);
+    REQUIRE(clique % 5 == 0);
+    CHECK(family.family_enabled[clique]);
+    CHECK(family.per_family_cap[clique] == 1);
+
+    const auto tree = policyFor({}, 0, false);
+    const auto limited_tree =
+        policyFor({.rounds = 30, .cuts_per_round = 100, .cuts_per_family = 20}, 0, false);
+    CHECK(limited_tree.max_cuts_per_round == tree.max_cuts_per_round);
+    CHECK(limited_tree.per_family_cap == tree.per_family_cap);
+}
+
 TEST_CASE("CutManager policy decisions are deterministic", "[cuts][policy]") {
     auto runScenario = []() {
         CutManager manager;

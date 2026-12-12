@@ -101,11 +101,20 @@ CutRoundPolicy CutManager::beginRound(Int round, bool is_root, Index depth,
             break;
     }
 
+    if (is_root && root_limits_.rounds > 0) {
+        max_rounds = root_limits_.rounds;
+    }
     if (round >= max_rounds)
         return policy;
 
     policy.run = true;
-    policy.max_cuts_per_round = max_cuts;
+    // The family caps below follow the mode's round limit, not this one.
+    policy.max_cuts_per_round =
+        is_root && root_limits_.cuts_per_round > 0 ? root_limits_.cuts_per_round : max_cuts;
+    const auto family_cap = [&](Int mode_cap) {
+        return is_root && root_limits_.cuts_per_family > 0 ? root_limits_.cuts_per_family
+                                                           : mode_cap;
+    };
 
     Int enabled_families = 0;
     for (std::size_t fi = 0; fi < family_kpis_.size(); ++fi) {
@@ -119,11 +128,11 @@ CutRoundPolicy CutManager::beginRound(Int round, bool is_root, Index depth,
         switch (mode_) {
             case CutEffortMode::Conservative:
                 enabled = conservativeFamilyEnabled(family, is_root, depth);
-                cap = std::max<Int>(1, max_cuts / 4);
+                cap = family_cap(std::max<Int>(1, max_cuts / 4));
                 break;
             case CutEffortMode::Aggressive:
                 enabled = true;
-                cap = std::max<Int>(2, max_cuts);
+                cap = family_cap(std::max<Int>(2, max_cuts));
                 break;
             case CutEffortMode::Auto: {
                 enabled = family_kpis_[fi].enabled;
@@ -140,7 +149,7 @@ CutRoundPolicy CutManager::beginRound(Int round, bool is_root, Index depth,
                     enabled = true;
                     cap = 1;
                 } else {
-                    cap = family_kpis_[fi].enabled ? std::max<Int>(1, max_cuts / 3) : 1;
+                    cap = family_kpis_[fi].enabled ? family_cap(std::max<Int>(1, max_cuts / 3)) : 1;
                 }
                 break;
             }

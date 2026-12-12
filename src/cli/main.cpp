@@ -191,6 +191,8 @@ void printUsage(FILE* out) {
                  "[--branch-cutoff-score off|record|on (serial tree)] "
                  "[--serial-node-policy best-first|best-estimate|depth-biased] "
                  "[--cut-strengthening|--no-cut-strengthening] "
+                 "[--cut-effort conservative|auto|aggressive] [--root-cut-rounds N] "
+                 "[--root-cuts-per-round N] [--root-cuts-per-family N] "
                  "[--root-cut-recheck] [--root-cut-propagation] [--root-cut-inference] "
                  "[--root-inactive-cut-propagation] "
                  "[--root-cut-propagation-row-budget N] [--root-flow-cover] "
@@ -482,6 +484,8 @@ int main(int argc, char* argv[]) {
     bool compact_node_queue = false;
     bool cut_strengthening = false;
     bool root_cut_recheck = false;
+    mipx::CutEffortMode cut_effort = mipx::CutEffortMode::Auto;
+    mipx::RootCutLimits root_cut_limits;
     bool root_cut_propagation = false;
     bool root_cut_inference = false;
     bool root_inactive_cut_propagation = false;
@@ -871,6 +875,31 @@ int main(int argc, char* argv[]) {
             cut_strengthening = false;
         } else if (arg == "--root-cut-recheck") {
             root_cut_recheck = true;
+        } else if (arg == "--cut-effort" && i + 1 < argc) {
+            const std::string_view mode = argv[++i];
+            if (mode == "conservative") {
+                cut_effort = mipx::CutEffortMode::Conservative;
+            } else if (mode == "auto") {
+                cut_effort = mipx::CutEffortMode::Auto;
+            } else if (mode == "aggressive") {
+                cut_effort = mipx::CutEffortMode::Aggressive;
+            } else {
+                std::fprintf(stderr, "--cut-effort requires conservative, auto, or aggressive\n");
+                return 1;
+            }
+        } else if ((arg == "--root-cut-rounds" || arg == "--root-cuts-per-round" ||
+                    arg == "--root-cuts-per-family") &&
+                   i + 1 < argc) {
+            mipx::Int& limit = arg == "--root-cut-rounds"       ? root_cut_limits.rounds
+                               : arg == "--root-cuts-per-round" ? root_cut_limits.cuts_per_round
+                                                                : root_cut_limits.cuts_per_family;
+            const std::string_view value = argv[++i];
+            const auto end = value.data() + value.size();
+            const auto [parsed, ec] = std::from_chars(value.data(), end, limit);
+            if (ec != std::errc{} || parsed != end || limit < 0) {
+                std::fprintf(stderr, "%s requires a nonnegative integer\n", argv[i - 1]);
+                return 1;
+            }
         } else if (arg == "--root-cut-propagation") {
             root_cut_propagation = true;
         } else if (arg == "--root-cut-inference") {
@@ -1600,6 +1629,8 @@ int main(int argc, char* argv[]) {
             solver.setCompactNodeQueue(compact_node_queue);
             solver.setCutStrengthening(cut_strengthening);
             solver.setRootCutRecheck(root_cut_recheck);
+            solver.setCutEffortMode(cut_effort);
+            solver.setRootCutLimits(root_cut_limits);
             solver.setRootCutPropagationEnabled(root_cut_propagation);
             solver.setRootCutInferenceEnabled(root_cut_inference);
             solver.setRootInactiveCutPropagationEnabled(root_inactive_cut_propagation);

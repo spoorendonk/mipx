@@ -19,6 +19,7 @@
 #include <random>
 #include <set>
 #include <span>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -2569,6 +2570,36 @@ TEST_CASE("MipSolver: root recheck installs carried cuts in a round with no new 
         CHECK(solver.getCutStats().root_rounds == (recheck ? 2 : 1));
         CHECK(solver.getCutStats().root_cuts_added == (recheck ? 4 : 2));
     }
+
+    // With the recheck, a round installs what the family limit allows, and
+    // the round limit may exceed the solver's own maximum of cut rounds.
+    const auto rounds_with = [&](const RootCutLimits& limits, Int max_rounds) {
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.setPresolve(false);
+        solver.setMaxCutRounds(max_rounds);
+        solver.setMaxCutsPerRound(8);
+        solver.setCutFamilyConfig(allCutFamilies(false));
+        solver.setCutFamilyEnabled(CutFamily::Cover, true);
+        solver.setRootCutRecheck(true);
+        solver.setRootCutLimits(limits);
+        solver.load(lp);
+        const auto result = solver.solve();
+        CHECK(result.status == Status::Optimal);
+        CHECK_THAT(result.objective, WithinAbs(-8.0, 1e-6));
+        return std::pair{solver.getCutStats().root_rounds, solver.getCutStats().root_cuts_added};
+    };
+    CHECK(rounds_with({.cuts_per_family = 4}, 20) == std::pair{1, 4});
+    CHECK(rounds_with({.cuts_per_family = 1}, 2) == std::pair{2, 2});
+    CHECK(rounds_with({.rounds = 4, .cuts_per_family = 1}, 2) == std::pair{4, 4});
+    CHECK(rounds_with({.rounds = 1}, 20) == std::pair{1, 2});
+    CHECK(rounds_with({.cuts_per_round = 1}, 20) == std::pair{4, 4});
+    CHECK(rounds_with({.rounds = 4}, 0) == std::pair{0, 0});
+
+    MipSolver solver;
+    CHECK_THROWS_AS(solver.setRootCutLimits({.rounds = -1}), std::invalid_argument);
+    CHECK_THROWS_AS(solver.setRootCutLimits({.cuts_per_round = -1}), std::invalid_argument);
+    CHECK_THROWS_AS(solver.setRootCutLimits({.cuts_per_family = -1}), std::invalid_argument);
 }
 
 TEST_CASE("MipSolver: every cut family off adds no root cuts", "[cuts][families][integration]") {

@@ -1879,6 +1879,13 @@ void MipSolver::mergeRcFixingStatsDelta(const RcFixingStats& delta) {
     rc_fixing_stats_.propagation_triggers += delta.propagation_triggers;
 }
 
+void MipSolver::setRootCutLimits(const RootCutLimits& limits) {
+    if (limits.rounds < 0 || limits.cuts_per_round < 0 || limits.cuts_per_family < 0) {
+        throw std::invalid_argument("Root cut limits must be nonnegative");
+    }
+    root_cut_limits_ = limits;
+}
+
 void MipSolver::setRootCutPropagationRowBudget(Int visits) {
     if (visits < 0) {
         throw std::invalid_argument("Root cut propagation row budget must be nonnegative");
@@ -8479,6 +8486,7 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
     CutManager cut_manager;
     cut_manager.setMode(cut_effort_mode_);
     cut_manager.setBaseLimits(max_cut_rounds_, max_cuts_per_round_);
+    cut_manager.setRootLimits(root_cut_limits_);
     cut_manager.setBudgets(cut_per_node_work_budget_, cut_per_round_work_budget_,
                            cut_global_work_budget_);
     cut_manager.resetNodeState(true, 0);
@@ -8595,7 +8603,10 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
     std::span<const Real> guide;
     bool cutoff_changed = false;
 
-    for (Int round = 0; round < max_cut_rounds_; ++round) {
+    const Int round_limit = max_cut_rounds_ > 0 && root_cut_limits_.rounds > 0
+                                ? root_cut_limits_.rounds
+                                : max_cut_rounds_;
+    for (Int round = 0; round < round_limit; ++round) {
         const auto policy = cut_manager.beginRound(round, true, 0, cut_node_work, total_work);
         if (!policy.run) {
             break;

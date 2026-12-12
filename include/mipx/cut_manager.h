@@ -39,6 +39,15 @@ struct CutRoundPolicy {
     std::array<Int, static_cast<std::size_t>(CutFamily::Count)> per_family_cap{};
 };
 
+/// Root cut limits that replace the effort mode's own, each on its own; zero
+/// keeps the mode's. The family cap holds for the families the mode runs in
+/// full: one the auto mode has demoted, or only probes, keeps its cap of one.
+struct RootCutLimits {
+    Int rounds = 0;
+    Int cuts_per_round = 0;
+    Int cuts_per_family = 0;
+};
+
 /// Choose cuts for a root round. Rechecking uses current violation in place of
 /// insertion efficacy and age, and applies the quota after family caps. When
 /// given a cutoff guide, recheck against both points.
@@ -58,6 +67,7 @@ public:
     [[nodiscard]] CutEffortMode mode() const { return mode_; }
 
     void setBaseLimits(Int max_rounds, Int max_cuts_per_round);
+    void setRootLimits(const RootCutLimits& limits) { root_limits_ = limits; }
     void setBudgets(double per_node_budget, double per_round_budget, double global_budget);
 
     void resetNodeState(bool is_root, Index depth);
@@ -89,6 +99,7 @@ private:
     CutEffortMode mode_ = CutEffortMode::Auto;
     Int base_max_rounds_ = 20;
     Int base_max_cuts_per_round_ = 50;
+    RootCutLimits root_limits_{};
     double per_node_work_budget_ = 2.5e5;
     double per_round_work_budget_ = 5.0e4;
     double global_work_budget_ = 1.0e6;

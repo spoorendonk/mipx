@@ -517,6 +517,10 @@ public:
     [[nodiscard]] PresolveOptions getRootPresolveOptions() const { return presolveOptions(); }
     void setMaxCutRounds(Int r) { max_cut_rounds_ = r; }
     void setMaxCutsPerRound(Int c) { max_cuts_per_round_ = c; }
+    /// Replace the effort mode's root limits, each on its own; a zero keeps the
+    /// mode's. Zero max cut rounds or the Off mode still runs no root round.
+    /// A negative value throws std::invalid_argument.
+    void setRootCutLimits(const RootCutLimits& limits);
     void setCutsEnabled(bool e) { cuts_enabled_ = e; }
     /// Opt in to selecting uninstalled root cuts by violation at the current LP point.
     void setRootCutRecheck(bool enabled) { root_cut_recheck_ = enabled; }
@@ -1362,6 +1366,7 @@ private:
 
     // Cutting plane parameters.
     Int max_cut_rounds_ = 20;
+    RootCutLimits root_cut_limits_{};
     bool root_cut_recheck_ = false;
     bool root_cut_propagation_enabled_ = false;
     bool root_cut_inference_enabled_ = false;
