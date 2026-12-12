@@ -8204,6 +8204,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             }
             root_resolved = true;
             incumbent_optimal = !fixByReducedCosts();
+            cutoff_probing_stats_.incumbent_optimal = incumbent_optimal;
         }
         if (verbose_ && cutoff_probing_stats_.passes > 0) {
             const auto& s = cutoff_probing_stats_;

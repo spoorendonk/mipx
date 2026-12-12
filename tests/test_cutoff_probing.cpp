@@ -3,8 +3,10 @@
 #include "mipx/mip_solver.h"
 
 #include <algorithm>
+#include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
+#include <cmath>
 #include <numeric>
 #include <random>
 
@@ -205,18 +207,30 @@ TEST_CASE("Cutoff probing: the bounds keep every point better than the cutoff", 
 
 TEST_CASE("Cutoff probing: the solver still finds the optimum", "[cutoffprobe][mip]") {
     std::mt19937 rng(7630);
-    Int refreshed = 0;
-    Int proved = 0;
-    for (int trial = 0; trial < 200; ++trial) {
+    // By presolve off and on.
+    std::array<Int, 2> refreshed{};
+    std::array<Int, 2> proved{};
+    for (int trial = 0; trial < 400; ++trial) {
         const LpProblem lp = randomModel(rng, 11, 8, trial % 2 == 0);
         const auto points = enumerate(lp);
+        const bool presolve = trial % 4 >= 2;
+        // The same model with the objective negated.
+        const bool maximize = trial % 3 == 0;
+        LpProblem loaded = lp;
+        if (maximize) {
+            loaded.sense = Sense::Maximize;
+            for (Real& cost : loaded.obj) {
+                cost = -cost;
+            }
+        }
+        const Real sign = maximize ? -1.0 : 1.0;
         MipSolver solver;
         solver.setVerbose(false);
+        solver.setPresolve(presolve);
         // So that the root is left fractional.
-        solver.setPresolve(false);
         solver.setCutsEnabled(false);
         solver.setCutoffProbing(true);
-        solver.load(lp);
+        solver.load(loaded);
         const auto result = solver.solve();
         INFO("trial " << trial);
         if (points.empty()) {
@@ -226,14 +240,27 @@ TEST_CASE("Cutoff probing: the solver still finds the optimum", "[cutoffprobe][m
         const Real best = std::ranges::min(points, {}, &Point::objective).objective;
         REQUIRE(result.status == Status::Optimal);
         // The solver's point may use its 1e-6 feasibility tolerance.
-        CHECK_THAT(result.objective, WithinAbs(best, 1e-5));
-        CHECK(result.best_bound <= best + 1e-5);
+        CHECK_THAT(sign * result.objective, WithinAbs(best, 1e-5));
+        CHECK(sign * result.best_bound <= best + 1e-5);
+        // The point itself, in the loaded model's columns.
+        REQUIRE(result.solution.size() == static_cast<std::size_t>(lp.num_cols));
+        std::vector<Real> x = result.solution;
+        for (Index j = 0; j < lp.num_cols; ++j) {
+            REQUIRE_THAT(x[j], WithinAbs(std::round(x[j]), 1e-5));
+            x[j] = std::round(x[j]);
+        }
+        const auto match = std::ranges::find(points, x, &Point::x);
+        REQUIRE(match != points.end());
+        CHECK_THAT(match->objective, WithinAbs(best, 1e-5));
         const auto& stats = solver.getCutoffProbingStats();
-        proved += stats.incumbent_optimal;
-        refreshed += stats.columns_tightened > 0 && !stats.incumbent_optimal;
+        proved[presolve] += stats.incumbent_optimal;
+        refreshed[presolve] += stats.columns_tightened > 0 && !stats.incumbent_optimal;
     }
-    CHECK(proved > 10);
-    CHECK(refreshed > 10);
+    for (const bool presolve : {false, true}) {
+        INFO("presolve " << presolve);
+        CHECK(proved[presolve] > 10);
+        CHECK(refreshed[presolve] > 10);
+    }
 }
 
 TEST_CASE("Cutoff probing: the work limit stops it at the same point each time", "[cutoffprobe]") {
