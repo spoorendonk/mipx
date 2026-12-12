@@ -107,6 +107,40 @@ bool solvableByEnumeration(const System& system) {
     }
 }
 
+/// How many solutions a consistent system must get: the first, and one for
+/// each nonbasic column that is not zero mod k.
+template <unsigned k>
+std::size_t expectedSolutions(const System& system) {
+    std::vector<std::vector<std::int64_t>> a(system.rows);
+    for (Index i = 0; i < system.rows; ++i) {
+        for (Index j = 0; j < system.cols; ++j) {
+            a[i].push_back(mod(system.at(i, j), k));
+        }
+    }
+    Index nonzero_cols = 0;
+    for (Index j = 0; j < system.cols; ++j) {
+        nonzero_cols += std::ranges::any_of(a, [&](const auto& row) { return row[j] != 0; });
+    }
+    // The rank, by dense elimination: cross-multiplying needs no inverse.
+    Index rank = 0;
+    for (Index j = 0; j < system.cols && rank < system.rows; ++j) {
+        const auto pivot =
+            std::find_if(a.begin() + rank, a.end(), [&](const auto& row) { return row[j] != 0; });
+        if (pivot == a.end()) {
+            continue;
+        }
+        std::iter_swap(a.begin() + rank, pivot);
+        for (Index i = rank + 1; i < system.rows; ++i) {
+            const std::int64_t factor = a[i][j];
+            for (Index c = j; c < system.cols; ++c) {
+                a[i][c] = mod(a[i][c] * a[rank][j] - factor * a[rank][c], k);
+            }
+        }
+        ++rank;
+    }
+    return static_cast<std::size_t>(1 + nonzero_cols - rank);
+}
+
 System randomSystem(std::mt19937& rng, Index rows, Index cols, int density_percent) {
     System system{.rows = rows, .cols = cols, .a = {}, .b = {}};
     for (Index p = 0; p < rows * cols; ++p) {
@@ -133,7 +167,7 @@ void checkSmallSystems(Index max_cols) {
         const bool expected = solvableByEnumeration<k>(system);
         ++(expected ? solvable : unsolvable);
         CAPTURE(k, trial, rows, cols);
-        REQUIRE(solutions.empty() != expected);
+        REQUIRE(solutions.size() == (expected ? expectedSolutions<k>(system) : 0));
         REQUIRE(allValid<k>(system, solutions));
     }
     // Both outcomes are exercised.
@@ -147,7 +181,6 @@ template <unsigned k>
 void checkLargerSystems() {
     std::mt19937 rng(1756 + k);
     GFkSolver solver;
-    std::size_t reported = 0;
     for (int trial = 0; trial < 10; ++trial) {
         System system = randomSystem(rng, 40, 60, 10);
         for (Index i = 0; i < system.rows; ++i) {
@@ -161,13 +194,9 @@ void checkLargerSystems() {
         }
         const auto solutions = solve<k>(solver, system);
         CAPTURE(k, trial);
-        REQUIRE(!solutions.empty());
+        REQUIRE(solutions.size() == expectedSolutions<k>(system));
         REQUIRE(allValid<k>(system, solutions));
-        reported += solutions.size();
     }
-    // At least cols - rows = 20 columns are nonbasic, and nearly all of them
-    // are in some pivot row.
-    CHECK(reported > 10 * 15);
 }
 
 }  // namespace
