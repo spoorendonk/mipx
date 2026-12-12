@@ -139,6 +139,7 @@ Key options:
 | `--presolve-probing` / `--no-presolve-probing` | off | HiGHS's presolve probing over the clique table, scheduled as HiGHS schedules it |
 | `--presolve-probing-time <s>` | 5 | Its time limit, for all its calls in one presolve call |
 | `--clique-table` / `--no-clique-table` | off | Root conflict graph and clique table (propagation, clique cuts) |
+| `--incumbent-dive <nodes>` / `--no-incumbent-dive` | 100 | Until there is an incumbent, search depth first with backtracking, in dives of about this many nodes; serial search only |
 | `--plunge-depth <n>` / `--no-plunge` | 0 (off) | Maximum consecutive dives after a branch; serial search only |
 | `--plunge-bound-quotient <q>` | 0.05 | Decline a dive whose bound is this far (relative) behind the best |
 | `--dual-primal-devex` / `--dual-no-primal-devex` | on | LP solves (`--dual`): Devex pricing for the simplex's primal pivots once the basis is primal feasible, as after added columns (`DualSimplexOptions::enable_primal_devex`) |

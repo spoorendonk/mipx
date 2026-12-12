@@ -261,6 +261,12 @@ struct MipSearchStats {
     Int plunge_rounding_calls = 0;
     /// Plunge-leaf rounding calls that improved the incumbent.
     Int plunge_rounding_improvements = 0;
+    /// Dives started by the search for a first incumbent (setIncumbentDive).
+    Int incumbent_dives = 0;
+    /// Nodes those dives processed.
+    Int incumbent_dive_nodes = 0;
+    /// Times such a dive went on from a dead end with its deepest open node.
+    Int incumbent_dive_backtracks = 0;
     /// Openings of the work-unit heuristic gate in the deterministic parallel tree.
     uint64_t det_heur_gate_openings = 0;
     /// Serial restarts whose conflict activity reached the configured threshold.
@@ -836,6 +842,16 @@ public:
     }
     [[nodiscard]] Int getPlungeMaxDepth() const { return plunge_max_depth_; }
     [[nodiscard]] Real getPlungeBoundQuotient() const { return plunge_bound_quotient_; }
+    /// Search the serial tree depth first while there is no incumbent. A dive
+    /// starts at the node the queue's policy picks and follows one child after
+    /// every branch, with no depth or bound limit. At a dead end it goes on with
+    /// its deepest open node, until it has processed max_nodes nodes; then its
+    /// open nodes are left to the queue. This is HiGHS's plunge
+    /// (HighsMipSolver.cpp, HighsSearch::backtrackPlunge). Once there is an
+    /// incumbent, setPlungeControls applies as usual. 0 disables it; the default
+    /// is HiGHS's 100.
+    void setIncumbentDive(Int max_nodes) { incumbent_dive_nodes_ = std::max<Int>(0, max_nodes); }
+    [[nodiscard]] Int getIncumbentDive() const { return incumbent_dive_nodes_; }
     /// Check child bounds for a row propagation contradiction before solving the LP.
     void setPreLpPropagationEnabled(bool enabled) { pre_lp_propagation_enabled_ = enabled; }
     /// Apply row bounds at depth-scheduled tree presolve nodes of all-discrete
@@ -1104,7 +1120,8 @@ private:
                      std::span<const Index> branch_history_col_mapping,
                      std::span<MipBranchInferenceStats> branch_inference_history = {},
                      LpProblem* conflict_global_rows = nullptr,
-                     const LpProblem* reconvergence_model = nullptr);
+                     const LpProblem* reconvergence_model = nullptr,
+                     std::span<const Real> root_primals = {});
 
     /// Parallel branch-and-bound loop using TBB.
     void solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue, Int& nodes_explored,
@@ -1463,6 +1480,7 @@ private:
     // Plunging is off by default: enabling it changes the serial node order.
     Int plunge_max_depth_ = 0;
     Real plunge_bound_quotient_ = 0.05;
+    Int incumbent_dive_nodes_ = 100;
     bool pre_lp_propagation_enabled_ = false;
     bool pre_lp_propagation_bounds_enabled_ = false;
     // Serial in-tree presolve is enabled by default because it materially

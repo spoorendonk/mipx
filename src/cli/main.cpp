@@ -215,6 +215,7 @@ void printUsage(FILE* out) {
                  "[--presolve-probing-time S] "
                  "[--clique-table|--no-clique-table] "
                  "[--plunge-depth N|--no-plunge] [--plunge-bound-quotient Q] "
+                 "[--incumbent-dive NODES|--no-incumbent-dive] "
                  "[--presolve-forcing-rows|--no-presolve-forcing-rows] "
                  "[--presolve-dual-fixing|--no-presolve-dual-fixing] "
                  "[--presolve-coeff-tightening|--no-presolve-coeff-tightening] "
@@ -523,6 +524,7 @@ int main(int argc, char* argv[]) {
     bool clique_table_enabled = false;
     std::optional<mipx::Int> plunge_depth;
     std::optional<double> plunge_bound_quotient;
+    std::optional<mipx::Int> incumbent_dive;
     mipx::SearchProfile search_profile = mipx::SearchProfile::Default;
     bool search_profile_explicit = false;
     bool symmetry_enabled = true;
@@ -802,6 +804,10 @@ int main(int argc, char* argv[]) {
             plunge_depth = static_cast<mipx::Int>(std::atoll(argv[++i]));
         } else if (arg == "--no-plunge") {
             plunge_depth = 0;
+        } else if (arg == "--incumbent-dive" && i + 1 < argc) {
+            incumbent_dive = static_cast<mipx::Int>(std::atoll(argv[++i]));
+        } else if (arg == "--no-incumbent-dive") {
+            incumbent_dive = 0;
         } else if (arg == "--plunge-bound-quotient" && i + 1 < argc) {
             plunge_bound_quotient = std::atof(argv[++i]);
         } else if (arg == "--no-tree-cuts") {
@@ -1702,6 +1708,9 @@ int main(int argc, char* argv[]) {
                 solver.setPlungeControls(
                     plunge_depth.value_or(solver.getPlungeMaxDepth()),
                     plunge_bound_quotient.value_or(solver.getPlungeBoundQuotient()));
+            }
+            if (incumbent_dive) {
+                solver.setIncumbentDive(*incumbent_dive);
             }
             solver.setSymmetryEnabled(symmetry_enabled);
             solver.setExactRefinementMode(exact_refine_mode);

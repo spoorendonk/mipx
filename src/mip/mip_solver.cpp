@@ -294,6 +294,23 @@ Int selectPlungeChild(const std::vector<BnbNode>& children, std::span<const Real
     return (frac > 0.5) ? 1 : 0;
 }
 
+/// Pick the child a dive for a first incumbent goes on with: away from the
+/// root LP's value of the branch variable, up on a tie. This is HiGHS's kRootSol
+/// rule without its average-inference weights, which mipx does not collect by
+/// default. children are as for selectPlungeChild.
+Int selectDiveChild(const std::vector<BnbNode>& children, std::span<const Real> primals,
+                    std::span<const Real> root_primals) {
+    if (children.size() < 2) {
+        return children.empty() ? -1 : 0;
+    }
+    const Index var = children.front().branch.variable;
+    if (var < 0 || std::cmp_greater_equal(var, primals.size()) ||
+        std::cmp_greater_equal(var, root_primals.size())) {
+        return selectPlungeChild(children, primals);
+    }
+    return primals[var] >= root_primals[var] ? 1 : 0;
+}
+
 const char* exactRefinementModeName(ExactRefinementMode mode) {
     switch (mode) {
         case ExactRefinementMode::Off:
@@ -4337,7 +4354,8 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
                             const std::function<double()>& elapsed,
                             std::span<const Index> branch_history_col_mapping,
                             std::span<MipBranchInferenceStats> branch_inference_history,
-                            LpProblem* conflict_global_rows, const LpProblem* reconvergence_model) {
+                            LpProblem* conflict_global_rows, const LpProblem* reconvergence_model,
+                            std::span<const Real> root_primals) {
     std::vector<Real> current_lower = problem_.col_lower;
     std::vector<Real> current_upper = problem_.col_upper;
     std::vector<Index> root_symmetry_tightened;
@@ -4447,6 +4465,11 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
     const bool plunge_enabled = (plunge_max_depth_ > 0 && num_threads_ <= 1);
     Int plunge_target_id = -1;
     Int plunge_depth = 0;
+    // Dive for a first incumbent (setIncumbentDive): the dive's open nodes, the
+    // next one last, and the nodes it has processed.
+    const bool incumbent_dive_enabled = incumbent_dive_nodes_ > 0 && num_threads_ <= 1;
+    std::vector<Int> dive_open;
+    Int dive_nodes = 0;
 
     while (!queue.empty()) {
         if (nodes_explored >= node_limit_) {
@@ -4586,6 +4609,7 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
             // target child stays in the queue and is selected by policy again.
             plunge_target_id = -1;
             plunge_depth = 0;
+            dive_open.clear();
             if (incumbent_guided_restarts_enabled_) {
                 if (!has_incumbent) {
                     ++search_stats_.incumbent_restart_no_incumbent;
@@ -4616,7 +4640,15 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
 
         BnbNode node;
         bool plunged_into_node = false;
-        if (plunge_target_id >= 0) {
+        const bool dive_for_incumbent = incumbent_dive_enabled && incumbent == kInf;
+        bool continued_dive = false;
+        if (dive_for_incumbent && !dive_open.empty()) {
+            // Without an incumbent nothing prunes the queue, so it still holds
+            // every open node of the dive.
+            node = std::move(queue.popById(dive_open.back()).value());
+            dive_open.pop_back();
+            continued_dive = true;
+        } else if (plunge_target_id >= 0) {
             auto plunge_node = queue.popById(plunge_target_id);
             plunge_target_id = -1;
             if (plunge_node.has_value()) {
@@ -4631,7 +4663,7 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
                 plunge_depth = 0;
             }
         }
-        if (!plunged_into_node) {
+        if (!plunged_into_node && !continued_dive) {
             if (incumbent_restart_id >= 0) {
                 const Int policy_id = queue.nextId();
                 node = std::move(queue.popById(incumbent_restart_id).value());
@@ -4645,6 +4677,14 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
             } else {
                 node = queue.pop();
             }
+        }
+        if (dive_for_incumbent) {
+            if (!continued_dive) {
+                dive_nodes = 0;
+                ++search_stats_.incumbent_dives;
+            }
+            ++dive_nodes;
+            ++search_stats_.incumbent_dive_nodes;
         }
         const Int strong_budget = computeStrongBranchBudget(
             search_profile_, node.depth, nodes_since_incumbent, restart_stagnation_nodes_);
@@ -4792,7 +4832,17 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
         // Decide whether to dive into one child next, or backtrack to the queue.
         Int plunge_child_slot = -1;
         bool plunge_leaf = false;
-        if (plunge_enabled) {
+        Int dive_child_slot = -1;
+        if (dive_for_incumbent && incumbent == kInf) {
+            dive_child_slot = selectDiveChild(children, node_primals, root_primals);
+            if (children.empty()) {
+                if (dive_nodes >= incumbent_dive_nodes_) {
+                    dive_open.clear();
+                } else if (!dive_open.empty()) {
+                    ++search_stats_.incumbent_dive_backtracks;
+                }
+            }
+        } else if (plunge_enabled) {
             if (branched && !children.empty()) {
                 const Int candidate = selectPlungeChild(children, node_primals);
                 const Real candidate_bound =
@@ -4817,6 +4867,7 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
             }
         }
 
+        Int dive_child_id = -1;
         for (std::size_t ci = 0; ci < children.size(); ++ci) {
             const auto branch = children[ci].branch;
             const Int child_id = queue.push(std::move(children[ci]));
@@ -4826,6 +4877,14 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
             if (static_cast<Int>(ci) == plunge_child_slot) {
                 plunge_target_id = child_id;
             }
+            if (static_cast<Int>(ci) == dive_child_slot) {
+                dive_child_id = child_id;
+            } else if (dive_child_slot >= 0) {
+                dive_open.push_back(child_id);
+            }
+        }
+        if (dive_child_id >= 0) {
+            dive_open.push_back(dive_child_id);
         }
         if (subtree_history) {
             subtree_history->processed(node.id, node_iters,
@@ -8168,7 +8227,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
                     history_col_mapping, inference_history,
                     (check_conflict_rays || lpConflictProofsActive()) ? root_certificate_problem_ptr
                                                                       : nullptr,
-                    reconvergence_model ? &*reconvergence_model : nullptr);
+                    reconvergence_model ? &*reconvergence_model : nullptr, root_primals);
     }
 
     if (best_solution.empty()) {
@@ -8372,6 +8431,11 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         }
         if (reconvergence_cuts_enabled_) {
             log_.log("Reconvergence cuts: added=%d\n", conflict_stats_.reconvergence_cuts_added);
+        }
+        if (search_stats_.incumbent_dives > 0) {
+            log_.log("Incumbent dive: dives=%d nodes=%d backtracks=%d\n",
+                     search_stats_.incumbent_dives, search_stats_.incumbent_dive_nodes,
+                     search_stats_.incumbent_dive_backtracks);
         }
         if (search_stats_.plunge_nodes > 0 || search_stats_.plunge_backtracks_bound > 0) {
             log_.log(

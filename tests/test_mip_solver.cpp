@@ -259,6 +259,7 @@ TEST_CASE("Serial branch trace reports the column a conflict override replaced",
     solver.setTreePresolveEnabled(false);
     solver.setSymmetryEnabled(false);
     solver.setPreRootFeasibilityJumpEnabled(false);
+    solver.setIncumbentDive(0);  // The override needs the queue's node order.
     solver.setConflictsEnabled(true);
     solver.setGapTolerance(0.0);
     solver.setNodeLimit(256);
@@ -3338,6 +3339,7 @@ TEST_CASE("MipSolver: learned and aged conflict activity changes a tree branch",
     solver.setStrongBranchingEnabled(false);
     solver.setSymmetryEnabled(false);
     solver.setPreRootFeasibilityJumpEnabled(false);
+    solver.setIncumbentDive(0);  // The r=0 subtree has to come first.
     solver.setPlungeControls(1, 1.0);
     solver.setDirectionalInferenceEnabled(true);
     solver.setGapTolerance(0.0);
@@ -5419,6 +5421,7 @@ void configurePlungeSolver(MipSolver& solver) {
     solver.setHeuristicMode(HeuristicRuntimeMode::Deterministic);
     solver.setHeuristicSeed(42);
     solver.setNodeLimit(300);
+    solver.setIncumbentDive(0);
 }
 
 Int totalPlungeBacktracks(const MipSearchStats& stats) {
@@ -5508,6 +5511,114 @@ TEST_CASE("MipSolver: plunging preserves the optimal objective", "[mip][search]"
     CHECK(stats.plunge_nodes > 0);
     CHECK(totalPlungeBacktracks(stats) > 0);
     CHECK(baseline.getSearchStats().plunge_nodes == 0);
+}
+
+TEST_CASE("MipSolver: the incumbent dive is on by default", "[mip][search]") {
+    CHECK(MipSolver{}.getIncumbentDive() == 100);
+}
+
+TEST_CASE("MipSolver: the incumbent dive backtracks and closes the whole tree", "[mip][search]") {
+    // No integral point exists, so the search stays in the dive phase and has
+    // to close every node to prove it.
+    const auto lp = buildSearchStagnationMip();
+    const auto solve = [&](Int dive_nodes) {
+        MipSolver solver;
+        configurePlungeSolver(solver);
+        solver.setNodeLimit(20000);
+        solver.setIncumbentDive(dive_nodes);
+        solver.load(lp);
+        const auto result = solver.solve();
+        CHECK(result.status == Status::Infeasible);
+        return std::pair{result.nodes, solver.getSearchStats()};
+    };
+
+    const auto [off_nodes, off] = solve(0);
+    CHECK(off.incumbent_dives == 0);
+    CHECK(off.incumbent_dive_nodes == 0);
+    CHECK(off.incumbent_dive_backtracks == 0);
+
+    // Without a node limit to speak of, one dive closes each child of the root.
+    const auto [one_nodes, one] = solve(20000);
+    CHECK(one.incumbent_dives == 2);
+    CHECK(one.incumbent_dive_nodes > 1);
+    CHECK(one.incumbent_dive_backtracks > 0);
+    CHECK(one.plunge_nodes == 0);
+
+    // A dive past its node limit stops at its next dead end, not before.
+    const auto [limited_nodes, limited] = solve(1);
+    CHECK(limited.incumbent_dives > 1);
+    CHECK(limited.incumbent_dive_nodes > limited.incumbent_dives);
+    CHECK(limited.incumbent_dive_backtracks == 0);
+
+    const auto [repeat_nodes, repeat] = solve(1);
+    CHECK(repeat_nodes == limited_nodes);
+    CHECK(repeat.incumbent_dives == limited.incumbent_dives);
+}
+
+// An equality knapsack that no rounding of an LP point satisfies, so the first
+// incumbent has to come from the tree. The optimum is from enumerating all
+// 2^14 points.
+static constexpr std::array<Real, 14> kEqualityKnapsackWeight = {
+    1021, 1153, 1289, 1409, 1511, 1627, 1747, 1873, 1997, 2111, 2239, 2357, 2473, 2609};
+static constexpr std::array<Real, 14> kEqualityKnapsackObj = {7, 3, 9, 4, 8, 2, 6,
+                                                              5, 9, 3, 7, 4, 8, 6};
+static constexpr int kEqualityKnapsackRhs = 1021 + 1409 + 1627 + 1997 + 2239 + 2609;
+
+static LpProblem buildEqualityKnapsackMip() {
+    constexpr auto n = static_cast<Index>(kEqualityKnapsackWeight.size());
+    LpProblem lp;
+    lp.name = "equality_knapsack";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = n;
+    lp.obj.assign(kEqualityKnapsackObj.begin(), kEqualityKnapsackObj.end());
+    lp.col_lower.assign(n, 0.0);
+    lp.col_upper.assign(n, 1.0);
+    lp.col_type.assign(n, VarType::Binary);
+    lp.num_rows = 1;
+    lp.row_lower = {kEqualityKnapsackRhs};
+    lp.row_upper = {kEqualityKnapsackRhs};
+    std::vector<Triplet> trips;
+    for (Index j = 0; j < n; ++j) {
+        trips.push_back({0, j, kEqualityKnapsackWeight[j]});
+    }
+    lp.matrix = SparseMatrix(1, n, std::move(trips));
+    return lp;
+}
+
+static Real equalityKnapsackOptimum() {
+    Real best = kInf;
+    for (unsigned mask = 0; mask < (1U << kEqualityKnapsackWeight.size()); ++mask) {
+        Real weight = 0.0;
+        Real cost = 0.0;
+        for (std::size_t j = 0; j < kEqualityKnapsackWeight.size(); ++j) {
+            if ((mask >> j & 1U) != 0) {
+                weight += kEqualityKnapsackWeight[j];
+                cost += kEqualityKnapsackObj[j];
+            }
+        }
+        if (weight == kEqualityKnapsackRhs) {
+            best = std::min(best, cost);
+        }
+    }
+    return best;
+}
+
+TEST_CASE("MipSolver: the incumbent dive stops at the first incumbent", "[mip][search]") {
+    const auto lp = buildEqualityKnapsackMip();
+    MipSolver solver;
+    configurePlungeSolver(solver);
+    solver.setPreRootFeasibilityJumpEnabled(false);
+    solver.setNodeLimit(20000);
+    solver.setIncumbentDive(100);
+    solver.load(lp);
+    const auto result = solver.solve();
+
+    REQUIRE(result.status == Status::Optimal);
+    CHECK_THAT(result.objective, WithinAbs(equalityKnapsackOptimum(), 1e-9));
+    const auto& stats = solver.getSearchStats();
+    CHECK(stats.incumbent_dives > 0);
+    CHECK(stats.incumbent_dive_nodes > 0);
+    CHECK(stats.incumbent_dive_nodes < result.nodes - 1);
 }
 
 TEST_CASE("MipSolver: plunge depth limit ends the dive", "[mip][search]") {

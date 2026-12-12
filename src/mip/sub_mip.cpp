@@ -37,6 +37,7 @@ MipResult solveSubMip(const LpProblem& sub, const SubMipSettings& settings,
     sub_solver.setPreRootLpLightEnabled(false);
     sub_solver.setPreRootPortfolioEnabled(false);
     sub_solver.setSubMipRensEnabled(false);
+    sub_solver.setIncumbentDive(0);
     if (deadline.isSet()) {
         sub_solver.setTimeLimit(deadline.remainingSeconds());
     }
