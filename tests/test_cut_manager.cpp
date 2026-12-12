@@ -143,8 +143,14 @@ TEST_CASE("CutManager root limits each replace only their own auto limit", "[cut
     const auto tree = policyFor({}, 0, false);
     const auto limited_tree =
         policyFor({.rounds = 30, .cuts_per_round = 100, .cuts_per_family = 20}, 0, false);
+    REQUIRE(tree.run);
     CHECK(limited_tree.max_cuts_per_round == tree.max_cuts_per_round);
     CHECK(limited_tree.per_family_cap == tree.per_family_cap);
+    // The auto mode runs five rounds at a tree node, whatever the root's limit.
+    for (const Int root_rounds : {0, 1, 30}) {
+        CHECK(policyFor({.rounds = root_rounds}, 4, false).run);
+        CHECK_FALSE(policyFor({.rounds = root_rounds}, 5, false).run);
+    }
 }
 
 TEST_CASE("CutManager policy decisions are deterministic", "[cuts][policy]") {
