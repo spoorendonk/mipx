@@ -188,6 +188,7 @@ bool ProbingEngine::probeVariable(Index var, const LpProblem& problem, DomainPro
             break;
         }
         const std::uint64_t entries_before = dp.entriesVisited();
+        const std::uint64_t rows_before = stats.row_visits;
         const Int implications_before = stats.implications_found;
         dp.pushCheckpoint();
         ++stats.branches_probed[value];
@@ -226,7 +227,6 @@ bool ProbingEngine::probeVariable(Index var, const LpProblem& problem, DomainPro
             Int rows_left = budget;
             feasible = dp.propagateWithRowBudget(rows_left);
             stats.row_visits += budget - rows_left;
-            stats.work += budget - rows_left;
             infeasible[value] = !feasible;
         }
         dp.collectTightenedColumns(changed_columns_);
@@ -248,7 +248,7 @@ bool ProbingEngine::probeVariable(Index var, const LpProblem& problem, DomainPro
         } else {
             ++stats.infeasible_probes;
         }
-        stats.work += (dp.entriesVisited() - entries_before) +
+        stats.work += (stats.row_visits - rows_before) + (dp.entriesVisited() - entries_before) +
                       static_cast<std::uint64_t>(stats.implications_found - implications_before);
         if (config.deadline.passed()) {
             stats.stopped_at_deadline = true;

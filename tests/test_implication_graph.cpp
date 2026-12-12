@@ -1007,6 +1007,7 @@ TEST_CASE("Systematic probing publishes unique global facts and uses them in the
         CHECK(stats.systematic);
         CHECK(stats.branches_probed == full.branches_probed);
         CHECK(stats.row_visits == full.row_visits);
+        CHECK(stats.work > stats.row_visits);
         CHECK(stats.implications_found == full.implications_found);
         CHECK(stats.fixings_found == 1);
         CHECK(stats.checked_conflicts_published == 1);
