@@ -212,6 +212,7 @@ TEST_CASE("MipSolver: objective propagation tightens and keeps the optimum", "[m
     off.setNumThreads(1);
     off.setGapTolerance(0.0);
     off.setCutsEnabled(false);
+    off.setRootRestart(false);  // It closes the model without a tree.
     off.load(lp);
     const auto off_result = off.solve();
     REQUIRE(off_result.status == Status::Optimal);
@@ -224,6 +225,7 @@ TEST_CASE("MipSolver: objective propagation tightens and keeps the optimum", "[m
     on.setNumThreads(1);
     on.setGapTolerance(0.0);
     on.setCutsEnabled(false);
+    on.setRootRestart(false);  // It closes the model without a tree.
     on.setObjectivePropagationEnabled(true);
     on.load(lp);
     const auto on_result = on.solve();

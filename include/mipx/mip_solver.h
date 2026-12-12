@@ -433,6 +433,13 @@ struct MipCutoffProbingStats {
     double time_seconds = 0.0;
 };
 
+/// Root restarts (#764): the reduced model, with the root's global fixings,
+/// presolved and solved again as a model of its own.
+struct MipRootRestartStats {
+    Int restarts = 0;
+    Int columns_fixed = 0;  // Integer columns fixed at a restart, summed over them.
+};
+
 /// The root sub-MIP RENS (#718): HiGHS's RENS, a dive that restricts the
 /// integer columns to the LP point's floor and ceiling until a target share is
 /// fixed, then a node-limited sub-MIP on what is left.
@@ -1009,6 +1016,14 @@ public:
     void setCutoffProbing(bool enabled) { cutoff_probing_enabled_ = enabled; }
     /// Stop it once its work (CutoffProbingStats::work) reaches this; 0 = no limit.
     void setCutoffProbingWorkLimit(std::uint64_t work) { cutoff_probing_work_limit_ = work; }
+    /// Presolve the reduced model again and restart on it when the root's
+    /// global fixings settle at least 2.5% of the integer columns (#764).
+    /// On by default. It needs presolve, and is skipped with native SOS and
+    /// with the branch observers and statistics kept per loaded column. After
+    /// a restart the result's nodes, LP iterations, work and time are totals,
+    /// and the other statistics are those of the last run.
+    void setRootRestart(bool enabled) { root_restart_enabled_ = enabled; }
+    const MipRootRestartStats& getRootRestartStats() const { return root_restart_stats_; }
     void setProbingEnabled(bool enabled) { probing_enabled_ = enabled; }
     void setProbingMaxRounds(Int rounds) { probing_max_rounds_ = std::max<Int>(1, rounds); }
     void setProbingTimeLimit(double seconds) { probing_time_limit_ = std::max(0.1, seconds); }
@@ -1375,6 +1390,16 @@ private:
     [[nodiscard]] CutoffProbingOutcome runRootCutoffProbing(DualSimplexSolver& lp, Real incumbent,
                                                             RootRelaxation root,
                                                             double& total_work);
+    /// Whether the root's fixings in problem_'s bounds call for a restart.
+    /// `presolved`: this run's presolve reduced its model.
+    [[nodiscard]] bool wantRootRestart(Real incumbent, Real root_bound, bool presolved) const;
+    /// Solves problem_, whose bounds hold the root's global fixings, as a new
+    /// model in the time and nodes left. The fixings hold only for solutions
+    /// better than `incumbent`, so it is the new run's cutoff and not its
+    /// point. Returns the answer in problem_'s columns. Its solution is empty
+    /// if nothing better was found and `best_solution` is empty.
+    [[nodiscard]] MipResult runRootRestart(Real incumbent, std::vector<Real> best_solution,
+                                           Real root_bound, IncumbentObserver observer);
     void runRootLpLookahead(const DualSimplexOptions& root_options,
                             std::span<const Real> root_primals,
                             std::span<const BasisStatus> root_basis, Real root_objective,
@@ -1617,6 +1642,12 @@ private:
     // four instances with a worse gap and none with a better one (#763).
     bool cutoff_probing_enabled_ = false;
     std::uint64_t cutoff_probing_work_limit_ = 200'000'000;
+    // On: it acted on 3 of the 208 instances tried and was better on each (#764).
+    bool root_restart_enabled_ = true;
+    // Set for the run a root restart starts: the incumbent's objective, whose
+    // point the caller holds.
+    Real restart_cutoff_ = kInf;
+    MipRootRestartStats root_restart_stats_{};
     // Off: better on the #705 panel, but the held-out check failed on its mean gap (#762).
     bool probing_enabled_ = false;
     bool systematic_probing_enabled_ = false;

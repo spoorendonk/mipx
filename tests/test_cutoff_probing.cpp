@@ -224,37 +224,43 @@ TEST_CASE("Cutoff probing: the solver still finds the optimum", "[cutoffprobe][m
             }
         }
         const Real sign = maximize ? -1.0 : 1.0;
-        MipSolver solver;
-        solver.setVerbose(false);
-        solver.setPresolve(presolve);
-        // So that the root is left fractional.
-        solver.setCutsEnabled(false);
-        solver.setCutoffProbing(true);
-        solver.load(loaded);
-        const auto result = solver.solve();
-        INFO("trial " << trial);
-        if (points.empty()) {
-            CHECK(result.status == Status::Infeasible);
-            continue;
+        for (const bool restart : {false, true}) {
+            MipSolver solver;
+            solver.setVerbose(false);
+            solver.setPresolve(presolve);
+            // So that the root is left fractional.
+            solver.setCutsEnabled(false);
+            solver.setCutoffProbing(true);
+            solver.setRootRestart(restart);
+            solver.load(loaded);
+            const auto result = solver.solve();
+            INFO("trial " << trial << ", restart " << restart);
+            if (points.empty()) {
+                CHECK(result.status == Status::Infeasible);
+                continue;
+            }
+            const Real best = std::ranges::min(points, {}, &Point::objective).objective;
+            REQUIRE(result.status == Status::Optimal);
+            // The solver's point may use its 1e-6 feasibility tolerance.
+            CHECK_THAT(sign * result.objective, WithinAbs(best, 1e-5));
+            CHECK(sign * result.best_bound <= best + 1e-5);
+            // The point itself, in the loaded model's columns.
+            REQUIRE(result.solution.size() == static_cast<std::size_t>(lp.num_cols));
+            std::vector<Real> x = result.solution;
+            for (Index j = 0; j < lp.num_cols; ++j) {
+                REQUIRE_THAT(x[j], WithinAbs(std::round(x[j]), 1e-5));
+                x[j] = std::round(x[j]);
+            }
+            const auto match = std::ranges::find(points, x, &Point::x);
+            REQUIRE(match != points.end());
+            CHECK_THAT(match->objective, WithinAbs(best, 1e-5));
+            if (!restart) {
+                // After a restart these are the last run's.
+                const auto& stats = solver.getCutoffProbingStats();
+                proved[presolve] += stats.incumbent_optimal;
+                refreshed[presolve] += stats.columns_tightened > 0 && !stats.incumbent_optimal;
+            }
         }
-        const Real best = std::ranges::min(points, {}, &Point::objective).objective;
-        REQUIRE(result.status == Status::Optimal);
-        // The solver's point may use its 1e-6 feasibility tolerance.
-        CHECK_THAT(sign * result.objective, WithinAbs(best, 1e-5));
-        CHECK(sign * result.best_bound <= best + 1e-5);
-        // The point itself, in the loaded model's columns.
-        REQUIRE(result.solution.size() == static_cast<std::size_t>(lp.num_cols));
-        std::vector<Real> x = result.solution;
-        for (Index j = 0; j < lp.num_cols; ++j) {
-            REQUIRE_THAT(x[j], WithinAbs(std::round(x[j]), 1e-5));
-            x[j] = std::round(x[j]);
-        }
-        const auto match = std::ranges::find(points, x, &Point::x);
-        REQUIRE(match != points.end());
-        CHECK_THAT(match->objective, WithinAbs(best, 1e-5));
-        const auto& stats = solver.getCutoffProbingStats();
-        proved[presolve] += stats.incumbent_optimal;
-        refreshed[presolve] += stats.columns_tightened > 0 && !stats.incumbent_optimal;
     }
     for (const bool presolve : {false, true}) {
         INFO("presolve " << presolve);

@@ -5776,6 +5776,24 @@ void MipSolver::solveParallel(const DualSimplexSolver& /*root_lp*/, NodeQueue& q
 
 namespace {
 
+constexpr Int kMaxRootRestarts = 10;
+
+struct FixedIntegers {
+    Int fixed = 0;
+    Int integers = 0;
+};
+
+FixedIntegers countFixedIntegers(const LpProblem& problem) {
+    FixedIntegers count;
+    for (Index j = 0; j < problem.num_cols; ++j) {
+        if (problem.col_type[j] != VarType::Continuous) {
+            ++count.integers;
+            count.fixed += problem.col_lower[j] == problem.col_upper[j] ? 1 : 0;
+        }
+    }
+    return count;
+}
+
 /// Turns a maximization into the minimization of its negated objective, in
 /// place. Negation is exact, so applying it twice restores the model.
 void negateObjective(LpProblem& problem) {
@@ -5804,6 +5822,7 @@ MipResult MipSolver::solve() {
     rapid_learning_stats_ = {};
     root_lp_lookahead_stats_ = {};
     branching_stats_ = {};
+    root_restart_stats_ = {};
     if (!loaded_) {
         return {};
     }
@@ -6002,6 +6021,87 @@ MipResult MipSolver::confirmNativeSosUnbounded(MipResult relaxation) {
     return relaxation;
 }
 
+bool MipSolver::wantRootRestart(Real incumbent, Real root_bound, bool presolved) const {
+    // The per-column branch data and events are in the loaded model's
+    // columns, which a restarted run cannot name.
+    const bool per_column_data = serial_branch_observer_ || directional_inference_enabled_ ||
+                                 inference_branch_coverage_enabled_ ||
+                                 inference_branch_score_enabled_ || branch_cutoff_stats_enabled_ ||
+                                 branch_cutoff_score_mode_ != BranchCutoffScoreMode::Off ||
+                                 branch_subtree_history_enabled_;
+    if (!root_restart_enabled_ || !presolve_ || per_column_data || problem_.hasNativeSos() ||
+        incumbent == kInf || computeGap(incumbent, root_bound) < gap_tol_ || timeLeft() <= 0.0 ||
+        node_limit_ <= 1 || root_restart_stats_.restarts >= kMaxRootRestarts) {
+        return false;
+    }
+    // A presolve that gave up leaves the fixed columns in, to count again.
+    if (root_restart_stats_.restarts > 0 && !presolved) {
+        return false;
+    }
+    const auto [fixed, integers] = countFixedIntegers(problem_);
+    // HiGHS 1.16.1 restarts after its root cut loop at 2.5% of the integer
+    // columns, or at any of them the first time. Here the first needs 2.5%
+    // too: with 0.6% fixed neos-860300 got worse, and a second root costs time.
+    return fixed > 0 && static_cast<Real>(fixed) >= 0.025 * static_cast<Real>(integers);
+}
+
+MipResult MipSolver::runRootRestart(Real incumbent, std::vector<Real> best_solution,
+                                    Real root_bound, IncumbentObserver observer) {
+    const auto [fixed, integers] = countFixedIntegers(problem_);
+    ++root_restart_stats_.restarts;
+    root_restart_stats_.columns_fixed += fixed;
+    if (verbose_) {
+        log_.log(
+            "\nRoot restart %d: %d of %d integer columns fixed (%.1f%%), presolving "
+            "%d rows, %d cols again\n",
+            root_restart_stats_.restarts, fixed, integers,
+            100.0 * static_cast<double>(fixed) / static_cast<double>(integers), problem_.num_rows,
+            problem_.num_cols);
+    }
+    struct RestoreRun {
+        MipSolver& solver;
+        double time_limit;
+        Int node_limit;
+        std::chrono::steady_clock::time_point solve_start;
+        Real cutoff;
+        IncumbentObserver observer;
+        ~RestoreRun() {
+            solver.time_limit_ = time_limit;
+            solver.node_limit_ = node_limit;
+            solver.solve_start_ = solve_start;
+            solver.restart_cutoff_ = cutoff;
+            solver.incumbent_observer_ = std::move(observer);
+        }
+    } restore{*this,        time_limit_,     node_limit_,
+              solve_start_, restart_cutoff_, std::move(incumbent_observer_)};
+    time_limit_ = std::max(0.0, timeLeft());
+    node_limit_ -= 1;  // This run's root.
+    restart_cutoff_ = incumbent;
+    incumbent_observer_ = std::move(observer);
+
+    MipResult result = solveMinimizationOnce(false);
+    result.nodes += 1;
+    if (result.solution.empty() || result.objective >= incumbent) {
+        result.solution = std::move(best_solution);
+        result.objective = incumbent;
+    }
+    if (result.status == Status::Infeasible) {
+        if (verbose_) {
+            log_.log("Nothing better than the incumbent is left after the restart.\n");
+        }
+        result.status = Status::Optimal;
+        result.best_bound = incumbent;
+        result.gap_limit_reached = false;
+    } else if (result.status == Status::Unbounded) {
+        // This run's root LP had an optimum.
+        result.status = Status::Error;
+        result.best_bound = root_bound;
+    }
+    result.best_bound = std::min(std::max(result.best_bound, root_bound), result.objective);
+    result.gap = computeGap(result.objective, result.best_bound);
+    return result;
+}
+
 MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     lp_stats_ = {};
     cut_stats_ = {};
@@ -6088,7 +6188,8 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     auto canonicalReportedWork = [&](double work_units) -> double { return work_units; };
 
     // Print banner before presolve (uses original problem dimensions).
-    if (verbose_ && problem_.hasIntegers()) {
+    const bool restarted = restart_cutoff_ < kInf;
+    if (verbose_ && problem_.hasIntegers() && !restarted) {
         log_.log("mipx v0.3\n");
 
         // Thread count and platform capabilities.
@@ -6411,7 +6512,8 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             // LP/MIP subsolvers already report values in the transformed space
             // including transformed obj_offset. Postsolve reconstructs primal
             // variables only; objective/bound offsets must not be added again.
-            if (result.status == Status::Optimal || !result.solution.empty()) {
+            // A restarted run can end on its cutoff, whose point the caller holds.
+            if (!result.solution.empty() || (result.status == Status::Optimal && !restarted)) {
                 result.solution = presolver.postsolve(result.solution);
             }
         }
@@ -6613,7 +6715,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     const bool pre_root_stage_enabled =
         (pre_root_lp_free_enabled_ || pre_root_lp_light_enabled_) && !discrete_vars.empty();
     if (pre_root_feasibility_jump_enabled_ && !pre_root_stage_enabled && best_solution.empty() &&
-        !discrete_vars.empty() && !problem_.hasNativeSos()) {
+        !discrete_vars.empty() && !problem_.hasNativeSos() && !restarted) {
         const auto now = Deadline::Clock::now();
         const auto deadline = Deadline::after(std::min(3.0, 0.25 * timeLeft(now)), now);
         auto jump =
@@ -8025,6 +8127,12 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     if (incumbent < solution_pool.bestObjective() && !best_solution.empty()) {
         solution_pool.submit({best_solution, incumbent}, "pre_root_stage", 0);
     }
+    if (restart_cutoff_ < incumbent) {
+        // From here on the run looks only for what beats the restart's
+        // incumbent. Its point can violate the fixings, so there is none here.
+        incumbent = restart_cutoff_;
+        best_solution.clear();
+    }
 
     const bool normalized =
         normalizeSosFixedZeros(problem_, problem_.col_lower, problem_.col_upper, root_primals);
@@ -8240,6 +8348,39 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         return result;
     }
 
+    // Root restart (#764): presolve finds more on the model the fixings left.
+    if (wantRootRestart(incumbent, root_bound, did_presolve)) {
+        root_runtime.finish();
+        IncumbentObserver observer;
+        if (incumbent_observer_) {
+            // The restarted run checks its points against problem_ as it is
+            // here. They still go through this run's postsolve.
+            observer = [&, outer = incumbent_observer_](const std::vector<Real>& x,
+                                                        const std::string& source) {
+                if (!did_presolve) {
+                    outer(x, source);
+                    return;
+                }
+                const std::vector<Real> loaded_x = presolver.postsolve(x);
+                double observer_work = 0.0;
+                const auto checked = completeIncumbent(
+                    original_problem, loaded_x,
+                    heuristic_detail::computeObjective(original_problem, loaded_x), observer_work);
+                if (checked.has_value()) {
+                    outer(checked->values, source);
+                }
+            };
+        }
+        MipResult result =
+            runRootRestart(incumbent, std::move(best_solution), root_bound, std::move(observer));
+        result.lp_iterations += total_lp_iters;
+        result.work_units = canonicalReportedWork(result.work_units + total_work);
+        result.time_seconds = elapsed();
+        applyPostsolve(result);
+        restoreProblem();
+        return result;
+    }
+
     // Objective integrality (#261) on the problem the tree searches: after
     // presolve, with the root's global fixings, which hold for every solution
     // better than the incumbent and so for every one the tree can still find.
@@ -8396,7 +8537,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
 
     if (best_solution.empty()) {
         auto pooled = solution_pool.bestSolution();
-        if (pooled.has_value()) {
+        if (pooled.has_value() && pooled->objective < incumbent) {
             incumbent = pooled->objective;
             best_solution = std::move(pooled->values);
         }

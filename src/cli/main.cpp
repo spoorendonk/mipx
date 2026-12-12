@@ -198,6 +198,7 @@ void printUsage(FILE* out) {
                  "[--root-cut-propagation-row-budget N] [--root-flow-cover] "
                  "[--root-aggregate-cuts] [--cmir-delta-search] [--implbd-probing] "
                  "[--cutoff-probing|--no-cutoff-probing] [--cutoff-probing-work N] "
+                 "[--root-restart|--no-root-restart] "
                  "[--modk-aggregation] [--path-cuts] [--cutgen-covers] "
                  "[--root-cutoff-feedback] [--propagation-scheduler] "
                  "[--sos2-adjacent-intervals|--sos2-native-branching] "
@@ -512,6 +513,7 @@ int main(int argc, char* argv[]) {
     // solver's own default, so a run without these flags is unchanged.
     std::optional<bool> cutoff_probing;
     std::optional<std::uint64_t> cutoff_probing_work;
+    std::optional<bool> root_restart;
     bool probing_enabled = false;
     std::optional<mipx::Int> probing_rounds;
     std::optional<mipx::Int> probing_probes;
@@ -749,6 +751,10 @@ int main(int argc, char* argv[]) {
             cutoff_probing = false;
         } else if (arg == "--cutoff-probing-work" && i + 1 < argc) {
             cutoff_probing_work = std::strtoull(argv[++i], nullptr, 10);
+        } else if (arg == "--root-restart") {
+            root_restart = true;
+        } else if (arg == "--no-root-restart") {
+            root_restart = false;
         } else if (arg == "--probing") {
             probing_enabled = true;
         } else if (arg == "--no-probing") {
@@ -1701,6 +1707,9 @@ int main(int argc, char* argv[]) {
             }
             if (cutoff_probing_work) {
                 solver.setCutoffProbingWorkLimit(*cutoff_probing_work);
+            }
+            if (root_restart) {
+                solver.setRootRestart(*root_restart);
             }
             solver.setProbingEnabled(probing_enabled);
             if (probing_rounds) {

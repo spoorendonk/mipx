@@ -892,9 +892,10 @@ TEST_CASE("CLI: --clique-table reaches the solver", "[cli]") {
 }
 
 TEST_CASE("CLI: --plunge-depth reaches the tree search", "[cli]") {
-    const auto off = runFeatures("--no-cuts");
-    const auto on = runFeatures("--no-cuts --plunge-depth 4");
-    const auto toggled = runFeatures("--no-cuts --plunge-depth 4 --no-plunge");
+    // A root restart closes the model without a tree.
+    const auto off = runFeatures("--no-cuts --no-root-restart");
+    const auto on = runFeatures("--no-cuts --no-root-restart --plunge-depth 4");
+    const auto toggled = runFeatures("--no-cuts --no-root-restart --plunge-depth 4 --no-plunge");
 
     CHECK(on.exit_code == 0);
     CHECK(on.mentions("Plunge: nodes="));
