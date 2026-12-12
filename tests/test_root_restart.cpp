@@ -271,3 +271,81 @@ TEST_CASE("Root restart: a node limit counts the first root", "[rootrestart]") {
     CHECK(restarted > 0);
     CHECK(stopped > 0);
 }
+
+TEST_CASE("Root restart: mixed-integer models, and an LP left after it", "[rootrestart]") {
+    std::mt19937 rng(768);
+    std::uniform_int_distribution<int> cost(1, 40);
+    std::uniform_int_distribution<int> coefficient(1, 9);
+    std::uniform_real_distribution<Real> unit(0.0, 1.0);
+    constexpr Index kContinuous = 5;
+    Int restarted = 0;
+    Int lp_points = 0;
+    for (Int k = 0; k < 400; ++k) {
+        // randomModel() with continuous columns that help to cover its rows,
+        // under packing rows of their own.
+        LpProblem lp = randomModel(rng, 4 + k % 5);
+        const Index first = lp.num_cols;
+        std::vector<Triplet> entries;
+        for (Index i = 0; i < lp.num_rows; ++i) {
+            const auto row = lp.matrix.row(i);
+            for (Index p = 0; p < row.size(); ++p) {
+                entries.push_back({i, row.indices[p], row.values[p]});
+            }
+            for (Index j = 0; i + 1 < lp.num_rows && j < kContinuous; ++j) {
+                if (lp.row_lower[i] > -kInf && unit(rng) < 0.6) {
+                    entries.push_back({i, first + j, static_cast<Real>(coefficient(rng))});
+                }
+            }
+        }
+        for (Index i = 0; i < 3; ++i) {
+            for (Index j = 0; j < kContinuous; ++j) {
+                entries.push_back({lp.num_rows, first + j, static_cast<Real>(coefficient(rng))});
+            }
+            lp.row_lower.push_back(-kInf);
+            lp.row_upper.push_back(9.0);
+            ++lp.num_rows;
+        }
+        for (Index j = 0; j < kContinuous; ++j) {
+            lp.obj.push_back(cost(rng));
+            lp.col_lower.push_back(0.0);
+            lp.col_upper.push_back(2.0);
+            lp.col_type.push_back(VarType::Continuous);
+        }
+        lp.num_cols += kContinuous;
+        lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, std::move(entries));
+        CAPTURE(k);
+
+        MipResult results[2];
+        Real best_observed = kInf;
+        for (const bool restart : {false, true}) {
+            MipSolver solver;
+            solver.setVerbose(false);
+            solver.setGapTolerance(0.0);
+            solver.setRootHeuristicThresholds(0, 0);
+            solver.setCutsEnabled(false);
+            solver.setRootRestart(restart);
+            if (restart) {
+                solver.setIncumbentObserver(
+                    [&](const std::vector<Real>& x, const std::string& source) {
+                        best_observed = std::min(best_observed, objectiveOf(lp, x));
+                        lp_points += source == "presolve_lp" ? 1 : 0;
+                    });
+            }
+            solver.load(lp);
+            results[restart] = solver.solve();
+            restarted += solver.getRootRestartStats().restarts > 0 ? 1 : 0;
+        }
+        REQUIRE(results[1].status == results[0].status);
+        if (results[0].status != Status::Optimal) {
+            continue;
+        }
+        CHECK_THAT(results[1].objective, WithinAbs(results[0].objective, kObjTol));
+        CHECK_THAT(results[1].best_bound, WithinAbs(results[0].objective, kObjTol));
+        CHECK_THAT(objectiveOf(lp, results[1].solution), WithinAbs(results[0].objective, kObjTol));
+        if (best_observed < kInf) {
+            CHECK_THAT(best_observed, WithinAbs(results[0].objective, kObjTol));
+        }
+    }
+    CHECK(restarted > 0);
+    CHECK(lp_points > 0);
+}

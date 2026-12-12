@@ -919,9 +919,9 @@ public:
     /// Called with every solution submitted as an incumbent (from a
     /// heuristic, an integral node LP or the root), whether or not it improves
     /// on the pool's best, and with the solution presolve finds when it
-    /// removes every column; postsolved to the loaded model's columns, with
-    /// the name of its source. Each reported point holds the model as loaded
-    /// to the incumbent gate: a point that fails it is reported repaired
+    /// removes every column, or after a root restart every integer one;
+    /// postsolved to the loaded model's columns, with the name of its source. Each reported point
+    /// holds the model as loaded to the incumbent gate: a point that fails it is reported repaired
     /// with its integers fixed, or not at all (#245). For validity audits.
     using IncumbentObserver =
         std::function<void(const std::vector<Real>& x, const std::string& source)>;

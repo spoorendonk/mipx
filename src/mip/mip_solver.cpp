@@ -6053,7 +6053,7 @@ MipResult MipSolver::runRootRestart(Real incumbent, std::vector<Real> best_solut
     if (verbose_) {
         log_.log(
             "\nRoot restart %d: %d of %d integer columns fixed (%.1f%%), presolving "
-            "%d rows, %d cols again\n",
+            "%d rows, %d cols again (times below count from here)\n",
             root_restart_stats_.restarts, fixed, integers,
             100.0 * static_cast<double>(fixed) / static_cast<double>(integers), problem_.num_rows,
             problem_.num_cols);
@@ -6099,6 +6099,13 @@ MipResult MipSolver::runRootRestart(Real incumbent, std::vector<Real> best_solut
     }
     result.best_bound = std::min(std::max(result.best_bound, root_bound), result.objective);
     result.gap = computeGap(result.objective, result.best_bound);
+    // The first root's bound can close the gap of a run its own left open.
+    const bool at_limit = result.status == Status::NodeLimit || result.status == Status::TimeLimit;
+    if (at_limit && result.gap < gap_tol_) {
+        result.status = Status::Optimal;
+        result.gap_limit_reached = true;
+    }
+    result.gap_limit_reached = result.gap_limit_reached && result.gap > 0.0;
     return result;
 }
 
@@ -6172,7 +6179,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     bool bench_incumbent_seen = false;
     // The final result still goes through the loaded-model checks after postsolve.
     const auto record_bench_incumbent = [&](Real objective, const char* source) {
-        if (rapid_learning_bench_stats_ && !bench_incumbent_seen) {
+        if (rapid_learning_bench_stats_ && !bench_incumbent_seen && restart_cutoff_ == kInf) {
             bench_incumbent_seen = true;
             log_.log("Rapid bench working incumbent: source=%s seconds=%.9g value=%.17g\n", source,
                      elapsed(), log_obj_sign_ * objective);
@@ -6575,6 +6582,9 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             result.best_bound = -kInf;
             result.gap = kInf;
         }
+        if (restarted && lr.status != Status::Optimal) {
+            result.best_bound = -kInf;  // The caller falls back on its own.
+        }
         result.nodes = 0;
         result.lp_iterations = lr.iterations;
         result.work_units = canonicalReportedWork(lr.work_units + symmetry_pre_work);
@@ -6590,6 +6600,11 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         }
         applyPostsolve(result);
         restoreProblem();
+        // After a restart the observer has seen this solve's other incumbents.
+        if (restarted && incumbent_observer_ && result.status == Status::Optimal &&
+            isAcceptableIncumbent(result.solution)) {
+            incumbent_observer_(result.solution, "presolve_lp");
+        }
         return result;
     }
 
