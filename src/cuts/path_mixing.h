@@ -24,9 +24,9 @@ struct PathRow {
 /// A mixing cut of the valid inequalities `path`, each the one before it plus
 /// further rows. Measured from shared bounds (TransformedLp::transform with
 /// keep_bounds) row k reads sum_j a_kj z'_j >= b_k, z' >= 0. With
-/// 0 = b_0 < b_1 < ... divided by a delta above them all, f_k = b_k / delta,
-/// and h_kj the fraction of a_kj / delta, the cut up to row k is
-/// sum_j c_j z'_j >= f_k, where a continuous column has
+/// 0 <= b_0 < b_1 < ... divided by a delta above them all, f_k = b_k / delta
+/// (f_{-1} = 0), and h_kj the fraction of a_kj / delta, the cut up to row k
+/// is sum_j c_j z'_j >= f_k, where a continuous column has
 /// c_j = max(0, max_k a_kj / delta) and an integer one
 /// c_j = sum_k (f_k - f_{k-1}) floor(a_kj / delta)
 ///     + min(sum_{k: a_kj != 0} (f_k - f_{k-1}), max_k h_kj).
