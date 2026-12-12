@@ -510,6 +510,8 @@ NB_MODULE(_core, m) {
         .def("set_heuristic_seed", &MipSolver::setHeuristicSeed, "seed"_a)
         .def("set_root_feasibility_jump_restarts", &MipSolver::setRootFeasibilityJumpRestarts,
              "restarts"_a)
+        .def("set_root_lp_rounding_iter_limit", &MipSolver::setRootLpRoundingIterLimit,
+             "iterations"_a)
         .def("set_pre_root_feasibility_jump_enabled", &MipSolver::setPreRootFeasibilityJumpEnabled,
              "enabled"_a)
         .def("set_pre_root_lpfree_enabled", &MipSolver::setPreRootLpFreeEnabled, "enabled"_a)

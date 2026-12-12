@@ -198,6 +198,39 @@ private:
     double last_work_units_ = 0.0;
 };
 
+/// Rounding completed by an LP, HiGHS's randomizedRounding: fix each integer
+/// column up if no row blocks that, down if no row blocks that, else at a
+/// random threshold, propagate every fixing, and solve the LP for the
+/// continuous columns. The LP's basis and bounds are put back, its solution is
+/// not. Stops without a solution once the LP's deadline has passed.
+class LpRoundingHeuristic : public Heuristic {
+public:
+    void setSubproblemIterLimit(Int limit) { subproblem_iter_limit_ = limit; }
+    void setSeed(uint64_t seed) { seed_ = seed; }
+    /// Passes' worth over the rows that all the fixings of a run may propagate
+    /// together; past it the rest is rounded without propagating.
+    void setPropagationRounds(Int rounds) { propagation_rounds_ = rounds; }
+
+    std::optional<HeuristicSolution> run(const LpProblem& problem, DualSimplexSolver& lp,
+                                         std::span<const Real> primals, Real incumbent) override;
+
+    [[nodiscard]] bool lastExecutedSolve() const { return last_executed_solve_; }
+    [[nodiscard]] Int lastLpIterations() const { return last_lp_iterations_; }
+    [[nodiscard]] Int lastRowVisits() const { return last_row_visits_; }
+    [[nodiscard]] double lastWorkUnits() const { return last_work_units_; }
+
+    [[nodiscard]] const char* name() const override { return "lprounding"; }
+
+private:
+    Int subproblem_iter_limit_ = 10000;
+    Int propagation_rounds_ = 100;
+    uint64_t seed_ = 1;
+    bool last_executed_solve_ = false;
+    Int last_lp_iterations_ = 0;
+    Int last_row_visits_ = 0;
+    double last_work_units_ = 0.0;
+};
+
 /// Lightweight feasibility pump:
 /// alternate integer rounding and LP projection with a linear guidance objective.
 class FeasibilityPumpHeuristic : public Heuristic {

@@ -128,6 +128,8 @@ struct HeuristicRuntimeConfig {
     static constexpr Int kDefaultRootFeasibilityJumpRestarts = 4;
     Int root_feasjump_max_iterations = 500;
     Int root_feasjump_max_restarts = kDefaultRootFeasibilityJumpRestarts;
+    static constexpr Int kDefaultRootLpRoundingIterLimit = 10000;
+    Int root_lp_rounding_iter_limit = kDefaultRootLpRoundingIterLimit;  // 0 skips the heuristic
     Int root_crossover_subproblem_iter_limit = 40;
     Int root_crossover_min_fixed_vars = 4;
     Int root_proximity_subproblem_iter_limit = 40;
@@ -152,6 +154,10 @@ struct RootHeuristicContext {
     Int thread_id = -1;
     double total_work_units = 0.0;
     SolutionPool* solution_pool = nullptr;
+    /// The root LP point before the cuts, empty without one. The rounding
+    /// heuristics also start from it, as the cuts can move the point to one
+    /// they do worse from (#759).
+    std::span<const Real> pre_cut_primals = {};
 };
 
 struct RootHeuristicOutcome {
@@ -195,6 +201,8 @@ struct RootHeuristicOutcome {
     Int propcompletion_improvements = 0;
     Int cliquerounding_calls = 0;
     Int cliquerounding_improvements = 0;
+    Int lprounding_calls = 0;
+    Int lprounding_improvements = 0;
     Int oneopt_calls = 0;
     Int oneopt_improvements = 0;
     Int twoopt_calls = 0;

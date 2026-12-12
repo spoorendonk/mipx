@@ -1930,6 +1930,7 @@ HeuristicRuntimeConfig MipSolver::makeHeuristicRuntimeConfig() const {
     config.root_local_branching_min_binary_vars = kRootLocalBranchingMinBinaryVars;
     config.root_feasjump_max_iterations = kRootFeasJumpMaxIterations;
     config.root_feasjump_max_restarts = root_feasjump_max_restarts_;
+    config.root_lp_rounding_iter_limit = root_lp_rounding_iter_limit_;
     config.root_crossover_subproblem_iter_limit = kRootCrossoverSubproblemIterLimit;
     config.root_crossover_min_fixed_vars = kRootCrossoverMinFixedVars;
     config.root_proximity_subproblem_iter_limit = kRootProximitySubproblemIterLimit;
@@ -7642,7 +7643,9 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         root_certificate_problem_ptr = &root_certificate_problem;
     }
     lp.setVerbose(false);
+    std::vector<Real> pre_cut_primals;
     if (cuts_enabled_ && problem_.hasIntegers()) {
+        pre_cut_primals = root_primals;
         if (root_used_dual || !root_basis.empty()) {
             const Real cutoff = root_cutoff_feedback_enabled_ && std::isfinite(incumbent) &&
                                         isAcceptableIncumbent(best_solution)
@@ -7908,6 +7911,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         .thread_id = 0,
         .total_work_units = total_work,
         .solution_pool = &solution_pool,
+        .pre_cut_primals = pre_cut_primals,
     };
     // Past the deadline the portfolio is skipped (#336); the tree's first
     // check then returns TimeLimit.
@@ -7923,7 +7927,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             "round=%d/%d aux=%d/%d zero=%d/%d "
             "fp=%d/%d rens=%d/%d rins=%d/%d lb=%d/%d "
             "zir=%d/%d shift=%d/%d randround=%d/%d clique=%d/%d "
-            "propcomp=%d/%d feasjump=%d/%d undercover=%d/%d rc=%d/%d "
+            "propcomp=%d/%d lpround=%d/%d feasjump=%d/%d undercover=%d/%d rc=%d/%d "
             "crossover=%d/%d proximity=%d/%d oneopt=%d/%d twoopt=%d/%d "
             "work=%.3f feasjump_passes=%d\n",
             root_int_inf, runtime_config.root_max_int_inf, root_int_vars,
@@ -7940,7 +7944,8 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             root_heur_outcome.shifting_improvements, root_heur_outcome.randrounding_calls,
             root_heur_outcome.randrounding_improvements, root_heur_outcome.cliquerounding_calls,
             root_heur_outcome.cliquerounding_improvements, root_heur_outcome.propcompletion_calls,
-            root_heur_outcome.propcompletion_improvements, root_heur_outcome.feasjump_calls,
+            root_heur_outcome.propcompletion_improvements, root_heur_outcome.lprounding_calls,
+            root_heur_outcome.lprounding_improvements, root_heur_outcome.feasjump_calls,
             root_heur_outcome.feasjump_improvements, root_heur_outcome.undercover_calls,
             root_heur_outcome.undercover_improvements, root_heur_outcome.reducedcost_calls,
             root_heur_outcome.reducedcost_improvements, root_heur_outcome.crossover_calls,

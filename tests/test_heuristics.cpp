@@ -4,11 +4,14 @@
 #include "mipx/heuristics.h"
 #include "mipx/lp_problem.h"
 
+#include <algorithm>
 #include <atomic>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <cmath>
+#include <cstdint>
 #include <memory>
+#include <string>
 #include <thread>
 
 using namespace mipx;
@@ -1723,6 +1726,238 @@ TEST_CASE("HeuristicRuntime: time limit stops a root heuristic LP", "[heuristics
     CHECK(out.zeroobj_calls == 0);
 }
 
+// min 10y + 1.5w  s.t.  x - 10y <= 0,  x + w >= 3,  x <= 10, y binary, w <= 2.
+// The LP optimum has y fractional. No row blocks raising y, so LP rounding
+// fixes y = 1, and the LP then moves the continuous x off its LP value to
+// save w: rounding y alone cannot get that objective.
+static LpProblem buildFixedChargeMip() {
+    LpProblem lp;
+    lp.name = "fixed_charge";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = 3;
+    lp.obj = {0.0, 10.0, 1.5};
+    lp.col_lower = {0.0, 0.0, 0.0};
+    lp.col_upper = {10.0, 1.0, 2.0};
+    lp.col_type = {VarType::Continuous, VarType::Binary, VarType::Continuous};
+    lp.col_names = {"x", "y", "w"};
+    lp.num_rows = 2;
+    lp.row_lower = {-kInf, 3.0};
+    lp.row_upper = {0.0, kInf};
+    lp.row_names = {"open", "demand"};
+    std::vector<Triplet> trips = {{0, 0, 1.0}, {0, 1, -10.0}, {1, 0, 1.0}, {1, 2, 1.0}};
+    lp.matrix = SparseMatrix(2, 3, std::move(trips));
+    return lp;
+}
+
+TEST_CASE("LpRoundingHeuristic: the LP places the continuous columns", "[heuristics]") {
+    const auto problem = buildFixedChargeMip();
+    DualSimplexSolver lp;
+    lp.load(problem);
+    const auto root = lp.solve();
+    REQUIRE(root.status == Status::Optimal);
+
+    // A point with w at its bound: no rounding of y alone reaches w = 0.
+    const std::vector<Real> point = {1.0, 0.1, 2.0};
+    lp.setIterationLimit(4321);
+    LpRoundingHeuristic rounding;
+    const auto found = rounding.run(problem, lp, point, kInf);
+
+    REQUIRE(found.has_value());
+    CHECK(isFeasible(problem, found->values));
+    CHECK(found->values[1] == 1.0);
+    CHECK_THAT(found->objective, WithinAbs(10.0, 1e-9));
+    CHECK(rounding.lastExecutedSolve());
+
+    // The limit, bounds and basis are back: the LP is optimal where it stood.
+    CHECK(lp.getIterationLimit() == 4321);
+    for (Index j = 0; j < problem.num_cols; ++j) {
+        Real lower = -1.0;
+        Real upper = -1.0;
+        lp.getColBounds(j, lower, upper);
+        CHECK(lower == problem.col_lower[j]);
+        CHECK(upper == problem.col_upper[j]);
+    }
+    const auto again = lp.solve();
+    CHECK(again.status == Status::Optimal);
+    CHECK(again.iterations == 0);
+    CHECK_THAT(again.objective, WithinAbs(root.objective, 1e-9));
+
+    // Nothing to return that does not beat the incumbent.
+    CHECK_FALSE(rounding.run(problem, lp, point, 10.0).has_value());
+}
+
+TEST_CASE("LpRoundingHeuristic: the LP gets no padded continuous bounds", "[heuristics]") {
+    // Maximize 10t + c with t <= 4a, t + 12a <= 12 and t + c <= 3: a = 0 gives
+    // t = 0 and c = 3. A bound propagated from t <= 4a allows t the row
+    // tolerance, worth 9 times that in the objective.
+    LpProblem problem;
+    problem.sense = Sense::Maximize;
+    problem.num_cols = 3;
+    problem.obj = {0.0, 10.0, 1.0};
+    problem.col_lower = {0.0, 0.0, 0.0};
+    problem.col_upper = {1.0, 3.0, 3.0};
+    problem.col_type = {VarType::Binary, VarType::Continuous, VarType::Continuous};
+    problem.col_names = {"a", "t", "c"};
+    problem.num_rows = 3;
+    problem.row_lower = {-kInf, -kInf, -kInf};
+    problem.row_upper = {0.0, 12.0, 3.0};
+    problem.row_names = {"link", "cap", "share"};
+    problem.matrix = SparseMatrix(
+        3, 3, {{0, 1, 1.0}, {0, 0, -4.0}, {1, 1, 1.0}, {1, 0, 12.0}, {2, 1, 1.0}, {2, 2, 1.0}});
+    DualSimplexSolver lp;
+    lp.load(problem);
+    REQUIRE(lp.solve().status == Status::Optimal);
+
+    LpRoundingHeuristic rounding;
+    const auto found = rounding.run(problem, lp, std::vector<Real>{0.0, 0.0, 3.0}, -kInf);
+    REQUIRE(found.has_value());
+    CHECK_THAT(found->objective, WithinAbs(3.0, 1e-9));
+}
+
+TEST_CASE("LpRoundingHeuristic: a pure integer model needs no LP", "[heuristics]") {
+    const auto problem = buildKnapsack();
+    DualSimplexSolver lp;
+    lp.load(problem);
+    REQUIRE(lp.solve().status == Status::Optimal);
+
+    LpRoundingHeuristic rounding;
+    const auto found = rounding.run(problem, lp, lp.getPrimalValues(), kInf);
+
+    REQUIRE(found.has_value());
+    CHECK(isFeasible(problem, found->values));
+    CHECK_FALSE(rounding.lastExecutedSolve());
+    CHECK(rounding.lastLpIterations() == 0);
+}
+
+TEST_CASE("LpRoundingHeuristic: a failed propagation leaves the LP alone", "[heuristics]") {
+    // 2x + 2y = 3 has no integer point, which propagation finds.
+    LpProblem problem;
+    problem.num_cols = 2;
+    problem.obj = {1.0, 1.0};
+    problem.col_lower = {0.0, 0.0};
+    problem.col_upper = {1.0, 1.0};
+    problem.col_type = {VarType::Binary, VarType::Binary};
+    problem.col_names = {"x", "y"};
+    problem.num_rows = 1;
+    problem.row_lower = {3.0};
+    problem.row_upper = {3.0};
+    problem.row_names = {"odd"};
+    problem.matrix = SparseMatrix(1, 2, {{0, 0, 2.0}, {0, 1, 2.0}});
+    DualSimplexSolver lp;
+    lp.load(problem);
+    REQUIRE(lp.solve().status == Status::Optimal);
+
+    LpRoundingHeuristic rounding;
+    CHECK_FALSE(rounding.run(problem, lp, lp.getPrimalValues(), kInf).has_value());
+    CHECK_FALSE(rounding.lastExecutedSolve());
+}
+
+TEST_CASE("LpRoundingHeuristic: the seed draws the thresholds", "[heuristics]") {
+    // 1 <= sum x <= 9 over 10 binaries at 0.5: locked both ways, so each is
+    // rounded at its own random threshold, and nearly every point is feasible.
+    constexpr Index kCols = 10;
+    LpProblem problem;
+    problem.num_cols = kCols;
+    problem.obj.assign(kCols, 1.0);
+    problem.col_lower.assign(kCols, 0.0);
+    problem.col_upper.assign(kCols, 1.0);
+    problem.col_type.assign(kCols, VarType::Binary);
+    problem.num_rows = 1;
+    problem.row_lower = {1.0};
+    problem.row_upper = {9.0};
+    problem.row_names = {"range"};
+    std::vector<Triplet> trips;
+    for (Index j = 0; j < kCols; ++j) {
+        problem.col_names.push_back("x" + std::to_string(j));
+        trips.push_back({0, j, 1.0});
+    }
+    problem.matrix = SparseMatrix(1, kCols, std::move(trips));
+    DualSimplexSolver lp;
+    lp.load(problem);
+    const std::vector<Real> point(kCols, 0.5);
+
+    const auto round = [&](uint64_t seed) {
+        LpRoundingHeuristic rounding;
+        rounding.setSeed(seed);
+        const auto found = rounding.run(problem, lp, point, kInf);
+        REQUIRE(found.has_value());
+        CHECK(isFeasible(problem, found->values));
+        return found->values;
+    };
+    const auto first = round(1);
+    CHECK(round(1) == first);
+    // The columns have thresholds of their own, on both sides of 0.5.
+    CHECK(std::ranges::count(first, 0.0) > 0);
+    CHECK(std::ranges::count(first, 1.0) > 0);
+    CHECK((round(2) != first || round(3) != first));
+}
+
+TEST_CASE("LpRoundingHeuristic: the most locked column is fixed first", "[heuristics]") {
+    // a + b = 1, both at 1: the one fixed first stays there and propagation
+    // puts the other at 0. The slack row on b gives it more locks than a.
+    LpProblem problem;
+    problem.num_cols = 2;
+    problem.obj = {1.0, 1.0};
+    problem.col_lower = {0.0, 0.0};
+    problem.col_upper = {1.0, 1.0};
+    problem.col_type = {VarType::Binary, VarType::Binary};
+    problem.col_names = {"a", "b"};
+    problem.num_rows = 2;
+    problem.row_lower = {1.0, -5.0};
+    problem.row_upper = {1.0, 5.0};
+    problem.row_names = {"one", "slack"};
+    problem.matrix = SparseMatrix(2, 2, {{0, 0, 1.0}, {0, 1, 1.0}, {1, 1, 1.0}});
+    DualSimplexSolver lp;
+    lp.load(problem);
+
+    LpRoundingHeuristic rounding;
+    const auto found = rounding.run(problem, lp, std::vector<Real>{1.0, 1.0}, kInf);
+    REQUIRE(found.has_value());
+    CHECK(found->values == std::vector<Real>{0.0, 1.0});
+}
+
+TEST_CASE("LpRoundingHeuristic: the fixings share one propagation budget", "[heuristics]") {
+    // 20 binaries in one row, each rounded down to 0: each fixing wakes the
+    // row. One pass's worth is one visit, not one per fixing.
+    constexpr Index kCols = 20;
+    LpProblem problem;
+    problem.num_cols = kCols;
+    problem.obj.assign(kCols, -1.0);
+    problem.col_lower.assign(kCols, 0.0);
+    problem.col_upper.assign(kCols, 1.0);
+    problem.col_type.assign(kCols, VarType::Binary);
+    problem.num_rows = 1;
+    problem.row_lower = {-kInf};
+    problem.row_upper = {10.0};
+    problem.row_names = {"cap"};
+    std::vector<Triplet> trips;
+    for (Index j = 0; j < kCols; ++j) {
+        problem.col_names.push_back("x" + std::to_string(j));
+        trips.push_back({0, j, 1.0});
+    }
+    problem.matrix = SparseMatrix(1, kCols, std::move(trips));
+    DualSimplexSolver lp;
+    lp.load(problem);
+    const std::vector<Real> point(kCols, 0.0);
+
+    LpRoundingHeuristic rounding;
+    CHECK(rounding.run(problem, lp, point, kInf).has_value());
+    CHECK(rounding.lastRowVisits() == kCols);
+
+    // With the budget spent the other columns are still rounded.
+    rounding.setPropagationRounds(1);
+    CHECK(rounding.run(problem, lp, point, kInf).has_value());
+    CHECK(rounding.lastRowVisits() == 1);
+
+    // Past the LP's deadline there is nothing to find.
+    auto options = lp.getOptions();
+    options.deadline = Deadline::after(0.0);
+    lp.setOptions(options);
+    CHECK_FALSE(rounding.run(problem, lp, point, kInf).has_value());
+    CHECK(rounding.lastRowVisits() == 0);
+    CHECK_FALSE(rounding.lastExecutedSolve());
+}
+
 // Pins the wiring of runRootPortfolio: every heuristic in the root portfolio
 // must actually be invoked. Without this the per-heuristic call counters are
 // asserted nowhere and a heuristic could silently drop out of the portfolio.
@@ -1774,6 +2009,7 @@ TEST_CASE("HeuristicRuntime: root portfolio invokes every heuristic", "[heuristi
         CHECK(out.randrounding_calls >= 1);
         CHECK(out.propcompletion_calls >= 1);
         CHECK(out.cliquerounding_calls >= 1);
+        CHECK(out.lprounding_calls == 1);
         CHECK(out.feasjump_calls >= 1);
         CHECK(out.undercover_calls >= 1);
         CHECK(out.reducedcost_calls >= 1);
@@ -1782,6 +2018,37 @@ TEST_CASE("HeuristicRuntime: root portfolio invokes every heuristic", "[heuristi
             REQUIRE(!best_solution.empty());
             CHECK(isFeasible(problem, best_solution));
         }
+    }
+
+    SECTION("the rounding heuristics also start from the point before the cuts") {
+        const std::vector<Real> pre_cut = {1.0, 0.5, 0.5};
+        auto two_points = ctx;
+        two_points.pre_cut_primals = pre_cut;
+        Real incumbent = kInf;
+        std::vector<Real> best_solution;
+        const auto both = runtime.runRootPortfolio(two_points, incumbent, best_solution);
+        CHECK(both.zirounding_calls == 2);
+        CHECK(both.propcompletion_calls == 2);
+        CHECK(both.lprounding_calls == 2);
+
+        // Cuts that did not move the point give no second one.
+        auto same_point = ctx;
+        same_point.pre_cut_primals = primals;
+        incumbent = kInf;
+        best_solution.clear();
+        const auto once = runtime.runRootPortfolio(same_point, incumbent, best_solution);
+        CHECK(once.zirounding_calls == 1);
+        CHECK(once.lprounding_calls == 1);
+    }
+
+    SECTION("a zero iteration limit skips LP rounding") {
+        config.root_lp_rounding_iter_limit = 0;
+        HeuristicRuntime without(config);
+        Real incumbent = kInf;
+        std::vector<Real> best_solution;
+        const auto out = without.runRootPortfolio(ctx, incumbent, best_solution);
+        CHECK(out.lprounding_calls == 0);
+        CHECK(out.propcompletion_calls == 1);
     }
 
     SECTION("incumbent-driven heuristics run once a solution is seeded") {
@@ -1818,6 +2085,7 @@ TEST_CASE("HeuristicRuntime: root portfolio invokes every heuristic", "[heuristi
         CHECK(first.zeroobj_calls == 0);
         CHECK(first.feaspump_calls == 0);
         CHECK(first.rens_calls == 0);
+        CHECK(first.lprounding_calls == 0);
         CHECK(first.feasjump_calls == 0);
         CHECK(first.lp_iterations == 0);
 

@@ -253,7 +253,7 @@ void printUsage(FILE* out) {
                  "[--persistent-tree-workers (opportunistic TBB tree)] "
                  "[--deterministic-batch-branching (deterministic TBB tree)] "
                  "[--heur-deterministic|--heur-opportunistic] "
-                 "[--root-feasjump-restarts N] "
+                 "[--root-feasjump-restarts N] [--root-lp-rounding-iterations N] "
                  "[--pre-root-fj|--no-pre-root-fj] "
                  "[--submip-rens|--no-submip-rens] "
                  "[--pre-root-lpfree|--no-pre-root-lpfree] [--pre-root-work W] "
@@ -435,6 +435,7 @@ int main(int argc, char* argv[]) {
     mipx::Int root_heur_max_int_inf = 12;
     mipx::Int root_heur_max_int_vars = 96;
     std::optional<mipx::Int> root_feasjump_restarts;
+    std::optional<mipx::Int> root_lp_rounding_iterations;
     std::optional<bool> pre_root_fj;
     std::optional<bool> submip_rens;
     bool pre_root_lpfree = false;
@@ -1002,6 +1003,17 @@ int main(int argc, char* argv[]) {
                 return 1;
             }
             root_feasjump_restarts = restarts;
+        } else if (arg == "--root-lp-rounding-iterations" && i + 1 < argc) {
+            const std::string_view value = argv[++i];
+            mipx::Int iterations = 0;
+            const auto end = value.data() + value.size();
+            const auto [parsed, ec] = std::from_chars(value.data(), end, iterations);
+            if (ec != std::errc{} || parsed != end || iterations < 0) {
+                std::fprintf(stderr,
+                             "--root-lp-rounding-iterations requires a non-negative integer\n");
+                return 1;
+            }
+            root_lp_rounding_iterations = iterations;
         } else if (arg == "--pre-root-fj") {
             pre_root_fj = true;
         } else if (arg == "--no-pre-root-fj") {
@@ -1582,6 +1594,9 @@ int main(int argc, char* argv[]) {
             solver.setRootHeuristicThresholds(root_heur_max_int_inf, root_heur_max_int_vars);
             if (root_feasjump_restarts) {
                 solver.setRootFeasibilityJumpRestarts(*root_feasjump_restarts);
+            }
+            if (root_lp_rounding_iterations) {
+                solver.setRootLpRoundingIterLimit(*root_lp_rounding_iterations);
             }
             if (pre_root_fj) {
                 solver.setPreRootFeasibilityJumpEnabled(*pre_root_fj);

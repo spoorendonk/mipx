@@ -386,74 +386,57 @@ RootHeuristicOutcome HeuristicRuntime::runRootPortfolio(const RootHeuristicConte
 
     // --- New heuristics ---
 
-    // LP-free heuristics: feasibility jump, ZI-rounding, shifting,
-    // randomized rounding, propagation completion.
-    // These run without requiring the root_lp_heuristics gate since they
-    // don't modify LP state.
+    // The LP-free rounding heuristics, from one LP point. They run without the
+    // root_lp_heuristics gate since they don't modify LP state.
+    auto roundPoint = [&](std::span<const Real> point) {
+        auto attempt = [&](auto heuristic, const char* source, Int& calls, Int& improvements) {
+            ++out.calls;
+            ++calls;
+            ++stats_.calls;
+            auto hsol = heuristic.run(ctx.problem, ctx.lp, point, incumbent);
+            if (accept(source, hsol)) {
+                ++stats_.improvements;
+                ++improvements;
+            }
+        };
+        attempt(ZiRoundingHeuristic{}, "zirounding", out.zirounding_calls,
+                out.zirounding_improvements);
+        attempt(ShiftingHeuristic{}, "shifting", out.shifting_calls, out.shifting_improvements);
+        attempt(RandomizedRoundingHeuristic{}, "randrounding", out.randrounding_calls,
+                out.randrounding_improvements);
+        attempt(PropagationCompletionHeuristic{}, "propcompletion", out.propcompletion_calls,
+                out.propcompletion_improvements);
+        attempt(CliqueRoundingHeuristic{}, "cliquerounding", out.cliquerounding_calls,
+                out.cliquerounding_improvements);
+    };
     if (ctx.root_int_inf > 0) {
-        // ZI-rounding (no LP needed, lightweight).
-        {
-            ++out.calls;
-            ++out.zirounding_calls;
-            ++stats_.calls;
-            ZiRoundingHeuristic zirounding;
-            auto hsol = zirounding.run(ctx.problem, ctx.lp, ctx.primals, incumbent);
-            if (accept("zirounding", hsol)) {
-                ++stats_.improvements;
-                ++out.zirounding_improvements;
+        auto lpRound = [&](std::span<const Real> point) {
+            if (config_.root_lp_rounding_iter_limit <= 0 ||
+                !allowRootCall(ctx.total_work_units + out.work_units)) {
+                return;
             }
-        }
-
-        // Shifting heuristic (no LP needed).
-        {
             ++out.calls;
-            ++out.shifting_calls;
-            ++stats_.calls;
-            ShiftingHeuristic shifting;
-            auto hsol = shifting.run(ctx.problem, ctx.lp, ctx.primals, incumbent);
-            if (accept("shifting", hsol)) {
-                ++stats_.improvements;
-                ++out.shifting_improvements;
+            ++out.lprounding_calls;
+            LpRoundingHeuristic rounding;
+            rounding.setSeed(config_.seed);
+            rounding.setSubproblemIterLimit(config_.root_lp_rounding_iter_limit);
+            auto hsol = rounding.run(ctx.problem, ctx.lp, point, incumbent);
+            out.basis_dirty = out.basis_dirty || rounding.lastExecutedSolve();
+            out.lp_iterations += rounding.lastLpIterations();
+            out.work_units += rounding.lastWorkUnits();
+            stats_.lp_iterations += rounding.lastLpIterations();
+            const bool improved = accept("lprounding", hsol);
+            if (improved) {
+                ++out.lprounding_improvements;
             }
-        }
-
-        // Randomized rounding (no LP needed).
-        {
-            ++out.calls;
-            ++out.randrounding_calls;
-            ++stats_.calls;
-            RandomizedRoundingHeuristic randrounding;
-            auto hsol = randrounding.run(ctx.problem, ctx.lp, ctx.primals, incumbent);
-            if (accept("randrounding", hsol)) {
-                ++stats_.improvements;
-                ++out.randrounding_improvements;
-            }
-        }
-
-        // Propagation completion (no LP needed).
-        {
-            ++out.calls;
-            ++out.propcompletion_calls;
-            ++stats_.calls;
-            PropagationCompletionHeuristic propcompletion;
-            auto hsol = propcompletion.run(ctx.problem, ctx.lp, ctx.primals, incumbent);
-            if (accept("propcompletion", hsol)) {
-                ++stats_.improvements;
-                ++out.propcompletion_improvements;
-            }
-        }
-
-        // Clique-based rounding (no LP needed).
-        {
-            ++out.calls;
-            ++out.cliquerounding_calls;
-            ++stats_.calls;
-            CliqueRoundingHeuristic cliquerounding;
-            auto hsol = cliquerounding.run(ctx.problem, ctx.lp, ctx.primals, incumbent);
-            if (accept("cliquerounding", hsol)) {
-                ++stats_.improvements;
-                ++out.cliquerounding_improvements;
-            }
+            recordCall(0, rounding.lastWorkUnits(), improved);
+        };
+        roundPoint(ctx.primals);
+        lpRound(ctx.primals);
+        if (!ctx.pre_cut_primals.empty() && !root_deadline_.passed() &&
+            !std::ranges::equal(ctx.pre_cut_primals, ctx.primals)) {
+            roundPoint(ctx.pre_cut_primals);
+            lpRound(ctx.pre_cut_primals);
         }
 
         // Feasibility jump (no LP needed, but more expensive).

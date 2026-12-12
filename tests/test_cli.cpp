@@ -541,6 +541,31 @@ TEST_CASE("CLI: the root feasibility-jump pass limit reaches the heuristic", "[c
     }
 }
 
+TEST_CASE("CLI: the root LP rounding limit reaches the heuristic", "[cli][heuristics]") {
+    const std::string base =
+        "'" + testDataDir() + "/no_incumbent_mip.lp' --no-presolve --no-cuts --node-limit 1 ";
+    CHECK(runSolver(base).mentions("lpround=1/0"));
+    CHECK(runSolver(base + "--root-lp-rounding-iterations 0").mentions("lpround=0/0"));
+    for (const char* invalid : {"-1", "1x", "99999999999999999999"}) {
+        INFO(invalid);
+        const auto run = runSolver(base + "--root-lp-rounding-iterations " + invalid);
+        CHECK(run.exit_code != 0);
+        CHECK(run.mentions("--root-lp-rounding-iterations requires a non-negative integer"));
+    }
+}
+
+TEST_CASE("CLI: the root rounds from the points before and after the cuts", "[cli][heuristics]") {
+    // #759: the cuts move this model's root point and leave it fractional.
+    const std::string base =
+        "'" + testDataDir() + "/root_cuts_mip.lp' --no-presolve --node-limit 1 ";
+    const auto with_cuts = runSolver(base);
+    CHECK(with_cuts.mentions("zir=2/"));
+    CHECK(with_cuts.mentions("lpround=2/"));
+    const auto without = runSolver(base + "--no-cuts");
+    CHECK(without.mentions("zir=1/"));
+    CHECK(without.mentions("lpround=1/"));
+}
+
 TEST_CASE("CLI: an infeasible MIP reports no objective", "[cli]") {
     const auto run = runSolver("'" + testDataDir() + "/infeasible_mip.lp' --quiet");
 

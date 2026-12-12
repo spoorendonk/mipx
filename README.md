@@ -120,6 +120,7 @@ Key options:
 | `--sos2-adjacent-intervals` | off | Linearize SOS2 with one binary per adjacent interval and a linear number of rows |
 | `--pre-root-fj` / `--no-pre-root-fj` | on | Seek a first feasible MIP point before the root LP with an nnz-scaled work cap. An explicitly enabled pre-root LP-free or LP-light portfolio takes precedence |
 | `--root-feasjump-restarts <n>` | 4 | Cap post-LP root feasibility-jump passes at 0 through 4, including the initial pass. Use 0 to skip these passes |
+| `--root-lp-rounding-iterations <n>` | 10000 | Iteration limit of each LP that completes a rounding of the integer columns at the root. Use 0 to skip the heuristic |
 | `--barrier` | off | Use barrier for root LP |
 | `--barrier-dualize off\|on\|auto` | off | With barrier, force the compact dual with `on` or compare estimated Newton-factor work in both orientations with `auto` |
 | `--pdlp` | off | Use PDLP for root LP |

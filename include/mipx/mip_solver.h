@@ -675,6 +675,11 @@ public:
     /// Limit root feasibility-jump passes, including the initial pass. Zero skips the call.
     /// Throws std::invalid_argument outside [0, default], so the control only reduces the budget.
     void setRootFeasibilityJumpRestarts(Int restarts);
+    /// Iteration limit of each LP the root's LP rounding heuristic solves (on
+    /// by default). Zero skips the heuristic.
+    void setRootLpRoundingIterLimit(Int iterations) {
+        root_lp_rounding_iter_limit_ = std::max<Int>(0, iterations);
+    }
     /// Run LP-free Feasibility Jump before the root relaxation.
     void setPreRootFeasibilityJumpEnabled(bool enabled) {
         pre_root_feasibility_jump_enabled_ = enabled;
@@ -1413,6 +1418,7 @@ private:
     Int root_heuristic_max_int_inf_ = kRootHeuristicMaxIntInf;
     Int root_heuristic_max_int_vars_ = kRootHeuristicMaxIntVars;
     Int root_feasjump_max_restarts_ = HeuristicRuntimeConfig::kDefaultRootFeasibilityJumpRestarts;
+    Int root_lp_rounding_iter_limit_ = HeuristicRuntimeConfig::kDefaultRootLpRoundingIterLimit;
     bool pre_root_feasibility_jump_enabled_ = true;
     bool pre_root_lp_free_enabled_ = false;
     bool pre_root_lp_free_early_stop_ = true;

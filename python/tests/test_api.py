@@ -205,6 +205,17 @@ def test_root_feasibility_jump_pass_limit() -> None:
             solver.set_root_feasibility_jump_restarts(passes)
 
 
+@pytest.mark.parametrize("iterations", (0, 10000))
+def test_root_lp_rounding_limit_keeps_the_optimum(iterations: int) -> None:
+    solver = mipx.MipSolver()
+    solver.set_verbose(False)
+    solver.set_root_lp_rounding_iter_limit(iterations)
+    solver.load(mipx.read_mps(str(data_path("cli_features.mps"))))
+    result = solver.solve()
+    assert result.status == mipx.Status.Optimal
+    assert result.objective == pytest.approx(-22.0)
+
+
 @pytest.mark.parametrize("enabled", (True, False))
 def test_pre_root_feasibility_jump_can_be_toggled(enabled: bool) -> None:
     solver = mipx.MipSolver()
