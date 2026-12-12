@@ -83,6 +83,7 @@ add_library(mipx STATIC
     presolve/presolve_clique_table.cpp
     presolve/presolve_matrix.cpp
     presolve/presolve_proof.cpp
+    cuts/cut_generation.cpp
     cuts/cut_pool.cpp
     cuts/gfk_solve.cpp
     cuts/gomory.cpp
@@ -98,6 +99,8 @@ add_library(mipx STATIC
     cuts/intersection_cut.cpp
     cuts/lifted_covers.cpp
     cuts/mod_k.cpp
+    cuts/mod_k_aggregation.cpp
+    cuts/transformed_lp.cpp
 )
 
 set_target_properties(mipx PROPERTIES POSITION_INDEPENDENT_CODE ON)

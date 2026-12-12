@@ -601,6 +601,9 @@ public:
     void setImpliedBoundProbing(bool enabled) {
         cut_family_config_.implied_bound_probing = enabled;
     }
+    /// Mod-k cuts from aggregated LP rows at the root, as HiGHS (#755). Off by
+    /// default.
+    void setModKAggregation(bool enabled) { cut_family_config_.mod_k_aggregation = enabled; }
     void setCutEffortMode(CutEffortMode mode) { cut_effort_mode_ = mode; }
     [[nodiscard]] CutEffortMode getCutEffortMode() const { return cut_effort_mode_; }
     void setCutWorkBudgets(double per_node, double per_round, double global) {

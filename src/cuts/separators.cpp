@@ -169,8 +169,10 @@ Int SeparatorManager::separate(DualSimplexSolver& lp, const LpProblem& problem,
     runFamily(CutFamily::LiftedCover, [&](CutFamilyStats& s) {
         return separateLiftedCover(problem, model_point, pool, s);
     });
-    runFamily(CutFamily::ModK,
-              [&](CutFamilyStats& s) { return separateModK(problem, model_point, pool, s); });
+    runFamily(CutFamily::ModK, [&](CutFamilyStats& s) {
+        return config_.mod_k_aggregation ? separateModKAggregation(lp, problem, primals, pool, s)
+                                         : separateModK(problem, model_point, pool, s);
+    });
     runFamily(CutFamily::IntersectionCut, [&](CutFamilyStats& s) {
         return separateIntersectionCut(lp, problem, primals, pool, s);
     });

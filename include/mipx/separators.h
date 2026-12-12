@@ -79,6 +79,11 @@ struct CutFamilyConfig {
     bool strong_cg = true;
     bool lifted_cover = true;
     bool mod_k = true;
+    // Mod-k cuts from aggregations of several LP rows, found by solving the
+    // tight rows' system over GF(k) (HiGHS's HighsModkSeparator, #755), in
+    // place of the single-row rounding when on. Root only; off until a #705
+    // panel smoke shows it better.
+    bool mod_k_aggregation = false;
     // Off until benchmarked: before #219 these two families never built a
     // cut, so turning them on changes the default search. Both are dominated
     // by single-row cuts (see intersection_cut.cpp); #221 decides.
@@ -185,6 +190,11 @@ private:
                             CutFamilyStats& stats);
     Int separateModK(const LpProblem& problem, std::span<const Real> primals, CutPool& pool,
                      CutFamilyStats& stats);
+    /// The mod-k family while config_.mod_k_aggregation is on
+    /// (mod_k_aggregation.cpp, #755).
+    Int separateModKAggregation(DualSimplexSolver& lp, const LpProblem& problem,
+                                std::span<const Real> primals, CutPool& pool,
+                                CutFamilyStats& stats);
     Int separateIntersectionCut(DualSimplexSolver& lp, const LpProblem& problem,
                                 std::span<const Real> primals, CutPool& pool,
                                 CutFamilyStats& stats);

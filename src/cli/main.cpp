@@ -195,6 +195,7 @@ void printUsage(FILE* out) {
                  "[--root-inactive-cut-propagation] "
                  "[--root-cut-propagation-row-budget N] [--root-flow-cover] "
                  "[--root-aggregate-cuts] [--cmir-delta-search] [--implbd-probing] "
+                 "[--modk-aggregation] "
                  "[--root-cutoff-feedback] [--propagation-scheduler] "
                  "[--sos2-adjacent-intervals|--sos2-native-branching] "
                  "[--sos1-native-branching] "
@@ -491,6 +492,7 @@ int main(int argc, char* argv[]) {
     bool root_aggregate_cuts = false;
     bool cmir_delta_search = false;
     bool implbd_probing = false;
+    bool modk_aggregation = false;
     bool sos2_adjacent_intervals = false;
     bool sos1_native_branching = false;
     bool sos2_native_branching = false;
@@ -897,6 +899,8 @@ int main(int argc, char* argv[]) {
             cmir_delta_search = true;
         } else if (arg == "--implbd-probing") {
             implbd_probing = true;
+        } else if (arg == "--modk-aggregation") {
+            modk_aggregation = true;
         } else if (arg == "--sos1-native-branching") {
             sos1_native_branching = true;
         } else if (arg == "--sos2-adjacent-intervals") {
@@ -1606,6 +1610,7 @@ int main(int argc, char* argv[]) {
             solver.setRootAggregateCuts(root_aggregate_cuts);
             solver.setCmirDeltaSearch(cmir_delta_search);
             solver.setImpliedBoundProbing(implbd_probing);
+            solver.setModKAggregation(modk_aggregation);
             solver.setProbingEnabled(probing_enabled);
             if (probing_rounds) {
                 solver.setProbingMaxRounds(*probing_rounds);
