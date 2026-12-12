@@ -514,8 +514,8 @@ struct PresolveOptions {
     /// faster with the same objectives).
     bool enable_enumeration = true;
     /// Seconds the enumeration's calls may take in all, per presolve call;
-    /// none by default, as in HiGHS. MipSolver caps it at the solve's time
-    /// left.
+    /// none by default, as in HiGHS. MipSolver also stops them at the
+    /// solve's time limit (setPassDeadline).
     double enumeration_time_limit = std::numeric_limits<double>::infinity();
     /// Row visits the enumeration's propagation may make in all its calls,
     /// per presolve call, as a multiple of the problem's nonzeros at its
@@ -525,7 +525,7 @@ struct PresolveOptions {
     /// enumeration has no such limit (#715): its stop after more than 6 rows in
     /// a row that find nothing ends an unproductive call. MIPLIB ex10 needs the
     /// calls in full: they leave 8 of its 69,608 rows and solve it at the
-    /// root in 55 to 59 s on one thread, while at 30, the default before,
+    /// root in about a minute on one thread, while at 30, the default before,
     /// presolve takes 2 to 4 s and the root LP is unfinished at 120 s. Set a
     /// finite limit for reductions that do not depend on the machine's speed
     /// when the time limit would cut a call short.
@@ -717,6 +717,10 @@ public:
 
     void setOptions(const PresolveOptions& options) { options_ = options; }
     void setDeadline(Deadline deadline) { deadline_ = deadline; }
+    /// The enumeration and probing passes stop by this point too, whatever
+    /// their own time limits have left, and so does a proof replay. Unlike
+    /// past setDeadline's, presolve goes on and keeps its reductions.
+    void setPassDeadline(Deadline deadline) { pass_deadline_ = deadline; }
     [[nodiscard]] const PresolveOptions& options() const { return options_; }
 
 private:
@@ -986,6 +990,7 @@ private:
     PresolveStats stats_;
     PresolveOptions options_{};
     Deadline deadline_;
+    Deadline pass_deadline_;
     Index max_rounds_ = 20;
     bool infeasible_ = false;
     /// An emptied row was dropped with an excess in (kFeasTol, rowTol]:

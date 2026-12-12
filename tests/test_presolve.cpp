@@ -6063,6 +6063,36 @@ TEST_CASE("Presolve: enumeration's work limit has a floor", "[presolve]") {
     }
 }
 
+TEST_CASE("Presolve: a passed pass deadline stops only the enumeration", "[presolve]") {
+    // The enumeration fixes x; w is fixed already, which the other
+    // reductions remove whatever the pass deadline.
+    LpProblem lp = buildProbingFixingMip();
+    const Index w = lp.num_cols++;
+    lp.obj.push_back(-1.0);
+    lp.col_lower.push_back(1.0);
+    lp.col_upper.push_back(1.0);
+    lp.col_type.push_back(VarType::Binary);
+    lp.col_names.push_back("w");
+    lp.matrix = SparseMatrix(
+        3, 4, {{0, 0, 1.0}, {0, 1, 1.0}, {1, 0, 1.0}, {1, 2, 1.0}, {2, 1, 1.0}, {2, 2, 1.0}});
+    const auto run = [&](Deadline pass_deadline) {
+        Presolver presolver;
+        presolver.setOptions(enumerationOptions());
+        presolver.setPassDeadline(pass_deadline);
+        (void)presolver.presolve(lp);
+        REQUIRE_FALSE(presolver.isInfeasible());
+        CHECK_FALSE(columnKept(presolver.colMapping(), w));
+        return std::pair{presolver.stats(), columnKept(presolver.colMapping(), 0)};
+    };
+    const auto [free_stats, free_kept] = run(Deadline{});
+    CHECK(free_stats.enumeration_changes >= 1);
+    CHECK_FALSE(free_kept);
+    const auto [stopped_stats, stopped_kept] = run(Deadline::after(0.0));
+    CHECK(stopped_stats.enumeration_changes == 0);
+    CHECK(stopped_stats.enumeration_row_visits == 0);
+    CHECK(stopped_kept);
+}
+
 TEST_CASE("Presolve: enumeration reports infeasibility", "[presolve]") {
     Presolver presolver;
     presolver.setOptions(enumerationOptions());

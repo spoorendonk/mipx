@@ -6057,8 +6057,10 @@ Index Presolver::enumerationPass(LpProblem& lp, std::vector<bool>& col_removed,
                                  std::vector<uint8_t>& next_dirty_cols) {
     // The budget is for all of the pass's calls: stats_ holds the earlier
     // calls' time.
-    const Deadline deadline = deadline_.limitBy(Deadline::after(
-        std::max(0.0, options_.enumeration_time_limit - stats_.enumeration_seconds)));
+    const Deadline deadline =
+        deadline_.limitBy(pass_deadline_)
+            .limitBy(Deadline::after(
+                std::max(0.0, options_.enumeration_time_limit - stats_.enumeration_seconds)));
 
     // HiGHS's prepareProbing (prepareCliqueTablePass): on the first call,
     // normalise the clique rows and read every row's cliques into the table;
@@ -6301,8 +6303,9 @@ Index Presolver::probingPass(LpProblem& lp, std::vector<bool>& col_removed,
                              std::vector<uint8_t>& next_dirty_cols, bool& early_abort) {
     early_abort = false;
     // probing_time_limit is for all of the pass's calls.
-    const Deadline deadline = deadline_.limitBy(
-        Deadline::after(std::max(0.0, options_.probing_time_limit - stats_.probing_seconds)));
+    const Deadline deadline = deadline_.limitBy(pass_deadline_)
+                                  .limitBy(Deadline::after(std::max(
+                                      0.0, options_.probing_time_limit - stats_.probing_seconds)));
     ProbingState& state = work_->probing_state;
     if (deadline.passed()) {
         return 0;
@@ -7562,8 +7565,8 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
     if (emptied_row_in_band_ && !infeasible_) {
         // Carry the presolve bound tolerance through the certificate so
         // reductions cannot amplify a small bound displacement into a miss.
-        const auto replay =
-            presolve_detail::PresolveProof::replay(problem, options_, max_rounds_, deadline_, kTol);
+        const auto replay = presolve_detail::PresolveProof::replay(
+            problem, options_, max_rounds_, deadline_.limitBy(pass_deadline_), kTol);
         infeasible_ = replay.excess > heuristic_detail::kFeasTol;
     }
 

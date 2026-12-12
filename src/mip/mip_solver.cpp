@@ -6057,12 +6057,10 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         presolver.setDeadline(Deadline::after(timeLeft()));
     }
     {
-        // Presolve probing runs against the solve's deadline too (#336).
+        // Presolve probing (#336) and the enumeration (#715) run against the
+        // solve's deadline too.
+        presolver.setPassDeadline(Deadline::after(timeLeft()));
         auto presolve_options = presolveOptions();
-        presolve_options.probing_time_limit =
-            std::min(presolve_options.probing_time_limit, timeLeft());
-        presolve_options.enumeration_time_limit =
-            std::min(presolve_options.enumeration_time_limit, timeLeft());
         // The dependent equations' factorization too (#609), on HiGHS's
         // formula as PresolveOptions asks: at its own 100 s it could outlive
         // the solve's limit.
