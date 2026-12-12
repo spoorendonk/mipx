@@ -477,6 +477,61 @@ TEST_CASE("Path separator: rows a cut may not use are left out", "[cuts][path]")
     CHECK(local_free > 20);
 }
 
+TEST_CASE("Path separator: the pool's >= cuts are compared as <= cuts", "[cuts][path]") {
+    std::mt19937 rng(7615);
+    int compared = 0;
+    for (int trial = 0; trial < 40; ++trial) {
+        const Model m = lotSizing(rng);
+        DualSimplexSolver lp;
+        lp.setVerbose(false);
+        lp.load(m.problem);
+        if (lp.solve().status != Status::Optimal) {
+            continue;
+        }
+        SeparatorManager manager;
+        manager.setConfig(onlyPath());
+        CutSeparationStats stats;
+        auto separateInto = [&](CutPool& pool) {
+            manager.separate(lp, m.problem, lp.getPrimalValues(), pool, stats);
+        };
+        CutPool found;
+        separateInto(found);
+        if (found.size() == 0) {
+            continue;
+        }
+        const Cut first = found[0];
+        // Whether the pool, which starts with one cut, gets the first one too.
+        auto findsFirst = [&](Cut start) {
+            start.efficacy = first.efficacy / 2;  // the pool takes a better parallel cut
+            CutPool pool;
+            REQUIRE(pool.addCut(std::move(start)));
+            separateInto(pool);
+            for (Index c = 1; c < pool.size(); ++c) {
+                if (pool[c].indices == first.indices && pool[c].values == first.values) {
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        INFO("trial " << trial);
+        Cut opposite = first;
+        opposite.lower = first.upper - 1e3;
+        opposite.upper = kInf;
+        CHECK(findsFirst(opposite));
+
+        Cut same = first;
+        for (Real& v : same.values) {
+            v = -v;
+        }
+        same.lower = -first.upper;
+        same.upper = kInf;
+        CHECK_FALSE(findsFirst(same));
+        ++compared;
+    }
+    CHECK(compared > 20);
+}
+
 TEST_CASE("MipSolver: path cuts keep the optimum", "[cuts][path]") {
     CHECK_FALSE(MipSolver{}.getCutFamilyConfig().path);
     const bool covers = GENERATE(false, true);

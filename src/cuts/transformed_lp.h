@@ -151,6 +151,7 @@ private:
     [[nodiscard]] bool usesSimpleBound(Index j) const;
     [[nodiscard]] BoundType chooseIntegerBound(Index j, Real val) const;
     [[nodiscard]] BoundType chooseContinuousBound(Index j, Real val, bool prefer_vbds) const;
+    void setBoundType(Index col, BoundType type);
     /// Move sum_'s entries to (inds, vals), relaxing those of magnitude at
     /// most `tolerance` against their bounds. Where that needs an infinite
     /// bound, the entry is kept, or, with `must_relax`, the result is false.
@@ -179,6 +180,7 @@ private:
     std::vector<VariableBound> best_vlb_;
     std::vector<VariableBound> best_vub_;
     std::vector<BoundType> bound_types_;
+    std::vector<Index> typed_cols_;  // those whose bound type is not Unused
     SparseSum sum_;
 };
 

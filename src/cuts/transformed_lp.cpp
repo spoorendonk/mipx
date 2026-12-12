@@ -389,7 +389,7 @@ bool TransformedLp::transform(std::vector<Index>& inds, std::vector<Real>& vals,
         if (isIntegral(col) && usesSimpleBound(col)) {
             // Set below, once the variable bounds are substituted.
             if (!kept) {
-                bound_types_[col] = chooseIntegerBound(col, val);
+                setBoundType(col, chooseIntegerBound(col, val));
             }
             ++i;
             continue;
@@ -440,7 +440,7 @@ bool TransformedLp::transform(std::vector<Index>& inds, std::vector<Real>& vals,
             remove(i);
             continue;
         }
-        bound_types_[col] = type;
+        setBoundType(col, type);
         ++i;
     }
 
@@ -460,7 +460,7 @@ bool TransformedLp::transform(std::vector<Index>& inds, std::vector<Real>& vals,
 
     for (std::size_t j = 0; j < num_nz; ++j) {
         const Index col = inds[j];
-        BoundType& type = bound_types_[col];
+        const BoundType type = bound_types_[col];
         if (keep_bounds && type != BoundType::Unused) {
             continue;
         }
@@ -472,7 +472,7 @@ bool TransformedLp::transform(std::vector<Index>& inds, std::vector<Real>& vals,
         if (ints_positive) {
             at_lb = (lower_[col] != -kInf && vals[j] > 0.0) || upper_[col] == kInf;
         }
-        type = at_lb ? BoundType::SimpleLb : BoundType::SimpleUb;
+        setBoundType(col, at_lb ? BoundType::SimpleLb : BoundType::SimpleUb);
     }
 
     upper.resize(num_nz);
@@ -508,8 +508,18 @@ bool TransformedLp::transform(std::vector<Index>& inds, std::vector<Real>& vals,
     return num_nz > 0 || rhs < -kFeasTol;
 }
 
+void TransformedLp::setBoundType(Index col, BoundType type) {
+    if (bound_types_[col] == BoundType::Unused) {
+        typed_cols_.push_back(col);
+    }
+    bound_types_[col] = type;
+}
+
 void TransformedLp::resetBounds() {
-    std::ranges::fill(bound_types_, BoundType::Unused);
+    for (Index col : typed_cols_) {
+        bound_types_[col] = BoundType::Unused;
+    }
+    typed_cols_.clear();
 }
 
 bool TransformedLp::untransform(std::vector<Index>& inds, std::vector<Real>& vals, Real& rhs) {

@@ -6,8 +6,9 @@
 // continuous column furthest from its bounds. A row is an arc of the columns it
 // may cancel: in-arc rows have a negative coefficient on the column in their
 // <= form, out-arc rows a positive one, equations are both. Every aggregation
-// on the way goes through the cut generation in both signs, and a path without
-// a cut may still give a mixing cut of its aggregations (path_mixing.h).
+// on the way goes through the cut generation in both signs, up to the first one
+// that gives a cut. A path of two or more aggregations, with a cut or not, may
+// also give a mixing cut of them (path_mixing.h).
 //
 // Deviations from HiGHS, none a correctness matter:
 // - The lifted cover HiGHS tries first on each aggregation is opt-in
@@ -167,8 +168,18 @@ private:
 class Candidates {
 public:
     Candidates(const CutPool& pool, std::span<const Real> primals) : primals_(primals) {
+        // As <= cuts, the form of the new ones: some families store >= cuts.
         for (Index c = 0; c < pool.size(); ++c) {
-            isNew(pool[c]);
+            Cut cut = pool[c];
+            if (cut.upper != kInf) {
+                isNew(cut);
+            }
+            if (cut.lower != -kInf) {
+                for (Real& v : cut.values) {
+                    v = -v;
+                }
+                isNew(cut);
+            }
         }
     }
 
