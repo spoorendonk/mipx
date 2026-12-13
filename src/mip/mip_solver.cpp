@@ -34,6 +34,7 @@
 #include "mipx/symmetry.h"
 #include "mipx/work_units.h"
 #include "root_cutoff_feedback.h"
+#include "slack_cuts.h"
 #include "sub_mip.h"
 #include "subtree_history.h"
 
@@ -1985,6 +1986,7 @@ void MipSolver::mergeNodeWorkStats(const NodeWorkStats& stats) {
     probing_stats_.tree_implication_cutoffs += stats.probing_implication_cutoffs;
     addSos2PropagationStats(lp_stats_.tree_sos2_propagation, stats.sos2_propagation);
     const auto& cuts = stats.cuts;
+    cut_stats_.tree_cuts_put_back += cuts.tree_cuts_put_back;
     cut_stats_.tree_nodes_with_cuts += cuts.tree_nodes_with_cuts;
     cut_stats_.tree_nodes_skipped += cuts.tree_nodes_skipped;
     cut_stats_.tree_rounds += cuts.tree_rounds;
@@ -2858,6 +2860,67 @@ LpResult MipSolver::resolveNodeLpWithoutVerdict(DualSimplexSolver& lp, const LpR
     return cold;
 }
 
+LpResult MipSolver::separateSlackCuts(DualSimplexSolver& lp, NodeScratch& scratch,
+                                      LpResult node_result, Real incumbent,
+                                      std::span<const Real> lower, std::span<const Real> upper,
+                                      MipCutStats& stats, Int& iterations, double& work) {
+    while (node_result.status == Status::Optimal && !scratch.slack_cuts->empty() &&
+           !(incumbent < kInf && node_result.objective >= pruneBound(incumbent))) {
+        const auto primals = lp.getPrimalValues();
+        if (isFeasibleMip(primals)) {
+            break;
+        }
+        const auto cuts = scratch.slack_cuts->separate(primals, lower, upper);
+        if (cuts.empty()) {
+            break;
+        }
+        auto& starts = scratch.row_starts;
+        auto& col_indices = scratch.row_col_indices;
+        auto& values = scratch.row_values;
+        auto& row_lower = scratch.row_lower;
+        auto& row_upper = scratch.row_upper;
+        starts.clear();
+        col_indices.clear();
+        values.clear();
+        row_lower.clear();
+        row_upper.clear();
+        for (const auto& cut : cuts) {
+            starts.push_back(static_cast<Index>(col_indices.size()));
+            col_indices.insert(col_indices.end(), cut.indices.begin(), cut.indices.end());
+            values.insert(values.end(), cut.values.begin(), cut.values.end());
+            row_lower.push_back(cut.lower);
+            row_upper.push_back(cut.upper);
+            if (scratch.conflict_global_rows != nullptr) {
+                appendCertificateRow(*scratch.conflict_global_rows, cut.indices, cut.values,
+                                     cut.lower, cut.upper);
+            }
+        }
+        const Index keep_rows = lp.numRows();
+        const auto basis = lp.getBasis();
+        const Real before = node_result.objective;
+        lp.addRows(starts, col_indices, values, row_lower, row_upper);
+        node_result = lp.solve();
+        iterations += node_result.iterations;
+        work += node_result.work_units;
+        node_result = resolveNodeLpWithoutVerdict(lp, node_result, iterations, work);
+        if (node_result.status != Status::Optimal && node_result.status != Status::Infeasible) {
+            // Without them the node had an optimum. They stay out for good.
+            node_result =
+                backOutRootCutRound(lp, keep_rows, basis, scratch.conflict_global_rows, {});
+            iterations += node_result.iterations;
+            work += node_result.work_units;
+            break;
+        }
+        stats.tree_cuts_put_back += static_cast<Int>(cuts.size());
+        // HiGHS goes on while the gain over the root bound grows by over 1%.
+        if (node_result.objective - scratch.root_bound <=
+            1.01 * std::max(before - scratch.root_bound, 1e-6)) {
+            break;
+        }
+    }
+    return node_result;
+}
+
 void MipSolver::recordNodeDroppedWithoutVerdict(Real bound, Status status) {
     std::lock_guard<std::mutex> lock(no_verdict_mutex_);
     if (status == Status::TimeLimit) {
@@ -3305,6 +3368,13 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
     if (!node.basis.empty() && node.basis_rows == lp.numRows()) {
         ++node_stats.warm_starts;
         lp.setBasis(node.basis);
+    } else if (node_scratch.slack_cuts != nullptr && !node.basis.empty() &&
+               node.basis_rows < lp.numRows()) {
+        // The tree only appends global rows, so the basis lacks the last ones.
+        ++node_stats.warm_starts;
+        auto basis = node.basis;
+        basis.resize(static_cast<std::size_t>(lp.numCols() + lp.numRows()), BasisStatus::Basic);
+        lp.setBasis(basis);
     } else {
         ++node_stats.cold_starts;
     }
@@ -3385,6 +3455,17 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
                 ++conflict_stats_.lp_cutoff_unit_pseudocost_updates;
             }
         }
+    }
+
+    // After the pseudocost sample, which is to show the branch's effect alone.
+    // With local rows in the LP, a new global row would not be the last one.
+    if (node_scratch.slack_cuts != nullptr && node_scratch.from_queue && temp_local_rows.empty()) {
+        t0 = std::chrono::steady_clock::now();
+        node_result =
+            separateSlackCuts(lp, node_scratch, node_result, incumbent_snapshot, current_lower,
+                              current_upper, node_stats.cuts, node_iters_out, node_work_out);
+        node_stats.lp_solve_seconds +=
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     }
 
     if (node_result.status == Status::Infeasible) {
@@ -4474,7 +4555,7 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
                             std::span<const Index> branch_history_col_mapping,
                             std::span<MipBranchInferenceStats> branch_inference_history,
                             LpProblem* conflict_global_rows, const LpProblem* reconvergence_model,
-                            std::span<const Real> root_primals) {
+                            std::span<const Real> root_primals, SlackCutPool* slack_cuts) {
     std::vector<Real> current_lower = problem_.col_lower;
     std::vector<Real> current_upper = problem_.col_upper;
     std::vector<Index> root_symmetry_tightened;
@@ -4518,6 +4599,8 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
     node_scratch.branch_history_col_mapping = branch_history_col_mapping;
     node_scratch.conflict_global_rows = conflict_global_rows;
     node_scratch.reconvergence_model = reconvergence_model;
+    node_scratch.slack_cuts = slack_cuts;
+    node_scratch.root_bound = root_bound;
     auto& reconvergence_pool = node_scratch.reconvergence_pool;
     if (reconvergence_model != nullptr) {
         // The proof arrives from an infeasible node, so there is no LP point
@@ -4838,6 +4921,7 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
                                                        : 0;
         const Int retries_before = subtree_history ? lp_stats_.node_lp_no_verdict : 0;
         node_scratch.subtree_proof_qualified = true;
+        node_scratch.from_queue = !plunged_into_node && !continued_dive;
         bool branched =
             processNode(lp, node, incumbent, children, node_obj, node_primals, node_iters,
                         node_work, current_lower, current_upper, touched_vars, node_scratch,
@@ -7937,6 +8021,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         root_certificate_problem_ptr = &root_certificate_problem;
     }
     lp.setVerbose(false);
+    SlackCutPool slack_cuts;
     std::vector<Real> pre_cut_primals;
     if (cuts_enabled_ && problem_.hasIntegers()) {
         pre_cut_primals = root_primals;
@@ -7962,7 +8047,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             t0 = std::chrono::steady_clock::now();
             const bool root_lp_changed =
                 runCuttingPlanes(lp, total_lp_iters, total_work, root_certificate_problem_ptr,
-                                 cutoff, incumbent, best_solution, solution_pool);
+                                 cutoff, incumbent, best_solution, solution_pool, slack_cuts);
             lp_stats_.root_cut_lp_seconds =
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
             // A failed round is backed out (to the LP the cuts started
@@ -8547,7 +8632,8 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
                     history_col_mapping, inference_history,
                     (check_conflict_rays || lpConflictProofsActive()) ? root_certificate_problem_ptr
                                                                       : nullptr,
-                    reconvergence_model ? &*reconvergence_model : nullptr, root_primals);
+                    reconvergence_model ? &*reconvergence_model : nullptr, root_primals,
+                    slack_cuts.empty() ? nullptr : &slack_cuts);
     }
 
     if (best_solution.empty()) {
@@ -8693,6 +8779,10 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
                 cut_stats_.tree_nodes_skipped, cut_stats_.tree_rounds, cut_stats_.tree_cuts_local,
                 cut_stats_.tree_cuts_global, cut_stats_.tree_cuts_purged,
                 cut_stats_.tree_cuts_revived, cut_stats_.tree_lp_delta);
+        }
+        if (cut_stats_.root_cuts_removed > 0) {
+            log_.log("Slack root cuts: %d removed, %d put back in the tree\n",
+                     cut_stats_.root_cuts_removed, cut_stats_.tree_cuts_put_back);
         }
         if (propagation_scheduler_enabled_) {
             logPropagationSchedule(log_, "root", cut_stats_.root_propagation_schedule);
@@ -8849,7 +8939,8 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
 
 bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, double& total_work,
                                  LpProblem* certificate_problem, Real cutoff, Real& incumbent,
-                                 std::vector<Real>& best_solution, SolutionPool& solution_pool) {
+                                 std::vector<Real>& best_solution, SolutionPool& solution_pool,
+                                 SlackCutPool& slack_cuts) {
     if (cut_effort_mode_ == CutEffortMode::Off) {
         return false;
     }
@@ -8940,6 +9031,8 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
     Real start_obj = lp.getObjective();
     const Index initial_rows = lp.numRows();
     const auto initial_basis = lp.getBasis();
+    const bool remove_slack_cuts = rootCutRemovalActive();
+    RootCutRows cut_rows(initial_rows);
     std::vector<RootCutBound> retained_bound_undo;
     std::vector<RootCutBound> proposed_bounds;
     std::optional<CliqueTable> initial_cliques;
@@ -9325,6 +9418,7 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
                 inference.implications.tightenings = 0;
                 inference.inactive_cuts.tightenings = 0;
                 backOutRound(initial_rows, initial_basis, {});
+                cut_rows.clear();
                 total_cuts = 0;
                 rounds_done = 0;
                 for (auto& family : total_family_stats.families) {
@@ -9362,6 +9456,9 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
         if (root_cut_recheck_ || inactive_propagation || scheduled_root ||
             cut_family_config_.aggregate) {
             pool.markInstalled(selected_indices);
+        }
+        if (remove_slack_cuts) {
+            cut_rows.append(pool, selected_indices);
         }
         total_cuts += cuts_this_round;
         rounds_done = round + 1;
@@ -9402,6 +9499,12 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
         }
         pool.ageAll(new_primals, 1e-4, guide);
         pool.purge(10, inactive_propagation ? &next_inactive_cut : nullptr);
+        if (remove_slack_cuts) {
+            const auto aged = cut_rows.ageRows(lp, certificate_problem, pool, timeLeft());
+            total_lp_iters += aged.iterations;
+            total_work += aged.work_units;
+            cut_node_work += aged.work_units;
+        }
 
         if (verbose_) {
             log_.log(
@@ -9437,6 +9540,20 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
         }
         if (total_work >= cut_global_work_budget_) {
             break;
+        }
+    }
+
+    if (remove_slack_cuts && (cut_rows.size() > 0 || cut_rows.numRemoved() > 0) &&
+        lp.getStatus() == Status::Optimal) {
+        const Index before = cut_rows.size();
+        const auto result = cut_rows.removeSlack(lp, certificate_problem, timeLeft());
+        total_lp_iters += result.iterations;
+        total_work += result.work_units;
+        slack_cuts = SlackCutPool(cut_rows.removedCuts());
+        cut_stats_.root_cuts_removed = cut_rows.numRemoved();
+        if (verbose_) {
+            log_.log("Slack root cuts: %d removed, %d of them after the last round, %d rows left\n",
+                     cut_rows.numRemoved(), before - cut_rows.size(), cut_rows.size());
         }
     }
 

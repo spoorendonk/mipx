@@ -2055,7 +2055,8 @@ TEST_CASE("MipSolver: root cut propagation carries discrete bounds across cut ro
         CHECK(cuts.root_cut_propagation_row_visits > first_round_visits + 1);
         CHECK(cuts.root_cut_propagation_budget_exhaustions == 0);
         const auto& certificate = solver.getExactRefinementStats();
-        CHECK(certificate.rows_evaluated == lp.num_rows + cuts.root_cuts_added);
+        CHECK(certificate.rows_evaluated ==
+              lp.num_rows + cuts.root_cuts_added - cuts.root_cuts_removed);
         CHECK(certificate.certificate_passed);
     }
 

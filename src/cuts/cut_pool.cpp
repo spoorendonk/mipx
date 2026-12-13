@@ -199,7 +199,7 @@ bool CutPool::addCut(Cut cut) {
         }
     }
 
-    cuts_.push_back({std::move(cut)});
+    cuts_.push_back({.cut = std::move(cut), .id = next_id_++});
     return true;
 }
 
@@ -242,7 +242,7 @@ std::vector<Index> CutPool::topByEfficacy(Index k, CutFamily skip_installed_fami
     std::vector<Index> indices;
     indices.reserve(cuts_.size());
     for (Index i = 0; i < size(); ++i) {
-        const auto& [cut, installed, invalidated] = cuts_[i];
+        const auto& [cut, installed, invalidated, id] = cuts_[i];
         if (!invalidated && !cut.requiresCutoff() &&
             (!installed || skip_installed_family == CutFamily::Unknown ||
              cut.family != skip_installed_family)) {
@@ -263,7 +263,7 @@ std::vector<Index> CutPool::topByEfficacy(Index k, CutFamily skip_installed_fami
 std::vector<Index> CutPool::uninstalledByEfficacy() const {
     std::vector<Index> indices;
     for (Index i = 0; i < size(); ++i) {
-        const auto& [cut, installed, invalidated] = cuts_[i];
+        const auto& [cut, installed, invalidated, id] = cuts_[i];
         if (!installed && !invalidated && cut.isUnconditionalGlobal() &&
             std::isfinite(cut.efficacy)) {
             indices.push_back(i);
@@ -281,7 +281,7 @@ std::vector<Index> CutPool::violatedByEfficacy(std::span<const Real> primals, Re
                                                std::span<const Real> guide) const {
     std::vector<std::pair<Index, Real>> ranked;
     for (Index i = 0; i < size(); ++i) {
-        const auto& [cut, installed, invalidated] = cuts_[i];
+        const auto& [cut, installed, invalidated, id] = cuts_[i];
         if (installed || invalidated || cut.requiresCutoff()) {
             continue;
         }
@@ -318,6 +318,15 @@ void CutPool::markInstalled(std::span<const Index> indices) {
     }
 }
 
+void CutPool::takeBack(std::uint64_t id, const Cut& cut) {
+    auto entry = std::ranges::find(cuts_, id, &Entry::id);
+    if (entry == cuts_.end()) {
+        entry = cuts_.insert(cuts_.end(), {.cut = cut, .id = id});
+    }
+    entry->installed = false;
+    entry->cut.age = 1;
+}
+
 void CutPool::invalidate(std::span<const Index> indices) {
     for (const Index index : indices) {
         cuts_[index].invalidated = true;
@@ -331,7 +340,7 @@ std::vector<const Cut*> CutPool::inactiveGlobalCuts(Int limit, std::span<const I
     Index i = next != nullptr && *next >= 0 && *next < count ? *next : 0;
     for (Index scanned = 0; scanned < count && static_cast<Int>(candidates.size()) < limit;
          ++scanned) {
-        const auto& [cut, installed, invalidated] = cuts_[i];
+        const auto& [cut, installed, invalidated, id] = cuts_[i];
         if (!installed && !invalidated && cut.isUnconditionalGlobal() &&
             std::ranges::find(selected, i) == selected.end()) {
             candidates.push_back(&cut);

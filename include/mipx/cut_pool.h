@@ -3,6 +3,7 @@
 #include "mipx/core.h"
 
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <span>
 #include <vector>
@@ -114,6 +115,13 @@ public:
     /// Record that these cuts are now rows of the LP.
     void markInstalled(std::span<const Index> indices);
 
+    /// A cut's lasting name: purge() shifts indices, but not this.
+    [[nodiscard]] std::uint64_t id(Index i) const { return cuts_[i].id; }
+
+    /// This cut is no longer a row of the LP: it can be selected again, at age
+    /// one. It returns to the pool if it has been purged since.
+    void takeBack(std::uint64_t id, const Cut& cut);
+
     /// Invalidate entries without shifting indices. purge() removes them.
     void invalidate(std::span<const Index> indices);
 
@@ -150,8 +158,10 @@ private:
         Cut cut;
         bool installed = false;
         bool invalidated = false;
+        std::uint64_t id = 0;
     };
     std::vector<Entry> cuts_;
+    std::uint64_t next_id_ = 0;
     Real parallelism_threshold_ = 0.9;
     Real min_efficacy_ = 1e-5;
 };

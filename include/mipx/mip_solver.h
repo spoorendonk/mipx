@@ -136,6 +136,10 @@ struct MipCutStats {
     Int root_cuts_added = 0;
     /// Root rounds whose LP did not solve to optimality and were removed.
     Int root_rounds_backed_out = 0;
+    /// Slack root cuts taken out of the LP again (#766).
+    Int root_cuts_removed = 0;
+    /// Of those, the ones a tree node violated and put back.
+    Int tree_cuts_put_back = 0;
     Int tree_nodes_with_cuts = 0;
     Int tree_nodes_skipped = 0;
     Int tree_rounds = 0;
@@ -502,6 +506,7 @@ struct MipResult {
 };
 
 class ConflictWatchIndex;
+class SlackCutPool;
 
 class MipSolver {
 public:
@@ -1024,6 +1029,10 @@ public:
     /// and the other statistics are those of the last run.
     void setRootRestart(bool enabled) { root_restart_enabled_ = enabled; }
     const MipRootRestartStats& getRootRestartStats() const { return root_restart_stats_; }
+    /// Take root cuts that went slack out of the LP, during the cut loop and
+    /// after it, and add them again at the tree nodes that violate them
+    /// (#766). One thread only: parallel workers share node bases.
+    void setRootCutRemoval(bool enabled) { root_cut_removal_enabled_ = enabled; }
     void setProbingEnabled(bool enabled) { probing_enabled_ = enabled; }
     void setProbingMaxRounds(Int rounds) { probing_max_rounds_ = std::max<Int>(1, rounds); }
     void setProbingTimeLimit(double seconds) { probing_time_limit_ = std::max(0.1, seconds); }
@@ -1150,6 +1159,11 @@ private:
         LpProblem* conflict_global_rows = nullptr;
         const LpProblem* reconvergence_model = nullptr;
         CutPool reconvergence_pool;
+        /// The root's removed cuts, or null when none are to be separated.
+        SlackCutPool* slack_cuts = nullptr;
+        /// This node came from the queue, not from a dive.
+        bool from_queue = false;
+        Real root_bound = -kInf;
     };
 
     /// The solve proper, on a minimization: solve() negates a maximization
@@ -1162,7 +1176,19 @@ private:
     /// Run cutting plane rounds at the root node.
     bool runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, double& total_work,
                           LpProblem* certificate_problem, Real cutoff, Real& incumbent,
-                          std::vector<Real>& best_solution, SolutionPool& solution_pool);
+                          std::vector<Real>& best_solution, SolutionPool& solution_pool,
+                          SlackCutPool& slack_cuts);
+
+    [[nodiscard]] bool rootCutRemovalActive() const {
+        return root_cut_removal_enabled_ && num_threads_ <= 1;
+    }
+
+    /// Add the removed root cuts that a solved node's LP point violates to the
+    /// LP as global rows, and re-solve, for as long as that pays (#766).
+    LpResult separateSlackCuts(DualSimplexSolver& lp, NodeScratch& scratch, LpResult node_result,
+                               Real incumbent, std::span<const Real> lower,
+                               std::span<const Real> upper, MipCutStats& stats, Int& iterations,
+                               double& work);
 
     /// Serial branch-and-bound loop.
     void solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_explored,
@@ -1173,7 +1199,7 @@ private:
                      std::span<MipBranchInferenceStats> branch_inference_history = {},
                      LpProblem* conflict_global_rows = nullptr,
                      const LpProblem* reconvergence_model = nullptr,
-                     std::span<const Real> root_primals = {});
+                     std::span<const Real> root_primals = {}, SlackCutPool* slack_cuts = nullptr);
 
     /// Parallel branch-and-bound loop using TBB.
     void solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue, Int& nodes_explored,
@@ -1644,6 +1670,9 @@ private:
     std::uint64_t cutoff_probing_work_limit_ = 200'000'000;
     // On: it acted on 3 of the 208 instances tried and was better on each (#764).
     bool root_restart_enabled_ = true;
+    // On: marginally better on the held-out set #766 named as the judge (5 of 32
+    // gaps better, 2 worse), though worse on three instances of the #705 panel.
+    bool root_cut_removal_enabled_ = true;
     // Set for the run a root restart starts: the incumbent's objective, whose
     // point the caller holds.
     Real restart_cutoff_ = kInf;

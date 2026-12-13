@@ -199,6 +199,7 @@ void printUsage(FILE* out) {
                  "[--root-aggregate-cuts] [--cmir-delta-search] [--implbd-probing] "
                  "[--cutoff-probing|--no-cutoff-probing] [--cutoff-probing-work N] "
                  "[--root-restart|--no-root-restart] "
+                 "[--root-cut-removal|--no-root-cut-removal] "
                  "[--modk-aggregation] [--path-cuts] [--cutgen-covers] "
                  "[--root-cutoff-feedback] [--propagation-scheduler] "
                  "[--sos2-adjacent-intervals|--sos2-native-branching] "
@@ -514,6 +515,7 @@ int main(int argc, char* argv[]) {
     std::optional<bool> cutoff_probing;
     std::optional<std::uint64_t> cutoff_probing_work;
     std::optional<bool> root_restart;
+    std::optional<bool> root_cut_removal;
     bool probing_enabled = false;
     std::optional<mipx::Int> probing_rounds;
     std::optional<mipx::Int> probing_probes;
@@ -755,6 +757,10 @@ int main(int argc, char* argv[]) {
             root_restart = true;
         } else if (arg == "--no-root-restart") {
             root_restart = false;
+        } else if (arg == "--root-cut-removal") {
+            root_cut_removal = true;
+        } else if (arg == "--no-root-cut-removal") {
+            root_cut_removal = false;
         } else if (arg == "--probing") {
             probing_enabled = true;
         } else if (arg == "--no-probing") {
@@ -1710,6 +1716,9 @@ int main(int argc, char* argv[]) {
             }
             if (root_restart) {
                 solver.setRootRestart(*root_restart);
+            }
+            if (root_cut_removal) {
+                solver.setRootCutRemoval(*root_cut_removal);
             }
             solver.setProbingEnabled(probing_enabled);
             if (probing_rounds) {
