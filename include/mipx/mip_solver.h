@@ -1596,7 +1596,8 @@ private:
     bool pre_root_lp_light_enabled_ = false;
     bool pre_root_portfolio_enabled_ = true;
     bool submip_rens_enabled_ = false;
-    bool root_submips_enabled_ = false;
+    // On: mean gap 14 points better on the #705 panel, 12 on a fresh set (#765).
+    bool root_submips_enabled_ = true;
     Int root_submip_level_ = 0;
     bool conflicts_enabled_ = true;
     bool conflict_activity_branching_enabled_ = false;

@@ -259,6 +259,7 @@ TEST_CASE("Serial branch trace reports the column a conflict override replaced",
     solver.setTreePresolveEnabled(false);
     solver.setSymmetryEnabled(false);
     solver.setPreRootFeasibilityJumpEnabled(false);
+    solver.setRootSubMipsEnabled(false);
     solver.setIncumbentDive(0);  // The override needs the queue's node order.
     solver.setConflictsEnabled(true);
     solver.setGapTolerance(0.0);
@@ -3340,6 +3341,7 @@ TEST_CASE("MipSolver: learned and aged conflict activity changes a tree branch",
     solver.setStrongBranchingEnabled(false);
     solver.setSymmetryEnabled(false);
     solver.setPreRootFeasibilityJumpEnabled(false);
+    solver.setRootSubMipsEnabled(false);
     solver.setIncumbentDive(0);  // The r=0 subtree has to come first.
     solver.setPlungeControls(1, 1.0);
     solver.setDirectionalInferenceEnabled(true);
@@ -3766,6 +3768,7 @@ TEST_CASE("MipSolver learns from a feasible child above the incumbent", "[mip][c
     solver.setTreePresolveEnabled(false);
     solver.setStrongBranchingEnabled(false);
     solver.setPreRootFeasibilityJumpEnabled(false);
+    solver.setRootSubMipsEnabled(false);
     solver.setNumThreads(1);
     solver.load(model);
     const auto baseline = solver.solve();
@@ -4283,6 +4286,7 @@ TEST_CASE("MipSolver: first child LP cutoffs use original columns and normalized
     solver.setPreLpPropagationEnabled(false);
     solver.setTreePseudocostsEnabled(false);
     solver.setPreRootFeasibilityJumpEnabled(false);
+    solver.setRootSubMipsEnabled(false);
     solver.setNumThreads(1);
     // Integer-row strengthening (on for a MIP since #747) tightens both rows
     // to x2 >= 2 x1 and x1 + x2 >= 1, which moves the LP to x1 = 1/3 and
@@ -4923,6 +4927,7 @@ TEST_CASE("MipSolver: an incumbent improvement preserves spent restart work", "[
     solver.setSymmetryEnabled(false);
     solver.setStrongBranchingEnabled(false);
     solver.setPreRootFeasibilityJumpEnabled(false);
+    solver.setRootSubMipsEnabled(false);
     solver.setRestartsEnabled(true);
     solver.setSerialNodePolicyOverride(NodePolicy::BestFirst);
     solver.setRestartControls(8, 2);
@@ -5614,6 +5619,7 @@ TEST_CASE("MipSolver: the incumbent dive stops at the first incumbent", "[mip][s
     MipSolver solver;
     configurePlungeSolver(solver);
     solver.setPreRootFeasibilityJumpEnabled(false);
+    solver.setRootSubMipsEnabled(false);
     solver.setNodeLimit(20000);
     solver.setIncumbentDive(100);
     const bool plunge = GENERATE(false, true);
@@ -5722,6 +5728,7 @@ TEST_CASE("MipSolver: plunge rounding accepts an improving incumbent", "[mip][se
     const auto lp = buildPlungeRoundingImprovementMip();
 
     MipSolver solver;
+    solver.setRootSubMipsEnabled(false);
     configurePlungeSolver(solver);
     solver.setPlungeControls(8, 0.0);
     const bool measure_policy = GENERATE(false, true);
@@ -6282,6 +6289,7 @@ static MipResult solveRensEqualityTriples(MipSolver& solver, bool rens) {
     solver.setPreRootLpLightEnabled(false);
     solver.setPreRootPortfolioEnabled(false);
     solver.setRootHeuristicThresholds(1, 1);
+    solver.setRootSubMipsEnabled(false);
     solver.setSubMipRensEnabled(rens);
     solver.load(buildRensEqualityTriplesMip());
     return solver.solve();
@@ -6299,9 +6307,10 @@ TEST_CASE("MipSolver: root sub-MIP RENS finds an incumbent rounding misses", "[m
     CHECK_THAT(result.objective, WithinAbs(18.0, 1e-7));
 }
 
-TEST_CASE("MipSolver: root sub-MIP RENS is off by default", "[mip][rens]") {
+TEST_CASE("MipSolver: root sub-MIP RENS alone is off by default", "[mip][rens]") {
     MipSolver plain;
     plain.setVerbose(false);
+    plain.setRootSubMipsEnabled(false);
     plain.load(buildRensEqualityTriplesMip());
     (void)plain.solve();
     CHECK_FALSE(plain.getSubMipRensStats().ran);
