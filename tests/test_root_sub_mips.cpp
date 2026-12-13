@@ -302,8 +302,10 @@ TEST_CASE("Root sub-MIPs: nested solves run them down to the last level", "[root
                 deepest = std::max(deepest, solver.getDeepestRootSubMipLevel());
             } else if (level < MipSolver::kMaxRootSubMipLevel) {
                 // Its sub-MIPs are of the last level and have none of their own.
-                CHECK(solver.getDeepestRootSubMipLevel() ==
-                      (sub_mips > 0 ? MipSolver::kMaxRootSubMipLevel : 0));
+                // The stats are the last root's, the level is every root's.
+                const Int reached = solver.getDeepestRootSubMipLevel();
+                CHECK(
+                    (reached == MipSolver::kMaxRootSubMipLevel || (reached == 0 && sub_mips == 0)));
                 last_ran += sub_mips > 0 ? 1 : 0;
             } else {
                 CHECK(sub_mips == 0);
@@ -330,12 +332,11 @@ TEST_CASE("Root sub-MIPs: the budget scales iterations at every level", "[rootsu
         useWeakRoot(solver);
         solver.setRootSubMipsEnabled(true);
         solver.load(randomModel(rng, 4 + k % 5));
-        (void)solver.solve();
-        // Only the sub-MIPs' iterations are scaled, and never below none.
+        const MipResult result = solver.solve();
+        // Both cover the roots before a restart too.
         const Real off = solver.getScaledOffLpIterations();
         CHECK(off >= 0.0);
-        CHECK(off <= solver.getRootReducedCostStats().lp_iterations +
-                         solver.getSubMipRensStats().lp_iterations);
+        CHECK(off <= static_cast<Real>(result.lp_iterations));
         scaled = scaled || off > 0.0;
     }
     CHECK(scaled);
