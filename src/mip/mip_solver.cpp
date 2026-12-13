@@ -5946,8 +5946,10 @@ MipResult MipSolver::solveBelowCutoff(Real cutoff) {
     // objective (confirmNativeSosUnbounded), so there the cutoff only filters.
     restart_cutoff_ = problem_.hasNativeSos() ? kInf : cutoff;
     MipResult result = solveMinimization();
-    if (result.status == Status::Unbounded ||
-        (!result.solution.empty() && result.objective < cutoff)) {
+    // The point of a model without columns is empty.
+    const bool has_point =
+        !result.solution.empty() || (problem_.num_cols == 0 && result.status == Status::Optimal);
+    if (result.status == Status::Unbounded || (has_point && result.objective < cutoff)) {
         return result;
     }
     const MipResult none;
@@ -8289,7 +8291,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         // incumbent. Its point can violate the fixings, so there is none here.
         incumbent = restart_cutoff_;
         best_solution.clear();
-        if (!native_sos && root_bound >= pruneBound(incumbent)) {
+        if (objective_cutoff_ && root_bound >= pruneBound(incumbent)) {
             return incumbentOptimalResult();
         }
     }
@@ -8420,7 +8422,8 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     // HiGHS's moreHeuristicsAllowed at the root: 5% of the LP iterations, and
     // 10000, or 80% in a sub-MIP. Without an incumbent there is no limit.
     const auto rootSubMipAllowed = [&]() {
-        const auto iterations = static_cast<Real>(total_lp_iters);
+        const Real iterations =
+            root_submip_history_.earlier_lp_iterations + static_cast<Real>(total_lp_iters);
         const Real allowed =
             root_submip_level_ > 0 ? 0.8 * iterations : 0.05 * iterations + 10000.0;
         return timeLeft() > 0.0 &&
@@ -8537,6 +8540,8 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
                 }
             };
         }
+        root_submip_history_.earlier_lp_iterations += static_cast<Real>(total_lp_iters);
+        root_submip_history_.earlier_root_lp_iterations += static_cast<Real>(root_lp_iters);
         MipResult result =
             runRootRestart(incumbent, std::move(best_solution), root_bound, std::move(observer));
         result.lp_iterations += total_lp_iters;

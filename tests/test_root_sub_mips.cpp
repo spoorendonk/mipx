@@ -104,6 +104,62 @@ TEST_CASE("Objective cutoff: a model presolve solves outright", "[rootsubmip]") 
     CHECK(none.solution.empty());
 }
 
+TEST_CASE("Objective cutoff: a model without columns", "[rootsubmip]") {
+    LpProblem lp;
+    lp.obj_offset = 2.0;
+    lp.matrix = SparseMatrix(0, 0, {});
+    for (const bool presolve : {false, true}) {
+        CAPTURE(presolve);
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.setPresolve(presolve);
+        solver.load(lp);
+        solver.setObjectiveCutoff(3.0);
+        const MipResult found = solver.solve();
+        CHECK(found.status == Status::Optimal);
+        CHECK_THAT(found.objective, WithinAbs(2.0, 1e-9));
+        solver.setObjectiveCutoff(2.0);
+        CHECK(solver.solve().status == Status::Infeasible);
+    }
+}
+
+TEST_CASE("Objective cutoff: a root restart keeps it", "[rootsubmip]") {
+    std::mt19937 rng(7655);
+    Int restarts = 0;
+    for (Int k = 0; k < 150; ++k) {
+        LpProblem lp = randomModel(rng, 4 + k % 5);
+        if (k % 2 == 1) {
+            maximize(lp);
+        }
+        const std::optional<Real> optimum = enumerateOptimum(lp);
+        if (!optimum) {
+            continue;
+        }
+        const Real worse = lp.sense == Sense::Minimize ? 1.0 : -1.0;
+        MipSolver solver;
+        useWeakRoot(solver);
+        solver.setRootRestart(true);
+        solver.load(lp);
+        // Loose, so that the root has an incumbent to fix columns with; then
+        // the optimum itself, which leaves nothing to find.
+        for (const Real slack : {30.0, 5.0, 0.0}) {
+            CAPTURE(k, *optimum, slack);
+            solver.setObjectiveCutoff(*optimum + worse * slack);
+            const MipResult result = solver.solve();
+            restarts += solver.getRootRestartStats().restarts;
+            if (slack == 0.0) {
+                CHECK(result.status == Status::Infeasible);
+                CHECK(result.solution.empty());
+                continue;
+            }
+            REQUIRE(result.status == Status::Optimal);
+            CHECK_THAT(result.objective, WithinAbs(*optimum, kObjTol));
+            CHECK(holds(lp, result.solution, 1e-6));
+        }
+    }
+    CHECK(restarts > 0);
+}
+
 TEST_CASE("Lurking bounds: what reduced costs fix at lower cutoffs", "[rootsubmip]") {
     const std::array types{VarType::Integer, VarType::Integer, VarType::Continuous};
     const std::array<Real, 3> lower{0.0, 1.0, 0.0};
@@ -186,6 +242,13 @@ TEST_CASE("Basic degenerate reduced costs bound the LP away from the bound", "[r
         const auto plain = solver.getReducedCosts();
         auto extended = plain;
         (void)solver.addBasicDegenerateReducedCosts(cols, 1e-6, extended);
+        // The LP is as it was.
+        CHECK(solver.getPrimalValues() == primals);
+        CHECK(solver.getReducedCosts() == plain);
+        const LpResult again = solver.solve();
+        CHECK(again.status == Status::Optimal);
+        CHECK(again.iterations == 0);
+        CHECK_THAT(again.objective, WithinAbs(optimum, 1e-9));
         for (const Index j : cols) {
             if (extended[j] == plain[j]) {
                 continue;
@@ -214,6 +277,7 @@ TEST_CASE("Basic degenerate reduced costs bound the LP away from the bound", "[r
     }
     CAPTURE(finite, infinite);
     CHECK(finite > 0);
+    CHECK(infinite > 0);
 }
 
 TEST_CASE("Root sub-MIPs: nested solves run them down to the last level", "[rootsubmip]") {

@@ -1434,10 +1434,11 @@ private:
     bool loadRootDomain(const DualSimplexSolver& lp, DomainPropagator& domain,
                         std::vector<Real>& lower, std::vector<Real>& upper) const;
     /// Solve the model on the domain's bounds for a point better than the
-    /// incumbent, after HiGHS's solveSubMip, and take what it finds. `salt`
-    /// varies its seed.
-    MipResult solveRootSubMip(const DomainPropagator& domain, Real fixing_rate, const char* source,
-                              std::uint64_t salt, MipRootSubMipStats& stats,
+    /// incumbent, after HiGHS's solveSubMip, and take what it finds.
+    /// `unfixed_share` is the share of the columns its fixings left open,
+    /// and `salt` varies its seed.
+    MipResult solveRootSubMip(const DomainPropagator& domain, Real fixing_rate, Real unfixed_share,
+                              const char* source, std::uint64_t salt, MipRootSubMipStats& stats,
                               SolutionPool& solutions, Real& incumbent,
                               std::vector<Real>& best_solution);
     /// Take a root sub-MIP heuristic's point if it is feasible and better.
@@ -1756,6 +1757,10 @@ private:
     /// iterations and the fixing rates of its sub-MIPs, by outcome.
     struct RootSubMipHistory {
         Real lp_iterations = 0.0;
+        // All LP iterations of the roots before a restart, and those of them
+        // before the root heuristics.
+        Real earlier_lp_iterations = 0.0;
+        Real earlier_root_lp_iterations = 0.0;
         Real infeasible_rates = 0.0;
         Int infeasible = 0;
         Real success_rates = 0.0;
