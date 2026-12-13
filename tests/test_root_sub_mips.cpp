@@ -5,6 +5,7 @@
 #include "mipx/lp_problem.h"
 #include "mipx/mip_solver.h"
 
+#include <algorithm>
 #include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
@@ -282,10 +283,8 @@ TEST_CASE("Basic degenerate reduced costs bound the LP away from the bound", "[r
 
 TEST_CASE("Root sub-MIPs: nested solves run them down to the last level", "[rootsubmip]") {
     std::mt19937 rng(7654);
-    Int nested_ran = 0;
+    Int deepest = 0;
     Int last_ran = 0;
-    Int nested_iterations = 0;
-    Int last_iterations = 0;
     for (Int k = 0; k < 60; ++k) {
         const LpProblem lp = randomModel(rng, 4 + k % 5);
         for (const Int level :
@@ -296,26 +295,50 @@ TEST_CASE("Root sub-MIPs: nested solves run them down to the last level", "[root
             solver.setRootSubMipLevel(level);
             solver.load(lp);
             (void)solver.solve();
-            const bool ran =
-                solver.getRootReducedCostStats().ran || solver.getSubMipRensStats().ran;
-            const Int iterations = solver.getRootReducedCostStats().lp_iterations +
-                                   solver.getSubMipRensStats().lp_iterations;
+            const Int sub_mips =
+                solver.getRootReducedCostStats().sub_mips + solver.getSubMipRensStats().sub_mips;
+            CAPTURE(k, level, sub_mips);
             if (level == 1) {
-                nested_ran += ran ? 1 : 0;
-                nested_iterations += iterations;
+                deepest = std::max(deepest, solver.getDeepestRootSubMipLevel());
             } else if (level < MipSolver::kMaxRootSubMipLevel) {
-                last_ran += ran ? 1 : 0;
-                last_iterations += iterations;
+                // Its sub-MIPs are of the last level and have none of their own.
+                CHECK(solver.getDeepestRootSubMipLevel() ==
+                      (sub_mips > 0 ? MipSolver::kMaxRootSubMipLevel : 0));
+                last_ran += sub_mips > 0 ? 1 : 0;
             } else {
-                CHECK_FALSE(ran);
+                CHECK(sub_mips == 0);
+                CHECK(solver.getDeepestRootSubMipLevel() == 0);
             }
         }
     }
-    CHECK(nested_ran > 0);
+    // Those of a level 1 solve are of level 2 and run some of level 3.
+    CHECK(deepest >= 3);
     CHECK(last_ran > 0);
-    // The sub-MIPs of the last level but one run none of their own, and
-    // those of level 1 do, so the level they are given goes up by one.
-    CHECK(nested_iterations > last_iterations);
+}
+
+TEST_CASE("Root sub-MIPs: the budget scales iterations at every level", "[rootsubmip]") {
+    // 100 iterations, 40 of them in a sub-MIP of its own that left a quarter
+    // of the columns unfixed: HiGHS's total is 60 + 10.
+    const Real nested_off = 40.0 - budgetedSubMipIterations(40, 0.0, 0.25);
+    CHECK_THAT(nested_off, WithinAbs(30.0, 1e-12));
+    CHECK_THAT(budgetedSubMipIterations(100, nested_off, 0.5), WithinAbs(35.0, 1e-12));
+
+    std::mt19937 rng(7654);
+    bool scaled = false;
+    for (Int k = 0; k < 60; ++k) {
+        MipSolver solver;
+        useWeakRoot(solver);
+        solver.setRootSubMipsEnabled(true);
+        solver.load(randomModel(rng, 4 + k % 5));
+        (void)solver.solve();
+        // Only the sub-MIPs' iterations are scaled, and never below none.
+        const Real off = solver.getScaledOffLpIterations();
+        CHECK(off >= 0.0);
+        CHECK(off <= solver.getRootReducedCostStats().lp_iterations +
+                         solver.getSubMipRensStats().lp_iterations);
+        scaled = scaled || off > 0.0;
+    }
+    CHECK(scaled);
 }
 
 TEST_CASE("Root sub-MIPs: the cutoff reaches the sub-MIP", "[rootsubmip]") {

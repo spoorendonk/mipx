@@ -18,7 +18,7 @@
 namespace mipx {
 
 MipResult solveSubMip(const LpProblem& sub, const SubMipSettings& settings,
-                      const Deadline& deadline) {
+                      const Deadline& deadline, NestedSubMips* nested) {
     MipSolver sub_solver;
     sub_solver.setDualRowPriceActualWork(settings.row_price_actual_work);
     sub_solver.setLpOptions(settings.lp_options);
@@ -51,7 +51,12 @@ MipResult solveSubMip(const LpProblem& sub, const SubMipSettings& settings,
         sub_solver.setTimeLimit(deadline.remainingSeconds());
     }
     sub_solver.load(sub);
-    return sub_solver.solve();
+    MipResult result = sub_solver.solve();
+    if (nested != nullptr) {
+        *nested = {.scaled_off_lp_iterations = sub_solver.getScaledOffLpIterations(),
+                   .deepest_level = sub_solver.getDeepestRootSubMipLevel()};
+    }
+    return result;
 }
 
 namespace {
@@ -397,25 +402,30 @@ MipResult MipSolver::solveRootSubMip(const DomainPropagator& domain, Real fixing
         sub.col_lower[j] = domain.getLower(j);
         sub.col_upper[j] = domain.getUpper(j);
     }
-    MipResult result =
-        solveSubMip(sub,
-                    {.lp_options = lpOptions(),
-                     .row_price_actual_work = dual_row_price_actual_work_,
-                     .retain_dse = dual_retain_dse_weights_,
-                     .seed = heuristic_seed_ ^ mixHash(salt),
-                     .node_limit = kSubMipNodeLimit,
-                     .presolve = true,
-                     .cuts = true,
-                     .cutoff = incumbent,
-                     .root_submip_level = root_submips_enabled_ ? root_submip_level_ + 1 : 0},
-                    Deadline::after(timeLeft()));
+    const Int level = root_submips_enabled_ ? root_submip_level_ + 1 : 0;
+    NestedSubMips nested;
+    MipResult result = solveSubMip(sub,
+                                   {.lp_options = lpOptions(),
+                                    .row_price_actual_work = dual_row_price_actual_work_,
+                                    .retain_dse = dual_retain_dse_weights_,
+                                    .seed = heuristic_seed_ ^ mixHash(salt),
+                                    .node_limit = kSubMipNodeLimit,
+                                    .presolve = true,
+                                    .cuts = true,
+                                    .cutoff = incumbent,
+                                    .root_submip_level = level},
+                                   Deadline::after(timeLeft()), &nested);
     ++stats.sub_mips;
     stats.sub_mip_nodes += result.nodes;
     stats.lp_iterations += result.lp_iterations;
     stats.work_units += std::max(0.0, result.work_units);
-    const auto iterations = static_cast<Real>(result.lp_iterations);
-    root_submip_history_.lp_iterations += unfixed_share * iterations;
-    root_submip_history_.scaled_off_lp_iterations += (1.0 - unfixed_share) * iterations;
+    const Real budgeted = budgetedSubMipIterations(result.lp_iterations,
+                                                   nested.scaled_off_lp_iterations, unfixed_share);
+    root_submip_history_.lp_iterations += budgeted;
+    root_submip_history_.scaled_off_lp_iterations +=
+        static_cast<Real>(result.lp_iterations) - budgeted;
+    root_submip_history_.deepest_level =
+        std::max({root_submip_history_.deepest_level, level, nested.deepest_level});
 
     if (result.status == Status::Infeasible) {
         root_submip_history_.infeasible_rates += fixing_rate;
