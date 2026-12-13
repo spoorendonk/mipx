@@ -790,6 +790,17 @@ public:
     /// where the sum includes both structural and slack variables.
     void getTableauRow(Index basis_pos, std::vector<Real>& tableau_row);
 
+    /// HiGHS's computeBasicDegenerateDuals: for each of `cols` that is basic
+    /// at one of its bounds after an Optimal solve, set its entry of
+    /// `reduced_costs` (external, as getReducedCosts() gives them) to the
+    /// largest reduced cost some optimal dual solution has there, if that is
+    /// at least `threshold` in magnitude. Infinite when the rows alone hold the
+    /// column at the bound. Each entry holds on its own, not together with the
+    /// others. Returns the work ticks, one BTRAN and at most one tableau row a
+    /// column; 0 and no change without a current optimal basis.
+    std::uint64_t addBasicDegenerateReducedCosts(std::span<const Index> cols, Real threshold,
+                                                 std::span<Real> reduced_costs);
+
     /// Get row `row` of the constraint matrix in external (unscaled) space,
     /// together with its external row bounds.
     ///

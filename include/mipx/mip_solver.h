@@ -444,19 +444,21 @@ struct MipRootRestartStats {
     Int columns_fixed = 0;  // Integer columns fixed at a restart, summed over them.
 };
 
-/// The root sub-MIP RENS (#718): HiGHS's RENS, a dive that restricts the
-/// integer columns to the LP point's floor and ceiling until a target share is
-/// fixed, then a node-limited sub-MIP on what is left.
-struct MipSubMipRensStats {
-    bool ran = false;         // The dive started.
-    Int dive_nodes = 0;       // LP relaxations the dive evaluated.
-    Int backtracks = 0;       // Pruned dive nodes, flipped or popped.
-    Int sub_mips = 0;         // Sub-MIPs solved (a retry adds one).
-    Int sub_mip_nodes = 0;    // Their nodes.
-    Real fixing_rate = 0.0;   // The last sub-MIP's, or the dive's at its end.
-    Int incumbents = 0;       // Improving solutions found (dive LP or sub-MIP).
-    Int lp_iterations = 0;    // Dive LPs and sub-MIPs.
-    double work_units = 0.0;  // Dive LPs and sub-MIPs.
+/// A root heuristic that fixes a share of the integer columns and solves a
+/// node-limited sub-MIP on what is left. HiGHS's RENS (#718) dives on LPs,
+/// restricting them to the LP point's floor and ceiling; its root reduced-cost
+/// heuristic (#765) fixes what reduced costs would at a lower cutoff.
+struct MipRootSubMipStats {
+    bool ran = false;             // The heuristic started.
+    Int dive_nodes = 0;           // LP relaxations the dive evaluated.
+    Int backtracks = 0;           // Pruned dive nodes, flipped or popped.
+    Int sub_mips = 0;             // Sub-MIPs solved (a retry adds one).
+    Int sub_mip_nodes = 0;        // Their nodes.
+    Int sub_mips_infeasible = 0;  // Those with nothing better than the incumbent.
+    Real fixing_rate = 0.0;       // The last sub-MIP's, or the dive's at its end.
+    Int incumbents = 0;           // Improving solutions found (dive LP or sub-MIP).
+    Int lp_iterations = 0;        // Dive LPs and sub-MIPs.
+    double work_units = 0.0;      // Dive LPs and sub-MIPs.
 };
 
 enum class RootLpLookaheadStop { NotRun, Exhausted, WorkLimit, Deadline, Allowance };
@@ -507,6 +509,7 @@ struct MipResult {
 
 class ConflictWatchIndex;
 class SlackCutPool;
+class LurkingBounds;
 
 class MipSolver {
 public:
@@ -528,6 +531,10 @@ public:
     /// Apply local forced-support fixings when solving a model with native SOS2 sets.
     void setSos2Propagation(bool enabled) { sos2_propagation_enabled_ = enabled; }
     void setNodeLimit(Int limit) { node_limit_ = limit; }
+    /// Look only for points strictly better than this objective value, in the
+    /// loaded model's sense. A solve that proves there are none ends
+    /// Infeasible, to the gap tolerance; one that stops first has no point. Empty: no cutoff.
+    void setObjectiveCutoff(std::optional<Real> cutoff) { objective_cutoff_ = cutoff; }
     /// Opt in to compact indexed heaps for the branch-and-bound frontier.
     void setCompactNodeQueue(bool enabled) { compact_node_queue_ = enabled; }
     void setTimeLimit(double seconds) { time_limit_ = seconds; }
@@ -735,8 +742,20 @@ public:
     void setPreRootLpLightEnabled(bool enabled) { pre_root_lp_light_enabled_ = enabled; }
     void setPreRootPortfolioEnabled(bool enabled) { pre_root_portfolio_enabled_ = enabled; }
     /// Run the root sub-MIP RENS (#718) when the root portfolio leaves no
-    /// incumbent. A sub-MIP it starts never runs it again.
+    /// incumbent. A sub-MIP it starts never runs it again. Only read with
+    /// setRootSubMipsEnabled(false), as those include it.
     void setSubMipRensEnabled(bool enabled) { submip_rens_enabled_ = enabled; }
+    /// Run HiGHS's root sub-MIPs after the cuts (#765), with or without an
+    /// incumbent, which is then their cutoff: the root reduced-cost heuristic,
+    /// then the sub-MIP RENS. The sub-MIPs run them too, down to
+    /// kMaxRootSubMipLevel.
+    void setRootSubMipsEnabled(bool enabled) { root_submips_enabled_ = enabled; }
+    static constexpr Int kMaxRootSubMipLevel = 10;
+    /// How deep this solve is nested in root sub-MIPs, 0 for a solve of its
+    /// own. A nested one may spend 80% of its LP iterations on its own root
+    /// sub-MIPs, as HiGHS's do, where a solve of its own has 5% and 10000. At
+    /// kMaxRootSubMipLevel there are none.
+    void setRootSubMipLevel(Int level) { root_submip_level_ = level; }
     void setSymmetryEnabled(bool enabled) { symmetry_enabled_ = enabled; }
     void setExactRefinementMode(ExactRefinementMode mode) { exact_refinement_mode_ = mode; }
     void setExactRefinementRationalCheck(bool enabled) {
@@ -1069,7 +1088,9 @@ public:
     }
     const MipRapidLearningStats& getRapidLearningStats() const { return rapid_learning_stats_; }
     const MipCutoffProbingStats& getCutoffProbingStats() const { return cutoff_probing_stats_; }
-    const MipSubMipRensStats& getSubMipRensStats() const { return submip_rens_stats_; }
+    /// The last root's RENS and root reduced-cost heuristic.
+    const MipRootSubMipStats& getSubMipRensStats() const { return submip_rens_stats_; }
+    const MipRootSubMipStats& getRootReducedCostStats() const { return root_reduced_cost_stats_; }
     /// Share an allowance across systematic probing, rapid learning and LP look-ahead.
     /// Empty disables the allowance.
     /// Throws std::invalid_argument unless the supplied fraction is in [0, 1].
@@ -1402,6 +1423,33 @@ private:
     void runRootSubMipRens(DualSimplexSolver& lp, std::span<const Real> root_primals,
                            Int root_lp_iterations, SolutionPool& solutions, Real& incumbent,
                            std::vector<Real>& best_solution);
+    /// HiGHS's root reduced-cost heuristic (#765) on root_lurking_bounds_, with
+    /// `lp` giving the root's column bounds. Moves the incumbent like RENS
+    /// does, and fills root_reduced_cost_stats_.
+    void runRootReducedCostSubMip(const DualSimplexSolver& lp, Real root_bound,
+                                  SolutionPool& solutions, Real& incumbent,
+                                  std::vector<Real>& best_solution);
+    /// Load `domain` with the root LP's column bounds and propagate. False when
+    /// the sub-MIP heuristics do not handle the model, or nothing is left.
+    bool loadRootDomain(const DualSimplexSolver& lp, DomainPropagator& domain,
+                        std::vector<Real>& lower, std::vector<Real>& upper) const;
+    /// Solve the model on the domain's bounds for a point better than the
+    /// incumbent, after HiGHS's solveSubMip, and take what it finds. `salt`
+    /// varies its seed.
+    MipResult solveRootSubMip(const DomainPropagator& domain, Real fixing_rate, const char* source,
+                              std::uint64_t salt, MipRootSubMipStats& stats,
+                              SolutionPool& solutions, Real& incumbent,
+                              std::vector<Real>& best_solution);
+    /// Take a root sub-MIP heuristic's point if it is feasible and better.
+    bool acceptRootSubMipPoint(std::vector<Real> point, const char* source,
+                               MipRootSubMipStats& stats, SolutionPool& solutions, Real& incumbent,
+                               std::vector<Real>& best_solution);
+    /// HiGHS's determineTargetFixingRate, from the sub-MIPs solved so far.
+    [[nodiscard]] Real targetFixingRate();
+    /// Record what the optimal root LP in `lp` would fix at lower cutoffs.
+    void recordLurkingBounds(DualSimplexSolver& lp, Real objective);
+    /// solveMinimization for points below `cutoff`.
+    MipResult solveBelowCutoff(Real cutoff);
     /// The root LP's optimum, all of one basis.
     struct RootRelaxation {
         Real& bound;
@@ -1548,6 +1596,8 @@ private:
     bool pre_root_lp_light_enabled_ = false;
     bool pre_root_portfolio_enabled_ = true;
     bool submip_rens_enabled_ = false;
+    bool root_submips_enabled_ = false;
+    Int root_submip_level_ = 0;
     bool conflicts_enabled_ = true;
     bool conflict_activity_branching_enabled_ = false;
     bool conflict_watches_enabled_ = false;
@@ -1675,8 +1725,9 @@ private:
     // gaps better, 2 worse), though worse on three instances of the #705 panel.
     bool root_cut_removal_enabled_ = true;
     // Set for the run a root restart starts: the incumbent's objective, whose
-    // point the caller holds.
+    // point the caller holds. solve() sets it from objective_cutoff_.
     Real restart_cutoff_ = kInf;
+    std::optional<Real> objective_cutoff_;
     MipRootRestartStats root_restart_stats_{};
     // Off: better on the #705 panel, but the held-out check failed on its mean gap (#762).
     bool probing_enabled_ = false;
@@ -1698,7 +1749,21 @@ private:
     Int root_rapid_learning_row_budget_ = 20000;
     MipRapidLearningStats rapid_learning_stats_{};
     MipCutoffProbingStats cutoff_probing_stats_{};
-    MipSubMipRensStats submip_rens_stats_{};
+    MipRootSubMipStats submip_rens_stats_{};
+    MipRootSubMipStats root_reduced_cost_stats_{};
+    /// Over one solve(), its root restarts included: HiGHS's heuristic LP
+    /// iterations and the fixing rates of its sub-MIPs, by outcome.
+    struct RootSubMipHistory {
+        Real lp_iterations = 0.0;
+        Real infeasible_rates = 0.0;
+        Int infeasible = 0;
+        Real success_rates = 0.0;
+        Int successes = 0;
+        std::uint64_t draws = 0;
+    };
+    RootSubMipHistory root_submip_history_{};
+    std::unique_ptr<LurkingBounds> root_lurking_bounds_;  // Only for the root sub-MIPs.
+    Real root_lurking_work_ = 0.0;  // What recording them took, in work units.
     bool root_learning_clauses_active_ = false;
     bool root_lp_lookahead_enabled_ = false;
     Int root_lp_lookahead_depth_ = 2;

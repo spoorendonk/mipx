@@ -8818,6 +8818,95 @@ void DualSimplexSolver::getTableauRow(Index basis_pos, std::vector<Real>& tablea
     }
 }
 
+// Adding theta times the tableau row of a basic column r,
+// x_r + sum_j alpha_j x_j = const, to the objective keeps the optimum when x_r
+// sits at its bound, gives r the reduced cost theta and moves every nonbasic
+// d_j by theta * alpha_j. theta may grow until some d_j would change sign.
+std::uint64_t DualSimplexSolver::addBasicDegenerateReducedCosts(std::span<const Index> cols,
+                                                                Real threshold,
+                                                                std::span<Real> reduced_costs) {
+    if (!optimal_basis_current_ || bound_perturb_active_ || !factors_available_) {
+        return 0;
+    }
+    constexpr Real kBoundTol = 1e-6;  // mip_feasibility_tolerance
+    constexpr Real kAlphaTol = 1e-9;  // HiGHS's epsilon
+    const std::uint64_t lu_before = lu_.workUnits().ticks();
+    std::uint64_t work = 0;
+    std::vector<Real> rho(num_rows_, 0.0);
+    std::vector<Index> rho_rows;
+    std::vector<Real> alpha(num_cols_, 0.0);
+    std::vector<Index> alpha_cols;
+    std::vector<std::uint8_t> in_alpha(num_cols_, 0);
+
+    for (const Index col : cols) {
+        const Index pos = basisPosition(col);
+        if (pos < 0 || var_status_[col] != BasisStatus::Basic) {
+            continue;
+        }
+        const Real scale = scaled_ ? col_scale_[col] : 1.0;
+        const Real below = (primal_[col] - col_lower_[col]) * scale;
+        const Real above = (col_upper_[col] - primal_[col]) * scale;
+        if (below + above < kBoundTol || std::min(below, above) > kBoundTol) {
+            continue;
+        }
+        const Real sign = below < above ? 1.0 : -1.0;
+        const Real internal_threshold = threshold * scale;
+
+        Real theta = kInf;
+        // False once the column's reduced cost cannot reach the threshold.
+        const auto admit = [&](Index var, Real coefficient) {
+            const auto status = var_status_[var];
+            if (status == BasisStatus::Basic || varLower(var) == varUpper(var)) {
+                return true;
+            }
+            const bool blocks = (coefficient > 0.0 && status != BasisStatus::AtLower) ||
+                                (coefficient < 0.0 && status != BasisStatus::AtUpper);
+            if (blocks) {
+                theta = std::min(theta, -reduced_cost_[var] / coefficient);
+            }
+            return theta >= internal_threshold;
+        };
+
+        rho[pos] = 1.0;
+        rho_rows.assign(1, pos);
+        lu_.btranSparse(rho, rho_rows);
+        work += rho_rows.size();
+        bool useful = std::ranges::all_of(rho_rows, [&](Index i) {
+            return std::abs(rho[i]) <= kAlphaTol || admit(num_cols_ + i, -sign * rho[i]);
+        });
+        if (useful) {
+            for (const Index i : rho_rows) {
+                const auto row = matrix_.row(i);
+                work += static_cast<std::uint64_t>(row.size());
+                for (Index p = 0; p < row.size(); ++p) {
+                    const Index j = row.indices[p];
+                    if (in_alpha[j] == 0) {
+                        in_alpha[j] = 1;
+                        alpha_cols.push_back(j);
+                    }
+                    alpha[j] += rho[i] * row.values[p];
+                }
+            }
+            work += alpha_cols.size();
+            useful = std::ranges::all_of(alpha_cols, [&](Index j) {
+                return std::abs(alpha[j]) <= kAlphaTol || admit(j, sign * alpha[j]);
+            });
+            for (const Index j : alpha_cols) {
+                alpha[j] = 0.0;
+                in_alpha[j] = 0;
+            }
+            alpha_cols.clear();
+        }
+        for (const Index i : rho_rows) {
+            rho[i] = 0.0;
+        }
+        if (useful) {
+            reduced_costs[col] = (sense_ == Sense::Maximize ? -sign : sign) * theta / scale;
+        }
+    }
+    return work + (lu_.workUnits().ticks() - lu_before);
+}
+
 void DualSimplexSolver::getRowExternal(Index row, std::vector<Index>& indices,
                                        std::vector<Real>& values, Real& lower, Real& upper) const {
     indices.clear();

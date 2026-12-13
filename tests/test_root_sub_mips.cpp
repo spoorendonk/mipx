@@ -1,0 +1,349 @@
+#include "../src/mip/lurking_bounds.h"
+#include "../src/mip/sub_mip.h"
+#include "enumerated_models.h"
+#include "mipx/dual_simplex.h"
+#include "mipx/lp_problem.h"
+#include "mipx/mip_solver.h"
+
+#include <array>
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
+#include <cmath>
+#include <numeric>
+#include <optional>
+#include <random>
+#include <vector>
+
+using namespace mipx;
+using Catch::Matchers::WithinAbs;
+
+namespace {
+
+void maximize(LpProblem& lp) {
+    lp.sense = Sense::Maximize;
+    for (Real& c : lp.obj) {
+        c = -c;
+    }
+}
+
+/// The root keeps the weak point of its start heuristic, so that the
+/// sub-MIPs have an incumbent and something to find.
+void useWeakRoot(MipSolver& solver) {
+    solver.setVerbose(false);
+    solver.setGapTolerance(0.0);
+    solver.setRootHeuristicThresholds(0, 0);
+    solver.setRootRestart(false);
+    solver.setCutsEnabled(false);
+}
+
+}  // namespace
+
+TEST_CASE("Objective cutoff: only better points are found", "[rootsubmip]") {
+    std::mt19937 rng(7650);
+    Int solved = 0;
+    for (Int k = 0; k < 60; ++k) {
+        LpProblem lp = randomModel(rng, 4 + k % 5);
+        if (k % 2 == 1) {
+            maximize(lp);
+        }
+        const std::optional<Real> optimum = enumerateOptimum(lp);
+        if (!optimum) {
+            continue;
+        }
+        ++solved;
+        const Real better = lp.sense == Sense::Minimize ? -1.0 : 1.0;
+        for (const bool presolve : {false, true}) {
+            CAPTURE(k, *optimum, presolve);
+            MipSolver solver;
+            solver.setVerbose(false);
+            solver.setGapTolerance(0.0);
+            solver.setPresolve(presolve);
+            solver.load(lp);
+
+            // The costs are integers, so one off the optimum leaves only it.
+            solver.setObjectiveCutoff(*optimum - better);
+            const MipResult found = solver.solve();
+            REQUIRE(found.status == Status::Optimal);
+            CHECK_THAT(found.objective, WithinAbs(*optimum, kObjTol));
+            CHECK(holds(lp, found.solution, 1e-6));
+
+            solver.setObjectiveCutoff(*optimum);
+            const MipResult none = solver.solve();
+            CHECK(none.status == Status::Infeasible);
+            CHECK(none.solution.empty());
+            CHECK(none.gap == kInf);
+
+            solver.setObjectiveCutoff(std::nullopt);
+            const MipResult plain = solver.solve();
+            REQUIRE(plain.status == Status::Optimal);
+            CHECK_THAT(plain.objective, WithinAbs(*optimum, kObjTol));
+        }
+    }
+    CHECK(solved > 20);
+}
+
+TEST_CASE("Objective cutoff: a model presolve solves outright", "[rootsubmip]") {
+    LpProblem lp;
+    lp.num_cols = 1;
+    lp.obj = {1.0};
+    lp.col_lower = {2.0};
+    lp.col_upper = {5.0};
+    lp.col_type = {VarType::Integer};
+    lp.matrix = SparseMatrix(0, 1, {});
+    MipSolver solver;
+    solver.setVerbose(false);
+    solver.load(lp);
+    solver.setObjectiveCutoff(3.0);
+    const MipResult found = solver.solve();
+    REQUIRE(found.status == Status::Optimal);
+    REQUIRE(found.solution.size() == 1);
+    CHECK_THAT(found.solution[0], WithinAbs(2.0, 1e-9));
+    solver.setObjectiveCutoff(2.0);
+    const MipResult none = solver.solve();
+    CHECK(none.status == Status::Infeasible);
+    CHECK(none.solution.empty());
+}
+
+TEST_CASE("Lurking bounds: what reduced costs fix at lower cutoffs", "[rootsubmip]") {
+    const std::array types{VarType::Integer, VarType::Integer, VarType::Continuous};
+    const std::array<Real, 3> lower{0.0, 1.0, 0.0};
+    const std::array<Real, 3> upper{3.0, 2.0, 9.0};
+    const std::array<Real, 3> reduced_costs{2.0, -5.0, 4.0};
+    LurkingBounds lurking;
+    CHECK(lurking.empty());
+    lurking.record(types, lower, upper, reduced_costs, 10.0);
+    CHECK_FALSE(lurking.empty());
+
+    // Column 0 leaves 0 at a cost of 2 a unit, column 1 leaves 2 at 5.
+    auto changes = lurking.collect(lower, upper);
+    REQUIRE(changes.size() == 4);
+    const std::array<Real, 4> cutoffs{16.0, 15.0, 14.0, 12.0};
+    const std::array<Index, 4> cols{0, 1, 0, 0};
+    const std::array<Real, 4> bounds{2.0, 2.0, 1.0, 0.0};
+    for (std::size_t i = 0; i < changes.size(); ++i) {
+        CAPTURE(i);
+        CHECK_THAT(changes[i].cutoff, WithinAbs(cutoffs[i], 1e-3));
+        CHECK(changes[i].cutoff < cutoffs[i]);
+        CHECK(changes[i].col == cols[i]);
+        CHECK(changes[i].bound == bounds[i]);
+        CHECK(changes[i].is_upper == (cols[i] == 0));
+    }
+
+    // A better root LP replaces what it dominates and keeps the rest.
+    lurking.record(types, lower, upper, std::array<Real, 3>{2.0, 0.0, 0.0}, 11.5);
+    changes = lurking.collect(lower, upper);
+    REQUIRE(changes.size() == 4);
+    CHECK_THAT(changes[0].cutoff, WithinAbs(17.5, 1e-3));
+    CHECK_THAT(changes[1].cutoff, WithinAbs(15.5, 1e-3));
+    CHECK(changes[2].col == 1);
+
+    // Bounds already that tight are left out.
+    const std::array<Real, 3> tight_upper{1.0, 2.0, 9.0};
+    changes = lurking.collect(lower, tight_upper);
+    REQUIRE(changes.size() == 2);
+    CHECK(changes[0].col == 1);
+    CHECK(changes[1].bound == 0.0);
+}
+
+TEST_CASE("Lurking bounds: a column the rows hold at a bound", "[rootsubmip]") {
+    const std::array types{VarType::Integer};
+    const std::array<Real, 1> lower{0.0};
+    const std::array<Real, 1> upper{3.0};
+    for (const Real cost : {kInf, -kInf}) {
+        CAPTURE(cost);
+        LurkingBounds lurking;
+        lurking.record(types, lower, upper, std::array<Real, 1>{cost}, 10.0);
+        const auto changes = lurking.collect(lower, upper);
+        REQUIRE(changes.size() == 1);
+        CHECK(changes[0].cutoff == kInf);
+        CHECK(changes[0].is_upper == (cost > 0.0));
+        CHECK(changes[0].bound == (cost > 0.0 ? 0.0 : 3.0));
+    }
+}
+
+TEST_CASE("Basic degenerate reduced costs bound the LP away from the bound", "[rootsubmip]") {
+    std::mt19937 rng(7653);
+    Int finite = 0;
+    Int infinite = 0;
+    for (Int k = 0; k < 400; ++k) {
+        LpProblem lp = randomModel(rng, 4 + k % 5);
+        if (k % 2 == 1) {
+            maximize(lp);
+        }
+        const Real better = lp.sense == Sense::Minimize ? 1.0 : -1.0;
+        DualSimplexSolver solver;
+        solver.setVerbose(false);
+        solver.load(lp);
+        std::vector<Index> cols(lp.num_cols);
+        std::iota(cols.begin(), cols.end(), 0);
+        std::vector<Real> none(lp.num_cols, 0.0);
+        CHECK(solver.addBasicDegenerateReducedCosts(cols, 1e-6, none) == 0);
+        if (solver.solve().status != Status::Optimal) {
+            continue;
+        }
+        const Real optimum = solver.getObjective();
+        const auto primals = solver.getPrimalValues();
+        const auto plain = solver.getReducedCosts();
+        auto extended = plain;
+        (void)solver.addBasicDegenerateReducedCosts(cols, 1e-6, extended);
+        for (const Index j : cols) {
+            if (extended[j] == plain[j]) {
+                continue;
+            }
+            CAPTURE(k, j, extended[j], primals[j], lp.col_lower[j], lp.col_upper[j]);
+            const Real cost = better * extended[j];
+            REQUIRE(std::abs(cost) >= 1e-6);
+            const bool at_lower = cost > 0.0;
+            CHECK_THAT(primals[j], WithinAbs(at_lower ? lp.col_lower[j] : lp.col_upper[j], 1e-6));
+            // Half a unit off its bound, the column costs at least that much.
+            LpProblem moved = lp;
+            (at_lower ? moved.col_lower[j] : moved.col_upper[j]) += at_lower ? 0.5 : -0.5;
+            DualSimplexSolver check;
+            check.setVerbose(false);
+            check.load(moved);
+            const Status status = check.solve().status;
+            if (std::isinf(cost)) {
+                ++infinite;
+                CHECK(status == Status::Infeasible);
+            } else if (status != Status::Infeasible) {
+                ++finite;
+                REQUIRE(status == Status::Optimal);
+                CHECK(better * (check.getObjective() - optimum) >= 0.5 * std::abs(cost) - 1e-6);
+            }
+        }
+    }
+    CAPTURE(finite, infinite);
+    CHECK(finite > 0);
+}
+
+TEST_CASE("Root sub-MIPs: nested solves run them down to the last level", "[rootsubmip]") {
+    std::mt19937 rng(7654);
+    Int nested_ran = 0;
+    for (Int k = 0; k < 60; ++k) {
+        const LpProblem lp = randomModel(rng, 4 + k % 5);
+        for (const Int level : {1, MipSolver::kMaxRootSubMipLevel}) {
+            MipSolver solver;
+            useWeakRoot(solver);
+            solver.setRootSubMipsEnabled(true);
+            solver.setRootSubMipLevel(level);
+            solver.load(lp);
+            (void)solver.solve();
+            const bool ran =
+                solver.getRootReducedCostStats().ran || solver.getSubMipRensStats().ran;
+            if (level == 1) {
+                nested_ran += ran ? 1 : 0;
+            } else {
+                CHECK_FALSE(ran);
+            }
+        }
+    }
+    CHECK(nested_ran > 0);
+}
+
+TEST_CASE("Root sub-MIPs: the cutoff reaches the sub-MIP", "[rootsubmip]") {
+    std::mt19937 rng(7651);
+    Int solved = 0;
+    for (Int k = 0; k < 20; ++k) {
+        const LpProblem lp = randomModel(rng, 4 + k % 5);
+        const std::optional<Real> optimum = enumerateOptimum(lp);
+        if (!optimum) {
+            continue;
+        }
+        ++solved;
+        CAPTURE(k, *optimum);
+        const DualSimplexOptions options = DualSimplexOptions::legacy();
+        SubMipSettings settings{.lp_options = options, .node_limit = 1000, .presolve = true};
+        settings.cutoff = *optimum + 1.0;
+        const MipResult found = solveSubMip(lp, settings, Deadline{});
+        REQUIRE(found.status == Status::Optimal);
+        CHECK_THAT(found.objective, WithinAbs(*optimum, kObjTol));
+        settings.cutoff = *optimum;
+        CHECK(solveSubMip(lp, settings, Deadline{}).status == Status::Infeasible);
+    }
+    CHECK(solved > 5);
+}
+
+TEST_CASE("Root sub-MIPs: they improve an incumbent and keep the optimum", "[rootsubmip]") {
+    std::mt19937 rng(7652);
+    Int reduced_cost_ran = 0;
+    Int reduced_cost_improved = 0;
+    Int rens_ran = 0;
+    Int nothing_better = 0;
+    Int same_tree = 0;
+    for (Int k = 0; k < 200; ++k) {
+        LpProblem lp = randomModel(rng, 4 + k % 5);
+        if (k % 4 == 3) {
+            maximize(lp);
+        }
+        const std::optional<Real> optimum = enumerateOptimum(lp);
+        CAPTURE(k, optimum.value_or(kInf));
+
+        MipSolver plain;
+        useWeakRoot(plain);
+        plain.setRootSubMipsEnabled(false);
+        plain.load(lp);
+        const MipResult without = plain.solve();
+        CHECK_FALSE(plain.getRootReducedCostStats().ran);
+        CHECK_FALSE(plain.getSubMipRensStats().ran);
+
+        MipSolver solver;
+        useWeakRoot(solver);
+        solver.setRootSubMipsEnabled(true);
+        solver.load(lp);
+        const MipResult result = solver.solve();
+        if (!optimum) {
+            CHECK(result.status == Status::Infeasible);
+            continue;
+        }
+        REQUIRE(result.status == Status::Optimal);
+        CHECK_THAT(result.objective, WithinAbs(*optimum, kObjTol));
+        REQUIRE(holds(lp, result.solution, 1e-6));
+
+        const auto& reduced_cost = solver.getRootReducedCostStats();
+        const auto& rens = solver.getSubMipRensStats();
+        reduced_cost_ran += reduced_cost.ran ? 1 : 0;
+        reduced_cost_improved += reduced_cost.incumbents;
+        rens_ran += rens.ran ? 1 : 0;
+        nothing_better += reduced_cost.sub_mips_infeasible + rens.sub_mips_infeasible;
+        if (rens.ran && reduced_cost.incumbents + rens.incumbents == 0) {
+            // With no new incumbent the tree starts from the LP the root
+            // left, bounds and basis, so it goes as it does without them.
+            CHECK(result.nodes == without.nodes);
+            CHECK(result.lp_iterations - reduced_cost.lp_iterations - rens.lp_iterations ==
+                  without.lp_iterations);
+            ++same_tree;
+        }
+    }
+    CAPTURE(reduced_cost_ran, reduced_cost_improved, rens_ran, nothing_better, same_tree);
+    CHECK(reduced_cost_ran > 0);
+    CHECK(reduced_cost_improved > 0);
+    CHECK(rens_ran > 0);
+    CHECK(nothing_better > 0);
+    CHECK(same_tree > 0);
+}
+
+TEST_CASE("Root sub-MIPs: the RENS dive's point lies on the rows", "[rootsubmip]") {
+    // min y with y >= 4x - 2 and y >= 1 - 2x: at x = 0 the row gives y = 1,
+    // and the bound propagation derives for y is a margin below that.
+    LpProblem lp;
+    lp.num_cols = 2;
+    lp.obj = {0.0, 1.0};
+    lp.col_lower = {0.0, 0.0};
+    lp.col_upper = {1.0, 4.0};
+    lp.col_type = {VarType::Binary, VarType::Continuous};
+    lp.num_rows = 2;
+    lp.row_lower = {-2.0, 1.0};
+    lp.row_upper = {kInf, kInf};
+    lp.matrix = SparseMatrix(2, 2, {{0, 0, -4.0}, {0, 1, 1.0}, {1, 0, 2.0}, {1, 1, 1.0}});
+
+    MipSolver solver;
+    useWeakRoot(solver);
+    solver.setPresolve(false);
+    solver.setPreRootFeasibilityJumpEnabled(false);
+    solver.setRootSubMipsEnabled(true);
+    solver.load(lp);
+    const MipResult result = solver.solve();
+    REQUIRE(result.status == Status::Optimal);
+    CHECK(solver.getSubMipRensStats().incumbents > 0);
+    CHECK_THAT(result.objective, WithinAbs(1.0, 1e-9));
+}

@@ -26,6 +26,7 @@
 #include "../lp/lp_crossover.h"
 #include "conflict_ray.h"
 #include "conflict_watches.h"
+#include "lurking_bounds.h"
 #include "mipx/barrier.h"
 #include "mipx/bound_conflict.h"
 #include "mipx/cut_pool.h"
@@ -5907,11 +5908,12 @@ MipResult MipSolver::solve() {
     root_lp_lookahead_stats_ = {};
     branching_stats_ = {};
     root_restart_stats_ = {};
+    root_submip_history_ = {};
     if (!loaded_) {
         return {};
     }
     if (problem_.sense == Sense::Minimize) {
-        return solveMinimization();
+        return solveBelowCutoff(objective_cutoff_.value_or(kInf));
     }
     // The search solves minimizations only, so a maximization is solved as
     // min -c'x - offset and its objective values are negated back.
@@ -5924,11 +5926,39 @@ MipResult MipSolver::solve() {
     } restore{*this};
     negateObjective(problem_);
     log_obj_sign_ = -1.0;
-    MipResult result = solveMinimization();
+    MipResult result = solveBelowCutoff(objective_cutoff_ ? -*objective_cutoff_ : kInf);
     // 0.0 - x rather than -x, so an objective never set stays 0.0, not -0.0.
     result.objective = 0.0 - result.objective;
     result.best_bound = -result.best_bound;
     pre_root_stats_.incumbent_at_root = -pre_root_stats_.incumbent_at_root;
+    return result;
+}
+
+MipResult MipSolver::solveBelowCutoff(Real cutoff) {
+    if (cutoff == kInf) {
+        return solveMinimization();
+    }
+    struct RestoreCutoff {
+        MipSolver& solver;
+        ~RestoreCutoff() { solver.restart_cutoff_ = kInf; }
+    } restore{*this};
+    // A native SOS model is also solved for its recession rays, under another
+    // objective (confirmNativeSosUnbounded), so there the cutoff only filters.
+    restart_cutoff_ = problem_.hasNativeSos() ? kInf : cutoff;
+    MipResult result = solveMinimization();
+    if (result.status == Status::Unbounded ||
+        (!result.solution.empty() && result.objective < cutoff)) {
+        return result;
+    }
+    const MipResult none;
+    result.solution.clear();
+    result.objective = none.objective;
+    result.gap = none.gap;
+    result.gap_limit_reached = false;
+    if (result.status == Status::Optimal) {
+        result.status = Status::Infeasible;
+        result.best_bound = kInf;
+    }
     return result;
 }
 
@@ -6230,6 +6260,11 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     obj_prop_node_tightenings_.store(0, std::memory_order_relaxed);
     obj_prop_node_infeasible_.store(0, std::memory_order_relaxed);
     obj_prop_repropagations_.store(0, std::memory_order_relaxed);
+    const bool root_submips = root_submips_enabled_ && root_submip_level_ < kMaxRootSubMipLevel;
+    root_lurking_bounds_ = root_submips ? std::make_unique<LurkingBounds>() : nullptr;
+    root_lurking_work_ = 0.0;
+    root_reduced_cost_stats_ = {};
+    submip_rens_stats_ = {};
     conflict_watches_.reset();
     for (auto& clause : conflict_pool_) {
         recycleConflictClause(std::move(clause));
@@ -6603,8 +6638,10 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             // LP/MIP subsolvers already report values in the transformed space
             // including transformed obj_offset. Postsolve reconstructs primal
             // variables only; objective/bound offsets must not be added again.
-            // A restarted run can end on its cutoff, whose point the caller holds.
-            if (!result.solution.empty() || (result.status == Status::Optimal && !restarted)) {
+            // A restarted run can end on its cutoff, whose point the caller
+            // holds. Only a model presolve emptied has an empty point.
+            if (!result.solution.empty() ||
+                (result.status == Status::Optimal && (!restarted || problem_.num_cols == 0))) {
                 result.solution = presolver.postsolve(result.solution);
             }
         }
@@ -8000,6 +8037,8 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             stats.lp_work_units + (static_cast<double>(stats.row_visits) + stats.lp_solves) * 1e-6;
     }
 
+    recordLurkingBounds(lp, root_bound);
+
     // The cut loop, the back-outs and the tree reuse this solver: each solve
     // that runs against the deadline sets its own limit.
     setLpTimeLimit(lp, -1.0);
@@ -8222,16 +8261,37 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     // Without an optimal root LP (a cut back-out that did not re-solve) these
     // reduced costs prove nothing about root_primals and root_bound.
     const bool root_reduced_costs_valid = lp.getStatus() == Status::Optimal;
+    total_work += root_lurking_work_;
     HeuristicRuntimeConfig runtime_config = makeHeuristicRuntimeConfig();
     HeuristicRuntime root_runtime(runtime_config);
     if (incumbent < solution_pool.bestObjective() && !best_solution.empty()) {
         solution_pool.submit({best_solution, incumbent}, "pre_root_stage", 0);
     }
+    // The result when nothing better than the incumbent is left.
+    const auto incumbentOptimalResult = [&]() -> MipResult {
+        root_runtime.finish();
+        MipResult result;
+        result.status = Status::Optimal;
+        result.objective = incumbent;
+        result.best_bound = incumbent;
+        result.gap = 0.0;
+        result.nodes = 1;
+        result.lp_iterations = total_lp_iters;
+        result.work_units = canonicalReportedWork(total_work);
+        result.time_seconds = elapsed();
+        result.solution = std::move(best_solution);
+        applyPostsolve(result);
+        restoreProblem();
+        return result;
+    };
     if (restart_cutoff_ < incumbent) {
         // From here on the run looks only for what beats the restart's
         // incumbent. Its point can violate the fixings, so there is none here.
         incumbent = restart_cutoff_;
         best_solution.clear();
+        if (!native_sos && root_bound >= pruneBound(incumbent)) {
+            return incumbentOptimalResult();
+        }
     }
 
     const bool normalized =
@@ -8341,21 +8401,40 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             root_heur_outcome.feasjump_passes);
     }
 
-    // The root sub-MIP RENS (#718), opt-in: only a root the portfolio left
-    // without an incumbent.
-    submip_rens_stats_ = {};
-    if (submip_rens_enabled_ && incumbent == kInf && root_int_inf > 0 && timeLeft() > 0.0) {
-        runRootSubMipRens(lp, root_primals, root_lp_iters, solution_pool, incumbent, best_solution);
-        total_lp_iters += submip_rens_stats_.lp_iterations;
-        total_work += submip_rens_stats_.work_units;
+    // The root sub-MIPs: HiGHS's schedule (#765), the root reduced-cost
+    // heuristic and then RENS. With that off, RENS alone is opt-in (#718), on
+    // a root the portfolio left without an incumbent.
+    const auto finishRootSubMip = [&](const char* name, const MipRootSubMipStats& s) {
+        total_lp_iters += s.lp_iterations;
+        total_work += s.work_units;
         if (verbose_) {
-            const auto& s = submip_rens_stats_;
             log_.log(
-                "Sub-MIP RENS: ran=%d dive_nodes=%d backtracks=%d sub_mips=%d "
-                "sub_mip_nodes=%d fixing_rate=%.3f incumbents=%d lp_iters=%d work=%.3f\n",
-                s.ran ? 1 : 0, s.dive_nodes, s.backtracks, s.sub_mips, s.sub_mip_nodes,
-                s.fixing_rate, s.incumbents, s.lp_iterations, s.work_units);
+                "%s: ran=%d dive_nodes=%d backtracks=%d sub_mips=%d "
+                "sub_mip_nodes=%d fixing_rate=%.3f incumbents=%d lp_iters=%d work=%.3f "
+                "incumbent=%.10g time=%.2f\n",
+                name, s.ran ? 1 : 0, s.dive_nodes, s.backtracks, s.sub_mips, s.sub_mip_nodes,
+                s.fixing_rate, s.incumbents, s.lp_iterations, s.work_units,
+                log_obj_sign_ * incumbent, elapsed());
         }
+    };
+    // HiGHS's moreHeuristicsAllowed at the root: 5% of the LP iterations, and
+    // 10000, or 80% in a sub-MIP. Without an incumbent there is no limit.
+    const auto rootSubMipAllowed = [&]() {
+        const auto iterations = static_cast<Real>(total_lp_iters);
+        const Real allowed =
+            root_submip_level_ > 0 ? 0.8 * iterations : 0.05 * iterations + 10000.0;
+        return timeLeft() > 0.0 &&
+               (incumbent == kInf || root_submip_history_.lp_iterations < allowed);
+    };
+    if (root_submips && root_int_inf > 0 && rootSubMipAllowed()) {
+        runRootReducedCostSubMip(lp, root_bound, solution_pool, incumbent, best_solution);
+        finishRootSubMip("Root reduced-cost sub-MIP", root_reduced_cost_stats_);
+    }
+    if (root_int_inf > 0 &&
+        (root_submips_enabled_ ? root_submips && rootSubMipAllowed()
+                               : submip_rens_enabled_ && incumbent == kInf && timeLeft() > 0.0)) {
+        runRootSubMipRens(lp, root_primals, root_lp_iters, solution_pool, incumbent, best_solution);
+        finishRootSubMip("Sub-MIP RENS", submip_rens_stats_);
     }
 
     const bool root_basis_dirty = root_heur_outcome.basis_dirty || submip_rens_stats_.ran;
@@ -8432,20 +8511,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         if (verbose_) {
             log_.log("Root fixings leave nothing better than the incumbent.\n");
         }
-        root_runtime.finish();
-        MipResult result;
-        result.status = Status::Optimal;
-        result.objective = incumbent;
-        result.best_bound = incumbent;
-        result.gap = 0.0;
-        result.nodes = 1;
-        result.lp_iterations = total_lp_iters;
-        result.work_units = canonicalReportedWork(total_work);
-        result.time_seconds = elapsed();
-        result.solution = std::move(best_solution);
-        applyPostsolve(result);
-        restoreProblem();
-        return result;
+        return incumbentOptimalResult();
     }
 
     // Root restart (#764): presolve finds more on the model the fixings left.
@@ -9463,6 +9529,7 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
         total_cuts += cuts_this_round;
         rounds_done = round + 1;
         Real new_obj = result.objective;
+        recordLurkingBounds(lp, new_obj);
         Real improvement = std::abs(new_obj - prev_obj);
         const Real orthogonality = averageOrthogonality(selected_cuts);
         const double separation_seconds = std::accumulate(

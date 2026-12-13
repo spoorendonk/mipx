@@ -1,6 +1,7 @@
 #include "sub_mip.h"
 
 #include "../heuristics/common.h"
+#include "lurking_bounds.h"
 #include "mipx/deadline.h"
 #include "mipx/domain.h"
 #include "mipx/dual_simplex.h"
@@ -37,6 +38,11 @@ MipResult solveSubMip(const LpProblem& sub, const SubMipSettings& settings,
     sub_solver.setPreRootLpLightEnabled(false);
     sub_solver.setPreRootPortfolioEnabled(false);
     sub_solver.setSubMipRensEnabled(false);
+    sub_solver.setRootSubMipsEnabled(settings.root_submip_level > 0);
+    sub_solver.setRootSubMipLevel(settings.root_submip_level);
+    if (settings.cutoff < kInf) {
+        sub_solver.setObjectiveCutoff(settings.cutoff);
+    }
     sub_solver.setIncumbentDive(0);
     // Measured on whole solves only (#764, #766).
     sub_solver.setRootRestart(false);
@@ -54,6 +60,8 @@ namespace {
 // root. Its constants, by their HiGHS names:
 constexpr Real kFeasTol = 1e-6;                // mip_feasibility_tolerance
 constexpr Real kTargetFixingRate = 0.6;        // determineTargetFixingRate, no observations yet
+constexpr Real kMaxReducedCostRate = 0.5;      // rootReducedCost stops fixing here,
+constexpr Real kMinReducedCostRate = 0.3;      // and solves no sub-MIP below this.
 constexpr Real kMinSubMipFixingRate = 0.1;     // below it HiGHS dives depth-first instead
 constexpr Int kMaxBacktracks = 10;             // nbacktracks
 constexpr Int kSubMipNodeLimit = 200;          // 200 + num_nodes / 20, num_nodes = 0 at the root
@@ -155,16 +163,51 @@ std::vector<Index> orderedIntegerColumns(const LpProblem& problem, const CliqueT
     return order;
 }
 
+/// HeuristicNeighbourhood: the share of the integer columns unfixed at the
+/// start that the domain's changes since have fixed.
+class FixingRate {
+public:
+    FixingRate(const DomainPropagator& domain, std::span<const VarType> types, Index num_unfixed)
+        : domain_(domain),
+          types_(types),
+          start_(domain.numChanges()),
+          checked_(start_),
+          num_unfixed_(num_unfixed) {}
+
+    /// getFixingRate.
+    Real get() {
+        while (checked_ < domain_.numChanges()) {
+            const Index col = domain_.changedColumn(checked_++);
+            if (isIntegerColumn(types_[col]) && domain_.getLower(col) == domain_.getUpper(col)) {
+                fixed_.insert(col);
+            }
+        }
+        return num_unfixed_ > 0 ? static_cast<Real>(fixed_.size()) / static_cast<Real>(num_unfixed_)
+                                : 0.0;
+    }
+
+    /// backtracked: count again from the start.
+    void restart() {
+        checked_ = start_;
+        fixed_.clear();
+    }
+
+private:
+    const DomainPropagator& domain_;
+    std::span<const VarType> types_;
+    std::size_t start_;
+    std::size_t checked_;
+    Index num_unfixed_;
+    std::unordered_set<Index> fixed_;
+};
+
 /// HiGHS's HighsSearch, cut down to what RENS uses: a stack of dive nodes,
 /// each with the branching decision towards its child and how many of its
 /// two children are still open. Every node but the first owns one domain
 /// checkpoint, pushed when it was opened.
 class RensDive {
 public:
-    RensDive(DomainPropagator& domain, Index num_int_total)
-        : domain_(domain), start_(domain.numChanges()), num_total_(num_int_total) {
-        stack_.push_back({});
-    }
+    explicit RensDive(DomainPropagator& domain) : domain_(domain) { stack_.push_back({}); }
 
     [[nodiscard]] bool hasNode() const { return !stack_.empty(); }
     [[nodiscard]] Int depth() const { return static_cast<Int>(stack_.size()); }
@@ -245,27 +288,6 @@ public:
         return true;
     }
 
-    /// HeuristicNeighbourhood::getFixingRate: the share of the integer
-    /// columns unfixed at the start that the dive has fixed.
-    Real fixingRate() {
-        while (checked_ < domain_.numChanges()) {
-            const Index col = domain_.changedColumn(checked_++);
-            if (isIntegerColumn(type(col)) && domain_.getLower(col) == domain_.getUpper(col)) {
-                fixed_.insert(col);
-            }
-        }
-        return num_total_ > 0 ? static_cast<Real>(fixed_.size()) / static_cast<Real>(num_total_)
-                              : 0.0;
-    }
-
-    /// HeuristicNeighbourhood::backtracked: count again from the start.
-    void neighbourhoodBacktracked() {
-        checked_ = start_;
-        fixed_.clear();
-    }
-
-    void setColumnTypes(std::span<const VarType> types) { types_ = types; }
-
 private:
     struct Decision {
         Index col = -1;
@@ -276,8 +298,6 @@ private:
         Decision decision;
         Int open = 2;
     };
-
-    [[nodiscard]] VarType type(Index col) const { return types_[col]; }
 
     static Decision flip(const Decision& d) {
         // HighsSearch::flipBranchingDecision.
@@ -306,16 +326,232 @@ private:
     }
 
     DomainPropagator& domain_;
-    std::span<const VarType> types_;
     std::vector<Node> stack_;
     bool infeasible_ = false;
-    std::size_t start_;
-    std::size_t checked_ = 0;
-    Index num_total_;
-    std::unordered_set<Index> fixed_;
 };
 
 }  // namespace
+
+bool MipSolver::loadRootDomain(const DualSimplexSolver& lp, DomainPropagator& domain,
+                               std::vector<Real>& lower, std::vector<Real>& upper) const {
+    if (problem_.hasNativeSos() || std::ranges::any_of(problem_.col_type, [](VarType t) {
+            return t == VarType::SemiContinuous || t == VarType::SemiInteger;
+        })) {
+        return false;
+    }
+    const Index n = problem_.num_cols;
+    lower.resize(n);
+    upper.resize(n);
+    domain.load(problem_);
+    if (cliquePropagationActive()) {
+        domain.setCliqueTable(&clique_table_);
+    }
+    for (Index j = 0; j < n; ++j) {
+        lp.getColBounds(j, lower[j], upper[j]);
+        domain.setBound(j, lower[j], upper[j]);
+    }
+    return domain.propagate();
+}
+
+bool MipSolver::acceptRootSubMipPoint(std::vector<Real> point, const char* source,
+                                      MipRootSubMipStats& stats, SolutionPool& solutions,
+                                      Real& incumbent, std::vector<Real>& best_solution) {
+    if (!heuristic_detail::isFeasiblePoint(problem_, point)) {
+        return false;
+    }
+    const Real objective = heuristic_detail::computeObjective(problem_, point);
+    if (!betterObjective(Sense::Minimize, objective, incumbent)) {
+        return false;
+    }
+    incumbent = objective;
+    best_solution = std::move(point);
+    ++stats.incumbents;
+    solutions.submit({best_solution, incumbent}, source, 0);
+    return true;
+}
+
+MipResult MipSolver::solveRootSubMip(const DomainPropagator& domain, Real fixing_rate,
+                                     const char* source, std::uint64_t salt,
+                                     MipRootSubMipStats& stats, SolutionPool& solutions,
+                                     Real& incumbent, std::vector<Real>& best_solution) {
+    // Deviations: the sub-MIP takes the model's rows, not the root LP's cuts,
+    // and neither the parent's pseudocosts nor its cliques. It has no limit of
+    // 12 stalled dives or 500 leaves beside its node limit.
+    LpProblem sub = problem_;
+    Real num_integer = 0.0;
+    for (Index j = 0; j < sub.num_cols; ++j) {
+        sub.col_lower[j] = domain.getLower(j);
+        sub.col_upper[j] = domain.getUpper(j);
+        num_integer += isIntegerColumn(sub.col_type[j]) ? 1.0 : 0.0;
+    }
+    MipResult result =
+        solveSubMip(sub,
+                    {.lp_options = lpOptions(),
+                     .row_price_actual_work = dual_row_price_actual_work_,
+                     .retain_dse = dual_retain_dse_weights_,
+                     .seed = heuristic_seed_ ^ mixHash(salt),
+                     .node_limit = kSubMipNodeLimit,
+                     .presolve = true,
+                     .cuts = true,
+                     .cutoff = incumbent,
+                     .root_submip_level = root_submips_enabled_ ? root_submip_level_ + 1 : 0},
+                    Deadline::after(timeLeft()));
+    ++stats.sub_mips;
+    stats.sub_mip_nodes += result.nodes;
+    stats.lp_iterations += result.lp_iterations;
+    stats.work_units += std::max(0.0, result.work_units);
+    // HiGHS scales the iterations by the share of the columns left unfixed.
+    const auto num_cols = static_cast<Real>(sub.num_cols);
+    root_submip_history_.lp_iterations += (num_cols - fixing_rate * num_integer) /
+                                          std::max(1.0, num_cols) *
+                                          static_cast<Real>(result.lp_iterations);
+
+    if (result.status == Status::Infeasible) {
+        root_submip_history_.infeasible_rates += fixing_rate;
+        ++root_submip_history_.infeasible;
+        ++stats.sub_mips_infeasible;
+    } else if (!result.solution.empty() &&
+               acceptRootSubMipPoint(result.solution, source, stats, solutions, incumbent,
+                                     best_solution)) {
+        root_submip_history_.success_rates += fixing_rate;
+        ++root_submip_history_.successes;
+    }
+    return result;
+}
+
+Real MipSolver::targetFixingRate() {
+    auto& history = root_submip_history_;
+    Real low = kTargetFixingRate;
+    Real high = kTargetFixingRate;
+    if (history.infeasible > 0) {
+        high = 0.9 * history.infeasible_rates / history.infeasible;
+        low = std::min(low, high);
+    }
+    if (history.successes > 0) {
+        const Real rate = history.success_rates / history.successes;
+        low = std::min(low, 0.9 * rate);
+        high = std::max(1.1 * rate, high);
+    }
+    // HiGHS draws from its random generator; a hash keeps this repeatable.
+    const Real draw =
+        std::ldexp(static_cast<Real>(mixHash(heuristic_seed_ + ++history.draws) >> 11), -53);
+    return low + draw * (high - low);
+}
+
+void MipSolver::recordLurkingBounds(DualSimplexSolver& lp, Real objective) {
+    if (!root_lurking_bounds_ || lp.getStatus() != Status::Optimal) {
+        return;
+    }
+    std::vector<Real> lower(problem_.num_cols);
+    std::vector<Real> upper(problem_.num_cols);
+    for (Index j = 0; j < problem_.num_cols; ++j) {
+        lp.getColBounds(j, lower[j], upper[j]);
+    }
+    // Cuts leave most columns at a bound basic, with no reduced cost of their
+    // own: on beasleyC3, 290 of 853 against 51 nonbasic ones.
+    auto reduced_costs = lp.getReducedCosts();
+    std::vector<Index> integer_cols;
+    for (Index j = 0; j < problem_.num_cols; ++j) {
+        if (isIntegerColumn(problem_.col_type[j])) {
+            integer_cols.push_back(j);
+        }
+    }
+    WorkUnits work;
+    work.count(lp.addBasicDegenerateReducedCosts(integer_cols, kFeasTol, reduced_costs));
+    root_lurking_work_ += work.units();
+    root_lurking_bounds_->record(problem_.col_type, lower, upper, reduced_costs, objective);
+}
+
+// HighsPrimalHeuristics::rootReducedCost. Deviation: where HiGHS learns a
+// conflict from an infeasible fixing and backtracks, the undone fixing's
+// opposite is set one level up, which the same proof gives.
+void MipSolver::runRootReducedCostSubMip(const DualSimplexSolver& lp, Real root_bound,
+                                         SolutionPool& solutions, Real& incumbent,
+                                         std::vector<Real>& best_solution) {
+    auto& stats = root_reduced_cost_stats_;
+    stats = {};
+    std::vector<Real> lower;
+    std::vector<Real> upper;
+    DomainPropagator domain;
+    if (!root_lurking_bounds_ || root_lurking_bounds_->empty() ||
+        !loadRootDomain(lp, domain, lower, upper)) {
+        return;
+    }
+    using Change = LurkingBounds::Change;
+    const auto active = [&](const Change& c) {
+        return c.is_upper ? domain.getUpper(c.col) <= c.bound : domain.getLower(c.col) >= c.bound;
+    };
+    // False when the bounds cross or propagation finds the domain empty.
+    const auto apply = [&](const Change& c) {
+        if (c.is_upper ? c.bound < domain.getLower(c.col) : c.bound > domain.getUpper(c.col)) {
+            return false;
+        }
+        domain.setBound(c.col, c.is_upper ? -kInf : c.bound, c.is_upper ? c.bound : kInf);
+        return domain.propagate();
+    };
+    const auto flipped = [](const Change& c) {
+        return Change{c.cutoff, c.col, c.is_upper ? c.bound + 1.0 : c.bound - 1.0, !c.is_upper};
+    };
+
+    // What the incumbent already implies holds for every better point: HiGHS
+    // has it in its global domain, so it does not count as fixed here.
+    for (const auto& change : root_lurking_bounds_->collect(lower, upper)) {
+        if (change.cutoff < incumbent) {
+            break;
+        }
+        if (!active(change) && !apply(change)) {
+            return;
+        }
+    }
+    Index num_integer = 0;
+    Index num_unfixed = 0;
+    for (Index j = 0; j < problem_.num_cols; ++j) {
+        lower[j] = domain.getLower(j);
+        upper[j] = domain.getUpper(j);
+        if (isIntegerColumn(problem_.col_type[j])) {
+            ++num_integer;
+            num_unfixed += lower[j] < upper[j] ? 1 : 0;
+        }
+    }
+    const auto changes = root_lurking_bounds_->collect(lower, upper);
+    if (10 * changes.size() < static_cast<std::size_t>(num_integer)) {
+        return;
+    }
+    stats.ran = true;
+
+    FixingRate fixing_rate(domain, problem_.col_type, num_unfixed);
+    std::vector<Change> path;  // One domain checkpoint each.
+    for (const auto& change : changes) {
+        if (change.cutoff <= root_bound + kFeasTol) {
+            break;
+        }
+        if (active(change)) {
+            continue;
+        }
+        domain.pushCheckpoint();
+        path.push_back(change);
+        bool feasible = apply(change);
+        while (!feasible) {
+            if (path.empty()) {
+                return;  // Nothing better than the incumbent is left.
+            }
+            const Change undone = path.back();
+            path.pop_back();
+            domain.popCheckpoint();
+            fixing_rate.restart();
+            ++stats.backtracks;
+            feasible = apply(flipped(undone));
+        }
+        if (fixing_rate.get() >= kMaxReducedCostRate) {
+            break;
+        }
+    }
+    stats.fixing_rate = fixing_rate.get();
+    if (stats.fixing_rate >= kMinReducedCostRate && timeLeft() > 0.0) {
+        (void)solveRootSubMip(domain, stats.fixing_rate, "root_reduced_cost", 0, stats, solutions,
+                              incumbent, best_solution);
+    }
+}
 
 void MipSolver::runRootSubMipRens(DualSimplexSolver& lp, std::span<const Real> root_primals,
                                   Int root_lp_iterations, SolutionPool& solutions, Real& incumbent,
@@ -323,31 +559,12 @@ void MipSolver::runRootSubMipRens(DualSimplexSolver& lp, std::span<const Real> r
     auto& stats = submip_rens_stats_;
     stats = {};
     const Index n = problem_.num_cols;
-    if (problem_.hasNativeSos() || std::cmp_less(root_primals.size(), n)) {
-        return;
-    }
-    for (Index j = 0; j < n; ++j) {
-        const VarType t = problem_.col_type[j];
-        if (t == VarType::SemiContinuous || t == VarType::SemiInteger) {
-            return;
-        }
-    }
-
     // The dive starts from the root LP's bounds, its global domain.
-    std::vector<Real> global_lower(n);
-    std::vector<Real> global_upper(n);
-    for (Index j = 0; j < n; ++j) {
-        lp.getColBounds(j, global_lower[j], global_upper[j]);
-    }
+    std::vector<Real> global_lower;
+    std::vector<Real> global_upper;
     DomainPropagator domain;
-    domain.load(problem_);
-    if (cliquePropagationActive()) {
-        domain.setCliqueTable(&clique_table_);
-    }
-    for (Index j = 0; j < n; ++j) {
-        domain.setBound(j, global_lower[j], global_upper[j]);
-    }
-    if (!domain.propagate()) {
+    if (std::cmp_less(root_primals.size(), n) ||
+        !loadRootDomain(lp, domain, global_lower, global_upper)) {
         return;
     }
 
@@ -360,9 +577,14 @@ void MipSolver::runRootSubMipRens(DualSimplexSolver& lp, std::span<const Real> r
     const auto saved_basis = lp.getBasis();
     std::vector<Real> lp_lower = global_lower;
     std::vector<Real> lp_upper = global_upper;
-    // HighsLpRelaxation::flushDomain: the dive LP takes the domain's bounds.
+    // HighsLpRelaxation::flushDomain: the dive LP takes the domain's bounds on
+    // the integer columns. Propagation relaxes those of continuous ones by a
+    // margin, and the LP's point would rest on them, just outside the rows.
     const auto flushDomain = [&]() {
         for (Index j = 0; j < n; ++j) {
+            if (!isIntegerColumn(problem_.col_type[j])) {
+                continue;
+            }
             const Real lo = domain.getLower(j);
             const Real up = domain.getUpper(j);
             if (lo != lp_lower[j] || up != lp_upper[j]) {
@@ -373,22 +595,8 @@ void MipSolver::runRootSubMipRens(DualSimplexSolver& lp, std::span<const Real> r
         }
     };
 
-    const auto accept = [&](std::vector<Real> point, const char* source) {
-        if (!heuristic_detail::isFeasiblePoint(problem_, point)) {
-            return;
-        }
-        const Real objective = heuristic_detail::computeObjective(problem_, point);
-        if (!betterObjective(Sense::Minimize, objective, incumbent)) {
-            return;
-        }
-        incumbent = objective;
-        best_solution = std::move(point);
-        ++stats.incumbents;
-        solutions.submit({best_solution, incumbent}, source, 0);
-    };
-
-    RensDive heur(domain, static_cast<Index>(intcols.size()));
-    heur.setColumnTypes(problem_.col_type);
+    RensDive heur(domain);
+    FixingRate fixing_rate(domain, problem_.col_type, static_cast<Index>(intcols.size()));
 
     // HighsSearch::evaluateNode, for a heuristic search: propagate, solve the
     // LP, prune an infeasible node, one past the cutoff, or an integral one
@@ -432,33 +640,24 @@ void MipSolver::runRootSubMipRens(DualSimplexSolver& lp, std::span<const Real> r
             for (const Index j : intcols) {
                 point[j] = std::round(point[j]);
             }
-            accept(std::move(point), "submip_rens");
+            acceptRootSubMipPoint(std::move(point), "submip_rens", stats, solutions, incumbent,
+                                  best_solution);
             heur.cutoffNode();
         }
         return true;
     };
 
-    Real maxfixingrate = kTargetFixingRate;
+    Real maxfixingrate = targetFixingRate();
     Real fixingrate = 0.0;
     Int targetdepth = 1;
     Int nbacktracks = -1;
     const Real root_total = static_cast<Real>(root_lp_iterations);
 
-    const DualSimplexOptions sub_lp_options = lpOptions();
-    Int num_continuous = 0;
-    for (Index j = 0; j < n; ++j) {
-        num_continuous += isIntegerColumn(problem_.col_type[j]) ? 0 : 1;
-    }
-    const auto num_integer = static_cast<Real>(intcols.size());
-    // subMipShouldRetry's heuristic LP iterations: the dive's, plus each
-    // sub-MIP's scaled by the share of the columns it left unfixed.
-    Real retry_iterations = 0.0;
-
     // HiGHS's `goto retry` loop: each pass dives from the target depth, then
     // solves one sub-MIP.
     while (true) {
         ++nbacktracks;
-        heur.neighbourhoodBacktracked();
+        fixing_rate.restart();
         if (heur.depth() > targetdepth && !heur.backtrackUntilDepth(targetdepth)) {
             break;
         }
@@ -474,11 +673,11 @@ void MipSolver::runRootSubMipRens(DualSimplexSolver& lp, std::span<const Real> r
                 if (!heur.backtrack()) {
                     break;
                 }
-                heur.neighbourhoodBacktracked();
+                fixing_rate.restart();
                 continue;
             }
 
-            fixingrate = heur.fixingRate();
+            fixingrate = fixing_rate.get();
             if (fixingrate >= maxfixingrate || nbacktracks >= kMaxBacktracks) {
                 break;
             }
@@ -487,7 +686,7 @@ void MipSolver::runRootSubMipRens(DualSimplexSolver& lp, std::span<const Real> r
             // value, until the fixing rate has gone a tenth of the way to 1.
             Int num_branched = 0;
             const Real stop_fixing_rate =
-                std::min(1.0 - (1.0 - heur.fixingRate()) * 0.9, maxfixingrate);
+                std::min(1.0 - (1.0 - fixing_rate.get()) * 0.9, maxfixingrate);
             for (const Index i : intcols) {
                 if (domain.getLower(i) == domain.getUpper(i)) {
                     continue;
@@ -510,7 +709,7 @@ void MipSolver::runRootSubMipRens(DualSimplexSolver& lp, std::span<const Real> r
                         break;
                     }
                 }
-                if (heur.fixingRate() >= stop_fixing_rate) {
+                if (fixing_rate.get() >= stop_fixing_rate) {
                     break;
                 }
             }
@@ -551,7 +750,7 @@ void MipSolver::runRootSubMipRens(DualSimplexSolver& lp, std::span<const Real> r
                         if (!heur.propagate()) {
                             break;
                         }
-                        fixingrate = heur.fixingRate();
+                        fixingrate = fixing_rate.get();
                     }
                     if (domain.getUpper(c.col) > fixval) {
                         ++num_branched;
@@ -559,7 +758,7 @@ void MipSolver::runRootSubMipRens(DualSimplexSolver& lp, std::span<const Real> r
                         if (!heur.propagate()) {
                             break;
                         }
-                        fixingrate = heur.fixingRate();
+                        fixingrate = fixing_rate.get();
                     }
                     if (fixingrate >= maxfixingrate) {
                         break;
@@ -574,14 +773,15 @@ void MipSolver::runRootSubMipRens(DualSimplexSolver& lp, std::span<const Real> r
                 break;
             }
         }
-        retry_iterations += static_cast<Real>(stats.lp_iterations - dive_iterations_before);
+        root_submip_history_.lp_iterations +=
+            static_cast<Real>(stats.lp_iterations - dive_iterations_before);
 
         // An LP the dive could not solve, or no node left (the dive closed
         // the whole neighbourhood), ends the heuristic.
         if (lp_failed || !heur.hasNode()) {
             break;
         }
-        fixingrate = heur.fixingRate();
+        fixingrate = fixing_rate.get();
         stats.fixing_rate = fixingrate;
         // Deviation: below this fixing rate HiGHS goes on with a depth-first
         // search of the dive (solveDepthFirst); we stop.
@@ -589,49 +789,17 @@ void MipSolver::runRootSubMipRens(DualSimplexSolver& lp, std::span<const Real> r
             break;
         }
 
-        // HighsPrimalHeuristics::solveSubMip on the dive's domain. Deviation:
-        // the sub-MIP takes the model's rows, not the root LP's cuts.
-        LpProblem sub = problem_;
-        for (Index j = 0; j < n; ++j) {
-            sub.col_lower[j] = domain.getLower(j);
-            sub.col_upper[j] = domain.getUpper(j);
-        }
-        const MipResult sub_result = solveSubMip(
-            sub,
-            {.lp_options = sub_lp_options,
-             .row_price_actual_work = dual_row_price_actual_work_,
-             .retain_dse = dual_retain_dse_weights_,
-             .seed = heuristic_seed_ ^ mixHash(static_cast<std::uint64_t>(stats.sub_mips + 1)),
-             .node_limit = kSubMipNodeLimit,
-             .presolve = true,
-             .cuts = true},
-            Deadline::after(timeLeft()));
-        ++stats.sub_mips;
-        stats.sub_mip_nodes += sub_result.nodes;
-        stats.lp_iterations += sub_result.lp_iterations;
-        stats.work_units += std::max(0.0, sub_result.work_units);
-        const Real adjustment = ((1.0 - fixingrate) * num_integer + num_continuous) /
-                                std::max(1.0, num_integer + num_continuous);
-        retry_iterations += adjustment * static_cast<Real>(sub_result.lp_iterations);
-
-        // The sub-MIP stopped by the deadline ends the heuristic (deviation:
-        // HiGHS drops its point, we keep it); one proved infeasible at its
-        // root retries with half the fixings; any other result is final.
-        if (sub_result.status == Status::TimeLimit) {
-            if (!sub_result.solution.empty()) {
-                accept(sub_result.solution, "submip_rens");
-            }
-            break;
-        }
-        const bool failed = sub_result.status == Status::Infeasible && sub_result.nodes <= 1;
-        if (!failed) {
-            if (sub_result.status != Status::Infeasible && !sub_result.solution.empty()) {
-                accept(sub_result.solution, "submip_rens");
-            }
+        const MipResult sub_result = solveRootSubMip(domain, fixingrate, "submip_rens",
+                                                     static_cast<std::uint64_t>(stats.sub_mips + 1),
+                                                     stats, solutions, incumbent, best_solution);
+        // One proved infeasible at its root retries with half the fixings; any
+        // other result is final.
+        if (sub_result.status != Status::Infeasible || sub_result.nodes > 1) {
             break;
         }
         // subMipShouldRetry.
-        if (retry_iterations > static_cast<Real>(kRetryLpIterationBase) + root_total / 2.0) {
+        if (root_submip_history_.lp_iterations >
+            static_cast<Real>(kRetryLpIterationBase) + root_total / 2.0) {
             break;
         }
         targetdepth = heur.depth() / 2;

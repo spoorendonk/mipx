@@ -61,6 +61,7 @@ add_executable(mipx-tests
     test_cutoff_probing.cpp
     test_root_restart.cpp
     test_slack_cuts.cpp
+    test_root_sub_mips.cpp
     test_objective_propagator.cpp
     test_validity.cpp
     test_lp_validity.cpp
