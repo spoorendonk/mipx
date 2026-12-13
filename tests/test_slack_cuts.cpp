@@ -241,9 +241,8 @@ TEST_CASE("Slack cuts: a row goes after more than ten slack rounds, every fifth 
 
     const bool purged = GENERATE(false, true);
     if (purged) {
-        const std::vector<Index> slack{0};
-        pool.invalidate(slack);
-        pool.purge();
+        pool.ageAll(lp.getPrimalValues(), 1e-4);  // Only the slack cut ages.
+        pool.purge(0);
         REQUIRE(pool.size() == 2);
     }
     for (Int round = 1; round <= 14; ++round) {
@@ -317,25 +316,39 @@ TEST_CASE("Slack cuts: rows, LP and mirror agree when the re-solve has no time",
 TEST_CASE("Slack cuts: separation takes violated cuts that are not parallel", "[slackcuts]") {
     const std::vector<Real> lower(3, 0.0);
     const std::vector<Real> upper(3, 1.0);
-    Cut below = upperCut({2}, {1.0}, kInf);  // x2 >= 0.5, violated from below.
-    below.lower = 0.5;
+    Cut below = upperCut({2}, {1.0}, kInf);  // x2 >= 0.28, violated from below.
+    below.lower = 0.28;
     SlackCutPool pool({upperCut({0, 1}, {1.0, 1.0}, 1.0), upperCut({0, 1}, {1.0, 1.1}, 1.1),
                        upperCut({0}, {1.0}, 2.0), below});
-    REQUIRE(pool.size() == 4);
     const std::vector<Real> x{0.9, 0.9, 0.0};
+    // Scores 0.283, 0.266 and 0.28 are all within 90% of the best. The second
+    // cut is nearly parallel to the first, and the third is not violated, so
+    // those two stay in the pool.
     const auto cuts = pool.separate(x, lower, upper);
-    // The first two are nearly parallel, so only one of them goes, and the
-    // third is not violated. Both stay in the pool.
-    REQUIRE(cuts.size() == 1);
-    CHECK(pool.size() == 3);
+    REQUIRE(cuts.size() == 2);
+    CHECK(cuts[0].upper == 1.0);
+    CHECK(cuts[1].lower == 0.28);
+    CHECK(pool.size() == 2);
 
-    // The score threshold falls until the weaker cuts pass it too.
-    Index added = 1;
-    for (Int round = 0; round < 5; ++round) {
-        added += static_cast<Index>(pool.separate(x, lower, upper).size());
-    }
-    CHECK(added == 3);
+    const auto rest = pool.separate(x, lower, upper);
+    REQUIRE(rest.size() == 1);
+    CHECK(rest[0].upper == 1.1);
     CHECK(pool.size() == 1);
+}
+
+TEST_CASE("Slack cuts: separation takes weak cuts once the stronger ones are gone", "[slackcuts]") {
+    const std::vector<Real> lower(3, 0.0);
+    const std::vector<Real> upper(3, 1.0);
+    SlackCutPool pool({upperCut({0}, {1.0}, 0.4), upperCut({1}, {1.0}, 0.7)});
+    const std::vector<Real> x{0.9, 0.9, 0.0};
+    const auto strong = pool.separate(x, lower, upper);  // Scores 0.5 and 0.2.
+    REQUIRE(strong.size() == 1);
+    CHECK(strong[0].upper == 0.4);
+    // Below 90% of the best score seen, but the only one left.
+    const auto weak = pool.separate(x, lower, upper);
+    REQUIRE(weak.size() == 1);
+    CHECK(weak[0].upper == 0.7);
+    CHECK(pool.empty());
 }
 
 TEST_CASE("Slack cuts: a cut is dropped after 29 checks without a violation", "[slackcuts]") {

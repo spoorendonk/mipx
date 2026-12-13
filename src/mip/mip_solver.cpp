@@ -9543,12 +9543,13 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
         }
     }
 
-    if (remove_slack_cuts && (cut_rows.size() > 0 || cut_rows.numRemoved() > 0) &&
-        lp.getStatus() == Status::Optimal) {
+    if (remove_slack_cuts && (cut_rows.size() > 0 || cut_rows.numRemoved() > 0)) {
         const Index before = cut_rows.size();
-        const auto result = cut_rows.removeSlack(lp, certificate_problem, timeLeft());
-        total_lp_iters += result.iterations;
-        total_work += result.work_units;
+        if (lp.getStatus() == Status::Optimal) {
+            const auto result = cut_rows.removeSlack(lp, certificate_problem, timeLeft());
+            total_lp_iters += result.iterations;
+            total_work += result.work_units;
+        }
         slack_cuts = SlackCutPool(cut_rows.removedCuts());
         cut_stats_.root_cuts_removed = cut_rows.numRemoved();
         if (verbose_) {

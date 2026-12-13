@@ -119,7 +119,8 @@ public:
     [[nodiscard]] std::uint64_t id(Index i) const { return cuts_[i].id; }
 
     /// This cut is no longer a row of the LP: it can be selected again, at age
-    /// one. It returns to the pool if it has been purged since.
+    /// one. It returns to the pool if it has been purged since, so do not give
+    /// back a cut that was invalidated.
     void takeBack(std::uint64_t id, const Cut& cut);
 
     /// Invalidate entries without shifting indices. purge() removes them.

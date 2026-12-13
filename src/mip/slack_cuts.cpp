@@ -121,6 +121,7 @@ LpResult RootCutRows::removeSlack(DualSimplexSolver& lp, LpProblem* certificate,
 void RootCutRows::clear() {
     rows_.clear();
     removed_.clear();
+    rounds_ = 0;
     num_removed_ = 0;
 }
 
