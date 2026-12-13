@@ -38,7 +38,9 @@ MipResult solveSubMip(const LpProblem& sub, const SubMipSettings& settings,
     sub_solver.setPreRootPortfolioEnabled(false);
     sub_solver.setSubMipRensEnabled(false);
     sub_solver.setIncumbentDive(0);
-    sub_solver.setRootRestart(false);  // Measured on whole solves only (#764).
+    // Measured on whole solves only (#764, #766).
+    sub_solver.setRootRestart(false);
+    sub_solver.setRootCutRemoval(false);
     if (deadline.isSet()) {
         sub_solver.setTimeLimit(deadline.remainingSeconds());
     }
