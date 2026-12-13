@@ -8422,8 +8422,9 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     // HiGHS's moreHeuristicsAllowed at the root: 5% of the LP iterations, and
     // 10000, or 80% in a sub-MIP. Without an incumbent there is no limit.
     const auto rootSubMipAllowed = [&]() {
-        const Real iterations =
-            root_submip_history_.earlier_lp_iterations + static_cast<Real>(total_lp_iters);
+        const Real iterations = root_submip_history_.earlier_lp_iterations +
+                                static_cast<Real>(total_lp_iters) -
+                                root_submip_history_.scaled_off_lp_iterations;
         const Real allowed =
             root_submip_level_ > 0 ? 0.8 * iterations : 0.05 * iterations + 10000.0;
         return timeLeft() > 0.0 &&

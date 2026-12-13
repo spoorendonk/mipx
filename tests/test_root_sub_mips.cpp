@@ -283,9 +283,13 @@ TEST_CASE("Basic degenerate reduced costs bound the LP away from the bound", "[r
 TEST_CASE("Root sub-MIPs: nested solves run them down to the last level", "[rootsubmip]") {
     std::mt19937 rng(7654);
     Int nested_ran = 0;
+    Int last_ran = 0;
+    Int nested_iterations = 0;
+    Int last_iterations = 0;
     for (Int k = 0; k < 60; ++k) {
         const LpProblem lp = randomModel(rng, 4 + k % 5);
-        for (const Int level : {1, MipSolver::kMaxRootSubMipLevel}) {
+        for (const Int level :
+             {1, MipSolver::kMaxRootSubMipLevel - 1, MipSolver::kMaxRootSubMipLevel}) {
             MipSolver solver;
             useWeakRoot(solver);
             solver.setRootSubMipsEnabled(true);
@@ -294,14 +298,24 @@ TEST_CASE("Root sub-MIPs: nested solves run them down to the last level", "[root
             (void)solver.solve();
             const bool ran =
                 solver.getRootReducedCostStats().ran || solver.getSubMipRensStats().ran;
+            const Int iterations = solver.getRootReducedCostStats().lp_iterations +
+                                   solver.getSubMipRensStats().lp_iterations;
             if (level == 1) {
                 nested_ran += ran ? 1 : 0;
+                nested_iterations += iterations;
+            } else if (level < MipSolver::kMaxRootSubMipLevel) {
+                last_ran += ran ? 1 : 0;
+                last_iterations += iterations;
             } else {
                 CHECK_FALSE(ran);
             }
         }
     }
     CHECK(nested_ran > 0);
+    CHECK(last_ran > 0);
+    // The sub-MIPs of the last level but one run none of their own, and
+    // those of level 1 do, so the level they are given goes up by one.
+    CHECK(nested_iterations > last_iterations);
 }
 
 TEST_CASE("Root sub-MIPs: the cutoff reaches the sub-MIP", "[rootsubmip]") {

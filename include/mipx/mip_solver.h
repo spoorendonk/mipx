@@ -1757,6 +1757,9 @@ private:
     /// iterations and the fixing rates of its sub-MIPs, by outcome.
     struct RootSubMipHistory {
         Real lp_iterations = 0.0;
+        // What scaling the sub-MIPs' iterations took off them. HiGHS counts
+        // the scaled ones in its total too.
+        Real scaled_off_lp_iterations = 0.0;
         // All LP iterations of the roots before a restart, and those of them
         // before the root heuristics.
         Real earlier_lp_iterations = 0.0;

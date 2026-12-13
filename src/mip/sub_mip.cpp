@@ -413,7 +413,9 @@ MipResult MipSolver::solveRootSubMip(const DomainPropagator& domain, Real fixing
     stats.sub_mip_nodes += result.nodes;
     stats.lp_iterations += result.lp_iterations;
     stats.work_units += std::max(0.0, result.work_units);
-    root_submip_history_.lp_iterations += unfixed_share * static_cast<Real>(result.lp_iterations);
+    const auto iterations = static_cast<Real>(result.lp_iterations);
+    root_submip_history_.lp_iterations += unfixed_share * iterations;
+    root_submip_history_.scaled_off_lp_iterations += (1.0 - unfixed_share) * iterations;
 
     if (result.status == Status::Infeasible) {
         root_submip_history_.infeasible_rates += fixing_rate;
