@@ -199,7 +199,7 @@ void printUsage(FILE* out) {
                  "[--root-aggregate-cuts] [--cmir-delta-search] [--implbd-probing] "
                  "[--cutoff-probing|--no-cutoff-probing] [--cutoff-probing-work N] "
                  "[--root-restart|--no-root-restart] "
-                 "[--root-cut-removal|--no-root-cut-removal] "
+                 "[--root-cut-removal|--no-root-cut-removal (one thread only)] "
                  "[--modk-aggregation] [--path-cuts] [--cutgen-covers] "
                  "[--root-cutoff-feedback] [--propagation-scheduler] "
                  "[--sos2-adjacent-intervals|--sos2-native-branching] "
@@ -1508,6 +1508,14 @@ int main(int argc, char* argv[]) {
 
     if (!search_profile_explicit && num_threads > 1) {
         search_profile = mipx::SearchProfile::Aggressive;
+    }
+    // The solver ignores it there: re-adding removed cuts at nodes keeps node
+    // bases valid only while one LP appends every global row (#766, #770).
+    if (root_cut_removal.value_or(false) && num_threads > 1) {
+        std::fprintf(stderr,
+                     "Warning: --root-cut-removal applies to one thread only; "
+                     "ignored with --threads %d\n",
+                     num_threads);
     }
 
     // Emptied before the solve, so a run that stops early (an exception, a

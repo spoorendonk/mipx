@@ -898,6 +898,24 @@ TEST_CASE("CLI: --clique-table reaches the solver", "[cli]") {
     CHECK(capped.mentions("Clique table: skipped, 11 binaries exceeds cap 10"));
 }
 
+TEST_CASE("CLI: --root-cut-removal warns that more threads ignore it", "[cli]") {
+    // The solver removes root cuts with one thread only (#766, #770).
+    const std::string warning =
+        "Warning: --root-cut-removal applies to one thread only; "
+        "ignored with --threads 2";
+    const auto asked = runFeatures("--root-cut-removal --threads 2");
+    CHECK(asked.exit_code == 0);
+    CHECK(asked.mentions(warning));
+    for (const char* flags :
+         {"--root-cut-removal", "--threads 2", "--no-root-cut-removal --threads 2",
+          "--root-cut-removal --no-root-cut-removal --threads 2"}) {
+        INFO(flags);
+        const auto run = runFeatures(flags);
+        CHECK(run.exit_code == 0);
+        CHECK_FALSE(run.mentions("Warning: --root-cut-removal"));
+    }
+}
+
 TEST_CASE("CLI: --plunge-depth reaches the tree search", "[cli]") {
     // A root restart closes the model without a tree.
     const auto off = runFeatures("--no-cuts --no-root-restart");
