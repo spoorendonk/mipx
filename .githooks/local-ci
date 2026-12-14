@@ -1,5 +1,5 @@
 #!/bin/sh
-# wcp: local-ci base=328373fdf8be
+# wcp: local-ci base=a5c9e0fefc38
 # The local CI of `pre-push`, which sources this file from beside itself once
 # its own checks pass (#1741): the project's `## Build & Test` blocks from
 # CLAUDE.md, run on the tip of each branch the push updates, and the gate
@@ -70,7 +70,7 @@ GATE_KEEP=' HOME USER LOGNAME SHELL LANG TMPDIR SSH_AUTH_SOCK XDG_CONFIG_HOME XD
 #: exported (#1723). A fixed list, so that a name is the hook's whoever runs it;
 #: `tests/test_local_ci.py` holds it to every one the hook and this file set at
 #: their top level.
-HOOK_VARS=' TRUNKS RECEIPTS GATES SELF LOCAL_CI QUEUE_MARKS GATE_KEEP HOOK_VARS DURATION_AWK GIT_PATH_AWK LOCK_GRACE LOCK_MADE GATE_PROFILE_AWK CCACHE_STATSLOG IFS PS1 PS2 PS4 OPTIND OPTARG PWD OLDPWD PPID LINENO ENV CDPATH '
+HOOK_VARS=' TRUNKS RECEIPTS GATES SELF LOCAL_CI QUEUE_MARKS GATE_KEEP HOOK_VARS DURATION_AWK GIT_PATH_AWK LOCK_GRACE LOCK_MADE GATE_PROFILE_AWK CCACHE_STATSLOG PY_PARSE IFS PS1 PS2 PS4 OPTIND OPTARG PWD OLDPWD PPID LINENO ENV CDPATH '
 
 # The `$1` block under `## Build & Test`, from the CLAUDE.md on stdin.
 extract_block() {
@@ -1411,15 +1411,98 @@ EOF
 	[ -n "$hooks_seen" ]
 }
 
+# A Python's parse of the script on stdin, named `$1` in what it says: compiled, so
+# that nothing runs, and run with `-I -B`, so that nothing is written, not even the
+# bytecode of a module it imports (#2072).
+PY_PARSE='import sys, traceback
+try:
+    compile(sys.stdin.buffer.read(), sys.argv[1], "exec", dont_inherit=True)
+except (SyntaxError, ValueError) as e:
+    sys.exit("".join(traceback.format_exception_only(type(e), e)).rstrip())'
+
+# How the smoke gate checks the hook `$1` (`<commit>:<path>`), by the interpreter
+# its first line names (#2072): `hook_check` is `shell` (its `-n`), `python` (a
+# parse, `PY_PARSE`) or empty, where it names none of them or one this host cannot
+# run; `hook_interp` is that interpreter, and `hook_check_name` says how it checks.
+hook_checker() {
+	hook_check=''
+	hook_check_name=''
+	# Its first word, or the one after `env`; none for an `env` with options.
+	hook_interp=$(git cat-file blob "$1" 2>/dev/null | awk 'NR == 1 {
+		if (substr($0, 1, 2) != "#!") exit
+		line = substr($0, 3)
+		sub(/^[ \t]+/, "", line)
+		split(line, w, /[ \t]+/)
+		i = w[1] ~ /(^|\/)env$/ ? 2 : 1
+		if (w[i] !~ /^-/) print w[i]
+		exit
+	}')
+	case $hook_interp in
+	'') return 0 ;;
+	/*) [ -x "$hook_interp" ] || return 0 ;;
+	*/*) return 0 ;;
+	*) command -v "$hook_interp" >/dev/null 2>&1 || return 0 ;;
+	esac
+	case ${hook_interp##*/} in
+	sh | dash | bash | ksh | zsh)
+		hook_check=shell
+		hook_check_name="${hook_interp##*/} -n"
+		;;
+	python | python3 | python3.[0123456789]*)
+		# One that runs no `-I`, as a Python 2 does, cannot judge a Python 3 script,
+		# nor one older than `tidy` asks for (3.7), which would refuse its syntax.
+		"$hook_interp" -I -B -c 'import sys; sys.exit(sys.version_info < (3, 7))' \
+			</dev/null >/dev/null 2>&1 || return 0
+		hook_check=python
+		hook_check_name="${hook_interp##*/}, compiled"
+		;;
+	esac
+}
+
+# Whether the smoke gate can check every hook of `$1`, one per line, at commit
+# `$2` (`hook_checker`); if not, `smoke_unchecked` names the first it cannot
+# (none where the list was lost, and the whole local CI runs).
+smoke_checkable() {
+	smoke_unchecked=''
+	heredoc_read=''
+	while heredoc_read=1; IFS= read -r hook_path; do
+		[ -n "$hook_path" ] || continue
+		hook_checker "$2:$hook_path"
+		if [ -z "$hook_check" ]; then
+			smoke_unchecked=$hook_path
+			return 1
+		fi
+	done <<EOF
+$1
+EOF
+	[ -n "$heredoc_read" ] || { heredoc_lost; return 1; }
+}
+
+# Checks the hook `$2` at commit `$1` as `hook_checker` said to, printing what the
+# check says.
+hook_parses() {
+	case $hook_check in
+	shell) git cat-file blob "$1:$2" | "$hook_interp" -n ;;
+	python) git cat-file blob "$1:$2" | "$hook_interp" -I -B -c "$PY_PARSE" "$2" ;;
+	# Checkable as the push was planned, and no longer.
+	*)
+		echo 'no interpreter here checks it by its first line'
+		return 1
+		;;
+	esac
+}
+
 # The smoke gate of commit `$1`, which changes only the hooks `$2` names, one
-# per line: `sh -n` on each as the commit has it. Says what failed.
+# per line: each checked as the commit has it, by the interpreter its first line
+# names (`hook_checker`). Says what failed.
 smoke_gate() {
 	smoke_failed=''
 	heredoc_read=''
 	while heredoc_read=1; IFS= read -r hook_path; do
 		[ -n "$hook_path" ] || continue
-		if ! smoke_out=$(git cat-file blob "$1:$hook_path" | sh -n 2>&1); then
-			err "pre-push: $hook_path at $(printf '%.12s' "$1") does not parse (sh -n):"
+		hook_checker "$1:$hook_path"
+		if ! smoke_out=$(hook_parses "$1" "$hook_path" 2>&1); then
+			err "pre-push: $hook_path at $(printf '%.12s' "$1") does not parse (${hook_check_name:-unchecked}):"
 			err "$smoke_out"
 			smoke_failed=1
 		fi
@@ -1554,6 +1637,7 @@ full_ci_blocks_unchanged() {
 # CLAUDE.md, `CI_CHANGED` to what it changes, and `CI_SHA` and `CI_BASE`.
 ci_plan() {
 	ci_note=''
+	smoke_unchecked=''
 	CI_SHA=$1
 	CI_CHANGED=$(printf '%s\n' "$pushed" | awk -v sha="$1" '$1 == sha { print substr($0, length(sha) + 2) }')
 	# The commit the push is compared with, for the receipt's `base` and the
@@ -1605,8 +1689,12 @@ ci_plan() {
 		else
 			ci_note="=== Local CI: skipped for $(printf '%.12s' "$1"), $docs_why ==="
 		fi
-	elif stamped_hooks_only "$CI_CHANGED" "$1"; then
+	elif stamped_hooks_only "$CI_CHANGED" "$1" && smoke_checkable "$CI_CHANGED" "$1"; then
 		ci_kind=smoke
+	elif [ -n "$smoke_unchecked" ]; then
+		# Sent to the full gate, not refused as a syntax error (#2072).
+		ci_kind=full
+		ci_note="=== Local CI: runs for $(printf '%.12s' "$1"), which changes only stamped hooks, but no interpreter here checks $smoke_unchecked by its first line ==="
 	else
 		ci_kind=full
 	fi
