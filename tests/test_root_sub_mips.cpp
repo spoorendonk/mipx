@@ -318,28 +318,13 @@ TEST_CASE("Root sub-MIPs: nested solves run them down to the last level", "[root
     CHECK(last_ran > 0);
 }
 
-TEST_CASE("Root sub-MIPs: the budget scales iterations at every level", "[rootsubmip]") {
+TEST_CASE("Root sub-MIPs: the budget scales a sub-MIP's iterations in full", "[rootsubmip]") {
     // 100 iterations, 40 of them in a sub-MIP of its own that left a quarter
-    // of the columns unfixed: HiGHS's total is 60 + 10.
-    const Real nested_off = 40.0 - budgetedSubMipIterations(40, 0.0, 0.25);
-    CHECK_THAT(nested_off, WithinAbs(30.0, 1e-12));
-    CHECK_THAT(budgetedSubMipIterations(100, nested_off, 0.5), WithinAbs(35.0, 1e-12));
-
-    std::mt19937 rng(7654);
-    bool scaled = false;
-    for (Int k = 0; k < 60; ++k) {
-        MipSolver solver;
-        useWeakRoot(solver);
-        solver.setRootSubMipsEnabled(true);
-        solver.load(randomModel(rng, 4 + k % 5));
-        const MipResult result = solver.solve();
-        // Both cover the roots before a restart too.
-        const Real off = solver.getScaledOffLpIterations();
-        CHECK(off >= 0.0);
-        CHECK(off <= static_cast<Real>(result.lp_iterations));
-        scaled = scaled || off > 0.0;
-    }
-    CHECK(scaled);
+    // of the columns unfixed, in a sub-MIP that left half unfixed: the count
+    // takes half of all 100, where HiGHS takes half of 60 + 10 (#765).
+    CHECK_THAT(budgetedSubMipIterations(100, 0.5), WithinAbs(50.0, 1e-12));
+    CHECK_THAT(budgetedSubMipIterations(100, 1.0), WithinAbs(100.0, 1e-12));
+    CHECK(budgetedSubMipIterations(0, 0.5) == 0.0);
 }
 
 TEST_CASE("Root sub-MIPs: the cutoff reaches the sub-MIP", "[rootsubmip]") {

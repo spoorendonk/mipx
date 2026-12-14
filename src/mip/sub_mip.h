@@ -28,7 +28,6 @@ struct SubMipSettings {
 
 /// What a sub-MIP's own root sub-MIPs did: its MipSolver getters after the solve.
 struct NestedSubMips {
-    Real scaled_off_lp_iterations = 0.0;
     Int deepest_level = 0;
 };
 
@@ -36,13 +35,13 @@ struct NestedSubMips {
 [[nodiscard]] MipResult solveSubMip(const LpProblem& sub, const SubMipSettings& settings,
                                     const Deadline& deadline, NestedSubMips* nested = nullptr);
 
-/// The LP iterations of a sub-MIP that count in its parent's heuristic budget.
-/// HiGHS scales the sub-MIP's total by the share of the columns left unfixed.
-/// That total already holds the sub-MIP's own sub-MIPs scaled, where
-/// `lp_iterations` holds them in full: `nested_scaled_off` is the difference.
-[[nodiscard]] inline Real budgetedSubMipIterations(Int lp_iterations, Real nested_scaled_off,
-                                                   Real unfixed_share) {
-    return unfixed_share * (static_cast<Real>(lp_iterations) - nested_scaled_off);
+/// The LP iterations of a sub-MIP that count in its parent's heuristic budget:
+/// as in HiGHS, its total scaled by the share of the columns left unfixed.
+/// Unlike HiGHS, `lp_iterations` holds the sub-MIP's own sub-MIPs in full, and
+/// the parent's total, which the budget is a share of, holds them all in full
+/// too (#765; see rootSubMipAllowed in mip_solver.cpp).
+[[nodiscard]] inline Real budgetedSubMipIterations(Int lp_iterations, Real unfixed_share) {
+    return unfixed_share * static_cast<Real>(lp_iterations);
 }
 
 }  // namespace mipx

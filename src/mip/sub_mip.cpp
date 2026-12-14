@@ -53,8 +53,7 @@ MipResult solveSubMip(const LpProblem& sub, const SubMipSettings& settings,
     sub_solver.load(sub);
     MipResult result = sub_solver.solve();
     if (nested != nullptr) {
-        *nested = {.scaled_off_lp_iterations = sub_solver.getScaledOffLpIterations(),
-                   .deepest_level = sub_solver.getDeepestRootSubMipLevel()};
+        *nested = {.deepest_level = sub_solver.getDeepestRootSubMipLevel()};
     }
     return result;
 }
@@ -419,11 +418,8 @@ MipResult MipSolver::solveRootSubMip(const DomainPropagator& domain, Real fixing
     stats.sub_mip_nodes += result.nodes;
     stats.lp_iterations += result.lp_iterations;
     stats.work_units += std::max(0.0, result.work_units);
-    const Real budgeted = budgetedSubMipIterations(result.lp_iterations,
-                                                   nested.scaled_off_lp_iterations, unfixed_share);
-    root_submip_history_.lp_iterations += budgeted;
-    root_submip_history_.scaled_off_lp_iterations +=
-        static_cast<Real>(result.lp_iterations) - budgeted;
+    root_submip_history_.lp_iterations +=
+        budgetedSubMipIterations(result.lp_iterations, unfixed_share);
     root_submip_history_.deepest_level =
         std::max({root_submip_history_.deepest_level, level, nested.deepest_level});
 

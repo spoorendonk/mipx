@@ -753,8 +753,9 @@ public:
     static constexpr Int kMaxRootSubMipLevel = 10;
     /// How deep this solve is nested in root sub-MIPs, 0 for a solve of its
     /// own. A nested one may spend 80% of its LP iterations on its own root
-    /// sub-MIPs, as HiGHS's do, where a solve of its own has 5% and 10000. At
-    /// kMaxRootSubMipLevel there are none.
+    /// sub-MIPs, as HiGHS's do, where a solve of its own has 5% and 10000.
+    /// Unlike HiGHS, the total holds the sub-MIPs' iterations unscaled (#765).
+    /// At kMaxRootSubMipLevel there are none.
     void setRootSubMipLevel(Int level) { root_submip_level_ = level; }
     void setSymmetryEnabled(bool enabled) { symmetry_enabled_ = enabled; }
     void setExactRefinementMode(ExactRefinementMode mode) { exact_refinement_mode_ = mode; }
@@ -1091,9 +1092,6 @@ public:
     /// The last root's RENS and root reduced-cost heuristic.
     const MipRootSubMipStats& getSubMipRensStats() const { return submip_rens_stats_; }
     const MipRootSubMipStats& getRootReducedCostStats() const { return root_reduced_cost_stats_; }
-    /// What scaling the root sub-MIPs' LP iterations, at every level below
-    /// this solver, took off MipResult::lp_iterations in the budget's total.
-    Real getScaledOffLpIterations() const { return root_submip_history_.scaled_off_lp_iterations; }
     /// The setRootSubMipLevel of the deepest root sub-MIP solved, 0 for none.
     Int getDeepestRootSubMipLevel() const { return root_submip_history_.deepest_level; }
     /// Share an allowance across systematic probing, rapid learning and LP look-ahead.
@@ -1762,9 +1760,6 @@ private:
     /// iterations and the fixing rates of its sub-MIPs, by outcome.
     struct RootSubMipHistory {
         Real lp_iterations = 0.0;
-        // What scaling the sub-MIPs' iterations took off them. HiGHS counts
-        // the scaled ones in its total too.
-        Real scaled_off_lp_iterations = 0.0;
         Int deepest_level = 0;
         // All LP iterations of the roots before a restart, and those of them
         // before the root heuristics.

@@ -8421,10 +8421,23 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     };
     // HiGHS's moreHeuristicsAllowed at the root: 5% of the LP iterations, and
     // 10000, or 80% in a sub-MIP. Without an incumbent there is no limit.
+    //
+    // Deviation (#765, the maintainer's choice of 2026-12-14): HiGHS scales a
+    // sub-MIP's LP iterations by its unfixed share both in the heuristics'
+    // count and in the total that count is held to. Here only the count is
+    // scaled (budgetedSubMipIterations); the total holds every sub-MIP's
+    // iterations in full, at every level, so nested sub-MIPs, held to 80% of
+    // it, run longer. HiGHS's rule stopped them too early for mipx. On 24
+    // permuted models each (30 s, one thread, defaults), the mean final gap
+    // with this rule against HiGHS's was 7.2% / 27.4% on air05, 11.6% / 66.5%
+    // on neos-1112782, 12.8% / 62.9% on neos-1112787, 17.6% / 18.2% on
+    // h80x6320d and 9.9% / 10.3% on neos-574665, each a Wilcoxon p < 0.05, for
+    // up to 2.2 times the sub-MIPs' LP iterations. On 47 other instances,
+    // 3 paths each, the gap was 0.6 points better on average and no incumbent
+    // was worse (#765 issuecomment-7666628603).
     const auto rootSubMipAllowed = [&]() {
-        const Real iterations = root_submip_history_.earlier_lp_iterations +
-                                static_cast<Real>(total_lp_iters) -
-                                root_submip_history_.scaled_off_lp_iterations;
+        const Real iterations =
+            root_submip_history_.earlier_lp_iterations + static_cast<Real>(total_lp_iters);
         const Real allowed =
             root_submip_level_ > 0 ? 0.8 * iterations : 0.05 * iterations + 10000.0;
         return timeLeft() > 0.0 &&
