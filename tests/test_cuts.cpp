@@ -1713,6 +1713,57 @@ TEST_CASE("SeparatorManager: CMIR skips a row with a free column", "[cuts][cmir]
     }
 }
 
+TEST_CASE("SeparatorManager: CMIR rounds a near-integer coefficient up", "[cuts][cmir]") {
+    // (3 - 1e-11) x + y <= 3.5, x integer >= 0, y integer in [0, 3]. x's
+    // coefficient is 3 within the MIR tolerance, so the cut is about
+    // 3x + y <= 3; rounding it to floor = 2 gave 2x + y <= 3, which (1, 0.5)
+    // does not violate (#743). The cut keeps every integer point of the row.
+    constexpr Real kCoeff = 3.0 - 1e-11;
+    LpProblem lp;
+    lp.name = "cmir_near_integer";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = 2;
+    lp.num_rows = 1;
+    lp.obj = {-1.0, -1.0};
+    lp.col_lower = {0.0, 0.0};
+    lp.col_upper = {kInf, 3.0};
+    lp.col_type = {VarType::Integer, VarType::Integer};
+    lp.col_names = {"x", "y"};
+    lp.row_lower = {-kInf};
+    lp.row_upper = {3.5};
+    lp.row_names = {"R0"};
+    std::vector<Triplet> trips = {{0, 0, kCoeff}, {0, 1, 1.0}};
+    lp.matrix = SparseMatrix(1, 2, std::move(trips));
+
+    DualSimplexSolver solver;
+    solver.load(lp);
+    const std::vector<Real> primals = {1.0, 0.5};
+    CutPool pool;
+    SeparatorManager manager;
+    manager.setConfig(onlyCmirConfig());
+    manager.setMaxCutsPerFamily(10);
+    CutSeparationStats stats;
+    manager.separate(solver, lp, primals, pool, stats);
+    REQUIRE(pool.size() == 1);
+    const Cut& cut = pool[0];
+    REQUIRE(cut.indices.size() == 2);
+    CHECK(cut.indices[0] == 0);
+    CHECK(cut.indices[1] == 1);
+    CHECK_THAT(cut.values[0], WithinAbs(3.0, 1e-9));
+    CHECK(cut.values[0] <= 3.0);
+    CHECK_THAT(cut.values[1], WithinAbs(1.0, 1e-12));
+    CHECK_THAT(cut.upper, WithinAbs(3.0, 1e-12));
+    for (int x = 0; x <= 4; ++x) {
+        for (int y = 0; y <= 3; ++y) {
+            if (kCoeff * x + y > 3.5) {
+                continue;
+            }
+            INFO("x=" << x << " y=" << y);
+            CHECK(cut.values[0] * x + cut.values[1] * y <= cut.upper + 1e-9);
+        }
+    }
+}
+
 TEST_CASE("SeparatorManager: CMIR divides an integral row by a coefficient", "[cuts][cmir]") {
     // 5 x1 + 5 x2 - s <= 7, x integer in [0, 2], s >= 0: the right-hand side
     // and every coefficient are integral, so no MIR comes from the row as it

@@ -15,10 +15,11 @@ inline Real mirCoefficient(Real a, Real rhs_fraction, bool continuous) {
     }
     constexpr Real kTolerance = 1e-10;
     const Real floor = std::floor(a);
-    Real fraction = a - floor;
-    if (fraction > 1.0 - kTolerance) {
-        fraction = 0.0;
-    }
+    // A fraction just below 1 (a = 3 - 1e-11, or a column's weight times its
+    // reciprocal) takes the formula, which gives about floor + 1. Snapping it
+    // to 0 dropped a unit from the cut, and snapping a to floor + 1 would
+    // overstate the MIR value by up to kTolerance / (1 - f0) per unit (#743).
+    const Real fraction = a - floor;
     return fraction <= rhs_fraction + kTolerance
                ? floor
                : floor + (fraction - rhs_fraction) / (1.0 - rhs_fraction);
