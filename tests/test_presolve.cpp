@@ -7537,6 +7537,17 @@ TEST_CASE("Presolve integer-row strengthening strengthens coefficients without a
         CHECK(r.a1 == 1.0);
         CHECK(r.lower == 1.0);
     }
+    SECTION("a big-M far above d becomes d, not 0 (#768)") {
+        // 1e20 x0 - x1 >= 0 over binaries, bley_xs2's big-M rows: least
+        // activity -1, d = 1, so 1e20 becomes 1. In double, 1e20 + (1 - 1e20)
+        // is 0: the entry was erased, x0 - x1 >= 0 became -x1 >= 0, and x1
+        // was cut to 0.
+        const auto r = strengthenOneRow(1e20, -1.0, 0.0, kInf, {0.0, 0.0}, {1.0, 1.0});
+        CHECK(r.changes >= 1);
+        CHECK(r.a0 == 1.0);
+        CHECK(r.a1 == -1.0);
+        CHECK(r.lower == 0.0);
+    }
     SECTION("an integer column of a mixed row; the continuous one is kept") {
         // 4 x0 + y <= 3, x0 binary, y in [0, 1]: largest activity 5, d = 2,
         // so 4 x0 becomes 2 x0 and the side 3 - 2 = 1: 2 x0 + y <= 1.

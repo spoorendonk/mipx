@@ -6607,7 +6607,7 @@ Index Presolver::tightenCoefficients(LpProblem& lp, std::vector<bool>& col_remov
 // in its order: the Chvátal–Gomory strengthening of an all-integer
 // inequality, then strengthenCoefs on each one-sided row. Translated in
 // HiGHS's compensated arithmetic (cdouble.h) and tolerances. Deviations,
-// none of them in the reductions' arithmetic:
+// all but the last outside the reductions' arithmetic:
 // - The activity bounds are of the column bounds. HiGHS's also take the
 //   implied bounds it keeps apart from them; mipx's activity bound
 //   tightening writes those into the column bounds.
@@ -6618,6 +6618,11 @@ Index Presolver::tightenCoefficients(LpProblem& lp, std::vector<bool>& col_remov
 //   (the integral scale is not 0), the CG step does not run, as in HiGHS.
 // - A side at or past kHugeBound is none, as everywhere in mipx's presolve,
 //   and a reduction that would move a side there is not made.
+// - A changed coefficient is written as its new value, where HiGHS adds a
+//   double delta to the old one (addToMatrix). With |a| far above the new
+//   value that sum cancels to 0 and drops the entry, cutting off feasible
+//   points (#768: 1e20 against 7). HiGHS refuses such a matrix at input
+//   (large_matrix_value 1e15); mipx reads it.
 Index Presolver::strengthenIntegerRows(LpProblem& lp, const std::vector<bool>& col_removed,
                                        const std::vector<bool>& row_removed,
                                        std::vector<Index>& row_active_nnz,
@@ -6882,8 +6887,10 @@ Index Presolver::strengthenIntegerRows(LpProblem& lp, const std::vector<bool>& c
                         for (std::size_t k = 0; k < row_coefs.size(); ++k) {
                             const Real delta =
                                 static_cast<Real>(CDouble(rounded_coefs[k]) - row_coefs[k]);
+                            // The rounded coefficient itself, not a + delta,
+                            // which cancels when |a| dwarfs it (#768).
                             if (std::abs(delta) > kSmallMatrixValue) {
-                                writeCoef(i, k, row_coefs[k] + delta, old_side, new_side);
+                                writeCoef(i, k, rounded_coefs[k], old_side, new_side);
                             }
                         }
                         rowChanged(i, shift);
@@ -6930,15 +6937,19 @@ Index Presolver::strengthenIntegerRows(LpProblem& lp, const std::vector<bool>& c
                 const Real val = direction * row_coefs[k];
                 const Real col_lower = colLower(j);
                 const Real col_upper = colUpper(j);
+                // The new coefficient is a + delta in compensated arithmetic,
+                // d itself up to sign: summed in double, a + double(delta)
+                // cancels to 0 when |a| dwarfs d (1e20 against 7 on
+                // bley_xs2, #768) and erases the entry.
                 if (val > static_cast<Real>(max_abs_coef_value) + kPrimalFeasTol) {
                     // The activity bound is finite, so is the bound it took.
                     const CDouble delta = direction * (max_abs_coef_value - val);
-                    coef_changes.push_back({k, row_coefs[k] + static_cast<Real>(delta)});
+                    coef_changes.push_back({k, static_cast<Real>(row_coefs[k] + delta)});
                     rhs += delta * col_upper;
                     shift = std::max(shift, std::abs(static_cast<Real>(delta) * col_upper));
                 } else if (val < -static_cast<Real>(max_abs_coef_value) - kPrimalFeasTol) {
                     const CDouble delta = -direction * (max_abs_coef_value + val);
-                    coef_changes.push_back({k, row_coefs[k] + static_cast<Real>(delta)});
+                    coef_changes.push_back({k, static_cast<Real>(row_coefs[k] + delta)});
                     rhs += delta * col_lower;
                     shift = std::max(shift, std::abs(static_cast<Real>(delta) * col_lower));
                 }
