@@ -14,6 +14,8 @@
 //   after,arm,op,items,basic,seconds
 // --work-csv FILE writes the dual arms' solve seconds by phase (#662) and
 // their DSE-to-Devex fallbacks by reason (#665).
+// --path-csv FILE writes each dual solve's path: pivots by algorithm, the
+// perturbations and clean-ups, the pricing it started on (#773).
 // Exit 0 when every solve of every arm matches the recorded status and
 // objective (relative to max(1, |recorded|), within --rel-tol, 1e-6, or for
 // pdlp --pdlp-rel-tol, 1e-4), 1 when one does not, 2 on a usage or format
@@ -52,6 +54,7 @@ struct Arm {
     std::string name;
     std::unique_ptr<DualSimplexSolver> warm;  // DualWarm only
     bool stale = false;                       // a coeffs op since its last solve
+    bool devex_next = false;                  // --path-csv: its next solve starts on Devex
 };
 
 struct Options {
@@ -70,6 +73,7 @@ struct Options {
     std::string refactor_csv;
     std::string edit_csv;
     std::string work_csv;
+    std::string path_csv;
     PricingStrategy pricing = DualSimplexOptions{}.pricing;  // --pricing (#662)
     bool warm_box_phase1 = false;                            // --warm-box-phase1 (#664)
     // DSE weight handling (#665): --dse-retain-weights, --dse-exact-pivot-weight,
@@ -128,6 +132,43 @@ void writeRefactorRow(std::ostream& out, const std::string& seq, const std::stri
         << r.no_bfrt_group << ',' << r.ray_guard << ',' << r.singular_recovery << ','
         << r.degenerate_stall << ',' << r.bfrt_high_flip << ',' << r.stall_restart << ','
         << r.cold_restore << ',' << r.unscaled_cleanup << ',' << r.edits << '\n';
+}
+
+// --path-csv: a dual arm's path through one solve (#773), to set a warm
+// re-solve beside a cold one and beside HiGHS's phase counts. added_columns
+// counts the columns added since the solve before it. devex_at_entry is the
+// replay's inference, not a state the solver reports: once Auto pricing
+// falls back to Devex (or switches back to DSE after a Devex stall, which
+// ends on Devex), the solver starts each later solve on Devex until a solve
+// starts cold (DualSimplexSolver::solveFromCurrentBasis, setupInitialBasis).
+// The rest is DegeneracyStats and DseFallbackStats of the solve.
+constexpr auto kPathCsvHeader =
+    "seq,arm,iterations,added_columns,cold_start,devex_at_entry,dual_pivots,primal_pivots,"
+    "retry_iterations,box_phase1_iterations,dual_degenerate_pivots,primal_degenerate_pivots,"
+    "cost_perturbed,cost_shifted_columns,stall_cost_perturbations,cost_perturbation_removals,"
+    "first_cost_perturbation_removal,cleanup_phases,final_dual_pricings,first_final_dual_pricing,"
+    "bound_flips,dse_fallbacks,first_fallback_iteration,devex_stall_switches\n";
+
+// Writes the row and returns whether the solver's next solve starts on Devex.
+bool writePathRow(std::ostream& out, const std::string& seq, const std::string& arm, Int iterations,
+                  std::size_t added_columns, bool forced_devex, bool fallback_carried,
+                  const DualSimplexSolver& dual) {
+    const auto& d = dual.getDegeneracyStats();
+    const auto& fb = dual.getDseFallbackStats();
+    const bool cold = dual.basisStartStats().cold_start;
+    const Int fallbacks = fb.cost + fb.degenerate + fb.density + fb.weight_error;
+    // A cold start clears a carried fallback, so only forced Devex remains.
+    const bool devex_at_entry = forced_devex || (fallback_carried && !cold);
+    out << seq << ',' << arm << ',' << iterations << ',' << added_columns << ',' << (cold ? 1 : 0)
+        << ',' << (devex_at_entry ? 1 : 0) << ',' << d.dual_pivots << ',' << d.primal_pivots << ','
+        << d.retry_iterations << ',' << d.box_phase1_iterations << ',' << d.dual_degenerate_pivots
+        << ',' << d.primal_degenerate_pivots << ',' << (d.cost_perturbed ? 1 : 0) << ','
+        << d.cost_shifted_columns << ',' << d.stall_cost_perturbations << ','
+        << d.cost_perturbation_removals << ',' << d.first_cost_perturbation_removal << ','
+        << d.cleanup_phases << ',' << d.final_dual_pricings << ',' << d.first_final_dual_pricing
+        << ',' << d.bound_flips << ',' << fallbacks << ',' << fb.first_fallback_iteration << ','
+        << fb.devex_stall_switches << '\n';
+    return (fallback_carried && !cold) || fallbacks > 0 || fb.devex_stall_switches > 0;
 }
 
 DualSimplexOptions dualOptions(const Options& o) {
@@ -341,8 +382,9 @@ int run(const Options& opt) {
     // opened and again once all are, as a dangling symlink can start
     // resolving to a file just created.
     namespace fs = std::filesystem;
-    const std::array<const std::string*, 5> outputs = {
-        &opt.csv, &opt.dual_stats_csv, &opt.refactor_csv, &opt.edit_csv, &opt.work_csv};
+    const std::array<const std::string*, 6> outputs = {&opt.csv,          &opt.dual_stats_csv,
+                                                       &opt.refactor_csv, &opt.edit_csv,
+                                                       &opt.work_csv,     &opt.path_csv};
     const auto same_existing_file = [](const std::string& a, const std::string& b) {
         return !a.empty() && !b.empty() && fs::exists(a) && fs::exists(b) && fs::equivalent(a, b);
     };
@@ -356,8 +398,8 @@ int run(const Options& opt) {
             for (std::size_t j = i + 1; j < outputs.size(); ++j) {
                 if (same(*outputs[i], *outputs[j])) {
                     lpseq::fail(
-                        "--csv, --dual-stats-csv, --refactor-csv, --edit-csv and --work-csv "
-                        "must name different files");
+                        "--csv, --dual-stats-csv, --refactor-csv, --edit-csv, --work-csv and "
+                        "--path-csv must name different files");
                 }
             }
         }
@@ -379,11 +421,13 @@ int run(const Options& opt) {
     std::ofstream refactor_csv;
     std::ofstream edit_csv;
     std::ofstream work_csv;
+    std::ofstream path_csv;
     std::ofstream csv_file;
     open(dual_stats, opt.dual_stats_csv);
     open(refactor_csv, opt.refactor_csv);
     open(edit_csv, opt.edit_csv);
     open(work_csv, opt.work_csv);
+    open(path_csv, opt.path_csv);
     open(csv_file, opt.csv);
 
     std::ostream* out = csv_file.is_open() ? static_cast<std::ostream*>(&csv_file) : &std::cout;
@@ -397,6 +441,9 @@ int run(const Options& opt) {
     }
     if (work_csv.is_open()) {
         writeWorkHeader(work_csv);
+    }
+    if (path_csv.is_open()) {
+        path_csv << kPathCsvHeader;
     }
 
     EditLog log;
@@ -470,6 +517,15 @@ int run(const Options& opt) {
                     writeWorkRow(work_csv, op.seq, arm.name, r.iterations, *dual);
                 }
             }
+            if (path_csv.is_open()) {
+                if (const auto* dual = dynamic_cast<const DualSimplexSolver*>(s)) {
+                    // A cold arm's solver is new to each solve.
+                    arm.devex_next =
+                        writePathRow(path_csv, op.seq, arm.name, r.iterations, added_columns,
+                                     opt.pricing == PricingStrategy::Devex,
+                                     arm.warm != nullptr && arm.devex_next, *dual);
+                }
+            }
         }
         added_columns = 0;
         log.after = op.seq;
@@ -498,6 +554,12 @@ int run(const Options& opt) {
             lpseq::fail(opt.work_csv + ": write failed");
         }
     }
+    if (path_csv.is_open()) {
+        path_csv.close();
+        if (!path_csv) {
+            lpseq::fail(opt.path_csv + ": write failed");
+        }
+    }
     return all_match ? 0 : 1;
 }
 
@@ -508,7 +570,7 @@ void usage() {
            "[--primal-bound-perturbation] "
            "[--dual-keep-basis-on-row-removal] [--rel-tol T] [--pdlp-rel-tol T] [--csv FILE] "
            "[--dual-stats-csv FILE] "
-           "[--refactor-csv FILE] [--edit-csv FILE] [--work-csv FILE] "
+           "[--refactor-csv FILE] [--edit-csv FILE] [--work-csv FILE] [--path-csv FILE] "
            "[--pricing auto|dse|devex] [--warm-box-phase1] "
            "[--dse-retain-weights|--no-dse-retain-weights] "
            "[--dse-exact-pivot-weight|--no-dse-exact-pivot-weight] [--dse-exact-init] "
@@ -592,6 +654,8 @@ int main(int argc, char** argv) {
             opt.edit_csv = argv[++i];
         } else if (a == "--work-csv" && i + 1 < argc) {
             opt.work_csv = argv[++i];
+        } else if (a == "--path-csv" && i + 1 < argc) {
+            opt.path_csv = argv[++i];
         } else if (a == "--pricing" && i + 1 < argc) {
             const std::string v = argv[++i];
             if (v == "auto") {

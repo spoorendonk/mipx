@@ -178,6 +178,7 @@ if(TARGET mipx-lpseq-replay)
             "-DSEQUENCE=${PROJECT_SOURCE_DIR}/tests/data/lpseq/grid1"
             "-DSTATS=${CMAKE_CURRENT_BINARY_DIR}/lpseq_grid1_dual_stats.csv"
             "-DREFACTOR=${CMAKE_CURRENT_BINARY_DIR}/lpseq_grid1_refactor.csv"
+            "-DPATH_CSV=${CMAKE_CURRENT_BINARY_DIR}/lpseq_grid1_path.csv"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/check_lpseq_dual_stats.cmake")
     # The DSE weight options (#665) on both dual arms: retained weights with
     # the exact pivot weight, under auto with HiGHS's switch rule and under
@@ -232,6 +233,13 @@ if(TARGET mipx-lpseq-replay-highs)
                 --arm simplex-warm --arm primal-warm --arm simplex-cold --arm ipx-cold --arm hipo-cold
                 --csv "${CMAKE_CURRENT_BINARY_DIR}/lpseq_${seq}_highs.csv")
     endforeach()
+    # --dev-log (#773): HiGHS's developer log, one section per solve.
+    add_test(NAME "LP sequence replay (HiGHS): grid1 developer log"
+        COMMAND ${CMAKE_COMMAND}
+            "-DREPLAY=$<TARGET_FILE:mipx-lpseq-replay-highs>"
+            "-DSEQUENCE=${PROJECT_SOURCE_DIR}/tests/data/lpseq/grid1"
+            "-DDEV_LOG=${CMAKE_CURRENT_BINARY_DIR}/lpseq_grid1_highs_dev.log"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/check_lpseq_highs_dev_log.cmake")
 endif()
 # HiGHS's presolve alone (#287), on the LP the mipx tool's tests use.
 if(TARGET mipx-presolve-bench-highs)

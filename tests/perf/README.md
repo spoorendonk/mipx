@@ -583,7 +583,8 @@ recorded status and objective.
     [--dual-keep-basis-on-row-removal] [--pricing auto|dse|devex] [--warm-box-phase1] \
     [--dse-retain-weights|--no-dse-retain-weights] [--dse-exact-pivot-weight|--no-dse-exact-pivot-weight] \
     [--dse-exact-init] [--dse-fallback cost|highs] [--csv out.csv] \
-    [--dual-stats-csv dual.csv] [--refactor-csv refactor.csv] [--edit-csv edit.csv] [--work-csv work.csv]
+    [--dual-stats-csv dual.csv] [--refactor-csv refactor.csv] [--edit-csv edit.csv] [--work-csv work.csv] \
+    [--path-csv path.csv]
 ```
 
 The version 1 format is implemented in [`lpseq_format.h`](lpseq_format.h).
@@ -739,6 +740,24 @@ The counters leave the pivots unchanged, but reading the clock in every phase
 adds its own time to each solve, so compare the `--csv` seconds of two replays
 only when both ran with `--work-csv` or neither did.
 
+`--path-csv FILE` (#773) writes one row per solve and dual arm with the
+solve's path, to set a warm re-solve beside a cold one and beside HiGHS's
+phase counts (`--dev-log` below):
+
+```text
+seq,arm,iterations,added_columns,cold_start,devex_at_entry,dual_pivots,primal_pivots,retry_iterations,box_phase1_iterations,dual_degenerate_pivots,primal_degenerate_pivots,cost_perturbed,cost_shifted_columns,stall_cost_perturbations,cost_perturbation_removals,first_cost_perturbation_removal,cleanup_phases,final_dual_pricings,first_final_dual_pricing,bound_flips,dse_fallbacks,first_fallback_iteration,devex_stall_switches
+```
+
+`added_columns` counts the columns added since the previous solve, and
+`dse_fallbacks` sums the solve's DSE-to-Devex fallbacks over their reasons.
+The rest are fields of `DualSimplexSolver::DegeneracyStats` and
+`DseFallbackStats` (see their comments in `dual_simplex.h`), but for
+`devex_at_entry`, which the replay infers rather than reads: under `auto`
+pricing a solver that fell back to Devex starts each later solve on Devex
+until one starts cold, so a `dual-warm` row has 1 there after any earlier
+fallback (or switch back to DSE after a Devex stall) not followed by a cold
+start. A `dual-cold` row has 0 unless `--pricing devex`.
+
 `mipx-lp-edit-bench` (`EXCLUDE_FROM_ALL`; `cmake --build build --target
 mipx-lp-edit-bench`) does the same for the solvers the replay loads afresh:
 on a kept barrier (presolve on and off) and PDLP solver, rounds of cost and
@@ -764,7 +783,8 @@ through its API, one thread unless `--threads N`:
 ```bash
 ./build/mipx-lpseq-replay-highs tests/data/lpseq/grid1 \
     --arm simplex-warm --arm primal-warm --arm simplex-cold --arm ipx-cold --arm hipo-cold \
-    [--presolve] [--threads N] [--dual-edge-weight choose|devex|dse] [--csv out.csv]
+    [--presolve] [--threads N] [--dual-edge-weight choose|devex|dse] [--csv out.csv] \
+    [--dev-log highs.log]
 ```
 
 `simplex-warm` (dual) and `primal-warm` keep one `Highs` across the changes.
@@ -780,6 +800,15 @@ iteration counts under one dual pricing rule. The two defaults do not pair.
 mipx's `auto` leaves DSE by `DualSimplexOptions::dse_fallback_rule` (DSE's
 share of the work by default), and HiGHS's `choose` leaves it by its own
 switch.
+
+`--dev-log FILE` (#773) writes HiGHS's developer log (`log_dev_level` 1) of
+every solve to FILE, each after a line `# solve SEQ ARM`. The warm arms'
+start-up banner comes before the first, and what a warm arm logs while the
+changes between two solves are applied ends the earlier solve's section. Its `Simplex
+iterations:` line splits the solve's iterations into dual phase 1 and 2
+(`DuPh1`, `DuPh2`) and primal phase 1 and 2 (`PrPh1`, `PrPh2`, the clean-up
+after the dual), and it says when the DSE weights are computed afresh. The
+logging adds its own time to every solve, so time no replay with it.
 
 `--threads N` sets HiGHS's `threads` option for every arm; it speeds up HiPO
 and `pami-warm`, which is `simplex-warm` on HiGHS's parallel dual simplex

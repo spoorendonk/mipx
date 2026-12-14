@@ -77,6 +77,48 @@ if(NOT data MATCHES "\n3,dual-warm,21,[0-9]+,[0-9]+,[0-9]+,[0-9]+,[1-9][0-9]*\n"
     message(FATAL_ERROR "--warm-box-phase1 ran no box pass on grid1's solve 3")
 endif()
 
+# --path-csv (#773): one row per solve and dual arm, its pivots summing to
+# the solve's iterations. dual-cold starts every solve cold and on DSE;
+# dual-warm starts seq 2 warm.
+execute_process(
+    COMMAND "${REPLAY}" "${SEQUENCE}" --arm dual-warm --arm dual-cold --path-csv "${PATH_CSV}"
+    RESULT_VARIABLE result OUTPUT_QUIET ERROR_VARIABLE replay_error)
+if(NOT result STREQUAL "0")
+    message(FATAL_ERROR "grid1 replay with --path-csv failed (${result}): ${replay_error}")
+endif()
+file(STRINGS "${PATH_CSV}" rows)
+list(POP_FRONT rows header)
+if(NOT header STREQUAL "seq,arm,iterations,added_columns,cold_start,devex_at_entry,dual_pivots,primal_pivots,retry_iterations,box_phase1_iterations,dual_degenerate_pivots,primal_degenerate_pivots,cost_perturbed,cost_shifted_columns,stall_cost_perturbations,cost_perturbation_removals,first_cost_perturbation_removal,cleanup_phases,final_dual_pricings,first_final_dual_pricing,bound_flips,dse_fallbacks,first_fallback_iteration,devex_stall_switches")
+    message(FATAL_ERROR "Unexpected path CSV header")
+endif()
+list(LENGTH rows count)
+if(NOT count EQUAL 18)
+    message(FATAL_ERROR "Expected two path rows for each of the nine solves, got ${count}")
+endif()
+foreach(row IN LISTS rows)
+    if(NOT row MATCHES "^[0-9]+,dual-(warm|cold),[0-9]+,[0-9]+,[01],[01],[0-9]+,[0-9]+,[0-9]+,[0-9]+,[0-9]+,[0-9]+,[01],[0-9]+,[0-9]+,[0-9]+,-?[0-9]+,[0-9]+,[0-9]+,-?[0-9]+,[0-9]+,[0-9]+,-?[0-9]+,[0-9]+$")
+        message(FATAL_ERROR "Unexpected path row: ${row}")
+    endif()
+    string(REPLACE "," ";" fields "${row}")
+    list(GET fields 2 iterations)
+    list(GET fields 6 dual_pivots)
+    list(GET fields 7 primal_pivots)
+    list(GET fields 8 retries)
+    math(EXPR pivots "${dual_pivots} + ${primal_pivots} + ${retries}")
+    if(NOT pivots EQUAL iterations)
+        message(FATAL_ERROR "Path row pivots do not sum to its iterations: ${row}")
+    endif()
+    if(row MATCHES "^[0-9]+,dual-cold,[0-9]+,[0-9]+,0," OR row MATCHES "^[0-9]+,dual-cold,[0-9]+,[0-9]+,[01],1,")
+        message(FATAL_ERROR "A dual-cold solve did not start cold on DSE: ${row}")
+    endif()
+endforeach()
+string(JOIN "\n" data ${rows})
+if(NOT data MATCHES "\n2,dual-warm,[0-9]+,[0-9]+,0,"
+   OR NOT data MATCHES "\n3,dual-warm,[0-9]+,21,"
+   OR NOT data MATCHES "\n4,dual-cold,[0-9]+,7,")
+    message(FATAL_ERROR "Missing grid1 warm start or added columns in the path CSV")
+endif()
+
 file(READ "${STATS}" saved_stats)
 execute_process(
     COMMAND "${REPLAY}" "${SEQUENCE}" --csv "${STATS}" --dual-stats-csv "${STATS}"
@@ -90,7 +132,7 @@ if(NOT retained_stats STREQUAL saved_stats)
 endif()
 
 # The same check covers every pair of output files.
-foreach(pair "--dual-stats-csv;--refactor-csv" "--refactor-csv;--edit-csv")
+foreach(pair "--dual-stats-csv;--refactor-csv" "--refactor-csv;--edit-csv" "--work-csv;--path-csv")
     list(GET pair 0 first)
     list(GET pair 1 second)
     execute_process(

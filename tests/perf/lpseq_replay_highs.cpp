@@ -16,6 +16,15 @@
 // matches the recorded status and objective (simplex --rel-tol 1e-6,
 // interior point --ipm-rel-tol 1e-5), 1 when one does not, 2 on a usage or
 // format error.
+//
+// --dev-log FILE writes HiGHS's developer log (log_dev_level 1) of every
+// solve, each after a line "# solve SEQ ARM" (#773). The warm arms' start-up
+// banner comes before the first, and what a warm arm logs while the changes
+// between two solves are applied ends the earlier solve's section. Its
+// "Simplex iterations:" line splits the solve's iterations by phase (DuPh1,
+// DuPh2, PrPh1, PrPh2), and it says whether the DSE weights were computed
+// afresh and when a primal clean-up ran. A report only: the logging adds its
+// own time to every solve.
 
 #include "lpseq_format.h"
 
@@ -56,6 +65,8 @@ struct Options {
     // simplex_dual_edge_weight_strategy (--dual-edge-weight, #662): -1
     // choose (HiGHS's default, DSE that may switch to Devex), 1 Devex, 2 DSE.
     int dual_edge_weight = -1;
+    std::string dev_log;
+    std::ostream* dev_log_out = nullptr;  // open while run() runs
 };
 
 // HiGHS reads an LP through limits mipx has none of: bounds and costs past
@@ -91,6 +102,21 @@ void configure(Highs& h, const Arm& arm, const Options& opt) {
                     h.setOptionValue("run_crossover", "off") == HighsStatus::kOk;
     if (!ok) {
         lpseq::fail("HiGHS refused an option of arm " + arm.name);
+    }
+    if (opt.dev_log_out == nullptr) {
+        return;
+    }
+    std::ostream* log = opt.dev_log_out;
+    const bool logging =
+        h.setOptionValue("output_flag", true) == HighsStatus::kOk &&
+        h.setOptionValue("log_to_console", false) == HighsStatus::kOk &&
+        h.setOptionValue("log_dev_level", static_cast<HighsInt>(kHighsLogDevLevelInfo)) ==
+            HighsStatus::kOk &&
+        h.setCallback([log](int, const std::string& message, const HighsCallbackOutput*,
+                            HighsCallbackInput*, void*) { *log << message; }) == HighsStatus::kOk &&
+        h.startCallback(kCallbackLogging) == HighsStatus::kOk;
+    if (!logging) {
+        lpseq::fail("HiGHS refused the developer log of arm " + arm.name);
     }
 }
 
@@ -174,6 +200,14 @@ int run(Options& opt) {
     if (!widenLimits(model) || model.setOptionValue("output_flag", false) != HighsStatus::kOk) {
         lpseq::fail("HiGHS refused an option of the reader");
     }
+    std::ofstream dev_log;
+    if (!opt.dev_log.empty()) {
+        dev_log.open(opt.dev_log);
+        if (!dev_log) {
+            lpseq::fail(opt.dev_log + ": cannot write");
+        }
+        opt.dev_log_out = &dev_log;
+    }
     const std::string master = opt.dir + "/master_0000.mps";
     if (model.readModel(master) == HighsStatus::kError) {
         lpseq::fail(master + ": HiGHS cannot read it");
@@ -223,6 +257,10 @@ int run(Options& opt) {
             continue;
         }
         for (Arm& arm : opt.arms) {
+            // Before a cold arm's Highs exists, so its banner is in its section.
+            if (dev_log.is_open()) {
+                dev_log << "# solve " << op.seq << ' ' << arm.name << '\n';
+            }
             std::unique_ptr<Highs> cold;
             Highs* h = arm.highs.get();
             if (!arm.warm) {
@@ -256,6 +294,17 @@ int run(Options& opt) {
                             iterations, secs, false);
         }
     }
+    if (dev_log.is_open()) {
+        // The arms log into it until they are destroyed.
+        for (Arm& arm : opt.arms) {
+            arm.highs.reset();
+        }
+        opt.dev_log_out = nullptr;
+        dev_log.close();
+        if (!dev_log) {
+            lpseq::fail(opt.dev_log + ": write failed");
+        }
+    }
     return all_match ? 0 : 1;
 }
 
@@ -263,7 +312,7 @@ void usage() {
     std::cerr << "usage: mipx-lpseq-replay-highs DIR "
                  "[--arm simplex-warm|pami-warm|primal-warm|simplex-cold|ipx-cold|hipo-cold]... "
                  "[--presolve] [--threads N] [--rel-tol T] [--ipm-rel-tol T] [--csv FILE] "
-                 "[--dual-edge-weight choose|devex|dse]\n";
+                 "[--dual-edge-weight choose|devex|dse] [--dev-log FILE]\n";
 }
 
 }  // namespace
@@ -306,6 +355,8 @@ int main(int argc, char** argv) {
             opt.ipm_rel_tol = std::atof(argv[++i]);
         } else if (a == "--csv" && i + 1 < argc) {
             opt.csv = argv[++i];
+        } else if (a == "--dev-log" && i + 1 < argc) {
+            opt.dev_log = argv[++i];
         } else if (a == "--dual-edge-weight" && i + 1 < argc) {
             const std::string v = argv[++i];
             if (v == "choose") {
