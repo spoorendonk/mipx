@@ -116,7 +116,7 @@ LpProblem buildTriangleLp() {
 
 // Wide LP where every row touches all columns, producing a dense NE matrix.
 // With 40 cols and 2 rows: avg_ne_row_density ≈ 40, exceeding the threshold
-// of 20, which triggers the augmented backend in Auto mode.
+// of 20, which triggers the augmented backend in the GPU's Auto.
 // min -sum(x_j) s.t. sum(x_j) <= 100, sum(2*x_j) <= 180, x_j >= 0.
 // Optimal: x_j = 2.5 each, obj = -100.
 LpProblem buildWideDenseLp() {
@@ -787,33 +787,16 @@ Real dualSimplexObjective(const LpProblem& lp) {
 
 }  // namespace
 
-// Auto on the CPU weighs the dense normal equations' m^3/3 against the
-// augmented factor's flops from a symbolic analysis (#140). The GPU keeps
-// its own dispatch, so these check the CPU choice only.
-TEST_CASE("BarrierSolver Auto: wide dense LP keeps the normal equations",
+// Auto on the CPU starts on the sparse normal equations whatever the LP's
+// shape (#295): a few rows under dense columns (the fit2d archetype), a
+// sparse LP with many rows (where #140 took the augmented system over the
+// dense NE's m^3/3), and a small one. The GPU keeps its own dispatch, so
+// these check the CPU choice only.
+TEST_CASE("BarrierSolver Auto: the CPU starts on the sparse normal equations",
           "[barrier][auto-switch]") {
-    // Two rows and 40 dense columns: the NE is 2x2 however dense the columns
-    // are (the fit2d archetype, where the augmented system took minutes).
-    auto lp = buildWideDenseLp();
-    BarrierSolver solver;
-    BarrierOptions opts;
-    opts.verbose = false;
-    opts.algorithm = BarrierAlgorithm::Auto;
-    solver.setOptions(opts);
-    solver.load(lp);
-    const auto result = solver.solve();
-
-    REQUIRE(result.status == Status::Optimal);
-    CHECK_THAT(result.objective, WithinAbs(dualSimplexObjective(lp), 1e-4));
-    if (!solver.usedGpu()) {
-        CHECK(solver.usedAlgorithm() == BarrierAlgorithm::CpuCholesky);
-    }
-}
-
-TEST_CASE("BarrierSolver Auto: sparse LP with many rows takes the augmented system",
-          "[barrier][auto-switch]") {
-    // 600 rows: the dense NE is 7e7 flops, the augmented band a few thousand.
-    auto lp = buildChainLp(600);
+    const int shape = GENERATE(0, 1, 2);
+    CAPTURE(shape);
+    auto lp = shape == 0 ? buildWideDenseLp() : buildChainLp(shape == 1 ? 600 : 10);
     BarrierSolver solver;
     BarrierOptions opts;
     opts.verbose = false;
@@ -826,41 +809,19 @@ TEST_CASE("BarrierSolver Auto: sparse LP with many rows takes the augmented syst
     REQUIRE(result.status == Status::Optimal);
     CHECK_THAT(result.objective, WithinRel(dualSimplexObjective(lp), 1e-6));
     if (!solver.usedGpu()) {
-        CHECK(solver.usedAlgorithm() == BarrierAlgorithm::CpuAugmented);
-    }
-}
-
-TEST_CASE("BarrierSolver Auto: small sparse LP keeps the normal equations",
-          "[barrier][auto-switch]") {
-    // At 10 rows (21 standard-form columns with the slacks, 30 nonzeros) the
-    // dense NE's ~660 flops are under ten times the augmented factor's lower
-    // bound (~120), so no symbolic analysis runs.
-    auto lp = buildChainLp(10);
-    BarrierSolver solver;
-    BarrierOptions opts;
-    opts.verbose = false;
-    opts.presolve = false;
-    opts.algorithm = BarrierAlgorithm::Auto;
-    solver.setOptions(opts);
-    solver.load(lp);
-    const auto result = solver.solve();
-
-    REQUIRE(result.status == Status::Optimal);
-    CHECK_THAT(result.objective, WithinRel(dualSimplexObjective(lp), 1e-6));
-    if (!solver.usedGpu()) {
-        CHECK(solver.usedAlgorithm() == BarrierAlgorithm::CpuCholesky);
+        CHECK(solver.usedAlgorithm() == BarrierAlgorithm::CpuSparseCholesky);
     }
 }
 
 TEST_CASE("BarrierSolver Auto: a failed backend hands over to the other",
           "[barrier][auto-switch][fallback]") {
-    // One iteration fails the augmented run Auto picks; the dense NE then
-    // runs (#140): the augmented system runs out of iterations on some LPs
-    // the NE solves. When it fails too, the augmented system runs once more
-    // from HiPO's start (#480) before the solve gives up, unless the start is
-    // pinned to Mehrotra's. An explicit backend has no fallback.
+    // One iteration fails the sparse NE run Auto starts on; the augmented
+    // system then runs (#140): the two fail on different LPs. When it fails
+    // too, the sparse NE runs once more from HiPO's start (#480) before the
+    // solve gives up, unless the start is pinned to Mehrotra's. An explicit
+    // backend has no fallback.
     auto lp = buildChainLp(600);
-    const auto algo = GENERATE(BarrierAlgorithm::Auto, BarrierAlgorithm::CpuAugmented);
+    const auto algo = GENERATE(BarrierAlgorithm::Auto, BarrierAlgorithm::CpuSparseCholesky);
     const auto start = GENERATE(BarrierInitialPoint::Auto, BarrierInitialPoint::Mehrotra);
     BarrierSolver solver;
     BarrierOptions opts;
@@ -877,11 +838,11 @@ TEST_CASE("BarrierSolver Auto: a failed backend hands over to the other",
         const bool auto_algo = algo == BarrierAlgorithm::Auto;
         const bool expect_rerun = auto_algo && start == BarrierInitialPoint::Auto;
         CHECK(solver.usedAlgorithm() == (auto_algo && !expect_rerun
-                                             ? BarrierAlgorithm::CpuCholesky
-                                             : BarrierAlgorithm::CpuAugmented));
+                                             ? BarrierAlgorithm::CpuAugmented
+                                             : BarrierAlgorithm::CpuSparseCholesky));
         const std::string& error = solver.lastError();
         const bool handed_over =
-            error.find("dense normal equations fallback also failed") != std::string::npos;
+            error.find("augmented system fallback also failed") != std::string::npos;
         const bool reran = error.find("rerun from HiPO's start also failed") != std::string::npos;
         CHECK(handed_over == auto_algo);
         CHECK(reran == expect_rerun);
@@ -890,8 +851,8 @@ TEST_CASE("BarrierSolver Auto: a failed backend hands over to the other",
 
 TEST_CASE("BarrierSolver Auto: normal equations over their memory cap take the augmented system",
           "[barrier][auto-switch]") {
-    // The 2x2 NE of the wide dense LP would win, but a cap below its 32 bytes
-    // rules it out before any setup, as a dense NE over the machine's memory.
+    // A cap below the sparse NE's own arrays fails its setup, as a factor
+    // over the machine's memory would, and the augmented system takes over.
     auto lp = buildWideDenseLp();
     BarrierSolver solver;
     BarrierOptions opts;
@@ -1274,8 +1235,8 @@ TEST_CASE("BarrierSolver crossover: wide dense LP", "[barrier][crossover]") {
     solver.load(lp);
     auto result = solver.solve();
 
-    // CPU Auto keeps this wide dense LP on the dense NE (#140); a GPU build
-    // may still send it to an augmented backend, not yet stable (#162).
+    // CPU Auto takes the sparse NE (#295); a GPU build may still send it to
+    // an augmented backend, not yet stable (#162).
     if (result.status != Status::Optimal) {
         SKIP("Auto took an augmented backend, not yet stable (#162).");
     }
@@ -1357,8 +1318,8 @@ TEST_CASE("BarrierSolver: ND ordering gives correct result", "[barrier][ordering
 TEST_CASE("BarrierSolver: AMD ordering on wide dense LP", "[barrier][ordering]") {
     auto lp = buildWideDenseLp();
 
-    // The augmented system takes the ordering; Auto would keep the dense NE,
-    // which takes none (#140).
+    // The augmented system takes the ordering; Auto would take the sparse NE
+    // (#295).
     BarrierSolver solver;
     BarrierOptions opts;
     opts.verbose = false;

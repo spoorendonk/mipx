@@ -691,7 +691,8 @@ public:
     void setBarrierOrdering(BarrierOrdering ord) { barrier_ordering_ = ord; }
     void setBarrierDualize(BarrierDualize mode) { barrier_dualize_ = mode; }
     void setBarrierUseGpu(bool use_gpu) {
-        barrier_algorithm_ = use_gpu ? BarrierAlgorithm::Auto : BarrierAlgorithm::CpuCholesky;
+        // Off the GPU, the CPU default's sparse normal equations (#295).
+        barrier_algorithm_ = use_gpu ? BarrierAlgorithm::Auto : BarrierAlgorithm::CpuSparseCholesky;
     }
     void setBarrierGpuThresholds(Int, Int) {
         // Legacy — thresholds now controlled via BarrierAlgorithm dispatch.

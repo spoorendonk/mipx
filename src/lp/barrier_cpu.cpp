@@ -1754,37 +1754,6 @@ double estimateSparseNewtonWork(const SparseMatrix& matrix, const BarrierOptions
     return matrix.numNonzeros() + formation + factor_work + schur_work;
 }
 
-double augmentedFactorFlops(const SparseMatrix& matrix, const BarrierOptions& options,
-                            const Deadline& deadline) {
-    const Index m = matrix.numRows();
-    const Index n = matrix.numCols();
-    const Index dim = m + n;
-    std::vector<Index> starts;
-    std::vector<Index> indices;
-    computeAugPattern(matrix, m, n, starts, indices);
-    // The ordering CpuAugmentedSolver's symbolicAnalyze() takes.
-    BarrierOrdering ordering = options.ordering;
-    if (ordering != BarrierOrdering::Amd && ordering != BarrierOrdering::Nd) {
-        ordering = autoSelectOrdering();
-    }
-    std::vector<Index> perm;
-    std::vector<Index> iperm;
-    const bool ordered = ordering == BarrierOrdering::Nd
-                             ? detail::ndOrder(dim, starts, indices, perm, iperm, deadline)
-                             : amdOrder(dim, starts, indices, perm, iperm, {}, nullptr, deadline);
-    if (!ordered) {
-        return kInf;
-    }
-    // Column counts give the factor's pattern without forming it; the
-    // supernodal layout is the sparse NE's, not the left-looking LDL''s, but
-    // the fill and the flops are the ordering's.
-    SparseCholesky factor;
-    if (!factor.analyzeSymbolic(dim, starts, indices, perm, 0, deadline)) {
-        return kInf;
-    }
-    return factor.stats().factor_flops;
-}
-
 std::unique_ptr<NewtonSolver> createCpuCholeskySolver() {
     return std::make_unique<CpuCholeskySolver>();
 }

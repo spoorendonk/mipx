@@ -420,7 +420,8 @@ int main(int argc, char* argv[]) {
     mipx::BarrierOrdering barrier_ordering = mipx::BarrierOrdering::Auto;
     bool barrier_crossover_pushes = false;
     mipx::BarrierDualize barrier_dualize = mipx::BarrierDualize::Off;
-    bool barrier_sparse_ne = false;
+    // --barrier-ne's backend; unset, the GPU or the CPU default.
+    std::optional<mipx::BarrierAlgorithm> barrier_ne;
     bool barrier_ne_lower_updates = false;
     bool barrier_augmented = false;
     mipx::Int barrier_dense_cols = mipx::BarrierOptions{}.ne_max_dense_cols;
@@ -1415,13 +1416,13 @@ int main(int argc, char* argv[]) {
                 return 1;
             }
         } else if (arg == "--barrier-ne" && i + 1 < argc) {
-            // Normal-equations factor of the CPU barrier: dense LL' (the
-            // default) or the opt-in sparse supernodal LL' of #290.
+            // Normal-equations factor of the CPU barrier: the sparse
+            // supernodal LL' of #290 (the CPU default, #295) or dense LL'.
             const std::string mode = argv[++i];
             if (mode == "dense") {
-                barrier_sparse_ne = false;
+                barrier_ne = mipx::BarrierAlgorithm::CpuCholesky;
             } else if (mode == "sparse") {
-                barrier_sparse_ne = true;
+                barrier_ne = mipx::BarrierAlgorithm::CpuSparseCholesky;
             } else {
                 std::fprintf(stderr, "Unknown barrier normal-equations factor: %s\n", mode.c_str());
                 return 1;
@@ -2354,10 +2355,9 @@ int main(int argc, char* argv[]) {
                     bopts.verbose = verbose;
                     bopts.legacy_simplex = legacy_lp_defaults;
                     bopts.algorithm = barrier_augmented ? mipx::BarrierAlgorithm::CpuAugmented
-                                      : barrier_sparse_ne
-                                          ? mipx::BarrierAlgorithm::CpuSparseCholesky
+                                      : barrier_ne.has_value() ? *barrier_ne
                                       : barrier_gpu ? mipx::BarrierAlgorithm::Auto
-                                                    : mipx::BarrierAlgorithm::CpuCholesky;
+                                                    : mipx::BarrierAlgorithm::CpuSparseCholesky;
                     bopts.ordering = barrier_ordering;
                     bopts.dualize = barrier_dualize;
                     bopts.ne_max_dense_cols = barrier_dense_cols;

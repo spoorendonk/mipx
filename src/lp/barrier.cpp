@@ -188,8 +188,8 @@ bool denseBeyondColumns(const DensityInfo& density) {
 }
 
 // The density proxy the GPU path still dispatches on under Auto. Its
-// thresholds are not validated against measurements; the CPU's rule is
-// cpuPrefersAugmented (#140).
+// thresholds are not validated against measurements; CPU Auto starts on the
+// sparse normal equations (#295).
 bool densityPrefersAugmented(const SparseMatrix& matrix, const BarrierOptions& options) {
     const auto density = detectDensity(matrix, options.dense_col_fraction);
     return density.dense_cols > 50 || denseBeyondColumns(density);
@@ -207,40 +207,6 @@ double denseNeWork(const SparseMatrix& matrix, const BarrierOptions& options) {
     return rows * rows * rows / 3.0 + (rows + 1.0) * matrix.numNonzeros();
 }
 
-// HiGHS HiPO's threshold (kSystemRatioOpsThresh in chooseNla()): the augmented
-// system only when the normal equations take over ten times its flops.
-constexpr double kAugmentedOpsRatio = 10.0;
-
-// CPU Auto's choice between its normal equations (dense LL') and the
-// augmented system (sparse LDL') (#140): the augmented system when the dense
-// NE's work is over kAugmentedOpsRatio times the augmented factor's flops,
-// counted by a symbolic analysis. Few rows keep the NE however dense the
-// columns (fit2d: 25 rows, 10500 columns), and a sparse LP with many rows
-// goes to the augmented system, whose sparse factor beats a dense m^3/3.
-bool cpuPrefersAugmented(const SparseMatrix& matrix, const BarrierOptions& options,
-                         const Deadline& deadline) {
-    const Index m = matrix.numRows();
-    const Index n = matrix.numCols();
-    if (m == 0 || n == 0) {
-        return false;
-    }
-    const double ne = denseNeWork(matrix, options);
-    // NE over its memory cap: the augmented system whatever it costs.
-    if (!std::isfinite(ne)) {
-        return true;
-    }
-    // Any factor of the augmented system holds its lower triangle, dim + nnz
-    // entries over dim columns, so by Cauchy-Schwarz its flops (the sum of the
-    // squared column counts) are at least (dim + nnz)^2 / dim. Skip the
-    // analysis when even that bound keeps the NE.
-    const double dim = static_cast<double>(m) + n;
-    const double entries = dim + static_cast<double>(matrix.numNonzeros());
-    if (ne <= kAugmentedOpsRatio * entries * entries / dim) {
-        return false;
-    }
-    return kAugmentedOpsRatio * augmentedFactorFlops(matrix, options, deadline) < ne;
-}
-
 bool gpuAlgorithm(BarrierAlgorithm algorithm) {
     return algorithm == BarrierAlgorithm::GpuCholesky ||
            algorithm == BarrierAlgorithm::GpuAugmented;
@@ -252,17 +218,19 @@ bool defaultInitialPoint(const BarrierOptions& options) {
            options.initial_point == BarrierInitialPoint::Mehrotra;
 }
 
-BarrierAlgorithm cpuAutoAlgorithm(const SparseMatrix& matrix, const BarrierOptions& options,
-                                  const Deadline& deadline) {
-    return cpuPrefersAugmented(matrix, options, deadline) ? BarrierAlgorithm::CpuAugmented
-                                                          : BarrierAlgorithm::CpuCholesky;
-}
+// CPU Auto starts on the sparse normal equations (#295): on the #272/#273
+// cold panels they solved 85 of 90 Netlib LPs against the dense NE's 76, at a
+// twentieth of its time on the common ones, with memory that follows the
+// factor's fill rather than m^2. The augmented system takes over when they
+// fail (otherNewtonSystem). This replaced #140's choice between the dense NE
+// and the augmented system by flops, whose reason was the dense NE's m^3/3.
+constexpr BarrierAlgorithm kCpuAutoAlgorithm = BarrierAlgorithm::CpuSparseCholesky;
 
 // The backend a solve of `matrix` starts on. Auto, and a GPU backend the
-// build or the options rule out, take cpuAutoAlgorithm(); under Auto the GPU
+// build or the options rule out, take kCpuAutoAlgorithm; under Auto the GPU
 // takes the density proxy.
-BarrierAlgorithm barrierAlgorithm(const SparseMatrix& matrix, const BarrierOptions& options,
-                                  bool has_upper, const Deadline& deadline) {
+BarrierAlgorithm barrierAlgorithm([[maybe_unused]] const SparseMatrix& matrix,
+                                  const BarrierOptions& options, [[maybe_unused]] bool has_upper) {
     auto algorithm = options.algorithm;
 #ifdef MIPX_HAS_CUDSS
     if (algorithm == BarrierAlgorithm::Auto) {
@@ -271,12 +239,11 @@ BarrierAlgorithm barrierAlgorithm(const SparseMatrix& matrix, const BarrierOptio
     }
     if (gpuAlgorithm(algorithm) && (has_upper || options.gondzio_correctors > 0 ||
                                     options.homogeneous || !defaultInitialPoint(options))) {
-        return cpuAutoAlgorithm(matrix, options, deadline);
+        return kCpuAutoAlgorithm;
     }
 #else
-    (void)has_upper;
     if (algorithm == BarrierAlgorithm::Auto || gpuAlgorithm(algorithm)) {
-        return cpuAutoAlgorithm(matrix, options, deadline);
+        return kCpuAutoAlgorithm;
     }
 #endif
     return algorithm;
@@ -306,22 +273,21 @@ std::unique_ptr<NewtonSolver> createCpuNewtonSolver(BarrierAlgorithm algorithm) 
     }
 }
 
-// The CPU backend Auto falls back to when `algorithm` fails (#140).
+// The CPU backend Auto falls back to when `algorithm` fails (#140): the
+// normal equations and the augmented system fail on different LPs.
 BarrierAlgorithm otherNewtonSystem(BarrierAlgorithm algorithm) {
-    return algorithm == BarrierAlgorithm::CpuAugmented ? BarrierAlgorithm::CpuCholesky
+    return algorithm == BarrierAlgorithm::CpuAugmented ? kCpuAutoAlgorithm
                                                        : BarrierAlgorithm::CpuAugmented;
 }
 
-// Under CPU Auto this runs the augmented system's symbolic analysis, at load
-// time; past `deadline` it takes the normal equations, as a solve would.
 double estimatedFactorWork(const SparseMatrix& matrix, const BarrierOptions& options,
-                           bool has_upper, const Deadline& deadline) {
+                           bool has_upper) {
     const Index m = matrix.numRows();
     const Index n = matrix.numCols();
     if (m == 0 || n == 0) {
         return 0.0;
     }
-    const auto algorithm = barrierAlgorithm(matrix, options, has_upper, deadline);
+    const auto algorithm = barrierAlgorithm(matrix, options, has_upper);
     const bool augmented =
         algorithm == BarrierAlgorithm::CpuAugmented ||
         algorithm == BarrierAlgorithm::GpuAugmented ||
@@ -1990,14 +1956,9 @@ void BarrierSolver::rebuildTransform() {
             transformed_infeasible_ = true;
             return false;
         }
-        // The estimates' analyses share one solve time limit: load has no
-        // deadline of its own.
-        const auto estimate_deadline =
-            Deadline::after(options_.max_solve_seconds).orStop(options_.stop_flag);
         if (options_.dualize == BarrierDualize::On ||
-            estimatedFactorWork(dual->matrix, options_, false, estimate_deadline) <
-                estimatedFactorWork(aeq_, options_, std::ranges::any_of(ustd_, isFinite),
-                                    estimate_deadline)) {
+            estimatedFactorWork(dual->matrix, options_, false) <
+                estimatedFactorWork(aeq_, options_, std::ranges::any_of(ustd_, isFinite))) {
             useDualForm(std::move(*dual));
         }
         return true;
@@ -2423,7 +2384,7 @@ BarrierIpmOutcome BarrierSolver::solveStandardForm(std::vector<Real>& z, std::ve
     const bool has_upper = std::ranges::any_of(ustd_, isFinite);
 
     // Select backend.
-    auto algo = barrierAlgorithm(aeq_, options_, has_upper, deadline_.orStop(options_.stop_flag));
+    auto algo = barrierAlgorithm(aeq_, options_, has_upper);
     [[maybe_unused]] const auto requested_algo = options_.algorithm;
     const Real dualized_obj_sign =
         dualized_ ? (original_.sense == Sense::Minimize ? -1.0 : 1.0) : 0.0;
@@ -2444,8 +2405,8 @@ BarrierIpmOutcome BarrierSolver::solveStandardForm(std::vector<Real>& z, std::ve
     // The GPU path solves the standard form without upper bounds; implicit
     // ones (#299), Gondzio's correctors (#293) and starting points other than
     // Mehrotra's (#144) are in the CPU loop only.
-    // The CPU backend is the one a build without CUDA picks under Auto; the
-    // CPU default itself (dense or sparse NE) is #295's.
+    // The CPU backend is the one a build without CUDA picks under Auto: the
+    // sparse normal equations (#295).
     const bool hsd = options_.homogeneous;
     if (hsd && !defaultInitialPoint(options_) && options_.verbose) {
         std::printf(
@@ -2520,7 +2481,7 @@ BarrierIpmOutcome BarrierSolver::solveStandardForm(std::vector<Real>& z, std::ve
                 }
             }
             if (requested_algo == BarrierAlgorithm::Auto) {
-                algo = cpuAutoAlgorithm(aeq_, options_, deadline_.orStop(options_.stop_flag));
+                algo = kCpuAutoAlgorithm;
             } else {
                 last_error_ = gpu_fallback_error;
                 return BarrierIpmOutcome::Failed;

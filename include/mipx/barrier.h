@@ -16,17 +16,15 @@
 namespace mipx {
 
 enum class BarrierAlgorithm {
-    // On the CPU: the dense normal equations, or the augmented system when
-    // the NE's m^3/3 is over ten times the augmented factor's flops from a
-    // symbolic analysis (HiGHS HiPO's ratio); either one hands over to the
-    // other when it fails (#140). With cuDSS, the GPU backend, which still
-    // picks NE or augmented by a density proxy and switches at run time.
+    // On the CPU: the sparse normal equations (#295), with the augmented
+    // system taking over when they fail (#140). With cuDSS, the GPU backend,
+    // which picks NE or augmented by a density proxy and switches at run time.
     Auto,
     CpuCholesky,   // normal equations, dense LL'
     CpuAugmented,  // augmented system, sparse LDL'
     GpuCholesky,
     GpuAugmented,
-    CpuSparseCholesky,  // normal equations, sparse supernodal LL' (#290); opt-in
+    CpuSparseCholesky,  // normal equations, sparse supernodal LL' (#290)
 };
 
 enum class BarrierOrdering {
