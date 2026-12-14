@@ -804,7 +804,8 @@ switch.
 `--dev-log FILE` (#773) writes HiGHS's developer log (`log_dev_level` 1) of
 every solve to FILE, each after a line `# solve SEQ ARM`. The warm arms'
 start-up banner comes before the first, and what a warm arm logs while the
-changes between two solves are applied ends the earlier solve's section. Its `Simplex
+changes between two solves are applied ends the earlier solve's last
+section, whichever arm's that is. Its `Simplex
 iterations:` line splits the solve's iterations into dual phase 1 and 2
 (`DuPh1`, `DuPh2`) and primal phase 1 and 2 (`PrPh1`, `PrPh2`, the clean-up
 after the dual), and it says when the DSE weights are computed afresh. The

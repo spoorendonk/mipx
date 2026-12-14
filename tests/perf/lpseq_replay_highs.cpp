@@ -20,11 +20,11 @@
 // --dev-log FILE writes HiGHS's developer log (log_dev_level 1) of every
 // solve, each after a line "# solve SEQ ARM" (#773). The warm arms' start-up
 // banner comes before the first, and what a warm arm logs while the changes
-// between two solves are applied ends the earlier solve's section. Its
-// "Simplex iterations:" line splits the solve's iterations by phase (DuPh1,
-// DuPh2, PrPh1, PrPh2), and it says whether the DSE weights were computed
-// afresh and when a primal clean-up ran. A report only: the logging adds its
-// own time to every solve.
+// between two solves are applied ends the earlier solve's last section,
+// whichever arm's that is. Its "Simplex iterations:" line splits the solve's
+// iterations by phase (DuPh1, DuPh2, PrPh1, PrPh2), and it says whether the
+// DSE weights were computed afresh and when a primal clean-up ran. A report
+// only: the logging adds its own time to every solve.
 
 #include "lpseq_format.h"
 
