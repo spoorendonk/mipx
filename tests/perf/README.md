@@ -148,6 +148,23 @@ the same host and build when comparing revisions. Root LP and cut times vary
 with load, so the stopping stage can differ between runs. The correctness suite
 checks deterministic expiry at a root heuristic LP via `HeuristicRuntime`.
 
+## Comparing two arms: permuted copies (#777, #778)
+
+Smokes that compare two arms (two option sets, or two builds) on an instance
+use row- and column-permuted copies of it, not repeats or seeds. On many MIPs
+`--seed` moves neither the root sub-MIPs nor the tree, so a repeat, or another
+seed, runs the same search path again and hides how far one instance varies
+(#777). A permuted copy is the same model in another row and column order:
+
+```bash
+python3 tests/perf/permute_mps.py model.mps.gz model-p1.mps.gz 1   # seed 1, 2, ...
+```
+
+It shuffles the ROWS lines (the objective row stays first) and the COLUMNS
+blocks, each column with its own integer markers, and keeps RHS, RANGES,
+BOUNDS and the other sections as they are. Check solutions against the
+original model. Its tests: `uv run --with pytest pytest tests/perf/test_permute_mps.py`.
+
 # Performance Regression Gate
 
 Use the benchmark scripts + `check_regression.py` to enforce no-regression policy.
