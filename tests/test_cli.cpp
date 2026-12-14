@@ -881,14 +881,18 @@ TEST_CASE("CLI: --presolve-aggregator reaches presolve", "[cli]") {
 }
 
 TEST_CASE("CLI: --clique-table reaches the solver", "[cli]") {
-    const auto off = runFeaturesForProbing("");
-    const auto on = runFeaturesForProbing("--clique-table");
-    const auto toggled = runFeaturesForProbing("--clique-table --no-clique-table");
+    // On by default with one thread (#182); the last flag given wins.
+    const auto by_default = runFeaturesForProbing("");
+    const auto off = runFeaturesForProbing("--no-clique-table");
+    const auto toggled = runFeaturesForProbing("--no-clique-table --clique-table");
+    const auto capped = runFeaturesForProbing("--clique-max-binaries 10");
 
-    CHECK(on.exit_code == 0);
-    CHECK(on.mentions("Clique table: 11 binaries"));
+    for (const auto* run : {&by_default, &toggled}) {
+        CHECK(run->exit_code == 0);
+        CHECK(run->mentions("Clique table: 11 binaries"));
+    }
     CHECK_FALSE(off.mentions("Clique table:"));
-    CHECK_FALSE(toggled.mentions("Clique table:"));
+    CHECK(capped.mentions("Clique table: skipped, 11 binaries exceeds cap 10"));
 }
 
 TEST_CASE("CLI: --plunge-depth reaches the tree search", "[cli]") {

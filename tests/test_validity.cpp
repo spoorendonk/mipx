@@ -1891,11 +1891,9 @@ TEST_CASE("Validity: the solver finds the enumerated optimum under every propaga
         {"objective propagation off",
          [](MipSolver& s) { s.setObjectivePropagationEnabled(false); }},
         {"presolve off", [](MipSolver& s) { s.setPresolve(false); }},
-        {"probing and cliques (opt-in)",
-         [](MipSolver& s) {
-             s.setProbingEnabled(true);
-             s.setCliqueTableEnabled(true);
-         }},
+        {"probing (opt-in) with the default clique table",
+         [](MipSolver& s) { s.setProbingEnabled(true); }},
+        {"clique table off", [](MipSolver& s) { s.setCliqueTableEnabled(false); }},
         {"all opt-in",
          [](MipSolver& s) {
              s.setProbingEnabled(true);
@@ -1982,11 +1980,9 @@ TEST_CASE("Validity: end-to-end solves under the opt-in families, every incumben
          }},
         {"intersection and multi-row cuts (opt-in)", multiRowCuts},
         {"cut strengthening (opt-in)", [](MipSolver& s) { s.setCutStrengthening(true); }},
-        {"clique table and probing (opt-in)",
-         [](MipSolver& s) {
-             s.setCliqueTableEnabled(true);
-             s.setProbingEnabled(true);
-         }},
+        {"probing (opt-in) with the default clique table",
+         [](MipSolver& s) { s.setProbingEnabled(true); }},
+        {"clique table off", [](MipSolver& s) { s.setCliqueTableEnabled(false); }},
         {"coefficient tightening (opt-in)", coefficientTightening},
         {"objective propagation off",
          [](MipSolver& s) { s.setObjectivePropagationEnabled(false); }},

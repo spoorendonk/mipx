@@ -44,10 +44,11 @@ MipResult solveSubMip(const LpProblem& sub, const SubMipSettings& settings,
         sub_solver.setObjectiveCutoff(settings.cutoff);
     }
     sub_solver.setIncumbentDive(0);
-    // Measured on whole solves only (#764, #766, #233).
+    // Measured on whole solves only (#764, #766, #233, #182).
     sub_solver.setRootRestart(false);
     sub_solver.setRootCutRemoval(false);
     sub_solver.setObjectivePropagationEnabled(false);
+    sub_solver.setCliqueTableEnabled(false);
     if (deadline.isSet()) {
         sub_solver.setTimeLimit(deadline.remainingSeconds());
     }

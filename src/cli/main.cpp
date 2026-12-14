@@ -218,7 +218,7 @@ void printUsage(FILE* out) {
                  "[--root-learning-allowance FRACTION WORK] "
                  "[--tree-branch-lookahead-probes N (serial tree)] "
                  "[--presolve-probing-time S] "
-                 "[--clique-table|--no-clique-table] "
+                 "[--clique-table|--no-clique-table] [--clique-max-binaries N] "
                  "[--plunge-depth N|--no-plunge] [--plunge-bound-quotient Q] "
                  "[--incumbent-dive NODES|--no-incumbent-dive] "
                  "[--presolve-forcing-rows|--no-presolve-forcing-rows] "
@@ -537,7 +537,8 @@ int main(int argc, char* argv[]) {
     std::optional<mipx::Int> root_lp_lookahead_work;
     mipx::Int tree_branch_lookahead_probes = 0;
     std::optional<double> presolve_probing_time;
-    bool clique_table_enabled = false;
+    std::optional<bool> clique_table_enabled;
+    std::optional<mipx::Int> clique_max_binaries;
     std::optional<mipx::Int> plunge_depth;
     std::optional<double> plunge_bound_quotient;
     std::optional<mipx::Int> incumbent_dive;
@@ -841,6 +842,9 @@ int main(int argc, char* argv[]) {
             clique_table_enabled = true;
         } else if (arg == "--no-clique-table") {
             clique_table_enabled = false;
+        } else if (arg == "--clique-max-binaries" && i + 1 < argc) {
+            clique_max_binaries = static_cast<mipx::Int>(std::clamp<long long>(
+                std::atoll(argv[++i]), 0, std::numeric_limits<mipx::Int>::max()));
         } else if (arg == "--plunge-depth" && i + 1 < argc) {
             plunge_depth = static_cast<mipx::Int>(std::atoll(argv[++i]));
         } else if (arg == "--no-plunge") {
@@ -1775,7 +1779,12 @@ int main(int argc, char* argv[]) {
             if (root_lp_lookahead_work) {
                 solver.setRootLpLookaheadWork(*root_lp_lookahead_work);
             }
-            solver.setCliqueTableEnabled(clique_table_enabled);
+            if (clique_max_binaries) {
+                solver.setCliqueMaxBinaries(*clique_max_binaries);
+            }
+            if (clique_table_enabled) {
+                solver.setCliqueTableEnabled(*clique_table_enabled);
+            }
             if (plunge_depth || plunge_bound_quotient) {
                 // The setter takes both; whichever was not given keeps the
                 // solver's default.
@@ -1819,7 +1828,8 @@ int main(int argc, char* argv[]) {
                 "pre_lp_propagation_bounds=%s "
                 "tree_presolve=%s tree_presolve_min_frac=%d "
                 "tree_presolve_freq=%d tree_presolve_auto=%s tree_cuts=%s "
-                "cut_strengthening=%s objective_propagation=%s objective_integrality=%s "
+                "cut_strengthening=%s objective_propagation=%s clique_table=%s "
+                "objective_integrality=%s "
                 "tree_pseudocosts=%s balanced_branch_score=%s geometric_restarts_requested=%s\n",
                 parallel_mode_name, static_cast<unsigned long long>(heuristic_seed), num_threads,
                 search_profile_name, conflicts_enabled ? "on" : "off",
@@ -1832,6 +1842,7 @@ int main(int argc, char* argv[]) {
                 tree_presolve_depth_frequency, tree_presolve_auto ? "on" : "off",
                 tree_cuts_enabled ? "on" : "off", cut_strengthening ? "on" : "off",
                 objective_propagation.value_or(num_threads <= 1) ? "on" : "off",
+                clique_table_enabled.value_or(num_threads <= 1) ? "on" : "off",
                 objective_integrality ? "on" : "off", tree_pseudocosts ? "on" : "off",
                 branch_score_mode == mipx::BranchScoreMode::Balanced ? "on" : "off",
                 geometric_restarts ? "on" : "off");

@@ -142,6 +142,8 @@ TEST_CASE("Serial branch trace maps presolved columns and enforces the cap", "[m
     PresolveOptions presolve = PresolveOptions::mip();
     presolve.enumeration_clique_merging = false;
     solver.setRootPresolveOptions(presolve);
+    // So would the clique table's root clique cuts (#182).
+    solver.setCliqueTableEnabled(false);
     solver.load(problem);
     const auto control = solver.solve();
     REQUIRE(control.status == Status::Optimal);
@@ -4579,6 +4581,45 @@ TEST_CASE("MipSolver: clique table is built at root and preserves optimum", "[mi
     CHECK(repeat_stats.num_cliques == stats.num_cliques);
     CHECK(repeat_stats.num_conflict_edges == stats.num_conflict_edges);
     CHECK(repeat_stats.cliques_from_cuts == stats.cliques_from_cuts);
+}
+
+TEST_CASE("MipSolver: clique table is on by default with one thread only", "[mip][clique]") {
+    const auto lp = buildOddCycleSetPackingMip();
+
+    // On by default (#182): a one-thread solver left at its default builds it.
+    MipSolver by_default;
+    by_default.setVerbose(false);
+    by_default.setNumThreads(1);
+    CHECK(by_default.isCliqueTableEnabled());
+    by_default.load(lp);
+    const auto default_result = by_default.solve();
+    REQUIRE(default_result.status == Status::Optimal);
+    CHECK_THAT(default_result.objective, WithinAbs(-2.0, 1e-9));
+    CHECK(by_default.getCliqueStats().enabled);
+    CHECK(by_default.getCliqueStats().num_cliques > 0);
+
+    // An explicit off holds with one thread.
+    MipSolver off;
+    off.setVerbose(false);
+    off.setNumThreads(1);
+    off.setCliqueTableEnabled(false);
+    CHECK_FALSE(off.isCliqueTableEnabled());
+
+    // With more threads it is off by default, and an explicit opt-in holds.
+    for (const bool opt_in : {false, true}) {
+        MipSolver threaded;
+        threaded.setVerbose(false);
+        threaded.setNumThreads(2);
+        if (opt_in) {
+            threaded.setCliqueTableEnabled(true);
+        }
+        CHECK(threaded.isCliqueTableEnabled() == opt_in);
+        threaded.load(lp);
+        const auto threaded_result = threaded.solve();
+        REQUIRE(threaded_result.status == Status::Optimal);
+        CHECK_THAT(threaded_result.objective, WithinAbs(-2.0, 1e-9));
+        CHECK(threaded.getCliqueStats().enabled == opt_in);
+    }
 }
 
 TEST_CASE("MipSolver: clique table is built over Integer [0, 1] columns", "[mip][clique]") {

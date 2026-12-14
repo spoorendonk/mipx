@@ -1109,13 +1109,17 @@ public:
     }
     /// Enable the root conflict graph / clique table. When on, cliques drive
     /// node domain propagation and maximal-clique separation at the root.
+    /// Unset, it is on with one thread and off with more, where it was not
+    /// measured (#182); an explicit setting holds at any thread count.
     void setCliqueTableEnabled(bool enabled) { clique_table_enabled_ = enabled; }
     /// Skip building the conflict graph / clique table above this many
     /// binary columns. Both builds are superlinear in the binary count, so
     /// this bounds the root cost the way the probing and cut budgets do.
     void setCliqueMaxBinaries(Int value) { clique_max_binaries_ = std::max<Int>(0, value); }
     [[nodiscard]] Int getCliqueMaxBinaries() const { return clique_max_binaries_; }
-    [[nodiscard]] bool isCliqueTableEnabled() const { return clique_table_enabled_; }
+    [[nodiscard]] bool isCliqueTableEnabled() const {
+        return clique_table_enabled_.value_or(num_threads_ <= 1);
+    }
     /// Clique stats, with the node-attachment counter folded in from the
     /// atomic the tree threads increment.
     [[nodiscard]] MipCliqueStats getCliqueStats() const {
@@ -1366,7 +1370,7 @@ private:
 
     /// True when node propagation should consult the clique table.
     [[nodiscard]] bool cliquePropagationActive() const {
-        return clique_table_enabled_ && clique_table_.numCliques() > 0;
+        return isCliqueTableEnabled() && clique_table_.numCliques() > 0;
     }
 
     /// Hand a node's DomainPropagator the objective cutoff row, when objective
@@ -1787,7 +1791,7 @@ private:
     MipRootLpLookaheadStats root_lp_lookahead_stats_{};
 
     // Conflict graph / clique table, rebuilt at the root of every solve().
-    bool clique_table_enabled_ = false;
+    std::optional<bool> clique_table_enabled_;
     Int clique_max_binaries_ = 2000;
     // Counts node DomainPropagators handed the clique table. Node processing
     // is multi-threaded, so this is atomic and folded into clique_stats_ when

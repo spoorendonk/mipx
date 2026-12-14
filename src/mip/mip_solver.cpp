@@ -1588,10 +1588,10 @@ void MipSolver::load(const LpProblem& problem) {
 
 void MipSolver::buildCliqueTable() {
     clique_stats_ = {};
-    clique_stats_.enabled = clique_table_enabled_;
+    clique_stats_.enabled = isCliqueTableEnabled();
     conflict_graph_ = ConflictGraph{};
     clique_table_ = CliqueTable{};
-    if (!clique_table_enabled_) {
+    if (!isCliqueTableEnabled()) {
         return;
     }
 
@@ -6754,7 +6754,10 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     // Root conflict graph and clique table over the presolved problem. Built
     // before probing so both root separation and node propagation see it.
     buildCliqueTable();
-    total_work += clique_stats_.build_time_seconds;  // Approximate work measure.
+    // Charge what the build produced, not its wall-clock time: total_work is
+    // deterministic, and replays compare it exactly.
+    total_work +=
+        (static_cast<double>(clique_stats_.num_conflict_edges) + clique_stats_.num_cliques) * 1e-6;
 
     // Root probing: discover implications, variable bounds, and fixings.
     if ((probing_enabled_ || systematic_probing_enabled_) && !discrete_vars.empty()) {
@@ -9040,7 +9043,7 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
     if (vb_store_.numVUBs() > 0 || vb_store_.numVLBs() > 0) {
         separators.setVariableBoundStore(&vb_store_);
     }
-    if (clique_table_enabled_) {
+    if (isCliqueTableEnabled()) {
         // Attach even when the table is still empty: cuts extracted during the
         // rounds below can populate it for later rounds.
         separators.setCliqueTable(&clique_table_);
@@ -9306,7 +9309,7 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
         // Stage new clique entries alongside the cut rows. Merging can
         // subsume older cliques, so defer it until the round succeeds.
         const Index pre_round_cliques = clique_table_.numCliques();
-        if (clique_table_enabled_) {
+        if (isCliqueTableEnabled()) {
             for (const Cut* cut : selected_cuts) {
                 clique_table_.extractFromCut(*cut, problem_, conflict_graph_);
             }
