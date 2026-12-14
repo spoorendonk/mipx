@@ -4583,7 +4583,7 @@ TEST_CASE("MipSolver: clique table is built at root and preserves optimum", "[mi
     CHECK(repeat_stats.cliques_from_cuts == stats.cliques_from_cuts);
 }
 
-TEST_CASE("MipSolver: clique table is on by default with one thread only", "[mip][clique]") {
+TEST_CASE("MipSolver: clique table is on by default at any thread count", "[mip][clique]") {
     const auto lp = buildOddCycleSetPackingMip();
 
     // On by default (#182): a one-thread solver left at its default builds it.
@@ -4611,20 +4611,21 @@ TEST_CASE("MipSolver: clique table is on by default with one thread only", "[mip
     CHECK_FALSE(off.getCliqueStats().enabled);
     CHECK(off.getCliqueStats().num_cliques == 0);
 
-    // With more threads it is off by default, and an explicit opt-in holds.
-    for (const bool opt_in : {false, true}) {
+    // With more threads it is on by default too (#770), and an explicit off holds.
+    for (const bool opt_out : {false, true}) {
         MipSolver threaded;
         threaded.setVerbose(false);
         threaded.setNumThreads(2);
-        if (opt_in) {
-            threaded.setCliqueTableEnabled(true);
+        if (opt_out) {
+            threaded.setCliqueTableEnabled(false);
         }
-        CHECK(threaded.isCliqueTableEnabled() == opt_in);
+        CHECK(threaded.isCliqueTableEnabled() == !opt_out);
         threaded.load(lp);
         const auto threaded_result = threaded.solve();
         REQUIRE(threaded_result.status == Status::Optimal);
         CHECK_THAT(threaded_result.objective, WithinAbs(-2.0, 1e-9));
-        CHECK(threaded.getCliqueStats().enabled == opt_in);
+        CHECK(threaded.getCliqueStats().enabled == !opt_out);
+        CHECK((threaded.getCliqueStats().num_cliques > 0) == !opt_out);
     }
 }
 

@@ -929,9 +929,8 @@ public:
     void setTreeCutPropagationEnabled(bool enabled) { tree_cut_propagation_enabled_ = enabled; }
     /// Objective propagation (#117): propagate c^T x <= incumbent as a row in
     /// node propagation, and re-propagate the root domain against it whenever
-    /// a new incumbent lowers the cutoff. Unset, it is on with one thread and
-    /// off with more, where it is not yet measured (#233); set, it holds at
-    /// any thread count.
+    /// a new incumbent lowers the cutoff. On by default at every thread count
+    /// (#233 with one thread, #770 with four).
     void setObjectivePropagationEnabled(bool enabled) { objective_propagation_enabled_ = enabled; }
     /// Objective integrality (#261): before the tree search, detect whether
     /// every solution's objective lies on a lattice offset + k s (see
@@ -1109,17 +1108,17 @@ public:
     }
     /// Enable the root conflict graph / clique table. When on, cliques drive
     /// node domain propagation and maximal-clique separation at the root.
-    /// Unset, it is on with one thread and off with more, where it was not
-    /// measured (#182); an explicit setting holds at any thread count.
+    /// On by default at every thread count (#182 with one thread, #770 with
+    /// four). A thin call: at four threads, -0.21 gap points pooled over the
+    /// 18 instances it builds on, 6 better and 6 worse, and both held-out
+    /// sets slightly worse; roll3000's gain carries it.
     void setCliqueTableEnabled(bool enabled) { clique_table_enabled_ = enabled; }
     /// Skip building the conflict graph / clique table above this many
     /// binary columns. Both builds are superlinear in the binary count, so
     /// this bounds the root cost the way the probing and cut budgets do.
     void setCliqueMaxBinaries(Int value) { clique_max_binaries_ = std::max<Int>(0, value); }
     [[nodiscard]] Int getCliqueMaxBinaries() const { return clique_max_binaries_; }
-    [[nodiscard]] bool isCliqueTableEnabled() const {
-        return clique_table_enabled_.value_or(num_threads_ <= 1);
-    }
+    [[nodiscard]] bool isCliqueTableEnabled() const { return clique_table_enabled_; }
     /// Clique stats, with the node-attachment counter folded in from the
     /// atomic the tree threads increment.
     [[nodiscard]] MipCliqueStats getCliqueStats() const {
@@ -1214,9 +1213,7 @@ private:
         return root_cut_removal_enabled_ && num_threads_ <= 1;
     }
 
-    [[nodiscard]] bool objectivePropagationActive() const {
-        return objective_propagation_enabled_.value_or(num_threads_ <= 1);
-    }
+    [[nodiscard]] bool objectivePropagationActive() const { return objective_propagation_enabled_; }
 
     /// Add the removed root cuts that a solved node's LP point violates to the
     /// LP as global rows, and re-solve, for as long as that pays (#766).
@@ -1687,7 +1684,7 @@ private:
     MipSymmetryStats symmetry_stats_{};
     RcFixingStats rc_fixing_stats_{};
     ReducedCostFixer rc_fixer_;
-    std::optional<bool> objective_propagation_enabled_;
+    bool objective_propagation_enabled_ = true;
     bool objective_integrality_enabled_ = false;
     ObjectiveLattice objective_lattice_;
     IncumbentObserver incumbent_observer_;
@@ -1791,7 +1788,7 @@ private:
     MipRootLpLookaheadStats root_lp_lookahead_stats_{};
 
     // Conflict graph / clique table, rebuilt at the root of every solve().
-    std::optional<bool> clique_table_enabled_;
+    bool clique_table_enabled_ = true;
     Int clique_max_binaries_ = 2000;
     // Counts node DomainPropagators handed the clique table. Node processing
     // is multi-threaded, so this is atomic and folded into clique_stats_ when

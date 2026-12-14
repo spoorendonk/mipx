@@ -881,7 +881,7 @@ TEST_CASE("CLI: --presolve-aggregator reaches presolve", "[cli]") {
 }
 
 TEST_CASE("CLI: --clique-table reaches the solver", "[cli]") {
-    // On by default with one thread (#182); the last flag given wins.
+    // On by default (#182, #770); the last flag given wins.
     const auto by_default = runFeaturesForProbing("");
     const auto off = runFeaturesForProbing("--no-clique-table");
     const auto toggled = runFeaturesForProbing("--no-clique-table --clique-table");

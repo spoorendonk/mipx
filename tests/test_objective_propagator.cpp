@@ -253,22 +253,22 @@ TEST_CASE("MipSolver: objective propagation tightens and keeps the optimum", "[m
     CHECK(default_stats.node_tightenings == stats.node_tightenings);
     CHECK(default_stats.global_tightenings == stats.global_tightenings);
 
-    // With more threads it is off by default, and an explicit opt-in holds.
-    for (const bool opt_in : {false, true}) {
+    // With more threads it is on by default too (#770), and an explicit off holds.
+    for (const bool opt_out : {false, true}) {
         MipSolver threaded;
         threaded.setVerbose(false);
         threaded.setNumThreads(2);
         threaded.setGapTolerance(0.0);
         threaded.setCutsEnabled(false);
         threaded.setRootRestart(false);
-        if (opt_in) {
-            threaded.setObjectivePropagationEnabled(true);
+        if (opt_out) {
+            threaded.setObjectivePropagationEnabled(false);
         }
         threaded.load(lp);
         const auto threaded_result = threaded.solve();
         REQUIRE(threaded_result.status == Status::Optimal);
         CHECK_THAT(threaded_result.objective, WithinAbs(off_result.objective, 1e-6));
-        CHECK((threaded.getObjPropStats().repropagations > 0) == opt_in);
+        CHECK((threaded.getObjPropStats().repropagations > 0) == !opt_out);
     }
 }
 

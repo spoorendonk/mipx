@@ -146,7 +146,7 @@ Key options:
 | `--restart-overhead-allowance <fraction> <work>` | off | Cap cumulative serial restart preparation. With a finite solve limit use its fraction in [0, 1], capped by remaining time. With an infinite limit charge one unit per preparation and one per queued node or path bound visited while looking for an incumbent-compatible node. Skip counts are per-node eligibility checks |
 | `--presolve-probing` / `--no-presolve-probing` | off | HiGHS's presolve probing over the clique table, scheduled as HiGHS schedules it |
 | `--presolve-probing-time <s>` | 5 | Its time limit, for all its calls in one presolve call |
-| `--clique-table` / `--no-clique-table` | off | Root conflict graph and clique table (propagation, clique cuts) |
+| `--clique-table` / `--no-clique-table` | on | Root conflict graph and clique table (propagation, clique cuts), skipped above `--clique-max-binaries` (2000) binaries |
 | `--incumbent-dive <nodes>` / `--no-incumbent-dive` | 100 | Until there is an incumbent, search depth first with backtracking, in dives of about this many nodes; serial search only |
 | `--plunge-depth <n>` / `--no-plunge` | 0 (off) | Maximum consecutive dives after a branch; serial search only, and only once there is an incumbent unless `--no-incumbent-dive` is given |
 | `--plunge-bound-quotient <q>` | 0.05 | Decline a dive whose bound is this far (relative) behind the best |
@@ -173,9 +173,9 @@ Key options:
 | `--dual-row-price-actual-work` | off | LP solves (`--dual`): charge each pivot-row assembly the work it does (rows visited plus the nonzeros and slack entry of each row it accumulates) instead of the whole matrix, which changes `Work units:` and so, under the cost rule (`--dual-dse-fallback cost`, or `--legacy-lp-defaults`), the DSE-to-Devex cost fallback; the `DSE fallbacks:` line, printed on every dual LP solve not under `--quiet`, counts those fallbacks by cause (`DualSimplexOptions::row_price_actual_work`) |
 | `--dual-row-price-nonbasic` / `--dual-no-row-price-nonbasic` | on | LP solves (`--dual`): price the pivot row over the nonbasic columns only, from a row-wise copy of A that keeps each row's nonbasic entries first in their own order, as HiGHS's row copy does; each nonbasic alpha and the row's support order are the full scan's, but the support is smaller, and the sparse candidate scan's gate reads its size, so the path can differ (the row price's own kernel switch reads it too, which picks a kernel but not the values), as can the work units under `--dual-row-price-actual-work`, which charge each row its nonbasic entries (`DualSimplexOptions::row_price_nonbasic_only`, #549) |
 
-Run `./build/mipx-solve --help` for the full list. The probing, clique-table
-and plunging switches are off by default until benchmarks decide otherwise;
-leaving a flag out keeps the solver's own default.
+Run `./build/mipx-solve --help` for the full list. The probing and plunging
+switches are off by default until benchmarks decide otherwise; leaving a flag
+out keeps the solver's own default.
 
 `--legacy-lp-defaults` restores the LP and presolve defaults before #609 as a
 whole (the final dual tolerance of #685 and the DSE bundle of #666 off among

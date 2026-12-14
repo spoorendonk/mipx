@@ -186,6 +186,7 @@ TEST_CASE("Parallel: pre-LP propagation counts work from both search modes", "[p
         solver.setCutsEnabled(false);
         solver.setStrongBranchingEnabled(false);
         solver.setPreLpPropagationEnabled(true);
+        solver.setObjectivePropagationEnabled(false);  // It prunes those nodes first (#770).
         solver.load(lp);
 
         const auto result = solver.solve();
@@ -726,6 +727,7 @@ TEST_CASE("Parallel: deterministic tree presolve tightens an all-discrete node",
         solver.setTreePresolveEnabled(tree_presolve);
         solver.setTreePresolveAutoTuning(false);
         solver.setTreePresolveControls(1, 1, 1);
+        solver.setObjectivePropagationEnabled(false);  // It tightens the node first (#770).
         if (opt_in) {
             solver.setDeterministicTreePresolve(true);
         }

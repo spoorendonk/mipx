@@ -1849,8 +1849,8 @@ int main(int argc, char* argv[]) {
                 tree_presolve_enabled ? "on" : "off", tree_presolve_min_frac,
                 tree_presolve_depth_frequency, tree_presolve_auto ? "on" : "off",
                 tree_cuts_enabled ? "on" : "off", cut_strengthening ? "on" : "off",
-                objective_propagation.value_or(num_threads <= 1) ? "on" : "off",
-                clique_table_enabled.value_or(num_threads <= 1) ? "on" : "off",
+                objective_propagation.value_or(true) ? "on" : "off",
+                clique_table_enabled.value_or(true) ? "on" : "off",
                 objective_integrality ? "on" : "off", tree_pseudocosts ? "on" : "off",
                 branch_score_mode == mipx::BranchScoreMode::Balanced ? "on" : "off",
                 geometric_restarts ? "on" : "off");
