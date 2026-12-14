@@ -45,6 +45,7 @@ COLUMNS
 RHS
     RHS       CAP       10             MIN1      1
     RHS       BAL       0              R4        6
+    RHS       PROFIT    -7
 RANGES
     RNG       R4        4
 BOUNDS
@@ -95,8 +96,8 @@ def canonical(lines: list[str]) -> dict[str, object]:
 
 def column_order(lines: list[str]) -> list[str]:
     i = lines.index("COLUMNS")
-    names = [line.split()[0] for line in lines[i + 1 :] if line[:1].isspace()]
-    return [n for n in dict.fromkeys(names) if not n.startswith("M")]
+    t = [line.split() for line in lines[i + 1 :] if line[:1].isspace()]
+    return list(dict.fromkeys(x[0] for x in t if x[1] != "'MARKER'"))
 
 
 @pytest.mark.parametrize("seed", SEEDS)
@@ -111,6 +112,14 @@ def test_permuted_copy_has_the_same_rows_columns_and_sections(seed: int) -> None
         "ROWS",
         " N  PROFIT",
     ]
+    # RHS, RANGES and BOUNDS keep their lines in their order.
+    assert copy[copy.index("RHS") :] == lines[lines.index("RHS") :]
+
+
+def test_a_section_between_rows_and_columns_is_refused() -> None:
+    lines = MODEL.replace("COLUMNS\n", "USERCUTS\n L  CUT1\nCOLUMNS\n").splitlines()
+    with pytest.raises(ValueError, match="between ROWS and COLUMNS"):
+        permute_mps.permute(lines, 1)
 
 
 def test_seeds_give_different_orders() -> None:
@@ -152,6 +161,8 @@ def test_permuted_copy_reads_as_the_same_model_with_the_same_optimum(
         permute_mps.write_lines(src, MODEL.splitlines())
     dst = tmp_path / "permuted.mps.gz"
     assert permute_mps.main(["permute_mps.py", str(src), str(dst), str(seed)]) == 0
+    lines, copy_lines = permute_mps.read_lines(src), permute_mps.read_lines(dst)
+    assert canonical(copy_lines) == canonical(lines)  # the matrix too, by name
     model, objective = solve(src)
     copy, copy_objective = solve(dst)
     assert copy.col_names != model.col_names or copy.row_names != model.row_names

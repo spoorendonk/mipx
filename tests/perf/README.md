@@ -162,8 +162,8 @@ python3 tests/perf/permute_mps.py model.mps.gz model-p1.mps.gz 1   # seed 1, 2, 
 
 It shuffles the ROWS lines (the objective row stays first) and the COLUMNS
 blocks, each column with its own integer markers, and keeps RHS, RANGES,
-BOUNDS and the other sections as they are. Check solutions against the
-original model. Its tests: `uv run --with pytest pytest tests/perf/test_permute_mps.py`.
+BOUNDS and the other sections as they are. Row and column names do not change,
+so a solution maps by name onto the original model: check it there. Its tests: `uv run --with pytest pytest tests/perf/test_permute_mps.py`.
 
 # Performance Regression Gate
 

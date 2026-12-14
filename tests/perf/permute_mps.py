@@ -71,6 +71,9 @@ def split(lines: list[str]) -> Parts:
         if not line.strip() or line.startswith("*"):
             continue
         if not line[0].isspace():
+            if section == "ROWS" and line.split()[0] != "COLUMNS":
+                # head and tail go before ROWS and after COLUMNS: say so, not move it
+                raise ValueError(f"a section between ROWS and COLUMNS: {line!r}")
             section = line.split()[0]
         if section == "COLUMNS":
             if line[0].isspace():  # the header is written again by join()
