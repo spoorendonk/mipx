@@ -4604,6 +4604,12 @@ TEST_CASE("MipSolver: clique table is on by default with one thread only", "[mip
     off.setNumThreads(1);
     off.setCliqueTableEnabled(false);
     CHECK_FALSE(off.isCliqueTableEnabled());
+    off.load(lp);
+    const auto off_result = off.solve();
+    REQUIRE(off_result.status == Status::Optimal);
+    CHECK_THAT(off_result.objective, WithinAbs(-2.0, 1e-9));
+    CHECK_FALSE(off.getCliqueStats().enabled);
+    CHECK(off.getCliqueStats().num_cliques == 0);
 
     // With more threads it is off by default, and an explicit opt-in holds.
     for (const bool opt_in : {false, true}) {

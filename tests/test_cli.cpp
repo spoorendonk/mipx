@@ -890,7 +890,10 @@ TEST_CASE("CLI: --clique-table reaches the solver", "[cli]") {
     for (const auto* run : {&by_default, &toggled}) {
         CHECK(run->exit_code == 0);
         CHECK(run->mentions("Clique table: 11 binaries"));
+        CHECK(run->mentions(" clique_table=on "));
     }
+    CHECK(off.exit_code == 0);
+    CHECK(off.mentions(" clique_table=off "));
     CHECK_FALSE(off.mentions("Clique table:"));
     CHECK(capped.mentions("Clique table: skipped, 11 binaries exceeds cap 10"));
 }
