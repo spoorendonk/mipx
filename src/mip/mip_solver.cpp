@@ -9198,7 +9198,7 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
             std::chrono::duration<double>(Deadline::Clock::now() - cut_loop_start).count() >=
                 cut_loop_seconds) {
             if (verbose_) {
-                log_.log("  cut-round %d: root cut time share %.2f used, cut loop stopped\n",
+                log_.log("  cut-round %d: root cut time share %g used, cut loop stopped\n",
                          round + 1, root_cut_limits_.time_share);
             }
             break;

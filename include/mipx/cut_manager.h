@@ -46,7 +46,8 @@ struct CutRoundPolicy {
 /// limit, separation and re-solves included: a round after the first starts
 /// only while the loop has used less. A root restart's loop takes the same
 /// share of the time left when the restart begins. The share leaves time for
-/// the root heuristics, which run after the loop (#771); zero sets no share.
+/// the root heuristics, which run after the loop (#771); zero sets no share,
+/// and an infinite time limit gives it none to take.
 struct RootCutLimits {
     Int rounds = 0;
     Int cuts_per_round = 0;
