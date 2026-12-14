@@ -1888,8 +1888,8 @@ TEST_CASE("Validity: the solver finds the enumerated optimum under every propaga
              s.setRestartControls(96, 2);
              s.setConflictRestartThreshold(2);
          }},
-        {"objective propagation (opt-in)",
-         [](MipSolver& s) { s.setObjectivePropagationEnabled(true); }},
+        {"objective propagation off",
+         [](MipSolver& s) { s.setObjectivePropagationEnabled(false); }},
         {"presolve off", [](MipSolver& s) { s.setPresolve(false); }},
         {"probing and cliques (opt-in)",
          [](MipSolver& s) {
@@ -1988,8 +1988,8 @@ TEST_CASE("Validity: end-to-end solves under the opt-in families, every incumben
              s.setProbingEnabled(true);
          }},
         {"coefficient tightening (opt-in)", coefficientTightening},
-        {"objective propagation (opt-in)",
-         [](MipSolver& s) { s.setObjectivePropagationEnabled(true); }},
+        {"objective propagation off",
+         [](MipSolver& s) { s.setObjectivePropagationEnabled(false); }},
         {"tree presolve and tree cuts at every node",
          [](MipSolver& s) {
              s.setTreePresolveAutoTuning(false);

@@ -213,6 +213,7 @@ TEST_CASE("MipSolver: objective propagation tightens and keeps the optimum", "[m
     off.setGapTolerance(0.0);
     off.setCutsEnabled(false);
     off.setRootRestart(false);  // It closes the model without a tree.
+    off.setObjectivePropagationEnabled(false);
     off.load(lp);
     const auto off_result = off.solve();
     REQUIRE(off_result.status == Status::Optimal);
@@ -235,6 +236,40 @@ TEST_CASE("MipSolver: objective propagation tightens and keeps the optimum", "[m
     CHECK(stats.repropagations > 0);
     CHECK(stats.node_tightenings > 0);
     CHECK(stats.global_tightenings > 0);
+
+    // On by default (#233): a solver left at its default runs as `on` does.
+    MipSolver by_default;
+    by_default.setVerbose(false);
+    by_default.setNumThreads(1);
+    by_default.setGapTolerance(0.0);
+    by_default.setCutsEnabled(false);
+    by_default.setRootRestart(false);
+    by_default.load(lp);
+    const auto default_result = by_default.solve();
+    REQUIRE(default_result.status == Status::Optimal);
+    CHECK_THAT(default_result.objective, WithinAbs(off_result.objective, 1e-6));
+    const ObjPropStats default_stats = by_default.getObjPropStats();
+    CHECK(default_stats.repropagations == stats.repropagations);
+    CHECK(default_stats.node_tightenings == stats.node_tightenings);
+    CHECK(default_stats.global_tightenings == stats.global_tightenings);
+
+    // With more threads it is off by default, and an explicit opt-in holds.
+    for (const bool opt_in : {false, true}) {
+        MipSolver threaded;
+        threaded.setVerbose(false);
+        threaded.setNumThreads(2);
+        threaded.setGapTolerance(0.0);
+        threaded.setCutsEnabled(false);
+        threaded.setRootRestart(false);
+        if (opt_in) {
+            threaded.setObjectivePropagationEnabled(true);
+        }
+        threaded.load(lp);
+        const auto threaded_result = threaded.solve();
+        REQUIRE(threaded_result.status == Status::Optimal);
+        CHECK_THAT(threaded_result.objective, WithinAbs(off_result.objective, 1e-6));
+        CHECK((threaded.getObjPropStats().repropagations > 0) == opt_in);
+    }
 }
 
 // Review of #117: root propagation can leave a continuous column crossed by

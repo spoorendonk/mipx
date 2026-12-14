@@ -929,7 +929,9 @@ public:
     void setTreeCutPropagationEnabled(bool enabled) { tree_cut_propagation_enabled_ = enabled; }
     /// Objective propagation (#117): propagate c^T x <= incumbent as a row in
     /// node propagation, and re-propagate the root domain against it whenever
-    /// a new incumbent lowers the cutoff. Off by default until benchmarked.
+    /// a new incumbent lowers the cutoff. Unset, it is on with one thread and
+    /// off with more, where it is not yet measured (#233); set, it holds at
+    /// any thread count.
     void setObjectivePropagationEnabled(bool enabled) { objective_propagation_enabled_ = enabled; }
     /// Objective integrality (#261): before the tree search, detect whether
     /// every solution's objective lies on a lattice offset + k s (see
@@ -1206,6 +1208,10 @@ private:
 
     [[nodiscard]] bool rootCutRemovalActive() const {
         return root_cut_removal_enabled_ && num_threads_ <= 1;
+    }
+
+    [[nodiscard]] bool objectivePropagationActive() const {
+        return objective_propagation_enabled_.value_or(num_threads_ <= 1);
     }
 
     /// Add the removed root cuts that a solved node's LP point violates to the
@@ -1677,7 +1683,7 @@ private:
     MipSymmetryStats symmetry_stats_{};
     RcFixingStats rc_fixing_stats_{};
     ReducedCostFixer rc_fixer_;
-    bool objective_propagation_enabled_ = false;
+    std::optional<bool> objective_propagation_enabled_;
     bool objective_integrality_enabled_ = false;
     ObjectiveLattice objective_lattice_;
     IncumbentObserver incumbent_observer_;

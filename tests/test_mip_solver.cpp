@@ -1364,6 +1364,8 @@ TEST_CASE("MipSolver: subtree history distinguishes proof, node cap and dropped 
         solver.setPresolve(false);
         solver.setCutsEnabled(false);
         solver.setNumThreads(1);
+        // It prunes the children before their LPs, so none is dropped (#233).
+        solver.setObjectivePropagationEnabled(false);
         solver.load(problem);
     };
     MipSolver baseline;
@@ -1444,6 +1446,8 @@ TEST_CASE("MipSolver: a node dropped without an LP verdict leaves the search unp
         solver.setCutsEnabled(false);
         solver.setNumThreads(threads);
         solver.setParallelMode(mode);
+        // It prunes the children before their LPs, so none is dropped (#233).
+        solver.setObjectivePropagationEnabled(false);
     };
 
     SECTION("node LPs stopped on their iteration limit are not pruned as proven") {
@@ -3461,6 +3465,7 @@ TEST_CASE("MipSolver: a checked LP ray drops an irrelevant branch bound", "[mip]
     solver.setTreePresolveEnabled(false);
     solver.setStrongBranchingEnabled(false);
     solver.setNumThreads(1);
+    solver.setObjectivePropagationEnabled(false);  // It prunes the ray's node (#233).
     solver.load(lp);
     REQUIRE(solver.solve().status == Status::Optimal);
     CHECK(solver.getConflictStats().ray_qualified == 0);
@@ -3770,6 +3775,8 @@ TEST_CASE("MipSolver learns from a feasible child above the incumbent", "[mip][c
     solver.setPreRootFeasibilityJumpEnabled(false);
     solver.setRootSubMipsEnabled(false);
     solver.setNumThreads(1);
+    // It prunes the child above the incumbent before its LP (#233).
+    solver.setObjectivePropagationEnabled(false);
     solver.load(model);
     const auto baseline = solver.solve();
     REQUIRE(baseline.status == Status::Optimal);
@@ -3836,6 +3843,8 @@ TEST_CASE("MipSolver: pre-LP propagation prunes a child and restores sibling bou
     solver.setTreePresolveEnabled(false);
     solver.setStrongBranchingEnabled(false);
     solver.setNumThreads(1);
+    // It closes the down child before pre-LP propagation sees it (#233).
+    solver.setObjectivePropagationEnabled(false);
     solver.load(lp);
 
     const auto baseline = solver.solve();
@@ -3917,6 +3926,7 @@ TEST_CASE("MipSolver: directional inference counts distinct columns at the first
     solver.setCutsEnabled(false);
     solver.setNumThreads(1);
     solver.setPreLpPropagationEnabled(true);
+    solver.setObjectivePropagationEnabled(false);  // Its tightenings shift the counts (#233).
     solver.load(lp);
 
     const auto baseline = solver.solve();
@@ -4288,6 +4298,8 @@ TEST_CASE("MipSolver: first child LP cutoffs use original columns and normalized
     solver.setPreRootFeasibilityJumpEnabled(false);
     solver.setRootSubMipsEnabled(false);
     solver.setNumThreads(1);
+    // It closes the child before its LP cutoff (#233).
+    solver.setObjectivePropagationEnabled(false);
     // Integer-row strengthening (on for a MIP since #747) tightens both rows
     // to x2 >= 2 x1 and x1 + x2 >= 1, which moves the LP to x1 = 1/3 and
     // cuts the down child off at the incumbent.
@@ -4383,6 +4395,7 @@ TEST_CASE("MipSolver: pre-LP propagation leaves an inconclusive node LP intact",
     solver.setPresolve(false);
     solver.setCutsEnabled(false);
     solver.setStrongBranchingEnabled(false);
+    solver.setObjectivePropagationEnabled(false);  // Its tightenings shift the counts (#233).
     solver.load(lp);
 
     const auto baseline = solver.solve();
@@ -4425,6 +4438,7 @@ TEST_CASE("MipSolver: depth-scheduled row fixing reaches the first LP and stays 
     solver.setStrongBranchingEnabled(false);
     solver.setTreePresolveAutoTuning(false);
     solver.setTreePresolveControls(1, 1, 1);
+    solver.setObjectivePropagationEnabled(false);  // Its tightenings shift the counts (#233).
     solver.load(lp);
 
     const auto baseline = solver.solve();
@@ -4933,6 +4947,7 @@ TEST_CASE("MipSolver: an incumbent improvement preserves spent restart work", "[
     solver.setRestartControls(8, 2);
     solver.setGapTolerance(0);
     solver.setRestartOverheadAllowance(MipOverheadLimit{0, 1});
+    solver.setObjectivePropagationEnabled(false);  // Its tightenings shift the counts (#233).
     solver.load(lp);
 
     // The first restart spends the allowance before the tree improves the
@@ -5867,6 +5882,8 @@ static MipResult solveRcFixing(const LpProblem& lp, bool tree_presolve, Int thre
     solver.setTreePresolveEnabled(tree_presolve);
     solver.setNumThreads(threads);
     solver.setSearchProfile(SearchProfile::Stable);
+    // It takes the tightenings reduced-cost fixing would count (#233).
+    solver.setObjectivePropagationEnabled(false);
     solver.load(lp);
     const auto result = solver.solve();
     stats_out = solver.getRcFixingStats();

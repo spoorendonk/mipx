@@ -1113,6 +1113,7 @@ TEST_CASE("Root LP look-ahead publishes only checked propagation conflicts",
     solver.setNumThreads(1);
     solver.setRootLpLookaheadEnabled(true);
     solver.setGapTolerance(0);
+    solver.setObjectivePropagationEnabled(false);  // It closes the node first (#233).
     const auto& stats = solver.getRootLpLookaheadStats();
 
     auto checked = makeProblem(1, 1, {{0, 0, 1}}, {-kInf}, {0.5}, {0}, {1}, {VarType::Binary});

@@ -8584,7 +8584,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     // Objective propagation works on the root domain as the tree sees it,
     // global reduced-cost fixings included. The global cutoff bounds are
     // first computed by the first node that sees an incumbent.
-    if (objective_propagation_enabled_) {
+    if (objectivePropagationActive()) {
         objective_propagator_.load(problem_);
         objective_cutoff_bounds_.load(
             problem_, &objective_propagator_,

@@ -478,7 +478,7 @@ int main(int argc, char* argv[]) {
     mipx::Int tree_presolve_depth_frequency = 3;
     bool tree_cuts_enabled = false;
     bool tree_cut_propagation = false;
-    bool objective_propagation = false;
+    std::optional<bool> objective_propagation;
     bool objective_integrality = false;
     bool tree_pseudocosts = true;
     auto branch_score_mode = mipx::BranchScoreMode::LargerGain;
@@ -1688,7 +1688,9 @@ int main(int argc, char* argv[]) {
                                            tree_presolve_depth_frequency);
             solver.setTreeCutsEnabled(tree_cuts_enabled);
             solver.setTreeCutPropagationEnabled(tree_cut_propagation);
-            solver.setObjectivePropagationEnabled(objective_propagation);
+            if (objective_propagation) {
+                solver.setObjectivePropagationEnabled(*objective_propagation);
+            }
             solver.setObjectiveIntegralityEnabled(objective_integrality);
             solver.setTreePseudocostsEnabled(tree_pseudocosts);
             solver.setBranchScoreMode(branch_score_mode);
@@ -1829,8 +1831,8 @@ int main(int argc, char* argv[]) {
                 tree_presolve_enabled ? "on" : "off", tree_presolve_min_frac,
                 tree_presolve_depth_frequency, tree_presolve_auto ? "on" : "off",
                 tree_cuts_enabled ? "on" : "off", cut_strengthening ? "on" : "off",
-                objective_propagation ? "on" : "off", objective_integrality ? "on" : "off",
-                tree_pseudocosts ? "on" : "off",
+                objective_propagation.value_or(num_threads <= 1) ? "on" : "off",
+                objective_integrality ? "on" : "off", tree_pseudocosts ? "on" : "off",
                 branch_score_mode == mipx::BranchScoreMode::Balanced ? "on" : "off",
                 geometric_restarts ? "on" : "off");
             if (branch_score_mode == mipx::BranchScoreMode::Product) {
