@@ -533,7 +533,7 @@ TEST_CASE("Path separator: the pool's >= cuts are compared as <= cuts", "[cuts][
 }
 
 TEST_CASE("MipSolver: path cuts keep the optimum", "[cuts][path]") {
-    CHECK_FALSE(MipSolver{}.getCutFamilyConfig().path);
+    CHECK(MipSolver{}.getCutFamilyConfig().path);  // on by default since #778
     const bool covers = GENERATE(false, true);
     std::mt19937 rng(7614);
     int accepted = 0;

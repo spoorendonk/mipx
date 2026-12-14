@@ -559,10 +559,12 @@ public:
     void setMaxCutsPerRound(Int c) { max_cuts_per_round_ = c; }
     /// Replace the effort mode's root limits, each on its own; a zero keeps the
     /// mode's. Zero max cut rounds or the Off mode still runs no root round.
-    /// A negative value throws std::invalid_argument.
+    /// A negative value throws std::invalid_argument. kDefaultRootCutLimits by
+    /// default (#778); RootCutLimits{} keeps all of the mode's.
     void setRootCutLimits(const RootCutLimits& limits);
     void setCutsEnabled(bool e) { cuts_enabled_ = e; }
-    /// Opt in to selecting uninstalled root cuts by violation at the current LP point.
+    /// Select uninstalled root cuts by violation at the current LP point. On by
+    /// default (#778).
     void setRootCutRecheck(bool enabled) { root_cut_recheck_ = enabled; }
     /// Propagate installed model and cut rows during root cut rounds. Off by default.
     void setRootCutPropagationEnabled(bool enabled) { root_cut_propagation_enabled_ = enabled; }
@@ -652,7 +654,7 @@ public:
     /// default.
     void setModKAggregation(bool enabled) { cut_family_config_.mod_k_aggregation = enabled; }
     /// Cuts from rows aggregated along paths at the root, as HiGHS's path
-    /// separator (#761). Off by default.
+    /// separator (#761). On by default (#778).
     void setPathCuts(bool enabled) { cut_family_config_.path = enabled; }
     /// Lifted covers of the base inequalities of setCmirDeltaSearch,
     /// setModKAggregation and setPathCuts, as HiGHS (#757). Off by default.
@@ -1556,8 +1558,8 @@ private:
 
     // Cutting plane parameters.
     Int max_cut_rounds_ = 20;
-    RootCutLimits root_cut_limits_{};
-    bool root_cut_recheck_ = false;
+    RootCutLimits root_cut_limits_ = kDefaultRootCutLimits;
+    bool root_cut_recheck_ = true;
     bool root_cut_propagation_enabled_ = false;
     bool root_cut_inference_enabled_ = false;
     bool root_inactive_cut_propagation_enabled_ = false;
@@ -1566,7 +1568,7 @@ private:
     Int root_cut_propagation_row_budget_ = 0;
     Int max_cuts_per_round_ = 50;
     bool cuts_enabled_ = true;
-    CutFamilyConfig cut_family_config_{};
+    CutFamilyConfig cut_family_config_{.path = true};  // path cuts on since #778
     CutEffortMode cut_effort_mode_ = CutEffortMode::Auto;
     double cut_per_node_work_budget_ = 2.5e5;
     double cut_per_round_work_budget_ = 5.0e4;

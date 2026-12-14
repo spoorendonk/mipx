@@ -2606,6 +2606,7 @@ TEST_CASE("MipSolver: root recheck installs carried cuts in a round with no new 
         solver.setVerbose(false);
         solver.setPresolve(false);
         solver.setMaxCutsPerRound(8);  // Auto allows two per family.
+        solver.setRootCutLimits({});   // the mode's own, the defaults before #778
         solver.setCutFamilyConfig(allCutFamilies(false));
         solver.setCutFamilyEnabled(CutFamily::Cover, true);
         solver.setRootCutRecheck(recheck);

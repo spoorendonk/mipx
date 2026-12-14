@@ -193,7 +193,8 @@ void printUsage(FILE* out) {
                  "[--cut-strengthening|--no-cut-strengthening] "
                  "[--cut-effort conservative|auto|aggressive] [--root-cut-rounds N] "
                  "[--root-cuts-per-round N] [--root-cuts-per-family N] "
-                 "[--root-cut-time-share F] [--root-cut-recheck] [--root-cut-propagation] "
+                 "[--root-cut-time-share F] [--root-cut-recheck|--no-root-cut-recheck] "
+                 "[--root-cut-propagation] "
                  "[--root-cut-inference] "
                  "[--root-inactive-cut-propagation] "
                  "[--root-cut-propagation-row-budget N] [--root-flow-cover] "
@@ -201,7 +202,7 @@ void printUsage(FILE* out) {
                  "[--cutoff-probing|--no-cutoff-probing] [--cutoff-probing-work N] "
                  "[--root-restart|--no-root-restart] "
                  "[--root-cut-removal|--no-root-cut-removal (one thread only)] "
-                 "[--modk-aggregation] [--path-cuts] [--cutgen-covers] "
+                 "[--modk-aggregation] [--path-cuts|--no-path-cuts] [--cutgen-covers] "
                  "[--root-cutoff-feedback] [--propagation-scheduler] "
                  "[--sos2-adjacent-intervals|--sos2-native-branching] "
                  "[--sos1-native-branching] "
@@ -494,9 +495,9 @@ int main(int argc, char* argv[]) {
     const char* serial_node_policy_name = nullptr;
     bool compact_node_queue = false;
     bool cut_strengthening = false;
-    bool root_cut_recheck = false;
+    bool root_cut_recheck = true;
     mipx::CutEffortMode cut_effort = mipx::CutEffortMode::Auto;
-    mipx::RootCutLimits root_cut_limits;
+    mipx::RootCutLimits root_cut_limits = mipx::kDefaultRootCutLimits;
     bool root_cut_propagation = false;
     bool root_cut_inference = false;
     bool root_inactive_cut_propagation = false;
@@ -508,7 +509,7 @@ int main(int argc, char* argv[]) {
     bool cmir_delta_search = false;
     bool implbd_probing = false;
     bool modk_aggregation = false;
-    bool path_cuts = false;
+    bool path_cuts = true;
     bool cutgen_covers = false;
     bool sos2_adjacent_intervals = false;
     bool sos1_native_branching = false;
@@ -929,6 +930,8 @@ int main(int argc, char* argv[]) {
             cut_strengthening = false;
         } else if (arg == "--root-cut-recheck") {
             root_cut_recheck = true;
+        } else if (arg == "--no-root-cut-recheck") {
+            root_cut_recheck = false;
         } else if (arg == "--cut-effort" && i + 1 < argc) {
             const std::string_view mode = argv[++i];
             if (mode == "conservative") {
@@ -996,6 +999,8 @@ int main(int argc, char* argv[]) {
             modk_aggregation = true;
         } else if (arg == "--path-cuts") {
             path_cuts = true;
+        } else if (arg == "--no-path-cuts") {
+            path_cuts = false;
         } else if (arg == "--cutgen-covers") {
             cutgen_covers = true;
         } else if (arg == "--sos1-native-branching") {

@@ -106,16 +106,18 @@ Key options:
 | `--pre-lp-propagation-bounds` / `--no-pre-lp-propagation-bounds` | off | Apply bounded row deductions before simplex at depth-scheduled tree presolve nodes of all-discrete models in serial or opportunistic search |
 | `--tree-cut-propagation` | off | Requires `--tree-cuts`. Propagate newly installed cuts within a shared 64-visit node budget and re-solve on tightened bounds. The option also enables separation on private worker LPs in deterministic parallel search |
 | `--cut-effort conservative\|auto\|aggressive` | auto | Set the cut limits and which cut families run. Auto drops a family that does not pay; aggressive never does |
-| `--root-cut-rounds N` | 0 | Run at most `N` root cut rounds. Zero keeps the cut effort's own limit, 6 in auto |
-| `--root-cuts-per-round N` | 0 | Install at most `N` cuts in a root round. Zero keeps the cut effort's own limit, 25 in auto |
-| `--root-cuts-per-family N` | 0 | Install at most `N` cuts of one family in a root round. Zero keeps the cut effort's own limit, 8 in auto. A family auto has dropped keeps its limit of 1 |
-| `--root-cut-recheck` | off | Rank uninstalled root cuts by current efficacy and fill the round quota subject to family caps |
+| `--root-cut-rounds N` | 50 | Run at most `N` root cut rounds. Zero keeps the cut effort's own limit, 6 in auto |
+| `--root-cuts-per-round N` | 200 | Install at most `N` cuts in a root round. Zero keeps the cut effort's own limit, 25 in auto |
+| `--root-cuts-per-family N` | 100 | Install at most `N` cuts of one family in a root round. Zero keeps the cut effort's own limit, 8 in auto. A family auto has dropped keeps its limit of 1 |
+| `--root-cut-time-share F` | 0.2 | Start a root cut round after the first only while the loop has used less than `F` of the time limit; a root restart's loop takes `F` of the time left. Zero sets no share, and without a time limit there is none to take |
+| `--root-cut-recheck` / `--no-root-cut-recheck` | on | Rank uninstalled root cuts by current efficacy and fill the round quota subject to family caps |
 | `--root-cut-propagation` | off | Apply bounded row deductions from the root model and installed cuts during root cut rounds |
 | `--root-cut-inference` | off | Propagate installed rows and use retained global bounds in implied-bound separation. Also uses cliques with `--clique-table` and binary implications with `--probing` or `--systematic-probing` |
 | `--root-inactive-cut-propagation` | off | Use a bounded set of globally valid, uninstalled pool rows, including rows satisfied by the current LP point. Tightenings wake affected active rows |
 | `--propagation-scheduler` | off | Order enabled root and tree cut propagation by unique tightened endpoints per work unit. The shared budget charges one unit per row, clique or implication edge and one per block of up to 16 columns for objective and reduced-cost scans |
 | `--root-cut-propagation-row-budget N` | 0 | Stop after the cut batch that spends the cumulative visit budget, including visits to inactive cuts, cliques, and implications when enabled. Zero keeps only the per-round limit |
 | `--root-flow-cover` | off | Separate singleton signed flow covers from explicit on/off links and continuous balance rows at the root |
+| `--path-cuts` / `--no-path-cuts` | on | Separate CMIR and path mixing cuts of rows aggregated along paths of continuous columns at the root |
 | `--sos1-native-branching` | off | Branch on which members may be nonzero in eligible SOS1 sets |
 | `--sos2-adjacent-intervals` | off | Linearize SOS2 with one binary per adjacent interval and a linear number of rows |
 | `--pre-root-fj` / `--no-pre-root-fj` | on | Seek a first feasible MIP point before the root LP with an nnz-scaled work cap. An explicitly enabled pre-root LP-free or LP-light portfolio takes precedence |

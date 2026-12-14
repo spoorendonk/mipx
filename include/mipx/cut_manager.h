@@ -55,6 +55,12 @@ struct RootCutLimits {
     double time_share = 0.0;
 };
 
+/// The root limits MipSolver starts from: the larger budget, with a fifth of
+/// the time limit for the loop (on by default since #778). RootCutLimits{}
+/// keeps the effort mode's own.
+inline constexpr RootCutLimits kDefaultRootCutLimits{
+    .rounds = 50, .cuts_per_round = 200, .cuts_per_family = 100, .time_share = 0.2};
+
 /// Choose cuts for a root round. Rechecking uses current violation in place of
 /// insertion efficacy and age, and applies the quota after family caps. When
 /// given a cutoff guide, recheck against both points.
