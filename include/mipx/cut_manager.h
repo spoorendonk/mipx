@@ -42,10 +42,16 @@ struct CutRoundPolicy {
 /// Root cut limits that replace the effort mode's own, each on its own; zero
 /// keeps the mode's. The family cap holds for the families the mode runs in
 /// full: one the auto mode has demoted, or only probes, keeps its cap of one.
+/// `time_share` limits the root cut loop to that share of the solve's time
+/// limit, separation and re-solves included: a round after the first starts
+/// only while the loop has used less. A root restart's loop takes the same
+/// share of the time left when the restart begins. The share leaves time for
+/// the root heuristics, which run after the loop (#771); zero sets no share.
 struct RootCutLimits {
     Int rounds = 0;
     Int cuts_per_round = 0;
     Int cuts_per_family = 0;
+    double time_share = 0.0;
 };
 
 /// Choose cuts for a root round. Rechecking uses current violation in place of

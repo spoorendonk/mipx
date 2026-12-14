@@ -2646,8 +2646,14 @@ TEST_CASE("MipSolver: root recheck installs carried cuts in a round with no new 
     CHECK(rounds_with({.rounds = 1}, 20) == std::pair{1, 2});
     CHECK(rounds_with({.cuts_per_round = 1}, 20) == std::pair{4, 4});
     CHECK(rounds_with({.rounds = 4}, 0) == std::pair{0, 0});
+    // A spent time share stops the loop after its first round (#771); the
+    // whole time limit as the share leaves the rounds as they were.
+    CHECK(rounds_with({.cuts_per_family = 1, .time_share = 1e-12}, 2) == std::pair{1, 1});
+    CHECK(rounds_with({.cuts_per_family = 1, .time_share = 1.0}, 2) == std::pair{2, 2});
 
     MipSolver solver;
+    CHECK_THROWS_AS(solver.setRootCutLimits({.time_share = -0.1}), std::invalid_argument);
+    CHECK_THROWS_AS(solver.setRootCutLimits({.time_share = 1.5}), std::invalid_argument);
     CHECK_THROWS_AS(solver.setRootCutLimits({.rounds = -1}), std::invalid_argument);
     CHECK_THROWS_AS(solver.setRootCutLimits({.cuts_per_round = -1}), std::invalid_argument);
     CHECK_THROWS_AS(solver.setRootCutLimits({.cuts_per_family = -1}), std::invalid_argument);

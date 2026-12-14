@@ -2021,6 +2021,9 @@ void MipSolver::setRootCutLimits(const RootCutLimits& limits) {
     if (limits.rounds < 0 || limits.cuts_per_round < 0 || limits.cuts_per_family < 0) {
         throw std::invalid_argument("Root cut limits must be nonnegative");
     }
+    if (!(limits.time_share >= 0.0 && limits.time_share <= 1.0)) {
+        throw std::invalid_argument("Root cut time share must be in [0, 1]");
+    }
     root_cut_limits_ = limits;
 }
 
@@ -9177,6 +9180,8 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
     const Int round_limit = max_cut_rounds_ > 0 && root_cut_limits_.rounds > 0
                                 ? root_cut_limits_.rounds
                                 : max_cut_rounds_;
+    const auto cut_loop_start = Deadline::Clock::now();
+    const double cut_loop_seconds = root_cut_limits_.time_share * time_limit_;
     for (Int round = 0; round < round_limit; ++round) {
         const auto policy = cut_manager.beginRound(round, true, 0, cut_node_work, total_work);
         if (!policy.run) {
@@ -9186,6 +9191,15 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
         if (timeLeft() <= 0.0) {
             if (verbose_) {
                 log_.log("  cut-round %d: time limit reached, cut loop stopped\n", round + 1);
+            }
+            break;
+        }
+        if (round > 0 && root_cut_limits_.time_share > 0.0 &&
+            std::chrono::duration<double>(Deadline::Clock::now() - cut_loop_start).count() >=
+                cut_loop_seconds) {
+            if (verbose_) {
+                log_.log("  cut-round %d: root cut time share %.2f used, cut loop stopped\n",
+                         round + 1, root_cut_limits_.time_share);
             }
             break;
         }

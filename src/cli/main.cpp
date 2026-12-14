@@ -193,7 +193,8 @@ void printUsage(FILE* out) {
                  "[--cut-strengthening|--no-cut-strengthening] "
                  "[--cut-effort conservative|auto|aggressive] [--root-cut-rounds N] "
                  "[--root-cuts-per-round N] [--root-cuts-per-family N] "
-                 "[--root-cut-recheck] [--root-cut-propagation] [--root-cut-inference] "
+                 "[--root-cut-time-share F] [--root-cut-recheck] [--root-cut-propagation] "
+                 "[--root-cut-inference] "
                  "[--root-inactive-cut-propagation] "
                  "[--root-cut-propagation-row-budget N] [--root-flow-cover] "
                  "[--root-aggregate-cuts] [--cmir-delta-search] [--implbd-probing] "
@@ -953,6 +954,16 @@ int main(int argc, char* argv[]) {
                 std::fprintf(stderr, "%s requires a nonnegative integer\n", argv[i - 1]);
                 return 1;
             }
+        } else if (arg == "--root-cut-time-share" && i + 1 < argc) {
+            const std::string_view value = argv[++i];
+            const auto end = value.data() + value.size();
+            double share = -1.0;
+            const auto [parsed, ec] = std::from_chars(value.data(), end, share);
+            if (ec != std::errc{} || parsed != end || !(share >= 0.0 && share <= 1.0)) {
+                std::fprintf(stderr, "--root-cut-time-share requires a number in [0, 1]\n");
+                return 1;
+            }
+            root_cut_limits.time_share = share;
         } else if (arg == "--root-cut-propagation") {
             root_cut_propagation = true;
         } else if (arg == "--root-cut-inference") {
