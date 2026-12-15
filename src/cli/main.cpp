@@ -179,7 +179,7 @@ void printUsage(FILE* out) {
                  "[--tree-presolve-min-frac N] "
                  "[--tree-presolve-depth-frequency N] "
                  "[--tree-cuts|--no-tree-cuts] [--tree-cut-propagation] "
-                 "[--parallel-tree-cuts (deterministic TBB tree)] "
+                 "[--parallel-tree-cuts (TBB tree)] "
                  "[--objective-propagation|--no-objective-propagation] "
                  "[--objective-integrality|--no-objective-integrality] "
                  "[--tree-pseudocosts|--no-tree-pseudocosts] "

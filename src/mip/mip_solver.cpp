@@ -153,6 +153,56 @@ void appendCertificateRow(LpProblem& model, std::span<const Index> indices,
     model.num_rows = model.matrix.numRows();
 }
 
+/// Admit tree workers' proposals to the shared tree cut pool (#796, #797):
+/// a cut too parallel to a pooled row, or past the size cap, is dropped. An
+/// admitted row also extends proof_rows when given. Clears the proposals and
+/// returns how many were admitted.
+Int admitTreeCutProposals(std::vector<Cut>& pool, std::vector<Cut>& proposals,
+                          LpProblem* proof_rows) {
+    constexpr std::size_t kTreeCutPoolCap = 128;
+    constexpr Real kTreeCutPoolParallelism = 0.9;
+    Int admitted = 0;
+    for (auto& cut : proposals) {
+        if (pool.size() >= kTreeCutPoolCap) {
+            break;
+        }
+        const bool parallel_to_pooled = std::ranges::any_of(pool, [&](const Cut& pooled) {
+            return CutPool::cosineSimilarity(cut.indices, cut.values, pooled.indices,
+                                             pooled.values) > kTreeCutPoolParallelism;
+        });
+        if (parallel_to_pooled) {
+            continue;
+        }
+        if (proof_rows != nullptr) {
+            appendCertificateRow(*proof_rows, cut.indices, cut.values, cut.lower, cut.upper);
+        }
+        cut.age = 0;
+        cut.activity = 0;
+        pool.push_back(std::move(cut));
+        ++admitted;
+    }
+    proposals.clear();
+    return admitted;
+}
+
+/// Append pooled tree cuts to a worker's LP, after the rows it already
+/// holds (#796, #797).
+void appendTreeCutPoolRows(DualSimplexSolver& lp, std::span<const Cut> cuts) {
+    std::vector<Index> starts;
+    std::vector<Index> col_indices;
+    std::vector<Real> values;
+    std::vector<Real> lower;
+    std::vector<Real> upper;
+    for (const auto& cut : cuts) {
+        starts.push_back(static_cast<Index>(col_indices.size()));
+        col_indices.insert(col_indices.end(), cut.indices.begin(), cut.indices.end());
+        values.insert(values.end(), cut.values.begin(), cut.values.end());
+        lower.push_back(cut.lower);
+        upper.push_back(cut.upper);
+    }
+    lp.addRows(starts, col_indices, values, lower, upper);
+}
+
 /// Count binary, general-integer, and continuous variables.
 /// An integer variable with bounds [0,1] is reported as binary.
 void countVarTypes(const LpProblem& problem, Int& n_binary, Int& n_integer, Int& n_continuous) {
@@ -3525,6 +3575,8 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
     // taken on such an LP, or on the model's rows alone, covers a prefix of
     // them; a root LP basis over root cuts does not, whatever its size (#796).
     const bool pool_worker = node_scratch.tree_cut_proposals != nullptr;
+    const bool opportunistic_pool_worker =
+        pool_worker && parallel_mode_ == ParallelMode::Opportunistic;
     const bool pool_prefix_basis =
         pool_worker && (node.basis_on_pool_rows || node.basis_rows == problem_.num_rows);
     if (!node.basis.empty() && node.basis_rows == lp.numRows() &&
@@ -4469,7 +4521,14 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
         normalizeSosFixedZeros(problem_, current_lower, current_upper, node_primals_out);
     const auto solvedNode = [&]() {
         BnbNode solved_node = std::move(node);
-        solved_node.lp_bound = node_obj_out;
+        // An opportunistic worker's gap test counts a node's inherited bound
+        // while it holds the node, so its children must not fall below it.
+        // With the tree cut pool they can: the node's LP held its own
+        // proposals, which a child lacks once the pool rejects them, and
+        // purged local cuts. The inherited bound stays valid for the subtree
+        // (#797).
+        solved_node.lp_bound =
+            opportunistic_pool_worker ? std::max(node_obj_out, solved_node.lp_bound) : node_obj_out;
         const auto estimate = [&] {
             std::unique_lock lock(branching_mutex_, std::defer_lock);
             if (!stable_branching) {
@@ -4703,9 +4762,10 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
     const Int depth = node.depth;
     BnbNode solved_node = solvedNode();
     const Real estimate = solved_node.estimate;
+    const Real child_bound = solved_node.lp_bound;
     auto [left, right] = createChildren(std::move(solved_node), branch_var, branch_value);
-    left.lp_bound = node_obj_out;
-    right.lp_bound = node_obj_out;
+    left.lp_bound = child_bound;
+    right.lp_bound = child_bound;
     left.parent_objective = children_reference_objective;
     right.parent_objective = children_reference_objective;
     left.parent_pseudocost_clause = right.parent_pseudocost_clause =
@@ -5436,30 +5496,8 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
                                              : pool_proof_rows   ? &*pool_proof_rows
                                                                  : proof_rows;
         const auto admitTreeCuts = [&](std::vector<Cut>& proposals) {
-            constexpr std::size_t kTreeCutPoolCap = 128;
-            constexpr Real kTreeCutPoolParallelism = 0.9;
-            for (auto& cut : proposals) {
-                if (shared_tree_cuts.size() >= kTreeCutPoolCap) {
-                    break;
-                }
-                const bool parallel_to_pooled =
-                    std::ranges::any_of(shared_tree_cuts, [&](const Cut& pooled) {
-                        return CutPool::cosineSimilarity(cut.indices, cut.values, pooled.indices,
-                                                         pooled.values) > kTreeCutPoolParallelism;
-                    });
-                if (parallel_to_pooled) {
-                    continue;
-                }
-                if (pool_proof_rows) {
-                    appendCertificateRow(*pool_proof_rows, cut.indices, cut.values, cut.lower,
-                                         cut.upper);
-                }
-                cut.age = 0;
-                cut.activity = 0;
-                shared_tree_cuts.push_back(std::move(cut));
-                ++cut_stats_.tree_cut_pool_admitted;
-            }
-            proposals.clear();
+            cut_stats_.tree_cut_pool_admitted += admitTreeCutProposals(
+                shared_tree_cuts, proposals, pool_proof_rows ? &*pool_proof_rows : nullptr);
         };
 
         if (verbose_) {
@@ -5568,23 +5606,10 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
             if (synced_tree_cuts < shared_tree_cuts.size()) {
                 // Every worker takes the cuts admitted since the last batch,
                 // so every task of this one sees the same pool.
-                std::vector<Index> starts;
-                std::vector<Index> col_indices;
-                std::vector<Real> values;
-                std::vector<Real> lower;
-                std::vector<Real> upper;
-                for (std::size_t c = synced_tree_cuts; c < shared_tree_cuts.size(); ++c) {
-                    const auto& cut = shared_tree_cuts[c];
-                    starts.push_back(static_cast<Index>(col_indices.size()));
-                    col_indices.insert(col_indices.end(), cut.indices.begin(), cut.indices.end());
-                    values.insert(values.end(), cut.values.begin(), cut.values.end());
-                    lower.push_back(cut.lower);
-                    upper.push_back(cut.upper);
-                }
+                const auto fresh = std::span<const Cut>(shared_tree_cuts).subspan(synced_tree_cuts);
                 for (const Int t : active_workers) {
-                    workers[static_cast<std::size_t>(t)].lp.addRows(starts, col_indices, values,
-                                                                    lower, upper);
-                    cut_stats_.tree_cut_pool_rows_synced += static_cast<Int>(lower.size());
+                    appendTreeCutPoolRows(workers[static_cast<std::size_t>(t)].lp, fresh);
+                    cut_stats_.tree_cut_pool_rows_synced += static_cast<Int>(fresh.size());
                 }
                 synced_tree_cuts = shared_tree_cuts.size();
             }
@@ -5808,6 +5833,15 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
     if (parallel_conflicts) {
         publishConflictSnapshot();
     }
+    // The shared tree cut pool (#797): a node's proposals are admitted under
+    // the pool's lock when it ends, and a worker appends the rows admitted
+    // since its last sync when it takes a node. The pool only grows, so
+    // every worker's LP holds the model's rows and then a prefix of the
+    // pool's, in pool order, and a node's basis covers a prefix of the rows
+    // of whichever worker takes it.
+    const bool tree_cut_pool = parallelTreeCutsActive();
+    std::mutex tree_cut_pool_mutex;
+    std::vector<Cut> pooled_tree_cuts;
 
     // Worker function.
     auto worker = [&](Int thread_id) {
@@ -5837,6 +5871,39 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
         NodeWorkStats local_node_stats;
         NodeScratch local_node_scratch;
         local_node_scratch.conflict_proof_rows = parallel_conflicts ? proof_rows : nullptr;
+        std::vector<Cut> local_tree_cut_proposals;
+        local_node_scratch.tree_cut_proposals = tree_cut_pool ? &local_tree_cut_proposals : nullptr;
+        std::size_t synced_tree_cuts = 0;
+        // The worker's LP proofs read its own copy of the proof rows once its
+        // LP holds pool rows, extended as it syncs.
+        std::optional<LpProblem> local_proof_rows;
+        Int local_tree_cuts_admitted = 0;
+        Int local_tree_cut_rows_synced = 0;
+        const auto syncTreeCutPool = [&] {
+            std::vector<Cut> fresh;
+            {
+                std::lock_guard<std::mutex> lock(tree_cut_pool_mutex);
+                if (synced_tree_cuts == pooled_tree_cuts.size()) {
+                    return;
+                }
+                fresh.assign(
+                    pooled_tree_cuts.begin() + static_cast<std::ptrdiff_t>(synced_tree_cuts),
+                    pooled_tree_cuts.end());
+                synced_tree_cuts = pooled_tree_cuts.size();
+            }
+            appendTreeCutPoolRows(local_lp, fresh);
+            local_tree_cut_rows_synced += static_cast<Int>(fresh.size());
+            if (local_node_scratch.conflict_proof_rows != nullptr) {
+                if (!local_proof_rows) {
+                    local_proof_rows = *proof_rows;
+                    local_node_scratch.conflict_proof_rows = &*local_proof_rows;
+                }
+                for (const auto& cut : fresh) {
+                    appendCertificateRow(*local_proof_rows, cut.indices, cut.values, cut.lower,
+                                         cut.upper);
+                }
+            }
+        };
         DeferredConflicts local_conflicts;
         Int local_rins_calls = 0;
         Int local_rins_solves = 0;
@@ -5906,6 +5973,11 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
             if (!node) {
                 break;
             }
+            if (tree_cut_pool) {
+                // After the pop: the node's basis was taken on a worker LP
+                // that synced no later than the pool this sync reaches.
+                syncTreeCutPool();
+            }
             // Get current incumbent for pruning.
             const Real inc_snapshot = read_incumbent();
 
@@ -5925,6 +5997,13 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
                             node_iters, node_work, current_lower, current_upper, touched_vars,
                             local_node_scratch, local_node_stats, node_int_inf, -1, nullptr,
                             nullptr, parallel_conflicts ? &local_conflicts : nullptr);
+            if (!local_tree_cut_proposals.empty()) {
+                // Before the children are published, so a worker taking one
+                // can sync the node's admitted cuts.
+                std::lock_guard<std::mutex> lock(tree_cut_pool_mutex);
+                local_tree_cuts_admitted +=
+                    admitTreeCutProposals(pooled_tree_cuts, local_tree_cut_proposals, nullptr);
+            }
             // A worker's own clauses wait for its commit too, so it commits
             // every few nodes rather than once per node or per long batch.
             constexpr Int kConflictCommitNodes = 4;
@@ -6086,6 +6165,8 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
 
         std::lock_guard<std::mutex> lock(stats_mutex);
         mergeNodeWorkStats(local_node_stats);
+        cut_stats_.tree_cut_pool_admitted += local_tree_cuts_admitted;
+        cut_stats_.tree_cut_pool_rows_synced += local_tree_cut_rows_synced;
         rins_calls += local_rins_calls;
         rins_solves += local_rins_solves;
         rins_found += local_rins_found;

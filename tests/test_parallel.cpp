@@ -828,7 +828,9 @@ struct TreeCutRun {
 };
 
 TreeCutRun solveWithTreeCuts(const LpProblem& lp, Int threads, bool pool, bool lp_proofs,
-                             bool root_cuts = false) {
+                             bool root_cuts = false,
+                             ParallelMode mode = ParallelMode::Deterministic,
+                             bool persistent = false) {
     MipSolver solver;
     solver.setVerbose(false);
     solver.setPresolve(false);
@@ -841,10 +843,11 @@ TreeCutRun solveWithTreeCuts(const LpProblem& lp, Int threads, bool pool, bool l
         solver.setMaxCutRounds(0);
     }
     solver.setNumThreads(threads);
-    solver.setParallelMode(ParallelMode::Deterministic);
+    solver.setParallelMode(mode);
     solver.setDeterministicBatchBranching(true);
     solver.setSearchProfile(SearchProfile::Stable);
     solver.setParallelTreeCuts(pool);
+    solver.setPersistentTreeWorkers(persistent);
     if (lp_proofs) {
         // Worker proofs must read the pool's rows (#789, #796).
         solver.setParallelConflicts(true);
@@ -1032,6 +1035,55 @@ TEST_CASE("Parallel: deterministic workers share global tree cuts through a pool
     CHECK_THAT(rooted.result.objective, WithinAbs(serial.result.objective, 1e-9));
     CHECK(rooted.cuts.root_cuts_added > 0);
     checkSameTreeCutWork(solveWithTreeCuts(lp, 4, true, lp_proofs, true), rooted);
+}
+
+TEST_CASE("Parallel: opportunistic workers share global tree cuts through a pool (#797)",
+          "[parallel][tbb][cuts]") {
+    const bool lp_proofs = GENERATE(false, true);
+    CAPTURE(lp_proofs);
+    constexpr auto kOpportunistic = ParallelMode::Opportunistic;
+    const auto lp = buildProofKnapsack(14, 0);
+    const auto serial = solveWithTreeCuts(lp, 1, false, lp_proofs);
+    REQUIRE(serial.result.status == Status::Optimal);
+
+    // The pool stays behind its opt-in.
+    const auto off = solveWithTreeCuts(lp, 4, false, lp_proofs, false, kOpportunistic);
+    CHECK(off.result.status == Status::Optimal);
+    CHECK_THAT(off.result.objective, WithinAbs(serial.result.objective, 1e-9));
+    CHECK(off.cuts.tree_cut_pool_proposed == 0);
+    CHECK(off.cuts.tree_cut_pool_rows_synced == 0);
+
+    // Worker timing varies the search, not its answer.
+    for (const bool persistent : {false, true}) {
+        for (const bool root_cuts : {false, true}) {
+            for (Int repeat = 0; repeat < 3; ++repeat) {
+                CAPTURE(persistent, root_cuts, repeat);
+                const auto run = solveWithTreeCuts(lp, 4, true, lp_proofs, root_cuts,
+                                                   kOpportunistic, persistent);
+                CAPTURE(run.result.best_bound, run.result.gap, run.result.nodes);
+                // The default dispatch's gap test reads the queue alone and
+                // can stop while a worker holds a lower-bound node, leaving
+                // the run at a limit status (#446); persistent workers count
+                // that bound, so they prove optimality.
+                if (persistent) {
+                    CHECK(run.result.status == Status::Optimal);
+                }
+                REQUIRE(run.result.solution.size() == static_cast<std::size_t>(lp.num_cols));
+                CHECK_THAT(run.result.objective, WithinAbs(serial.result.objective, 1e-9));
+                CHECK(run.cuts.tree_cuts_global == 0);
+                CHECK(run.cuts.tree_cut_pool_admitted > 0);
+                CHECK(run.cuts.tree_cut_pool_admitted <= run.cuts.tree_cut_pool_proposed);
+                // Workers' LPs carry admitted rows, each at most once per worker.
+                CHECK(run.cuts.tree_cut_pool_rows_synced > 0);
+                CHECK(run.cuts.tree_cut_pool_rows_synced <= 4 * run.cuts.tree_cut_pool_admitted);
+                // With root cuts, whether any worker learns a proof varies
+                // with timing; the run without them always does.
+                if (lp_proofs && !root_cuts) {
+                    CHECK(lpProofWork(run.conflicts) > 0);
+                }
+            }
+        }
+    }
 }
 
 TEST_CASE("Parallel: deterministic tree presolve tightens an all-discrete node",
