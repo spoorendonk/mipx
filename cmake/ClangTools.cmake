@@ -7,13 +7,8 @@
 # `.checking-tools`, one `name version` line per tool, which the git hooks read
 # and hold both tools to. The hooks run only the pinned build in wcp's tools
 # directory, `${XDG_DATA_HOME:-~/.local/share}/wcp/tools/<tool>/<version>/bin`,
-# which plain uv installs (see CLAUDE.md, C++):
-#
-#     UV_TOOL_DIR=~/.local/share/wcp/tools/clang-format/22.1.8 \
-#       UV_TOOL_BIN_DIR=~/.local/share/wcp/tools/clang-format/22.1.8/bin \
-#       uv tool install 'clang-format==22.1.8.*'    # and the same for clang-tidy
-#
-# This check searches that directory first, then this checkout's `.venv/bin`
+# which plain uv installs: CLAUDE.md (C++) has the command. This check
+# searches that directory first, then this checkout's `.venv/bin`
 # (pyproject.toml's `dev` group, for editors), then PATH. At configure, a
 # missing tool, or one of another major version than its pin's, is a warning,
 # or an error with MIPX_REQUIRE_CLANG_TOOLS=ON, its default when the CI

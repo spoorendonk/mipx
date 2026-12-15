@@ -30,12 +30,9 @@ CheckOptions:
     value: camelBack
   - key: readability-identifier-naming.VariableCase
     value: lower_case
-  # Not ConstantCase, which matches every const local (`const auto n = ...`): those are
-  # lower_case like any variable. Constants proper are UPPER_CASE: constexpr ones anywhere,
-  # and other consts at namespace scope or static in a class.
-  - key: readability-identifier-naming.ConstexprVariableCase
-    value: UPPER_CASE
-  - key: readability-identifier-naming.GlobalConstantCase
+  # mipx's rule, kept over wcp's ConstexprVariableCase and GlobalConstantCase (#769), so
+  # adopting this file moves no finding: every const, local ones too, is UPPER_CASE.
+  - key: readability-identifier-naming.ConstantCase
     value: UPPER_CASE
   - key: readability-identifier-naming.PrivateMemberSuffix
     value: _

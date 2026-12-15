@@ -188,8 +188,10 @@ When implementing from papers, pseudocode, or open-source references:
   commit fails without clang-format. Plain uv, no wcp needed, once per host:
 
   ```sh
+  # The hooks ignore a relative XDG_DATA_HOME, so this does too.
+  case "${XDG_DATA_HOME:-}" in /*) b=$XDG_DATA_HOME ;; *) b=$HOME/.local/share ;; esac
   for t in clang-format clang-tidy; do
-    d="${XDG_DATA_HOME:-$HOME/.local/share}/wcp/tools/$t/22.1.8"
+    d="$b/wcp/tools/$t/22.1.8"
     UV_TOOL_DIR="$d" UV_TOOL_BIN_DIR="$d/bin" uv tool install "$t==22.1.8.*"
   done
   ```
@@ -380,7 +382,7 @@ suite to include the Gomory tie-break regression (#524).
 | `MIPX_STRICT_WARNINGS` | ON | `-Werror` |
 | `MIPX_USE_CCACHE` | ON | Use `ccache`/`sccache` as compiler launcher when installed |
 | `MIPX_USE_BLAS` | auto-detect (OFF in the wheel) | BLAS-3 for the barrier's sparse NE Cholesky blocks, loaded at run time (#290) |
-| `MIPX_REQUIRE_CLANG_TOOLS` | ON when `CI` is set, else OFF | Fail configure, not warn, on a missing clang-format/clang-tidy or one of another major version than `.clang-format-version` (#262) |
+| `MIPX_REQUIRE_CLANG_TOOLS` | ON when `CI` is set, else OFF | Fail configure, not warn, on a missing clang-format/clang-tidy or one of another major version than `.checking-tools` pins (#262) |
 
 `CMAKE_CUDA_ARCHITECTURES` is cached at first configure, so a `build/` made
 before #192 keeps nvcc's default (75), whose code the driver cannot JIT for an
