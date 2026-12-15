@@ -2,6 +2,7 @@
 #include "mipx/barrier.h"
 #include "mipx/deadline.h"
 #include "mipx/dual_simplex.h"
+#include "mipx/dual_simplex_option_names.h"
 #include "mipx/io.h"
 #include "mipx/lazy_rows.h"
 #include "mipx/logger.h"
@@ -301,6 +302,7 @@ void printUsage(FILE* out) {
                  "[--dual-final-dual-tol T] "
                  "[--dual-fused-update-passes|--dual-no-fused-update-passes] "
                  "[--dual-fused-chuzc|--dual-no-fused-chuzc] "
+                 "[--dual-option NAME=VALUE]... "
                  "[--legacy-lp-defaults] [--dual-path-stats] [--dual-work-times] "
                  "[--lp-folding] [--lp-folding-crossover] "
                  "[--lazy-rows] "
@@ -607,6 +609,9 @@ int main(int argc, char* argv[]) {
     std::optional<bool> dual_fused_update_passes;
     // Fuses CHUZC's passes over the candidates (DualSimplexOptions::fused_chuzc, #586).
     std::optional<bool> dual_fused_chuzc;
+    // --dual-option NAME=VALUE (#779): any DualSimplexOptions field by its
+    // name, applied in order over every other dual flag on an LP solve.
+    std::vector<std::string> dual_option_assignments;
     // Prints every dual simplex path counter (degeneracy, perturbation,
     // flips, refactors by cause) after an LP solve, for comparing the pivot
     // path with HiGHS's (#589).
@@ -1348,6 +1353,14 @@ int main(int argc, char* argv[]) {
             dual_final_dual_tol = tol;
         } else if (arg == "--dual-chuzr-division-free") {
             dual_chuzr_division_free = true;
+        } else if (arg == "--dual-option" && i + 1 < argc) {
+            const std::string assignment = argv[++i];
+            mipx::DualSimplexOptions check;
+            if (auto set = mipx::setDualSimplexOption(check, assignment); !set) {
+                std::fprintf(stderr, "%s\n", set.error().c_str());
+                return 1;
+            }
+            dual_option_assignments.push_back(assignment);
         } else if (arg == "--dual-fused-update-passes") {
             dual_fused_update_passes = true;
         } else if (arg == "--dual-no-fused-update-passes") {
@@ -2534,6 +2547,10 @@ int main(int argc, char* argv[]) {
                 dopts.chuzr_division_free = dual_chuzr_division_free;
                 setIfGiven(dopts.fused_update_passes, dual_fused_update_passes);
                 setIfGiven(dopts.fused_chuzc, dual_fused_chuzc);
+                for (const auto& assignment : dual_option_assignments) {
+                    // Checked when parsed, so this cannot fail.
+                    (void)mipx::setDualSimplexOption(dopts, assignment);
+                }
                 if (seconds >= 0.0) {
                     dopts.max_solve_seconds = seconds;
                 }

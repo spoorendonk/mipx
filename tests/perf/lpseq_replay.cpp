@@ -25,6 +25,7 @@
 #include "lpseq_mirror.h"
 #include "mipx/barrier.h"
 #include "mipx/dual_simplex.h"
+#include "mipx/dual_simplex_option_names.h"
 #include "mipx/io.h"
 #include "mipx/lp_problem.h"
 #include "mipx/pdlp.h"
@@ -85,6 +86,9 @@ struct Options {
     bool dse_exact_init = false;
     // --auto-dse-each-solve / --no-auto-dse-each-solve (#775).
     bool auto_dse_each_solve = DualSimplexOptions{}.auto_dse_each_solve;
+    // --dual-option NAME=VALUE (#779): any DualSimplexOptions field by its
+    // name, applied in order over the flags above.
+    std::vector<std::string> dual_option_assignments;
 };
 
 // --work-csv: a dual arm's solve time by phase (#662), the seconds of
@@ -194,6 +198,10 @@ DualSimplexOptions dualOptions(const Options& o) {
     d.dse_exact_init = o.dse_exact_init;
     d.dse_fallback_rule = o.dse_fallback_rule;
     d.auto_dse_each_solve = o.auto_dse_each_solve;
+    for (const auto& assignment : o.dual_option_assignments) {
+        // Checked when parsed, so this cannot fail.
+        (void)setDualSimplexOption(d, assignment);
+    }
     // A report only: the counters leave the path unchanged, the clock reads
     // add their own time to every solve.
     d.actual_work_counter = !o.work_csv.empty();
@@ -580,7 +588,8 @@ void usage() {
            "[--pricing auto|dse|devex] [--warm-box-phase1] "
            "[--dse-retain-weights|--no-dse-retain-weights] "
            "[--dse-exact-pivot-weight|--no-dse-exact-pivot-weight] [--dse-exact-init] "
-           "[--dse-fallback cost|highs] [--auto-dse-each-solve|--no-auto-dse-each-solve]\n";
+           "[--dse-fallback cost|highs] [--auto-dse-each-solve|--no-auto-dse-each-solve] "
+           "[--dual-option NAME=VALUE]...\n";
 }
 
 }  // namespace
@@ -650,6 +659,15 @@ int main(int argc, char** argv) {
             }
         } else if (a == "--dual-keep-basis-on-row-removal") {
             opt.keep_basis_on_row_removal = true;
+        } else if (a == "--dual-option" && i + 1 < argc) {
+            const std::string v = argv[++i];
+            DualSimplexOptions check;
+            if (auto set = setDualSimplexOption(check, v); !set) {
+                std::cerr << set.error() << "\n";
+                usage();
+                return 2;
+            }
+            opt.dual_option_assignments.push_back(v);
         } else if (a == "--rel-tol" && i + 1 < argc) {
             opt.rel_tol = std::atof(argv[++i]);
         } else if (a == "--pdlp-rel-tol" && i + 1 < argc) {

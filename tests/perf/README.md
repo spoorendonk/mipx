@@ -600,7 +600,7 @@ recorded status and objective.
     [--dual-keep-basis-on-row-removal] [--pricing auto|dse|devex] [--warm-box-phase1] \
     [--dse-retain-weights|--no-dse-retain-weights] [--dse-exact-pivot-weight|--no-dse-exact-pivot-weight] \
     [--dse-exact-init] [--dse-fallback cost|highs] [--auto-dse-each-solve|--no-auto-dse-each-solve] \
-    [--csv out.csv] \
+    [--dual-option NAME=VALUE]... [--csv out.csv] \
     [--dual-stats-csv dual.csv] [--refactor-csv refactor.csv] [--edit-csv edit.csv] [--work-csv work.csv] \
     [--path-csv path.csv]
 ```
@@ -748,6 +748,18 @@ only `auto` reads). `--no-dse-retain-weights --no-dse-exact-pivot-weight
 since #775) when neither is given. It matters only to `dual-warm` under `auto`:
 each warm solve starts on DSE (exact weights, with kept weights), and with
 `--no-auto-dse-each-solve` on the Devex an earlier solve fell back to.
+
+`--dual-option NAME=VALUE` (#779), repeatable, sets any
+`DualSimplexOptions` field by its member name for both dual arms, after all
+the flags above, so a setting with no flag of its own can be benchmarked
+(`--dual-option warm_box_phase1=on --dual-option pricing=devex`).
+`mipx-solve --dual-option` does the same for an LP solve, after its other
+`--dual-*` flags. Bools take `on|off|true|false|1|0`, the optional bools
+also `unset`, and the enums the names `mipx::setDualSimplexOption`
+(`dual_simplex_option_names.h`) lists; an unknown name or a bad value is
+refused before anything runs. `--pricing dse` and
+`--dual-option pricing=dse` differ in the BFRT mode: the flag keeps the
+default rule's, the option leaves it to follow the new pricing unless set.
 
 `--work-csv FILE` (#662) writes one row per solve and dual arm with the
 solve's seconds by phase, from `DualSimplexSolver::ActualWorkStats` (see its
