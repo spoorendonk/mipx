@@ -4347,12 +4347,22 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
                         // mirror with the existing cutoff scope and proof checker.
                         bool certified = false;
                         if (feasible && tree_result.status == Status::Infeasible && use_lp_proofs) {
-                            auto batch_rows = *proof_rows;
                             auto local_rows = temp_local_rows;
-                            recordBatchProofRows(&batch_rows, local_rows);
-                            certified = learnLpConflictProof(
-                                node.bound_changes, lp, batch_rows, local_rows, conflict_cutoff,
-                                Status::Infeasible, deferred_conflicts);
+                            if (serial_cuts) {
+                                // Promoted rows extend a copy of the global rows.
+                                auto batch_rows = *proof_rows;
+                                recordBatchProofRows(&batch_rows, local_rows);
+                                certified = learnLpConflictProof(
+                                    node.bound_changes, lp, batch_rows, local_rows, conflict_cutoff,
+                                    Status::Infeasible, deferred_conflicts);
+                            } else {
+                                // Off the serial tree nothing is promoted, so the
+                                // shared rows serve as they are (#789).
+                                recordBatchProofRows(nullptr, local_rows);
+                                certified = learnLpConflictProof(
+                                    node.bound_changes, lp, *proof_rows, local_rows,
+                                    conflict_cutoff, Status::Infeasible, deferred_conflicts);
+                            }
                         }
                         for (const auto& bound : staged_bounds) {
                             lp.setColBounds(bound.col, current_lower[bound.col],

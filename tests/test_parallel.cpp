@@ -920,6 +920,7 @@ TEST_CASE("Parallel: tree workers learn LP proofs and shortened rays (#789)",
     const auto expected = solveWithConflicts(lp, 4, true, ParallelMode::Deterministic, true);
     REQUIRE(expected.result.status == Status::Optimal);
     CHECK_THAT(expected.result.objective, WithinAbs(serial.result.objective, 1e-9));
+    CHECK(expected.conflicts.ray_shortened > 0);
     CHECK(expected.conflicts.lp_cutoff_proofs_learned > 0);
     CHECK(expected.conflicts.lp_combined_proofs_learned > 0);
     for (Int repeat = 0; repeat < 2; ++repeat) {
