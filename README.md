@@ -105,11 +105,11 @@ Key options:
 | `--pre-lp-propagation` / `--no-pre-lp-propagation` | off | Use bounded row propagation to prune contradictory child domains before simplex |
 | `--pre-lp-propagation-bounds` / `--no-pre-lp-propagation-bounds` | off | Apply bounded row deductions before simplex at depth-scheduled tree presolve nodes of all-discrete models in serial or opportunistic search |
 | `--tree-cut-propagation` | off | Requires `--tree-cuts`. Propagate newly installed cuts within a shared 64-visit node budget and re-solve on tightened bounds. The option also enables separation on private worker LPs in deterministic parallel search |
-| `--cut-effort conservative\|auto\|aggressive` | auto | Set the cut limits and which cut families run. Auto drops a family that does not pay; aggressive never does |
-| `--root-cut-rounds N` | 50 | Run at most `N` root cut rounds. Zero keeps the cut effort's own limit, 6 in auto |
-| `--root-cuts-per-round N` | 200 | Install at most `N` cuts in a root round. Zero keeps the cut effort's own limit, 25 in auto |
-| `--root-cuts-per-family N` | 100 | Install at most `N` cuts of one family in a root round. Zero keeps the cut effort's own limit, 8 in auto. A family auto has dropped keeps its limit of 1 |
-| `--root-cut-time-share F` | 0.2 | Start a root cut round after the first only while the loop has used less than `F` of the time limit; a root restart's loop takes `F` of the time left. Zero sets no share, and without a time limit there is none to take |
+| `--cut-effort conservative\|auto\|aggressive` | auto | Set the cut limits and which cut families run. Auto drops a family that does not pay; aggressive never does. At the root, auto takes the larger root limits below by default; conservative and aggressive keep their own unless given |
+| `--root-cut-rounds N` | 50 in auto | Run at most `N` root cut rounds. Zero keeps the cut effort's own limit, 6 in auto |
+| `--root-cuts-per-round N` | 200 in auto | Install at most `N` cuts in a root round. Zero keeps the cut effort's own limit, 25 in auto |
+| `--root-cuts-per-family N` | 100 in auto | Install at most `N` cuts of one family in a root round. Zero keeps the cut effort's own limit, 8 in auto. A family auto has dropped keeps its limit of 1 |
+| `--root-cut-time-share F` | 0.2 in auto | Start a root cut round after the first only while the loop has used less than `F` of the time limit; a root restart's loop takes `F` of the time left. Zero sets no share, and without a time limit there is none to take |
 | `--root-cut-recheck` / `--no-root-cut-recheck` | on | Rank uninstalled root cuts by current efficacy and fill the round quota subject to family caps |
 | `--root-cut-propagation` | off | Apply bounded row deductions from the root model and installed cuts during root cut rounds |
 | `--root-cut-inference` | off | Propagate installed rows and use retained global bounds in implied-bound separation. Also uses cliques with `--clique-table` and binary implications with `--probing` or `--systematic-probing` |

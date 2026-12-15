@@ -555,17 +555,29 @@ public:
         presolve_options_set_ = true;
     }
     [[nodiscard]] PresolveOptions getRootPresolveOptions() const { return presolveOptions(); }
+    /// The cut round and per-round caps. At the root, a nonzero root cut limit
+    /// replaces them (setRootCutLimits): in the Auto effort mode the default
+    /// root limits do, unless setRootCutLimits({}) gives the root these back.
     void setMaxCutRounds(Int r) { max_cut_rounds_ = r; }
     void setMaxCutsPerRound(Int c) { max_cuts_per_round_ = c; }
     /// Replace the effort mode's root limits, each on its own; a zero keeps the
     /// mode's. Zero max cut rounds or the Off mode still runs no root round.
-    /// A negative value throws std::invalid_argument. kDefaultRootCutLimits by
-    /// default (#778); RootCutLimits{} keeps all of the mode's.
+    /// A negative value throws std::invalid_argument. Until it is called, the
+    /// Auto effort mode takes kDefaultRootCutLimits (#778) and the other modes
+    /// keep their own; RootCutLimits{} keeps the mode's in every mode.
     void setRootCutLimits(const RootCutLimits& limits);
+    /// The root limits a solve takes: those set, else the default above.
+    [[nodiscard]] RootCutLimits getRootCutLimits() const {
+        if (root_cut_limits_set_ || cut_effort_mode_ != CutEffortMode::Auto) {
+            return root_cut_limits_;
+        }
+        return kDefaultRootCutLimits;
+    }
     void setCutsEnabled(bool e) { cuts_enabled_ = e; }
     /// Select uninstalled root cuts by violation at the current LP point. On by
     /// default (#778).
     void setRootCutRecheck(bool enabled) { root_cut_recheck_ = enabled; }
+    [[nodiscard]] bool getRootCutRecheck() const { return root_cut_recheck_; }
     /// Propagate installed model and cut rows during root cut rounds. Off by default.
     void setRootCutPropagationEnabled(bool enabled) { root_cut_propagation_enabled_ = enabled; }
     /// Feed global cliques, implications and bounds back into root cut rounds.
@@ -1558,7 +1570,8 @@ private:
 
     // Cutting plane parameters.
     Int max_cut_rounds_ = 20;
-    RootCutLimits root_cut_limits_ = kDefaultRootCutLimits;
+    RootCutLimits root_cut_limits_{};
+    bool root_cut_limits_set_ = false;  // else getRootCutLimits() gives the default
     bool root_cut_recheck_ = true;
     bool root_cut_propagation_enabled_ = false;
     bool root_cut_inference_enabled_ = false;

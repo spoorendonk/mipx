@@ -2298,6 +2298,7 @@ TEST_CASE("MipSolver: inactive root pool deductions retain and roll back with th
     solver.setMaxCutsPerRound(1);
     solver.setRootCutLimits({});  // the root cut defaults before #778
     solver.setRootCutRecheck(false);
+    solver.setPathCuts(false);
     solver.setExactRefinementMode(ExactRefinementMode::On);
     for (Int f = 1; f < static_cast<Int>(CutFamily::Count); ++f) {
         const auto family = static_cast<CutFamily>(f);
@@ -2415,6 +2416,7 @@ TEST_CASE("MipSolver: root cutoff feedback needs a validated incumbent", "[mip][
     solver.setMaxCutRounds(2);
     solver.setMaxCutsPerRound(1);
     solver.setRootCutLimits({});  // the mode's own, the defaults before #778
+    solver.setPathCuts(false);
     solver.setCutEffortMode(CutEffortMode::Conservative);
     solver.setRootCutRecheck(true);
     solver.setExactRefinementMode(ExactRefinementMode::On);
@@ -2605,6 +2607,7 @@ TEST_CASE("MipSolver: scheduled cut rounds make progress at a flat objective",
     solver.setMaxCutsPerRound(1);
     solver.setMaxCutRounds(4);
     solver.setRootCutLimits({});  // the mode's own, the defaults before #778
+    solver.setPathCuts(false);
     solver.setCutEffortMode(CutEffortMode::Conservative);
     for (Int f = 1; f < static_cast<Int>(CutFamily::Count); ++f) {
         const auto family = static_cast<CutFamily>(f);

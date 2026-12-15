@@ -2025,6 +2025,7 @@ void MipSolver::setRootCutLimits(const RootCutLimits& limits) {
         throw std::invalid_argument("Root cut time share must be in [0, 1]");
     }
     root_cut_limits_ = limits;
+    root_cut_limits_set_ = true;
 }
 
 void MipSolver::setRootCutPropagationRowBudget(Int visits) {
@@ -9055,7 +9056,8 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
     CutManager cut_manager;
     cut_manager.setMode(cut_effort_mode_);
     cut_manager.setBaseLimits(max_cut_rounds_, max_cuts_per_round_);
-    cut_manager.setRootLimits(root_cut_limits_);
+    const RootCutLimits root_limits = getRootCutLimits();
+    cut_manager.setRootLimits(root_limits);
     cut_manager.setBudgets(cut_per_node_work_budget_, cut_per_round_work_budget_,
                            cut_global_work_budget_);
     cut_manager.resetNodeState(true, 0);
@@ -9177,11 +9179,10 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
     std::span<const Real> guide;
     bool cutoff_changed = false;
 
-    const Int round_limit = max_cut_rounds_ > 0 && root_cut_limits_.rounds > 0
-                                ? root_cut_limits_.rounds
-                                : max_cut_rounds_;
+    const Int round_limit =
+        max_cut_rounds_ > 0 && root_limits.rounds > 0 ? root_limits.rounds : max_cut_rounds_;
     const auto cut_loop_start = Deadline::Clock::now();
-    const double cut_loop_seconds = root_cut_limits_.time_share * time_limit_;
+    const double cut_loop_seconds = root_limits.time_share * time_limit_;
     for (Int round = 0; round < round_limit; ++round) {
         const auto policy = cut_manager.beginRound(round, true, 0, cut_node_work, total_work);
         if (!policy.run) {
@@ -9194,12 +9195,12 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
             }
             break;
         }
-        if (round > 0 && root_cut_limits_.time_share > 0.0 &&
+        if (round > 0 && root_limits.time_share > 0.0 &&
             std::chrono::duration<double>(Deadline::Clock::now() - cut_loop_start).count() >=
                 cut_loop_seconds) {
             if (verbose_) {
                 log_.log("  cut-round %d: root cut time share %g used, cut loop stopped\n",
-                         round + 1, root_cut_limits_.time_share);
+                         round + 1, root_limits.time_share);
             }
             break;
         }

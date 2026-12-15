@@ -2582,6 +2582,34 @@ TEST_CASE("MipSolver: setCutFamilyEnabled reaches every cut family", "[cuts][fam
     CHECK(all.multi_row);
 }
 
+TEST_CASE("MipSolver: the root cut defaults of #778", "[cuts]") {
+    const auto same = [](const RootCutLimits& a, const RootCutLimits& b) {
+        return a.rounds == b.rounds && a.cuts_per_round == b.cuts_per_round &&
+               a.cuts_per_family == b.cuts_per_family && a.time_share == b.time_share;
+    };
+    MipSolver solver;
+    CHECK(solver.getRootCutRecheck());
+    CHECK(solver.getCutFamilyConfig().path);
+    CHECK(solver.getCutEffortMode() == CutEffortMode::Auto);
+    CHECK(same(solver.getRootCutLimits(), kDefaultRootCutLimits));
+    CHECK(kDefaultRootCutLimits.rounds == 50);
+    CHECK(kDefaultRootCutLimits.cuts_per_round == 200);
+    CHECK(kDefaultRootCutLimits.cuts_per_family == 100);
+    CHECK(kDefaultRootCutLimits.time_share == 0.2);
+    // The other effort modes keep their own root limits.
+    for (const auto mode : {CutEffortMode::Conservative, CutEffortMode::Aggressive}) {
+        solver.setCutEffortMode(mode);
+        CHECK(same(solver.getRootCutLimits(), RootCutLimits{}));
+    }
+    // Limits set hold in every mode, and RootCutLimits{} gives Auto its own.
+    solver.setCutEffortMode(CutEffortMode::Auto);
+    solver.setRootCutLimits({});
+    CHECK(same(solver.getRootCutLimits(), RootCutLimits{}));
+    solver.setRootCutLimits({.rounds = 3});
+    solver.setCutEffortMode(CutEffortMode::Conservative);
+    CHECK(same(solver.getRootCutLimits(), RootCutLimits{.rounds = 3}));
+}
+
 TEST_CASE("MipSolver: root recheck installs carried cuts in a round with no new cuts",
           "[cuts][integration]") {
     LpProblem lp;

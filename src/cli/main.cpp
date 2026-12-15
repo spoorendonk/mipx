@@ -497,7 +497,11 @@ int main(int argc, char* argv[]) {
     bool cut_strengthening = false;
     bool root_cut_recheck = true;
     mipx::CutEffortMode cut_effort = mipx::CutEffortMode::Auto;
-    mipx::RootCutLimits root_cut_limits = mipx::kDefaultRootCutLimits;
+    // Each root cut limit given; the rest stay the solver's (#778).
+    std::optional<mipx::Int> root_cut_rounds;
+    std::optional<mipx::Int> root_cuts_per_round;
+    std::optional<mipx::Int> root_cuts_per_family;
+    std::optional<double> root_cut_time_share;
     bool root_cut_propagation = false;
     bool root_cut_inference = false;
     bool root_inactive_cut_propagation = false;
@@ -947,16 +951,19 @@ int main(int argc, char* argv[]) {
         } else if ((arg == "--root-cut-rounds" || arg == "--root-cuts-per-round" ||
                     arg == "--root-cuts-per-family") &&
                    i + 1 < argc) {
-            mipx::Int& limit = arg == "--root-cut-rounds"       ? root_cut_limits.rounds
-                               : arg == "--root-cuts-per-round" ? root_cut_limits.cuts_per_round
-                                                                : root_cut_limits.cuts_per_family;
+            std::optional<mipx::Int>& limit = arg == "--root-cut-rounds" ? root_cut_rounds
+                                              : arg == "--root-cuts-per-round"
+                                                  ? root_cuts_per_round
+                                                  : root_cuts_per_family;
             const std::string_view value = argv[++i];
             const auto end = value.data() + value.size();
-            const auto [parsed, ec] = std::from_chars(value.data(), end, limit);
-            if (ec != std::errc{} || parsed != end || limit < 0) {
+            mipx::Int parsed_limit = -1;
+            const auto [parsed, ec] = std::from_chars(value.data(), end, parsed_limit);
+            if (ec != std::errc{} || parsed != end || parsed_limit < 0) {
                 std::fprintf(stderr, "%s requires a nonnegative integer\n", argv[i - 1]);
                 return 1;
             }
+            limit = parsed_limit;
         } else if (arg == "--root-cut-time-share" && i + 1 < argc) {
             const std::string_view value = argv[++i];
             const auto end = value.data() + value.size();
@@ -966,7 +973,7 @@ int main(int argc, char* argv[]) {
                 std::fprintf(stderr, "--root-cut-time-share requires a number in [0, 1]\n");
                 return 1;
             }
-            root_cut_limits.time_share = share;
+            root_cut_time_share = share;
         } else if (arg == "--root-cut-propagation") {
             root_cut_propagation = true;
         } else if (arg == "--root-cut-inference") {
@@ -1734,7 +1741,16 @@ int main(int argc, char* argv[]) {
             solver.setCutStrengthening(cut_strengthening);
             solver.setRootCutRecheck(root_cut_recheck);
             solver.setCutEffortMode(cut_effort);
-            solver.setRootCutLimits(root_cut_limits);
+            if (root_cut_rounds || root_cuts_per_round || root_cuts_per_family ||
+                root_cut_time_share) {
+                // A limit not given stays what the effort mode takes by default.
+                mipx::RootCutLimits limits = solver.getRootCutLimits();
+                limits.rounds = root_cut_rounds.value_or(limits.rounds);
+                limits.cuts_per_round = root_cuts_per_round.value_or(limits.cuts_per_round);
+                limits.cuts_per_family = root_cuts_per_family.value_or(limits.cuts_per_family);
+                limits.time_share = root_cut_time_share.value_or(limits.time_share);
+                solver.setRootCutLimits(limits);
+            }
             solver.setRootCutPropagationEnabled(root_cut_propagation);
             solver.setRootCutInferenceEnabled(root_cut_inference);
             solver.setRootInactiveCutPropagationEnabled(root_inactive_cut_propagation);
