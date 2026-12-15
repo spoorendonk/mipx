@@ -1355,7 +1355,8 @@ private:
     /// lower bound for its subtree (#283); `status` is the LP's, and
     /// TimeLimit counts it as stopped by the limit (#351).
     void recordNodeDroppedWithoutVerdict(Real bound, Status status);
-    void ageConflictPool();
+    /// Age the pool and decay the scores as `steps` serial nodes would.
+    void ageConflictPool(Int steps = 1);
     // Every conflict helper below that takes `deferred` leaves the pool, the
     // scores and conflict_stats_ alone when it is given and records into it
     // instead, for a deterministic batch task (#787).
@@ -1403,8 +1404,8 @@ private:
     /// learned, and add its counts.
     void commitDeferredConflicts(DeferredConflicts& deferred);
     /// An opportunistic worker's commit: under conflict_mutex_, commit its
-    /// node's buffer and republish the snapshot when the pool's clauses
-    /// changed, or every few commits for the scores (#788).
+    /// buffer (a few nodes' worth) and republish the snapshot when it added
+    /// clauses, or every few commits for the scores (#788).
     void commitOpportunisticConflicts(DeferredConflicts& deferred);
     /// Copy the pool and scores into conflict_snapshot_. Caller holds
     /// conflict_mutex_ or is the only thread.
@@ -1614,6 +1615,9 @@ private:
         /// An opportunistic node reads this snapshot; a batch task, with
         /// none, reads the live pool, which no one changes during a batch.
         std::shared_ptr<const ConflictSnapshot> view;
+        /// Nodes in an opportunistic buffer, each aging the pool once at
+        /// commit; a batch task's buffer holds one node and leaves it 0.
+        Int nodes = 0;
         std::vector<Learned> learned;
         /// Ids of clauses that cut the node off.
         std::vector<std::uint64_t> cutoffs;

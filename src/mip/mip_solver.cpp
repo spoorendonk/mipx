@@ -2129,14 +2129,17 @@ void MipSolver::recycleConflictClause(ConflictClause clause) {
     conflict_clause_pool_.push_back(std::move(clause));
 }
 
-void MipSolver::ageConflictPool() {
+void MipSolver::ageConflictPool(Int steps) {
+    // One pass for several nodes' aging (#788); one step is the serial node's.
+    const Real decay = steps == 1 ? kConflictActivityDecay
+                                  : std::pow(kConflictActivityDecay, static_cast<Real>(steps));
     if (conflict_restart_threshold_ > 0) {
-        conflict_restart_activity_ *= kConflictActivityDecay;
+        conflict_restart_activity_ *= decay;
     }
     if (!conflict_pool_.empty() ||
         (conflict_activity_branching_enabled_ && conflict_stats_.learned > 0)) {
         for (auto& score : conflict_scores_) {
-            score = std::max<Real>(0.0, score * kConflictActivityDecay);
+            score = std::max<Real>(0.0, score * decay);
         }
     }
     if (conflict_pool_.empty()) {
@@ -2144,7 +2147,7 @@ void MipSolver::ageConflictPool() {
     }
 
     for (auto& clause : conflict_pool_) {
-        ++clause.age;
+        clause.age += steps;
     }
 
     Int purged = 0;
@@ -2552,8 +2555,9 @@ bool MipSolver::propagateBoundConflicts(DualSimplexSolver& lp, Real cutoff,
 }
 
 void MipSolver::commitDeferredConflicts(DeferredConflicts& deferred) {
-    // The serial node ages the pool on entry, before it reuses or learns.
-    ageConflictPool();
+    // The serial node ages the pool on entry, before it reuses or learns; an
+    // opportunistic buffer holds several nodes and ages it once per node.
+    ageConflictPool(std::max<Int>(1, deferred.nodes));
     for (const std::uint64_t id : deferred.tightenings) {
         // An earlier task's commit may have aged the clause out.
         if (auto* clause = findConflictClause(id)) {
@@ -2590,12 +2594,11 @@ void MipSolver::commitDeferredConflicts(DeferredConflicts& deferred) {
     s.lp_combined_proofs_learned += delta.lp_combined_proofs_learned;
     s.linear_clause_checks += delta.linear_clause_checks;
     s.linear_literal_checks += delta.linear_literal_checks;
+    s.lp_cutoff_unit_pseudocost_updates += delta.lp_cutoff_unit_pseudocost_updates;
     // publishConflict and ageConflictPool count learned, its sources and
-    // purged here; reconvergence cuts and unit pseudocost updates are
-    // serial-only and never deferred.
+    // purged here; reconvergence cuts are serial-only and never deferred.
     assert(delta.learned == 0 && delta.purged == 0 && delta.lp_infeasible_conflicts == 0 &&
-           delta.bound_infeasible_conflicts == 0 && delta.reconvergence_cuts_added == 0 &&
-           delta.lp_cutoff_unit_pseudocost_updates == 0);
+           delta.bound_infeasible_conflicts == 0 && delta.reconvergence_cuts_added == 0);
     rapid_learning_stats_.tree_conflict_cutoffs += deferred.rapid_tree_cutoffs;
     rapid_learning_stats_.tree_conflict_tightenings += deferred.rapid_tree_tightenings;
     deferred = {};
@@ -2605,13 +2608,14 @@ void MipSolver::commitOpportunisticConflicts(DeferredConflicts& deferred) {
     // Scores decay and grow on every commit; republishing them alone every
     // few commits keeps a worker's branching close to the pool's without a
     // copy per node.
+    // A purge alone does not republish: a reader may keep an evicted clause,
+    // which stays valid, and its refresh by id is skipped at commit.
     constexpr Int kScoreRefreshCommits = 16;
     std::lock_guard<std::mutex> lock(conflict_mutex_);
     const std::uint64_t last_id = last_conflict_id_;
-    const Int purged = conflict_stats_.purged;
     commitDeferredConflicts(deferred);
-    const bool clauses_changed = last_conflict_id_ != last_id || conflict_stats_.purged != purged;
-    if (clauses_changed || ++conflict_commits_since_snapshot_ >= kScoreRefreshCommits) {
+    if (last_conflict_id_ != last_id ||
+        ++conflict_commits_since_snapshot_ >= kScoreRefreshCommits) {
         publishConflictSnapshot();
     }
 }
@@ -3594,7 +3598,8 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
             std::lock_guard<std::mutex> lock(branching_mutex_);
             const bool updated = branching_rule_.updateFromChild(sample, branching_stats_);
             if (updated && pseudocost_clause != 0) {
-                ++conflict_stats_.lp_cutoff_unit_pseudocost_updates;
+                ++(deferred_conflicts != nullptr ? deferred_conflicts->stats : conflict_stats_)
+                      .lp_cutoff_unit_pseudocost_updates;
             }
         }
     }
@@ -5791,7 +5796,10 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
                             node_iters, node_work, current_lower, current_upper, touched_vars,
                             local_node_scratch, local_node_stats, node_int_inf, -1, nullptr,
                             nullptr, parallel_conflicts ? &local_conflicts : nullptr);
-            if (parallel_conflicts) {
+            // A worker's own clauses wait for its commit too, so it commits
+            // every few nodes rather than once per node or per long batch.
+            constexpr Int kConflictCommitNodes = 4;
+            if (parallel_conflicts && ++local_conflicts.nodes >= kConflictCommitNodes) {
                 commitOpportunisticConflicts(local_conflicts);
             }
             atomic_lp_iters.fetch_add(node_iters, std::memory_order_relaxed);
@@ -5942,6 +5950,9 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
                 logProgress(atomic_nodes.load(), open_nodes, atomic_lp_iters.load(), log_incumbent,
                             best_bound, elapsed(), found_incumbent, node_int_inf);
             }
+        }
+        if (local_conflicts.nodes > 0) {
+            commitOpportunisticConflicts(local_conflicts);
         }
 
         std::lock_guard<std::mutex> lock(stats_mutex);
