@@ -2651,8 +2651,9 @@ int main(int argc, char* argv[]) {
             // From the lifted point and reduced costs to a basis of the
             // unfolded LP in the time left (#654). Its optimum replaces the
             // lifted point; on anything else the lifted point, already
-            // checked, stands. The clean-up runs on the default options, as
-            // PDLP's does, not on the --dual-* flags, and its pivots and work
+            // checked, stands. The clean-up runs on PDLP's crossover options
+            // (the defaults with the warm box pass off and Auto scaling,
+            // unrounded), not on the --dual-* flags, and its pivots and work
             // count in the iterations and work units, not in the pivot and
             // refactor lines.
             auto crossOver = [&] {
