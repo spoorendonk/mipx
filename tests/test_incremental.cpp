@@ -615,3 +615,156 @@ TEST_CASE("Incremental: keep_basis_on_row_removal stays warm over repeated remov
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// column_removal_dual_ratio (#785): removeCols swaps a deleted basic column
+// for the variable a dual ratio test picks, not the largest-|rho| logical.
+// ---------------------------------------------------------------------------
+
+static DualSimplexSolver ratioSolver(const LpProblem& lp, bool ratio) {
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    DualSimplexOptions opts;
+    opts.column_removal_dual_ratio = ratio;
+    solver.setOptions(opts);
+    solver.load(lp);
+    return solver;
+}
+
+// The LP with @p cols (sorted) left out.
+static LpProblem withoutCols(const LpProblem& lp, const std::vector<Index>& cols) {
+    std::vector<Index> col_map(static_cast<std::size_t>(lp.num_cols), 0);
+    LpProblem out = lp;
+    out.obj.clear();
+    out.col_lower.clear();
+    out.col_upper.clear();
+    out.col_type.clear();
+    out.col_names.clear();
+    Index kept = 0;
+    for (Index j = 0; j < lp.num_cols; ++j) {
+        if (std::ranges::binary_search(cols, j)) {
+            col_map[j] = -1;
+            continue;
+        }
+        col_map[j] = kept++;
+        out.obj.push_back(lp.obj[j]);
+        out.col_lower.push_back(lp.col_lower[j]);
+        out.col_upper.push_back(lp.col_upper[j]);
+        out.col_type.push_back(lp.col_type[j]);
+        out.col_names.push_back(lp.col_names[j]);
+    }
+    out.num_cols = kept;
+    std::vector<Triplet> trips;
+    for (Index i = 0; i < lp.num_rows; ++i) {
+        auto rv = lp.matrix.row(i);
+        for (Index k = 0; k < rv.size(); ++k) {
+            if (col_map[rv.indices[k]] >= 0) {
+                trips.push_back({i, col_map[rv.indices[k]], rv.values[k]});
+            }
+        }
+    }
+    out.matrix = SparseMatrix(lp.num_rows, kept, std::move(trips));
+    return out;
+}
+
+TEST_CASE("Incremental: column_removal_dual_ratio is off by default and in legacy()",
+          "[incremental]") {
+    CHECK_FALSE(DualSimplexOptions{}.column_removal_dual_ratio);
+    CHECK_FALSE(DualSimplexOptions::legacy().column_removal_dual_ratio);
+}
+
+TEST_CASE("Incremental: column_removal_dual_ratio keeps the basis dual feasible", "[incremental]") {
+    // min -2a - b s.t. a + b <= 1: a = 1 is basic, the row's logical at upper
+    // with d = y = -2, b at lower with d = 1. Removing a, the logical's swap
+    // leaves y = 0 and b's d = -1, wrong-signed. b's swap (theta = 1, the only
+    // one the ratio test allows) leaves y = -1, the logical's d = -1.
+    LpProblem lp;
+    lp.name = "ratio";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = 2;
+    lp.obj = {-2.0, -1.0};
+    lp.col_lower = {0.0, 0.0};
+    lp.col_upper = {kInf, kInf};
+    lp.col_type = {VarType::Continuous, VarType::Continuous};
+    lp.col_names = {"a", "b"};
+    lp.num_rows = 1;
+    lp.row_lower = {-kInf};
+    lp.row_upper = {1.0};
+    lp.row_names = {"sum"};
+    lp.matrix = SparseMatrix(1, 2, std::vector<Triplet>{{0, 0, 1.0}, {0, 1, 1.0}});
+    const std::vector<Index> remove = {0};
+
+    for (const bool ratio : {false, true}) {
+        CAPTURE(ratio);
+        auto solver = ratioSolver(lp, ratio);
+        REQUIRE(solver.solve().status == Status::Optimal);
+        REQUIRE(solver.getBasis()[0] == BasisStatus::Basic);
+        solver.removeCols(remove);
+        REQUIRE(solver.numCols() == 1);
+        const auto statuses = solver.getBasis();
+        REQUIRE(statuses.size() == 2);
+        CHECK((statuses[0] == BasisStatus::Basic) == ratio);  // b
+        CHECK((statuses[1] == BasisStatus::Basic) != ratio);  // the logical
+        const auto inf = solver.measureDualInfeasibility();
+        REQUIRE(inf.has_value());
+        CHECK(inf->count == (ratio ? 0 : 1));
+
+        const auto result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        CHECK_FALSE(solver.basisStartStats().cold_start);
+        CHECK_THAT(result.objective, WithinAbs(-1.0, 1e-9));
+        if (ratio) {
+            CHECK(result.iterations == 0);
+        }
+    }
+}
+
+TEST_CASE("Incremental: column_removal_dual_ratio over seeded removals", "[incremental]") {
+    // Remove the first two basic structurals and the first nonbasic one of
+    // each seeded optimum. Under the ratio test no feasible reduced cost
+    // turns infeasible, so the optimum's basis stays dual feasible; the
+    // default leaves infeasibilities on some seeds. Both re-solve to the
+    // cold objective.
+    Index default_count = 0;
+    for (std::uint32_t seed = 1; seed <= 20; ++seed) {
+        CAPTURE(seed);
+        const LpProblem lp = buildSeededLP(seed, 10, 6);
+        for (const bool ratio : {false, true}) {
+            CAPTURE(ratio);
+            auto solver = ratioSolver(lp, ratio);
+            REQUIRE(solver.solve().status == Status::Optimal);
+            const auto before = solver.measureDualInfeasibility();
+            REQUIRE(before.has_value());
+            REQUIRE(before->count == 0);
+            const auto basis = solver.getBasis();
+            std::vector<Index> remove;
+            Index basic = 0;
+            bool nonbasic = false;
+            for (Index j = 0; j < lp.num_cols; ++j) {
+                if (basis[j] == BasisStatus::Basic && basic < 2) {
+                    remove.push_back(j);
+                    ++basic;
+                } else if (basis[j] != BasisStatus::Basic && !nonbasic) {
+                    remove.push_back(j);
+                    nonbasic = true;
+                }
+            }
+            solver.removeCols(remove);
+            const LpProblem edited = withoutCols(lp, remove);
+            REQUIRE(solver.numCols() == edited.num_cols);
+            const auto after = solver.measureDualInfeasibility();
+            REQUIRE(after.has_value());
+            if (ratio) {
+                CHECK(after->count == 0);
+            } else {
+                default_count += after->count;
+            }
+
+            const auto result = solver.solve();
+            REQUIRE(result.status == Status::Optimal);
+            CHECK_FALSE(solver.basisStartStats().cold_start);
+            CHECK_THAT(result.objective, WithinAbs(coldObjective(edited), 1e-6));
+        }
+    }
+    CHECK(default_count > 0);
+}

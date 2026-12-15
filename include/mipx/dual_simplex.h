@@ -645,6 +645,18 @@ struct DualSimplexOptions {
     // and that path was not measured.
     bool keep_basis_on_row_removal = true;
 
+    // removeCols keeps the basis by swapping each deleted basic column for a
+    // nonbasic variable. By default that is the logical with the largest
+    // entry of the column's row of B^-1, whatever it does to the reduced
+    // costs: on the CommaLAB recordings (#471) it left about 11k dual
+    // infeasibilities per round on grid9 (#784). With this, a two-sided dual
+    // ratio test (Harris, with a relative |alpha| floor) along that row picks
+    // the variable, structural or logical, whose pivot keeps every dual
+    // feasible reduced cost feasible; the deleted column's own sign does not
+    // bind, as it leaves the model. The old rule remains when no candidate
+    // passes the floor. Off by default (#785).
+    bool column_removal_dual_ratio = false;
+
     // Hold a warm Optimal whose point holds in the model's units
     // (primalHoldsUnscaled()) to what a cold one is held to (#645): solve()'s
     // clean-up on the unscaled model from its basis when its multipliers are
@@ -1203,6 +1215,19 @@ private:
     /// Swap each basic column in @p cols for a row's logical (removeCols).
     /// False, with the basis unchanged in meaning, when it cannot be done.
     bool swapOutBasicColumns(std::span<const Index> cols);
+    /// The pivot row rho^T [A | -I] of a column removal, on the variables in
+    /// `touched` (listed once each, `listed` set); zero and unset elsewhere.
+    struct RemovalRow {
+        std::vector<Real> alpha;
+        std::vector<char> listed;
+        std::vector<Index> touched;
+    };
+    /// column_removal_dual_ratio's choice for the basis position whose row
+    /// of B^-1 is @p rho: the nonbasic variable, outside @p gone, whose pivot
+    /// keeps the feasible entries of @p d (reduced costs of the current
+    /// basis) feasible, or -1. Fills @p row, which must be clear on entry.
+    Index removalRatioEntering(std::span<const Real> rho, std::span<const char> gone,
+                               std::span<const Real> d, RemovalRow& row) const;
     /// Pivot the logical of each row with @p row_map entry -1 into the basis
     /// (removeRows with keep_basis_on_row_removal), on the model before the
     /// removal. False when the basis cannot be factorized or a pivot is too

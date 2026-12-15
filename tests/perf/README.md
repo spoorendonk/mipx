@@ -723,7 +723,9 @@ after,arm,op,items,basic,seconds
 columns, rows or entries the op changes, and `basic`, for `del_cols`, how many
 of the deleted columns were basic (read before the call, outside its time).
 A basic deletion swaps in logicals on a fresh factorization, so it costs a
-refactorization more than a nonbasic one.
+refactorization more than a nonbasic one. With `--dual-option
+column_removal_dual_ratio=true` (#785) a dual ratio test picks the variable
+that comes in, logical or structural, and prices the basis once more for it.
 
 `--edit-dual-infeas` (#784, with `--edit-csv`) adds three columns, all read
 outside the op's time:

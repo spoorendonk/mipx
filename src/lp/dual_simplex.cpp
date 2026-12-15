@@ -8659,6 +8659,43 @@ bool DualSimplexSolver::swapOutBasicColumns(std::span<const Index> cols) {
     } catch (const std::runtime_error&) {
         return false;
     }
+    // column_removal_dual_ratio (#785) prices the current basis once and
+    // carries the reduced costs d through the swaps; gone marks the deleted
+    // columns, which neither bind nor enter.
+    const bool ratio = options_.column_removal_dual_ratio;
+    const auto nv = static_cast<std::size_t>(numVars());
+    std::vector<char> gone;
+    std::vector<Real> d;
+    RemovalRow row;
+    if (ratio) {
+        gone.assign(nv, 0);
+        for (const Index j : cols) {
+            gone[j] = 1;
+        }
+        std::vector<Real> y(static_cast<std::size_t>(num_rows_));
+        for (Index i = 0; i < num_rows_; ++i) {
+            y[i] = varCost(basis_[i]);
+        }
+        lu_.btran(y);
+        d.assign(nv, 0.0);
+        for (Index k = 0; k < numVars(); ++k) {
+            if (var_status_[k] == BasisStatus::Basic) {
+                continue;
+            }
+            if (k < num_cols_) {
+                Real rc = obj_[k];
+                const auto cv = matrix_.col(k);
+                for (Index q = 0; q < cv.size(); ++q) {
+                    rc -= y[cv.indices[q]] * cv.values[q];
+                }
+                d[k] = rc;
+            } else {
+                d[k] = y[k - num_cols_];
+            }
+        }
+        row.alpha.assign(nv, 0.0);
+        row.listed.assign(nv, 0);
+    }
     // The row rho = B^{-T} e_p of the leaving column has rho^T b_p = 1 and is
     // zero on every row whose logical is basic elsewhere, so its largest entry
     // names a nonbasic logical whose swap keeps B nonsingular.
@@ -8674,36 +8711,149 @@ bool DualSimplexSolver::swapOutBasicColumns(std::span<const Index> cols) {
         std::ranges::fill(rho, 0.0);
         rho[p] = 1.0;
         lu_.btran(rho);
-        Index best = -1;
-        Real best_abs = 0.0;
-        for (Index r = 0; r < num_rows_; ++r) {
-            if (var_status_[num_cols_ + r] == BasisStatus::Basic) {
-                continue;
+        Index entering = ratio ? removalRatioEntering(rho, gone, d, row) : -1;
+        if (entering < 0) {
+            Index best = -1;
+            Real best_abs = 0.0;
+            for (Index r = 0; r < num_rows_; ++r) {
+                if (var_status_[num_cols_ + r] == BasisStatus::Basic) {
+                    continue;
+                }
+                const Real a = std::abs(rho[r]);
+                if (a > best_abs) {
+                    best_abs = a;
+                    best = r;
+                }
             }
-            const Real a = std::abs(rho[r]);
-            if (a > best_abs) {
-                best_abs = a;
-                best = r;
+            if (best < 0 || best_abs < kPivotTol) {
+                return false;
             }
+            entering = num_cols_ + best;
         }
-        if (best < 0 || best_abs < kPivotTol) {
-            return false;
-        }
-        const Index slack = num_cols_ + best;
         const Index leaving = basis_[p];
-        const Index row = best;
-        const Real minus_one = -1.0;
-        lu_.update(p, std::span(&row, 1), std::span(&minus_one, 1));
-        basis_[p] = slack;
-        basis_pos_[slack] = p;
+        if (ratio) {
+            // d_k -= theta alpha_k on the row's nonbasics, theta = d_q / alpha_q,
+            // which takes d_q to 0; the leaving column's goes with it.
+            const Real theta = d[entering] / row.alpha[entering];
+            for (const Index k : row.touched) {
+                if (var_status_[k] != BasisStatus::Basic) {
+                    d[k] -= theta * row.alpha[k];
+                }
+                row.alpha[k] = 0.0;
+                row.listed[k] = 0;
+            }
+            row.touched.clear();
+            d[entering] = 0.0;
+        }
+        if (entering >= num_cols_) {
+            const Index r = entering - num_cols_;
+            const Real minus_one = -1.0;
+            lu_.update(p, std::span(&r, 1), std::span(&minus_one, 1));
+        } else {
+            const auto cv = matrix_.col(entering);
+            lu_.update(p, cv.indices, cv.values);
+        }
+        basis_[p] = entering;
+        basis_pos_[entering] = p;
         basis_pos_[leaving] = -1;
-        var_status_[slack] = BasisStatus::Basic;
+        var_status_[entering] = BasisStatus::Basic;
         var_status_[leaving] = BasisStatus::AtLower;  // removed next
         if (p < static_cast<Index>(devex_weights_.size())) {
             devex_weights_[p] = 1.0;
         }
     }
     return true;
+}
+
+Index DualSimplexSolver::removalRatioEntering(std::span<const Real> rho, std::span<const char> gone,
+                                              std::span<const Real> d, RemovalRow& row) const {
+    // alpha = rho^T [A | -I], row-wise over rho's nonzeros.
+    constexpr Real kZero = 1e-12;
+    std::vector<Real>& alpha = row.alpha;
+    std::vector<Index>& touched = row.touched;
+    const auto touch = [&](Index k, Real v) {
+        if (row.listed[k] == 0) {
+            row.listed[k] = 1;
+            touched.push_back(k);
+        }
+        alpha[k] += v;
+    };
+    for (Index r = 0; r < num_rows_; ++r) {
+        const Real rr = rho[r];
+        if (std::abs(rr) <= kZero) {
+            continue;
+        }
+        touch(num_cols_ + r, -rr);
+        const auto rv = matrix_.row(r);
+        for (Index q = 0; q < rv.size(); ++q) {
+            touch(rv.indices[q], rr * rv.values[q]);
+        }
+    }
+    // The pivot sends d_k to d_k - theta alpha_k. Pass 1 bounds theta, on
+    // both sides as the leaving column's own sign does not matter, by each
+    // dual feasible nonbasic's tolerance (Harris); a fixed one never binds.
+    Real lo = -kInf;
+    Real hi = kInf;
+    Real max_abs = 0.0;
+    const auto candidate = [&](Index k) {
+        return var_status_[k] != BasisStatus::Basic && gone[k] == 0 && std::abs(alpha[k]) > kZero;
+    };
+    for (const Index k : touched) {
+        if (!candidate(k)) {
+            continue;
+        }
+        const Real a = alpha[k];
+        max_abs = std::max(max_abs, std::abs(a));
+        const Real l = varLower(k);
+        const Real u = varUpper(k);
+        const BasisStatus st = var_status_[k];
+        if (st == BasisStatus::Fixed || l == u) {
+            continue;
+        }
+        const bool free = st == BasisStatus::Free || (l == -kInf && u == kInf);
+        // d_k - theta a >= -tol (at lower) and/or <= tol (at upper).
+        const bool lower_side = free || st == BasisStatus::AtLower;
+        const bool upper_side = free || st == BasisStatus::AtUpper;
+        if ((lower_side && d[k] < -kDualTol) || (upper_side && d[k] > kDualTol)) {
+            continue;  // already infeasible: nothing to keep
+        }
+        if (lower_side) {
+            const Real t = (d[k] + kDualTol) / a;
+            if (a > 0.0) {
+                hi = std::min(hi, t);
+            } else {
+                lo = std::max(lo, t);
+            }
+        }
+        if (upper_side) {
+            const Real t = (d[k] - kDualTol) / a;
+            if (a > 0.0) {
+                lo = std::max(lo, t);
+            } else {
+                hi = std::min(hi, t);
+            }
+        }
+    }
+    // Pass 2: within [lo, hi], the largest |alpha| above the floor.
+    constexpr Real kRelFloor = 1e-3;
+    const Real floor = std::max(kPivotTol, kRelFloor * max_abs);
+    Index best = -1;
+    Real best_abs = 0.0;
+    for (const Index k : touched) {
+        if (!candidate(k)) {
+            continue;
+        }
+        const Real a = std::abs(alpha[k]);
+        if (a < floor || a <= best_abs) {
+            continue;
+        }
+        const Real theta = d[k] / alpha[k];
+        if (theta >= lo && theta <= hi) {
+            best = k;
+            best_abs = a;
+        }
+    }
+    return best;
 }
 
 void DualSimplexSolver::removeCols(std::span<const Index> cols) {
