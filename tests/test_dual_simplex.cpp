@@ -3026,8 +3026,19 @@ TEST_CASE("DualSimplex: power-of-two scale factors read bounds back exactly",
     const std::vector<Real> row_values = {1e5, 0.01};
     const std::vector<Real> row_lower = {-kInf};
     const std::vector<Real> row_upper = {5e4};
+    const auto col_scales = rounded->colScaleFactors();
+    const std::vector<Real> cols_before(col_scales.begin(), col_scales.end());
     rounded->addRows(row_starts, row_indices, row_values, row_lower, row_upper);
     plain->addRows(row_starts, row_indices, row_values, row_lower, row_upper);
+    // The rescale ran: the column factors moved, and all are powers of two.
+    const auto cols_after = rounded->colScaleFactors();
+    CHECK_FALSE(std::ranges::equal(cols_before, cols_after));
+    const auto isPowerOfTwo = [](Real s) {
+        int e = 0;
+        return std::frexp(s, &e) == 0.5;
+    };
+    CHECK(std::ranges::all_of(cols_after, isPowerOfTwo));
+    CHECK(std::ranges::all_of(rounded->rowScaleFactors(), isPowerOfTwo));
     CHECK(exactReadBacks(*rounded) == 4 * 64);
     exactReadBacks(*plain);
     const LpResult rounded_cut = rounded->solve();
