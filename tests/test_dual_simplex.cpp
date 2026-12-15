@@ -3251,6 +3251,8 @@ TEST_CASE("DualSimplex: warm_exact_dse_init keeps an edit past a solve not on DS
     solver.setOptions(opts);
     solver.setIterationLimit(1);
     REQUIRE(solver.solve().status == Status::IterLimit);
+    // Cold, the slack basis's unit weights would be exact without the edit.
+    CHECK_FALSE(solver.basisStartStats().cold_start);
     REQUIRE(solver.getDegeneracyStats().dual_pivots == 1);
 
     const auto weights = Access::dseWeights(solver);

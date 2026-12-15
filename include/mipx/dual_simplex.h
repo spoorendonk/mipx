@@ -1428,7 +1428,9 @@ private:
     // to DSE.
     bool dse_exact_init_pending_ = false;
     // Rows or columns were added or removed since load() or the last solve
-    // that started a pass (warm_exact_dse_init, #774).
+    // that took the edit: one that started cold or without
+    // warm_exact_dse_init, or initialized DSE weights after the edit
+    // (warm_exact_dse_init, #774).
     bool structure_edited_ = false;
     [[nodiscard]] bool retainDseWeights() const {
         return options_.retain_dse_weights || dse_stall_switched_;
