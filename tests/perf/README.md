@@ -744,8 +744,9 @@ copy of the solver (refactorized there, so the replay's path is unchanged).
 Both are `-` where the solver has no basis, e.g. after a row removal that
 dropped it, and after a `coeffs` op until the next solve reloads the model.
 Read the rows of one round in order: the change across an op is what it did
-to the warm start the next solve sees. The first op's baseline is the solve
-before it, which ended optimal (0, not printed).
+to the warm start the next solve sees. The first op's baseline, not printed,
+is what the solve before it left: dual feasible within that solve's own
+tolerances and units, which need not read 0 here.
 
 `--pricing auto|dse|devex` (#662) sets `DualSimplexOptions::pricing` for both
 dual arms: `auto` (the default) is dual steepest edge with its fallback to

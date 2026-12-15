@@ -372,9 +372,11 @@ TEST_CASE("Incremental: measureDualInfeasibility counts the basis's wrong-signed
 
 TEST_CASE("Incremental: measureDualInfeasibility after a basic column's removal", "[incremental]") {
     // At the optimum x = 1, y = 3 both columns are basic and rows 0 and 2
-    // bind (logicals at upper). Removing y swaps a logical in for it; the
-    // count on the kept basis is what a fresh solver of the edited LP finds
-    // on the same statuses.
+    // bind (logicals at upper). y's row of B^-1 is nonzero only on row 2, so
+    // removing y swaps row 2's logical in: x stays basic, pinned by row 0,
+    // whose logical stays at upper. With x's cost made +1, y_0 = 1 is that
+    // logical's reduced cost, wrong-signed at upper: one infeasibility, which
+    // a fresh solver of the edited LP finds on the same statuses.
     const auto lp = buildLP_2var4row();
     DualSimplexSolver solver;
     solver.setVerbose(false);
@@ -383,12 +385,19 @@ TEST_CASE("Incremental: measureDualInfeasibility after a basic column's removal"
     const std::vector<Index> remove = {1};
     solver.removeCols(remove);
     REQUIRE(solver.numCols() == 1);
+    solver.setColObjective(0, 1.0);
+    const auto statuses = solver.getBasis();
+    REQUIRE(statuses.size() == 5);
+    CHECK(statuses[0] == BasisStatus::Basic);    // x
+    CHECK(statuses[1] == BasisStatus::AtUpper);  // logical of row 0
+    CHECK(statuses[3] == BasisStatus::Basic);    // logical of row 2, swapped in
     const auto kept = solver.measureDualInfeasibility();
     REQUIRE(kept.has_value());
+    CHECK(kept->count == 1);
 
     LpProblem edited = lp;
     edited.num_cols = 1;
-    edited.obj = {-1.0};
+    edited.obj = {1.0};
     edited.col_lower = {0.0};
     edited.col_upper = {kInf};
     edited.col_type = {VarType::Continuous};
