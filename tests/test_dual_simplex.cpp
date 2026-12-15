@@ -2975,38 +2975,66 @@ TEST_CASE("DualSimplex: power-of-two scale factors read bounds back exactly",
         2, 3,
         std::vector<Triplet>{
             {0, 0, 3.0}, {0, 1, 0.3}, {0, 2, 1e3}, {1, 0, 7.0}, {1, 1, 0.11}, {1, 2, 13.0}});
-    DualSimplexOptions opts;
-    opts.scaling_strategy = ScalingStrategy::Ruiz;
-    opts.scaling_round_pow2 = true;
-    DualSimplexSolver simplex;
-    simplex.setOptions(opts);
-    simplex.setVerbose(false);
-    simplex.load(lp);
-
-    const std::vector<Index> starts = {0};
-    const std::vector<Index> indices = {0, 1};
-    const std::vector<Real> values = {0.3, 5.0};
-    const std::vector<Real> obj = {1.0};
-    const std::vector<Real> lower = {0.0};
-    const std::vector<Real> upper = {1.0 / 3.0};
-    simplex.addCols(starts, indices, values, obj, lower, upper);
-
+    const auto loaded = [&](bool round_pow2) {
+        DualSimplexOptions opts;
+        opts.scaling_strategy = ScalingStrategy::Ruiz;
+        opts.scaling_round_pow2 = round_pow2;
+        auto simplex = std::make_unique<DualSimplexSolver>();
+        simplex->setOptions(opts);
+        simplex->setVerbose(false);
+        simplex->load(lp);
+        const std::vector<Index> starts = {0};
+        const std::vector<Index> indices = {0, 1};
+        const std::vector<Real> values = {0.3, 5.0};
+        const std::vector<Real> obj = {1.0};
+        const std::vector<Real> lower = {0.0};
+        const std::vector<Real> upper = {1.0 / 3.0};
+        simplex->addCols(starts, indices, values, obj, lower, upper);
+        return simplex;
+    };
     // Without the rounding, some of these miss by an ulp (35 of 256 here).
-    Index exact = 0;
-    for (Index col = 0; col < 4; ++col) {
-        for (Index k = 1; k <= 64; ++k) {
-            const Real lower_k = 0.01 * static_cast<Real>(k) / 7.0;
-            const Real upper_k = 1.0 + static_cast<Real>(k) / 3.0;
-            simplex.setColBounds(col, lower_k, upper_k);
-            Real got_lower = 0.0;
-            Real got_upper = 0.0;
-            simplex.getColBounds(col, got_lower, got_upper);
-            exact += (got_lower == lower_k && got_upper == upper_k) ? 1 : 0;
+    const auto exactReadBacks = [](DualSimplexSolver& simplex) {
+        Index exact = 0;
+        for (Index col = 0; col < 4; ++col) {
+            for (Index k = 1; k <= 64; ++k) {
+                const Real lower_k = 0.01 * static_cast<Real>(k) / 7.0;
+                const Real upper_k = 1.0 + static_cast<Real>(k) / 3.0;
+                simplex.setColBounds(col, lower_k, upper_k);
+                Real got_lower = 0.0;
+                Real got_upper = 0.0;
+                simplex.getColBounds(col, got_lower, got_upper);
+                exact += (got_lower == lower_k && got_upper == upper_k) ? 1 : 0;
+            }
+            simplex.setColBounds(col, 0.0, 1.0);
         }
-        simplex.setColBounds(col, 0.0, 1.0);
-    }
-    CHECK(exact == 4 * 64);
-    CHECK(simplex.solve().status == Status::Optimal);
+        return exact;
+    };
+    auto rounded = loaded(true);
+    auto plain = loaded(false);
+    CHECK(exactReadBacks(*rounded) == 4 * 64);
+    exactReadBacks(*plain);
+    const LpResult rounded_result = rounded->solve();
+    const LpResult plain_result = plain->solve();
+    REQUIRE(rounded_result.status == Status::Optimal);
+    REQUIRE(plain_result.status == Status::Optimal);
+    CHECK_THAT(rounded_result.objective, WithinAbs(plain_result.objective, 1e-9));
+
+    // A row far from 1 against the column scales rescales the whole model
+    // (#241), through the same rounding.
+    const std::vector<Index> row_starts = {0};
+    const std::vector<Index> row_indices = {0, 3};
+    const std::vector<Real> row_values = {1e5, 0.01};
+    const std::vector<Real> row_lower = {-kInf};
+    const std::vector<Real> row_upper = {5e4};
+    rounded->addRows(row_starts, row_indices, row_values, row_lower, row_upper);
+    plain->addRows(row_starts, row_indices, row_values, row_lower, row_upper);
+    CHECK(exactReadBacks(*rounded) == 4 * 64);
+    exactReadBacks(*plain);
+    const LpResult rounded_cut = rounded->solve();
+    const LpResult plain_cut = plain->solve();
+    REQUIRE(rounded_cut.status == Status::Optimal);
+    REQUIRE(plain_cut.status == Status::Optimal);
+    CHECK_THAT(rounded_cut.objective, WithinAbs(plain_cut.objective, 1e-9));
 }
 
 TEST_CASE("MipSolver: only a pure LP takes the new dual defaults", "[mip][lp]") {

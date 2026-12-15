@@ -322,7 +322,10 @@ Real nearestPowerOfTwo(Real s) {
     }
     int e = 0;
     const Real m = std::frexp(s, &e);  // s = m 2^e, m in [0.5, 1)
-    return std::ldexp(1.0, m < std::numbers::sqrt2 / 2.0 ? e - 1 : e);
+    // 2^1024 overflows: the largest finite power of two stands for it.
+    const int exponent = std::min(m < std::numbers::sqrt2 / 2.0 ? e - 1 : e,
+                                  std::numeric_limits<Real>::max_exponent - 1);
+    return std::ldexp(1.0, exponent);
 }
 
 }  // namespace
@@ -8593,7 +8596,8 @@ void DualSimplexSolver::addCols(std::span<const Index> starts, std::span<const I
     // Internal units: a' = a rs cs, c' = c cs (negated to minimize), and
     // bounds / cs. Each new column's scale brings its largest entry to 1
     // against the row scaling in force, as the equilibration's column pass
-    // would; the existing columns keep theirs.
+    // would (to within sqrt(2) with scaling_round_pow2, which rounds it to a
+    // power of two); the existing columns keep theirs.
     std::vector<Real> cs(static_cast<std::size_t>(k), 1.0);
     if (scaled_) {
         for (Index t = 0; t < k; ++t) {
