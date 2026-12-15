@@ -133,7 +133,7 @@ Key options:
 | `--probing-work <n>` | 200000000 | Stop `--probing` after this much work (row visits, matrix entries read and implications stored), one to two seconds. Zero sets no limit |
 | `--probing-implications` / `--no-probing-implications` | on | Let the tree use the implications `--probing` keeps |
 | `--probing-vubs` / `--no-probing-vubs` | off | Give the variable bounds `--probing` learns to the cut separators |
-| `--cutoff-probing` / `--no-cutoff-probing` | off | With an incumbent at the end of the root, probe the root LP's fractional binaries under its objective cutoff, apply the fixings and re-solve the root LP, in up to three passes |
+| `--cutoff-probing` / `--no-cutoff-probing` | off | With an incumbent at the end of the root, probe the root LP's fractional binaries under its objective cutoff, apply the fixings and re-solve the root LP, in up to three passes. A pass that fixes no column changes nothing |
 | `--cutoff-probing-work <n>` | 200000000 | Stop `--cutoff-probing` after this much work (matrix and objective entries read, implications followed and stored). Zero sets no limit |
 | `--root-restart` / `--no-root-restart` | on | When the root fixes at least 2.5% of the integer columns for good, presolve what is left again and solve it as a new model, up to ten times. The incumbent carries over as a cutoff, the cuts do not |
 | `--root-cut-removal` / `--no-root-cut-removal` | on | Take root cuts that went slack out of the LP, during the cut loop and after it, and put them back at tree nodes that violate them. One thread only: with more, nothing is removed |

@@ -1,4 +1,5 @@
 #include "mipx/cutoff_probing.h"
+#include "mipx/dual_simplex.h"
 #include "mipx/lp_problem.h"
 #include "mipx/mip_solver.h"
 
@@ -12,6 +13,22 @@
 
 using namespace mipx;
 using Catch::Matchers::WithinAbs;
+
+namespace mipx::test {
+struct MipSolverCutoffProbingAccess {
+    static const LpProblem& problem(const MipSolver& solver) { return solver.problem_; }
+    /// One pass on `lp`, which holds the root LP's optimum; true if it
+    /// reports the root unchanged.
+    static bool passLeavesRootUnchanged(MipSolver& solver, DualSimplexSolver& lp, Real incumbent,
+                                        Real& bound, std::vector<Real>& primals,
+                                        std::vector<BasisStatus>& basis,
+                                        std::vector<Real>& reduced_costs) {
+        double work = 0.0;
+        return solver.runRootCutoffProbing(lp, incumbent, {bound, primals, basis, reduced_costs},
+                                           work) == MipSolver::CutoffProbingOutcome::Unchanged;
+    }
+};
+}  // namespace mipx::test
 
 namespace {
 
@@ -129,6 +146,60 @@ TEST_CASE("Cutoff probing: a failed probe fixes through the cutoff only", "[cuto
     CHECK(upper == lp.col_upper);
 
     CHECK(probeUnderCutoff(lp, candidates, 3.0, lower, upper).infeasible);
+}
+
+TEST_CASE("Cutoff probing: a pass that fixes no column leaves the root alone", "[cutoffprobe]") {
+    // 2a + 2b >= 1, a and b binary, y integer in [0, 5]; min a + b + y. The
+    // root LP sets one of a and b to 0.5. Under the cutoff 3 both probes of
+    // either succeed, and only y's upper bound comes down, to 3.
+    enum : Index { a, b, y };
+    LpProblem lp = binaryModel({1.0, 1.0, 1.0}, {1.0}, {kInf}, {{0, a, 2.0}, {0, b, 2.0}});
+    lp.col_type[y] = VarType::Integer;
+    lp.col_upper[y] = 5.0;
+    {
+        std::vector<Real> lower;
+        std::vector<Real> upper;
+        const auto stats = probeUnderCutoff(lp, std::vector<Index>{a, b}, 3.0, lower, upper);
+        REQUIRE(stats.variables_probed > 0);
+        REQUIRE(stats.columns_fixed == 0);
+        REQUIRE(upper[y] == 3.0);
+    }
+
+    MipSolver solver;
+    solver.setVerbose(false);
+    solver.setCutoffProbing(true);
+    solver.load(lp);
+    DualSimplexSolver root_lp;
+    root_lp.setVerbose(false);
+    root_lp.load(test::MipSolverCutoffProbingAccess::problem(solver));
+    REQUIRE(root_lp.solve().status == Status::Optimal);
+    Real bound = root_lp.getObjective();
+    auto primals = root_lp.getPrimalValues();
+    auto basis = root_lp.getBasis();
+    auto reduced_costs = root_lp.getReducedCosts();
+    REQUIRE(bound == 0.5);
+    const Real bound_before = bound;
+    const auto primals_before = primals;
+    const auto basis_before = basis;
+    const auto reduced_costs_before = reduced_costs;
+
+    // The objective's lattice makes the incumbent 4 a cutoff of 3.
+    CHECK(test::MipSolverCutoffProbingAccess::passLeavesRootUnchanged(
+        solver, root_lp, 4.0, bound, primals, basis, reduced_costs));
+    const auto& stats = solver.getCutoffProbingStats();
+    CHECK(stats.passes == 1);
+    CHECK(stats.probing.variables_probed > 0);
+    CHECK(stats.columns_tightened == 0);
+    CHECK(stats.lp_iterations == 0);
+    const LpProblem& problem = test::MipSolverCutoffProbingAccess::problem(solver);
+    CHECK(problem.col_lower == lp.col_lower);
+    CHECK(problem.col_upper == lp.col_upper);
+    CHECK(bound == bound_before);
+    CHECK(primals == primals_before);
+    CHECK(basis == basis_before);
+    CHECK(reduced_costs == reduced_costs_before);
+    CHECK(root_lp.getBasis() == basis_before);
+    CHECK(root_lp.getPrimalValues() == primals_before);
 }
 
 TEST_CASE("Cutoff probing: later probes use the implications of earlier ones", "[cutoffprobe]") {
@@ -265,7 +336,8 @@ TEST_CASE("Cutoff probing: the solver still finds the optimum", "[cutoffprobe][m
     for (const bool presolve : {false, true}) {
         INFO("presolve " << presolve);
         CHECK(proved[presolve] > 10);
-        CHECK(refreshed[presolve] > 10);
+        // Only a pass that fixes a column refreshes the root (#772).
+        CHECK(refreshed[presolve] > 5);
     }
 }
 

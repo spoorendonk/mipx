@@ -44,7 +44,8 @@ namespace mipx {
 
 namespace test {
 struct MipSolverRestartAccess;
-}
+struct MipSolverCutoffProbingAccess;
+}  // namespace test
 
 enum class RootLpPolicy {
     DualDefault,
@@ -1053,7 +1054,7 @@ public:
     const BranchingTelemetry& getBranchingStats() const { return branching_stats_; }
     /// Probe the root LP's fractional binaries under the incumbent's cutoff
     /// before the tree, and re-solve the root LP with what that fixes (#763).
-    /// Off by default.
+    /// A pass that fixes no column changes nothing (#772). Off by default.
     void setCutoffProbing(bool enabled) { cutoff_probing_enabled_ = enabled; }
     /// Stop it once its work (CutoffProbingStats::work) reaches this; 0 = no limit.
     void setCutoffProbingWorkLimit(std::uint64_t work) { cutoff_probing_work_limit_ = work; }
@@ -1146,6 +1147,7 @@ public:
 
 private:
     friend struct test::MipSolverRestartAccess;
+    friend struct test::MipSolverCutoffProbingAccess;
 
     void refreshTreePresolveProfile();
     [[nodiscard]] MipTreePresolveStats treePresolveStatsSnapshot() const;
@@ -1484,9 +1486,11 @@ private:
     };
     enum class CutoffProbingOutcome { Unchanged, Refreshed, IncumbentOptimal };
     /// One pass of probeUnderCutoff() on the root LP `lp`, which holds
-    /// root.basis. Refreshed: problem_'s bounds are tighter and `root` is the
-    /// optimum under them. IncumbentOptimal: nothing better than the incumbent
-    /// is left, and problem_, `lp` and `root` are no longer of use.
+    /// root.basis. Unchanged: problem_, `lp` and `root` are as they were, as
+    /// after a pass that fixes no column. Refreshed: the pass fixed a column,
+    /// problem_'s bounds are tighter and `root` is the optimum under them.
+    /// IncumbentOptimal: nothing better than the incumbent is left, and
+    /// problem_, `lp` and `root` are no longer of use.
     [[nodiscard]] CutoffProbingOutcome runRootCutoffProbing(DualSimplexSolver& lp, Real incumbent,
                                                             RootRelaxation root,
                                                             double& total_work);

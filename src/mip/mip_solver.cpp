@@ -1746,6 +1746,12 @@ MipSolver::CutoffProbingOutcome MipSolver::runRootCutoffProbing(DualSimplexSolve
     if (stats.infeasible) {
         return finish(CutoffProbingOutcome::IncumbentOptimal);
     }
+    // A pass that fixes no column leaves the root as it was (#772). The
+    // integer bounds such a pass only tightens did not move the root bound in
+    // #763's held-out check, yet changed the tree's path there and lost.
+    if (stats.columns_fixed == 0) {
+        return finish(CutoffProbingOutcome::Unchanged);
+    }
 
     std::vector<Index> tightened;
     for (Index j = 0; j < problem_.num_cols; ++j) {
