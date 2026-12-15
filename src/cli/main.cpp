@@ -2667,8 +2667,11 @@ int main(int argc, char* argv[]) {
                 auto simplex_options = legacy_lp_defaults ? mipx::DualSimplexOptions::legacy()
                                                           : mipx::DualSimplexOptions{};
                 // As the barrier's and PDLP's crossover: the warm box pass (on
-                // since #774) was not measured on a crossover basis.
+                // since #774) was not measured on a crossover basis, nor was
+                // power-of-two Ruiz scaling (#786).
                 simplex_options.warm_box_phase1 = false;
+                simplex_options.scaling_strategy = mipx::ScalingStrategy::Auto;
+                simplex_options.scaling_round_pow2 = false;
                 simplex.setOptions(simplex_options);
                 simplex.setVerbose(false);
                 const auto cleanup = mipx::crossoverLifted(

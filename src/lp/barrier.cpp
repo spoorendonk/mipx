@@ -3098,7 +3098,11 @@ bool BarrierSolver::runCrossover(bool probe_infeasibility, std::span<const Real>
         options_.legacy_simplex ? DualSimplexOptions::legacy() : DualSimplexOptions{};
     // The warm box pass, on by default since #774, was measured on LP
     // sequences, not on a crossover basis: the clean-up keeps its warm path.
+    // Likewise power-of-two Ruiz scaling, the default since #786, measured on
+    // dual simplex solves only: the clean-up keeps Auto, unrounded.
     ds_opts.warm_box_phase1 = false;
+    ds_opts.scaling_strategy = ScalingStrategy::Auto;
+    ds_opts.scaling_round_pow2 = false;
     ds_opts.stop_flag = options_.stop_flag;
     ds_opts.enable_scaling = true;
     ds_opts.deadline = deadline_;
@@ -3127,6 +3131,8 @@ bool BarrierSolver::runCrossover(bool probe_infeasibility, std::span<const Real>
     const auto solveCold = [&](DualSimplexSolver& cold) -> LpResult {
         DualSimplexOptions cold_opts =
             options_.legacy_simplex ? DualSimplexOptions::legacy() : DualSimplexOptions{};
+        cold_opts.scaling_strategy = ScalingStrategy::Auto;
+        cold_opts.scaling_round_pow2 = false;
         cold_opts.stop_flag = options_.stop_flag;
         cold_opts.deadline = deadline_;
         cold.setOptions(cold_opts);

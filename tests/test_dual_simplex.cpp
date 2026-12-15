@@ -2955,6 +2955,11 @@ TEST_CASE("DualSimplex: legacy() is every default before #609", "[dual_simplex]"
     CHECK_FALSE(o.row_price_nonbasic_only);
     CHECK_FALSE(o.fused_update_passes);
     CHECK_FALSE(o.fused_chuzc);
+    // Ruiz with power-of-two factors by default since #786; legacy() keeps
+    // Auto (above), unrounded.
+    CHECK(DualSimplexOptions{}.scaling_strategy == ScalingStrategy::Ruiz);
+    CHECK(DualSimplexOptions{}.scaling_round_pow2);
+    CHECK_FALSE(o.scaling_round_pow2);
 }
 
 TEST_CASE("DualSimplex: power-of-two scale factors read bounds back exactly",

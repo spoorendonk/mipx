@@ -323,16 +323,19 @@ struct DualSimplexOptions {
 
     // Matrix/bound scaling.
     bool enable_scaling = true;
-    // Auto picks by coefficient range. Equilibration stays opt-in: newly wrong
-    // verdicts on #609's random sweeps.
-    ScalingStrategy scaling_strategy = ScalingStrategy::Auto;
+    // Ruiz with power-of-two factors by default (#786: faster on Netlib and a
+    // MIPLIB root sample, with every answer correct). Auto picks by
+    // coefficient range, as before #786; legacy() keeps it, unrounded, so the
+    // MIP's search does too. Equilibration stays opt-in: newly wrong verdicts
+    // on #609's random sweeps.
+    ScalingStrategy scaling_strategy = ScalingStrategy::Ruiz;
     // Round every row and column factor to the nearest power of two (#780),
     // those chosen at load and each column's that addCols chooses, so that
     // scaling and unscaling are exact: a bound set is read back as set, and
     // a scaled point maps to the model's units without rounding. Each factor
     // moves by at most a factor of sqrt(2). Pow2Equilibration's load factors
-    // already are powers of two. Off by default pending a timed comparison.
-    bool scaling_round_pow2 = false;
+    // already are powers of two. On by default since #786.
+    bool scaling_round_pow2 = true;
     Int scaling_max_passes = 10;
     // Pow2Equilibration's cap: every factor lies in [2^-s, 2^s] (HiGHS's
     // allowed_matrix_scale_factor, default 20; s is clamped to [0, 30]).
@@ -716,6 +719,7 @@ inline DualSimplexOptions DualSimplexOptions::legacy() {
     o.retain_dse_weights = false;
     o.dse_exact_pivot_weight = false;
     o.scaling_strategy = ScalingStrategy::Auto;
+    o.scaling_round_pow2 = false;
     o.enable_primal_devex = false;
     o.box_phase1 = false;
     o.warm_box_phase1 = false;
