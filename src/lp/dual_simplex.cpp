@@ -1593,6 +1593,11 @@ LpResult DualSimplexSolver::solveWithBoxPhase1(const Deadline& deadline, bool wa
 
 LpResult DualSimplexSolver::solveWithColdFallback(const Deadline& deadline) {
     const bool warm = has_basis_;
+    if (std::exchange(structure_edited_, false) && warm && options_.warm_exact_dse_init) {
+        // The next DSE weight initialization, the first pass's, is exact.
+        dse_weights_valid_ = false;
+        dse_exact_init_pending_ = true;
+    }
     if (!warm && options_.box_phase1) {
         return cleanUpUnscaled(solveWithBoxPhase1(deadline, /*warm=*/false), deadline,
                                CleanupCheck::Unchecked);
@@ -7909,6 +7914,7 @@ void DualSimplexSolver::addRows(std::span<const Index> starts, std::span<const I
     }
 
     optimal_basis_current_ = false;
+    structure_edited_ = true;
     Index old_rows = num_rows_;
     Index old_vars = numVars();
     num_rows_ += num_new;
@@ -8139,6 +8145,7 @@ void DualSimplexSolver::removeRows(std::span<const Index> rows) {
     }
 
     optimal_basis_current_ = false;
+    structure_edited_ = true;
     Index new_rows = num_rows_ - removed;
 
     // #519: while the old model is still in place, make every removed row's
@@ -8483,6 +8490,7 @@ void DualSimplexSolver::addCols(std::span<const Index> starts, std::span<const I
         return;
     }
     optimal_basis_current_ = false;
+    structure_edited_ = true;
     dual_ray_.clear();  // a new column can break a Farkas proof
     primal_ray_.clear();
     bound_perturb_active_ = false;
@@ -8642,6 +8650,7 @@ void DualSimplexSolver::removeCols(std::span<const Index> cols) {
         return;
     }
     optimal_basis_current_ = false;
+    structure_edited_ = true;
     dual_ray_.clear();
     primal_ray_.clear();
     bound_perturb_active_ = false;

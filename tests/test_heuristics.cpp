@@ -1159,7 +1159,13 @@ TEST_CASE("ProximitySearchHeuristic: improves the incumbent of a maximization", 
     problem.col_names.push_back("z");
     problem.matrix = SparseMatrix(1, 4, {{0, 0, 3.0}, {0, 1, 2.0}, {0, 2, 2.0}});
 
+    // The MIP's LP options, as MipSolver runs its heuristics on. z is free of
+    // cost in the sub-LP, so any z it allows is optimal: from the warm
+    // defaults' path (#774) the sub-LP stops with the cutoff row tight,
+    // z = 1e-6, an objective of 6 + 1e-6 that betterObjective's 1e-6 margin
+    // does not count as better.
     DualSimplexSolver lp;
+    lp.setOptions(DualSimplexOptions::legacy());
     lp.load(problem);
     auto lr = lp.solve();
     REQUIRE(lr.status == Status::Optimal);

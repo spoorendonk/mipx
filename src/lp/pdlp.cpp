@@ -1078,6 +1078,9 @@ LpResult PdlpSolver::solve() {
 
     DualSimplexSolver simplex;
     auto options = options_.legacy_simplex ? DualSimplexOptions::legacy() : simplex.getOptions();
+    // As the barrier's crossover: the warm box pass (on since #774) was not
+    // measured on a crossover basis.
+    options.warm_box_phase1 = false;
     options.deadline = deadline;
     options.stop_flag = options_.stop_flag;
     simplex.setOptions(options);

@@ -76,7 +76,10 @@ struct Options {
     std::string work_csv;
     std::string path_csv;
     PricingStrategy pricing = DualSimplexOptions{}.pricing;  // --pricing (#662)
-    bool warm_box_phase1 = false;                            // --warm-box-phase1 (#664)
+    // --warm-box-phase1 (#664), --warm-exact-dse-init (#774), and their
+    // --no- forms; the library's defaults unless set.
+    bool warm_box_phase1 = DualSimplexOptions{}.warm_box_phase1;
+    bool warm_exact_dse_init = DualSimplexOptions{}.warm_exact_dse_init;
     // DSE weight handling (#665): --dse-retain-weights, --dse-exact-pivot-weight,
     // --dse-exact-init, --dse-fallback cost|highs, and --no-dse-retain-weights,
     // --no-dse-exact-pivot-weight for the defaults before #666.
@@ -193,6 +196,7 @@ DualSimplexOptions dualOptions(const Options& o) {
     d.enable_adaptive_bfrt = d.adaptiveBfrtEnabled();
     d.pricing = o.pricing;
     d.warm_box_phase1 = o.warm_box_phase1;
+    d.warm_exact_dse_init = o.warm_exact_dse_init;
     d.retain_dse_weights = o.dse_retain_weights;
     d.dse_exact_pivot_weight = o.dse_exact_pivot_weight;
     d.dse_exact_init = o.dse_exact_init;
@@ -585,7 +589,8 @@ void usage() {
            "[--dual-keep-basis-on-row-removal] [--rel-tol T] [--pdlp-rel-tol T] [--csv FILE] "
            "[--dual-stats-csv FILE] "
            "[--refactor-csv FILE] [--edit-csv FILE] [--work-csv FILE] [--path-csv FILE] "
-           "[--pricing auto|dse|devex] [--warm-box-phase1] "
+           "[--pricing auto|dse|devex] [--warm-box-phase1|--no-warm-box-phase1] "
+           "[--warm-exact-dse-init|--no-warm-exact-dse-init] "
            "[--dse-retain-weights|--no-dse-retain-weights] "
            "[--dse-exact-pivot-weight|--no-dse-exact-pivot-weight] [--dse-exact-init] "
            "[--dse-fallback cost|highs] [--auto-dse-each-solve|--no-auto-dse-each-solve] "
@@ -633,6 +638,12 @@ int main(int argc, char** argv) {
             opt.primal_bound_perturbation = true;
         } else if (a == "--warm-box-phase1") {
             opt.warm_box_phase1 = true;
+        } else if (a == "--no-warm-box-phase1") {
+            opt.warm_box_phase1 = false;
+        } else if (a == "--warm-exact-dse-init") {
+            opt.warm_exact_dse_init = true;
+        } else if (a == "--no-warm-exact-dse-init") {
+            opt.warm_exact_dse_init = false;
         } else if (a == "--dse-retain-weights") {
             opt.dse_retain_weights = true;
         } else if (a == "--no-dse-retain-weights") {

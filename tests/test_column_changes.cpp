@@ -292,12 +292,15 @@ TEST_CASE("Column changes: primal Devex re-solves reach the same optima", "[colu
 
     // The option reaches the pricing: on a grid with enough primal pivots
     // the warm re-solves take another path (on the small ones they can tie).
+    // With the warm box pass (on since #774) the two tie here.
     const Network net = gridNetwork(8, 6);
     DualSimplexSolver devex;
+    options.warm_box_phase1 = false;
     devex.setOptions(options);
     const CgRun devex_run = runColumnGeneration(net, devex);
     DualSimplexSolver plain;
     DualSimplexOptions plain_options;
+    plain_options.warm_box_phase1 = false;
     plain_options.enable_primal_devex = false;
     plain.setOptions(plain_options);
     const CgRun plain_run = runColumnGeneration(net, plain);

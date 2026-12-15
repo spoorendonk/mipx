@@ -1,8 +1,11 @@
 # --no-primal-devex: the pivot and perturbation counts checked below were
-# written against the primal phase's non-Devex pricing.
+# written against the primal phase's non-Devex pricing, and
+# --no-warm-box-phase1 --no-warm-exact-dse-init against a warm start that
+# goes straight to the main pass (the defaults before #774).
 execute_process(
     COMMAND "${REPLAY}" "${SEQUENCE}" --arm dual-warm --arm dual-cold --arm barrier
-        --no-primal-devex --primal-bound-perturbation --dual-stats-csv "${STATS}" --refactor-csv "${REFACTOR}"
+        --no-primal-devex --primal-bound-perturbation --no-warm-box-phase1
+        --no-warm-exact-dse-init --dual-stats-csv "${STATS}" --refactor-csv "${REFACTOR}"
     RESULT_VARIABLE result OUTPUT_VARIABLE replay_output ERROR_VARIABLE replay_error)
 if(NOT result STREQUAL "0")
     message(FATAL_ERROR "grid1 replay failed (${result}): ${replay_error}")
@@ -28,7 +31,7 @@ endforeach()
 
 # Solve 3 adds 21 columns and exercises primal bound perturbation.
 # Solve 4 adds 7 more. Both arms see the new columns and the count resets.
-# Warm, the box dual phase 1 is off by default (#664).
+# Warm, --no-warm-box-phase1 runs no box dual phase 1.
 string(JOIN "\n" data ${rows})
 if(NOT data MATCHES "\n3,dual-warm,21,[0-9]+,[1-9][0-9]*,[0-9]+,[1-9][0-9]*,0\n"
    OR NOT data MATCHES "\n3,dual-cold,21,"
@@ -62,19 +65,19 @@ if(NOT data MATCHES "\n2,dual-warm,[0-9]+,0,")
     message(FATAL_ERROR "The dual-warm solve of seq 2 did not start warm")
 endif()
 
-# --warm-box-phase1 (#664): the warm re-solve after solve 3's columns runs
-# the box dual phase 1 first, and every solve still matches.
+# The warm box dual phase 1 (#664), on by default since #774: the warm
+# re-solve after solve 3's columns runs it first, and every solve still
+# matches.
 execute_process(
-    COMMAND "${REPLAY}" "${SEQUENCE}" --arm dual-warm --warm-box-phase1
-        --dual-stats-csv "${STATS}"
+    COMMAND "${REPLAY}" "${SEQUENCE}" --arm dual-warm --dual-stats-csv "${STATS}"
     RESULT_VARIABLE result OUTPUT_QUIET ERROR_VARIABLE replay_error)
 if(NOT result STREQUAL "0")
-    message(FATAL_ERROR "grid1 replay with --warm-box-phase1 failed (${result}): ${replay_error}")
+    message(FATAL_ERROR "grid1 replay with the default options failed (${result}): ${replay_error}")
 endif()
 file(STRINGS "${STATS}" rows)
 string(JOIN "\n" data ${rows})
 if(NOT data MATCHES "\n3,dual-warm,21,[0-9]+,[0-9]+,[0-9]+,[0-9]+,[1-9][0-9]*\n")
-    message(FATAL_ERROR "--warm-box-phase1 ran no box pass on grid1's solve 3")
+    message(FATAL_ERROR "The default warm box phase 1 ran no box pass on grid1's solve 3")
 endif()
 
 # --path-csv (#773): one row per solve and dual arm, its pivots summing to

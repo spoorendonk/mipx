@@ -11,8 +11,10 @@ using namespace mipx;
 
 TEST_CASE("setDualSimplexOption sets a bool, an int and a real by name", "[dual_option]") {
     DualSimplexOptions o;
-    REQUIRE(setDualSimplexOption(o, "warm_box_phase1", "on"));
-    CHECK(o.warm_box_phase1);
+    REQUIRE(setDualSimplexOption(o, "warm_box_phase1", "off"));
+    CHECK_FALSE(o.warm_box_phase1);
+    REQUIRE(setDualSimplexOption(o, "warm_exact_dse_init=false"));
+    CHECK_FALSE(o.warm_exact_dse_init);
     REQUIRE(setDualSimplexOption(o, "enable_primal_devex=false"));
     CHECK_FALSE(o.enable_primal_devex);
     REQUIRE(setDualSimplexOption(o, "lu_update_limit=120"));
@@ -58,7 +60,7 @@ TEST_CASE("setDualSimplexOption leaves the options alone on an error", "[dual_op
     CHECK_FALSE(setDualSimplexOption(o, "cost_perturbation_seed=-1"));
     CHECK_FALSE(setDualSimplexOption(o, "pricing==dse"));
     CHECK(o.lu_update_limit == before);
-    CHECK_FALSE(o.warm_box_phase1);
+    CHECK(o.warm_box_phase1 == DualSimplexOptions{}.warm_box_phase1);
     CHECK(o.pricing == DualSimplexOptions{}.pricing);
     const auto error = setDualSimplexOption(o, "no_such_option", "1");
     REQUIRE_FALSE(error);

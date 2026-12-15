@@ -118,6 +118,10 @@ static DualSimplexOptions dseRetentionOptions() {
     options.pricing = PricingStrategy::SteepestEdge;
     options.enable_scaling = false;
     options.enable_cost_perturbation = false;
+    // The warm re-solves these tests check keep the weights and take the
+    // primal pivots of the warm path before #774.
+    options.warm_box_phase1 = false;
+    options.warm_exact_dse_init = false;
     return options;
 }
 
@@ -1983,8 +1987,9 @@ TEST_CASE("DualSimplex: the warm box phase 1 is skipped when flips settle the wa
     CHECK(objective[0] == objective[1]);
 }
 
-TEST_CASE("DualSimplex: warm_box_phase1 is off by default", "[dual_simplex]") {
-    CHECK_FALSE(DualSimplexOptions{}.warm_box_phase1);
+TEST_CASE("DualSimplex: warm_box_phase1 is on by default and off in legacy()", "[dual_simplex]") {
+    CHECK(DualSimplexOptions{}.warm_box_phase1);
+    CHECK_FALSE(DualSimplexOptions::legacy().warm_box_phase1);
 }
 
 // The stall-triggered cost perturbation (#427) on a warm start. A covering
@@ -3135,6 +3140,81 @@ TEST_CASE("DualSimplex: the exact pivot weight keeps retained DSE weights exact"
     }
 }
 
+TEST_CASE("DualSimplex: warm_exact_dse_init starts a re-solve after addRows on exact weights",
+          "[dual_simplex][dse][warm]") {
+    using Access = mipx::test::DualSimplexPricingAccess;
+    const auto lp = buildBoxedRangedLP(40, 120);
+    // Without the option the added rows start on unit weights, which
+    // underestimate ||B^{-T} e_i||^2, and the first pivot's update carries
+    // the error on (a full re-solve's exact pivot weights repair it by the
+    // optimum); with it the re-solve starts on exact weights (#774), which
+    // the exact pivot weight keeps exact. Either way the same optimum.
+    Real objective[2] = {0.0, 0.0};
+    Real max_rel_error[2] = {0.0, 0.0};
+    for (const bool exact_init : {false, true}) {
+        CAPTURE(exact_init);
+        DualSimplexOptions opts;
+        opts.pricing = PricingStrategy::SteepestEdge;
+        opts.retain_dse_weights = true;
+        opts.dse_exact_pivot_weight = true;
+        opts.warm_exact_dse_init = exact_init;
+        DualSimplexSolver solver;
+        solver.setVerbose(false);
+        solver.setOptions(opts);
+        solver.load(lp);
+        REQUIRE(solver.solve().status == Status::Optimal);
+        const auto x = solver.getPrimalValues();
+
+        // Five cuts, each 10% below the optimum's activity on a stride of
+        // its positive columns.
+        std::vector<Index> starts = {0};
+        std::vector<Index> indices;
+        std::vector<Real> values;
+        std::vector<Real> lower;
+        std::vector<Real> upper;
+        for (Index r = 0; r < 5; ++r) {
+            Real activity = 0.0;
+            for (Index j = r; j < lp.num_cols; j += 5) {
+                if (x[static_cast<std::size_t>(j)] > 1e-6) {
+                    indices.push_back(j);
+                    values.push_back(1.0);
+                    activity += x[static_cast<std::size_t>(j)];
+                }
+            }
+            starts.push_back(static_cast<Index>(indices.size()));
+            lower.push_back(-kInf);
+            upper.push_back(0.9 * activity);
+        }
+        solver.addRows(starts, indices, values, lower, upper);
+        solver.setIterationLimit(1);
+        REQUIRE(solver.solve().status == Status::IterLimit);
+        CHECK_FALSE(solver.basisStartStats().cold_start);
+        REQUIRE(solver.getDegeneracyStats().dual_pivots == 1);
+
+        const auto weights = Access::dseWeights(solver);
+        REQUIRE(weights.size() == static_cast<std::size_t>(lp.num_rows + 5));
+        const auto exact = Access::exactDseWeights(solver);
+        Real& err = max_rel_error[exact_init ? 1 : 0];
+        for (std::size_t i = 0; i < weights.size(); ++i) {
+            err = std::max(err, std::abs(weights[i] - exact[i]) / exact[i]);
+        }
+
+        solver.setIterationLimit(1000000);
+        const auto result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        objective[exact_init ? 1 : 0] = result.objective;
+    }
+    CHECK_THAT(objective[1], WithinRel(objective[0], 1e-9));
+    CHECK(max_rel_error[1] < 1e-6);
+    CHECK(max_rel_error[0] > 1e-3);
+}
+
+TEST_CASE("DualSimplex: warm_exact_dse_init is on by default and off in legacy()",
+          "[dual_simplex]") {
+    CHECK(DualSimplexOptions{}.warm_exact_dse_init);
+    CHECK_FALSE(DualSimplexOptions::legacy().warm_exact_dse_init);
+}
+
 TEST_CASE("DualSimplex: the fused update passes give the same pivots and weights",
           "[dual_simplex][dse]") {
     using Access = mipx::test::DualSimplexPricingAccess;
@@ -3667,6 +3747,9 @@ TEST_CASE("DualSimplex: the Forrest-Tomlin update reaches the product-form optim
     DualSimplexOptions opts;
     opts.lu_update_limit = 400;
     opts.lu_forrest_tomlin = false;  // the product form (#609)
+    // The warm re-solve's primal pivots, which the warm box pass (on since
+    // #774) would turn into dual ones.
+    opts.warm_box_phase1 = false;
     DualSimplexSolver reference;
     reference.setOptions(opts);
     reference.load(lp);
@@ -4156,6 +4239,10 @@ TEST_CASE("DualSimplex: actual_work_counter hands out every LU tick, per solve",
     DualSimplexSolver solver;
     solver.setVerbose(false);
     DualSimplexOptions opts;
+    // The warm box check (#664, on since #774) prices with the factors the
+    // previous solve left: after the cold solve they differ from those a warm
+    // one leaves, and so would the second and third solves' ticks.
+    opts.warm_box_phase1 = false;
     opts.actual_work_counter = true;
     solver.setOptions(opts);
     solver.load(lp);

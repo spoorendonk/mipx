@@ -597,7 +597,8 @@ recorded status and objective.
 ./build/mipx-lpseq-replay tests/data/lpseq/grid1 \
     --arm dual-warm --arm dual-cold --arm barrier --arm barrier-hsd --arm pdlp \
     [--barrier-ne dense|sparse] [--primal-devex|--no-primal-devex] [--primal-bound-perturbation] \
-    [--dual-keep-basis-on-row-removal] [--pricing auto|dse|devex] [--warm-box-phase1] \
+    [--dual-keep-basis-on-row-removal] [--pricing auto|dse|devex] [--warm-box-phase1|--no-warm-box-phase1] \
+    [--warm-exact-dse-init|--no-warm-exact-dse-init] \
     [--dse-retain-weights|--no-dse-retain-weights] [--dse-exact-pivot-weight|--no-dse-exact-pivot-weight] \
     [--dse-exact-init] [--dse-fallback cost|highs] [--auto-dse-each-solve|--no-auto-dse-each-solve] \
     [--dual-option NAME=VALUE]... [--csv out.csv] \
@@ -671,10 +672,13 @@ options for both dual arms. Without either `--primal-devex` or
 `DualSimplexOptions::keep_basis_on_row_removal`, which matters only to
 `dual-warm`: a `del_rows` op then keeps its basis instead of dropping it
 whenever a removed row's logical is nonbasic or basic at another row's
-position. `--warm-box-phase1` (#664) sets
-`DualSimplexOptions::warm_box_phase1`, which also matters only to
+position. `--warm-box-phase1` and `--no-warm-box-phase1` (#664) set
+`DualSimplexOptions::warm_box_phase1` (on by default since #774), which also matters only to
 `dual-warm`: a warm start whose reduced costs ask for a bound some nonbasic
 lacks then runs the box dual phase 1 from that basis before the main pass.
+`--warm-exact-dse-init` and `--no-warm-exact-dse-init` (#774) set
+`DualSimplexOptions::warm_exact_dse_init` (on by default), again only for `dual-warm`: a warm solve after rows or columns were added or
+removed starts DSE pricing with exact weights, as HiGHS does.
 Use separate replays to compare each option with
 the default. `--dual-stats-csv` writes one row per solve and dual arm to a
 separate file with these columns.

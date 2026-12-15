@@ -3096,6 +3096,9 @@ bool BarrierSolver::runCrossover(bool probe_infeasibility, std::span<const Real>
 
     DualSimplexOptions ds_opts =
         options_.legacy_simplex ? DualSimplexOptions::legacy() : DualSimplexOptions{};
+    // The warm box pass, on by default since #774, was measured on LP
+    // sequences, not on a crossover basis: the clean-up keeps its warm path.
+    ds_opts.warm_box_phase1 = false;
     ds_opts.stop_flag = options_.stop_flag;
     ds_opts.enable_scaling = true;
     ds_opts.deadline = deadline_;
