@@ -282,9 +282,13 @@ TEST_CASE("Incremental: removeRows without basis preservation leaves no stale st
     // into range and re-asserts has_basis_, and solve() then walks a nonbasic_
     // still naming variables of rows that no longer exist -- reading, and
     // writing, past the end of the current ones. Found through the in-tree cut
-    // loop once Gomory started feeding it (issue #211).
+    // loop once Gomory started feeding it (issue #211). The fallback is the
+    // path without keep_basis_on_row_removal (on by default since #776).
     auto lp = buildLP_2var4row();
     DualSimplexSolver solver;
+    DualSimplexOptions opts;
+    opts.keep_basis_on_row_removal = false;
+    solver.setOptions(opts);
     solver.load(lp);
     REQUIRE(solver.solve().status == Status::Optimal);
 
