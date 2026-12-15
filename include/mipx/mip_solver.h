@@ -146,6 +146,12 @@ struct MipCutStats {
     Int tree_rounds = 0;
     Int tree_cuts_local = 0;
     Int tree_cuts_global = 0;
+    /// Parallel tree cut pool (#796): cuts that passed the serial promotion
+    /// test on a worker, the ones the pool admitted, and the rows appended
+    /// to worker LPs, counted once per worker.
+    Int tree_cut_pool_proposed = 0;
+    Int tree_cut_pool_admitted = 0;
+    Int tree_cut_pool_rows_synced = 0;
     Int tree_cuts_purged = 0;
     Int tree_cuts_revived = 0;
     Real tree_lp_delta = 0.0;
@@ -950,6 +956,13 @@ public:
     void setTreeCutsEnabled(bool enabled) { tree_cuts_enabled_ = enabled; }
     /// When tree cuts are enabled, propagate them in serial and on deterministic worker LPs.
     void setTreeCutPropagationEnabled(bool enabled) { tree_cut_propagation_enabled_ = enabled; }
+    /// When tree cuts are enabled, let deterministic TBB workers share the
+    /// global tree cuts they find (#796): a task proposes each cut that
+    /// passes the serial tree's promotion test, the pool admits the batch's
+    /// proposals in task order (parallelism filter, size cap), and every
+    /// worker appends the admitted rows to its LP before the next batch.
+    /// Off by default.
+    void setParallelTreeCuts(bool enabled) { parallel_tree_cuts_ = enabled; }
     /// Objective propagation (#117): propagate c^T x <= incumbent as a row in
     /// node propagation, and re-propagate the root domain against it whenever
     /// a new incumbent lowers the cutoff. On by default at every thread count
@@ -1217,6 +1230,10 @@ private:
         /// serial tree; for a parallel worker, whose LP holds only the model's
         /// rows besides its local ones, a read-only copy shared by all (#789).
         const LpProblem* conflict_proof_rows = nullptr;
+        /// A deterministic task's proposals to the shared tree cut pool
+        /// (#796). A proposed cut stays a row of this node's LP only; it
+        /// reaches later nodes through the pool. Null off the pool.
+        std::vector<Cut>* tree_cut_proposals = nullptr;
         const LpProblem* reconvergence_model = nullptr;
         CutPool reconvergence_pool;
         /// The root's removed cuts, or null when none are to be separated.
@@ -1383,6 +1400,11 @@ private:
     /// (#787) and opportunistic workers (#788).
     [[nodiscard]] bool parallelConflictsActive() const {
         return parallel_conflicts_ && conflicts_enabled_ && num_threads_ > 1;
+    }
+    /// Deterministic tree workers share global tree cuts (#796).
+    [[nodiscard]] bool parallelTreeCutsActive() const {
+        return parallel_tree_cuts_ && tree_cuts_enabled_ && cuts_enabled_ && num_threads_ > 1 &&
+               parallel_mode_ == ParallelMode::Deterministic;
     }
     /// The tree uses conflicts at this thread count.
     [[nodiscard]] bool treeConflictsActive() const {
@@ -1792,6 +1814,7 @@ private:
     // is in progress for benchmark regressions.
     bool tree_cuts_enabled_ = false;
     bool tree_cut_propagation_enabled_ = false;
+    bool parallel_tree_cuts_ = false;
     // Off until a benchmark decides: on, it changes the default search.
     bool cut_strengthening_ = false;
     MipLpStats lp_stats_{};

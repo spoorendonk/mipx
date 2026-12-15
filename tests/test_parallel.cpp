@@ -3,6 +3,7 @@
 #include "test_paths.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <filesystem>
 #include <thread>
@@ -820,6 +821,58 @@ Int lpProofWork(const MipConflictStats& stats) {
     return stats.ray_shortened + stats.lp_cutoff_proofs_learned + stats.lp_combined_proofs_learned;
 }
 
+struct TreeCutRun {
+    MipResult result;
+    MipCutStats cuts;
+    MipConflictStats conflicts;
+};
+
+TreeCutRun solveWithTreeCuts(const LpProblem& lp, Int threads, bool pool, bool lp_proofs) {
+    MipSolver solver;
+    solver.setVerbose(false);
+    solver.setPresolve(false);
+    solver.setSymmetryEnabled(false);
+    solver.setTreePresolveEnabled(false);
+    solver.setStrongBranchingEnabled(false);
+    solver.setTreeCutsEnabled(true);
+    // No root cuts: the tree's rows are the model's and the tree cuts.
+    solver.setMaxCutRounds(0);
+    solver.setNumThreads(threads);
+    solver.setParallelMode(ParallelMode::Deterministic);
+    solver.setDeterministicBatchBranching(true);
+    solver.setSearchProfile(SearchProfile::Stable);
+    solver.setParallelTreeCuts(pool);
+    if (lp_proofs) {
+        // Worker proofs must read the pool's rows (#789, #796).
+        solver.setParallelConflicts(true);
+        solver.setConflictLpProofsEnabled(true);
+        solver.setConflictRayShorteningEnabled(true);
+        solver.setObjectivePropagationEnabled(false);
+        solver.setCutoffProbing(false);
+    }
+    solver.setNodeLimit(5000);
+    solver.setHeuristicSeed(1);
+    solver.load(lp);
+    auto result = solver.solve();
+    return {std::move(result), solver.getCutStats(), solver.getConflictStats()};
+}
+
+void checkSameTreeCutWork(const TreeCutRun& run, const TreeCutRun& expected) {
+    CHECK(run.result.status == expected.result.status);
+    CHECK(run.result.objective == expected.result.objective);
+    CHECK(run.result.nodes == expected.result.nodes);
+    CHECK(run.result.lp_iterations == expected.result.lp_iterations);
+    CHECK(run.result.work_units == expected.result.work_units);
+    const auto& c = run.cuts;
+    const auto& e = expected.cuts;
+    CHECK(c.tree_rounds == e.tree_rounds);
+    CHECK(c.tree_cuts_local == e.tree_cuts_local);
+    CHECK(c.tree_cut_pool_proposed == e.tree_cut_pool_proposed);
+    CHECK(c.tree_cut_pool_admitted == e.tree_cut_pool_admitted);
+    CHECK(c.tree_cut_pool_rows_synced == e.tree_cut_pool_rows_synced);
+    CHECK(lpProofWork(run.conflicts) == lpProofWork(expected.conflicts));
+}
+
 }  // namespace
 
 TEST_CASE("Parallel: deterministic conflicts learn and reuse in tree batches (#787)",
@@ -934,6 +987,39 @@ TEST_CASE("Parallel: tree workers learn LP proofs and shortened rays (#789)",
         CHECK(run.result.status == Status::Optimal);
         CHECK_THAT(run.result.objective, WithinAbs(serial.result.objective, 1e-9));
         CHECK(lpProofWork(run.conflicts) > 0);
+    }
+}
+
+TEST_CASE("Parallel: deterministic workers share global tree cuts through a pool (#796)",
+          "[parallel][tbb][cuts]") {
+    const bool lp_proofs = GENERATE(false, true);
+    CAPTURE(lp_proofs);
+    const auto lp = buildProofKnapsack(14, 0);
+    const auto serial = solveWithTreeCuts(lp, 1, false, lp_proofs);
+    REQUIRE(serial.result.status == Status::Optimal);
+    REQUIRE(serial.cuts.tree_cuts_global > 0);
+
+    // The pool stays behind its opt-in.
+    const auto off = solveWithTreeCuts(lp, 4, false, lp_proofs);
+    CHECK(off.result.status == Status::Optimal);
+    CHECK_THAT(off.result.objective, WithinAbs(serial.result.objective, 1e-9));
+    CHECK(off.cuts.tree_cut_pool_proposed == 0);
+    CHECK(off.cuts.tree_cut_pool_rows_synced == 0);
+
+    const auto expected = solveWithTreeCuts(lp, 4, true, lp_proofs);
+    REQUIRE(expected.result.status == Status::Optimal);
+    CHECK_THAT(expected.result.objective, WithinAbs(serial.result.objective, 1e-9));
+    CHECK(expected.cuts.tree_cuts_global == 0);
+    CHECK(expected.cuts.tree_cut_pool_admitted > 0);
+    CHECK(expected.cuts.tree_cut_pool_admitted <= expected.cuts.tree_cut_pool_proposed);
+    // Every worker's LP carries every admitted row: admission happens only
+    // at depth two or less, so a later batch syncs all of them.
+    CHECK(expected.cuts.tree_cut_pool_rows_synced == 4 * expected.cuts.tree_cut_pool_admitted);
+    if (lp_proofs) {
+        CHECK(lpProofWork(expected.conflicts) > 0);
+    }
+    for (Int repeat = 0; repeat < 2; ++repeat) {
+        checkSameTreeCutWork(solveWithTreeCuts(lp, 4, true, lp_proofs), expected);
     }
 }
 

@@ -1999,6 +1999,7 @@ void MipSolver::mergeNodeWorkStats(const NodeWorkStats& stats) {
     cut_stats_.tree_rounds += cuts.tree_rounds;
     cut_stats_.tree_cuts_local += cuts.tree_cuts_local;
     cut_stats_.tree_cuts_global += cuts.tree_cuts_global;
+    cut_stats_.tree_cut_pool_proposed += cuts.tree_cut_pool_proposed;
     cut_stats_.tree_cuts_purged += cuts.tree_cuts_purged;
     cut_stats_.tree_cuts_revived += cuts.tree_cuts_revived;
     cut_stats_.tree_lp_delta += cuts.tree_lp_delta;
@@ -3523,9 +3524,10 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
     if (!node.basis.empty() && node.basis_rows == lp.numRows()) {
         ++node_stats.warm_starts;
         lp.setBasis(node.basis);
-    } else if (node_scratch.slack_cuts != nullptr && !node.basis.empty() &&
-               node.basis_rows < lp.numRows()) {
-        // The tree only appends global rows, so the basis lacks the last ones.
+    } else if ((node_scratch.slack_cuts != nullptr || node_scratch.tree_cut_proposals != nullptr) &&
+               !node.basis.empty() && node.basis_rows < lp.numRows()) {
+        // The tree only appends global rows, so the basis lacks the last ones:
+        // put-back root cuts (#766), or the tree cut pool's rows (#796).
         ++node_stats.warm_starts;
         auto basis = node.basis;
         basis.resize(static_cast<std::size_t>(lp.numCols() + lp.numRows()), BasisStatus::Basic);
@@ -4074,13 +4076,16 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
     }
 
     // Deterministic workers may run the opt-in feedback on private LPs.
-    // Only the serial LP can publish global rows across nodes.
+    // Only the serial LP can publish global rows across nodes; a worker with
+    // the tree cut pool on proposes them to it instead (#796).
     const bool serial_cuts = num_threads_ <= 1;
+    auto* const pool_proposals = node_scratch.tree_cut_proposals;
     const bool propagate_tree_cuts = tree_cut_propagation_enabled_;
     bool tree_cut_ran = false;
     if (tree_cuts_enabled_ && cuts_enabled_ && cut_effort_mode_ != CutEffortMode::Off &&
-        (serial_cuts || (propagate_tree_cuts && deferred_branching != nullptr)) && node.depth > 0 &&
-        frac_count > 0 && problem_.num_cols <= 64) {
+        (serial_cuts || pool_proposals != nullptr ||
+         (propagate_tree_cuts && deferred_branching != nullptr)) &&
+        node.depth > 0 && frac_count > 0 && problem_.num_cols <= 64) {
         const bool aggressive = (node.depth <= 2);
         const bool conservative = (node.depth <= 8);
         const bool run_tree_rounds = aggressive || (conservative && (node.depth % 2 == 0));
@@ -4144,6 +4149,8 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
                 upper.clear();
                 // The batch can interleave globally promoted and temporary rows.
                 std::vector<bool> promoted;
+                // Cuts a worker proposes to the pool: temporary rows here.
+                std::vector<bool> proposed;
 
                 for (Index idx : top_indices) {
                     const auto& cut = tree_pool[idx];
@@ -4151,9 +4158,11 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
                     // only holds in this subtree (a branched bound, a local cut
                     // row), so it can never be promoted however good it looks.
                     // A later tableau can also depend on retained cutoff bounds.
-                    promoted.push_back(serial_cuts && !retained_cutoff_bounds &&
-                                       cut.isUnconditionalGlobal() && node.depth <= 2 &&
-                                       cut.efficacy >= 0.15);
+                    const bool promotable = !retained_cutoff_bounds &&
+                                            cut.isUnconditionalGlobal() && node.depth <= 2 &&
+                                            cut.efficacy >= 0.15;
+                    promoted.push_back(serial_cuts && promotable);
+                    proposed.push_back(pool_proposals != nullptr && promotable);
 
                     starts.push_back(static_cast<Index>(col_indices.size()));
                     for (Index k = 0; k < static_cast<Index>(cut.indices.size()); ++k) {
@@ -4189,6 +4198,11 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
                     for (Index i = 0; i < static_cast<Index>(top_indices.size()); ++i) {
                         if (promoted[i]) {
                             ++tree_cut_stats.tree_cuts_global;
+                        } else if (proposed[i]) {
+                            // Not a local cut: once admitted, the pool's row
+                            // reaches this node's children too.
+                            pool_proposals->push_back(tree_pool[top_indices[i]]);
+                            ++tree_cut_stats.tree_cut_pool_proposed;
                         } else {
                             Cut local_cut = tree_pool[top_indices[i]];
                             local_cut.local = true;
@@ -5395,8 +5409,50 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
             DeferredBranching branching;
             MipTreePresolveStats tree_presolve;
             DeferredConflicts conflicts;
+            std::vector<Cut> tree_cut_proposals;
         };
         const bool parallel_conflicts = parallelConflictsActive();
+        // The shared tree cut pool (#796): admitted in task order after each
+        // batch, appended to every worker's LP before the next one, so all
+        // workers' LPs hold the model's rows and then the pool's, in order.
+        const bool tree_cut_pool = parallelTreeCutsActive();
+        std::vector<Cut> shared_tree_cuts;
+        std::size_t synced_tree_cuts = 0;
+        // A worker's LP proofs read rows matching its LP's global rows, so
+        // with the pool they read a copy that the admitted rows extend.
+        std::optional<LpProblem> pool_proof_rows;
+        if (tree_cut_pool && parallel_conflicts && proof_rows != nullptr) {
+            pool_proof_rows = *proof_rows;
+        }
+        const LpProblem* worker_proof_rows = !parallel_conflicts ? nullptr
+                                             : pool_proof_rows   ? &*pool_proof_rows
+                                                                 : proof_rows;
+        const auto admitTreeCuts = [&](std::vector<Cut>& proposals) {
+            constexpr std::size_t kTreeCutPoolCap = 128;
+            constexpr Real kTreeCutPoolParallelism = 0.9;
+            for (auto& cut : proposals) {
+                if (shared_tree_cuts.size() >= kTreeCutPoolCap) {
+                    break;
+                }
+                const bool parallel_to_pooled =
+                    std::ranges::any_of(shared_tree_cuts, [&](const Cut& pooled) {
+                        return CutPool::cosineSimilarity(cut.indices, cut.values, pooled.indices,
+                                                         pooled.values) > kTreeCutPoolParallelism;
+                    });
+                if (parallel_to_pooled) {
+                    continue;
+                }
+                if (pool_proof_rows) {
+                    appendCertificateRow(*pool_proof_rows, cut.indices, cut.values, cut.lower,
+                                         cut.upper);
+                }
+                cut.age = 0;
+                cut.activity = 0;
+                shared_tree_cuts.push_back(std::move(cut));
+                ++cut_stats_.tree_cut_pool_admitted;
+            }
+            proposals.clear();
+        };
 
         if (verbose_) {
             log_.log("Parallel tree search with %d threads (deterministic)\n", actual_threads);
@@ -5416,7 +5472,7 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
             worker_ctx.current_lower = problem_.col_lower;
             worker_ctx.current_upper = problem_.col_upper;
             worker_ctx.touched_vars.reserve(static_cast<std::size_t>(problem_.num_cols));
-            worker_ctx.node_scratch.conflict_proof_rows = parallel_conflicts ? proof_rows : nullptr;
+            worker_ctx.node_scratch.conflict_proof_rows = worker_proof_rows;
             std::vector<Index> root_symmetry_tightened;
             double root_symmetry_work = 0.0;
             if (!enforceSymmetryBounds(worker_ctx.current_lower, worker_ctx.current_upper,
@@ -5501,12 +5557,38 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
                 ++search_stats_.strong_budget_updates;
             }
 
+            if (synced_tree_cuts < shared_tree_cuts.size()) {
+                // Every worker takes the cuts admitted since the last batch,
+                // so every task of this one sees the same pool.
+                std::vector<Index> starts;
+                std::vector<Index> col_indices;
+                std::vector<Real> values;
+                std::vector<Real> lower;
+                std::vector<Real> upper;
+                for (std::size_t c = synced_tree_cuts; c < shared_tree_cuts.size(); ++c) {
+                    const auto& cut = shared_tree_cuts[c];
+                    starts.push_back(static_cast<Index>(col_indices.size()));
+                    col_indices.insert(col_indices.end(), cut.indices.begin(), cut.indices.end());
+                    values.insert(values.end(), cut.values.begin(), cut.values.end());
+                    lower.push_back(cut.lower);
+                    upper.push_back(cut.upper);
+                }
+                for (const Int t : active_workers) {
+                    workers[static_cast<std::size_t>(t)].lp.addRows(starts, col_indices, values,
+                                                                    lower, upper);
+                    cut_stats_.tree_cut_pool_rows_synced += static_cast<Int>(lower.size());
+                }
+                synced_tree_cuts = shared_tree_cuts.size();
+            }
+
             // All tasks use the benefit history from completed batches only.
             const auto tree_presolve_snapshot =
                 deterministic_tree_presolve_ ? treePresolveStatsSnapshot() : MipTreePresolveStats{};
             tbb::parallel_for(Int(0), batch_size, [&](Int i) {
                 auto& task = tasks[static_cast<std::size_t>(i)];
                 auto& worker_ctx = workers[static_cast<std::size_t>(task.worker_id)];
+                worker_ctx.node_scratch.tree_cut_proposals =
+                    tree_cut_pool ? &task.tree_cut_proposals : nullptr;
                 const DeferredTreePresolve tree_presolve{tree_presolve_snapshot,
                                                          task.tree_presolve};
                 task.branched = processNode(
@@ -5527,6 +5609,7 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
                 if (parallel_conflicts) {
                     commitDeferredConflicts(task.conflicts);
                 }
+                admitTreeCuts(task.tree_cut_proposals);
                 // Tree observations commit in task order. The opt-in also
                 // defers probe observations, keeping every sample even if
                 // another task probed the same column and direction.
@@ -9087,6 +9170,11 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
                 cut_stats_.tree_nodes_skipped, cut_stats_.tree_rounds, cut_stats_.tree_cuts_local,
                 cut_stats_.tree_cuts_global, cut_stats_.tree_cuts_purged,
                 cut_stats_.tree_cuts_revived, cut_stats_.tree_lp_delta);
+        }
+        if (cut_stats_.tree_cut_pool_proposed > 0) {
+            log_.log("Tree cut pool: %d proposed, %d admitted, %d rows synced\n",
+                     cut_stats_.tree_cut_pool_proposed, cut_stats_.tree_cut_pool_admitted,
+                     cut_stats_.tree_cut_pool_rows_synced);
         }
         if (cut_stats_.root_cuts_removed > 0) {
             log_.log("Slack root cuts: %d removed, %d put back in the tree\n",

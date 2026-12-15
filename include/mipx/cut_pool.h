@@ -148,13 +148,14 @@ public:
     /// Set the minimum efficacy for a cut to be accepted.
     void setMinEfficacy(Real e) { min_efficacy_ = e; }
 
-private:
-    /// Compute the cosine similarity between two sparse vectors.
+    /// Compute the cosine similarity between two sparse vectors with sorted
+    /// indices.
     [[nodiscard]] static Real cosineSimilarity(std::span<const Index> ind_a,
                                                std::span<const Real> val_a,
                                                std::span<const Index> ind_b,
                                                std::span<const Real> val_b);
 
+private:
     struct Entry {
         Cut cut;
         bool installed = false;
