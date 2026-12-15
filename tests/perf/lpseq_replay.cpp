@@ -198,14 +198,14 @@ DualSimplexOptions dualOptions(const Options& o) {
     d.dse_exact_init = o.dse_exact_init;
     d.dse_fallback_rule = o.dse_fallback_rule;
     d.auto_dse_each_solve = o.auto_dse_each_solve;
-    for (const auto& assignment : o.dual_option_assignments) {
-        // Checked when parsed, so this cannot fail.
-        (void)setDualSimplexOption(d, assignment);
-    }
     // A report only: the counters leave the path unchanged, the clock reads
     // add their own time to every solve.
     d.actual_work_counter = !o.work_csv.empty();
     d.actual_work_times = !o.work_csv.empty();
+    for (const auto& assignment : o.dual_option_assignments) {
+        // Checked when parsed, so this cannot fail.
+        (void)setDualSimplexOption(d, assignment);
+    }
     return d;
 }
 
@@ -536,7 +536,7 @@ int run(const Options& opt) {
                     // A cold arm's solver is new to each solve.
                     arm.devex_next =
                         writePathRow(path_csv, op.seq, arm.name, r.iterations, added_columns,
-                                     opt.pricing == PricingStrategy::Devex,
+                                     dualOptions(opt).pricing == PricingStrategy::Devex,
                                      arm.warm != nullptr && arm.devex_next, *dual);
                 }
             }

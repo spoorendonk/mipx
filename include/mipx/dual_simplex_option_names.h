@@ -12,7 +12,8 @@ struct DualSimplexOptions;
 /// Set the DualSimplexOptions field `name`, spelled as its member, from the
 /// text `value` (#779), so a bench tool can reach every option without a flag
 /// of its own. A bool takes true|false|on|off|1|0; an optional bool also
-/// takes unset (the pricing decides); integers and reals take a number; the
+/// takes unset (the pricing decides); integers and reals take a number
+/// (finite, not range checked: what a tool's own flag refuses is taken); the
 /// enums take pricing auto|dse|devex, dse_fallback_rule cost|highs,
 /// scaling_strategy auto|equilibration|geomean|ruiz|pow2,
 /// cost_perturbation_shape highs|by-the-book and triangular_crash

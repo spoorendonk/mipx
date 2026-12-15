@@ -612,6 +612,18 @@ int main(int argc, char* argv[]) {
     // --dual-option NAME=VALUE (#779): any DualSimplexOptions field by its
     // name, applied in order over every other dual flag on an LP solve.
     std::vector<std::string> dual_option_assignments;
+    // The report lines' settings as the LP solve has them, --dual-option's
+    // included.
+    auto reportedDualOptions = [&] {
+        mipx::DualSimplexOptions o;
+        o.triangular_crash = dual_triangular_crash;
+        o.devex_highs_update = dual_highs_devex_update;
+        o.devex_highs_framework = dual_highs_devex_framework;
+        for (const auto& assignment : dual_option_assignments) {
+            (void)mipx::setDualSimplexOption(o, assignment);
+        }
+        return o;
+    };
     // Prints every dual simplex path counter (degeneracy, perturbation,
     // flips, refactors by cause) after an LP solve, for comparing the pivot
     // path with HiGHS's (#589).
@@ -1617,6 +1629,9 @@ int main(int argc, char* argv[]) {
         // would drop them (#254).
         const bool is_mip =
             lp.hasIntegers() || lp.hasNativeSos() || mipx::hasAdvancedModelFeatures(lp);
+        if (is_mip && !dual_option_assignments.empty()) {
+            std::fprintf(stderr, "Warning: --dual-option applies to an LP solve only; ignored\n");
+        }
         const mipx::PresolveOptions presolve_defaults =
             is_mip ? mipx::PresolveOptions::mip() : mipx::PresolveOptions{};
         mipx::PresolveOptions presolve_opts =
@@ -2801,7 +2816,8 @@ int main(int argc, char* argv[]) {
                     static_cast<int>(run.dse_fallbacks->density),
                     static_cast<int>(run.dse_fallbacks->weight_error),
                     static_cast<int>(run.dse_fallbacks->devex_stall_switches));
-                if (dual_highs_devex_update || dual_highs_devex_framework) {
+                if (const auto named = reportedDualOptions();
+                    named.devex_highs_update || named.devex_highs_framework) {
                     log.log("Devex frameworks: %d\n",
                             static_cast<int>(run.dse_fallbacks->devex_frameworks));
                 }
@@ -2820,7 +2836,8 @@ int main(int argc, char* argv[]) {
                             static_cast<int>(ds.box_phase1_iterations));
                 }
             }
-            if (run.basis_start && verbose && dual_triangular_crash != mipx::TriangularCrash::Off) {
+            if (run.basis_start && verbose &&
+                reportedDualOptions().triangular_crash != mipx::TriangularCrash::Off) {
                 const auto& bs = *run.basis_start;
                 log.log(
                     "Triangular crash: %d rows, %d infeasible, %d blocked, %d pivots; dual "

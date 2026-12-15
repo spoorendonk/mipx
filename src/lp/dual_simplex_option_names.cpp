@@ -4,6 +4,7 @@
 
 #include <array>
 #include <charconv>
+#include <cmath>
 #include <cstdint>
 #include <optional>
 #include <type_traits>
@@ -214,6 +215,12 @@ std::optional<T> parseNumber(std::string_view v) {
     const auto [ptr, ec] = std::from_chars(v.data(), end, out);
     if (v.empty() || ec != std::errc{} || ptr != end) {
         return std::nullopt;
+    }
+    if constexpr (std::is_floating_point_v<T>) {
+        // from_chars takes nan and inf; no option means either.
+        if (!std::isfinite(out)) {
+            return std::nullopt;
+        }
     }
     return out;
 }

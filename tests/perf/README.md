@@ -755,11 +755,16 @@ the flags above, so a setting with no flag of its own can be benchmarked
 (`--dual-option warm_box_phase1=on --dual-option pricing=devex`).
 `mipx-solve --dual-option` does the same for an LP solve, after its other
 `--dual-*` flags. Bools take `on|off|true|false|1|0`, the optional bools
-also `unset`, and the enums the names `mipx::setDualSimplexOption`
-(`dual_simplex_option_names.h`) lists; an unknown name or a bad value is
-refused before anything runs. `--pricing dse` and
-`--dual-option pricing=dse` differ in the BFRT mode: the flag keeps the
-default rule's, the option leaves it to follow the new pricing unless set.
+also `unset`, numbers any finite value (no range check: a value a tool's
+own flag refuses is taken), and the enums the names
+`mipx::setDualSimplexOption` (`dual_simplex_option_names.h`) lists; an
+unknown name or a value that does not parse is refused before anything
+runs. In the replay `--pricing dse` and `--dual-option pricing=dse` both
+keep the default rule's BFRT mode, which `dualOptions` sets before either;
+add `--dual-option enable_bfrt=unset --dual-option
+enable_adaptive_bfrt=unset` to let it follow the pricing, as it does under
+`mipx-solve --dual-pricing` and `--dual-option pricing=...` alike.
+`mipx-solve` ignores `--dual-option` on a MIP, with a warning.
 
 `--work-csv FILE` (#662) writes one row per solve and dual arm with the
 solve's seconds by phase, from `DualSimplexSolver::ActualWorkStats` (see its

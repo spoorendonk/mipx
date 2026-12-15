@@ -21,6 +21,8 @@ TEST_CASE("setDualSimplexOption sets a bool, an int and a real by name", "[dual_
     CHECK(o.lu_dense_switch_density == 0.5);
     REQUIRE(setDualSimplexOption(o, "cost_perturbation_seed=42"));
     CHECK(o.cost_perturbation_seed == 42U);
+    REQUIRE(setDualSimplexOption(o, "devex_stall_dse_switch_pivots=-1"));
+    CHECK(o.devex_stall_dse_switch_pivots == -1);
 }
 
 TEST_CASE("setDualSimplexOption sets the enums and optional bools", "[dual_option]") {
@@ -51,6 +53,10 @@ TEST_CASE("setDualSimplexOption leaves the options alone on an error", "[dual_op
     CHECK_FALSE(setDualSimplexOption(o, "warm_box_phase1=yes"));
     CHECK_FALSE(setDualSimplexOption(o, "pricing=steepest"));
     CHECK_FALSE(setDualSimplexOption(o, "enable_primal_devex=unset"));
+    CHECK_FALSE(setDualSimplexOption(o, "harris_tight_tol=nan"));
+    CHECK_FALSE(setDualSimplexOption(o, "lu_ft_drop_tolerance=-inf"));
+    CHECK_FALSE(setDualSimplexOption(o, "cost_perturbation_seed=-1"));
+    CHECK_FALSE(setDualSimplexOption(o, "pricing==dse"));
     CHECK(o.lu_update_limit == before);
     CHECK_FALSE(o.warm_box_phase1);
     CHECK(o.pricing == DualSimplexOptions{}.pricing);
