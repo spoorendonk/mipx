@@ -1,4 +1,9 @@
+# wcp: config/.clang-tidy base=d822a17c0996
 ---
+# mipx registers no clang_tidy: tests, so no gate runs clang-tidy and its findings are advice,
+# not errors (WarningsAsErrors below); the code's existing findings were never cleared.
+# Needs clang-tidy 19 or later: an older one does not know ExcludeHeaderFilterRegex and
+# rejects the whole file, so a run there drops every setting below.
 Checks: >
   -*,
   bugprone-*,
@@ -6,24 +11,39 @@ Checks: >
   performance-*,
   readability-*,
   -modernize-use-trailing-return-type,
-  -readability-magic-numbers
+  -readability-magic-numbers,
+  -bugprone-throwing-static-initialization
+# throwing-static-initialization: a test framework's macros (gtest's TEST) register each test
+# through a static whose initializer can throw. The finding lands in the repository's own test
+# file, past the header filter, and fails every test, over code the repository did not write.
 
 CheckOptions:
   - key: readability-function-cognitive-complexity.Threshold
     value: 25
+  # A macro's expansion (gtest's EXPECT_*/ASSERT_*, each a branch or more) is not counted: a
+  # plain test body of checks would otherwise score far past the threshold.
+  - key: readability-function-cognitive-complexity.IgnoreMacros
+    value: true
   - key: readability-identifier-naming.ClassCase
     value: CamelCase
   - key: readability-identifier-naming.FunctionCase
     value: camelBack
   - key: readability-identifier-naming.VariableCase
     value: lower_case
-  - key: readability-identifier-naming.ConstantCase
+  # Not ConstantCase, which matches every const local (`const auto n = ...`): those are
+  # lower_case like any variable. Constants proper are UPPER_CASE: constexpr ones anywhere,
+  # and other consts at namespace scope or static in a class.
+  - key: readability-identifier-naming.ConstexprVariableCase
+    value: UPPER_CASE
+  - key: readability-identifier-naming.GlobalConstantCase
     value: UPPER_CASE
   - key: readability-identifier-naming.PrivateMemberSuffix
     value: _
   - key: readability-identifier-naming.NamespaceCase
     value: lower_case
 
+# No finding is an error: no gate runs clang-tidy here (above), and '*' would only show the
+# code's uncleared findings as errors in clangd. Register clang_tidy: tests before raising it.
 WarningsAsErrors: ''
 # First-party headers only, set explicitly: clang-tidy 22's default is every
 # non-system header, and FetchContent's `_deps/` (Catch2, nanobind) has its

@@ -1,3 +1,4 @@
+# wcp: config/.clangd base=9df32cc95db1
 CompileFlags:
   CompilationDatabase: build/
   # As .clang-tidy's ExtraArgs: clang 22 calls Catch2's __COUNTER__ a C2y

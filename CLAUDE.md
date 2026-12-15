@@ -182,13 +182,28 @@ When implementing from papers, pseudocode, or open-source references:
 - Target C++23. Use modern features (`std::expected`, concepts, ranges, `constexpr`).
 - Style: Google-based, enforced by `.clang-format` and `.clang-tidy`.
 - clang-format and clang-tidy are **22.1.8**, the group's one toolchain
-  version, pinned in `.clang-format-version`. `uv sync` installs both into
-  `.venv/bin` (pyproject's `dev` group, which `uv run` installs by default).
-  The hooks search it before PATH, from a linked worktree the main
-  checkout's too; CMake searches only its own checkout's, then PATH. The
-  pre-commit hook skips a clang-format of another version, loudly. At configure, a missing tool or another major version is a warning,
-  or an error with `MIPX_REQUIRE_CLANG_TOOLS=ON` (on by default when `CI` is
-  set). mipx registers no `clang_tidy:` tests, so no gate runs clang-tidy;
+  version, pinned in `.checking-tools` (#769). The hooks run only the pinned
+  build in wcp's tools directory, never `.venv/bin` or PATH, so **every host
+  that commits here, or gates the queue, needs both installed there**; a
+  commit fails without clang-format. Plain uv, no wcp needed, once per host:
+
+  ```sh
+  for t in clang-format clang-tidy; do
+    d="${XDG_DATA_HOME:-$HOME/.local/share}/wcp/tools/$t/22.1.8"
+    UV_TOOL_DIR="$d" UV_TOOL_BIN_DIR="$d/bin" uv tool install "$t==22.1.8.*"
+  done
+  ```
+
+  Bump the pin in `.checking-tools` and `pyproject.toml`'s `dev` group
+  together. `uv sync` also puts both in `.venv/bin` (the `dev` group, which
+  `uv run` installs by default), for editors. CMake's configure check
+  searches the tools directory, then `.venv/bin`, then PATH: a missing tool
+  or another major version is a warning, or an error with
+  `MIPX_REQUIRE_CLANG_TOOLS=ON` (on by default when `CI` is set).
+- mipx registers no `clang_tidy:` tests, so no gate runs clang-tidy
+  (`.githooks/tidy`, wcp's runner for them, finds none) and `.clang-tidy`
+  keeps `WarningsAsErrors` empty. `.clang-tidy` and `.clangd` are wcp's
+  copies with mipx's settings over them (their `# wcp:` line names the base):
   `.clang-tidy` sets its header filter explicitly (22's default takes every
   non-system header, `_deps/` included), and it and `.clangd` pass
   `-Wno-c2y-extensions`, as clang 22 makes Catch2's `__COUNTER__` an error

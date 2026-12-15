@@ -1,0 +1,10 @@
+# The versions this repository's checking tools are pinned at, one `name version`
+# per line. The git hooks check clang-format and clang-tidy at these versions;
+# ruff and mypy run at the version uv.lock locks, which these agree with
+# (`wcp doctor` says when they do not). Written by `wcp init` where there was
+# none; the project's to edit.
+
+ruff         0.17.6
+mypy         2.3.0
+clang-format 22.1.8
+clang-tidy   22.1.8
