@@ -334,7 +334,10 @@ struct DualSimplexOptions {
     // scaling and unscaling are exact: a bound set is read back as set, and
     // a scaled point maps to the model's units without rounding. Each factor
     // moves by at most a factor of sqrt(2). Pow2Equilibration's load factors
-    // already are powers of two. On by default since #786.
+    // already are powers of two. On by default since #786, whatever the
+    // strategy: setting only scaling_strategy (Auto, say) keeps the rounding,
+    // a pairing #786 did not time. The default before #786 is Auto with this
+    // off, as legacy() has it.
     bool scaling_round_pow2 = true;
     Int scaling_max_passes = 10;
     // Pow2Equilibration's cap: every factor lies in [2^-s, 2^s] (HiGHS's
@@ -708,7 +711,8 @@ struct DualSimplexOptions {
     /// exact warm DSE weights (warm_box_phase1, warm_exact_dse_init, on since
     /// #774), and no kept basis on row removal (keep_basis_on_row_removal, on
     /// since #776) or ratio test in the column-removal repair
-    /// (column_removal_dual_ratio, on since #785); the CLI's
+    /// (column_removal_dual_ratio, on since #785), and Auto scaling with
+    /// unrounded factors (Ruiz with scaling_round_pow2 since #786); the CLI's
     /// --legacy-lp-defaults.
     [[nodiscard]] static DualSimplexOptions legacy();
 };
