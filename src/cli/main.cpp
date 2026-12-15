@@ -180,6 +180,7 @@ void printUsage(FILE* out) {
                  "[--tree-presolve-depth-frequency N] "
                  "[--tree-cuts|--no-tree-cuts] [--tree-cut-propagation] "
                  "[--parallel-tree-cuts (TBB tree)] "
+                 "[--parallel-strong-branching (TBB tree)] "
                  "[--objective-propagation|--no-objective-propagation] "
                  "[--objective-integrality|--no-objective-integrality] "
                  "[--tree-pseudocosts|--no-tree-pseudocosts] "
@@ -480,6 +481,7 @@ int main(int argc, char* argv[]) {
     bool deterministic_tree_presolve = false;
     bool parallel_conflicts = false;
     bool parallel_tree_cuts = false;
+    bool parallel_strong_branching = false;
     bool tree_presolve_auto = true;
     mipx::Int tree_presolve_max_depth = 24;
     mipx::Int tree_presolve_min_frac = 8;
@@ -762,6 +764,8 @@ int main(int argc, char* argv[]) {
             parallel_conflicts = true;
         } else if (arg == "--parallel-tree-cuts") {
             parallel_tree_cuts = true;
+        } else if (arg == "--parallel-strong-branching") {
+            parallel_strong_branching = true;
         } else if (arg == "--tree-presolve-auto") {
             tree_presolve_auto = true;
         } else if (arg == "--no-tree-presolve-auto") {
@@ -1761,6 +1765,7 @@ int main(int argc, char* argv[]) {
             solver.setTreeCutsEnabled(tree_cuts_enabled);
             solver.setTreeCutPropagationEnabled(tree_cut_propagation);
             solver.setParallelTreeCuts(parallel_tree_cuts);
+            solver.setParallelStrongBranching(parallel_strong_branching);
             if (objective_propagation) {
                 solver.setObjectivePropagationEnabled(*objective_propagation);
             }

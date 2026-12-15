@@ -4672,7 +4672,8 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
                 branching_rule_
                     .selectDeferred(lp, problem_, node_primals_out, current_lower, current_upper,
                                     probe_reference, budget, deferred_branching->telemetry,
-                                    deferred_branching->probe_samples)
+                                    deferred_branching->probe_samples,
+                                    node_scratch.strong_branch_probe_threads)
                     .variable;
         } else {
             std::lock_guard<std::mutex> lock(branching_mutex_);
@@ -4701,10 +4702,13 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
                 node_scratch.branch_dual_degeneracy,
                 node_scratch.restart_index > 0 ? &diversification : nullptr,
                 node.depth > 0 ? node_scratch.tree_branch_lookahead_probe_cap : 0};
+            const Int saved_probe_threads = branching_rule_.strongBranchProbeThreads();
+            branching_rule_.setStrongBranchProbeThreads(node_scratch.strong_branch_probe_threads);
             selection = branching_rule_.selectWithBranchTrace(
                 lp, problem_, node_primals_out, current_lower, current_upper, probe_reference,
                 false, branching_stats_, activity, branch_histories,
                 trace_scores ? &branch_trace : nullptr);
+            branching_rule_.setStrongBranchProbeThreads(saved_probe_threads);
             if (strong_branching_enabled_ && strong_branch_budget_override >= 2 &&
                 strong_branch_budget_override != saved_budget) {
                 branching_rule_.setStrongBranchProbeBudget(saved_budget);
@@ -5601,6 +5605,16 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
                     computeStrongBranchBudget(search_profile_, task.node.depth,
                                               nodes_since_incumbent + i, restart_stagnation_nodes_);
                 ++search_stats_.strong_budget_updates;
+                // Parallel strong branching (#799): the threads this batch
+                // leaves idle go to its tasks by index, from the batch size
+                // alone, so the split repeats from run to run.
+                const Int probe_threads = parallelStrongBranchingActive()
+                                              ? probeThreadsForTask(i, batch_size, num_threads_)
+                                              : 0;
+                workers[static_cast<std::size_t>(task.worker_id)]
+                    .node_scratch.strong_branch_probe_threads = probe_threads;
+                task.strong_branch_budget =
+                    scaledProbeBudget(task.strong_branch_budget, probe_threads);
             }
 
             if (synced_tree_cuts < shared_tree_cuts.size()) {
@@ -5812,6 +5826,14 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
     Int active_nodes = 0;
     Int peak_active = 0;
     uint64_t idle_waits = 0;
+    // Workers with no node: waiting on an empty queue, or returned (#799).
+    // Parallel strong branching hands their threads to a node's probes. Racy
+    // by nature, which the opportunistic search accepts.
+    std::atomic<Int> idle_workers{0};
+    const bool parallel_strong_branching = parallelStrongBranchingActive();
+    // Read before the workers start: selection overrides the rule's budget
+    // under branching_mutex_ while it runs.
+    const Int serial_probe_budget = branching_rule_.strongBranchProbeBudget();
     auto active_bound = [&] {
         return *std::min_element(active_bounds.begin(), active_bounds.end());
     };
@@ -5845,6 +5867,12 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
 
     // Worker function.
     auto worker = [&](Int thread_id) {
+        // A worker that returns, as one does on an empty queue when not
+        // persistent, leaves its thread to the others' probes.
+        struct IdleOnReturn {
+            std::atomic<Int>& count;
+            ~IdleOnReturn() { count.fetch_add(1, std::memory_order_relaxed); }
+        } idle_on_return{idle_workers};
         // Create thread-local LP solver by loading problem fresh.
         DualSimplexSolver local_lp;
         setLpPricingOptions(local_lp, lp_options_, dual_row_price_actual_work_,
@@ -5950,7 +5978,9 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
                             continue;
                         }
                         ++idle_waits;
+                        idle_workers.fetch_add(1, std::memory_order_relaxed);
                         queue_changed.wait(lock);
+                        idle_workers.fetch_sub(1, std::memory_order_relaxed);
                         continue;
                     }
 
@@ -5992,11 +6022,22 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
             if (parallel_conflicts) {
                 local_conflicts.view = currentConflictSnapshot();
             }
-            bool branched =
-                processNode(local_lp, *node, inc_snapshot, children, node_obj, node_primals,
-                            node_iters, node_work, current_lower, current_upper, touched_vars,
-                            local_node_scratch, local_node_stats, node_int_inf, -1, nullptr,
-                            nullptr, parallel_conflicts ? &local_conflicts : nullptr);
+            Int strong_branch_budget = -1;
+            if (parallel_strong_branching) {
+                // This worker's thread plus the idle ones probe the node.
+                const Int probe_threads =
+                    std::min<Int>(1 + idle_workers.load(std::memory_order_relaxed), actual_threads);
+                local_node_scratch.strong_branch_probe_threads =
+                    probe_threads > 1 ? probe_threads : 0;
+                if (probe_threads > 1 && serial_probe_budget >= 2) {
+                    strong_branch_budget = scaledProbeBudget(serial_probe_budget, probe_threads);
+                }
+            }
+            bool branched = processNode(
+                local_lp, *node, inc_snapshot, children, node_obj, node_primals, node_iters,
+                node_work, current_lower, current_upper, touched_vars, local_node_scratch,
+                local_node_stats, node_int_inf, strong_branch_budget, nullptr, nullptr,
+                parallel_conflicts ? &local_conflicts : nullptr);
             if (!local_tree_cut_proposals.empty()) {
                 // Before the children are published, so a worker taking one
                 // can sync the node's admitted cuts.
@@ -9246,11 +9287,13 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             log_.log(
                 "Branching: strong_calls=%d probes=%d avg_probe_lp_it=%.1f "
                 "avg_probe_work=%.2f pseudocost_uses=%d hit_rate=%.1f%% "
-                "pc_updates_strong=%d pc_updates_tree=%d pc_tree_skipped=%d\n",
+                "pc_updates_strong=%d pc_updates_tree=%d pc_tree_skipped=%d "
+                "planned_probes=%d\n",
                 branching_stats_.strong_branch_calls, branching_stats_.strong_branch_probes,
                 avg_probe_iters, avg_probe_work, branching_stats_.pseudocost_uses,
                 pseudocost_hit_rate, branching_stats_.pseudocost_updates_strong,
-                branching_stats_.pseudocost_updates_tree, branching_stats_.pseudocost_tree_skipped);
+                branching_stats_.pseudocost_updates_tree, branching_stats_.pseudocost_tree_skipped,
+                branching_stats_.strong_branch_planned_probes);
         }
         if (cut_stats_.root_rounds > 0 || cut_stats_.tree_rounds > 0) {
             log_.log(

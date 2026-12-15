@@ -970,6 +970,15 @@ public:
     /// the proposing node's subtree, as strength, never validity. Off by
     /// default.
     void setParallelTreeCuts(bool enabled) { parallel_tree_cuts_ = enabled; }
+    /// Parallel strong branching (#791): a node's strong-branch probes run
+    /// across threads that would otherwise idle (#798's planned probes),
+    /// with the probe budget raised to up to kMaxProbeBudgetFactor times the
+    /// node's. A deterministic batch with fewer nodes than threads shares the
+    /// spare threads among its tasks by task index; a full batch probes
+    /// serially. An opportunistic worker probes with the workers waiting for
+    /// a node. Needs TBB and more than one thread. Off by default.
+    void setParallelStrongBranching(bool enabled) { parallel_strong_branching_ = enabled; }
+    static constexpr Int kMaxProbeBudgetFactor = 4;
     /// Objective propagation (#117): propagate c^T x <= incumbent as a row in
     /// node propagation, and re-propagate the root domain against it whenever
     /// a new incumbent lowers the cutoff. On by default at every thread count
@@ -1208,6 +1217,9 @@ private:
                                   NodeWorkStats& stats) const;
 
     struct NodeScratch {
+        /// Threads for this node's strong-branch probes (#799); 0 probes
+        /// serially on the node's LP. Set by the tree before each node.
+        Int strong_branch_probe_threads = 0;
         std::vector<Int> var_epoch;
         std::vector<Index> var_pos;
         Int current_epoch = 1;
@@ -1416,6 +1428,32 @@ private:
     /// and opportunistic workers (#797).
     [[nodiscard]] bool parallelTreeCutsActive() const {
         return parallel_tree_cuts_ && tree_cuts_enabled_ && cuts_enabled_ && num_threads_ > 1;
+    }
+    [[nodiscard]] bool parallelStrongBranchingActive() const {
+        return parallel_strong_branching_ && strong_branching_enabled_ && num_threads_ > 1;
+    }
+    /// Probe threads for task `index` of a batch of `batch_size` nodes on
+    /// `threads` threads: the spare threads, shared evenly with the
+    /// remainder to the first tasks. A task left with one thread gets 0,
+    /// serial probes on its own LP, which need no LP copies.
+    [[nodiscard]] static Int probeThreadsForTask(Int index, Int batch_size, Int threads) {
+        if (batch_size <= 0 || batch_size >= threads) {
+            return 0;
+        }
+        const Int spare = threads - batch_size;
+        const Int share = 1 + spare / batch_size + (index < spare % batch_size ? 1 : 0);
+        return share > 1 ? share : 0;
+    }
+    /// A node's probe budget with `probe_threads` threads: the serial
+    /// `budget` times the thread count, at most kMaxProbeBudgetFactor times.
+    /// Below two threads, or below a budget of 2 (which processNode reads as
+    /// no override), `budget` is returned as it is. Each probe keeps the
+    /// strong-branch iteration limit, so the extra work stays bounded.
+    [[nodiscard]] static Int scaledProbeBudget(Int budget, Int probe_threads) {
+        if (probe_threads <= 1 || budget < 2) {
+            return budget;
+        }
+        return budget * std::min(probe_threads, kMaxProbeBudgetFactor);
     }
     /// The tree uses conflicts at this thread count.
     [[nodiscard]] bool treeConflictsActive() const {
@@ -1826,6 +1864,7 @@ private:
     bool tree_cuts_enabled_ = false;
     bool tree_cut_propagation_enabled_ = false;
     bool parallel_tree_cuts_ = false;
+    bool parallel_strong_branching_ = false;
     // Off until a benchmark decides: on, it changes the default search.
     bool cut_strengthening_ = false;
     MipLpStats lp_stats_{};

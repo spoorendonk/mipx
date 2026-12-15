@@ -227,6 +227,9 @@ struct BranchingTelemetry {
     /// probing was on, because the pass's plan missed them (#798). Always 0
     /// unless the plan and the loop disagree.
     Int strong_branch_unplanned_probes = 0;
+    /// Probes run from a pass's plan, on probe threads (#799); included in
+    /// strong_branch_probes.
+    Int strong_branch_planned_probes = 0;
     Int pseudocost_uses = 0;
     Int pseudocost_hits = 0;
     /// Pseudocost samples recorded from strong-branch probes.
@@ -247,6 +250,7 @@ struct BranchingTelemetry {
         strong_branch_probe_iters += other.strong_branch_probe_iters;
         strong_branch_probe_work_units += other.strong_branch_probe_work_units;
         strong_branch_unplanned_probes += other.strong_branch_unplanned_probes;
+        strong_branch_planned_probes += other.strong_branch_planned_probes;
         pseudocost_uses += other.pseudocost_uses;
         pseudocost_hits += other.pseudocost_hits;
         pseudocost_updates_strong += other.pseudocost_updates_strong;
@@ -384,21 +388,26 @@ public:
 
     /// Read the batch's pseudocosts and collect this node's probe observations
     /// for ordered application after every node in the batch has finished.
+    /// A negative probe_threads takes the rule's own count
+    /// (setStrongBranchProbeThreads); from 0 up it applies to this call only,
+    /// so batch tasks sharing one rule can probe with different counts (#799).
     BranchingSelection selectDeferred(DualSimplexSolver& lp, const LpProblem& problem,
                                       std::span<const Real> primal_values,
                                       std::span<const Real> col_lower,
                                       std::span<const Real> col_upper, Real node_objective,
                                       Int probe_budget, BranchingTelemetry& telemetry,
-                                      std::vector<StrongBranchPseudocostSample>& samples) const;
+                                      std::vector<StrongBranchPseudocostSample>& samples,
+                                      Int probe_threads = -1) const;
 
 private:
     template <typename RecordProbe>
     BranchingSelection selectWithProbeSink(
         DualSimplexSolver& lp, const LpProblem& problem, std::span<const Real> primal_values,
         std::span<const Real> col_lower, std::span<const Real> col_upper, Real node_objective,
-        bool force_strong_branch, Int probe_budget, BranchingTelemetry& telemetry,
-        std::span<const Real> conflict_activity, BranchSelectionHistories histories,
-        BranchSelectionTrace* trace, RecordProbe record_probe) const;
+        bool force_strong_branch, Int probe_budget, Int probe_threads,
+        BranchingTelemetry& telemetry, std::span<const Real> conflict_activity,
+        BranchSelectionHistories histories, BranchSelectionTrace* trace,
+        RecordProbe record_probe) const;
 
     struct PseudoCost {
         Real up = 0.0;

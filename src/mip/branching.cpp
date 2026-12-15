@@ -481,8 +481,8 @@ BranchingSelection ReliabilityBranching::selectWithBranchTrace(
     BranchSelectionTrace* trace) {
     return selectWithProbeSink(
         lp, problem, primal_values, col_lower, col_upper, node_objective, force_strong_branch,
-        strong_branch_probe_budget_, telemetry, conflict_activity, histories, trace,
-        [&](const StrongBranchPseudocostSample& sample) {
+        strong_branch_probe_budget_, strong_branch_probe_threads_, telemetry, conflict_activity,
+        histories, trace, [&](const StrongBranchPseudocostSample& sample) {
             updatePseudoCost(sample.variable, sample.up_direction, sample.gain_per_unit);
         });
 }
@@ -491,11 +491,11 @@ BranchingSelection ReliabilityBranching::selectDeferred(
     DualSimplexSolver& lp, const LpProblem& problem, std::span<const Real> primal_values,
     std::span<const Real> col_lower, std::span<const Real> col_upper, Real node_objective,
     Int probe_budget, BranchingTelemetry& telemetry,
-    std::vector<StrongBranchPseudocostSample>& samples) const {
+    std::vector<StrongBranchPseudocostSample>& samples, Int probe_threads) const {
     return selectWithProbeSink(
         lp, problem, primal_values, col_lower, col_upper, node_objective, false, probe_budget,
-        telemetry, {}, {}, nullptr,
-        [&](const StrongBranchPseudocostSample& sample) { samples.push_back(sample); });
+        probe_threads < 0 ? strong_branch_probe_threads_ : probe_threads, telemetry, {}, {},
+        nullptr, [&](const StrongBranchPseudocostSample& sample) { samples.push_back(sample); });
 }
 
 void BranchDualDegeneracyStats::record(std::optional<LpDualDegeneracy> measurement) {
@@ -514,7 +514,7 @@ template <typename RecordProbe>
 BranchingSelection ReliabilityBranching::selectWithProbeSink(
     DualSimplexSolver& lp, const LpProblem& problem, std::span<const Real> primal_values,
     std::span<const Real> col_lower, std::span<const Real> col_upper, Real node_objective,
-    bool force_strong_branch, Int probe_budget, BranchingTelemetry& telemetry,
+    bool force_strong_branch, Int probe_budget, Int probe_threads, BranchingTelemetry& telemetry,
     std::span<const Real> conflict_activity, BranchSelectionHistories histories,
     BranchSelectionTrace* trace, RecordProbe record_probe) const {
     BranchingSelection selection;
@@ -672,7 +672,7 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
             Real lower;
             Real upper;
         };
-        const bool planned_probing = strong_branch_probe_threads_ > 0;
+        const bool planned_probing = probe_threads > 0;
         std::vector<PlannedProbe> planned;
         std::vector<ProbeOutcome> planned_outcomes;
         const auto plannedResult = [&](Index variable, bool up) -> const ProbeOutcome* {
@@ -838,8 +838,8 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
                                                     p.variable, p.lower, p.upper);
                 }
             };
-            const auto shares = static_cast<std::size_t>(std::min<std::size_t>(
-                static_cast<std::size_t>(strong_branch_probe_threads_), planned.size()));
+            const auto shares = static_cast<std::size_t>(
+                std::min<std::size_t>(static_cast<std::size_t>(probe_threads), planned.size()));
             const auto runShare = [&](std::size_t share) {
                 DualSimplexSolver probe_lp;
                 for (std::size_t i = share; i < planned.size(); i += shares) {
@@ -859,6 +859,7 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
             }
             for (const auto& outcome : planned_outcomes) {
                 ++telemetry.strong_branch_probes;
+                ++telemetry.strong_branch_planned_probes;
                 telemetry.strong_branch_probe_iters += outcome.result.iterations;
                 telemetry.strong_branch_probe_work_units += outcome.result.work_units;
             }

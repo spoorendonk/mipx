@@ -703,6 +703,56 @@ TEST_CASE("Parallel: deterministic batch branching repeats its search work",
     }
 }
 
+TEST_CASE("Parallel: deterministic parallel strong branching repeats its search work (#799)",
+          "[parallel][tbb][branching]") {
+    const auto lp = buildSearchStagnationMip();
+    const auto run = [&](bool parallel_strong_branching) {
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.setPresolve(false);
+        solver.setCutsEnabled(false);
+        solver.setSymmetryEnabled(false);
+        solver.setNumThreads(4);
+        solver.setParallelMode(ParallelMode::Deterministic);
+        solver.setDeterministicBatchBranching(true);
+        solver.setSearchProfile(SearchProfile::Stable);
+        solver.setParallelStrongBranching(parallel_strong_branching);
+        solver.setNodeLimit(60);
+        solver.setHeuristicSeed(1);
+        solver.load(lp);
+        const auto result = solver.solve();
+        return std::pair{result, solver.getBranchingStats()};
+    };
+
+    const auto [serial, serial_branching] = run(false);
+    const auto [expected, expected_branching] = run(true);
+    REQUIRE(expected.status == Status::NodeLimit);
+    REQUIRE(expected.nodes == 60);
+    REQUIRE(expected_branching.strong_branch_calls > 1);
+    // The early batches, smaller than the thread count, probe on the spare
+    // threads; with the option off every probe runs on the node's LP.
+    CHECK(serial_branching.strong_branch_planned_probes == 0);
+    CHECK(expected_branching.strong_branch_planned_probes > 0);
+    for (Int repeat = 0; repeat < 4; ++repeat) {
+        const auto [result, branching] = run(true);
+        CHECK(result.status == expected.status);
+        CHECK(result.objective == expected.objective);
+        CHECK(result.best_bound == expected.best_bound);
+        CHECK(result.nodes == expected.nodes);
+        CHECK(result.lp_iterations == expected.lp_iterations);
+        CHECK(result.work_units == expected.work_units);
+        CHECK(branching.strong_branch_calls == expected_branching.strong_branch_calls);
+        CHECK(branching.strong_branch_probes == expected_branching.strong_branch_probes);
+        CHECK(branching.strong_branch_planned_probes ==
+              expected_branching.strong_branch_planned_probes);
+        CHECK(branching.strong_branch_probe_iters == expected_branching.strong_branch_probe_iters);
+        CHECK(branching.strong_branch_probe_work_units ==
+              expected_branching.strong_branch_probe_work_units);
+        CHECK(branching.pseudocost_updates_strong == expected_branching.pseudocost_updates_strong);
+        CHECK(branching.pseudocost_updates_tree == expected_branching.pseudocost_updates_tree);
+    }
+}
+
 namespace {
 
 // The search-stagnation parity model with an escape column: infeasible at
@@ -1089,6 +1139,34 @@ TEST_CASE("Parallel: opportunistic workers share global tree cuts through a pool
                 }
             }
         }
+    }
+}
+
+TEST_CASE("Parallel: opportunistic parallel strong branching finds the optimum (#799)",
+          "[parallel][tbb][branching]") {
+    const auto lp = buildProofKnapsack(14, 0);
+    MipSolver serial;
+    serial.setVerbose(false);
+    serial.setPresolve(false);
+    serial.setCutsEnabled(false);
+    serial.load(lp);
+    const auto expected = serial.solve();
+    REQUIRE(expected.status == Status::Optimal);
+    for (const bool persistent : {false, true}) {
+        CAPTURE(persistent);
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.setPresolve(false);
+        solver.setCutsEnabled(false);
+        solver.setNumThreads(4);
+        solver.setParallelMode(ParallelMode::Opportunistic);
+        solver.setPersistentTreeWorkers(persistent);
+        solver.setParallelStrongBranching(true);
+        solver.load(lp);
+        const auto result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        CHECK_THAT(result.objective, WithinAbs(expected.objective, 1e-9));
+        CHECK(solver.getBranchingStats().strong_branch_probes > 0);
     }
 }
 
