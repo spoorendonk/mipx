@@ -933,6 +933,11 @@ public:
     /// Allow in-tree presolve in deterministic TBB batches when tree presolve is enabled.
     /// This includes depth-gated pre-LP bounds when enabled separately.
     void setDeterministicTreePresolve(bool enabled) { deterministic_tree_presolve_ = enabled; }
+    /// Learn and reuse conflicts in deterministic TBB batches when conflicts
+    /// are enabled (#787): path no-goods, bound conflicts and their node-entry
+    /// propagation. A batch reads the pool as it found it, and its tasks'
+    /// clauses are published in task order after it. Off by default.
+    void setParallelConflicts(bool enabled) { parallel_conflicts_ = enabled; }
     void setTreePresolveAutoTuning(bool enabled) {
         tree_presolve_auto_tuning_enabled_ = enabled;
         if (loaded_) {
@@ -1312,6 +1317,8 @@ private:
         MipTreePresolveStats& delta;
     };
 
+    struct DeferredConflicts;
+
     /// Process a single node. Returns true if children were created.
     ///
     /// The node's LP outcome is a pseudocost sample for the branching that
@@ -1321,6 +1328,9 @@ private:
     /// rule, and probe samples are deferred alongside the tree sample.
     /// With deferred_tree_presolve, use the batch's gate snapshot and collect
     /// this task's presolve stats for the coordinator to apply in order.
+    /// With deferred_conflicts, conflicts are on at any thread count: the
+    /// node reads the pool as the batch found it, and what it learns, reuses
+    /// and counts goes to the buffer for commitDeferredConflicts (#787).
     bool processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent_snapshot,
                      std::vector<BnbNode>& children_out, Real& node_obj_out,
                      std::vector<Real>& node_primals_out, Int& node_iters_out,
@@ -1329,7 +1339,8 @@ private:
                      NodeScratch& node_scratch, NodeWorkStats& node_stats, Int& int_inf_out,
                      Int strong_branch_budget_override = -1,
                      DeferredBranching* deferred_branching = nullptr,
-                     const DeferredTreePresolve* deferred_tree_presolve = nullptr);
+                     const DeferredTreePresolve* deferred_tree_presolve = nullptr,
+                     DeferredConflicts* deferred_conflicts = nullptr);
     /// Re-solve from a cold basis a node LP that ended without a verdict;
     /// returns `first` unchanged when it has one (#283), or when the time
     /// limit stopped it: no time is left to retry in (#351).
@@ -1340,18 +1351,31 @@ private:
     /// TimeLimit counts it as stopped by the limit (#351).
     void recordNodeDroppedWithoutVerdict(Real bound, Status status);
     void ageConflictPool();
+    // Every conflict helper below that takes `deferred` leaves the pool, the
+    // scores and conflict_stats_ alone when it is given and records into it
+    // instead, for a deterministic batch task (#787).
     void learnConflictFromNode(const std::vector<BranchDecision>& bound_changes, bool lp_infeasible,
                                const DualSimplexSolver* lp = nullptr,
                                const LpProblem* global_rows = nullptr,
                                std::span<const Index> local_rows = {},
-                               std::optional<BoundReasonScope> scope = std::nullopt);
+                               std::optional<BoundReasonScope> scope = std::nullopt,
+                               DeferredConflicts* deferred = nullptr);
     void learnPropagationConflict(const std::vector<BranchDecision>& path,
                                   const DomainPropagator& dp, NodeScratch& scratch,
                                   std::optional<BoundReasonScope> fallback_scope,
-                                  bool learn_nogood = true);
+                                  bool learn_nogood = true, DeferredConflicts* deferred = nullptr);
     bool learnLpConflictProof(const std::vector<BranchDecision>& path, const DualSimplexSolver& lp,
                               const LpProblem& global_rows, std::span<const Index> local_rows,
-                              Real cutoff, Status status);
+                              Real cutoff, Status status, DeferredConflicts* deferred = nullptr);
+    /// Deterministic tree batches learn and reuse conflicts (#787).
+    [[nodiscard]] bool parallelConflictsActive() const {
+        return parallel_conflicts_ && conflicts_enabled_ && num_threads_ > 1 &&
+               parallel_mode_ == ParallelMode::Deterministic;
+    }
+    /// The tree uses conflicts at this thread count.
+    [[nodiscard]] bool treeConflictsActive() const {
+        return conflicts_enabled_ && (num_threads_ <= 1 || parallelConflictsActive());
+    }
     [[nodiscard]] bool lpConflictProofsActive() const {
         return conflict_lp_proofs_enabled_ && conflicts_enabled_ && num_threads_ <= 1;
     }
@@ -1361,13 +1385,18 @@ private:
                model_continuous_vars_ == 0;
     }
     [[nodiscard]] bool boundConflictLearningActive() const {
-        return bound_conflict_learning_enabled_ && conflicts_enabled_ && num_threads_ <= 1 &&
+        return bound_conflict_learning_enabled_ && treeConflictsActive() &&
                model_continuous_vars_ == 0;
     }
     bool propagateBoundConflicts(DualSimplexSolver& lp, Real cutoff, std::vector<Real>& lower,
                                  std::vector<Real>& upper, std::vector<Index>& touched,
-                                 Int& pseudocost_clause);
-    bool isConflictTriggered(const NodeScratch& node_scratch);
+                                 Int& pseudocost_clause, DeferredConflicts* deferred = nullptr);
+    bool isConflictTriggered(const NodeScratch& node_scratch,
+                             DeferredConflicts* deferred = nullptr);
+    /// Apply one batch task's deferred conflicts as the serial node would
+    /// have: age the pool, refresh the clauses it reused, publish what it
+    /// learned, and add its counts.
+    void commitDeferredConflicts(DeferredConflicts& deferred);
     Index selectConflictAwareBranchVariable(std::span<const Real> primals,
                                             std::span<const Real> current_lower,
                                             std::span<const Real> current_upper, Index default_var,
@@ -1528,11 +1557,13 @@ private:
         std::uint64_t watch_id = 0;
         std::optional<BoundReasonScope> bound_scope;
         Int lbd = 0;
+        /// Set on publication, increasing, so the pool is sorted by it.
+        std::uint64_t id = 0;
 
         /// Checked ray shortening proves the exact path endpoints.
         [[nodiscard]] Real tolerance() const { return ray_shortened ? 0.0 : 1e-9; }
     };
-    ConflictClause acquireConflictClause();
+    ConflictClause acquireConflictClause(const DeferredConflicts* deferred = nullptr);
     void recycleConflictClause(ConflictClause clause);
     enum class ConflictSource {
         BoundInfeasible,
@@ -1542,8 +1573,30 @@ private:
         RootRapidLearning,
         RootLpLookahead
     };
-    void publishConflict(ConflictClause clause, ConflictSource source);
-    void recordConflictCutoff(ConflictClause& clause);
+    /// A deterministic batch task's conflict work, applied after the batch in
+    /// task order (#787).
+    struct DeferredConflicts {
+        struct Learned {
+            ConflictClause clause;
+            ConflictSource source;
+        };
+        std::vector<Learned> learned;
+        /// Ids of clauses that cut the node off.
+        std::vector<std::uint64_t> cutoffs;
+        /// Ids of clauses that tightened a bound of the node.
+        std::vector<std::uint64_t> tightenings;
+        /// Counts, as conflict_stats_ would have taken them.
+        MipConflictStats stats;
+        Int rapid_tree_cutoffs = 0;
+        Int rapid_tree_tightenings = 0;
+    };
+    void publishConflict(ConflictClause clause, ConflictSource source,
+                         DeferredConflicts* deferred = nullptr);
+    void recordConflictCutoff(ConflictClause& clause, DeferredConflicts* deferred = nullptr);
+    /// What a cutoff does to its clause: fresh age, a hit, and branch scores.
+    void refreshCutoffClause(ConflictClause& clause);
+    /// The clause with this id, or null when it has left the pool.
+    ConflictClause* findConflictClause(std::uint64_t id);
 
     // Problem data.
     LpProblem problem_;
@@ -1675,6 +1728,7 @@ private:
     // improves hard MIP search on benchmark instances.
     bool tree_presolve_enabled_ = true;
     bool deterministic_tree_presolve_ = false;
+    bool parallel_conflicts_ = false;
     bool tree_presolve_auto_tuning_enabled_ = true;
     Int tree_presolve_max_depth_ = 24;
     Int tree_presolve_min_frac_ = 8;
@@ -1730,6 +1784,7 @@ private:
     Int exact_refinement_repair_passes_ = 2;
     MipExactRefinementStats exact_refinement_stats_{};
     std::vector<ConflictClause> conflict_pool_{};
+    std::uint64_t last_conflict_id_ = 0;
     std::vector<ConflictClause> conflict_clause_pool_{};
     std::unique_ptr<ConflictWatchIndex> conflict_watches_;
     std::size_t conflict_clause_pool_limit_ = 256;

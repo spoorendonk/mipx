@@ -702,6 +702,125 @@ TEST_CASE("Parallel: deterministic batch branching repeats its search work",
     }
 }
 
+namespace {
+
+// The search-stagnation parity model with an escape column: infeasible at
+// escape = 0, optimal with objective one at escape = 1.
+LpProblem buildSearchStagnationMipWithEscape() {
+    auto lp = buildSearchStagnationMip();
+    const Index escape = lp.num_cols++;
+    lp.obj.push_back(1.0);
+    lp.col_lower.push_back(0.0);
+    lp.col_upper.push_back(1.0);
+    lp.col_type.push_back(VarType::Binary);
+    lp.col_names.emplace_back("escape");
+    std::vector<Triplet> row;
+    for (Index col = 0; col < escape; ++col) {
+        row.push_back({0, col, 1.0});
+    }
+    row.push_back({0, escape, 0.5});
+    lp.matrix = SparseMatrix(1, lp.num_cols, std::move(row));
+    return lp;
+}
+
+struct ConflictRun {
+    MipResult result;
+    MipConflictStats conflicts;
+};
+
+ConflictRun solveWithConflicts(const LpProblem& lp, Int threads, bool parallel_conflicts) {
+    MipSolver solver;
+    solver.setVerbose(false);
+    solver.setPresolve(false);
+    solver.setCutsEnabled(false);
+    solver.setSymmetryEnabled(false);
+    solver.setTreePresolveEnabled(false);
+    solver.setStrongBranchingEnabled(false);
+    solver.setBoundConflictLearningEnabled(true);
+    solver.setNumThreads(threads);
+    solver.setParallelMode(ParallelMode::Deterministic);
+    solver.setDeterministicBatchBranching(true);
+    solver.setParallelConflicts(parallel_conflicts);
+    solver.setSearchProfile(SearchProfile::Stable);
+    // Serial and both opt-in runs prove infeasibility in 671 nodes, the
+    // runs without conflicts in 923.
+    solver.setNodeLimit(2000);
+    solver.setHeuristicSeed(1);
+    solver.load(lp);
+    auto result = solver.solve();
+    return {std::move(result), solver.getConflictStats()};
+}
+
+void checkSameConflictWork(const ConflictRun& run, const ConflictRun& expected) {
+    CHECK(run.result.status == expected.result.status);
+    CHECK(run.result.objective == expected.result.objective);
+    CHECK(run.result.best_bound == expected.result.best_bound);
+    CHECK(run.result.nodes == expected.result.nodes);
+    CHECK(run.result.lp_iterations == expected.result.lp_iterations);
+    CHECK(run.result.work_units == expected.result.work_units);
+    const auto& c = run.conflicts;
+    const auto& e = expected.conflicts;
+    CHECK(c.learned == e.learned);
+    CHECK(c.reused == e.reused);
+    CHECK(c.pruned == e.pruned);
+    CHECK(c.purged == e.purged);
+    CHECK(c.lp_infeasible_conflicts == e.lp_infeasible_conflicts);
+    CHECK(c.bound_infeasible_conflicts == e.bound_infeasible_conflicts);
+    CHECK(c.bound_conflicts_learned == e.bound_conflicts_learned);
+    CHECK(c.bound_conflict_tightenings == e.bound_conflict_tightenings);
+    CHECK(c.bound_conflict_cutoffs == e.bound_conflict_cutoffs);
+    CHECK(c.minimized_literals == e.minimized_literals);
+}
+
+}  // namespace
+
+TEST_CASE("Parallel: deterministic conflicts learn and reuse in tree batches (#787)",
+          "[parallel][tbb][conflicts]") {
+    const auto lp = buildSearchStagnationMip();
+    const auto serial = solveWithConflicts(lp, 1, false);
+    REQUIRE(serial.result.status == Status::Infeasible);
+    REQUIRE(serial.conflicts.learned > 0);
+
+    for (const Int threads : {2, 4}) {
+        CAPTURE(threads);
+        const auto off = solveWithConflicts(lp, threads, false);
+        CHECK(off.result.status == Status::Infeasible);
+        CHECK(off.conflicts.learned == 0);
+        CHECK(off.conflicts.reused == 0);
+        CHECK(off.conflicts.bound_conflict_tightenings == 0);
+
+        const auto expected = solveWithConflicts(lp, threads, true);
+        CHECK(expected.result.status == Status::Infeasible);
+        CHECK(expected.conflicts.learned > 0);
+        CHECK(expected.conflicts.bound_conflicts_learned > 0);
+        // Reuse is a bound-conflict tightening here: without ray shortening
+        // (#789) a path no-good is the whole path, and a bound clause tightens
+        // before it can cut off, so `reused` stays zero even at one thread.
+        CHECK(expected.conflicts.reused + expected.conflicts.bound_conflict_tightenings > 0);
+        // Learning pays: fewer nodes than the same search without it.
+        CHECK(expected.result.nodes < off.result.nodes);
+        for (Int repeat = 0; repeat < 4; ++repeat) {
+            checkSameConflictWork(solveWithConflicts(lp, threads, true), expected);
+        }
+    }
+}
+
+TEST_CASE("Parallel: deterministic conflicts keep a feasible optimum (#787)",
+          "[parallel][tbb][conflicts]") {
+    const auto lp = buildSearchStagnationMipWithEscape();
+    const auto serial = solveWithConflicts(lp, 1, false);
+    REQUIRE(serial.result.status == Status::Optimal);
+    REQUIRE_THAT(serial.result.objective, WithinAbs(1.0, 1e-9));
+    for (const Int threads : {2, 4}) {
+        CAPTURE(threads);
+        const auto expected = solveWithConflicts(lp, threads, true);
+        REQUIRE(expected.result.status == Status::Optimal);
+        CHECK_THAT(expected.result.objective, WithinAbs(serial.result.objective, 1e-9));
+        CHECK(expected.conflicts.learned > 0);
+        checkSameConflictWork(solveWithConflicts(lp, threads, true), expected);
+    }
+}
+
 TEST_CASE("Parallel: deterministic tree presolve tightens an all-discrete node",
           "[parallel][tbb][presolve]") {
     LpProblem lp;
