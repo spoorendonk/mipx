@@ -223,6 +223,10 @@ struct BranchingTelemetry {
     Int strong_branch_probes = 0;
     Int strong_branch_probe_iters = 0;
     double strong_branch_probe_work_units = 0.0;
+    /// Probes the ranking loop solved on the node's LP although planned
+    /// probing was on, because the pass's plan missed them (#798). Always 0
+    /// unless the plan and the loop disagree.
+    Int strong_branch_unplanned_probes = 0;
     Int pseudocost_uses = 0;
     Int pseudocost_hits = 0;
     /// Pseudocost samples recorded from strong-branch probes.
@@ -242,6 +246,7 @@ struct BranchingTelemetry {
         strong_branch_probes += other.strong_branch_probes;
         strong_branch_probe_iters += other.strong_branch_probe_iters;
         strong_branch_probe_work_units += other.strong_branch_probe_work_units;
+        strong_branch_unplanned_probes += other.strong_branch_unplanned_probes;
         pseudocost_uses += other.pseudocost_uses;
         pseudocost_hits += other.pseudocost_hits;
         pseudocost_updates_strong += other.pseudocost_updates_strong;

@@ -1336,13 +1336,18 @@ LpProblem plannedProbeKnapsack() {
 struct PlannedProbeRun {
     Index variable = -1;
     BranchingTelemetry telemetry;
+    BranchingTelemetry deferred_telemetry;
     std::vector<StrongBranchPseudocostSample> deferred_samples;
     Index deferred_variable = -1;
     std::vector<Real> up_pseudocost;
     std::vector<Real> down_pseudocost;
 };
 
-PlannedProbeRun runPlannedProbes(BranchScoreMode mode, Int lookahead_cap, Int threads) {
+// With replay_pass, the deferred call alone runs, against a node objective
+// of minus infinity: every probe gain is then non-finite, so a product pass
+// stops at its first probe and the larger-gain replay pass reads its cache.
+PlannedProbeRun runPlannedProbes(BranchScoreMode mode, Int lookahead_cap, Int threads,
+                                 bool replay_pass = false) {
     const LpProblem lp = plannedProbeKnapsack();
     DualSimplexSolver solver;
     solver.setVerbose(false);
@@ -1363,13 +1368,15 @@ PlannedProbeRun runPlannedProbes(BranchScoreMode mode, Int lookahead_cap, Int th
     branching.setStrongBranchProbeBudget(16);
     branching.setStrongBranchProbeThreads(threads);
 
-    std::vector<StrongBranchPseudocostSample> samples;
-    BranchingTelemetry deferred_telemetry;
+    const Real node_objective = replay_pass ? -kInf : result.objective;
     run.deferred_variable =
         branching
-            .selectDeferred(solver, lp, primals, lp.col_lower, lp.col_upper, result.objective, 16,
-                            deferred_telemetry, run.deferred_samples)
+            .selectDeferred(solver, lp, primals, lp.col_lower, lp.col_upper, node_objective, 16,
+                            run.deferred_telemetry, run.deferred_samples)
             .variable;
+    if (replay_pass) {
+        return run;
+    }
 
     BranchSelectionHistories histories;
     histories.tree_lookahead_probe_cap = lookahead_cap;
@@ -1402,6 +1409,11 @@ TEST_CASE("Planned strong-branch probes select and record the same at 1 and 4 th
     CHECK(four.telemetry.strong_branch_probe_iters == one.telemetry.strong_branch_probe_iters);
     CHECK(four.telemetry.pseudocost_updates_strong == one.telemetry.pseudocost_updates_strong);
     CHECK(four.telemetry.tree_lookahead.lp_solves == one.telemetry.tree_lookahead.lp_solves);
+    CHECK((one.telemetry.tree_lookahead.lp_solves > 0) == (lookahead_cap > 0));
+    CHECK(one.telemetry.strong_branch_unplanned_probes == 0);
+    CHECK(one.deferred_telemetry.strong_branch_unplanned_probes == 0);
+    CHECK(four.telemetry.strong_branch_unplanned_probes == 0);
+    CHECK(four.deferred_telemetry.strong_branch_unplanned_probes == 0);
     REQUIRE(four.deferred_samples.size() == one.deferred_samples.size());
     CHECK_FALSE(one.deferred_samples.empty());
     for (std::size_t i = 0; i < one.deferred_samples.size(); ++i) {
@@ -1411,4 +1423,27 @@ TEST_CASE("Planned strong-branch probes select and record the same at 1 and 4 th
     }
     CHECK(four.up_pseudocost == one.up_pseudocost);
     CHECK(four.down_pseudocost == one.down_pseudocost);
+}
+
+TEST_CASE("Planned strong-branch probes plan the replay pass from its cache", "[branching]") {
+    const auto one = runPlannedProbes(BranchScoreMode::Product, 0, 1, true);
+    const auto four = runPlannedProbes(BranchScoreMode::Product, 0, 4, true);
+
+    // The product pass plans every candidate's pair and consumes only its
+    // first probe, which it caches; the replay pass plans every pair again
+    // but that cached probe. An odd total shows the replay read the cache.
+    // (Non-finite gains record no samples, so both lists stay empty.)
+    CHECK(one.deferred_telemetry.strong_branch_probes > 2);
+    CHECK(one.deferred_telemetry.strong_branch_probes % 2 == 1);
+    CHECK(one.deferred_telemetry.strong_branch_unplanned_probes == 0);
+    CHECK(four.deferred_telemetry.strong_branch_unplanned_probes == 0);
+    CHECK(four.deferred_variable == one.deferred_variable);
+    CHECK(four.deferred_telemetry.strong_branch_probes ==
+          one.deferred_telemetry.strong_branch_probes);
+    REQUIRE(four.deferred_samples.size() == one.deferred_samples.size());
+    for (std::size_t i = 0; i < one.deferred_samples.size(); ++i) {
+        CHECK(four.deferred_samples[i].variable == one.deferred_samples[i].variable);
+        CHECK(four.deferred_samples[i].up_direction == one.deferred_samples[i].up_direction);
+        CHECK(four.deferred_samples[i].gain_per_unit == one.deferred_samples[i].gain_per_unit);
+    }
 }

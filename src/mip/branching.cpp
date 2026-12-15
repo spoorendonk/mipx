@@ -696,6 +696,7 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
                 }
                 return *outcome;
             }
+            telemetry.strong_branch_unplanned_probes += planned_probing;
             lp.setBasis(saved_basis);
             lp.setColBounds(c.var, lower, upper);
             const auto probe = lp.solve();
