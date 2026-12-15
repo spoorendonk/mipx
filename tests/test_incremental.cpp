@@ -370,6 +370,39 @@ TEST_CASE("Incremental: measureDualInfeasibility counts the basis's wrong-signed
     CHECK(at_optimum->sum == 0.0);
 }
 
+TEST_CASE("Incremental: measureDualInfeasibility after a basic column's removal", "[incremental]") {
+    // At the optimum x = 1, y = 3 both columns are basic and rows 0 and 2
+    // bind (logicals at upper). Removing y swaps a logical in for it; the
+    // count on the kept basis is what a fresh solver of the edited LP finds
+    // on the same statuses.
+    const auto lp = buildLP_2var4row();
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    solver.load(lp);
+    REQUIRE(solver.solve().status == Status::Optimal);
+    const std::vector<Index> remove = {1};
+    solver.removeCols(remove);
+    REQUIRE(solver.numCols() == 1);
+    const auto kept = solver.measureDualInfeasibility();
+    REQUIRE(kept.has_value());
+
+    LpProblem edited = lp;
+    edited.num_cols = 1;
+    edited.obj = {-1.0};
+    edited.col_lower = {0.0};
+    edited.col_upper = {kInf};
+    edited.col_type = {VarType::Continuous};
+    edited.col_names = {"x"};
+    edited.matrix = SparseMatrix(4, 1, std::vector<Triplet>{{0, 0, 1.0}, {1, 0, 1.0}, {3, 0, 1.0}});
+    DualSimplexSolver fresh;
+    fresh.setVerbose(false);
+    fresh.load(edited);
+    fresh.setBasis(solver.getBasis());
+    const auto expected = fresh.measureDualInfeasibility();
+    REQUIRE(expected.has_value());
+    CHECK(kept->count == expected->count);
+}
+
 // ---------------------------------------------------------------------------
 // keep_basis_on_row_removal (#519): removeRows keeps the basis by pivoting
 // each removed row's nonbasic logical into it first.

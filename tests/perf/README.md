@@ -723,25 +723,29 @@ after,arm,op,items,basic,seconds
 columns, rows or entries the op changes, and `basic`, for `del_cols`, how many
 of the deleted columns were basic (read before the call, outside its time).
 A basic deletion swaps in logicals on a fresh factorization, so it costs a
-refactorization more than a nonbasic one. For `del_rows`, `basic` is how many
-of the deleted rows had a nonbasic logical: with the basis kept on row
-removal, each one is a repair pivot.
+refactorization more than a nonbasic one.
 
-`--edit-dual-infeas` (#784, with `--edit-csv`) adds the warm solver's dual
-infeasibility after each op, outside its time, as two more columns:
+`--edit-dual-infeas` (#784, with `--edit-csv`) adds three columns, all read
+outside the op's time:
 
 ```text
-after,arm,op,items,basic,seconds,dual_inf,dual_inf_sum
+after,arm,op,items,basic,seconds,repairs,dual_inf,dual_inf_sum
 ```
 
+`repairs` is the deletions a kept basis has to repair (read before the
+call): for `del_cols` the deleted basic columns (as `basic`), for `del_rows`
+the deleted rows whose logical was nonbasic, each a repair pivot when the
+basis is kept on row removal (else the row removal drops the basis).
 `dual_inf` counts the nonbasic reduced costs of the wrong sign for their
-status beyond the dual tolerance, and `dual_inf_sum` adds up their
-magnitudes, in the solver's internal units (scaled, minimizing), from
-`DualSimplexSolver::measureDualInfeasibility()` on a copy of the solver
-(refactorized there, so the replay's path is unchanged). Both are `-` where
-the solver has no basis, e.g. after a row removal that dropped it. Read the
-rows of one round in order: the change across an op is what it did to the
-warm start the next solve sees.
+status beyond 1e-7, boxed variables included, and `dual_inf_sum` adds up
+their magnitudes, in the units the solver holds (minimizing; scaled while
+the model is), from `DualSimplexSolver::measureDualInfeasibility()` on a
+copy of the solver (refactorized there, so the replay's path is unchanged).
+Both are `-` where the solver has no basis, e.g. after a row removal that
+dropped it, and after a `coeffs` op until the next solve reloads the model.
+Read the rows of one round in order: the change across an op is what it did
+to the warm start the next solve sees. The first op's baseline is the solve
+before it, which ended optimal (0, not printed).
 
 `--pricing auto|dse|devex` (#662) sets `DualSimplexOptions::pricing` for both
 dual arms: `auto` (the default) is dual steepest edge with its fallback to

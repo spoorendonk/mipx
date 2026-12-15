@@ -737,9 +737,11 @@ public:
     std::optional<LpDualDegeneracy> measureDualDegeneracy() const;
     /// Dual infeasibility of the current basis as the next warm solve finds
     /// it, e.g. after an edit (#784): reduced costs from a fresh factorization,
-    /// in the solver's internal units (scaled, minimizing). A diagnostic: it
-    /// factorizes and prices a copy of the solver, which leaves this one as it
-    /// was. Unavailable without a basis or when the basis is singular.
+    /// in the units the solver holds (minimizing; scaled while isScaled()),
+    /// against kDualTol. Wrong-signed boxed variables count, though a solve
+    /// would flip them to their other bound. A diagnostic: it factorizes and
+    /// prices a copy of the solver, which leaves this one as it was.
+    /// Unavailable without a consistent basis or when the basis is singular.
     std::optional<LpDualInfeasibility> measureDualInfeasibility() const;
     /// Current Optimal objective after checking primal feasibility and the dual
     /// gap in model units. Unavailable after an LP edit or if the check fails.

@@ -7714,13 +7714,19 @@ std::optional<LpDualInfeasibility> DualSimplexSolver::measureDualInfeasibility()
         !sized(var_status_) || !sized(reduced_cost_)) {
         return std::nullopt;
     }
+    // Every position holds a variable whose status says basic.
+    for (const Index k : basis_) {
+        if (k < 0 || k >= numVars() || var_status_[k] != BasisStatus::Basic) {
+            return std::nullopt;
+        }
+    }
     DualSimplexSolver probe = *this;
     if (!probe.buildBasisMatrixSource()) {
         return std::nullopt;
     }
     try {
         probe.refactorize();
-    } catch (const std::runtime_error&) {
+    } catch (const std::exception&) {
         return std::nullopt;
     }
     if (!probe.factors_available_) {

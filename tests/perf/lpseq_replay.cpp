@@ -13,7 +13,7 @@
 // --edit-csv FILE times dual-warm's edit calls per op (#442):
 //   after,arm,op,items,basic,seconds
 // and with --edit-dual-infeas the dual infeasibility after each (#784):
-//   after,arm,op,items,basic,seconds,dual_inf,dual_inf_sum
+//   after,arm,op,items,basic,seconds,repairs,dual_inf,dual_inf_sum
 // --work-csv FILE writes the dual arms' solve seconds by phase (#662) and
 // their DSE-to-Devex fallbacks by reason (#665).
 // --path-csv FILE writes each dual solve's path: pivots by algorithm, the
@@ -283,11 +283,12 @@ const char* opName(lpseq::OpKind k) {
 // --edit-csv: the time of each warm solver's edit calls for one op (#442),
 // outside the solve timer. after = the seq of the last solve ("-" before the
 // first), items = the columns, rows or entries the op changes, basic = for
-// del_cols the deleted columns that were basic, for del_rows the deleted rows
-// whose logical was nonbasic (each one a repair pivot when the basis is kept;
-// read before the call, untimed). With dual_infeas (#784), dual_inf and
-// dual_inf_sum are the warm solver's measureDualInfeasibility() after the
-// call, untimed, or "-" where it has no basis.
+// del_cols the deleted columns that were basic (read before the call,
+// untimed). With dual_infeas (#784), three more columns, untimed: repairs =
+// the deletions a kept basis repairs (del_cols: the basic columns, del_rows:
+// the rows whose logical was nonbasic, read before the call), then dual_inf
+// and dual_inf_sum = the warm solver's measureDualInfeasibility() after the
+// call, "-" where it has no basis or a coeffs op left it stale.
 struct EditLog {
     std::ostream* out = nullptr;
     std::string after = "-";
@@ -321,6 +322,7 @@ void apply(const lpseq::Op& op, LpProblem& lp, std::vector<Arm>& arms, EditLog& 
         }
         DualSimplexSolver& s = *arm.warm;
         std::size_t basic = 0;
+        std::size_t repairs = 0;
         if (log.out != nullptr && op.kind == OpKind::DelCols) {
             const auto basis = s.getBasis();
             for (const int j : op.indices) {
@@ -328,13 +330,14 @@ void apply(const lpseq::Op& op, LpProblem& lp, std::vector<Arm>& arms, EditLog& 
                     ++basic;
                 }
             }
-        } else if (log.out != nullptr && op.kind == OpKind::DelRows) {
+            repairs = basic;
+        } else if (log.dual_infeas && op.kind == OpKind::DelRows) {
             const auto basis = s.getBasis();
             const auto cols = static_cast<std::size_t>(lp.num_cols);
             for (const int i : op.indices) {
                 const std::size_t k = cols + static_cast<std::size_t>(i);
                 if (k < basis.size() && basis[k] != BasisStatus::Basic) {
-                    ++basic;
+                    ++repairs;
                 }
             }
         }
@@ -381,8 +384,11 @@ void apply(const lpseq::Op& op, LpProblem& lp, std::vector<Arm>& arms, EditLog& 
             *log.out << std::format("{},{},{},{},{},{:.9f}", log.after, arm.name, opName(op.kind),
                                     opItems(op), basic, secs);
             if (log.dual_infeas) {
-                const auto inf = s.measureDualInfeasibility();
-                *log.out << (inf ? std::format(",{},{:.6e}", inf->count, inf->sum)
+                // A stale arm reloads (and rescales) at its next solve: its
+                // model now is not the one that solve sees.
+                const auto inf = arm.stale ? std::nullopt : s.measureDualInfeasibility();
+                *log.out << std::format(",{}", repairs)
+                         << (inf ? std::format(",{},{:.6e}", inf->count, inf->sum)
                                  : std::string(",-,-"));
             }
             *log.out << '\n';
@@ -492,7 +498,7 @@ int run(const Options& opt) {
     EditLog log;
     if (edit_csv.is_open()) {
         edit_csv << "after,arm,op,items,basic,seconds"
-                 << (opt.edit_dual_infeas ? ",dual_inf,dual_inf_sum\n" : "\n");
+                 << (opt.edit_dual_infeas ? ",repairs,dual_inf,dual_inf_sum\n" : "\n");
         log.out = &edit_csv;
         log.dual_infeas = opt.edit_dual_infeas;
     }
