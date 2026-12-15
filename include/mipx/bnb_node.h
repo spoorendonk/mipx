@@ -40,6 +40,9 @@ struct BnbNode {
     /// Basis snapshot for warm-starting LP.
     std::vector<BasisStatus> basis;
     Index basis_rows = 0;
+    /// The basis was taken on a parallel worker's LP with the tree cut pool
+    /// on (#796): its rows are the model's, then a prefix of the pool's.
+    bool basis_on_pool_rows = false;
 
     /// Bound changes accumulated from root to this node.
     std::vector<BranchDecision> bound_changes;

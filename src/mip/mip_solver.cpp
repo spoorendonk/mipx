@@ -3521,11 +3521,18 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
 
     // Set basis for warm-start.
     t0 = std::chrono::steady_clock::now();
-    if (!node.basis.empty() && node.basis_rows == lp.numRows()) {
+    // A pool worker's LP holds the model's rows, then the pool's. A basis
+    // taken on such an LP, or on the model's rows alone, covers a prefix of
+    // them; a root LP basis over root cuts does not, whatever its size (#796).
+    const bool pool_worker = node_scratch.tree_cut_proposals != nullptr;
+    const bool pool_prefix_basis =
+        pool_worker && (node.basis_on_pool_rows || node.basis_rows == problem_.num_rows);
+    if (!node.basis.empty() && node.basis_rows == lp.numRows() &&
+        (!pool_worker || pool_prefix_basis)) {
         ++node_stats.warm_starts;
         lp.setBasis(node.basis);
-    } else if ((node_scratch.slack_cuts != nullptr || node_scratch.tree_cut_proposals != nullptr) &&
-               !node.basis.empty() && node.basis_rows < lp.numRows()) {
+    } else if ((node_scratch.slack_cuts != nullptr || pool_prefix_basis) && !node.basis.empty() &&
+               node.basis_rows < lp.numRows()) {
         // The tree only appends global rows, so the basis lacks the last ones:
         // put-back root cuts (#766), or the tree cut pool's rows (#796).
         ++node_stats.warm_starts;
@@ -4473,6 +4480,7 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
         };
         solved_node.estimate = estimate();
         solved_node.basis_rows = lp.numRows() - static_cast<Index>(temp_local_rows.size());
+        solved_node.basis_on_pool_rows = node_scratch.tree_cut_proposals != nullptr;
         if (temp_local_rows.empty()) {
             solved_node.basis = lp.getBasis();
         } else {
@@ -5598,6 +5606,8 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
                     worker_ctx.node_stats, task.node_int_inf, task.strong_branch_budget,
                     &task.branching, deterministic_tree_presolve_ ? &tree_presolve : nullptr,
                     parallel_conflicts ? &task.conflicts : nullptr);
+                // The task's buffer ends with the batch.
+                worker_ctx.node_scratch.tree_cut_proposals = nullptr;
             });
 
             for (Int i = 0; i < batch_size; ++i) {

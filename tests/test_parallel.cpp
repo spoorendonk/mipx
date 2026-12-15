@@ -827,7 +827,8 @@ struct TreeCutRun {
     MipConflictStats conflicts;
 };
 
-TreeCutRun solveWithTreeCuts(const LpProblem& lp, Int threads, bool pool, bool lp_proofs) {
+TreeCutRun solveWithTreeCuts(const LpProblem& lp, Int threads, bool pool, bool lp_proofs,
+                             bool root_cuts = false) {
     MipSolver solver;
     solver.setVerbose(false);
     solver.setPresolve(false);
@@ -835,8 +836,10 @@ TreeCutRun solveWithTreeCuts(const LpProblem& lp, Int threads, bool pool, bool l
     solver.setTreePresolveEnabled(false);
     solver.setStrongBranchingEnabled(false);
     solver.setTreeCutsEnabled(true);
-    // No root cuts: the tree's rows are the model's and the tree cuts.
-    solver.setMaxCutRounds(0);
+    if (!root_cuts) {
+        // The tree's rows are the model's and the tree cuts.
+        solver.setMaxCutRounds(0);
+    }
     solver.setNumThreads(threads);
     solver.setParallelMode(ParallelMode::Deterministic);
     solver.setDeterministicBatchBranching(true);
@@ -1021,6 +1024,14 @@ TEST_CASE("Parallel: deterministic workers share global tree cuts through a pool
     for (Int repeat = 0; repeat < 2; ++repeat) {
         checkSameTreeCutWork(solveWithTreeCuts(lp, 4, true, lp_proofs), expected);
     }
+
+    // With root cuts the queue starts from a basis over rows no worker LP
+    // holds; a worker must not warm-start it against the pool's rows.
+    const auto rooted = solveWithTreeCuts(lp, 4, true, lp_proofs, /*root_cuts=*/true);
+    REQUIRE(rooted.result.status == Status::Optimal);
+    CHECK_THAT(rooted.result.objective, WithinAbs(serial.result.objective, 1e-9));
+    CHECK(rooted.cuts.root_cuts_added > 0);
+    checkSameTreeCutWork(solveWithTreeCuts(lp, 4, true, lp_proofs, true), rooted);
 }
 
 TEST_CASE("Parallel: deterministic tree presolve tightens an all-discrete node",

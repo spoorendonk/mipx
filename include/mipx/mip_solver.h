@@ -961,7 +961,9 @@ public:
     /// passes the serial tree's promotion test, the pool admits the batch's
     /// proposals in task order (parallelism filter, size cap), and every
     /// worker appends the admitted rows to its LP before the next batch.
-    /// Off by default.
+    /// A proposed cut is not kept as a local cut: one the pool rejects (too
+    /// parallel to a pooled row, or the pool full) is lost to the proposing
+    /// node's subtree, as strength, never validity. Off by default.
     void setParallelTreeCuts(bool enabled) { parallel_tree_cuts_ = enabled; }
     /// Objective propagation (#117): propagate c^T x <= incumbent as a row in
     /// node propagation, and re-propagate the root domain against it whenever
