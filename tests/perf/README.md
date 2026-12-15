@@ -744,10 +744,10 @@ only `auto` reads). `--no-dse-retain-weights --no-dse-exact-pivot-weight
 --dse-fallback cost` is the setting before #666.
 
 `--auto-dse-each-solve` and `--no-auto-dse-each-solve` (#775) set
-`DualSimplexOptions::auto_dse_each_solve` for both dual arms, its default when
-neither is given. It matters only to `dual-warm` under `auto`: each warm solve
-then starts on DSE (exact weights, with kept weights) instead of on the Devex
-an earlier solve fell back to.
+`DualSimplexOptions::auto_dse_each_solve` for both dual arms, its default (on
+since #775) when neither is given. It matters only to `dual-warm` under `auto`:
+each warm solve starts on DSE (exact weights, with kept weights), and with
+`--no-auto-dse-each-solve` on the Devex an earlier solve fell back to.
 
 `--work-csv FILE` (#662) writes one row per solve and dual arm with the
 solve's seconds by phase, from `DualSimplexSolver::ActualWorkStats` (see its

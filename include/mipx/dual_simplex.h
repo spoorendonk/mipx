@@ -115,8 +115,11 @@ struct DualSimplexOptions {
     // initialization of the call computes them exactly (m BTRANs), as HiGHS
     // does at a basis that is not all slack (computeDualSteepestEdgeWeights);
     // without it, weights start at 1 as at any refactorization. Unlike
-    // HiGHS, a near-optimal start still begins on DSE. Off by default.
-    bool auto_dse_each_solve = false;
+    // HiGHS, a near-optimal start still begins on DSE. On by default (#775:
+    // on #471's seven sequences, the same pivots on the default warm path
+    // but for planar150's carried fallback, -0.7% there; with warm_box_phase1
+    // and keep_basis_on_row_removal, 57.3 s to 50.0 s). legacy() has it off.
+    bool auto_dse_each_solve = true;
 
     // DSE weight initialization.
     // Exact init (w_i = ||B^{-T} e_i||^2) requires m BTRANs and by default
@@ -640,8 +643,10 @@ struct DualSimplexOptions {
     }
 
     /// The defaults before #609, all of them, final_dual_tolerance off (on
-    /// since #685) and the DSE bundle off (on since #666): the Cost rule,
-    /// no kept or exact pivot weights; the CLI's --legacy-lp-defaults.
+    /// since #685), the DSE bundle off (on since #666): the Cost rule,
+    /// no kept or exact pivot weights, and Auto's fallback kept across
+    /// solves (auto_dse_each_solve, on since #775); the CLI's
+    /// --legacy-lp-defaults.
     [[nodiscard]] static DualSimplexOptions legacy();
 };
 
@@ -668,6 +673,7 @@ inline DualSimplexOptions DualSimplexOptions::legacy() {
     o.fused_update_passes = false;
     o.fused_chuzc = false;
     o.final_dual_tolerance = 0.0;
+    o.auto_dse_each_solve = false;
     return o;
 }
 
