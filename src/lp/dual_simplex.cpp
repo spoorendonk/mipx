@@ -7708,6 +7708,50 @@ std::optional<LpDualDegeneracy> DualSimplexSolver::measureDualDegeneracy() const
     return result;
 }
 
+std::optional<LpDualInfeasibility> DualSimplexSolver::measureDualInfeasibility() const {
+    const auto sized = [&](const auto& v) { return static_cast<Index>(v.size()) == numVars(); };
+    if (!loaded_ || !has_basis_ || static_cast<Index>(basis_.size()) != num_rows_ ||
+        !sized(var_status_) || !sized(reduced_cost_)) {
+        return std::nullopt;
+    }
+    DualSimplexSolver probe = *this;
+    if (!probe.buildBasisMatrixSource()) {
+        return std::nullopt;
+    }
+    try {
+        probe.refactorize();
+    } catch (const std::runtime_error&) {
+        return std::nullopt;
+    }
+    if (!probe.factors_available_) {
+        return std::nullopt;
+    }
+    probe.computeDuals();
+    LpDualInfeasibility result;
+    for (Index k = 0; k < numVars(); ++k) {
+        const BasisStatus status = var_status_[k];
+        if (status == BasisStatus::Basic || status == BasisStatus::Fixed ||
+            varLower(k) == varUpper(k)) {
+            continue;
+        }
+        const Real d = probe.reduced_cost_[k];
+        const bool free = varLower(k) == -kInf && varUpper(k) == kInf;
+        Real wrong = 0.0;
+        if (free || status == BasisStatus::Free) {
+            wrong = std::abs(d);
+        } else if (status == BasisStatus::AtLower) {
+            wrong = -d;
+        } else {
+            wrong = d;
+        }
+        if (wrong > kDualTol) {
+            ++result.count;
+            result.sum += wrong;
+        }
+    }
+    return result;
+}
+
 std::optional<Real> DualSimplexSolver::checkedOptimalObjective() const {
     if (status_ != Status::Optimal || !optimal_basis_current_ || bound_perturb_active_ ||
         !primalHoldsUnscaled() || checkUnscaledOptimality() != UnscaledOptimality::Holds) {

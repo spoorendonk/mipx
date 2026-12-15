@@ -23,6 +23,13 @@ struct LpDualDegeneracy {
     Int zero_reduced_cost = 0;
 };
 
+/// Nonbasic reduced costs of the wrong sign for their status, beyond the dual
+/// feasibility tolerance: how many, and the sum of their magnitudes.
+struct LpDualInfeasibility {
+    Int count = 0;
+    Real sum = 0.0;
+};
+
 namespace test {
 struct DualSimplexPricingAccess;
 }
@@ -728,6 +735,12 @@ public:
     /// Nonbasic structural columns at one active bound in the current optimum.
     /// Applies the dual feasibility tolerance in the units of the accepted solve.
     std::optional<LpDualDegeneracy> measureDualDegeneracy() const;
+    /// Dual infeasibility of the current basis as the next warm solve finds
+    /// it, e.g. after an edit (#784): reduced costs from a fresh factorization,
+    /// in the solver's internal units (scaled, minimizing). A diagnostic: it
+    /// factorizes and prices a copy of the solver, which leaves this one as it
+    /// was. Unavailable without a basis or when the basis is singular.
+    std::optional<LpDualInfeasibility> measureDualInfeasibility() const;
     /// Current Optimal objective after checking primal feasibility and the dual
     /// gap in model units. Unavailable after an LP edit or if the check fails.
     [[nodiscard]] std::optional<Real> checkedOptimalObjective() const;

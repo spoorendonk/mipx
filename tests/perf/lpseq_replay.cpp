@@ -12,6 +12,8 @@
 // --dual-stats-csv FILE writes pivot counts for the dual arms separately.
 // --edit-csv FILE times dual-warm's edit calls per op (#442):
 //   after,arm,op,items,basic,seconds
+// and with --edit-dual-infeas the dual infeasibility after each (#784):
+//   after,arm,op,items,basic,seconds,dual_inf,dual_inf_sum
 // --work-csv FILE writes the dual arms' solve seconds by phase (#662) and
 // their DSE-to-Devex fallbacks by reason (#665).
 // --path-csv FILE writes each dual solve's path: pivots by algorithm, the
@@ -75,6 +77,7 @@ struct Options {
     std::string dual_stats_csv;
     std::string refactor_csv;
     std::string edit_csv;
+    bool edit_dual_infeas = false;  // --edit-dual-infeas (#784)
     std::string work_csv;
     std::string path_csv;
     PricingStrategy pricing = DualSimplexOptions{}.pricing;  // --pricing (#662)
@@ -280,10 +283,15 @@ const char* opName(lpseq::OpKind k) {
 // --edit-csv: the time of each warm solver's edit calls for one op (#442),
 // outside the solve timer. after = the seq of the last solve ("-" before the
 // first), items = the columns, rows or entries the op changes, basic = for
-// del_cols the deleted columns that were basic (read before the call, untimed).
+// del_cols the deleted columns that were basic, for del_rows the deleted rows
+// whose logical was nonbasic (each one a repair pivot when the basis is kept;
+// read before the call, untimed). With dual_infeas (#784), dual_inf and
+// dual_inf_sum are the warm solver's measureDualInfeasibility() after the
+// call, untimed, or "-" where it has no basis.
 struct EditLog {
     std::ostream* out = nullptr;
     std::string after = "-";
+    bool dual_infeas = false;
 };
 
 std::size_t opItems(const lpseq::Op& op) {
@@ -317,6 +325,15 @@ void apply(const lpseq::Op& op, LpProblem& lp, std::vector<Arm>& arms, EditLog& 
             const auto basis = s.getBasis();
             for (const int j : op.indices) {
                 if (static_cast<std::size_t>(j) < basis.size() && basis[j] == BasisStatus::Basic) {
+                    ++basic;
+                }
+            }
+        } else if (log.out != nullptr && op.kind == OpKind::DelRows) {
+            const auto basis = s.getBasis();
+            const auto cols = static_cast<std::size_t>(lp.num_cols);
+            for (const int i : op.indices) {
+                const std::size_t k = cols + static_cast<std::size_t>(i);
+                if (k < basis.size() && basis[k] != BasisStatus::Basic) {
                     ++basic;
                 }
             }
@@ -361,8 +378,14 @@ void apply(const lpseq::Op& op, LpProblem& lp, std::vector<Arm>& arms, EditLog& 
         if (log.out != nullptr && op.kind != OpKind::Coeffs) {
             const double secs =
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-            *log.out << std::format("{},{},{},{},{},{:.9f}\n", log.after, arm.name, opName(op.kind),
+            *log.out << std::format("{},{},{},{},{},{:.9f}", log.after, arm.name, opName(op.kind),
                                     opItems(op), basic, secs);
+            if (log.dual_infeas) {
+                const auto inf = s.measureDualInfeasibility();
+                *log.out << (inf ? std::format(",{},{:.6e}", inf->count, inf->sum)
+                                 : std::string(",-,-"));
+            }
+            *log.out << '\n';
         }
     }
 }
@@ -468,8 +491,10 @@ int run(const Options& opt) {
 
     EditLog log;
     if (edit_csv.is_open()) {
-        edit_csv << "after,arm,op,items,basic,seconds\n";
+        edit_csv << "after,arm,op,items,basic,seconds"
+                 << (opt.edit_dual_infeas ? ",dual_inf,dual_inf_sum\n" : "\n");
         log.out = &edit_csv;
+        log.dual_infeas = opt.edit_dual_infeas;
     }
 
     std::ifstream ops(opt.dir + "/ops.txt");
@@ -591,8 +616,8 @@ void usage() {
            "[--dual-keep-basis-on-row-removal|--no-dual-keep-basis-on-row-removal] [--rel-tol T] "
            "[--pdlp-rel-tol T] [--csv FILE] "
            "[--dual-stats-csv FILE] "
-           "[--refactor-csv FILE] [--edit-csv FILE] [--work-csv FILE] [--path-csv FILE] "
-           "[--pricing auto|dse|devex] [--warm-box-phase1|--no-warm-box-phase1] "
+           "[--refactor-csv FILE] [--edit-csv FILE] [--edit-dual-infeas] [--work-csv FILE] "
+           "[--path-csv FILE] [--pricing auto|dse|devex] [--warm-box-phase1|--no-warm-box-phase1] "
            "[--warm-exact-dse-init|--no-warm-exact-dse-init] "
            "[--dse-retain-weights|--no-dse-retain-weights] "
            "[--dse-exact-pivot-weight|--no-dse-exact-pivot-weight] [--dse-exact-init] "
@@ -696,6 +721,8 @@ int main(int argc, char** argv) {
             opt.refactor_csv = argv[++i];
         } else if (a == "--edit-csv" && i + 1 < argc) {
             opt.edit_csv = argv[++i];
+        } else if (a == "--edit-dual-infeas") {
+            opt.edit_dual_infeas = true;
         } else if (a == "--work-csv" && i + 1 < argc) {
             opt.work_csv = argv[++i];
         } else if (a == "--path-csv" && i + 1 < argc) {
@@ -719,7 +746,7 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
-    if (opt.dir.empty()) {
+    if (opt.dir.empty() || (opt.edit_dual_infeas && opt.edit_csv.empty())) {
         usage();
         return 2;
     }

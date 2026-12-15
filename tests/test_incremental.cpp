@@ -333,6 +333,43 @@ TEST_CASE("Incremental: removeRows without basis preservation leaves no stale st
     CHECK(static_cast<Index>(solver.getBasis().size()) == solver.numCols() + solver.numRows());
 }
 
+TEST_CASE("Incremental: measureDualInfeasibility counts the basis's wrong-signed reduced costs",
+          "[incremental]") {
+    // At the slack basis of min -x - 2y both structurals sit at their lower
+    // bound with d = c < 0: two dual infeasibilities. At the optimum, none.
+    const auto lp = buildLP_2var4row();
+    const std::vector<BasisStatus> slack = {
+        BasisStatus::AtLower, BasisStatus::AtLower, BasisStatus::Basic,
+        BasisStatus::Basic,   BasisStatus::Basic,   BasisStatus::Basic,
+    };
+    DualSimplexSolver measured;
+    measured.setVerbose(false);
+    measured.load(lp);
+    measured.setBasis(slack);
+    const auto at_slack = measured.measureDualInfeasibility();
+    REQUIRE(at_slack.has_value());
+    CHECK(at_slack->count == 2);
+    CHECK(at_slack->sum > 0.0);
+
+    // Measuring leaves the solver as it was: the next solve takes the same
+    // path as a twin's that was never measured.
+    DualSimplexSolver twin;
+    twin.setVerbose(false);
+    twin.load(lp);
+    twin.setBasis(slack);
+    const auto r = measured.solve();
+    const auto t = twin.solve();
+    REQUIRE(r.status == Status::Optimal);
+    REQUIRE(t.status == Status::Optimal);
+    CHECK(r.iterations == t.iterations);
+    CHECK(r.objective == t.objective);
+
+    const auto at_optimum = measured.measureDualInfeasibility();
+    REQUIRE(at_optimum.has_value());
+    CHECK(at_optimum->count == 0);
+    CHECK(at_optimum->sum == 0.0);
+}
+
 // ---------------------------------------------------------------------------
 // keep_basis_on_row_removal (#519): removeRows keeps the basis by pivoting
 // each removed row's nonbasic logical into it first.
