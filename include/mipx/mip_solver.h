@@ -1211,7 +1211,12 @@ private:
         Int restart_index = 0;
         std::span<const Index> branch_history_col_mapping;
         std::vector<std::pair<Real, Real>> propagation_input_bounds;
+        /// The serial tree's global rows, which its promoted cuts extend.
         LpProblem* conflict_global_rows = nullptr;
+        /// The global rows a node's LP proofs read: conflict_global_rows in the
+        /// serial tree; for a parallel worker, whose LP holds only the model's
+        /// rows besides its local ones, a read-only copy shared by all (#789).
+        const LpProblem* conflict_proof_rows = nullptr;
         const LpProblem* reconvergence_model = nullptr;
         CutPool reconvergence_pool;
         /// The root's removed cuts, or null when none are to be separated.
@@ -1263,7 +1268,8 @@ private:
                        Int& total_lp_iters, double& total_work, HeuristicRuntime& heuristic_runtime,
                        SolutionPool& solution_pool, Real& incumbent,
                        std::vector<Real>& best_solution, Real root_bound,
-                       const std::function<double()>& elapsed);
+                       const std::function<double()>& elapsed,
+                       const LpProblem* proof_rows = nullptr);
 
     // Check if all integer variables are integral in the given solution.
     bool isFeasibleMip(const std::vector<Real>& primals) const;
@@ -1382,8 +1388,14 @@ private:
     [[nodiscard]] bool treeConflictsActive() const {
         return conflicts_enabled_ && (num_threads_ <= 1 || parallelConflictsActive());
     }
+    /// LP proofs in the tree: serial, or on parallel workers with parallel
+    /// conflicts on (#789).
     [[nodiscard]] bool lpConflictProofsActive() const {
-        return conflict_lp_proofs_enabled_ && conflicts_enabled_ && num_threads_ <= 1;
+        return conflict_lp_proofs_enabled_ && treeConflictsActive();
+    }
+    /// Farkas-ray shortening of infeasible-node no-goods in the tree.
+    [[nodiscard]] bool conflictRayShorteningActive() const {
+        return conflict_ray_shortening_enabled_ && treeConflictsActive();
     }
     [[nodiscard]] bool reconvergenceCutsActive() const {
         return reconvergence_cuts_enabled_ && cuts_enabled_ &&

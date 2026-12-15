@@ -728,9 +728,47 @@ struct ConflictRun {
     MipConflictStats conflicts;
 };
 
+// Two knapsack rows over n binaries with a value per weight that varies, so
+// the tree prunes children by bound and by infeasibility.
+LpProblem buildProofKnapsack(Index n, Int salt) {
+    LpProblem lp;
+    lp.name = "parallel_proof_knapsack";
+    lp.sense = Sense::Maximize;
+    lp.num_cols = n;
+    lp.col_lower.assign(n, 0.0);
+    lp.col_upper.assign(n, 1.0);
+    lp.col_type.assign(n, VarType::Binary);
+    lp.num_rows = 2;
+    std::vector<Triplet> trips;
+    Real w0 = 0.0;
+    Real w1 = 0.0;
+    for (Index j = 0; j < n; ++j) {
+        lp.col_names.push_back("x" + std::to_string(j));
+        const Real a = 5.0 + static_cast<Real>((j * 7 + salt) % 11);
+        const Real b = 4.0 + static_cast<Real>((j * 5 + 3 * salt) % 13);
+        lp.obj.push_back(a + b + static_cast<Real>((j * 3 + salt) % 7));
+        trips.push_back({0, j, a});
+        trips.push_back({1, j, b});
+        w0 += a;
+        w1 += b;
+    }
+    lp.row_lower = {-kInf, -kInf};
+    lp.row_upper = {std::floor(w0 / 2.0) + 0.5, std::floor(w1 / 2.0) + 0.5};
+    lp.matrix = SparseMatrix(2, n, std::move(trips));
+    return lp;
+}
+
 ConflictRun solveWithConflicts(const LpProblem& lp, Int threads, bool parallel_conflicts,
-                               ParallelMode mode = ParallelMode::Deterministic) {
+                               ParallelMode mode = ParallelMode::Deterministic,
+                               bool lp_proofs = false) {
     MipSolver solver;
+    solver.setConflictRayShorteningEnabled(lp_proofs);
+    solver.setConflictLpProofsEnabled(lp_proofs);
+    if (lp_proofs) {
+        // Both prune a node before its LP could prove it (#233).
+        solver.setObjectivePropagationEnabled(false);
+        solver.setCutoffProbing(false);
+    }
     solver.setVerbose(false);
     solver.setPresolve(false);
     solver.setCutsEnabled(false);
@@ -771,6 +809,15 @@ void checkSameConflictWork(const ConflictRun& run, const ConflictRun& expected) 
     CHECK(c.bound_conflict_tightenings == e.bound_conflict_tightenings);
     CHECK(c.bound_conflict_cutoffs == e.bound_conflict_cutoffs);
     CHECK(c.minimized_literals == e.minimized_literals);
+    CHECK(c.ray_qualified == e.ray_qualified);
+    CHECK(c.ray_shortened == e.ray_shortened);
+    CHECK(c.ray_literals_dropped == e.ray_literals_dropped);
+    CHECK(c.lp_cutoff_proofs_learned == e.lp_cutoff_proofs_learned);
+    CHECK(c.lp_combined_proofs_learned == e.lp_combined_proofs_learned);
+}
+
+Int lpProofWork(const MipConflictStats& stats) {
+    return stats.ray_shortened + stats.lp_cutoff_proofs_learned + stats.lp_combined_proofs_learned;
 }
 
 }  // namespace
@@ -849,6 +896,43 @@ TEST_CASE("Parallel: opportunistic conflicts learn and reuse through a shared po
             // As in the deterministic test: reuse shows as tightenings.
             CHECK(run.conflicts.reused + run.conflicts.bound_conflict_tightenings > 0);
         }
+    }
+}
+
+TEST_CASE("Parallel: tree workers learn LP proofs and shortened rays (#789)",
+          "[parallel][tbb][conflicts]") {
+    // The serial run learns one shortened ray, cutoff proofs and combined
+    // proofs; the stagnation fixtures prune by propagation and learn none.
+    const auto lp = buildProofKnapsack(14, 0);
+    const auto serial =
+        solveWithConflicts(lp, 1, false, ParallelMode::Deterministic, /*lp_proofs=*/true);
+    REQUIRE(serial.result.status == Status::Optimal);
+    REQUIRE(serial.conflicts.ray_shortened > 0);
+    REQUIRE(serial.conflicts.lp_cutoff_proofs_learned > 0);
+
+    // Proofs stay behind the parallel-conflicts opt-in.
+    const auto off = solveWithConflicts(lp, 4, false, ParallelMode::Deterministic, true);
+    CHECK(off.result.status == Status::Optimal);
+    CHECK_THAT(off.result.objective, WithinAbs(serial.result.objective, 1e-9));
+    CHECK(off.conflicts.ray_qualified == 0);
+    CHECK(lpProofWork(off.conflicts) == 0);
+
+    const auto expected = solveWithConflicts(lp, 4, true, ParallelMode::Deterministic, true);
+    REQUIRE(expected.result.status == Status::Optimal);
+    CHECK_THAT(expected.result.objective, WithinAbs(serial.result.objective, 1e-9));
+    CHECK(expected.conflicts.lp_cutoff_proofs_learned > 0);
+    CHECK(expected.conflicts.lp_combined_proofs_learned > 0);
+    for (Int repeat = 0; repeat < 2; ++repeat) {
+        checkSameConflictWork(solveWithConflicts(lp, 4, true, ParallelMode::Deterministic, true),
+                              expected);
+    }
+
+    for (Int repeat = 0; repeat < 3; ++repeat) {
+        CAPTURE(repeat);
+        const auto run = solveWithConflicts(lp, 4, true, ParallelMode::Opportunistic, true);
+        CHECK(run.result.status == Status::Optimal);
+        CHECK_THAT(run.result.objective, WithinAbs(serial.result.objective, 1e-9));
+        CHECK(lpProofWork(run.conflicts) > 0);
     }
 }
 

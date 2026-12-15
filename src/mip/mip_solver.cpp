@@ -3154,7 +3154,8 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
     // Like tree presolve, leave mixed-continuous activity bounds out of the
     // node LP until that path has been hardened.
     const bool use_bound_conflicts = use_conflicts && boundConflictLearningActive();
-    const bool use_lp_proofs = lpConflictProofsActive() && node_scratch.conflict_global_rows;
+    const LpProblem* proof_rows = node_scratch.conflict_proof_rows;
+    const bool use_lp_proofs = use_conflicts && lpConflictProofsActive() && proof_rows != nullptr;
     const Real conflict_cutoff = objectivePropagationCutoff(incumbent_snapshot);
     std::optional<BoundReasonScope> fallback_scope;
     const bool record_reasons =
@@ -3173,18 +3174,17 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
     };
     const auto learnCheckedLpConflict = [&](Status status) {
         return use_lp_proofs &&
-               learnLpConflictProof(node.bound_changes, lp, *node_scratch.conflict_global_rows,
-                                    temp_local_rows, conflict_cutoff, status, deferred_conflicts);
+               learnLpConflictProof(node.bound_changes, lp, *proof_rows, temp_local_rows,
+                                    conflict_cutoff, status, deferred_conflicts);
     };
     const auto learnLpInfeasibility = [&]() {
         if (learnCheckedLpConflict(Status::Infeasible)) {
             return;
         }
         if (use_conflicts) {
-            learnConflictFromNode(
-                node.bound_changes, true, &lp,
-                conflict_ray_shortening_enabled_ ? node_scratch.conflict_global_rows : nullptr,
-                temp_local_rows, fallback_scope, deferred_conflicts);
+            learnConflictFromNode(node.bound_changes, true, &lp,
+                                  conflictRayShorteningActive() ? proof_rows : nullptr,
+                                  temp_local_rows, fallback_scope, deferred_conflicts);
         }
     };
     const auto cutoffNodeLp = [&](Real objective) {
@@ -4347,12 +4347,12 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
                         // mirror with the existing cutoff scope and proof checker.
                         bool certified = false;
                         if (feasible && tree_result.status == Status::Infeasible && use_lp_proofs) {
-                            auto proof_rows = *node_scratch.conflict_global_rows;
+                            auto batch_rows = *proof_rows;
                             auto local_rows = temp_local_rows;
-                            recordBatchProofRows(&proof_rows, local_rows);
-                            certified =
-                                learnLpConflictProof(node.bound_changes, lp, proof_rows, local_rows,
-                                                     conflict_cutoff, Status::Infeasible);
+                            recordBatchProofRows(&batch_rows, local_rows);
+                            certified = learnLpConflictProof(
+                                node.bound_changes, lp, batch_rows, local_rows, conflict_cutoff,
+                                Status::Infeasible, deferred_conflicts);
                         }
                         for (const auto& bound : staged_bounds) {
                             lp.setColBounds(bound.col, current_lower[bound.col],
@@ -4757,6 +4757,7 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
     node_scratch.tree_branch_lookahead_probe_cap = tree_branch_lookahead_probe_cap_;
     node_scratch.branch_history_col_mapping = branch_history_col_mapping;
     node_scratch.conflict_global_rows = conflict_global_rows;
+    node_scratch.conflict_proof_rows = conflict_global_rows;
     node_scratch.reconvergence_model = reconvergence_model;
     node_scratch.slack_cuts = slack_cuts;
     node_scratch.root_bound = root_bound;
@@ -5319,7 +5320,13 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
                               Int& nodes_explored, Int& total_lp_iters, double& total_work,
                               HeuristicRuntime& heuristic_runtime, SolutionPool& solution_pool,
                               Real& incumbent, std::vector<Real>& best_solution, Real root_bound,
-                              const std::function<double()>& elapsed) {
+                              const std::function<double()>& elapsed, const LpProblem* proof_rows) {
+    // Workers' LP rows are the model's, so the proof rows must match them.
+    if (proof_rows != nullptr &&
+        (proof_rows->num_rows != problem_.num_rows || proof_rows->num_cols != problem_.num_cols)) {
+        assert(false && "parallel proof rows differ from the model's");
+        proof_rows = nullptr;
+    }
     // Shared state protected by mutexes.
     std::mutex queue_mutex;
     std::mutex incumbent_mutex;
@@ -5399,6 +5406,7 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
             worker_ctx.current_lower = problem_.col_lower;
             worker_ctx.current_upper = problem_.col_upper;
             worker_ctx.touched_vars.reserve(static_cast<std::size_t>(problem_.num_cols));
+            worker_ctx.node_scratch.conflict_proof_rows = parallel_conflicts ? proof_rows : nullptr;
             std::vector<Index> root_symmetry_tightened;
             double root_symmetry_work = 0.0;
             if (!enforceSymmetryBounds(worker_ctx.current_lower, worker_ctx.current_upper,
@@ -5725,6 +5733,7 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
         touched_vars.reserve(problem_.num_cols);
         NodeWorkStats local_node_stats;
         NodeScratch local_node_scratch;
+        local_node_scratch.conflict_proof_rows = parallel_conflicts ? proof_rows : nullptr;
         DeferredConflicts local_conflicts;
         Int local_rins_calls = 0;
         Int local_rins_solves = 0;
@@ -6035,7 +6044,8 @@ void MipSolver::solveParallel(const DualSimplexSolver& /*root_lp*/, NodeQueue& q
                               Int& nodes_explored, Int& total_lp_iters, double& total_work,
                               HeuristicRuntime& heuristic_runtime, SolutionPool& solution_pool,
                               Real& incumbent, std::vector<Real>& best_solution, Real root_bound,
-                              const std::function<double()>& elapsed) {
+                              const std::function<double()>& elapsed,
+                              const LpProblem* /*proof_rows*/) {
     // Fallback to serial when TBB is not available.
     if (verbose_) {
         log_.log("TBB not available, falling back to serial.\n");
@@ -8250,12 +8260,18 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     }
     LpProblem root_certificate_problem;
     LpProblem* root_certificate_problem_ptr = nullptr;
-    const bool check_conflict_rays =
-        conflict_ray_shortening_enabled_ && conflicts_enabled_ && num_threads_ <= 1;
+    const bool serial_tree = num_threads_ <= 1;
+    const bool check_conflict_rays = serial_tree && conflictRayShorteningActive();
     if (exact_refinement_mode_ != ExactRefinementMode::Off || check_conflict_rays ||
-        lpConflictProofsActive()) {
+        (serial_tree && lpConflictProofsActive())) {
         root_certificate_problem = problem_;
         root_certificate_problem_ptr = &root_certificate_problem;
+    }
+    // A parallel worker's LP holds the model's rows and no root cuts, so its
+    // proofs read this copy, from before incumbent-dependent fixings (#789).
+    std::optional<LpProblem> parallel_proof_rows;
+    if (!serial_tree && (lpConflictProofsActive() || conflictRayShorteningActive())) {
+        parallel_proof_rows = problem_;
     }
     lp.setVerbose(false);
     SlackCutPool slack_cuts;
@@ -8863,7 +8879,8 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
 
     if (use_parallel) {
         solveParallel(lp, queue, nodes_explored, total_lp_iters, total_work, root_runtime,
-                      solution_pool, incumbent, best_solution, root_bound, elapsed);
+                      solution_pool, incumbent, best_solution, root_bound, elapsed,
+                      parallel_proof_rows ? &*parallel_proof_rows : nullptr);
     } else {
         if (conflict_bench_stats_ && !queue.empty()) {
             conflict_stats_.bound_conflict_learning_in_tree = boundConflictLearningActive();
@@ -9096,7 +9113,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             log_.log(
                 "Conflict rays: active=%s qualified=%d shortened=%d literals_dropped=%d "
                 "reused=%d\n",
-                check_conflict_rays ? "yes" : "no", conflict_stats_.ray_qualified,
+                conflictRayShorteningActive() ? "yes" : "no", conflict_stats_.ray_qualified,
                 conflict_stats_.ray_shortened, conflict_stats_.ray_literals_dropped,
                 conflict_stats_.ray_reused);
         }
