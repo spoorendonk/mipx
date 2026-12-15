@@ -1054,7 +1054,8 @@ public:
     const BranchingTelemetry& getBranchingStats() const { return branching_stats_; }
     /// Probe the root LP's fractional binaries under the incumbent's cutoff
     /// before the tree, and re-solve the root LP with what that fixes (#763).
-    /// A pass that fixes no column changes nothing (#772). Off by default.
+    /// A pass that fixes no column leaves the root's bounds and LP as they
+    /// were (#772). Off by default.
     void setCutoffProbing(bool enabled) { cutoff_probing_enabled_ = enabled; }
     /// Stop it once its work (CutoffProbingStats::work) reaches this; 0 = no limit.
     void setCutoffProbingWorkLimit(std::uint64_t work) { cutoff_probing_work_limit_ = work; }
@@ -1486,8 +1487,10 @@ private:
     };
     enum class CutoffProbingOutcome { Unchanged, Refreshed, IncumbentOptimal };
     /// One pass of probeUnderCutoff() on the root LP `lp`, which holds
-    /// root.basis. Unchanged: problem_, `lp` and `root` are as they were, as
-    /// after a pass that fixes no column. Refreshed: the pass fixed a column,
+    /// root.basis. Unchanged: problem_'s bounds, `lp`'s bounds and basis and
+    /// `root` are as they were; `lp` is untouched unless a re-solve was cut
+    /// short (a pass that fixes no column never re-solves). Its probing work
+    /// is still added to `total_work`. Refreshed: the pass fixed a column,
     /// problem_'s bounds are tighter and `root` is the optimum under them.
     /// IncumbentOptimal: nothing better than the incumbent is left, and
     /// problem_, `lp` and `root` are no longer of use.

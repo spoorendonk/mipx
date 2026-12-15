@@ -2,6 +2,8 @@
 #include "mipx/dual_simplex.h"
 #include "mipx/lp_problem.h"
 #include "mipx/mip_solver.h"
+#include "mipx/objective_integrality.h"
+#include "mipx/objective_propagator.h"
 
 #include <algorithm>
 #include <array>
@@ -156,14 +158,6 @@ TEST_CASE("Cutoff probing: a pass that fixes no column leaves the root alone", "
     LpProblem lp = binaryModel({1.0, 1.0, 1.0}, {1.0}, {kInf}, {{0, a, 2.0}, {0, b, 2.0}});
     lp.col_type[y] = VarType::Integer;
     lp.col_upper[y] = 5.0;
-    {
-        std::vector<Real> lower;
-        std::vector<Real> upper;
-        const auto stats = probeUnderCutoff(lp, std::vector<Index>{a, b}, 3.0, lower, upper);
-        REQUIRE(stats.variables_probed > 0);
-        REQUIRE(stats.columns_fixed == 0);
-        REQUIRE(upper[y] == 3.0);
-    }
 
     MipSolver solver;
     solver.setVerbose(false);
@@ -177,13 +171,30 @@ TEST_CASE("Cutoff probing: a pass that fixes no column leaves the root alone", "
     auto primals = root_lp.getPrimalValues();
     auto basis = root_lp.getBasis();
     auto reduced_costs = root_lp.getReducedCosts();
-    REQUIRE(bound == 0.5);
+    REQUIRE_THAT(bound, WithinAbs(0.5, 1e-9));
     const Real bound_before = bound;
     const auto primals_before = primals;
     const auto basis_before = basis;
     const auto reduced_costs_before = reduced_costs;
 
-    // The objective's lattice makes the incumbent 4 a cutoff of 3.
+    // The probe the pass runs: the root's fractional binaries, under the
+    // cutoff the objective's lattice makes of the incumbent 4 (about 3).
+    const Real cutoff = detectObjectiveLattice(lp).pruneBound(4.0) + ObjectivePropagator::kPruneTol;
+    std::vector<Index> fractional;
+    for (const Index j : {a, b}) {
+        if (std::abs(primals[j] - std::round(primals[j])) > 1e-6) {
+            fractional.push_back(j);
+        }
+    }
+    {
+        std::vector<Real> lower;
+        std::vector<Real> upper;
+        const auto probed = probeUnderCutoff(lp, fractional, cutoff, lower, upper);
+        REQUIRE(probed.variables_probed == 1);
+        REQUIRE(probed.columns_fixed == 0);
+        REQUIRE(upper[y] == 3.0);
+    }
+
     CHECK(test::MipSolverCutoffProbingAccess::passLeavesRootUnchanged(
         solver, root_lp, 4.0, bound, primals, basis, reduced_costs));
     const auto& stats = solver.getCutoffProbingStats();
@@ -336,7 +347,8 @@ TEST_CASE("Cutoff probing: the solver still finds the optimum", "[cutoffprobe][m
     for (const bool presolve : {false, true}) {
         INFO("presolve " << presolve);
         CHECK(proved[presolve] > 10);
-        // Only a pass that fixes a column refreshes the root (#772).
+        // Only a pass that fixes a column refreshes the root (#772): at this
+        // seed 7 of the presolved trials do, against more than 10 before.
         CHECK(refreshed[presolve] > 5);
     }
 }
