@@ -54,6 +54,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <limits>
+#include <numbers>
 #include <numeric>
 #include <optional>
 #include <span>
@@ -313,6 +314,17 @@ ScalingStrategy selectScalingStrategy(Real range) {
     return ScalingStrategy::Ruiz;
 }
 
+/// The power of two nearest `s` in log scale; `s` itself unless it is
+/// positive and finite.
+Real nearestPowerOfTwo(Real s) {
+    if (!(s > 0.0) || !std::isfinite(s)) {
+        return s;
+    }
+    int e = 0;
+    const Real m = std::frexp(s, &e);  // s = m 2^e, m in [0.5, 1)
+    return std::ldexp(1.0, m < std::numbers::sqrt2 / 2.0 ? e - 1 : e);
+}
+
 }  // namespace
 
 bool DualSimplexSolver::computeScaling(const Deadline& deadline) {
@@ -357,6 +369,14 @@ bool DualSimplexSolver::computeScaling(const Deadline& deadline) {
             break;
     }
 
+    if (scaled_ && options_.scaling_round_pow2) {
+        for (Real& s : row_scale_) {
+            s = nearestPowerOfTwo(s);
+        }
+        for (Real& s : col_scale_) {
+            s = nearestPowerOfTwo(s);
+        }
+    }
     return scaled_;
 }
 
@@ -8582,7 +8602,7 @@ void DualSimplexSolver::addCols(std::span<const Index> starts, std::span<const I
                 mx = std::max(mx, std::abs(values[p] * row_scale_[indices[p]]));
             }
             if (mx > kZeroTol) {
-                cs[t] = 1.0 / mx;
+                cs[t] = options_.scaling_round_pow2 ? nearestPowerOfTwo(1.0 / mx) : 1.0 / mx;
             }
         }
     }

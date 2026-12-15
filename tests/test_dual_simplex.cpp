@@ -2957,6 +2957,58 @@ TEST_CASE("DualSimplex: legacy() is every default before #609", "[dual_simplex]"
     CHECK_FALSE(o.fused_chuzc);
 }
 
+TEST_CASE("DualSimplex: power-of-two scale factors read bounds back exactly",
+          "[dual_simplex][scaling]") {
+    // #780: Ruiz's factors read a bound set to 1.0 back as 1 - 1ulp; rounded
+    // to powers of two, every factor scales and unscales exactly, at load and
+    // for a column addCols adds.
+    LpProblem lp;
+    lp.num_cols = 3;
+    lp.num_rows = 2;
+    lp.obj = {1.0, 2.0, -0.7};
+    lp.col_lower = {0.0, 0.0, 0.0};
+    lp.col_upper = {1.0, 3.0, 10.0};
+    lp.col_type.assign(3, VarType::Continuous);
+    lp.row_lower = {1.0, -kInf};
+    lp.row_upper = {kInf, 7.0};
+    lp.matrix = SparseMatrix(
+        2, 3,
+        std::vector<Triplet>{
+            {0, 0, 3.0}, {0, 1, 0.3}, {0, 2, 1e3}, {1, 0, 7.0}, {1, 1, 0.11}, {1, 2, 13.0}});
+    DualSimplexOptions opts;
+    opts.scaling_strategy = ScalingStrategy::Ruiz;
+    opts.scaling_round_pow2 = true;
+    DualSimplexSolver simplex;
+    simplex.setOptions(opts);
+    simplex.setVerbose(false);
+    simplex.load(lp);
+
+    const std::vector<Index> starts = {0};
+    const std::vector<Index> indices = {0, 1};
+    const std::vector<Real> values = {0.3, 5.0};
+    const std::vector<Real> obj = {1.0};
+    const std::vector<Real> lower = {0.0};
+    const std::vector<Real> upper = {1.0 / 3.0};
+    simplex.addCols(starts, indices, values, obj, lower, upper);
+
+    // Without the rounding, some of these miss by an ulp (35 of 256 here).
+    Index exact = 0;
+    for (Index col = 0; col < 4; ++col) {
+        for (Index k = 1; k <= 64; ++k) {
+            const Real lower_k = 0.01 * static_cast<Real>(k) / 7.0;
+            const Real upper_k = 1.0 + static_cast<Real>(k) / 3.0;
+            simplex.setColBounds(col, lower_k, upper_k);
+            Real got_lower = 0.0;
+            Real got_upper = 0.0;
+            simplex.getColBounds(col, got_lower, got_upper);
+            exact += (got_lower == lower_k && got_upper == upper_k) ? 1 : 0;
+        }
+        simplex.setColBounds(col, 0.0, 1.0);
+    }
+    CHECK(exact == 4 * 64);
+    CHECK(simplex.solve().status == Status::Optimal);
+}
+
 TEST_CASE("MipSolver: only a pure LP takes the new dual defaults", "[mip][lp]") {
     // #609: the tree keeps the old defaults (gt2), a plain LP solved through
     // MipSolver does not, and setLpOptions wins over both.

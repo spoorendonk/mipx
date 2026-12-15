@@ -326,6 +326,13 @@ struct DualSimplexOptions {
     // Auto picks by coefficient range. Equilibration stays opt-in: newly wrong
     // verdicts on #609's random sweeps.
     ScalingStrategy scaling_strategy = ScalingStrategy::Auto;
+    // Round every row and column factor to the nearest power of two (#780),
+    // those chosen at load and each column's that addCols chooses, so that
+    // scaling and unscaling are exact: a bound set is read back as set, and
+    // a scaled point maps to the model's units without rounding. Each factor
+    // moves by at most a factor of sqrt(2). Pow2Equilibration's load factors
+    // already are powers of two. Off by default pending a timed comparison.
+    bool scaling_round_pow2 = false;
     Int scaling_max_passes = 10;
     // Pow2Equilibration's cap: every factor lies in [2^-s, 2^s] (HiGHS's
     // allowed_matrix_scale_factor, default 20; s is clamped to [0, 30]).

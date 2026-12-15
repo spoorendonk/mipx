@@ -97,6 +97,7 @@ constexpr auto kFields = std::to_array<Field>({
     MIPX_FIELD(simd_min_length),
     MIPX_FIELD(enable_scaling),
     MIPX_FIELD(scaling_strategy),
+    MIPX_FIELD(scaling_round_pow2),
     MIPX_FIELD(scaling_max_passes),
     MIPX_FIELD(scaling_max_pow2),
     MIPX_FIELD(max_solve_seconds),
