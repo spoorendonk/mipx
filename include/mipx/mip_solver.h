@@ -298,6 +298,13 @@ struct MipSearchStats {
     Int first_restart_branch_node_id = -1;
     Index first_restart_branch_baseline = -1;
     Index first_restart_branch_variable = -1;
+    /// Racing arms the portfolio tree ran (#800); 0 off the portfolio.
+    Int portfolio_arms = 0;
+    /// The arm whose tree gave the result: the proving one, else the one
+    /// with the best bound. -1 off the portfolio.
+    Int portfolio_result_arm = -1;
+    /// An arm proved the result, by exhausting its tree or closing the gap.
+    bool portfolio_proved = false;
 };
 
 /// Finite solves use a fraction of the original solve limit, clipped to the
@@ -979,6 +986,20 @@ public:
     /// a node. Needs TBB and more than one thread. Off by default.
     void setParallelStrongBranching(bool enabled) { parallel_strong_branching_ = enabled; }
     static constexpr Int kMaxProbeBudgetFactor = 4;
+    /// Portfolio tree search (#800): after the root, split the opportunistic
+    /// tree's threads into `arms` racing arms, each a full tree search over
+    /// the root's frontier with its own queue, node policy and branching
+    /// tie-break (see portfolioArmPolicy). The arms share the incumbent, the
+    /// conflict pool (#788) and the tree cut pool (#797) when those are on,
+    /// and the node and time limits. The first arm to exhaust its tree, or
+    /// close the gap, proves the result and stops the others. Needs TBB,
+    /// opportunistic mode and at least two threads; at most one arm per
+    /// thread. 0 or 1 is off, the default.
+    void setPortfolioArms(Int arms) { portfolio_arms_ = arms; }
+    [[nodiscard]] Int portfolioArms() const { return portfolio_arms_; }
+    /// Arm `arm`'s node policy: arm 0 keeps the tree's own, then
+    /// depth-biased, best-estimate and best-first in turn.
+    [[nodiscard]] static NodePolicy portfolioArmPolicy(Int arm, NodePolicy base);
     /// Objective propagation (#117): propagate c^T x <= incumbent as a row in
     /// node propagation, and re-propagate the root domain against it whenever
     /// a new incumbent lowers the cutoff. On by default at every thread count
@@ -1266,6 +1287,13 @@ private:
         /// This node came from the queue, not from a dive.
         bool from_queue = false;
         Real root_bound = -kInf;
+        /// The portfolio arm whose worker owns this scratch (#800): arms past
+        /// the first break branching ties by a seed of their own. 0 off the
+        /// portfolio.
+        Int portfolio_arm = 0;
+        /// The lowest bound of a node this scratch's worker dropped without
+        /// an LP verdict, which a portfolio arm's proof must cover (#800).
+        Real dropped_bound = kInf;
     };
 
     /// The solve proper, on a minimization: solve() negates a maximization
@@ -1401,8 +1429,9 @@ private:
                                          Int& node_iters_out, double& node_work_out);
     /// Record a node left unexplored for want of an LP verdict, with a valid
     /// lower bound for its subtree (#283); `status` is the LP's, and
-    /// TimeLimit counts it as stopped by the limit (#351).
-    void recordNodeDroppedWithoutVerdict(Real bound, Status status);
+    /// TimeLimit counts it as stopped by the limit (#351). The node's
+    /// worker's scratch keeps its own lowest such bound too (#800).
+    void recordNodeDroppedWithoutVerdict(Real bound, Status status, NodeScratch& scratch);
     /// Age the pool and decay the scores as `steps` serial nodes would.
     void ageConflictPool(Int steps = 1);
     // Every conflict helper below that takes `deferred` leaves the pool, the
@@ -1433,6 +1462,14 @@ private:
     }
     [[nodiscard]] bool parallelStrongBranchingActive() const {
         return parallel_strong_branching_ && strong_branching_enabled_ && num_threads_ > 1;
+    }
+    /// Racing arms the opportunistic tree runs on `threads` threads (#800):
+    /// 1 when the portfolio is off.
+    [[nodiscard]] Int portfolioArmCount(Int threads) const {
+        if (portfolio_arms_ <= 1 || parallel_mode_ != ParallelMode::Opportunistic) {
+            return 1;
+        }
+        return std::max<Int>(1, std::min(portfolio_arms_, threads));
     }
     /// Probe threads for task `index` of a batch of `batch_size` nodes on
     /// `threads` threads: the spare threads, shared evenly with the
@@ -1867,6 +1904,7 @@ private:
     bool tree_cut_propagation_enabled_ = false;
     bool parallel_tree_cuts_ = false;
     bool parallel_strong_branching_ = false;
+    Int portfolio_arms_ = 0;
     // Off until a benchmark decides: on, it changes the default search.
     bool cut_strengthening_ = false;
     MipLpStats lp_stats_{};

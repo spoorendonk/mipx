@@ -1170,6 +1170,109 @@ TEST_CASE("Parallel: opportunistic parallel strong branching finds the optimum (
     }
 }
 
+TEST_CASE("Parallel: portfolio arms keep distinct node policies (#800)", "[parallel][tbb]") {
+    CHECK(MipSolver::portfolioArmPolicy(0, NodePolicy::BestFirst) == NodePolicy::BestFirst);
+    CHECK(MipSolver::portfolioArmPolicy(1, NodePolicy::BestFirst) == NodePolicy::DepthBiased);
+    CHECK(MipSolver::portfolioArmPolicy(2, NodePolicy::BestFirst) == NodePolicy::BestEstimate);
+    CHECK(MipSolver::portfolioArmPolicy(3, NodePolicy::BestFirst) == NodePolicy::BestFirst);
+    CHECK(MipSolver::portfolioArmPolicy(0, NodePolicy::DepthFirst) == NodePolicy::DepthFirst);
+    CHECK(MipSolver::portfolioArmPolicy(3, NodePolicy::DepthFirst) == NodePolicy::BestFirst);
+    CHECK(MipSolver::portfolioArmPolicy(4, NodePolicy::DepthFirst) == NodePolicy::DepthFirst);
+}
+
+TEST_CASE("Parallel: a portfolio's racing arms reach the serial verdict (#800)",
+          "[parallel][tbb]") {
+    // Arm timing varies which arm proves the result, not the result: every
+    // repeat must reach the serial objective, or prove infeasibility.
+    for (const bool infeasible : {false, true}) {
+        CAPTURE(infeasible);
+        const auto lp = infeasible ? buildSearchStagnationMip() : buildProofKnapsack(14, 1);
+        MipSolver serial;
+        serial.setVerbose(false);
+        serial.setPresolve(false);
+        serial.setCutsEnabled(false);
+        serial.load(lp);
+        const auto expected = serial.solve();
+        REQUIRE(expected.status == (infeasible ? Status::Infeasible : Status::Optimal));
+        for (const bool persistent : {false, true}) {
+            for (const Int arms : {2, 3}) {
+                for (Int repeat = 0; repeat < 3; ++repeat) {
+                    CAPTURE(persistent, arms, repeat);
+                    MipSolver solver;
+                    solver.setVerbose(false);
+                    solver.setPresolve(false);
+                    solver.setCutsEnabled(false);
+                    solver.setNumThreads(4);
+                    solver.setParallelMode(ParallelMode::Opportunistic);
+                    solver.setPersistentTreeWorkers(persistent);
+                    solver.setPortfolioArms(arms);
+                    solver.load(lp);
+                    const auto result = solver.solve();
+                    CHECK(result.status == expected.status);
+                    if (!infeasible) {
+                        CHECK_THAT(result.objective, WithinAbs(expected.objective, 1e-9));
+                    }
+                    const auto& stats = solver.getSearchStats();
+                    CHECK(stats.portfolio_arms == arms);
+                    CHECK(stats.portfolio_proved);
+                    CHECK(stats.portfolio_result_arm >= 0);
+                    CHECK(stats.portfolio_result_arm < arms);
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("Parallel: a portfolio shares its node limit across arms (#800)", "[parallel][tbb]") {
+    for (const bool persistent : {false, true}) {
+        CAPTURE(persistent);
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.setPresolve(false);
+        solver.setCutsEnabled(false);
+        solver.setTreePresolveEnabled(false);
+        solver.setSymmetryEnabled(false);
+        solver.setStrongBranchingEnabled(false);
+        solver.setNumThreads(8);
+        solver.setParallelMode(ParallelMode::Opportunistic);
+        solver.setPersistentTreeWorkers(persistent);
+        solver.setPortfolioArms(2);
+        solver.setNodeLimit(7);
+        solver.load(buildSearchStagnationMip());
+        const auto result = solver.solve();
+        CHECK(result.status == Status::NodeLimit);
+        // Each arm tests the shared count under its own lock, so each may
+        // take one node past it.
+        CHECK(result.nodes >= 7);
+        CHECK(result.nodes <= 7 + 1);
+        CHECK(result.best_bound == 0.0);
+        CHECK_FALSE(solver.getSearchStats().portfolio_proved);
+        CHECK(solver.getSearchStats().portfolio_arms == 2);
+    }
+}
+
+TEST_CASE("Parallel: the portfolio is off by default and in deterministic mode (#800)",
+          "[parallel][tbb]") {
+    const auto lp = buildProofKnapsack(12, 2);
+    for (const bool deterministic : {false, true}) {
+        CAPTURE(deterministic);
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.setPresolve(false);
+        solver.setCutsEnabled(false);
+        solver.setNumThreads(4);
+        solver.setParallelMode(deterministic ? ParallelMode::Deterministic
+                                             : ParallelMode::Opportunistic);
+        if (deterministic) {
+            solver.setPortfolioArms(2);
+        }
+        solver.load(lp);
+        REQUIRE(solver.solve().status == Status::Optimal);
+        CHECK(solver.getSearchStats().portfolio_arms == 0);
+        CHECK(solver.getSearchStats().portfolio_result_arm == -1);
+    }
+}
+
 TEST_CASE("Parallel: deterministic tree presolve tightens an all-discrete node",
           "[parallel][tbb][presolve]") {
     LpProblem lp;

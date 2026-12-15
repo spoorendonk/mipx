@@ -300,6 +300,20 @@ NodePolicy selectSearchPolicy(SearchProfile profile, Int stagnation_nodes) {
     }
 }
 
+const char* nodePolicyName(NodePolicy policy) {
+    switch (policy) {
+        case NodePolicy::BestFirst:
+            return "best-first";
+        case NodePolicy::DepthFirst:
+            return "depth-first";
+        case NodePolicy::BestEstimate:
+            return "best-estimate";
+        case NodePolicy::DepthBiased:
+            return "depth-biased";
+    }
+    return "unknown";
+}
+
 Int computeStrongBranchBudget(SearchProfile profile, Int node_depth, Int stagnation_nodes,
                               Int restart_stagnation_nodes) {
     Int strong_budget = 8;
@@ -3122,7 +3136,8 @@ LpResult MipSolver::separateSlackCuts(DualSimplexSolver& lp, NodeScratch& scratc
     return node_result;
 }
 
-void MipSolver::recordNodeDroppedWithoutVerdict(Real bound, Status status) {
+void MipSolver::recordNodeDroppedWithoutVerdict(Real bound, Status status, NodeScratch& scratch) {
+    scratch.dropped_bound = std::min(scratch.dropped_bound, bound);
     std::lock_guard<std::mutex> lock(no_verdict_mutex_);
     if (status == Status::TimeLimit) {
         ++lp_stats_.nodes_dropped_time_limit;
@@ -3692,7 +3707,7 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
     if (node_result.status != Status::Optimal) {
         // No verdict even cold, or the deadline stopped it: the subtree may
         // hold the optimum, so the search is not complete without it (#283).
-        recordNodeDroppedWithoutVerdict(node.lp_bound, node_result.status);
+        recordNodeDroppedWithoutVerdict(node.lp_bound, node_result.status, node_scratch);
         return false;
     }
 
@@ -3968,7 +3983,7 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
                     // The node's LP optimum before the tightening still
                     // bounds its subtree (#283).
                     flushTreePresolveStats();
-                    recordNodeDroppedWithoutVerdict(prev_obj, refresh.status);
+                    recordNodeDroppedWithoutVerdict(prev_obj, refresh.status, node_scratch);
                     return false;
                 }
                 node_obj_out = refresh.objective;
@@ -4455,7 +4470,8 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
                         restored = resolveNodeLpWithoutVerdict(lp, restored, node_iters_out,
                                                                node_work_out);
                         if (restored.status != Status::Optimal) {
-                            recordNodeDroppedWithoutVerdict(prev_obj, restored.status);
+                            recordNodeDroppedWithoutVerdict(prev_obj, restored.status,
+                                                            node_scratch);
                             tree_cut_stats.tree_nodes_with_cuts += tree_cut_ran;
                             return false;
                         }
@@ -4567,7 +4583,7 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
             if (normalized) {
                 const Real obj = heuristic_detail::computeObjective(problem_, node_primals_out);
                 if (node_obj_out < pruneBound(obj)) {
-                    recordNodeDroppedWithoutVerdict(node_obj_out, Status::Error);
+                    recordNodeDroppedWithoutVerdict(node_obj_out, Status::Error, node_scratch);
                 }
                 node_obj_out = obj;
             }
@@ -4599,7 +4615,7 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
         if (repaired.has_value()) {
             node_scratch.subtree_proof_qualified = false;
             if (problem_.hasNativeSos() && node_obj_out < pruneBound(repaired->objective)) {
-                recordNodeDroppedWithoutVerdict(node_obj_out, Status::Error);
+                recordNodeDroppedWithoutVerdict(node_obj_out, Status::Error, node_scratch);
             }
             node_primals_out = std::move(repaired->values);
             node_obj_out = repaired->objective;
@@ -4618,9 +4634,9 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
         if (branch_var < 0) {
             node_scratch.subtree_proof_qualified = false;
             if (completion_status == Status::TimeLimit) {
-                recordNodeDroppedWithoutVerdict(node_obj_out, completion_status);
+                recordNodeDroppedWithoutVerdict(node_obj_out, completion_status, node_scratch);
             } else if (problem_.hasNativeSos()) {
-                recordNodeDroppedWithoutVerdict(node_obj_out, Status::Error);
+                recordNodeDroppedWithoutVerdict(node_obj_out, Status::Error, node_scratch);
             }
             return false;
         }
@@ -4691,8 +4707,15 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
             const BranchCutoffComparison cutoff_comparison{
                 cutoff_history, mapping, branch_cutoff_comparison_stats_,
                 branch_cutoff_score_mode_ == BranchCutoffScoreMode::Score};
-            const BranchRestartDiversification diversification{heuristic_seed_,
-                                                               node_scratch.restart_index, node.id};
+            // A portfolio arm past the first breaks near-ties among the
+            // branching candidates as a restart phase does, under a seed of
+            // its own (#800).
+            const Int diversify_phase = node_scratch.restart_index + node_scratch.portfolio_arm;
+            const std::uint64_t diversify_seed =
+                heuristic_seed_ ^
+                (static_cast<std::uint64_t>(node_scratch.portfolio_arm) * 0xd1b54a32d192ed03ULL);
+            const BranchRestartDiversification diversification{diversify_seed, diversify_phase,
+                                                               node.id};
             const BranchSelectionHistories branch_histories{
                 history.empty() || node.depth == 0 ? nullptr : &coverage,
                 cutoff_history.empty() || node.depth == 0 ||
@@ -4700,7 +4723,7 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
                     ? nullptr
                     : &cutoff_comparison,
                 node_scratch.branch_dual_degeneracy,
-                node_scratch.restart_index > 0 ? &diversification : nullptr,
+                diversify_phase > 0 ? &diversification : nullptr,
                 node.depth > 0 ? node_scratch.tree_branch_lookahead_probe_cap : 0};
             const Int saved_probe_threads = branching_rule_.strongBranchProbeThreads();
             if (node_scratch.strong_branch_probe_threads >= 0) {
@@ -4738,7 +4761,8 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
                     scores, node_primals_out, current_lower, current_upper, restart_baseline);
             }
         }
-        if (restart_baseline >= 0) {
+        // A portfolio arm's own tie-breaks are no restart's (#800).
+        if (restart_baseline >= 0 && node_scratch.restart_index > 0) {
             ++search_stats_.restart_branch_eligible;
             search_stats_.restart_branch_last_phase = node_scratch.restart_index;
             if (branch_var != restart_baseline) {
@@ -4795,6 +4819,20 @@ bool MipSolver::plungeBoundDegraded(Real child_bound, const NodeQueue& queue) co
     }
     const Real tolerance = plunge_bound_quotient_ * std::max<Real>(1.0, std::abs(best_bound));
     return child_bound > best_bound + tolerance;
+}
+
+NodePolicy MipSolver::portfolioArmPolicy(Int arm, NodePolicy base) {
+    // The tree's own policy first, then the others in turn; arms past the
+    // list repeat it, told apart by their tie-break seeds.
+    std::array<NodePolicy, 4> order{base, NodePolicy::DepthBiased, NodePolicy::BestEstimate,
+                                    NodePolicy::BestFirst};
+    std::size_t count = 1;
+    for (std::size_t i = 1; i < order.size(); ++i) {
+        if (order[i] != base) {
+            order[count++] = order[i];
+        }
+    }
+    return order[static_cast<std::size_t>(std::max<Int>(arm, 0)) % count];
 }
 
 void MipSolver::setSerialNodePolicyOverride(std::optional<NodePolicy> policy) {
@@ -5427,7 +5465,6 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
         proof_rows = nullptr;
     }
     // Shared state protected by mutexes.
-    std::mutex queue_mutex;
     std::mutex incumbent_mutex;
     std::atomic<Int> atomic_nodes{nodes_explored};
     std::atomic<Int> atomic_lp_iters{total_lp_iters};
@@ -5822,13 +5859,48 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
     }
 
     const bool persistent = persistent_tree_workers_;
-    std::condition_variable queue_changed;
-    // The queue lock also protects reservations and their inherited LP bounds.
-    std::vector<Real> active_bounds(persistent ? static_cast<std::size_t>(actual_threads) : 0,
-                                    kInf);
-    Int active_nodes = 0;
-    Int peak_active = 0;
-    uint64_t idle_waits = 0;
+    // A tree arm: a queue and its lock, which also protects the arm's
+    // reservations and their inherited LP bounds. Off the portfolio one arm
+    // runs on the caller's queue. A portfolio (#800) races arms over copies
+    // of the root's frontier, worker t in arm t % arms, each arm under its
+    // own node policy and branching tie-break; they share the incumbent and
+    // the conflict and tree cut pools, all globally valid.
+    struct TreeArm {
+        NodeQueue* queue = nullptr;
+        std::optional<NodeQueue> own_queue;
+        std::mutex mutex;
+        std::condition_variable changed;
+        std::vector<Real> active_bounds;
+        Int active_nodes = 0;
+        Int running = 0;
+        Int nodes = 0;
+        // The lowest bound of a node the arm dropped without an LP verdict.
+        Real dropped_bound = kInf;
+        bool finished = false;
+    };
+    const Int arm_count = portfolioArmCount(actual_threads);
+    const bool portfolio = arm_count > 1;
+    std::vector<TreeArm> arms(static_cast<std::size_t>(arm_count));
+    for (Int a = 0; a < arm_count; ++a) {
+        auto& arm = arms[static_cast<std::size_t>(a)];
+        if (a == 0) {
+            arm.queue = &queue;
+        } else {
+            arm.own_queue.emplace(queue);
+            arm.own_queue->setPolicy(portfolioArmPolicy(a, queue.policy()));
+            arm.queue = &*arm.own_queue;
+        }
+        arm.active_bounds.assign(persistent ? static_cast<std::size_t>(actual_threads) : 0, kInf);
+        arm.running = actual_threads / arm_count + (a < actual_threads % arm_count ? 1 : 0);
+    }
+    if (verbose_ && portfolio) {
+        log_.log("Portfolio: %d racing arms\n", arm_count);
+    }
+    // The arm whose tree proved the result, by exhaustion or gap; -1 if none.
+    std::atomic<Int> proving_arm{-1};
+    // The most nodes one arm held at once.
+    std::atomic<Int> peak_active{0};
+    std::atomic<uint64_t> idle_waits{0};
     // Workers with no node: waiting on an empty queue, or returned (#799).
     // Parallel strong branching hands their threads to a node's probes. Racy
     // by nature, which the opportunistic search accepts.
@@ -5837,13 +5909,49 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
     // Read before the workers start: selection overrides the rule's budget
     // under branching_mutex_ while it runs.
     const Int serial_probe_budget = branching_rule_.strongBranchProbeBudget();
-    auto active_bound = [&] {
-        return *std::min_element(active_bounds.begin(), active_bounds.end());
+    // Under the arm's lock.
+    auto active_bound = [](const TreeArm& arm) {
+        return *std::min_element(arm.active_bounds.begin(), arm.active_bounds.end());
     };
+    // Under the arm's lock: the lowest bound of its open and reserved nodes.
+    auto frontier_bound = [&](const TreeArm& arm) {
+        Real bound = arm.queue->bestBound();
+        if (persistent) {
+            bound = std::min(bound, active_bound(arm));
+        }
+        // A portfolio arm's bound covers its dropped nodes too; off it the
+        // caller adds them once the search ends.
+        if (portfolio) {
+            bound = std::min(bound, arm.dropped_bound);
+        }
+        return bound;
+    };
+    // A stop called under one arm's lock cannot take another's, so a
+    // portfolio's idle workers wait with a timeout rather than rely on this
+    // notification alone.
     auto stop_dispatch = [&] {
         should_stop.store(true, std::memory_order_relaxed);
         if (persistent) {
-            queue_changed.notify_all();
+            for (auto& arm : arms) {
+                arm.changed.notify_all();
+            }
+        }
+    };
+    // Under the arm's lock: end an arm whose tree ran out. With no node of
+    // it dropped open, the arm has proved the result, and stops the race.
+    auto finish_arm = [&](Int arm_index, Real inc) {
+        auto& arm = arms[static_cast<std::size_t>(arm_index)];
+        if (arm.finished) {
+            return;
+        }
+        arm.finished = true;
+        if (arm.dropped_bound < kInf && arm.dropped_bound < pruneBound(inc)) {
+            return;
+        }
+        Int none = -1;
+        proving_arm.compare_exchange_strong(none, arm_index, std::memory_order_relaxed);
+        if (portfolio) {
+            stop_dispatch();
         }
     };
     auto read_incumbent = [&] {
@@ -5876,6 +5984,9 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
             std::atomic<Int>& count;
             ~IdleOnReturn() { count.fetch_add(1, std::memory_order_relaxed); }
         } idle_on_return{idle_workers};
+        const Int arm_index = thread_id % arm_count;
+        TreeArm& arm = arms[static_cast<std::size_t>(arm_index)];
+        NodeQueue& arm_queue = *arm.queue;
         // Create thread-local LP solver by loading problem fresh.
         DualSimplexSolver local_lp;
         setLpPricingOptions(local_lp, lp_options_, dual_row_price_actual_work_,
@@ -5902,6 +6013,7 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
         NodeWorkStats local_node_stats;
         NodeScratch local_node_scratch;
         local_node_scratch.conflict_proof_rows = parallel_conflicts ? proof_rows : nullptr;
+        local_node_scratch.portfolio_arm = arm_index;
         std::vector<Cut> local_tree_cut_proposals;
         local_node_scratch.tree_cut_proposals = tree_cut_pool ? &local_tree_cut_proposals : nullptr;
         std::size_t synced_tree_cuts = 0;
@@ -5942,6 +6054,8 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
         Int local_rins_skip_no_inc = 0;
         Int local_rins_skip_few_fix = 0;
         Int local_rins_fixed_sum = 0;
+        // This worker left on its arm's empty tree, not on a stop.
+        bool exhausted = false;
 
         while (!should_stop.load(std::memory_order_relaxed)) {
             if (!persistent && (atomic_nodes.load(std::memory_order_relaxed) >= node_limit_ ||
@@ -5954,7 +6068,7 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
             Int node_num = 0;
             {
                 Real inc = persistent ? kInf : read_incumbent();
-                std::unique_lock lock(queue_mutex);
+                std::unique_lock lock(arm.mutex);
                 while (!persistent || !should_stop.load(std::memory_order_relaxed)) {
                     if (atomic_nodes.load(std::memory_order_relaxed) >= node_limit_ ||
                         elapsed() >= time_limit_) {
@@ -5966,10 +6080,11 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
                         inc = read_incumbent();
                     }
                     if (inc < kInf) {
-                        queue.prune(pruneBound(inc));
+                        arm_queue.prune(pruneBound(inc));
                     }
-                    if (queue.empty()) {
-                        if (!persistent || active_nodes == 0) {
+                    if (arm_queue.empty()) {
+                        if (!persistent || arm.active_nodes == 0) {
+                            exhausted = true;
                             break;
                         }
                         // Publish what this worker holds before it idles, outside
@@ -5980,25 +6095,35 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
                             lock.lock();
                             continue;
                         }
-                        ++idle_waits;
+                        idle_waits.fetch_add(1, std::memory_order_relaxed);
                         idle_workers.fetch_add(1, std::memory_order_relaxed);
-                        queue_changed.wait(lock);
+                        if (portfolio) {
+                            arm.changed.wait_for(lock, std::chrono::milliseconds(1));
+                        } else {
+                            arm.changed.wait(lock);
+                        }
                         idle_workers.fetch_sub(1, std::memory_order_relaxed);
                         continue;
                     }
 
-                    const Real queued_bound = queue.bestBound();
-                    const Real best_bound =
-                        persistent ? std::min(queued_bound, active_bound()) : queued_bound;
-                    if (inc < kInf && computeGap(inc, best_bound) < gap_tol_) {
+                    if (inc < kInf && computeGap(inc, frontier_bound(arm)) < gap_tol_) {
+                        Int none = -1;
+                        proving_arm.compare_exchange_strong(none, arm_index,
+                                                            std::memory_order_relaxed);
                         stop_dispatch();
                         break;
                     }
-                    node.emplace(queue.pop());
+                    node.emplace(arm_queue.pop());
                     node_num = atomic_nodes.fetch_add(1, std::memory_order_relaxed) + 1;
+                    ++arm.nodes;
                     if (persistent) {
-                        active_bounds[static_cast<std::size_t>(thread_id)] = node->lp_bound;
-                        peak_active = std::max(peak_active, ++active_nodes);
+                        arm.active_bounds[static_cast<std::size_t>(thread_id)] = node->lp_bound;
+                        ++arm.active_nodes;
+                        Int peak = peak_active.load(std::memory_order_relaxed);
+                        while (arm.active_nodes > peak &&
+                               !peak_active.compare_exchange_weak(peak, arm.active_nodes,
+                                                                  std::memory_order_relaxed)) {
+                        }
                     }
                     break;
                 }
@@ -6160,20 +6285,23 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
             }
 
             // Publish children and release their parent's bound in one frontier update.
+            // A portfolio arm's drops go with it, so that the arm that runs
+            // out last reads every one of its nodes' (#800).
             bool wake_workers = false;
-            if (persistent || !children.empty()) {
-                std::lock_guard<std::mutex> lock(queue_mutex);
+            if (persistent || portfolio || !children.empty()) {
+                std::lock_guard<std::mutex> lock(arm.mutex);
                 for (auto& child : children) {
-                    queue.push(std::move(child));
+                    arm_queue.push(std::move(child));
                 }
+                arm.dropped_bound = std::min(arm.dropped_bound, local_node_scratch.dropped_bound);
                 if (persistent) {
-                    active_bounds[static_cast<std::size_t>(thread_id)] = kInf;
-                    --active_nodes;
-                    wake_workers = !children.empty() || active_nodes == 0;
+                    arm.active_bounds[static_cast<std::size_t>(thread_id)] = kInf;
+                    --arm.active_nodes;
+                    wake_workers = !children.empty() || arm.active_nodes == 0;
                 }
             }
             if (wake_workers) {
-                queue_changed.notify_all();
+                arm.changed.notify_all();
             }
 
             // Log progress: new incumbent or periodic heartbeat (time-based).
@@ -6185,19 +6313,20 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
                 }
                 last_log_time = now;
                 const Real log_incumbent = read_incumbent();
+                // Every arm searches the whole tree, so the best arm's bound
+                // holds; the open count is all arms'.
                 Int open_nodes = 0;
-                Real best_bound = root_bound;
-                {
-                    std::lock_guard<std::mutex> lock(queue_mutex);
-                    open_nodes = queue.size();
-                    best_bound = queue.bestBound();
+                Real best_bound = -kInf;
+                for (auto& log_arm : arms) {
+                    std::lock_guard<std::mutex> lock(log_arm.mutex);
+                    open_nodes += log_arm.queue->size();
                     if (persistent) {
-                        open_nodes += active_nodes;
-                        best_bound = std::min(best_bound, active_bound());
+                        open_nodes += log_arm.active_nodes;
                     }
-                    if (best_bound == kInf) {
-                        best_bound = log_incumbent < kInf ? log_incumbent : root_bound;
-                    }
+                    best_bound = std::max(best_bound, frontier_bound(log_arm));
+                }
+                if (best_bound == kInf) {
+                    best_bound = log_incumbent < kInf ? log_incumbent : root_bound;
                 }
                 logProgress(atomic_nodes.load(), open_nodes, atomic_lp_iters.load(), log_incumbent,
                             best_bound, elapsed(), found_incumbent, node_int_inf);
@@ -6205,6 +6334,19 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
         }
         if (local_conflicts.nodes > 0) {
             commitOpportunisticConflicts(local_conflicts);
+        }
+        {
+            // The arm's tree ran out once its last worker left on an empty
+            // queue (the persistent frontier knows it at once, from its
+            // reservations).
+            const Real exit_incumbent = read_incumbent();
+            std::lock_guard<std::mutex> lock(arm.mutex);
+            arm.dropped_bound = std::min(arm.dropped_bound, local_node_scratch.dropped_bound);
+            --arm.running;
+            if (exhausted && arm_queue.empty() && arm.active_nodes == 0 &&
+                (persistent || arm.running == 0)) {
+                finish_arm(arm_index, exit_incumbent);
+            }
         }
 
         std::lock_guard<std::mutex> lock(stats_mutex);
@@ -6232,7 +6374,8 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
                 tbb::this_task_arena::isolate([&] { worker(t); });
             } catch (...) {
                 // A failing worker may own a node that would otherwise keep peers asleep.
-                std::lock_guard<std::mutex> lock(queue_mutex);
+                std::lock_guard<std::mutex> lock(
+                    arms[static_cast<std::size_t>(t % arm_count)].mutex);
                 stop_dispatch();
                 throw;
             }
@@ -6246,10 +6389,52 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
     total_lp_iters = atomic_lp_iters.load();
     total_work = atomic_work.units();
 
+    if (portfolio) {
+        // The result is the proving arm's tree, else the one with the best
+        // bound: each covers the whole tree. Its frontier becomes the
+        // caller's queue and its drops the search's.
+        Int result_arm = proving_arm.load();
+        if (result_arm < 0) {
+            Real best = -kInf;
+            for (Int a = 0; a < arm_count; ++a) {
+                const Real bound = frontier_bound(arms[static_cast<std::size_t>(a)]);
+                if (result_arm < 0 || bound > best) {
+                    best = bound;
+                    result_arm = a;
+                }
+            }
+        }
+        auto& result = arms[static_cast<std::size_t>(result_arm)];
+        if (result_arm != 0) {
+            queue = std::move(*result.own_queue);
+        }
+        {
+            std::lock_guard<std::mutex> lock(no_verdict_mutex_);
+            lp_stats_.dropped_node_bound = result.dropped_bound;
+        }
+        search_stats_.portfolio_arms = arm_count;
+        search_stats_.portfolio_result_arm = result_arm;
+        search_stats_.portfolio_proved = proving_arm.load() >= 0;
+        if (verbose_) {
+            for (Int a = 0; a < arm_count; ++a) {
+                const auto& report = arms[static_cast<std::size_t>(a)];
+                log_.log("Portfolio arm %d (%s): %d nodes%s\n", a,
+                         nodePolicyName(report.queue->policy()), report.nodes,
+                         report.finished ? ", tree exhausted" : "");
+            }
+            if (proving_arm.load() >= 0) {
+                log_.log("Portfolio: arm %d proved the result\n", result_arm);
+            } else {
+                log_.log("Portfolio: no arm proved the result; arm %d holds the best bound\n",
+                         result_arm);
+            }
+        }
+    }
+
     if (verbose_) {
         if (persistent) {
-            log_.log("Persistent frontier: peak_active=%d idle_waits=%llu\n", peak_active,
-                     static_cast<unsigned long long>(idle_waits));
+            log_.log("Persistent frontier: peak_active=%d idle_waits=%llu\n", peak_active.load(),
+                     static_cast<unsigned long long>(idle_waits.load()));
         }
         if (rins_calls > 0) {
             double avg_fixed =
