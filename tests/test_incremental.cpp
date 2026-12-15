@@ -334,6 +334,12 @@ TEST_CASE("Incremental: removeRows without basis preservation leaves no stale st
 // each removed row's nonbasic logical into it first.
 // ---------------------------------------------------------------------------
 
+TEST_CASE("Incremental: keep_basis_on_row_removal is on by default and off in legacy()",
+          "[incremental]") {
+    CHECK(DualSimplexOptions{}.keep_basis_on_row_removal);
+    CHECK_FALSE(DualSimplexOptions::legacy().keep_basis_on_row_removal);
+}
+
 static DualSimplexSolver keepBasisSolver(const LpProblem& lp, bool keep) {
     DualSimplexSolver solver;
     DualSimplexOptions opts;

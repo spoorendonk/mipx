@@ -630,8 +630,13 @@ struct DualSimplexOptions {
     // nonbasic logical into it (#519). Without this, the basis is kept only
     // when every deleted row's basis position goes with that row; after
     // pivots, a deleted row's logical usually sits basic elsewhere, and the
-    // next solve starts cold. Off by default pending a timed comparison.
-    bool keep_basis_on_row_removal = false;
+    // next solve starts cold. On by default (#776): on the CommaLAB
+    // recordings (#471) with #774's and #775's defaults, a paired,
+    // interleaved smoke took the seven sequences from 37.1 s to 36.3 s
+    // (geomean 0.944), fewer iterations on six of them and +1.4% on grid9.
+    // Off in legacy(), which the MIP starts from: its cut loop removes rows,
+    // and that path was not measured.
+    bool keep_basis_on_row_removal = true;
 
     // Hold a warm Optimal whose point holds in the model's units
     // (primalHoldsUnscaled()) to what a cold one is held to (#645): solve()'s
@@ -667,7 +672,8 @@ struct DualSimplexOptions {
     /// no kept or exact pivot weights, and Auto's fallback kept across
     /// solves (auto_dse_each_solve, on since #775), and no warm box pass or
     /// exact warm DSE weights (warm_box_phase1, warm_exact_dse_init, on since
-    /// #774); the CLI's --legacy-lp-defaults.
+    /// #774), and no kept basis on row removal (keep_basis_on_row_removal, on
+    /// since #776); the CLI's --legacy-lp-defaults.
     [[nodiscard]] static DualSimplexOptions legacy();
 };
 
@@ -697,6 +703,7 @@ inline DualSimplexOptions DualSimplexOptions::legacy() {
     o.fused_chuzc = false;
     o.final_dual_tolerance = 0.0;
     o.auto_dse_each_solve = false;
+    o.keep_basis_on_row_removal = false;
     return o;
 }
 

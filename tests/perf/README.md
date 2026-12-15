@@ -597,7 +597,7 @@ recorded status and objective.
 ./build/mipx-lpseq-replay tests/data/lpseq/grid1 \
     --arm dual-warm --arm dual-cold --arm barrier --arm barrier-hsd --arm pdlp \
     [--barrier-ne dense|sparse] [--primal-devex|--no-primal-devex] [--primal-bound-perturbation] \
-    [--dual-keep-basis-on-row-removal] [--pricing auto|dse|devex] [--warm-box-phase1|--no-warm-box-phase1] \
+    [--dual-keep-basis-on-row-removal|--no-dual-keep-basis-on-row-removal] [--pricing auto|dse|devex] [--warm-box-phase1|--no-warm-box-phase1] \
     [--warm-exact-dse-init|--no-warm-exact-dse-init] \
     [--dse-retain-weights|--no-dse-retain-weights] [--dse-exact-pivot-weight|--no-dse-exact-pivot-weight] \
     [--dse-exact-init] [--dse-fallback cost|highs] [--auto-dse-each-solve|--no-auto-dse-each-solve] \
@@ -668,11 +668,11 @@ does not, 2 on a format error.
 `--primal-devex` and `--primal-bound-perturbation` enable the corresponding
 options for both dual arms. Without either `--primal-devex` or
 `--no-primal-devex`, the replay uses the solver's default
-(`DualSimplexOptions::enable_primal_devex`, on since #609). `--dual-keep-basis-on-row-removal` (#519) sets
-`DualSimplexOptions::keep_basis_on_row_removal`, which matters only to
-`dual-warm`: a `del_rows` op then keeps its basis instead of dropping it
-whenever a removed row's logical is nonbasic or basic at another row's
-position. `--warm-box-phase1` and `--no-warm-box-phase1` (#664) set
+(`DualSimplexOptions::enable_primal_devex`, on since #609). `--dual-keep-basis-on-row-removal` and `--no-dual-keep-basis-on-row-removal`
+(#519) set `DualSimplexOptions::keep_basis_on_row_removal` (on by default
+since #776), which matters only to `dual-warm`: a `del_rows` op keeps its
+basis instead of dropping it whenever a removed row's logical is nonbasic or
+basic at another row's position. `--warm-box-phase1` and `--no-warm-box-phase1` (#664) set
 `DualSimplexOptions::warm_box_phase1` (on by default since #774), which
 also matters only to `dual-warm`: a warm start whose reduced costs ask for
 a bound some nonbasic lacks then runs the box dual phase 1 from that basis
