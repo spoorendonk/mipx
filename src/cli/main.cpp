@@ -2664,9 +2664,12 @@ int main(int argc, char* argv[]) {
                 const double time_left =
                     time_limit >= 0.0 ? std::max(0.0, time_limit - secondsSince(t0)) : -1.0;
                 mipx::DualSimplexSolver simplex;
-                if (legacy_lp_defaults) {
-                    simplex.setOptions(mipx::DualSimplexOptions::legacy());
-                }
+                auto simplex_options = legacy_lp_defaults ? mipx::DualSimplexOptions::legacy()
+                                                          : mipx::DualSimplexOptions{};
+                // As the barrier's and PDLP's crossover: the warm box pass (on
+                // since #774) was not measured on a crossover basis.
+                simplex_options.warm_box_phase1 = false;
+                simplex.setOptions(simplex_options);
                 simplex.setVerbose(false);
                 const auto cleanup = mipx::crossoverLifted(
                     working, run.primals, fold->liftReducedCosts(run.reduced_costs), simplex,

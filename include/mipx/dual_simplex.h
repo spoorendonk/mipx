@@ -183,8 +183,8 @@ struct DualSimplexOptions {
     // warm_exact_dse_init it took the CommaLAB replays (#471) from 78.5 s to
     // 55.8 s in a paired, interleaved smoke, best or tied on all seven
     // sequences (#774 has the table). Off in legacy(), which the MIP starts
-    // from, and in the barrier's and PDLP's crossover clean-up: that smoke
-    // measured neither.
+    // from, and in the crossover clean-ups (barrier, PDLP, mipx-solve's
+    // folded LPs): that smoke measured neither.
     bool warm_box_phase1 = true;
     // Exact DSE weights (m BTRANs, any m) at a warm start after the rows or
     // columns changed (#774). HiGHS clears its weights at every such edit and
@@ -1426,8 +1426,8 @@ private:
     // switch, or at the start of a call that auto_dse_each_solve takes back
     // to DSE.
     bool dse_exact_init_pending_ = false;
-    // Rows or columns were added or removed since the last solve() or
-    // load() (warm_exact_dse_init, #774).
+    // Rows or columns were added or removed since load() or the last solve
+    // that started a pass (warm_exact_dse_init, #774).
     bool structure_edited_ = false;
     [[nodiscard]] bool retainDseWeights() const {
         return options_.retain_dse_weights || dse_stall_switched_;
