@@ -1170,6 +1170,14 @@ TEST_CASE("Parallel: opportunistic parallel strong branching finds the optimum (
     }
 }
 
+// The arms a portfolio of `arms` runs on `threads` threads: the solver caps
+// both by the host's cores, and runs no portfolio with fewer than two arms.
+static Int expectedPortfolioArms(Int arms, Int threads) {
+    const Int cores = std::max<Int>(1, static_cast<Int>(std::thread::hardware_concurrency()));
+    const Int running = std::min({arms, threads, cores});
+    return running > 1 ? running : 0;
+}
+
 TEST_CASE("Parallel: portfolio arms keep distinct node policies (#800)", "[parallel][tbb]") {
     CHECK(MipSolver::portfolioArmPolicy(0, NodePolicy::BestFirst) == NodePolicy::BestFirst);
     CHECK(MipSolver::portfolioArmPolicy(1, NodePolicy::BestFirst) == NodePolicy::DepthBiased);
@@ -1213,10 +1221,13 @@ TEST_CASE("Parallel: a portfolio's racing arms reach the serial verdict (#800)",
                         CHECK_THAT(result.objective, WithinAbs(expected.objective, 1e-9));
                     }
                     const auto& stats = solver.getSearchStats();
-                    CHECK(stats.portfolio_arms == arms);
-                    CHECK(stats.portfolio_proved);
-                    CHECK(stats.portfolio_result_arm >= 0);
-                    CHECK(stats.portfolio_result_arm < arms);
+                    const Int expected_arms = expectedPortfolioArms(arms, 4);
+                    CHECK(stats.portfolio_arms == expected_arms);
+                    if (expected_arms > 0) {
+                        CHECK(stats.portfolio_proved);
+                        CHECK(stats.portfolio_result_arm >= 0);
+                        CHECK(stats.portfolio_result_arm < expected_arms);
+                    }
                 }
             }
         }
@@ -1247,7 +1258,7 @@ TEST_CASE("Parallel: a portfolio shares its node limit across arms (#800)", "[pa
         CHECK(result.nodes <= 7 + 1);
         CHECK(result.best_bound == 0.0);
         CHECK_FALSE(solver.getSearchStats().portfolio_proved);
-        CHECK(solver.getSearchStats().portfolio_arms == 2);
+        CHECK(solver.getSearchStats().portfolio_arms == expectedPortfolioArms(2, 8));
     }
 }
 
