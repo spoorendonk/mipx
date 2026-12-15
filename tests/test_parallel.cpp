@@ -1064,12 +1064,18 @@ TEST_CASE("Parallel: opportunistic workers share global tree cuts through a pool
                 // The default dispatch's gap test reads the queue alone and
                 // can stop while a worker holds a lower-bound node, leaving
                 // the run at a limit status (#446); persistent workers count
-                // that bound, so they prove optimality.
+                // that bound, so they prove optimality. A run stopped that way
+                // may also hold a worse incumbent, never a better one.
                 if (persistent) {
                     CHECK(run.result.status == Status::Optimal);
                 }
                 REQUIRE(run.result.solution.size() == static_cast<std::size_t>(lp.num_cols));
-                CHECK_THAT(run.result.objective, WithinAbs(serial.result.objective, 1e-9));
+                if (run.result.status == Status::Optimal) {
+                    CHECK_THAT(run.result.objective, WithinAbs(serial.result.objective, 1e-9));
+                } else {
+                    // The fixture maximizes.
+                    CHECK(run.result.objective <= serial.result.objective + 1e-9);
+                }
                 CHECK(run.cuts.tree_cuts_global == 0);
                 CHECK(run.cuts.tree_cut_pool_admitted > 0);
                 CHECK(run.cuts.tree_cut_pool_admitted <= run.cuts.tree_cut_pool_proposed);
