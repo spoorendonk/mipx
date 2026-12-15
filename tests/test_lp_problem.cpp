@@ -1555,6 +1555,7 @@ TEST_CASE("Native SOS2 propagation uses node-local integer branch bounds",
             solver.setCutsEnabled(false);
             solver.setStrongBranchingEnabled(false);
             solver.setRootHeuristicThresholds(0, 0);
+            solver.setCutoffProbing(false);
             solver.setPlungeControls(2, 100.0);
             solver.setGapTolerance(0.0);
             solver.setNumThreads(threads);
@@ -1611,6 +1612,7 @@ TEST_CASE("Native SOS2 prunes support forced by pre-LP row bounds", "[lp_problem
     solver.setCutsEnabled(false);
     solver.setStrongBranchingEnabled(false);
     solver.setRootHeuristicThresholds(0, 0);
+    solver.setCutoffProbing(false);
     solver.setTreePresolveAutoTuning(false);
     solver.setTreePresolveControls(2, 1, 1);
     solver.setPreLpPropagationBoundsEnabled(true);

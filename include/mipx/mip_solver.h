@@ -1055,7 +1055,7 @@ public:
     /// Probe the root LP's fractional binaries under the incumbent's cutoff
     /// before the tree, and re-solve the root LP with what that fixes (#763).
     /// A pass that fixes no column leaves the root's bounds and LP as they
-    /// were (#772). Off by default.
+    /// were (#772). On by default (#772's held-out check).
     void setCutoffProbing(bool enabled) { cutoff_probing_enabled_ = enabled; }
     /// Stop it once its work (CutoffProbingStats::work) reaches this; 0 = no limit.
     void setCutoffProbingWorkLimit(std::uint64_t work) { cutoff_probing_work_limit_ = work; }
@@ -1749,9 +1749,10 @@ private:
     bool symmetry_enabled_ = true;
 
     // Probing infrastructure.
-    // Off: it closes hypothyroid-k1 at the root, but the held-out check had
-    // four instances with a worse gap and none with a better one (#763).
-    bool cutoff_probing_enabled_ = false;
+    // On: once a pass that fixes nothing leaves the root alone, the held-out
+    // check had 13 instances with a better gap and 8 worse, and none wrong
+    // (#772). Without that, #763's had 0 better and 4 worse.
+    bool cutoff_probing_enabled_ = true;
     std::uint64_t cutoff_probing_work_limit_ = 200'000'000;
     // On: it acted on 3 of the 208 instances tried and was better on each (#764).
     bool root_restart_enabled_ = true;

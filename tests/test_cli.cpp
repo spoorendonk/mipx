@@ -917,10 +917,11 @@ TEST_CASE("CLI: --root-cut-removal warns that more threads ignore it", "[cli]") 
 }
 
 TEST_CASE("CLI: --plunge-depth reaches the tree search", "[cli]") {
-    // A root restart closes the model without a tree.
-    const auto off = runFeatures("--no-cuts --no-root-restart");
-    const auto on = runFeatures("--no-cuts --no-root-restart --plunge-depth 4");
-    const auto toggled = runFeatures("--no-cuts --no-root-restart --plunge-depth 4 --no-plunge");
+    // A root restart or cutoff probing closes the model without a tree.
+    const auto off = runFeatures("--no-cuts --no-root-restart --no-cutoff-probing");
+    const auto on = runFeatures("--no-cuts --no-root-restart --no-cutoff-probing --plunge-depth 4");
+    const auto toggled =
+        runFeatures("--no-cuts --no-root-restart --no-cutoff-probing --plunge-depth 4 --no-plunge");
 
     CHECK(on.exit_code == 0);
     CHECK(on.mentions("Plunge: nodes="));

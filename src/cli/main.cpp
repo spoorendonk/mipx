@@ -519,8 +519,8 @@ int main(int argc, char* argv[]) {
     bool sos1_native_branching = false;
     bool sos2_native_branching = false;
     bool sos2_propagation = false;
-    // Off by default in the solver; a numeric knob left unset keeps the
-    // solver's own default, so a run without these flags is unchanged.
+    // Left unset, each keeps the solver's own default, so a run without
+    // these flags is unchanged.
     std::optional<bool> cutoff_probing;
     std::optional<std::uint64_t> cutoff_probing_work;
     std::optional<bool> root_restart;

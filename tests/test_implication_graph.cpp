@@ -986,6 +986,7 @@ TEST_CASE("Systematic probing publishes unique global facts and uses them in the
     solver.setSymmetryEnabled(false);
     solver.setTreePresolveEnabled(false);
     solver.setObjectiveIntegralityEnabled(false);
+    solver.setCutoffProbing(false);
     solver.setSystematicProbingMaxPairs(3);
     solver.setSystematicProbingRowsPerBranch(1);
     solver.load(model);
@@ -1114,6 +1115,7 @@ TEST_CASE("Root LP look-ahead publishes only checked propagation conflicts",
     solver.setRootLpLookaheadEnabled(true);
     solver.setGapTolerance(0);
     solver.setObjectivePropagationEnabled(false);  // It closes the node first (#233).
+    solver.setCutoffProbing(false);
     const auto& stats = solver.getRootLpLookaheadStats();
 
     auto checked = makeProblem(1, 1, {{0, 0, 1}}, {-kInf}, {0.5}, {0}, {1}, {VarType::Binary});
@@ -1293,6 +1295,7 @@ TEST_CASE("Rapid learning imports a two-decision conflict into the main tree",
     solver.setSymmetryEnabled(false);
     solver.setTreePresolveEnabled(false);
     solver.setGapTolerance(0);
+    solver.setCutoffProbing(false);
     std::vector<Real> observed;
     solver.setIncumbentObserver([&](std::span<const Real> point, const std::string& source) {
         if (source == "root_rapid_learning") {

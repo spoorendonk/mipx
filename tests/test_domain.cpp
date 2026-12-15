@@ -362,6 +362,7 @@ TEST_CASE("MipSolver: install a checked reconvergence cut in the serial tree", "
     solver.setBalancedBranchScore(true);
     solver.setTreePresolveEnabled(false);
     solver.setMaxCutRounds(0);
+    solver.setCutoffProbing(false);
     solver.setConflictLpProofsEnabled(lp_proofs);
     solver.load(reconvergence_fixture::make(true));
     const auto baseline = solver.solve();

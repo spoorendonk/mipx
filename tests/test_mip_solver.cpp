@@ -1589,6 +1589,7 @@ TEST_CASE("MipSolver: tree cut deductions stay within their node and batch",
     solver.setMaxCutRounds(0);
     solver.setRootHeuristicThresholds(1, 1);
     solver.setRootFeasibilityJumpRestarts(0);
+    solver.setCutoffProbing(false);
     solver.setNumThreads(parallel ? 2 : 1);
     solver.setParallelMode(ParallelMode::Deterministic);
     for (Int f = 1; f < static_cast<Int>(CutFamily::Count); ++f) {
@@ -3479,6 +3480,7 @@ TEST_CASE("MipSolver: a checked LP ray drops an irrelevant branch bound", "[mip]
     solver.setStrongBranchingEnabled(false);
     solver.setNumThreads(1);
     solver.setObjectivePropagationEnabled(false);  // It prunes the ray's node (#233).
+    solver.setCutoffProbing(false);
     solver.load(lp);
     REQUIRE(solver.solve().status == Status::Optimal);
     CHECK(solver.getConflictStats().ray_qualified == 0);
@@ -3787,6 +3789,7 @@ TEST_CASE("MipSolver learns from a feasible child above the incumbent", "[mip][c
     solver.setStrongBranchingEnabled(false);
     solver.setPreRootFeasibilityJumpEnabled(false);
     solver.setRootSubMipsEnabled(false);
+    solver.setCutoffProbing(false);
     solver.setNumThreads(1);
     // It prunes the child above the incumbent before its LP (#233).
     solver.setObjectivePropagationEnabled(false);
@@ -3856,6 +3859,7 @@ TEST_CASE("MipSolver: pre-LP propagation prunes a child and restores sibling bou
     solver.setTreePresolveEnabled(false);
     solver.setStrongBranchingEnabled(false);
     solver.setNumThreads(1);
+    solver.setCutoffProbing(false);
     // It closes the down child before pre-LP propagation sees it (#233).
     solver.setObjectivePropagationEnabled(false);
     solver.load(lp);
@@ -3940,6 +3944,7 @@ TEST_CASE("MipSolver: directional inference counts distinct columns at the first
     solver.setNumThreads(1);
     solver.setPreLpPropagationEnabled(true);
     solver.setObjectivePropagationEnabled(false);  // Its tightenings shift the counts (#233).
+    solver.setCutoffProbing(false);
     solver.load(lp);
 
     const auto baseline = solver.solve();
@@ -4310,6 +4315,7 @@ TEST_CASE("MipSolver: first child LP cutoffs use original columns and normalized
     solver.setTreePseudocostsEnabled(false);
     solver.setPreRootFeasibilityJumpEnabled(false);
     solver.setRootSubMipsEnabled(false);
+    solver.setCutoffProbing(false);
     solver.setNumThreads(1);
     // It closes the child before its LP cutoff (#233).
     solver.setObjectivePropagationEnabled(false);
@@ -4409,6 +4415,7 @@ TEST_CASE("MipSolver: pre-LP propagation leaves an inconclusive node LP intact",
     solver.setCutsEnabled(false);
     solver.setStrongBranchingEnabled(false);
     solver.setObjectivePropagationEnabled(false);  // Its tightenings shift the counts (#233).
+    solver.setCutoffProbing(false);
     solver.load(lp);
 
     const auto baseline = solver.solve();
@@ -4452,6 +4459,7 @@ TEST_CASE("MipSolver: depth-scheduled row fixing reaches the first LP and stays 
     solver.setTreePresolveAutoTuning(false);
     solver.setTreePresolveControls(1, 1, 1);
     solver.setObjectivePropagationEnabled(false);  // Its tightenings shift the counts (#233).
+    solver.setCutoffProbing(false);
     solver.load(lp);
 
     const auto baseline = solver.solve();
@@ -5296,6 +5304,7 @@ TEST_CASE("MipSolver: serial restarts prefer an incumbent-compatible path", "[mi
     solver.setPresolve(false);
     solver.setSymmetryEnabled(false);
     solver.setStrongBranchingEnabled(false);
+    solver.setCutoffProbing(false);
     solver.setRestartsEnabled(true);
     solver.setSerialNodePolicyOverride(NodePolicy::BestFirst);
     solver.setRestartControls(8, 2);

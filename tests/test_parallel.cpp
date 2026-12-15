@@ -728,6 +728,7 @@ TEST_CASE("Parallel: deterministic tree presolve tightens an all-discrete node",
         solver.setTreePresolveAutoTuning(false);
         solver.setTreePresolveControls(1, 1, 1);
         solver.setObjectivePropagationEnabled(false);  // It tightens the node first (#770).
+        solver.setCutoffProbing(false);
         if (opt_in) {
             solver.setDeterministicTreePresolve(true);
         }
