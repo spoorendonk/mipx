@@ -2557,6 +2557,15 @@ bool MipSolver::propagateBoundConflicts(DualSimplexSolver& lp, Real cutoff,
 void MipSolver::commitDeferredConflicts(DeferredConflicts& deferred) {
     // The serial node ages the pool on entry, before it reuses or learns; an
     // opportunistic buffer holds several nodes and ages it once per node.
+    // A clause the buffer reused must survive that ageing, as it survives
+    // the serial node's, so it is made fresh first and refreshed after.
+    for (const auto* ids : {&deferred.tightenings, &deferred.cutoffs}) {
+        for (const std::uint64_t id : *ids) {
+            if (auto* clause = findConflictClause(id)) {
+                clause->age = 0;
+            }
+        }
+    }
     ageConflictPool(std::max<Int>(1, deferred.nodes));
     for (const std::uint64_t id : deferred.tightenings) {
         // An earlier task's commit may have aged the clause out.
@@ -5752,6 +5761,14 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
                     if (queue.empty()) {
                         if (!persistent || active_nodes == 0) {
                             break;
+                        }
+                        // Publish what this worker holds before it idles, outside
+                        // the queue lock, then look at the queue again.
+                        if (local_conflicts.nodes > 0) {
+                            lock.unlock();
+                            commitOpportunisticConflicts(local_conflicts);
+                            lock.lock();
+                            continue;
                         }
                         ++idle_waits;
                         queue_changed.wait(lock);
