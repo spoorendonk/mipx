@@ -1218,8 +1218,10 @@ private:
 
     struct NodeScratch {
         /// Threads for this node's strong-branch probes (#799); 0 probes
-        /// serially on the node's LP. Set by the tree before each node.
-        Int strong_branch_probe_threads = 0;
+        /// serially on the node's LP, and a negative count leaves the
+        /// branching rule's own. Set by the tree before each node when
+        /// parallel strong branching is on.
+        Int strong_branch_probe_threads = -1;
         std::vector<Int> var_epoch;
         std::vector<Index> var_pos;
         Int current_epoch = 1;

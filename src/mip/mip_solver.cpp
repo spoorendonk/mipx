@@ -4703,7 +4703,10 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
                 node_scratch.restart_index > 0 ? &diversification : nullptr,
                 node.depth > 0 ? node_scratch.tree_branch_lookahead_probe_cap : 0};
             const Int saved_probe_threads = branching_rule_.strongBranchProbeThreads();
-            branching_rule_.setStrongBranchProbeThreads(node_scratch.strong_branch_probe_threads);
+            if (node_scratch.strong_branch_probe_threads >= 0) {
+                branching_rule_.setStrongBranchProbeThreads(
+                    node_scratch.strong_branch_probe_threads);
+            }
             selection = branching_rule_.selectWithBranchTrace(
                 lp, problem_, node_primals_out, current_lower, current_upper, probe_reference,
                 false, branching_stats_, activity, branch_histories,
@@ -5605,12 +5608,12 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
                     computeStrongBranchBudget(search_profile_, task.node.depth,
                                               nodes_since_incumbent + i, restart_stagnation_nodes_);
                 ++search_stats_.strong_budget_updates;
-                // Parallel strong branching (#799): the threads this batch
-                // leaves idle go to its tasks by index, from the batch size
-                // alone, so the split repeats from run to run.
+                // Parallel strong branching (#799): the worker threads this
+                // batch leaves idle go to its tasks by index, from the batch
+                // size alone, so the split repeats from run to run.
                 const Int probe_threads = parallelStrongBranchingActive()
-                                              ? probeThreadsForTask(i, batch_size, num_threads_)
-                                              : 0;
+                                              ? probeThreadsForTask(i, batch_size, actual_threads)
+                                              : -1;
                 workers[static_cast<std::size_t>(task.worker_id)]
                     .node_scratch.strong_branch_probe_threads = probe_threads;
                 task.strong_branch_budget =
