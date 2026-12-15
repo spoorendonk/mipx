@@ -298,7 +298,7 @@ struct MipSearchStats {
     Int first_restart_branch_node_id = -1;
     Index first_restart_branch_baseline = -1;
     Index first_restart_branch_variable = -1;
-    /// Racing arms the portfolio tree ran (#800); 0 off the portfolio.
+    /// Arms the portfolio tree ran (#800, #801); 0 off the portfolio.
     Int portfolio_arms = 0;
     /// The arm whose tree gave the result: the proving one, else the one
     /// with the best bound. -1 off the portfolio.
@@ -986,15 +986,18 @@ public:
     /// a node. Needs TBB and more than one thread. Off by default.
     void setParallelStrongBranching(bool enabled) { parallel_strong_branching_ = enabled; }
     static constexpr Int kMaxProbeBudgetFactor = 4;
-    /// Portfolio tree search (#800): after the root, split the opportunistic
-    /// tree's threads into `arms` racing arms, each a full tree search over
-    /// the root's frontier with its own queue, node policy and branching
+    /// Portfolio tree search (#800): after the root, split the parallel
+    /// tree's threads into `arms` arms, each a full tree search over the
+    /// root's frontier with its own queue, node policy and branching
     /// tie-break (see portfolioArmPolicy). The arms share the incumbent, the
-    /// conflict pool (#788) and the tree cut pool (#797) when those are on,
-    /// and the node and time limits. The first arm to exhaust its tree, or
-    /// close the gap, proves the result and stops the others. Needs TBB,
-    /// opportunistic mode and at least two threads; at most one arm per
-    /// thread. 0 or 1 is off, the default.
+    /// conflict pool (#788) and the tree cut pool (#797, #796) when those
+    /// are on, and the node and time limits. In opportunistic mode they race:
+    /// the first arm to exhaust its tree, or close the gap, proves the result
+    /// and stops the others. In deterministic mode (#801) they advance in
+    /// lockstep batches and share only at a batch's boundary, in arm order,
+    /// where the first arm in arm order that proved the result wins, so a
+    /// run repeats at a fixed thread count. Needs TBB and at least two
+    /// threads; at most one arm per thread. 0 or 1 is off, the default.
     void setPortfolioArms(Int arms) { portfolio_arms_ = arms; }
     [[nodiscard]] Int portfolioArms() const { return portfolio_arms_; }
     /// Arm `arm`'s node policy: arm 0 keeps the tree's own, then
@@ -1463,10 +1466,10 @@ private:
     [[nodiscard]] bool parallelStrongBranchingActive() const {
         return parallel_strong_branching_ && strong_branching_enabled_ && num_threads_ > 1;
     }
-    /// Racing arms the opportunistic tree runs on `threads` threads (#800):
-    /// 1 when the portfolio is off.
+    /// Portfolio arms the parallel tree runs on `threads` threads, racing
+    /// (#800) or in lockstep (#801): 1 when the portfolio is off.
     [[nodiscard]] Int portfolioArmCount(Int threads) const {
-        if (portfolio_arms_ <= 1 || parallel_mode_ != ParallelMode::Opportunistic) {
+        if (portfolio_arms_ <= 1) {
             return 1;
         }
         return std::max<Int>(1, std::min(portfolio_arms_, threads));

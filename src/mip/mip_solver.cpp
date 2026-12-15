@@ -5507,6 +5507,7 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
         };
 
         struct DeterministicTask {
+            Int arm = 0;
             Int worker_id = 0;
             Int node_num = 0;
             Int strong_branch_budget = -1;
@@ -5580,9 +5581,78 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
             return;
         }
 
+        // A deterministic portfolio (#801): the workers split into arms, the
+        // t-th active worker in arm t % arms, each arm a full tree search over
+        // a copy of the root's frontier under its own node policy and
+        // branching tie-break (see portfolioArmPolicy). The arms advance in
+        // lockstep: each round, every arm still racing takes a batch from its
+        // own queue for its own workers, all tasks run in one parallel_for,
+        // and they commit in arm order, then task order. The incumbent,
+        // conflicts and tree cuts so cross between arms only at the round's
+        // boundary, the epoch's end, and in arm order, and the boundary
+        // decides termination: the first arm in arm order whose search proved
+        // the result wins. Arm 0 is the plain deterministic tree, its policy
+        // switches and restarts included; off the portfolio it is the only
+        // arm and runs on the caller's queue.
+        struct DeterministicArm {
+            NodeQueue* queue = nullptr;
+            std::optional<NodeQueue> own_queue;
+            std::vector<Int> workers;
+            Int nodes_since_incumbent = 0;
+            Int nodes = 0;
+            NodePolicy policy = NodePolicy::BestFirst;
+            bool finished = false;
+        };
+        const Int arm_count = portfolioArmCount(static_cast<Int>(active_workers.size()));
+        const bool portfolio = arm_count > 1;
+        std::vector<DeterministicArm> arms(static_cast<std::size_t>(arm_count));
+        Real entry_dropped_bound = kInf;
+        {
+            std::lock_guard<std::mutex> lock(no_verdict_mutex_);
+            entry_dropped_bound = lp_stats_.dropped_node_bound;
+        }
+        for (Int a = 0; a < arm_count; ++a) {
+            auto& arm = arms[static_cast<std::size_t>(a)];
+            if (a == 0) {
+                arm.queue = &queue;
+            } else {
+                arm.own_queue.emplace(queue);
+                arm.own_queue->setPolicy(portfolioArmPolicy(a, queue.policy()));
+                arm.queue = &*arm.own_queue;
+            }
+            arm.policy = arm.queue->policy();
+        }
+        for (std::size_t j = 0; j < active_workers.size(); ++j) {
+            const Int a = static_cast<Int>(j) % arm_count;
+            arms[static_cast<std::size_t>(a)].workers.push_back(active_workers[j]);
+            workers[static_cast<std::size_t>(active_workers[j])].node_scratch.portfolio_arm = a;
+        }
+        if (verbose_ && portfolio) {
+            log_.log("Portfolio: %d arms in lockstep (deterministic)\n", arm_count);
+        }
+        // The lowest bound of a node the arm dropped without an LP verdict,
+        // or the search had dropped before the tree began. Each worker's
+        // scratch keeps its own drops, and a worker stays in one arm.
+        const auto arm_dropped_bound = [&](const DeterministicArm& arm) {
+            Real bound = entry_dropped_bound;
+            for (const Int t : arm.workers) {
+                bound = std::min(bound,
+                                 workers[static_cast<std::size_t>(t)].node_scratch.dropped_bound);
+            }
+            return bound;
+        };
+        // A portfolio arm's bound covers its drops; off it the caller adds
+        // them once the search ends.
+        const auto arm_frontier_bound = [&](const DeterministicArm& arm) {
+            const Real bound = arm.queue->bestBound();
+            return portfolio ? std::min(bound, arm_dropped_bound(arm)) : bound;
+        };
+        // The arm whose search proved the result, by exhaustion or gap; -1 if none.
+        Int proving_arm = -1;
+
         uint64_t det_heur_next_tick = kDetHeurGateQuantumTicks;
         uint64_t det_log_next_tick = kDetLogQuantumTicks;
-        Int nodes_since_incumbent = 0;
+        std::vector<Int> arm_batch(static_cast<std::size_t>(arm_count), 0);
         while (true) {
             if (nodes_explored >= node_limit_) {
                 break;
@@ -5590,71 +5660,107 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
             if (elapsed() >= time_limit_) {
                 break;
             }
-            if (queue.empty()) {
+
+            // The boundary: in arm order, each arm prunes its frontier and
+            // checks whether its search has proved the result.
+            bool racing = false;
+            for (Int a = 0; a < arm_count && proving_arm < 0; ++a) {
+                auto& arm = arms[static_cast<std::size_t>(a)];
+                NodeQueue& arm_queue = *arm.queue;
+                if (!arm.finished) {
+                    if (incumbent < kInf) {
+                        arm_queue.prune(pruneBound(incumbent));
+                    }
+                    arm.finished = arm_queue.empty();
+                }
+                if (arm.finished) {
+                    // A tree run out proves the result, unless a node of it
+                    // was dropped open: a later incumbent may close that.
+                    const Real dropped = portfolio ? arm_dropped_bound(arm) : kInf;
+                    if (!(dropped < kInf && dropped < pruneBound(incumbent))) {
+                        proving_arm = a;
+                    }
+                    continue;
+                }
+                if (incumbent < kInf && computeGap(incumbent, arm_frontier_bound(arm)) < gap_tol_) {
+                    proving_arm = a;
+                    break;
+                }
+                racing = true;
+            }
+            if (proving_arm >= 0 || !racing) {
                 break;
             }
 
-            if (incumbent < kInf) {
-                queue.prune(pruneBound(incumbent));
-                if (queue.empty()) {
-                    break;
+            if (auto& lead = arms.front(); !lead.finished) {
+                NodeQueue& lead_queue = *lead.queue;
+                const NodePolicy target_policy =
+                    selectSearchPolicy(search_profile_, lead.nodes_since_incumbent);
+                if (lead_queue.policy() != target_policy) {
+                    lead_queue.setPolicy(target_policy);
+                    ++search_stats_.policy_switches;
                 }
-            }
-            const Real best_bound = queue.bestBound();
-            if (incumbent < kInf && computeGap(incumbent, best_bound) < gap_tol_) {
-                break;
-            }
 
-            const NodePolicy target_policy =
-                selectSearchPolicy(search_profile_, nodes_since_incumbent);
-            if (queue.policy() != target_policy) {
-                queue.setPolicy(target_policy);
-                ++search_stats_.policy_switches;
-            }
-
-            const bool allow_restarts =
-                (search_profile_ == SearchProfile::Aggressive) || restarts_enabled_;
-            if (allow_restarts && search_profile_ != SearchProfile::Stable &&
-                nodes_since_incumbent >= restart_stagnation_nodes_ &&
-                queue.size() > restart_keep_nodes_) {
-                // Keep deterministic threaded restart exact-safe as well.
-                queue.setPolicy(NodePolicy::BestFirst);
-                ++search_stats_.restarts;
-                nodes_since_incumbent = 0;
-                if (queue.empty()) {
-                    break;
+                const bool allow_restarts =
+                    (search_profile_ == SearchProfile::Aggressive) || restarts_enabled_;
+                if (allow_restarts && search_profile_ != SearchProfile::Stable &&
+                    lead.nodes_since_incumbent >= restart_stagnation_nodes_ &&
+                    lead_queue.size() > restart_keep_nodes_) {
+                    // Keep deterministic threaded restart exact-safe as well.
+                    lead_queue.setPolicy(NodePolicy::BestFirst);
+                    ++search_stats_.restarts;
+                    lead.nodes_since_incumbent = 0;
                 }
             }
 
-            const Int remaining_nodes = std::max<Int>(0, node_limit_ - nodes_explored);
-            const Int batch_size =
-                std::min<Int>(remaining_nodes,
-                              std::min<Int>(queue.size(), static_cast<Int>(active_workers.size())));
+            // Each arm's batch, in arm order, within the node limit.
+            Int remaining_nodes = std::max<Int>(0, node_limit_ - nodes_explored);
+            Int batch_size = 0;
+            for (Int a = 0; a < arm_count; ++a) {
+                const auto& arm = arms[static_cast<std::size_t>(a)];
+                const Int take =
+                    arm.finished
+                        ? 0
+                        : std::min<Int>(remaining_nodes,
+                                        std::min<Int>(arm.queue->size(),
+                                                      static_cast<Int>(arm.workers.size())));
+                arm_batch[static_cast<std::size_t>(a)] = take;
+                remaining_nodes -= take;
+                batch_size += take;
+            }
             if (batch_size <= 0) {
                 break;
             }
             const Real batch_incumbent = incumbent;
 
             std::vector<DeterministicTask> tasks(static_cast<std::size_t>(batch_size));
-            for (Int i = 0; i < batch_size; ++i) {
-                auto& task = tasks[static_cast<std::size_t>(i)];
-                task.worker_id = active_workers[static_cast<std::size_t>(i)];
-                task.node_num = ++nodes_explored;
-                task.node = queue.pop();
-                task.strong_branch_budget =
-                    computeStrongBranchBudget(search_profile_, task.node.depth,
-                                              nodes_since_incumbent + i, restart_stagnation_nodes_);
-                ++search_stats_.strong_budget_updates;
-                // Parallel strong branching (#799): the worker threads this
-                // batch leaves idle go to its tasks by index, from the batch
-                // size alone, so the split repeats from run to run.
-                const Int probe_threads = parallelStrongBranchingActive()
-                                              ? probeThreadsForTask(i, batch_size, actual_threads)
-                                              : -1;
-                workers[static_cast<std::size_t>(task.worker_id)]
-                    .node_scratch.strong_branch_probe_threads = probe_threads;
-                task.strong_branch_budget =
-                    scaledProbeBudget(task.strong_branch_budget, probe_threads);
+            Int task_index = 0;
+            for (Int a = 0; a < arm_count; ++a) {
+                auto& arm = arms[static_cast<std::size_t>(a)];
+                for (Int k = 0; k < arm_batch[static_cast<std::size_t>(a)]; ++k, ++task_index) {
+                    auto& task = tasks[static_cast<std::size_t>(task_index)];
+                    task.arm = a;
+                    task.worker_id = arm.workers[static_cast<std::size_t>(k)];
+                    task.node_num = ++nodes_explored;
+                    task.node = arm.queue->pop();
+                    ++arm.nodes;
+                    task.strong_branch_budget = computeStrongBranchBudget(
+                        search_profile_, task.node.depth, arm.nodes_since_incumbent + k,
+                        restart_stagnation_nodes_);
+                    ++search_stats_.strong_budget_updates;
+                    // Parallel strong branching (#799): the worker threads
+                    // this batch leaves idle go to its tasks by index, from
+                    // the batch size alone, so the split repeats from run to
+                    // run.
+                    const Int probe_threads =
+                        parallelStrongBranchingActive()
+                            ? probeThreadsForTask(task_index, batch_size, actual_threads)
+                            : -1;
+                    workers[static_cast<std::size_t>(task.worker_id)]
+                        .node_scratch.strong_branch_probe_threads = probe_threads;
+                    task.strong_branch_budget =
+                        scaledProbeBudget(task.strong_branch_budget, probe_threads);
+                }
             }
 
             if (synced_tree_cuts < shared_tree_cuts.size()) {
@@ -5791,10 +5897,9 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
                     }
                 }
 
-                if (!task.children.empty()) {
-                    for (auto& child : task.children) {
-                        queue.push(std::move(child));
-                    }
+                auto& task_arm = arms[static_cast<std::size_t>(task.arm)];
+                for (auto& child : task.children) {
+                    task_arm.queue->push(std::move(child));
                 }
 
                 if (verbose_) {
@@ -5807,19 +5912,94 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
                         }
                     }
                     if (emit_log) {
-                        const Real log_best_bound =
-                            queue.empty() ? (incumbent < kInf ? incumbent : root_bound)
-                                          : queue.bestBound();
-                        logProgress(nodes_explored, queue.size(), total_lp_iters, incumbent,
+                        Real log_best_bound = -kInf;
+                        Int log_open = 0;
+                        if (portfolio) {
+                            // Each arm covers the whole tree, so the best
+                            // arm bound holds; an arm's bound counts its
+                            // tasks this batch has yet to commit.
+                            for (Int a = 0; a < arm_count; ++a) {
+                                const auto& arm = arms[static_cast<std::size_t>(a)];
+                                Real bound = arm_frontier_bound(arm);
+                                Int open = arm.queue->size();
+                                for (Int j = i + 1; j < batch_size; ++j) {
+                                    const auto& pending = tasks[static_cast<std::size_t>(j)];
+                                    if (pending.arm == a) {
+                                        bound = std::min(bound, pending.node.lp_bound);
+                                        ++open;
+                                    }
+                                }
+                                if (a == 0 || bound > log_best_bound) {
+                                    log_best_bound = bound;
+                                    log_open = open;
+                                }
+                            }
+                        } else {
+                            log_best_bound = queue.bestBound();
+                            log_open = queue.size();
+                        }
+                        if (log_best_bound >= kInf) {
+                            log_best_bound = incumbent < kInf ? incumbent : root_bound;
+                        }
+                        logProgress(nodes_explored, log_open, total_lp_iters, incumbent,
                                     log_best_bound, static_cast<double>(cur_ticks) * 1e-6,
                                     found_incumbent, task.node_int_inf);
                     }
                 }
 
+                // Stagnation counts nodes since the shared incumbent improved.
                 if (found_incumbent) {
-                    nodes_since_incumbent = 0;
+                    for (auto& arm : arms) {
+                        arm.nodes_since_incumbent = 0;
+                    }
                 } else {
-                    ++nodes_since_incumbent;
+                    ++task_arm.nodes_since_incumbent;
+                }
+            }
+        }
+
+        if (portfolio) {
+            // The result is the proving arm's tree, else the one with the
+            // best bound: each covers the whole tree. Its frontier becomes
+            // the caller's queue and its drops the search's.
+            for (auto& arm : arms) {
+                arm.policy = arm.queue->policy();  // before a queue moves out
+            }
+            Int result_arm = proving_arm;
+            if (result_arm < 0) {
+                Real best = -kInf;
+                for (Int a = 0; a < arm_count; ++a) {
+                    const Real bound = arm_frontier_bound(arms[static_cast<std::size_t>(a)]);
+                    if (result_arm < 0 || bound > best) {
+                        best = bound;
+                        result_arm = a;
+                    }
+                }
+            }
+            auto& result = arms[static_cast<std::size_t>(result_arm)];
+            if (result_arm != 0) {
+                queue = std::move(*result.own_queue);
+            }
+            {
+                const Real result_dropped = arm_dropped_bound(result);
+                std::lock_guard<std::mutex> lock(no_verdict_mutex_);
+                lp_stats_.dropped_node_bound = result_dropped;
+            }
+            search_stats_.portfolio_arms = arm_count;
+            search_stats_.portfolio_result_arm = result_arm;
+            search_stats_.portfolio_proved = proving_arm >= 0;
+            if (verbose_) {
+                for (Int a = 0; a < arm_count; ++a) {
+                    const auto& report = arms[static_cast<std::size_t>(a)];
+                    log_.log("Portfolio arm %d (%s): %d nodes%s\n", a,
+                             nodePolicyName(report.policy), report.nodes,
+                             report.finished ? ", tree exhausted" : "");
+                }
+                if (proving_arm >= 0) {
+                    log_.log("Portfolio: arm %d proved the result\n", result_arm);
+                } else {
+                    log_.log("Portfolio: no arm proved the result; arm %d holds the best bound\n",
+                             result_arm);
                 }
             }
         }

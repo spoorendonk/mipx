@@ -181,7 +181,7 @@ void printUsage(FILE* out) {
                  "[--tree-cuts|--no-tree-cuts] [--tree-cut-propagation] "
                  "[--parallel-tree-cuts (TBB tree)] "
                  "[--parallel-strong-branching (TBB tree)] "
-                 "[--portfolio-arms K (opportunistic TBB tree; racing arms, off by default)] "
+                 "[--portfolio-arms K (TBB tree; racing or lockstep arms, off by default)] "
                  "[--objective-propagation|--no-objective-propagation] "
                  "[--objective-integrality|--no-objective-integrality] "
                  "[--tree-pseudocosts|--no-tree-pseudocosts] "
