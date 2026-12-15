@@ -306,6 +306,16 @@ public:
     /// useful budget; below 2 no probe runs, which disables strong branching.
     void setStrongBranchProbeBudget(Int b) { strong_branch_probe_budget_ = std::max<Int>(0, b); }
     [[nodiscard]] Int strongBranchProbeBudget() const { return strong_branch_probe_budget_; }
+    /// Threads for one strong-branch pass's probes (#798). 0, the default,
+    /// probes serially on the node's LP. From 1 up, a pass plans its fresh
+    /// probes, runs each on a copy of the node's LP taken before probing,
+    /// across up to this many threads, and consumes the outcomes in
+    /// candidate order, so the selection and the recorded samples do not
+    /// depend on the count. Without TBB the planned probes run on this thread.
+    void setStrongBranchProbeThreads(Int threads) {
+        strong_branch_probe_threads_ = std::max<Int>(0, threads);
+    }
+    [[nodiscard]] Int strongBranchProbeThreads() const { return strong_branch_probe_threads_; }
     void setStrongBranchIterLimit(Int iters) {
         strong_branch_iter_limit_ = std::max<Int>(1, iters);
     }
@@ -460,6 +470,7 @@ private:
     Int reliability_threshold_ = 4;
     Int strong_branch_max_candidates_ = 8;
     Int strong_branch_probe_budget_ = kDefaultStrongBranchProbeBudget;  // Directional probes.
+    Int strong_branch_probe_threads_ = 0;  // 0: serial probes on the node's LP.
     Int strong_branch_iter_limit_ = 60;
     Real pseudocost_fallback_ = 1.0;
     BranchScoreMode score_mode_ = BranchScoreMode::LargerGain;

@@ -6,6 +6,11 @@
 #include <numbers>
 #include <optional>
 
+#ifdef MIPX_HAS_TBB
+#include <tbb/parallel_for.h>
+#include <tbb/task_arena.h>
+#endif
+
 namespace mipx {
 
 namespace {
@@ -659,12 +664,38 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
             });
             return cached == cached_probes.end() ? nullptr : &cached->outcome;
         };
+        // Planned probes (#798): this pass's fresh probes, run before the
+        // ranking loop on copies of the node's LP, and their outcomes.
+        struct PlannedProbe {
+            Index variable;
+            bool up;
+            Real lower;
+            Real upper;
+        };
+        const bool planned_probing = strong_branch_probe_threads_ > 0;
+        std::vector<PlannedProbe> planned;
+        std::vector<ProbeOutcome> planned_outcomes;
+        const auto plannedResult = [&](Index variable, bool up) -> const ProbeOutcome* {
+            for (std::size_t i = 0; i < planned.size(); ++i) {
+                if (planned[i].variable == variable && planned[i].up == up) {
+                    return &planned_outcomes[i];
+                }
+            }
+            return nullptr;
+        };
         const auto probeDirection = [&](const Candidate& c, bool up, Real lower, Real upper,
                                         const ProbeOutcome* cached) {
             if (cached != nullptr) {
                 return *cached;
             }
             --fresh_probes_remaining;
+            if (const ProbeOutcome* outcome =
+                    planned_probing ? plannedResult(c.var, up) : nullptr) {
+                if (mode == BranchScoreMode::Product) {
+                    cached_probes.push_back({c.var, up, *outcome});
+                }
+                return *outcome;
+            }
             lp.setBasis(saved_basis);
             lp.setColBounds(c.var, lower, upper);
             const auto probe = lp.solve();
@@ -732,6 +763,106 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
                 competing_score = score;
             }
         };
+        // One candidate's directions, as the ranking loop and the probe plan
+        // both read them, so the plan holds exactly the fresh probes the
+        // loop asks for until it stops.
+        struct CandidateProbes {
+            Real orig_lb;
+            Real orig_ub;
+            Real down_ub;
+            Real up_lb;
+            bool solve_down;
+            bool solve_up;
+            const ProbeOutcome* cached_down;
+            const ProbeOutcome* cached_up;
+            bool new_candidate;
+            bool skip;
+        };
+        const auto candidateProbes = [&](const Candidate& c, Int fresh_remaining,
+                                         Int distinct) -> CandidateProbes {
+            CandidateProbes p{};
+            p.orig_lb = col_lower[c.var];
+            p.orig_ub = col_upper[c.var];
+            p.down_ub = std::floor(c.value);
+            p.up_lb = std::ceil(c.value);
+            p.solve_down = p.down_ub >= p.orig_lb - 1e-12;
+            p.solve_up = p.up_lb <= p.orig_ub + 1e-12;
+            p.cached_down = replay ? cachedResult(c.var, false) : nullptr;
+            p.cached_up = replay ? cachedResult(c.var, true) : nullptr;
+            const Int fresh_needed =
+                (p.solve_down && p.cached_down == nullptr) + (p.solve_up && p.cached_up == nullptr);
+            p.new_candidate =
+                fresh_needed > 0 && p.cached_down == nullptr && p.cached_up == nullptr;
+            p.skip = replay && (fresh_needed > fresh_remaining ||
+                                (p.new_candidate && distinct >= strong_branch_max_candidates_));
+            return p;
+        };
+        if (planned_probing) {
+            Int plan_remaining = probe_budget;
+            Int plan_fresh = fresh_probes_remaining;
+            Int plan_distinct = distinct_probed;
+            for (const auto& c : shortlist) {
+                if (plan_remaining < 2)
+                    break;
+                if (!force_strong_branch && c.reliable)
+                    continue;
+                const auto p = candidateProbes(c, plan_fresh, plan_distinct);
+                if (p.skip) {
+                    continue;
+                }
+                plan_distinct += p.new_candidate;
+                if (p.solve_down && p.cached_down == nullptr) {
+                    planned.push_back({c.var, false, p.orig_lb, p.down_ub});
+                    --plan_fresh;
+                }
+                if (p.solve_up && p.cached_up == nullptr) {
+                    planned.push_back({c.var, true, p.up_lb, p.orig_ub});
+                    --plan_fresh;
+                }
+                plan_remaining -= 2;
+            }
+            // Each probe starts from a copy of the node's LP as it stands
+            // now, so its outcome depends on its bounds alone, not on the
+            // thread that ran it or the probes that ran before it.
+            planned_outcomes.assign(planned.size(), ProbeOutcome{});
+            const auto runPlanned = [&](DualSimplexSolver& probe_lp, std::size_t i) {
+                const auto& p = planned[i];
+                probe_lp = lp;
+                probe_lp.setColBounds(p.variable, p.lower, p.upper);
+                auto& outcome = planned_outcomes[i];
+                outcome.result = probe_lp.solve();
+                if (lookahead && outcome.result.status == Status::Optimal &&
+                    std::isfinite(outcome.result.objective) && !deadline.passed()) {
+                    outcome.split = firstChildSplit(probe_lp, problem, col_lower, col_upper,
+                                                    p.variable, p.lower, p.upper);
+                }
+            };
+            const auto shares = static_cast<std::size_t>(std::min<std::size_t>(
+                static_cast<std::size_t>(strong_branch_probe_threads_), planned.size()));
+            const auto runShare = [&](std::size_t share) {
+                DualSimplexSolver probe_lp;
+                for (std::size_t i = share; i < planned.size(); i += shares) {
+                    runPlanned(probe_lp, i);
+                }
+            };
+#ifdef MIPX_HAS_TBB
+            if (shares > 1) {
+                tbb::task_arena arena(static_cast<int>(shares));
+                arena.execute([&] { tbb::parallel_for(std::size_t{0}, shares, runShare); });
+            } else
+#endif
+            {
+                for (std::size_t share = 0; share < shares; ++share) {
+                    runShare(share);
+                }
+            }
+            for (const auto& outcome : planned_outcomes) {
+                ++telemetry.strong_branch_probes;
+                telemetry.strong_branch_probe_iters += outcome.result.iterations;
+                telemetry.strong_branch_probe_work_units += outcome.result.work_units;
+            }
+        }
+
         Int remaining = probe_budget;
         for (const auto& c : shortlist) {
             if (remaining < 2)
@@ -739,20 +870,10 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
             if (!force_strong_branch && c.reliable)
                 continue;
 
-            const Real orig_lb = col_lower[c.var];
-            const Real orig_ub = col_upper[c.var];
-            const Real down_ub = std::floor(c.value);
-            const Real up_lb = std::ceil(c.value);
-            const bool solve_down = down_ub >= orig_lb - 1e-12;
-            const bool solve_up = up_lb <= orig_ub + 1e-12;
-            const ProbeOutcome* cached_down = replay ? cachedResult(c.var, false) : nullptr;
-            const ProbeOutcome* cached_up = replay ? cachedResult(c.var, true) : nullptr;
-            const Int fresh_needed =
-                (solve_down && cached_down == nullptr) + (solve_up && cached_up == nullptr);
-            const bool new_candidate =
-                fresh_needed > 0 && cached_down == nullptr && cached_up == nullptr;
-            if (replay && (fresh_needed > fresh_probes_remaining ||
-                           (new_candidate && distinct_probed >= strong_branch_max_candidates_))) {
+            const auto [orig_lb, orig_ub, down_ub, up_lb, solve_down, solve_up, cached_down,
+                        cached_up, new_candidate, skip] =
+                candidateProbes(c, fresh_probes_remaining, distinct_probed);
+            if (skip) {
                 continue;
             }
             distinct_probed += new_candidate;

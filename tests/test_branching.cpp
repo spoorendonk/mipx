@@ -5,6 +5,8 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
+#include <cmath>
+#include <cstdint>
 #include <limits>
 
 using namespace mipx;
@@ -1292,4 +1294,121 @@ TEST_CASE("pseudocostNodeEstimate is the LP bound without fractional variables",
     // A non-finite LP bound is passed through untouched (no NaN arithmetic).
     const std::vector<Real> fractional = {3.5, 1.5};
     CHECK(pseudocostNodeEstimate(rule, problem, fractional, -kInf) == -kInf);
+}
+
+namespace {
+
+// A multi-row knapsack whose LP relaxation leaves several binaries
+// fractional, for strong branching over more than one candidate.
+LpProblem plannedProbeKnapsack() {
+    LpProblem lp;
+    constexpr Index kCols = 12;
+    constexpr Index kRows = 5;
+    lp.num_cols = kCols;
+    lp.num_rows = kRows;
+    lp.col_lower.assign(kCols, 0.0);
+    lp.col_upper.assign(kCols, 1.0);
+    lp.col_type.assign(kCols, VarType::Binary);
+    std::uint32_t state = 12345;
+    const auto next = [&]() {
+        state = state * 1664525u + 1013904223u;
+        return static_cast<Real>((state >> 16) % 17 + 3);
+    };
+    lp.obj.resize(kCols);
+    for (auto& c : lp.obj) {
+        c = -next();
+    }
+    std::vector<Triplet> entries;
+    for (Index i = 0; i < kRows; ++i) {
+        Real total = 0.0;
+        for (Index j = 0; j < kCols; ++j) {
+            const Real a = next();
+            total += a;
+            entries.push_back({i, j, a});
+        }
+        lp.row_lower.push_back(-kInf);
+        lp.row_upper.push_back(std::floor(total / 2.5));
+    }
+    lp.matrix = SparseMatrix(kRows, kCols, entries);
+    return lp;
+}
+
+struct PlannedProbeRun {
+    Index variable = -1;
+    BranchingTelemetry telemetry;
+    std::vector<StrongBranchPseudocostSample> deferred_samples;
+    Index deferred_variable = -1;
+    std::vector<Real> up_pseudocost;
+    std::vector<Real> down_pseudocost;
+};
+
+PlannedProbeRun runPlannedProbes(BranchScoreMode mode, Int lookahead_cap, Int threads) {
+    const LpProblem lp = plannedProbeKnapsack();
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    solver.load(lp);
+    const auto result = solver.solve();
+    REQUIRE(result.status == Status::Optimal);
+    const auto primals = solver.getPrimalValues();
+    Int fractional = 0;
+    for (const Real x : primals) {
+        fractional += std::abs(x - std::round(x)) > 1e-6;
+    }
+    REQUIRE(fractional >= 3);
+
+    PlannedProbeRun run;
+    ReliabilityBranching branching;
+    branching.reset(lp.num_cols);
+    branching.setScoreMode(mode);
+    branching.setStrongBranchProbeBudget(16);
+    branching.setStrongBranchProbeThreads(threads);
+
+    std::vector<StrongBranchPseudocostSample> samples;
+    BranchingTelemetry deferred_telemetry;
+    run.deferred_variable =
+        branching
+            .selectDeferred(solver, lp, primals, lp.col_lower, lp.col_upper, result.objective, 16,
+                            deferred_telemetry, run.deferred_samples)
+            .variable;
+
+    BranchSelectionHistories histories;
+    histories.tree_lookahead_probe_cap = lookahead_cap;
+    run.variable = branching
+                       .selectWithHistories(solver, lp, primals, lp.col_lower, lp.col_upper,
+                                            result.objective, false, run.telemetry, {}, histories)
+                       .variable;
+    for (Index j = 0; j < lp.num_cols; ++j) {
+        run.up_pseudocost.push_back(branching.upPseudoCost(j));
+        run.down_pseudocost.push_back(branching.downPseudoCost(j));
+    }
+    return run;
+}
+
+}  // namespace
+
+TEST_CASE("Planned strong-branch probes select and record the same at 1 and 4 threads",
+          "[branching]") {
+    const auto mode =
+        GENERATE(BranchScoreMode::LargerGain, BranchScoreMode::Balanced, BranchScoreMode::Product);
+    const Int lookahead_cap = GENERATE(0, 6);
+    const auto one = runPlannedProbes(mode, lookahead_cap, 1);
+    const auto four = runPlannedProbes(mode, lookahead_cap, 4);
+
+    CHECK(one.variable >= 0);
+    CHECK(one.telemetry.strong_branch_probes > 2);
+    CHECK(four.variable == one.variable);
+    CHECK(four.deferred_variable == one.deferred_variable);
+    CHECK(four.telemetry.strong_branch_probes == one.telemetry.strong_branch_probes);
+    CHECK(four.telemetry.strong_branch_probe_iters == one.telemetry.strong_branch_probe_iters);
+    CHECK(four.telemetry.pseudocost_updates_strong == one.telemetry.pseudocost_updates_strong);
+    CHECK(four.telemetry.tree_lookahead.lp_solves == one.telemetry.tree_lookahead.lp_solves);
+    REQUIRE(four.deferred_samples.size() == one.deferred_samples.size());
+    CHECK_FALSE(one.deferred_samples.empty());
+    for (std::size_t i = 0; i < one.deferred_samples.size(); ++i) {
+        CHECK(four.deferred_samples[i].variable == one.deferred_samples[i].variable);
+        CHECK(four.deferred_samples[i].up_direction == one.deferred_samples[i].up_direction);
+        CHECK(four.deferred_samples[i].gain_per_unit == one.deferred_samples[i].gain_per_unit);
+    }
+    CHECK(four.up_pseudocost == one.up_pseudocost);
+    CHECK(four.down_pseudocost == one.down_pseudocost);
 }
