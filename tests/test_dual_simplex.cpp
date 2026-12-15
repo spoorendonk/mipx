@@ -3290,6 +3290,122 @@ TEST_CASE("DualSimplex: Auto goes back to DSE after a Devex stall", "[dual_simpl
     CHECK(switched.cost + switched.degenerate == 1);
 }
 
+TEST_CASE("DualSimplex: auto_dse_each_solve starts a warm solve on DSE after a fallback",
+          "[dual_simplex][dse]") {
+    const auto lp = buildBoxedRangedLP(40, 120);
+    using Access = mipx::test::DualSimplexPricingAccess;
+
+    // As in the stall switch test, the cost rule leaves DSE at its first
+    // DSE pivot, so a solve that starts on DSE falls back once.
+    DualSimplexOptions opts;
+    opts.pricing = PricingStrategy::Auto;
+    opts.dse_fallback_rule = DseFallbackRule::Cost;
+    opts.dse_fallback_cost_ratio = 0.0;
+    opts.dse_warmup_window = 1;
+    opts.dse_fallback_window = 1;
+    opts.devex_stall_dse_switch_pivots = 0;
+
+    // Cuts a tenth off the room above the first three basic structurals
+    // strictly inside their bounds, so the warm solve has dual pivots to take.
+    auto tighten = [&](LpSolver& solver, const std::vector<Real>& x,
+                       const std::vector<BasisStatus>& basis) {
+        Index tightened = 0;
+        for (Index j = 0; j < lp.num_cols && tightened < 3; ++j) {
+            if (basis[j] == BasisStatus::Basic && x[j] > lp.col_lower[j] + 1e-3) {
+                solver.setColBounds(j, lp.col_lower[j],
+                                    lp.col_lower[j] + 0.9 * (x[j] - lp.col_lower[j]));
+                ++tightened;
+            }
+        }
+        return tightened;
+    };
+
+    auto warmSolveWith = [&](bool each_solve) {
+        opts.auto_dse_each_solve = each_solve;
+        DualSimplexSolver solver;
+        solver.setVerbose(false);
+        solver.setOptions(opts);
+        solver.load(lp);
+        REQUIRE(solver.solve().status == Status::Optimal);
+        const auto first = solver.getDseFallbackStats();
+        REQUIRE(first.cost + first.degenerate == 1);
+        CHECK(first.dse_solve_restarts == 0);
+        REQUIRE(Access::dseFellBack(solver));
+        const auto x = solver.getPrimalValues();
+        const auto basis = solver.getBasis();
+        REQUIRE(tighten(solver, x, basis) > 0);
+
+        DualSimplexSolver fresh;
+        fresh.setVerbose(false);
+        fresh.load(lp);
+        tighten(fresh, x, basis);
+        const auto expected = fresh.solve();
+        REQUIRE(expected.status == Status::Optimal);
+
+        const auto result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        CHECK_FALSE(solver.basisStartStats().cold_start);
+        CHECK(std::abs(result.objective - expected.objective) <=
+              1e-9 * (1.0 + std::abs(expected.objective)));
+        CHECK(solver.getDegeneracyStats().dual_pivots > 0);
+        // A fallback within the call is kept for its rest, either way.
+        CHECK(Access::dseFellBack(solver));
+        return solver.getDseFallbackStats();
+    };
+
+    // Sticky: the warm solve starts on Devex, so it has no DSE to leave.
+    const auto sticky = warmSolveWith(false);
+    CHECK(sticky.dse_solve_restarts == 0);
+    CHECK(sticky.cost + sticky.degenerate == 0);
+    // Each solve: it starts on DSE and falls back again within the call.
+    const auto each = warmSolveWith(true);
+    CHECK(each.dse_solve_restarts == 1);
+    CHECK(each.cost + each.degenerate == 1);
+}
+
+TEST_CASE("DualSimplex: auto_dse_each_solve computes exact weights at the restart",
+          "[dual_simplex][dse]") {
+    const auto lp = buildBoxedRangedLP(40, 120);
+    using Access = mipx::test::DualSimplexPricingAccess;
+
+    // The first solve falls back (cost rule, ratio 0); the second may not
+    // (the ratio back at 1), so its weights survive the call and must be the
+    // exact ones of its basis, updated through its pivots.
+    DualSimplexOptions opts;
+    opts.pricing = PricingStrategy::Auto;
+    opts.dse_fallback_rule = DseFallbackRule::Cost;
+    opts.dse_fallback_cost_ratio = 0.0;
+    opts.dse_warmup_window = 1;
+    opts.dse_fallback_window = 1;
+    opts.devex_stall_dse_switch_pivots = 0;
+    opts.auto_dse_each_solve = true;
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    solver.setOptions(opts);
+    solver.load(lp);
+    REQUIRE(solver.solve().status == Status::Optimal);
+    REQUIRE(Access::dseFellBack(solver));
+    REQUIRE(Access::dseWeights(solver).empty());
+
+    opts.dse_fallback_cost_ratio = 1.0;
+    opts.dse_fallback_window = 1000000;
+    opts.dse_warmup_window = 1000000;
+    solver.setOptions(opts);
+    // Unchanged LP: the restart's exact weights are those of the optimal
+    // basis, and no pivot moves them.
+    const auto again = solver.solve();
+    REQUIRE(again.status == Status::Optimal);
+    CHECK(solver.getDseFallbackStats().dse_solve_restarts == 1);
+    CHECK_FALSE(Access::dseFellBack(solver));
+    CHECK(Access::dseActive(solver));
+    const auto weights = Access::dseWeights(solver);
+    const auto exact = Access::exactDseWeights(solver);
+    REQUIRE(weights.size() == exact.size());
+    for (std::size_t i = 0; i < exact.size(); ++i) {
+        CHECK_THAT(weights[i], WithinRel(exact[i], 1e-9));
+    }
+}
+
 TEST_CASE("DualSimplex: the Devex stall switch holds under the HiGHS fallback rule",
           "[dual_simplex][dse]") {
     const auto lp = buildBoxedRangedLP(40, 120);

@@ -83,6 +83,8 @@ struct Options {
     bool dse_retain_weights = DualSimplexOptions{}.retain_dse_weights;
     bool dse_exact_pivot_weight = DualSimplexOptions{}.dse_exact_pivot_weight;
     bool dse_exact_init = false;
+    // --auto-dse-each-solve / --no-auto-dse-each-solve (#775).
+    bool auto_dse_each_solve = DualSimplexOptions{}.auto_dse_each_solve;
 };
 
 // --work-csv: a dual arm's solve time by phase (#662), the seconds of
@@ -140,14 +142,15 @@ void writeRefactorRow(std::ostream& out, const std::string& seq, const std::stri
 // replay's inference, not a state the solver reports: once Auto pricing
 // falls back to Devex (or switches back to DSE after a Devex stall, which
 // ends on Devex), the solver starts each later solve on Devex until a solve
-// starts cold (DualSimplexSolver::solveFromCurrentBasis, setupInitialBasis).
+// starts cold (DualSimplexSolver::solveFromCurrentBasis, setupInitialBasis),
+// unless auto_dse_each_solve starts it on DSE (dse_solve_restarts, #775).
 // The rest is DegeneracyStats and DseFallbackStats of the solve.
 constexpr auto kPathCsvHeader =
     "seq,arm,iterations,added_columns,cold_start,devex_at_entry,dual_pivots,primal_pivots,"
     "retry_iterations,box_phase1_iterations,dual_degenerate_pivots,primal_degenerate_pivots,"
     "cost_perturbed,cost_shifted_columns,stall_cost_perturbations,cost_perturbation_removals,"
     "first_cost_perturbation_removal,cleanup_phases,final_dual_pricings,first_final_dual_pricing,"
-    "bound_flips,dse_fallbacks,first_fallback_iteration,devex_stall_switches\n";
+    "bound_flips,dse_fallbacks,first_fallback_iteration,devex_stall_switches,dse_solve_restarts\n";
 
 // Writes the row and returns whether the solver's next solve starts on Devex.
 bool writePathRow(std::ostream& out, const std::string& seq, const std::string& arm, Int iterations,
@@ -157,8 +160,10 @@ bool writePathRow(std::ostream& out, const std::string& seq, const std::string& 
     const auto& fb = dual.getDseFallbackStats();
     const bool cold = dual.basisStartStats().cold_start;
     const Int fallbacks = fb.cost + fb.degenerate + fb.density + fb.weight_error;
-    // A cold start clears a carried fallback, so only forced Devex remains.
-    const bool devex_at_entry = forced_devex || (fallback_carried && !cold);
+    // A cold start clears a carried fallback, and so does a call that
+    // auto_dse_each_solve starts on DSE, so only forced Devex remains.
+    const bool carried = fallback_carried && !cold && fb.dse_solve_restarts == 0;
+    const bool devex_at_entry = forced_devex || carried;
     out << seq << ',' << arm << ',' << iterations << ',' << added_columns << ',' << (cold ? 1 : 0)
         << ',' << (devex_at_entry ? 1 : 0) << ',' << d.dual_pivots << ',' << d.primal_pivots << ','
         << d.retry_iterations << ',' << d.box_phase1_iterations << ',' << d.dual_degenerate_pivots
@@ -167,8 +172,8 @@ bool writePathRow(std::ostream& out, const std::string& seq, const std::string& 
         << d.cost_perturbation_removals << ',' << d.first_cost_perturbation_removal << ','
         << d.cleanup_phases << ',' << d.final_dual_pricings << ',' << d.first_final_dual_pricing
         << ',' << d.bound_flips << ',' << fallbacks << ',' << fb.first_fallback_iteration << ','
-        << fb.devex_stall_switches << '\n';
-    return (fallback_carried && !cold) || fallbacks > 0 || fb.devex_stall_switches > 0;
+        << fb.devex_stall_switches << ',' << fb.dse_solve_restarts << '\n';
+    return carried || fallbacks > 0 || fb.devex_stall_switches > 0;
 }
 
 DualSimplexOptions dualOptions(const Options& o) {
@@ -188,6 +193,7 @@ DualSimplexOptions dualOptions(const Options& o) {
     d.dse_exact_pivot_weight = o.dse_exact_pivot_weight;
     d.dse_exact_init = o.dse_exact_init;
     d.dse_fallback_rule = o.dse_fallback_rule;
+    d.auto_dse_each_solve = o.auto_dse_each_solve;
     // A report only: the counters leave the path unchanged, the clock reads
     // add their own time to every solve.
     d.actual_work_counter = !o.work_csv.empty();
@@ -574,7 +580,7 @@ void usage() {
            "[--pricing auto|dse|devex] [--warm-box-phase1] "
            "[--dse-retain-weights|--no-dse-retain-weights] "
            "[--dse-exact-pivot-weight|--no-dse-exact-pivot-weight] [--dse-exact-init] "
-           "[--dse-fallback cost|highs]\n";
+           "[--dse-fallback cost|highs] [--auto-dse-each-solve|--no-auto-dse-each-solve]\n";
 }
 
 }  // namespace
@@ -628,6 +634,10 @@ int main(int argc, char** argv) {
             opt.dse_exact_pivot_weight = false;
         } else if (a == "--dse-exact-init") {
             opt.dse_exact_init = true;
+        } else if (a == "--auto-dse-each-solve") {
+            opt.auto_dse_each_solve = true;
+        } else if (a == "--no-auto-dse-each-solve") {
+            opt.auto_dse_each_solve = false;
         } else if (a == "--dse-fallback" && i + 1 < argc) {
             const std::string v = argv[++i];
             if (v == "cost") {

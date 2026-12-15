@@ -599,7 +599,8 @@ recorded status and objective.
     [--barrier-ne dense|sparse] [--primal-devex|--no-primal-devex] [--primal-bound-perturbation] \
     [--dual-keep-basis-on-row-removal] [--pricing auto|dse|devex] [--warm-box-phase1] \
     [--dse-retain-weights|--no-dse-retain-weights] [--dse-exact-pivot-weight|--no-dse-exact-pivot-weight] \
-    [--dse-exact-init] [--dse-fallback cost|highs] [--csv out.csv] \
+    [--dse-exact-init] [--dse-fallback cost|highs] [--auto-dse-each-solve|--no-auto-dse-each-solve] \
+    [--csv out.csv] \
     [--dual-stats-csv dual.csv] [--refactor-csv refactor.csv] [--edit-csv edit.csv] [--work-csv work.csv] \
     [--path-csv path.csv]
 ```
@@ -742,6 +743,12 @@ initialization off) when not given, as `mipx-solve`'s
 only `auto` reads). `--no-dse-retain-weights --no-dse-exact-pivot-weight
 --dse-fallback cost` is the setting before #666.
 
+`--auto-dse-each-solve` and `--no-auto-dse-each-solve` (#775) set
+`DualSimplexOptions::auto_dse_each_solve` for both dual arms, its default when
+neither is given. It matters only to `dual-warm` under `auto`: each warm solve
+then starts on DSE (exact weights, with kept weights) instead of on the Devex
+an earlier solve fell back to.
+
 `--work-csv FILE` (#662) writes one row per solve and dual arm with the
 solve's seconds by phase, from `DualSimplexSolver::ActualWorkStats` (see its
 comments in `dual_simplex.h`), the iteration of its first DSE-to-Devex
@@ -762,7 +769,7 @@ solve's path, to set a warm re-solve beside a cold one and beside HiGHS's
 phase counts (`--dev-log` below):
 
 ```text
-seq,arm,iterations,added_columns,cold_start,devex_at_entry,dual_pivots,primal_pivots,retry_iterations,box_phase1_iterations,dual_degenerate_pivots,primal_degenerate_pivots,cost_perturbed,cost_shifted_columns,stall_cost_perturbations,cost_perturbation_removals,first_cost_perturbation_removal,cleanup_phases,final_dual_pricings,first_final_dual_pricing,bound_flips,dse_fallbacks,first_fallback_iteration,devex_stall_switches
+seq,arm,iterations,added_columns,cold_start,devex_at_entry,dual_pivots,primal_pivots,retry_iterations,box_phase1_iterations,dual_degenerate_pivots,primal_degenerate_pivots,cost_perturbed,cost_shifted_columns,stall_cost_perturbations,cost_perturbation_removals,first_cost_perturbation_removal,cleanup_phases,final_dual_pricings,first_final_dual_pricing,bound_flips,dse_fallbacks,first_fallback_iteration,devex_stall_switches,dse_solve_restarts
 ```
 
 `added_columns` counts the columns added since the previous solve, and
@@ -773,7 +780,8 @@ The rest are fields of `DualSimplexSolver::DegeneracyStats` and
 pricing a solver that fell back to Devex starts each later solve on Devex
 until one starts cold, so a `dual-warm` row has 1 there after any earlier
 fallback (or switch back to DSE after a Devex stall) not followed by a cold
-start. A `dual-cold` row has 0 unless `--pricing devex`.
+start, unless `auto_dse_each_solve` started it on DSE: `dse_solve_restarts`
+is then 1. A `dual-cold` row has 0 unless `--pricing devex`.
 
 `mipx-lp-edit-bench` (`EXCLUDE_FROM_ALL`; `cmake --build build --target
 mipx-lp-edit-bench`) does the same for the solvers the replay loads afresh:

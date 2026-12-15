@@ -1204,14 +1204,21 @@ LpResult DualSimplexSolver::solve() {
     // each solve that starts on Devex.
     devex_reference_.clear();
     // The switch back to DSE after a Devex stall (#712) lasts one call too:
-    // the next one starts where Auto's fallback left it, on Devex.
+    // the next one starts where Auto's fallback left it, on Devex, unless
+    // auto_dse_each_solve takes it back to DSE (#775).
     auto_devex_pivots_ = 0;
     dse_stall_switched_ = false;
-    dse_stall_exact_init_ = false;
+    dse_exact_init_pending_ = false;
+    if (options_.auto_dse_each_solve && options_.pricing == PricingStrategy::Auto &&
+        dse_fell_back_ && has_basis_) {
+        dse_fell_back_ = false;
+        dse_exact_init_pending_ = retainDseWeights() && !dse_weights_valid_;
+        ++dse_fallback_stats_.dse_solve_restarts;
+    }
     struct StallSwitchScope {
         DualSimplexSolver& s;
         ~StallSwitchScope() {
-            s.dse_stall_exact_init_ = false;
+            s.dse_exact_init_pending_ = false;
             if (!s.dse_stall_switched_) {
                 return;
             }
@@ -3188,7 +3195,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             return;
         }
         constexpr Index kExactInitMinDim = 50;
-        if (std::exchange(dse_stall_exact_init_, false) ||
+        if (std::exchange(dse_exact_init_pending_, false) ||
             (options_.dse_exact_init && num_rows_ >= kExactInitMinDim &&
              num_rows_ <= options_.dse_exact_init_max_dim)) {
             exactDseWeights();
@@ -7288,7 +7295,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 // as this pivot's LU update may have left a refactorization
                 // due. A non-finite norm there falls back to unit weights.
                 dse_weights_valid_ = false;
-                dse_stall_exact_init_ = true;
+                dse_exact_init_pending_ = true;
                 devex_reset_count_ = 0;
                 devex_clamp_row_ = -1;
                 dse_pivots_since_init_ = 0;

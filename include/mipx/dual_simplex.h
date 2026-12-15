@@ -106,6 +106,17 @@ struct DualSimplexOptions {
     // and 88k in all with this switch (50k of them Devex). Negative:
     // max(50000, 25 m), m the rows; 0: off.
     Int devex_stall_dse_switch_pivots = -1;
+    // Under Auto, each warm solve() starts on DSE, and a fallback to Devex
+    // (or #712's switch back) lasts only for that call (#775), as HiGHS
+    // re-reads its edge-weight strategy at each solve
+    // (HEkkDual::initialiseSolve). Without this, a fallback holds for every
+    // later solve on the solver until a cold start. After a fallback the DSE
+    // weights are gone, so, with retain_dse_weights, the first weight
+    // initialization of the call computes them exactly (m BTRANs), as HiGHS
+    // does at a basis that is not all slack (computeDualSteepestEdgeWeights);
+    // without it, weights start at 1 as at any refactorization. Unlike
+    // HiGHS, a near-optimal start still begins on DSE. Off by default.
+    bool auto_dse_each_solve = false;
 
     // DSE weight initialization.
     // Exact init (w_i = ||B^{-T} e_i||^2) requires m BTRANs and by default
@@ -924,6 +935,9 @@ public:
         // Not a fallback: the switches back to DSE after a Devex stall,
         // devex_stall_dse_switch_pivots (#712), at most one a call.
         Int devex_stall_switches = 0;
+        // Not a fallback: 1 when auto_dse_each_solve started this call on
+        // DSE where an earlier call's fallback would have kept Devex (#775).
+        Int dse_solve_restarts = 0;
         // Diagnostic (#589): the iteration of the solve (its pivots and
         // retries, as DegeneracyStats sums them, the switching pivot
         // included) at the first fallback to Devex, -1 when DSE was never
@@ -1379,9 +1393,11 @@ private:
     // was made (DSE then keeps its weights and does not fall back).
     Int auto_devex_pivots_ = 0;
     bool dse_stall_switched_ = false;
-    // The switch's DSE weights are still to be computed exactly, at the next
-    // weight initialization: the factorization then matches the basis.
-    bool dse_stall_exact_init_ = false;
+    // DSE weights are still to be computed exactly, at the next weight
+    // initialization (the factorization then matches the basis): after #712's
+    // switch, or at the start of a call that auto_dse_each_solve takes back
+    // to DSE.
+    bool dse_exact_init_pending_ = false;
     [[nodiscard]] bool retainDseWeights() const {
         return options_.retain_dse_weights || dse_stall_switched_;
     }
