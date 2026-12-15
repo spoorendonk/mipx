@@ -173,7 +173,7 @@ void printUsage(FILE* out) {
                  "[--pre-lp-propagation-bounds|--no-pre-lp-propagation-bounds] "
                  "[--tree-presolve|--no-tree-presolve] "
                  "[--deterministic-tree-presolve (deterministic TBB tree)] "
-                 "[--parallel-conflicts (deterministic TBB tree)] "
+                 "[--parallel-conflicts (TBB tree, both parallel modes)] "
                  "[--tree-presolve-auto|--no-tree-presolve-auto] "
                  "[--tree-presolve-max-depth N] "
                  "[--tree-presolve-min-frac N] "

@@ -936,7 +936,10 @@ public:
     /// Learn and reuse conflicts in deterministic TBB batches when conflicts
     /// are enabled (#787): path no-goods, bound conflicts and their node-entry
     /// propagation. A batch reads the pool as it found it, and its tasks'
-    /// clauses are published in task order after it. Off by default.
+    /// clauses are published in task order after it. Opportunistic workers
+    /// (#788) read a published snapshot of the pool and publish what they
+    /// learn when their node ends, visible to the others' next nodes. Off by
+    /// default.
     void setParallelConflicts(bool enabled) { parallel_conflicts_ = enabled; }
     void setTreePresolveAutoTuning(bool enabled) {
         tree_presolve_auto_tuning_enabled_ = enabled;
@@ -1318,6 +1321,8 @@ private:
     };
 
     struct DeferredConflicts;
+    struct ConflictSnapshot;
+    struct ConflictClause;
 
     /// Process a single node. Returns true if children were created.
     ///
@@ -1367,10 +1372,10 @@ private:
     bool learnLpConflictProof(const std::vector<BranchDecision>& path, const DualSimplexSolver& lp,
                               const LpProblem& global_rows, std::span<const Index> local_rows,
                               Real cutoff, Status status, DeferredConflicts* deferred = nullptr);
-    /// Deterministic tree batches learn and reuse conflicts (#787).
+    /// Parallel tree workers learn and reuse conflicts: deterministic batches
+    /// (#787) and opportunistic workers (#788).
     [[nodiscard]] bool parallelConflictsActive() const {
-        return parallel_conflicts_ && conflicts_enabled_ && num_threads_ > 1 &&
-               parallel_mode_ == ParallelMode::Deterministic;
+        return parallel_conflicts_ && conflicts_enabled_ && num_threads_ > 1;
     }
     /// The tree uses conflicts at this thread count.
     [[nodiscard]] bool treeConflictsActive() const {
@@ -1397,7 +1402,23 @@ private:
     /// have: age the pool, refresh the clauses it reused, publish what it
     /// learned, and add its counts.
     void commitDeferredConflicts(DeferredConflicts& deferred);
-    Index selectConflictAwareBranchVariable(std::span<const Real> primals,
+    /// An opportunistic worker's commit: under conflict_mutex_, commit its
+    /// node's buffer and republish the snapshot when the pool's clauses
+    /// changed, or every few commits for the scores (#788).
+    void commitOpportunisticConflicts(DeferredConflicts& deferred);
+    /// Copy the pool and scores into conflict_snapshot_. Caller holds
+    /// conflict_mutex_ or is the only thread.
+    void publishConflictSnapshot();
+    /// The latest snapshot, for an opportunistic worker's next node.
+    [[nodiscard]] std::shared_ptr<const ConflictSnapshot> currentConflictSnapshot();
+    /// The pool and scores a node reads: its snapshot when it has one, else
+    /// the live ones (serial, or a deterministic batch's frozen pool).
+    [[nodiscard]] const std::vector<ConflictClause>& readableConflictPool(
+        const DeferredConflicts* deferred) const;
+    [[nodiscard]] std::span<const Real> readableConflictScores(
+        const DeferredConflicts* deferred) const;
+    Index selectConflictAwareBranchVariable(std::span<const Real> scores,
+                                            std::span<const Real> primals,
                                             std::span<const Real> current_lower,
                                             std::span<const Real> current_upper, Index default_var,
                                             BranchSelectionTrace* trace = nullptr) const;
@@ -1573,13 +1594,26 @@ private:
         RootRapidLearning,
         RootLpLookahead
     };
-    /// A deterministic batch task's conflict work, applied after the batch in
-    /// task order (#787).
+    /// The pool's clauses and the branch scores as published for
+    /// opportunistic workers (#788). Immutable once published: a worker holds
+    /// its node's snapshot, so a clause the pool evicts meanwhile stays
+    /// readable to it. The pool is copied whole, as it is small (at most
+    /// conflict_max_pool_size_ clauses) next to a node LP.
+    struct ConflictSnapshot {
+        std::vector<ConflictClause> pool;
+        std::vector<Real> scores;
+    };
+    /// A parallel node's conflict work: a deterministic batch task's, applied
+    /// after the batch in task order (#787), or an opportunistic worker's,
+    /// applied when its node ends (#788).
     struct DeferredConflicts {
         struct Learned {
             ConflictClause clause;
             ConflictSource source;
         };
+        /// An opportunistic node reads this snapshot; a batch task, with
+        /// none, reads the live pool, which no one changes during a batch.
+        std::shared_ptr<const ConflictSnapshot> view;
         std::vector<Learned> learned;
         /// Ids of clauses that cut the node off.
         std::vector<std::uint64_t> cutoffs;
@@ -1592,7 +1626,8 @@ private:
     };
     void publishConflict(ConflictClause clause, ConflictSource source,
                          DeferredConflicts* deferred = nullptr);
-    void recordConflictCutoff(ConflictClause& clause, DeferredConflicts* deferred = nullptr);
+    /// Count a cutoff by the clause at `index` of readableConflictPool(deferred).
+    void recordConflictCutoff(std::size_t index, DeferredConflicts* deferred = nullptr);
     /// What a cutoff does to its clause: fresh age, a hit, and branch scores.
     void refreshCutoffClause(ConflictClause& clause);
     /// The clause with this id, or null when it has left the pool.
@@ -1791,6 +1826,12 @@ private:
     std::size_t conflict_clause_capacity_limit_ = 4096;
     std::vector<Real> conflict_scores_{};
     Real conflict_restart_activity_ = 0.0;
+    // Opportunistic tree workers (#788): conflict_mutex_ guards the pool, the
+    // scores, conflict_stats_, the conflict part of rapid_learning_stats_ and
+    // the snapshot fields while workers run.
+    std::mutex conflict_mutex_;
+    std::shared_ptr<const ConflictSnapshot> conflict_snapshot_;
+    Int conflict_commits_since_snapshot_ = 0;
     std::unordered_map<Int, Index> sibling_branch_cache_{};
     ReliabilityBranching branching_rule_;
     BranchingTelemetry branching_stats_{};

@@ -2392,11 +2392,12 @@ void MipSolver::publishConflict(ConflictClause clause, ConflictSource source,
 }
 
 bool MipSolver::isConflictTriggered(const NodeScratch& node_scratch, DeferredConflicts* deferred) {
-    if (conflict_pool_.empty()) {
+    const auto& pool = readableConflictPool(deferred);
+    if (pool.empty()) {
         return false;
     }
     MipConflictStats& stats = deferred != nullptr ? deferred->stats : conflict_stats_;
-    // A watch query moves watches, so a batch task, sharing the pool, scans.
+    // A watch query moves watches, so a parallel node, sharing the pool, scans.
     assert(deferred == nullptr || !conflict_watches_);
 
     const auto entails = [&](const ConflictLiteral& lit, Real tolerance) {
@@ -2409,7 +2410,7 @@ bool MipSolver::isConflictTriggered(const NodeScratch& node_scratch, DeferredCon
                             : !(node_scratch.node_lb[pos] < lit.bound - tolerance);
     };
 
-    auto match = conflict_pool_.end();
+    auto match = pool.end();
     if (conflict_watches_) {
         const auto query = conflict_watches_->findTriggered(node_scratch.vars, entails);
         stats.watch_candidates += query.candidates;
@@ -2418,14 +2419,14 @@ bool MipSolver::isConflictTriggered(const NodeScratch& node_scratch, DeferredCon
         if (query.triggered) {
             if (boundConflictLearningActive() || lpConflictProofsActive() ||
                 root_learning_clauses_active_) {
-                match = std::ranges::find_if(conflict_pool_, [&](const ConflictClause& clause) {
+                match = std::ranges::find_if(pool, [&](const ConflictClause& clause) {
                     return !clause.bound_scope && clause.watch_id == *query.triggered;
                 });
             } else {
-                match = std::ranges::lower_bound(conflict_pool_, *query.triggered, {},
-                                                 &ConflictClause::watch_id);
+                match =
+                    std::ranges::lower_bound(pool, *query.triggered, {}, &ConflictClause::watch_id);
             }
-            assert(match != conflict_pool_.end() && !match->bound_scope &&
+            assert(match != pool.end() && !match->bound_scope &&
                    match->watch_id == *query.triggered);
         }
     } else {
@@ -2442,24 +2443,32 @@ bool MipSolver::isConflictTriggered(const NodeScratch& node_scratch, DeferredCon
                 ++literal_checks;
                 return entails(lit, tolerance);
             };
-            match = std::ranges::find_if(conflict_pool_, [&](const ConflictClause& clause) {
+            match = std::ranges::find_if(pool, [&](const ConflictClause& clause) {
                 clause_checks += !clause.bound_scope;
                 return triggers(clause, count_literal);
             });
             stats.linear_clause_checks += clause_checks;
             stats.linear_literal_checks += literal_checks;
         } else {
-            match = std::ranges::find_if(conflict_pool_, [&](const ConflictClause& clause) {
-                return triggers(clause, entails);
-            });
+            match = std::ranges::find_if(
+                pool, [&](const ConflictClause& clause) { return triggers(clause, entails); });
         }
     }
-    if (match == conflict_pool_.end()) {
+    if (match == pool.end()) {
         return false;
     }
 
-    recordConflictCutoff(*match, deferred);
+    recordConflictCutoff(static_cast<std::size_t>(match - pool.begin()), deferred);
     return true;
+}
+
+const std::vector<MipSolver::ConflictClause>& MipSolver::readableConflictPool(
+    const DeferredConflicts* deferred) const {
+    return deferred != nullptr && deferred->view ? deferred->view->pool : conflict_pool_;
+}
+
+std::span<const Real> MipSolver::readableConflictScores(const DeferredConflicts* deferred) const {
+    return deferred != nullptr && deferred->view ? deferred->view->scores : conflict_scores_;
 }
 
 MipSolver::ConflictClause* MipSolver::findConflictClause(std::uint64_t id) {
@@ -2467,7 +2476,8 @@ MipSolver::ConflictClause* MipSolver::findConflictClause(std::uint64_t id) {
     return it != conflict_pool_.end() && it->id == id ? &*it : nullptr;
 }
 
-void MipSolver::recordConflictCutoff(ConflictClause& clause, DeferredConflicts* deferred) {
+void MipSolver::recordConflictCutoff(std::size_t index, DeferredConflicts* deferred) {
+    const ConflictClause& clause = readableConflictPool(deferred)[index];
     MipConflictStats& stats = deferred != nullptr ? deferred->stats : conflict_stats_;
     ++stats.reused;
     stats.ray_reused += clause.ray_shortened;
@@ -2478,7 +2488,7 @@ void MipSolver::recordConflictCutoff(ConflictClause& clause, DeferredConflicts* 
         return;
     }
     rapid_learning_stats_.tree_conflict_cutoffs += clause.rapid_learning;
-    refreshCutoffClause(clause);
+    refreshCutoffClause(conflict_pool_[index]);
 }
 
 void MipSolver::refreshCutoffClause(ConflictClause& clause) {
@@ -2499,7 +2509,9 @@ bool MipSolver::propagateBoundConflicts(DualSimplexSolver& lp, Real cutoff,
     // propagators on subsequent bound changes belongs to #119.
     MipConflictStats& stats = deferred != nullptr ? deferred->stats : conflict_stats_;
     const auto initially_touched = touched.size();
-    for (auto& clause : conflict_pool_) {
+    const auto& pool = readableConflictPool(deferred);
+    for (std::size_t index = 0; index < pool.size(); ++index) {
+        const ConflictClause& clause = pool[index];
         if (!clause.bound_scope) {
             continue;
         }
@@ -2520,8 +2532,8 @@ bool MipSolver::propagateBoundConflicts(DualSimplexSolver& lp, Real cutoff,
                     deferred->rapid_tree_tightenings += clause.rapid_learning;
                     deferred->tightenings.push_back(clause.id);
                 } else {
-                    clause.age = 0;
-                    ++clause.hits;
+                    conflict_pool_[index].age = 0;
+                    ++conflict_pool_[index].hits;
                     rapid_learning_stats_.tree_conflict_tightenings += clause.rapid_learning;
                 }
                 lower[col] = lb;
@@ -2532,7 +2544,7 @@ bool MipSolver::propagateBoundConflicts(DualSimplexSolver& lp, Real cutoff,
                 continue;
             }
         }
-        recordConflictCutoff(clause, deferred);
+        recordConflictCutoff(index, deferred);
         ++stats.bound_conflict_cutoffs;
         return false;
     }
@@ -2589,16 +2601,43 @@ void MipSolver::commitDeferredConflicts(DeferredConflicts& deferred) {
     deferred = {};
 }
 
-Index MipSolver::selectConflictAwareBranchVariable(std::span<const Real> primals,
+void MipSolver::commitOpportunisticConflicts(DeferredConflicts& deferred) {
+    // Scores decay and grow on every commit; republishing them alone every
+    // few commits keeps a worker's branching close to the pool's without a
+    // copy per node.
+    constexpr Int kScoreRefreshCommits = 16;
+    std::lock_guard<std::mutex> lock(conflict_mutex_);
+    const std::uint64_t last_id = last_conflict_id_;
+    const Int purged = conflict_stats_.purged;
+    commitDeferredConflicts(deferred);
+    const bool clauses_changed = last_conflict_id_ != last_id || conflict_stats_.purged != purged;
+    if (clauses_changed || ++conflict_commits_since_snapshot_ >= kScoreRefreshCommits) {
+        publishConflictSnapshot();
+    }
+}
+
+void MipSolver::publishConflictSnapshot() {
+    conflict_snapshot_ = std::make_shared<const ConflictSnapshot>(
+        ConflictSnapshot{.pool = conflict_pool_, .scores = conflict_scores_});
+    conflict_commits_since_snapshot_ = 0;
+}
+
+std::shared_ptr<const MipSolver::ConflictSnapshot> MipSolver::currentConflictSnapshot() {
+    std::lock_guard<std::mutex> lock(conflict_mutex_);
+    return conflict_snapshot_;
+}
+
+Index MipSolver::selectConflictAwareBranchVariable(std::span<const Real> scores,
+                                                   std::span<const Real> primals,
                                                    std::span<const Real> current_lower,
                                                    std::span<const Real> current_upper,
                                                    Index default_var,
                                                    BranchSelectionTrace* trace) const {
-    if (default_var < 0 || default_var >= static_cast<Index>(conflict_scores_.size())) {
+    if (default_var < 0 || default_var >= static_cast<Index>(scores.size())) {
         return default_var;
     }
 
-    const Real default_score = conflict_scores_[default_var];
+    const Real default_score = scores[default_var];
     Index best_var = default_var;
     Real best_score = default_score;
     Real competing_score = -kInf;
@@ -2620,7 +2659,7 @@ Index MipSolver::selectConflictAwareBranchVariable(std::span<const Real> primals
         if (isIntegral(primals[j], kIntTol)) {
             continue;
         }
-        Real score = (j < static_cast<Index>(conflict_scores_.size())) ? conflict_scores_[j] : 0.0;
+        Real score = (j < static_cast<Index>(scores.size())) ? scores[j] : 0.0;
         // Boost score for variables with rich implication structure.
         if (implication_graph_.numImplications() > 0) {
             const Int imp_score = implication_graph_.implicationScore(j);
@@ -4538,7 +4577,7 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
                 branching_rule_.setStrongBranchProbeBudget(strong_branch_budget_override);
             }
             const auto activity = use_conflicts && conflict_activity_branching_enabled_
-                                      ? std::span<const Real>(conflict_scores_)
+                                      ? readableConflictScores(deferred_conflicts)
                                       : std::span<const Real>{};
             const BranchInferenceCoverage coverage{history, mapping,
                                                    branch_inference_coverage_stats_,
@@ -4571,19 +4610,20 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
                                                         : selection.inference_baseline;
         Index restart_baseline = selection.restart_baseline;
         if (use_conflicts && !conflict_activity_branching_enabled_ && branch_var >= 0) {
+            const auto scores = readableConflictScores(deferred_conflicts);
             const Index overridden = selectConflictAwareBranchVariable(
-                node_primals_out, current_lower, current_upper, branch_var,
+                scores, node_primals_out, current_lower, current_upper, branch_var,
                 trace_scores ? &branch_trace : nullptr);
             (deferred_conflicts != nullptr ? deferred_conflicts->stats : conflict_stats_)
                 .branch_score_overrides += overridden != branch_var;
             branch_var = overridden;
             if (baseline >= 0) {
-                baseline = selectConflictAwareBranchVariable(node_primals_out, current_lower,
-                                                             current_upper, baseline);
+                baseline = selectConflictAwareBranchVariable(
+                    scores, node_primals_out, current_lower, current_upper, baseline);
             }
             if (restart_baseline >= 0) {
                 restart_baseline = selectConflictAwareBranchVariable(
-                    node_primals_out, current_lower, current_upper, restart_baseline);
+                    scores, node_primals_out, current_lower, current_upper, restart_baseline);
             }
         }
         if (restart_baseline >= 0) {
@@ -5637,6 +5677,12 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
     };
     std::mutex progress_mutex;
     double last_log_time = -kLogInterval;
+    // Workers read a published snapshot of the pool and commit what each node
+    // learned and reused under conflict_mutex_ when it ends (#788).
+    const bool parallel_conflicts = parallelConflictsActive();
+    if (parallel_conflicts) {
+        publishConflictSnapshot();
+    }
 
     // Worker function.
     auto worker = [&](Int thread_id) {
@@ -5665,6 +5711,7 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
         touched_vars.reserve(problem_.num_cols);
         NodeWorkStats local_node_stats;
         NodeScratch local_node_scratch;
+        DeferredConflicts local_conflicts;
         Int local_rins_calls = 0;
         Int local_rins_solves = 0;
         Int local_rins_found = 0;
@@ -5736,10 +5783,17 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
             double node_work = 0.0;
             Int node_int_inf = -1;
 
+            if (parallel_conflicts) {
+                local_conflicts.view = currentConflictSnapshot();
+            }
             bool branched =
                 processNode(local_lp, *node, inc_snapshot, children, node_obj, node_primals,
                             node_iters, node_work, current_lower, current_upper, touched_vars,
-                            local_node_scratch, local_node_stats, node_int_inf);
+                            local_node_scratch, local_node_stats, node_int_inf, -1, nullptr,
+                            nullptr, parallel_conflicts ? &local_conflicts : nullptr);
+            if (parallel_conflicts) {
+                commitOpportunisticConflicts(local_conflicts);
+            }
             atomic_lp_iters.fetch_add(node_iters, std::memory_order_relaxed);
             atomic_work.count(workUnitTicks(node_work));
 
@@ -5920,6 +5974,7 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
         });
     }
     tg.wait();
+    conflict_snapshot_.reset();
 
     // Sync back.
     nodes_explored = atomic_nodes.load();

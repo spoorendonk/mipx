@@ -728,7 +728,8 @@ struct ConflictRun {
     MipConflictStats conflicts;
 };
 
-ConflictRun solveWithConflicts(const LpProblem& lp, Int threads, bool parallel_conflicts) {
+ConflictRun solveWithConflicts(const LpProblem& lp, Int threads, bool parallel_conflicts,
+                               ParallelMode mode = ParallelMode::Deterministic) {
     MipSolver solver;
     solver.setVerbose(false);
     solver.setPresolve(false);
@@ -738,12 +739,12 @@ ConflictRun solveWithConflicts(const LpProblem& lp, Int threads, bool parallel_c
     solver.setStrongBranchingEnabled(false);
     solver.setBoundConflictLearningEnabled(true);
     solver.setNumThreads(threads);
-    solver.setParallelMode(ParallelMode::Deterministic);
+    solver.setParallelMode(mode);
     solver.setDeterministicBatchBranching(true);
     solver.setParallelConflicts(parallel_conflicts);
     solver.setSearchProfile(SearchProfile::Stable);
-    // Serial and both opt-in runs prove infeasibility in 671 nodes, the
-    // runs without conflicts in 923.
+    // Serial and both deterministic opt-in runs prove infeasibility in 671
+    // nodes, the runs without conflicts in 923.
     solver.setNodeLimit(2000);
     solver.setHeuristicSeed(1);
     solver.load(lp);
@@ -818,6 +819,36 @@ TEST_CASE("Parallel: deterministic conflicts keep a feasible optimum (#787)",
         CHECK_THAT(expected.result.objective, WithinAbs(serial.result.objective, 1e-9));
         CHECK(expected.conflicts.learned > 0);
         checkSameConflictWork(solveWithConflicts(lp, threads, true), expected);
+    }
+}
+
+TEST_CASE("Parallel: opportunistic conflicts learn and reuse through a shared pool (#788)",
+          "[parallel][tbb][conflicts]") {
+    // Worker timing varies the search, not its answer: every repeat must
+    // learn, reuse and reach the serial verdict.
+    for (const bool escape : {false, true}) {
+        CAPTURE(escape);
+        const auto lp = escape ? buildSearchStagnationMipWithEscape() : buildSearchStagnationMip();
+        const auto serial = solveWithConflicts(lp, 1, false);
+        REQUIRE(serial.result.status == (escape ? Status::Optimal : Status::Infeasible));
+
+        const auto off = solveWithConflicts(lp, 4, false, ParallelMode::Opportunistic);
+        CHECK(off.result.status == serial.result.status);
+        CHECK(off.conflicts.learned == 0);
+        CHECK(off.conflicts.bound_conflict_tightenings == 0);
+
+        for (Int repeat = 0; repeat < 5; ++repeat) {
+            CAPTURE(repeat);
+            const auto run = solveWithConflicts(lp, 4, true, ParallelMode::Opportunistic);
+            CHECK(run.result.status == serial.result.status);
+            if (escape) {
+                CHECK_THAT(run.result.objective, WithinAbs(serial.result.objective, 1e-9));
+            }
+            CHECK(run.conflicts.learned > 0);
+            CHECK(run.conflicts.bound_conflicts_learned > 0);
+            // As in the deterministic test: reuse shows as tightenings.
+            CHECK(run.conflicts.reused + run.conflicts.bound_conflict_tightenings > 0);
+        }
     }
 }
 
