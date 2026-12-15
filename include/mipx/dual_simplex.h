@@ -665,8 +665,9 @@ struct DualSimplexOptions {
     /// The defaults before #609, all of them, final_dual_tolerance off (on
     /// since #685), the DSE bundle off (on since #666): the Cost rule,
     /// no kept or exact pivot weights, and Auto's fallback kept across
-    /// solves (auto_dse_each_solve, on since #775); the CLI's
-    /// --legacy-lp-defaults.
+    /// solves (auto_dse_each_solve, on since #775), and no warm box pass or
+    /// exact warm DSE weights (warm_box_phase1, warm_exact_dse_init, on since
+    /// #774); the CLI's --legacy-lp-defaults.
     [[nodiscard]] static DualSimplexOptions legacy();
 };
 

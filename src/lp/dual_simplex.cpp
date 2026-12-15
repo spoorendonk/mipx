@@ -1594,11 +1594,25 @@ LpResult DualSimplexSolver::solveWithBoxPhase1(const Deadline& deadline, bool wa
 
 LpResult DualSimplexSolver::solveWithColdFallback(const Deadline& deadline) {
     const bool warm = has_basis_;
-    if (std::exchange(structure_edited_, false) && warm && options_.warm_exact_dse_init) {
+    const bool edit_init =
+        std::exchange(structure_edited_, false) && warm && options_.warm_exact_dse_init;
+    if (edit_init) {
         // The next DSE weight initialization, the first pass's, is exact.
         dse_weights_valid_ = false;
         dse_exact_init_pending_ = true;
     }
+    // solve()'s exit drops a pending exact initialization (#775). A call that
+    // ends before one (a limit hit first, or no DSE pass) keeps the edit for
+    // the next call instead.
+    struct EditScope {
+        DualSimplexSolver& s;
+        bool armed;
+        ~EditScope() {
+            if (armed && s.dse_exact_init_pending_) {
+                s.structure_edited_ = true;
+            }
+        }
+    } edit_scope{*this, edit_init};
     if (!warm && options_.box_phase1) {
         return cleanUpUnscaled(solveWithBoxPhase1(deadline, /*warm=*/false), deadline,
                                CleanupCheck::Unchecked);

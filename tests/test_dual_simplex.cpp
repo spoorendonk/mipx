@@ -3211,6 +3211,58 @@ TEST_CASE("DualSimplex: warm_exact_dse_init starts a re-solve after addRows on e
     CHECK(max_rel_error[0] > 1e-3);
 }
 
+TEST_CASE("DualSimplex: warm_exact_dse_init keeps an edit past a solve not on DSE",
+          "[dual_simplex][dse][warm]") {
+    using Access = mipx::test::DualSimplexPricingAccess;
+    const auto lp = buildBoxedRangedLP(40, 120);
+    DualSimplexOptions opts;
+    opts.pricing = PricingStrategy::Devex;
+    opts.retain_dse_weights = true;
+    opts.dse_exact_pivot_weight = true;
+    opts.warm_box_phase1 = false;
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    solver.setOptions(opts);
+    solver.load(lp);
+    REQUIRE(solver.solve().status == Status::Optimal);
+    const auto x = solver.getPrimalValues();
+
+    std::vector<Index> starts = {0};
+    std::vector<Index> indices;
+    std::vector<Real> values;
+    Real activity = 0.0;
+    for (Index j = 0; j < lp.num_cols; j += 3) {
+        if (x[static_cast<std::size_t>(j)] > 1e-6) {
+            indices.push_back(j);
+            values.push_back(1.0);
+            activity += x[static_cast<std::size_t>(j)];
+        }
+    }
+    starts.push_back(static_cast<Index>(indices.size()));
+    const std::vector<Real> lower = {-kInf};
+    const std::vector<Real> upper = {0.9 * activity};
+    solver.addRows(starts, indices, values, lower, upper);
+    // A solve that initializes no DSE weights, here on Devex, leaves the edit
+    // to the next one (solve()'s exit drops a pending exact initialization,
+    // #775): the steepest-edge solve after it starts on exact weights.
+    solver.setIterationLimit(0);
+    REQUIRE(solver.solve().status == Status::IterLimit);
+    opts.pricing = PricingStrategy::SteepestEdge;
+    solver.setOptions(opts);
+    solver.setIterationLimit(1);
+    REQUIRE(solver.solve().status == Status::IterLimit);
+    REQUIRE(solver.getDegeneracyStats().dual_pivots == 1);
+
+    const auto weights = Access::dseWeights(solver);
+    const auto exact = Access::exactDseWeights(solver);
+    REQUIRE(weights.size() == exact.size());
+    Real max_rel_error = 0.0;
+    for (std::size_t i = 0; i < weights.size(); ++i) {
+        max_rel_error = std::max(max_rel_error, std::abs(weights[i] - exact[i]) / exact[i]);
+    }
+    CHECK(max_rel_error < 1e-6);
+}
+
 TEST_CASE("DualSimplex: warm_exact_dse_init is on by default and off in legacy()",
           "[dual_simplex]") {
     CHECK(DualSimplexOptions{}.warm_exact_dse_init);
