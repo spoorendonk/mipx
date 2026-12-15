@@ -223,6 +223,7 @@ bool DualSimplexSolver::loadUntil(const LpProblem& problem, const Deadline& dead
     has_basis_ = false;
     factors_available_ = false;
     dse_weights_valid_ = false;
+    structure_edited_ = false;  // so were these edits
     if (deadline.passed()) {
         return false;
     }

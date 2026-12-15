@@ -673,11 +673,13 @@ options for both dual arms. Without either `--primal-devex` or
 `dual-warm`: a `del_rows` op then keeps its basis instead of dropping it
 whenever a removed row's logical is nonbasic or basic at another row's
 position. `--warm-box-phase1` and `--no-warm-box-phase1` (#664) set
-`DualSimplexOptions::warm_box_phase1` (on by default since #774), which also matters only to
-`dual-warm`: a warm start whose reduced costs ask for a bound some nonbasic
-lacks then runs the box dual phase 1 from that basis before the main pass.
-`--warm-exact-dse-init` and `--no-warm-exact-dse-init` (#774) set
-`DualSimplexOptions::warm_exact_dse_init` (on by default), again only for `dual-warm`: a warm solve after rows or columns were added or
+`DualSimplexOptions::warm_box_phase1` (on by default since #774), which
+also matters only to `dual-warm`: a warm start whose reduced costs ask for
+a bound some nonbasic lacks then runs the box dual phase 1 from that basis
+before the main pass. `--warm-exact-dse-init` and
+`--no-warm-exact-dse-init` (#774) set
+`DualSimplexOptions::warm_exact_dse_init` (on by default), again only for
+`dual-warm`: a warm solve after rows or columns were added or
 removed starts DSE pricing with exact weights, as HiGHS does.
 Use separate replays to compare each option with
 the default. `--dual-stats-csv` writes one row per solve and dual arm to a

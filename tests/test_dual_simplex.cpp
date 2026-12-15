@@ -3158,6 +3158,8 @@ TEST_CASE("DualSimplex: warm_exact_dse_init starts a re-solve after addRows on e
         opts.retain_dse_weights = true;
         opts.dse_exact_pivot_weight = true;
         opts.warm_exact_dse_init = exact_init;
+        // The one pivot checked below is the main pass's, not a box pass's.
+        opts.warm_box_phase1 = false;
         DualSimplexSolver solver;
         solver.setVerbose(false);
         solver.setOptions(opts);

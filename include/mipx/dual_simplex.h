@@ -178,8 +178,8 @@ struct DualSimplexOptions {
     // then the main pass from the box pass's basis, as a cold start does.
     // Boxed variables never trigger it: bound flips settle them. Without it
     // such a start, primal feasible after addCols, spends its pivots in the
-    // primal phase. Independent of box_phase1,
-    // which covers cold starts only. On by default (#774): with
+    // primal phase. Independent of box_phase1, which covers cold starts
+    // only. On by default (#774): with
     // warm_exact_dse_init it took the CommaLAB replays (#471) from 78.5 s to
     // 55.8 s in a paired, interleaved smoke, best or tied on all seven
     // sequences (#774 has the table). Off in legacy(), which the MIP starts
@@ -189,9 +189,14 @@ struct DualSimplexOptions {
     // Exact DSE weights (m BTRANs, any m) at a warm start after the rows or
     // columns changed (#774). HiGHS clears its weights at every such edit and
     // computes them exactly at the next solve from a basis that is not
-    // logical (HEkk::clear, HEkkDual::solve); here addRows gives new rows unit
-    // weights and removeRows resets all of them, which underestimates them and
-    // can trip the Devex fallback. Bound and cost changes keep the weights.
+    // logical (HEkk::clear, HEkkDual::solve), after new columns too. Here
+    // addRows gives new rows unit weights and removeRows resets all of them,
+    // which underestimates them and can trip the Devex fallback. addCols
+    // leaves the basis matrix as it was, so its weights are a refresh: the
+    // kept ones are Goldfarb-Forrest updates, or units after a primal pivot
+    // dropped them. The smoke cited at warm_box_phase1 measured the four
+    // edits together.
+    // Bound and cost changes keep the weights.
     // On the CommaLAB recordings (#471) with warm_box_phase1, grid9's warm
     // iterations went from 1.29x HiGHS's to 1.12x, planar150's from 1.46x to
     // 1.10x. On by default with warm_box_phase1 (see there); off in legacy().
@@ -1421,8 +1426,8 @@ private:
     // switch, or at the start of a call that auto_dse_each_solve takes back
     // to DSE.
     bool dse_exact_init_pending_ = false;
-    // Rows or columns were added or removed since the last solve()
-    // (warm_exact_dse_init, #774).
+    // Rows or columns were added or removed since the last solve() or
+    // load() (warm_exact_dse_init, #774).
     bool structure_edited_ = false;
     [[nodiscard]] bool retainDseWeights() const {
         return options_.retain_dse_weights || dse_stall_switched_;
