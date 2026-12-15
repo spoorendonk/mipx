@@ -8683,7 +8683,7 @@ bool DualSimplexSolver::swapOutBasicColumns(std::span<const Index> cols) {
                 continue;
             }
             if (k < num_cols_) {
-                Real rc = obj_[k];
+                Real rc = varCost(k);
                 const auto cv = matrix_.col(k);
                 for (Index q = 0; q < cv.size(); ++q) {
                     rc -= y[cv.indices[q]] * cv.values[q];
@@ -8698,7 +8698,8 @@ bool DualSimplexSolver::swapOutBasicColumns(std::span<const Index> cols) {
     }
     // The row rho = B^{-T} e_p of the leaving column has rho^T b_p = 1 and is
     // zero on every row whose logical is basic elsewhere, so its largest entry
-    // names a nonbasic logical whose swap keeps B nonsingular.
+    // names a nonbasic logical whose swap keeps B nonsingular: the old rule,
+    // and the ratio test's fallback when no candidate passes its floor.
     std::vector<Real> rho(static_cast<std::size_t>(num_rows_));
     for (const Index p : positions) {
         if (lu_.needsRefactorization()) {

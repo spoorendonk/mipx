@@ -667,9 +667,9 @@ static LpProblem withoutCols(const LpProblem& lp, const std::vector<Index>& cols
     return out;
 }
 
-TEST_CASE("Incremental: column_removal_dual_ratio is off by default and in legacy()",
+TEST_CASE("Incremental: column_removal_dual_ratio is on by default and off in legacy()",
           "[incremental]") {
-    CHECK_FALSE(DualSimplexOptions{}.column_removal_dual_ratio);
+    CHECK(DualSimplexOptions{}.column_removal_dual_ratio);
     CHECK_FALSE(DualSimplexOptions::legacy().column_removal_dual_ratio);
 }
 
@@ -717,6 +717,52 @@ TEST_CASE("Incremental: column_removal_dual_ratio keeps the basis dual feasible"
             CHECK(result.iterations == 0);
         }
     }
+}
+
+TEST_CASE("Incremental: column_removal_dual_ratio falls back below its pivot floor",
+          "[incremental]") {
+    // min -2a - 1e-6 b s.t. a + 1e-6 b <= 1, unscaled: a = 1 is basic, the
+    // logical has d = -2, b has d = 1e-6. Removing a, b's swap is the only
+    // one that keeps the dual feasible, but its pivot 1e-6 is under the floor
+    // (1e-3 of the logical's 1), so the logical comes in as by the old rule,
+    // leaving b's d = -1e-6. The re-solve still reaches b = 1e6.
+    LpProblem lp;
+    lp.name = "floor";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = 2;
+    lp.obj = {-2.0, -1e-6};
+    lp.col_lower = {0.0, 0.0};
+    lp.col_upper = {kInf, kInf};
+    lp.col_type = {VarType::Continuous, VarType::Continuous};
+    lp.col_names = {"a", "b"};
+    lp.num_rows = 1;
+    lp.row_lower = {-kInf};
+    lp.row_upper = {1.0};
+    lp.row_names = {"sum"};
+    lp.matrix = SparseMatrix(1, 2, std::vector<Triplet>{{0, 0, 1.0}, {0, 1, 1e-6}});
+
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    DualSimplexOptions opts;
+    opts.column_removal_dual_ratio = true;
+    opts.enable_scaling = false;
+    solver.setOptions(opts);
+    solver.load(lp);
+    REQUIRE(solver.solve().status == Status::Optimal);
+    REQUIRE(solver.getBasis()[0] == BasisStatus::Basic);
+    const std::vector<Index> remove = {0};
+    solver.removeCols(remove);
+    const auto statuses = solver.getBasis();
+    REQUIRE(statuses.size() == 2);
+    CHECK(statuses[0] == BasisStatus::AtLower);  // b
+    CHECK(statuses[1] == BasisStatus::Basic);    // the logical
+    const auto inf = solver.measureDualInfeasibility();
+    REQUIRE(inf.has_value());
+    CHECK(inf->count == 1);
+
+    const auto result = solver.solve();
+    REQUIRE(result.status == Status::Optimal);
+    CHECK_THAT(result.objective, WithinAbs(-1.0, 1e-9));
 }
 
 TEST_CASE("Incremental: column_removal_dual_ratio over seeded removals", "[incremental]") {

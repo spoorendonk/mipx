@@ -654,8 +654,13 @@ struct DualSimplexOptions {
     // the variable, structural or logical, whose pivot keeps every dual
     // feasible reduced cost feasible; the deleted column's own sign does not
     // bind, as it leaves the model. The old rule remains when no candidate
-    // passes the floor. Off by default (#785).
-    bool column_removal_dual_ratio = false;
+    // passes the floor. On by default (#785): on those recordings it takes
+    // the repairs' added infeasibilities to 0, and a paired, interleaved
+    // smoke took the seven sequences from 348.6k iterations to 330.8k
+    // (grid9 -12%, at most +1.1% on three) and 45.7 s to 42.6 s. Off in
+    // legacy(), which the MIP starts from: its column removals were not
+    // measured.
+    bool column_removal_dual_ratio = true;
 
     // Hold a warm Optimal whose point holds in the model's units
     // (primalHoldsUnscaled()) to what a cold one is held to (#645): solve()'s
@@ -692,7 +697,9 @@ struct DualSimplexOptions {
     /// solves (auto_dse_each_solve, on since #775), and no warm box pass or
     /// exact warm DSE weights (warm_box_phase1, warm_exact_dse_init, on since
     /// #774), and no kept basis on row removal (keep_basis_on_row_removal, on
-    /// since #776); the CLI's --legacy-lp-defaults.
+    /// since #776) or ratio test in the column-removal repair
+    /// (column_removal_dual_ratio, on since #785); the CLI's
+    /// --legacy-lp-defaults.
     [[nodiscard]] static DualSimplexOptions legacy();
 };
 
@@ -723,6 +730,7 @@ inline DualSimplexOptions DualSimplexOptions::legacy() {
     o.final_dual_tolerance = 0.0;
     o.auto_dse_each_solve = false;
     o.keep_basis_on_row_removal = false;
+    o.column_removal_dual_ratio = false;
     return o;
 }
 
@@ -797,9 +805,11 @@ public:
     void addCols(std::span<const Index> starts, std::span<const Index> indices,
                  std::span<const Real> values, std::span<const Real> obj,
                  std::span<const Real> lower, std::span<const Real> upper) override;
-    /// See LpSolver::removeCols(). Each removed basic column is swapped for
-    /// the logical of a row on which its basis row of B^{-1} is largest, one
-    /// Forrest-Tomlin update at a time, so the basis stays nonsingular. When
+    /// See LpSolver::removeCols(). Each removed basic column is swapped, one
+    /// Forrest-Tomlin update at a time, so the basis stays nonsingular: for
+    /// the variable a dual ratio test along its basis row of B^{-1} picks
+    /// (column_removal_dual_ratio), else for the logical of a row on which
+    /// that row is largest. When
     /// the current basis cannot be factorized there is no basis afterwards,
     /// as after removeRows().
     ///
@@ -1212,7 +1222,9 @@ private:
     [[nodiscard]] static std::optional<SparseMatrix> makeBasisMatrix(const SparseMatrix& matrix,
                                                                      const Deadline& deadline);
     [[nodiscard]] bool buildBasisMatrixSource(const Deadline& deadline = {});
-    /// Swap each basic column in @p cols for a row's logical (removeCols).
+    /// Swap each basic column in @p cols for a nonbasic variable (removeCols):
+    /// the one removalRatioEntering picks under column_removal_dual_ratio,
+    /// else, as also when it picks none, a row's logical.
     /// False, with the basis unchanged in meaning, when it cannot be done.
     bool swapOutBasicColumns(std::span<const Index> cols);
     /// The pivot row rho^T [A | -I] of a column removal, on the variables in
