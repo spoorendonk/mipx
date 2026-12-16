@@ -1005,14 +1005,26 @@ TEST_CASE("CLI: --lp-folding folds, lifts and keeps the verdict", "[cli]") {
         }
         for (const char* presolve : {"", " --no-presolve"}) {
             INFO(c.text << presolve);
-            const auto plain = runSolver("'" + path + "' --dual --quiet" + presolve);
+            const auto plain =
+                runSolver("'" + path + "' --dual --quiet --no-lp-folding" + presolve);
             const auto folded = runSolver("'" + path + "' --dual --quiet --lp-folding" + presolve);
+            // The dual simplex folds by default (#826); the barrier does not,
+            // and --legacy-lp-defaults keeps it off.
+            const auto by_default = runSolver("'" + path + "' --dual --quiet" + presolve);
+            const auto barrier = runSolver("'" + path + "' --barrier --quiet" + presolve);
+            const auto legacy =
+                runSolver("'" + path + "' --dual --quiet --legacy-lp-defaults" + presolve);
             CHECK(plain.exit_code == 0);
             CHECK(folded.exit_code == 0);
+            CHECK(by_default.exit_code == 0);
             CHECK(plain.mentions(c.verdict));
             CHECK(folded.mentions(c.verdict));
+            CHECK(by_default.mentions(c.verdict));
             CHECK_FALSE(plain.mentions("Folding:"));
             CHECK(folded.mentions("Folding:"));
+            CHECK(by_default.mentions("Folding:"));
+            CHECK_FALSE(barrier.mentions("Folding:"));
+            CHECK_FALSE(legacy.mentions("Folding:"));
             // Crossover (#654) keeps the verdict, with lazy rows too, whose
             // reduced costs come from a solve of some of the rows.
             for (const char* lazy : {"", " --lazy-rows"}) {
@@ -1072,8 +1084,11 @@ TEST_CASE("CLI: --lazy-rows keeps the verdict", "[cli]") {
         }
         for (const char* presolve : {"", " --no-presolve"}) {
             INFO(c.text << presolve);
-            const auto plain = runSolver("'" + path + "' --dual --quiet" + presolve);
-            const auto lazy = runSolver("'" + path + "' --dual --quiet --lazy-rows" + presolve);
+            // Unfolded (#826), so the row counts below are the LP's own.
+            const auto plain =
+                runSolver("'" + path + "' --dual --quiet --no-lp-folding" + presolve);
+            const auto lazy =
+                runSolver("'" + path + "' --dual --quiet --lazy-rows --no-lp-folding" + presolve);
             CHECK(plain.exit_code == 0);
             CHECK(lazy.exit_code == 0);
             CHECK(plain.mentions(c.verdict));
@@ -1146,8 +1161,11 @@ TEST_CASE("CLI: --sifting keeps the verdict", "[cli]") {
         }
         for (const char* presolve : {"", " --no-presolve"}) {
             INFO(c.text << presolve);
-            const auto plain = runSolver("'" + path + "' --dual --quiet" + presolve);
-            const auto sift = runSolver("'" + path + "' --dual --quiet --sifting" + presolve);
+            // Unfolded (#826), so the sifting counts are the LP's own.
+            const auto plain =
+                runSolver("'" + path + "' --dual --quiet --no-lp-folding" + presolve);
+            const auto sift =
+                runSolver("'" + path + "' --dual --quiet --sifting --no-lp-folding" + presolve);
             CHECK(plain.exit_code == 0);
             CHECK(sift.exit_code == 0);
             CHECK(plain.mentions(c.verdict));

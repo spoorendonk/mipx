@@ -312,7 +312,7 @@ void printUsage(FILE* out) {
                  "[--dual-fused-chuzc|--dual-no-fused-chuzc] "
                  "[--dual-option NAME=VALUE]... "
                  "[--legacy-lp-defaults] [--dual-path-stats] [--dual-work-times] "
-                 "[--lp-folding] [--lp-folding-crossover] "
+                 "[--lp-folding|--no-lp-folding] [--lp-folding-crossover] "
                  "[--lazy-rows] "
                  "[--sifting] [--sifting-give-up-share F] [--sifting-give-up-iters F] "
                  "[--sifting-trace] "
@@ -647,8 +647,11 @@ int main(int argc, char* argv[]) {
     // path with HiGHS's (#589).
     bool dual_path_stats = false;
     // Merges the rows and columns of an LP that colour refinement cannot tell
-    // apart, after presolve (foldLp, #612).
-    bool lp_folding = false;
+    // apart, after presolve (foldLp, #612). Unset, it is on for the dual
+    // simplex and off for the other LP methods and under --legacy-lp-defaults
+    // (#826: on #667's panel folding made the dual simplex faster overall,
+    // with the same answers; the others were not measured).
+    std::optional<bool> lp_folding;
     // With lp_folding, crosses over from the lifted point and reduced costs
     // to a basis of the unfolded LP (crossoverLifted, #654).
     bool lp_folding_crossover = false;
@@ -1433,6 +1436,9 @@ int main(int argc, char* argv[]) {
             // Read before the loop: flags beside it win, whatever the order.
         } else if (arg == "--lp-folding") {
             lp_folding = true;
+        } else if (arg == "--no-lp-folding") {
+            lp_folding = false;
+            lp_folding_crossover = false;
         } else if (arg == "--lp-folding-crossover") {
             lp_folding = true;
             lp_folding_crossover = true;
@@ -2733,8 +2739,10 @@ int main(int argc, char* argv[]) {
                 return std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
                     .count();
             };
+            const bool fold_lp =
+                lp_folding.value_or(lp_mode == LpMode::Dual && !legacy_lp_defaults);
             std::optional<mipx::LpFold> fold;
-            if (lp_folding) {
+            if (fold_lp) {
                 fold = mipx::foldLp(working);
                 const double fold_seconds = secondsSince(t0);
                 if (fold) {
@@ -2745,7 +2753,7 @@ int main(int argc, char* argv[]) {
                     log.log("Folding: none, %.4fs\n\n", fold_seconds);
                 }
             }
-            const double first_limit = lp_folding && time_limit >= 0.0
+            const double first_limit = fold_lp && time_limit >= 0.0
                                            ? std::max(0.0, time_limit - secondsSince(t0))
                                            : time_limit;
             LpRun run = solveLp(fold ? fold->problem : working, first_limit);
