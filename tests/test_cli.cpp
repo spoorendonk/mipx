@@ -1482,9 +1482,9 @@ TEST_CASE("CLI: --dual-devex-stall-switch reaches the dual simplex", "[cli]") {
 TEST_CASE("CLI: the dual simplex's answers on #599's seeds 157364 and 86633 (#689)", "[cli]") {
     // test_presolve.cpp has both LPs' stories. 157364's exact optimum is
     // -3.00000299999, which the CLI returns since #693. 86633's is
-    // -48999999.99999993: without dual fixing the postsolved point misses
-    // r2, the row presolve drops as dominated, by 0.0015, and the CLI
-    // solves again without presolve.
+    // -48999999.99999993: without dual fixing and #695's final primal
+    // tolerance the postsolved point misses r2, the row presolve drops as
+    // dominated, by 0.0015, and the CLI solves again without presolve.
     struct Case {
         std::string name;
         std::string mps;
@@ -1506,7 +1506,9 @@ TEST_CASE("CLI: the dual simplex's answers on #599's seeds 157364 and 86633 (#68
          " x0 r1 -0.1\n x0 r2 -1000.0\n x1 obj 1000000.0\n x1 r0 -0.001\n x1 r1 -1.0\n"
          " x1 r2 49.0\nRHS\n rhs r0 1.049\n rhs r1 48.899951099999996\n"
          " rhs r2 -3401.0033909999997\nBOUNDS\n LO bnd x0 1.0\n LO bnd x1 -49.0001\nENDATA\n",
-         " --no-presolve-dual-fixing", "Objective: -4.9000000000e+07", true},
+         " --no-presolve-dual-fixing", "Objective: -4.9000000000e+07", false},
+        {"86633-loose", "", " --no-presolve-dual-fixing --dual-final-primal-tol 0",
+         "Objective: -4.9000000000e+07", true},
     };
     for (const Case& c : cases) {
         INFO(c.name);
@@ -1516,7 +1518,7 @@ TEST_CASE("CLI: the dual simplex's answers on #599's seeds 157364 and 86633 (#68
                 .string();
         {
             std::ofstream out(path, std::ios::binary | std::ios::trunc);
-            out << c.mps;
+            out << (c.mps.empty() ? cases[1].mps : c.mps);  // 86633 again
         }
         const auto run = runSolver("'" + path + "' --dual --threads 1 --verbose" + c.flags);
         std::filesystem::remove(path);
@@ -1524,6 +1526,58 @@ TEST_CASE("CLI: the dual simplex's answers on #599's seeds 157364 and 86633 (#68
         CHECK(run.mentions("Status: Optimal"));
         CHECK(run.mentions(c.objective));
         CHECK(run.mentions("solving again without presolve") == c.solved_again);
+    }
+}
+
+TEST_CASE("CLI: an Infeasible of the final primal tolerance is checked unpresolved (#695)",
+          "[cli]") {
+    // Presolve's tolerances leave the reduced LP of #599's seed 45619
+    // infeasible by 1.2e-9, and the model is feasible. 61824 is infeasible,
+    // and presolve changes nothing in it, so there is nothing to check.
+    // test_presolve.cpp has both.
+    struct Case {
+        std::string name;
+        std::string mps;
+        std::string flags;
+        std::string answer;
+        bool solved_again;
+    };
+    const std::vector<Case> cases = {
+        {"45619",
+         "NAME s45619\nROWS\n N obj\n E r0\n L r1\n E r2\n L r3\n G r4\nCOLUMNS\n"
+         " x0 obj -0.01\n x0 r0 -10.0\n x0 r1 1.0\n x0 r2 10.0\n x0 r3 -0.01\n"
+         " x1 r0 -49.0\n x1 r1 2.0\n x1 r2 -1.0\n x1 r3 -49.0\n x1 r4 1.0\n"
+         " x2 r0 -2.0\n x2 r1 7.0\n x2 r2 -7.0\n x2 r3 -49.0\n x2 r4 10000.0\nRHS\n"
+         " rhs r0 -10.0\n rhs r1 1.0\n rhs r2 10.0\n rhs r3 -0.00999999\nBOUNDS\n"
+         " MI bnd x0\n UP bnd x0 1.0\n LO bnd x1 -100.0\n UP bnd x1 0.001\n"
+         " LO bnd x2 -100.0\nENDATA\n",
+         "", "Objective: -1.0000000000e-02", true},
+        {"61824",
+         "NAME s61824\nROWS\n N obj\n G r0\n G r1\n L r2\n E r3\n G r4\nCOLUMNS\n"
+         " x0 obj -10000.0\n x0 r1 -10000.0\n x0 r2 0.01\n x0 r3 0.001\n x0 r4 0.001\n"
+         " x1 obj -49.0\n x1 r0 -1.0\n x1 r1 -0.01\n x1 r2 1.0\n x1 r3 1000000.0\n"
+         " x1 r4 1000.0\n x2 r0 -10.0\n x2 r1 -1000000.0\n x2 r2 -0.3\n x2 r3 -7.0\n"
+         " x2 r4 0.1\nRHS\n rhs r0 -1.0\n rhs r1 -49999.91\n rhs r2 1.05\n"
+         " rhs r3 1000000.005\n rhs r4 1000.005\nBOUNDS\n FR bnd x0\n MI bnd x1\n"
+         " UP bnd x1 2.001\n LO bnd x2 -1.0\n UP bnd x2 1.001\nENDATA\n",
+         " --presolve-aggregator", "Status: Infeasible", false},
+    };
+    for (const Case& c : cases) {
+        INFO(c.name);
+        const std::string path =
+            (std::filesystem::temp_directory_path() /
+             ("mipx_cli_695_" + c.name + "_" + std::to_string(::getpid()) + ".mps"))
+                .string();
+        {
+            std::ofstream out(path, std::ios::binary | std::ios::trunc);
+            out << c.mps;
+        }
+        const auto run = runSolver("'" + path + "' --dual --threads 1 --verbose" + c.flags);
+        std::filesystem::remove(path);
+        INFO(run.output);
+        CHECK(run.mentions(c.answer));
+        CHECK(run.mentions("infeasible only past the primal tolerance; solving again") ==
+              c.solved_again);
     }
 }
 

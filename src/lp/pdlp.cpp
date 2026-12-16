@@ -1079,8 +1079,10 @@ LpResult PdlpSolver::solve() {
     DualSimplexSolver simplex;
     auto options = options_.legacy_simplex ? DualSimplexOptions::legacy() : simplex.getOptions();
     // As the barrier's crossover: the warm box pass (on since #774) was not
-    // measured on a crossover basis, nor was power-of-two Ruiz scaling (#786).
+    // measured on a crossover basis, nor was power-of-two Ruiz scaling (#786),
+    // nor the final primal tolerance (#695).
     options.warm_box_phase1 = false;
+    options.final_primal_tolerance = 0.0;
     options.scaling_strategy = ScalingStrategy::Auto;
     options.scaling_round_pow2 = false;
     options.deadline = deadline;

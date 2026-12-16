@@ -306,6 +306,7 @@ void printUsage(FILE* out) {
                  "[--dual-devex-stall-switch N] "
                  "[--dual-chuzr-division-free] "
                  "[--dual-final-dual-tol T] "
+                 "[--dual-final-primal-tol T] "
                  "[--dual-fused-update-passes|--dual-no-fused-update-passes] "
                  "[--dual-fused-chuzc|--dual-no-fused-chuzc] "
                  "[--dual-option NAME=VALUE]... "
@@ -618,6 +619,7 @@ int main(int argc, char* argv[]) {
     std::optional<mipx::Int> dual_devex_stall_switch;
     std::optional<bool> dual_dse_exact_pivot_weight;
     std::optional<double> dual_final_dual_tol;
+    std::optional<double> dual_final_primal_tol;
     bool dual_chuzr_division_free = false;
     std::optional<bool> dual_fused_update_passes;
     // Fuses CHUZC's passes over the candidates (DualSimplexOptions::fused_chuzc, #586).
@@ -1393,6 +1395,18 @@ int main(int argc, char* argv[]) {
                 return 1;
             }
             dual_final_dual_tol = tol;
+        } else if (arg == "--dual-final-primal-tol" && i + 1 < argc) {
+            const char* value = argv[++i];
+            char* end = nullptr;
+            const double tol = std::strtod(value, &end);
+            if (end == value || *end != '\0' || !(tol >= 0.0 && tol < 1e-7)) {
+                std::fprintf(stderr,
+                             "Invalid --dual-final-primal-tol value: %s (expected 0 for off or a "
+                             "tolerance in (0, 1e-7))\n",
+                             value);
+                return 1;
+            }
+            dual_final_primal_tol = tol;
         } else if (arg == "--dual-chuzr-division-free") {
             dual_chuzr_division_free = true;
         } else if (arg == "--dual-option" && i + 1 < argc) {
@@ -2428,6 +2442,7 @@ int main(int argc, char* argv[]) {
                 std::optional<mipx::DualSimplexSolver::ActualWorkStats> actual_work;
                 std::optional<mipx::DualSimplexSolver::DseFallbackStats> dse_fallbacks;
                 std::optional<mipx::DualSimplexSolver::DegeneracyStats> degeneracy;
+                bool infeasible_at_final_tol = false;
                 std::optional<mipx::DualSimplexSolver::BasisStartStats> basis_start;
                 // Factorizations: all of them, and the scheduled ones by trigger.
                 struct Refactors {
@@ -2490,6 +2505,7 @@ int main(int argc, char* argv[]) {
                 run.actual_work = solver.getActualWorkStats();
                 run.dse_fallbacks = solver.getDseFallbackStats();
                 run.degeneracy = solver.getDegeneracyStats();
+                run.infeasible_at_final_tol = solver.infeasibleAtFinalPrimalTol();
                 run.basis_start = solver.basisStartStats();
                 const auto& rs = solver.getRefactorStats();
                 run.refactor_causes = rs;
@@ -2620,6 +2636,7 @@ int main(int argc, char* argv[]) {
                 setIfGiven(dopts.devex_stall_dse_switch_pivots, dual_devex_stall_switch);
                 setIfGiven(dopts.dse_exact_pivot_weight, dual_dse_exact_pivot_weight);
                 setIfGiven(dopts.final_dual_tolerance, dual_final_dual_tol);
+                setIfGiven(dopts.final_primal_tolerance, dual_final_primal_tol);
                 if (lazy_rows || sifting) {
                     // Warm re-solves after rows are added need kept and exact
                     // weights (#630); sifting was measured with them (#615).
@@ -2653,6 +2670,7 @@ int main(int argc, char* argv[]) {
                     run.actual_work = counts.actual_work;
                     run.dse_fallbacks = counts.dse_fallbacks;
                     run.degeneracy = counts.degeneracy;
+                    run.infeasible_at_final_tol = counts.infeasible_at_final_tol;
                     if (run.inner_solves == 1) {
                         run.basis_start = counts.basis_start;
                     }
@@ -2766,8 +2784,10 @@ int main(int argc, char* argv[]) {
                                                           : mipx::DualSimplexOptions{};
                 // As the barrier's and PDLP's crossover: the warm box pass (on
                 // since #774) was not measured on a crossover basis, nor was
-                // power-of-two Ruiz scaling (#786).
+                // power-of-two Ruiz scaling (#786), nor the final primal
+                // tolerance (#695).
                 simplex_options.warm_box_phase1 = false;
+                simplex_options.final_primal_tolerance = 0.0;
                 simplex_options.scaling_strategy = mipx::ScalingStrategy::Auto;
                 simplex_options.scaling_round_pow2 = false;
                 simplex.setOptions(simplex_options);
@@ -2906,6 +2926,17 @@ int main(int argc, char* argv[]) {
                     solveAgain(lp);
                     obj = run.result.objective;
                 }
+            } else if (did_presolve && run.result.status == mipx::Status::Infeasible &&
+                       run.infeasible_at_final_tol) {
+                // Only the final primal tolerance refutes the presolved LP
+                // (#695), by about 1e-7 or less, which presolve's rounding of
+                // its sides can be all of: the model as loaded decides.
+                std::fflush(stdout);
+                log.log(
+                    "The presolved model is infeasible only past the primal tolerance; solving "
+                    "again without presolve\n");
+                solveAgain(lp);
+                obj = run.result.objective;
             }
             if (!point_postsolved && run.result.status == mipx::Status::Optimal) {
                 loaded_point = run.primals;
@@ -3031,6 +3062,15 @@ int main(int argc, char* argv[]) {
                         static_cast<int>(ds.first_final_dual_pricing),
                         static_cast<int>(ds.final_dual_budget_exhausted),
                         static_cast<int>(ds.final_dual_reach_entries));
+                }
+                if (ds.final_primal_pricings > 0) {
+                    log.log(
+                        "Path clean-up: final primal tolerance applied %d times; budget spent "
+                        "%d times; given up %d times; optimum restored %d times\n",
+                        static_cast<int>(ds.final_primal_pricings),
+                        static_cast<int>(ds.final_primal_budget_exhausted),
+                        static_cast<int>(ds.final_primal_given_up),
+                        static_cast<int>(ds.final_primal_restored));
                 }
                 log.log("Path pricing: first DSE fallback at iteration %d\n",
                         static_cast<int>(run.dse_fallbacks->first_fallback_iteration));

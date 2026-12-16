@@ -808,7 +808,8 @@ that only count for them (`actual_work_counter`) show nothing there.
 All dual simplex solves of the search take it: the root (racing root
 included), nodes, strong branching, heuristics, parallel workers and
 sub-MIPs. The simplex that cleans up after a barrier or PDLP root does not,
-and the search sets its own time limits over `max_solve_seconds`.
+and the search sets its own time limits over `max_solve_seconds` and keeps
+`final_primal_tolerance` off (#695).
 
 `--work-csv FILE` (#662) writes one row per solve and dual arm with the
 solve's seconds by phase, from `DualSimplexSolver::ActualWorkStats` (see its

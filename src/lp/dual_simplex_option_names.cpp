@@ -122,6 +122,8 @@ constexpr auto kFields = std::to_array<Field>({
     MIPX_FIELD(bound_perturbation_cleanup_iter_limit),
     MIPX_FIELD(final_dual_tolerance),
     MIPX_FIELD(final_dual_tolerance_iter_limit),
+    MIPX_FIELD(final_primal_tolerance),
+    MIPX_FIELD(final_primal_tolerance_iter_limit),
     MIPX_FIELD(enable_primal_bound_perturbation),
     MIPX_FIELD(primal_bound_perturbation_base),
     MIPX_FIELD(primal_stall_perturbation_pivots),

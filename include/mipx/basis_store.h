@@ -60,11 +60,13 @@ struct BasisStoreResult {
     /// pointViolation() of `primals` on the model as given, 0 when it holds.
     Real violation = 0.0;
 
-    bool key_matched = false;                // the store held a basis of this structure
-    bool warm_started = false;               // a completed start was loaded with setBasis
-    bool guard_fired = false;                // the warm solve hit the cap; solved cold
-    bool presolved = false;                  // solved on the presolved model
-    bool resolved_without_presolve = false;  // the postsolved point missed
+    bool key_matched = false;   // the store held a basis of this structure
+    bool warm_started = false;  // a completed start was loaded with setBasis
+    bool guard_fired = false;   // the warm solve hit the cap; solved cold
+    bool presolved = false;     // solved on the presolved model
+    // The postsolved point missed, or only the final primal tolerance refuted
+    // the presolved model (#695).
+    bool resolved_without_presolve = false;
     /// Of the picked basis: 0 for the latest stored, 1 for the one before...
     Index picked_age = -1;
     /// Normalized L2 distance of the picked basis's (c, sides, bounds).

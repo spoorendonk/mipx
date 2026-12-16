@@ -706,6 +706,9 @@ public:
     /// DualSimplexOptions{} unless this is called: gt2 is the tree's reason.
     /// They reach the sub-MIPs' LPs too, but not the simplex that cleans up
     /// after a barrier or PDLP root (setLegacyCrossoverSimplex).
+    /// final_primal_tolerance (#695) applies to a model without integers or SOS
+    /// sets only: the search prunes on an Infeasible, and presolve's and the
+    /// cuts' rounding can be all of an infeasibility under 1e-7.
     void setLpOptions(const DualSimplexOptions& options) {
         lp_options_ = options;
         lp_options_set_ = true;
@@ -1828,9 +1831,15 @@ private:
     bool lp_options_set_ = false;
     // The loaded model is a plain LP (set by load(), before presolve).
     bool loaded_lp_ = false;
-    // lp_options_, or an LP's defaults when the caller set none.
+    // lp_options_, or an LP's defaults when the caller set none. Without the
+    // final primal tolerance on a MIP (setLpOptions()).
     [[nodiscard]] DualSimplexOptions lpOptions() const {
-        return loaded_lp_ && !lp_options_set_ ? DualSimplexOptions{} : lp_options_;
+        if (loaded_lp_) {
+            return lp_options_set_ ? lp_options_ : DualSimplexOptions{};
+        }
+        DualSimplexOptions options = lp_options_;
+        options.final_primal_tolerance = 0.0;
+        return options;
     }
     // presolve_options_, or an LP's defaults when the caller set none (#737).
     [[nodiscard]] PresolveOptions presolveOptions() const {
@@ -1933,6 +1942,10 @@ private:
     MipSerialNodePolicyStats serial_node_policy_stats_{};
     std::vector<MipBranchInferenceStats> branch_inference_stats_;
     std::vector<MipBranchSubtreeStats> branch_subtree_history_;
+    /// The last solveMinimizationOnce()'s Infeasible came from a presolved
+    /// LP that only the final primal tolerance refutes (#695):
+    /// solveMinimization() solves the model as loaded before it stands.
+    bool presolved_infeasible_unsure_ = false;
     BranchInferenceCoverageStats branch_inference_coverage_stats_;
     std::vector<MipBranchCutoffStats> branch_cutoff_stats_;
     BranchCutoffComparisonStats branch_cutoff_comparison_stats_;

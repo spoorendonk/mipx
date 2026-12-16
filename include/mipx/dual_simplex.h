@@ -506,6 +506,30 @@ struct DualSimplexOptions {
     // within the budget still ends the pass on that limit.
     Int final_dual_tolerance_iter_limit = 500;
 
+    // A tighter primal tolerance at the final clean-up (#695), the primal
+    // side of final_dual_tolerance: 0 (as in legacy()) turns it off, and it
+    // takes effect when positive and below the primal feasibility tolerance
+    // (1e-7). A pass that would stop Optimal, final_dual_tolerance applied,
+    // and whose fresh basic values miss a bound by more than this (and by
+    // more than round-off on the value) goes on with its rows held to it: the
+    // dual phase pivots on them. A miss under 1e-7 can cost far more than
+    // 1e-6 of the objective where large entries or costs amplify it, and can
+    // hide that the LP is infeasible. An empty ratio test then ends
+    // Infeasible only with a ray that proves it beyond round-off; without
+    // one, or where only entries too small to pivot on could repair the row,
+    // the rows go back to 1e-7, and a pass that still ends Infeasible without
+    // a proof returns the optimum it had. The proof is of the LP as
+    // loaded here: where that LP is itself rounded (a presolved one), the
+    // model behind it can be feasible, and infeasibleAtFinalPrimalTol() says
+    // when to check it. Applied at most once per pass, not in the box dual phase 1 pass; its
+    // pivots spend the solve's own limits.
+    Real final_primal_tolerance = 1e-9;
+
+    // Iterations a pass may take with final_primal_tolerance in force. Once
+    // they are spent, the rows go back to the primal feasibility tolerance
+    // and the pass stops at the first basis optimal to it.
+    Int final_primal_tolerance_iter_limit = 500;
+
     // A priori outward bound perturbation for the primal phase (#425), after
     // HiGHS's HEkk::initialiseBound for its primal simplex and Bach, Black,
     // Huiberts, Kafer, arXiv:2510.21613 (outward, random, kept until an
@@ -712,7 +736,8 @@ struct DualSimplexOptions {
     }
 
     /// The defaults before #609, all of them, final_dual_tolerance off (on
-    /// since #685), the DSE bundle off (on since #666): the Cost rule,
+    /// since #685) and final_primal_tolerance off (on since #695), the DSE
+    /// bundle off (on since #666): the Cost rule,
     /// no kept or exact pivot weights, and Auto's fallback kept across
     /// solves (auto_dse_each_solve, on since #775), and no warm box pass or
     /// exact warm DSE weights (warm_box_phase1, warm_exact_dse_init, on since
@@ -750,6 +775,7 @@ inline DualSimplexOptions DualSimplexOptions::legacy() {
     o.fused_update_passes = false;
     o.fused_chuzc = false;
     o.final_dual_tolerance = 0.0;
+    o.final_primal_tolerance = 0.0;
     o.auto_dse_each_solve = false;
     o.keep_basis_on_row_removal = false;
     o.column_removal_dual_ratio = false;
@@ -1152,8 +1178,26 @@ public:
         // first primal pivot of a pass can turn the bound perturbation on
         // and price again.
         Int final_dual_reach_entries = 0;
+        // The final primal tolerance (final_primal_tolerance, #695): passes
+        // that applied it, those whose iteration limit ran out, and those
+        // that gave it up on a row it could neither repair nor prove
+        // infeasible, and those that then went back to the optimum it was
+        // applied to.
+        Int final_primal_pricings = 0;
+        Int final_primal_budget_exhausted = 0;
+        Int final_primal_given_up = 0;
+        Int final_primal_restored = 0;
     };
     [[nodiscard]] const DegeneracyStats& getDegeneracyStats() const { return degeneracy_stats_; }
+
+    /// Whether the last solve ended Infeasible after a point optimal to the
+    /// primal feasibility tolerance (1e-7): final_primal_tolerance (#695)
+    /// refuted it. The LP is infeasible by about that tolerance or less, which
+    /// presolve's rounding of a side alone can cause, so a caller that
+    /// presolved solves the model as loaded before it reports Infeasible.
+    [[nodiscard]] bool infeasibleAtFinalPrimalTol() const {
+        return status_ == Status::Infeasible && degeneracy_stats_.final_primal_pricings > 0;
+    }
 
     /// Basis factorizations of the most recent solve() by what asked for
     /// them (#517), summed over all of its passes (cold retry, unscaled

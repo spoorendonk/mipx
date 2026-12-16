@@ -5558,7 +5558,7 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
         active_workers.reserve(static_cast<std::size_t>(actual_threads));
         for (Int t = 0; t < actual_threads; ++t) {
             auto& worker_ctx = workers[static_cast<std::size_t>(t)];
-            setLpPricingOptions(worker_ctx.lp, lp_options_, dual_row_price_actual_work_,
+            setLpPricingOptions(worker_ctx.lp, lpOptions(), dual_row_price_actual_work_,
                                 dual_retain_dse_weights_);
             worker_ctx.lp.load(problem_);
             worker_ctx.lp.setVerbose(false);
@@ -6186,7 +6186,7 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
         NodeQueue& arm_queue = *arm.queue;
         // Create thread-local LP solver by loading problem fresh.
         DualSimplexSolver local_lp;
-        setLpPricingOptions(local_lp, lp_options_, dual_row_price_actual_work_,
+        setLpPricingOptions(local_lp, lpOptions(), dual_row_price_actual_work_,
                             dual_retain_dse_weights_);
         local_lp.load(problem_);
         local_lp.setVerbose(false);
@@ -6668,7 +6668,7 @@ void MipSolver::solveParallel(const DualSimplexSolver& /*root_lp*/, NodeQueue& q
     }
     // Need a mutable LP solver for serial path.
     DualSimplexSolver lp;
-    setLpPricingOptions(lp, lp_options_, dual_row_price_actual_work_, dual_retain_dse_weights_);
+    setLpPricingOptions(lp, lpOptions(), dual_row_price_actual_work_, dual_retain_dse_weights_);
     lp.load(problem_);
     auto root_result = lp.solve();
     total_lp_iters += root_result.iterations;
@@ -6790,7 +6790,9 @@ MipResult MipSolver::solveBelowCutoff(Real cutoff) {
 // final point there, the gate every incumbent passes. A failing point is
 // re-solved with its integers fixed. If that fails too, or moves a MIP's
 // optimum off its bound, the model is solved again without presolve in the
-// limits left, and that answer stands as it would with presolve off.
+// limits left, and that answer stands as it would with presolve off. So is
+// an LP whose presolved LP only the final primal tolerance calls
+// Infeasible (#695): presolve's rounding can be all of that infeasibility.
 MipResult MipSolver::solveMinimization(bool allow_subtree_history) {
     const bool native_sos = problem_.hasNativeSos();
     if (native_sos && (node_limit_ <= 0 || time_limit_ <= 0.0)) {
@@ -6811,15 +6813,21 @@ MipResult MipSolver::solveMinimization(bool allow_subtree_history) {
     }
     // Without presolve the answer was never postsolved: every incumbent
     // already passed the gate, and an LP answer holds what the LP holds.
-    if (!presolve_ || result.solution.empty() || isAcceptableIncumbent(result.solution)) {
+    const bool infeasible_unsure =
+        result.status == Status::Infeasible && presolved_infeasible_unsure_;
+    if (!infeasible_unsure &&
+        (!presolve_ || result.solution.empty() || isAcceptableIncumbent(result.solution))) {
         return result;
     }
     branch_subtree_history_.clear();
     double repair_work = 0.0;
     Int repair_iterations = 0;
     Status repair_status = Status::Optimal;
-    auto repaired = repairPostsolvedPoint(result.solution, result.objective, repair_deadline,
-                                          repair_work, repair_iterations, repair_status);
+    std::optional<HeuristicSolution> repaired;
+    if (!infeasible_unsure) {
+        repaired = repairPostsolvedPoint(result.solution, result.objective, repair_deadline,
+                                         repair_work, repair_iterations, repair_status);
+    }
     result.work_units += repair_work;
     result.lp_iterations += repair_iterations;
     const double elapsed =
@@ -6856,7 +6864,7 @@ MipResult MipSolver::solveMinimization(bool allow_subtree_history) {
     // as an LP stopped on time does (#336), with no bound: the first run's
     // came from the reduced model, whose answer missed the model as loaded.
     const bool repair_timed_out = repair_status == Status::TimeLimit;
-    if (repair_timed_out) {
+    if (repair_timed_out || infeasible_unsure) {
         result.best_bound = -kInf;
     }
     const double time_left = repair_timed_out ? 0.0 : time_limit_ - elapsed;
@@ -7298,6 +7306,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     }
     LpProblem working_problem;
     bool did_presolve = false;
+    presolved_infeasible_unsure_ = false;
     double symmetry_pre_work = 0.0;
     Index symmetry_cuts_added = 0;
 
@@ -7512,6 +7521,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         lp.setVerbose(verbose_);
         setLpTimeLimit(lp, timeLeft());
         auto lr = lp.solve();
+        presolved_infeasible_unsure_ = did_presolve && lp.infeasibleAtFinalPrimalTol();
 
         MipResult result;
         result.status = lr.status;
@@ -7733,7 +7743,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         std::optional<LpLightGuide> lp_light_guide;
         if (pre_root_stats_.lp_light_available) {
             lp_light_guide =
-                solveLpLightGuide(problem_, timeLeft(), lp_options_, dual_row_price_actual_work_,
+                solveLpLightGuide(problem_, timeLeft(), lpOptions(), dual_row_price_actual_work_,
                                   dual_retain_dse_weights_);
             if (lp_light_guide.has_value()) {
                 pre_root_stats_.lp_light_lp_solves = 1;
@@ -8087,7 +8097,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
                         out.candidate =
                             runLpLightFpr(round_problem, discrete_vars, lp_light_primals,
                                           lp_light_reduced_costs, round_rng, incumbent_for_round,
-                                          out.local_work, Deadline::after(timeLeft()), lp_options_,
+                                          out.local_work, Deadline::after(timeLeft()), lpOptions(),
                                           dual_row_price_actual_work_, dual_retain_dse_weights_);
                         break;
                     }
@@ -8339,7 +8349,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
 
     // Solve root LP.
     DualSimplexSolver lp;
-    setLpPricingOptions(lp, lp_options_, dual_row_price_actual_work_, dual_retain_dse_weights_);
+    setLpPricingOptions(lp, lpOptions(), dual_row_price_actual_work_, dual_retain_dse_weights_);
     lp.load(problem_);
     lp.setVerbose(false);
 
@@ -8421,7 +8431,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         if (backend == RootBackend::Dual) {
             DualSimplexSolver solver;
             // Before load(), which scales by them.
-            solver.setOptions(lp_options_);
+            solver.setOptions(lpOptions());
             solver.load(problem_);
             solver.setVerbose(false);
             auto opts = solver.getOptions();

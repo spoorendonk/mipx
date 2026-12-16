@@ -241,6 +241,180 @@ TEST_CASE("DualSimplex: a primal pivot invalidates retained DSE weights",
     CHECK(Access::dseWeights(solver).empty());
 }
 
+// min sum_k x_k + 2 y_k s.t. x_k + a y_k >= 1, 0 <= x_k <= 2, 0 <= y_k <= y_upper:
+// x_k = 1 is basic at the first optimum. Each x_k's upper bound then drops to
+// 1 - kMiss, which the warm basis misses by less than the primal tolerance
+// 1e-7. The final clean-up's tighter tolerance (#695) pivots on it.
+TEST_CASE("DualSimplex: final primal tolerance repairs a bound missed within 1e-7",
+          "[dual_simplex][final_primal_tol]") {
+    constexpr Real kMiss = 5e-8;
+    struct Run {
+        LpResult result;
+        DualSimplexSolver::DegeneracyStats stats;
+        std::vector<Real> x;
+    };
+    const auto run = [&](std::optional<Real> final_tol, bool legacy, Index copies, Real a,
+                         Real y_upper, std::optional<Int> budget) {
+        LpProblem lp;
+        std::vector<Triplet> entries;
+        for (Index k = 0; k < copies; ++k) {
+            for (const Real coef : {1.0, a}) {
+                entries.push_back({k, lp.num_cols, coef});
+                lp.obj.push_back(coef == 1.0 && lp.num_cols % 2 == 0 ? 1.0 : 2.0);
+                lp.col_lower.push_back(0.0);
+                lp.col_upper.push_back(lp.num_cols % 2 == 0 ? 2.0 : y_upper);
+                lp.col_type.push_back(VarType::Continuous);
+                ++lp.num_cols;
+            }
+            lp.row_lower.push_back(1.0);
+            lp.row_upper.push_back(kInf);
+        }
+        lp.num_rows = copies;
+        lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, entries);
+        DualSimplexSolver solver;
+        solver.setVerbose(false);
+        DualSimplexOptions options = legacy ? DualSimplexOptions::legacy() : DualSimplexOptions{};
+        options.enable_scaling = false;
+        options.enable_cost_perturbation = false;
+        if (final_tol) {
+            options.final_primal_tolerance = *final_tol;
+        }
+        if (budget) {
+            options.final_primal_tolerance_iter_limit = *budget;
+        }
+        solver.setOptions(options);
+        solver.load(lp);
+        const auto first = solver.solve();
+        REQUIRE(first.status == Status::Optimal);
+        REQUIRE(first.objective == static_cast<Real>(copies));
+        for (Index k = 0; k < copies; ++k) {
+            solver.setColBounds(2 * k, 0.0, 1.0 - kMiss);
+        }
+        const auto result = solver.solve();
+        return Run{result, solver.getDegeneracyStats(), solver.getPrimalValues()};
+    };
+
+    SECTION("off: Optimal at the warm basis") {
+        for (const Real tol : {0.0, 1e-7, 1e-6}) {
+            const Run r = run(tol, false, 1, 1.0, 1.0, std::nullopt);
+            REQUIRE(r.result.status == Status::Optimal);
+            CHECK(r.result.objective == 1.0);
+            CHECK(r.stats.final_primal_pricings == 0);
+        }
+    }
+    SECTION("legacy(): off") {
+        CHECK(DualSimplexOptions::legacy().final_primal_tolerance == 0.0);
+        const Run r = run(std::nullopt, true, 1, 1.0, 1.0, std::nullopt);
+        REQUIRE(r.result.status == Status::Optimal);
+        CHECK(r.result.objective == 1.0);
+        CHECK(r.stats.final_primal_pricings == 0);
+    }
+    SECTION("on: y enters, at 1e-9 and by default") {
+        CHECK(DualSimplexOptions{}.final_primal_tolerance == 1e-9);
+        const auto tol = GENERATE(std::optional<Real>{1e-9}, std::optional<Real>{});
+        const Run r = run(tol, false, 1, 1.0, 1.0, std::nullopt);
+        REQUIRE(r.result.status == Status::Optimal);
+        CHECK_THAT(r.result.objective, WithinAbs(1.0 + kMiss, 1e-14));
+        CHECK(r.x[0] == 1.0 - kMiss);
+        CHECK(r.stats.dual_pivots == 1);
+        CHECK(r.stats.final_primal_pricings == 1);
+        CHECK(r.stats.final_primal_given_up == 0);
+    }
+    SECTION("a miss within the final tolerance is left") {
+        const Run r = run(6e-8, false, 1, 1.0, 1.0, std::nullopt);
+        REQUIRE(r.result.status == Status::Optimal);
+        CHECK(r.result.objective == 1.0);
+        CHECK(r.stats.final_primal_pricings == 0);
+    }
+    SECTION("an LP infeasible by less than 1e-7 is Infeasible, with a proof") {
+        const Run off = run(0.0, false, 1, 1.0, 0.0, std::nullopt);
+        CHECK(off.result.status == Status::Optimal);
+        const Run r = run(std::nullopt, false, 1, 1.0, 0.0, std::nullopt);
+        CHECK(r.result.status == Status::Infeasible);
+        CHECK(r.stats.final_primal_pricings == 1);
+        CHECK(r.stats.final_primal_given_up == 0);
+    }
+    SECTION("no proof: an entry too small to pivot on can repair the row") {
+        // 1e-10 y reaches 1e-4 over y's box, so the LP is feasible.
+        const Run r = run(std::nullopt, false, 1, 1e-10, 1e6, std::nullopt);
+        REQUIRE(r.result.status == Status::Optimal);
+        CHECK(r.result.objective == 1.0);
+        CHECK(r.stats.final_primal_pricings == 1);
+        CHECK(r.stats.final_primal_given_up == 1);
+    }
+    SECTION("the budget: one row is repaired, the other stays within 1e-7") {
+        const Run both = run(std::nullopt, false, 2, 1.0, 1.0, std::nullopt);
+        REQUIRE(both.result.status == Status::Optimal);
+        CHECK_THAT(both.result.objective, WithinAbs(2.0 + 2.0 * kMiss, 1e-14));
+        CHECK(both.stats.final_primal_budget_exhausted == 0);
+        const Run r = run(std::nullopt, false, 2, 1.0, 1.0, 1);
+        REQUIRE(r.result.status == Status::Optimal);
+        CHECK_THAT(r.result.objective, WithinAbs(2.0 + kMiss, 1e-14));
+        CHECK(r.stats.dual_pivots == 1);
+        CHECK(r.stats.final_primal_budget_exhausted == 1);
+    }
+}
+
+// min x + 2 y + z s.t. x + a y >= 1, z - b y >= side, 0 <= x <= 2, 0 <= y <= 1,
+// 0 <= z <= 2 side. x = 1 and z = side are basic at the first optimum; both
+// upper bounds then drop, x's by less than the primal tolerance 1e-7.
+TEST_CASE("DualSimplex: final primal tolerance beside a row of large values",
+          "[dual_simplex][final_primal_tol]") {
+    const auto run = [](Real final_tol, Real a, Real b, Real side, Real z_upper) {
+        LpProblem lp;
+        lp.num_cols = 3;
+        lp.num_rows = 2;
+        lp.obj = {1.0, 2.0, 1.0};
+        lp.col_lower = {0.0, 0.0, 0.0};
+        lp.col_upper = {2.0, 1.0, 2.0 * side};
+        lp.col_type.assign(3, VarType::Continuous);
+        lp.row_lower = {1.0, side};
+        lp.row_upper = {kInf, kInf};
+        std::vector<Triplet> entries = {{0, 0, 1.0}, {0, 1, a}, {1, 2, 1.0}};
+        if (b != 0.0) {
+            entries.push_back({1, 1, -b});
+        }
+        lp.matrix = SparseMatrix(2, 3, entries);
+        DualSimplexSolver solver;
+        solver.setVerbose(false);
+        DualSimplexOptions options;
+        options.enable_scaling = false;
+        options.enable_cost_perturbation = false;
+        options.final_primal_tolerance = final_tol;
+        solver.setOptions(options);
+        solver.load(lp);
+        REQUIRE(solver.solve().status == Status::Optimal);
+        solver.setColBounds(0, 0.0, 1.0 - 5e-8);
+        solver.setColBounds(2, 0.0, z_upper);
+        const auto result = solver.solve();
+        return std::tuple{result.status, solver.getPrimalValues(), solver.getDegeneracyStats()};
+    };
+
+    SECTION("a miss that is round-off on its value does not end the phase") {
+        // z misses by four ulp of 1e8, 6e-8, more than x does, and nothing
+        // can repair it: it is left, and x's row is repaired.
+        const auto [status, x, stats] = run(1e-9, 1.0, 0.0, 1e8, 1e8 - 6e-8);
+        REQUIRE(status == Status::Optimal);
+        CHECK(x[0] == 1.0 - 5e-8);
+        CHECK_THAT(x[1], WithinAbs(5e-8, 1e-14));
+        CHECK(stats.final_primal_pricings == 1);
+        CHECK(stats.final_primal_given_up == 0);
+    }
+    SECTION("given up past 1e-7, without a proof: back to the optimum") {
+        // Repairing x's row takes y to 5e-7, which puts z that far over its
+        // bound: past 1e-7, and under the round-off of a ray whose terms are
+        // 1e9, so it proves nothing.
+        const auto off = run(0.0, 0.1, 1.0, 1e9, 1e9);
+        REQUIRE(std::get<0>(off) == Status::Optimal);
+        const auto [status, x, stats] = run(1e-9, 0.1, 1.0, 1e9, 1e9);
+        REQUIRE(status == Status::Optimal);
+        CHECK(x == std::get<1>(off));
+        CHECK(stats.final_primal_pricings == 1);
+        CHECK(stats.final_primal_given_up == 1);
+        CHECK(stats.final_primal_restored == 1);
+    }
+}
+
 // min x s.t. x >= 1, then a column z on the same row whose cost is 5e-8 less:
 // from the warm basis (x basic, y = 1) z prices at -5e-8, within the dual
 // tolerance 1e-7. The final clean-up's tighter tolerance (#608) enters it; it

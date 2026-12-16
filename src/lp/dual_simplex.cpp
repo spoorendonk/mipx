@@ -4017,6 +4017,47 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     // final dual tolerance is in force in an unscaled clean-up of a refuted
     // optimum.
     Real reach_gain_tol = kInf;
+    // The rows' primal tolerance: kPrimalTol, until the final clean-up applies
+    // final_primal_tolerance (#695), at most once per pass and for at most
+    // final_primal_tolerance_iter_limit iterations from final_primal_tol_start.
+    const bool final_primal_tol_on =
+        options_.final_primal_tolerance > 0.0 && options_.final_primal_tolerance < kPrimalTol &&
+        options_.final_primal_tolerance_iter_limit > 0 && !box_phase1_pass_;
+    bool final_primal_tol_applied = false;
+    Real leaving_primal_tol = kPrimalTol;
+    Int final_primal_tol_start = 0;
+    // The basis optimal to kPrimalTol that the tolerance was applied to. Its
+    // pivots can carry a miss past kPrimalTol before the tolerance is given
+    // up, so from then on an Infeasible without a proof goes back to it.
+    struct LoosePoint {
+        std::vector<Real> primal, dual, reduced_cost;
+        std::vector<BasisStatus> var_status;
+        std::vector<Index> basis, nonbasic, basis_pos, nonbasic_pos;
+    };
+    std::optional<LoosePoint> loose_optimum;
+    // Whether a row violated by `viol` at basic value xk is so by round-off on
+    // the value alone, a few ulp, within kPrimalTol: not worth a pivot. No
+    // wider: at 1e-12 of the value it left misses that cost the objective
+    // (#599's seed 184074).
+    const auto violatedByRoundOff = [](Real viol, Real xk) {
+        constexpr Real kUlps = 16.0 * std::numeric_limits<Real>::epsilon();
+        return viol <= std::min(kPrimalTol, kUlps * std::abs(xk));
+    };
+    // Whether a basic value misses its true bound by more than
+    // final_primal_tolerance and by more than round-off on the value.
+    auto basicsMissFinalTol = [&]() -> bool {
+        chargeWork(ActualWorkStats::Other, static_cast<std::uint64_t>(num_rows_));
+        for (Index i = 0; i < num_rows_; ++i) {
+            const Index bk = basis_[i];
+            const Real xk = primal_[bk];
+            const auto bs = static_cast<std::size_t>(bk);
+            const Real miss = std::max(base_var_lower[bs] - xk, xk - base_var_upper[bs]);
+            if (miss > options_.final_primal_tolerance && !violatedByRoundOff(miss, xk)) {
+                return true;
+            }
+        }
+        return false;
+    };
 
     auto saturatingIncrement = [](Int& value) {
         if (value < std::numeric_limits<Int>::max()) {
@@ -4451,6 +4492,13 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             reach_gain_tol = kInf;
             ++degeneracy_stats_.final_dual_budget_exhausted;
         }
+        // The final primal tolerance's budget (#695), likewise.
+        if (leaving_primal_tol < kPrimalTol &&
+            iterations_ - final_primal_tol_start >= options_.final_primal_tolerance_iter_limit) {
+            leaving_primal_tol = kPrimalTol;
+            need_infeasible_rebuild = true;
+            ++degeneracy_stats_.final_primal_budget_exhausted;
+        }
 
         // Cleanup phase budget: once it is exhausted, either accept the
         // basis (optimal for the unperturbed LP) or leave cleanup.
@@ -4476,10 +4524,11 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                     in_cleanup_phase = false;
                     if (!bound_perturb_active_ && !nonbasic_off_bounds &&
                         basisOptimalForBaseBounds()) {
-                        // With the final dual tolerance still to apply
-                        // (#608), the main loop's own Optimal exit applies
-                        // it first.
-                        if (!final_dual_tol_on || final_dual_tol_applied) {
+                        // With the final dual or primal tolerance still to
+                        // apply (#608, #695), the main loop's own Optimal
+                        // exit applies it first.
+                        if ((!final_dual_tol_on || final_dual_tol_applied) &&
+                            (!final_primal_tol_on || final_primal_tol_applied)) {
                             ++degeneracy_stats_.cleanup_budget_exhausted;
                             status_ = Status::Optimal;
                             break;
@@ -4780,20 +4829,21 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             return row_x.data();
         };
         // The numerator of CHUZR's score: the squared violation, or 0 for a
-        // row within kPrimalTol, by the same branches scoreRow used (#561).
+        // row within its tolerance, by the same branches scoreRow used (#561).
         // Selected by bit masks, not branches: the infeasibility update
         // stores it for every row it visits, where a branch on the row's
         // status mispredicts, and GCC turns ?: on doubles back into branches
         // (fit2p: +13% cycles). A masked-out operand, an infinite bound's
         // included, contributes +0.0, as the branches' 0.0 did.
-        const auto rowMerit = [](Real xk, Real lb, Real ub) -> Real {
+        const Real row_tol = leaving_primal_tol;
+        const auto rowMerit = [row_tol](Real xk, Real lb, Real ub) -> Real {
             const auto keep = [](bool c, Real v) -> std::uint64_t {
                 return std::bit_cast<std::uint64_t>(v) & (std::uint64_t{0} - std::uint64_t{c});
             };
-            const bool low = xk < lb - kPrimalTol;
-            const bool high = !low && xk > ub + kPrimalTol;
+            const bool low = xk < lb - row_tol;
+            const bool high = !low && xk > ub + row_tol;
             const Real viol = std::bit_cast<Real>(keep(low, lb - xk) | keep(high, xk - ub));
-            return std::bit_cast<Real>(keep(viol > kPrimalTol, viol * viol));
+            return std::bit_cast<Real>(keep(viol > row_tol, viol * viol));
         };
         // After basis_[r] changed and its new basic value is set: refresh
         // row r's copy, if the copy is live.
@@ -4815,7 +4865,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 assert(xk == primal_[basis_[i]]);
                 Real lb = row_lb[static_cast<std::size_t>(i)];
                 Real ub = row_ub[static_cast<std::size_t>(i)];
-                if (xk < lb - kPrimalTol || xk > ub + kPrimalTol) {
+                if (xk < lb - row_tol || xk > ub + row_tol) {
                     infeasible_pos[static_cast<std::size_t>(i)] =
                         static_cast<Index>(infeasible_rows.size());
                     infeasible_rows.push_back(i);
@@ -4856,7 +4906,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 assert(lb == lowerBoundFast(basis_[i]) && ub == upperBoundFast(basis_[i]));
                 const Index pos = pos_of[i];
                 const bool was_infeasible = pos >= 0;
-                const bool is_infeasible = (xk < lb - kPrimalTol) | (xk > ub + kPrimalTol);
+                const bool is_infeasible = (xk < lb - row_tol) | (xk > ub + row_tol);
                 // Unconditional: the merit of a row outside the set is never read.
                 merit[i] = rowMerit(xk, lb, ub);
                 if (was_infeasible == is_infeasible) {
@@ -4946,7 +4996,23 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         {
             const Real* merit = row_m.data();
             const Real* weight = devex_weights_.data();
-            if (options_.chuzr_division_free) {
+            if (leaving_primal_tol < kPrimalTol) {
+                // The final primal tolerance (#695): the set holds every row
+                // past it, those off by round-off on a large value too, which
+                // no ray could prove. They stay in it and are never taken.
+                for (const Index i : infeasible_rows) {
+                    const auto ui = static_cast<std::size_t>(i);
+                    const Real xk = chuzr_x[i];
+                    if (violatedByRoundOff(std::max(row_lb[ui] - xk, xk - row_ub[ui]), xk)) {
+                        continue;
+                    }
+                    const Real score = scoreRow(i);
+                    if (score > max_score) {
+                        max_score = score;
+                        leaving_row = i;
+                    }
+                }
+            } else if (options_.chuzr_division_free) {
                 // m > best * w, dividing only on a new best (#562), as
                 // HiGHS's chooseNormal. A row whose score underflows to 0 is
                 // taken only under the floor and only while no row has
@@ -5260,6 +5326,30 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                     resetPrimalFeasibleProgress();
                     rebuildInfeasibleSet();
                     continue;
+                }
+                // Optimal to kPrimalTol, and to the final dual tolerance: hold
+                // the rows to final_primal_tolerance for the rest of the pass
+                // (#695) if the fresh basic values miss it. Once per pass, so
+                // this cannot loop. row_tol is read at the top of the loop,
+                // which rebuilds the infeasible set with it.
+                if (final_primal_tol_on && !final_primal_tol_applied) {
+                    final_primal_tol_applied = true;
+                    if (basicsMissFinalTol()) {
+                        computePrimals();
+                        if (basicsMissFinalTol()) {
+                            leaving_primal_tol = options_.final_primal_tolerance;
+                            final_primal_tol_start = iterations_;
+                            loose_optimum =
+                                LoosePoint{primal_, dual_,     reduced_cost_, var_status_,
+                                           basis_,  nonbasic_, basis_pos_,    nonbasic_pos_};
+                            ++degeneracy_stats_.final_primal_pricings;
+                            best_pinf_count = std::numeric_limits<Int>::max();
+                            iters_since_pinf_improve = 0;
+                        }
+                        resetPrimalFeasibleProgress();
+                        need_infeasible_rebuild = true;
+                        continue;
+                    }
                 }
                 status_ = Status::Optimal;
                 break;
@@ -6246,7 +6336,12 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         // Infeasible (#237). Admit the skipped entries when, moved over their
         // whole ranges, they could reach the violated bound.
         bool repair_pivot = false;
-        if (bfrt_cands.empty() && leaving_row != repair_rejected_row) {
+        // A row only the final primal tolerance holds violated (#695) is not
+        // worth a pivot that small.
+        const bool final_tol_row =
+            leaving_primal_tol < kPrimalTol &&
+            (sigma > 0.0 ? leaving_lb - leaving_val : leaving_val - leaving_ub) <= kPrimalTol;
+        if (bfrt_cands.empty() && leaving_row != repair_rejected_row && !final_tol_row) {
             ratio_visited += static_cast<std::uint64_t>(nnb);
             const Real violation =
                 sigma > 0.0 ? leaving_lb - leaving_val : leaving_val - leaving_ub;
@@ -6303,9 +6398,56 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             // iterate gets the recheck as well: Netlib cycle under the FT
             // update was declared Infeasible from a violation that was drift
             // (#545, after #237).
+            // With the final primal tolerance in force (#695) a point within
+            // kPrimalTol was in hand, so it takes a ray that meets the
+            // contract and proves it beyond round-off: entries the test
+            // skipped, or round-off in the values, can be all of so small a
+            // violation. Without one the rows go back to kPrimalTol, where the
+            // screen every Infeasible passes (cleanUpUnscaled()) is enough:
+            // the violation is past kPrimalTol by then. A ray that fails that
+            // too ends the pass at the optimum in hand.
             if (rechecking) {
-                status_ = Status::Infeasible;
                 storeDualRay(btran_work.dense(), sigma);
+                const bool tight = leaving_primal_tol < kPrimalTol;
+                if (!loose_optimum ||
+                    (dualRayMeetsContract() && dualRayProves(deadline, /*contract_d=*/!tight))) {
+                    status_ = Status::Infeasible;
+                    break;
+                }
+                dual_ray_.clear();
+                if (tight) {
+                    leaving_primal_tol = kPrimalTol;
+                    need_infeasible_rebuild = true;
+                    ++degeneracy_stats_.final_primal_given_up;
+                    continue;
+                }
+                // The phase may have perturbed the bounds; the optimum held
+                // the true ones.
+                clearBoundPerturbation();
+                primal_ = std::move(loose_optimum->primal);
+                dual_ = std::move(loose_optimum->dual);
+                reduced_cost_ = std::move(loose_optimum->reduced_cost);
+                var_status_ = std::move(loose_optimum->var_status);
+                basis_ = std::move(loose_optimum->basis);
+                nonbasic_ = std::move(loose_optimum->nonbasic);
+                basis_pos_ = std::move(loose_optimum->basis_pos);
+                nonbasic_pos_ = std::move(loose_optimum->nonbasic_pos);
+                ++basis_epoch;
+                // A basis that factored before: were it to come back singular,
+                // the slack basis put in its place would be no optimum.
+                const Int singular = refactor_stats_.singular_recovery;
+                if (!factorBasis(&RefactorStats::empty_ratio_test)) {
+                    break;
+                }
+                if (refactor_stats_.singular_recovery != singular) {
+                    status_ = Status::Error;
+                    break;
+                }
+                // The weights are those of the basis left behind.
+                dse_weights_valid_ = false;
+                initDseWeights();
+                ++degeneracy_stats_.final_primal_restored;
+                status_ = Status::Optimal;
                 break;
             }
 

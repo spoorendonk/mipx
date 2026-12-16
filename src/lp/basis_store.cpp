@@ -323,6 +323,28 @@ std::optional<ColdCost> guardedSolve(DualSimplexSolver& solver, Int limit, LpRes
     return ColdCost{cold.iterations, solver.solveWork()};
 }
 
+/// `model` solved cold without presolve in place of `run`'s solve. Returns its
+/// cost.
+ColdCost solveAsLoaded(const LpProblem& model, const DualSimplexOptions& options, Int limit,
+                       Run& run, LpResult& res, BasisStoreResult& out) {
+    out.resolved_without_presolve = true;
+    out.presolved = false;
+    run.col_map = identity(model.num_cols);
+    run.row_map = identity(model.num_rows);
+    run.solver = loadedSolver(options, model);
+    run.solver->setIterationLimit(limit);
+    const LpResult again = run.solver->solve();
+    res.status = again.status;
+    res.objective = again.objective;
+    res.iterations += again.iterations;
+    res.work_units += again.work_units;
+    out.work += run.solver->solveWork();
+    if (again.status == Status::Optimal) {
+        out.primals = run.solver->getPrimalValues();
+    }
+    return ColdCost{again.iterations, run.solver->solveWork()};
+}
+
 /// After an Optimal on `work`: the point on `model`, postsolved when `work`
 /// is presolved, and checked there as the CLI checks it. Only a miss presolve
 /// added, past the reduced point's own by more than 1e-6, sends `model` to
@@ -343,22 +365,7 @@ std::optional<ColdCost> liftAndCheck(const LpProblem& model, const LpProblem& wo
         out.primals = std::move(lifted);
         return std::nullopt;
     }
-    out.resolved_without_presolve = true;
-    out.presolved = false;
-    run.col_map = identity(model.num_cols);
-    run.row_map = identity(model.num_rows);
-    run.solver = loadedSolver(options, model);
-    run.solver->setIterationLimit(limit);
-    const LpResult again = run.solver->solve();
-    res.status = again.status;
-    res.objective = again.objective;
-    res.iterations += again.iterations;
-    res.work_units += again.work_units;
-    out.work += run.solver->solveWork();
-    if (again.status == Status::Optimal) {
-        out.primals = run.solver->getPrimalValues();
-    }
-    return ColdCost{again.iterations, run.solver->solveWork()};
+    return solveAsLoaded(model, options, limit, run, res, out);
 }
 
 }  // namespace
@@ -507,6 +514,9 @@ BasisStoreResult BasisStore::solve(const LpProblem& lp, const DualSimplexOptions
                 liftAndCheck(model, work, presolver, base, iteration_limit, run, res, out)) {
             cold_costs.push_back(*again);
         }
+    } else if (out.presolved && run.solver->infeasibleAtFinalPrimalTol()) {
+        // Presolve's rounding can be all of that infeasibility (#695).
+        cold_costs.push_back(solveAsLoaded(model, base, iteration_limit, run, res, out));
     }
     if (res.status == Status::Optimal) {
         res.objective = model.obj_offset;

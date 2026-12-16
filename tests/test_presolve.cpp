@@ -2342,10 +2342,11 @@ LpProblem buildScaledLp(std::vector<Real> obj, std::vector<Real> col_lower,
     return lp;
 }
 
-/// Presolve under `options`, the reduced LP solved, and its point postsolved
-/// onto `lp`'s columns.
+/// Presolve under `options`, the reduced LP solved (under `simplex` when
+/// given), and its point postsolved onto `lp`'s columns.
 std::vector<Real> presolvedPoint(const LpProblem& lp, Presolver& presolver,
-                                 const PresolveOptions& options = PresolveOptions{}) {
+                                 const PresolveOptions& options = PresolveOptions{},
+                                 const DualSimplexOptions* simplex = nullptr) {
     presolver.setOptions(options);
     const LpProblem reduced = presolver.presolve(lp);
     REQUIRE_FALSE(presolver.isInfeasible());
@@ -2354,6 +2355,9 @@ std::vector<Real> presolvedPoint(const LpProblem& lp, Presolver& presolver,
         MipSolver solver;
         solver.setVerbose(false);
         solver.setPresolve(false);
+        if (simplex != nullptr) {
+            solver.setLpOptions(*simplex);
+        }
         solver.load(reduced);
         const auto result = solver.solve();
         REQUIRE(result.status == Status::Optimal);
@@ -2367,8 +2371,9 @@ std::vector<Real> presolvedPoint(const LpProblem& lp, Presolver& presolver,
 /// presolvedPoint's objective on `lp`, and whether the point holds the model
 /// as pointHoldsModel reads it (absolute kFeasTol on plain-double sums).
 std::pair<Real, bool> presolvedObjective(const LpProblem& lp, Presolver& presolver,
-                                         const PresolveOptions& options = PresolveOptions{}) {
-    const auto full = presolvedPoint(lp, presolver, options);
+                                         const PresolveOptions& options = PresolveOptions{},
+                                         const DualSimplexOptions* simplex = nullptr) {
+    const auto full = presolvedPoint(lp, presolver, options, simplex);
     return {objectiveAt(lp, full), pointHoldsModel(lp, full)};
 }
 
@@ -2642,13 +2647,14 @@ TEST_CASE("Presolve: dominated rows keep infeasible LP tol 3679 (#689)", "[preso
     CHECK(presolvedSolve(lp, PresolveOptions{}).status == Status::Infeasible);
 }
 
-TEST_CASE("Presolve: the dual simplex loses the optimum of LP small 28956 (#689)", "[presolve]") {
-    // Exact optimum 6.99999988996665; the default gives 6.99998992, as the
-    // dual simplex does without presolve. Before #689 the dominated-row pass
+TEST_CASE("Presolve: LP small 28956 reaches its optimum (#689, #695)", "[presolve]") {
+    // Exact optimum 6.99999988996665. Until #695's final primal tolerance
+    // the default gave 6.99998992, as the dual simplex did without
+    // presolve. Before #689 the dominated-row pass
     // dropped r2, 3 x3 - 1e-4 x4 <= 14.9999, whose greatest activity is
-    // 7.5e-9 over; now presolve keeps the LP whole, and the simplex returns
-    // x3 7.5e-9 past its upper bound, within its feasibility tolerance of
-    // 1e-7, which the 1e4 entries of r3 make 1e-5 of objective. The kTol
+    // 7.5e-9 over; now presolve keeps the LP whole, and the simplex
+    // returned x3 7.5e-9 past its upper bound, within its feasibility
+    // tolerance of 1e-7, which the 1e4 entries of r3 make 1e-5 of objective. The kTol
     // rule gets it right because it makes r2, tight at the optimum, an
     // equation, and the doubleton step then takes x3 out.
     const auto lp =
@@ -2671,7 +2677,19 @@ TEST_CASE("Presolve: the dual simplex loses the optimum of LP small 28956 (#689)
     CHECK(std::abs(ktol.objective - 6.99999988996665) <= 1e-9 * 7.0);
     const auto column = presolvedSolve(lp, PresolveOptions{});
     REQUIRE(column.status == Status::Optimal);
-    CHECK(std::abs(column.objective - 6.99998992) <= 1e-7);
+    CHECK(std::abs(column.objective - 6.99999988996665) <= 1e-9 * 7.0);
+    DualSimplexSolver alone;
+    alone.setVerbose(false);
+    alone.load(lp);
+    const auto direct = alone.solve();
+    REQUIRE(direct.status == Status::Optimal);
+    CHECK(std::abs(direct.objective - 6.99999988996665) <= 1e-9 * 7.0);
+    // The pin before #695: the final primal tolerance is what gets it right.
+    DualSimplexOptions off;
+    off.final_primal_tolerance = 0.0;
+    const auto loose = presolvedSolve(lp, PresolveOptions{}, &off);
+    REQUIRE(loose.status == Status::Optimal);
+    CHECK(std::abs(loose.objective - 6.99998992) <= 1e-7);
 }
 
 namespace {
@@ -2742,15 +2760,12 @@ TEST_CASE("Presolve: LP 157364 reaches its optimum through the reduced LP (#689,
 // #599's seed 86633, exact optimum -48999999.99999993. Under no-dual-fixing,
 // until #689 the dominated-row pass dropped r1, whose least activity is
 // 4.9e-9 short of its side, x0's whole width. Presolve now keeps it and the
-// reduced LP is exactly right, but the dual simplex returns a point that
-// misses r0 by 1e-7, inside its primal tolerance, which the 1e6 cost on x1
-// makes 100 of objective (#695, with LP small 28956). Postsolved, that
-// point misses r2, which presolve drops as dominated, by 0.0015: the CLI's
-// check catches it and solves again without presolve (test_cli.cpp), and
-// the library's solve returns the optimum too. Presolve and the simplex
-// alone do not.
-TEST_CASE("Presolve: the dual simplex's tolerance costs LP 86633 its optimum (#689)",
-          "[presolve]") {
+// reduced LP is exactly right, but until #695's final primal tolerance the
+// dual simplex returned a point that misses r0 by 1e-7, inside its primal
+// tolerance, which the 1e6 cost on x1 makes 100 of objective. Postsolved,
+// that point misses r2, which presolve drops as dominated, by 0.0015, which
+// the CLI's check caught, solving again without presolve (test_cli.cpp).
+TEST_CASE("Presolve: LP 86633 reaches its optimum without dual fixing (#689, #695)", "[presolve]") {
     const auto lp = buildScaledLp(
         {0.0, 1e6}, {1.0, -49.0001}, {kInf, kInf}, {-kInf, 48.899951099999996, -3401.0033909999997},
         {1.049, kInf, kInf},
@@ -2764,7 +2779,12 @@ TEST_CASE("Presolve: the dual simplex's tolerance costs LP 86633 its optimum (#6
     CHECK(std::abs(reduced.objective - kExact) <= 1e-9 * 4.9e7);
     const auto plain = presolvedSolve(lp, options);
     REQUIRE(plain.status == Status::Optimal);
-    CHECK(std::abs(plain.objective - -49000100.0) <= 1e-6);
+    CHECK(std::abs(plain.objective - kExact) <= 1e-9 * 4.9e7);
+    DualSimplexOptions off;
+    off.final_primal_tolerance = 0.0;
+    const auto loose = presolvedSolve(lp, options, &off);
+    REQUIRE(loose.status == Status::Optimal);
+    CHECK(std::abs(loose.objective - -49000100.0) <= 1e-6);
     const auto mip = mipSolve(lp, false);
     REQUIRE(mip.status == Status::Optimal);
     CHECK(std::abs(mip.objective - kExact) <= 1e-9 * 4.9e7);
@@ -2775,11 +2795,9 @@ TEST_CASE("Presolve: the dual simplex's tolerance costs LP 86633 its optimum (#6
 // primal tolerance. Under the aggregator (opt-in), presolve called it
 // Infeasible until #689; now it keeps every row and column, and its reduced
 // LP is exactly infeasible (#694, by #599's exact driver). The dual simplex
-// calls that Optimal, as it does without presolve and in the defaults
-// (#695); under pow2 scaling it says Infeasible. #695's fix flips the pin.
-TEST_CASE(
-    "Presolve: the dual simplex calls infeasible LP 61824 optimal under the aggregator (#695)",
-    "[presolve]") {
+// called that Optimal until its final primal tolerance (#695), as it did
+// without presolve and in the defaults.
+TEST_CASE("Presolve: infeasible LP 61824 is Infeasible under the aggregator (#695)", "[presolve]") {
     const auto lp = buildScaledLp(
         {-10000.0, -49.0, 0.0}, {-kInf, -kInf, -1.0}, {kInf, 2.001, 1.001},
         {-1.0, -49999.91, -kInf, 1000000.005, 1000.005}, {kInf, kInf, 1.05, 1000000.005, kInf},
@@ -2809,12 +2827,21 @@ TEST_CASE(
     }
     const DualSimplexOptions pow2 = pow2Scaling();
     CHECK(presolvedSolve(lp, aggregator, &pow2).status == Status::Infeasible);
-    CHECK(presolvedSolve(lp, aggregator).status == Status::Optimal);
-    CHECK(presolvedSolve(lp, PresolveOptions{}).status == Status::Optimal);
+    CHECK(presolvedSolve(lp, aggregator).status == Status::Infeasible);
+    CHECK(presolvedSolve(lp, PresolveOptions{}).status == Status::Infeasible);
     DualSimplexSolver alone;
     alone.setVerbose(false);
     alone.load(lp);
-    CHECK(alone.solve().status == Status::Optimal);
+    CHECK(alone.solve().status == Status::Infeasible);
+    DualSimplexOptions off;
+    off.final_primal_tolerance = 0.0;
+    CHECK(presolvedSolve(lp, aggregator, &off).status == Status::Optimal);
+    MipSolver library;
+    library.setVerbose(false);
+    library.setNumThreads(1);
+    library.setRootPresolveOptions(aggregator);
+    library.load(lp);
+    CHECK(library.solve().status == Status::Infeasible);
 }
 
 // Presolver, the plain dual simplex and postsolve, not MipSolver, which
@@ -3456,6 +3483,7 @@ TEST_CASE("Presolve: a substituted row inherits the pivot row's side rounding", 
         {{0, 0, 1.0}, {0, 1, 1.0}, {0, 2, 1e9}, {1, 0, 1.0}, {1, 1, 2.0}, {1, 3, 0.001}});
     PresolveOptions options;
     Index substitutions = 1;
+    Status reduced_status = Status::Optimal;  // Presolve solves it whole.
     SECTION("doubleton equation") {}
     SECTION("aggregator") {
         // The aggregator runs after activity tightening, which reads the
@@ -3468,13 +3496,102 @@ TEST_CASE("Presolve: a substituted row inherits the pivot row's side rounding", 
         options.enable_activity_bound_tightening = false;
         options.enable_aggregator = true;
         substitutions = 0;
+        reduced_status = Status::Infeasible;
     }
+    // Under the aggregator the fold's 4.8e-8 leaves the reduced LP itself
+    // infeasible by that much. The simplex's final primal tolerance (#695)
+    // says so, and only a caller that knows the LP was presolved can check:
+    // off here, where presolve's own verdict is the subject. MipSolver with
+    // presolve does check.
+    DualSimplexOptions loose;
+    loose.final_primal_tolerance = 0.0;
     Presolver presolver;
-    const auto [objective, holds] = presolvedObjective(lp, presolver, options);
+    const auto [objective, holds] = presolvedObjective(lp, presolver, options, &loose);
     CHECK(presolver.stats().doubleton_eq_changes + presolver.stats().aggregator_changes ==
           substitutions);
     CHECK(holds);
     CHECK_THAT(objective, WithinAbs(1.00004, 1e-9));
+    CHECK(presolvedSolve(lp, options).status == reduced_status);
+    MipSolver solver;
+    solver.setVerbose(false);
+    solver.setNumThreads(1);
+    solver.setRootPresolveOptions(options);
+    solver.load(lp);
+    const auto checked = solver.solve();
+    REQUIRE(checked.status == Status::Optimal);
+    CHECK_THAT(checked.objective, WithinAbs(1.00004, 1e-9));
+    CHECK(checked.best_bound <= checked.objective);
+    CHECK(pointHoldsModel(lp, checked.solution));
+}
+
+TEST_CASE("Presolve: MipSolver checks an Infeasible of the final primal tolerance (#695)",
+          "[presolve]") {
+    // #599's seed 45619, optimum -0.01 at (1, 0, 0). Its reduced LP is
+    // infeasible, exactly, by 1.2e-9 on a side: presolve's tolerances, not
+    // the model's.
+    const auto lp =
+        buildScaledLp({-0.01, 0.0, 0.0}, {-kInf, -100.0, -100.0}, {1.0, 0.001, kInf},
+                      {-10.0, -kInf, 10.0, -kInf, 0.0}, {-10.0, 1.0, 10.0, -0.00999999, kInf},
+                      {{0, 0, -10.0},
+                       {0, 1, -49.0},
+                       {0, 2, -2.0},
+                       {1, 0, 1.0},
+                       {1, 1, 2.0},
+                       {1, 2, 7.0},
+                       {2, 0, 10.0},
+                       {2, 1, -1.0},
+                       {2, 2, -7.0},
+                       {3, 0, -0.01},
+                       {3, 1, -49.0},
+                       {3, 2, -49.0},
+                       {4, 1, 1.0},
+                       {4, 2, 10000.0}});
+    CHECK(presolvedSolve(lp, PresolveOptions{}).status == Status::Infeasible);
+    // Under its own defaults: mipSolve() sets a MIP's presolve rules, whose
+    // aggregator calls this LP infeasible in presolve itself.
+    MipSolver solver;
+    solver.setVerbose(false);
+    solver.setNumThreads(1);
+    solver.load(lp);
+    const auto result = solver.solve();
+    REQUIRE(result.status == Status::Optimal);
+    CHECK_THAT(result.objective, WithinAbs(-0.01, 1e-9));
+    CHECK(pointHoldsModel(lp, result.solution));
+
+    // The same in a MIP: beside the LP a knapsack cover that presolve keeps,
+    // optimum 2, under an LP's presolve rules and simplex options. The search
+    // leaves the final primal tolerance off whatever the caller set, or it
+    // would prune the root, and nothing would check that.
+    auto triplets = std::vector<Triplet>{};
+    for (Index i = 0; i < lp.num_rows; ++i) {
+        const auto row = lp.matrix.row(i);
+        for (Index k = 0; k < row.size(); ++k) {
+            triplets.push_back({i, row.indices[k], row.values[k]});
+        }
+    }
+    auto mip = lp;
+    for (const Real weight : {2.0, 3.0, 4.0}) {
+        triplets.push_back({mip.num_rows, mip.num_cols, weight});
+        mip.obj.push_back(1.0);
+        mip.col_lower.push_back(0.0);
+        mip.col_upper.push_back(1.0);
+        mip.col_type.push_back(VarType::Binary);
+        ++mip.num_cols;
+    }
+    mip.row_lower.push_back(5.0);
+    mip.row_upper.push_back(kInf);
+    ++mip.num_rows;
+    mip.matrix = SparseMatrix(mip.num_rows, mip.num_cols, triplets);
+    MipSolver root;
+    root.setVerbose(false);
+    root.setNumThreads(1);
+    root.setRootPresolveOptions(PresolveOptions{});
+    root.setLpOptions(DualSimplexOptions{});
+    root.load(mip);
+    const auto mixed = root.solve();
+    REQUIRE(mixed.status == Status::Optimal);
+    CHECK_THAT(mixed.objective, WithinAbs(1.99, 1e-9));
+    CHECK(pointHoldsModel(mip, mixed.solution));
 }
 
 TEST_CASE("Presolve: a substituted row inherits no rounding from an exact pivot side",

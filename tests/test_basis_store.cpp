@@ -388,6 +388,32 @@ TEST_CASE("BasisStore: solves the LP relaxation of a model with integers", "[bas
     CHECK_THROWS_AS(store.solve(sos), std::invalid_argument);
 }
 
+TEST_CASE("BasisStore: checks an Infeasible of the final primal tolerance (#695)",
+          "[basis_store]") {
+    // #599's seed 45619, optimum -0.01 at (1, 0, 0): presolve's rounding
+    // leaves its reduced LP infeasible by 1.2e-9 (test_presolve.cpp).
+    LpProblem lp;
+    lp.num_cols = 3;
+    lp.num_rows = 5;
+    lp.obj = {-0.01, 0.0, 0.0};
+    lp.col_lower = {-kInf, -100.0, -100.0};
+    lp.col_upper = {1.0, 0.001, kInf};
+    lp.col_type.assign(3, VarType::Continuous);
+    lp.row_lower = {-10.0, -kInf, 10.0, -kInf, 0.0};
+    lp.row_upper = {-10.0, 1.0, 10.0, -0.00999999, kInf};
+    const std::vector<Triplet> entries = {
+        {0, 0, -10.0}, {0, 1, -49.0}, {0, 2, -2.0}, {1, 0, 1.0},    {1, 1, 2.0},
+        {1, 2, 7.0},   {2, 0, 10.0},  {2, 1, -1.0}, {2, 2, -7.0},   {3, 0, -0.01},
+        {3, 1, -49.0}, {3, 2, -49.0}, {4, 1, 1.0},  {4, 2, 10000.0}};
+    lp.matrix = SparseMatrix(5, 3, entries);
+    BasisStore store;
+    const auto out = store.solve(lp);
+    REQUIRE(out.result.status == Status::Optimal);
+    CHECK(std::abs(out.result.objective + 0.01) <= 1e-9);
+    CHECK(out.resolved_without_presolve);
+    CHECK_FALSE(out.presolved);
+}
+
 TEST_CASE("BasisStore: capacity 0 stores nothing, a bad share throws", "[basis_store]") {
     const LpProblem base = baseLp();
     BasisStoreOptions opts;
