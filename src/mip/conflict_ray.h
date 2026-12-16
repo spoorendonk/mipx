@@ -22,6 +22,19 @@ bool shortenConflictWithRay(const LpProblem& global_rows, std::span<const Real> 
                             std::span<const Index> local_rows, std::span<const Real> global_lower,
                             std::span<const Real> global_upper, std::vector<BranchDecision>& path);
 
+/// As shortenConflictWithRay, for a ray that also needs bounds learned clauses
+/// set at the node (#822). Each such bound the proof keeps is replaced by the
+/// other literals of its clause, until only path bounds are left. The result
+/// holds only where those clauses do, so the caller scopes it. Fails, leaving
+/// the path intact, if a premise follows from neither the path nor the given
+/// persistent bounds.
+bool shortenConflictWithClauseBounds(const LpProblem& global_rows, std::span<const Real> ray,
+                                     std::span<const Index> local_rows,
+                                     std::span<const Real> global_lower,
+                                     std::span<const Real> global_upper,
+                                     const ClauseBoundTrail& trail,
+                                     std::vector<BranchDecision>& path);
+
 /// Prove that c*x + offset is strictly above cutoff in the minimization
 /// model's units. The unscaled simplex duals use the opposite row signs to a
 /// Farkas ray. On success, keep only the necessary path bounds, as for a ray.

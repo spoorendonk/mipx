@@ -80,4 +80,40 @@ struct BoundConflictInference {
     std::span<const BranchDecision> literals, BoundReasonScope scope, std::span<const Real> lower,
     std::span<const Real> upper, std::span<const VarType> types, Real cutoff = kInf);
 
+/// Bounds that learned clauses set at a node, in the order they were set. Each
+/// keeps the other literals of its clause, which the domain entailed then.
+class ClauseBoundTrail {
+public:
+    struct Entry {
+        BoundEndpoint endpoint;
+        Real previous;  // The bound it replaced.
+        std::size_t premises_begin;
+        std::size_t premises_end;
+    };
+
+    void clear() {
+        entries_.clear();
+        premises_.clear();
+    }
+
+    /// Record a tightening inference and the bound it replaces.
+    void record(const BoundConflictInference& inference, Real previous) {
+        const auto begin = premises_.size();
+        for (const auto& part : {inference.antecedents_before, inference.antecedents_after}) {
+            premises_.insert(premises_.end(), part.begin(), part.end());
+        }
+        entries_.push_back({*inference.tightening, previous, begin, premises_.size()});
+    }
+
+    [[nodiscard]] std::span<const Entry> entries() const { return entries_; }
+    [[nodiscard]] std::span<const BranchDecision> premises(const Entry& entry) const {
+        return std::span(premises_).subspan(entry.premises_begin,
+                                            entry.premises_end - entry.premises_begin);
+    }
+
+private:
+    std::vector<Entry> entries_;
+    std::vector<BranchDecision> premises_;
+};
+
 }  // namespace mipx

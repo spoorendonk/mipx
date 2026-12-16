@@ -2,6 +2,7 @@
 
 #include "mipx/barrier.h"
 #include "mipx/bnb_node.h"
+#include "mipx/bound_conflict.h"
 #include "mipx/branching.h"
 #include "mipx/clique_table.h"
 #include "mipx/conflict_graph.h"
@@ -206,6 +207,9 @@ struct MipConflictStats {
     /// Qualifying rays rechecked under the incumbent's bounds, whose clauses
     /// hold only under its cutoff.
     Int ray_scoped = 0;
+    /// Qualifying rays that needed bounds learned clauses had set at the node,
+    /// resolved to the branching bounds those follow from (#822).
+    Int ray_resolved = 0;
     std::uint64_t watch_candidates = 0;
     std::uint64_t watch_body_scans = 0;
     std::uint64_t watch_literal_checks = 0;
@@ -1298,6 +1302,8 @@ private:
         std::vector<Real> row_upper;
         std::vector<Cut> kept_cuts;
         std::vector<Index> rc_tightened;
+        /// The bounds learned clauses set at this node, for ray shortening.
+        ClauseBoundTrail clause_trail;
         std::unique_ptr<DomainPropagator> pre_lp_propagator;
         std::vector<MipBranchInferenceStats>* branch_inference = nullptr;
         std::span<MipBranchInferenceStats> branch_inference_history;
@@ -1487,7 +1493,8 @@ private:
                                const LpProblem* global_rows = nullptr,
                                std::span<const Index> local_rows = {},
                                std::optional<BoundReasonScope> scope = std::nullopt,
-                               DeferredConflicts* deferred = nullptr);
+                               DeferredConflicts* deferred = nullptr,
+                               const ClauseBoundTrail* clause_trail = nullptr);
     /// The root box a conflict proof is rechecked against: the problem's
     /// bounds, tightened by those the incumbent cutoff implies, which every
     /// node LP runs under (#809). The scope is set when they tighten it.
@@ -1573,7 +1580,8 @@ private:
     bool propagateBoundConflicts(DualSimplexSolver& lp, Real cutoff, std::vector<Real>& lower,
                                  std::vector<Real>& upper, std::vector<Index>& touched,
                                  std::uint64_t& clause_bounds,
-                                 DeferredConflicts* deferred = nullptr);
+                                 DeferredConflicts* deferred = nullptr,
+                                 ClauseBoundTrail* clause_trail = nullptr);
     bool isConflictTriggered(const NodeScratch& node_scratch,
                              DeferredConflicts* deferred = nullptr);
     /// Apply one batch task's deferred conflicts as the serial node would

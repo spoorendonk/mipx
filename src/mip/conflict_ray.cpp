@@ -6,6 +6,9 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <map>
+#include <ranges>
+#include <utility>
 
 namespace mipx {
 namespace {
@@ -213,6 +216,30 @@ bool shortenConflictWithProof(const LpProblem& global_rows, std::span<const Real
     return true;
 }
 
+bool entails(Real bound, bool is_upper, Real condition) {
+    return is_upper ? bound <= condition : bound >= condition;
+}
+
+/// The strongest bound needed on each column side, in the order the proof
+/// recheck takes its path: by column, lower side first.
+class NeededBounds {
+public:
+    using Map = std::map<std::pair<Index, bool>, BranchDecision>;
+
+    void require(const BranchDecision& literal) {
+        const auto [it, inserted] =
+            bounds_.try_emplace({literal.variable, literal.is_upper}, literal);
+        if (!inserted && !entails(it->second.bound, literal.is_upper, literal.bound)) {
+            it->second = literal;
+        }
+    }
+
+    [[nodiscard]] Map& map() { return bounds_; }
+
+private:
+    Map bounds_;
+};
+
 }  // namespace
 
 bool shortenConflictWithRay(const LpProblem& global_rows, std::span<const Real> ray,
@@ -220,6 +247,74 @@ bool shortenConflictWithRay(const LpProblem& global_rows, std::span<const Real> 
                             std::span<const Real> global_upper, std::vector<BranchDecision>& path) {
     return shortenConflictWithProof(global_rows, ray, local_rows, global_lower, global_upper, path,
                                     std::nullopt);
+}
+
+bool shortenConflictWithClauseBounds(const LpProblem& global_rows, std::span<const Real> ray,
+                                     std::span<const Index> local_rows,
+                                     std::span<const Real> global_lower,
+                                     std::span<const Real> global_upper,
+                                     const ClauseBoundTrail& trail,
+                                     std::vector<BranchDecision>& path) {
+    if (trail.entries().empty()) {
+        return false;
+    }
+    NeededBounds node_bounds;
+    for (const auto& literal : path) {
+        node_bounds.require(literal);
+    }
+    for (const auto& entry : trail.entries()) {
+        const auto [col, is_upper, value] = entry.endpoint;
+        node_bounds.require({.variable = col, .bound = value, .is_upper = is_upper});
+    }
+    std::vector<BranchDecision> proof;
+    proof.reserve(node_bounds.map().size());
+    for (const auto& literal : node_bounds.map() | std::views::values) {
+        proof.push_back(literal);
+    }
+    if (!shortenConflictWithRay(global_rows, ray, local_rows, global_lower, global_upper, proof)) {
+        return false;
+    }
+
+    // Going back in time, the premises of a clause bound can only need bounds
+    // set before it, so one pass resolves them all.
+    NeededBounds needed;
+    for (const auto& literal : proof) {
+        needed.require(literal);
+    }
+    for (const auto& entry : trail.entries() | std::views::reverse) {
+        const auto [col, is_upper, value] = entry.endpoint;
+        const auto it = needed.map().find({col, is_upper});
+        if (it == needed.map().end() || entails(entry.previous, is_upper, it->second.bound)) {
+            continue;
+        }
+        needed.map().erase(it);
+        for (const auto& premise : trail.premises(entry)) {
+            needed.require(premise);
+        }
+    }
+
+    std::vector<BranchDecision> resolved;
+    resolved.reserve(needed.map().size());
+    for (const auto& literal : needed.map() | std::views::values) {
+        const Index col = literal.variable;
+        const bool is_upper = literal.is_upper;
+        if (entails(is_upper ? global_upper[col] : global_lower[col], is_upper, literal.bound)) {
+            continue;
+        }
+        const auto source = std::ranges::find_if(path, [&](const BranchDecision& decision) {
+            return decision.variable == col && decision.is_upper == is_upper &&
+                   entails(decision.bound, is_upper, literal.bound);
+        });
+        if (source == path.end()) {
+            return false;  // Symmetry or SOS2 set it, which the trail does not explain.
+        }
+        resolved.push_back({col, literal.bound, is_upper, source->level});
+    }
+    if (resolved.empty()) {
+        return false;
+    }
+    path = std::move(resolved);
+    return true;
 }
 
 bool shortenConflictWithCutoff(const LpProblem& global_rows, std::span<const Real> dual,

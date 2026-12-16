@@ -3610,6 +3610,70 @@ TEST_CASE("MIP conflict proofs use and need the incumbent's bound on a column",
     CHECK(clause.size() == 2);
 }
 
+TEST_CASE("MIP conflict ray resolves the clause bounds it needs to the path", "[mip][conflicts]") {
+    // x0 = x1 = 1 is infeasible. The path sets x0 and x2; the clauses
+    // not(x2 = x3 = 1) and not(x3 = x1 = 0) then set x3 = 0 and x1 = 1.
+    LpProblem model;
+    model.num_cols = 5;
+    model.obj.assign(5, 0.0);
+    model.col_lower.assign(5, 0.0);
+    model.col_upper.assign(5, 1.0);
+    model.col_type.assign(5, VarType::Binary);
+    model.num_rows = 1;
+    model.row_lower = {-kInf};
+    model.row_upper = {1.0};
+    model.matrix = SparseMatrix(1, 5, {{0, 0, 1.0}, {0, 1, 1.0}});
+    const std::vector<BranchDecision> path{{0, 1.0, false, 1}, {2, 1.0, false, 2}, {4, 0.0, true}};
+    const std::array<std::vector<BranchDecision>, 2> clauses{
+        {{{2, 1.0, false}, {3, 1.0, false}}, {{1, 0.0, true}, {3, 0.0, true}}}};
+
+    auto lower = model.col_lower;
+    auto upper = model.col_upper;
+    lower[0] = lower[2] = 1.0;
+    upper[4] = 0.0;
+    ClauseBoundTrail trail;
+    for (const auto& clause : clauses) {
+        const auto inference = evaluateBoundConflict(clause, {}, lower, upper, model.col_type);
+        REQUIRE(inference);
+        REQUIRE(inference->tightening);
+        const auto [col, is_upper, value] = *inference->tightening;
+        Real& bound = is_upper ? upper[col] : lower[col];
+        trail.record(*inference, bound);
+        bound = value;
+    }
+    REQUIRE(lower[1] == 1.0);
+
+    const std::array<Real, 1> ray{1.0};
+    auto literals = path;
+    CHECK_FALSE(shortenConflictWithRay(model, ray, {}, model.col_lower, model.col_upper, literals));
+    CHECK_FALSE(shortenConflictWithClauseBounds(model, ray, {}, model.col_lower, model.col_upper,
+                                                {}, literals));
+    REQUIRE(shortenConflictWithClauseBounds(model, ray, {}, model.col_lower, model.col_upper, trail,
+                                            literals));
+    REQUIRE(literals.size() == 2);
+    CHECK(literals[0].variable == 0);
+    CHECK(literals[0].level == 1);
+    CHECK(literals[1].variable == 2);
+    CHECK(literals[1].bound == 1.0);
+    CHECK_FALSE(literals[1].is_upper);
+    CHECK(literals[1].level == 2);
+
+    // A premise that the persistent box holds needs no literal.
+    auto fixed = model.col_lower;
+    fixed[2] = 1.0;
+    literals = path;
+    REQUIRE(
+        shortenConflictWithClauseBounds(model, ray, {}, fixed, model.col_upper, trail, literals));
+    REQUIRE(literals.size() == 1);
+    CHECK(literals[0].variable == 0);
+
+    // Without x2 on the path, its bound came from elsewhere: keep the path.
+    literals = {path[0], path[2]};
+    CHECK_FALSE(shortenConflictWithClauseBounds(model, ray, {}, model.col_lower, model.col_upper,
+                                                trail, literals));
+    CHECK(literals.size() == 2);
+}
+
 TEST_CASE("MipSolver reuses ray conflicts that need the incumbent's bounds", "[mip][conflicts]") {
     // Makespan on three machines. The incumbent bounds t, and a node whose
     // jobs overload a machine is infeasible only under that bound (#809).
@@ -3630,6 +3694,7 @@ TEST_CASE("MipSolver reuses ray conflicts that need the incumbent's bounds", "[m
 
     Int shortened = 0;
     Int scoped = 0;
+    Int resolved = 0;
     Int reused = 0;
     Int samples = 0;
     for (const auto& size : instances) {
@@ -3687,10 +3752,11 @@ TEST_CASE("MipSolver reuses ray conflicts that need the incumbent's bounds", "[m
         CHECK(stats.learned_literals >= stats.learned);
         shortened += stats.ray_shortened;
         scoped += stats.ray_scoped;
+        resolved += stats.ray_resolved;
         reused += stats.ray_reused + stats.ray_tightenings;
         samples += stats.clause_pseudocost_updates;
     }
-    CAPTURE(shortened, scoped, reused, samples);
+    CAPTURE(shortened, scoped, resolved, reused, samples);
 #ifndef MIPX_HAS_TBB
     if (config.threads > 1) {
         return;  // Conflicts are off on several threads without the parallel tree.
@@ -3698,6 +3764,7 @@ TEST_CASE("MipSolver reuses ray conflicts that need the incumbent's bounds", "[m
 #endif
     CHECK(shortened > 0);
     CHECK(scoped > 0);
+    CHECK(resolved > 0);
     CHECK(reused > 0);
     CHECK(samples > 0);
 }

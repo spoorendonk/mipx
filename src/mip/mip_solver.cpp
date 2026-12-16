@@ -2313,7 +2313,8 @@ void MipSolver::learnConflictFromNode(const std::vector<BranchDecision>& bound_c
                                       const LpProblem* global_rows,
                                       std::span<const Index> local_rows,
                                       std::optional<BoundReasonScope> scope,
-                                      DeferredConflicts* deferred) {
+                                      DeferredConflicts* deferred,
+                                      const ClauseBoundTrail* clause_trail) {
     if (bound_changes.empty()) {
         return;
     }
@@ -2328,8 +2329,16 @@ void MipSolver::learnConflictFromNode(const std::vector<BranchDecision>& bound_c
     if (lp != nullptr && global_rows != nullptr) {
         const auto before = clause.literals.size();
         const auto box = conflictProofBox();
-        if (shortenConflictWithRay(*global_rows, lp->getDualRay(), local_rows, box.lower, box.upper,
-                                   clause.literals)) {
+        const auto ray = lp->getDualRay();
+        bool qualified = shortenConflictWithRay(*global_rows, ray, local_rows, box.lower, box.upper,
+                                                clause.literals);
+        if (!qualified && clause_trail != nullptr) {
+            // `scope` covers the clauses: the node applied them under its cutoff.
+            qualified = shortenConflictWithClauseBounds(*global_rows, ray, local_rows, box.lower,
+                                                        box.upper, *clause_trail, clause.literals);
+            stats.ray_resolved += qualified;
+        }
+        if (qualified) {
             ++stats.ray_qualified;
             stats.ray_path_literals += static_cast<std::int64_t>(before);
             if (box.scope) {
@@ -2643,7 +2652,8 @@ std::uint64_t endpointFingerprint(const BoundEndpoint& endpoint) {
 bool MipSolver::propagateBoundConflicts(DualSimplexSolver& lp, Real cutoff,
                                         std::vector<Real>& lower, std::vector<Real>& upper,
                                         std::vector<Index>& touched, std::uint64_t& clause_bounds,
-                                        DeferredConflicts* deferred) {
+                                        DeferredConflicts* deferred,
+                                        ClauseBoundTrail* clause_trail) {
     // A single scan at node entry. Interleaving clauses and the other
     // propagators on subsequent bound changes belongs to #119.
     MipConflictStats& stats = deferred != nullptr ? deferred->stats : conflict_stats_;
@@ -2674,6 +2684,9 @@ bool MipSolver::propagateBoundConflicts(DualSimplexSolver& lp, Real cutoff,
                     conflict_pool_[index].age = 0;
                     ++conflict_pool_[index].hits;
                     rapid_learning_stats_.tree_conflict_tightenings += clause.rapid_learning;
+                }
+                if (clause_trail != nullptr) {
+                    clause_trail->record(*inference, is_upper ? upper[col] : lower[col]);
                 }
                 lower[col] = lb;
                 upper[col] = ub;
@@ -2729,6 +2742,7 @@ void MipSolver::commitDeferredConflicts(DeferredConflicts& deferred) {
     s.ray_literals_dropped += delta.ray_literals_dropped;
     s.ray_reused += delta.ray_reused;
     s.ray_scoped += delta.ray_scoped;
+    s.ray_resolved += delta.ray_resolved;
     s.ray_path_literals += delta.ray_path_literals;
     s.ray_tightenings += delta.ray_tightenings;
     s.watch_candidates += delta.watch_candidates;
@@ -3323,9 +3337,9 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
             return;
         }
         if (use_conflicts) {
-            learnConflictFromNode(node.bound_changes, true, &lp,
-                                  conflictRayShorteningActive() ? proof_rows : nullptr,
-                                  temp_local_rows, fallback_scope, deferred_conflicts);
+            learnConflictFromNode(
+                node.bound_changes, true, &lp, conflictRayShorteningActive() ? proof_rows : nullptr,
+                temp_local_rows, fallback_scope, deferred_conflicts, &node_scratch.clause_trail);
         }
     };
     const auto cutoffNodeLp = [&](Real objective) {
@@ -3529,6 +3543,7 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
     if (use_conflicts && isConflictTriggered(node_scratch, deferred_conflicts)) {
         return false;
     }
+    node_scratch.clause_trail.clear();
     bool bound_conflict_tightened = false;
     bool clause_sos2_tightened = false;
     std::uint64_t clause_bounds = 0;
@@ -3539,7 +3554,8 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
     if (use_bound_conflicts || use_lp_proofs || use_ray_clauses || use_root_learning) {
         const auto before = touched_vars.size();
         if (!propagateBoundConflicts(lp, conflict_cutoff, current_lower, current_upper,
-                                     touched_vars, clause_bounds, deferred_conflicts)) {
+                                     touched_vars, clause_bounds, deferred_conflicts,
+                                     use_ray_clauses ? &node_scratch.clause_trail : nullptr)) {
             return false;
         }
         const auto after = touched_vars.size();
@@ -9843,12 +9859,13 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         if (conflict_ray_shortening_enabled_) {
             log_.log(
                 "Conflict rays: active=%s qualified=%d shortened=%d literals_dropped=%d "
-                "reused=%d path_literals=%lld tightenings=%d scoped=%d\n",
+                "reused=%d path_literals=%lld tightenings=%d scoped=%d resolved=%d\n",
                 conflictRayShorteningActive() ? "yes" : "no", conflict_stats_.ray_qualified,
                 conflict_stats_.ray_shortened, conflict_stats_.ray_literals_dropped,
                 conflict_stats_.ray_reused,
                 static_cast<long long>(conflict_stats_.ray_path_literals),
-                conflict_stats_.ray_tightenings, conflict_stats_.ray_scoped);
+                conflict_stats_.ray_tightenings, conflict_stats_.ray_scoped,
+                conflict_stats_.ray_resolved);
         }
         if (conflict_watches_) {
             log_.log("Conflict watches: candidates=%llu body_scans=%llu literal_checks=%llu\n",

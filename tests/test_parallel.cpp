@@ -883,6 +883,7 @@ void checkSameConflictWork(const ConflictRun& run, const ConflictRun& expected) 
     CHECK(c.bound_conflict_cutoffs == e.bound_conflict_cutoffs);
     CHECK(c.minimized_literals == e.minimized_literals);
     CHECK(c.ray_qualified == e.ray_qualified);
+    CHECK(c.ray_resolved == e.ray_resolved);
     CHECK(c.ray_shortened == e.ray_shortened);
     CHECK(c.ray_literals_dropped == e.ray_literals_dropped);
     CHECK(c.lp_cutoff_proofs_learned == e.lp_cutoff_proofs_learned);
