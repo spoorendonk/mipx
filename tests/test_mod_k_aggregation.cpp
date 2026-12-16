@@ -6,6 +6,7 @@
 #include "mipx/mip_solver.h"
 #include "mipx/separators.h"
 #include "mipx/variable_bounds.h"
+#include "portable_random.h"
 
 #include <algorithm>
 #include <array>
@@ -105,9 +106,7 @@ struct RandomModel {
 /// Rows of every sense that hold at a random point, and variable bounds, each
 /// also a row of the model: x4 <= u x0, and x5 >= x1 or x3 <= u x1.
 RandomModel randomModel(std::mt19937& rng) {
-    auto draw = [&](int lo, int hi) {
-        return static_cast<Real>(std::uniform_int_distribution<int>(lo, hi)(rng));
-    };
+    auto draw = [&](int lo, int hi) { return static_cast<Real>(test::drawInt(rng, lo, hi)); };
     const std::vector<Real> lower = {0.0, 0.0, draw(-2, 0), 0.0, 0.0, draw(-1, 0)};
     const std::vector<Real> upper = {1.0, 1.0, draw(1, 3), draw(2, 4), draw(2, 3), 2.5};
 
@@ -136,7 +135,12 @@ RandomModel randomModel(std::mt19937& rng) {
         row.coefs.resize(kCols);
         Real activity = 0.0;
         for (std::size_t j = 0; j < kCols; ++j) {
-            row.coefs[j] = j < kInts ? draw(-3, 7) : draw(-1, 1) * (draw(0, 2) == 0.0 ? 1.0 : 0.0);
+            if (j < kInts) {
+                row.coefs[j] = draw(-3, 7);
+            } else {
+                const Real coef = draw(-1, 1);
+                row.coefs[j] = draw(0, 2) == 0.0 ? coef : 0.0;
+            }
             activity += row.coefs[j] * witness[j];
         }
         const int sense = static_cast<int>(draw(0, 4));
@@ -467,9 +471,7 @@ TEST_CASE("TransformedLp: transforming there and back only relaxes", "[cuts][mod
     // Any inequality over the columns and slacks, transformed and written back
     // in the structural columns, must hold wherever it held before.
     std::mt19937 rng(7551);
-    auto draw = [&](int lo, int hi) {
-        return static_cast<Real>(std::uniform_int_distribution<int>(lo, hi)(rng));
-    };
+    auto draw = [&](int lo, int hi) { return static_cast<Real>(test::drawInt(rng, lo, hi)); };
     Int checked = 0;
     Int binding = 0;
     for (int trial = 0; trial < 400; ++trial) {
@@ -550,6 +552,59 @@ TEST_CASE("TransformedLp: transforming there and back only relaxes", "[cuts][mod
     }
     CHECK(checked > 1000);
     CHECK(binding > 1000);
+}
+
+TEST_CASE("TransformedLp: a column on its simple bound has its distance from that bound",
+          "[cuts][modk]") {
+    // x3 = 1 in [0, 2] has the variable bound x3 <= 2 x1 = 16/13, which is
+    // closer than either simple bound. An integer column that no bound is
+    // tight on is still measured from a simple one, so its value there is 1,
+    // not the 3/13 to the variable bound (#810; HiGHS 1.16.1 reports 3/13).
+    const LpProblem problem =
+        makeProblem({4.0, 2.0, -2.0, 0.0, -6.0, 1.0}, {0.0, 0.0, -1.0, 0.0, 0.0, 0.0},
+                    {1.0, 1.0, 3.0, 2.0, 3.0, 2.5},
+                    {VarType::Binary, VarType::Binary, VarType::Integer, VarType::Integer,
+                     VarType::Continuous, VarType::Continuous},
+                    {{{-3.0, 0.0, 0.0, 0.0, 1.0, 0.0}, -kInf, 0.0},
+                     {{0.0, -2.0, 0.0, 1.0, 0.0, 0.0}, -kInf, 0.0},
+                     {{-2.0, 7.0, -3.0, 5.0, 0.0, -1.0}, 2.0, kInf},
+                     {{2.0, 0.0, 0.0, 1.0, 0.0, 0.0}, -kInf, 3.0},
+                     {{4.0, 6.0, 6.0, 4.0, 0.0, 0.0}, -kInf, 27.0},
+                     {{3.0, -3.0, 5.0, 2.0, 0.0, 0.0}, 12.0, 12.0}});
+    VariableBoundStore bounds;
+    bounds.init(problem.num_cols);
+    bounds.addVUB(4, 0, 3.0, 0.0);
+    bounds.addVUB(3, 1, 2.0, 0.0);
+    DualSimplexSolver lp;
+    lp.setVerbose(false);
+    lp.load(problem);
+    REQUIRE(lp.solve().status == Status::Optimal);
+    const std::vector<Real> primals = {1.0, 8.0 / 13.0, 23.0 / 13.0, 1.0, 3.0, 0.0};
+    TransformedLp trans_lp(lp, problem, primals, &bounds,
+                           tableau_detail::makeRowProvenance(lp, problem, -1, {}));
+
+    // x2 + 2 x3 - 1.5 x5 + 0.5 s0 + s3 + 1.5 s5 <= 23.5, which the point
+    // violates by 33/26.
+    std::vector<Index> inds = {2, 3, 5, 6, 9, 11};
+    std::vector<Real> vals = {1.0, 2.0, -1.5, 0.5, 1.0, 1.5};
+    Real rhs = 23.5;
+    std::vector<Real> upper;
+    std::vector<Real> solval;
+    bool ints_positive = false;
+    REQUIRE(trans_lp.transform(inds, vals, rhs, upper, solval, ints_positive, false));
+
+    Real activity = 0.0;
+    bool found = false;
+    for (std::size_t p = 0; p < inds.size(); ++p) {
+        activity += vals[p] * solval[p];
+        if (inds[p] == 3) {
+            found = true;
+            CHECK_THAT(solval[p], WithinAbs(1.0, 1e-9));
+            CHECK(upper[p] == 2.0);
+        }
+    }
+    CHECK(found);
+    CHECK_THAT(activity - rhs, WithinAbs(33.0 / 26.0, 1e-9));
 }
 
 TEST_CASE("MipSolver: mod-k aggregation keeps the optimum", "[cuts][modk]") {

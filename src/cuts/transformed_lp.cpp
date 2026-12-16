@@ -483,12 +483,14 @@ bool TransformedLp::transform(std::vector<Index>& inds, std::vector<Real>& vals,
         switch (bound_types_[col]) {
             case BoundType::SimpleLb:
                 exact_rhs -= static_cast<long double>(lower_[col]) * vals[j];
-                solval[j] = lb_dist_[col];
+                // Not lb_dist_: an integer column that uses its simple bound
+                // may have a variable bound closer by.
+                solval[j] = simple_lb_dist_[col];
                 break;
             case BoundType::SimpleUb:
                 exact_rhs -= static_cast<long double>(upper_[col]) * vals[j];
                 vals[j] = -vals[j];
-                solval[j] = ub_dist_[col];
+                solval[j] = simple_ub_dist_[col];
                 break;
             case BoundType::VariableLb:
                 solval[j] = lb_dist_[col];

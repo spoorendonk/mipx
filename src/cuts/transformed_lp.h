@@ -4,8 +4,8 @@
 // highs/mip/HighsTransformedLp.{h,cpp} (#755). HiGHS's licence is in
 // src/presolve/presolve_clique_table.h.
 //
-// Deviations from HiGHS, none a correctness matter but the first two, which
-// keep every step a relaxation:
+// Deviations from HiGHS. The first two keep every step a relaxation; no other
+// is a matter of a cut's validity:
 // - A negligible coefficient is relaxed against a bound, where HiGHS drops it.
 // - A variable bound is clamped to the column's bounds (and, on an integer
 //   column, rounded) when it is read, so its slack is within [0, ub - lb] and
@@ -13,6 +13,10 @@
 // - Ties between variable bounds are not broken by the node queue's counts,
 //   which are all zero at the root.
 // - Sums are in long double where HiGHS uses its double-double HighsCDouble.
+// - The value of a column measured from a simple bound is its distance from
+//   that bound. HiGHS gives the distance from the variable bound where an
+//   integer column has one closer by, so a base inequality's violation, and
+//   the cuts chosen by it, are off at the point (#810).
 
 #include "mipx/core.h"
 #include "mipx/lp_problem.h"

@@ -4,6 +4,7 @@
 #include "mipx/mip_solver.h"
 #include "mipx/objective_integrality.h"
 #include "mipx/objective_propagator.h"
+#include "portable_random.h"
 
 #include <algorithm>
 #include <array>
@@ -59,13 +60,12 @@ std::vector<Index> allColumns(const LpProblem& lp) {
 /// Covering and packing rows over binaries and one integer column in [0, 3].
 /// Costs are halves or, when `fractional`, anything.
 LpProblem randomModel(std::mt19937& rng, Index binaries, Index rows, bool fractional) {
-    std::uniform_int_distribution<int> cost(1, 12);
-    std::uniform_int_distribution<int> coefficient(1, 5);
-    std::uniform_real_distribution<Real> unit(0.0, 1.0);
     const Index n = binaries + 1;
     std::vector<Real> obj;
     for (Index j = 0; j < n; ++j) {
-        obj.push_back((unit(rng) < 0.2 ? -0.5 : 0.5) * cost(rng) + (fractional ? unit(rng) : 0.0));
+        const Real scale = test::drawUnit(rng) < 0.2 ? -0.5 : 0.5;
+        const Real cost = scale * test::drawInt(rng, 1, 12);
+        obj.push_back(cost + (fractional ? test::drawUnit(rng) : 0.0));
     }
     std::vector<Triplet> entries;
     std::vector<Real> lower;
@@ -73,13 +73,13 @@ LpProblem randomModel(std::mt19937& rng, Index binaries, Index rows, bool fracti
     for (Index i = 0; i < rows; ++i) {
         Real sum = 0.0;
         for (Index j = 0; j < n; ++j) {
-            if (unit(rng) < 0.4) {
-                const Real a = coefficient(rng);
+            if (test::drawUnit(rng) < 0.4) {
+                const Real a = test::drawInt(rng, 1, 5);
                 entries.push_back({i, j, a});
                 sum += a;
             }
         }
-        const bool cover = unit(rng) < 0.7;
+        const bool cover = test::drawUnit(rng) < 0.7;
         lower.push_back(cover ? std::floor(0.5 * sum) : -kInf);
         upper.push_back(cover ? kInf : std::ceil(0.6 * sum));
     }
@@ -292,7 +292,7 @@ TEST_CASE("Cutoff probing: the solver still finds the optimum", "[cutoffprobe][m
     // By presolve off and on.
     std::array<Int, 2> refreshed{};
     std::array<Int, 2> proved{};
-    for (int trial = 0; trial < 400; ++trial) {
+    for (int trial = 0; trial < 800; ++trial) {
         const LpProblem lp = randomModel(rng, 11, 8, trial % 2 == 0);
         const auto points = enumerate(lp);
         const bool presolve = trial % 4 >= 2;
@@ -345,10 +345,11 @@ TEST_CASE("Cutoff probing: the solver still finds the optimum", "[cutoffprobe][m
         }
     }
     for (const bool presolve : {false, true}) {
-        INFO("presolve " << presolve);
+        INFO("presolve " << presolve << ", proved " << proved[presolve] << ", refreshed "
+                         << refreshed[presolve]);
         CHECK(proved[presolve] > 10);
-        // Only a pass that fixes a column refreshes the root (#772): at this
-        // seed 7 of the presolved trials do, against more than 10 before.
+        // Only a pass that fixes a column refreshes the root (#772): 9 of the
+        // 400 presolved trials do.
         CHECK(refreshed[presolve] > 5);
     }
 }
