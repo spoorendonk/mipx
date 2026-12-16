@@ -8,7 +8,6 @@
 #include <cmath>
 #include <exception>
 #include <functional>
-#include <system_error>
 #include <thread>
 #include <utility>
 
@@ -107,11 +106,13 @@ std::vector<RootTaskResult> runRootTasks(const std::vector<RootTask>& tasks, Int
     std::vector<std::thread> pool;
     pool.reserve(workers);
     for (std::size_t w = 1; w < workers; ++w) {
-        // A thread the system refuses leaves its share to the others: the
-        // caller's own loop below drains every task left.
+        // A thread that cannot start (refused by the system, or its state
+        // not allocated) leaves its share to the others: the caller's own
+        // loop below drains every task left, and the started threads are
+        // joined before anything leaves this frame.
         try {
             pool.emplace_back(work, w);
-        } catch (const std::system_error&) {
+        } catch (...) {
             break;
         }
     }
