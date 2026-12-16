@@ -1485,7 +1485,9 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
             continue;
         }
 
-        // tiny_fill: refused for a fill-in entry at or below 10 kTol.
+        // tiny_fill: refused for a fill-in entry at or below 10 kTol, in any
+        // row of x_e. With fill-in on the scan goes on past another refusal,
+        // so that the answer does not hang on the order of x_e's rows.
         auto candidateFeasible = [&](Index elim_col, Index keep_col, Real a_elim, Real a_keep,
                                      Index& score, bool& tiny_fill) -> bool {
             if (isSosMember(elim_col) || std::abs(a_elim) <= kTol || std::abs(a_keep) <= kTol) {
@@ -1493,6 +1495,8 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
             }
             score = col_active_nnz[elim_col];
             const Real ratio = a_keep / a_elim;
+            const bool fill_in = options_.enable_doubleton_fill_in;
+            bool feasible = true;
 
             for (const auto [row, a_row_elim] : work_->col(elim_col)) {
                 if (row_removed[row] || row == i) {
@@ -1501,7 +1505,7 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
 
                 Real a_row_keep = 0.0;
                 if (!findRowCoeff(row, keep_col, a_row_keep)) {
-                    if (!options_.enable_doubleton_fill_in) {
+                    if (!fill_in) {
                         return false;  // Would create fill-in.
                     }
                     // x_k enters this row as -a_row_elim * ratio, held to the
@@ -1514,7 +1518,7 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
                 }
                 // A zero or tiny x_k entry is as good as none: with fill-in it
                 // is held to the rule on new_keep below, as an absent one is.
-                if (std::abs(a_row_keep) <= kTol && !options_.enable_doubleton_fill_in) {
+                if (std::abs(a_row_keep) <= kTol && !fill_in) {
                     return false;
                 }
                 const Real new_keep = a_row_keep - a_row_elim * ratio;
@@ -1523,10 +1527,18 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
                     continue;  // Exact cancellation: the entry is erased.
                 }
                 if (std::abs(new_keep) <= 10.0 * kTol) {
-                    return false;
+                    if (!fill_in) {
+                        return false;
+                    }
+                    // As good as none, so a tiny fill-in entry too (#686).
+                    if (std::abs(a_row_keep) <= kTol) {
+                        tiny_fill = true;
+                        return false;
+                    }
+                    feasible = false;
                 }
             }
-            return true;
+            return feasible;
         };
 
         Index score0 = 0;
@@ -1565,16 +1577,19 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
         // The rule's pick refused for a tiny fill-in entry leaves the row: the
         // other column is not substituted instead (#686). HiGHS inserts fill
         // of any size and so always substitutes its pick; the 10 kTol refusal
-        // is mipx's own. The entry -a_r a_k / a_e is that small because
-        // |a_k / a_e| is, so the other column goes through the inverse ratio,
-        // at least |a_r| / (10 kTol), and scales its side's rounding by that
-        // into every row it is on. Seed 159520 went through 1e8, and the
-        // 0.003 by which a row of side 1e14 was infeasible fell below its
-        // ulp. This is no ratio cap, nor #244's tiny-ratio refusal that #668
-        // dropped: no pivot is refused for its ratio, the pick is taken
-        // whenever its own entries pass, and only the fallback that HiGHS
-        // never makes is skipped. Without fill-in nothing changes: the tiny
-        // fill-in refusal is reached only with it on.
+        // is mipx's own. The entry -a_r a_k / a_e is that small when |a_r| or
+        // |a_k / a_e| is. In the second case the other column goes through
+        // the inverse ratio, at least |a_r| / (10 kTol), and scales its
+        // side's rounding by that into every row it is on: seed 159520 went
+        // through 1e8, and the 0.003 by which a row of side 1e14 was
+        // infeasible fell below its ulp. In the first the fallback would
+        // have been harmless, and leaving the row only forgoes a reduction;
+        // telling the two apart would take a bound on the ratio. This is no
+        // ratio cap, nor #244's tiny-ratio refusal that #668 dropped: no
+        // pivot is refused for its ratio, the pick is taken whenever its own
+        // entries pass, and only the fallback that HiGHS never makes is
+        // skipped. Without fill-in nothing changes: the tiny fill-in refusal
+        // is reached only with it on.
         if ((tiny_fill0 && ruleTakesFirst()) || (tiny_fill1 && !ruleTakesFirst())) {
             continue;
         }

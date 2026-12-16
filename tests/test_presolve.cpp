@@ -2999,24 +2999,21 @@ TEST_CASE("Presolve: doubleton fill-in keeps the infeasibility a 1e8 ratio lost 
     // instead, the 0.003 miss fell below the ulp of a row of scale 1e14, and
     // presolve returned a feasible reduced LP whose postsolved point missed
     // the row by 3.2e-3.
-    const auto lp = buildScaledLp({0.0, 0.0, 0.3}, {-kInf, 0.0, -kInf}, {0.0, kInf, kInf},
-                                  {0.0, -1000000001.0, 1.0, -kInf, -kInf, -300.0},
-                                  {kInf, -1000000001.0, kInf, -3000.00299, -49000.0, kInf},
-                                  {{0, 0, -1.0},
-                                   {0, 1, -0.001},
-                                   {1, 1, -0.01},
-                                   {1, 2, -1e6},
-                                   {2, 0, 0.01},
-                                   {2, 2, 0.001},
-                                   {3, 0, -2.0},
-                                   {3, 1, 1000.0},
-                                   {3, 2, -3.0},
-                                   {4, 0, 3.0},
-                                   {4, 1, -0.3},
-                                   {4, 2, -49.0},
-                                   {5, 0, -1e6},
-                                   {5, 1, 0.1},
-                                   {5, 2, -0.3}});
+    std::vector<Triplet> entries = {{0, 0, -1.0}, {0, 1, -0.001}, {1, 1, -0.01}, {1, 2, -1e6},
+                                    {2, 0, 0.01}, {2, 2, 0.001},  {3, 0, -2.0},  {3, 1, 1000.0},
+                                    {3, 2, -3.0}, {4, 0, 3.0},    {4, 1, -0.3},  {4, 2, -49.0},
+                                    {5, 0, -1e6}, {5, 1, 0.1},    {5, 2, -0.3}};
+    // With an x1 entry of 1e-10 in r2, which with fill-in on is as good as
+    // none: x2's would leave 9e-11 there, refused as a fill-in entry is
+    // (#686 review).
+    SECTION("r2 as filed") {}
+    SECTION("r2 with a tiny x1 entry") {
+        entries.push_back({2, 1, 1e-10});
+    }
+    const auto lp =
+        buildScaledLp({0.0, 0.0, 0.3}, {-kInf, 0.0, -kInf}, {0.0, kInf, kInf},
+                      {0.0, -1000000001.0, 1.0, -kInf, -kInf, -300.0},
+                      {kInf, -1000000001.0, kInf, -3000.00299, -49000.0, kInf}, entries);
     {
         Presolver presolver;
         presolver.presolve(lp);
@@ -3024,16 +3021,18 @@ TEST_CASE("Presolve: doubleton fill-in keeps the infeasibility a 1e8 ratio lost 
     }
     PresolveOptions options;
     options.enable_doubleton_fill_in = true;
-    SECTION("fill-in on: infeasible in presolve") {
+    {
+        INFO("fill-in on: infeasible in presolve");
         Presolver presolver;
         presolver.setOptions(options);
         (void)presolver.presolve(lp);
         CHECK(presolver.isInfeasible());
         CHECK(presolver.stats().doubleton_eq_changes == 0);
     }
-    SECTION("fill-in on, the passes that would catch it off: r1 is left") {
+    {
         // The doubleton alone: x2, the rule's pick, refused for its 1e-11
         // entry, leaves r1 rather than x1 going through 1e8 (#686).
+        INFO("fill-in on, the passes that would catch it off: r1 is left");
         options.enable_forcing_rows = false;
         options.enable_activity_bound_tightening = false;
         options.enable_dual_fixing = false;
