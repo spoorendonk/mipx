@@ -920,7 +920,9 @@ public:
     /// If no factored basis is available, the vector is all zeros.
     /// The tableau row satisfies: x_i + sum_{j nonbasic} alpha_j * x_j = 0
     /// where the sum includes both structural and slack variables.
-    void getTableauRow(Index basis_pos, std::vector<Real>& tableau_row);
+    /// Returns the entries visited, the BTRAN's left out: the LU's counter
+    /// has those, and the next solve's work units take them in.
+    std::uint64_t getTableauRow(Index basis_pos, std::vector<Real>& tableau_row);
 
     /// HiGHS's computeBasicDegenerateDuals: for each of `cols` that is basic
     /// at one of its bounds after an Optimal solve, set its entry of

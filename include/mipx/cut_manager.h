@@ -47,7 +47,10 @@ struct CutRoundPolicy {
 /// only while the loop has used less. A root restart's loop takes the same
 /// share of the time left when the restart begins. The share leaves time for
 /// the root heuristics, which run after the loop (#771); zero sets no share,
-/// and an infinite time limit gives it none to take.
+/// and an infinite time limit gives it none to take. In the opportunistic
+/// mode the clock measures both; in the deterministic one, work at
+/// kWorkUnitsPerSecond does, so that the loop ends at the same round every
+/// run (#808).
 struct RootCutLimits {
     Int rounds = 0;
     Int cuts_per_round = 0;
@@ -88,11 +91,15 @@ public:
                                             double node_cut_work_used,
                                             double global_cut_work_used) const;
 
+    /// A family's return on investment, which the Auto mode demotes and
+    /// promotes it by, is its LP gain per unit of work: its part of
+    /// `reopt_work` and the separation work in `separation_stats`. No clock
+    /// time enters it, so the policy repeats (#808).
     void recordRound(
         const CutSeparationStats& separation_stats,
         const std::array<Int, static_cast<std::size_t>(CutFamily::Count)>& selected_by_family,
-        Real lp_delta, Real orthogonality, double separation_seconds, double reopt_work,
-        bool is_root, Index depth, bool allow_carried_cuts = false);
+        Real lp_delta, Real orthogonality, double reopt_work, bool is_root, Index depth,
+        bool allow_carried_cuts = false);
 
     [[nodiscard]] bool familyEnabled(CutFamily family) const;
     void setFamilyEnabled(CutFamily family, bool enabled);

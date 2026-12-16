@@ -6796,6 +6796,7 @@ MipResult MipSolver::solve() {
     branch_dual_degeneracy_stats_ = {};
     serial_node_policy_stats_ = {};
     search_stats_ = {};
+    cut_share_seconds_ = time_limit_;
     root_learning_overhead_.reset(time_limit_);
     restart_overhead_.reset(time_limit_);
     restart_overhead_stats_ = {};
@@ -7065,7 +7066,7 @@ bool MipSolver::wantRootRestart(Real incumbent, Real root_bound, bool presolved)
 }
 
 MipResult MipSolver::runRootRestart(Real incumbent, std::vector<Real> best_solution,
-                                    Real root_bound, IncumbentObserver observer) {
+                                    double root_work, Real root_bound, IncumbentObserver observer) {
     const auto [fixed, integers] = countFixedIntegers(problem_);
     ++root_restart_stats_.restarts;
     root_restart_stats_.columns_fixed += fixed;
@@ -7080,20 +7081,28 @@ MipResult MipSolver::runRootRestart(Real incumbent, std::vector<Real> best_solut
     struct RestoreRun {
         MipSolver& solver;
         double time_limit;
+        double cut_share_seconds;
         Int node_limit;
         std::chrono::steady_clock::time_point solve_start;
         Real cutoff;
         IncumbentObserver observer;
         ~RestoreRun() {
             solver.time_limit_ = time_limit;
+            solver.cut_share_seconds_ = cut_share_seconds;
             solver.node_limit_ = node_limit;
             solver.solve_start_ = solve_start;
             solver.restart_cutoff_ = cutoff;
             solver.incumbent_observer_ = std::move(observer);
         }
-    } restore{*this,        time_limit_,     node_limit_,
-              solve_start_, restart_cutoff_, std::move(incumbent_observer_)};
+    } restore{*this,
+              time_limit_,
+              cut_share_seconds_,
+              node_limit_,
+              solve_start_,
+              restart_cutoff_,
+              std::move(incumbent_observer_)};
     time_limit_ = std::max(0.0, timeLeft());
+    cut_share_seconds_ = std::max(0.0, cut_share_seconds_ - root_work / kWorkUnitsPerSecond);
     node_limit_ -= 1;  // This run's root.
     restart_cutoff_ = incumbent;
     incumbent_observer_ = std::move(observer);
@@ -9479,7 +9488,9 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         root_submip_history_.earlier_lp_iterations += static_cast<Real>(total_lp_iters);
         root_submip_history_.earlier_root_lp_iterations += static_cast<Real>(root_lp_iters);
         MipResult result =
-            runRootRestart(incumbent, std::move(best_solution), root_bound, std::move(observer));
+            runRootRestart(incumbent, std::move(best_solution),
+                           total_work + static_cast<double>(root_cut_family_stats_.work()) * 1e-6,
+                           root_bound, std::move(observer));
         result.lp_iterations += total_lp_iters;
         result.work_units = canonicalReportedWork(result.work_units + total_work);
         result.time_seconds = elapsed();
@@ -10108,8 +10119,23 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
 
     const Int round_limit =
         max_cut_rounds_ > 0 && root_limits.rounds > 0 ? root_limits.rounds : max_cut_rounds_;
+    // Whether the loop has used its share of the time limit: by the clock, or
+    // in the deterministic mode by its LP and separation work, as a clock
+    // would end the loop at a different round each run (#808).
     const auto cut_loop_start = Deadline::Clock::now();
-    const double cut_loop_seconds = root_limits.time_share * time_limit_;
+    const bool share_by_clock = parallel_mode_ == ParallelMode::Opportunistic;
+    const auto timeShareUsed = [&] {
+        if (root_limits.time_share <= 0.0) {
+            return false;
+        }
+        if (share_by_clock) {
+            return std::chrono::duration<double>(Deadline::Clock::now() - cut_loop_start).count() >=
+                   root_limits.time_share * time_limit_;
+        }
+        const double separation_work = static_cast<double>(total_family_stats.work()) * 1e-6;
+        return cut_node_work + separation_work >=
+               root_limits.time_share * cut_share_seconds_ * kWorkUnitsPerSecond;
+    };
     for (Int round = 0; round < round_limit; ++round) {
         const auto policy = cut_manager.beginRound(round, true, 0, cut_node_work, total_work);
         if (!policy.run) {
@@ -10122,9 +10148,7 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
             }
             break;
         }
-        if (round > 0 && root_limits.time_share > 0.0 &&
-            std::chrono::duration<double>(Deadline::Clock::now() - cut_loop_start).count() >=
-                cut_loop_seconds) {
+        if (round > 0 && timeShareUsed()) {
             if (verbose_) {
                 log_.log("  cut-round %d: root cut time share %g used, cut loop stopped\n",
                          round + 1, root_limits.time_share);
@@ -10190,6 +10214,7 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
             dst.accepted += src.accepted;
             dst.efficacy_sum += src.efficacy_sum;
             dst.time_seconds += src.time_seconds;
+            dst.work += src.work;
             dst.strengthened += src.strengthened;
             dst.strengthened_coefs += src.strengthened_coefs;
             dst.strengthen_efficacy_gain += src.strengthen_efficacy_gain;
@@ -10496,9 +10521,6 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
         recordLurkingBounds(lp, new_obj);
         Real improvement = std::abs(new_obj - prev_obj);
         const Real orthogonality = averageOrthogonality(selected_cuts);
-        const double separation_seconds = std::accumulate(
-            round_family_stats.families.begin(), round_family_stats.families.end(), 0.0,
-            [](double acc, const CutFamilyStats& s) { return acc + s.time_seconds; });
 
         // The separation counters were folded in earlier. This round's selected
         // rows now have a successful LP solve and count as installed.
@@ -10513,8 +10535,7 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
         }
         if (cuts_this_round > 0) {
             cut_manager.recordRound(round_family_stats, selected_by_family, improvement,
-                                    orthogonality, separation_seconds, result.work_units, true, 0,
-                                    root_cut_recheck_);
+                                    orthogonality, result.work_units, true, 0, root_cut_recheck_);
         }
 
         const auto new_primals = lp.getPrimalValues();
@@ -10607,9 +10628,9 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
                 (s.accepted > 0) ? s.efficacy_sum / static_cast<Real>(s.accepted) : 0.0;
             log_.log(
                 "  cuts[%s]: attempted=%d generated=%d accepted=%d installed=%d "
-                "avg_eff=%.3e lp_delta=%.3e time=%.3fs\n",
+                "avg_eff=%.3e lp_delta=%.3e work=%.2f time=%.3fs\n",
                 cutFamilyName(family), s.attempted, s.generated, s.accepted, s.installed, avg_eff,
-                s.lp_delta, s.time_seconds);
+                s.lp_delta, static_cast<double>(s.work) * 1e-6, s.time_seconds);
             if (s.strengthened > 0) {
                 log_.log("  strengthened[%s]: cuts=%d coefs=%d avg_eff_gain=%.3e\n",
                          cutFamilyName(family), s.strengthened, s.strengthened_coefs,

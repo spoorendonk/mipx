@@ -21,13 +21,13 @@ TEST_CASE("CutManager AUTO demotes low-ROI families", "[cuts][policy]") {
         cover.generated = 4;
         cover.accepted = 4;
         cover.efficacy_sum = 0.04;
-        cover.time_seconds = 0.5;
+        cover.work = 500'000'000;
 
         std::array<Int, static_cast<std::size_t>(CutFamily::Count)> selected{};
         selected.fill(0);
         selected[static_cast<std::size_t>(CutFamily::Cover)] = 4;
 
-        manager.recordRound(stats, selected, 1e-6, 0.1, 0.5, 1e5, true, 0);
+        manager.recordRound(stats, selected, 1e-6, 0.1, 1e5, true, 0);
     }
 
     CHECK_FALSE(manager.familyEnabled(CutFamily::Cover));
@@ -47,16 +47,39 @@ TEST_CASE("CutManager AUTO promotes throttled families on positive ROI", "[cuts]
         clique.generated = 3;
         clique.accepted = 3;
         clique.efficacy_sum = 3.0;
-        clique.time_seconds = 1e-4;
+        clique.work = 100'000;
 
         std::array<Int, static_cast<std::size_t>(CutFamily::Count)> selected{};
         selected.fill(0);
         selected[static_cast<std::size_t>(CutFamily::Clique)] = 3;
 
-        manager.recordRound(stats, selected, 1.0, 0.9, 1e-4, 1.0, true, 0);
+        manager.recordRound(stats, selected, 1.0, 0.9, 1.0, true, 0);
     }
 
     CHECK(manager.familyEnabled(CutFamily::Clique));
+}
+
+TEST_CASE("CutManager's ROI reads separation work, not time (#808)", "[cuts][policy]") {
+    const auto roi = [](std::uint64_t work, double seconds) {
+        CutManager manager;
+        manager.setMode(CutEffortMode::Auto);
+        manager.setBaseLimits(20, 20);
+        manager.resetNodeState(true, 0);
+        CutSeparationStats stats;
+        auto& gomory = stats.at(CutFamily::Gomory);
+        gomory.attempted = 2;
+        gomory.generated = 2;
+        gomory.accepted = 2;
+        gomory.efficacy_sum = 1.0;
+        gomory.work = work;
+        gomory.time_seconds = seconds;
+        std::array<Int, static_cast<std::size_t>(CutFamily::Count)> selected{};
+        selected[static_cast<std::size_t>(CutFamily::Gomory)] = 2;
+        manager.recordRound(stats, selected, 1.0, 1.0, 1.0, true, 0);
+        return manager.kpis()[static_cast<std::size_t>(CutFamily::Gomory)].roi_ema;
+    };
+    CHECK(roi(1'000'000, 0.001) == roi(1'000'000, 10.0));
+    CHECK(roi(1'000'000, 0.001) > roi(100'000'000, 0.001));
 }
 
 TEST_CASE("CutManager AUTO credits a productive carried cut in a root probe", "[cuts][policy]") {
@@ -69,12 +92,12 @@ TEST_CASE("CutManager AUTO credits a productive carried cut in a root probe", "[
     initial.at(CutFamily::Cover).accepted = 1;
     initial.at(CutFamily::Cover).efficacy_sum = 0.5;
     std::array<Int, static_cast<std::size_t>(CutFamily::Count)> selected{};
-    manager.recordRound(initial, selected, 0.0, 1.0, 0.0, 1.0, true, 0, true);
+    manager.recordRound(initial, selected, 0.0, 1.0, 1.0, true, 0, true);
     CHECK_FALSE(manager.familyEnabled(CutFamily::Cover));
     CHECK(manager.kpis()[cover].rejected == 0);
 
     selected[cover] = 1;
-    manager.recordRound({}, selected, 1.0, 1.0, 0.0, 1.0, true, 0, true);
+    manager.recordRound({}, selected, 1.0, 1.0, 1.0, true, 0, true);
     CHECK(manager.kpis()[cover].generated == 1);
     CHECK(manager.kpis()[cover].accepted == 1);
     CHECK(manager.kpis()[cover].rejected == 0);
@@ -82,7 +105,7 @@ TEST_CASE("CutManager AUTO credits a productive carried cut in a root probe", "[
 
     CutSeparationStats rejected_candidate;
     rejected_candidate.at(CutFamily::Cover).generated = 1;
-    manager.recordRound(rejected_candidate, selected, 1.0, 1.0, 0.0, 1.0, true, 0, true);
+    manager.recordRound(rejected_candidate, selected, 1.0, 1.0, 1.0, true, 0, true);
     CHECK(manager.kpis()[cover].rejected == 1);
 }
 
@@ -94,13 +117,13 @@ TEST_CASE("CutManager's attempted total saturates at Int's maximum", "[cuts][pol
     CutSeparationStats stats;
     stats.at(CutFamily::Clique).attempted = 5;
     std::array<Int, static_cast<std::size_t>(CutFamily::Count)> selected{};
-    manager.recordRound(stats, selected, 0.0, 1.0, 0.0, 1.0, true, 0);
+    manager.recordRound(stats, selected, 0.0, 1.0, 1.0, true, 0);
     CHECK(manager.kpis()[clique].attempted == 5);
 
     stats.at(CutFamily::Clique).attempted = std::numeric_limits<Int>::max();
-    manager.recordRound(stats, selected, 0.0, 1.0, 0.0, 1.0, true, 0);
+    manager.recordRound(stats, selected, 0.0, 1.0, 1.0, true, 0);
     CHECK(manager.kpis()[clique].attempted == std::numeric_limits<Int>::max());
-    manager.recordRound(stats, selected, 0.0, 1.0, 0.0, 1.0, true, 0);
+    manager.recordRound(stats, selected, 0.0, 1.0, 1.0, true, 0);
     CHECK(manager.kpis()[clique].attempted == std::numeric_limits<Int>::max());
 }
 
@@ -178,7 +201,7 @@ TEST_CASE("CutManager policy decisions are deterministic", "[cuts][policy]") {
             selected.fill(0);
             selected[static_cast<std::size_t>(CutFamily::Gomory)] = 2;
 
-            manager.recordRound(stats, selected, 0.01, 0.7, 0.001, 5.0, true, 0);
+            manager.recordRound(stats, selected, 0.01, 0.7, 5.0, true, 0);
         }
         return manager.summarizeState();
     };

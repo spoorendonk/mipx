@@ -32,6 +32,7 @@ struct GomoryStats {
     Int local_cuts = 0;          // accepted cuts valid only in the current subtree
     Int relaxed_terms = 0;       // tiny coefficients dropped and paid for in the rhs
     Real efficacy_sum = 0.0;     // summed efficacy of the accepted cuts
+    std::uint64_t work = 0;      // ticks (work_units.h) outside the LU and the pool
 };
 
 /// Drop the negligible terms of the cut `sum_j coeff[j] * x_j >= rhs` over the

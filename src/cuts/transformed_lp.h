@@ -108,6 +108,9 @@ public:
     /// relaxed away.
     bool untransform(std::vector<Index>& inds, std::vector<Real>& vals, Real& rhs);
 
+    /// Ticks (work_units.h) spent in aggregate().
+    [[nodiscard]] std::uint64_t work() const { return work_; }
+
 private:
     enum class BoundType : std::uint8_t { Unused, SimpleLb, SimpleUb, VariableLb, VariableUb };
 
@@ -187,6 +190,7 @@ private:
     std::vector<BoundType> bound_types_;
     std::vector<Index> typed_cols_;  // those whose bound type is not Unused
     SparseSum sum_;
+    std::uint64_t work_ = 0;
 };
 
 }  // namespace mipx

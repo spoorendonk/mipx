@@ -23,6 +23,11 @@ constexpr Real kF0Max = 0.995;
 // kHighsIInf: HiGHS takes an integer column's upper bound from here on as none.
 constexpr Real kMaxIntUpper = std::numeric_limits<std::int32_t>::max();
 
+// Ticks per entry of a base inequality: for its transformation to a base and
+// back, and for one look at a divisor's efficacy.
+constexpr std::uint64_t kBaseTicks = 32;
+constexpr std::uint64_t kEfficacyTicks = 4;
+
 /// HighsCutGeneration::scale's factor: the power of two that brings `val` near
 /// 1, at most 2^10, as its exponent.
 int scaleExponent(Real val) {
@@ -44,7 +49,7 @@ Real scaleBase(BaseInequality& base, Real max_abs_val) {
 
 /// Violation and squared norm of the CMIR inequality for divisor `delta`, in
 /// HiGHS's efficacy measure. False when delta's rhs fraction is unusable.
-bool cmirEfficacy(const BaseInequality& base, const std::vector<std::size_t>& integer_inds,
+bool cmirEfficacy(BaseInequality& base, const std::vector<std::size_t>& integer_inds,
                   Real continuous_contribution, Real continuous_sqrnorm, Real delta,
                   Real& efficacy) {
     const Real scale = 1.0 / delta;
@@ -61,6 +66,7 @@ bool cmirEfficacy(const BaseInequality& base, const std::vector<std::size_t>& in
     const Real contscale = scale * oneoveroneminusf0;
     Real sqrnorm = contscale * contscale * continuous_sqrnorm;
     Real viol = contscale * continuous_contribution - downrhs;
+    base.work += kEfficacyTicks * integer_inds.size();
     for (std::size_t j : integer_inds) {
         const Real scalaj = base.vals[j] * scale;
         const Real downaj = std::floor(scalaj + kHighsTiny);
@@ -77,6 +83,7 @@ bool cmirEfficacy(const BaseInequality& base, const std::vector<std::size_t>& in
 bool preprocessBase(BaseInequality& base, Index num_cols, Real& initial_scale) {
     Real maxact = -kFeasTol;
     Real max_abs_val = 0.0;
+    base.work += kBaseTicks * base.size();
     for (Real v : base.vals) {
         max_abs_val = std::max(std::abs(v), max_abs_val);
     }
@@ -306,6 +313,7 @@ bool tryGenerateCut(BaseInequality& base, Real& scale, CmirScales scales, bool l
     }
 
     BaseInequality cover = base;
+    base.work += kBaseTicks * base.size();
     const CoverResult result = liftedCover(cover, tie_seed, past_deadline);
     Real cover_efficacy = 0.0;
     if (result != CoverResult::None) {
@@ -325,6 +333,7 @@ bool tryGenerateCut(BaseInequality& base, Real& scale, CmirScales scales, bool l
     if (!use_cover) {
         return false;
     }
+    cover.work = base.work;
     base = std::move(cover);
     if (result == CoverResult::IntegralCut) {
         scale = 1.0;

@@ -172,6 +172,9 @@ Real CutPool::cosineSimilarity(std::span<const Index> ind_a, std::span<const Rea
     return std::abs(dot) / (std::sqrt(norm_a) * std::sqrt(norm_b));
 }
 
+// Ticks per entry of the two cuts cosineSimilarity reads.
+static constexpr std::uint64_t kScanTicks = 3;
+
 bool CutPool::addCut(Cut cut) {
     // The pool screens every cut itself, so no path into it can bypass
     // isNumericallySafeCut (issue #212).
@@ -190,6 +193,7 @@ bool CutPool::addCut(Cut cut) {
             continue;
         }
         const auto& existing = entry.cut;
+        scan_work_ += kScanTicks * (cut.indices.size() + existing.indices.size());
         Real sim = cosineSimilarity(cut.indices, cut.values, existing.indices, existing.values);
         if (sim > parallelism_threshold_) {
             // Too parallel — only keep if strictly better efficacy.

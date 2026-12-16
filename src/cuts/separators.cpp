@@ -142,7 +142,11 @@ Int SeparatorManager::separate(DualSimplexSolver& lp, const LpProblem& problem,
             return;
         }
         auto t0 = std::chrono::steady_clock::now();
+        const std::uint64_t work_before = work_ + pool.scanWork();
         total_added += fn(stats.at(family));
+        // Every family reads the model's rows about once.
+        stats.at(family).work += work_ + pool.scanWork() - work_before +
+                                 static_cast<std::uint64_t>(problem.matrix.numNonzeros());
         stats.at(family).time_seconds +=
             std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     };
@@ -203,6 +207,7 @@ Int SeparatorManager::separateGomory(DualSimplexSolver& lp, const LpProblem& pro
     const GomoryStats& gs = gomory_.stats();
     if (!strengthen_cuts_) {
         const Int accepted = gomory_.separate(lp, problem, primals, pool);
+        work_ += gs.work;
         stats.attempted += gs.candidate_rows;
         addSaturated(stats.generated, gs.cuts_built);
         stats.accepted += gs.accepted;
@@ -218,6 +223,7 @@ Int SeparatorManager::separateGomory(DualSimplexSolver& lp, const LpProblem& pro
     // scratch pool.
     CutPool scratch;
     gomory_.separate(lp, problem, primals, scratch);
+    work_ += gs.work + scratch.scanWork();
     stats.attempted += gs.candidate_rows;
     addSaturated(stats.generated, gs.cuts_built);
     Int accepted = 0;

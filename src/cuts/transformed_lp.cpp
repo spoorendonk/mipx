@@ -289,11 +289,15 @@ bool TransformedLp::collectSum(std::vector<Index>& inds, std::vector<Real>& vals
     return ok;
 }
 
+// Ticks per row entry summed, collected and cleared again.
+static constexpr std::uint64_t kAggregateTicks = 8;
+
 void TransformedLp::aggregate(std::span<const RowWeight> weights, bool negate,
                               std::vector<Index>& inds, std::vector<Real>& vals, Real& rhs) {
     for (const RowWeight& w : weights) {
         const long double weight = negate ? -w.weight : w.weight;
         const Row r = row(w.row);
+        work_ += kAggregateTicks * (r.indices.size() + 1);
         for (std::size_t p = 0; p < r.indices.size(); ++p) {
             sum_.add(r.indices[p], weight * r.values[p]);
         }

@@ -1729,9 +1729,11 @@ private:
     /// model in the time and nodes left. The fixings hold only for solutions
     /// better than `incumbent`, so it is the new run's cutoff and not its
     /// point. Returns the answer in problem_'s columns. Its solution is empty
-    /// if nothing better was found and `best_solution` is empty.
+    /// if nothing better was found and `best_solution` is empty. `root_work`
+    /// is this run's work so far, in units.
     [[nodiscard]] MipResult runRootRestart(Real incumbent, std::vector<Real> best_solution,
-                                           Real root_bound, IncumbentObserver observer);
+                                           double root_work, Real root_bound,
+                                           IncumbentObserver observer);
     void runRootLpLookahead(const DualSimplexOptions& root_options,
                             std::span<const Real> root_primals,
                             std::span<const BasisStatus> root_basis, Real root_objective,
@@ -1828,6 +1830,10 @@ private:
     Int node_limit_ = kDefaultNodeLimit;
     bool compact_node_queue_ = false;
     double time_limit_ = 3600.0;
+    // The seconds RootCutLimits::time_share is a share of in the deterministic
+    // mode: solve()'s time limit, less the work of the runs before a root
+    // restart at kWorkUnitsPerSecond. Never a clock reading.
+    double cut_share_seconds_ = 3600.0;
     // Start of the current solveMinimizationOnce(): with time_limit_, the one
     // deadline every stage of the solve runs against (#336).
     std::chrono::steady_clock::time_point solve_start_ = std::chrono::steady_clock::now();

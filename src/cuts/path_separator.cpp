@@ -218,10 +218,17 @@ public:
         return std::move(cuts_);
     }
 
+    /// Ticks spent telling new cuts from known ones.
+    [[nodiscard]] std::uint64_t work() const { return work_; }
+
 private:
+    // Ticks per entry of a cut recorded or looked up.
+    static constexpr std::uint64_t kKnownTicks = 16;
+
     /// HighsCutPool::isDuplicate: a known cut has the same support and is
     /// parallel. Records the cut if not.
     bool isNew(const Cut& cut) {
+        work_ += kKnownTicks * cut.indices.size();
         Real norm_sq = 0.0;
         for (Real v : cut.values) {
             norm_sq += v * v;
@@ -247,6 +254,7 @@ private:
 
     std::span<const Real> primals_;
     std::vector<Cut> cuts_;
+    std::uint64_t work_ = 0;
     std::map<std::vector<Index>, std::vector<std::vector<Real>>> known_;
 };
 
@@ -266,6 +274,8 @@ public:
     /// Walk from row `start` times `scale`. True when the walk from its
     /// negation may differ.
     bool walk(Index start, Real scale);
+
+    [[nodiscard]] std::uint64_t work() const { return scratch_.work; }
 
 private:
     /// The column to cancel next, in one direction.
@@ -432,6 +442,8 @@ Int SeparatorManager::separatePath(DualSimplexSolver& lp, const LpProblem& probl
             search.walk(i, -scale);
         }
     }
+
+    work_ += trans_lp.work() + search.work() + candidates.work();
 
     Int accepted = 0;
     for (Cut& cut : candidates.take()) {

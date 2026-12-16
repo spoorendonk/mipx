@@ -5,6 +5,13 @@
 
 namespace mipx {
 
+/// Work units a second of root LP solving or cut separation comes to, for a
+/// limit that must be the same on every run yet stand for a share of the time
+/// limit. The root cut loops of #778's logs did 770 to 2250 of LP work, most
+/// near 1000. Gomory and path separation came to 420 to 2430 on eight of its
+/// models, 920 in the geometric mean (#808).
+inline constexpr double kWorkUnitsPerSecond = 1000.0;
+
 /// Deterministic work counter for platform-independent performance measurement.
 ///
 /// Counts weighted units of work (nonzeros touched, candidates scanned, etc.)

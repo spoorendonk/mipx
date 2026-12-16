@@ -119,6 +119,8 @@ Real dropAndRelax(std::span<Real> coeff, Real rhs, std::span<const Real> lower,
 /// nonbasic logical with a nonzero coefficient.
 Int GomorySeparator::separate(DualSimplexSolver& lp, const LpProblem& problem,
                               std::span<const Real> primals, CutPool& pool) {
+    // Ticks per entry of a tableau row, for the row and the cut made of it.
+    constexpr std::uint64_t kRowTicks = 4;
     stats_ = GomoryStats{};
 
     Int num_cuts = 0;
@@ -154,7 +156,9 @@ Int GomorySeparator::separate(DualSimplexSolver& lp, const LpProblem& problem,
         ++stats_.candidate_rows;
 
         // The external (unscaled) tableau row of this basic variable.
-        lp.getTableauRow(candidates[ci].basis_pos, tab_row);
+        // The terms below read the same entries again: the row itself, and
+        // the rows whose slacks it holds.
+        stats_.work += kRowTicks * lp.getTableauRow(candidates[ci].basis_pos, tab_row);
 
         // Only an exactly-zero entry means the variable is absent from the row.
         // A tiny one still leans on delta_k >= 0 and still carries a
