@@ -983,6 +983,7 @@ public:
         Int dense_assemblies = 0;      // assemblies completed by the dense kernel
         Int fill_in_fallbacks = 0;     // sparse assemblies abandoned mid-way for fill-in
         Real ema_alpha_density = 0.0;  // EMA of assembled alpha-row density (live state)
+        Int nonbasic_row_builds = 0;   // builds of row_price_nonbasic_only's row copy (#816)
     };
     [[nodiscard]] const RowPriceStats& getRowPriceStats() const { return row_price_stats_; }
 

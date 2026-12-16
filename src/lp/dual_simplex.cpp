@@ -3697,9 +3697,11 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
 
     SparseWorkVector pivot_row_alpha(numVars());
     // The row price's nonbasic-first row copy (row_price_nonbasic_only,
-    // #549). Built on first use after each factorization, which covers every
-    // basis this loop installs other than by a pivot (a crash, a restart, a
-    // restore); the two pivot sites move their columns' entries.
+    // #549). The two pivot sites move their columns' entries. Every other
+    // basis this loop installs (a crash, a restart, a restore) comes with a
+    // factorization, so the first use after one checks the copy's nonbasic
+    // set, its mask, and rebuilds only if it is not the basis's: a
+    // factorization alone leaves the copy valid (#816).
     NonbasicRowMatrix nonbasic_rows;
     std::vector<char> nonbasic_rows_mask;
     bool nonbasic_rows_built = false;
@@ -3709,15 +3711,23 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     };
     const auto nonbasicRows = [&]() -> const NonbasicRowMatrix& {
         if (!nonbasicRowsCurrent()) {
-            nonbasic_rows_mask.assign(static_cast<std::size_t>(num_cols_), 0);
+            nonbasic_rows_mask.resize(static_cast<std::size_t>(num_cols_), 0);
+            bool same_set = nonbasic_rows_built;
             for (Index j = 0; j < num_cols_; ++j) {
-                nonbasic_rows_mask[static_cast<std::size_t>(j)] = nonbasic_pos_[j] >= 0 ? 1 : 0;
+                const char nonbasic = nonbasic_pos_[j] >= 0 ? 1 : 0;
+                char& mask = nonbasic_rows_mask[static_cast<std::size_t>(j)];
+                same_set = same_set && mask == nonbasic;
+                mask = nonbasic;
             }
-            nonbasic_rows.build(matrix_, nonbasic_rows_mask);
-            // Charge: the mask's columns and the two passes over the entries.
-            chargeWork(ActualWorkStats::RowPrice,
-                       static_cast<std::uint64_t>(num_cols_) +
+            // Charge: the mask's columns, and a build's two passes over the
+            // entries.
+            chargeWork(ActualWorkStats::RowPrice, static_cast<std::uint64_t>(num_cols_));
+            if (!same_set) {
+                nonbasic_rows.build(matrix_, nonbasic_rows_mask);
+                ++row_price_stats_.nonbasic_row_builds;
+                chargeWork(ActualWorkStats::RowPrice,
                            2 * static_cast<std::uint64_t>(matrix_.numNonzeros()));
+            }
             nonbasic_rows_built = true;
             nonbasic_rows_serial = factorization_serial_;
         }
@@ -3739,6 +3749,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 }
             }
             nonbasic_rows.makeBasic(matrix_, entering);
+            nonbasic_rows_mask[static_cast<std::size_t>(entering)] = 0;
         }
         if (leaving < num_cols_) {
             // Charge: makeNonbasic finds the entry in a row's basic part and
@@ -3750,6 +3761,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 }
             }
             nonbasic_rows.makeNonbasic(matrix_, leaving);
+            nonbasic_rows_mask[static_cast<std::size_t>(leaving)] = 1;
         }
         lapWork(ActualWorkStats::RowPrice);
     };
@@ -3773,6 +3785,23 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     std::vector<Index> pivot_col_pattern;
     pivot_col_pattern.reserve(static_cast<std::size_t>(num_rows_));
     SparseWorkVector btran_work(num_rows_);
+    // The pivot's y += theta_d rho, rho in btran_work: over rho's pattern when
+    // it is sparse, else over all rows (#816). Both give the same y.
+    const auto updateRowDuals = [&](Real theta_d) {
+        constexpr std::size_t kDenseUpdateRatio = 8;
+        const auto& rows = btran_work.touched();
+        // Charge: the rows visited.
+        if (rows.size() * kDenseUpdateRatio < static_cast<std::size_t>(num_rows_)) {
+            chargeWork(ActualWorkStats::DualUpdate, rows.size());
+            for (const Index i : rows) {
+                dual_[static_cast<std::size_t>(i)] += theta_d * btran_work[i];
+            }
+            return;
+        }
+        chargeWork(ActualWorkStats::DualUpdate, static_cast<std::uint64_t>(num_rows_));
+        axpyInPlace(std::span<Real>(dual_.data(), static_cast<std::size_t>(num_rows_)),
+                    btran_work.dense(), theta_d, options_);
+    };
     // DSE BTRAN result: tau = B^{-T} e_p (steepest-edge update vector), and
     // after its FTRAN v = B^{-1} tau, with v's pattern (zero elsewhere).
     std::vector<Real> dse_tau(num_rows_, 0.0);
@@ -5797,11 +5826,11 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             // gives, as in the dual phase (#281).
             Real theta_d_p = reduced_cost_[entering_p] / pivot_elem;
             // Charge: the row's support for the reduced costs (and primal
-            // Devex weights), the rows for y; the exact Devex weight above
-            // reads the column's entries.
-            chargeWork(ActualWorkStats::DualUpdate,
-                       pivot_row_alpha.touched().size() + static_cast<std::uint64_t>(num_rows_) +
-                           (use_primal_devex ? pivot_col_nz.size() : 0));
+            // Devex weights); the exact Devex weight above reads the column's
+            // entries. updateRowDuals charges y's.
+            chargeWork(
+                ActualWorkStats::DualUpdate,
+                pivot_row_alpha.touched().size() + (use_primal_devex ? pivot_col_nz.size() : 0));
             for (Index k : pivot_row_alpha.touched()) {
                 if (k == entering_p || nonbasic_pos_[k] < 0) {
                     continue;
@@ -5825,8 +5854,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             }
 
             // Update duals.
-            axpyInPlace(std::span<Real>(dual_.data(), static_cast<std::size_t>(num_rows_)),
-                        btran_work.dense(), theta_d_p, options_);
+            updateRowDuals(theta_d_p);
 
             // Determine leaving variable status.
             Real leaving_lb = varLower(leaving_var_p);
@@ -6957,12 +6985,11 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         // Only the row-price support can have alpha_k != 0, so walking it
         // instead of every nonbasic gives the same reduced costs (each k is
         // updated on its own) at O(support) rather than O(n) (#281).
-        // Charge: the entries the reduced-cost loop below walks, and the
-        // rows for y.
-        chargeWork(ActualWorkStats::DualUpdate,
-                   (rc_upd_count >= 0 ? static_cast<std::uint64_t>(rc_upd_count)
-                                      : pivot_row_alpha.touched().size()) +
-                       static_cast<std::uint64_t>(num_rows_));
+        // Charge: the entries the reduced-cost loop below walks;
+        // updateRowDuals charges y's.
+        chargeWork(ActualWorkStats::DualUpdate, rc_upd_count >= 0
+                                                    ? static_cast<std::uint64_t>(rc_upd_count)
+                                                    : pivot_row_alpha.touched().size());
         if (rc_upd_count >= 0) {
             // The same entries, packed by the collection; the entering
             // column's is among them and is overwritten just below.
@@ -6984,8 +7011,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         reduced_cost_[entering_var] = 0.0;  // entering becomes basic
 
         // Update dual values.
-        axpyInPlace(std::span<Real>(dual_.data(), static_cast<std::size_t>(num_rows_)),
-                    btran_work.dense(), theta_d, options_);  // btran_work still holds btran result
+        updateRowDuals(theta_d);  // btran_work still holds btran result
 
         // Reduced cost of leaving var (now nonbasic).
         // The leaving var was basic (rc=0). Its column through B^{-1} gives e_r.

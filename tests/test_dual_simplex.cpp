@@ -3425,8 +3425,8 @@ TEST_CASE("DualSimplex: the nonbasic-only row price reaches the full scan's opti
             DualSimplexOptions opts;
             opts.pricing = dse ? PricingStrategy::SteepestEdge : PricingStrategy::Auto;
             opts.lu_forrest_tomlin = ft;
-            // A short window refactorizes, so the row copy is rebuilt as well
-            // as moved by the pivots.
+            // A short window refactorizes, which the row copy, moved by the
+            // pivots, outlives (#816).
             opts.lu_update_limit = 7;
             opts.row_price_nonbasic_only = false;  // the full scan (#609)
 
@@ -3448,6 +3448,9 @@ TEST_CASE("DualSimplex: the nonbasic-only row price reaches the full scan's opti
                   1e-7 * (1.0 + std::abs(expected.objective)));
             // The nonbasic alpha_j and their order are the full scan's.
             CHECK(result.iterations == expected.iterations);
+            CHECK(reference.getRowPriceStats().nonbasic_row_builds == 0);
+            REQUIRE(solver.getRefactorStats().update_limit > 0);
+            CHECK(solver.getRowPriceStats().nonbasic_row_builds == 1);
         }
     }
 }
@@ -4248,6 +4251,46 @@ TEST_CASE("DualSimplex: sparse row-price kernel runs on a block-diagonal LP",
     CHECK(dense_stats.sparse_assemblies == 0);
     CHECK(dense_stats.dense_assemblies > 0);
     CHECK(dense_stats.dense_assemblies == sparse_stats.sparse_assemblies);
+}
+
+// #816: y is updated over the BTRAN result's pattern. Stopped between
+// refactorizations, y is what the updates made of it, and the reduced costs,
+// updated from the pivot row instead, must still be c - A^T y.
+TEST_CASE("DualSimplex: the sparse row-dual update keeps y and the reduced costs in step",
+          "[dual_simplex][row_price]") {
+    const auto lp = buildBlockDiagonalLP(60, 4);
+    constexpr Int kPivots = 30;
+    DualSimplexOptions opts;
+    opts.actual_work_counter = true;
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    solver.setOptions(opts);
+    solver.load(lp);
+    solver.setIterationLimit(kPivots);
+    REQUIRE(solver.solve().status == Status::IterLimit);
+    const auto& refactors = solver.getRefactorStats();
+    REQUIRE(refactors.update_limit + refactors.update_cost + refactors.update_work == 0);
+
+    const auto y = solver.getDualValues();
+    const auto rc = solver.getReducedCosts();
+    CHECK(std::ranges::count_if(y, [](Real v) { return v != 0.0; }) > 1);
+    std::vector<Real> expected(lp.obj);
+    for (Index i = 0; i < lp.num_rows; ++i) {
+        const auto row = lp.matrix.row(i);
+        for (Index p = 0; p < row.size(); ++p) {
+            expected[static_cast<std::size_t>(row.indices[p])] -=
+                y[static_cast<std::size_t>(i)] * row.values[p];
+        }
+    }
+    for (std::size_t j = 0; j < expected.size(); ++j) {
+        INFO("column " << j);
+        CHECK_THAT(rc[j], Catch::Matchers::WithinAbs(expected[j], 1e-9));
+    }
+
+    // The sparse path ran: a dense y update alone is every row, every pivot.
+    using Stats = DualSimplexSolver::ActualWorkStats;
+    CHECK(solver.getActualWorkStats().phase[Stats::DualUpdate].loops <
+          static_cast<std::uint64_t>(kPivots) * static_cast<std::uint64_t>(lp.num_rows));
 }
 
 // Criterion 3a: the sparse-assembled alpha row equals the dense-assembled row
