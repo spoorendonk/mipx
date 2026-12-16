@@ -3455,6 +3455,39 @@ TEST_CASE("DualSimplex: the nonbasic-only row price reaches the full scan's opti
     }
 }
 
+TEST_CASE("DualSimplex: the nonbasic row copy is rebuilt for a basis no pivot made",
+          "[dual_simplex][row_price]") {
+    // #816: the copy outlives a factorization, but not a restart, which puts
+    // the crash basis in mid-solve. Every pivot counts as degenerate here, so
+    // the restart comes after a set number of them.
+    const auto lp = buildBoxedRangedLP(40, 120);
+    DualSimplexOptions opts;
+    opts.enable_stall_restart = true;
+    opts.stall_restart_pivots = 15;
+    opts.stall_restart_max_restarts = 1;
+    opts.adaptive_refactor_degenerate_pivot_tol = 1e30;
+    opts.enable_adaptive_refactorization = false;
+    opts.row_price_nonbasic_only = false;
+    DualSimplexSolver reference;
+    reference.setVerbose(false);
+    reference.setOptions(opts);
+    reference.load(lp);
+    const auto expected = reference.solve();
+    REQUIRE(expected.status == Status::Optimal);
+
+    opts.row_price_nonbasic_only = true;
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    solver.setOptions(opts);
+    solver.load(lp);
+    const auto result = solver.solve();
+    REQUIRE(result.status == Status::Optimal);
+    REQUIRE(solver.getRefactorStats().stall_restart == 1);
+    CHECK(solver.getRowPriceStats().nonbasic_row_builds == 2);
+    CHECK(result.iterations == expected.iterations);
+    CHECK_THAT(result.objective, Catch::Matchers::WithinRel(expected.objective, 1e-9));
+}
+
 TEST_CASE("DualSimplex: the exact pivot weight keeps retained DSE weights exact",
           "[dual_simplex][dse]") {
     using Access = mipx::test::DualSimplexPricingAccess;
