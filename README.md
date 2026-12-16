@@ -92,6 +92,8 @@ Key options:
 | `--format auto\|mps\|lp` | auto | Force the model file reader |
 | `--time-limit <s>` | 3600 | Wall-clock time limit |
 | `--threads <n>` | 1 | Parallel tree-search threads |
+| `--parallel-mode <mode>` | `deterministic` | `deterministic` repeats the same search run to run, unless a time limit ends it or one of its stages; `opportunistic` does not |
+| `--deterministic-batch-branching` / `--no-deterministic-batch-branching` | on | Give every node of a deterministic batch the pseudocosts of the batch's start. Off, the deterministic mode does not repeat on more than one thread |
 | `--gap-tol <g>` | 1e-4 | Relative optimality gap tolerance |
 | `--node-limit <n>` | 10000000 | Maximum branch-and-bound nodes |
 | `--presolve` / `--no-presolve` | on | Presolve reductions |

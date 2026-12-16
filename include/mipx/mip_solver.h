@@ -754,6 +754,9 @@ public:
     /// Keep opportunistic TBB workers available while other workers own nodes.
     void setPersistentTreeWorkers(bool enabled) { persistent_tree_workers_ = enabled; }
     /// Use a fixed pseudocost view within each deterministic TBB tree batch.
+    /// On by default: without it the deterministic mode does not repeat on
+    /// more than one thread, as a batch's nodes see each other's pseudocosts
+    /// in the order the threads finish (#808).
     void setDeterministicBatchBranching(bool enabled) { deterministic_batch_branching_ = enabled; }
     void setHeuristicMode(HeuristicRuntimeMode mode) {
         parallel_mode_ = (mode == HeuristicRuntimeMode::Opportunistic)
@@ -1892,7 +1895,7 @@ private:
     BarrierDualize barrier_dualize_ = BarrierDualize::Off;
     ParallelMode parallel_mode_ = ParallelMode::Deterministic;
     bool persistent_tree_workers_ = false;
-    bool deterministic_batch_branching_ = false;
+    bool deterministic_batch_branching_ = true;
     uint64_t heuristic_seed_ = 1;
     Int root_heuristic_max_int_inf_ = kRootHeuristicMaxIntInf;
     Int root_heuristic_max_int_vars_ = kRootHeuristicMaxIntVars;

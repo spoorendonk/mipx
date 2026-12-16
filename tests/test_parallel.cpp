@@ -678,7 +678,7 @@ TEST_CASE("Parallel: deterministic mode reports reproducible work-units metric",
     CHECK(b.time_seconds >= 0.0);
 }
 
-TEST_CASE("Parallel: deterministic batch branching repeats its search work",
+TEST_CASE("Parallel: the deterministic mode repeats its search work by default (#808)",
           "[parallel][tbb][branching]") {
     const auto lp = buildSearchStagnationMip();
     for (const Int threads : {2, 4, 8}) {
@@ -691,7 +691,6 @@ TEST_CASE("Parallel: deterministic batch branching repeats its search work",
             solver.setSymmetryEnabled(false);
             solver.setNumThreads(threads);
             solver.setParallelMode(ParallelMode::Deterministic);
-            solver.setDeterministicBatchBranching(true);
             solver.setSearchProfile(SearchProfile::Stable);
             solver.setNodeLimit(60);
             solver.setHeuristicSeed(1);
