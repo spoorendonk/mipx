@@ -1,5 +1,6 @@
 #pragma once
 
+#include "mipx/deadline.h"
 #include "mipx/domain.h"
 #include "presolve_clique_table.h"
 #include "table_reductions.h"
@@ -22,6 +23,9 @@ struct LpProblem;
 /// the same fixpoint). With the clique ranges recorded, the implications of
 /// the binaries fixed since mark() come first and transitively, as in
 /// HiGHS; those of a binary a row fixes still wait for the rows' fixpoint.
+/// Past its deadline propagate() visits no more rows. The bounds it leaves are
+/// valid but may be short of the fixpoint, and an infeasible domain is still a
+/// proof.
 class PropagatorDomain final : public CliqueDomain {
 public:
     /// The trail entries [begin, end) that the table's implications of
@@ -32,9 +36,11 @@ public:
         Index col = -1;
     };
 
-    PropagatorDomain(DomainPropagator& dp, const PresolveCliqueTable* table, Index num_rows)
+    PropagatorDomain(DomainPropagator& dp, const PresolveCliqueTable* table, Index num_rows,
+                     const Deadline& deadline = {})
         : dp_(dp),
           table_(table),
+          deadline_(deadline),
           mark_(dp.numChanges()),
           row_budget_(static_cast<Int>(std::min<std::int64_t>(
               std::int64_t{DomainPropagator::kMaxRowRounds} * std::max<Index>(num_rows, 1),
@@ -82,6 +88,8 @@ public:
         }
     }
     void clearInfeasible() { infeasible_ = false; }
+    /// A propagate() so far left rows queued because the deadline had passed.
+    [[nodiscard]] bool stoppedAtDeadline() const { return stopped_at_deadline_; }
     /// Row visits of every propagate() so far.
     [[nodiscard]] std::uint64_t rowVisits() const { return row_visits_; }
     /// The trail ranges of the table's implications, in trail order, for
@@ -95,7 +103,8 @@ public:
 
 private:
     /// The propagator's fixpoint over the queued rows (all of them the first
-    /// time); false when infeasible.
+    /// time), short of it when the row budget or the deadline runs out; false
+    /// when infeasible.
     bool sweepRows();
     /// The table's implications of each binary fixed since the last call,
     /// appending each changed column to `changed`: of the changes up to the
@@ -105,13 +114,16 @@ private:
 
     DomainPropagator& dp_;
     const PresolveCliqueTable* table_;
+    Deadline deadline_;
     std::size_t mark_;
     Int row_budget_;
     std::uint64_t row_visits_ = 0;
-    /// The first propagate() has run: the propagator's every row has been
-    /// visited since load().
+    /// The first sweep has started, which queued every row. Rows it left
+    /// queued at its budget or deadline wait for the next sweep, unless a
+    /// checkpoint pop drops them, which only forgoes their deductions.
     bool at_fixpoint_ = false;
     bool infeasible_ = false;
+    bool stopped_at_deadline_ = false;
     bool record_ranges_ = false;
     std::vector<Index> scratch_;
     std::vector<CliqueRange> clique_ranges_;

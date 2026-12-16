@@ -723,6 +723,7 @@ void PresolveCliqueTable::propagateAndCleanup(CliqueDomain& globaldom) {
 
     while (!globaldom.infeasible() && !changed.empty()) {
         const std::vector<Index> batch = std::exchange(changed, {});
+        bool cleaned = false;
         for (const Index col : batch) {
             if (!globaldom.isFixed(col)) {
                 continue;
@@ -733,11 +734,19 @@ void PresolveCliqueTable::propagateAndCleanup(CliqueDomain& globaldom) {
             }
             const auto fixval = static_cast<Index>(lb);
             if (numCliques(CliqueVar{col, 1 - fixval}) != 0) {
+                cleaned = true;
                 vertexInfeasible(globaldom, col, 1 - fixval);
                 if (globaldom.infeasible()) {
                     return;
                 }
             }
+        }
+        // With no clique touched the domain is where propagate() left it, so
+        // another call finds nothing, unless the last one ran out of budget.
+        // Going on then is not bounded: two unbounded integer columns can
+        // push each other a unit at a time for ever (#818).
+        if (!cleaned) {
+            return;
         }
         globaldom.propagate(changed);
     }

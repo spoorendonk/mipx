@@ -120,7 +120,11 @@ public:
 ///   none) and the debug-solution check;
 /// - the domain is behind CliqueDomain, which applies the table's
 ///   implications at its next propagate() rather than inside each bound
-///   change (see CliqueDomain).
+///   change (see CliqueDomain);
+/// - propagateAndCleanup ends once the changed columns touch no clique, where
+///   HiGHS propagates until nothing changes: mipx's propagation has a row
+///   budget, so on a domain that tightens for ever that end never comes
+///   (#818). The two agree at a fixpoint.
 class PresolveCliqueTable {
 public:
     /// HiGHS's CliqueVar: column `col` at value `val` (0 or 1).

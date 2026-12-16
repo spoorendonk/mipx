@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
@@ -6185,6 +6186,91 @@ TEST_CASE("Enumeration: propagation at its fixpoint visits no row again", "[pres
     }
 }
 
+namespace {
+
+/// x - y >= 1 and y - x >= 0; x, y integer in [0, inf), z fixed at 0. The rows
+/// contradict each other, but propagation only raises x and y a unit at a
+/// time, for ever. `copies` repeats the two rows.
+LpProblem buildCreepingMip(Index copies = 1) {
+    LpProblem lp;
+    lp.name = "creeping";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = 3;
+    lp.obj.assign(3, 0.0);
+    lp.col_lower.assign(3, 0.0);
+    lp.col_upper = {kInf, kInf, 0.0};
+    lp.col_type.assign(3, VarType::Integer);
+    lp.num_rows = 2 * copies;
+    std::vector<Triplet> trips;
+    for (Index i = 0; i < copies; ++i) {
+        lp.row_lower.insert(lp.row_lower.end(), {1.0, 0.0});
+        lp.row_upper.insert(lp.row_upper.end(), {kInf, kInf});
+        trips.push_back({2 * i, 0, 1.0});
+        trips.push_back({2 * i, 1, -1.0});
+        trips.push_back({2 * i + 1, 1, 1.0});
+        trips.push_back({2 * i + 1, 0, -1.0});
+    }
+    lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, std::move(trips));
+    return lp;
+}
+
+}  // namespace
+
+TEST_CASE("Regression #818: the clique table's cleanup ends on endless propagation", "[presolve]") {
+    // Cleaning up z, fixed at 0, propagates until no changed column touches a
+    // clique. Each propagation here ends on its row budget with a bound
+    // changed, so waiting for one that changes nothing never ended. The
+    // deadline only stops a regression from filling the memory.
+    const LpProblem lp = buildCreepingMip();
+    const auto deadline = Deadline::after(5.0);
+    const auto max_visits =
+        static_cast<std::uint64_t>(10 * DomainPropagator::kMaxRowRounds * lp.num_rows);
+
+    PresolveCliqueTable table(lp.num_cols);
+    const RowEnumeration rows =
+        enumerateRowSolutions(lp, deadline, &table, CliqueExtraction::kAllRows);
+    CHECK_FALSE(rows.infeasible);
+    CHECK(rows.row_visits <= max_visits);
+
+    PresolveCliqueTable probing_table(lp.num_cols);
+    ProbingState state;
+    const BinaryProbing probing =
+        probeBinaries(lp, deadline, probing_table, CliqueExtraction::kAllRows, false, state);
+    CHECK_FALSE(probing.infeasible);
+    CHECK(probing.row_visits <= max_visits);
+}
+
+TEST_CASE("PropagatorDomain: propagation stops at its deadline", "[presolve]") {
+    const LpProblem lp = buildCreepingMip(10);
+
+    // Polling the deadline in between changes neither the bounds nor the
+    // visits: the whole row budget, which takes more than one poll.
+    DomainPropagator plain;
+    plain.load(lp);
+    REQUIRE(plain.propagate());
+    DomainPropagator dp;
+    dp.load(lp);
+    std::atomic<bool> stop{true};
+    PropagatorDomain domain(dp, nullptr, lp.num_rows, Deadline{}.orStop(&stop));
+
+    // Past the deadline: no row visited, no bound changed, no verdict.
+    CHECK(domain.propagate());
+    CHECK(domain.stoppedAtDeadline());
+    CHECK(domain.rowVisits() == 0);
+    CHECK(dp.numChanges() == 0);
+
+    // The call that stopped left every row to visit.
+    stop = false;
+    CHECK(domain.propagate());
+    CHECK(domain.rowVisits() ==
+          static_cast<std::uint64_t>(DomainPropagator::kMaxRowRounds * lp.num_rows));
+    CHECK(dp.getLower(0) > 0.0);
+    for (Index j = 0; j < lp.num_cols; ++j) {
+        CHECK(dp.getLower(j) == plain.getLower(j));
+        CHECK(dp.getUpper(j) == plain.getUpper(j));
+    }
+}
+
 TEST_CASE("Presolve: enumeration's work limit has a floor", "[presolve]") {
     // A factor of 0 still leaves 100,000 row visits, enough for a small
     // model's every call.
@@ -7153,6 +7239,58 @@ LpProblem buildSweepSeedLp(const char* name, std::vector<Real> obj, std::vector<
 }
 
 }  // namespace
+
+TEST_CASE("Regression #818: presolve returns on infeasible sweep seeds with integers",
+          "[presolve]") {
+    // Seeds 95284 and 150932 of #603's sweep with every even column integer:
+    // enumeration's propagation pushed unbounded integer columns for ever.
+    LpProblem seed95284 =
+        buildSweepSeedLp("seed95284", {2.0, 1.0, 0.0, -2.0, -1000000.0},
+                         {-kInf, -kInf, -kInf, -kInf, 0.0}, {kInf, -3.0, 0.0001, 0.0001, kInf},
+                         {-1000.0, 0.0, -kInf, -kInf, -kInf, -2999.9469999999997},
+                         {-1000.0, kInf, -1.0, 0.001, 0.30099970000000004, kInf},
+                         {{0, 2, -1.0},
+                          {0, 0, -1.0},
+                          {1, 0, 0.01},
+                          {1, 3, -10.0},
+                          {2, 2, -2.0},
+                          {2, 4, 0.01},
+                          {2, 0, -0.01},
+                          {3, 2, -1.0},
+                          {3, 0, -7.0},
+                          {4, 1, -0.1},
+                          {4, 3, -0.001},
+                          {4, 0, 0.01},
+                          {4, 4, -0.01},
+                          {5, 4, 1000.0},
+                          {5, 1, 1000.0}});
+    LpProblem seed150932 = buildSweepSeedLp(
+        "seed150932", {0.0, -10000.0, -3.0, 49.0, 0.0}, {-kInf, -kInf, -kInf, 999.0, -kInf},
+        {kInf, kInf, kInf, 1000.001, 10000.0}, {100100.05009995, -kInf, -kInf, -17000.0},
+        {100100.05009995, 999993.0, -540000.0, kInf},
+        {{0, 2, -0.01},
+         {0, 1, 100.0},
+         {0, 4, 10.0},
+         {1, 0, -100.0},
+         {1, 4, 100.0},
+         {2, 2, -10000.0},
+         {2, 4, -49.0},
+         {2, 0, 49.0},
+         {3, 1, -10000.0},
+         {3, 3, -7.0}});
+    for (LpProblem* lp : {&seed95284, &seed150932}) {
+        CAPTURE(lp->name);
+        for (Index j = 0; j < lp->num_cols; j += 2) {
+            lp->col_type[j] = VarType::Integer;
+        }
+        // The limit only stops a regression from filling the memory.
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.setTimeLimit(5.0);
+        solver.load(*lp);
+        CHECK(solver.solve().status == Status::Infeasible);
+    }
+}
 
 TEST_CASE("Regression #679: exactly infeasible sweep LPs stay infeasible through presolve",
           "[presolve]") {

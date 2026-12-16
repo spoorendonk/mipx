@@ -336,15 +336,16 @@ RowEnumeration enumerateRowSolutions(const LpProblem& problem, const Deadline& d
         return result;
     }
 
-    // The deadline is polled between assignments only: propagate() takes
-    // none, so its false is always a proof of infeasibility.
+    // Past the deadline the domain stops propagating (PropagatorDomain): its
+    // false is always a proof of infeasibility, and the bounds it leaves
+    // short of the fixpoint are valid, only weaker.
     DomainPropagator dp;
     dp.load(problem);
     if (!dp.prepareTimedPropagation(deadline)) {
         result.stopped_at_deadline = true;
         return result;
     }
-    PropagatorDomain domain(dp, table, problem.num_rows);
+    PropagatorDomain domain(dp, table, problem.num_rows, deadline);
     if (table != nullptr ? !prepareCliqueTable(domain, *table, problem, extraction)
                          : !domain.propagate()) {
         result.infeasible = true;
@@ -568,6 +569,7 @@ RowEnumeration enumerateRowSolutions(const LpProblem& problem, const Deadline& d
         }
     }
     result.row_visits = domain.rowVisits();
+    result.stopped_at_deadline = result.stopped_at_deadline || domain.stoppedAtDeadline();
     return result;
 }
 

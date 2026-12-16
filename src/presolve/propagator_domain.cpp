@@ -42,15 +42,30 @@ bool PropagatorDomain::sweepRows() {
         return true;
     }
     // DomainPropagator::propagate()'s own budget, with the visits it spends
-    // counted.
+    // counted. It is spent in chunks, with the deadline polled between them:
+    // a quiet row's visit costs less than a clock read (#722). The queue
+    // carries over, so the chunks visit the rows one call would.
+    constexpr Int kVisitsPerPoll = 1000;
     Int left = row_budget_;
-    const bool feasible = dp_.propagateWithRowBudget(left);
-    row_visits_ += static_cast<std::uint64_t>(row_budget_ - left);
-    if (!feasible) {
-        infeasible_ = true;
-        return false;
+    while (left > 0) {
+        if (deadline_.passed()) {
+            stopped_at_deadline_ = true;
+            return true;
+        }
+        const Int chunk = std::min(left, kVisitsPerPoll);
+        Int chunk_left = chunk;
+        const bool feasible = dp_.propagateWithRowBudget(chunk_left);
+        left -= chunk - chunk_left;
+        row_visits_ += static_cast<std::uint64_t>(chunk - chunk_left);
+        if (!feasible) {
+            infeasible_ = true;
+            return false;
+        }
+        at_fixpoint_ = true;
+        if (!dp_.hasQueuedRows()) {
+            return true;
+        }
     }
-    at_fixpoint_ = true;
     return true;
 }
 

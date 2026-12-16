@@ -266,7 +266,7 @@ BinaryProbing probeBinaries(const LpProblem& problem, const Deadline& deadline,
         result.stopped_at_deadline = true;
         return result;
     }
-    PropagatorDomain domain(dp, &table, problem.num_rows);
+    PropagatorDomain domain(dp, &table, problem.num_rows, deadline);
     domain.recordCliqueRanges(true);
     if (!prepareCliqueTable(domain, table, problem, extraction)) {
         result.infeasible = true;
@@ -410,6 +410,7 @@ BinaryProbing probeBinaries(const LpProblem& problem, const Deadline& deadline,
     finaliseCliqueTable(domain, dp, table, problem, extraction, merge_cliques, result);
     if (!result.infeasible) {
         result.row_visits = domain.rowVisits();
+        result.stopped_at_deadline = result.stopped_at_deadline || domain.stoppedAtDeadline();
     }
     return result;
 }
