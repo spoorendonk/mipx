@@ -549,6 +549,44 @@ TEST_CASE("Sifting: rounds are reported", "[sifting]") {
     CHECK(rounds.back().set_columns == run.stats.final_columns);
 }
 
+TEST_CASE("Sifting: re-solves after columns join stay warm and primal", "[sifting]") {
+    // #802: columns join lower-only (unboxed here, lazy upper bounds on
+    // tbfp-network) with d_j < 0 on a primal feasible basis. The warm box
+    // pass took such re-solves into dual pivots, and reach pricing on their
+    // infinite side sent them cold; #615 measured the primal ones.
+    Int warm_solves = 0;
+    for (std::uint64_t seed = 1; seed <= 6; ++seed) {
+        INFO("seed " << seed);
+        const LpProblem lp = covering(seed, 30, false);
+        const LpResult full = solveFull(lp);
+        REQUIRE(full.status == Status::Optimal);
+        Int solves = 0;
+        Int warm_dual_pivots = 0;
+        Int warm_primal_pivots = 0;
+        bool warm_went_cold = false;
+        SiftingOptions options = unguarded();
+        options.after_solve = [&](const DualSimplexSolver& solver) {
+            if (solves++ == 0) {
+                return;  // the first is cold
+            }
+            warm_dual_pivots += solver.getDegeneracyStats().dual_pivots;
+            warm_primal_pivots += solver.getDegeneracyStats().primal_pivots;
+            warm_went_cold |= solver.basisStartStats().cold_start;
+        };
+        const SiftingResult run = sift(lp, options);
+        checkAnswer(lp, run, full.objective);
+        CHECK(run.stats.outcome == SiftingStats::Outcome::Rounds);
+        CHECK(run.stats.phase1_rounds == 0);
+        CHECK_FALSE(warm_went_cold);
+        CHECK(warm_dual_pivots == 0);
+        if (solves > 1) {
+            CHECK(warm_primal_pivots > 0);
+        }
+        warm_solves += solves - 1;
+    }
+    CHECK(warm_solves > 0);
+}
+
 TEST_CASE("Sifting: the solver's limits are the caller's again", "[sifting]") {
     const LpProblem lp = covering(6, 30, true);
     DualSimplexSolver solver;

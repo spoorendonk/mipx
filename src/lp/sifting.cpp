@@ -68,6 +68,19 @@ SiftingResult solveSifting(const LpProblem& lp, DualSimplexSolver& solver,
     DualSimplexOptions limited = given;
     limited.max_solve_seconds = -1.0;
     limited.deadline = deadline;
+    // A re-solve after addCols starts primal feasible, which lazy upper bounds
+    // keep it (#615), and is meant to spend its pivots in the primal phase.
+    // The warm box pass (#664) would take it there instead on every column
+    // that joins lower-only with d_j < 0, which lazy upper bounds make most of
+    // them. And reach pricing (#697) on those columns' infinite upper side
+    // refutes warm optima by sub-tolerance d_j: the clean-up spends its budget
+    // and the round is solved again cold from the slack basis. Together they
+    // took tbfp-network from #615's 0.9 s to the 60 s limit (#802). A column
+    // edit leaves the basis matrix as it was, so the warm verdict is held to a
+    // cold one's check, and the final point is checked against lp below.
+    // Neither touches the full solve, which is cold.
+    limited.warm_box_phase1 = false;
+    limited.warm_verdict_as_cold = true;
     solver.setOptions(limited);
     const auto solveOnce = [&] {
         LpResult result = solver.solve();
