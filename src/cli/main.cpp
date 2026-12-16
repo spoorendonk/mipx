@@ -10,6 +10,7 @@
 #include "mipx/mip_solver.h"
 #include "mipx/pdlp.h"
 #include "mipx/presolve.h"
+#include "mipx/sifting.h"
 
 #include <algorithm>
 #include <array>
@@ -311,6 +312,8 @@ void printUsage(FILE* out) {
                  "[--legacy-lp-defaults] [--dual-path-stats] [--dual-work-times] "
                  "[--lp-folding] [--lp-folding-crossover] "
                  "[--lazy-rows] "
+                 "[--sifting] [--sifting-give-up-share F] [--sifting-give-up-iters F] "
+                 "[--sifting-trace] "
                  "[--search-stable|--search-default|--search-aggressive] "
                  "[--root-heur-max-int-inf N] [--root-heur-max-int-vars N] "
                  "[--pdlp-opt-norm l2|linf] [--pdlp-restart-gap-decay F] "
@@ -646,6 +649,12 @@ int main(int argc, char* argv[]) {
     bool lp_folding_crossover = false;
     // Solves LPs with lazy rows (solveLazyRows, #617); the dual simplex only.
     bool lazy_rows = false;
+    // Solves LPs by sifting (solveSifting, #628); the dual simplex only. The
+    // give-up guard's two thresholds (0 turns one off) and a line per round.
+    bool sifting = false;
+    mipx::Real sifting_give_up_share = mipx::SiftingOptions{}.give_up_column_share;
+    mipx::Real sifting_give_up_iters = mipx::SiftingOptions{}.give_up_iterations_per_row;
+    bool sifting_trace = false;
 
     for (int i = 2; i < argc; ++i) {
         legacy_lp_defaults |= std::string_view(argv[i]) == "--legacy-lp-defaults";
@@ -1410,6 +1419,21 @@ int main(int argc, char* argv[]) {
             lp_folding_crossover = true;
         } else if (arg == "--lazy-rows") {
             lazy_rows = true;
+        } else if (arg == "--sifting") {
+            sifting = true;
+        } else if ((arg == "--sifting-give-up-share" || arg == "--sifting-give-up-iters") &&
+                   i + 1 < argc) {
+            char* end = nullptr;
+            const mipx::Real value = std::strtod(argv[++i], &end);
+            if (end == argv[i] || *end != '\0' || !(value >= 0.0)) {
+                std::fprintf(stderr, "Invalid %s value: %s (expected a number >= 0)\n", arg.c_str(),
+                             argv[i]);
+                return 1;
+            }
+            (arg == "--sifting-give-up-share" ? sifting_give_up_share : sifting_give_up_iters) =
+                value;
+        } else if (arg == "--sifting-trace") {
+            sifting_trace = true;
         } else if (arg == "--dual-path-stats") {
             dual_path_stats = true;
         } else if (arg == "--dual-work-times") {
@@ -1574,6 +1598,10 @@ int main(int argc, char* argv[]) {
         }
     }
 
+    if (lazy_rows && sifting) {
+        std::fprintf(stderr, "Error: --lazy-rows and --sifting cannot be combined\n");
+        return 1;
+    }
     if (!search_profile_explicit && num_threads > 1) {
         search_profile = mipx::SearchProfile::Aggressive;
     }
@@ -2401,7 +2429,10 @@ int main(int argc, char* argv[]) {
                 std::optional<mipx::DualSimplexSolver::RefactorStats> refactor_causes;
                 // Set by --lazy-rows.
                 std::optional<mipx::LazyRowsStats> lazy;
-                mipx::Int lazy_solves = 0;
+                // Set by --sifting.
+                std::optional<mipx::SiftingStats> sift;
+                // Solves made by lazy rows or sifting.
+                mipx::Int inner_solves = 0;
             };
             // Adds the counts of `earlier` to `run`'s.
             auto addCounts = [](LpRun& run, const LpRun& earlier) {
@@ -2459,8 +2490,9 @@ int main(int argc, char* argv[]) {
                     .update_cost = rs.update_cost,
                     .update_work = rs.update_work};
             };
-            // Lazy rows for the first solve only: a solve in its place is plain.
-            bool lazy_now = lazy_rows;
+            // Lazy rows or sifting for the first solve only: a solve in its
+            // place is plain.
+            bool split_now = lazy_rows || sifting;
             // One solve of `model` on the chosen backend; a negative limit is none.
             auto solveLp = [&](const mipx::LpProblem& model, double seconds) {
                 LpRun run;
@@ -2575,9 +2607,9 @@ int main(int argc, char* argv[]) {
                 setIfGiven(dopts.devex_stall_dse_switch_pivots, dual_devex_stall_switch);
                 setIfGiven(dopts.dse_exact_pivot_weight, dual_dse_exact_pivot_weight);
                 setIfGiven(dopts.final_dual_tolerance, dual_final_dual_tol);
-                if (lazy_rows) {
+                if (lazy_rows || sifting) {
                     // Warm re-solves after rows are added need kept and exact
-                    // weights (#630).
+                    // weights (#630); sifting was measured with them (#615).
                     dopts.retain_dse_weights = true;
                     dopts.dse_exact_pivot_weight = true;
                     if (!dual_dse_fallback) {
@@ -2595,40 +2627,67 @@ int main(int argc, char* argv[]) {
                     dopts.max_solve_seconds = seconds;
                 }
                 solver.setOptions(dopts);
-                if (lazy_now) {
-                    // The counts addCounts covers are summed over its solves; the rest
-                    // are the last solve's, the crash's the first's.
+                // The counts addCounts covers are summed over lazy rows' or
+                // sifting's solves; the rest are the last solve's, the crash's
+                // the first's.
+                auto afterSolve = [&](const mipx::DualSimplexSolver& s) {
+                    LpRun counts;
+                    readCounts(counts, s);
+                    if (run.inner_solves++ > 0) {
+                        addCounts(counts, run);
+                    }
+                    run.row_price = counts.row_price;
+                    run.actual_work = counts.actual_work;
+                    run.dse_fallbacks = counts.dse_fallbacks;
+                    run.degeneracy = counts.degeneracy;
+                    if (run.inner_solves == 1) {
+                        run.basis_start = counts.basis_start;
+                    }
+                    run.refactor_causes = counts.refactor_causes;
+                    run.refactors = counts.refactors;
+                };
+                if (split_now && lazy_rows) {
                     mipx::LazyRowsOptions lazy_options;
-                    lazy_options.after_solve = [&](const mipx::DualSimplexSolver& s) {
-                        LpRun counts;
-                        readCounts(counts, s);
-                        if (run.lazy_solves++ > 0) {
-                            addCounts(counts, run);
-                        }
-                        run.row_price = counts.row_price;
-                        run.actual_work = counts.actual_work;
-                        run.dse_fallbacks = counts.dse_fallbacks;
-                        run.degeneracy = counts.degeneracy;
-                        if (run.lazy_solves == 1) {
-                            run.basis_start = counts.basis_start;
-                        }
-                        run.refactor_causes = counts.refactor_causes;
-                        run.refactors = counts.refactors;
-                    };
+                    lazy_options.after_solve = afterSolve;
                     auto lazy = mipx::solveLazyRows(model, solver, lazy_options);
                     run.result = lazy.result;
                     run.primals = std::move(lazy.primals);
                     run.lazy = lazy.stats;
+                    if (lp_folding_crossover) {
+                        // Lazy rows' solver keeps every column, so these are
+                        // the model's: a row left out has no dual.
+                        run.reduced_costs = solver.getReducedCosts();
+                    }
+                } else if (split_now) {
+                    mipx::SiftingOptions sift_options;
+                    sift_options.give_up_column_share = sifting_give_up_share;
+                    sift_options.give_up_iterations_per_row = sifting_give_up_iters;
+                    sift_options.after_solve = afterSolve;
+                    if (sifting_trace) {
+                        sift_options.after_round = [&](const mipx::SiftingRound& r) {
+                            std::fflush(stdout);
+                            log.log(
+                                "Sifting round %d%s: %d columns, %d price out, %d "
+                                "iterations, %.4fs\n",
+                                static_cast<int>(r.round), r.phase1 ? " (phase 1)" : "",
+                                static_cast<int>(r.set_columns), static_cast<int>(r.priced_out),
+                                static_cast<int>(r.iterations), r.seconds);
+                        };
+                    }
+                    auto sift = mipx::solveSifting(model, solver, sift_options);
+                    run.result = sift.result;
+                    run.primals = std::move(sift.primals);
+                    // The restricted LP's are not the model's.
+                    run.reduced_costs = std::move(sift.reduced_costs);
+                    run.sift = sift.stats;
                 } else {
                     solver.load(model);
                     run.result = solver.solve();
                     run.primals = solver.getPrimalValues();
                     readCounts(run, solver);
-                }
-                if (lp_folding_crossover) {
-                    // Lazy rows' solver keeps every column, so these are the
-                    // model's: a row left out has no dual.
-                    run.reduced_costs = solver.getReducedCosts();
+                    if (lp_folding_crossover) {
+                        run.reduced_costs = solver.getReducedCosts();
+                    }
                 }
                 return run;
             };
@@ -2654,7 +2713,7 @@ int main(int argc, char* argv[]) {
                                            ? std::max(0.0, time_limit - secondsSince(t0))
                                            : time_limit;
             LpRun run = solveLp(fold ? fold->problem : working, first_limit);
-            bool resolved = run.lazy_solves > 1;
+            bool resolved = run.inner_solves > 1;
 
             // Solve `model` in place of `run` in the time left, adding `run`'s
             // counts. Out of time, `run` keeps its counts and is a TimeLimit.
@@ -2664,7 +2723,7 @@ int main(int argc, char* argv[]) {
                     run.result.status = mipx::Status::TimeLimit;
                     return;
                 }
-                lazy_now = false;
+                split_now = false;
                 const LpRun earlier = std::move(run);
                 run = solveLp(model, time_left);
                 resolved = true;
@@ -2740,6 +2799,27 @@ int main(int argc, char* argv[]) {
                     fold ? fold->problem.num_rows : working.num_rows,
                     static_cast<int>(ls.rows_added), static_cast<int>(ls.rounds),
                     static_cast<int>(ls.unbounded_rounds), outcome, ls.detect_seconds);
+            }
+            if (run.sift) {
+                // Before any solve below replaces `run`.
+                const auto& ss = *run.sift;
+                const bool cut = run.result.status == mipx::Status::TimeLimit ||
+                                 run.result.status == mipx::Status::IterLimit;
+                const char* outcome = cut ? "stopped on a limit"
+                                      : ss.outcome == mipx::SiftingStats::Outcome::Rounds ? "rounds"
+                                      : ss.outcome == mipx::SiftingStats::Outcome::GaveUp
+                                          ? "gave up, solved in full"
+                                          : "solved in full";
+                std::fflush(stdout);
+                log.log(
+                    "Sifting: %d of %d columns at first, %d added, %d dropped, at most %d, %d at "
+                    "the end; %d rounds (%d in phase 1), %d upper bounds put back; %s\n\n",
+                    static_cast<int>(ss.initial_columns),
+                    fold ? fold->problem.num_cols : working.num_cols,
+                    static_cast<int>(ss.columns_added), static_cast<int>(ss.columns_dropped),
+                    static_cast<int>(ss.max_columns), static_cast<int>(ss.final_columns),
+                    static_cast<int>(ss.rounds), static_cast<int>(ss.phase1_rounds),
+                    static_cast<int>(ss.upper_bounds_restored), outcome);
             }
 
             // The folded LP's verdict is the LP's own, but for tolerances: only

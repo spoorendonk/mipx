@@ -619,6 +619,10 @@ TEST_CASE("CLI: --help lists the feature flags", "[cli]") {
     CHECK(run.mentions("--lp-folding"));
     CHECK(run.mentions("--lp-folding-crossover"));
     CHECK(run.mentions("--lazy-rows"));
+    CHECK(run.mentions("--sifting"));
+    CHECK(run.mentions("--sifting-give-up-share F"));
+    CHECK(run.mentions("--sifting-give-up-iters F"));
+    CHECK(run.mentions("--sifting-trace"));
     CHECK(run.mentions("--dual-triangular-crash off|gub|network"));
     for (const char* flag : {"--probing",
                              "--no-probing",
@@ -1094,6 +1098,105 @@ TEST_CASE("CLI: --lazy-rows keeps the verdict", "[cli]") {
         }
     }
     std::filesystem::remove(path);
+}
+
+TEST_CASE("CLI: --sifting keeps the verdict", "[cli]") {
+    // Far more columns than rows, so most are left out at first.
+    std::string text = "min\n obj:";
+    for (int j = 0; j < 40; ++j) {
+        text += (j == 0 ? " " : " + ") + std::to_string(1 + j % 7) + " x" + std::to_string(j);
+    }
+    text += "\nst\n";
+    for (int i = 0; i < 4; ++i) {
+        text += " r" + std::to_string(i) + ":";
+        bool first = true;
+        for (int j = 0; j < 40; ++j) {
+            if (j % 4 != i) {
+                text += (first ? " x" : " + x") + std::to_string(j);
+                first = false;
+            }
+        }
+        text += " >= " + std::to_string(i + 2) + "\n";
+    }
+    text += "bounds\n";
+    for (int j = 0; j < 40; ++j) {
+        text += " x" + std::to_string(j) + " <= 1\n";
+    }
+    text += "end\n";
+    struct Case {
+        std::string text;
+        std::string verdict;
+    };
+    const std::vector<Case> cases = {
+        {text, "Status: Optimal"},
+        {"min\n obj: x + y\nst\n a: x + y >= 4\n b: x + y <= 3\nend\n", "Status: Infeasible"},
+        {"max\n obj: x + y\nst\n a: x - y <= 4\nend\n", "Status: Unbounded"},
+    };
+    const std::string path = (std::filesystem::temp_directory_path() /
+                              ("mipx_cli_sifting_" + std::to_string(::getpid()) + ".lp"))
+                                 .string();
+    const auto objective = [](const CliRun& run) {
+        const auto at = run.output.find("Objective: ");
+        return at == std::string::npos ? 0.0 : std::stod(run.output.substr(at + 11));
+    };
+    for (const Case& c : cases) {
+        {
+            std::ofstream out(path, std::ios::binary | std::ios::trunc);
+            out << c.text;
+        }
+        for (const char* presolve : {"", " --no-presolve"}) {
+            INFO(c.text << presolve);
+            const auto plain = runSolver("'" + path + "' --dual --quiet" + presolve);
+            const auto sift = runSolver("'" + path + "' --dual --quiet --sifting" + presolve);
+            CHECK(plain.exit_code == 0);
+            CHECK(sift.exit_code == 0);
+            CHECK(plain.mentions(c.verdict));
+            CHECK(sift.mentions(c.verdict));
+            CHECK_FALSE(plain.mentions("Sifting:"));
+            CHECK(sift.mentions("Sifting:"));
+            CHECK_FALSE(sift.mentions("Sifting round"));
+            if (&c == &cases.front() && presolve[0] != '\0') {
+                // Some of the 40 columns were left out, and the rounds answered.
+                CHECK(sift.mentions("of 40 columns at first"));
+                CHECK_FALSE(sift.mentions("Sifting: 40 of"));
+                CHECK(sift.mentions("; rounds\n"));
+            }
+            // Unguarded, with a trace, and the guard set to trip at once.
+            const auto unguarded =
+                runSolver("'" + path + "' --dual --quiet --sifting --sifting-give-up-share 0 " +
+                          "--sifting-give-up-iters 0 --sifting-trace" + presolve);
+            CHECK(unguarded.mentions(c.verdict));
+            // The two-column LPs have no column to leave out: no rounds.
+            CHECK(unguarded.mentions("Sifting round 1") == (&c == &cases.front()));
+            const auto tight = runSolver("'" + path +
+                                         "' --dual --quiet --sifting --sifting-give-up-share "
+                                         "0.01" +
+                                         presolve);
+            CHECK(tight.mentions(c.verdict));
+            if (c.verdict == "Status: Optimal") {
+                CHECK(std::abs(objective(sift) - objective(plain)) <= 1e-6);
+                CHECK(std::abs(objective(unguarded) - objective(plain)) <= 1e-6);
+                CHECK(std::abs(objective(tight) - objective(plain)) <= 1e-6);
+                if (presolve[0] != '\0') {
+                    CHECK(tight.mentions("gave up, solved in full"));
+                }
+            }
+            const auto folded =
+                runSolver("'" + path + "' --dual --quiet --sifting --lp-folding" + presolve);
+            CHECK(folded.mentions(c.verdict));
+            const auto timed =
+                runSolver("'" + path + "' --dual --quiet --sifting --time-limit 0" + presolve);
+            CHECK(timed.mentions("Status: Time limit"));
+        }
+    }
+    std::filesystem::remove(path);
+    CHECK(runSolver("'" + testDataDir() + "/cli_features.mps' --lazy-rows --sifting").exit_code ==
+          1);
+    CHECK(
+        runSolver("'" + testDataDir() + "/cli_features.mps' --sifting-give-up-share x").exit_code ==
+        1);
+    CHECK(runSolver("'" + testDataDir() + "/cli_features.mps' --sifting-give-up-iters -1")
+              .exit_code == 1);
 }
 
 TEST_CASE("CLI: --lp-folding lifts through presolve on every backend", "[cli]") {

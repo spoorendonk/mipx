@@ -29,6 +29,7 @@ add_executable(mipx-tests
     test_dual_bounds.cpp
     test_lp_folding.cpp
     test_lazy_rows.cpp
+    test_sifting.cpp
     test_cuts.cpp
     test_cut_manager.cpp
     test_gfk_solve.cpp
