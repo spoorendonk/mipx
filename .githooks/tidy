@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# wcp: tidy base=d1dbec89ef22
+# wcp: tidy base=f112c259813a
 """clang-tidy on the units a change reaches, or on every unit (#1739).
 
 Run from the checkout, after a build of the build directory:
@@ -97,7 +97,10 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
 
 # The commands are the project's own toolchain, found on PATH as a hook finds
 # it; the branching is clang-tidy's and CMake's, as the runner in pre-push had it.
@@ -1688,7 +1691,10 @@ def store_content(cache: Cache, commit: str, test_dir: str, record: dict[str, st
 
 
 def nearest_record(
-    cache: Cache, base: str, test_dir: str, cross: bool = False
+    cache: Cache,
+    base: str,
+    test_dir: str,
+    weigh: Callable[[dict[str, str], list[str]], int] | None = None,
 ) -> tuple[dict[str, str] | None, str, list[str] | None]:
     """The units' configurations at `base`, else at its nearest first parent with a record (#654).
 
@@ -1705,21 +1711,59 @@ def nearest_record(
     read and by what the record's did: a file only the older configure read
     may have changed its configuration too (#735).
 
-    With `cross`, for a build-file change, the walk goes on past such a commit
-    (#2063): a unit whose digest is the record's, and whose files are as they
-    were at its commit, lints as it did there, so the paths changed since that
-    commit are returned for the run to reach, besides the units configured
-    otherwise. A commit is found by its own record, or by its build files'
-    (`content_at`), as a rebased landing of the commit submitted, with the
-    paths that differ from that one to reach as well.
+    With `weigh`, which says how many files the run tidies for a record and
+    the paths changed since its commit, for a build-file change,
+    the walk goes on past such a commit (#2063): a unit whose digest is the
+    record's, and whose files are as they were at its commit, lints as it did
+    there, so the paths changed since that commit are returned for the run to
+    reach, besides the units configured otherwise. A commit is found by its
+    own record, or by its build files' (`content_at`), as a rebased landing of
+    the commit submitted, with the paths that differ from that one to reach as
+    well.
+
+    The last run with a commit's build files wrote the record found by them,
+    maybe from a stale branch far from the base. So where paths differ, the
+    walk goes on, and of the records found the one that leaves the run less to
+    tidy is taken, of equals the one with fewer paths, then the first found (#2064).
     """
     # The base's own, before a walk that runs git over `RECORD_WALK` commits.
     record = record_at(cache, base, test_dir)
     if record is not None:
         return record, base, None
     found = content_at(cache, base, test_dir)
+    if found is not None and not found[1]:
+        return found[0], base, None
+    records: list[tuple[dict[str, str], str, list[str] | None]] = []
     if found is not None:
-        return found[0], base, found[1] or None
+        records.append((found[0], base, found[1]))
+    records += walked_records(cache, base, test_dir, cross=weigh is not None)
+    if len(records) < 2:
+        return records[0] if records else (None, base, None)
+
+    def cost(one: tuple[dict[str, str], str, list[str] | None]) -> tuple[bool, int, int]:
+        """Whether the paths changed since tidy every unit, how many files the run tidies
+        otherwise, and how many paths there are."""
+        record, _, since = one
+        paths = since or []
+        if weigh is None:
+            return False, 0, len(paths)
+        return bool(paths) and bool(every_since(paths)), weigh(record, paths), len(paths)
+
+    return min(records, key=cost)
+
+
+def every_since(paths: list[str]) -> str:
+    """Why `paths`, changed since a record's commit, tidy every unit; empty when they do not (#2063)."""
+    every = block(E["CI_SRC"], E["CI_SHA"], "lint-every")
+    return every_reason(paths, E["CI_SRC"], every, "", E.get("CI_TIDY_FULL_ON", ""))
+
+
+def walked_records(
+    cache: Cache, base: str, test_dir: str, cross: bool
+) -> Iterator[tuple[dict[str, str], str, list[str] | None]]:
+    """`nearest_record`'s candidates among `base`'s first parents; `cross`: past a build-file
+    change too. Each found by its build files with paths that differ, up to the first with
+    none or with its own record: one further on has as many paths changed since, or more."""
     read = configure_read()
     since: list[str] = []
     crossed = False
@@ -1731,27 +1775,30 @@ def nearest_record(
             # Past a build-file change only: before one, the base's were looked up.
             found = content_at(cache, commit, test_dir)
             if found is not None:
-                return found[0], commit, list(dict.fromkeys(since + found[1]))
+                yield found[0], commit, list(dict.fromkeys(since + found[1]))
+                if not found[1]:
+                    return
         moved = False
         if record is not None:
             if crossed:
-                return record, commit, list(dict.fromkeys(since))
+                yield record, commit, list(dict.fromkeys(since))
+                return
             # Across a change, a record whose configure's reads are unknown
             # cannot be judged by them, and stands in for none.
             older = read_at(cache, commit, test_dir)
             if since and (older is None or any(p in older for p in since)):
-                if not cross:
-                    break
-                return record, commit, list(dict.fromkeys(since))
-            return record, commit, None
+                if cross:
+                    yield record, commit, list(dict.fromkeys(since))
+                return
+            yield record, commit, None
+            return
         if changed is None:
-            break
+            return
         if may_reconfigure(changed, read):
             if not cross:
-                break
+                return
             crossed = moved = True
         since += changed
-    return None, base, None
 
 
 def unit_job(unit: Unit, filter_: str, *, keyed: bool = True) -> Job:
@@ -1964,12 +2011,31 @@ def main() -> int:
     since: list[str] | None = None
     build = E.get("CI_TIDY_BUILD", "")
     if base and configs is not None:
-        before, compared, since = nearest_record(cache, base, test_dir, cross=bool(build))
+        now = configs
+        unread = {u.name for u in unlogged}
+
+        def weigh(record: dict[str, str], paths: list[str]) -> int:
+            """How many units and headers the run tidies, compared with `record`."""
+            otherwise = [u for u in direct if u.name in unread or record.get(u.name) != now[u.name]]
+            reached = list(dict.fromkeys(changed + paths))
+            mains, wholes, stubbed = selected(reached, otherwise, direct, unlogged, includers)
+            names = {*mains, *wholes}
+            lines_ = block(E["CI_SRC"], E["CI_SHA"], "lint-no-includers")
+            elsewhere = left_to_full | set(no_includers(paths, lines_))
+            alone = 0
+            for header in stubbed:
+                reach = includers.get(header, [])
+                if reporter(header, reach) is not None:
+                    alone += 1
+                elif rel(header) not in elsewhere:
+                    names.update(u.name for u in reach)
+            return len(names) + alone
+
+        before, compared, since = nearest_record(cache, base, test_dir, weigh if build else None)
     reconfigured: list[Unit] = []
     if build and not full and since:
         # What changed since the record's commit, as the change itself does (#2063).
-        every = block(E["CI_SRC"], E["CI_SHA"], "lint-every")
-        why = every_reason(since, E["CI_SRC"], every, "", E.get("CI_TIDY_FULL_ON", ""))
+        why = every_since(since)
         if why:
             full = f"{why}, since {compared[:12]}, the nearest record"
         else:
@@ -2029,27 +2095,7 @@ def main() -> int:
     else:
         # Their flags or untracked inputs changed: what they include is
         # judged under the new ones too.
-        whole = {u.name: u for u in reconfigured}
-        by_rel = {u.rel: u for u in direct}
-        for c in changed:
-            path = norm(c, E["CI_SRC"])
-            if c in by_rel:
-                main_units[by_rel[c].name] = by_rel[c]
-            if HEADER.search(c):
-                # One deleted is not tidied: what included it no longer
-                # builds, or does without it.
-                if os.path.isfile(path):
-                    headers.append(path)
-                # It may be in what an unlogged unit reads.
-                for u in unlogged:
-                    whole[u.name] = u
-                continue
-            for u in includers.get(path, []):
-                whole[u.name] = u
-            if HEADER_LIKE.search(c):
-                # It may be in what an unlogged unit reads.
-                for u in unlogged:
-                    whole[u.name] = u
+        main_units, whole, headers = selected(changed, reconfigured, direct, unlogged, includers)
 
     jobs = [unit_job(u, "") for u in whole.values()]
     jobs += [unit_job(u, MAIN_ONLY) for u in main_units.values() if u.name not in whole]
@@ -2061,14 +2107,10 @@ def main() -> int:
                     f"lint: no unit {'on the pin ' if skipped else ''}includes {rel(header)}, so it is not tidied"
                 )
             continue
-        # The first includer that reports on it: the filter takes it, and
-        # the header is not a system header there. With none, no stub stands
-        # in for it, and the full lint does not report on it either; but what
-        # it does to the units that read it is theirs to report.
-        first = next(
-            (u for u in reach if scope_of(u).covers(header) and not system_header(u, header)),
-            None,
-        )
+        # With none, no stub stands in for it, and the full lint does not
+        # report on it either; but what it does to the units that read it is
+        # theirs to report.
+        first = reporter(header, reach)
         if first is None:
             if not full and rel(header) in left_to_full:
                 # The project lints it elsewhere (its own build tree, say),
@@ -2112,6 +2154,49 @@ def main() -> int:
         # And by its build files, which a rebased landing of it keeps (#2063).
         store_content(cache, E["CI_SHA"], test_dir, record)
     return status
+
+
+def selected(
+    changed: list[str],
+    reconfigured: list[Unit],
+    direct: list[Unit],
+    unlogged: list[Unit],
+    includers: dict[str, list[Unit]],
+) -> tuple[dict[str, Unit], dict[str, Unit], list[str]]:
+    """What `changed` paths and `reconfigured` units leave to tidy: units for their own
+    diagnostics, units with the configuration's header filter, and headers."""
+    main_units: dict[str, Unit] = {}
+    whole = {u.name: u for u in reconfigured}
+    headers: list[str] = []
+    by_rel = {u.rel: u for u in direct}
+    for c in changed:
+        path = norm(c, E["CI_SRC"])
+        if c in by_rel:
+            main_units[by_rel[c].name] = by_rel[c]
+        if HEADER.search(c):
+            # One deleted is not tidied: what included it no longer
+            # builds, or does without it.
+            if os.path.isfile(path):
+                headers.append(path)
+            # It may be in what an unlogged unit reads.
+            for u in unlogged:
+                whole[u.name] = u
+            continue
+        for u in includers.get(path, []):
+            whole[u.name] = u
+        if HEADER_LIKE.search(c):
+            # It may be in what an unlogged unit reads.
+            for u in unlogged:
+                whole[u.name] = u
+    return main_units, whole, headers
+
+
+def reporter(header: str, reach: list[Unit]) -> Unit | None:
+    """The first of its includers `reach` that reports on `header`: the filter takes it, and
+    it is not a system header there."""
+    return next(
+        (u for u in reach if scope_of(u).covers(header) and not system_header(u, header)), None
+    )
 
 
 def system_header(u: Unit, header: str) -> bool:
