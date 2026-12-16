@@ -3873,62 +3873,61 @@ TEST_CASE("A feasible child LP gives a checked objective cutoff clause", "[mip][
 }
 
 TEST_CASE("A cutoff proof survives round-off on infinite bounds", "[mip][conflicts]") {
-    // z >= 4*x0 proves z >= 4 on x0 = 1. A dual that is off by round-off leaves
-    // a tiny coefficient on z, and row 2 a multiplier for a side it lacks.
+    // Columns x0, x1, z, w. z >= 4*x0 proves z >= 4 on x0 = 1. A dual that is
+    // off by round-off leaves a tiny coefficient on z or w, and row 2 a
+    // multiplier for a side it lacks.
     constexpr Real eps = 1e-13;
     LpProblem model;
-    model.num_cols = 3;
-    model.obj = {0.0, 0.0, 1.0};
-    model.col_lower = {0.0, 0.0, 0.0};
-    model.col_upper = {1.0, 1.0, kInf};
-    model.col_type = {VarType::Binary, VarType::Binary, VarType::Continuous};
-    model.num_rows = 3;
-    model.row_lower = {-kInf, -kInf, 0.0};
-    model.row_upper = {0.0, 2.0, kInf};
-    model.matrix =
-        SparseMatrix(3, 3, {{0, 0, 4.0}, {0, 2, -1.0}, {1, 1, -8.0}, {1, 2, 1.0}, {2, 1, 1.0}});
+    model.num_cols = 4;
+    model.obj = {0.0, 0.0, 1.0, 0.0};
+    model.col_lower = {0.0, 0.0, 0.0, 0.0};
+    model.col_upper = {1.0, 1.0, kInf, kInf};
+    model.col_type = {VarType::Binary, VarType::Binary, VarType::Continuous, VarType::Continuous};
+    model.num_rows = 4;
+    model.row_lower = {-kInf, 0.0, 0.0, -kInf};
+    model.row_upper = {0.0, kInf, kInf, 2.0};
+    model.matrix = SparseMatrix(4, 4,
+                                {{0, 0, 4.0},
+                                 {0, 2, -1.0},
+                                 {1, 2, 1.0},
+                                 {1, 3, 1.0},
+                                 {2, 1, 1.0},
+                                 {3, 1, -8.0},
+                                 {3, 3, 1.0}});
     const std::vector<BranchDecision> path{{0, 1.0, false, 1}, {1, 0.0, true, 2}};
-    const auto prove = [&](std::array<Real, 3> dual, std::vector<BranchDecision>& clause) {
+    const auto prove = [&](std::array<Real, 4> dual, std::vector<BranchDecision>& clause) {
         return shortenConflictWithCutoff(model, dual, {}, model.col_lower, model.col_upper, 3.0,
                                          clause);
     };
 
     auto clause = path;
     SECTION("the upper bound follows from another row") {
-        REQUIRE(prove({-1.0 - eps, 0.0, -eps}, clause));
+        // w costs nothing, so the cutoff does not bound it: only row 3 does.
+        REQUIRE(prove({-1.0, eps, 0.0, 0.0}, clause));
         REQUIRE(clause.size() == 1);
         CHECK(clause.front().variable == 0);
     }
+    SECTION("nothing bounds the column") {
+        model.row_upper[3] = kInf;
+        CHECK(prove({-1.0, 0.0, 0.0, 0.0}, clause));
+        clause = path;
+        CHECK_FALSE(prove({-1.0, eps, 0.0, 0.0}, clause));
+        CHECK(clause.size() == path.size());
+    }
     SECTION("the lower bound follows from another row") {
         model.col_lower[2] = -kInf;
-        REQUIRE(prove({-1.0 + eps, 0.0, -eps}, clause));
+        REQUIRE(prove({-1.0 + eps, 0.0, -eps, 0.0}, clause));
         REQUIRE(clause.size() == 1);
         CHECK(clause.front().variable == 0);
     }
     SECTION("the upper bound follows from the cutoff") {
-        model.row_upper[1] = kInf;
-        REQUIRE(prove({-1.0 - eps, 0.0, -eps}, clause));
-        CHECK(clause.size() == 1);
-    }
-    SECTION("nothing bounds the column") {
-        // w, at no cost, has only the round-off of row 1.
-        model.num_cols = 4;
-        model.obj.push_back(0.0);
-        model.col_lower.push_back(0.0);
-        model.col_upper.push_back(kInf);
-        model.col_type.push_back(VarType::Continuous);
-        model.row_lower[1] = 0.0;
-        model.row_upper[1] = kInf;
-        model.matrix =
-            SparseMatrix(3, 4, {{0, 0, 4.0}, {0, 2, -1.0}, {1, 3, 1.0}, {1, 2, 1.0}, {2, 1, 1.0}});
-        CHECK(prove({-1.0, 0.0, 0.0}, clause));
-        clause = path;
-        CHECK_FALSE(prove({-1.0, eps, 0.0}, clause));
-        CHECK(clause.size() == path.size());
+        REQUIRE(prove({-1.0 - eps, 0.0, -eps, 0.0}, clause));
+        REQUIRE(clause.size() == 1);
+        CHECK(clause.front().variable == 0);
     }
     SECTION("only round-off is priced at an implied bound") {
         // This leaves -0.5*z, which a wrong dual can do but round-off cannot.
-        CHECK_FALSE(prove({-1.5, 0.0, 0.0}, clause));
+        CHECK_FALSE(prove({-1.5, 0.0, 0.0, 0.0}, clause));
         CHECK(clause.size() == path.size());
     }
 }
