@@ -3,6 +3,7 @@
 #include "mipx/core.h"
 
 #include <algorithm>
+#include <bit>
 #include <cassert>
 #include <cstdint>
 #include <span>
@@ -13,8 +14,18 @@ namespace mipx {
 // Dense-addressable work vector with sparse touched-entry tracking.
 // This is intended for hot simplex scratch state where most iterations touch
 // only a small subset of entries, but O(1) random access is still needed.
+//
+// A touched entry is one whose value is not zero: set(), add() and addScaled()
+// store kCancelled where a touched entry's value comes out as zero. So a first
+// touch shows in the value they load anyway, with no second array to read and
+// write per entry (#815). A later add() to kCancelled gives what it would have
+// given on zero.
 class SparseWorkVector {
 public:
+    // Stands for zero in a touched entry: far below every tolerance, and its
+    // square is zero.
+    static constexpr Real kCancelled = 1e-300;
+
     SparseWorkVector() = default;
     explicit SparseWorkVector(Index size) { setup(size); }
 
@@ -22,9 +33,7 @@ public:
         assert(size >= 0);
         values_.assign(static_cast<std::size_t>(size), 0.0);
         touched_indices_.clear();
-        touched_indices_.reserve(static_cast<std::size_t>(size));
-        touched_epoch_.assign(static_cast<std::size_t>(size), 0U);
-        current_epoch_ = 1U;
+        touched_indices_.reserve(static_cast<std::size_t>(size) + 1);  // addScaled()'s spare slot
     }
 
     [[nodiscard]] Index size() const { return static_cast<Index>(values_.size()); }
@@ -34,11 +43,6 @@ public:
             values_[static_cast<std::size_t>(i)] = 0.0;
         }
         touched_indices_.clear();
-        ++current_epoch_;
-        if (current_epoch_ == 0U) {
-            std::fill(touched_epoch_.begin(), touched_epoch_.end(), 0U);
-            current_epoch_ = 1U;
-        }
     }
 
     // As clear(), but zeroes the values with one dense fill: cheaper once the
@@ -46,18 +50,6 @@ public:
     void clearDense() {
         std::fill(values_.begin(), values_.end(), 0.0);
         touched_indices_.clear();
-        ++current_epoch_;
-        if (current_epoch_ == 0U) {
-            std::fill(touched_epoch_.begin(), touched_epoch_.end(), 0U);
-            current_epoch_ = 1U;
-        }
-    }
-
-    void clearAll() {
-        std::fill(values_.begin(), values_.end(), 0.0);
-        touched_indices_.clear();
-        std::fill(touched_epoch_.begin(), touched_epoch_.end(), 0U);
-        current_epoch_ = 1U;
     }
 
     void set(Index i, Real value) {
@@ -65,8 +57,7 @@ public:
         if (value == 0.0 && !isTouched(i)) {
             return;
         }
-        touch(i);
-        values_[static_cast<std::size_t>(i)] = value;
+        store(i, value);
     }
 
     void add(Index i, Real delta) {
@@ -74,8 +65,72 @@ public:
         if (delta == 0.0) {
             return;
         }
-        touch(i);
-        values_[static_cast<std::size_t>(i)] += delta;
+        store(i, values_[static_cast<std::size_t>(i)] + delta);
+    }
+
+    // add(indices[p], scale * values[p]) for every p, in order: the same values
+    // and touched list, without reloading the vectors' pointers per entry or
+    // branching on the first touch (#815).
+    void addScaled(Real scale, std::span<const Index> indices, std::span<const Real> values) {
+        assert(indices.size() == values.size());
+        const std::size_t old_count = touched_indices_.size();
+        // The list holds each index once, so it never passes size(); the slot
+        // after it takes the writes that are not kept.
+        touched_indices_.resize(std::min(old_count + indices.size(), values_.size()) + 1);
+        Index* const touched = touched_indices_.data();
+        Real* const dense = values_.data();
+        std::size_t count = old_count;
+        for (std::size_t p = 0; p < indices.size(); ++p) {
+            const Index i = indices[p];
+            assert(i >= 0 && i < size());
+            const Real delta = scale * values[p];
+            if (delta == 0.0) [[unlikely]] {
+                continue;
+            }
+            const Real before = dense[i];
+            const Real sum = before + delta;
+            touched[count] = i;
+            count += static_cast<std::size_t>(before == 0.0);
+            dense[i] = sum == 0.0 ? kCancelled : sum;
+        }
+        touched_indices_.resize(count);
+    }
+
+    // Puts the touched list in ascending order. It must hold each index once,
+    // which an external solver's list (touchedMut()) has to see to. A bitmap
+    // with one summary bit per word costs O(count + size / 4096), where a
+    // comparison sort's k log k mispredicts its way through the list (#815).
+    void sortTouched() {
+        if (touched_indices_.size() <= kComparisonSortMax) {
+            std::sort(touched_indices_.begin(), touched_indices_.end());
+            return;
+        }
+        const std::size_t words = (values_.size() + 63) / 64;
+        if (sort_bits_.size() != words) {
+            sort_bits_.assign(words, 0);
+            sort_summary_.assign((words + 63) / 64, 0);
+        }
+        uint64_t* const bits = sort_bits_.data();
+        uint64_t* const summary = sort_summary_.data();
+        for (const Index i : touched_indices_) {
+            const auto u = static_cast<std::size_t>(i);
+            bits[u >> 6] |= uint64_t{1} << (u & 63);
+            summary[u >> 12] |= uint64_t{1} << ((u >> 6) & 63);
+        }
+        Index* out = touched_indices_.data();
+        for (std::size_t s = 0; s < sort_summary_.size(); ++s) {
+            for (uint64_t in_summary = summary[s]; in_summary != 0; in_summary &= in_summary - 1) {
+                const std::size_t w =
+                    (s << 6) | static_cast<std::size_t>(std::countr_zero(in_summary));
+                for (uint64_t in_word = bits[w]; in_word != 0; in_word &= in_word - 1) {
+                    *out++ = static_cast<Index>(
+                        (w << 6) | static_cast<std::size_t>(std::countr_zero(in_word)));
+                }
+                bits[w] = 0;
+            }
+            summary[s] = 0;
+        }
+        assert(out == touched_indices_.data() + touched_indices_.size());
     }
 
     [[nodiscard]] Real operator[](Index i) const {
@@ -93,32 +148,32 @@ public:
 
     /// Mutable access to the touched-index list for external solvers (e.g.
     /// BTRAN) that write directly into dense() and track nonzeros themselves.
-    /// After external mutation the epoch flags for new entries are NOT updated;
-    /// clear() still works correctly because it iterates touched_indices_.
+    /// The list must cover every nonzero of dense(): clear() zeroes by it.
     [[nodiscard]] std::vector<Index>& touchedMut() { return touched_indices_; }
 
-    // WARNING: isTouched() may return false for indices added via touchedMut()
-    // because touchedMut() does not update epoch flags. Use touched() iteration
-    // (not isTouched()) to enumerate entries after external mutation.
+    // False for an entry an external solver listed with the value zero.
     [[nodiscard]] bool isTouched(Index i) const {
         assert(i >= 0 && i < size());
-        return touched_epoch_[static_cast<std::size_t>(i)] == current_epoch_;
+        return values_[static_cast<std::size_t>(i)] != 0.0;
     }
 
 private:
-    void touch(Index i) {
-        auto& epoch = touched_epoch_[static_cast<std::size_t>(i)];
-        if (epoch == current_epoch_) {
-            return;
+    void store(Index i, Real value) {
+        if (!isTouched(i)) {
+            touched_indices_.push_back(i);
         }
-        epoch = current_epoch_;
-        touched_indices_.push_back(i);
+        values_[static_cast<std::size_t>(i)] = value == 0.0 ? kCancelled : value;
     }
 
     std::vector<Real> values_;
     std::vector<Index> touched_indices_;
-    std::vector<uint32_t> touched_epoch_;
-    uint32_t current_epoch_ = 1U;
+
+    // Up to this many entries sortTouched() compares.
+    static constexpr std::size_t kComparisonSortMax = 32;
+    // sortTouched()'s scratch, all zero between calls: a bit per index, and a
+    // bit per word of those.
+    std::vector<uint64_t> sort_bits_;
+    std::vector<uint64_t> sort_summary_;
 };
 
 }  // namespace mipx

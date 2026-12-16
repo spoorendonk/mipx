@@ -1,7 +1,11 @@
 #include "mipx/sparse_work_vector.h"
 
+#include <algorithm>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <numeric>
+#include <random>
+#include <vector>
 
 namespace mipx {
 namespace {
@@ -39,18 +43,101 @@ TEST_CASE("SparseWorkVector clear only resets touched entries", "[core]") {
     CHECK(vec.touched()[0] == 4);
 }
 
-TEST_CASE("SparseWorkVector clearAll resets dense state", "[core]") {
+TEST_CASE("SparseWorkVector clearDense resets dense state", "[core]") {
     SparseWorkVector vec(5);
 
     vec.set(0, 1.0);
     vec.set(2, 2.0);
     vec.set(4, 3.0);
-    vec.clearAll();
+    vec.clearDense();
 
     for (Index i = 0; i < vec.size(); ++i) {
         CHECK(vec[i] == Approx(0.0));
     }
     CHECK(vec.touched().empty());
+}
+
+TEST_CASE("SparseWorkVector keeps an entry that cancels to zero", "[core]") {
+    SparseWorkVector vec(4);
+
+    vec.add(2, 1.5);
+    vec.add(2, -1.5);
+    CHECK(vec.isTouched(2));
+    CHECK(vec[2] * vec[2] == 0.0);
+    CHECK(vec.touched().size() == 1);
+
+    // Listed once, and the next add starts from an exact zero.
+    vec.add(2, 0.1);
+    CHECK(vec[2] == 0.1);
+    CHECK(vec.touched().size() == 1);
+
+    vec.set(2, 0.0);
+    vec.set(3, 0.0);  // never touched, so it stays out
+    CHECK(vec.isTouched(2));
+    CHECK_FALSE(vec.isTouched(3));
+    CHECK(vec.touched().size() == 1);
+
+    vec.clear();
+    CHECK(vec[2] == 0.0);
+    CHECK_FALSE(vec.isTouched(2));
+}
+
+TEST_CASE("SparseWorkVector addScaled matches add entry for entry", "[core]") {
+    std::mt19937 rng(815);
+    for (const Index size : {1, 7, 200}) {
+        SparseWorkVector bulk(size);
+        SparseWorkVector single(size);
+        std::uniform_int_distribution<Index> index(0, size - 1);
+        std::uniform_int_distribution<int> value(-2, 2);  // zeros and exact cancellation
+        for (int round = 0; round < 20; ++round) {
+            // Enough rows to touch every index: the list fills to size().
+            for (int row = 0; row < 12; ++row) {
+                std::vector<Index> indices;
+                std::vector<Real> values;
+                for (Index p = 0; p < size; ++p) {
+                    indices.push_back(index(rng));
+                    values.push_back(value(rng));
+                }
+                const Real scale = 0.5 * value(rng);
+                bulk.addScaled(scale, indices, values);
+                for (std::size_t p = 0; p < indices.size(); ++p) {
+                    single.add(indices[p], scale * values[p]);
+                }
+            }
+            CHECK(std::ranges::equal(bulk.touched(), single.touched()));
+            CHECK(std::ranges::equal(bulk.dense(), single.dense()));
+            for (Index i = 0; i < size; ++i) {
+                CHECK(bulk.isTouched(i) == single.isTouched(i));
+            }
+            bulk.clear();
+            single.clear();
+        }
+    }
+}
+
+TEST_CASE("SparseWorkVector sortTouched orders the list and keeps its entries", "[core]") {
+    std::mt19937 rng(815);
+    // Around the comparison sort's limit, a bitmap word and a summary word.
+    for (const Index size : {1, 32, 33, 64, 65, 4096, 4097, 20000}) {
+        SparseWorkVector vec(size);
+        std::vector<Index> all(static_cast<std::size_t>(size));
+        std::iota(all.begin(), all.end(), 0);
+        for (const Index wanted : {0, 1, 32, 33, 500, size}) {
+            const Index count = std::min(wanted, size);
+            std::ranges::shuffle(all, rng);
+            // As BTRAN fills it: the list and the values, each on its own.
+            vec.touchedMut().assign(all.begin(), all.begin() + count);
+            for (Index i : vec.touched()) {
+                vec.data()[i] = i + 1.0;
+            }
+            std::vector<Index> expected(vec.touched().begin(), vec.touched().end());
+            std::ranges::sort(expected);
+            vec.sortTouched();
+            CHECK(std::ranges::equal(vec.touched(), expected));
+            vec.clear();
+            CHECK(std::ranges::all_of(vec.dense(), [](Real v) { return v == 0.0; }));
+        }
+    }
 }
 
 }  // namespace

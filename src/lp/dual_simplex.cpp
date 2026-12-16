@@ -4138,17 +4138,14 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             }
             auto rv = nb_rows != nullptr ? nb_rows->nonbasicRow(i) : matrix_.row(i);
             assembly_work += static_cast<uint64_t>(rv.size()) + 1;
-            for (Index p = 0; p < rv.size(); ++p) {
-                const Index j = rv.indices[p];
-                pivot_row_alpha.add(j, rho_i * rv.values[p]);
-            }
+            pivot_row_alpha.addScaled(rho_i, rv.indices, rv.values);
             const Index slack = num_cols_ + i;
             if (nb_rows == nullptr || nonbasic_pos_[slack] >= 0) {
                 pivot_row_alpha.set(slack, -rho_i);
             }
         };
 
-        auto& touched_rows = btran_work.touchedMut();
+        const std::span<const Index> touched_rows = btran_work.touched();
         const Real btran_density =
             num_rows_ > 0 ? static_cast<Real>(touched_rows.size()) / static_cast<Real>(num_rows_)
                           : 1.0;
@@ -4162,7 +4159,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         Index dense_scan_from = 0;
         bool completed_sparse = false;
         if (use_sparse_row_support) {
-            std::sort(touched_rows.begin(), touched_rows.end());
+            btran_work.sortTouched();
             // Floor of 1: on models narrower than a handful of columns the
             // budget truncates to zero, which would report every sparse
             // assembly as a fill-in fallback after its first row.
