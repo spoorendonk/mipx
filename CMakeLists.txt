@@ -53,8 +53,9 @@ find_package(TBB QUIET)
 option(MIPX_USE_TBB "Enable TBB for parallel tree search" ${TBB_FOUND})
 
 # BLAS for the dense blocks of the barrier's supernodal Cholesky (#290),
-# OpenBLAS preferred, loaded at run time (src/CMakeLists.txt). Optional:
-# without it those blocks run on mipx's own loops.
+# OpenBLAS preferred, loaded at run time (src/CMakeLists.txt). On macOS the
+# system's Accelerate is the next choice (#806). Optional: without any, those
+# blocks run on mipx's own loops.
 if(NOT DEFINED BLA_VENDOR)
     set(BLA_VENDOR OpenBLAS)
     find_package(BLAS QUIET)
@@ -78,6 +79,14 @@ if(MIPX_USE_BLAS)
             break()
         endif()
     endforeach()
+    # CMake finds Accelerate as a .framework directory or a .tbd stub. The
+    # library itself is in dyld's shared cache, not on disk, so there is no
+    # file to test for; dlopen resolves this path.
+    if(NOT MIPX_BLAS_SHARED_LIBRARY AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+        set(MIPX_BLAS_SHARED_LIBRARY
+            "/System/Library/Frameworks/Accelerate.framework/Accelerate")
+        set(MIPX_BLAS_SHARED_LIBRARY_REAL "${MIPX_BLAS_SHARED_LIBRARY}")
+    endif()
     if(MIPX_BLAS_SHARED_LIBRARY)
         message(STATUS "mipx: barrier BLAS loaded at run time from ${MIPX_BLAS_SHARED_LIBRARY}")
     else()

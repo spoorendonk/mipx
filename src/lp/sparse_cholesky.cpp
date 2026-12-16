@@ -47,12 +47,20 @@ using DtrsmFn = void (*)(const char*, const char*, const char*, const char*, con
                          const double*, const double*, const int*, double*, const int*, std::size_t,
                          std::size_t, std::size_t, std::size_t);
 using SetThreadsFn = void (*)(int);
+// Accelerate's BLASSetThreading and BLASGetThreading (macOS 15), whose enum
+// BLAS_THREADING is an unsigned int.
+using SetThreadingFn = int (*)(unsigned int);
+using GetThreadingFn = unsigned int (*)();
+constexpr unsigned int kAccelerateMultiThreaded = 0;
+constexpr unsigned int kAccelerateSingleThreaded = 1;
 
 struct Blas {
     DgemmFn dgemm = nullptr;
     DsyrkFn dsyrk = nullptr;
     DtrsmFn dtrsm = nullptr;
-    SetThreadsFn set_threads = nullptr;
+    SetThreadsFn set_threads = nullptr;      // OpenBLAS
+    SetThreadingFn set_threading = nullptr;  // Accelerate, with get_threading
+    GetThreadingFn get_threading = nullptr;
 };
 
 std::atomic<bool> g_blas_enabled{true};
@@ -89,9 +97,31 @@ const Blas* loadedBlas() {
             return nullptr;
         }
         static Blas b;
-        b.dgemm = reinterpret_cast<DgemmFn>(dlsym(handle, "dgemm_"));
-        b.dsyrk = reinterpret_cast<DsyrkFn>(dlsym(handle, "dsyrk_"));
-        b.dtrsm = reinterpret_cast<DtrsmFn>(dlsym(handle, "dtrsm_"));
+#ifdef __APPLE__
+        // Accelerate exports two LP64 interfaces: the classic dgemm_ and the
+        // one of ACCELERATE_NEW_LAPACK, dgemm$NEWLAPACK. Neither declares the
+        // hidden lengths; a callee that does not read trailing arguments is
+        // unaffected by them. Only the new one was seen to use more than one
+        // thread (macOS 27, M5 Pro), and it does so unless told not to, so it
+        // is taken only where the threading calls exist to hold it to one.
+        // Without them (before macOS 15) the classic one runs, threaded as
+        // Accelerate and VECLIB_MAXIMUM_THREADS decide.
+        b.set_threading = reinterpret_cast<SetThreadingFn>(dlsym(handle, "BLASSetThreading"));
+        b.get_threading = reinterpret_cast<GetThreadingFn>(dlsym(handle, "BLASGetThreading"));
+        if (b.set_threading != nullptr && b.get_threading != nullptr) {
+            b.dgemm = reinterpret_cast<DgemmFn>(dlsym(handle, "dgemm$NEWLAPACK"));
+            b.dsyrk = reinterpret_cast<DsyrkFn>(dlsym(handle, "dsyrk$NEWLAPACK"));
+            b.dtrsm = reinterpret_cast<DtrsmFn>(dlsym(handle, "dtrsm$NEWLAPACK"));
+        } else {
+            b.set_threading = nullptr;
+            b.get_threading = nullptr;
+        }
+#endif
+        if (b.dgemm == nullptr || b.dsyrk == nullptr || b.dtrsm == nullptr) {
+            b.dgemm = reinterpret_cast<DgemmFn>(dlsym(handle, "dgemm_"));
+            b.dsyrk = reinterpret_cast<DsyrkFn>(dlsym(handle, "dsyrk_"));
+            b.dtrsm = reinterpret_cast<DtrsmFn>(dlsym(handle, "dtrsm_"));
+        }
         b.set_threads = reinterpret_cast<SetThreadsFn>(dlsym(handle, "openblas_set_num_threads"));
         if (b.dgemm == nullptr || b.dsyrk == nullptr || b.dtrsm == nullptr) {
             return nullptr;
@@ -125,6 +155,35 @@ const Blas* blas() {
     }
     return b;
 }
+
+// Holds Accelerate to the barrier's thread count while in scope, and puts the
+// calling thread's setting back after: it is per thread, and shared with the
+// host program's own use of Accelerate. There is no count to pass: one thread
+// is one thread, and for more Accelerate picks the number itself, up to
+// VECLIB_MAXIMUM_THREADS. Does nothing for other libraries.
+class AccelerateThreading {
+public:
+    explicit AccelerateThreading(const Blas* b) {
+        if (b != nullptr && b->set_threading != nullptr) {
+            blas_ = b;
+            saved_ = b->get_threading();
+            b->set_threading(g_blas_threads.load(std::memory_order_relaxed) > 1
+                                 ? kAccelerateMultiThreaded
+                                 : kAccelerateSingleThreaded);
+        }
+    }
+    ~AccelerateThreading() {
+        if (blas_ != nullptr) {
+            blas_->set_threading(saved_);
+        }
+    }
+    AccelerateThreading(const AccelerateThreading&) = delete;
+    AccelerateThreading& operator=(const AccelerateThreading&) = delete;
+
+private:
+    const Blas* blas_ = nullptr;
+    unsigned int saved_ = kAccelerateMultiThreaded;
+};
 
 // Pattern of the permuted matrix, off-diagonal entries only, both ways:
 // upper column k lists rows i < k, lower column j lists rows i > j.
@@ -763,6 +822,7 @@ bool SparseCholesky::factorize(std::span<const Real> values, const PivotRule& ru
     num_dependent_ = 0;
     shifted_.clear();
     const Blas* kernels = blas();
+    const AccelerateThreading threading(kernels);
     const bool lower_updates = lower_triangle_updates_ && kernels != nullptr;
 
     for (Index s = 0; s < ns; ++s) {

@@ -52,9 +52,12 @@ static library requires a compatible LTO toolchain.
 
 On macOS, the default Apple Clang build works with the Command Line Tools.
 CUDA and cuDSS tests require those backends and are unavailable on Apple Silicon.
-The sparse barrier uses its own loops when CMake finds only the Accelerate
-framework. To use an installed Homebrew OpenBLAS, add its prefix when
-configuring a fresh build directory:
+The sparse barrier runs its dense blocks on the system's Accelerate framework,
+loaded at run time. `--threads 1` (the default) keeps it to one thread; with
+more, Accelerate picks the number itself, and `VECLIB_MAXIMUM_THREADS` caps it.
+Before macOS 15 `--threads` does not reach Accelerate. Configure with
+`-DMIPX_USE_BLAS=OFF` for mipx's own loops. To use an installed Homebrew
+OpenBLAS instead, add its prefix when configuring a fresh build directory:
 
 ```bash
 cmake -B build -DCMAKE_PREFIX_PATH="$(brew --prefix openblas)"

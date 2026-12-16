@@ -114,8 +114,11 @@ public:
     void setLowerTriangleUpdates(bool enabled) { lower_triangle_updates_ = enabled; }
 
     /// Threads of the BLAS that runs the supernode blocks, process-wide, applied
-    /// at the next factorize() (OpenBLAS only; a no-op for other BLAS and for
-    /// builds without one). Default 1.
+    /// at the next factorize(). Default 1. OpenBLAS takes the count. Apple's
+    /// Accelerate (macOS 15 and later) takes 1 as one thread and more as "as
+    /// many as Accelerate picks", which may exceed the count; the environment's
+    /// VECLIB_MAXIMUM_THREADS caps it. A no-op for other BLAS, for Accelerate
+    /// before macOS 15 and for builds without BLAS.
     static void setBlasThreads(Int threads);
 
     /// Whether factorize() may use BLAS (default true). False runs the blocks

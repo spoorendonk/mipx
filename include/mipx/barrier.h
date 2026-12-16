@@ -79,6 +79,8 @@ struct BarrierOptions {
     // this is ignored by both. The augmented CPU path treats Screened as Auto.
     BarrierOrdering ordering = BarrierOrdering::Auto;
     // Threads of the BLAS behind the sparse normal-equations factorization.
+    // Above 1, Apple's Accelerate picks its own number
+    // (SparseCholesky::setBlasThreads).
     Int threads = 1;
     // Cap in bytes on a CPU normal-equations factor (dense or sparse); one
     // above it ends the solve with Status::Error. The sparse path counts the

@@ -10,6 +10,10 @@
 #include <utility>
 #include <vector>
 
+#ifdef __APPLE__
+#include <dlfcn.h>
+#endif
+
 using namespace mipx;
 
 namespace {
@@ -315,6 +319,70 @@ TEST_CASE("SparseCholesky loads the BLAS the build found", "[sparse_cholesky]") 
     SUCCEED("built without a shared BLAS library");
 #endif
 }
+
+TEST_CASE("SparseCholesky solves alike on BLAS and on its own loops", "[sparse_cholesky]") {
+    struct BlasThreads {
+        explicit BlasThreads(Int threads) { SparseCholesky::setBlasThreads(threads); }
+        ~BlasThreads() { SparseCholesky::setBlasThreads(1); }
+        BlasThreads(const BlasThreads&) = delete;
+        BlasThreads& operator=(const BlasThreads&) = delete;
+    };
+    const BlasThreads threads(GENERATE(1, 4));
+    const bool lower_updates = GENERATE(false, true);
+    const double density = GENERATE(0.02, 1.0);
+    const Index n = 300;
+    const auto m = randomSpd(n, density, 61);
+    const Pattern p = lowerOf(m);
+    SparseCholesky chol;
+    chol.setLowerTriangleUpdates(lower_updates);
+    REQUIRE(chol.analyze(n, p.col_starts, p.rows, randomPerm(n, 62)));
+    const auto solveOn = [&](bool use_blas) {
+        const KernelChoice kernels(use_blas);
+        REQUIRE(chol.factorize(p.vals, SparseCholesky::PivotRule{}));
+        CHECK(chol.numDependentPivots() == 0);
+        CHECK(solveResidual(m, chol, 63) < 1e-9);
+        std::vector<Real> x(static_cast<std::size_t>(n), 1.0);
+        chol.solve(x);
+        return x;
+    };
+    const std::vector<Real> on_blas = solveOn(true);
+    const std::vector<Real> on_loops = solveOn(false);
+    double diff = 0.0;
+    double size = 0.0;
+    for (std::size_t i = 0; i < on_blas.size(); ++i) {
+        diff = std::max(diff, std::abs(on_blas[i] - on_loops[i]));
+        size = std::max(size, std::abs(on_loops[i]));
+    }
+    CHECK(diff <= 1e-8 * size);
+}
+
+#ifdef __APPLE__
+TEST_CASE("SparseCholesky leaves the caller's Accelerate threading as it was",
+          "[sparse_cholesky]") {
+    void* handle =
+        dlopen("/System/Library/Frameworks/Accelerate.framework/Accelerate", RTLD_NOW | RTLD_LOCAL);
+    REQUIRE(handle != nullptr);
+    const auto set = reinterpret_cast<int (*)(unsigned int)>(dlsym(handle, "BLASSetThreading"));
+    const auto get = reinterpret_cast<unsigned int (*)()>(dlsym(handle, "BLASGetThreading"));
+    if (set == nullptr || get == nullptr) {
+        SKIP("no Accelerate threading control before macOS 15");
+    }
+    const unsigned int before = get();
+    const unsigned int mode = GENERATE(0U, 1U);
+    const auto m = randomSpd(100, 1.0, 71);
+    const Pattern p = lowerOf(m);
+    SparseCholesky chol;
+    REQUIRE(chol.analyze(100, p.col_starts, p.rows, randomPerm(100, 72)));
+    for (const Int threads : {1, 4}) {
+        REQUIRE(set(mode) == 0);
+        SparseCholesky::setBlasThreads(threads);
+        CHECK(chol.factorize(p.vals, SparseCholesky::PivotRule{}));
+        CHECK(get() == mode);
+    }
+    SparseCholesky::setBlasThreads(1);
+    set(before);
+}
+#endif
 
 TEST_CASE("SparseCholesky drops dependent rows with an infinite pivot", "[sparse_cholesky]") {
     // M = A·Aᵀ for A with row 2 = row 0 + row 1: singular, rank 2.

@@ -506,5 +506,7 @@ Regression gates and benchmark scripts for Netlib LP, MIPLIB MIP, Mittelman, and
   `--threads`), so one-thread panels stay one-thread. The library is
   `dlopen`ed on first use, never linked: OpenBLAS reserves its thread pool
   when it loads, which failed every mipx binary under `ulimit -v`, barrier or
-  not. Keep it that way.
+  not. Keep it that way. On macOS without an OpenBLAS in CMake's search path
+  it is the system's Accelerate (#806), which takes one thread or its own
+  choice of many, not a count.
 - CUDA code lives alongside CPU code in the same directories (`.cu` files).
