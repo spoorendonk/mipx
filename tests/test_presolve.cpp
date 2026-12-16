@@ -3003,12 +3003,14 @@ TEST_CASE("Presolve: doubleton fill-in keeps the infeasibility a 1e8 ratio lost 
                                     {2, 0, 0.01}, {2, 2, 0.001},  {3, 0, -2.0},  {3, 1, 1000.0},
                                     {3, 2, -3.0}, {4, 0, 3.0},    {4, 1, -0.3},  {4, 2, -49.0},
                                     {5, 0, -1e6}, {5, 1, 0.1},    {5, 2, -0.3}};
-    // With an x1 entry of 1e-10 in r2, which with fill-in on is as good as
-    // none: x2's would leave 9e-11 there, refused as a fill-in entry is
-    // (#686 review).
+    // With an x1 entry in r2 that x2's substitution would leave at most 1e-7:
+    // 1e-10, as good as none, or 2e-8, above kTol (#686 review rounds 1, 2).
     SECTION("r2 as filed") {}
-    SECTION("r2 with a tiny x1 entry") {
+    SECTION("r2 with an x1 entry of 1e-10") {
         entries.push_back({2, 1, 1e-10});
+    }
+    SECTION("r2 with an x1 entry of 2e-8") {
+        entries.push_back({2, 1, 2e-8});
     }
     const auto lp =
         buildScaledLp({0.0, 0.0, 0.3}, {-kInf, 0.0, -kInf}, {0.0, kInf, kInf},
