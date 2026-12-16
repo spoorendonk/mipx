@@ -986,7 +986,8 @@ public:
     /// then the root cuts, with the root basis, as the serial tree does
     /// (#807). Off by default: the workers hold the model's rows only, so the
     /// parallel tree searches from a weaker bound than the root's cuts
-    /// reached, and its first nodes start cold. No effect on the serial tree.
+    /// reached, and after root cuts its first nodes start cold. No effect on
+    /// the serial tree.
     void setParallelRootCuts(bool enabled) { parallel_root_cuts_ = enabled; }
     /// Parallel strong branching (#791): a node's strong-branch probes run
     /// across threads that would otherwise idle (#798's planned probes),
@@ -1295,7 +1296,7 @@ private:
         LpProblem* conflict_global_rows = nullptr;
         /// The global rows a node's LP proofs read: conflict_global_rows in the
         /// serial tree; for a parallel worker, whose LP holds the model's rows
-        /// (and the root cuts, #807) besides its local ones, a read-only copy
+        /// (with parallel_root_cuts_ the root cuts too) and its local ones, a read-only copy
         /// shared by all (#789).
         /// With the tree cut pool the copy also holds the pool's rows the
         /// worker's LP holds: shared in deterministic mode, where all workers

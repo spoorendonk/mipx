@@ -898,6 +898,7 @@ struct TreeCutRun {
     MipResult result;
     MipCutStats cuts;
     MipConflictStats conflicts;
+    MipLpStats lps;
 };
 
 /// Where a run has root cuts: nowhere, at the root only (the parallel default),
@@ -907,7 +908,7 @@ enum class RootCuts { None, AtRoot, InWorkers };
 TreeCutRun solveWithTreeCuts(const LpProblem& lp, Int threads, bool pool, bool lp_proofs,
                              RootCuts root_cuts = RootCuts::None,
                              ParallelMode mode = ParallelMode::Deterministic,
-                             bool persistent = false) {
+                             bool persistent = false, Int node_limit = 5000) {
     MipSolver solver;
     solver.setVerbose(false);
     solver.setPresolve(false);
@@ -934,11 +935,12 @@ TreeCutRun solveWithTreeCuts(const LpProblem& lp, Int threads, bool pool, bool l
         solver.setObjectivePropagationEnabled(false);
         solver.setCutoffProbing(false);
     }
-    solver.setNodeLimit(5000);
+    solver.setNodeLimit(node_limit);
     solver.setHeuristicSeed(1);
     solver.load(lp);
     auto result = solver.solve();
-    return {std::move(result), solver.getCutStats(), solver.getConflictStats()};
+    return {std::move(result), solver.getCutStats(), solver.getConflictStats(),
+            solver.getLpStats()};
 }
 
 void checkSameTreeCutWork(const TreeCutRun& run, const TreeCutRun& expected) {
@@ -1117,6 +1119,17 @@ TEST_CASE("Parallel: deterministic workers share global tree cuts through a pool
         CHECK_THAT(rooted.result.objective, WithinAbs(serial.result.objective, 1e-9));
         CHECK(rooted.cuts.root_cuts_added > 0);
         checkSameTreeCutWork(solveWithTreeCuts(lp, 4, true, lp_proofs, root_cuts), rooted);
+
+        // The root's children only: deeper, a node that had local cuts hands
+        // its children no basis, so they start cold either way.
+        const auto first = solveWithTreeCuts(lp, 4, true, lp_proofs, root_cuts,
+                                             ParallelMode::Deterministic, false, /*node_limit=*/3);
+        CHECK(first.lps.warm_starts + first.lps.cold_starts > 0);
+        if (root_cuts == RootCuts::InWorkers) {
+            CHECK(first.lps.cold_starts == 0);
+        } else {
+            CHECK(first.lps.cold_starts > 0);
+        }
     }
 }
 
@@ -1223,7 +1236,13 @@ TEST_CASE("Parallel: tree workers keep the root cuts on request (#807)", "[paral
         // worker's, which fit every worker's LP. Without them, off by default,
         // the root's basis fits none, so its two children start cold.
         CHECK(solver.getLpStats().warm_starts > 0);
-        CHECK(solver.getLpStats().cold_starts == (worker_root_cuts ? 0 : 2));
+        // One worker can reach the node limit before another takes the second.
+        if (worker_root_cuts) {
+            CHECK(solver.getLpStats().cold_starts == 0);
+        } else {
+            CHECK(solver.getLpStats().cold_starts > 0);
+            CHECK(solver.getLpStats().cold_starts <= 2);
+        }
         if (stop_early) {
             REQUIRE(result.status == Status::NodeLimit);
             if (worker_root_cuts) {
@@ -1337,6 +1356,41 @@ TEST_CASE("Parallel: a portfolio's racing arms reach the serial verdict (#800)",
                 }
             }
         }
+    }
+}
+
+TEST_CASE("Parallel: portfolio arms keep the root cuts on request (#807)",
+          "[parallel][tbb][cuts]") {
+    const auto mode = GENERATE(ParallelMode::Deterministic, ParallelMode::Opportunistic);
+    const bool worker_root_cuts = GENERATE(false, true);
+    CAPTURE(mode == ParallelMode::Deterministic, worker_root_cuts);
+    const auto lp = buildProofKnapsack(14, 0);
+    const auto configure = [&](MipSolver& solver) {
+        solver.setVerbose(false);
+        solver.setPresolve(false);
+        solver.setSymmetryEnabled(false);
+        solver.setRootRestart(false);
+        solver.load(lp);
+    };
+    MipSolver serial;
+    configure(serial);
+    const auto expected = serial.solve();
+    REQUIRE(expected.status == Status::Optimal);
+
+    MipSolver solver;
+    configure(solver);
+    solver.setNumThreads(4);
+    solver.setParallelMode(mode);
+    solver.setPortfolioArms(2);
+    solver.setParallelRootCuts(worker_root_cuts);
+    const auto result = solver.solve();
+    REQUIRE(solver.getCutStats().root_cuts_added > 0);
+    CHECK(result.status == Status::Optimal);
+    CHECK_THAT(result.objective, WithinAbs(expected.objective, 1e-9));
+    if (worker_root_cuts) {
+        CHECK(solver.getLpStats().cold_starts == 0);
+    } else {
+        CHECK(solver.getLpStats().cold_starts > 0);
     }
 }
 

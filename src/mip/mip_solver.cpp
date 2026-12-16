@@ -8917,18 +8917,25 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     }
     LpProblem root_certificate_problem;
     LpProblem* root_certificate_problem_ptr = nullptr;
+    // Choose serial or parallel tree search.
+    bool use_parallel = false;
+#ifdef MIPX_HAS_TBB
+    use_parallel = (num_threads_ > 1);
+#endif
     // The tree's LP proofs read a copy of the rows its LPs start from, taken
     // before incumbent-dependent fixings (#789). It is this one, which the root
-    // cut loop extends, unless the tree's workers hold no root cuts (#807).
+    // cut loop extends, unless parallel workers hold no root cuts (#807).
+    const bool serial_tree = num_threads_ <= 1;
+    const bool check_conflict_rays = serial_tree && conflictRayShorteningActive();
     const bool tree_lp_proofs = conflictRayShorteningActive() || lpConflictProofsActive();
-    const bool tree_has_root_cuts = num_threads_ <= 1 || parallel_root_cuts_;
+    const bool workers_have_root_cuts = use_parallel && parallel_root_cuts_;
     if (exact_refinement_mode_ != ExactRefinementMode::Off ||
-        (tree_lp_proofs && tree_has_root_cuts)) {
+        (tree_lp_proofs && (serial_tree || workers_have_root_cuts))) {
         root_certificate_problem = problem_;
         root_certificate_problem_ptr = &root_certificate_problem;
     }
     std::optional<LpProblem> model_proof_rows;
-    if (tree_lp_proofs && !tree_has_root_cuts) {
+    if (tree_lp_proofs && use_parallel && !workers_have_root_cuts) {
         model_proof_rows = problem_;
     }
     lp.setVerbose(false);
@@ -9474,12 +9481,6 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     }
     NodeQueue queue(initial_policy, compact_node_queue_);
 
-    // Choose serial or parallel tree search.
-    bool use_parallel = false;
-#ifdef MIPX_HAS_TBB
-    use_parallel = (num_threads_ > 1);
-#endif
-
     // Create root children.
     BnbNode root_node;
     root_node.id = 0;
@@ -9540,7 +9541,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     if (use_parallel) {
         const LpProblem* proof_rows = nullptr;
         if (tree_lp_proofs) {
-            proof_rows = tree_has_root_cuts ? root_certificate_problem_ptr : &*model_proof_rows;
+            proof_rows = workers_have_root_cuts ? root_certificate_problem_ptr : &*model_proof_rows;
         }
         solveParallel(lp, queue, nodes_explored, total_lp_iters, total_work, root_runtime,
                       solution_pool, incumbent, best_solution, root_bound, elapsed, proof_rows);
@@ -9591,7 +9592,8 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         solveSerial(lp, queue, nodes_explored, total_lp_iters, total_work, root_runtime,
                     solution_pool, incumbent, best_solution, root_bound, elapsed,
                     history_col_mapping, inference_history,
-                    tree_lp_proofs ? root_certificate_problem_ptr : nullptr,
+                    (check_conflict_rays || lpConflictProofsActive()) ? root_certificate_problem_ptr
+                                                                      : nullptr,
                     reconvergence_model ? &*reconvergence_model : nullptr, root_primals,
                     slack_cuts.empty() ? nullptr : &slack_cuts);
     }
