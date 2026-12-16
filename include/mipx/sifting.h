@@ -36,7 +36,8 @@ struct SiftingOptions {
     /// the cheapest first.
     Index start_per_row = 3;
     /// A column left out prices out when its reduced cost passes this, in the
-    /// model's units.
+    /// model's units, times its largest entry when that is below 1 (as the
+    /// dual simplex sees a reduced cost on scaled columns).
     Real dual_tolerance = 1e-7;
     /// Columns added per round: this times the rows at first, doubled every
     /// k_growth_rounds pricing rounds, at most the columns. With fill, a round
@@ -79,8 +80,8 @@ struct SiftingStats {
         /// The full LP was solved from scratch for another reason: no column
         /// to leave out, a solve that ended in an error, an unbounded
         /// restricted LP with every bound in place (whose verdict is the full
-        /// LP's to give), max_rounds, or a point that misses a row by more
-        /// than 1e-6.
+        /// LP's to give), max_rounds, an infeasibility phase 1 cannot prove,
+        /// or a point that misses a row by more than 1e-6.
         FullSolve,
     };
     Outcome outcome = Outcome::Rounds;
@@ -124,7 +125,11 @@ struct SiftingResult {
 /// An infeasible restricted LP starts phase 1: an artificial column per row
 /// and direction, cost 1 and the others 0, sifted until the artificials are
 /// 0 (then they are removed and the real costs put back) or no column prices
-/// out with them above 0, which proves @p lp infeasible. Optimal is returned
+/// out with them above 0. Infeasible is returned only when the duals then
+/// bound the artificials of every point of @p lp away from 0, each column
+/// left out moved over its whole range (an infinite range with a reduced
+/// cost that improves at all proves nothing); otherwise the full LP is solved
+/// from scratch and gives the verdict (FullSolve). Optimal is returned
 /// only for a point that holds every row of @p lp to 1e-6 (pointViolation),
 /// or for the full LP's own solve. Integrality is not looked at.
 [[nodiscard]] SiftingResult solveSifting(const LpProblem& lp, DualSimplexSolver& solver,

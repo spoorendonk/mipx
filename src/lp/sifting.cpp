@@ -22,8 +22,9 @@ double secondsSince(Clock::time_point start) {
 /// A point is taken when every row and bound of the full LP holds to this.
 constexpr Real kPointTolerance = 1e-6;
 /// Phase 1 ends when no artificial is above this; when none prices out with
-/// one above kInfeasible, the LP is infeasible. In between, the full LP is
-/// solved: its own solve gives the verdict there.
+/// one above kInfeasible and a bound keeps every point's artificials above
+/// it, the LP is infeasible. Otherwise the full LP is solved: its own solve
+/// gives the verdict there.
 constexpr Real kArtificialZero = 1e-7;
 constexpr Real kInfeasible = 1e-6;
 /// A column without its upper bound (lazy_upper_bounds) gets it back above
@@ -131,6 +132,22 @@ SiftingResult solveSifting(const LpProblem& lp, DualSimplexSolver& solver,
             ++candidates;
         } else {
             home[j] = Home::Free;
+        }
+    }
+    // A column left out prices out when its reduced cost passes
+    // dual_tolerance times its largest entry, at most 1: the dual simplex
+    // judges a reduced cost on scaled columns, so a column of tiny entries
+    // whose reduced cost looks negligible here may not be (#628 review).
+    std::vector<Real> price_tolerance(n, 0.0);
+    {
+        const auto cols = lp.matrix.csr_col_indices();
+        const auto vals = lp.matrix.csr_values();
+        for (std::size_t e = 0; e < cols.size(); ++e) {
+            Real& t = price_tolerance[cols[e]];
+            t = std::max(t, std::abs(vals[e]));
+        }
+        for (Real& t : price_tolerance) {
+            t = options.dual_tolerance * std::min(t, 1.0);
         }
     }
     // The cost a column left out has in a minimization, before pricing.
@@ -453,25 +470,42 @@ SiftingResult solveSifting(const LpProblem& lp, DualSimplexSolver& solver,
         };
         priced.clear();
         Index priced_out = 0;
+        // Over the columns left out, the least the phase 1 objective can
+        // change by when each moves over its whole range: with the duals y a
+        // Lagrangian bound, so the restricted LP's phase 1 objective plus
+        // this bounds the full LP's from below.
+        Real bound_change = 0.0;
         for (Index j = 0; j < n; ++j) {
             if (in[j] != 0 || home[j] == Home::Fixed) {
                 continue;
             }
             const Real g = gain(j);
-            priced_out += g < -options.dual_tolerance ? 1 : 0;
-            if (options.fill || g < -options.dual_tolerance) {
+            const bool out_priced = g < -price_tolerance[j];
+            priced_out += out_priced ? 1 : 0;
+            if (options.fill || out_priced) {
                 priced.emplace_back(g, j);
+            }
+            if (phase1 && g < 0.0) {
+                // Free columns are never left out (see Home).
+                const Real range =
+                    home[j] == Home::Lower ? lp.col_upper[j] - lp.col_lower[j] : kInf;
+                bound_change = range >= kInf ? -kInf : bound_change + g * range;
             }
         }
         report(priced_out);
 
         if (priced_out == 0) {
             if (phase1) {
-                if (artificial > kInfeasible) {
-                    // No column takes the artificials down: lp is infeasible.
+                Real phase1_objective = 0.0;
+                for (std::size_t k = 0; k < order.size(); ++k) {
+                    phase1_objective += order[k] < 0 ? x[k] : 0.0;
+                }
+                if (artificial > kInfeasible && phase1_objective + bound_change > kInfeasible) {
+                    // No point of lp takes the artificials to 0: infeasible.
                     out.result = LpResult{.status = Status::Infeasible};
                     finish();
                 } else {
+                    // Not proven: the full LP's own solve gives the verdict.
                     solveFull(SiftingStats::Outcome::FullSolve);
                 }
                 return out;

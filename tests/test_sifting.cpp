@@ -345,6 +345,29 @@ TEST_CASE("Sifting: an infeasible start set goes through phase 1", "[sifting]") 
     }
 }
 
+TEST_CASE("Sifting: phase 1 proves infeasibility or leaves it to the full LP", "[sifting]") {
+    // x0..x9 in [0, 1] cannot reach 20 alone; z, of tiny entries and no
+    // upper bound, makes the LP feasible though its phase 1 gain is -1e-8
+    // (#628 review).
+    std::vector<Col> cols;
+    for (int j = 0; j < 10; ++j) {
+        cols.push_back(Col{.cost = 1.0, .lower = 0.0, .upper = 1.0, .terms = {{0, 1.0}}});
+    }
+    cols.push_back(Col{.cost = 100.0, .lower = 0.0, .upper = kInf, .terms = {{0, 1e-8}}});
+    const LpProblem lp = makeLp(cols, {20.0}, {kInf});
+    const LpResult full = solveFull(lp);
+    REQUIRE(full.status == Status::Optimal);
+    // z prices out on its scaled reduced cost.
+    checkAnswer(lp, sift(lp, unguarded()), full.objective);
+    // With a tolerance that keeps z out, no bound proves the LP infeasible:
+    // the full LP gives the verdict.
+    SiftingOptions loose = unguarded();
+    loose.dual_tolerance = 2.0;
+    const SiftingResult run = sift(lp, loose);
+    checkAnswer(lp, run, full.objective);
+    CHECK(run.stats.outcome == SiftingStats::Outcome::FullSolve);
+}
+
 TEST_CASE("Sifting: infeasible and unbounded LPs keep the dual simplex's verdict", "[sifting]") {
     std::vector<Col> cols;
     for (int j = 0; j < 60; ++j) {
