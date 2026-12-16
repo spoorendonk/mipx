@@ -976,6 +976,95 @@ TEST_CASE("PdlpSolver: GPU and CPU produce matching objectives", "[pdlp][gpu]") 
     CHECK_THAT(gpu_result.objective, WithinAbs(cpu_result.objective, 1e-4));
 }
 
+TEST_CASE("PdlpSolver: CPU and GPU stop on the requested norm", "[pdlp][linf][gpu]") {
+    // Padding columns that stay at 0, each with a cost and a row of its own, add
+    // no residual and raise ||b||_2 and ||c||_2 about 30 times above the Linf
+    // norms. So L2 accepts the same iterates earlier than Linf, and a path that
+    // ignores the norm stops both at one iteration (#150).
+    const bool primal = GENERATE(true, false);
+    CAPTURE(primal);
+    LpProblem lp;
+    if (primal) {
+        // A chain x[i+1] - x[i] = 1 from x[0] >= 100. Its terms are large next
+        // to its right-hand sides, which keeps acceptsPoint(), a test of each
+        // row that reads no norm, looser than both norms.
+        constexpr Index links = 20;
+        lp.num_rows = links;
+        lp.num_cols = links + 1;
+        lp.obj.assign(lp.num_cols, 1.0);
+        lp.col_lower.assign(lp.num_cols, 100.0);
+        lp.col_upper.assign(lp.num_cols, 200.0);
+        lp.row_lower.assign(lp.num_rows, 1.0);
+        lp.row_upper.assign(lp.num_rows, 1.0);
+        std::vector<Triplet> chain;
+        for (Index i = 0; i < links; ++i) {
+            chain.push_back({i, i, -1.0});
+            chain.push_back({i, i + 1, 1.0});
+        }
+        lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, std::move(chain));
+    } else {
+        lp = buildMediumLp();
+    }
+
+    constexpr Index padding = 1000;
+    const Index rows = lp.num_rows;
+    const Index cols = lp.num_cols;
+    const Real rhs = *std::ranges::max_element(lp.row_upper);
+    const Real cost = *std::ranges::max_element(lp.obj);
+    std::vector<Triplet> coefficients;
+    for (Index i = 0; i < rows; ++i) {
+        const auto row = lp.matrix.row(i);
+        for (Index k = 0; k < row.size(); ++k)
+            coefficients.push_back({i, row.indices[k], row.values[k]});
+    }
+    for (Index k = 0; k < padding; ++k)
+        coefficients.push_back({rows + k, cols + k, 1.0});
+    lp.num_rows += padding;
+    lp.num_cols += padding;
+    lp.obj.resize(lp.num_cols, cost);
+    lp.col_lower.resize(lp.num_cols, 0.0);
+    lp.col_upper.resize(lp.num_cols, 1.0);
+    lp.col_type.assign(lp.num_cols, VarType::Continuous);
+    lp.row_lower.resize(lp.num_rows, -kInf);
+    lp.row_upper.resize(lp.num_rows, rhs);
+    lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, std::move(coefficients));
+
+    const auto iterations = [&lp, primal](PdlpOptimalityNorm norm, bool gpu) {
+        PdlpOptions options;
+        options.verbose = false;
+        options.optimality_norm = norm;
+        options.use_gpu = gpu;
+        options.gpu_min_rows = 0;
+        options.gpu_min_nnz = 0;
+        options.enable_polishing = false;
+        options.termination_eval_frequency = 10;
+        // One residual decides the stop, not the other or the norm-free gap.
+        options.primal_tol = primal ? 1e-7 : 1.0;
+        options.dual_tol = primal ? 1.0 : 1e-7;
+        options.optimality_tol = 1.0;
+        PdlpSolver solver;
+        solver.setOptions(options);
+        solver.load(lp);
+        const auto result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        CHECK(solver.usedGpu() == gpu);
+        return result.iterations;
+    };
+
+    const Int cpu_l2 = iterations(PdlpOptimalityNorm::L2, false);
+    const Int cpu_linf = iterations(PdlpOptimalityNorm::LInf, false);
+    CAPTURE(cpu_l2, cpu_linf);
+    CHECK(cpu_linf >= cpu_l2 + 50);
+
+    if (!PdlpSolver::gpuAvailable()) {
+        SKIP("No usable CUDA device: none found, or no device code for it (#192).");
+    }
+    const Int gpu_l2 = iterations(PdlpOptimalityNorm::L2, true);
+    const Int gpu_linf = iterations(PdlpOptimalityNorm::LInf, true);
+    CAPTURE(gpu_l2, gpu_linf);
+    CHECK(gpu_linf >= gpu_l2 + 50);
+}
+
 #ifdef MIPX_HAS_CUDA
 TEST_CASE("PDLP: GPU convergence totals retain small block contributions", "[pdlp][gpu]") {
     if (!PdlpSolver::gpuAvailable())

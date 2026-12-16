@@ -463,10 +463,10 @@ def parse_args() -> argparse.Namespace:
     return p.parse_args()
 
 
-def parse_norms(text: str) -> list[str]:
+def parse_norms(text: str, option: str) -> list[str]:
     norms = list(dict.fromkeys(n.strip() for n in text.split(",") if n.strip()))
     if not norms or not set(norms) <= set(MIPX_NORMS):
-        raise SystemExit(f"--mipx-opt-norms takes a comma-separated subset of {MIPX_NORMS}")
+        raise SystemExit(f"{option} takes a comma-separated subset of {','.join(MIPX_NORMS)}")
     return norms
 
 
@@ -574,7 +574,7 @@ def main() -> int:
     if not os.access(args.mipx_binary, os.X_OK):
         raise SystemExit(f"mipx binary not executable: {args.mipx_binary}")
 
-    norms = parse_norms(args.mipx_opt_norms)
+    norms = parse_norms(args.mipx_opt_norms, "--mipx-opt-norms")
     instances = collect_instances(args.instances_dir, args.instances, args.max_instances)
     highs_binary = None if args.no_highs else locate_highs_binary(args.highs_binary)
     highs_binary = resolve_executable(highs_binary)

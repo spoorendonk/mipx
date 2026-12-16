@@ -305,7 +305,7 @@ def is_executable(path: Path) -> bool:
 
 def main() -> int:
     args = parse_args()
-    norms = parse_norms(args.norms)
+    norms = parse_norms(args.norms, "--norms")
 
     candidate_binary = Path(args.candidate_binary)
     baseline_binary = Path(args.baseline_binary)

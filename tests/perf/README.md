@@ -1028,13 +1028,17 @@ gate below and the LP instance gate run both norms.
 
 With the default restart rules the norm enters only the stopping tests of the
 main loop and of polishing, so both norms follow the same iterates until one
-stops. (`restart_kkt_decay`, off by default, also reads it.)
+stops. (`restart_kkt_decay`, off by default, also reads it.) Those tests are not
+the only condition: a point must also have a small enough gap and pass
+`acceptsPoint()`, which checks each row on its own and reads no norm. Where one
+of these is the last to hold, both norms stop at the same iteration.
 
 The CPU comparison behind this (2026-12-16): the 90 Netlib LPs with a reference
 in `netlib.solu`, presolve on, one thread per solve, 60 s limit, two passes with
 the pair order flipped. It ran on a shared Apple M5 Pro (6 + 12 cores of two
 speeds, four solves at once), so read the iterations, not the times, and compare
-neither with another machine's.
+neither with another machine's. An iteration count depends on the load too when
+the time limit cuts a run or its polishing short.
 
 | | L2, pass 0 / 1 | Linf, pass 0 / 1 |
 |---|---|---|
@@ -1051,14 +1055,16 @@ neither with another machine's.
   because they run into the 60 s limit; at 300 s both norms solve both.
 - The largest differences come from how long polishing runs: share2b 235000
   iterations under L2 and 156600 under Linf, fit1p 319200 and 365800, forplan
-  about 3.27M and 3.88M.
+  about 3.27M and 3.88M. woodw shows a larger one in pass 1 (264081 and 410049)
+  only because the limit cut its polishing: at 300 s both norms take 488400.
 - Solution quality is alike. etamacro is the one LP whose class the norm
   decides: relative objective error 6.9e-7 under L2, 1.4e-6 under Linf, which
   stops without polishing.
 
-GPU runs under both norms are not part of this comparison. The `[gpu]` tests
-"GPU and CPU produce matching objectives" and "GPU convergence includes partial
-row and column blocks" cover both norms on a CUDA host.
+GPU runs under both norms are not part of this comparison. On a CUDA host the
+test "CPU and GPU stop on the requested norm" checks that the GPU reads the norm,
+and "GPU and CPU produce matching objectives" and "GPU convergence includes
+partial row and column blocks" check the objective under both.
 
 PDLP self-regression gate (candidate vs baseline mipx binaries):
 
