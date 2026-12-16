@@ -11,6 +11,7 @@
 namespace mipx {
 
 class CliqueTable;
+class DomainPropagator;
 class ImplicationGraph;
 
 /// Objective propagation (#117): the objective cutoff c^T x + offset <= cutoff
@@ -101,6 +102,12 @@ public:
     /// can be below the caller's, as another worker may have refreshed them.
     bool enforce(std::vector<Real>& lower, std::vector<Real>& upper, std::vector<Index>& tightened,
                  Real* cutoff = nullptr) const;
+
+    /// Give `dp` those of the current bounds that [lower, upper] already holds,
+    /// as bounds under their cutoff. The caller sets the rest of that domain
+    /// next: this changes how its bounds are explained, not the bounds.
+    void explain(DomainPropagator& dp, std::span<const Real> lower,
+                 std::span<const Real> upper) const;
 
     /// Number of bounds the current global bounds tighten against the root.
     [[nodiscard]] Int numTightenings() const;

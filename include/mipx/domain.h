@@ -80,6 +80,8 @@ public:
     }
     void setReasonLevel(Int level) { reason_level_ = level; }
     void setBranchBound(Index col, bool is_upper, Real value, Int level);
+    /// Set bounds that hold at every node under this objective cutoff.
+    void setCutoffBound(Index col, Real lower, Real upper, Real cutoff);
 
     /// Set an implication graph to use during propagation. Optional.
     /// The graph pointer must remain valid for the lifetime of the propagator.
@@ -175,9 +177,9 @@ public:
 
 private:
     void setBound(Index col, Real lower, Real upper, std::span<const BranchDecision> path,
-                  bool branch, Int level);
-    void recordInputBound(BoundEndpoint endpoint, std::span<const BranchDecision> path, bool branch,
-                          Int level);
+                  BoundReasonSource source, BoundReasonScope scope, Int level);
+    void recordInputBound(BoundEndpoint endpoint, std::span<const BranchDecision> path,
+                          BoundReasonSource source, BoundReasonScope scope, Int level);
     [[nodiscard]] bool checkCrossing(Index col);
     BoundReasonId recordRounding(Index col, bool is_upper, Real value, bool applied = true);
     [[nodiscard]] BoundReasonSupports::Snapshot activityReasons(

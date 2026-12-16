@@ -848,7 +848,8 @@ public:
     /// Record propagation explanations in the node domains (off by default).
     void setBoundReasonsEnabled(bool enabled) { bound_reasons_enabled_ = enabled; }
     /// Learn and propagate 1-UIP bound conflicts in the tree. Their literals
-    /// are on discrete columns only. Off by default.
+    /// are on discrete columns only. Needs one thread or parallel conflicts.
+    /// Off by default.
     void setBoundConflictLearningEnabled(bool enabled) {
         bound_conflict_learning_enabled_ = enabled;
     }

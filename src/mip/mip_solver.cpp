@@ -3325,6 +3325,13 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
         bound_reasons_enabled_ || use_bound_conflicts || use_reconvergence_cuts;
     const auto reason_path = record_reasons ? std::span<const BranchDecision>(node.bound_changes)
                                             : std::span<const BranchDecision>{};
+    // Bounds that follow from the cutoff at the root hold at every node, so a
+    // conflict may use them under that cutoff.
+    const auto explainCutoffBounds = [&](DomainPropagator& dp) {
+        if (use_bound_conflicts) {
+            objective_cutoff_bounds_.explain(dp, current_lower, current_upper);
+        }
+    };
     // A batch task's pool is aged when its conflicts are committed.
     if (use_conflicts && deferred_conflicts == nullptr) {
         ageConflictPool();
@@ -3609,6 +3616,7 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
         }
         propagator->pushCheckpoint();
         propagator->setReasonLevel(node.depth);
+        explainCutoffBounds(*propagator);
         for (Index j : touched_vars) {
             propagator->setBound(j, current_lower[j], current_upper[j], reason_path);
         }
@@ -3903,6 +3911,7 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
             }
             attachObjectiveCutoff(dp, incumbent_snapshot);
             dp.setReasonLevel(node.depth);
+            explainCutoffBounds(dp);
             for (Index j = 0; j < problem_.num_cols; ++j) {
                 if (current_lower[j] > problem_.col_lower[j] + 1e-9 ||
                     current_upper[j] < problem_.col_upper[j] - 1e-9) {
@@ -4147,6 +4156,7 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
             }
             attachObjectiveCutoff(rc_dp, incumbent_snapshot);
             rc_dp.setReasonLevel(node.depth);
+            explainCutoffBounds(rc_dp);
             for (Index j = 0; j < problem_.num_cols; ++j) {
                 if (current_lower[j] > problem_.col_lower[j] + 1e-9 ||
                     current_upper[j] < problem_.col_upper[j] - 1e-9) {

@@ -1,3 +1,4 @@
+#include "mipx/bound_conflict.h"
 #include "mipx/domain.h"
 #include "mipx/mip_solver.h"
 #include "mipx/objective_propagator.h"
@@ -168,6 +169,62 @@ TEST_CASE("ObjectivePropagator: tightenings feed back into the rows", "[objprop]
     REQUIRE(dp.propagate());
     CHECK(dp.getUpper(0) == 0.0);
     CHECK(dp.getLower(2) == 1.0);
+}
+
+TEST_CASE("ObjectiveCutoffBounds: a conflict through them holds under their cutoff",
+          "[objprop][conflicts]") {
+    // min 10x, b <= x: at cutoff 5, x <= 0.5 rules out b = 1.
+    constexpr Index x = 0, b = 1;
+    LpProblem lp;
+    lp.num_cols = 2;
+    lp.obj = {10.0, 0.0};
+    lp.col_lower = {0.0, 0.0};
+    lp.col_upper = {1.0, 1.0};
+    lp.col_type = {VarType::Continuous, VarType::Binary};
+    lp.num_rows = 1;
+    lp.row_lower = {0.0};
+    lp.row_upper = {kInf};
+    lp.matrix = SparseMatrix(1, 2, {{0, x, 1.0}, {0, b, -1.0}});
+    ObjectivePropagator objective;
+    objective.load(lp);
+    ObjectiveCutoffBounds bounds;
+    bounds.load(lp, &objective, nullptr, nullptr);
+    REQUIRE(bounds.refresh(5.0));
+
+    // The node box takes x's bound from them. Without the explanation that
+    // bound counts as local to the node.
+    const std::vector<BranchDecision> path{{b, 1.0, false, 1}};
+    const std::vector<Real> lower{0.0, 1.0};
+    const std::vector<Real> upper{0.5, 1.0};
+    for (const bool explained : {false, true}) {
+        CAPTURE(explained);
+        DomainPropagator dp;
+        dp.load(lp, true);
+        dp.setReasonLevel(1);
+        if (explained) {
+            bounds.explain(dp, lower, upper);
+        }
+        for (const Index j : {x, b}) {
+            dp.setBound(j, lower[j], upper[j], path);
+        }
+        REQUIRE_FALSE(dp.propagate());
+        const auto learned = analyzeBoundConflict(*dp.boundReasons());
+        REQUIRE(learned.has_value() == explained);
+        if (learned) {
+            REQUIRE(learned->literals.size() == 1);
+            CHECK(learned->literals.front().variable == b);
+            CHECK(learned->literals.front().bound == 1.0);
+            CHECK_FALSE(learned->literals.front().is_upper);
+            CHECK(learned->scope.cutoff == 5.0);
+            CHECK_FALSE(learned->scope.node_local);
+        }
+    }
+
+    // A box set before the bounds were refreshed keeps its own.
+    DomainPropagator dp;
+    dp.load(lp, true);
+    bounds.explain(dp, lp.col_lower, lp.col_upper);
+    CHECK(dp.getUpper(x) == 1.0);
 }
 
 TEST_CASE("ObjectiveCutoffBounds: re-propagates only on a lower cutoff", "[objprop]") {

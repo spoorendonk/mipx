@@ -4223,6 +4223,56 @@ TEST_CASE("A Farkas conflict resolves continuous bounds to discrete ones", "[mip
     CHECK(learned->scope.cutoff == kInf);
 }
 
+TEST_CASE("MipSolver learns combined LP proofs on a model with a continuous column",
+          "[mip][conflicts]") {
+    // min z, z >= the value a two-row knapsack leaves out.
+    constexpr Index n = 14;
+    constexpr Index z = n;
+    LpProblem lp;
+    lp.num_cols = n + 1;
+    lp.num_rows = 3;
+    lp.obj.assign(lp.num_cols, 0.0);
+    lp.obj[z] = 1.0;
+    lp.col_lower.assign(lp.num_cols, 0.0);
+    lp.col_upper.assign(lp.num_cols, 1.0);
+    lp.col_type.assign(lp.num_cols, VarType::Binary);
+    lp.col_type[z] = VarType::Continuous;
+    std::vector<Triplet> entries{{2, z, 1.0}};
+    Real weight0 = 0.0;
+    Real weight1 = 0.0;
+    Real value = 0.0;
+    for (Index j = 0; j < n; ++j) {
+        const Real a = 5.0 + (j * 7) % 11;
+        const Real b = 4.0 + (j * 5) % 13;
+        const Real c = a + b + (j * 3) % 7;
+        entries.push_back({0, j, a});
+        entries.push_back({1, j, b});
+        entries.push_back({2, j, c});
+        weight0 += a;
+        weight1 += b;
+        value += c;
+    }
+    lp.col_upper[z] = value;
+    lp.row_lower = {-kInf, -kInf, value};
+    lp.row_upper = {std::floor(weight0 / 2.0) + 0.5, std::floor(weight1 / 2.0) + 0.5, kInf};
+    lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, std::move(entries));
+
+    MipSolver solver;
+    solver.setVerbose(false);
+    solver.setNumThreads(1);
+    solver.setCutsEnabled(false);
+    solver.setPresolve(false);
+    solver.load(lp);
+    const auto baseline = solver.solve();
+    REQUIRE(baseline.status == Status::Optimal);
+
+    solver.setConflictLpProofsEnabled(true);
+    const auto learned = solver.solve();
+    REQUIRE(learned.status == Status::Optimal);
+    CHECK_THAT(learned.objective, WithinAbs(baseline.objective, 1e-6));
+    CHECK(solver.getConflictStats().lp_combined_proofs_learned > 0);
+}
+
 TEST_CASE("MipSolver learns from a feasible child above the incumbent", "[mip][conflicts]") {
     // y >= 4*x - 2 and y >= 1 - 2*x give x=0.5 at the root. The x=0
     // child gives the incumbent, while the x=1 child's feasible LP is worse.

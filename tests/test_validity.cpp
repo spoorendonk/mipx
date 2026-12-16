@@ -2147,6 +2147,83 @@ TEST_CASE("Validity: conflicts learned on mixed models keep the enumerated optim
     CHECK(literals < path_literals);
 }
 
+TEST_CASE("Validity: conflicts through a continuous objective column keep the optimum",
+          "[validity][conflicts]") {
+    // Assign jobs to two like machines, min z >= each machine's load. The LP
+    // bound stays at half the total, so the tree is deep. The cutoff bounds z
+    // at the root, and the load rows then find nodes infeasible: each such
+    // conflict rests on a bound that holds only under the cutoff.
+    std::mt19937 rng(8240);
+    Int learned = 0;
+    Int reused = 0;
+    for (int t = 0; t < 12; ++t) {
+        constexpr Index num_jobs = 11;
+        constexpr Index z = 2 * num_jobs;
+        LpProblem lp;
+        lp.num_cols = z + 1;
+        lp.num_rows = num_jobs + 2;
+        lp.obj.assign(lp.num_cols, 0.0);
+        lp.obj[z] = 1.0;
+        lp.col_lower.assign(lp.num_cols, 0.0);
+        lp.col_upper.assign(lp.num_cols, 1.0);
+        lp.col_upper[z] = 250.0 * num_jobs;
+        lp.col_type.assign(lp.num_cols, VarType::Binary);
+        lp.col_type[z] = VarType::Continuous;
+        lp.row_lower.assign(lp.num_rows, 1.0);
+        lp.row_upper.assign(lp.num_rows, 1.0);
+        std::vector<Triplet> entries;
+        std::array<Real, num_jobs> duration{};
+        for (auto& d : duration) {
+            d = test::validityInt(rng, 50, 250);
+        }
+        for (Index m = 0; m < 2; ++m) {
+            const Index load = num_jobs + m;
+            for (Index j = 0; j < num_jobs; ++j) {
+                const Index col = 2 * j + m;
+                entries.push_back({j, col, 1.0});
+                entries.push_back({load, col, duration[j]});
+            }
+            entries.push_back({load, z, -1.0});
+            lp.row_lower[load] = -kInf;
+            lp.row_upper[load] = 0.0;
+        }
+        lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, std::move(entries));
+        Real best = kInf;
+        for (unsigned first = 0; first < (1U << num_jobs); ++first) {
+            std::array<Real, 2> loads{};
+            for (Index j = 0; j < num_jobs; ++j) {
+                loads[first >> j & 1U] += duration[j];
+            }
+            best = std::min(best, std::max(loads[0], loads[1]));
+        }
+        for (const bool lp_proofs : {false, true}) {
+            INFO("model " << t << " LP proofs " << lp_proofs << ":\n" << describe(lp));
+            MipSolver solver;
+            solver.setVerbose(false);
+            solver.setNumThreads(1);
+            solver.setGapTolerance(0.0);
+            solver.setCutsEnabled(false);
+            solver.setPresolve(false);
+            solver.setSymmetryEnabled(false);
+            solver.setBoundConflictLearningEnabled(true);
+            solver.setConflictLpProofsEnabled(lp_proofs);
+            solver.load(lp);
+            const auto result = solver.solve();
+            REQUIRE(result.status == Status::Optimal);
+            CHECK(pointFeasible(lp, result.solution, kFeasTol));
+            CHECK_THAT(result.objective, WithinAbs(best, 10 * kObjTol));
+            const auto& stats = solver.getConflictStats();
+            if (!lp_proofs) {
+                learned += stats.bound_conflicts_learned;
+                reused += stats.bound_conflict_tightenings + stats.bound_conflict_cutoffs;
+            }
+        }
+    }
+    INFO("learned " << learned << " reused " << reused);
+    CHECK(learned > 20);
+    CHECK(reused > 10);
+}
+
 TEST_CASE("Validity: end-to-end solves under the opt-in families, every incumbent feasible",
           "[validity]") {
     // Part 2 of the audit (#235): equality-heavy models over wider general

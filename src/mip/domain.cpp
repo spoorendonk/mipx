@@ -207,21 +207,28 @@ void DomainPropagator::setCliqueTable(const CliqueTable* table, BoundReasonScope
 
 void DomainPropagator::setBound(Index col, Real lower, Real upper,
                                 std::span<const BranchDecision> path) {
-    setBound(col, lower, upper, path, false, reason_level_);
+    setBound(col, lower, upper, path, BoundReasonSource::Opaque, {.node_local = true},
+             reason_level_);
 }
 
 void DomainPropagator::setBranchBound(Index col, bool is_upper, Real value, Int level) {
-    setBound(col, is_upper ? -kInf : value, is_upper ? value : kInf, {}, true, level);
+    setBound(col, is_upper ? -kInf : value, is_upper ? value : kInf, {}, BoundReasonSource::Branch,
+             {}, level);
+}
+
+void DomainPropagator::setCutoffBound(Index col, Real lower, Real upper, Real cutoff) {
+    setBound(col, lower, upper, {}, BoundReasonSource::Objective, {.cutoff = cutoff}, 0);
 }
 
 void DomainPropagator::recordInputBound(BoundEndpoint endpoint,
-                                        std::span<const BranchDecision> path, bool branch,
+                                        std::span<const BranchDecision> path,
+                                        BoundReasonSource source, BoundReasonScope scope,
                                         Int level) {
     if (!reasons_) {
         return;
     }
-    if (branch) {
-        reasons_->record(endpoint, BoundReasonSource::Branch, {}, -1, {}, level);
+    if (source != BoundReasonSource::Opaque) {
+        reasons_->record(endpoint, source, {}, -1, scope, level);
         return;
     }
     const auto previous = reasons_->current(endpoint.col, endpoint.is_upper);
@@ -242,12 +249,13 @@ void DomainPropagator::recordInputBound(BoundEndpoint endpoint,
         }
     }
     if (recorded != endpoint.value) {
-        reasons_->record(endpoint, BoundReasonSource::Opaque, {}, -1, {.node_local = true}, level);
+        reasons_->record(endpoint, source, {}, -1, scope, level);
     }
 }
 
 void DomainPropagator::setBound(Index col, Real lower, Real upper,
-                                std::span<const BranchDecision> path, bool branch, Int level) {
+                                std::span<const BranchDecision> path, BoundReasonSource source,
+                                BoundReasonScope scope, Int level) {
     Real old_lower = lower_[col];
     Real old_upper = upper_[col];
     bool changed = false;
@@ -255,12 +263,12 @@ void DomainPropagator::setBound(Index col, Real lower, Real upper,
     if (lower > lower_[col] + kTol) {
         lower_[col] = lower;
         changed = true;
-        recordInputBound({col, false, lower}, path, branch, level);
+        recordInputBound({col, false, lower}, path, source, scope, level);
     }
     if (upper < upper_[col] - kTol) {
         upper_[col] = upper;
         changed = true;
-        recordInputBound({col, true, upper}, path, branch, level);
+        recordInputBound({col, true, upper}, path, source, scope, level);
     }
 
     // Round for integer variables.

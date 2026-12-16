@@ -221,6 +221,20 @@ bool ObjectiveCutoffBounds::enforce(std::vector<Real>& lower, std::vector<Real>&
     return true;
 }
 
+void ObjectiveCutoffBounds::explain(DomainPropagator& dp, std::span<const Real> lower,
+                                    std::span<const Real> upper) const {
+    const auto snap = current();
+    if (snap == nullptr || snap->infeasible) {
+        return;
+    }
+    for (std::size_t k = 0; k < snap->cols.size(); ++k) {
+        const Index j = snap->cols[k];
+        // Another worker may have refreshed these since the domain was set.
+        dp.setCutoffBound(j, lower[j] >= snap->lower[k] ? snap->lower[k] : -kInf,
+                          upper[j] <= snap->upper[k] ? snap->upper[k] : kInf, snap->cutoff);
+    }
+}
+
 Int ObjectiveCutoffBounds::numTightenings() const {
     const auto snap = current();
     return snap == nullptr ? 0 : static_cast<Int>(snap->cols.size());
