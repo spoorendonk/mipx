@@ -18,6 +18,7 @@
 #include <filesystem>
 #include <limits>
 #include <numeric>
+#include <random>
 #include <span>
 #include <stdexcept>
 #include <utility>
@@ -3869,6 +3870,138 @@ TEST_CASE("A feasible child LP gives a checked objective cutoff clause", "[mip][
     global.matrix = SparseMatrix(0, 3, {});
     CHECK_FALSE(shortenConflictWithCutoff(global, dual, std::array<Index, 1>{0}, global.col_lower,
                                           global.col_upper, cutoff, failed));
+}
+
+TEST_CASE("A cutoff proof survives round-off on infinite bounds", "[mip][conflicts]") {
+    // z >= 4*x0 proves z >= 4 on x0 = 1. A dual that is off by round-off leaves
+    // a tiny coefficient on z, and row 2 a multiplier for a side it lacks.
+    constexpr Real eps = 1e-13;
+    LpProblem model;
+    model.num_cols = 3;
+    model.obj = {0.0, 0.0, 1.0};
+    model.col_lower = {0.0, 0.0, 0.0};
+    model.col_upper = {1.0, 1.0, kInf};
+    model.col_type = {VarType::Binary, VarType::Binary, VarType::Continuous};
+    model.num_rows = 3;
+    model.row_lower = {-kInf, -kInf, 0.0};
+    model.row_upper = {0.0, 2.0, kInf};
+    model.matrix =
+        SparseMatrix(3, 3, {{0, 0, 4.0}, {0, 2, -1.0}, {1, 1, -8.0}, {1, 2, 1.0}, {2, 1, 1.0}});
+    const std::vector<BranchDecision> path{{0, 1.0, false, 1}, {1, 0.0, true, 2}};
+    const auto prove = [&](std::array<Real, 3> dual, std::vector<BranchDecision>& clause) {
+        return shortenConflictWithCutoff(model, dual, {}, model.col_lower, model.col_upper, 3.0,
+                                         clause);
+    };
+
+    auto clause = path;
+    SECTION("the upper bound follows from another row") {
+        REQUIRE(prove({-1.0 - eps, 0.0, -eps}, clause));
+        REQUIRE(clause.size() == 1);
+        CHECK(clause.front().variable == 0);
+    }
+    SECTION("the lower bound follows from another row") {
+        model.col_lower[2] = -kInf;
+        REQUIRE(prove({-1.0 + eps, 0.0, -eps}, clause));
+        REQUIRE(clause.size() == 1);
+        CHECK(clause.front().variable == 0);
+    }
+    SECTION("the upper bound follows from the cutoff") {
+        model.row_upper[1] = kInf;
+        REQUIRE(prove({-1.0 - eps, 0.0, -eps}, clause));
+        CHECK(clause.size() == 1);
+    }
+    SECTION("nothing bounds the column") {
+        // w, at no cost, has only the round-off of row 1.
+        model.num_cols = 4;
+        model.obj.push_back(0.0);
+        model.col_lower.push_back(0.0);
+        model.col_upper.push_back(kInf);
+        model.col_type.push_back(VarType::Continuous);
+        model.row_lower[1] = 0.0;
+        model.row_upper[1] = kInf;
+        model.matrix =
+            SparseMatrix(3, 4, {{0, 0, 4.0}, {0, 2, -1.0}, {1, 3, 1.0}, {1, 2, 1.0}, {2, 1, 1.0}});
+        CHECK(prove({-1.0, 0.0, 0.0}, clause));
+        clause = path;
+        CHECK_FALSE(prove({-1.0, eps, 0.0}, clause));
+        CHECK(clause.size() == path.size());
+    }
+    SECTION("only round-off is priced at an implied bound") {
+        // This leaves -0.5*z, which a wrong dual can do but round-off cannot.
+        CHECK_FALSE(prove({-1.5, 0.0, 0.0}, clause));
+        CHECK(clause.size() == path.size());
+    }
+}
+
+TEST_CASE("MipSolver learns cutoff clauses with objective propagation on", "[mip][conflicts]") {
+    // Facility location with aggregated linking rows, so that it branches. The
+    // objective has many terms: no single column's bound cuts a node off.
+    constexpr Index sites = 8;
+    constexpr Index clients = 10;
+    Int learned = 0;
+    for (Int seed = 1; seed <= 4; ++seed) {
+        std::mt19937 rng(static_cast<std::uint32_t>(seed));
+        const auto draw = [&](std::uint32_t low, std::uint32_t range) {
+            return static_cast<Real>(low + rng() % range);
+        };
+        LpProblem model;
+        model.num_cols = sites + sites * clients;
+        model.num_rows = sites + clients;
+        model.obj.resize(model.num_cols);
+        model.col_lower.assign(model.num_cols, 0.0);
+        model.col_upper.assign(model.num_cols, kInf);
+        model.col_type.assign(model.num_cols, VarType::Continuous);
+        model.row_lower.assign(model.num_rows, 1.0);
+        model.row_upper.assign(model.num_rows, 1.0);
+        std::vector<Triplet> entries;
+        for (Index s = 0; s < sites; ++s) {
+            model.obj[s] = draw(20, 20);
+            model.col_upper[s] = 1.0;
+            model.col_type[s] = VarType::Binary;
+            model.row_lower[s] = -kInf;
+            model.row_upper[s] = 0.0;
+            entries.push_back({s, s, -static_cast<Real>(clients)});
+            for (Index c = 0; c < clients; ++c) {
+                const Index x = sites + s * clients + c;
+                model.obj[x] = draw(1, 30);
+                entries.push_back({s, x, 1.0});
+                entries.push_back({sites + c, x, 1.0});
+            }
+        }
+        model.matrix = SparseMatrix(model.num_rows, model.num_cols, std::move(entries));
+
+        Real optimum = kInf;
+        for (Int open = 1; open < (1 << sites); ++open) {
+            Real cost = 0.0;
+            for (Index s = 0; s < sites; ++s) {
+                cost += (open >> s & 1) != 0 ? model.obj[s] : 0.0;
+            }
+            for (Index c = 0; c < clients; ++c) {
+                Real nearest = kInf;
+                for (Index s = 0; s < sites; ++s) {
+                    if ((open >> s & 1) != 0) {
+                        nearest = std::min(nearest, model.obj[sites + s * clients + c]);
+                    }
+                }
+                cost += nearest;
+            }
+            optimum = std::min(optimum, cost);
+        }
+
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.setPresolve(false);
+        solver.setCutsEnabled(false);
+        solver.setGapTolerance(0.0);
+        solver.setNumThreads(1);
+        solver.setConflictLpProofsEnabled(true);
+        solver.load(model);
+        const auto result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        CHECK_THAT(result.objective, WithinAbs(optimum, 1e-6));
+        learned += solver.getConflictStats().lp_cutoff_proofs_learned;
+    }
+    CHECK(learned > 0);
 }
 
 TEST_CASE("A combined cutoff proof resolves two propagated bounds to their branch",

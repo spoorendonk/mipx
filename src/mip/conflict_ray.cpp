@@ -7,6 +7,7 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <numeric>
 #include <ranges>
 #include <utility>
 
@@ -15,6 +16,8 @@ namespace {
 
 using Wide = long double;
 constexpr Wide kWideInf = std::numeric_limits<Wide>::infinity();
+/// A weight or coefficient this small next to the largest weight is round-off.
+constexpr Real kRoundOff = 1e-9;
 
 Wide down(Wide value) {
     return std::nextafter(value, -kWideInf);
@@ -60,14 +63,106 @@ Wide minimumProduct(Interval coefficient, Real lower, Real upper) {
     return result == kWideInf ? 0.0L : result;
 }
 
+/// The box, with an infinite bound that only round-off prices replaced by one
+/// that a global row or the cutoff implies over the box, where there is one.
+/// Cancellation leaves round-off on the coefficient of a basic column, which no
+/// infinite bound can price (#823).
+class PricingBox {
+public:
+    std::vector<Real> lower;
+    std::vector<Real> upper;
+
+    /// `objective_side` is the cutoff less the offset, rounded up, if any.
+    PricingBox(const LpProblem& rows, std::span<const Interval> coefficients,
+               std::span<const Real> global_lower, std::span<const Real> global_upper,
+               std::optional<Wide> objective_side, Wide round_off)
+        : lower(global_lower.begin(), global_lower.end()),
+          upper(global_upper.begin(), global_upper.end()),
+          global_lower_(global_lower),
+          global_upper_(global_upper),
+          needed_(coefficients.size()) {
+        bool any = false;
+        for (std::size_t j = 0; j < coefficients.size(); ++j) {
+            const auto& c = coefficients[j];
+            needed_[j] = c.lower >= -round_off && c.upper <= round_off &&
+                         ((c.upper > 0.0L && !std::isfinite(lower[j])) ||
+                          (c.lower < 0.0L && !std::isfinite(upper[j])));
+            any = any || needed_[j];
+        }
+        if (!any) {
+            return;
+        }
+        for (Index row = 0; row < rows.num_rows; ++row) {
+            const auto entries = rows.matrix.row(row);
+            if (std::ranges::any_of(entries.indices, [&](Index j) { return needed_[j]; })) {
+                imply(entries.indices, entries.values, 1.0, rows.row_upper[row]);
+                imply(entries.indices, entries.values, -1.0, -rows.row_lower[row]);
+            }
+        }
+        if (objective_side) {
+            std::vector<Index> columns(rows.obj.size());
+            std::iota(columns.begin(), columns.end(), 0);
+            imply(columns, rows.obj, 1.0, *objective_side);
+        }
+    }
+
+private:
+    /// Use sign*a*x <= side.
+    void imply(std::span<const Index> indices, std::span<const Real> values, Real sign, Wide side) {
+        if (!std::isfinite(side)) {
+            return;
+        }
+        const auto minimum = [&](std::size_t k) {
+            const Real a = sign * values[k];
+            const Index j = indices[k];
+            return a == 0.0 ? 0.0L
+                            : down(static_cast<Wide>(a) *
+                                   (a > 0.0 ? global_lower_[j] : global_upper_[j]));
+        };
+        // The least activity of the other columns, as the sum of those before
+        // and those after: subtracting one would not round safely.
+        suffix_.assign(indices.size() + 1, 0.0L);
+        for (std::size_t k = indices.size(); k-- > 0;) {
+            suffix_[k] = down(suffix_[k + 1] + minimum(k));
+        }
+        Wide prefix = 0.0L;
+        for (std::size_t k = 0; k < indices.size(); ++k) {
+            const Index j = indices[k];
+            const Real a = sign * values[k];
+            const Wide others = down(prefix + suffix_[k + 1]);
+            prefix = down(prefix + minimum(k));
+            if (!needed_[j] || a == 0.0 || !std::isfinite(others)) {
+                continue;
+            }
+            const Wide room = up(side - others);
+            if (a > 0.0 && !std::isfinite(global_upper_[j])) {
+                upper[j] = std::min(upper[j], realUp(up(room / a)));
+            } else if (a < 0.0 && !std::isfinite(global_lower_[j])) {
+                lower[j] = std::max(lower[j], -realUp(-down(room / a)));
+            }
+        }
+    }
+
+    static Real realUp(Wide value) {
+        const Real rounded = static_cast<Real>(value);
+        return rounded < value ? std::nextafter(rounded, std::numeric_limits<Real>::infinity())
+                               : rounded;
+    }
+
+    std::span<const Real> global_lower_;
+    std::span<const Real> global_upper_;
+    std::vector<bool> needed_;
+    std::vector<Wide> suffix_;
+};
+
 bool shortenConflictWithProof(const LpProblem& global_rows, std::span<const Real> weights,
-                              std::span<const Index> local_rows, std::span<const Real> global_lower,
-                              std::span<const Real> global_upper, std::vector<BranchDecision>& path,
+                              std::span<const Index> local_rows, std::span<const Real> box_lower,
+                              std::span<const Real> box_upper, std::vector<BranchDecision>& path,
                               std::optional<Real> cutoff) {
     const auto cols = static_cast<std::size_t>(global_rows.num_cols);
     if ((!cutoff && weights.empty()) ||
         weights.size() != static_cast<std::size_t>(global_rows.num_rows) + local_rows.size() ||
-        global_lower.size() != cols || global_upper.size() != cols || path.empty()) {
+        box_lower.size() != cols || box_upper.size() != cols || path.empty()) {
         return false;
     }
 
@@ -77,6 +172,7 @@ bool shortenConflictWithProof(const LpProblem& global_rows, std::span<const Real
     std::vector<Interval> coefficients(cols);
     Interval beta;
     Wide row_magnitude = 0.0L;
+    std::optional<Wide> objective_side;
     if (cutoff) {
         if (global_rows.sense != Sense::Minimize || global_rows.obj.size() != cols ||
             !std::isfinite(*cutoff) || !std::isfinite(global_rows.obj_offset)) {
@@ -87,8 +183,14 @@ bool shortenConflictWithProof(const LpProblem& global_rows, std::span<const Real
         }
         const Wide rhs = static_cast<Wide>(*cutoff) - global_rows.obj_offset;
         beta = {down(rhs), up(rhs)};
+        objective_side = beta.upper;
         row_magnitude = std::abs(rhs);
     }
+    Real largest_weight = cutoff ? 1.0 : 0.0;  // the objective's own weight
+    for (const Real weight : weights) {
+        largest_weight = std::max(largest_weight, std::abs(weight));
+    }
+    const Real round_off = kRoundOff * largest_weight;
     std::size_t local = 0;
     Index row = 0;
     for (Index i = 0; i < static_cast<Index>(weights.size()); ++i) {
@@ -110,7 +212,12 @@ bool shortenConflictWithProof(const LpProblem& global_rows, std::span<const Real
         const Real side =
             y > 0.0 ? global_rows.row_upper[global_row] : global_rows.row_lower[global_row];
         if (!std::isfinite(side)) {
-            return false;
+            // Round-off in a dual can point at a side the row does not have.
+            // The proof is rechecked below, so it may leave any row out.
+            if (std::abs(y) > round_off) {
+                return false;
+            }
+            continue;
         }
         beta.addProduct(y, side);
         row_magnitude += std::abs(static_cast<Wide>(y) * side);
@@ -122,6 +229,10 @@ bool shortenConflictWithProof(const LpProblem& global_rows, std::span<const Real
     if (!std::isfinite(beta.upper) || local != local_rows.size()) {
         return false;
     }
+    const PricingBox box(global_rows, coefficients, box_lower, box_upper, objective_side,
+                         round_off);
+    const auto& global_lower = box.lower;
+    const auto& global_upper = box.upper;
 
     struct PathColumn {
         Index index;
