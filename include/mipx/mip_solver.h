@@ -1478,11 +1478,13 @@ private:
     /// limit stopped it: no time is left to retry in (#351).
     LpResult resolveNodeLpWithoutVerdict(DualSimplexSolver& lp, const LpResult& first,
                                          Int& node_iters_out, double& node_work_out);
-    /// Record a node left unexplored for want of an LP verdict, with a valid
-    /// lower bound for its subtree (#283); `status` is the LP's, and
-    /// TimeLimit counts it as stopped by the limit (#351). The node's
-    /// worker's scratch keeps its own lowest such bound too (#800).
-    void recordNodeDroppedWithoutVerdict(Real bound, Status status, NodeScratch& scratch);
+    /// Record a node left unexplored for want of an LP verdict, with the
+    /// higher of `objective`, a valid lower bound for its subtree, and the
+    /// bound it inherited (#283); `status` is the LP's, and TimeLimit counts
+    /// it as stopped by the limit (#351). The node's worker's scratch keeps
+    /// its own lowest such bound too (#800).
+    void recordNodeDroppedWithoutVerdict(const BnbNode& node, Real objective, Status status,
+                                         NodeScratch& scratch);
     /// Age the pool and decay the scores as `steps` serial nodes would.
     void ageConflictPool(Int steps = 1);
     // Every conflict helper below that takes `deferred` leaves the pool, the

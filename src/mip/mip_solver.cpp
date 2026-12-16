@@ -3225,7 +3225,11 @@ LpResult MipSolver::separateSlackCuts(DualSimplexSolver& lp, NodeScratch& scratc
     return node_result;
 }
 
-void MipSolver::recordNodeDroppedWithoutVerdict(Real bound, Status status, NodeScratch& scratch) {
+void MipSolver::recordNodeDroppedWithoutVerdict(const BnbNode& node, Real objective, Status status,
+                                                NodeScratch& scratch) {
+    // A worker's LP may lack rows behind the inherited bound, which a gap test
+    // counted and which holds for the subtree, as for published children (#827).
+    const Real bound = std::max(objective, node.lp_bound);
     scratch.dropped_bound = std::min(scratch.dropped_bound, bound);
     std::lock_guard<std::mutex> lock(no_verdict_mutex_);
     if (status == Status::TimeLimit) {
@@ -3792,7 +3796,7 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
     if (node_result.status != Status::Optimal) {
         // No verdict even cold, or the deadline stopped it: the subtree may
         // hold the optimum, so the search is not complete without it (#283).
-        recordNodeDroppedWithoutVerdict(node.lp_bound, node_result.status, node_scratch);
+        recordNodeDroppedWithoutVerdict(node, node.lp_bound, node_result.status, node_scratch);
         return false;
     }
 
@@ -4068,7 +4072,7 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
                     // The node's LP optimum before the tightening still
                     // bounds its subtree (#283).
                     flushTreePresolveStats();
-                    recordNodeDroppedWithoutVerdict(prev_obj, refresh.status, node_scratch);
+                    recordNodeDroppedWithoutVerdict(node, prev_obj, refresh.status, node_scratch);
                     return false;
                 }
                 node_obj_out = refresh.objective;
@@ -4555,7 +4559,7 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
                         restored = resolveNodeLpWithoutVerdict(lp, restored, node_iters_out,
                                                                node_work_out);
                         if (restored.status != Status::Optimal) {
-                            recordNodeDroppedWithoutVerdict(prev_obj, restored.status,
+                            recordNodeDroppedWithoutVerdict(node, prev_obj, restored.status,
                                                             node_scratch);
                             tree_cut_stats.tree_nodes_with_cuts += tree_cut_ran;
                             return false;
@@ -4660,7 +4664,8 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
             if (normalized) {
                 const Real obj = heuristic_detail::computeObjective(problem_, node_primals_out);
                 if (node_obj_out < pruneBound(obj)) {
-                    recordNodeDroppedWithoutVerdict(node_obj_out, Status::Error, node_scratch);
+                    recordNodeDroppedWithoutVerdict(node, node_obj_out, Status::Error,
+                                                    node_scratch);
                 }
                 node_obj_out = obj;
             }
@@ -4692,7 +4697,7 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
         if (repaired.has_value()) {
             node_scratch.subtree_proof_qualified = false;
             if (problem_.hasNativeSos() && node_obj_out < pruneBound(repaired->objective)) {
-                recordNodeDroppedWithoutVerdict(node_obj_out, Status::Error, node_scratch);
+                recordNodeDroppedWithoutVerdict(node, node_obj_out, Status::Error, node_scratch);
             }
             node_primals_out = std::move(repaired->values);
             node_obj_out = repaired->objective;
@@ -4711,9 +4716,10 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
         if (branch_var < 0) {
             node_scratch.subtree_proof_qualified = false;
             if (completion_status == Status::TimeLimit) {
-                recordNodeDroppedWithoutVerdict(node_obj_out, completion_status, node_scratch);
+                recordNodeDroppedWithoutVerdict(node, node_obj_out, completion_status,
+                                                node_scratch);
             } else if (problem_.hasNativeSos()) {
-                recordNodeDroppedWithoutVerdict(node_obj_out, Status::Error, node_scratch);
+                recordNodeDroppedWithoutVerdict(node, node_obj_out, Status::Error, node_scratch);
             }
             return false;
         }
@@ -6346,7 +6352,6 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
             std::optional<BnbNode> node;
             Int node_num = 0;
             {
-                Real inc = persistent ? kInf : read_incumbent();
                 std::unique_lock lock(arm.mutex);
                 while (!persistent || !should_stop.load(std::memory_order_relaxed)) {
                     if (atomic_nodes.load(std::memory_order_relaxed) >= node_limit_ ||
@@ -6355,9 +6360,10 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
                         break;
                     }
 
-                    if (persistent) {
-                        inc = read_incumbent();
-                    }
+                    // Under the arm's lock: a node released since an earlier
+                    // read may have brought an incumbent far below the bounds
+                    // left, and a gap closed on the old one is open (#827).
+                    const Real inc = read_incumbent();
                     if (inc < kInf) {
                         arm_queue.prune(pruneBound(inc));
                     }
@@ -9690,7 +9696,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             log_obj_sign_ * dropped_bound);
     }
     // An open queue means a limit stopped the tree, or its gap test, which
-    // reads the queue alone: with nodes dropped, the gap may still be open
+    // can leave out dropped nodes: with some dropped, the gap may still be open
     // and no limit reached, which is no limit's status. A node the deadline
     // stopped is the time limit's, even when it was the last (#351).
     const bool limit_hit = (!queue.empty() && (!dropped_open || nodes_explored >= node_limit_ ||
