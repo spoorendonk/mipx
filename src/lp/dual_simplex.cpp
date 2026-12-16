@@ -205,6 +205,7 @@ void DualSimplexSolver::setOptions(const DualSimplexOptions& options) {
             devex_clamp_row_ = -1;
         }
         dse_weights_valid_ = false;
+        dse_row_exact_.clear();
     }
     if (options.dse_exact_init != options_.dse_exact_init ||
         options.dse_exact_init_max_dim != options_.dse_exact_init_max_dim) {
@@ -225,6 +226,7 @@ bool DualSimplexSolver::loadUntil(const LpProblem& problem, const Deadline& dead
     factors_available_ = false;
     dse_weights_valid_ = false;
     structure_edited_ = false;  // so were these edits
+    dse_row_exact_.clear();
     if (deadline.passed()) {
         return false;
     }
@@ -839,6 +841,7 @@ bool DualSimplexSolver::applyScaling(const Deadline& deadline) {
     }
     factors_available_ = false;
     dse_weights_valid_ = false;
+    dse_row_exact_.clear();
     matrix_ = std::move(*scaled);
     ++scalings_;
 
@@ -967,6 +970,7 @@ void DualSimplexSolver::setupInitialBasis() {
 
     // Initialize pricing weights.
     devex_weights_.assign(num_rows_, 1.0);
+    dse_row_exact_.clear();
     devex_reset_count_ = 0;
     // A new basis, mid-pass too (a crash restart), takes a new HiGHS Devex
     // framework (#568), begun at its first Devex pivot.
@@ -1169,9 +1173,9 @@ bool DualSimplexSolver::refactorize(const Deadline& deadline, Int RefactorStats:
 
 const char* DualSimplexSolver::ActualWorkStats::name(std::size_t p) {
     constexpr std::array<const char*, kNumPhases> kNames = {
-        "rebuild",     "pricing",       "row solve",   "row price",
-        "ratio test",  "column solve",  "flip update", "primal update",
-        "dual update", "weight update", "LU update",   "other"};
+        "rebuild",      "pricing",     "row solve",     "row price",   "ratio test",
+        "column solve", "flip update", "primal update", "dual update", "weight update",
+        "weight init",  "LU update",   "other"};
     return p < kNames.size() ? kNames[p] : "";
 }
 
@@ -1198,6 +1202,7 @@ LpResult DualSimplexSolver::solve() {
     // clean-up included; each pass restarts only the density history.
     row_price_stats_ = RowPriceStats{};
     dse_fallback_stats_ = DseFallbackStats{};
+    dse_init_stats_ = DseInitStats{};
     actual_work_ = ActualWorkStats{};
     // LU ticks from before this call (edits, tableau rows) are not its work.
     actual_lu_mark_ = lu_.workUnits().ticks();
@@ -1250,6 +1255,7 @@ LpResult DualSimplexSolver::solve() {
             s.dse_fell_back_ = true;
             s.dse_active_ = false;
             s.dse_weights_valid_ = false;
+            s.dse_row_exact_.clear();
             std::fill(s.devex_weights_.begin(), s.devex_weights_.end(), 1.0);
             s.devex_reset_count_ = 0;
             s.devex_clamp_row_ = -1;
@@ -1399,6 +1405,7 @@ void DualSimplexSolver::beginDevexFramework(Index entered, Index left) {
     chargeWork(ActualWorkStats::WeightUpdate,
                devex_weights_.size() + static_cast<std::uint64_t>(numVars()));
     std::fill(devex_weights_.begin(), devex_weights_.end(), 1.0);
+    dse_row_exact_.clear();
     devex_reset_count_ = 0;
     devex_clamp_row_ = -1;
     ++dse_fallback_stats_.devex_frameworks;
@@ -1736,6 +1743,7 @@ LpResult DualSimplexSolver::solveWithColdFallback(const Deadline& deadline) {
     status_ = cold.status;
     dse_fell_back_ = dse_fell_back;
     dse_weights_valid_ = false;
+    dse_row_exact_.clear();
     // The factors are the cold run's; getTableauRow (cut separation) reads
     // them against the restored basis.
     try {
@@ -2551,6 +2559,7 @@ LpResult DualSimplexSolver::cleanUpUnscaled(LpResult res, const Deadline& deadli
         // Put back with the point, so the next warm solve prices as it would
         // have without the clean-up.
         std::vector<Real> devex_weights;
+        std::vector<std::uint8_t> dse_row_exact;
         bool dse_active;
         bool dse_weights_valid;
     };
@@ -2562,9 +2571,9 @@ LpResult DualSimplexSolver::cleanUpUnscaled(LpResult res, const Deadline& deadli
     // The reach-only caller has checked the warm point. Always snapshot it
     // before an unscaled solve can overwrite the point or its basis.
     if (reach_only || primal_held) {
-        scaled_point = Point{primal_,        dual_,       reduced_cost_,     var_status_,
-                             basis_,         nonbasic_,   basis_pos_,        nonbasic_pos_,
-                             devex_weights_, dse_active_, dse_weights_valid_};
+        scaled_point = Point{primal_,        dual_,          reduced_cost_, var_status_,
+                             basis_,         nonbasic_,      basis_pos_,    nonbasic_pos_,
+                             devex_weights_, dse_row_exact_, dse_active_,   dse_weights_valid_};
     }
     if (!unapplyScaling(deadline)) {
         return keep ? res : withdrawVerdict(res, stoppedStatus(deadline));
@@ -2613,6 +2622,7 @@ LpResult DualSimplexSolver::cleanUpUnscaled(LpResult res, const Deadline& deadli
     dse_weights_valid_ = false;  // the clean-up's weights describe the unscaled matrix
     convertValues(false);
     std::fill(devex_weights_.begin(), devex_weights_.end(), 1.0);
+    dse_row_exact_.clear();
     bool verified_optimal = false;
     if (reach_only && clean.status == Status::Optimal && has_basis_) {
         for (Index k : nonbasic_) {
@@ -2663,6 +2673,7 @@ LpResult DualSimplexSolver::cleanUpUnscaled(LpResult res, const Deadline& deadli
         basis_pos_ = std::move(scaled_point->basis_pos);
         nonbasic_pos_ = std::move(scaled_point->nonbasic_pos);
         devex_weights_ = std::move(scaled_point->devex_weights);
+        dse_row_exact_ = std::move(scaled_point->dse_row_exact);
         dse_weights_valid_ = scaled_point->dse_weights_valid;
         if (retainDseWeights()) {
             dse_active_ = scaled_point->dse_active;
@@ -3192,6 +3203,9 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                            options_.pricing == PricingStrategy::Auto) &&
                           !dse_fell_back_;
     dse_active_ = want_dse;
+    if (!dse_active_ || !reuseDseWeights()) {
+        dse_row_exact_.clear();  // Devex writes the same weights
+    }
     dse_pivots_since_init_ = 0;
     dse_btran_work_ = 0.0;
     dse_total_work_ = 0.0;
@@ -3230,6 +3244,43 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             }
             devex_weights_[i] = std::max(kDualTol, norm_sq);
         }
+        ++dse_init_stats_.exact_inits;
+        dse_init_stats_.computed_rows += num_rows_;
+    };
+    // warm_exact_dse_reuse (#829): the same for the rows not known to be
+    // exact, by the BTRANs' patterns.
+    auto exactDseWeightsOfStaleRows = [&]() {
+        std::vector<Real> rho(static_cast<std::size_t>(num_rows_), 0.0);
+        std::vector<Index> pattern;
+        std::int64_t computed = 0;
+        std::uint64_t visited = 0;
+        for (Index i = 0; i < num_rows_; ++i) {
+            if (dse_row_exact_[i] != 0) {
+                continue;
+            }
+            rho[i] = 1.0;
+            pattern.assign(1, i);
+            lu_.btranSparse(rho, pattern);
+            Real norm_sq = 0.0;
+            for (const Index r : pattern) {
+                norm_sq += rho[r] * rho[r];
+                rho[r] = 0.0;
+            }
+            visited += pattern.size();
+            ++computed;
+            if (!std::isfinite(norm_sq)) {
+                // As above, and no row is known any more.
+                std::fill(devex_weights_.begin(), devex_weights_.end(), 1.0);
+                dse_row_exact_.clear();
+                break;
+            }
+            devex_weights_[i] = std::max(kDualTol, norm_sq);
+            dse_row_exact_[i] = 1;
+        }
+        chargeWork(ActualWorkStats::WeightInit, visited);
+        ++dse_init_stats_.exact_inits;
+        dse_init_stats_.computed_rows += computed;
+        dse_init_stats_.kept_rows += num_rows_ - computed;
     };
     auto initDseWeights = [&]() {
         if (!dse_active_) {
@@ -3241,14 +3292,34 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             return;
         }
         constexpr Index kExactInitMinDim = 50;
-        if (std::exchange(dse_exact_init_pending_, false) ||
-            (options_.dse_exact_init && num_rows_ >= kExactInitMinDim &&
-             num_rows_ <= options_.dse_exact_init_max_dim)) {
+        const bool exact = std::exchange(dse_exact_init_pending_, false) ||
+                           (options_.dse_exact_init && num_rows_ >= kExactInitMinDim &&
+                            num_rows_ <= options_.dse_exact_init_max_dim);
+        const bool reuse = reuseDseWeights();
+        if (reuse && !dseRowsTracked()) {
+            // Unit weights are exact at a basis of logicals.
+            const bool logicals =
+                std::ranges::all_of(basis_, [&](Index v) { return v >= num_cols_; });
+            std::fill(devex_weights_.begin(), devex_weights_.end(), 1.0);
+            dse_row_exact_.assign(static_cast<std::size_t>(num_rows_), logicals ? 1 : 0);
+        }
+        lapWork(ActualWorkStats::Other);
+        if (exact && reuse) {
+            exactDseWeightsOfStaleRows();
+        } else if (exact) {
             exactDseWeights();
+        } else if (reuse) {
+            // Approximate, but for the rows that are known.
+            for (Index i = 0; i < num_rows_; ++i) {
+                if (dse_row_exact_[i] == 0) {
+                    devex_weights_[i] = 1.0;
+                }
+            }
         } else {
             // Approximate: reset to 1.0 and let Goldfarb-Forrest converge.
             std::fill(devex_weights_.begin(), devex_weights_.end(), 1.0);
         }
+        lapWork(ActualWorkStats::WeightInit);
         devex_reset_count_ = 0;
         dse_weights_valid_ = retainDseWeights();
     };
@@ -3266,6 +3337,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         dse_active_ = false;
         dse_fell_back_ = true;
         dse_weights_valid_ = false;
+        dse_row_exact_.clear();
         std::fill(devex_weights_.begin(), devex_weights_.end(), 1.0);
         devex_reset_count_ = 0;
         if (dse_fallback_stats_.first_fallback_iteration < 0) {
@@ -3560,6 +3632,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         computeDuals();
         // The pricing weights set above were the slack basis's.
         dse_weights_valid_ = false;
+        dse_row_exact_.clear();
         initDseWeights();
         if (highs_devex && !dse_active_) {
             beginDevexFramework();
@@ -5875,6 +5948,26 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             refreshRowBounds(leaving_row_p);
             refreshRowX(leaving_row_p);
             dse_weights_valid_ = false;
+            if (dseRowsTracked()) {
+                // Only the rows in the column's support change; the pivot
+                // row's BTRAN gives its new weight.
+                Real norm_sq = 0.0;
+                for (const Index i : btran_work.touched()) {
+                    norm_sq += btran_work[i] * btran_work[i];
+                }
+                for (const Index i : pivot_col_pattern) {
+                    if (pivot_col[i] != 0.0) {
+                        dse_row_exact_[i] = 0;
+                    }
+                }
+                const Real weight = norm_sq / (pivot_elem * pivot_elem);
+                if (std::isfinite(weight)) {
+                    devex_weights_[leaving_row_p] = std::max(kDualTol, weight);
+                    dse_row_exact_[leaving_row_p] = 1;
+                }
+                chargeWork(ActualWorkStats::WeightUpdate,
+                           btran_work.touched().size() + pivot_col_pattern.size());
+            }
             basis_pos_[entering_p] = leaving_row_p;
             repair_rejected_row = -1;
             basis_pos_[leaving_var_p] = -1;
@@ -5999,6 +6092,9 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 }
                 if (options_.dse_exact_pivot_weight) {
                     devex_weights_[leaving_row] = computed_weight;
+                    if (dseRowsTracked()) {
+                        dse_row_exact_[leaving_row] = 1;  // and after the pivot
+                    }
                 }
             }
             // Charge: the exact weight's squares.
@@ -6470,6 +6566,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 }
                 // The weights are those of the basis left behind.
                 dse_weights_valid_ = false;
+                dse_row_exact_.clear();
                 initDseWeights();
                 ++degeneracy_stats_.final_primal_restored;
                 status_ = Status::Optimal;
@@ -7252,6 +7349,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             }
             storeDseWeight(leaving_row, w_p / (d_p * d_p));
             if (retainDseWeights() && !dse_weights_valid_) {
+                dse_row_exact_.clear();
                 std::fill(devex_weights_.begin(), devex_weights_.end(), 1.0);
             }
             // Every weight is now at least kDualTol.
@@ -7602,6 +7700,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     has_basis_ = factors_available_ && status_ != Status::Error;
     if (!has_basis_) {
         dse_weights_valid_ = false;
+        dse_row_exact_.clear();
     }
 
     // Final iteration log (only if it wouldn't duplicate a periodic line).
@@ -8011,6 +8110,7 @@ void DualSimplexSolver::setBasis(std::span<const BasisStatus> basis) {
     devex_reset_count_ = 0;
     dse_active_ = false;
     dse_weights_valid_ = false;
+    dse_row_exact_.clear();
     dse_pivots_since_init_ = 0;
     dse_btran_work_ = 0.0;
     dse_total_work_ = 0.0;
@@ -8225,6 +8325,9 @@ void DualSimplexSolver::addRows(std::span<const Index> starts, std::span<const I
     // With new logicals basic, B grows by a lower-left block and -I.
     // The old rows of B^{-1} acquire only zeros in the new coordinates.
     devex_weights_.resize(num_rows_, 1.0);
+    if (static_cast<Index>(dse_row_exact_.size()) == old_rows && old_rows > 0) {
+        dse_row_exact_.resize(static_cast<std::size_t>(num_rows_), 0);
+    }
 
     // With no basis to extend, resizing is all there is to do: pushing the new
     // logicals onto a basis_ that does not describe the current problem, and
@@ -8276,6 +8379,7 @@ bool DualSimplexSolver::unapplyScaling(const Deadline& deadline) {
     }
     factors_available_ = false;
     dse_weights_valid_ = false;
+    dse_row_exact_.clear();
     matrix_ = std::move(*unscaled);
     for (Index i = 0; i < num_rows_; ++i) {
         if (row_lower_[i] != -kInf) {
@@ -8444,6 +8548,23 @@ void DualSimplexSolver::removeRows(std::span<const Index> rows) {
             }
         }
 
+        // The weights that stay exact (#829): with every removed row's logical
+        // basic at a position dropped here, the rows B^{-T} e_i of the other
+        // positions lose only zeros.
+        bool keep_weights = static_cast<Index>(dse_row_exact_.size()) == old_rows;
+        std::vector<Real> kept_weights;
+        std::vector<std::uint8_t> kept_exact;
+        if (keep_weights) {
+            kept_weights.assign(static_cast<std::size_t>(new_rows), 1.0);
+            kept_exact.assign(static_cast<std::size_t>(new_rows), 0);
+        }
+        const auto keepWeight = [&](Index old_pos, Index new_pos) {
+            if (keep_weights && dse_row_exact_[old_pos] != 0) {
+                kept_weights[new_pos] = devex_weights_[old_pos];
+                kept_exact[new_pos] = 1;
+            }
+        };
+
         bool can_preserve = !repack_failed;
         std::vector<Index> new_basis(static_cast<std::size_t>(new_rows), -1);
         if (!can_preserve || static_cast<Index>(basis_.size()) != old_rows) {
@@ -8466,6 +8587,7 @@ void DualSimplexSolver::removeRows(std::span<const Index> rows) {
                     can_preserve = false;
                     break;
                 }
+                keepWeight(old_pos, pos);
                 new_basis[pos++] = new_var;
             }
             if (pos != new_rows) {
@@ -8475,6 +8597,9 @@ void DualSimplexSolver::removeRows(std::span<const Index> rows) {
             for (Index old_row = 0; old_row < old_rows; ++old_row) {
                 Index new_row = row_map[old_row];
                 if (new_row < 0) {
+                    const Index dropped = basis_[old_row];
+                    keep_weights = keep_weights && dropped >= num_cols_ && dropped < old_vars &&
+                                   row_map[dropped - num_cols_] < 0;
                     continue;
                 }
                 Index old_var = basis_[old_row];
@@ -8487,6 +8612,7 @@ void DualSimplexSolver::removeRows(std::span<const Index> rows) {
                     can_preserve = false;
                     break;
                 }
+                keepWeight(old_row, new_row);
                 new_basis[new_row] = new_var;
             }
             for (Index i = 0; i < new_rows; ++i) {
@@ -8570,7 +8696,13 @@ void DualSimplexSolver::removeRows(std::span<const Index> rows) {
                 nonbasic_pos_[nonbasic_[pos]] = pos;
             }
             dual_.assign(static_cast<std::size_t>(num_rows_), 0.0);
-            devex_weights_.assign(static_cast<std::size_t>(num_rows_), 1.0);
+            if (keep_weights) {
+                devex_weights_ = std::move(kept_weights);
+                dse_row_exact_ = std::move(kept_exact);
+            } else {
+                devex_weights_.assign(static_cast<std::size_t>(num_rows_), 1.0);
+                dse_row_exact_.clear();
+            }
             dse_weights_valid_ = false;
             devex_reset_count_ = 0;
             has_basis_ = true;
@@ -8641,6 +8773,13 @@ bool DualSimplexSolver::pivotInRemovedRowLogicals(std::span<const Index> row_map
         }
         const Index slack = num_cols_ + row;
         const Index leaving = basis_[best];
+        if (dseRowsTracked()) {
+            for (Index p = 0; p < num_rows_; ++p) {
+                if (alpha[p] != 0.0) {
+                    dse_row_exact_[p] = 0;
+                }
+            }
+        }
         lu_.updateFromFtranColumn(best, alpha);
         basis_[best] = slack;
         basis_pos_[slack] = best;
@@ -8666,6 +8805,7 @@ void DualSimplexSolver::dropBasis() {
     has_basis_ = false;
     factors_available_ = false;
     dse_weights_valid_ = false;
+    dse_row_exact_.clear();
     basis_.assign(static_cast<std::size_t>(num_rows_), -1);
     basis_pos_.assign(static_cast<std::size_t>(new_vars), -1);
     nonbasic_.clear();
@@ -8907,6 +9047,29 @@ bool DualSimplexSolver::swapOutBasicColumns(std::span<const Index> cols) {
             }
             row.touched.clear();
             d[entering] = 0.0;
+        }
+        if (dseRowsTracked()) {
+            // The rows the swap changes: the support of the entering column's
+            // FTRAN, p's among them.
+            std::vector<Real> alpha(static_cast<std::size_t>(num_rows_), 0.0);
+            std::vector<Index> pattern;
+            if (entering >= num_cols_) {
+                alpha[entering - num_cols_] = -1.0;
+                pattern.push_back(entering - num_cols_);
+            } else {
+                const auto cv = matrix_.col(entering);
+                for (Index q = 0; q < cv.size(); ++q) {
+                    alpha[cv.indices[q]] = cv.values[q];
+                    pattern.push_back(cv.indices[q]);
+                }
+            }
+            lu_.ftranSparse(alpha, pattern);
+            for (const Index i : pattern) {
+                if (alpha[i] != 0.0) {
+                    dse_row_exact_[i] = 0;
+                }
+            }
+            dse_row_exact_[p] = 0;
         }
         if (entering >= num_cols_) {
             const Index r = entering - num_cols_;

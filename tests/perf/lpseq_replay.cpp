@@ -102,8 +102,9 @@ struct Options {
 // --work-csv: a dual arm's solve time by phase (#662), the seconds of
 // DualSimplexSolver::ActualWorkStats under actual_work_times, one column per
 // phase in its order, named as ActualWorkStats::name gives it, then the
-// iteration of the solve's first DSE-to-Devex fallback (-1 for none) and the
-// solve's fallbacks by reason (DualSimplexSolver::DseFallbackStats, #665).
+// iteration of the solve's first DSE-to-Devex fallback (-1 for none), the
+// solve's fallbacks by reason (DualSimplexSolver::DseFallbackStats, #665) and
+// its exact DSE weight initializations (DualSimplexSolver::DseInitStats, #829).
 void writeWorkHeader(std::ostream& out) {
     using W = DualSimplexSolver::ActualWorkStats;
     out << "seq,arm,iterations";
@@ -114,7 +115,8 @@ void writeWorkHeader(std::ostream& out) {
         out << ',' << n << "_s";
     }
     out << ",dse_fallback_iteration,dse_fallbacks_cost,dse_fallbacks_degenerate,"
-           "dse_fallbacks_density,dse_fallbacks_weight_error\n";
+           "dse_fallbacks_density,dse_fallbacks_weight_error,"
+           "dse_exact_inits,dse_init_rows,dse_init_kept_rows\n";
 }
 
 void writeWorkRow(std::ostream& out, const std::string& seq, const std::string& arm, Int iterations,
@@ -125,7 +127,9 @@ void writeWorkRow(std::ostream& out, const std::string& seq, const std::string& 
     }
     const auto& fb = dual.getDseFallbackStats();
     out << ',' << fb.first_fallback_iteration << ',' << fb.cost << ',' << fb.degenerate << ','
-        << fb.density << ',' << fb.weight_error << '\n';
+        << fb.density << ',' << fb.weight_error;
+    const auto& init = dual.getDseInitStats();
+    out << ',' << init.exact_inits << ',' << init.computed_rows << ',' << init.kept_rows << '\n';
 }
 
 // --refactor-csv: a dual arm's factorizations of one solve by trigger (#517),

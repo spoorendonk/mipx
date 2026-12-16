@@ -208,6 +208,16 @@ struct DualSimplexOptions {
     // iterations went from 1.29x HiGHS's to 1.12x, planar150's from 1.46x to
     // 1.10x. On by default with warm_box_phase1 (see there); off in legacy().
     bool warm_exact_dse_init = true;
+    // Under warm_exact_dse_init, recompute only the rows whose weight is not
+    // known to be exact (#829), not all m. An edit leaves most rows
+    // B^{-T} e_i as they were: addCols and the removal of nonbasic columns
+    // all of them, addRows the old rows, removeRows the rows kept once the
+    // removed rows' logicals are basic. A primal pivot or a basis swap made
+    // by an edit changes only the rows in its column's support. The kept
+    // weights are Goldfarb-Forrest updates of exact ones, so near exact.
+    // Needs retain_dse_weights and dse_exact_pivot_weight, without which
+    // every row is recomputed. Opt-in.
+    bool warm_exact_dse_reuse = false;
     // Bound flips in the dual ratio test on every LP, and the gate that holds
     // them back until the primal infeasibility is high or stalled. Unset, the
     // pricing strategy decides (#609): Auto has flips always on and no gate,
@@ -1014,6 +1024,7 @@ public:
             DualUpdate,    // reduced costs and y; primal Devex weights
             WeightUpdate,  // DSE (its FTRAN included) or dual Devex weights,
                            // but not the exact weight's squares (RowSolve)
+            WeightInit,    // DSE weights from scratch (exact: a BTRAN a row)
             LuUpdate,      // the factors' update
             Other,         // the rest: LU ticks and time outside the above
             kNumPhases
@@ -1071,6 +1082,14 @@ public:
     [[nodiscard]] const DseFallbackStats& getDseFallbackStats() const {
         return dse_fallback_stats_;
     }
+
+    /// Exact DSE weight initializations of the most recent solve(), all passes.
+    struct DseInitStats {
+        Int exact_inits = 0;
+        std::int64_t computed_rows = 0;  // a BTRAN each
+        std::int64_t kept_rows = 0;      // warm_exact_dse_reuse (#829)
+    };
+    [[nodiscard]] const DseInitStats& getDseInitStats() const { return dse_init_stats_; }
 
     /// Basis starts and recoveries across all passes of the most recent solve().
     struct BasisStartStats {
@@ -1568,6 +1587,21 @@ private:
     // warm_exact_dse_init, or initialized DSE weights after the edit
     // (warm_exact_dse_init, #774).
     bool structure_edited_ = false;
+    // warm_exact_dse_reuse (#829): by basis position, 1 where devex_weights_
+    // holds the row's DSE weight for the current basis, computed exactly and
+    // since then carried by Goldfarb-Forrest updates; unlike
+    // dse_weights_valid_, never 1 for a unit guess. Any size but num_rows_
+    // means no row is known. Whatever writes the weights or changes the basis
+    // otherwise must clear it or the rows it touches.
+    std::vector<std::uint8_t> dse_row_exact_;
+    [[nodiscard]] bool reuseDseWeights() const {
+        return options_.warm_exact_dse_reuse && options_.warm_exact_dse_init &&
+               options_.retain_dse_weights && options_.dse_exact_pivot_weight;
+    }
+    [[nodiscard]] bool dseRowsTracked() const {
+        return !dse_row_exact_.empty() &&
+               dse_row_exact_.size() == static_cast<std::size_t>(num_rows_);
+    }
     [[nodiscard]] bool retainDseWeights() const {
         return options_.retain_dse_weights || dse_stall_switched_;
     }
@@ -1683,6 +1717,7 @@ private:
     // reset each solve().
     RowPriceStats row_price_stats_{};
     DseFallbackStats dse_fallback_stats_{};
+    DseInitStats dse_init_stats_{};
     // The second work counter (#622). Open for the length of a solve() under
     // actual_work_counter; closed, the two calls below do nothing.
     ActualWorkStats actual_work_{};

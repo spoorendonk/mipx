@@ -54,6 +54,7 @@ constexpr auto kFields = std::to_array<Field>({
     MIPX_FIELD(box_phase1_cost_perturbation_scale),
     MIPX_FIELD(warm_box_phase1),
     MIPX_FIELD(warm_exact_dse_init),
+    MIPX_FIELD(warm_exact_dse_reuse),
     MIPX_FIELD(enable_bfrt),
     MIPX_FIELD(enable_adaptive_bfrt),
     MIPX_FIELD(adaptive_bfrt_max_pinf),

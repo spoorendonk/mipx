@@ -683,6 +683,8 @@ before the main pass. `--warm-exact-dse-init` and
 `DualSimplexOptions::warm_exact_dse_init` (on by default), again only for
 `dual-warm`: a warm solve after rows or columns were added or
 removed starts DSE pricing with exact weights, as HiGHS does.
+`--dual-option warm_exact_dse_reuse=on` (#829, off by default) has that start
+recompute only the weights the edit, or a primal pivot before it, changed.
 Use separate replays to compare each option with
 the default. `--dual-stats-csv` writes one row per solve and dual arm to a
 separate file with these columns.
@@ -818,8 +820,13 @@ fallback (`-1` for none), and its fallbacks by reason
 (`DualSimplexSolver::DseFallbackStats`, #665):
 
 ```text
-seq,arm,iterations,rebuild_s,pricing_s,row_solve_s,row_price_s,ratio_test_s,column_solve_s,flip_update_s,primal_update_s,dual_update_s,weight_update_s,lu_update_s,other_s,dse_fallback_iteration,dse_fallbacks_cost,dse_fallbacks_degenerate,dse_fallbacks_density,dse_fallbacks_weight_error
+seq,arm,iterations,rebuild_s,pricing_s,row_solve_s,row_price_s,ratio_test_s,column_solve_s,flip_update_s,primal_update_s,dual_update_s,weight_update_s,weight_init_s,lu_update_s,other_s,dse_fallback_iteration,dse_fallbacks_cost,dse_fallbacks_degenerate,dse_fallbacks_density,dse_fallbacks_weight_error,dse_exact_inits,dse_init_rows,dse_init_kept_rows
 ```
+
+`weight_init_s` is the time of the DSE weight initializations. The last three
+columns (`DualSimplexSolver::DseInitStats`, #829) count the solve's exact
+ones, the rows they computed, at a BTRAN each, and the rows
+`warm_exact_dse_reuse` kept.
 
 It turns on `actual_work_counter` and `actual_work_times` for the dual arms.
 The counters leave the pivots unchanged, but reading the clock in every phase

@@ -3648,6 +3648,160 @@ TEST_CASE("DualSimplex: warm_exact_dse_init is on by default and off in legacy()
     CHECK_FALSE(DualSimplexOptions::legacy().warm_exact_dse_init);
 }
 
+TEST_CASE("DualSimplex: warm_exact_dse_reuse keeps only weights that are still exact",
+          "[dual_simplex][dse][warm]") {
+    using Access = mipx::test::DualSimplexPricingAccess;
+    // Dense rows, where a basis swap changes every row of B^{-1}, and
+    // diagonal blocks, where it changes those of one block (#829).
+    const bool blocks = GENERATE(false, true);
+    CAPTURE(blocks);
+    const auto lp = blocks ? buildBlockDiagonalLP(30, 12) : buildBoxedRangedLP(40, 120);
+
+    DualSimplexOptions opts;
+    opts.pricing = PricingStrategy::SteepestEdge;
+    DualSimplexSolver reference;  // every row recomputed, the default
+    reference.setVerbose(false);
+    reference.setOptions(opts);
+    reference.load(lp);
+    opts.warm_exact_dse_reuse = true;
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    solver.setOptions(opts);
+    solver.load(lp);
+
+    const auto solveBoth = [&]() {
+        const auto result = solver.solve();
+        const auto expected = reference.solve();
+        REQUIRE(result.status == Status::Optimal);
+        REQUIRE(expected.status == Status::Optimal);
+        CHECK_THAT(result.objective, WithinRel(expected.objective, 1e-9));
+    };
+    // The weights a solve after an edit starts on are exact, kept or not.
+    const auto startAfterEdit = [&]() {
+        solver.setIterationLimit(0);
+        REQUIRE(solver.solve().status == Status::IterLimit);
+        solver.setIterationLimit(1000000);
+        CHECK_FALSE(solver.basisStartStats().cold_start);
+        const auto weights = Access::dseWeights(solver);
+        const auto exact = Access::exactDseWeights(solver);
+        REQUIRE(weights.size() == exact.size());
+        Real max_rel_error = 0.0;
+        for (std::size_t i = 0; i < weights.size(); ++i) {
+            max_rel_error = std::max(max_rel_error, std::abs(weights[i] - exact[i]) / exact[i]);
+        }
+        CHECK(max_rel_error < 1e-6);
+        const auto stats = solver.getDseInitStats();
+        CHECK(stats.exact_inits == 1);
+        CHECK(stats.computed_rows + stats.kept_rows == static_cast<std::int64_t>(weights.size()));
+        return stats;
+    };
+    const auto firstOfStatus = [&](BasisStatus status, Index begin, Index end) {
+        const auto basis = solver.getBasis();
+        for (Index k = begin; k < end; ++k) {
+            if (basis[static_cast<std::size_t>(k)] == status) {
+                return k;
+            }
+        }
+        return Index{-1};
+    };
+    solveBoth();
+    Index num_rows = lp.num_rows;
+    Index num_cols = lp.num_cols;
+
+    SECTION("addRows computes the new rows only") {
+        const auto x = solver.getPrimalValues();
+        std::vector<Index> starts = {0};
+        std::vector<Index> indices;
+        std::vector<Real> values;
+        std::vector<Real> upper;
+        for (Index r = 0; r < 3; ++r) {
+            Real activity = 0.0;
+            for (Index j = r; j < num_cols; j += 7) {
+                indices.push_back(j);
+                values.push_back(1.0);
+                activity += x[static_cast<std::size_t>(j)];
+            }
+            starts.push_back(static_cast<Index>(indices.size()));
+            upper.push_back(activity - 0.05);
+        }
+        const std::vector<Real> lower(3, -kInf);
+        solver.addRows(starts, indices, values, lower, upper);
+        reference.addRows(starts, indices, values, lower, upper);
+        CHECK(startAfterEdit().computed_rows == 3);
+        solveBoth();
+
+        // Out again, at their bound: a swap per row, then the rest is kept.
+        const std::vector<Index> rows = {num_rows, num_rows + 2};
+        solver.removeRows(rows);
+        reference.removeRows(rows);
+        startAfterEdit();
+        solveBoth();
+    }
+
+    SECTION("addCols computes none, and a primal pivot only marks what it changes") {
+        // Attractive columns: the re-solve takes primal pivots, or box dual
+        // phase 1 pivots, before the next edit.
+        const std::vector<Index> starts = {0, 2, 4};
+        const std::vector<Index> indices = {0, 1, num_rows - 2, num_rows - 1};
+        const std::vector<Real> values = {1.0, -1.0, 1.0, 1.0};
+        const std::vector<Real> obj = {-5.0, -5.0};
+        const std::vector<Real> lower = {0.0, 0.0};
+        const std::vector<Real> upper = {1.0, 2.0};
+        solver.addCols(starts, indices, values, obj, lower, upper);
+        reference.addCols(starts, indices, values, obj, lower, upper);
+        num_cols += 2;
+        CHECK(startAfterEdit().computed_rows == 0);
+        solveBoth();
+        solver.addCols(starts, indices, values, obj, lower, upper);
+        reference.addCols(starts, indices, values, obj, lower, upper);
+        startAfterEdit();
+        solveBoth();
+    }
+
+    SECTION("removeCols computes what its basis swaps change") {
+        const Index nonbasic = firstOfStatus(BasisStatus::AtLower, 0, num_cols);
+        REQUIRE(nonbasic >= 0);
+        const std::vector<Index> out = {nonbasic};
+        solver.removeCols(out);
+        reference.removeCols(out);
+        --num_cols;
+        CHECK(startAfterEdit().computed_rows == 0);
+        solveBoth();
+
+        const Index basic = firstOfStatus(BasisStatus::Basic, 0, num_cols);
+        REQUIRE(basic >= 0);
+        const std::vector<Index> swapped = {basic};
+        solver.removeCols(swapped);
+        reference.removeCols(swapped);
+        const auto stats = startAfterEdit();
+        CHECK(stats.computed_rows > 0);
+        if (blocks) {
+            CHECK(stats.kept_rows > 0);
+        }
+        solveBoth();
+    }
+
+    SECTION("removeRows computes what its basis swaps change") {
+        // A removed row whose logical is nonbasic takes a swap.
+        const Index tight = firstOfStatus(BasisStatus::AtLower, num_cols, num_cols + num_rows);
+        REQUIRE(tight >= 0);
+        const std::vector<Index> rows = {tight - num_cols};
+        solver.removeRows(rows);
+        reference.removeRows(rows);
+        --num_rows;
+        const auto stats = startAfterEdit();
+        if (blocks) {
+            CHECK(stats.kept_rows > 0);
+        }
+        solveBoth();
+    }
+}
+
+TEST_CASE("DualSimplex: warm_exact_dse_reuse is opt-in", "[dual_simplex]") {
+    CHECK_FALSE(DualSimplexOptions{}.warm_exact_dse_reuse);
+    CHECK_FALSE(DualSimplexOptions::legacy().warm_exact_dse_reuse);
+}
+
 TEST_CASE("DualSimplex: the fused update passes give the same pivots and weights",
           "[dual_simplex][dse]") {
     using Access = mipx::test::DualSimplexPricingAccess;
