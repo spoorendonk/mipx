@@ -268,6 +268,7 @@ Int SeparatorManager::separateModKAggregation(DualSimplexSolver& lp, const LpPro
         !separateFor.template operator()<5>()) {
         separateFor.template operator()<7>();
     }
+    work_ += trans_lp.work() + base.work;
     return accepted;
 }
 

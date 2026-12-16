@@ -133,6 +133,10 @@ public:
                                                              std::span<const Index> selected = {},
                                                              Index* next = nullptr) const;
 
+    /// Ticks (work_units.h) addCut has spent comparing cuts with the pooled
+    /// ones. A long cut against a full pool is most of a separator's time.
+    [[nodiscard]] std::uint64_t scanWork() const { return scan_work_; }
+
     /// Number of cuts in the pool.
     [[nodiscard]] Index size() const { return static_cast<Index>(cuts_.size()); }
 
@@ -164,6 +168,7 @@ private:
     };
     std::vector<Entry> cuts_;
     std::uint64_t next_id_ = 0;
+    std::uint64_t scan_work_ = 0;
     Real parallelism_threshold_ = 0.9;
     Real min_efficacy_ = 1e-5;
 };

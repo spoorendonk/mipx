@@ -174,11 +174,12 @@ CutRoundPolicy CutManager::beginRound(Int round, bool is_root, Index depth,
 void CutManager::recordRound(
     const CutSeparationStats& separation_stats,
     const std::array<Int, static_cast<std::size_t>(CutFamily::Count)>& selected_by_family,
-    Real lp_delta, Real orthogonality, double separation_seconds, double reopt_work, bool is_root,
-    Index depth, bool allow_carried_cuts) {
+    Real lp_delta, Real orthogonality, double reopt_work, bool is_root, Index depth,
+    bool allow_carried_cuts) {
     ++node_rounds_used_;
     const Int total_selected =
         std::accumulate(selected_by_family.begin(), selected_by_family.end(), 0);
+    const std::uint64_t separation_ticks = separation_stats.work();
 
     for (std::size_t fi = 0; fi < family_kpis_.size(); ++fi) {
         const CutFamily family = static_cast<CutFamily>(fi);
@@ -212,9 +213,8 @@ void CutManager::recordRound(
         kpi.last_round_lp_delta = fam_delta;
         kpi.reopt_work += fam_reopt_work;
 
-        const double fam_sep_time = separation_seconds + round.time_seconds;
-        const Real roi =
-            fam_delta / static_cast<Real>(fam_reopt_work + 1000.0 * fam_sep_time + 1e-9);
+        const double fam_sep_work = static_cast<double>(separation_ticks + round.work) * 1e-6;
+        const Real roi = fam_delta / static_cast<Real>(fam_reopt_work + fam_sep_work + 1e-9);
         kpi.roi_ema = kEmaAlpha * roi + (1.0 - kEmaAlpha) * kpi.roi_ema;
 
         if (selected > 0) {

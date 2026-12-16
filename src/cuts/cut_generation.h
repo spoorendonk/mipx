@@ -39,6 +39,8 @@ struct BaseInequality {
     std::vector<Real> offset;
     std::vector<char> integral;
     Real rhs = 0.0;
+    /// Ticks (work_units.h) of the cuts generated in it; clear() keeps them.
+    std::uint64_t work = 0;
 
     [[nodiscard]] std::size_t size() const { return cols.size(); }
 

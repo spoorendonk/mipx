@@ -27,6 +27,12 @@ struct CutFamilyStats {
     Real efficacy_sum = 0.0;
     Real lp_delta = 0.0;
     double time_seconds = 0.0;
+    // Ticks (work_units.h), about a nanosecond each: what decisions read in
+    // place of time_seconds, so that they repeat (#808). An estimate: Gomory,
+    // path and the HiGHS-style cMIR and mod-k cuts count the entries they
+    // visit, the other families their loops' steps. The tableau rows' BTRANs
+    // are in the next LP solve's work units instead.
+    std::uint64_t work = 0;
     // Coefficient strengthening (SeparatorManager::setStrengthenCuts): accepted
     // cuts with at least one coefficient tightened, the coefficients tightened,
     // and the efficacy those cuts gained over their unstrengthened form, summed.
@@ -53,6 +59,14 @@ struct CutSeparationStats {
     }
     [[nodiscard]] const CutFamilyStats& at(CutFamily family) const {
         return families[static_cast<std::size_t>(family)];
+    }
+    /// The families' ticks, summed.
+    [[nodiscard]] std::uint64_t work() const {
+        std::uint64_t ticks = 0;
+        for (const CutFamilyStats& s : families) {
+            ticks += s.work;
+        }
+        return ticks;
     }
 };
 
@@ -155,7 +169,9 @@ private:
     /// and most rows are skipped by a filter that costs less than a clock
     /// read. The quadratic loops call it per inner step, so a long row still
     /// reaches the clock quickly. Once past, it stays past.
+    /// Being called once a step, it also counts the steps as work.
     [[nodiscard]] bool pastDeadline() const {
+        work_ += kStepTicks;
         if (!deadline_.isSet()) {
             return false;
         }
@@ -255,6 +271,10 @@ private:
     // thread at a time.
     mutable unsigned deadline_polls_ = 0;
     mutable bool past_deadline_ = false;
+    // Ticks of every separate() so far, the pool's scans left out.
+    static constexpr std::uint64_t kStepTicks = 32;
+    static constexpr std::uint64_t kTableauTicks = 4;
+    mutable std::uint64_t work_ = 0;
     const LpProblem* problem_ = nullptr;  // set by separate() for maybeStrengthen
 
     /// A bound that fixing a binary to 0 or 1 propagates to a non-binary

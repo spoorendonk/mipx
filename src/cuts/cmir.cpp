@@ -204,6 +204,7 @@ Int SeparatorManager::separateCmir(DualSimplexSolver& lp, const LpProblem& probl
         }
     }
 
+    work_ += base.work;
     return accepted;
 }
 

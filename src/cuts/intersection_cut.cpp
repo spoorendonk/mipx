@@ -116,7 +116,7 @@ Int SeparatorManager::separateIntersectionCut(DualSimplexSolver& lp, const LpPro
         const Candidate& cand = candidates[ci];
         ++stats.attempted;
 
-        lp.getTableauRow(cand.basis_pos, tab_row);
+        work_ += kTableauTicks * lp.getTableauRow(cand.basis_pos, tab_row);
 
         const Real b = primals[cand.col];
         const Real f0 = b - std::floor(b);
@@ -200,8 +200,8 @@ Int SeparatorManager::separateMultiRow(DualSimplexSolver& lp, const LpProblem& p
             const Candidate& cand1 = candidates[c1];
             const Candidate& cand2 = candidates[c2];
 
-            lp.getTableauRow(cand1.basis_pos, tab_row1);
-            lp.getTableauRow(cand2.basis_pos, tab_row2);
+            work_ += kTableauTicks * lp.getTableauRow(cand1.basis_pos, tab_row1);
+            work_ += kTableauTicks * lp.getTableauRow(cand2.basis_pos, tab_row2);
 
             const Real v1 = primals[cand1.col];
             const Real v2 = primals[cand2.col];

@@ -2681,6 +2681,26 @@ TEST_CASE("MipSolver: root recheck installs carried cuts in a round with no new 
     CHECK(rounds_with({.cuts_per_family = 1, .time_share = 1e-12}, 2) == std::pair{1, 1});
     CHECK(rounds_with({.cuts_per_family = 1, .time_share = 1.0}, 2) == std::pair{2, 2});
 
+    // In the deterministic mode, the default, the share is one of the work at
+    // kWorkUnitsPerSecond, so a share that ends the loop midway ends it at the
+    // same round every run (#808). The loop here takes microseconds, so by the
+    // clock the round would vary.
+    Int last_rounds = 1;
+    bool stopped_midway = false;
+    for (Real share = 1e-12; share < 1e-3; share *= 2.0) {
+        CAPTURE(share);
+        const RootCutLimits limits{.rounds = 4, .cuts_per_family = 1, .time_share = share};
+        const auto expected = rounds_with(limits, 2);
+        CHECK(expected.first >= last_rounds);
+        for (int repeat = 0; repeat < 4; ++repeat) {
+            CHECK(rounds_with(limits, 2) == expected);
+        }
+        last_rounds = expected.first;
+        stopped_midway = stopped_midway || (last_rounds > 1 && last_rounds < 4);
+    }
+    CHECK(last_rounds == 4);
+    CHECK(stopped_midway);
+
     MipSolver solver;
     CHECK_THROWS_AS(solver.setRootCutLimits({.time_share = -0.1}), std::invalid_argument);
     CHECK_THROWS_AS(solver.setRootCutLimits({.time_share = 1.5}), std::invalid_argument);

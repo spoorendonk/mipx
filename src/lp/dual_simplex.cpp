@@ -9115,12 +9115,14 @@ void DualSimplexSolver::setColObjective(Index col, Real cost) {
 //  getTableauRow — for cut generation
 // ---------------------------------------------------------------------------
 
-void DualSimplexSolver::getTableauRow(Index basis_pos, std::vector<Real>& tableau_row) {
+std::uint64_t DualSimplexSolver::getTableauRow(Index basis_pos, std::vector<Real>& tableau_row) {
     Index nv = numVars();
     tableau_row.assign(static_cast<std::size_t>(nv), 0.0);
     if (!has_basis_ || !factors_available_) {
-        return;
+        return 0;
     }
+    // The dense passes over the row: clear, slacks, scaling.
+    std::uint64_t visited = 2 * static_cast<std::uint64_t>(nv);
 
     // BTRAN: compute rho = B^{-T} * e_{basis_pos}.
     std::vector<Real> rho(static_cast<std::size_t>(num_rows_), 0.0);
@@ -9138,6 +9140,7 @@ void DualSimplexSolver::getTableauRow(Index basis_pos, std::vector<Real>& tablea
             continue;
         }
         auto rv = matrix_.row(i);
+        visited += static_cast<std::uint64_t>(rv.size());
         for (Index p = 0; p < rv.size(); ++p) {
             tableau_row[rv.indices[p]] += rho_i * rv.values[p];
         }
@@ -9187,6 +9190,7 @@ void DualSimplexSolver::getTableauRow(Index basis_pos, std::vector<Real>& tablea
             tableau_row[num_cols_ + k] *= cs_bvar * row_scale_[k];
         }
     }
+    return visited;
 }
 
 // Adding theta times the tableau row of a basic column r,

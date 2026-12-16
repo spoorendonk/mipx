@@ -113,7 +113,7 @@ Key options:
 | `--root-cut-rounds N` | 50 in auto | Run at most `N` root cut rounds. Zero keeps the cut effort's own limit, 6 in auto |
 | `--root-cuts-per-round N` | 200 in auto | Install at most `N` cuts in a root round. Zero keeps the cut effort's own limit, 25 in auto |
 | `--root-cuts-per-family N` | 100 in auto | Install at most `N` cuts of one family in a root round. Zero keeps the cut effort's own limit, 8 in auto. A family auto has dropped keeps its limit of 1 |
-| `--root-cut-time-share F` | 0.2 in auto | Start a root cut round after the first only while the loop has used less than `F` of the time limit; a root restart's loop takes `F` of the time left. Zero sets no share, and without a time limit there is none to take |
+| `--root-cut-time-share F` | 0.2 in auto | Start a root cut round after the first only while the loop has used less than `F` of the time limit; a root restart's loop takes `F` of the time left. In the deterministic mode, the default, the loop's work stands for its time, at 1000 work units a second, so that runs repeat. Zero sets no share, and without a time limit there is none to take |
 | `--root-cut-recheck` / `--no-root-cut-recheck` | on | Rank uninstalled root cuts by current efficacy and fill the round quota subject to family caps |
 | `--root-cut-propagation` | off | Apply bounded row deductions from the root model and installed cuts during root cut rounds |
 | `--root-cut-inference` | off | Propagate installed rows and use retained global bounds in implied-bound separation. Also uses cliques with `--clique-table` and binary implications with `--probing` or `--systematic-probing` |
