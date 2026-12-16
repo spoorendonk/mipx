@@ -3679,8 +3679,6 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
     // any worker's basis covers a prefix of them (#796). So does the root's,
     // which the queue holds only if it fits the workers' first rows (#807).
     const bool pool_worker = node_scratch.tree_cut_proposals != nullptr;
-    const bool opportunistic_pool_worker =
-        pool_worker && parallel_mode_ == ParallelMode::Opportunistic;
     if (!node.basis.empty() && node.basis_rows == lp.numRows()) {
         ++node_stats.warm_starts;
         lp.setBasis(node.basis);
@@ -4624,14 +4622,7 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
         normalizeSosFixedZeros(problem_, current_lower, current_upper, node_primals_out);
     const auto solvedNode = [&]() {
         BnbNode solved_node = std::move(node);
-        // An opportunistic worker's gap test counts a node's inherited bound
-        // while it holds the node, so its children must not fall below it.
-        // With the tree cut pool they can: the node's LP held its own
-        // proposals, which a child lacks once the pool rejects them, and
-        // purged local cuts. The inherited bound stays valid for the subtree
-        // (#797).
-        solved_node.lp_bound =
-            opportunistic_pool_worker ? std::max(node_obj_out, solved_node.lp_bound) : node_obj_out;
+        solved_node.lp_bound = node_obj_out;
         const auto estimate = [&] {
             std::unique_lock lock(branching_mutex_, std::defer_lock);
             if (!stable_branching) {
@@ -6578,11 +6569,19 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
             bool wake_workers = false;
             {
                 std::lock_guard<std::mutex> lock(arm.mutex);
+                // The gap test counted the node's inherited bound while this
+                // worker held it, so its children must not fall below it. They
+                // can where the worker's LP lacks rows behind that bound: root
+                // cuts the workers do not hold (#827), proposals the tree cut
+                // pool rejected, or purged local cuts (#797). The inherited
+                // bound stays valid for the subtree.
+                const Real held_bound =
+                    std::exchange(arm.active_bounds[static_cast<std::size_t>(thread_id)], kInf);
                 for (auto& child : children) {
+                    child.lp_bound = std::max(child.lp_bound, held_bound);
                     arm_queue.push(std::move(child));
                 }
                 arm.dropped_bound = std::min(arm.dropped_bound, local_node_scratch.dropped_bound);
-                arm.active_bounds[static_cast<std::size_t>(thread_id)] = kInf;
                 --arm.active_nodes;
                 wake_workers = persistent && (!children.empty() || arm.active_nodes == 0);
             }
@@ -6650,15 +6649,16 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
     tbb::task_group tg;
     for (Int t = 0; t < actual_threads; ++t) {
         tg.run([&, t]() {
-            if (!persistent) {
-                worker(t);
-                return;
-            }
             try {
-                // Nested TBB work must not run a peer task that could wait for this node.
-                tbb::this_task_arena::isolate([&] { worker(t); });
+                if (persistent) {
+                    // Nested TBB work must not run a peer task that could wait for this node.
+                    tbb::this_task_arena::isolate([&] { worker(t); });
+                } else {
+                    worker(t);
+                }
             } catch (...) {
-                // A failing worker may own a node that would otherwise keep peers asleep.
+                // A failing worker may own a node that would otherwise keep
+                // peers asleep, or their gap test open.
                 std::lock_guard<std::mutex> lock(
                     arms[static_cast<std::size_t>(t % arm_count)].mutex);
                 stop_dispatch();

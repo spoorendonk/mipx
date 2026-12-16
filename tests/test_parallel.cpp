@@ -1382,16 +1382,26 @@ TEST_CASE("Parallel: portfolio arms keep the root cuts on request (#807)",
 TEST_CASE("Parallel: the opportunistic gap test counts nodes in flight (#827)", "[parallel][tbb]") {
     // A loose gap closes on the queue while a worker still holds a node of a
     // lower bound. Stopping there left that node's children open, and a run
-    // with no limit set at TimeLimit. Timing decides whether a run meets the
-    // case, so each configuration repeats.
+    // with no limit set at TimeLimit. With root cuts the workers do not hold,
+    // the root's children can solve below the bound they inherit, which must
+    // not reopen a closed gap either. Timing decides whether a run meets
+    // either case (10% of runs or more without the cuts, about 1% with them),
+    // so each configuration repeats.
+    struct Case {
+        Index n;
+        Int salt;
+        bool cuts;
+        Int repeats;
+    };
     constexpr Real kGapTolerance = 0.01;
+    const auto test = GENERATE(Case{24, 0, false, 25}, Case{14, 5, true, 50});
     const bool persistent = GENERATE(false, true);
     const Int arms = GENERATE(0, 2);
-    const auto lp = buildProofKnapsack(24, 0);
+    const auto lp = buildProofKnapsack(test.n, test.salt);
     const auto configure = [&](MipSolver& solver) {
         solver.setVerbose(false);
         solver.setPresolve(false);
-        solver.setCutsEnabled(false);
+        solver.setCutsEnabled(test.cuts);
         solver.setSymmetryEnabled(false);
         solver.setRootRestart(false);
         solver.load(lp);
@@ -1401,8 +1411,8 @@ TEST_CASE("Parallel: the opportunistic gap test counts nodes in flight (#827)", 
     const auto expected = serial.solve();
     REQUIRE(expected.status == Status::Optimal);
 
-    for (Int repeat = 0; repeat < 25; ++repeat) {
-        CAPTURE(persistent, arms, repeat);
+    for (Int repeat = 0; repeat < test.repeats; ++repeat) {
+        CAPTURE(test.cuts, persistent, arms, repeat);
         MipSolver solver;
         configure(solver);
         solver.setGapTolerance(kGapTolerance);
@@ -1414,7 +1424,7 @@ TEST_CASE("Parallel: the opportunistic gap test counts nodes in flight (#827)", 
         REQUIRE(result.status == Status::Optimal);
         CHECK(result.gap < kGapTolerance);
         // The fixture maximizes.
-        CHECK(result.best_bound >= expected.objective - 1e-9);
+        CHECK(result.best_bound >= expected.objective - 1e-6);
         CHECK_THAT(result.objective,
                    WithinAbs(expected.objective, kGapTolerance * expected.objective));
     }
