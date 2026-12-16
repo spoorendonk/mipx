@@ -1339,7 +1339,8 @@ TEST_CASE("CLI: --dual-row-price-actual-work reaches the dual simplex", "[cli]")
     CHECK(workUnits(actual) < workUnits(flat));
 }
 
-TEST_CASE("CLI: --dual-option reaches a MIP's root and node LPs", "[cli][mip]") {
+// That the LP options reach the root and the node LPs is in test_mip_solver.cpp.
+TEST_CASE("CLI: --dual-option goes on a MIP's LP options last", "[cli][mip]") {
     // max c x over 8 packing rows and 24 general integers in [0, 3]: without
     // a restart, cutoff probing or cuts it needs a tree of a few hundred nodes.
     constexpr int kCols = 24;
@@ -1374,66 +1375,56 @@ TEST_CASE("CLI: --dual-option reaches a MIP's root and node LPs", "[cli][mip]") 
         REQUIRE(out.good());
     }
 
-    struct Runs {
-        CliRun root;
-        CliRun tree;
+    struct Summary {
+        std::string nodes;
+        std::string iterations;
+        double work = 0.0;
 
-        [[nodiscard]] double nodeWork() const { return workUnits(tree) - workUnits(root); }
+        bool operator==(const Summary&) const = default;
+        [[nodiscard]] bool samePath(const Summary& o) const {
+            return nodes == o.nodes && iterations == o.iterations;
+        }
     };
     const auto solve = [&](const std::string& flags) {
-        const std::string base =
-            "'" + path + "' --threads 1 --no-cuts --no-root-restart --no-cutoff-probing " + flags;
-        Runs runs{runSolver(base + " --node-limit 1"), runSolver(base)};
-        for (const auto* run : {&runs.root, &runs.tree}) {
-            CHECK(run->exit_code == 0);
-            CHECK_FALSE(run->mentions("Warning"));
-        }
-        return runs;
-    };
-    const auto line = [](const CliRun& run, std::string_view key) {
-        const auto at = run.output.find(key);
-        REQUIRE(at != std::string::npos);
-        return run.output.substr(at, run.output.find('\n', at) - at);
-    };
-    const auto checkSamePath = [&](const Runs& a, const Runs& b) {
-        for (const auto& [x, y] : {std::pair{&a.root, &b.root}, std::pair{&a.tree, &b.tree}}) {
-            CHECK(line(*x, "Nodes: ") == line(*y, "Nodes: "));
-            CHECK(line(*x, "LP iterations: ") == line(*y, "LP iterations: "));
-        }
-    };
-    const auto checkSame = [&](const Runs& a, const Runs& b) {
-        checkSamePath(a, b);
-        CHECK(workUnits(a.root) == workUnits(b.root));
-        CHECK(workUnits(a.tree) == workUnits(b.tree));
+        INFO(flags);
+        const auto run = runSolver(
+            "'" + path + "' --threads 1 --no-cuts --no-root-restart --no-cutoff-probing " + flags);
+        CHECK(run.exit_code == 0);
+        CHECK(run.mentions("Objective: 2.8800000000e+02"));
+        CHECK_FALSE(run.mentions("Warning"));
+        const auto line = [&](std::string_view key) {
+            const auto at = run.output.find(key);
+            REQUIRE(at != std::string::npos);
+            return run.output.substr(at, run.output.find('\n', at) - at);
+        };
+        return Summary{line("Nodes: "), line("LP iterations: "), workUnits(run)};
     };
 
+    // A field that goes through the LP options alone. Over some 2000 LP
+    // iterations another pricing cannot repeat the summary by chance.
     const auto plain = solve("");
-    REQUIRE(workUnits(plain.root) > 0.0);
-    REQUIRE(plain.nodeWork() > 0.0);
-
-    // The actual charge for a row price changes the work but not the path.
-    const auto actual = solve("--dual-option row_price_actual_work=on");
-    checkSamePath(actual, plain);
-    CHECK(workUnits(actual.root) < workUnits(plain.root));
-    CHECK(actual.nodeWork() < plain.nodeWork());
-    checkSame(actual, solve("--dual-row-price-actual-work"));
-
-    // MipSolver sets these two fields over its LP options, from settings of
-    // their own, and the option still goes last.
-    checkSame(solve("--dual-row-price-actual-work --dual-option row_price_actual_work=off"), plain);
-    const auto retained = solve("--dual-option retain_dse_weights=on");
-    CHECK(line(retained.tree, "LP iterations: ") != line(plain.tree, "LP iterations: "));
-    checkSame(retained, solve("--dual-retain-dse-weights"));
-    checkSame(solve("--dual-retain-dse-weights --dual-option retain_dse_weights=off"), plain);
-
-    // Any other field reaches both through the LP options.
-    const auto devex = solve("--dual-option pricing=devex");
-    CHECK(workUnits(devex.root) != workUnits(plain.root));
-    CHECK(devex.nodeWork() != plain.nodeWork());
-
-    // A field set to its legacy() value changes nothing: the others are
+    REQUIRE(plain.work > 0.0);
+    CHECK(solve("--dual-option pricing=devex") != plain);
+    // At its legacy() value it changes nothing, so the other fields are
     // legacy()'s too, not an LP's.
-    checkSame(solve("--dual-option lu_forrest_tomlin=off"), plain);
+    CHECK(solve("--dual-option lu_forrest_tomlin=off") == plain);
+
+    // MipSolver sets the next two fields over its LP options, from settings
+    // of their own, and the option still goes last. Under pure DSE the charge
+    // cannot change the path through the cost fallback.
+    const std::string dse = "--dual-option pricing=dse ";
+    const auto flat = solve(dse);
+    const auto actual = solve(dse + "--dual-option row_price_actual_work=on");
+    CHECK(actual.samePath(flat));
+    CHECK(actual.work < flat.work);
+    CHECK(solve(dse + "--dual-row-price-actual-work") == actual);
+    CHECK(solve(dse + "--dual-row-price-actual-work --dual-option row_price_actual_work=off") ==
+          flat);
+
+    const auto retained = solve("--dual-option retain_dse_weights=on");
+    CHECK(retained != plain);
+    CHECK(solve("--dual-retain-dse-weights") == retained);
+    CHECK(solve("--dual-retain-dse-weights --dual-option retain_dse_weights=off") == plain);
 
     std::filesystem::remove(path);
 }

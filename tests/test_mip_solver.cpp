@@ -1844,6 +1844,81 @@ TEST_CASE("MipSolver: actual row-price work is opt-in for root and node LPs",
           tree_flat.work_units - root_flat.work_units);
 }
 
+TEST_CASE("MipSolver: setLpOptions reaches the root and node LPs", "[mip][work_units][row_price]") {
+    // kBlocks copies of min x + 2y subject to x + y >= b, b = 4.5 in the first
+    // and 4 in the others: one pivot per block at the root, and only the
+    // first block branches. Every pivot's BTRAN row has one nonzero.
+    constexpr Index kBlocks = 30;
+    LpProblem problem;
+    problem.name = "blocks";
+    problem.sense = Sense::Minimize;
+    problem.num_cols = 2 * kBlocks;
+    problem.num_rows = kBlocks;
+    problem.col_lower.assign(2 * kBlocks, 0.0);
+    problem.col_upper.assign(2 * kBlocks, kInf);
+    problem.col_type.assign(2 * kBlocks, VarType::Integer);
+    problem.row_lower.assign(kBlocks, 4.0);
+    problem.row_lower[0] = 4.5;
+    problem.row_upper.assign(kBlocks, kInf);
+    std::vector<Triplet> trips;
+    for (Index i = 0; i < kBlocks; ++i) {
+        problem.obj.push_back(1.0);
+        problem.obj.push_back(2.0);
+        trips.push_back({i, 2 * i, 1.0});
+        trips.push_back({i, 2 * i + 1, 1.0});
+    }
+    problem.matrix = SparseMatrix(kBlocks, 2 * kBlocks, std::move(trips));
+
+    // Deterministic workers only: which worker takes a node may change the
+    // iterations of opportunistic ones.
+    const Int threads = GENERATE(1, 2);
+    CAPTURE(threads);
+    // The dense row price takes the sparse one's path and, charged its actual
+    // work, visits every row instead of one. Pure DSE has no cost fallback
+    // for the charge to trigger.
+    const auto solve = [&](Int node_limit, bool dense) {
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.setPresolve(false);
+        solver.setCutsEnabled(false);
+        solver.setSymmetryEnabled(false);
+        solver.setTreePresolveEnabled(false);
+        solver.setObjectivePropagationEnabled(false);
+        solver.setObjectiveIntegralityEnabled(false);
+        solver.setNumThreads(threads);
+        solver.setParallelMode(ParallelMode::Deterministic);
+        solver.setNodeLimit(node_limit);
+        auto options = solver.getLpOptions();
+        options.pricing = PricingStrategy::SteepestEdge;
+        options.force_dense_pivot_row = dense;
+        solver.setLpOptions(options);
+        solver.setDualRowPriceActualWork(true);
+        solver.load(problem);
+        return solver.solve();
+    };
+    const auto root_sparse = solve(1, false);
+    const auto root_dense = solve(1, true);
+    const auto tree_sparse = solve(10, false);
+    const auto tree_dense = solve(10, true);
+    REQUIRE(root_sparse.status == Status::NodeLimit);
+    REQUIRE(root_sparse.lp_iterations >= kBlocks);
+    REQUIRE(tree_sparse.status == Status::Optimal);
+    REQUIRE(tree_sparse.lp_iterations > root_sparse.lp_iterations);
+    CHECK(root_dense.lp_iterations == root_sparse.lp_iterations);
+    CHECK(tree_dense.lp_iterations == tree_sparse.lp_iterations);
+    CHECK(tree_dense.nodes == tree_sparse.nodes);
+
+    // At least the other kBlocks - 1 rows more on every LP iteration, so no
+    // LP, at the root or in the tree, went without the option.
+    const double per_iteration = (kBlocks - 1) * 1e-6;
+    const double root_extra = root_dense.work_units - root_sparse.work_units;
+    const double tree_extra = tree_dense.work_units - tree_sparse.work_units;
+    CAPTURE(root_sparse.lp_iterations, tree_sparse.lp_iterations, root_extra, tree_extra);
+    CHECK(root_extra > (root_sparse.lp_iterations - 0.5) * per_iteration);
+    CHECK(tree_extra - root_extra >
+          (tree_sparse.lp_iterations - root_sparse.lp_iterations - 0.5) * per_iteration);
+}
+
 TEST_CASE("MipSolver: exact refinement default remains off and non-regressive",
           "[mip][exact_refinement]") {
     auto lp = buildBranchingMip();
