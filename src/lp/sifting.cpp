@@ -75,10 +75,17 @@ SiftingResult solveSifting(const LpProblem& lp, DualSimplexSolver& solver,
     // them. And reach pricing (#697) on those columns' infinite upper side
     // refutes warm optima by sub-tolerance d_j: the clean-up spends its budget
     // and the round is solved again cold from the slack basis. Together they
-    // took tbfp-network from #615's 0.9 s to the 60 s limit (#802). A column
-    // edit leaves the basis matrix as it was, so the warm verdict is held to a
-    // cold one's check, and the final point is checked against lp below.
-    // Neither touches the full solve, which is cold.
+    // took tbfp-network from #615's 0.9 s to the 60 s limit (#802). A lazy
+    // column's infinite side is not the LP's: its real upper bound is finite.
+    // So a warm Optimal whose point holds in the model's units is accepted as
+    // a cold one is, through the unscaled clean-up with no reach check (#645).
+    // One whose point misses still gets the check and the cold start. This is
+    // no weaker than before on the rounds that went cold, whose cold verdict
+    // was never reach-checked either. The other warm restarts (an upper bound
+    // put back on a basic column over it, artificials leaving, phase 2's
+    // costs) take the same path, without the box pass, as warm solves did
+    // before #774. Neither option touches the full solve, which load() starts
+    // cold.
     limited.warm_box_phase1 = false;
     limited.warm_verdict_as_cold = true;
     solver.setOptions(limited);

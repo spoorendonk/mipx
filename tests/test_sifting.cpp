@@ -587,6 +587,39 @@ TEST_CASE("Sifting: re-solves after columns join stay warm and primal", "[siftin
     CHECK(warm_solves > 0);
 }
 
+TEST_CASE("Sifting: re-solves with lazy upper bounds put back never go cold", "[sifting]") {
+    // #802 on boxed columns: they join lazy, without their upper bound, as on
+    // tbfp-network, and get it back when the point goes over it. A re-solve
+    // after that starts primal infeasible, so it may pivot dual, but none is
+    // solved again from the slack basis.
+    Int restored = 0;
+    Int warm_primal_pivots = 0;
+    for (std::uint64_t seed = 1; seed <= 6; ++seed) {
+        INFO("seed " << seed);
+        const LpProblem lp = covering(seed, 30, true);
+        const LpResult full = solveFull(lp);
+        REQUIRE(full.status == Status::Optimal);
+        Int solves = 0;
+        bool warm_went_cold = false;
+        SiftingOptions options = unguarded();
+        options.lazy_upper_bounds = true;
+        options.after_solve = [&](const DualSimplexSolver& solver) {
+            if (solves++ == 0) {
+                return;  // the first is cold
+            }
+            warm_primal_pivots += solver.getDegeneracyStats().primal_pivots;
+            warm_went_cold |= solver.basisStartStats().cold_start;
+        };
+        const SiftingResult run = sift(lp, options);
+        checkAnswer(lp, run, full.objective);
+        CHECK(run.stats.outcome == SiftingStats::Outcome::Rounds);
+        CHECK_FALSE(warm_went_cold);
+        restored += run.stats.upper_bounds_restored;
+    }
+    CHECK(restored > 0);
+    CHECK(warm_primal_pivots > 0);
+}
+
 TEST_CASE("Sifting: the solver's limits are the caller's again", "[sifting]") {
     const LpProblem lp = covering(6, 30, true);
     DualSimplexSolver solver;
