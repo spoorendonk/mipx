@@ -2937,8 +2937,8 @@ void SparseLU::applyFTSparse(std::span<Real> x, std::vector<Index>& pattern) con
         return;
     }
     newMarkEpoch();
-    const uint32_t id = sparse_epoch_id_;
-    uint32_t* mark = sparse_epoch_.data();
+    const MarkEpoch id = sparse_epoch_id_;
+    MarkEpoch* mark = sparse_epoch_.data();
     for (Index i : pattern) {
         mark[i] = id;
     }
@@ -2989,8 +2989,8 @@ void SparseLU::applyFTTransposeSparse(std::span<Real> x, std::vector<Index>& pat
         return;
     }
     newMarkEpoch();
-    const uint32_t id = sparse_epoch_id_;
-    uint32_t* mark = sparse_epoch_.data();
+    const MarkEpoch id = sparse_epoch_id_;
+    MarkEpoch* mark = sparse_epoch_.data();
     // Each eta reads its own entries and writes only its pivot position, so
     // the pattern grows by at most one position per eta. On a sparse input
     // the etas go by their row-wise copy, which reads only the rows of
@@ -3021,8 +3021,8 @@ void SparseLU::applyFTTransposeSparse(std::span<Real> x, std::vector<Index>& pat
     }
 }
 
-void SparseLU::applyFTTransposeByRow(std::span<Real> x, std::vector<Index>& pattern, uint32_t* mark,
-                                     uint32_t id) const {
+void SparseLU::applyFTTransposeByRow(std::span<Real> x, std::vector<Index>& pattern,
+                                     MarkEpoch* mark, MarkEpoch id) const {
     // Going through the etas from the newest u down, eta u sets
     //     x[p_u] = (x[p_u] - sum_i d_u[i] * x[i]) / d_u[p_u],
     // reading x as the newer etas left it. Instead of a dot product per eta,
@@ -3427,12 +3427,12 @@ void SparseLU::solveUTranspose(std::span<Real> x) const {
 
 void SparseLU::newMarkEpoch() const {
     if (static_cast<Index>(sparse_epoch_.size()) < dim_) {
-        sparse_epoch_.resize(static_cast<std::size_t>(dim_), 0U);
+        sparse_epoch_.resize(static_cast<std::size_t>(dim_), MarkEpoch{0});
     }
     ++sparse_epoch_id_;
-    if (sparse_epoch_id_ == 0U) {
-        std::fill(sparse_epoch_.begin(), sparse_epoch_.end(), 0U);
-        sparse_epoch_id_ = 1U;
+    if (sparse_epoch_id_ == 0) {
+        std::fill(sparse_epoch_.begin(), sparse_epoch_.end(), MarkEpoch{0});
+        sparse_epoch_id_ = 1;
     }
 }
 
@@ -3470,12 +3470,22 @@ void SparseLU::recordDensity(SolveStage stage, std::size_t nnz) const {
 bool SparseLU::reach(std::span<const Index> seeds, const Index* adj_start, const Index* adj_end,
                      const Index* adj, Index limit) const {
     newMarkEpoch();
-    const uint32_t id = sparse_epoch_id_;
-    uint32_t* mark = sparse_epoch_.data();
-    sparse_steps_.clear();
-    dfs_node_.clear();
-    dfs_pos_.clear();
+    if (static_cast<Index>(reach_order_.size()) < dim_) {
+        reach_order_.resize(static_cast<std::size_t>(dim_));
+        reach_stack_.resize(static_cast<std::size_t>(dim_));
+    }
+    // A node is finished, and is on the stack, at most once, so neither array
+    // outgrows dim_. The node being scanned stays in locals, off the stack.
+    const MarkEpoch id = sparse_epoch_id_;
+    MarkEpoch* mark = sparse_epoch_.data();
+    Index* order = reach_order_.data();
+    ReachFrame* stack = reach_stack_.data();
+    Index finished = 0;
     Index reached = 0;
+    Index depth = 0;
+    Index p = 0;
+    Index end = 0;
+    // Successors of the nodes entered; all of them scanned unless it gives up.
     uint64_t edges = 0;
     bool complete = true;
     for (Index seed : seeds) {
@@ -3487,14 +3497,11 @@ bool SparseLU::reach(std::span<const Index> seeds, const Index* adj_start, const
             complete = false;
             break;
         }
-        dfs_node_.push_back(seed);
-        dfs_pos_.push_back(adj_start[seed]);
-        while (!dfs_node_.empty()) {
-            const std::size_t top = dfs_node_.size() - 1;
-            const Index node = dfs_node_[top];
-            const Index begin = dfs_pos_[top];
-            const Index end = adj_end[node];
-            Index p = begin;
+        Index node = seed;
+        p = adj_start[node];
+        end = adj_end[node];
+        edges += static_cast<uint64_t>(end - p);
+        while (true) {
             Index next = -1;
             while (p < end) {
                 const Index cand = adj[p++];
@@ -3503,27 +3510,49 @@ bool SparseLU::reach(std::span<const Index> seeds, const Index* adj_start, const
                     break;
                 }
             }
-            edges += static_cast<uint64_t>(p - begin);
             if (next < 0) {
                 // Every successor is done: node finishes (postorder).
-                sparse_steps_.push_back(node);
-                dfs_node_.pop_back();
-                dfs_pos_.pop_back();
+                order[finished++] = node;
+                if (depth == 0) {
+                    break;
+                }
+                --depth;
+                node = stack[depth].node;
+                p = stack[depth].pos;
+                end = adj_end[node];
                 continue;
             }
-            dfs_pos_[top] = p;
             mark[next] = id;
             if (++reached > limit) {
                 complete = false;
                 break;
             }
-            dfs_node_.push_back(next);
-            dfs_pos_.push_back(adj_start[next]);
+            const Index next_start = adj_start[next];
+            const Index next_end = adj_end[next];
+            if (next_start == next_end) {
+                // No successors (most of L's nodes on pds-20): finished
+                // already, without a trip over the stack.
+                order[finished++] = next;
+                continue;
+            }
+            edges += static_cast<uint64_t>(next_end - next_start);
+            stack[depth++] = {node, p};
+            node = next;
+            p = next_start;
+            end = next_end;
         }
         if (!complete) {
+            // Given up inside node: what it and the stacked nodes have left
+            // was not scanned, so it is not work done.
+            edges -= static_cast<uint64_t>(end - p);
+            while (depth > 0) {
+                --depth;
+                edges -= static_cast<uint64_t>(adj_end[stack[depth].node] - stack[depth].pos);
+            }
             break;
         }
     }
+    reach_count_ = finished;
     work_.count(static_cast<uint64_t>(reached) + edges);
     return complete;
 }
@@ -3548,9 +3577,10 @@ void SparseLU::solveLStage(std::span<Real> work, std::vector<Index>& pattern) co
         reach(pattern, eta_start_.data(), eta_start_.data() + 1, eta_target_.data(),
               reachLimit())) {
         // Reverse postorder: each step before the later steps its eta feeds.
+        const Index* order = reach_order_.data();
         uint64_t edges = 0;
-        for (auto it = sparse_steps_.rbegin(); it != sparse_steps_.rend(); ++it) {
-            const Index step = *it;
+        for (Index i = reach_count_ - 1; i >= 0; --i) {
+            const Index step = order[i];
             const Real wk = work[step];
             if (wk == 0.0) {
                 continue;
@@ -3561,8 +3591,8 @@ void SparseLU::solveLStage(std::span<Real> work, std::vector<Index>& pattern) co
                 work[eta_target_[k]] -= eta_value_[k] * wk;
             }
         }
-        work_.count(edges + static_cast<uint64_t>(sparse_steps_.size()));
-        pattern.swap(sparse_steps_);
+        work_.count(edges + static_cast<uint64_t>(reach_count_));
+        pattern.assign(order, order + reach_count_);
     } else {
         solveLDense(work);
         scanPattern(work, pattern);
@@ -3575,9 +3605,10 @@ void SparseLU::solveUStage(std::span<Real> work, std::vector<Index>& pattern) co
         reach(pattern, ucol_start_.data(), ucol_end_.data(), ucol_row_.data(), reachLimit())) {
         // Column-oriented back substitution: x_j final, then scattered into
         // the earlier rows of column j. Reverse postorder puts j before them.
+        const Index* order = reach_order_.data();
         uint64_t edges = 0;
-        for (auto it = sparse_steps_.rbegin(); it != sparse_steps_.rend(); ++it) {
-            const Index col = *it;
+        for (Index i = reach_count_ - 1; i >= 0; --i) {
+            const Index col = order[i];
             work[col] *= u_diag_inv_[col];
             const Real xj = work[col];
             if (xj == 0.0) {
@@ -3589,8 +3620,8 @@ void SparseLU::solveUStage(std::span<Real> work, std::vector<Index>& pattern) co
                 work[ucol_row_[k]] -= ucol_val_[k] * xj;
             }
         }
-        work_.count(edges + static_cast<uint64_t>(sparse_steps_.size()));
-        pattern.swap(sparse_steps_);
+        work_.count(edges + static_cast<uint64_t>(reach_count_));
+        pattern.assign(order, order + reach_count_);
     } else if (forrest_tomlin_) {
         // Under FT the U stage carries the fill PF leaves to its etas, so its
         // dense case is common and skipping zero columns pays (#547). PF keeps
@@ -3608,9 +3639,10 @@ void SparseLU::solveUTransposeStage(std::span<Real> work, std::vector<Index>& pa
         reach(pattern, u_start_.data(), u_end_.data(), u_col_.data(), reachLimit())) {
         // Forward substitution with U^T by rows: z_s final, then scattered
         // into the later columns of row s.
+        const Index* order = reach_order_.data();
         uint64_t edges = 0;
-        for (auto it = sparse_steps_.rbegin(); it != sparse_steps_.rend(); ++it) {
-            const Index step = *it;
+        for (Index i = reach_count_ - 1; i >= 0; --i) {
+            const Index step = order[i];
             work[step] *= u_diag_inv_[step];
             const Real val = work[step];
             if (val == 0.0) {
@@ -3622,8 +3654,8 @@ void SparseLU::solveUTransposeStage(std::span<Real> work, std::vector<Index>& pa
                 work[u_col_[k]] -= u_val_[k] * val;
             }
         }
-        work_.count(edges + static_cast<uint64_t>(sparse_steps_.size()));
-        pattern.swap(sparse_steps_);
+        work_.count(edges + static_cast<uint64_t>(reach_count_));
+        pattern.assign(order, order + reach_count_);
     } else {
         solveUTranspose(work);
         scanPattern(work, pattern);
@@ -3637,9 +3669,10 @@ void SparseLU::solveLTransposeStage(std::span<Real> work, std::vector<Index>& pa
               reachLimit())) {
         // Step s takes the dot of its eta with its (later) targets, so every
         // target comes first: the reach runs over the reverse eta graph.
+        const Index* order = reach_order_.data();
         uint64_t edges = 0;
-        for (auto it = sparse_steps_.rbegin(); it != sparse_steps_.rend(); ++it) {
-            const Index step = *it;
+        for (Index i = reach_count_ - 1; i >= 0; --i) {
+            const Index step = order[i];
             const Index end = eta_start_[step + 1];
             edges += static_cast<uint64_t>(end - eta_start_[step]);
             Real sum = 0.0;
@@ -3648,8 +3681,8 @@ void SparseLU::solveLTransposeStage(std::span<Real> work, std::vector<Index>& pa
             }
             work[step] -= sum;
         }
-        work_.count(edges + static_cast<uint64_t>(sparse_steps_.size()));
-        pattern.swap(sparse_steps_);
+        work_.count(edges + static_cast<uint64_t>(reach_count_));
+        pattern.assign(order, order + reach_count_);
     } else {
         solveLTransposeDense(work);
         scanPattern(work, pattern);
@@ -4221,8 +4254,8 @@ void SparseLU::applyRowEtas(std::span<Real> x, std::vector<Index>& pattern) cons
         return;
     }
     newMarkEpoch();
-    const uint32_t id = sparse_epoch_id_;
-    uint32_t* mark = sparse_epoch_.data();
+    const MarkEpoch id = sparse_epoch_id_;
+    MarkEpoch* mark = sparse_epoch_.data();
     for (Index i : pattern) {
         mark[i] = id;
     }
@@ -4260,8 +4293,8 @@ void SparseLU::applyRowEtasTranspose(std::span<Real> x, std::vector<Index>& patt
         return;
     }
     newMarkEpoch();
-    const uint32_t id = sparse_epoch_id_;
-    uint32_t* mark = sparse_epoch_.data();
+    const MarkEpoch id = sparse_epoch_id_;
+    MarkEpoch* mark = sparse_epoch_.data();
     for (Index i : pattern) {
         mark[i] = id;
     }
@@ -4296,8 +4329,8 @@ void SparseLU::applyRowEtasTranspose(std::span<Real> x, std::vector<Index>& patt
 void SparseLU::computeSpikeFromColumn(std::span<const Real> d, std::span<const Index> pattern) {
     // sigma = U y with y = Q^T d: d is B^-1 a_q, so U^-1 sigma = y.
     newMarkEpoch();
-    const uint32_t id = sparse_epoch_id_;
-    uint32_t* mark = sparse_epoch_.data();
+    const MarkEpoch id = sparse_epoch_id_;
+    MarkEpoch* mark = sparse_epoch_.data();
     Real* sc = ft_scratch_.data();
     ft_pattern_.clear();
     const auto add = [&](Index i, Real v) {

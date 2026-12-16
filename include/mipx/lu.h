@@ -416,6 +416,10 @@ private:
         kStageFtranU = 3,
     };
 
+    /// Mark of sparse_epoch_: 16 bits, so that the reach's marks take half the
+    /// cache of an Index array; newMarkEpoch() clears them when the id wraps.
+    using MarkEpoch = uint16_t;
+
     /// Apply Forrest-Tomlin update etas forward (dense x).
     void applyFT(std::span<Real> x) const;
 
@@ -430,8 +434,8 @@ private:
     /// `mark`/`id` must be a fresh epoch, nothing marked: the kernel marks the
     /// positions of `pattern` itself, and skips one it finds already marked
     /// as a repeat.
-    void applyFTTransposeByRow(std::span<Real> x, std::vector<Index>& pattern, uint32_t* mark,
-                               uint32_t id) const;
+    void applyFTTransposeByRow(std::span<Real> x, std::vector<Index>& pattern, MarkEpoch* mark,
+                               MarkEpoch id) const;
 
     /// Forrest-Tomlin row etas R_1..R_k, in elimination-step space between
     /// L and U: forward in order (FTRAN), transposed in reverse (BTRAN).
@@ -480,8 +484,8 @@ private:
 
     /// Depth-first reach of `seeds` in the graph whose node v has successors
     /// adj[adj_start[v] .. adj_end[v]) (adj_end = adj_start + 1 for a packed
-    /// CSR). On success sparse_steps_ holds the
-    /// reached nodes in postorder (so its reverse is a topological order:
+    /// CSR). On success reach_order_'s first reach_count_ entries are the
+    /// reached nodes in postorder (so their reverse is a topological order:
     /// every node before its successors). Returns false, leaving the reach
     /// incomplete, once more than `limit` nodes are reached.
     bool reach(std::span<const Index> seeds, const Index* adj_start, const Index* adj_end,
@@ -768,12 +772,18 @@ private:
     std::vector<Real> update_work_;
     // update_work_'s nonzero pattern (zero elsewhere), from the last update().
     std::vector<Index> update_touched_;
-    mutable std::vector<Index> sparse_steps_;
-    mutable std::vector<uint32_t> sparse_epoch_;
-    mutable uint32_t sparse_epoch_id_ = 1;
-    // Depth-first search stack: node and next successor position.
-    mutable std::vector<Index> dfs_node_;
-    mutable std::vector<Index> dfs_pos_;
+    mutable std::vector<MarkEpoch> sparse_epoch_;
+    mutable MarkEpoch sparse_epoch_id_ = 1;
+    // reach()'s result, the first reach_count_ entries, and its stack: a node
+    // and its next successor's position. Both are sized to dim_ once, so that
+    // the search writes them without a capacity check per node (#814).
+    struct ReachFrame {
+        Index node;
+        Index pos;
+    };
+    mutable std::vector<Index> reach_order_;
+    mutable std::vector<ReachFrame> reach_stack_;
+    mutable Index reach_count_ = 0;
     // Elimination-order pattern inside a solve, and the pattern the dense
     // entry points build for the pattern solves.
     mutable std::vector<Index> stage_pattern_;
