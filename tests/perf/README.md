@@ -835,8 +835,10 @@ is then 1. A `dual-cold` row has 0 unless `--pricing devex`.
 The last three are `BasisStartStats`' (#804): whether a warm optimum refuted
 only by reach pricing went to the unscaled clean-up, whether the warm verdict
 was given to the cold retry, and the iterations spent before that retry. A
-`dual-warm` row with `cold_start` 1 and `cold_fallback` 0 was loaded cold
-(the first solve, a reload, or an edit that dropped the basis).
+`dual-warm` row with `cold_start` 1 and `cold_fallback` 0 started cold some
+other way: with no basis to start from (the first solve, a reload, or an edit
+that dropped the basis), or in `solve()`'s cold re-solve of an Infeasible it
+does not trust (#539, #609, #614).
 
 `mipx-lp-edit-bench` (`EXCLUDE_FROM_ALL`; `cmake --build build --target
 mipx-lp-edit-bench`) does the same for the solvers the replay loads afresh:
