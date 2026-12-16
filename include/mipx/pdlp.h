@@ -24,6 +24,13 @@ struct PdlpOptions {
     Real max_solve_seconds = -1.0;
     PdlpOptimalityNorm optimality_norm = PdlpOptimalityNorm::L2;
 
+    // The row residual is tested relative to 1 + the norm of the row sides. A
+    // caller that reads the point back into another model (a presolved LP's
+    // postsolve) sets that model's pdlpBoundNorm() here, and the smaller norm
+    // is used: presolve gave tuff, whose sides are all 0, large ones, and the
+    // point accepted on them missed its rows by 1.4e-3 (#813).
+    Real bound_norm_limit = kInf;
+
     // Step size (power iteration for spectral norm).
     Int sv_max_iter = 5000;
     Real sv_tol = 1e-4;
@@ -119,6 +126,18 @@ struct PdlpOptions {
     // remaining time budget. If cleanup fails, keep the PDHG solution.
     bool crossover = false;
 };
+
+/// The norm of @p problem's finite row sides that PDLP's row residual is
+/// relative to: an equation's side counts once, a ranged row's both.
+[[nodiscard]] Real pdlpBoundNorm(const LpProblem& problem, PdlpOptimalityNorm norm);
+
+/// PDLP's relative row residual of @p x in @p problem, unscaled: the norm of
+/// the row violations over 1 + pdlpBoundNorm(), or 1 + @p bound_norm_limit if
+/// that is smaller (PdlpOptions::bound_norm_limit). An Optimal point holds it
+/// to PdlpOptions::primal_tol in the model PDLP solved. Infinite when @p x has
+/// another size or is not finite.
+[[nodiscard]] Real pdlpRowResidual(const LpProblem& problem, std::span<const Real> x,
+                                   PdlpOptimalityNorm norm, Real bound_norm_limit = kInf);
 
 struct PdlpRestartStats {
     Int first_batch = 0;

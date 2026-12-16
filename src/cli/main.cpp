@@ -24,6 +24,7 @@
 #include <filesystem>
 #include <limits>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -2543,6 +2544,19 @@ int main(int argc, char* argv[]) {
             // Lazy rows or sifting for the first solve only: a solve in its
             // place is plain.
             bool split_now = lazy_rows || sifting;
+            // PDLP's Optimal holds its tolerance, relative to the sides of the
+            // model as loaded, in every model its point is read back into
+            // (#813).
+            const mipx::Real loaded_bound_norm =
+                lp_mode == LpMode::Pdlp ? mipx::pdlpBoundNorm(lp, pdlp_options.optimality_norm)
+                                        : 0.0;
+            auto pdlpResidual = [&](const mipx::LpProblem& model,
+                                    std::span<const mipx::Real> point) {
+                return lp_mode == LpMode::Pdlp
+                           ? mipx::pdlpRowResidual(model, point, pdlp_options.optimality_norm,
+                                                   loaded_bound_norm)
+                           : 0.0;
+            };
             // One solve of `model` on the chosen backend; a negative limit is none.
             auto solveLp = [&](const mipx::LpProblem& model, double seconds) {
                 LpRun run;
@@ -2588,6 +2602,7 @@ int main(int argc, char* argv[]) {
                     popts.gpu_min_rows = barrier_gpu_min_rows;
                     popts.gpu_min_nnz = barrier_gpu_min_nnz;
                     popts.max_solve_seconds = seconds;
+                    popts.bound_norm_limit = loaded_bound_norm;
                     solver.setOptions(popts);
                     solver.load(model);
                     run.result = solver.solve();
@@ -2881,9 +2896,10 @@ int main(int argc, char* argv[]) {
             // The folded LP's verdict is the LP's own, but for tolerances: only
             // a lifted point that holds the unfolded LP is taken (PDLP's, whose
             // tolerance is relative, may miss by what it misses the folded LP
-            // by), and any other verdict than a time limit comes from the
-            // unfolded LP. The lifted point has no basis, which nothing below
-            // needs (#612).
+            // by, within its tolerance: a folded row counts once in the L2
+            // norm, the rows it stands for once each, #813), and any other
+            // verdict than a time limit comes from the unfolded LP. The lifted
+            // point has no basis, which nothing below needs (#612).
             if (fold && run.result.status == mipx::Status::Optimal) {
                 auto lifted = fold->lift(run.primals);
                 const mipx::Real lifted_miss = mipx::pointHoldsModel(working, lifted)
@@ -2891,18 +2907,27 @@ int main(int argc, char* argv[]) {
                                                    : mipx::pointViolation(working, lifted);
                 const mipx::Real folded_miss =
                     lifted_miss > 0.0 ? mipx::pointViolation(fold->problem, run.primals) : 0.0;
-                if (lifted_miss == 0.0 ||
-                    (lp_mode == LpMode::Pdlp && lifted_miss <= folded_miss + 1e-6)) {
+                const bool point_holds = lifted_miss == 0.0 || (lp_mode == LpMode::Pdlp &&
+                                                                lifted_miss <= folded_miss + 1e-6);
+                const mipx::Real residual = pdlpResidual(working, lifted);
+                if (point_holds && residual <= pdlp_options.primal_tol) {
                     run.primals = std::move(lifted);
                     if (lp_folding_crossover) {
                         crossOver();
                     }
                 } else {
                     std::fflush(stdout);
-                    log.log(
-                        "Lifted point misses the unfolded model by %.3g (the folded point its "
-                        "model by %.3g); solving again without folding\n",
-                        lifted_miss, folded_miss);
+                    if (!point_holds) {
+                        log.log(
+                            "Lifted point misses the unfolded model by %.3g (the folded point its "
+                            "model by %.3g); solving again without folding\n",
+                            lifted_miss, folded_miss);
+                    } else {
+                        log.log(
+                            "Lifted point's row residual in the unfolded model is %.3g, over "
+                            "PDLP's tolerance of %.3g; solving again without folding\n",
+                            residual, pdlp_options.primal_tol);
+                    }
                     solveAgain(working);
                 }
             } else if (fold && run.result.status != mipx::Status::TimeLimit) {
@@ -2933,7 +2958,11 @@ int main(int argc, char* argv[]) {
                                                    : mipx::pointViolation(lp, postsolved);
                 const mipx::Real reduced_miss =
                     loaded_miss > 0.0 ? mipx::pointViolation(working, run.primals) : 0.0;
-                if (loaded_miss <= reduced_miss + 1e-6) {
+                // The reduced point holds PDLP's tolerance, lifted or not, so
+                // only what postsolve adds can fail the residual (#813).
+                const bool point_holds = loaded_miss <= reduced_miss + 1e-6;
+                const mipx::Real residual = pdlpResidual(lp, postsolved);
+                if (point_holds && residual <= pdlp_options.primal_tol) {
                     obj = lp.obj_offset;
                     for (mipx::Index j = 0; j < lp.num_cols; ++j) {
                         obj += lp.obj[j] * postsolved[j];
@@ -2942,10 +2971,17 @@ int main(int argc, char* argv[]) {
                     point_postsolved = true;
                 } else {
                     std::fflush(stdout);
-                    log.log(
-                        "Postsolved point misses the model as loaded by %.3g (the presolved "
-                        "point its model by %.3g); solving again without presolve\n",
-                        loaded_miss, reduced_miss);
+                    if (!point_holds) {
+                        log.log(
+                            "Postsolved point misses the model as loaded by %.3g (the presolved "
+                            "point its model by %.3g); solving again without presolve\n",
+                            loaded_miss, reduced_miss);
+                    } else {
+                        log.log(
+                            "Postsolved point's row residual in the model as loaded is %.3g, over "
+                            "PDLP's tolerance of %.3g; solving again without presolve\n",
+                            residual, pdlp_options.primal_tol);
+                    }
                     solveAgain(lp);
                     obj = run.result.objective;
                 }

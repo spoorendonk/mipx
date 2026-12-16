@@ -11,6 +11,7 @@
 #if defined(MIPX_HAS_SOLVE_BINARY) && !defined(_WIN32)
 
 #include "mipx/io.h"
+#include "mipx/pdlp.h"
 #include "mipx/presolve.h"
 #include "test_paths.hpp"
 
@@ -22,6 +23,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <sys/wait.h>
@@ -427,6 +429,90 @@ TEST_CASE("CLI: --write-solution writes the LP's point in the model as loaded", 
         const double obj = std::stod(file.objective);
         CHECK(std::abs(obj - objectiveOf(lp, x)) <= 1e-9 * std::max(1.0, std::abs(obj)));
     }
+}
+
+TEST_CASE("CLI: PDLP's written point holds the rows of the model as loaded", "[cli][pdlp]") {
+    // Issue #813: the model's row sides are all 0, and presolve moves a fixed
+    // column of 1e6 into them. PDLP's tolerance is relative to the sides, so
+    // on the presolved LP's it accepted a point that missed the loaded rows by
+    // 3.5e-4 in the L2 norm, as it did on Netlib's tuff (3.0e-3). With sides
+    // of 0 the tolerance is absolute.
+    const std::string model = testDataDir() + "/pdlp_zero_sides.lp";
+    const auto lp = mipx::readModel(model);
+    for (const auto& [flag, norm] : {std::pair{"l2", mipx::PdlpOptimalityNorm::L2},
+                                     std::pair{"linf", mipx::PdlpOptimalityNorm::LInf}}) {
+        INFO(flag);
+        REQUIRE(mipx::pdlpBoundNorm(lp, norm) == 0.0);
+        const auto file =
+            solveToFile(model, std::string("--pdlp --no-gpu --pdlp-opt-norm ") + flag);
+        CHECK(file.output.find("Presolve: 1 vars removed") != std::string::npos);
+        CHECK(file.status == "Optimal");
+        const auto x = pointOf(file, lp);
+        const double tol = mipx::PdlpOptions{}.primal_tol;
+        CHECK(mipx::pdlpRowResidual(lp, x, norm) <= tol);
+        CHECK(mipx::pointViolation(lp, x) <= tol);
+        // PDLP's gap is relative to 1 + |primal| + |dual|.
+        CHECK(std::abs(std::stod(file.objective) - 3.08e6) <=
+              2.0 * mipx::PdlpOptions{}.optimality_tol * 3.08e6);
+    }
+}
+
+TEST_CASE("CLI: PDLP's lifted point holds the rows of the model as loaded", "[cli][pdlp]") {
+    // Issue #813: four copies of pdlp_zero_sides.lp fold to one, whose rows
+    // each count once in the L2 norm, where the model has four. The totals are
+    // so large that rounding keeps PDLP's polishing from its tolerance, so the
+    // folded point is no better than PDLP's own: before the lifted point was
+    // tested, the case without presolve was Optimal at 6.3e-5.
+    const int cost[4][5] = {{3, 7, 5, 9, 4}, {6, 2, 8, 5, 7}, {8, 6, 3, 4, 9}, {5, 8, 6, 7, 2}};
+    const char* const supply[4] = {"0.31", "0.27", "0.24", "0.18"};
+    const char* const demand[5] = {"0.12", "0.21", "0.16", "0.28", "0.18"};
+    const std::string path = (std::filesystem::temp_directory_path() /
+                              ("mipx_cli_pdlp_lift_" + std::to_string(::getpid()) + ".lp"))
+                                 .string();
+    for (const auto& [total, args] :
+         {std::pair{"100000000", " --no-presolve"}, std::pair{"30000000", ""}}) {
+        INFO(total << args);
+        std::ostringstream obj;
+        std::ostringstream rows;
+        std::ostringstream bounds;
+        for (int c = 0; c < 4; ++c) {
+            const auto x = [c](int i, int j) {
+                return " + x" + std::to_string(i) + std::to_string(j) + "_" + std::to_string(c);
+            };
+            for (int i = 0; i < 4; ++i) {
+                rows << " s" << i << "_" << c << ":";
+                for (int j = 0; j < 5; ++j) {
+                    obj << " + " << cost[i][j] << x(i, j).substr(2);
+                    rows << x(i, j);
+                }
+                rows << " - " << supply[i] << " t" << c << " <= 0\n";
+            }
+            for (int j = 0; j < 5; ++j) {
+                rows << " d" << j << "_" << c << ":";
+                for (int i = 0; i < 4; ++i) {
+                    rows << x(i, j);
+                }
+                rows << " - " << demand[j] << " t" << c << " = 0\n";
+            }
+            bounds << " t" << c << " = " << total << "\n";
+        }
+        {
+            std::ofstream out(path, std::ios::binary | std::ios::trunc);
+            out << "min\n obj:" << obj.str() << "\nst\n"
+                << rows.str() << "bounds\n"
+                << bounds.str() << "end\n";
+        }
+        const auto lp = mipx::readModel(path);
+        REQUIRE(lp.num_rows == 36);
+        const auto file =
+            solveToFile(path, std::string("--pdlp --no-gpu --lp-folding --quiet") + args);
+        CHECK(file.output.find("Folding: 9 rows") != std::string::npos);
+        CHECK(file.status == "Optimal");
+        const auto x = pointOf(file, lp);
+        CHECK(mipx::pdlpRowResidual(lp, x, mipx::PdlpOptimalityNorm::L2) <=
+              mipx::PdlpOptions{}.primal_tol);
+    }
+    std::filesystem::remove(path);
 }
 
 TEST_CASE("CLI: --write-solution writes no point without one", "[cli]") {

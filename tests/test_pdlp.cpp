@@ -1065,6 +1065,76 @@ TEST_CASE("PdlpSolver: CPU and GPU stop on the requested norm", "[pdlp][linf][gp
     CHECK(gpu_linf >= gpu_l2 + 50);
 }
 
+TEST_CASE("PDLP: the row residual is relative to the model's own sides", "[pdlp][linf]") {
+    // Rows x + y = 3, x >= 4 and -2 <= y <= 2, at (3, 3.5): violations 3.5, 1
+    // and 1.5. The equation's side counts once in the norm, the range's both.
+    LpProblem lp;
+    lp.num_cols = 2;
+    lp.obj = {0.0, 0.0};
+    lp.col_lower = {-kInf, -kInf};
+    lp.col_upper = {kInf, kInf};
+    lp.col_type = {VarType::Continuous, VarType::Continuous};
+    lp.num_rows = 3;
+    lp.row_lower = {3.0, 4.0, -2.0};
+    lp.row_upper = {3.0, kInf, 2.0};
+    lp.matrix = SparseMatrix(3, 2, {{0, 0, 1.0}, {0, 1, 1.0}, {1, 0, 1.0}, {2, 1, 1.0}});
+
+    const std::vector<Real> x{3.0, 3.5};
+    const Real b2 = std::sqrt(9.0 + 16.0 + 4.0 + 4.0);
+    CHECK_THAT(pdlpBoundNorm(lp, PdlpOptimalityNorm::L2), WithinAbs(b2, 1e-14));
+    CHECK(pdlpBoundNorm(lp, PdlpOptimalityNorm::LInf) == 4.0);
+    CHECK_THAT(pdlpRowResidual(lp, x, PdlpOptimalityNorm::L2),
+               WithinAbs(std::sqrt(12.25 + 1.0 + 2.25) / (1.0 + b2), 1e-14));
+    CHECK_THAT(pdlpRowResidual(lp, x, PdlpOptimalityNorm::LInf), WithinAbs(3.5 / 5.0, 1e-14));
+    CHECK(pdlpRowResidual(lp, std::vector<Real>{3.0}, PdlpOptimalityNorm::L2) == kInf);
+    CHECK(pdlpRowResidual(lp, std::vector<Real>{3.0, kInf}, PdlpOptimalityNorm::L2) == kInf);
+}
+
+TEST_CASE("PdlpSolver: bound_norm_limit holds the row residual to another model's sides",
+          "[pdlp][linf][gpu]") {
+    // Sides of 1e6, as presolve leaves them when it fixes a large column, for
+    // a model whose own sides are 0 (#813). Without the limit the row residual
+    // may reach primal_tol * 1e6.
+    const auto norm = GENERATE(PdlpOptimalityNorm::L2, PdlpOptimalityNorm::LInf);
+    CAPTURE(norm == PdlpOptimalityNorm::LInf);
+    auto lp = buildMediumLp();
+    for (auto* sides : {&lp.row_lower, &lp.row_upper, &lp.col_lower, &lp.col_upper}) {
+        for (Real& side : *sides)
+            side *= 1e5;
+    }
+
+    const auto absoluteResidual = [&](Real limit, bool gpu) {
+        PdlpOptions options;
+        options.verbose = false;
+        options.optimality_norm = norm;
+        options.use_gpu = gpu;
+        options.gpu_min_rows = 0;
+        options.gpu_min_nnz = 0;
+        options.enable_polishing = false;
+        // The row residual decides the stop, not the other or the gap.
+        options.dual_tol = 1.0;
+        options.optimality_tol = 1.0;
+        options.termination_eval_frequency = 10;
+        options.bound_norm_limit = limit;
+        PdlpSolver solver;
+        solver.setOptions(options);
+        solver.load(lp);
+        REQUIRE(solver.solve().status == Status::Optimal);
+        CHECK(solver.usedGpu() == gpu);
+        return pdlpRowResidual(lp, solver.getPrimalValues(), norm) *
+               (1.0 + pdlpBoundNorm(lp, norm));
+    };
+
+    // Unscaling rounds the point at 1e5 times the double's 1e-16.
+    const Real tol = PdlpOptions{}.primal_tol * (1.0 + 1e-3);
+    CHECK(absoluteResidual(kInf, false) > tol);
+    CHECK(absoluteResidual(0.0, false) <= tol);
+    if (!PdlpSolver::gpuAvailable()) {
+        SKIP("No usable CUDA device: none found, or no device code for it (#192).");
+    }
+    CHECK(absoluteResidual(0.0, true) <= tol);
+}
+
 #ifdef MIPX_HAS_CUDA
 TEST_CASE("PDLP: GPU convergence totals retain small block contributions", "[pdlp][gpu]") {
     if (!PdlpSolver::gpuAvailable())

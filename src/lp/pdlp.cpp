@@ -575,6 +575,33 @@ private:
 
 }  // namespace
 
+Real pdlpBoundNorm(const LpProblem& problem, PdlpOptimalityNorm norm) {
+    return computeTerminationNorms(problem, norm).bounds;
+}
+
+Real pdlpRowResidual(const LpProblem& problem, std::span<const Real> x, PdlpOptimalityNorm norm,
+                     Real bound_norm_limit) {
+    if (static_cast<Index>(x.size()) != problem.num_cols || !std::ranges::all_of(x, isFinite)) {
+        return kInf;
+    }
+    ConvergenceSum violation_sq;
+    Real violation_max = 0.0;
+    for (Index i = 0; i < problem.num_rows; ++i) {
+        const auto row = problem.matrix.row(i);
+        ConvergenceSum activity;
+        for (Index k = 0; k < row.size(); ++k) {
+            activity.add(row.values[k] * x[row.indices[k]]);
+        }
+        const Real ax = activity.value();
+        const Real violation = ax - std::clamp(ax, problem.row_lower[i], problem.row_upper[i]);
+        violation_sq.add(violation * violation);
+        violation_max = std::max(violation_max, std::abs(violation));
+    }
+    const Real residual =
+        norm == PdlpOptimalityNorm::LInf ? violation_max : std::sqrt(violation_sq.value());
+    return residual / (1.0 + std::min(pdlpBoundNorm(problem, norm), bound_norm_limit));
+}
+
 // ---------------------------------------------------------------------------
 // load / buildScaledProblem
 // ---------------------------------------------------------------------------
@@ -1271,7 +1298,7 @@ LpResult PdlpSolver::solvePdhg() {
     const PdlpTerminationNorms termination_norms =
         computeTerminationNorms(original_, options_.optimality_norm);
     const Real c_norm = termination_norms.objective;
-    const Real bound_norm = termination_norms.bounds;
+    const Real bound_norm = std::min(termination_norms.bounds, options_.bound_norm_limit);
 
     bool converged = false;
     RayDetector ray_detector;
@@ -2382,7 +2409,7 @@ LpResult PdlpSolver::solveGpu() {
     const PdlpTerminationNorms termination_norms =
         computeTerminationNorms(original_, options_.optimality_norm);
     const Real c_norm = termination_norms.objective;
-    const Real bound_norm = termination_norms.bounds;
+    const Real bound_norm = std::min(termination_norms.bounds, options_.bound_norm_limit);
 
     bool converged = false;
     RayDetector ray_detector;
