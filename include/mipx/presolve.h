@@ -1028,6 +1028,14 @@ private:
     /// `shift`, and of the larger new side, each twice what rounding to
     /// nearest can lose.
     void addSideRounding(Index row, Real shift, Real lo, Real up);
+    /// Charge the row for a column fixed at a point up to `displacement` away,
+    /// in the row's activity, from where the model may hold it: at most kTol,
+    /// or more for crossed bounds, which are fixed regardless. A fold
+    /// multiplies it: 1.2e-9 reached 1.7e-6 in an emptied row, and a
+    /// feasible LP read as infeasible (#819). Only the budgets of the
+    /// implied-free aggregator and sparsify read it, not sideRounding: it is
+    /// a tolerance spent, not rounding.
+    void chargeFixing(Index row, Real displacement);
     /// How far, in the row's activity, a bound the row implies may cross a
     /// column's opposite bound by the rounding of the row's sides alone: four
     /// ulps of its magnitude, plus the rounding of every term folded into its
@@ -1049,12 +1057,14 @@ private:
     std::vector<Real> row_scale_;
     std::vector<Real> row_rounding_;
     /// The rounding the implied-free aggregator's substituted coefficients
-    /// put into a row's activity, carried on through later folds (#692).
+    /// put into a row's activity, carried on through later folds (#692), and
+    /// what chargeFixing adds.
     std::vector<Real> row_coef_rounding_;
     /// The same rounding as a relative error (#729): every coefficient a fold
     /// has produced in row r is off by at most row_coef_rel_[r] of its own
     /// magnitude, plus row_coef_rel_abs_[r] of activity that no coefficient
-    /// carries (a carried error times a side). Infinite once anything but
+    /// carries (a carried error times a side, or a fixed column's
+    /// displacement, see chargeFixing). Infinite once anything but
     /// the implied-free aggregator has changed one of the row's coefficients.
     std::vector<Real> row_coef_rel_;
     std::vector<Real> row_coef_rel_abs_;

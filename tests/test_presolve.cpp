@@ -3548,8 +3548,28 @@ TEST_CASE("Presolve: MipSolver checks an Infeasible of the final primal toleranc
                        {4, 1, 1.0},
                        {4, 2, 10000.0}});
     CHECK(presolvedSolve(lp, PresolveOptions{}).status == Status::Infeasible);
-    // Under its own defaults: mipSolve() sets a MIP's presolve rules, whose
-    // aggregator calls this LP infeasible in presolve itself.
+    // The same under the aggregator (#819). x0 is fixed at a tightened bound
+    // 1.2e-10 below 1, its only value, which leaves the pivot row's side
+    // 1.2e-9 off. Folded into r4 through 1e4 / 7 that was 1.7e-6, and
+    // presolve itself called the LP infeasible; the fold is refused.
+    PresolveOptions aggregator;
+    aggregator.enable_aggregator = true;
+    for (const auto& options : {aggregator, PresolveOptions::mip()}) {
+        Presolver presolver;
+        presolver.setOptions(options);
+        (void)presolver.presolve(lp);
+        CHECK_FALSE(presolver.isInfeasible());
+        CHECK(presolver.stats().aggregator_changes == 0);
+        MipSolver checked;
+        checked.setVerbose(false);
+        checked.setNumThreads(1);
+        checked.setRootPresolveOptions(options);
+        checked.load(lp);
+        const auto result = checked.solve();
+        REQUIRE(result.status == Status::Optimal);
+        CHECK_THAT(result.objective, WithinAbs(-0.01, 1e-9));
+        CHECK(pointHoldsModel(lp, result.solution));
+    }
     MipSolver solver;
     solver.setVerbose(false);
     solver.setNumThreads(1);
@@ -3560,9 +3580,10 @@ TEST_CASE("Presolve: MipSolver checks an Infeasible of the final primal toleranc
     CHECK(pointHoldsModel(lp, result.solution));
 
     // The same in a MIP: beside the LP a knapsack cover that presolve keeps,
-    // optimum 2, under an LP's presolve rules and simplex options. The search
-    // leaves the final primal tolerance off whatever the caller set, or it
-    // would prune the root, and nothing would check that.
+    // optimum 2, under an LP's presolve rules and simplex options, and under
+    // a MIP's, whose aggregator made it Infeasible (#819). The search leaves
+    // the final primal tolerance off whatever the caller set, or it would
+    // prune the root, and nothing would check that.
     auto triplets = std::vector<Triplet>{};
     for (Index i = 0; i < lp.num_rows; ++i) {
         const auto row = lp.matrix.row(i);
@@ -3583,16 +3604,18 @@ TEST_CASE("Presolve: MipSolver checks an Infeasible of the final primal toleranc
     mip.row_upper.push_back(kInf);
     ++mip.num_rows;
     mip.matrix = SparseMatrix(mip.num_rows, mip.num_cols, triplets);
-    MipSolver root;
-    root.setVerbose(false);
-    root.setNumThreads(1);
-    root.setRootPresolveOptions(PresolveOptions{});
-    root.setLpOptions(DualSimplexOptions{});
-    root.load(mip);
-    const auto mixed = root.solve();
-    REQUIRE(mixed.status == Status::Optimal);
-    CHECK_THAT(mixed.objective, WithinAbs(1.99, 1e-9));
-    CHECK(pointHoldsModel(mip, mixed.solution));
+    for (const auto& options : {PresolveOptions{}, PresolveOptions::mip()}) {
+        MipSolver root;
+        root.setVerbose(false);
+        root.setNumThreads(1);
+        root.setRootPresolveOptions(options);
+        root.setLpOptions(DualSimplexOptions{});
+        root.load(mip);
+        const auto mixed = root.solve();
+        REQUIRE(mixed.status == Status::Optimal);
+        CHECK_THAT(mixed.objective, WithinAbs(1.99, 1e-9));
+        CHECK(pointHoldsModel(mip, mixed.solution));
+    }
 }
 
 TEST_CASE("Presolve: a substituted row inherits no rounding from an exact pivot side",

@@ -1650,8 +1650,9 @@ TEST_CASE("CLI: the dual simplex's answers on #599's seeds 157364 and 86633 (#68
 TEST_CASE("CLI: an Infeasible of the final primal tolerance is checked unpresolved (#695)",
           "[cli]") {
     // Presolve's tolerances leave the reduced LP of #599's seed 45619
-    // infeasible by 1.2e-9, and the model is feasible. 61824 is infeasible,
-    // and presolve changes nothing in it, so there is nothing to check.
+    // infeasible by 1.2e-9, under the aggregator too (#819), and the model is
+    // feasible. 61824 is infeasible, and presolve changes nothing in it, so
+    // there is nothing to check.
     // test_presolve.cpp has both.
     struct Case {
         std::string name;
@@ -1670,6 +1671,7 @@ TEST_CASE("CLI: an Infeasible of the final primal tolerance is checked unpresolv
          " MI bnd x0\n UP bnd x0 1.0\n LO bnd x1 -100.0\n UP bnd x1 0.001\n"
          " LO bnd x2 -100.0\nENDATA\n",
          "", "Objective: -1.0000000000e-02", true},
+        {"45619-aggregator", "", " --presolve-aggregator", "Objective: -1.0000000000e-02", true},
         {"61824",
          "NAME s61824\nROWS\n N obj\n G r0\n G r1\n L r2\n E r3\n G r4\nCOLUMNS\n"
          " x0 obj -10000.0\n x0 r1 -10000.0\n x0 r2 0.01\n x0 r3 0.001\n x0 r4 0.001\n"
@@ -1688,7 +1690,7 @@ TEST_CASE("CLI: an Infeasible of the final primal tolerance is checked unpresolv
                 .string();
         {
             std::ofstream out(path, std::ios::binary | std::ios::trunc);
-            out << c.mps;
+            out << (c.mps.empty() ? cases[0].mps : c.mps);  // 45619 again
         }
         const auto run = runSolver("'" + path + "' --dual --threads 1 --verbose" + c.flags);
         std::filesystem::remove(path);

@@ -776,6 +776,7 @@ Index Presolver::removeFixedVariables(LpProblem& lp, std::vector<bool>& col_remo
                 proof->fold(row, j);
             }
             shiftRowSides(lp, row, a * value);
+            chargeFixing(row, a * width);
             next_dirty_rows[row] = 1;
         }
 
@@ -3326,6 +3327,11 @@ void Presolver::addSideRounding(Index row, Real shift, Real lo, Real up) {
         }
     }
     row_rounding_[row] += std::numeric_limits<Real>::epsilon() * (std::abs(shift) + side);
+}
+
+void Presolver::chargeFixing(Index row, Real displacement) {
+    row_coef_rounding_[row] += std::abs(displacement);
+    row_coef_rel_abs_[row] += std::abs(displacement);
 }
 
 Real Presolver::sideRounding(Index row) const {
