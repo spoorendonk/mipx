@@ -1182,13 +1182,13 @@ TEST_CASE("CLI: --sifting keeps the verdict", "[cli]") {
             // Unguarded, with a trace, and the guard set to trip at once.
             const auto unguarded =
                 runSolver("'" + path + "' --dual --quiet --sifting --sifting-give-up-share 0 " +
-                          "--sifting-give-up-iters 0 --sifting-trace" + presolve);
+                          "--sifting-give-up-iters 0 --sifting-trace --no-lp-folding" + presolve);
             CHECK(unguarded.mentions(c.verdict));
             // The two-column LPs have no column to leave out: no rounds.
             CHECK(unguarded.mentions("Sifting round 1") == (&c == &cases.front()));
             const auto tight = runSolver("'" + path +
                                          "' --dual --quiet --sifting --sifting-give-up-share "
-                                         "0.01" +
+                                         "0.01 --no-lp-folding" +
                                          presolve);
             CHECK(tight.mentions(c.verdict));
             if (c.verdict == "Status: Optimal") {
