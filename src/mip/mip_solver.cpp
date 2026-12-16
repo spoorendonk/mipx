@@ -3617,9 +3617,9 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
 
     // Set basis for warm-start.
     t0 = std::chrono::steady_clock::now();
-    // A pool worker's LP holds the root LP's rows, then the pool's, so a
-    // basis of the root LP or of any worker covers a prefix of them (#796,
-    // #807).
+    // A pool worker's LP holds the rows it started from, then the pool's, so
+    // any worker's basis covers a prefix of them (#796). So does the root's,
+    // which the queue holds only if it fits the workers' first rows (#807).
     const bool pool_worker = node_scratch.tree_cut_proposals != nullptr;
     const bool opportunistic_pool_worker =
         pool_worker && parallel_mode_ == ParallelMode::Opportunistic;
@@ -5485,17 +5485,22 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
                               HeuristicRuntime& heuristic_runtime, SolutionPool& solution_pool,
                               Real& incumbent, std::vector<Real>& best_solution, Real root_bound,
                               const std::function<double()>& elapsed, const LpProblem* proof_rows) {
-    // Workers' LPs hold the root LP's rows, so the proof rows must match them.
+    // With parallel_root_cuts_ each worker's LP starts as the root LP the
+    // queue's nodes come from: the model's rows, then the root cuts in the
+    // root LP's order, and the root basis. Without it the workers hold the
+    // model's rows only and search a weaker relaxation than the one the root
+    // solved (#807); a root basis over cuts then fits no worker, and setBasis
+    // ignores it.
+    const LpRowBatch root_cut_rows =
+        parallel_root_cuts_ ? copyRowsFrom(root_lp, problem_.num_rows) : LpRowBatch{};
+    // The proof rows must match the workers' first rows.
     if (proof_rows != nullptr &&
-        (proof_rows->num_rows != root_lp.numRows() || proof_rows->num_cols != problem_.num_cols)) {
-        assert(false && "parallel proof rows differ from the root LP's");
+        (proof_rows->num_rows !=
+             problem_.num_rows + static_cast<Index>(root_cut_rows.starts.size()) ||
+         proof_rows->num_cols != problem_.num_cols)) {
+        assert(false && "parallel proof rows differ from the workers'");
         proof_rows = nullptr;
     }
-    // Each worker's LP starts as the root LP the queue's nodes come from: the
-    // model's rows, then the root cuts in the root LP's order, and the root
-    // basis. Without the cuts the tree would search a weaker relaxation than
-    // the one the root solved (#807).
-    const LpRowBatch root_cut_rows = copyRowsFrom(root_lp, problem_.num_rows);
     const auto root_lp_basis = root_lp.getBasis();
     const auto loadWorkerLp = [&](DualSimplexSolver& lp) {
         setLpPricingOptions(lp, lpOptions(), dual_row_price_actual_work_, dual_retain_dse_weights_);
@@ -5569,7 +5574,7 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
         const bool parallel_conflicts = parallelConflictsActive();
         // The shared tree cut pool (#796): admitted in task order after each
         // batch, appended to every worker's LP before the next one, so all
-        // workers' LPs hold the root LP's rows and then the pool's, in order.
+        // workers' LPs hold their first rows and then the pool's, in order.
         const bool tree_cut_pool = parallelTreeCutsActive();
         std::vector<Cut> shared_tree_cuts;
         std::size_t synced_tree_cuts = 0;
@@ -6199,7 +6204,7 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
     // The shared tree cut pool (#797): a node's proposals are admitted under
     // the pool's lock when it ends, and a worker appends the rows admitted
     // since its last sync when it takes a node. The pool only grows, so
-    // every worker's LP holds the root LP's rows and then a prefix of the
+    // every worker's LP holds its first rows and then a prefix of the
     // pool's, in pool order, and a node's basis covers a prefix of the rows
     // of whichever worker takes it.
     const bool tree_cut_pool = parallelTreeCutsActive();
@@ -8912,12 +8917,19 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     }
     LpProblem root_certificate_problem;
     LpProblem* root_certificate_problem_ptr = nullptr;
-    // The tree's LP proofs read this copy, serial or parallel: the rows of the
-    // LP the tree starts from, from before incumbent-dependent fixings (#789).
+    // The tree's LP proofs read a copy of the rows its LPs start from, taken
+    // before incumbent-dependent fixings (#789). It is this one, which the root
+    // cut loop extends, unless the tree's workers hold no root cuts (#807).
     const bool tree_lp_proofs = conflictRayShorteningActive() || lpConflictProofsActive();
-    if (exact_refinement_mode_ != ExactRefinementMode::Off || tree_lp_proofs) {
+    const bool tree_has_root_cuts = num_threads_ <= 1 || parallel_root_cuts_;
+    if (exact_refinement_mode_ != ExactRefinementMode::Off ||
+        (tree_lp_proofs && tree_has_root_cuts)) {
         root_certificate_problem = problem_;
         root_certificate_problem_ptr = &root_certificate_problem;
+    }
+    std::optional<LpProblem> model_proof_rows;
+    if (tree_lp_proofs && !tree_has_root_cuts) {
+        model_proof_rows = problem_;
     }
     lp.setVerbose(false);
     SlackCutPool slack_cuts;
@@ -9474,8 +9486,10 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     root_node.depth = 0;
     root_node.lp_bound = root_bound;
     root_node.estimate = root_bound;
-    root_node.basis = root_basis;
-    root_node.basis_rows = lp.numRows();
+    if (!use_parallel || parallel_root_cuts_ || lp.numRows() == problem_.num_rows) {
+        root_node.basis = root_basis;
+        root_node.basis_rows = lp.numRows();
+    }  // Else the workers hold no root cuts, and a basis over them fits none.
 
     BranchSelectionTrace root_trace{BranchDecisionReason::GeneralDisjunction};
     Index root_trace_column = -1;
@@ -9524,9 +9538,12 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     Int nodes_explored = 1;  // root counts
 
     if (use_parallel) {
+        const LpProblem* proof_rows = nullptr;
+        if (tree_lp_proofs) {
+            proof_rows = tree_has_root_cuts ? root_certificate_problem_ptr : &*model_proof_rows;
+        }
         solveParallel(lp, queue, nodes_explored, total_lp_iters, total_work, root_runtime,
-                      solution_pool, incumbent, best_solution, root_bound, elapsed,
-                      tree_lp_proofs ? root_certificate_problem_ptr : nullptr);
+                      solution_pool, incumbent, best_solution, root_bound, elapsed, proof_rows);
     } else {
         if (conflict_bench_stats_ && !queue.empty()) {
             conflict_stats_.bound_conflict_learning_in_tree = boundConflictLearningActive();

@@ -900,8 +900,12 @@ struct TreeCutRun {
     MipConflictStats conflicts;
 };
 
+/// Where a run has root cuts: nowhere, at the root only (the parallel default),
+/// or in the tree workers' LPs too (#807).
+enum class RootCuts { None, AtRoot, InWorkers };
+
 TreeCutRun solveWithTreeCuts(const LpProblem& lp, Int threads, bool pool, bool lp_proofs,
-                             bool root_cuts = false,
+                             RootCuts root_cuts = RootCuts::None,
                              ParallelMode mode = ParallelMode::Deterministic,
                              bool persistent = false) {
     MipSolver solver;
@@ -911,10 +915,11 @@ TreeCutRun solveWithTreeCuts(const LpProblem& lp, Int threads, bool pool, bool l
     solver.setTreePresolveEnabled(false);
     solver.setStrongBranchingEnabled(false);
     solver.setTreeCutsEnabled(true);
-    if (!root_cuts) {
+    if (root_cuts == RootCuts::None) {
         // The tree's rows are the model's and the tree cuts.
         solver.setMaxCutRounds(0);
     }
+    solver.setParallelRootCuts(root_cuts == RootCuts::InWorkers);
     solver.setNumThreads(threads);
     solver.setParallelMode(mode);
     solver.setDeterministicBatchBranching(true);
@@ -1101,14 +1106,18 @@ TEST_CASE("Parallel: deterministic workers share global tree cuts through a pool
         checkSameTreeCutWork(solveWithTreeCuts(lp, 4, true, lp_proofs), expected);
     }
 
-    // With root cuts the pool's rows come after them in every worker's LP
-    // (#807). The root basis the queue starts from covers the model's rows and
-    // the root cuts, a prefix of that LP once pool rows are in it.
-    const auto rooted = solveWithTreeCuts(lp, 4, true, lp_proofs, /*root_cuts=*/true);
-    REQUIRE(rooted.result.status == Status::Optimal);
-    CHECK_THAT(rooted.result.objective, WithinAbs(serial.result.objective, 1e-9));
-    CHECK(rooted.cuts.root_cuts_added > 0);
-    checkSameTreeCutWork(solveWithTreeCuts(lp, 4, true, lp_proofs, true), rooted);
+    // Root cuts the workers do not hold: the root basis covers rows no worker
+    // LP has, and a worker must not warm-start it against the pool's rows.
+    // With them in the workers (#807) the pool's rows come after them, and the
+    // root basis covers a prefix of that LP once pool rows are in it.
+    for (const auto root_cuts : {RootCuts::AtRoot, RootCuts::InWorkers}) {
+        CAPTURE(root_cuts == RootCuts::InWorkers);
+        const auto rooted = solveWithTreeCuts(lp, 4, true, lp_proofs, root_cuts);
+        REQUIRE(rooted.result.status == Status::Optimal);
+        CHECK_THAT(rooted.result.objective, WithinAbs(serial.result.objective, 1e-9));
+        CHECK(rooted.cuts.root_cuts_added > 0);
+        checkSameTreeCutWork(solveWithTreeCuts(lp, 4, true, lp_proofs, root_cuts), rooted);
+    }
 }
 
 TEST_CASE("Parallel: opportunistic workers share global tree cuts through a pool (#797)",
@@ -1121,7 +1130,7 @@ TEST_CASE("Parallel: opportunistic workers share global tree cuts through a pool
     REQUIRE(serial.result.status == Status::Optimal);
 
     // The pool stays behind its opt-in.
-    const auto off = solveWithTreeCuts(lp, 4, false, lp_proofs, false, kOpportunistic);
+    const auto off = solveWithTreeCuts(lp, 4, false, lp_proofs, RootCuts::None, kOpportunistic);
     CHECK(off.result.status == Status::Optimal);
     CHECK_THAT(off.result.objective, WithinAbs(serial.result.objective, 1e-9));
     CHECK(off.cuts.tree_cut_pool_proposed == 0);
@@ -1129,9 +1138,9 @@ TEST_CASE("Parallel: opportunistic workers share global tree cuts through a pool
 
     // Worker timing varies the search, not its answer.
     for (const bool persistent : {false, true}) {
-        for (const bool root_cuts : {false, true}) {
+        for (const auto root_cuts : {RootCuts::None, RootCuts::AtRoot, RootCuts::InWorkers}) {
             for (Int repeat = 0; repeat < 3; ++repeat) {
-                CAPTURE(persistent, root_cuts, repeat);
+                CAPTURE(persistent, static_cast<int>(root_cuts), repeat);
                 const auto run = solveWithTreeCuts(lp, 4, true, lp_proofs, root_cuts,
                                                    kOpportunistic, persistent);
                 CAPTURE(run.result.best_bound, run.result.gap, run.result.nodes);
@@ -1158,7 +1167,7 @@ TEST_CASE("Parallel: opportunistic workers share global tree cuts through a pool
                 CHECK(run.cuts.tree_cut_pool_rows_synced <= 4 * run.cuts.tree_cut_pool_admitted);
                 // With root cuts, whether any worker learns a proof varies
                 // with timing; the run without them always does.
-                if (lp_proofs && !root_cuts) {
+                if (lp_proofs && root_cuts == RootCuts::None) {
                     CHECK(lpProofWork(run.conflicts) > 0);
                 }
             }
@@ -1166,11 +1175,12 @@ TEST_CASE("Parallel: opportunistic workers share global tree cuts through a pool
     }
 }
 
-TEST_CASE("Parallel: tree workers keep the root cuts (#807)", "[parallel][tbb][cuts]") {
+TEST_CASE("Parallel: tree workers keep the root cuts on request (#807)", "[parallel][tbb][cuts]") {
     const auto mode = GENERATE(ParallelMode::Deterministic, ParallelMode::Opportunistic);
     const Int threads = GENERATE(2, 4);
     const bool lp_proofs = GENERATE(false, true);
-    CAPTURE(mode == ParallelMode::Deterministic, threads, lp_proofs);
+    const bool worker_root_cuts = GENERATE(false, true);
+    CAPTURE(mode == ParallelMode::Deterministic, threads, lp_proofs, worker_root_cuts);
     const auto lp = buildProofKnapsack(24, 0);
     const auto configure = [&](MipSolver& solver) {
         solver.setVerbose(false);
@@ -1194,8 +1204,11 @@ TEST_CASE("Parallel: tree workers keep the root cuts (#807)", "[parallel][tbb][c
         configure(solver);
         solver.setNumThreads(threads);
         solver.setParallelMode(mode);
+        if (worker_root_cuts) {
+            solver.setParallelRootCuts(true);
+        }
         if (lp_proofs) {
-            // Worker proofs read the root cut rows too.
+            // Worker proofs read the rows the workers start from.
             solver.setParallelConflicts(true);
             solver.setConflictLpProofsEnabled(true);
             solver.setConflictRayShorteningEnabled(true);
@@ -1206,17 +1219,20 @@ TEST_CASE("Parallel: tree workers keep the root cuts (#807)", "[parallel][tbb][c
         }
         const auto result = solver.solve();
         REQUIRE(solver.getCutStats().root_cuts_added > 0);
-        // Every node starts from the root's basis or a worker's, which fit
-        // every worker's LP.
+        // With the root cuts every node starts from the root's basis or a
+        // worker's, which fit every worker's LP. Without them, off by default,
+        // the root's basis fits none, so its two children start cold.
         CHECK(solver.getLpStats().warm_starts > 0);
-        CHECK(solver.getLpStats().cold_starts == 0);
+        CHECK(solver.getLpStats().cold_starts == (worker_root_cuts ? 0 : 2));
         if (stop_early) {
-            // The nodes' LPs are no weaker than the root's after its cuts. The
-            // fixture maximizes.
-            const auto root_bound = solver.getConflictStats().root_bound_before_tree;
             REQUIRE(result.status == Status::NodeLimit);
-            REQUIRE(root_bound.has_value());
-            CHECK(result.best_bound <= *root_bound + 1e-6);
+            if (worker_root_cuts) {
+                // The nodes' LPs are no weaker than the root's after its cuts.
+                // The fixture maximizes.
+                const auto root_bound = solver.getConflictStats().root_bound_before_tree;
+                REQUIRE(root_bound.has_value());
+                CHECK(result.best_bound <= *root_bound + 1e-6);
+            }
         } else if (result.status == Status::Optimal) {
             CHECK_THAT(result.objective, WithinAbs(expected.objective, 1e-9));
             if (lp_proofs && mode == ParallelMode::Deterministic) {

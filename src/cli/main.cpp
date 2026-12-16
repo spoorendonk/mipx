@@ -181,6 +181,7 @@ void printUsage(FILE* out) {
                  "[--tree-presolve-depth-frequency N] "
                  "[--tree-cuts|--no-tree-cuts] [--tree-cut-propagation] "
                  "[--parallel-tree-cuts (TBB tree)] "
+                 "[--parallel-root-cuts (TBB tree)] "
                  "[--parallel-strong-branching (TBB tree)] "
                  "[--portfolio-arms K (TBB tree; racing or lockstep arms, off by default)] "
                  "[--concurrent-root-heuristics (root heuristics on --threads threads)] "
@@ -487,6 +488,7 @@ int main(int argc, char* argv[]) {
     bool deterministic_tree_presolve = false;
     bool parallel_conflicts = false;
     bool parallel_tree_cuts = false;
+    bool parallel_root_cuts = false;
     bool parallel_strong_branching = false;
     mipx::Int portfolio_arms = 0;
     bool concurrent_root_heuristics = false;
@@ -780,6 +782,8 @@ int main(int argc, char* argv[]) {
             parallel_conflicts = true;
         } else if (arg == "--parallel-tree-cuts") {
             parallel_tree_cuts = true;
+        } else if (arg == "--parallel-root-cuts") {
+            parallel_root_cuts = true;
         } else if (arg == "--parallel-strong-branching") {
             parallel_strong_branching = true;
         } else if (arg == "--portfolio-arms" && i + 1 < argc) {
@@ -1828,6 +1832,7 @@ int main(int argc, char* argv[]) {
             solver.setTreeCutsEnabled(tree_cuts_enabled);
             solver.setTreeCutPropagationEnabled(tree_cut_propagation);
             solver.setParallelTreeCuts(parallel_tree_cuts);
+            solver.setParallelRootCuts(parallel_root_cuts);
             solver.setParallelStrongBranching(parallel_strong_branching);
             solver.setPortfolioArms(portfolio_arms);
             solver.setConcurrentRootHeuristics(concurrent_root_heuristics);
