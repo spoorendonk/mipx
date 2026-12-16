@@ -2308,13 +2308,12 @@ MipSolver::ConflictProofBox MipSolver::conflictProofBox() const {
     return box;
 }
 
-void MipSolver::learnConflictFromNode(const std::vector<BranchDecision>& bound_changes,
-                                      bool lp_infeasible, const DualSimplexSolver* lp,
-                                      const LpProblem* global_rows,
-                                      std::span<const Index> local_rows,
-                                      std::optional<BoundReasonScope> scope,
-                                      DeferredConflicts* deferred,
-                                      const ClauseBoundTrail* clause_trail) {
+void MipSolver::learnConflictFromNode(
+    const std::vector<BranchDecision>& bound_changes, bool lp_infeasible,
+    const DualSimplexSolver* lp, const LpProblem* global_rows, std::span<const Index> local_rows,
+    std::optional<BoundReasonScope> scope, DeferredConflicts* deferred,
+    const ClauseBoundTrail* clause_trail, const BoundReasonTrail* reasons, Real cutoff,
+    bool after_fixing) {
     if (bound_changes.empty()) {
         return;
     }
@@ -2338,14 +2337,28 @@ void MipSolver::learnConflictFromNode(const std::vector<BranchDecision>& bound_c
                                                         box.upper, *clause_trail, clause.literals);
             stats.ray_resolved += qualified;
         }
+        if (!qualified && reasons != nullptr) {
+            if (auto learned =
+                    shortenConflictWithReasons(*global_rows, ray, local_rows, *reasons, cutoff)) {
+                qualified = true;
+                ++stats.ray_explained;
+                clause.literals = std::move(learned->literals);
+                clause.bound_scope = learned->scope;
+            }
+        }
+        if (after_fixing) {
+            ++stats.ray_after_fixing;
+            stats.ray_after_fixing_qualified += qualified;
+        }
         if (qualified) {
             ++stats.ray_qualified;
             stats.ray_path_literals += static_cast<std::int64_t>(before);
             if (box.scope) {
                 ++stats.ray_scoped;
-                clause.bound_scope =
-                    BoundReasonScope{.cutoff = scope ? std::min(scope->cutoff, box.scope->cutoff)
-                                                     : box.scope->cutoff};
+                clause.bound_scope = BoundReasonScope{
+                    .cutoff = clause.bound_scope
+                                  ? std::min(clause.bound_scope->cutoff, box.scope->cutoff)
+                                  : box.scope->cutoff};
             }
             const auto dropped = static_cast<Int>(before - clause.literals.size());
             if (dropped > 0) {
@@ -2401,6 +2414,9 @@ void MipSolver::learnPropagationConflict(const std::vector<BranchDecision>& path
         }
     }
     if (learn_nogood) {
+        if (learn_clause && !path.empty()) {
+            ++(deferred != nullptr ? deferred->stats : conflict_stats_).bound_conflict_fallbacks;
+        }
         learnConflictFromNode(path, false, nullptr, nullptr, {}, fallback_scope, deferred);
     }
 }
@@ -2744,6 +2760,12 @@ void MipSolver::commitDeferredConflicts(DeferredConflicts& deferred) {
     s.ray_reused += delta.ray_reused;
     s.ray_scoped += delta.ray_scoped;
     s.ray_resolved += delta.ray_resolved;
+    s.ray_after_fixing += delta.ray_after_fixing;
+    s.ray_after_fixing_qualified += delta.ray_after_fixing_qualified;
+    s.ray_explained += delta.ray_explained;
+    s.rc_bounds_explained += delta.rc_bounds_explained;
+    s.rc_bounds_unexplained += delta.rc_bounds_unexplained;
+    s.bound_conflict_fallbacks += delta.bound_conflict_fallbacks;
     s.ray_path_literals += delta.ray_path_literals;
     s.ray_tightenings += delta.ray_tightenings;
     s.watch_candidates += delta.watch_candidates;
@@ -3323,13 +3345,76 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
     std::optional<BoundReasonScope> fallback_scope;
     const bool record_reasons =
         bound_reasons_enabled_ || use_bound_conflicts || use_reconvergence_cuts;
-    const auto reason_path = record_reasons ? std::span<const BranchDecision>(node.bound_changes)
-                                            : std::span<const BranchDecision>{};
-    // Bounds that follow from the cutoff at the root hold at every node, so a
-    // conflict may use them under that cutoff.
-    const auto explainCutoffBounds = [&](DomainPropagator& dp) {
-        if (use_bound_conflicts) {
+    // The propagators that run after the node LP also record the reasons that a
+    // conflict resting on a reduced-cost fixing is resolved through (#828).
+    const bool explain_bounds = use_conflicts && proof_rows != nullptr &&
+                                (conflictRayShorteningActive() || boundConflictLearningActive());
+    const bool record_post_lp_reasons = record_reasons || explain_bounds;
+    const auto reason_path = record_post_lp_reasons
+                                 ? std::span<const BranchDecision>(node.bound_changes)
+                                 : std::span<const BranchDecision>{};
+    // Give dp the node's bounds that have a reason, before those that have none.
+    const auto explainNodeBounds = [&](DomainPropagator& dp) {
+        if (dp.boundReasons() == nullptr) {
+            return;
+        }
+        // Bounds that follow from the cutoff at the root hold at every node, so
+        // a conflict may use them under that cutoff.
+        if (use_bound_conflicts || explain_bounds) {
             objective_cutoff_bounds_.explain(dp, current_lower, current_upper);
+        }
+        if (!explain_bounds) {
+            return;
+        }
+        for (const auto& [col, bound, is_upper, level] : node.bound_changes) {
+            if (level > 0 &&
+                (is_upper ? current_upper[col] <= bound : current_lower[col] >= bound)) {
+                dp.setBranchBound(col, is_upper, bound, level);
+            }
+        }
+        explainClauseBounds(node_scratch.clause_trail, dp);
+    };
+    // Give dp the bounds that reduced-cost fixing has just set on these columns,
+    // as far as the duals it used explain them. `local_rows` are the LP's.
+    const auto explainFixings = [&](DomainPropagator& dp, std::span<const Real> duals,
+                                    std::span<const Index> columns,
+                                    std::span<const Index> local_rows) {
+        if (!explain_bounds) {
+            return;
+        }
+        const auto& trail = *dp.boundReasons();
+        std::vector<BoundEndpoint> fixings;
+        for (const Index j : columns) {
+            const auto explained = [&](bool is_upper) {
+                return trail.reason(trail.explained(j, is_upper)).endpoint.value;
+            };
+            if (current_lower[j] > explained(false) + 1e-9) {
+                fixings.push_back({j, false, current_lower[j]});
+            }
+            if (current_upper[j] < explained(true) - 1e-9) {
+                fixings.push_back({j, true, current_upper[j]});
+            }
+        }
+        auto reasons = explainReducedCostBounds(*proof_rows, duals, local_rows, trail,
+                                                conflict_cutoff, fixings);
+        auto& stats = deferred_conflicts != nullptr ? deferred_conflicts->stats : conflict_stats_;
+        stats.rc_bounds_explained += static_cast<Int>(reasons.size());
+        stats.rc_bounds_unexplained += static_cast<Int>(fixings.size() - reasons.size());
+        for (auto& reason : reasons) {
+            const auto [col, is_upper, value] = reason.endpoint;
+            dp.setExplainedBound(reason.endpoint, BoundReasonSource::ReducedCost,
+                                 std::move(reason.supports), reason.scope);
+            // On a continuous column safe rounding leaves the explained bound a
+            // little weaker. The node takes that one, as the tighter one would
+            // go to dp without a reason and pass that on to all that follows.
+            Real& bound = is_upper ? current_upper[col] : current_lower[col];
+            const Real explained = is_upper ? dp.getUpper(col) : dp.getLower(col);
+            if (problem_.col_type[col] == VarType::Continuous &&
+                (is_upper ? explained > bound : explained < bound) &&
+                std::abs(explained - bound) <= 1e-6 * std::max(1.0, std::abs(value))) {
+                bound = explained;
+                lp.setColBounds(col, current_lower[col], current_upper[col]);
+            }
         }
     };
     // A batch task's pool is aged when its conflicts are committed.
@@ -3347,14 +3432,17 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
                learnLpConflictProof(node.bound_changes, lp, *proof_rows, temp_local_rows,
                                     conflict_cutoff, status, deferred_conflicts);
     };
-    const auto learnLpInfeasibility = [&]() {
+    // `reasons` explains the bounds of an LP solved again at the node.
+    const auto learnLpInfeasibility = [&](const BoundReasonTrail* reasons = nullptr,
+                                          bool after_fixing = false) {
         if (learnCheckedLpConflict(Status::Infeasible)) {
             return;
         }
         if (use_conflicts) {
             learnConflictFromNode(
                 node.bound_changes, true, &lp, conflictRayShorteningActive() ? proof_rows : nullptr,
-                temp_local_rows, fallback_scope, deferred_conflicts, &node_scratch.clause_trail);
+                temp_local_rows, fallback_scope, deferred_conflicts, &node_scratch.clause_trail,
+                reasons, conflict_cutoff, after_fixing);
         }
     };
     const auto cutoffNodeLp = [&](Real objective) {
@@ -3570,7 +3658,7 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
         const auto before = touched_vars.size();
         if (!propagateBoundConflicts(lp, conflict_cutoff, current_lower, current_upper,
                                      touched_vars, clause_bounds, deferred_conflicts,
-                                     use_ray_clauses ? &node_scratch.clause_trail : nullptr)) {
+                                     explain_bounds ? &node_scratch.clause_trail : nullptr)) {
             return false;
         }
         const auto after = touched_vars.size();
@@ -3616,7 +3704,7 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
         }
         propagator->pushCheckpoint();
         propagator->setReasonLevel(node.depth);
-        explainCutoffBounds(*propagator);
+        explainNodeBounds(*propagator);
         for (Index j : touched_vars) {
             propagator->setBound(j, current_lower[j], current_upper[j], reason_path);
         }
@@ -3899,7 +3987,7 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
 
         if ((depth_gate || frac_gate) && !benefit_skip) {
             DomainPropagator dp;
-            dp.load(problem_, record_reasons);
+            dp.load(problem_, record_post_lp_reasons);
             if (implication_graph_.numImplications() > 0) {
                 dp.setImplicationGraph(&implication_graph_);
             }
@@ -3911,7 +3999,7 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
             }
             attachObjectiveCutoff(dp, incumbent_snapshot);
             dp.setReasonLevel(node.depth);
-            explainCutoffBounds(dp);
+            explainNodeBounds(dp);
             for (Index j = 0; j < problem_.num_cols; ++j) {
                 if (current_lower[j] > problem_.col_lower[j] + 1e-9 ||
                     current_upper[j] < problem_.col_upper[j] - 1e-9) {
@@ -3934,8 +4022,11 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
             const bool run_rc_fixing = rc_fixer_.loaded() && incumbent_snapshot < kInf &&
                                        node_obj_out < pruneBound(incumbent_snapshot);
             const auto reduced = run_rc_fixing ? lp.getReducedCosts() : std::vector<Real>{};
+            const auto duals =
+                run_rc_fixing && explain_bounds ? lp.getDualValues() : std::vector<Real>{};
             Int activity_tight = 0;
             Int rc_tight = 0;
+            node_scratch.rc_tightened.clear();
             auto applyTightening = [&](Index j, Real new_lb, Real new_ub, bool from_rc) {
                 Real lb = std::max(current_lower[j], new_lb);
                 Real ub = std::min(current_upper[j], new_ub);
@@ -3992,7 +4083,6 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
             if (run_rc_fixing) {
                 node_rc_pass_ran = true;
                 auto& rc_tightened = node_scratch.rc_tightened;
-                rc_tightened.clear();
                 const bool rc_feasible = rc_fixer_.applyLocalFixing(
                     reduced, node_primals_out, node_obj_out, incumbent_snapshot, current_lower,
                     current_upper, rc_tightened, rc_delta);
@@ -4016,6 +4106,7 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
                     // Reduced-cost fixing shrank at least one domain, so the
                     // propagator gets another pass over the new domains.
                     ++rc_delta.propagation_triggers;
+                    explainFixings(dp, duals, rc_tightened, temp_local_rows);
                     for (Index j : rc_tightened) {
                         dp.setBound(j, current_lower[j], current_upper[j]);
                     }
@@ -4078,7 +4169,8 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
                 if (refresh.status == Status::Infeasible) {
                     ++tree_presolve_delta.infeasible;
                     flushTreePresolveStats();
-                    learnLpInfeasibility();
+                    learnLpInfeasibility(explain_bounds ? dp.boundReasons() : nullptr,
+                                         !node_scratch.rc_tightened.empty());
                     return false;
                 }
                 if (refresh.status != Status::Optimal) {
@@ -4121,6 +4213,7 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
     if (!node_rc_pass_ran && rc_fixer_.loaded() && incumbent_snapshot < kInf &&
         node_obj_out < pruneBound(incumbent_snapshot)) {
         auto node_rc = lp.getReducedCosts();
+        const auto duals = explain_bounds ? lp.getDualValues() : std::vector<Real>{};
         auto& rc_local_tightened = node_scratch.rc_tightened;
         rc_local_tightened.clear();
         const bool rc_feasible =
@@ -4144,7 +4237,7 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
             // propagation for this node before the LP is re-solved.
             ++rc_delta.propagation_triggers;
             DomainPropagator rc_dp;
-            rc_dp.load(problem_, record_reasons);
+            rc_dp.load(problem_, record_post_lp_reasons);
             if (implication_graph_.numImplications() > 0) {
                 rc_dp.setImplicationGraph(&implication_graph_);
             }
@@ -4156,7 +4249,8 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
             }
             attachObjectiveCutoff(rc_dp, incumbent_snapshot);
             rc_dp.setReasonLevel(node.depth);
-            explainCutoffBounds(rc_dp);
+            explainNodeBounds(rc_dp);
+            explainFixings(rc_dp, duals, rc_local_tightened, temp_local_rows);
             for (Index j = 0; j < problem_.num_cols; ++j) {
                 if (current_lower[j] > problem_.col_lower[j] + 1e-9 ||
                     current_upper[j] < problem_.col_upper[j] - 1e-9) {
@@ -4198,7 +4292,7 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
             node_iters_out += refresh.iterations;
             node_work_out += refresh.work_units;
             if (refresh.status == Status::Infeasible) {
-                learnLpInfeasibility();
+                learnLpInfeasibility(explain_bounds ? rc_dp.boundReasons() : nullptr, true);
                 return false;
             }
             if (refresh.status == Status::Optimal) {
@@ -9005,8 +9099,8 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     // before incumbent-dependent fixings (#789). It is this one, which the root
     // cut loop extends, unless parallel workers hold no root cuts (#807).
     const bool serial_tree = num_threads_ <= 1;
-    const bool check_conflict_rays = serial_tree && conflictRayShorteningActive();
-    const bool tree_lp_proofs = conflictRayShorteningActive() || lpConflictProofsActive();
+    const bool tree_lp_proofs =
+        conflictRayShorteningActive() || lpConflictProofsActive() || boundConflictLearningActive();
     const bool workers_have_root_cuts = use_parallel && parallel_root_cuts_;
     if (exact_refinement_mode_ != ExactRefinementMode::Off ||
         (tree_lp_proofs && (serial_tree || workers_have_root_cuts))) {
@@ -9673,8 +9767,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         solveSerial(lp, queue, nodes_explored, total_lp_iters, total_work, root_runtime,
                     solution_pool, incumbent, best_solution, root_bound, elapsed,
                     history_col_mapping, inference_history,
-                    (check_conflict_rays || lpConflictProofsActive()) ? root_certificate_problem_ptr
-                                                                      : nullptr,
+                    tree_lp_proofs ? root_certificate_problem_ptr : nullptr,
                     reconvergence_model ? &*reconvergence_model : nullptr, root_primals,
                     slack_cuts.empty() ? nullptr : &slack_cuts);
     }
@@ -9868,13 +9961,19 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         if (conflict_ray_shortening_enabled_) {
             log_.log(
                 "Conflict rays: active=%s qualified=%d shortened=%d literals_dropped=%d "
-                "reused=%d path_literals=%lld tightenings=%d scoped=%d resolved=%d\n",
+                "reused=%d path_literals=%lld tightenings=%d scoped=%d resolved=%d "
+                "after_fixing=%d after_fixing_qualified=%d explained=%d\n",
                 conflictRayShorteningActive() ? "yes" : "no", conflict_stats_.ray_qualified,
                 conflict_stats_.ray_shortened, conflict_stats_.ray_literals_dropped,
                 conflict_stats_.ray_reused,
                 static_cast<long long>(conflict_stats_.ray_path_literals),
                 conflict_stats_.ray_tightenings, conflict_stats_.ray_scoped,
-                conflict_stats_.ray_resolved);
+                conflict_stats_.ray_resolved, conflict_stats_.ray_after_fixing,
+                conflict_stats_.ray_after_fixing_qualified, conflict_stats_.ray_explained);
+        }
+        if (conflict_ray_shortening_enabled_ || bound_conflict_learning_enabled_) {
+            log_.log("Conflict reasons: rc_bounds_explained=%d rc_bounds_unexplained=%d\n",
+                     conflict_stats_.rc_bounds_explained, conflict_stats_.rc_bounds_unexplained);
         }
         if (conflict_watches_) {
             log_.log("Conflict watches: candidates=%llu body_scans=%llu literal_checks=%llu\n",
@@ -9885,12 +9984,13 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         if (bound_conflict_learning_enabled_) {
             log_.log(
                 "Bound conflicts: active=%s learned=%d subsumed=%d tightenings=%d cutoffs=%d "
-                "literals=%lld path_literals=%lld\n",
+                "literals=%lld path_literals=%lld fallbacks=%d\n",
                 boundConflictLearningActive() ? "yes" : "no",
                 conflict_stats_.bound_conflicts_learned, conflict_stats_.bound_conflict_subsumed,
                 conflict_stats_.bound_conflict_tightenings, conflict_stats_.bound_conflict_cutoffs,
                 static_cast<long long>(conflict_stats_.bound_conflict_literals),
-                static_cast<long long>(conflict_stats_.bound_conflict_path_literals));
+                static_cast<long long>(conflict_stats_.bound_conflict_path_literals),
+                conflict_stats_.bound_conflict_fallbacks);
         }
         if (conflict_lp_proofs_enabled_) {
             log_.log("Conflict LP proofs: active=%s cutoff=%d combined=%d\n",

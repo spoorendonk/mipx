@@ -210,6 +210,17 @@ struct MipConflictStats {
     /// Qualifying rays that needed bounds learned clauses had set at the node,
     /// resolved to the branching bounds those follow from (#822).
     Int ray_resolved = 0;
+    /// Rays from an LP solved again after reduced-cost fixing at the node, and
+    /// those of them that qualify (#828).
+    Int ray_after_fixing = 0;
+    Int ray_after_fixing_qualified = 0;
+    /// Qualifying rays from any LP solved again at the node that needed the
+    /// reasons recorded for fixings and propagated bounds.
+    Int ray_explained = 0;
+    /// Bounds set by reduced-cost fixing at a node that the LP's duals explain
+    /// under the cutoff, and those that they do not.
+    Int rc_bounds_explained = 0;
+    Int rc_bounds_unexplained = 0;
     std::uint64_t watch_candidates = 0;
     std::uint64_t watch_body_scans = 0;
     std::uint64_t watch_literal_checks = 0;
@@ -217,6 +228,8 @@ struct MipConflictStats {
     std::int64_t bound_conflict_literals = 0;
     // Literals of the branching paths those conflicts replaced.
     std::int64_t bound_conflict_path_literals = 0;
+    /// Propagation conflicts without such a clause, learned as the whole path.
+    Int bound_conflict_fallbacks = 0;
     Int bound_conflict_subsumed = 0;
     Int bound_conflict_tightenings = 0;
     Int bound_conflict_cutoffs = 0;
@@ -1500,7 +1513,9 @@ private:
                                std::span<const Index> local_rows = {},
                                std::optional<BoundReasonScope> scope = std::nullopt,
                                DeferredConflicts* deferred = nullptr,
-                               const ClauseBoundTrail* clause_trail = nullptr);
+                               const ClauseBoundTrail* clause_trail = nullptr,
+                               const BoundReasonTrail* reasons = nullptr, Real cutoff = kInf,
+                               bool after_fixing = false);
     /// The root box a conflict proof is rechecked against: the problem's
     /// bounds, tightened by those the incumbent cutoff implies, which every
     /// node LP runs under (#809). The scope is set when they tighten it.

@@ -3677,6 +3677,159 @@ TEST_CASE("MIP conflict ray resolves the clause bounds it needs to the path", "[
     CHECK(literals.size() == 2);
 }
 
+TEST_CASE("MIP conflict proofs explain reduced-cost fixings by the bounds they need",
+          "[mip][conflicts]") {
+    // min 2x + 3y + z over x in 0..5 and binary y, z, w, and p <= x. Under the
+    // cutoff 6 with y = z = 1, 2x <= 2. The fixing x <= 1 needs y only, as
+    // x >= 2 costs 4 + 3 > 6 without z.
+    const bool integral = GENERATE(true, false);
+    CAPTURE(integral);
+    constexpr Index x = 0;
+    constexpr Index y = 1;
+    constexpr Index z = 2;
+    constexpr Index w = 3;
+    constexpr Index p = 4;
+    LpProblem model;
+    model.num_cols = 5;
+    model.obj = {2.0, 3.0, 1.0, 0.0, 0.0};
+    model.col_lower.assign(5, 0.0);
+    model.col_upper = {5.0, 1.0, 1.0, 1.0, 5.0};
+    model.col_type.assign(5, VarType::Binary);
+    model.col_type[x] = integral ? VarType::Integer : VarType::Continuous;
+    model.col_type[p] = VarType::Integer;
+    model.num_rows = 1;
+    model.row_lower = {-kInf};
+    model.row_upper = {0.0};
+    model.matrix = SparseMatrix(1, 5, {{0, x, -1.0}, {0, p, 1.0}});
+
+    DomainPropagator dp;
+    dp.load(model, true);
+    dp.setBranchBound(y, false, 1.0, 1);
+    dp.setBranchBound(w, false, 1.0, 2);
+    dp.setBranchBound(z, false, 1.0, 3);
+    const auto& trail = *dp.boundReasons();
+    const std::array<BoundEndpoint, 1> fixing{{{x, true, 1.0}}};
+    const std::array<Real, 1> dual{0.0};
+    auto reasons = explainReducedCostBounds(model, dual, {}, trail, 6.0, fixing);
+    REQUIRE(reasons.size() == 1);
+    CHECK(reasons[0].scope.cutoff == 6.0);
+    CHECK_FALSE(reasons[0].scope.node_local);
+    std::vector<Index> needed;
+    for (const auto id : reasons[0].supports.ids()) {
+        CHECK(trail.reason(id).source == BoundReasonSource::Branch);
+        needed.push_back(trail.reason(id).endpoint.col);
+    }
+    if (integral) {
+        CHECK(needed == std::vector<Index>{y});
+        CHECK(reasons[0].endpoint.value == 1.0);
+        // x >= 1 costs exactly the cutoff, which does not exclude it.
+        const std::array<BoundEndpoint, 1> too_strong{{{x, true, 0.0}}};
+        CHECK(explainReducedCostBounds(model, dual, {}, trail, 6.0, too_strong).empty());
+    } else {
+        std::ranges::sort(needed);
+        CHECK(needed == std::vector<Index>{y, z});
+        CHECK(reasons[0].endpoint.value >= 1.0);
+        CHECK(reasons[0].endpoint.value < 1.0 + 1e-6);
+    }
+
+    // A dual on a local row cannot be used, as the row holds only here.
+    const std::array<Index, 1> local_rows{1};
+    CHECK(explainReducedCostBounds(model, std::array<Real, 2>{0.0, 0.5}, local_rows, trail, 6.0,
+                                   fixing)
+              .empty());
+    CHECK(explainReducedCostBounds(model, std::array<Real, 2>{0.0, 0.0}, local_rows, trail, 6.0,
+                                   fixing)
+              .size() == 1);
+
+    // Row propagation takes p <= 1 from the fixing. The ray of p >= 3 then needs
+    // p's bound, which leads back through the fixing to the branching bounds.
+    dp.setExplainedBound(reasons[0].endpoint, BoundReasonSource::ReducedCost,
+                         std::move(reasons[0].supports), reasons[0].scope);
+    REQUIRE(dp.propagate());
+    REQUIRE(dp.getUpper(p) == 1.0);
+    auto proof_rows = model;
+    proof_rows.num_rows = 2;
+    proof_rows.row_lower.push_back(3.0);
+    proof_rows.row_upper.push_back(kInf);
+    proof_rows.matrix = SparseMatrix(2, 5, {{0, x, -1.0}, {0, p, 1.0}, {1, p, 1.0}});
+    const auto learned =
+        shortenConflictWithReasons(proof_rows, std::array<Real, 2>{0.0, -1.0}, {}, trail, 7.0);
+    REQUIRE(learned);
+    CHECK(learned->scope.cutoff == 6.0);
+    REQUIRE(learned->literals.size() == (integral ? 1 : 2));
+    CHECK(learned->literals[0].variable == y);
+    CHECK(learned->literals[0].bound == 1.0);
+    CHECK_FALSE(learned->literals[0].is_upper);
+    CHECK(learned->literals[0].level == 1);
+
+    // Set without a reason, the same bound keeps the ray from qualifying.
+    DomainPropagator opaque;
+    opaque.load(model, true);
+    opaque.setBranchBound(y, false, 1.0, 1);
+    opaque.setBound(x, 0.0, 1.0);
+    REQUIRE(opaque.propagate());
+    REQUIRE(opaque.getUpper(p) == 1.0);
+    CHECK_FALSE(shortenConflictWithReasons(proof_rows, std::array<Real, 2>{0.0, -1.0}, {},
+                                           *opaque.boundReasons(), 7.0));
+}
+
+TEST_CASE("Bounds from learned clauses become steps of a node's reasons", "[mip][conflicts]") {
+    LpProblem model;
+    model.num_cols = 4;
+    model.obj.assign(4, 0.0);
+    model.col_lower.assign(4, 0.0);
+    model.col_upper.assign(4, 1.0);
+    model.col_type.assign(4, VarType::Binary);
+    model.num_rows = 0;
+    model.matrix = SparseMatrix(0, 4, {});
+
+    // not(x0 = x1 = 1) under the cutoff 5 sets x1 = 0, and then
+    // not(x1 = 0, x2 = 1) sets x2 = 0.
+    auto lower = model.col_lower;
+    auto upper = model.col_upper;
+    lower[0] = 1.0;
+    ClauseBoundTrail clauses;
+    const std::array<std::vector<BranchDecision>, 2> conditions{
+        {{{0, 1.0, false}, {1, 1.0, false}}, {{1, 0.0, true}, {2, 1.0, false}}}};
+    const std::array<BoundReasonScope, 2> scopes{{{.cutoff = 5.0}, {}}};
+    for (std::size_t i = 0; i < conditions.size(); ++i) {
+        const auto inference =
+            evaluateBoundConflict(conditions[i], scopes[i], lower, upper, model.col_type, 4.0);
+        REQUIRE(inference);
+        REQUIRE(inference->tightening);
+        const auto [col, is_upper, value] = *inference->tightening;
+        REQUIRE(is_upper);
+        clauses.record(*inference, upper[col]);
+        upper[col] = value;
+    }
+
+    const bool explained = GENERATE(true, false);
+    CAPTURE(explained);
+    DomainPropagator dp;
+    dp.load(model, true);
+    if (explained) {
+        dp.setBranchBound(0, false, 1.0, 1);
+    } else {
+        dp.setBound(0, 1.0, 1.0);
+    }
+    explainClauseBounds(clauses, dp);
+    const auto& trail = *dp.boundReasons();
+    const auto& x2 = trail.reason(trail.current(2, true));
+    if (!explained) {
+        // x0's bound has no reason, so neither clause can be a step.
+        CHECK(x2.source == BoundReasonSource::Model);
+        CHECK(dp.getUpper(1) == 1.0);
+        return;
+    }
+    CHECK(x2.source == BoundReasonSource::LearnedClause);
+    CHECK(x2.endpoint.value == 0.0);
+    CHECK(x2.scope.cutoff == 5.0);
+    CHECK_FALSE(x2.scope.node_local);
+    CHECK(x2.level == 1);
+    REQUIRE(std::ranges::distance(x2.supports.ids()) == 1);
+    CHECK(*x2.supports.ids().begin() == trail.current(1, true));
+}
+
 TEST_CASE("MipSolver reuses ray conflicts that need the incumbent's bounds", "[mip][conflicts]") {
     // Makespan on three machines. The incumbent bounds t, and a node whose
     // jobs overload a machine is infeasible only under that bound (#809).

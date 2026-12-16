@@ -30,6 +30,8 @@ enum class BoundReasonSource {
     Implication,
     Clique,
     Objective,
+    ReducedCost,
+    LearnedClause,
     Crossing
 };
 
@@ -94,6 +96,11 @@ public:
         return current_[col][is_upper];
     }
     [[nodiscard]] const BoundReason& reason(BoundReasonId id) const { return reasons_[id]; }
+    /// The strongest bound recorded on this side that is not local to the node.
+    /// The model's own bound always is one.
+    [[nodiscard]] BoundReasonId explained(Index col, bool is_upper) const;
+    /// The weakest such bound that still implies `value`, if there is one.
+    [[nodiscard]] BoundReasonId explaining(Index col, bool is_upper, Real value) const;
     [[nodiscard]] const std::optional<BoundContradiction>& contradiction() const {
         return contradiction_;
     }

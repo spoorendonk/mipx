@@ -220,15 +220,22 @@ void DomainPropagator::setCutoffBound(Index col, Real lower, Real upper, Real cu
     setBound(col, lower, upper, {}, BoundReasonSource::Objective, {.cutoff = cutoff}, 0);
 }
 
+void DomainPropagator::setExplainedBound(BoundEndpoint endpoint, BoundReasonSource source,
+                                         BoundReasonSupports supports, BoundReasonScope scope) {
+    const auto [col, is_upper, value] = endpoint;
+    setBound(col, is_upper ? -kInf : value, is_upper ? value : kInf, {}, source, scope, 0,
+             supports);
+}
+
 void DomainPropagator::recordInputBound(BoundEndpoint endpoint,
                                         std::span<const BranchDecision> path,
-                                        BoundReasonSource source, BoundReasonScope scope,
-                                        Int level) {
+                                        BoundReasonSource source, BoundReasonScope scope, Int level,
+                                        const BoundReasonSupports& supports) {
     if (!reasons_) {
         return;
     }
     if (source != BoundReasonSource::Opaque) {
-        reasons_->record(endpoint, source, {}, -1, scope, level);
+        reasons_->record(endpoint, source, supports, -1, scope, level);
         return;
     }
     const auto previous = reasons_->current(endpoint.col, endpoint.is_upper);
@@ -255,7 +262,8 @@ void DomainPropagator::recordInputBound(BoundEndpoint endpoint,
 
 void DomainPropagator::setBound(Index col, Real lower, Real upper,
                                 std::span<const BranchDecision> path, BoundReasonSource source,
-                                BoundReasonScope scope, Int level) {
+                                BoundReasonScope scope, Int level,
+                                const BoundReasonSupports& supports) {
     Real old_lower = lower_[col];
     Real old_upper = upper_[col];
     bool changed = false;
@@ -263,12 +271,12 @@ void DomainPropagator::setBound(Index col, Real lower, Real upper,
     if (lower > lower_[col] + kTol) {
         lower_[col] = lower;
         changed = true;
-        recordInputBound({col, false, lower}, path, source, scope, level);
+        recordInputBound({col, false, lower}, path, source, scope, level, supports);
     }
     if (upper < upper_[col] - kTol) {
         upper_[col] = upper;
         changed = true;
-        recordInputBound({col, true, upper}, path, source, scope, level);
+        recordInputBound({col, true, upper}, path, source, scope, level, supports);
     }
 
     // Round for integer variables.

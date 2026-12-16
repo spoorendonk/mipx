@@ -884,6 +884,12 @@ void checkSameConflictWork(const ConflictRun& run, const ConflictRun& expected) 
     CHECK(c.minimized_literals == e.minimized_literals);
     CHECK(c.ray_qualified == e.ray_qualified);
     CHECK(c.ray_resolved == e.ray_resolved);
+    CHECK(c.ray_after_fixing == e.ray_after_fixing);
+    CHECK(c.ray_after_fixing_qualified == e.ray_after_fixing_qualified);
+    CHECK(c.ray_explained == e.ray_explained);
+    CHECK(c.rc_bounds_explained == e.rc_bounds_explained);
+    CHECK(c.rc_bounds_unexplained == e.rc_bounds_unexplained);
+    CHECK(c.bound_conflict_fallbacks == e.bound_conflict_fallbacks);
     CHECK(c.ray_shortened == e.ray_shortened);
     CHECK(c.ray_literals_dropped == e.ray_literals_dropped);
     CHECK(c.lp_cutoff_proofs_learned == e.lp_cutoff_proofs_learned);

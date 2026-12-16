@@ -39,6 +39,28 @@ void BoundReasonTrail::load(std::span<const Real> lower, std::span<const Real> u
     }
 }
 
+BoundReasonId BoundReasonTrail::explained(Index col, bool is_upper) const {
+    auto id = current(col, is_upper);
+    while (id != kNoBoundReason && reasons_[id].scope.node_local) {
+        id = reasons_[id].previous;
+    }
+    return id;
+}
+
+BoundReasonId BoundReasonTrail::explaining(Index col, bool is_upper, Real value) const {
+    auto found = kNoBoundReason;
+    for (auto id = current(col, is_upper); id != kNoBoundReason; id = reasons_[id].previous) {
+        const auto& reason = reasons_[id];
+        if (is_upper ? reason.endpoint.value > value : reason.endpoint.value < value) {
+            break;
+        }
+        if (!reason.scope.node_local) {
+            found = id;
+        }
+    }
+    return found;
+}
+
 void BoundReasonTrail::pushCheckpoint() {
     checkpoints_.push_back({reasons_.size(), contradiction_});
 }

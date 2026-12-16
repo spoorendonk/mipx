@@ -9,6 +9,7 @@
 #include <map>
 #include <numeric>
 #include <ranges>
+#include <unordered_set>
 #include <utility>
 
 namespace mipx {
@@ -24,6 +25,12 @@ Wide down(Wide value) {
 }
 Wide up(Wide value) {
     return std::nextafter(value, kWideInf);
+}
+
+Real roundUp(Wide value) {
+    const Real rounded = static_cast<Real>(value);
+    return rounded < value ? std::nextafter(rounded, std::numeric_limits<Real>::infinity())
+                           : rounded;
 }
 
 struct Interval {
@@ -136,17 +143,11 @@ private:
             }
             const Wide room = up(side - others);
             if (a > 0.0 && !std::isfinite(global_upper_[j])) {
-                upper[j] = std::min(upper[j], realUp(up(room / a)));
+                upper[j] = std::min(upper[j], roundUp(up(room / a)));
             } else if (a < 0.0 && !std::isfinite(global_lower_[j])) {
-                lower[j] = std::max(lower[j], -realUp(-down(room / a)));
+                lower[j] = std::max(lower[j], -roundUp(-down(room / a)));
             }
         }
-    }
-
-    static Real realUp(Wide value) {
-        const Real rounded = static_cast<Real>(value);
-        return rounded < value ? std::nextafter(rounded, std::numeric_limits<Real>::infinity())
-                               : rounded;
     }
 
     std::span<const Real> global_lower_;
@@ -155,28 +156,38 @@ private:
     std::vector<Wide> suffix_;
 };
 
-bool shortenConflictWithProof(const LpProblem& global_rows, std::span<const Real> weights,
-                              std::span<const Index> local_rows, std::span<const Real> box_lower,
-                              std::span<const Real> box_upper, std::vector<BranchDecision>& path,
-                              std::optional<Real> cutoff) {
+/// A separation must exceed this share of the proof's terms. The ray API can
+/// return a marginal certificate within simplex tolerances.
+constexpr Wide kMinSeparation = 1e-9L;
+
+/// The inequality coefficients*x <= beta that the weights combine from the
+/// global rows and, in an objective proof, the cutoff.
+struct ProofRow {
+    std::vector<Interval> coefficients;
+    Interval beta;
+    Wide magnitude = 0.0L;
+    std::optional<Wide> objective_side;
+    Real round_off = 0.0;
+};
+
+std::optional<ProofRow> combineRows(const LpProblem& global_rows, std::span<const Real> weights,
+                                    std::span<const Index> local_rows, std::optional<Real> cutoff) {
     const auto cols = static_cast<std::size_t>(global_rows.num_cols);
     if ((!cutoff && weights.empty()) ||
-        weights.size() != static_cast<std::size_t>(global_rows.num_rows) + local_rows.size() ||
-        box_lower.size() != cols || box_upper.size() != cols || path.empty()) {
-        return false;
+        weights.size() != static_cast<std::size_t>(global_rows.num_rows) + local_rows.size()) {
+        return std::nullopt;
     }
 
     // Each row contributes y*A*x <= y*side. In an objective proof add
     // c*x <= cutoff - offset, so separation of the box proves a lower bound
     // on the original objective. Enclose coefficients left by cancellation.
-    std::vector<Interval> coefficients(cols);
-    Interval beta;
-    Wide row_magnitude = 0.0L;
-    std::optional<Wide> objective_side;
+    ProofRow proof;
+    auto& [coefficients, beta, row_magnitude, objective_side, round_off] = proof;
+    coefficients.resize(cols);
     if (cutoff) {
         if (global_rows.sense != Sense::Minimize || global_rows.obj.size() != cols ||
             !std::isfinite(*cutoff) || !std::isfinite(global_rows.obj_offset)) {
-            return false;
+            return std::nullopt;
         }
         for (std::size_t j = 0; j < cols; ++j) {
             coefficients[j] = {global_rows.obj[j], global_rows.obj[j]};
@@ -190,20 +201,20 @@ bool shortenConflictWithProof(const LpProblem& global_rows, std::span<const Real
     for (const Real weight : weights) {
         largest_weight = std::max(largest_weight, std::abs(weight));
     }
-    const Real round_off = kRoundOff * largest_weight;
+    round_off = kRoundOff * largest_weight;
     std::size_t local = 0;
     Index row = 0;
     for (Index i = 0; i < static_cast<Index>(weights.size()); ++i) {
         const Real y = cutoff ? -weights[i] : weights[i];
         if (local < local_rows.size() && i == local_rows[local]) {
             if (y != 0.0) {
-                return false;
+                return std::nullopt;
             }
             ++local;
             continue;
         }
         if (row >= global_rows.num_rows || !std::isfinite(y)) {
-            return false;
+            return std::nullopt;
         }
         const Index global_row = row++;
         if (y == 0.0) {
@@ -215,7 +226,7 @@ bool shortenConflictWithProof(const LpProblem& global_rows, std::span<const Real
             // Round-off in a dual can point at a side the row does not have.
             // The proof is rechecked below, so it may leave any row out.
             if (std::abs(y) > round_off) {
-                return false;
+                return std::nullopt;
             }
             continue;
         }
@@ -227,8 +238,24 @@ bool shortenConflictWithProof(const LpProblem& global_rows, std::span<const Real
         }
     }
     if (!std::isfinite(beta.upper) || local != local_rows.size()) {
+        return std::nullopt;
+    }
+    return proof;
+}
+
+bool shortenConflictWithProof(const LpProblem& global_rows, std::span<const Real> weights,
+                              std::span<const Index> local_rows, std::span<const Real> box_lower,
+                              std::span<const Real> box_upper, std::vector<BranchDecision>& path,
+                              std::optional<Real> cutoff) {
+    const auto cols = static_cast<std::size_t>(global_rows.num_cols);
+    if (box_lower.size() != cols || box_upper.size() != cols || path.empty()) {
         return false;
     }
+    const auto row = combineRows(global_rows, weights, local_rows, cutoff);
+    if (!row) {
+        return false;
+    }
+    const auto& [coefficients, beta, row_magnitude, objective_side, round_off] = *row;
     const PricingBox box(global_rows, coefficients, box_lower, box_upper, objective_side,
                          round_off);
     const auto& global_lower = box.lower;
@@ -302,9 +329,7 @@ bool shortenConflictWithProof(const LpProblem& global_rows, std::span<const Real
                 return false;
             }
         }
-        // The ray API can return a marginal certificate within simplex
-        // tolerances. Require a positive separation with room to spare.
-        return std::isfinite(alpha) && alpha - beta.upper > 1e-9L * magnitude;
+        return std::isfinite(alpha) && alpha - beta.upper > kMinSeparation * magnitude;
     };
 
     if (!proves()) {
@@ -350,6 +375,154 @@ public:
 private:
     Map bounds_;
 };
+
+/// The bounds a trail explains, split into those that hold at every node under
+/// the cutoff and those that follow from the node's decisions.
+struct ExplainedBounds {
+    std::vector<Real> lower;  // the bounds of every node
+    std::vector<Real> upper;
+    std::vector<BranchDecision> node;    // by column, lower side first
+    std::vector<BoundReasonId> reasons;  // of `node`
+    BoundReasonScope scope;              // of `lower` and `upper`
+
+    ExplainedBounds(const BoundReasonTrail& trail, Index cols, Real cutoff)
+        : lower(cols), upper(cols), scope{.cutoff = cutoff} {
+        for (Index col = 0; col < cols; ++col) {
+            for (const bool is_upper : {false, true}) {
+                auto id = trail.explained(col, is_upper);
+                if (trail.reason(id).level > 0) {
+                    node.push_back(
+                        {col, trail.reason(id).endpoint.value, is_upper, trail.reason(id).level});
+                    reasons.push_back(id);
+                    while (trail.reason(id).level > 0 || trail.reason(id).scope.node_local) {
+                        id = trail.reason(id).previous;
+                    }
+                }
+                const auto& global = trail.reason(id);
+                (is_upper ? upper : lower)[col] = global.endpoint.value;
+                scope.cutoff = std::min(scope.cutoff, global.scope.cutoff);
+            }
+        }
+    }
+};
+
+/// The least activity of a proof row under the bounds a trail explains, split
+/// by what each column's node bounds add to it. Bounds on a side the row does
+/// not price are left out from the start, and the rest are dropped by prefix
+/// sums, so the cost stays near-linear in the number of bounds (#828).
+class ProofActivity {
+public:
+    ProofActivity(const LpProblem& rows, const ProofRow& row, const ExplainedBounds& bounds)
+        : box(rows, row.coefficients, bounds.lower, bounds.upper, row.objective_side,
+              row.round_off),
+          terms_(row.coefficients.size()),
+          magnitude_(row.magnitude) {
+        auto next = bounds.node.begin();
+        for (Index j = 0; j < rows.num_cols; ++j) {
+            const auto& coefficient = row.coefficients[j];
+            auto& term = terms_[j];
+            Real lower = box.lower[j];
+            Real upper = box.upper[j];
+            const Wide global = minimumProduct(coefficient, lower, upper);
+            for (; next != bounds.node.end() && next->variable == j; ++next) {
+                if (next->is_upper ? coefficient.lower < 0.0L : coefficient.upper > 0.0L) {
+                    Real& bound = next->is_upper ? upper : lower;
+                    bound = next->is_upper ? std::min(bound, next->bound)
+                                           : std::max(bound, next->bound);
+                    term.supports.push_back(bounds.reasons[next - bounds.node.begin()]);
+                }
+            }
+            term.node = minimumProduct(coefficient, lower, upper);
+            term.worth = std::isfinite(global) ? up(term.node - global) : kWideInf;
+            if (term.node > global) {
+                worth_.push_back(j);
+            }
+            if (std::isfinite(term.node)) {
+                alpha_ = down(alpha_ + term.node);
+                magnitude_ += std::abs(term.node);
+            } else {
+                ++unbounded_;
+            }
+        }
+        // The node's bounds that the proof gains the least from go first.
+        std::ranges::sort(worth_, {}, [&](Index j) { return std::pair{terms_[j].worth, j}; });
+        lost_.push_back(0.0L);
+        for (std::size_t k = 0; k < worth_.size(); ++k) {
+            terms_[worth_[k]].position = k;
+            lost_.push_back(up(lost_.back() + terms_[worth_[k]].worth));
+        }
+    }
+
+    /// The least activity of the columns other than `own`, and the size of the
+    /// terms in it. Nothing if one of those columns is unbounded.
+    struct Rest {
+        Wide alpha;
+        Wide magnitude;
+    };
+    [[nodiscard]] std::optional<Rest> without(Index own) const {
+        const bool bounded = own < 0 || std::isfinite(terms_[own].node);
+        if (unbounded_ > (bounded ? 0 : 1)) {
+            return std::nullopt;
+        }
+        // alpha is at most the sum of the terms added to it, so taking one of
+        // them away again leaves at most the sum of the others.
+        return Rest{own >= 0 && bounded ? down(alpha_ - terms_[own].node) : alpha_, magnitude_};
+    }
+
+    /// How many columns' node bounds can go, the cheapest first, with
+    /// separates(alpha, magnitude) still true of the columns other than `own`.
+    template <typename Separates>
+    [[nodiscard]] std::size_t droppable(Index own, const Rest& rest, Separates&& separates) const {
+        // What is lost only grows with the number dropped, so bisect it.
+        std::size_t low = 0;
+        std::size_t high = worth_.size();
+        while (low < high) {
+            const std::size_t k = low + (high - low + 1) / 2;
+            Wide lost = lost_[k];
+            if (own >= 0 && terms_[own].position < k && std::isfinite(lost)) {
+                lost = up(lost - terms_[own].worth);
+            }
+            // A column's term without its node bounds is at most |node| + lost.
+            if (std::isfinite(lost) && separates(down(rest.alpha - lost), rest.magnitude + lost)) {
+                low = k;
+            } else {
+                high = k - 1;
+            }
+        }
+        return low;
+    }
+
+    /// The reasons of the node bounds left on the columns other than `own`.
+    [[nodiscard]] std::vector<BoundReasonId> supports(Index own, std::size_t dropped) const {
+        std::vector<BoundReasonId> result;
+        for (const Index j : std::span(worth_).subspan(dropped)) {
+            if (j != own) {
+                result.insert(result.end(), terms_[j].supports.begin(), terms_[j].supports.end());
+            }
+        }
+        return result;
+    }
+
+    const PricingBox box;
+
+private:
+    struct Term {
+        Wide node = 0.0L;   // its least value under the node's bounds
+        Wide worth = 0.0L;  // how much less it is under those of every node
+        std::size_t position = std::numeric_limits<std::size_t>::max();  // in worth_
+        std::vector<BoundReasonId> supports;
+    };
+    std::vector<Term> terms_;
+    std::vector<Index> worth_;  // columns whose node bounds count, the least first
+    std::vector<Wide> lost_;    // by how many of them are dropped
+    Wide alpha_ = 0.0L;
+    Wide magnitude_;
+    Index unbounded_ = 0;
+};
+
+/// Support ids that the fixings of one node may copy between them. Beyond it
+/// the rest stay without a reason.
+constexpr std::size_t kMaxFixingSupports = std::size_t{1} << 18;
 
 }  // namespace
 
@@ -426,6 +599,126 @@ bool shortenConflictWithClauseBounds(const LpProblem& global_rows, std::span<con
     }
     path = std::move(resolved);
     return true;
+}
+
+std::optional<LearnedBoundConflict> shortenConflictWithReasons(const LpProblem& global_rows,
+                                                               std::span<const Real> ray,
+                                                               std::span<const Index> local_rows,
+                                                               const BoundReasonTrail& trail,
+                                                               Real cutoff) {
+    const auto row = combineRows(global_rows, ray, local_rows, std::nullopt);
+    if (!row) {
+        return std::nullopt;
+    }
+    const ExplainedBounds bounds(trail, global_rows.num_cols, cutoff);
+    const ProofActivity activity(global_rows, *row, bounds);
+    const auto separates = [&](Wide alpha, Wide magnitude) {
+        return std::isfinite(alpha) && alpha - row->beta.upper > kMinSeparation * magnitude;
+    };
+    const auto rest = activity.without(-1);
+    if (!rest || !separates(rest->alpha, rest->magnitude)) {
+        return std::nullopt;
+    }
+
+    LearnedBoundConflict result;
+    result.scope = bounds.scope;
+    auto pending = activity.supports(-1, activity.droppable(-1, *rest, separates));
+    // Reasons form an acyclic graph, so any order finds the decisions below it.
+    NeededBounds decisions;
+    std::unordered_set<BoundReasonId> seen(pending.begin(), pending.end());
+    while (!pending.empty()) {
+        const auto& reason = trail.reason(pending.back());
+        pending.pop_back();
+        result.scope.cutoff = std::min(result.scope.cutoff, reason.scope.cutoff);
+        if (reason.source == BoundReasonSource::Branch) {
+            const auto [col, is_upper, value] = reason.endpoint;
+            decisions.require({col, value, is_upper, reason.level});
+            continue;
+        }
+        for (const auto support : reason.supports.ids()) {
+            if (trail.reason(support).level > 0 && seen.insert(support).second) {
+                pending.push_back(support);
+            }
+        }
+    }
+    for (const auto& literal : decisions.map() | std::views::values) {
+        result.literals.push_back(literal);
+    }
+    if (result.literals.empty()) {
+        return std::nullopt;
+    }
+    return result;
+}
+
+std::vector<ReducedCostReason> explainReducedCostBounds(const LpProblem& global_rows,
+                                                        std::span<const Real> dual,
+                                                        std::span<const Index> local_rows,
+                                                        const BoundReasonTrail& trail, Real cutoff,
+                                                        std::span<const BoundEndpoint> fixings) {
+    std::vector<ReducedCostReason> result;
+    if (fixings.empty() || dual.empty()) {
+        return result;
+    }
+    const auto row = combineRows(global_rows, dual, local_rows, cutoff);
+    if (!row) {
+        return result;
+    }
+    const ExplainedBounds bounds(trail, global_rows.num_cols, cutoff);
+    const ProofActivity activity(global_rows, *row, bounds);
+    std::size_t copied = 0;
+    for (const auto& [col, is_upper, value] : fixings) {
+        const auto type = global_rows.col_type[col];
+        const bool integral = type == VarType::Binary || type == VarType::Integer;
+        if (!integral && type != VarType::Continuous) {
+            continue;
+        }
+        const auto rest = activity.without(col);
+        if (!rest) {
+            continue;
+        }
+        const auto& d = row->coefficients[col];
+        BoundEndpoint endpoint{col, is_upper, value};
+        std::size_t dropped = 0;
+        if (integral) {
+            // The other side of the bound must contradict the cutoff.
+            const Real other = value + (is_upper ? 1.0 : -1.0);
+            if (value != std::floor(value) || std::abs(other - value) != 1.0) {
+                continue;
+            }
+            const Wide term = minimumProduct(d, is_upper ? other : activity.box.lower[col],
+                                             is_upper ? activity.box.upper[col] : other);
+            const auto separates = [&](Wide alpha, Wide magnitude) {
+                const Wide total = down(alpha + term);
+                return std::isfinite(total) &&
+                       total - row->beta.upper > kMinSeparation * (magnitude + std::abs(term));
+            };
+            if (!separates(rest->alpha, rest->magnitude)) {
+                continue;
+            }
+            dropped = activity.droppable(col, *rest, separates);
+        } else {
+            if (is_upper ? !(d.lower > 0.0L) : !(d.upper < 0.0L)) {
+                continue;
+            }
+            // d*x <= room, where the sign of the room decides which end of the
+            // enclosure of d gives the weakest bound.
+            const Wide room =
+                up(up(row->beta.upper - rest->alpha) + kMinSeparation * rest->magnitude);
+            const Wide limit = is_upper ? up(room / (room > 0.0L ? d.lower : d.upper))
+                                        : down(room / (room > 0.0L ? d.upper : d.lower));
+            if (!std::isfinite(limit)) {
+                continue;
+            }
+            endpoint.value = is_upper ? roundUp(limit) : -roundUp(-limit);
+        }
+        auto supports = activity.supports(col, dropped);
+        copied += supports.size();
+        if (copied > kMaxFixingSupports) {
+            break;
+        }
+        result.push_back({endpoint, std::move(supports), bounds.scope});
+    }
+    return result;
 }
 
 bool shortenConflictWithCutoff(const LpProblem& global_rows, std::span<const Real> dual,

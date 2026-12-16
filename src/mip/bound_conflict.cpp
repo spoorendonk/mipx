@@ -479,6 +479,20 @@ std::optional<LearnedBoundConflict> analyzeBoundConflict(const BoundReasonTrail&
     return analyzeConflict(trail, supports, scope, false);
 }
 
+void explainClauseBounds(const ClauseBoundTrail& clauses, DomainPropagator& dp) {
+    const auto& trail = *dp.boundReasons();
+    for (const auto& entry : clauses.entries()) {
+        std::vector<BoundReasonId> supports;
+        for (const auto& premise : clauses.premises(entry)) {
+            supports.push_back(trail.explaining(premise.variable, premise.is_upper, premise.bound));
+        }
+        if (!std::ranges::contains(supports, kNoBoundReason)) {
+            dp.setExplainedBound(entry.endpoint, BoundReasonSource::LearnedClause,
+                                 std::move(supports), entry.scope);
+        }
+    }
+}
+
 std::optional<Cut> checkedReconvergenceCut(std::span<const BranchDecision> forbidden,
                                            const LpProblem& global_model) {
     if (forbidden.empty() || std::ranges::any_of(global_model.col_type, [](VarType type) {

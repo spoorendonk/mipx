@@ -13,6 +13,7 @@
 // intervals, computed exactly from the rows, so mixed models are enumerated
 // too: free, half-bounded and semi-continuous columns included.
 
+#include "../src/mip/conflict_ray.h"
 #include "mipx/bound_conflict.h"
 #include "mipx/clique_table.h"
 #include "mipx/conflict_graph.h"
@@ -31,6 +32,7 @@
 #include <algorithm>
 #include <array>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <cmath>
 #include <functional>
@@ -2222,6 +2224,318 @@ TEST_CASE("Validity: conflicts through a continuous objective column keep the op
     INFO("learned " << learned << " reused " << reused);
     CHECK(learned > 20);
     CHECK(reused > 10);
+}
+
+TEST_CASE("Validity: explained reduced-cost fixings hold at every point within the cutoff",
+          "[validity][conflicts]") {
+    // Seven integer columns and a continuous one. Branch at random, take the
+    // duals of the LP and ask for an explanation of the bounds they give and of
+    // stronger ones. Each one given must hold at every feasible point within
+    // the cutoff that meets its supports. Then solve the LP again under the
+    // explained bounds and those propagated from them, and check the clause of
+    // a ray the same way.
+    constexpr Index num_integers = 7;
+    constexpr Index y = num_integers;
+    constexpr Index num_rows = 4;
+    std::mt19937 rng(828);
+    Int explained = 0;
+    Int explained_continuous = 0;
+    Int refused = 0;
+    Int rays = 0;
+    Int shorter = 0;
+    for (int t = 0; t < 400; ++t) {
+        LpProblem lp;
+        lp.num_cols = num_integers + 1;
+        lp.num_rows = num_rows;
+        lp.col_lower.assign(lp.num_cols, 0.0);
+        lp.col_upper.assign(lp.num_cols, 2.0);
+        lp.col_type.assign(lp.num_cols, VarType::Integer);
+        lp.col_upper[y] = 6.0;
+        lp.col_type[y] = VarType::Continuous;
+        lp.obj_offset = test::validityInt(rng, -3, 3);
+        std::vector<Real> dense(static_cast<std::size_t>(num_rows) * lp.num_cols);
+        std::vector<Triplet> entries;
+        for (Index j = 0; j < lp.num_cols; ++j) {
+            lp.obj.push_back(test::validityInt(rng, 0, 9));
+        }
+        for (Index i = 0; i < num_rows; ++i) {
+            Real most = 0.0;
+            for (Index j = 0; j < lp.num_cols; ++j) {
+                if (test::validityInt(rng, 0, 2) == 0) {
+                    continue;
+                }
+                const Real a = test::validityInt(rng, 1, 7);
+                dense[i * lp.num_cols + j] = a;
+                entries.push_back({i, j, a});
+                most += a * lp.col_upper[j];
+            }
+            lp.row_lower.push_back(std::floor(0.4 * most));
+            lp.row_upper.push_back(test::validityInt(rng, 0, 1) == 0 ? kInf
+                                                                     : std::floor(0.6 * most));
+        }
+        lp.matrix = SparseMatrix(num_rows, lp.num_cols, std::move(entries));
+
+        // Every integer assignment, with the interval left to y.
+        struct Slice {
+            std::array<Real, num_integers> x;
+            Real cost;
+            Real y_lower;
+            Real y_upper;
+        };
+        std::vector<Slice> slices;
+        Real best = kInf;
+        for (Int code = 0; code < 2187; ++code) {  // 3^7 assignments
+            Slice s{{}, lp.obj_offset, 0.0, lp.col_upper[y]};
+            Int rest = code;
+            for (Index j = 0; j < num_integers; ++j, rest /= 3) {
+                s.x[j] = rest % 3;
+                s.cost += lp.obj[j] * s.x[j];
+            }
+            for (Index i = 0; i < num_rows; ++i) {
+                Real activity = 0.0;
+                for (Index j = 0; j < num_integers; ++j) {
+                    activity += dense[i * lp.num_cols + j] * s.x[j];
+                }
+                const Real a = dense[i * lp.num_cols + y];
+                if (a > 0.0) {
+                    s.y_lower = std::max(s.y_lower, (lp.row_lower[i] - activity) / a);
+                    s.y_upper = std::min(s.y_upper, (lp.row_upper[i] - activity) / a);
+                } else if (activity < lp.row_lower[i] || activity > lp.row_upper[i]) {
+                    s.y_upper = -kInf;
+                }
+            }
+            if (s.y_lower <= s.y_upper) {
+                best = std::min(best, s.cost + lp.obj[y] * s.y_lower);
+                slices.push_back(s);
+            }
+        }
+        if (slices.empty()) {
+            continue;
+        }
+        const Real cutoff = best + test::validityInt(rng, 0, 6);
+        // Does a feasible point of the slice within the cutoff meet the bounds?
+        const auto meets = [&](const Slice& s, std::span<const BoundEndpoint> bounds, Real within) {
+            Real lower = s.y_lower;
+            Real upper = s.y_upper;
+            if (lp.obj[y] > 0.0) {
+                upper = std::min(upper, (within - s.cost) / lp.obj[y]);
+            } else if (s.cost > within) {
+                return false;
+            }
+            for (const auto& [col, is_upper, value] : bounds) {
+                if (col == y) {
+                    (is_upper ? upper : lower) =
+                        is_upper ? std::min(upper, value) : std::max(lower, value);
+                } else if (is_upper ? s.x[col] > value : s.x[col] < value) {
+                    return false;
+                }
+            }
+            return lower <= upper;
+        };
+
+        DomainPropagator dp;
+        dp.load(lp, true);
+        DualSimplexSolver simplex;
+        simplex.setVerbose(false);
+        simplex.load(lp);
+        for (Int level = 1; level <= 3; ++level) {
+            const Index j = test::validityInt(rng, 0, num_integers - 1);
+            const bool is_upper = test::validityInt(rng, 0, 1) == 1;
+            if (dp.getLower(j) < dp.getUpper(j)) {
+                dp.setBranchBound(j, is_upper, is_upper ? dp.getUpper(j) - 1 : dp.getLower(j) + 1,
+                                  level);
+            }
+            simplex.setColBounds(j, dp.getLower(j), dp.getUpper(j));
+        }
+        if (simplex.solve().status != Status::Optimal) {
+            continue;
+        }
+        INFO("model " << t << " cutoff " << cutoff << ":\n" << describe(lp));
+        const auto& trail = *dp.boundReasons();
+        std::vector<BoundEndpoint> wanted;
+        for (Index j = 0; j < num_integers; ++j) {
+            for (Real v = dp.getLower(j); v < dp.getUpper(j); ++v) {
+                wanted.push_back({j, true, v});
+                wanted.push_back({j, false, v + 1.0});
+            }
+        }
+        wanted.push_back({y, true, 0.0});
+        wanted.push_back({y, false, lp.col_upper[y]});
+        auto reasons =
+            explainReducedCostBounds(lp, simplex.getDualValues(), {}, trail, cutoff, wanted);
+        refused += static_cast<Int>(wanted.size() - reasons.size());
+        for (const auto& reason : reasons) {
+            ++explained;
+            explained_continuous += reason.endpoint.col == y;
+            CHECK(reason.scope.cutoff == cutoff);
+            std::vector<BoundEndpoint> premises;
+            for (const auto id : reason.supports.ids()) {
+                premises.push_back(trail.reason(id).endpoint);
+            }
+            // Just past the bound, no point may be left.
+            const auto& [col, is_upper, value] = reason.endpoint;
+            const Real step = col == y ? 1e-7 : 1.0;
+            premises.push_back({col, !is_upper, is_upper ? value + step : value - step});
+            INFO("column " << col << (is_upper ? " <= " : " >= ") << value);
+            CHECK(std::ranges::none_of(slices,
+                                       [&](const Slice& s) { return meets(s, premises, cutoff); }));
+        }
+
+        for (auto& reason : reasons) {
+            const auto& [col, is_upper, value] = reason.endpoint;
+            if (is_upper ? value < dp.getLower(col) : value > dp.getUpper(col)) {
+                continue;
+            }
+            dp.setExplainedBound(reason.endpoint, BoundReasonSource::ReducedCost,
+                                 std::move(reason.supports), reason.scope);
+        }
+        // To a fixpoint these few rows would leave the LP no ray to find.
+        if (t % 3 > 0 && !dp.propagate(t % 3)) {
+            continue;
+        }
+        for (Index j = 0; j < lp.num_cols; ++j) {
+            simplex.setColBounds(j, dp.getLower(j), dp.getUpper(j));
+        }
+        if (simplex.solve().status != Status::Infeasible) {
+            continue;
+        }
+        const auto learned =
+            shortenConflictWithReasons(lp, simplex.getDualRay(), {}, trail, cutoff);
+        if (!learned) {
+            continue;
+        }
+        ++rays;
+        shorter += learned->literals.size() < 3;
+        CHECK(learned->scope.cutoff <= cutoff);
+        std::vector<BoundEndpoint> forbidden;
+        for (const auto& literal : learned->literals) {
+            CHECK(literal.level > 0);
+            forbidden.push_back({literal.variable, literal.is_upper, literal.bound});
+        }
+        CHECK(std::ranges::none_of(
+            slices, [&](const Slice& s) { return meets(s, forbidden, learned->scope.cutoff); }));
+    }
+    INFO("explained " << explained << " continuous " << explained_continuous << " refused "
+                      << refused << " rays " << rays << " shorter " << shorter);
+    CHECK(explained > 100);
+    CHECK(explained_continuous > 10);
+    CHECK(refused > 100);
+    CHECK(rays > 5);
+    CHECK(shorter > 0);
+}
+
+TEST_CASE("Validity: conflicts through reduced-cost fixings keep the enumerated optimum",
+          "[validity][conflicts]") {
+    // Assign jobs to three machines at a cost, with a shared overtime column.
+    // The capacities are tight together, so after a node's fixings the LP is
+    // often infeasible where no single row is. A continuous overtime keeps tree
+    // presolve out, and an integer one lets it in.
+    struct Config {
+        Int threads;
+        ParallelMode mode;
+        bool continuous;
+    };
+    const auto config = GENERATE(
+        Config{1, ParallelMode::Deterministic, true}, Config{1, ParallelMode::Deterministic, false},
+        Config{3, ParallelMode::Deterministic, true}, Config{3, ParallelMode::Opportunistic, true});
+    CAPTURE(config.threads, config.mode, config.continuous);
+    std::mt19937 rng(8280);
+    MipConflictStats total;
+    for (int t = 0; t < 36; ++t) {
+        constexpr Index machines = 3;
+        constexpr Index jobs = 8;
+        constexpr Index over = machines * jobs;
+        constexpr Real over_cost = 4.0;
+        LpProblem lp;
+        lp.num_cols = over + 1;
+        lp.num_rows = jobs + machines;
+        lp.col_lower.assign(lp.num_cols, 0.0);
+        lp.col_upper.assign(lp.num_cols, 1.0);
+        lp.col_upper[over] = 5.0;
+        lp.col_type.assign(lp.num_cols, VarType::Binary);
+        lp.col_type[over] = config.continuous ? VarType::Continuous : VarType::Integer;
+        lp.obj.assign(lp.num_cols, over_cost);
+        lp.row_lower.assign(lp.num_rows, 1.0);
+        lp.row_upper.assign(lp.num_rows, 1.0);
+        std::array<Real, jobs> size{};
+        Real total_size = 0.0;
+        for (auto& s : size) {
+            s = test::validityInt(rng, 8, 30);
+            total_size += s;
+        }
+        const Real capacity = std::ceil(total_size / machines) + t % 3;
+        std::vector<Triplet> entries;
+        for (Index m = 0; m < machines; ++m) {
+            lp.row_lower[jobs + m] = -kInf;
+            lp.row_upper[jobs + m] = capacity;
+            entries.push_back({jobs + m, over, -1.0});
+            for (Index j = 0; j < jobs; ++j) {
+                const Index col = m * jobs + j;
+                lp.obj[col] = test::validityInt(rng, 5, 25);
+                entries.push_back({j, col, 1.0});
+                entries.push_back({jobs + m, col, size[j]});
+            }
+        }
+        lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, std::move(entries));
+        Real best = kInf;
+        for (Int code = 0; code < 6561; ++code) {  // 3^8 assignments
+            std::array<Real, machines> load{};
+            Real cost = 0.0;
+            Int rest = code;
+            for (Index j = 0; j < jobs; ++j, rest /= machines) {
+                load[rest % machines] += size[j];
+                cost += lp.obj[rest % machines * jobs + j];
+            }
+            const Real excess = std::max(0.0, std::ranges::max(load) - capacity);
+            if (excess <= lp.col_upper[over]) {
+                best = std::min(best, cost + over_cost * excess);
+            }
+        }
+        INFO("model " << t << ":\n" << describe(lp));
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.setNumThreads(config.threads);
+        solver.setParallelMode(config.mode);
+        solver.setParallelConflicts(config.threads > 1);
+        solver.setGapTolerance(0.0);
+        solver.setCutsEnabled(false);
+        solver.setPresolve(false);
+        // Both flags, then each alone.
+        solver.setBoundConflictLearningEnabled(t / 3 % 3 != 1);
+        solver.setConflictRayShorteningEnabled(t / 3 % 3 != 2);
+        solver.load(lp);
+        const auto result = solver.solve();
+        const auto& stats = solver.getConflictStats();
+        total.rc_bounds_explained += stats.rc_bounds_explained;
+        total.rc_bounds_unexplained += stats.rc_bounds_unexplained;
+        total.ray_after_fixing += stats.ray_after_fixing;
+        total.ray_after_fixing_qualified += stats.ray_after_fixing_qualified;
+        total.ray_explained += stats.ray_explained;
+        total.bound_conflicts_learned += stats.bound_conflicts_learned;
+        total.bound_conflict_fallbacks += stats.bound_conflict_fallbacks;
+        CHECK(stats.ray_after_fixing_qualified <= stats.ray_after_fixing);
+        if (best == kInf) {
+            CHECK(result.status == Status::Infeasible);
+            continue;
+        }
+        REQUIRE(result.status == Status::Optimal);
+        CHECK(pointFeasible(lp, result.solution, kFeasTol));
+        CHECK_THAT(result.objective, WithinAbs(best, 100 * kObjTol));
+    }
+    INFO("fixings explained " << total.rc_bounds_explained << " unexplained "
+                              << total.rc_bounds_unexplained << " rays after fixing "
+                              << total.ray_after_fixing << " qualified "
+                              << total.ray_after_fixing_qualified << " explained "
+                              << total.ray_explained << " learned " << total.bound_conflicts_learned
+                              << " fallbacks " << total.bound_conflict_fallbacks);
+#ifndef MIPX_HAS_TBB
+    if (config.threads > 1) {
+        return;  // Conflicts are off on several threads without the parallel tree.
+    }
+#endif
+    CHECK(total.rc_bounds_explained > 0);
+    CHECK(total.ray_explained > 0);
+    CHECK(total.bound_conflicts_learned > 0);
 }
 
 TEST_CASE("Validity: end-to-end solves under the opt-in families, every incumbent feasible",

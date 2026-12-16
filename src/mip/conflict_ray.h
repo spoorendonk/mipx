@@ -35,6 +35,34 @@ bool shortenConflictWithClauseBounds(const LpProblem& global_rows, std::span<con
                                      const ClauseBoundTrail& trail,
                                      std::vector<BranchDecision>& path);
 
+/// As shortenConflictWithRay, for a ray that also needs bounds that `trail`
+/// explains: those propagated at the node, and the reduced-cost fixings and
+/// clause bounds they rest on (#828). The bounds the proof keeps are resolved to
+/// the branching bounds they follow from, which the trail must record at levels
+/// above zero. The scope covers `cutoff` and every reason used.
+std::optional<LearnedBoundConflict> shortenConflictWithReasons(const LpProblem& global_rows,
+                                                               std::span<const Real> ray,
+                                                               std::span<const Index> local_rows,
+                                                               const BoundReasonTrail& trail,
+                                                               Real cutoff);
+
+struct ReducedCostReason {
+    BoundEndpoint endpoint;
+    BoundReasonSupports supports;
+    BoundReasonScope scope;
+};
+
+/// Explain bounds that reduced-cost fixing set from an LP with these unscaled
+/// simplex duals. The duals combine the global rows and the cutoff into one
+/// inequality, and each bound follows from it and the bounds `trail` explains on
+/// the other columns. A bound is left out if a recheck with safe rounding does
+/// not give it. That of a continuous column comes back weaker by the rounding.
+std::vector<ReducedCostReason> explainReducedCostBounds(const LpProblem& global_rows,
+                                                        std::span<const Real> dual,
+                                                        std::span<const Index> local_rows,
+                                                        const BoundReasonTrail& trail, Real cutoff,
+                                                        std::span<const BoundEndpoint> fixings);
+
 /// Prove that c*x + offset is strictly above cutoff in the minimization
 /// model's units. The unscaled simplex duals use the opposite row signs to a
 /// Farkas ray. On success, keep only the necessary path bounds, as for a ray.

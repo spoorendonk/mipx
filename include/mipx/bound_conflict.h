@@ -7,6 +7,8 @@
 
 namespace mipx {
 
+class DomainPropagator;
+
 struct LearnedBoundConflict {
     // The conjunction of these conditions is forbidden within scope.
     std::vector<BranchDecision> literals;
@@ -89,6 +91,7 @@ public:
     struct Entry {
         BoundEndpoint endpoint;
         Real previous;  // The bound it replaced.
+        BoundReasonScope scope;
         std::size_t premises_begin;
         std::size_t premises_end;
     };
@@ -104,7 +107,8 @@ public:
         for (const auto& part : {inference.antecedents_before, inference.antecedents_after}) {
             premises_.insert(premises_.end(), part.begin(), part.end());
         }
-        entries_.push_back({*inference.tightening, previous, begin, premises_.size()});
+        entries_.push_back(
+            {*inference.tightening, previous, inference.scope, begin, premises_.size()});
     }
 
     [[nodiscard]] std::span<const Entry> entries() const { return entries_; }
@@ -117,5 +121,9 @@ private:
     std::vector<Entry> entries_;
     std::vector<BranchDecision> premises_;
 };
+
+/// Give `dp`, which records reasons, the trail's bounds with the premises they
+/// follow from. An entry is left out if `dp` has no explanation of a premise.
+void explainClauseBounds(const ClauseBoundTrail& clauses, DomainPropagator& dp);
 
 }  // namespace mipx
