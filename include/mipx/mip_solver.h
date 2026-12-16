@@ -1002,6 +1002,14 @@ public:
     /// Needs TBB and at least two threads; at most one arm per thread. 0 or
     /// 1 is off, the default.
     void setPortfolioArms(Int arms) { portfolio_arms_ = arms; }
+    /// Concurrent root heuristics (#793): with more than one thread the root
+    /// heuristics after rounding run side by side in two phases, each LP
+    /// heuristic on its own copy of the root LP, the second phase's
+    /// neighbourhoods (RINS, local branching, crossover, proximity) from the
+    /// incumbent the first left. Solutions are committed in a fixed order, so
+    /// the result does not depend on the threads' timing. Off by default.
+    void setConcurrentRootHeuristics(bool enabled) { concurrent_root_heuristics_ = enabled; }
+    [[nodiscard]] bool concurrentRootHeuristics() const { return concurrent_root_heuristics_; }
     [[nodiscard]] Int portfolioArms() const { return portfolio_arms_; }
     /// Arm `arm`'s node policy: arm 0 keeps the tree's own, then
     /// depth-biased, best-estimate and best-first in turn.
@@ -1911,6 +1919,7 @@ private:
     bool parallel_tree_cuts_ = false;
     bool parallel_strong_branching_ = false;
     Int portfolio_arms_ = 0;
+    bool concurrent_root_heuristics_ = false;
     // Off until a benchmark decides: on, it changes the default search.
     bool cut_strengthening_ = false;
     MipLpStats lp_stats_{};

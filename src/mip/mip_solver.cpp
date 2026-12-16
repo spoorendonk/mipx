@@ -2155,6 +2155,10 @@ HeuristicRuntimeConfig MipSolver::makeHeuristicRuntimeConfig() const {
     config.root_reduced_cost_min_fixed_vars = kRootReducedCostMinFixedVars;
     config.budget_max_work_share = kHeurBudgetMaxWorkShare;
     config.budget_max_frequency_scale = kHeurBudgetMaxFrequencyScale;
+    if (concurrent_root_heuristics_) {
+        const auto hardware = static_cast<Int>(std::max(1U, std::thread::hardware_concurrency()));
+        config.root_concurrent_threads = std::min(num_threads_, hardware);
+    }
     return config;
 }
 

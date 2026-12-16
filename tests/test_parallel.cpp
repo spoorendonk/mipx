@@ -302,6 +302,29 @@ TEST_CASE("Parallel: deterministic heuristic mode is reproducible", "[parallel][
     }
 }
 
+TEST_CASE("Parallel: concurrent root heuristics keep the optimum", "[parallel][heuristics]") {
+    // #793: the root heuristics side by side at 4 threads, opt-in, solve to
+    // the same optimum as without them, in both modes.
+    CHECK_FALSE(MipSolver{}.concurrentRootHeuristics());
+    auto lp = buildKnapsackMip();
+    for (const auto mode : {ParallelMode::Deterministic, ParallelMode::Opportunistic}) {
+        auto solve = [&](bool concurrent) {
+            MipSolver solver;
+            solver.setVerbose(false);
+            solver.setNumThreads(4);
+            solver.setParallelMode(mode);
+            solver.setConcurrentRootHeuristics(concurrent);
+            solver.load(lp);
+            return solver.solve();
+        };
+        const auto off = solve(false);
+        const auto on = solve(true);
+        REQUIRE(off.status == Status::Optimal);
+        REQUIRE(on.status == Status::Optimal);
+        CHECK_THAT(on.objective, WithinAbs(off.objective, 1e-6));
+    }
+}
+
 TEST_CASE("Parallel: deterministic heuristic mode preserves objective across thread counts",
           "[parallel][tbb][heuristics]") {
     auto lp = buildBranchingMip();

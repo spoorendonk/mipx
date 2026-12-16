@@ -2112,3 +2112,185 @@ TEST_CASE("HeuristicRuntime: root portfolio invokes every heuristic", "[heuristi
         CHECK(out.zirounding_calls >= 1);
     }
 }
+
+// ---------------------------------------------------------------------------
+// Concurrent root heuristics (#793).
+// ---------------------------------------------------------------------------
+
+namespace {
+
+/// A 3-row multi-dimensional knapsack on 24 binaries, coefficients from a
+/// fixed LCG, so its root LP point leaves a few fractional columns.
+LpProblem buildMultiKnapsack() {
+    constexpr Index kCols = 24;
+    constexpr Index kRows = 3;
+    LpProblem lp;
+    lp.name = "multiknapsack";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = kCols;
+    lp.col_lower.assign(kCols, 0.0);
+    lp.col_upper.assign(kCols, 1.0);
+    lp.col_type.assign(kCols, VarType::Binary);
+    uint64_t state = 12345;
+    auto draw = [&state](Int lo, Int hi) {
+        state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+        return static_cast<Real>(lo + static_cast<Int>((state >> 33U) % (hi - lo + 1)));
+    };
+    std::vector<Triplet> trips;
+    for (Index j = 0; j < kCols; ++j) {
+        lp.obj.push_back(-draw(10, 40));
+        lp.col_names.push_back("x" + std::to_string(j));
+    }
+    for (Index i = 0; i < kRows; ++i) {
+        Real total = 0.0;
+        for (Index j = 0; j < kCols; ++j) {
+            const Real a = draw(5, 30);
+            total += a;
+            trips.push_back({i, j, a});
+        }
+        lp.row_lower.push_back(-kInf);
+        lp.row_upper.push_back(std::floor(total / 3.0));
+        lp.row_names.push_back("cap" + std::to_string(i));
+    }
+    lp.num_rows = kRows;
+    lp.matrix = SparseMatrix(kRows, kCols, std::move(trips));
+    return lp;
+}
+
+struct RootRun {
+    Real incumbent = kInf;
+    std::vector<Real> solution;
+    RootHeuristicOutcome out;
+};
+
+/// The root portfolio on `problem`'s root LP at `threads` concurrent threads
+/// (0: in sequence), from `incumbent` and `solution`; `expired` arms a
+/// deadline already past on the root LP.
+RootRun runRoot(const LpProblem& problem, Int threads, Real incumbent = kInf,
+                std::vector<Real> solution = {}, bool expired = false) {
+    DualSimplexSolver lp;
+    lp.load(problem);
+    REQUIRE(lp.solve().status == Status::Optimal);
+    const auto primals = lp.getPrimalValues();
+    Int root_int_inf = 0;
+    for (Index j = 0; j < problem.num_cols; ++j) {
+        if (!isIntegral(primals[j], 1e-6)) {
+            ++root_int_inf;
+        }
+    }
+    REQUIRE(root_int_inf > 0);
+    if (expired) {
+        auto opts = lp.getOptions();
+        opts.deadline = Deadline::after(0.0);
+        lp.setOptions(opts);
+    }
+
+    HeuristicRuntimeConfig config;
+    config.root_concurrent_threads = threads;
+    HeuristicRuntime runtime(config);
+    // A large work total keeps the budget from gating the portfolio, as in
+    // the wiring test above.
+    const RootHeuristicContext ctx{
+        .problem = problem,
+        .lp = lp,
+        .primals = primals,
+        .root_int_inf = root_int_inf,
+        .root_int_vars = problem.num_cols,
+        .node_count = 0,
+        .thread_id = 0,
+        .total_work_units = 1.0e6,
+        .solution_pool = nullptr,
+    };
+    RootRun run{incumbent, std::move(solution), {}};
+    run.out = runtime.runRootPortfolio(ctx, run.incumbent, run.solution);
+    // The phases ran on copies: the root LP keeps its own optimal point.
+    if (threads > 1) {
+        CHECK_FALSE(run.out.basis_dirty);
+        CHECK(lp.getPrimalValues() == primals);
+    }
+    return run;
+}
+
+}  // namespace
+
+TEST_CASE("HeuristicRuntime: concurrent root heuristics do as well as the sequential run",
+          "[heuristics][runtime]") {
+    for (const auto& problem : {buildKnapsack(), buildMultiKnapsack()}) {
+        INFO(problem.name);
+        const auto sequential = runRoot(problem, 0);
+        const auto concurrent = runRoot(problem, 4);
+        REQUIRE(sequential.incumbent < kInf);
+        REQUIRE(concurrent.incumbent < kInf);
+        CHECK(concurrent.incumbent <= sequential.incumbent + 1e-9);
+        CHECK(isFeasible(problem, concurrent.solution));
+        Real objective = 0.0;
+        for (Index j = 0; j < problem.num_cols; ++j) {
+            objective += problem.obj[j] * concurrent.solution[j];
+        }
+        CHECK_THAT(objective, WithinAbs(concurrent.incumbent, 1e-6));
+    }
+}
+
+TEST_CASE("HeuristicRuntime: concurrent root heuristics repeat exactly", "[heuristics][runtime]") {
+    const auto problem = buildMultiKnapsack();
+    const auto first = runRoot(problem, 4);
+    for (Int repeat = 0; repeat < 4; ++repeat) {
+        const auto again = runRoot(problem, 4);
+        CHECK(again.incumbent == first.incumbent);
+        CHECK(again.solution == first.solution);
+        CHECK(again.out.calls == first.out.calls);
+        CHECK(again.out.improvements == first.out.improvements);
+        CHECK(again.out.lp_iterations == first.out.lp_iterations);
+        CHECK(again.out.work_units == first.out.work_units);
+        CHECK(again.out.rins_improvements == first.out.rins_improvements);
+        CHECK(again.out.localbranching_improvements == first.out.localbranching_improvements);
+    }
+}
+
+TEST_CASE("HeuristicRuntime: concurrent root portfolio invokes every heuristic",
+          "[heuristics][runtime]") {
+    const auto problem = buildKnapsack();
+
+    SECTION("without an incumbent") {
+        const auto run = runRoot(problem, 4);
+        CHECK(run.out.zirounding_calls == 1);
+        CHECK(run.out.shifting_calls == 1);
+        CHECK(run.out.randrounding_calls == 1);
+        CHECK(run.out.propcompletion_calls == 1);
+        CHECK(run.out.cliquerounding_calls == 1);
+        CHECK(run.out.lprounding_calls == 1);
+        CHECK(run.out.feasjump_calls == 1);
+        CHECK(run.out.undercover_calls == 1);
+        CHECK(run.out.reducedcost_calls == 1);
+    }
+
+    SECTION("from a seeded incumbent, the neighbourhoods side by side") {
+        const auto run = runRoot(problem, 4, -6.0, {1.0, 0.0, 0.0});
+        CHECK(run.out.rins_calls == 1);
+        CHECK(run.out.localbranching_calls == 3);
+        CHECK(run.out.crossover_calls == 1);
+        CHECK(run.out.proximity_calls == 1);
+        CHECK(run.out.oneopt_calls == 1);
+        CHECK(run.out.twoopt_calls == 1);
+        REQUIRE(run.incumbent <= -6.0);
+        CHECK(isFeasible(problem, run.solution));
+    }
+
+    SECTION("past the root LP's deadline no budgeted heuristic runs") {
+        const auto first = runRoot(problem, 4, kInf, {}, true);
+        CHECK(first.out.auxobj_calls == 0);
+        CHECK(first.out.rens_calls == 0);
+        CHECK(first.out.lprounding_calls == 0);
+        CHECK(first.out.feasjump_calls == 0);
+        CHECK(first.out.lp_iterations == 0);
+        CHECK(first.out.zirounding_calls == 1);
+
+        const auto out = runRoot(problem, 4, -6.0, {1.0, 0.0, 0.0}, true).out;
+        CHECK(out.rins_calls == 0);
+        CHECK(out.localbranching_calls == 0);
+        CHECK(out.crossover_calls == 0);
+        CHECK(out.proximity_calls == 0);
+        CHECK(out.undercover_calls == 0);
+        CHECK(out.lp_iterations == 0);
+    }
+}

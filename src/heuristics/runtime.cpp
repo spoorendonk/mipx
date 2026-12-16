@@ -4,7 +4,11 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
+#include <exception>
+#include <functional>
+#include <thread>
 #include <utility>
 
 namespace mipx {
@@ -18,6 +22,103 @@ constexpr std::array<RestartStrategy, 6> kRestartStrategies = {
     RestartStrategy::Perturbation,   RestartStrategy::PolarityGuided,
     RestartStrategy::ActivityGuided, RestartStrategy::DistanceGuided,
 };
+
+/// What one root heuristic call of a concurrent phase found (#793).
+struct RootTaskResult {
+    std::optional<HeuristicSolution> solution;
+    Int lp_iterations = 0;
+    double work_units = 0.0;
+    Int passes = 0;
+    /// It ran: an LP task does not start past the root deadline.
+    bool ran = false;
+};
+
+/// One root heuristic call of a concurrent phase, with the outcome counters
+/// it records. An LP task runs on its own copy of the root LP, so the
+/// phase's tasks touch no shared LP state and each one's result depends on
+/// nothing the other tasks do; the rest read no LP at all.
+struct RootTask {
+    const char* source = "";
+    Int RootHeuristicOutcome::* calls = nullptr;
+    Int RootHeuristicOutcome::* improvements = nullptr;
+    bool lp = false;
+    std::function<void(DualSimplexSolver&, RootTaskResult&)> run;
+};
+
+RootTask lpTask(const char* source, Int RootHeuristicOutcome::* calls,
+                Int RootHeuristicOutcome::* improvements,
+                std::function<void(DualSimplexSolver&, RootTaskResult&)> run) {
+    return {source, calls, improvements, true, std::move(run)};
+}
+
+template <typename H>
+void finishLpTask(const H& heuristic, RootTaskResult& result,
+                  std::optional<HeuristicSolution> solution) {
+    result.solution = std::move(solution);
+    result.lp_iterations = heuristic.lastLpIterations();
+    result.work_units = heuristic.lastWorkUnits();
+}
+
+/// A rounding heuristic from `point` that reads no LP.
+template <typename H>
+RootTask lpFreeTask(const char* source, Int RootHeuristicOutcome::* calls,
+                    Int RootHeuristicOutcome::* improvements, const LpProblem& problem,
+                    std::span<const Real> point, const Real& cutoff) {
+    return {source, calls, improvements, false,
+            [&problem, point, &cutoff](DualSimplexSolver& lp, RootTaskResult& result) {
+                H heuristic;
+                result.solution = heuristic.run(problem, lp, point, cutoff);
+            }};
+}
+
+/// Run `tasks` on up to `threads` threads, the caller's among them, each LP
+/// task on a copy of `root_lp` taken when it starts. Copies are made from
+/// `root_lp` while it is read and never written, so they may be made at once.
+std::vector<RootTaskResult> runRootTasks(const std::vector<RootTask>& tasks, Int threads,
+                                         DualSimplexSolver& root_lp, const Deadline& deadline) {
+    std::vector<RootTaskResult> results(tasks.size());
+    std::atomic<std::size_t> next{0};
+    const std::size_t workers =
+        std::min<std::size_t>(static_cast<std::size_t>(std::max<Int>(1, threads)), tasks.size());
+    std::vector<std::exception_ptr> errors(std::max<std::size_t>(1, workers));
+    auto work = [&](std::size_t worker) {
+        try {
+            for (std::size_t i = next.fetch_add(1); i < tasks.size(); i = next.fetch_add(1)) {
+                const RootTask& task = tasks[i];
+                RootTaskResult& result = results[i];
+                if (!task.lp) {
+                    task.run(root_lp, result);
+                    result.ran = true;
+                    continue;
+                }
+                if (deadline.passed()) {
+                    continue;
+                }
+                DualSimplexSolver lp = root_lp;
+                task.run(lp, result);
+                result.ran = true;
+            }
+        } catch (...) {
+            errors[worker] = std::current_exception();
+            next.store(tasks.size());
+        }
+    };
+    std::vector<std::thread> pool;
+    pool.reserve(workers);
+    for (std::size_t w = 1; w < workers; ++w) {
+        pool.emplace_back(work, w);
+    }
+    work(0);
+    for (auto& thread : pool) {
+        thread.join();
+    }
+    for (const auto& error : errors) {
+        if (error) {
+            std::rethrow_exception(error);
+        }
+    }
+    return results;
+}
 
 }  // namespace
 
@@ -210,22 +311,7 @@ RootHeuristicOutcome HeuristicRuntime::runRootPortfolio(const RootHeuristicConte
     RootHeuristicOutcome out;
 
     auto accept = [&](const char* source, std::optional<HeuristicSolution>& candidate) -> bool {
-        if (!candidate.has_value())
-            return false;
-        if (!heuristic_detail::isFeasiblePoint(ctx.problem, candidate->values))
-            return false;
-        if (!isImprovement(ctx.problem.sense, candidate->objective, incumbent))
-            return false;
-        incumbent = candidate->objective;
-        best_solution = std::move(candidate->values);
-        ++out.improvements;
-        if (ctx.solution_pool != nullptr) {
-            ctx.solution_pool->submit({best_solution, incumbent}, source, ctx.thread_id);
-        }
-        if (callback_ != nullptr) {
-            callback_->onIncumbent(source, incumbent, ctx.node_count, ctx.thread_id);
-        }
-        return true;
+        return acceptRoot(ctx, source, candidate, incumbent, best_solution, out);
     };
 
     const bool run_root_lp_heuristics = (ctx.root_int_inf > 0) &&
@@ -245,6 +331,12 @@ RootHeuristicOutcome HeuristicRuntime::runRootPortfolio(const RootHeuristicConte
     }
     if (callback_ != nullptr)
         callback_->onHeartbeat(ctx.node_count, stats_);
+
+    if (config_.root_concurrent_threads > 1) {
+        runRootConcurrent(ctx, run_root_lp_heuristics, incumbent, best_solution, out);
+        runRootLocalSearch(ctx, incumbent, best_solution, out);
+        return out;
+    }
 
     if (run_root_lp_heuristics && incumbent == kInf &&
         allowRootCall(ctx.total_work_units + out.work_units)) {
@@ -542,6 +634,38 @@ RootHeuristicOutcome HeuristicRuntime::runRootPortfolio(const RootHeuristicConte
             callback_->onHeartbeat(ctx.node_count, stats_);
     }
 
+    runRootLocalSearch(ctx, incumbent, best_solution, out);
+    return out;
+}
+
+bool HeuristicRuntime::acceptRoot(const RootHeuristicContext& ctx, const char* source,
+                                  std::optional<HeuristicSolution>& candidate, Real& incumbent,
+                                  std::vector<Real>& best_solution, RootHeuristicOutcome& out) {
+    if (!candidate.has_value())
+        return false;
+    if (!heuristic_detail::isFeasiblePoint(ctx.problem, candidate->values))
+        return false;
+    if (!isImprovement(ctx.problem.sense, candidate->objective, incumbent))
+        return false;
+    incumbent = candidate->objective;
+    best_solution = std::move(candidate->values);
+    ++out.improvements;
+    if (ctx.solution_pool != nullptr) {
+        ctx.solution_pool->submit({best_solution, incumbent}, source, ctx.thread_id);
+    }
+    if (callback_ != nullptr) {
+        callback_->onIncumbent(source, incumbent, ctx.node_count, ctx.thread_id);
+    }
+    return true;
+}
+
+void HeuristicRuntime::runRootLocalSearch(const RootHeuristicContext& ctx, Real& incumbent,
+                                          std::vector<Real>& best_solution,
+                                          RootHeuristicOutcome& out) {
+    auto accept = [&](const char* source, std::optional<HeuristicSolution>& candidate) -> bool {
+        return acceptRoot(ctx, source, candidate, incumbent, best_solution, out);
+    };
+
     // 1-opt local search (needs incumbent, no LP).
     if (hasIncumbent(incumbent) && !best_solution.empty()) {
         ++out.calls;
@@ -567,8 +691,222 @@ RootHeuristicOutcome HeuristicRuntime::runRootPortfolio(const RootHeuristicConte
             ++out.twoopt_improvements;
         }
     }
+}
 
-    return out;
+void HeuristicRuntime::runRootConcurrent(const RootHeuristicContext& ctx,
+                                         bool run_root_lp_heuristics, Real& incumbent,
+                                         std::vector<Real>& best_solution,
+                                         RootHeuristicOutcome& out) {
+    using O = RootHeuristicOutcome;
+    const Int threads = config_.root_concurrent_threads;
+
+    // Commit a phase's results in task order, as the sequential portfolio
+    // records its calls: the order, not the threads' timing, decides which
+    // of two equal candidates becomes the incumbent.
+    auto commit = [&](const std::vector<RootTask>& tasks, std::vector<RootTaskResult>& results) {
+        for (std::size_t i = 0; i < tasks.size(); ++i) {
+            const RootTask& task = tasks[i];
+            RootTaskResult& result = results[i];
+            if (!result.ran) {
+                continue;
+            }
+            ++out.calls;
+            ++(out.*task.calls);
+            if (task.calls == &O::feasjump_calls) {
+                out.feasjump_passes = result.passes;
+            }
+            if (!task.lp) {
+                ++stats_.calls;
+                if (acceptRoot(ctx, task.source, result.solution, incumbent, best_solution, out)) {
+                    ++stats_.improvements;
+                    ++(out.*task.improvements);
+                }
+                continue;
+            }
+            out.lp_iterations += result.lp_iterations;
+            out.work_units += result.work_units;
+            stats_.lp_iterations += result.lp_iterations;
+            const bool improved =
+                acceptRoot(ctx, task.source, result.solution, incumbent, best_solution, out);
+            if (improved) {
+                ++(out.*task.improvements);
+            }
+            recordCall(0, result.work_units, improved);
+            if (callback_ != nullptr) {
+                callback_->onHeartbeat(ctx.node_count, stats_);
+            }
+        }
+    };
+
+    // Phase 1: the heuristics that need no incumbent solution, all from the
+    // incumbent value rounding left. The budget is read once, at the start.
+    {
+        const Real cutoff = incumbent;
+        const bool allowed = allowRootCall(ctx.total_work_units + out.work_units);
+        std::vector<RootTask> tasks;
+        if (run_root_lp_heuristics && incumbent == kInf && allowed) {
+            tasks.push_back(
+                lpTask("auxobj", &O::auxobj_calls, &O::auxobj_improvements,
+                       [&](DualSimplexSolver& lp, RootTaskResult& r) {
+                           AuxObjectiveHeuristic h;
+                           h.setSubproblemIterLimit(config_.root_auxobj_subproblem_iter_limit);
+                           h.setMinActiveIntegerVars(config_.root_auxobj_min_active_integer_vars);
+                           finishLpTask(h, r, h.run(ctx.problem, lp, ctx.primals, cutoff));
+                       }));
+            tasks.push_back(
+                lpTask("zeroobj", &O::zeroobj_calls, &O::zeroobj_improvements,
+                       [&](DualSimplexSolver& lp, RootTaskResult& r) {
+                           ZeroObjectiveHeuristic h;
+                           h.setSubproblemIterLimit(config_.root_zeroobj_subproblem_iter_limit);
+                           finishLpTask(h, r, h.run(ctx.problem, lp, ctx.primals, cutoff));
+                       }));
+            tasks.push_back(
+                lpTask("feaspump", &O::feaspump_calls, &O::feaspump_improvements,
+                       [&](DualSimplexSolver& lp, RootTaskResult& r) {
+                           FeasibilityPumpHeuristic h;
+                           h.setMaxIterations(config_.root_feaspump_max_iter);
+                           h.setSubproblemIterLimit(config_.root_feaspump_subproblem_iter_limit);
+                           finishLpTask(h, r, h.run(ctx.problem, lp, ctx.primals, cutoff));
+                       }));
+            tasks.push_back(
+                lpTask("rens", &O::rens_calls, &O::rens_improvements,
+                       [&](DualSimplexSolver& lp, RootTaskResult& r) {
+                           RensHeuristic h;
+                           h.setSubproblemIterLimit(config_.root_rens_subproblem_iter_limit);
+                           h.setMinFixedVars(config_.root_rens_min_fixed_vars);
+                           h.setMinFixedRate(config_.root_rens_min_fixed_rate);
+                           finishLpTask(h, r, h.run(ctx.problem, lp, ctx.primals, cutoff));
+                       }));
+        }
+        if (ctx.root_int_inf > 0) {
+            auto roundPoint = [&](std::span<const Real> point) {
+                tasks.push_back(lpFreeTask<ZiRoundingHeuristic>("zirounding", &O::zirounding_calls,
+                                                                &O::zirounding_improvements,
+                                                                ctx.problem, point, cutoff));
+                tasks.push_back(lpFreeTask<ShiftingHeuristic>("shifting", &O::shifting_calls,
+                                                              &O::shifting_improvements,
+                                                              ctx.problem, point, cutoff));
+                tasks.push_back(lpFreeTask<RandomizedRoundingHeuristic>(
+                    "randrounding", &O::randrounding_calls, &O::randrounding_improvements,
+                    ctx.problem, point, cutoff));
+                tasks.push_back(lpFreeTask<PropagationCompletionHeuristic>(
+                    "propcompletion", &O::propcompletion_calls, &O::propcompletion_improvements,
+                    ctx.problem, point, cutoff));
+                tasks.push_back(lpFreeTask<CliqueRoundingHeuristic>(
+                    "cliquerounding", &O::cliquerounding_calls, &O::cliquerounding_improvements,
+                    ctx.problem, point, cutoff));
+            };
+            auto lpRound = [&](std::span<const Real> point) {
+                if (config_.root_lp_rounding_iter_limit <= 0 || !allowed) {
+                    return;
+                }
+                tasks.push_back(
+                    lpTask("lprounding", &O::lprounding_calls, &O::lprounding_improvements,
+                           [&, point](DualSimplexSolver& lp, RootTaskResult& r) {
+                               LpRoundingHeuristic h;
+                               h.setSeed(config_.seed);
+                               h.setSubproblemIterLimit(config_.root_lp_rounding_iter_limit);
+                               finishLpTask(h, r, h.run(ctx.problem, lp, point, cutoff));
+                           }));
+            };
+            roundPoint(ctx.primals);
+            lpRound(ctx.primals);
+            if (!ctx.pre_cut_primals.empty() && !root_deadline_.passed() &&
+                !std::ranges::equal(ctx.pre_cut_primals, ctx.primals)) {
+                roundPoint(ctx.pre_cut_primals);
+                lpRound(ctx.pre_cut_primals);
+            }
+            if (config_.root_feasjump_max_restarts > 0 && allowed) {
+                // No LP, and like the sequential portfolio's no LP work units.
+                tasks.push_back({"feasjump", &O::feasjump_calls, &O::feasjump_improvements, false,
+                                 [&](DualSimplexSolver& lp, RootTaskResult& r) {
+                                     FeasibilityJumpHeuristic h;
+                                     h.setMaxIterations(config_.root_feasjump_max_iterations);
+                                     h.setMaxRestarts(config_.root_feasjump_max_restarts);
+                                     r.solution = h.run(ctx.problem, lp, ctx.primals, cutoff);
+                                     r.passes = h.lastPassCount();
+                                 }});
+            }
+        }
+        if (run_root_lp_heuristics && allowed) {
+            tasks.push_back(
+                lpTask("undercover", &O::undercover_calls, &O::undercover_improvements,
+                       [&](DualSimplexSolver& lp, RootTaskResult& r) {
+                           UncoverHeuristic h;
+                           h.setSubproblemIterLimit(config_.root_undercover_subproblem_iter_limit);
+                           h.setMinFreeVars(config_.root_undercover_min_free_vars);
+                           finishLpTask(h, r, h.run(ctx.problem, lp, ctx.primals, cutoff));
+                       }));
+            tasks.push_back(lpTask(
+                "reducedcost", &O::reducedcost_calls, &O::reducedcost_improvements,
+                [&](DualSimplexSolver& lp, RootTaskResult& r) {
+                    ReducedCostHeuristic h;
+                    h.setSubproblemIterLimit(config_.root_reduced_cost_subproblem_iter_limit);
+                    h.setRcThreshold(config_.root_reduced_cost_rc_threshold);
+                    h.setMinFixedVars(config_.root_reduced_cost_min_fixed_vars);
+                    finishLpTask(h, r, h.run(ctx.problem, lp, ctx.primals, cutoff));
+                }));
+        }
+        auto results = runRootTasks(tasks, threads, ctx.lp, root_deadline_);
+        commit(tasks, results);
+    }
+
+    // Phase 2: the neighbourhoods of the incumbent phase 1 left, each on its
+    // own LP copy; the three local branching radii run side by side.
+    if (!run_root_lp_heuristics || !hasIncumbent(incumbent) || best_solution.empty()) {
+        return;
+    }
+    const Real cutoff = incumbent;
+    const std::vector<Real> best = best_solution;
+    if (!allowRootCall(ctx.total_work_units + out.work_units)) {
+        return;
+    }
+    std::vector<RootTask> tasks;
+    if (ctx.root_int_inf > 0 && ctx.root_int_inf <= config_.rins_max_int_inf_for_run) {
+        tasks.push_back(lpTask("rins", &O::rins_calls, &O::rins_improvements,
+                               [&](DualSimplexSolver& lp, RootTaskResult& r) {
+                                   RinsHeuristic h;
+                                   h.setSubproblemIterLimit(config_.rins_subproblem_iter_limit);
+                                   h.setAgreementTol(config_.rins_agreement_tol);
+                                   h.setMinFixedVars(config_.rins_min_fixed_vars);
+                                   h.setMinFixedRate(config_.rins_min_fixed_rate);
+                                   finishLpTask(h, r,
+                                                h.run(ctx.problem, lp, ctx.primals, cutoff, best));
+                               }));
+    }
+    if (ctx.root_int_inf > 0) {
+        for (const Int radius : {config_.root_local_branching_neighborhood_small,
+                                 config_.root_local_branching_neighborhood_medium,
+                                 config_.root_local_branching_neighborhood_large}) {
+            tasks.push_back(lpTask(
+                "localbranching", &O::localbranching_calls, &O::localbranching_improvements,
+                [&, radius](DualSimplexSolver& lp, RootTaskResult& r) {
+                    LocalBranchingHeuristic h;
+                    h.setSubproblemIterLimit(config_.root_local_branching_subproblem_iter_limit);
+                    h.setNeighborhoodSize(radius);
+                    h.setMinBinaryVars(config_.root_local_branching_min_binary_vars);
+                    finishLpTask(h, r, h.run(ctx.problem, lp, ctx.primals, cutoff, best));
+                }));
+        }
+    }
+    tasks.push_back(
+        lpTask("crossover", &O::crossover_calls, &O::crossover_improvements,
+               [&](DualSimplexSolver& lp, RootTaskResult& r) {
+                   CrossoverHeuristic h;
+                   h.setSubproblemIterLimit(config_.root_crossover_subproblem_iter_limit);
+                   h.setMinFixedVars(config_.root_crossover_min_fixed_vars);
+                   finishLpTask(h, r, h.run(ctx.problem, lp, ctx.primals, cutoff, best));
+               }));
+    tasks.push_back(
+        lpTask("proximity", &O::proximity_calls, &O::proximity_improvements,
+               [&](DualSimplexSolver& lp, RootTaskResult& r) {
+                   ProximitySearchHeuristic h;
+                   h.setSubproblemIterLimit(config_.root_proximity_subproblem_iter_limit);
+                   h.setMinBinaryVars(config_.root_proximity_min_binary_vars);
+                   finishLpTask(h, r, h.run(ctx.problem, lp, ctx.primals, cutoff, best));
+               }));
+    auto results = runRootTasks(tasks, threads, ctx.lp, root_deadline_);
+    commit(tasks, results);
 }
 
 WorkerHeuristicOutcome HeuristicRuntime::runTreeWorker(const WorkerHeuristicContext& ctx) {

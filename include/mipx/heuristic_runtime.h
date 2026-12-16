@@ -142,6 +142,13 @@ struct HeuristicRuntimeConfig {
 
     Real budget_max_work_share = 0.20;
     Int budget_max_frequency_scale = 8;
+
+    /// Concurrent root heuristics (#793): with more than one thread the root
+    /// portfolio runs its heuristics after rounding in two concurrent
+    /// phases, each LP heuristic on its own copy of the root LP, and commits
+    /// their solutions in the sequential portfolio's order. 0 or 1 runs them
+    /// in sequence, the default.
+    Int root_concurrent_threads = 0;
 };
 
 struct RootHeuristicContext {
@@ -260,6 +267,20 @@ private:
     bool allowRootCall(double total_work_units) const;
     bool allowTreeCall(Int node_count, double total_work_units) const;
     void recordCall(Int node_count, double work_units, bool improved);
+
+    /// Take a root heuristic's candidate if it is feasible and improves the
+    /// incumbent, recording it in the pool and the callback.
+    bool acceptRoot(const RootHeuristicContext& ctx, const char* source,
+                    std::optional<HeuristicSolution>& candidate, Real& incumbent,
+                    std::vector<Real>& best_solution, RootHeuristicOutcome& out);
+    /// The root heuristics between rounding and the local searches, in two
+    /// concurrent phases (#793): see root_concurrent_threads.
+    void runRootConcurrent(const RootHeuristicContext& ctx, bool run_root_lp_heuristics,
+                           Real& incumbent, std::vector<Real>& best_solution,
+                           RootHeuristicOutcome& out);
+    /// The root's 1-opt and 2-opt local searches from the incumbent.
+    void runRootLocalSearch(const RootHeuristicContext& ctx, Real& incumbent,
+                            std::vector<Real>& best_solution, RootHeuristicOutcome& out);
 
     HeuristicRuntimeConfig config_;
     HeuristicBudgetManager budget_;

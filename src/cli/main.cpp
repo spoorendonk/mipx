@@ -182,6 +182,7 @@ void printUsage(FILE* out) {
                  "[--parallel-tree-cuts (TBB tree)] "
                  "[--parallel-strong-branching (TBB tree)] "
                  "[--portfolio-arms K (TBB tree; racing or lockstep arms, off by default)] "
+                 "[--concurrent-root-heuristics (root heuristics on --threads threads)] "
                  "[--objective-propagation|--no-objective-propagation] "
                  "[--objective-integrality|--no-objective-integrality] "
                  "[--tree-pseudocosts|--no-tree-pseudocosts] "
@@ -484,6 +485,7 @@ int main(int argc, char* argv[]) {
     bool parallel_tree_cuts = false;
     bool parallel_strong_branching = false;
     mipx::Int portfolio_arms = 0;
+    bool concurrent_root_heuristics = false;
     bool tree_presolve_auto = true;
     mipx::Int tree_presolve_max_depth = 24;
     mipx::Int tree_presolve_min_frac = 8;
@@ -770,6 +772,8 @@ int main(int argc, char* argv[]) {
             parallel_strong_branching = true;
         } else if (arg == "--portfolio-arms" && i + 1 < argc) {
             portfolio_arms = std::max<mipx::Int>(0, static_cast<mipx::Int>(std::atoll(argv[++i])));
+        } else if (arg == "--concurrent-root-heuristics") {
+            concurrent_root_heuristics = true;
         } else if (arg == "--tree-presolve-auto") {
             tree_presolve_auto = true;
         } else if (arg == "--no-tree-presolve-auto") {
@@ -1771,6 +1775,7 @@ int main(int argc, char* argv[]) {
             solver.setParallelTreeCuts(parallel_tree_cuts);
             solver.setParallelStrongBranching(parallel_strong_branching);
             solver.setPortfolioArms(portfolio_arms);
+            solver.setConcurrentRootHeuristics(concurrent_root_heuristics);
             if (objective_propagation) {
                 solver.setObjectivePropagationEnabled(*objective_propagation);
             }
