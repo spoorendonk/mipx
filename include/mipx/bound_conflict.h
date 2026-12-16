@@ -18,7 +18,9 @@ struct LearnedBoundConflict {
 };
 
 /// Resolve a contradiction to the first unique condition at the highest
-/// participating level. Local or opaque proofs fall back to path learning.
+/// participating level. Bounds on continuous columns are resolved further, so
+/// every literal is on a discrete column. Local or opaque proofs fall back to
+/// path learning.
 [[nodiscard]] std::optional<LearnedBoundConflict> analyzeBoundConflict(
     const BoundReasonTrail& trail, bool find_reconvergence = false);
 

@@ -97,6 +97,9 @@ public:
     [[nodiscard]] const std::optional<BoundContradiction>& contradiction() const {
         return contradiction_;
     }
+    /// The column takes fractional values, so the negation of one of its
+    /// bounds is a strict inequality and no bound of a domain can hold it.
+    [[nodiscard]] bool isContinuous(Index col) const { return continuous_[col]; }
 
 private:
     friend class DomainPropagator;
@@ -119,7 +122,8 @@ private:
         std::optional<ActivitySummary> summary = std::nullopt;
     };
 
-    void load(std::span<const Real> lower, std::span<const Real> upper);
+    void load(std::span<const Real> lower, std::span<const Real> upper,
+              std::span<const VarType> types);
     void pushCheckpoint();
     void popCheckpoint();
     BoundReasonId record(BoundEndpoint endpoint, BoundReasonSource source,
@@ -141,6 +145,7 @@ private:
     };
 
     std::vector<std::array<BoundReasonId, 2>> current_;
+    std::vector<bool> continuous_;
     std::vector<BoundReason> reasons_;
     std::optional<BoundContradiction> contradiction_;
     std::vector<Checkpoint> checkpoints_;

@@ -23,8 +23,13 @@ BoundReasonSupports::BoundReasonSupports(std::vector<BoundReasonId> supports)
 BoundReasonSupports::BoundReasonSupports(Snapshot snapshot, std::size_t excluded)
     : snapshot_(std::move(snapshot)), excluded_(excluded) {}
 
-void BoundReasonTrail::load(std::span<const Real> lower, std::span<const Real> upper) {
+void BoundReasonTrail::load(std::span<const Real> lower, std::span<const Real> upper,
+                            std::span<const VarType> types) {
     current_.assign(lower.size(), {kNoBoundReason, kNoBoundReason});
+    continuous_.resize(types.size());
+    std::ranges::transform(types, continuous_.begin(), [](VarType type) {
+        return type == VarType::Continuous || type == VarType::SemiContinuous;
+    });
     reasons_.clear();
     contradiction_.reset();
     checkpoints_.clear();

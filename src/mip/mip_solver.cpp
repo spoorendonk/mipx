@@ -2390,6 +2390,11 @@ void MipSolver::learnPropagationConflict(const std::vector<BranchDecision>& path
                 clause.lbd = learned->lbd;
                 stats.bound_conflict_subsumed += static_cast<Int>(learned->removed_literals.size());
                 ++stats.bound_conflicts_learned;
+                stats.bound_conflict_literals += static_cast<std::int64_t>(clause.literals.size());
+                auto path_literals = path;
+                coalesceConflictPath(path_literals);
+                stats.bound_conflict_path_literals +=
+                    static_cast<std::int64_t>(path_literals.size());
                 publishConflict(std::move(clause), ConflictSource::BoundInfeasible, deferred);
                 return;
             }
@@ -2433,11 +2438,7 @@ bool MipSolver::learnLpConflictProof(const std::vector<BranchDecision>& path,
 
     // Use the persistent box from before incumbent-dependent fixings. Replay
     // the decisions, so bound changes made only in the node LP cannot silently
-    // stand in as premises. As with 1-UIP, activity deductions are used only
-    // in the all-discrete tree.
-    if (model_continuous_vars_ != 0) {
-        return false;
-    }
+    // stand in as premises.
     DomainPropagator replay;
     replay.load(global_rows, true);
     if (implication_graph_.numImplications() > 0) {
@@ -2749,6 +2750,8 @@ void MipSolver::commitDeferredConflicts(DeferredConflicts& deferred) {
     s.watch_body_scans += delta.watch_body_scans;
     s.watch_literal_checks += delta.watch_literal_checks;
     s.bound_conflicts_learned += delta.bound_conflicts_learned;
+    s.bound_conflict_literals += delta.bound_conflict_literals;
+    s.bound_conflict_path_literals += delta.bound_conflict_path_literals;
     s.bound_conflict_subsumed += delta.bound_conflict_subsumed;
     s.bound_conflict_tightenings += delta.bound_conflict_tightenings;
     s.bound_conflict_cutoffs += delta.bound_conflict_cutoffs;
@@ -3310,8 +3313,9 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
     // A batch task's conflict work goes through its deferred buffer (#787).
     const bool use_conflicts =
         conflicts_enabled_ && (num_threads_ <= 1 || deferred_conflicts != nullptr);
-    // Like tree presolve, leave mixed-continuous activity bounds out of the
-    // node LP until that path has been hardened.
+    // On a model with continuous columns the propagation behind these only
+    // prunes and explains: its activity bounds stay out of the node LP, as
+    // tree presolve's do.
     const bool use_bound_conflicts = use_conflicts && boundConflictLearningActive();
     const LpProblem* proof_rows = node_scratch.conflict_proof_rows;
     const bool use_lp_proofs = use_conflicts && lpConflictProofsActive() && proof_rows != nullptr;
@@ -9870,10 +9874,13 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         }
         if (bound_conflict_learning_enabled_) {
             log_.log(
-                "Bound conflicts: active=%s learned=%d subsumed=%d tightenings=%d cutoffs=%d\n",
+                "Bound conflicts: active=%s learned=%d subsumed=%d tightenings=%d cutoffs=%d "
+                "literals=%lld path_literals=%lld\n",
                 boundConflictLearningActive() ? "yes" : "no",
                 conflict_stats_.bound_conflicts_learned, conflict_stats_.bound_conflict_subsumed,
-                conflict_stats_.bound_conflict_tightenings, conflict_stats_.bound_conflict_cutoffs);
+                conflict_stats_.bound_conflict_tightenings, conflict_stats_.bound_conflict_cutoffs,
+                static_cast<long long>(conflict_stats_.bound_conflict_literals),
+                static_cast<long long>(conflict_stats_.bound_conflict_path_literals));
         }
         if (conflict_lp_proofs_enabled_) {
             log_.log("Conflict LP proofs: active=%s cutoff=%d combined=%d\n",

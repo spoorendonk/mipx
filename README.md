@@ -104,7 +104,7 @@ Key options:
 | `--geometric-restarts` / `--no-geometric-restarts` | off | Delay enabled serial restart triggers for 96 nodes from the start of tree search. Double the minimum interval after each restart |
 | `--incumbent-guided-restarts` / `--no-incumbent-guided-restarts` | off | For the first selection after an enabled serial restart, prefer the oldest queued path that accepts the incumbent's integer values and native SOS2 support |
 | `--restart-branch-diversification` / `--no-restart-branch-diversification` | off | After an enabled serial restart, use `--seed` and the restart index to perturb pseudocost rankings within 5% of the winner, by up to 2.5 percentage points |
-| `--bound-conflict-learning` / `--no-bound-conflict-learning` | off | Learn and propagate 1-UIP bound conflicts in serial search on all-discrete models |
+| `--bound-conflict-learning` / `--no-bound-conflict-learning` | off | Learn and propagate 1-UIP bound conflicts in the tree search. Continuous bounds are only steps of a proof, so every literal is on a discrete column |
 | `--reconvergence-cuts` / `--no-reconvergence-cuts` | off | Add checked binary reconvergence cuts in serial search on all-discrete models with cuts and conflicts enabled |
 | `--conflict-ray-shortening` / `--no-conflict-ray-shortening` | off | Shorten tree no-goods when a rechecked LP ray proves infeasibility with fewer branch bounds, under the bounds the incumbent implies, and reuse them as clauses that can also tighten a node. On one thread, or with `--parallel-conflicts` |
 | `--pre-lp-propagation` / `--no-pre-lp-propagation` | off | Use bounded row propagation to prune contradictory child domains before simplex |

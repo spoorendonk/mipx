@@ -214,6 +214,9 @@ struct MipConflictStats {
     std::uint64_t watch_body_scans = 0;
     std::uint64_t watch_literal_checks = 0;
     Int bound_conflicts_learned = 0;
+    std::int64_t bound_conflict_literals = 0;
+    // Literals of the branching paths those conflicts replaced.
+    std::int64_t bound_conflict_path_literals = 0;
     Int bound_conflict_subsumed = 0;
     Int bound_conflict_tightenings = 0;
     Int bound_conflict_cutoffs = 0;
@@ -844,8 +847,8 @@ public:
 
     /// Record propagation explanations in the node domains (off by default).
     void setBoundReasonsEnabled(bool enabled) { bound_reasons_enabled_ = enabled; }
-    /// Learn and propagate 1-UIP bound conflicts in the serial all-discrete tree.
-    /// Off by default.
+    /// Learn and propagate 1-UIP bound conflicts in the tree. Their literals
+    /// are on discrete columns only. Off by default.
     void setBoundConflictLearningEnabled(bool enabled) {
         bound_conflict_learning_enabled_ = enabled;
     }
@@ -1576,8 +1579,7 @@ private:
                model_continuous_vars_ == 0;
     }
     [[nodiscard]] bool boundConflictLearningActive() const {
-        return bound_conflict_learning_enabled_ && treeConflictsActive() &&
-               model_continuous_vars_ == 0;
+        return bound_conflict_learning_enabled_ && treeConflictsActive();
     }
     bool propagateBoundConflicts(DualSimplexSolver& lp, Real cutoff, std::vector<Real>& lower,
                                  std::vector<Real>& upper, std::vector<Index>& touched,

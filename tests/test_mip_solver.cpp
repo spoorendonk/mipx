@@ -3392,8 +3392,10 @@ TEST_CASE("MipSolver: bound conflicts preserve a feasible optimum", "[mip][confl
     const auto mixed = solver.solve();
     REQUIRE(mixed.status == Status::Optimal);
     CHECK_THAT(mixed.objective, WithinAbs(baseline.objective, 1e-9));
-    CHECK(solver.getConflictStats().bound_conflicts_learned == 0);
-    CHECK(solver.getLpStats().pre_lp_propagation_calls == 0);
+    const auto& stats = solver.getConflictStats();
+    CHECK(stats.bound_conflicts_learned > 0);
+    CHECK(stats.bound_conflict_tightenings > 0);
+    CHECK(stats.bound_conflict_literals < stats.bound_conflict_path_literals);
 }
 
 TEST_CASE("MipSolver: learned and aged conflict activity changes a tree branch",
@@ -4171,6 +4173,53 @@ TEST_CASE("A Farkas conflict can need propagation as well as the LP rows", "[mip
     CHECK(learned->literals.front().variable == 0);
     CHECK(learned->literals.front().bound == 1.0);
     CHECK_FALSE(learned->literals.front().is_upper);
+    CHECK(learned->scope.cutoff == kInf);
+}
+
+TEST_CASE("A Farkas conflict resolves continuous bounds to discrete ones", "[mip][conflicts]") {
+    // As above, but x=1 fixes only b=0 by rounding, and the continuous a <= b
+    // follows it. The proof needs a's bound, which no clause can hold.
+    constexpr Index x = 0, a = 1, b = 2, p = 3, q = 4;
+    LpProblem model;
+    model.num_cols = 5;
+    model.obj.assign(5, 0.0);
+    model.col_lower.assign(5, 0.0);
+    model.col_upper.assign(5, 1.0);
+    model.col_type = {VarType::Binary, VarType::Continuous, VarType::Binary, VarType::Continuous,
+                      VarType::Continuous};
+    model.num_rows = 4;
+    model.row_lower = {-kInf, -kInf, 1.5, -kInf};
+    model.row_upper = {1.0, 0.0, kInf, 1.0};
+    model.matrix = SparseMatrix(4, 5,
+                                {{0, x, 0.5},
+                                 {0, b, 1.0},
+                                 {1, a, 1.0},
+                                 {1, b, -1.0},
+                                 {2, p, 1.0},
+                                 {2, q, 1.0},
+                                 {3, a, -1.0},
+                                 {3, p, 1.0},
+                                 {3, q, 1.0}});
+    DualSimplexSolver lp;
+    lp.setVerbose(false);
+    lp.load(model);
+    lp.setColBounds(x, 1.0, 1.0);
+    REQUIRE(lp.solve().status == Status::Optimal);
+    lp.setColBounds(a, 0.0, 0.0);
+    REQUIRE(lp.solve().status == Status::Infeasible);
+    const auto ray = lp.getDualRay();
+    REQUIRE_FALSE(ray.empty());
+
+    DomainPropagator replay;
+    replay.load(model, true);
+    replay.setBranchBound(x, false, 1.0, 1);
+    REQUIRE(replay.propagate());
+    const auto learned = checkCombinedLpConflict(model, ray, {}, *replay.boundReasons(), {}, false);
+    REQUIRE(learned);
+    REQUIRE(learned->literals.size() == 1);
+    CHECK(learned->literals.front().variable == b);
+    CHECK(learned->literals.front().bound == 0.0);
+    CHECK(learned->literals.front().is_upper);
     CHECK(learned->scope.cutoff == kInf);
 }
 

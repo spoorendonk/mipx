@@ -13,6 +13,7 @@
 // intervals, computed exactly from the rows, so mixed models are enumerated
 // too: free, half-bounded and semi-continuous columns included.
 
+#include "mipx/bound_conflict.h"
 #include "mipx/clique_table.h"
 #include "mipx/conflict_graph.h"
 #include "mipx/domain.h"
@@ -34,6 +35,7 @@
 #include <cmath>
 #include <functional>
 #include <random>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -1424,6 +1426,109 @@ TEST_CASE("Validity: bound propagation keeps every feasible point of the node", 
     CHECK(pruned > 0);
 }
 
+TEST_CASE("Validity: propagation conflicts exclude no feasible point", "[validity][conflicts]") {
+    const auto models = auditModels(8227, 400, true);
+    std::mt19937 rng(824);
+    Int mixed_clauses = 0;
+    Int mixed_shorter = 0;
+    Int through_continuous = 0;
+    for (std::size_t t = 0; t < models.size(); ++t) {
+        const LpProblem lp = linearized(models[t]);
+        INFO("model " << t << ":\n" << describe(lp));
+        const bool mixed = std::ranges::contains(lp.col_type, VarType::Continuous);
+        std::vector<std::vector<Real>> feasible;
+        forEachFeasible(lp, [&](const Slice& s) { feasible.push_back(s.x); });
+
+        ConflictGraph graph;
+        graph.build(lp);
+        CliqueTable cliques;
+        cliques.build(lp, graph);
+        ImplicationGraph implications;
+        VariableBoundStore vbs;
+        ProbingEngine probing;
+        if (probing.probe(lp, implications, vbs).infeasible) {
+            continue;
+        }
+
+        for (int dive = 0; dive < 24; ++dive) {
+            DomainPropagator dp;
+            dp.load(lp, true);
+            if (dive % 3 == 1) {
+                dp.setCliqueTable(&cliques);
+            } else if (dive % 3 == 2 && implications.numImplications() > 0) {
+                dp.setImplicationGraph(&implications);
+            }
+            // Branch at random on the discrete columns until the box fails.
+            std::set<std::pair<Index, bool>> path;
+            bool ok = dp.propagate();
+            for (Int level = 1; ok; ++level) {
+                std::vector<Index> open;
+                for (Index j = 0; j < lp.num_cols; ++j) {
+                    if (isIntegral(lp.col_type[j]) && dp.getLower(j) < dp.getUpper(j) - 0.5) {
+                        open.push_back(j);
+                    }
+                }
+                if (open.empty()) {
+                    break;
+                }
+                const Index j = open[test::validityInt(rng, 0, static_cast<int>(open.size()) - 1)];
+                const bool is_upper = test::validityInt(rng, 0, 1) == 1;
+                const int width = static_cast<int>(std::lround(dp.getUpper(j) - dp.getLower(j)));
+                const Real split = dp.getLower(j) + test::validityInt(rng, 0, width - 1);
+                path.emplace(j, is_upper);
+                dp.setBranchBound(j, is_upper, is_upper ? split : split + 1.0, level);
+                ok = dp.propagate();
+            }
+            if (ok) {
+                continue;
+            }
+            const auto& trail = *dp.boundReasons();
+            const auto learned = analyzeBoundConflict(trail);
+            if (!learned) {
+                continue;
+            }
+            std::ostringstream clause;
+            for (const auto& lit : learned->literals) {
+                clause << " x" << lit.variable << (lit.is_upper ? "<=" : ">=") << lit.bound;
+            }
+            INFO("dive " << dive << " clause" << clause.str());
+            CHECK(learned->scope.cutoff == kInf);
+            for (const auto& lit : learned->literals) {
+                CHECK(isIntegral(lp.col_type[lit.variable]));
+                // The two sides of a column must leave it a value.
+                for (const auto& other : learned->literals) {
+                    CHECK((other.variable != lit.variable || other.is_upper == lit.is_upper ||
+                           (lit.is_upper ? other.bound <= lit.bound : lit.bound <= other.bound)));
+                }
+            }
+            const auto excluded = [&](const std::vector<Real>& x) {
+                return std::ranges::all_of(learned->literals, [&](const BranchDecision& lit) {
+                    return lit.is_upper ? x[lit.variable] <= lit.bound
+                                        : x[lit.variable] >= lit.bound;
+                });
+            };
+            CHECK(std::ranges::none_of(feasible, excluded));
+            if (mixed) {
+                ++mixed_clauses;
+                mixed_shorter += learned->literals.size() < path.size() ? 1 : 0;
+                for (const auto id : trail.contradiction()->supports.ids()) {
+                    if (trail.isContinuous(trail.reason(id).endpoint.col) &&
+                        trail.reason(id).level > 0) {
+                        ++through_continuous;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    // The audit is not vacuous on models with a continuous column.
+    INFO("clauses " << mixed_clauses << ", shorter than the path " << mixed_shorter
+                    << ", through a continuous bound " << through_continuous);
+    CHECK(mixed_clauses > 100);
+    CHECK(mixed_shorter > 10);
+    CHECK(through_continuous > 10);
+}
+
 TEST_CASE("Validity: probing learns only what every feasible point satisfies", "[validity]") {
     const auto models = auditModels(2227, 300, true);
     Int learned_fixings = 0;
@@ -1888,6 +1993,12 @@ TEST_CASE("Validity: the solver finds the enumerated optimum under every propaga
              s.setRestartControls(96, 2);
              s.setConflictRestartThreshold(2);
          }},
+        {"propagation and LP conflict proofs (opt-in), no root cuts",
+         [](MipSolver& s) {
+             s.setCutsEnabled(false);
+             s.setBoundConflictLearningEnabled(true);
+             s.setConflictLpProofsEnabled(true);
+         }},
         {"objective propagation off",
          [](MipSolver& s) { s.setObjectivePropagationEnabled(false); }},
         {"presolve off", [](MipSolver& s) { s.setPresolve(false); }},
@@ -1911,6 +2022,7 @@ TEST_CASE("Validity: the solver finds the enumerated optimum under every propaga
     const auto models = auditModels(5227, 200, true);
     Int tree_presolve_runs = 0;
     Int symmetry_orbits = 0;
+    Int mixed_conflicts = 0;
     for (const auto& sc : cases) {
         for (std::size_t t = 0; t < models.size(); ++t) {
             const LpProblem& lp = models[t];
@@ -1928,6 +2040,9 @@ TEST_CASE("Validity: the solver finds the enumerated optimum under every propaga
             const auto result = solver.solve();
             tree_presolve_runs += solver.getTreePresolveStats().runs;
             symmetry_orbits += solver.getSymmetryStats().orbits;
+            if (std::ranges::contains(lp.col_type, VarType::Continuous)) {
+                mixed_conflicts += solver.getConflictStats().bound_conflicts_learned;
+            }
             if (!e.feasible) {
                 CHECK(result.status == Status::Infeasible);
                 continue;
@@ -1944,6 +2059,92 @@ TEST_CASE("Validity: the solver finds the enumerated optimum under every propaga
     // The search-time propagators did run.
     CHECK(tree_presolve_runs > 0);
     CHECK(symmetry_orbits > 0);
+    CHECK(mixed_conflicts > 0);
+}
+
+TEST_CASE("Validity: conflicts learned on mixed models keep the enumerated optimum",
+          "[validity][conflicts]") {
+    // Eleven binaries and a continuous column share narrow ranged rows, so
+    // the tree needs many nodes and propagation often finds them infeasible
+    // through the continuous column's bounds.
+    std::mt19937 rng(824);
+    Int optimal = 0;
+    Int learned = 0;
+    Int reused = 0;
+    Int combined = 0;
+    std::int64_t literals = 0;
+    std::int64_t path_literals = 0;
+    for (int t = 0; t < 60; ++t) {
+        constexpr Index num_binaries = 11;
+        constexpr Index num_rows = 4;
+        LpProblem lp;
+        lp.num_cols = num_binaries + 1;
+        lp.num_rows = num_rows;
+        lp.col_lower.assign(lp.num_cols, 0.0);
+        lp.col_upper.assign(lp.num_cols, 1.0);
+        lp.col_type.assign(lp.num_cols, VarType::Binary);
+        lp.col_upper.back() = 4.0;
+        lp.col_type.back() = VarType::Continuous;
+        std::vector<Real> anchor(lp.num_cols);
+        for (Index j = 0; j < lp.num_cols; ++j) {
+            lp.obj.push_back(test::validityInt(rng, -9, 9));
+            anchor[j] = test::validityInt(rng, 0, 1);
+        }
+        std::vector<Triplet> entries;
+        for (Index i = 0; i < num_rows; ++i) {
+            Real activity = 0.0;
+            for (Index j = 0; j < lp.num_cols; ++j) {
+                if (j < num_binaries && test::validityInt(rng, 0, 2) == 0) {
+                    continue;
+                }
+                const Real a =
+                    j < num_binaries ? test::validityInt(rng, 3, 19) : test::validityInt(rng, 1, 3);
+                entries.push_back({i, j, a});
+                activity += a * anchor[j];
+            }
+            // Some rows move off the anchor, so some models are infeasible.
+            const Real lower = activity + test::validityInt(rng, -1, 1);
+            lp.row_lower.push_back(lower);
+            lp.row_upper.push_back(lower + 1.0);
+        }
+        lp.matrix = SparseMatrix(num_rows, lp.num_cols, std::move(entries));
+        const Enumeration e = enumerate(lp);
+        for (const bool lp_proofs : {false, true}) {
+            INFO("model " << t << " LP proofs " << lp_proofs << ":\n" << describe(lp));
+            MipSolver solver;
+            solver.setVerbose(false);
+            solver.setNumThreads(1);
+            solver.setGapTolerance(0.0);
+            solver.setCutsEnabled(false);
+            solver.setPresolve(false);
+            solver.setBoundConflictLearningEnabled(true);
+            solver.setConflictLpProofsEnabled(lp_proofs);
+            solver.load(lp);
+            const auto result = solver.solve();
+            const auto& stats = solver.getConflictStats();
+            learned += stats.bound_conflicts_learned;
+            reused += stats.bound_conflict_tightenings + stats.bound_conflict_cutoffs;
+            combined += stats.lp_combined_proofs_learned;
+            literals += stats.bound_conflict_literals;
+            path_literals += stats.bound_conflict_path_literals;
+            if (!e.feasible) {
+                CHECK(result.status == Status::Infeasible);
+                continue;
+            }
+            ++optimal;
+            REQUIRE(result.status == Status::Optimal);
+            CHECK(pointFeasible(lp, result.solution, kFeasTol));
+            // A point may use the rows' tolerance, worth at most this much
+            // in the continuous column's cost.
+            CHECK_THAT(result.objective, WithinAbs(e.best, 10 * kObjTol));
+        }
+    }
+    INFO("optimal " << optimal << " learned " << learned << " reused " << reused << " combined "
+                    << combined << " literals " << literals << " of " << path_literals);
+    CHECK(optimal > 20);
+    CHECK(learned > 100);
+    CHECK(reused > 100);
+    CHECK(literals < path_literals);
 }
 
 TEST_CASE("Validity: end-to-end solves under the opt-in families, every incumbent feasible",
@@ -1977,6 +2178,13 @@ TEST_CASE("Validity: end-to-end solves under the opt-in families, every incumben
          [](MipSolver& s) {
              s.setCutsEnabled(false);
              s.setPresolve(false);
+         }},
+        {"propagation and LP conflict proofs (opt-in), no cuts, no presolve",
+         [](MipSolver& s) {
+             s.setCutsEnabled(false);
+             s.setPresolve(false);
+             s.setBoundConflictLearningEnabled(true);
+             s.setConflictLpProofsEnabled(true);
          }},
         {"intersection and multi-row cuts (opt-in)", multiRowCuts},
         {"cut strengthening (opt-in)", [](MipSolver& s) { s.setCutStrengthening(true); }},

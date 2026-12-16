@@ -30,9 +30,14 @@ BranchDecision literal(const BoundReason& reason) {
 }
 
 struct ConflictFrontier {
+    // A premise has a smaller key than the bound it supports: its id is
+    // smaller and its level no higher.
+    using Key = std::pair<Int, BoundReasonId>;
+
     const BoundReasonTrail& trail;
     Frontier conditions;
-    std::set<std::pair<Int, BoundReasonId>> by_level;
+    std::set<Key> by_level;
+    std::set<Key> continuous;  // the keys of by_level on continuous columns
 
     void add(BoundReasonId id) {
         const auto& reason = trail.reason(id);
@@ -47,9 +52,13 @@ struct ConflictFrontier {
                 return;
             }
             by_level.erase({old.level, pos->second});
+            continuous.erase({old.level, pos->second});
             pos->second = id;
         }
         by_level.emplace(reason.level, id);
+        if (trail.isContinuous(endpoint.col)) {
+            continuous.emplace(reason.level, id);
+        }
     }
 
     void addSupports(const BoundReasonSupports& supports) {
@@ -58,16 +67,33 @@ struct ConflictFrontier {
         }
     }
 
-    bool resolveLatest() {
-        const auto latest = std::prev(by_level.end());
-        const auto& reason = trail.reason(latest->second);
+    // Replace a condition by the premises it was deduced from.
+    bool resolve(Key key) {
+        const auto& reason = trail.reason(key.second);
         if (reason.source == BoundReasonSource::Branch) {
             return false;
         }
         conditions.erase(side(reason.endpoint));
-        by_level.erase(latest);
+        by_level.erase(key);
+        continuous.erase(key);
         addSupports(reason.supports);
         return true;
+    }
+
+    bool resolveLatest() { return resolve(*by_level.rbegin()); }
+
+    // The condition on the other side of this one's column, when the two
+    // leave the column no value.
+    [[nodiscard]] std::optional<Key> crossing(BoundReasonId id) const {
+        const auto& endpoint = trail.reason(id).endpoint;
+        const auto found = conditions.find({endpoint.col, !endpoint.is_upper});
+        if (found == conditions.end()) {
+            return std::nullopt;
+        }
+        const auto& other = trail.reason(found->second);
+        const Real lower = endpoint.is_upper ? other.endpoint.value : endpoint.value;
+        const Real upper = endpoint.is_upper ? endpoint.value : other.endpoint.value;
+        return lower > upper ? std::optional<Key>{{other.level, found->second}} : std::nullopt;
     }
 
     [[nodiscard]] bool uniqueAtHighestLevel() const {
@@ -299,7 +325,7 @@ std::vector<BranchDecision> reconvergenceConditions(const BoundReasonTrail& trai
 
     // Replace the conflict sink by the first UIP. Look for a second UIP that
     // reaches it along multiple paths at that level.
-    ConflictFrontier frontier{trail, {}, {}};
+    ConflictFrontier frontier{trail, {}, {}, {}};
     frontier.addSupports(reason.supports);
     bool saw_fork = false;
     while (!frontier.by_level.empty() && frontier.by_level.rbegin()->first == reason.level) {
@@ -340,7 +366,7 @@ std::optional<LearnedBoundConflict> analyzeConflict(const BoundReasonTrail& trai
     if (scope.node_local) {
         return std::nullopt;
     }
-    ConflictFrontier frontier{trail, {}, {}};
+    ConflictFrontier frontier{trail, {}, {}, {}};
     frontier.addSupports(supports);
 
     BoundReasonId uip = kNoBoundReason;
@@ -349,11 +375,32 @@ std::optional<LearnedBoundConflict> analyzeConflict(const BoundReasonTrail& trai
         if (level <= 0) {
             break;
         }
-        if (frontier.uniqueAtHighestLevel()) {
-            uip = id;
-            break;
+        ConflictFrontier::Key next{level, id};
+        if (frontier.uniqueAtHighestLevel() && !frontier.continuous.contains(next)) {
+            // A clause on a continuous bound could not be propagated, and
+            // nodes rarely carry such bounds, so it would not trigger either.
+            // Continuous bounds are only steps of the proof: resolve them all
+            // to their discrete premises, those below the UIP last. Each
+            // recorded bound already holds the slack its row was given, so
+            // its premises imply it as recorded and the resolution needs no
+            // tolerance of its own.
+            //
+            // Nor can a clause hold both bounds of a crossing, which no box
+            // satisfies. Resolve the earlier one, or the UIP if that one is
+            // a decision.
+            const auto crossed = frontier.crossing(id);
+            if (crossed) {
+                if (trail.reason(crossed->second).source != BoundReasonSource::Branch) {
+                    next = *crossed;
+                }
+            } else if (!frontier.continuous.empty()) {
+                next = *frontier.continuous.rbegin();
+            } else {
+                uip = id;
+                break;
+            }
         }
-        if (!frontier.resolveLatest()) {
+        if (!frontier.resolve(next)) {
             // Several independent decisions can share a depth (e.g. SOS).
             return std::nullopt;
         }

@@ -229,6 +229,106 @@ TEST_CASE("Bound conflicts: first UIP, subsumption and sibling reuse", "[domain]
     CHECK_FALSE(analyzeBoundConflict(*dp.boundReasons()));
 }
 
+TEST_CASE("Bound conflicts: continuous bounds resolve to their discrete premises",
+          "[domain][conflicts]") {
+    // a forces x >= 5 at level one, d is irrelevant, and b forces y >= 4 at
+    // level three. Both x and y are continuous.
+    constexpr Index a = 0, b = 1, d = 2, q = 3, x = 4, y = 5;
+    const bool through_q = GENERATE(false, true);
+    CAPTURE(through_q);
+    std::vector<Triplet> entries{{0, x, 1}, {0, a, -5}, {1, y, 1}, {1, b, -4}};
+    std::vector<Real> row_lower{0, 0};
+    std::vector<Real> row_upper{kInf, kInf};
+    if (through_q) {
+        // y >= 4 reaches the conflict through q and directly, so it is again
+        // the first UIP, behind a discrete condition of the same level.
+        entries.insert(entries.end(), {{2, y, 1}, {2, q, -10}, {3, x, 1}, {3, y, 0.5}, {3, q, 4}});
+        row_lower.insert(row_lower.end(), {-kInf, -kInf});
+        row_upper.insert(row_upper.end(), {3, 10});
+    } else {
+        // x + y <= 8 leaves y >= 4 as the first UIP.
+        entries.insert(entries.end(), {{2, x, 1}, {2, y, 1}});
+        row_lower.push_back(-kInf);
+        row_upper.push_back(8);
+    }
+    const auto num_rows = static_cast<Index>(row_lower.size());
+    const auto prob =
+        makeProblem(6, num_rows, std::move(entries), std::move(row_lower), std::move(row_upper),
+                    std::vector<Real>(6, 0), {1, 1, 1, 1, 10, 10},
+                    {VarType::Binary, VarType::Binary, VarType::Binary, VarType::Binary,
+                     VarType::Continuous, VarType::Continuous});
+    DomainPropagator dp;
+    dp.load(prob, true);
+    REQUIRE(dp.propagate());
+    dp.setBranchBound(a, false, 1, 1);
+    REQUIRE(dp.propagate());
+    REQUIRE_THAT(dp.getLower(x), WithinAbs(5, 1e-6));
+    dp.setBranchBound(d, false, 1, 2);
+    REQUIRE(dp.propagate());
+    dp.setBranchBound(b, false, 1, 3);
+    REQUIRE_FALSE(dp.propagate());
+
+    const auto learned = analyzeBoundConflict(*dp.boundReasons());
+    REQUIRE(learned);
+    CHECK_FALSE(learned->scope.node_local);
+    CHECK(learned->scope.cutoff == kInf);
+    REQUIRE(learned->literals.size() == 2);
+    CHECK(learned->literals[0].variable == a);
+    CHECK(learned->literals[0].bound == 1);
+    CHECK_FALSE(learned->literals[0].is_upper);
+    CHECK(learned->literals[1].variable == b);
+    CHECK(learned->literals[1].bound == 1);
+    CHECK_FALSE(learned->literals[1].is_upper);
+
+    // The clause fixes b at a sibling that has a but neither d nor x >= 5.
+    auto lower = prob.col_lower;
+    lower[a] = 1;
+    const auto unit = evaluateBoundConflict(learned->literals, learned->scope, lower,
+                                            prob.col_upper, prob.col_type);
+    REQUIRE(unit);
+    REQUIRE(unit->tightening);
+    CHECK(unit->tightening->col == b);
+    CHECK(unit->tightening->is_upper);
+    CHECK(unit->tightening->value == 0);
+}
+
+TEST_CASE("Bound conflicts: a branch on a continuous bound keeps the path", "[domain][conflicts]") {
+    const auto prob = makeProblem(2, 1, {{0, 0, 1}, {0, 1, 1}}, {-kInf}, {1.5}, {0, 0}, {1, 1},
+                                  {VarType::Continuous, VarType::Binary});
+    DomainPropagator dp;
+    dp.load(prob, true);
+    dp.setBranchBound(0, false, 0.75, 1);
+    dp.setBranchBound(1, false, 1, 2);
+    REQUIRE_FALSE(dp.propagate());
+    CHECK_FALSE(analyzeBoundConflict(*dp.boundReasons()));
+}
+
+TEST_CASE("Bound conflicts: crossing bounds do not make a tautology", "[domain][conflicts]") {
+    // a + q <= 1 fixes q = 0 at level one, against the branch q >= 1 at level
+    // two. No box satisfies both bounds of q, so one must be resolved.
+    constexpr Index a = 0, q = 1;
+    const auto prob = makeProblem(2, 1, {{0, a, 1}, {0, q, 1}}, {-kInf}, {1}, {0, 0}, {1, 1},
+                                  {VarType::Binary, VarType::Binary});
+    DomainPropagator dp;
+    dp.load(prob, true);
+    dp.setBranchBound(a, false, 1, 1);
+    REQUIRE(dp.propagate());
+    REQUIRE(dp.getUpper(q) == 0);
+    dp.setBranchBound(q, false, 1, 2);
+    REQUIRE(dp.boundReasons()->contradiction());
+    REQUIRE(dp.boundReasons()->contradiction()->source == BoundReasonSource::Crossing);
+
+    const auto learned = analyzeBoundConflict(*dp.boundReasons());
+    REQUIRE(learned);
+    REQUIRE(learned->literals.size() == 2);
+    CHECK(learned->literals[0].variable == a);
+    CHECK(learned->literals[0].bound == 1);
+    CHECK_FALSE(learned->literals[0].is_upper);
+    CHECK(learned->literals[1].variable == q);
+    CHECK(learned->literals[1].bound == 1);
+    CHECK_FALSE(learned->literals[1].is_upper);
+}
+
 TEST_CASE("Bound conflicts: objective scope requires an equally strong cutoff",
           "[domain][conflicts]") {
     auto prob = makeProblem(2, 0, {}, {}, {}, {0, 0}, {1, 1}, std::vector(2, VarType::Binary));

@@ -29,7 +29,7 @@ void DomainPropagator::load(const LpProblem& problem, bool record_reasons, Index
         if (!reasons_) {
             reasons_.emplace();
         }
-        reasons_->load(lower_, upper_);
+        reasons_->load(lower_, upper_, col_type_);
     } else {
         reasons_.reset();
     }
