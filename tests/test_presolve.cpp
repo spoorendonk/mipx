@@ -2990,14 +2990,15 @@ TEST_CASE("Presolve: LP 69087 reaches its optimum with the aggregator (#697)", "
     }
 }
 
-TEST_CASE("Presolve: doubleton fill-in through a 1e8 ratio loses an infeasibility (#686)",
+TEST_CASE("Presolve: doubleton fill-in keeps the infeasibility a 1e8 ratio lost (#686)",
           "[presolve]") {
     // #668, #599's seed 159520: x0 <= 0, x1 >= 0, -0.01 x1 - 1e6 x2 =
     // -1000000001, and 1000 x1 - 3 x2 - 2 x0 <= -3000.00299 needs x0 >=
     // 0.0015: infeasible exactly. With fill-in on, x2's 1e-11 fill-in entry
-    // refuses it as the pivot, x1 goes through ratio 1e8, and the 0.003 miss
-    // falls below the ulp of a row of scale 1e14. Presolve returns a feasible
-    // reduced LP whose postsolved point misses the row by 3.2e-3.
+    // refuses it as the pivot. Before #686 x1 went through ratio 1e8
+    // instead, the 0.003 miss fell below the ulp of a row of scale 1e14, and
+    // presolve returned a feasible reduced LP whose postsolved point missed
+    // the row by 3.2e-3.
     const auto lp = buildScaledLp({0.0, 0.0, 0.3}, {-kInf, 0.0, -kInf}, {0.0, kInf, kInf},
                                   {0.0, -1000000001.0, 1.0, -kInf, -kInf, -300.0},
                                   {kInf, -1000000001.0, kInf, -3000.00299, -49000.0, kInf},
@@ -3023,12 +3024,32 @@ TEST_CASE("Presolve: doubleton fill-in through a 1e8 ratio loses an infeasibilit
     }
     PresolveOptions options;
     options.enable_doubleton_fill_in = true;
-    Presolver presolver;
-    const auto [objective, holds] = presolvedObjective(lp, presolver, options);
-    // Today's wrong answer, pinned so that any other failure shows: #686
-    // turns this into presolver.isInfeasible() with fill-in on.
-    CHECK_FALSE(holds);
-    CHECK(std::abs(objective - 300.0000003) <= 1e-6);
+    SECTION("fill-in on: infeasible in presolve") {
+        Presolver presolver;
+        presolver.setOptions(options);
+        (void)presolver.presolve(lp);
+        CHECK(presolver.isInfeasible());
+        CHECK(presolver.stats().doubleton_eq_changes == 0);
+    }
+    SECTION("fill-in on, the passes that would catch it off: r1 is left") {
+        // The doubleton alone: x2, the rule's pick, refused for its 1e-11
+        // entry, leaves r1 rather than x1 going through 1e8 (#686).
+        options.enable_forcing_rows = false;
+        options.enable_activity_bound_tightening = false;
+        options.enable_dual_fixing = false;
+        options.enable_parallel_rows = false;
+        Presolver presolver;
+        presolver.setOptions(options);
+        const LpProblem reduced = presolver.presolve(lp);
+        CHECK(presolver.stats().doubleton_eq_changes == 0);
+        if (!presolver.isInfeasible()) {
+            CHECK(reduced.num_cols == lp.num_cols);
+            MipSolver solver;
+            solver.setVerbose(false);
+            solver.load(reduced);
+            CHECK(solver.solve().status == Status::Infeasible);
+        }
+    }
 }
 
 TEST_CASE("Presolve: dominated columns and a cost under the dual tolerance (#674)", "[presolve]") {

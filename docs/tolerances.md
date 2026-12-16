@@ -119,7 +119,9 @@ answers, and changing them alters behaviour on every model:
 - A doubleton equality `a_e x_e + a_k x_k = t` substitutes x_e out by
   HiGHS 1.16.0's rule: a singleton column first, else the sparser of two
   coefficients within a factor of 2, else the larger coefficient (#668).
-  x_e's bounds v live on as bounds of x_k (unless `a_e v` overflows),
+  With fill-in on, a pick that would insert an entry of at most 1e-7
+  leaves the row rather than substituting the other column, which would go
+  through the inverse, large ratio (#686). x_e's bounds v live on as bounds of x_k (unless `a_e v` overflows),
   `(t - a_e v) / a_k` with the numerator exact, rounded outward and widened
   by 4 ulps of v times `|a_e / a_k|`, so a bound an earlier pass rounded
   does not cut off the optimum through a large ratio. The price: with x_k at such a bound,

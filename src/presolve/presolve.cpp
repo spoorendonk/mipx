@@ -1485,8 +1485,9 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
             continue;
         }
 
+        // tiny_fill: refused for a fill-in entry at or below 10 kTol.
         auto candidateFeasible = [&](Index elim_col, Index keep_col, Real a_elim, Real a_keep,
-                                     Index& score) -> bool {
+                                     Index& score, bool& tiny_fill) -> bool {
             if (isSosMember(elim_col) || std::abs(a_elim) <= kTol || std::abs(a_keep) <= kTol) {
                 return false;
             }
@@ -1506,6 +1507,7 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
                     // x_k enters this row as -a_row_elim * ratio, held to the
                     // rule a cancelling entry is held to below.
                     if (a_row_elim != 0.0 && std::abs(a_row_elim * ratio) <= 10.0 * kTol) {
+                        tiny_fill = true;
                         return false;
                     }
                     continue;
@@ -1529,8 +1531,10 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
 
         Index score0 = 0;
         Index score1 = 0;
-        const bool feasible0 = candidateFeasible(c0, c1, a0, a1, score0);
-        const bool feasible1 = candidateFeasible(c1, c0, a1, a0, score1);
+        bool tiny_fill0 = false;
+        bool tiny_fill1 = false;
+        const bool feasible0 = candidateFeasible(c0, c1, a0, a1, score0, tiny_fill0);
+        const bool feasible1 = candidateFeasible(c1, c0, a1, a0, score1, tiny_fill1);
         if (!feasible0 && !feasible1) {
             continue;
         }
@@ -1541,20 +1545,42 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
         // ratio a_keep / a_elim is at most 1 in size. Substituting through
         // the smaller coefficient scales the side's rounding by the ratio
         // into every row of the substituted column (#668: 0.001 x0 + 1e6 x1
-        // = 1e9 + 0.005 put an error of 1e-2 on a side of 4.9e13).
-        bool elim_first = feasible0;
-        if (feasible0 && feasible1) {
+        // = 1e9 + 0.005 put an error of 1e-2 on a side of 4.9e13). A
+        // candidate refused for a tiny fill-in entry has its score set, as a
+        // feasible one has.
+        auto ruleTakesFirst = [&]() {
             const Real abs0 = std::abs(a0);
             const Real abs1 = std::abs(a1);
             if (score0 == 1) {
-                elim_first = true;
-            } else if (score1 == 1) {
-                elim_first = false;
-            } else if (score0 != score1 && std::max(abs0, abs1) <= 2.0 * std::min(abs0, abs1)) {
-                elim_first = score0 < score1;
-            } else {
-                elim_first = abs0 > abs1;
+                return true;
             }
+            if (score1 == 1) {
+                return false;
+            }
+            if (score0 != score1 && std::max(abs0, abs1) <= 2.0 * std::min(abs0, abs1)) {
+                return score0 < score1;
+            }
+            return abs0 > abs1;
+        };
+        // The rule's pick refused for a tiny fill-in entry leaves the row: the
+        // other column is not substituted instead (#686). HiGHS inserts fill
+        // of any size and so always substitutes its pick; the 10 kTol refusal
+        // is mipx's own. The entry -a_r a_k / a_e is that small because
+        // |a_k / a_e| is, so the other column goes through the inverse ratio,
+        // at least |a_r| / (10 kTol), and scales its side's rounding by that
+        // into every row it is on. Seed 159520 went through 1e8, and the
+        // 0.003 by which a row of side 1e14 was infeasible fell below its
+        // ulp. This is no ratio cap, nor #244's tiny-ratio refusal that #668
+        // dropped: no pivot is refused for its ratio, the pick is taken
+        // whenever its own entries pass, and only the fallback that HiGHS
+        // never makes is skipped. Without fill-in nothing changes: the tiny
+        // fill-in refusal is reached only with it on.
+        if ((tiny_fill0 && ruleTakesFirst()) || (tiny_fill1 && !ruleTakesFirst())) {
+            continue;
+        }
+        bool elim_first = feasible0;
+        if (feasible0 && feasible1) {
+            elim_first = ruleTakesFirst();
         }
         const Index best_elim = elim_first ? c0 : c1;
         const Index best_keep = elim_first ? c1 : c0;
