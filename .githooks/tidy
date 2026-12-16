@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# wcp: tidy base=f112c259813a
+# wcp: tidy base=039ba7db1d87
 """clang-tidy on the units a change reaches, or on every unit (#1739).
 
 Run from the checkout, after a build of the build directory:
@@ -52,6 +52,18 @@ the commands itself:
   reads): a host's build admission lowers it to the jobs it
   admitted, so a `quick` block under one keeps to them. The progress line
   says when it lowered them.
+- **The memory** (#2172). That is the most at once: a unit starts only while the
+  memory free here, less what the running units are still expected to grow by,
+  covers the peak expected of it, and the first starts whatever is free, so a
+  small host goes on one at a time. Free is the least that a cgroup this runs in
+  leaves under its `memory.max` and `memory.high` (page cache counted as free)
+  and `MemAvailable`; on macOS its free, file-backed and purgeable pages, and
+  none under memory pressure. A unit is expected to peak where it last did, as
+  the cache keeps it per repository; one not measured, at the repository's
+  largest, and no less than `DEFAULT_PEAK`. Where the memory cannot be read,
+  the jobs alone bound it. `WCP_MEMINFO` names a file read as
+  `/proc/meminfo`, in place of this host's memory and cgroups, and `WCP_CGROUP`
+  a directory read as this process's cgroup: for tests.
 - **The pin.** The first `clang-tidy <version>` line of `.checking-tools`, else
   `.clang-format-version`, pins clang-tidy as pre-commit reads the
   clang-format pin, in as many components as it names. A `.checking-tools`
@@ -96,11 +108,12 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Collection, Iterator
 
 # The commands are the project's own toolchain, found on PATH as a hook finds
 # it; the branching is clang-tidy's and CMake's, as the runner in pre-push had it.
@@ -636,8 +649,9 @@ def prepare(argv: list[str]) -> dict[str, str]:
         "--jobs",
         type=int,
         default=0,
-        help="units at a time (default: one per CPU, lowered to OMP_NUM_THREADS where"
-        " that is less, as a build admission sets it to the jobs it admitted)",
+        help="the most units at a time, fewer while memory is short (default: one per CPU,"
+        " lowered to OMP_NUM_THREADS where that is less, as a build admission sets it to"
+        " the jobs it admitted)",
     )
     parser.add_argument(
         "--timeout", type=float, default=0, help="seconds per unit with no TIMEOUT of its own"
@@ -1257,6 +1271,13 @@ class Job:
         self.output = ""
         self.ok = False
         self.cached = False
+        self.pid = 0  # its clang-tidy's, once started
+        self.peak = 0  # its peak resident memory in bytes, once ended; 0 unknown
+
+    def measured_as(self) -> str:
+        """What its peak is kept under: the unit, or the header of a stub, whichever unit's
+        flags it took."""
+        return f"stub {rel(self.header) or self.header}" if self.header else self.label
 
 
 class Cache:
@@ -1325,6 +1346,227 @@ class Cache:
                             os.unlink(entry.path)
         except OSError:
             pass
+
+
+#: The least peak expected of a unit not measured yet, in bytes.
+DEFAULT_PEAK = 1 << 30
+#: How long a peak not measured again counts.
+PEAK_DAYS = 30
+#: How often the memory is read again while a unit waits for it.
+MEMORY_POLL_S = 0.5
+
+
+class Peaks:
+    """The peak memory of each of the repository's units, kept in the cache (#2172).
+
+    One entry for the repository, found by its root commits, so its clones and
+    worktrees share it: `{unit: [bytes, when]}`. Two runs writing at once may
+    lose one's peak, which costs the next run an estimate.
+    """
+
+    def __init__(self, cache: Cache, commit: str) -> None:
+        self.cache = cache
+        roots = git(E["CI_SRC"], "rev-list", "--max-parents=0", commit or "HEAD")
+        named = sorted(os.fsdecode(roots.stdout).split()) if roots.returncode == 0 else []
+        material = {"peaks": 1, "roots": named or E["CI_SRC"]}
+        self.key = hashlib.sha256(json.dumps(material, sort_keys=True).encode()).hexdigest()
+        self.mine: dict[str, list[float]] = {}
+        self.known = self._kept()
+
+    def _kept(self) -> dict[str, list[float]]:
+        try:
+            raw = json.loads(self.cache.hit(self.key) or "{}")
+            kept = {str(name): [float(peak), float(at)] for name, (peak, at) in raw.items()}
+        except (AttributeError, TypeError, ValueError):
+            return {}
+        since = time.time() - PEAK_DAYS * 86400
+        return {name: one for name, one in kept.items() if one[0] > 0 and one[1] > since}
+
+    def expected(self, job: Job, live: int = 0) -> int:
+        """The bytes `job` is expected to peak at; one never measured, at the most of
+        `DEFAULT_PEAK`, any other's peak and `live`, the most a running unit takes now."""
+        own = self.known.get(job.measured_as())
+        if own is not None:
+            return int(own[0])
+        # Never under `DEFAULT_PEAK`: the few measured so far may all be small ones.
+        return max(DEFAULT_PEAK, live, *(int(one[0]) for one in self.known.values()))
+
+    def record(self, job: Job) -> None:
+        """Keeps what `job` peaked at: a failed one, perhaps ended before its peak, only where
+        that is over what was expected of it."""
+        if job.peak <= 0 or not (job.ok or job.peak > self.expected(job)):
+            return
+        one = [float(job.peak), time.time()]
+        self.known[job.measured_as()] = self.mine[job.measured_as()] = one
+        self.cache.store(self.key, json.dumps({**self._kept(), **self.mine}, sort_keys=True))
+
+
+def first_text(path: str) -> str:
+    """The file at `path`, stripped; empty where it cannot be read."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def cgroup_left(directory: str) -> int | None:
+    """What the cgroup at `directory` may still take under its limits, in bytes; None with none.
+
+    Its page cache, all but shared memory, counts as free: the kernel gives it
+    back, and a build's writes fill a cgroup with it up to `memory.high`.
+    """
+    limits = [first_text(os.path.join(directory, n)) for n in ("memory.max", "memory.high")]
+    stated = [int(limit) for limit in limits if limit.isdigit()]
+    current = first_text(os.path.join(directory, "memory.current"))
+    if not stated or not current.isdigit():
+        return None
+    stat: dict[str, int] = {}
+    for line in first_text(os.path.join(directory, "memory.stat")).splitlines():
+        key, _, value = line.partition(" ")
+        if value.isdigit():
+            stat[key] = int(value)
+    cache = max(0, stat.get("file", 0) - stat.get("shmem", 0))
+    return max(0, min(stated) - max(0, int(current) - cache))
+
+
+def own_cgroup() -> str:
+    """This process's cgroup (v2) directory; empty where it has none to read."""
+    fake = os.environ.get("WCP_CGROUP", "")
+    if fake or os.environ.get("WCP_MEMINFO") or sys.platform == "darwin":
+        return os.path.abspath(fake) if fake else ""
+    for line in first_text("/proc/self/cgroup").splitlines():
+        if line.startswith("0::/"):
+            return os.path.normpath("/sys/fs/cgroup/" + line[4:])
+    return ""
+
+
+def darwin_available() -> int | None:
+    """macOS's memory to give out without compressing or swapping: its free,
+    file-backed and purgeable pages, none under memory pressure; None when it cannot be read."""
+    try:
+        level = subprocess.run(
+            ["sysctl", "-n", "kern.memorystatus_vm_pressure_level"], capture_output=True, text=True
+        ).stdout.strip()
+        if level.isdigit() and int(level) > 1:
+            return 0
+        shown = subprocess.run(["vm_stat"], capture_output=True, text=True).stdout
+    except OSError:
+        return None
+    page = re.search(r"page size of ([0-9]+) bytes", shown)
+    pages = dict(re.findall(r"^([^:\n]+):\s+([0-9]+)\.$", shown, re.MULTILINE))
+    counted = [pages.get(n) for n in ("Pages free", "File-backed pages", "Pages purgeable")]
+    if page is None or None in counted:
+        return None
+    return int(page.group(1)) * sum(int(n) for n in counted if n is not None)
+
+
+def free_memory() -> int | None:
+    """The bytes free to this run: the least its cgroups and the host leave; None unknown."""
+    left: list[int] = []
+    meminfo = os.environ.get("WCP_MEMINFO", "")
+    if sys.platform == "darwin" and not meminfo:
+        host = darwin_available()
+    else:
+        text = first_text(meminfo or "/proc/meminfo")
+        found = re.search(r"^MemAvailable:\s*([0-9]+) kB", text, re.MULTILINE)
+        host = int(found.group(1)) * 1024 if found else None
+    if host is not None:
+        left.append(host)
+    directory = own_cgroup()
+    while directory:
+        room = cgroup_left(directory)
+        if room is not None:
+            left.append(room)
+        parent = os.path.dirname(directory)
+        directory = parent if parent != directory else ""
+    return min(left, default=None)
+
+
+def resident(pids: list[int]) -> dict[int, int]:
+    """The resident memory of each of `pids` still running, in bytes, with that of all it
+    started: the `clang-tidy` of a Python wheel is a launcher that runs the real one."""
+    taken: dict[int, int] = {}
+    started: dict[int, list[int]] = {}
+    if sys.platform != "darwin":
+        todo = list(pids)
+        while todo:
+            pid = todo.pop()
+            fields = first_text(f"/proc/{pid}/statm").split()
+            if len(fields) < 2 or not fields[1].isdigit():
+                continue
+            taken[pid] = int(fields[1]) * os.sysconf("SC_PAGE_SIZE")
+            started[pid] = []
+            with contextlib.suppress(OSError):
+                for task in os.listdir(f"/proc/{pid}/task"):
+                    children = first_text(f"/proc/{pid}/task/{task}/children")
+                    started[pid] += map(int, children.split())
+            todo += started[pid]
+    elif pids:
+        argv = ["ps", "-axo", "pid=,ppid=,rss="]
+        with contextlib.suppress(OSError):
+            for line in subprocess.run(argv, capture_output=True, text=True).stdout.splitlines():
+                fields = line.split()
+                if len(fields) == 3 and all(one.isdigit() for one in fields):
+                    taken[int(fields[0])] = int(fields[2]) * 1024
+                    started.setdefault(int(fields[1]), []).append(int(fields[0]))
+
+    def tree(pid: int) -> int:
+        return taken.get(pid, 0) + sum(map(tree, started.get(pid, [])))
+
+    return {pid: tree(pid) for pid in pids if pid in taken}
+
+
+def short_of_memory(job: Job, running: Collection[Job], peaks: Peaks) -> str:
+    """Why `job` must wait for memory beside the jobs `running`; empty when it may start.
+
+    Those have not all reached their peaks, so what each is still expected to
+    grow by is taken off what is free.
+    """
+    free = free_memory()
+    if free is None:
+        return ""
+    now = resident([j.pid for j in running if j.pid])
+    live = max(now.values(), default=0)
+    owed = sum(max(0, peaks.expected(j, live) - now.get(j.pid, 0)) for j in running)
+    needs = peaks.expected(job, live)
+    if free - owed >= needs:
+        return ""
+    return (
+        f"{free / (1 << 30):.1f} GB free, {owed / (1 << 30):.1f} GB of it expected to go to the"
+        f" {len(running)} running, and the next is expected to take {needs / (1 << 30):.1f} GB"
+    )
+
+
+def run_all(
+    todo: list[Job], pool: concurrent.futures.Executor, jobs_n: int, peaks: Peaks
+) -> Iterator[Job]:
+    """Runs `todo` in its order, each as it ends: `jobs_n` at once at most, and past the first
+    only while memory covers the next (#2172)."""
+    waiting = list(reversed(todo))
+    running: dict[concurrent.futures.Future[Job], Job] = {}
+    said = False
+    while waiting or running:
+        short = ""
+        while waiting and len(running) < jobs_n:
+            short = short_of_memory(waiting[-1], running.values(), peaks) if running else ""
+            if short:
+                break
+            job = waiting.pop()
+            running[pool.submit(run, job)] = job
+        if short and not said:
+            said = True
+            say(f"lint: memory holds units back, {len(running)} at a time for now: {short}")
+        done, _ = concurrent.futures.wait(
+            running,
+            timeout=MEMORY_POLL_S if short else None,
+            return_when=concurrent.futures.FIRST_COMPLETED,
+        )
+        for future in done:
+            job = running.pop(future)
+            future.result()  # raises what `run` did
+            peaks.record(job)
+            yield job
 
 
 VERSIONS: dict[str, str] = {}
@@ -1888,21 +2130,51 @@ def run(job: Job) -> Job:
         job.ok = False
         return job
     RUNNING.add(proc)
+    job.pid = proc.pid
     if STOPPING:  # started as the handler looked
         proc.kill()
+    late: list[bool] = []
+
+    def expire() -> None:
+        late.append(True)
+        proc.kill()
+
+    timer = None if job.timeout is None else threading.Timer(job.timeout, expire)
     try:
-        job.output = proc.communicate(timeout=job.timeout)[0]
+        if timer is not None:
+            timer.daemon = True
+            timer.start()
+        if proc.stdout is not None:  # a pipe, always
+            with proc.stdout as out:
+                job.output = out.read()
+        job.peak = reaped(proc)
         # A `.clang-tidy` it cannot parse is reported for every file, which
         # it then lints with its defaults and exits 0: not the configured gate.
         job.ok = proc.returncode == 0 and not CONFIG_ERROR.search(job.output)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.communicate()
-        job.output = f"{job.cmd[0]}: timed out after {job.timeout:g} s (the test's TIMEOUT)"
-        job.ok = False
+        if late:
+            job.output = f"{job.cmd[0]}: timed out after {job.timeout:g} s (the test's TIMEOUT)"
+            job.ok = False
     finally:
+        if timer is not None:
+            timer.cancel()
         RUNNING.discard(proc)
     return job
+
+
+def reaped(proc: subprocess.Popen[str]) -> int:
+    """Waits for `proc`; its peak resident memory in bytes, 0 unknown (#2172).
+
+    Not `proc.wait()`, which drops the child's own usage, and `RUSAGE_CHILDREN`
+    has only the largest of all of them.
+    """
+    try:
+        _, status, usage = os.wait4(proc.pid, 0)
+    except ChildProcessError:  # a kill's look at it reaped it first
+        proc.wait()
+        return 0
+    killed = os.WIFSIGNALED(status)
+    proc.returncode = -os.WTERMSIG(status) if killed else os.WEXITSTATUS(status)
+    return usage.ru_maxrss * (1 if sys.platform == "darwin" else 1024)
 
 
 #: The number GNU `nproc` reads from `OMP_NUM_THREADS`: its leading one, blanks around it,
@@ -2228,7 +2500,8 @@ def execute(
     full: str,
     held: str = "",
 ) -> int:
-    """Tidies `jobs`, cached ones aside, `jobs_n` at a time (`held` says what held them).
+    """Tidies `jobs`, cached ones aside, at most `jobs_n` at a time (`held` says what held
+    them), as memory allows (`run_all`).
 
     A stub is a screen, not the verdict: a header read on its own can show a
     finding no unit that includes it reports (a macro's naming, say, which a
@@ -2242,7 +2515,7 @@ def execute(
     started = time.time()
     stubs = sum(1 for j in jobs if j.header)
     say(
-        f"lint: {len(jobs) - stubs} unit(s) and {stubs} header stub(s), {jobs_n} at a time{held}"
+        f"lint: {len(jobs) - stubs} unit(s) and {stubs} header stub(s), at most {jobs_n} at a time{held}"
         + (f"; every unit: {full}" if full else "")
     )
     failed = 0
@@ -2251,7 +2524,9 @@ def execute(
     done: set[str] = set()
     confirming: dict[str, bool] = {}  # header -> whether an includer failed on it
     wave = jobs
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, jobs_n)) as pool:
+    jobs_n = max(1, jobs_n)
+    peaks = Peaks(cache, E.get("CI_SHA", ""))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs_n) as pool:
         while wave:
             todo = []
             for job in wave:
@@ -2263,7 +2538,7 @@ def execute(
                     hits += 1
                     logged(job.label + " (cached)", hit)
             wave = []
-            for job in pool.map(run, sorted(todo, key=lambda j: -j.size)):
+            for job in run_all(sorted(todo, key=lambda j: -j.size), pool, jobs_n, peaks):
                 ran += 1
                 logged(job.label, job.output)
                 if job.ok:
