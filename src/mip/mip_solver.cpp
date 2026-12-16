@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cassert>
 #include <cmath>
 #include <condition_variable>
@@ -2291,6 +2292,22 @@ void coalesceConflictPath(std::vector<BranchDecision>& literals) {
 
 }  // namespace
 
+MipSolver::ConflictProofBox MipSolver::conflictProofBox() const {
+    ConflictProofBox box{
+        .lower = problem_.col_lower, .upper = problem_.col_upper, .scope = std::nullopt};
+    std::vector<Index> tightened;
+    Real cutoff = kInf;
+    if (!objective_cutoff_bounds_.enforce(box.lower, box.upper, tightened, &cutoff)) {
+        // No point improves on the incumbent, so every open node is about to
+        // be pruned without a clause.
+        box.lower = problem_.col_lower;
+        box.upper = problem_.col_upper;
+    } else if (!tightened.empty()) {
+        box.scope = BoundReasonScope{.cutoff = cutoff};
+    }
+    return box;
+}
+
 void MipSolver::learnConflictFromNode(const std::vector<BranchDecision>& bound_changes,
                                       bool lp_infeasible, const DualSimplexSolver* lp,
                                       const LpProblem* global_rows,
@@ -2310,9 +2327,17 @@ void MipSolver::learnConflictFromNode(const std::vector<BranchDecision>& bound_c
         0, static_cast<Int>(bound_changes.size()) - static_cast<Int>(clause.literals.size()));
     if (lp != nullptr && global_rows != nullptr) {
         const auto before = clause.literals.size();
-        if (shortenConflictWithRay(*global_rows, lp->getDualRay(), local_rows, problem_.col_lower,
-                                   problem_.col_upper, clause.literals)) {
+        const auto box = conflictProofBox();
+        if (shortenConflictWithRay(*global_rows, lp->getDualRay(), local_rows, box.lower, box.upper,
+                                   clause.literals)) {
             ++stats.ray_qualified;
+            stats.ray_path_literals += static_cast<std::int64_t>(before);
+            if (box.scope) {
+                ++stats.ray_scoped;
+                clause.bound_scope =
+                    BoundReasonScope{.cutoff = scope ? std::min(scope->cutoff, box.scope->cutoff)
+                                                     : box.scope->cutoff};
+            }
             const auto dropped = static_cast<Int>(before - clause.literals.size());
             if (dropped > 0) {
                 clause.ray_shortened = true;
@@ -2382,10 +2407,13 @@ bool MipSolver::learnLpConflictProof(const std::vector<BranchDecision>& path,
     if (objective_proof) {
         auto literals = path;
         coalesceConflictPath(literals);
-        if (shortenConflictWithCutoff(global_rows, weights, local_rows, cutoff, literals)) {
+        const auto box = conflictProofBox();
+        const Real proof_cutoff = box.scope ? std::min(cutoff, box.scope->cutoff) : cutoff;
+        if (shortenConflictWithCutoff(global_rows, weights, local_rows, box.lower, box.upper,
+                                      proof_cutoff, literals)) {
             ConflictClause clause = acquireConflictClause(deferred);
             clause.literals = std::move(literals);
-            clause.bound_scope = scope;
+            clause.bound_scope = BoundReasonScope{.cutoff = proof_cutoff};
             ++stats.lp_cutoff_proofs_learned;
             publishConflict(std::move(clause), ConflictSource::LpCutoff, deferred);
             return true;
@@ -2443,12 +2471,10 @@ void MipSolver::publishConflict(ConflictClause clause, ConflictSource source,
     }
     clause.id = ++last_conflict_id_;
     ++conflict_stats_.learned;
+    conflict_stats_.learned_literals += static_cast<std::int64_t>(clause.literals.size());
     conflict_stats_.lp_infeasible_conflicts += source == ConflictSource::LpInfeasible;
     conflict_stats_.bound_infeasible_conflicts += source == ConflictSource::BoundInfeasible;
 
-    clause.pseudocost_id = source == ConflictSource::LpCutoff && clause.literals.size() == 1
-                               ? conflict_stats_.learned
-                               : 0;
     clause.rapid_learning = source == ConflictSource::RootRapidLearning;
     if (conflict_restart_threshold_ > 0 && !clause.literals.empty() &&
         source != ConflictSource::RootProbe && source != ConflictSource::RootLpLookahead &&
@@ -2516,15 +2542,11 @@ bool MipSolver::isConflictTriggered(const NodeScratch& node_scratch, DeferredCon
         stats.watch_body_scans += query.body_scans;
         stats.watch_literal_checks += query.literal_checks;
         if (query.triggered) {
-            if (boundConflictLearningActive() || lpConflictProofsActive() ||
-                root_learning_clauses_active_) {
-                match = std::ranges::find_if(pool, [&](const ConflictClause& clause) {
-                    return !clause.bound_scope && clause.watch_id == *query.triggered;
-                });
-            } else {
-                match =
-                    std::ranges::lower_bound(pool, *query.triggered, {}, &ConflictClause::watch_id);
-            }
+            // Scoped clauses carry no watch id and can come from any path
+            // fallback, so the pool is not ordered by it.
+            match = std::ranges::find_if(pool, [&](const ConflictClause& clause) {
+                return !clause.bound_scope && clause.watch_id == *query.triggered;
+            });
             assert(match != pool.end() && !match->bound_scope &&
                    match->watch_id == *query.triggered);
         }
@@ -2600,14 +2622,31 @@ void MipSolver::refreshCutoffClause(ConflictClause& clause) {
     }
 }
 
+namespace {
+
+/// splitmix64's finalizer over a bound endpoint. A sum of these does not
+/// depend on the order in which the clauses were scanned.
+std::uint64_t endpointFingerprint(const BoundEndpoint& endpoint) {
+    const auto mix = [](std::uint64_t x) {
+        x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+        x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+        return x ^ (x >> 31);
+    };
+    const auto side = 2 * static_cast<std::uint64_t>(endpoint.col) + (endpoint.is_upper ? 1 : 0);
+    // Adding 0.0 turns -0.0 into 0.0.
+    return mix(mix(side + 0x9e3779b97f4a7c15ULL) +
+               std::bit_cast<std::uint64_t>(endpoint.value + 0.0));
+}
+
+}  // namespace
+
 bool MipSolver::propagateBoundConflicts(DualSimplexSolver& lp, Real cutoff,
                                         std::vector<Real>& lower, std::vector<Real>& upper,
-                                        std::vector<Index>& touched, Int& pseudocost_clause,
+                                        std::vector<Index>& touched, std::uint64_t& clause_bounds,
                                         DeferredConflicts* deferred) {
     // A single scan at node entry. Interleaving clauses and the other
     // propagators on subsequent bound changes belongs to #119.
     MipConflictStats& stats = deferred != nullptr ? deferred->stats : conflict_stats_;
-    const auto initially_touched = touched.size();
     const auto& pool = readableConflictPool(deferred);
     for (std::size_t index = 0; index < pool.size(); ++index) {
         const ConflictClause& clause = pool[index];
@@ -2627,6 +2666,7 @@ bool MipSolver::propagateBoundConflicts(DualSimplexSolver& lp, Real cutoff,
                 // A unit inference keeps the clause useful in the pool.
                 // Branch scores are updated on learning and cutoff.
                 ++stats.bound_conflict_tightenings;
+                stats.ray_tightenings += clause.ray_shortened;
                 if (deferred != nullptr) {
                     deferred->rapid_tree_tightenings += clause.rapid_learning;
                     deferred->tightenings.push_back(clause.id);
@@ -2638,7 +2678,7 @@ bool MipSolver::propagateBoundConflicts(DualSimplexSolver& lp, Real cutoff,
                 lower[col] = lb;
                 upper[col] = ub;
                 lp.setColBounds(col, lb, ub);
-                pseudocost_clause = touched.size() == initially_touched ? clause.pseudocost_id : 0;
+                clause_bounds += endpointFingerprint(*inference->tightening);
                 touched.push_back(col);
                 continue;
             }
@@ -2688,6 +2728,9 @@ void MipSolver::commitDeferredConflicts(DeferredConflicts& deferred) {
     s.ray_shortened += delta.ray_shortened;
     s.ray_literals_dropped += delta.ray_literals_dropped;
     s.ray_reused += delta.ray_reused;
+    s.ray_scoped += delta.ray_scoped;
+    s.ray_path_literals += delta.ray_path_literals;
+    s.ray_tightenings += delta.ray_tightenings;
     s.watch_candidates += delta.watch_candidates;
     s.watch_body_scans += delta.watch_body_scans;
     s.watch_literal_checks += delta.watch_literal_checks;
@@ -2699,11 +2742,12 @@ void MipSolver::commitDeferredConflicts(DeferredConflicts& deferred) {
     s.lp_combined_proofs_learned += delta.lp_combined_proofs_learned;
     s.linear_clause_checks += delta.linear_clause_checks;
     s.linear_literal_checks += delta.linear_literal_checks;
-    s.lp_cutoff_unit_pseudocost_updates += delta.lp_cutoff_unit_pseudocost_updates;
+    s.clause_pseudocost_updates += delta.clause_pseudocost_updates;
     // publishConflict and ageConflictPool count learned, its sources and
     // purged here; reconvergence cuts are serial-only and never deferred.
-    assert(delta.learned == 0 && delta.purged == 0 && delta.lp_infeasible_conflicts == 0 &&
-           delta.bound_infeasible_conflicts == 0 && delta.reconvergence_cuts_added == 0);
+    assert(delta.learned == 0 && delta.learned_literals == 0 && delta.purged == 0 &&
+           delta.lp_infeasible_conflicts == 0 && delta.bound_infeasible_conflicts == 0 &&
+           delta.reconvergence_cuts_added == 0);
     rapid_learning_stats_.tree_conflict_cutoffs += deferred.rapid_tree_cutoffs;
     rapid_learning_stats_.tree_conflict_tightenings += deferred.rapid_tree_tightenings;
     deferred = {};
@@ -3435,7 +3479,6 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
     // Objective propagation: the root domain re-propagated against the
     // incumbent cutoff, recomputed here the first time a node sees a lower
     // incumbent and replayed on every node like the global RC fixings.
-    bool objective_bounds_applied = false;
     if (objective_propagator_.loaded()) {
         if (objective_cutoff_bounds_.refresh(objectivePropagationCutoff(incumbent_snapshot))) {
             obj_prop_repropagations_.fetch_add(1, std::memory_order_relaxed);
@@ -3444,7 +3487,6 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
         obj_tightened.clear();
         const bool obj_ok =
             objective_cutoff_bounds_.enforce(current_lower, current_upper, obj_tightened);
-        objective_bounds_applied = !obj_tightened.empty();
         for (Index j : obj_tightened) {
             lp.setColBounds(j, current_lower[j], current_upper[j]);
             touched_vars.push_back(j);
@@ -3488,17 +3530,21 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
         return false;
     }
     bool bound_conflict_tightened = false;
-    Int pseudocost_clause = 0;
+    bool clause_sos2_tightened = false;
+    std::uint64_t clause_bounds = 0;
     const bool use_root_learning = use_conflicts && root_learning_clauses_active_;
-    if (use_bound_conflicts || use_lp_proofs || use_root_learning) {
+    // A clause from a ray rechecked under the cutoff bounds is scoped (#809).
+    const bool use_ray_clauses =
+        use_conflicts && conflictRayShorteningActive() && proof_rows != nullptr;
+    if (use_bound_conflicts || use_lp_proofs || use_ray_clauses || use_root_learning) {
         const auto before = touched_vars.size();
         if (!propagateBoundConflicts(lp, conflict_cutoff, current_lower, current_upper,
-                                     touched_vars, pseudocost_clause, deferred_conflicts)) {
+                                     touched_vars, clause_bounds, deferred_conflicts)) {
             return false;
         }
         const auto after = touched_vars.size();
         bound_conflict_tightened = after != before;
-        if ((use_lp_proofs || use_root_learning) && bound_conflict_tightened &&
+        if ((use_lp_proofs || use_ray_clauses || use_root_learning) && bound_conflict_tightened &&
             std::isfinite(conflict_cutoff)) {
             // A later path fallback may depend on a cutoff-scoped clause or antecedent.
             fallback_scope = BoundReasonScope{.cutoff = conflict_cutoff};
@@ -3506,11 +3552,8 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
         if (bound_conflict_tightened && !applySos2Bounds()) {
             return false;
         }
-        // Objective bounds can change with the incumbent independently of
-        // the unary clause. SOS2 may add deductions after the clause scan.
-        if (objective_bounds_applied || touched_vars.size() != after) {
-            pseudocost_clause = 0;
-        }
+        // SOS2 may add deductions after the clause scan.
+        clause_sos2_tightened = touched_vars.size() != after;
     }
 
     const bool binary_lite = tree_presolve_binary_lite_profile_active_;
@@ -3612,8 +3655,7 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
     }
     const bool other_pre_lp_tightened = pre_lp_tightenings > 0 || probing_implication_tightened;
     const bool pre_lp_tightened = other_pre_lp_tightened || bound_conflict_tightened;
-    const bool local_pre_lp_tightened =
-        other_pre_lp_tightened || (bound_conflict_tightened && pseudocost_clause == 0);
+    const bool local_pre_lp_tightened = other_pre_lp_tightened || clause_sos2_tightened;
 
     // Set basis for warm-start.
     t0 = std::chrono::steady_clock::now();
@@ -3699,20 +3741,21 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
     // the branching. A caller that runs nodes concurrently but must stay
     // deterministic collects the sample instead and applies it in batch order.
     // A sample from a local deduction can include more than the effect of
-    // the branch. A unary cutoff clause establishes the same bound in both
-    // LPs when both applied it, so it can be part of the common domain.
+    // the branch. Bounds that learned clauses set in both this LP and the
+    // parent's are part of the common domain, so equal ones leave it usable.
     if (tree_pseudocosts_enabled_ && !local_pre_lp_tightened &&
-        node.parent_pseudocost_clause == pseudocost_clause) {
+        node.parent_clause_bounds == clause_bounds) {
         const auto sample = TreePseudocostSample::fromChild(node, node_result.status,
                                                             node_result.objective, cutoff);
         if (deferred_branching != nullptr) {
             deferred_branching->tree_sample = sample;
+            deferred_branching->tree_sample_under_clauses = clause_bounds != 0;
         } else {
             std::lock_guard<std::mutex> lock(branching_mutex_);
             const bool updated = branching_rule_.updateFromChild(sample, branching_stats_);
-            if (updated && pseudocost_clause != 0) {
+            if (updated && clause_bounds != 0) {
                 ++(deferred_conflicts != nullptr ? deferred_conflicts->stats : conflict_stats_)
-                      .lp_cutoff_unit_pseudocost_updates;
+                      .clause_pseudocost_updates;
             }
         }
     }
@@ -4826,8 +4869,7 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
     right.lp_bound = child_bound;
     left.parent_objective = children_reference_objective;
     right.parent_objective = children_reference_objective;
-    left.parent_pseudocost_clause = right.parent_pseudocost_clause =
-        local_pre_lp_tightened ? 0 : pseudocost_clause;
+    left.parent_clause_bounds = right.parent_clause_bounds = clause_bounds;
     left.estimate = right.estimate = estimate;
 
     children_out.push_back(std::move(left));
@@ -5853,7 +5895,10 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
                 // defers probe observations, keeping every sample even if
                 // another task probed the same column and direction.
                 if (task.branching.tree_sample.has_value()) {
-                    branching_rule_.updateFromChild(*task.branching.tree_sample, branching_stats_);
+                    const bool updated = branching_rule_.updateFromChild(
+                        *task.branching.tree_sample, branching_stats_);
+                    conflict_stats_.clause_pseudocost_updates +=
+                        updated && task.branching.tree_sample_under_clauses;
                 }
                 if (deterministic_batch_branching_) {
                     for (const auto& sample : task.branching.probe_samples) {
@@ -9774,19 +9819,25 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         if (conflict_stats_.learned > 0 || conflict_stats_.reused > 0) {
             log_.log(
                 "Conflicts: learned=%d reused=%d pruned=%d purged=%d "
-                "min_literals=%d src_lp=%d src_bound=%d branch_overrides=%d\n",
+                "min_literals=%d src_lp=%d src_bound=%d branch_overrides=%d literals=%lld "
+                "tightenings=%d clause_pc_updates=%d\n",
                 conflict_stats_.learned, conflict_stats_.reused, conflict_stats_.pruned,
                 conflict_stats_.purged, conflict_stats_.minimized_literals,
                 conflict_stats_.lp_infeasible_conflicts, conflict_stats_.bound_infeasible_conflicts,
-                conflict_stats_.branch_score_overrides);
+                conflict_stats_.branch_score_overrides,
+                static_cast<long long>(conflict_stats_.learned_literals),
+                conflict_stats_.bound_conflict_tightenings,
+                conflict_stats_.clause_pseudocost_updates);
         }
         if (conflict_ray_shortening_enabled_) {
             log_.log(
                 "Conflict rays: active=%s qualified=%d shortened=%d literals_dropped=%d "
-                "reused=%d\n",
+                "reused=%d path_literals=%lld tightenings=%d scoped=%d\n",
                 conflictRayShorteningActive() ? "yes" : "no", conflict_stats_.ray_qualified,
                 conflict_stats_.ray_shortened, conflict_stats_.ray_literals_dropped,
-                conflict_stats_.ray_reused);
+                conflict_stats_.ray_reused,
+                static_cast<long long>(conflict_stats_.ray_path_literals),
+                conflict_stats_.ray_tightenings, conflict_stats_.ray_scoped);
         }
         if (conflict_watches_) {
             log_.log("Conflict watches: candidates=%llu body_scans=%llu literal_checks=%llu\n",
@@ -9802,11 +9853,10 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
                 conflict_stats_.bound_conflict_tightenings, conflict_stats_.bound_conflict_cutoffs);
         }
         if (conflict_lp_proofs_enabled_) {
-            log_.log("Conflict LP proofs: active=%s cutoff=%d combined=%d unit_pc_updates=%d\n",
+            log_.log("Conflict LP proofs: active=%s cutoff=%d combined=%d\n",
                      lpConflictProofsActive() ? "yes" : "no",
                      conflict_stats_.lp_cutoff_proofs_learned,
-                     conflict_stats_.lp_combined_proofs_learned,
-                     conflict_stats_.lp_cutoff_unit_pseudocost_updates);
+                     conflict_stats_.lp_combined_proofs_learned);
         }
         if (reconvergence_cuts_enabled_) {
             log_.log("Reconvergence cuts: added=%d\n", conflict_stats_.reconvergence_cuts_added);

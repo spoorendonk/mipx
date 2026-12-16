@@ -3572,6 +3572,136 @@ TEST_CASE("MipSolver: a checked LP ray drops an irrelevant branch bound", "[mip]
     CHECK(solver.getConflictStats().ray_literals_dropped >= 1);
 }
 
+TEST_CASE("MIP conflict proofs use and need the incumbent's bound on a column",
+          "[mip][conflicts]") {
+    // Two jobs of size 2 on one machine give t >= 4 on x0 = x1 = 1. That is
+    // infeasible only under t <= 3, which an incumbent of 3 implies. x2 is
+    // irrelevant.
+    LpProblem model;
+    model.num_cols = 4;
+    model.obj = {0.0, 0.0, 0.0, 1.0};
+    model.col_lower.assign(4, 0.0);
+    model.col_upper = {1.0, 1.0, 1.0, kInf};
+    model.col_type = {VarType::Binary, VarType::Binary, VarType::Binary, VarType::Continuous};
+    model.num_rows = 1;
+    model.row_lower = {-kInf};
+    model.row_upper = {0.0};
+    model.matrix = SparseMatrix(1, 4, {{0, 0, 2.0}, {0, 1, 2.0}, {0, 3, -1.0}});
+    const std::vector<BranchDecision> path{{0, 1.0, false, 1}, {1, 1.0, false, 2}, {2, 0.0, true}};
+    auto bounded = model.col_upper;
+    bounded[3] = 3.0;
+
+    const std::array<Real, 1> ray{1.0};
+    auto clause = path;
+    CHECK_FALSE(shortenConflictWithRay(model, ray, {}, model.col_lower, model.col_upper, clause));
+    CHECK(clause.size() == 3);
+    REQUIRE(shortenConflictWithRay(model, ray, {}, model.col_lower, bounded, clause));
+    REQUIRE(clause.size() == 2);
+    CHECK(clause[0].variable == 0);
+    CHECK(clause[1].variable == 1);
+
+    // With a multiplier of 1.5 the objective leaves -0.5 t, which only the
+    // bound on t can price.
+    const std::array<Real, 1> dual{-1.5};
+    clause = path;
+    CHECK_FALSE(
+        shortenConflictWithCutoff(model, dual, {}, model.col_lower, model.col_upper, 3.0, clause));
+    REQUIRE(shortenConflictWithCutoff(model, dual, {}, model.col_lower, bounded, 3.0, clause));
+    CHECK(clause.size() == 2);
+}
+
+TEST_CASE("MipSolver reuses ray conflicts that need the incumbent's bounds", "[mip][conflicts]") {
+    // Makespan on three machines. The incumbent bounds t, and a node whose
+    // jobs overload a machine is infeasible only under that bound (#809).
+    constexpr Index machines = 3;
+    const std::array<std::array<Real, 8>, 3> instances{
+        {{9, 8, 7, 6, 5, 5, 4, 3}, {11, 9, 8, 8, 7, 5, 3, 2}, {13, 11, 7, 7, 6, 4, 4, 3}}};
+    constexpr Index jobs = 8;
+    struct Config {
+        Int threads;
+        ParallelMode mode;
+        bool watches;
+    };
+    const auto config = GENERATE(Config{1, ParallelMode::Deterministic, false},
+                                 Config{1, ParallelMode::Deterministic, true},
+                                 Config{3, ParallelMode::Deterministic, false},
+                                 Config{3, ParallelMode::Opportunistic, false});
+    CAPTURE(config.threads, config.watches);
+
+    Int shortened = 0;
+    Int scoped = 0;
+    Int reused = 0;
+    Int samples = 0;
+    for (const auto& size : instances) {
+        LpProblem model;
+        const Index t = machines * jobs;
+        model.num_cols = t + 1;
+        model.obj.assign(model.num_cols, 0.0);
+        model.obj[t] = 1.0;
+        model.col_lower.assign(model.num_cols, 0.0);
+        model.col_upper.assign(model.num_cols, 1.0);
+        model.col_upper[t] = kInf;
+        model.col_type.assign(model.num_cols, VarType::Binary);
+        model.col_type[t] = VarType::Continuous;
+        model.num_rows = jobs + machines;
+        model.row_lower.assign(model.num_rows, 1.0);
+        model.row_upper.assign(model.num_rows, 1.0);
+        std::vector<Triplet> entries;
+        for (Index m = 0; m < machines; ++m) {
+            model.row_lower[jobs + m] = -kInf;
+            model.row_upper[jobs + m] = 0.0;
+            entries.push_back({jobs + m, t, -1.0});
+            for (Index j = 0; j < jobs; ++j) {
+                entries.push_back({j, m * jobs + j, 1.0});
+                entries.push_back({jobs + m, m * jobs + j, size[j]});
+            }
+        }
+        model.matrix = SparseMatrix(model.num_rows, model.num_cols, std::move(entries));
+
+        Real optimum = kInf;
+        for (Int code = 0; code < 6561; ++code) {  // 3^8 assignments
+            std::array<Real, machines> load{};
+            Int rest = code;
+            for (Index j = 0; j < jobs; ++j, rest /= machines) {
+                load[rest % machines] += size[j];
+            }
+            optimum = std::min(optimum, std::ranges::max(load));
+        }
+
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.setPresolve(false);
+        solver.setCutsEnabled(false);
+        solver.setGapTolerance(0.0);
+        solver.setNumThreads(config.threads);
+        solver.setParallelMode(config.mode);
+        solver.setParallelConflicts(config.threads > 1);
+        solver.setConflictWatchesEnabled(config.watches);
+        solver.setConflictRayShorteningEnabled(true);
+        solver.load(model);
+        const auto result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        CHECK_THAT(result.objective, WithinAbs(optimum, 1e-6));
+        const auto& stats = solver.getConflictStats();
+        CHECK(stats.ray_path_literals >= stats.ray_qualified + stats.ray_literals_dropped);
+        CHECK(stats.learned_literals >= stats.learned);
+        shortened += stats.ray_shortened;
+        scoped += stats.ray_scoped;
+        reused += stats.ray_reused + stats.ray_tightenings;
+        samples += stats.clause_pseudocost_updates;
+    }
+    CAPTURE(shortened, scoped, reused, samples);
+#ifndef MIPX_HAS_TBB
+    if (config.threads > 1) {
+        return;  // Conflicts are off on several threads without the parallel tree.
+    }
+#endif
+    CHECK(shortened > 0);
+    CHECK(scoped > 0);
+    CHECK(reused > 0);
+    CHECK(samples > 0);
+}
+
 TEST_CASE("MIP conflict ray recheck retains the path if a local row or bound is needed",
           "[mip][conflicts]") {
     LpProblem model;
@@ -3638,7 +3768,8 @@ TEST_CASE("A feasible child LP gives a checked objective cutoff clause", "[mip][
     const auto dual = lp.getDualValues();
 
     auto clause = path;
-    REQUIRE(shortenConflictWithCutoff(model, dual, {}, cutoff, clause));
+    REQUIRE(shortenConflictWithCutoff(model, dual, {}, model.col_lower, model.col_upper, cutoff,
+                                      clause));
     REQUIRE(clause.size() == 1);
     CHECK(clause.front().variable == 0);
     CHECK(clause.front().bound == 1.0);
@@ -3658,8 +3789,10 @@ TEST_CASE("A feasible child LP gives a checked objective cutoff clause", "[mip][
 
     auto failed = path;
     const Real invalid = GENERATE(1.0, 0.0, std::numeric_limits<Real>::quiet_NaN());
-    CHECK_FALSE(shortenConflictWithCutoff(model, std::array{invalid}, {}, cutoff, failed));
-    CHECK_FALSE(shortenConflictWithCutoff(model, dual, {}, result.objective, failed));
+    CHECK_FALSE(shortenConflictWithCutoff(model, std::array{invalid}, {}, model.col_lower,
+                                          model.col_upper, cutoff, failed));
+    CHECK_FALSE(shortenConflictWithCutoff(model, dual, {}, model.col_lower, model.col_upper,
+                                          result.objective, failed));
     CHECK(failed.size() == path.size());
 
     auto global = model;
@@ -3667,7 +3800,8 @@ TEST_CASE("A feasible child LP gives a checked objective cutoff clause", "[mip][
     global.row_lower.clear();
     global.row_upper.clear();
     global.matrix = SparseMatrix(0, 3, {});
-    CHECK_FALSE(shortenConflictWithCutoff(global, dual, std::array<Index, 1>{0}, cutoff, failed));
+    CHECK_FALSE(shortenConflictWithCutoff(global, dual, std::array<Index, 1>{0}, global.col_lower,
+                                          global.col_upper, cutoff, failed));
 }
 
 TEST_CASE("A combined cutoff proof resolves two propagated bounds to their branch",
@@ -3699,7 +3833,8 @@ TEST_CASE("A combined cutoff proof resolves two propagated bounds to their branc
     REQUIRE(lp.solve().status == Status::Optimal);
     CHECK_THAT(lp.getObjective(), WithinAbs(0.0, 1e-8));
     const auto dual = lp.getDualValues();
-    CHECK_FALSE(shortenConflictWithCutoff(model, dual, {}, cutoff, path));
+    CHECK_FALSE(
+        shortenConflictWithCutoff(model, dual, {}, model.col_lower, model.col_upper, cutoff, path));
 
     enum class Reasons { Global, Local, Opaque, StrongerCutoff };
     const auto reasons =
@@ -3786,7 +3921,7 @@ TEST_CASE("MIPLIB gt2 keeps pseudocost samples from a shared cutoff unit",
     constexpr Real optimum = 21166.0;
     CHECK(result.best_bound <= optimum + 1e-6);
     CHECK(result.objective >= optimum - 1e-6);
-    CHECK(solver.getConflictStats().lp_cutoff_unit_pseudocost_updates > 0);
+    CHECK(solver.getConflictStats().clause_pseudocost_updates > 0);
 }
 
 TEST_CASE("A Farkas conflict can need propagation as well as the LP rows", "[mip][conflicts]") {

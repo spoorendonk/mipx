@@ -191,10 +191,12 @@ TEST_CASE("ObjectiveCutoffBounds: re-propagates only on a lower cutoff", "[objpr
     CHECK(bounds.numTightenings() == 1);
     CHECK_FALSE(bounds.refresh(7.0));
 
-    REQUIRE(bounds.enforce(lower, upper, tightened));
+    Real cutoff = kInf;
+    REQUIRE(bounds.enforce(lower, upper, tightened, &cutoff));
     REQUIRE(tightened.size() == 1);
     CHECK(tightened[0] == 0);
     CHECK(upper[0] == 0.0);
+    CHECK(cutoff == 5.0);  // not the 7.0 asked for last
 
     // At or below the best the root can reach, nothing improves on it.
     CHECK(bounds.refresh(0.0));

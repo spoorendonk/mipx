@@ -191,8 +191,11 @@ bool ObjectiveCutoffBounds::refresh(Real cutoff) {
 }
 
 bool ObjectiveCutoffBounds::enforce(std::vector<Real>& lower, std::vector<Real>& upper,
-                                    std::vector<Index>& tightened) const {
+                                    std::vector<Index>& tightened, Real* cutoff) const {
     const auto snap = current();
+    if (cutoff != nullptr) {
+        *cutoff = snap == nullptr ? kInf : snap->cutoff;
+    }
     if (snap == nullptr) {
         return true;
     }

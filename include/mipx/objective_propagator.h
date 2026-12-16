@@ -97,8 +97,10 @@ public:
     /// Tighten [lower, upper] to the current global bounds, reporting each
     /// column it changes. Returns false when the global bounds are infeasible
     /// (no point improves on the incumbent) or cross the given domain.
-    bool enforce(std::vector<Real>& lower, std::vector<Real>& upper,
-                 std::vector<Index>& tightened) const;
+    /// `cutoff`, when given, receives the cutoff these bounds hold under. It
+    /// can be below the caller's, as another worker may have refreshed them.
+    bool enforce(std::vector<Real>& lower, std::vector<Real>& upper, std::vector<Index>& tightened,
+                 Real* cutoff = nullptr) const;
 
     /// Number of bounds the current global bounds tighten against the root.
     [[nodiscard]] Int numTightenings() const;

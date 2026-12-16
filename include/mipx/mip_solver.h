@@ -195,6 +195,17 @@ struct MipConflictStats {
     Int ray_shortened = 0;
     Int ray_literals_dropped = 0;
     Int ray_reused = 0;
+    /// Literals of every learned clause, as published.
+    std::int64_t learned_literals = 0;
+    /// Branching-path literals of the ray_qualified conflicts, before
+    /// shortening dropped ray_literals_dropped of them.
+    std::int64_t ray_path_literals = 0;
+    /// Bounds that shortened clauses tightened at a node; ray_reused counts
+    /// the nodes they cut off.
+    Int ray_tightenings = 0;
+    /// Qualifying rays rechecked under the incumbent's bounds, whose clauses
+    /// hold only under its cutoff.
+    Int ray_scoped = 0;
     std::uint64_t watch_candidates = 0;
     std::uint64_t watch_body_scans = 0;
     std::uint64_t watch_literal_checks = 0;
@@ -210,7 +221,9 @@ struct MipConflictStats {
     std::optional<Real> root_bound_before_tree = std::nullopt;
     bool bound_conflict_learning_in_tree = false;
     bool reconvergence_cuts_in_tree = false;
-    Int lp_cutoff_unit_pseudocost_updates = 0;
+    /// Tree pseudocost samples taken where learned clauses had set the same
+    /// bounds in the node's LP and its parent's.
+    Int clause_pseudocost_updates = 0;
 };
 
 struct MipPreRootStats {
@@ -1414,6 +1427,8 @@ private:
 
     struct DeferredBranching {
         std::optional<TreePseudocostSample> tree_sample;
+        /// The sample counts in MipConflictStats::clause_pseudocost_updates.
+        bool tree_sample_under_clauses = false;
         BranchingTelemetry telemetry;
         std::vector<StrongBranchPseudocostSample> probe_samples;
     };
@@ -1470,6 +1485,15 @@ private:
                                std::span<const Index> local_rows = {},
                                std::optional<BoundReasonScope> scope = std::nullopt,
                                DeferredConflicts* deferred = nullptr);
+    /// The root box a conflict proof is rechecked against: the problem's
+    /// bounds, tightened by those the incumbent cutoff implies, which every
+    /// node LP runs under (#809). The scope is set when they tighten it.
+    struct ConflictProofBox {
+        std::vector<Real> lower;
+        std::vector<Real> upper;
+        std::optional<BoundReasonScope> scope;
+    };
+    [[nodiscard]] ConflictProofBox conflictProofBox() const;
     void learnPropagationConflict(const std::vector<BranchDecision>& path,
                                   const DomainPropagator& dp, NodeScratch& scratch,
                                   std::optional<BoundReasonScope> fallback_scope,
@@ -1545,7 +1569,8 @@ private:
     }
     bool propagateBoundConflicts(DualSimplexSolver& lp, Real cutoff, std::vector<Real>& lower,
                                  std::vector<Real>& upper, std::vector<Index>& touched,
-                                 Int& pseudocost_clause, DeferredConflicts* deferred = nullptr);
+                                 std::uint64_t& clause_bounds,
+                                 DeferredConflicts* deferred = nullptr);
     bool isConflictTriggered(const NodeScratch& node_scratch,
                              DeferredConflicts* deferred = nullptr);
     /// Apply one batch task's deferred conflicts as the serial node would
@@ -1722,7 +1747,6 @@ private:
         std::vector<ConflictLiteral> literals;
         Int age = 0;
         Int hits = 0;
-        Int pseudocost_id = 0;
         bool ray_shortened = false;
         bool rapid_learning = false;
         std::uint64_t watch_id = 0;

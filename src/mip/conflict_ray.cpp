@@ -223,10 +223,12 @@ bool shortenConflictWithRay(const LpProblem& global_rows, std::span<const Real> 
 }
 
 bool shortenConflictWithCutoff(const LpProblem& global_rows, std::span<const Real> dual,
-                               std::span<const Index> local_rows, Real cutoff,
+                               std::span<const Index> local_rows,
+                               std::span<const Real> global_lower,
+                               std::span<const Real> global_upper, Real cutoff,
                                std::vector<BranchDecision>& path) {
-    return shortenConflictWithProof(global_rows, dual, local_rows, global_rows.col_lower,
-                                    global_rows.col_upper, path, cutoff);
+    return shortenConflictWithProof(global_rows, dual, local_rows, global_lower, global_upper, path,
+                                    cutoff);
 }
 
 std::optional<LearnedBoundConflict> checkCombinedLpConflict(

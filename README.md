@@ -104,7 +104,7 @@ Key options:
 | `--restart-branch-diversification` / `--no-restart-branch-diversification` | off | After an enabled serial restart, use `--seed` and the restart index to perturb pseudocost rankings within 5% of the winner, by up to 2.5 percentage points |
 | `--bound-conflict-learning` / `--no-bound-conflict-learning` | off | Learn and propagate 1-UIP bound conflicts in serial search on all-discrete models |
 | `--reconvergence-cuts` / `--no-reconvergence-cuts` | off | Add checked binary reconvergence cuts in serial search on all-discrete models with cuts and conflicts enabled |
-| `--conflict-ray-shortening` / `--no-conflict-ray-shortening` | off | Shorten serial tree no-goods when a rechecked LP ray proves infeasibility with fewer branch bounds |
+| `--conflict-ray-shortening` / `--no-conflict-ray-shortening` | off | Shorten tree no-goods when a rechecked LP ray proves infeasibility with fewer branch bounds, under the bounds the incumbent implies, and reuse them as clauses that can also tighten a node. On one thread, or with `--parallel-conflicts` |
 | `--pre-lp-propagation` / `--no-pre-lp-propagation` | off | Use bounded row propagation to prune contradictory child domains before simplex |
 | `--pre-lp-propagation-bounds` / `--no-pre-lp-propagation-bounds` | off | Apply bounded row deductions before simplex at depth-scheduled tree presolve nodes of all-discrete models in serial or opportunistic search |
 | `--tree-cut-propagation` | off | Requires `--tree-cuts`. Propagate newly installed cuts within a shared 64-visit node budget and re-solve on tightened bounds. The option also enables separation on private worker LPs in deterministic parallel search |

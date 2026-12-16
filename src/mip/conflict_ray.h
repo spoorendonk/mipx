@@ -26,7 +26,9 @@ bool shortenConflictWithRay(const LpProblem& global_rows, std::span<const Real> 
 /// model's units. The unscaled simplex duals use the opposite row signs to a
 /// Farkas ray. On success, keep only the necessary path bounds, as for a ray.
 bool shortenConflictWithCutoff(const LpProblem& global_rows, std::span<const Real> dual,
-                               std::span<const Index> local_rows, Real cutoff,
+                               std::span<const Index> local_rows,
+                               std::span<const Real> global_lower,
+                               std::span<const Real> global_upper, Real cutoff,
                                std::vector<BranchDecision>& path);
 
 /// Recheck an LP proof using explained endpoints from a replay of the branch

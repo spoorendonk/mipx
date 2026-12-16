@@ -47,8 +47,9 @@ struct BnbNode {
     /// Local cuts inherited along this subtree branch.
     std::vector<Cut> local_cuts;
 
-    /// Unary cutoff clause used in the LP for parent_objective, if any.
-    Int parent_pseudocost_clause = 0;
+    /// Fingerprint of the bounds learned clauses tightened in the LP for
+    /// parent_objective, 0 for none.
+    std::uint64_t parent_clause_bounds = 0;
 };
 
 /// Node selection policies.
