@@ -3739,22 +3739,38 @@ TEST_CASE("DualSimplex: warm_exact_dse_reuse keeps only weights that are still e
     }
 
     SECTION("addCols computes none, and a primal pivot only marks what it changes") {
-        // Attractive columns: the re-solve takes primal pivots, or box dual
-        // phase 1 pivots, before the next edit.
+        // Attractive columns with no upper bound, which no flip settles, and
+        // no box dual phase 1: the re-solve takes primal pivots. The blocks'
+        // costs stay nonnegative and the ranged rows bound the dense LP's
+        // columns, so both LPs stay bounded.
+        opts.warm_box_phase1 = false;
+        solver.setOptions(opts);
+        opts.warm_exact_dse_reuse = false;
+        reference.setOptions(opts);
         const std::vector<Index> starts = {0, 2, 4};
         const std::vector<Index> indices = {0, 1, num_rows - 2, num_rows - 1};
-        const std::vector<Real> values = {1.0, -1.0, 1.0, 1.0};
-        const std::vector<Real> obj = {-5.0, -5.0};
+        const std::vector<Real> values = {1.0, 2.0, 1.0, 2.0};
+        const std::vector<Real> obj(2, blocks ? 0.1 : -5.0);
         const std::vector<Real> lower = {0.0, 0.0};
-        const std::vector<Real> upper = {1.0, 2.0};
+        const std::vector<Real> upper = {kInf, kInf};
         solver.addCols(starts, indices, values, obj, lower, upper);
         reference.addCols(starts, indices, values, obj, lower, upper);
-        num_cols += 2;
         CHECK(startAfterEdit().computed_rows == 0);
         solveBoth();
-        solver.addCols(starts, indices, values, obj, lower, upper);
-        reference.addCols(starts, indices, values, obj, lower, upper);
-        startAfterEdit();
+        REQUIRE(solver.getDegeneracyStats().primal_pivots > 0);
+
+        // A column in no row, so this start shows the weights the pivots left.
+        const std::vector<Index> empty_starts = {0, 0};
+        const std::vector<Real> one = {1.0};
+        const std::vector<Real> zero = {0.0};
+        solver.addCols(empty_starts, {}, {}, one, zero, one);
+        reference.addCols(empty_starts, {}, {}, one, zero, one);
+        const auto stats = startAfterEdit();
+        // At least the last primal pivot's own row is known from its BTRAN.
+        CHECK(stats.kept_rows > 0);
+        if (blocks) {
+            CHECK(stats.kept_rows > num_rows / 2);
+        }
         solveBoth();
     }
 
