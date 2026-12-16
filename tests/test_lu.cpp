@@ -2460,6 +2460,52 @@ TEST_CASE("SparseLU: hyper-sparse stage falls back to the dense kernel past its 
     CHECK(pattern.size() > static_cast<std::size_t>(n / 2));
 }
 
+TEST_CASE("SparseLU: hyper-sparse solves stay correct when the mark epoch wraps",
+          "[lu][hypersparse]") {
+    // Two chains that never meet. The first chain's marks stay from the first
+    // solve while solves on the second use up the 16-bit epochs (one per
+    // stage); the first chain's next solves then run on the ids those marks
+    // carry, and would skip its nodes had the wrap not cleared them.
+    constexpr Index half = 8;
+    constexpr Index n = 2 * half;
+    std::vector<Triplet> trips;
+    for (Index j = 0; j < n; ++j) {
+        trips.push_back({j, j, 2.0});
+        if (j % half + 1 < half) {
+            trips.push_back({j + 1, j, -1.0});
+            trips.push_back({j, j + 1, 0.5});
+        }
+    }
+    const SparseMatrix A(n, n, trips);
+    std::vector<Index> basis(n);
+    std::iota(basis.begin(), basis.end(), 0);
+    SparseLU lu;
+    lu.setSolveKernel(SparseLU::SolveKernel::AlwaysHyperSparse);
+    lu.factorize(A, basis);
+    const auto solve = [&](Index k) {
+        std::vector<Real> x(n, 0.0);
+        x[static_cast<std::size_t>(k)] = 1.0;
+        std::vector<Index> pattern = {k};
+        lu.ftranSparse(x, pattern);
+        return x;
+    };
+    const std::vector<Real> first = solve(0);
+    const std::vector<Real> second = solve(half);
+    constexpr int kSolvesPerWrap = 65536 / 2;
+    int wrong = 0;
+    for (int i = 0; i < kSolvesPerWrap - 8; ++i) {
+        wrong += solve(half) == second ? 0 : 1;
+    }
+    for (int i = 0; i < 16; ++i) {
+        // A copy each, so that no solve refreshes the first chain's marks.
+        const SparseLU before = lu;
+        wrong += solve(0) == first ? 0 : 1;
+        lu = before;
+        wrong += solve(half) == second ? 0 : 1;
+    }
+    CHECK(wrong == 0);
+}
+
 TEST_CASE("SparseLU: update() by pattern matches the dense FTRAN column", "[lu][hypersparse]") {
     constexpr Index n = 300;
     const SparseMatrix A = randomSparseBasis(n, 20, 99U);
