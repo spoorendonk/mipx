@@ -911,7 +911,6 @@ TEST_CASE("DualSimplex: runtime options can toggle pricing/refactorization paths
 
     DualSimplexSolver solver;
     DualSimplexOptions opts;
-    opts.enable_partial_pricing = false;
     opts.enable_bfrt = true;
     opts.enable_adaptive_bfrt = false;
     opts.adaptive_bfrt_max_pinf = 33;
@@ -922,8 +921,6 @@ TEST_CASE("DualSimplex: runtime options can toggle pricing/refactorization paths
     opts.enable_adaptive_refactorization = false;
     opts.lu_update_limit = 321;
     opts.lu_ft_drop_tolerance = 1e-9;
-    opts.partial_pricing_chunk_min = 8;
-    opts.partial_pricing_full_scan_freq = 1;
     opts.adaptive_refactor_min_updates = 8;
     opts.adaptive_refactor_stall_pivots = 8;
     opts.primal_feasible_adaptive_refactor_stall_pivots = 222;
@@ -973,7 +970,6 @@ TEST_CASE("DualSimplex: runtime options can toggle pricing/refactorization paths
     solver.setOptions(opts);
 
     const auto& applied = solver.getOptions();
-    CHECK_FALSE(applied.enable_partial_pricing);
     CHECK(applied.enable_bfrt == true);
     CHECK(applied.enable_adaptive_bfrt == false);
     CHECK(applied.adaptive_bfrt_max_pinf == 33);
@@ -1018,8 +1014,6 @@ TEST_CASE("DualSimplex: runtime options can toggle pricing/refactorization paths
     CHECK(applied.enable_sip_parallel_candidates);
     CHECK(applied.enable_sip_parallel_dual_scan);
     CHECK(applied.enable_sip_parallel_chuzr);
-    CHECK(applied.partial_pricing_chunk_min == 8);
-    CHECK(applied.partial_pricing_full_scan_freq == 1);
     CHECK(applied.simd_min_length == 16);
     CHECK(applied.sip_parallel_min_nonbasic == 1);
     CHECK(applied.sip_parallel_grain == 32);
@@ -4295,9 +4289,8 @@ TEST_CASE("DualSimplex: row_price_actual_work charges a fill-in fallback's walk 
 TEST_CASE("DualSimplex: actual_work_counter leaves the path and work units alone",
           "[dual_simplex][work]") {
     using Stats = DualSimplexSolver::ActualWorkStats;
-    enum class Arm { Default, Legacy, HighsDse, HighsDevex, Partial };
-    const auto arm =
-        GENERATE(Arm::Default, Arm::Legacy, Arm::HighsDse, Arm::HighsDevex, Arm::Partial);
+    enum class Arm { Default, Legacy, HighsDse, HighsDevex };
+    const auto arm = GENERATE(Arm::Default, Arm::Legacy, Arm::HighsDse, Arm::HighsDevex);
     const auto model = GENERATE(0, 1, 2);
     const LpProblem lp = model == 0   ? readMps(testDataDir() + "/grid2_master_0001.mps")
                          : model == 1 ? buildDenseLP(40, 40)
@@ -4327,9 +4320,6 @@ TEST_CASE("DualSimplex: actual_work_counter leaves the path and work units alone
                 opts.pricing = PricingStrategy::Devex;
                 opts.devex_highs_update = true;
                 opts.devex_highs_framework = true;
-                break;
-            case Arm::Partial:
-                opts.enable_partial_pricing = true;
                 break;
             default:
                 break;

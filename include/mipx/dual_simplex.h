@@ -208,7 +208,6 @@ struct DualSimplexOptions {
     // iterations went from 1.29x HiGHS's to 1.12x, planar150's from 1.46x to
     // 1.10x. On by default with warm_box_phase1 (see there); off in legacy().
     bool warm_exact_dse_init = true;
-    bool enable_partial_pricing = false;
     // Bound flips in the dual ratio test on every LP, and the gate that holds
     // them back until the primal infeasibility is high or stalled. Unset, the
     // pricing strategy decides (#609): Auto has flips always on and no gate,
@@ -232,8 +231,6 @@ struct DualSimplexOptions {
     // updateFlip, instead of recomputing them all and rebuilding the
     // infeasible set. On by default (#609); #537 has the A/B.
     bool bfrt_sparse_flip_update = true;
-    Int partial_pricing_chunk_min = 512;
-    Int partial_pricing_full_scan_freq = 25;
 
     // Adaptive Harris ratio test controls.
     bool enable_adaptive_harris = true;
@@ -640,9 +637,9 @@ struct DualSimplexOptions {
     // candidates the large-step prefilter takes. After the sparse scan the
     // reduced-cost update walks the nonbasic row entries it packed.
     // Each value and the order of every pass are those of the passes it
-    // replaces, so the path is bit-identical. Applies when partial pricing is
-    // off; a TBB build's parallel candidate scan is not used with it, so
-    // enable_sip_parallel_candidates needs this off too.
+    // replaces, so the path is bit-identical. A TBB build's parallel
+    // candidate scan is not used with it, so enable_sip_parallel_candidates
+    // needs this off.
     // On by default (#609).
     bool fused_chuzc = true;
 

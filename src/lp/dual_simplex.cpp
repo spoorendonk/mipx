@@ -6,7 +6,7 @@
 // - the Harris ratio test with bound flipping: HEkkDualRow::chooseFinal,
 //   chooseFinalWorkGroupQuad and chooseFinalLargeAlpha in
 //   highs/simplex/HEkkDualRow.cpp. The candidate filter (choosePossible's
-//   place: a fixed pivot tolerance, a relative-pivot filter, partial pricing,
+//   place: a fixed pivot tolerance, a relative-pivot filter,
 //   repair candidates), the tie-break by index instead of a random order and
 //   the Harris step's clamp at 0 are mipx's own;
 // - the cost perturbation against dual degeneracy: HEkk::initialiseCost in
@@ -3941,7 +3941,6 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     // because the per-iteration bound lambdas are not yet defined.
     bool need_infeasible_rebuild = false;
 
-    Index partial_price_offset = 0;
     Int degenerate_pivot_streak = 0;
     // The outward mode's stall count (#426), after SoPlex's m_numCycle: one
     // up per degenerate pivot, halved by a non-degenerate one; refactors and
@@ -4615,7 +4614,6 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             ++stall_restart_count;
             degenerate_pivot_streak = 0;
             recheck_row = -1;
-            partial_price_offset = 0;
             best_pinf_count = std::numeric_limits<Int>::max();
             iters_since_pinf_improve = 0;
             resetPrimalFeasibleProgress();
@@ -6006,13 +6004,13 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             elig_free[static_cast<std::size_t>(BasisStatus::Free)] = 1;
         }
         static thread_local std::vector<Index> eligible_pos;
-        // The eligible positions of [from, to), in order, without a branch on
+        // The eligible nonbasic positions, in order, without a branch on
         // eligibility: each position is stored and the count advanced by it.
-        auto filterEligible = [&](Index from, Index to, Index n) {
-            Index* outp = eligible_pos.data() + n;
+        auto filterEligible = [&]() {
+            Index* outp = eligible_pos.data();
             const Index* nb = nonbasic_.data();
             const BasisStatus* status = var_status_.data();
-            for (Index pos = from; pos < to; ++pos) {
+            for (Index pos = 0; pos < nnb; ++pos) {
                 const Index k = nb[pos];
                 const Real alpha = pivot_row_alpha[k];
                 const auto st = static_cast<std::size_t>(status[k]);
@@ -6026,17 +6024,11 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             return static_cast<Index>(outp - eligible_pos.data());
         };
 
-        auto collectCandidatesSerial = [&](Index offset, Index count) {
-            if (count <= 0) {
-                return;
+        auto collectCandidatesSerial = [&]() {
+            if (eligible_pos.size() < static_cast<std::size_t>(nnb)) {
+                eligible_pos.resize(static_cast<std::size_t>(nnb));
             }
-            Index first_end = std::min<Index>(nnb, offset + count);
-            Index wrapped = count - (first_end - offset);
-            if (eligible_pos.size() < static_cast<std::size_t>(count)) {
-                eligible_pos.resize(static_cast<std::size_t>(count));
-            }
-            Index n = filterEligible(offset, first_end, 0);
-            n = filterEligible(0, wrapped, n);
+            const Index n = filterEligible();
             for (Index i = 0; i < n; ++i) {
                 appendEligibleCandidate(eligible_pos[static_cast<std::size_t>(i)], bfrt_cands,
                                         adaptive_harris_stats_.rejected_pivots);
@@ -6070,26 +6062,22 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             }
         };
 
-        auto collectCandidates = [&](Index offset, Index count) {
+        auto collectCandidates = [&]() {
 #ifdef MIPX_HAS_TBB
             if (options_.enable_sip_parallel_candidates &&
-                count >= options_.sip_parallel_min_nonbasic && options_.sip_parallel_grain > 0 &&
+                nnb >= options_.sip_parallel_min_nonbasic && options_.sip_parallel_grain > 0 &&
                 sipThreadGatePass() && sip_numerical_gate) {
                 tbb::enumerable_thread_specific<std::vector<BfrtCand>> locals;
                 tbb::enumerable_thread_specific<Int> local_rejected(0);
                 const Index grain = std::max<Index>(1, options_.sip_parallel_grain);
                 tbb::parallel_for(
-                    tbb::blocked_range<Index>(0, count, grain),
+                    tbb::blocked_range<Index>(0, nnb, grain),
                     [&](const tbb::blocked_range<Index>& range) {
                         auto& local = locals.local();
                         Int& rejected = local_rejected.local();
                         local.reserve(local.size() + static_cast<std::size_t>(
                                                          (range.end() - range.begin()) / 4 + 8));
-                        for (Index t = range.begin(); t < range.end(); ++t) {
-                            Index pos = offset + t;
-                            if (pos >= nnb) {
-                                pos -= nnb;
-                            }
+                        for (Index pos = range.begin(); pos < range.end(); ++pos) {
                             appendCandidate(pos, local, rejected);
                         }
                     });
@@ -6103,7 +6091,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 return;
             }
 #endif
-            collectCandidatesSerial(offset, count);
+            collectCandidatesSerial();
         };
 
         // fused_chuzc (#586): each candidate's dual slack and |alpha| are
@@ -6114,7 +6102,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         // large-step prefilter, the first to read it. On the sparse scan the
         // nonbasic row entries above kZeroTol are packed on the way for the
         // reduced-cost update.
-        const bool fused_chuzc = options_.fused_chuzc && !options_.enable_partial_pricing;
+        const bool fused_chuzc = options_.fused_chuzc;
         struct FusedScan {
             Real harris = kInf;
             bool finite = true;
@@ -6167,7 +6155,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             if (eligible_pos.size() < static_cast<std::size_t>(nnb)) {
                 eligible_pos.resize(static_cast<std::size_t>(nnb));
             }
-            const Index num = filterEligible(0, nnb, 0);
+            const Index num = filterEligible();
             FusedScan acc;
             auto& out = bfrt_cands;
             const Index* pos_list = eligible_pos.data();
@@ -6212,24 +6200,16 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             rc_upd_count = count;
         };
 
-        bool did_partial_scan = false;
+        // Every eligible nonbasic is a candidate: a step chosen from some of
+        // them can be too long for the others, which then lose dual
+        // feasibility by any amount (#783).
         const bool use_sparse_candidate_scan =
-            !options_.enable_partial_pricing &&
             static_cast<Index>(pivot_row_alpha.touched().size()) * 2 < nnb;
         // Charge: the positions or row entries the collection reads, then
         // each candidate per pass of the stages below.
         std::uint64_t ratio_visited = use_sparse_candidate_scan ? pivot_row_alpha.touched().size()
                                                                 : static_cast<std::uint64_t>(nnb);
-        if (options_.enable_partial_pricing && nnb > options_.partial_pricing_chunk_min &&
-            options_.partial_pricing_full_scan_freq > 0 &&
-            (iterations_ % options_.partial_pricing_full_scan_freq) != 0) {
-            Index chunk = std::max<Index>(options_.partial_pricing_chunk_min, nnb / 8);
-            chunk = std::min(chunk, nnb);
-            collectCandidates(partial_price_offset, chunk);
-            ratio_visited = static_cast<std::uint64_t>(chunk);
-            partial_price_offset = (partial_price_offset + chunk) % nnb;
-            did_partial_scan = true;
-        } else if (use_sparse_candidate_scan) {
+        if (use_sparse_candidate_scan) {
             if (fused_chuzc) {
                 collectFusedFromAlphaSupport();
             } else {
@@ -6238,27 +6218,15 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         } else if (fused_chuzc) {
             collectFusedDense();
         } else {
-            collectCandidates(0, nnb);
+            collectCandidates();
         }
         adaptive_harris_stats_.rejected_pivots += fused.rejected;
 
         // Taboo columns leave the ordinary candidates only: the repair scan
         // below still admits them, as a repair pivot rejected on fresh
         // factors is held off by repair_rejected_row instead.
-        const bool taboo_row = pivotTabooApplies(leaving_row);
-        const auto dropTaboo = [&] {
-            if (taboo_row) {
-                std::erase_if(bfrt_cands, [&](const BfrtCand& c) { return isPivotTaboo(c.var); });
-            }
-        };
-        dropTaboo();
-
-        // Fallback to full scan if partial scan found no eligible entering candidates.
-        if (did_partial_scan && bfrt_cands.empty()) {
-            did_partial_scan = false;  // the candidates are the full set now
-            collectCandidates(0, nnb);
-            ratio_visited += static_cast<std::uint64_t>(nnb);
-            dropTaboo();
+        if (pivotTabooApplies(leaving_row)) {
+            std::erase_if(bfrt_cands, [&](const BfrtCand& c) { return isPivotTaboo(c.var); });
         }
 
         // An empty ratio test proves infeasibility only if the entries it
@@ -6535,23 +6503,15 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         if (!groups_ok) {
             lapWork(ActualWorkStats::RatioTest);
             // HiGHS rebuilds when no group forms; refactorize and choose again.
-            // The same row failing again on a full scan, with only failed
-            // passes on it since its last full-scan failure, fails on the
-            // values that rebuild computed, and another would compute them
-            // again: stop rather than retry to the iteration limit (#676). A
-            // partial chunk's failure proves nothing, as the next chunk may
-            // still form a group, but it keeps the chain going: full scans
-            // come only every partial_pricing_full_scan_freq iterations.
+            // The same row failing again on the next pass fails on the values
+            // that rebuild computed, and another would compute them again:
+            // stop rather than retry to the iteration limit (#676).
             if (no_group_pass == loop_pass - 1 && no_group_row == leaving_row) {
-                if (!did_partial_scan) {
-                    status_ = Status::Error;
-                    break;
-                }
-                no_group_pass = loop_pass;
-            } else if (!did_partial_scan) {
-                no_group_pass = loop_pass;
-                no_group_row = leaving_row;
+                status_ = Status::Error;
+                break;
             }
+            no_group_pass = loop_pass;
+            no_group_row = leaving_row;
             if (!factorBasis(&RefactorStats::no_bfrt_group)) {
                 break;
             }
