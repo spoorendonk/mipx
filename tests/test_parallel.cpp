@@ -1157,21 +1157,9 @@ TEST_CASE("Parallel: opportunistic workers share global tree cuts through a pool
                 const auto run = solveWithTreeCuts(lp, 4, true, lp_proofs, root_cuts,
                                                    kOpportunistic, persistent);
                 CAPTURE(run.result.best_bound, run.result.gap, run.result.nodes);
-                // The default dispatch's gap test reads the queue alone and
-                // can stop while a worker holds a lower-bound node, leaving
-                // the run at a limit status (#446); persistent workers count
-                // that bound, so they prove optimality. A run stopped that way
-                // may also hold a worse incumbent, never a better one.
-                if (persistent) {
-                    CHECK(run.result.status == Status::Optimal);
-                }
+                CHECK(run.result.status == Status::Optimal);
                 REQUIRE(run.result.solution.size() == static_cast<std::size_t>(lp.num_cols));
-                if (run.result.status == Status::Optimal) {
-                    CHECK_THAT(run.result.objective, WithinAbs(serial.result.objective, 1e-9));
-                } else {
-                    // The fixture maximizes.
-                    CHECK(run.result.objective <= serial.result.objective + 1e-9);
-                }
+                CHECK_THAT(run.result.objective, WithinAbs(serial.result.objective, 1e-9));
                 CHECK(run.cuts.tree_cuts_global == 0);
                 CHECK(run.cuts.tree_cut_pool_admitted > 0);
                 CHECK(run.cuts.tree_cut_pool_admitted <= run.cuts.tree_cut_pool_proposed);
@@ -1252,17 +1240,14 @@ TEST_CASE("Parallel: tree workers keep the root cuts on request (#807)", "[paral
                 REQUIRE(root_bound.has_value());
                 CHECK(result.best_bound <= *root_bound + 1e-6);
             }
-        } else if (result.status == Status::Optimal) {
+        } else {
+            CHECK(result.status == Status::Optimal);
             CHECK_THAT(result.objective, WithinAbs(expected.objective, 1e-9));
             if (lp_proofs && mode == ParallelMode::Deterministic) {
                 // Proof rows that do not match the workers' LPs are dropped,
                 // and no proof is learned. Opportunistic timing varies this.
                 CHECK(lpProofWork(solver.getConflictStats()) > 0);
             }
-        } else {
-            // The default opportunistic dispatch can stop early (#446).
-            CHECK(mode == ParallelMode::Opportunistic);
-            CHECK(result.objective <= expected.objective + 1e-9);
         }
     }
 }
@@ -1391,6 +1376,47 @@ TEST_CASE("Parallel: portfolio arms keep the root cuts on request (#807)",
         CHECK(solver.getLpStats().cold_starts == 0);
     } else {
         CHECK(solver.getLpStats().cold_starts > 0);
+    }
+}
+
+TEST_CASE("Parallel: the opportunistic gap test counts nodes in flight (#827)", "[parallel][tbb]") {
+    // A loose gap closes on the queue while a worker still holds a node of a
+    // lower bound. Stopping there left that node's children open, and a run
+    // with no limit set at TimeLimit. Timing decides whether a run meets the
+    // case, so each configuration repeats.
+    constexpr Real kGapTolerance = 0.01;
+    const bool persistent = GENERATE(false, true);
+    const Int arms = GENERATE(0, 2);
+    const auto lp = buildProofKnapsack(24, 0);
+    const auto configure = [&](MipSolver& solver) {
+        solver.setVerbose(false);
+        solver.setPresolve(false);
+        solver.setCutsEnabled(false);
+        solver.setSymmetryEnabled(false);
+        solver.setRootRestart(false);
+        solver.load(lp);
+    };
+    MipSolver serial;
+    configure(serial);
+    const auto expected = serial.solve();
+    REQUIRE(expected.status == Status::Optimal);
+
+    for (Int repeat = 0; repeat < 25; ++repeat) {
+        CAPTURE(persistent, arms, repeat);
+        MipSolver solver;
+        configure(solver);
+        solver.setGapTolerance(kGapTolerance);
+        solver.setNumThreads(4);
+        solver.setParallelMode(ParallelMode::Opportunistic);
+        solver.setPersistentTreeWorkers(persistent);
+        solver.setPortfolioArms(arms);
+        const auto result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        CHECK(result.gap < kGapTolerance);
+        // The fixture maximizes.
+        CHECK(result.best_bound >= expected.objective - 1e-9);
+        CHECK_THAT(result.objective,
+                   WithinAbs(expected.objective, kGapTolerance * expected.objective));
     }
 }
 

@@ -6184,7 +6184,7 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
         }
         arm.policy = arm.queue->policy();
         arm.dropped_bound = entry_dropped_bound;
-        arm.active_bounds.assign(persistent ? static_cast<std::size_t>(actual_threads) : 0, kInf);
+        arm.active_bounds.assign(static_cast<std::size_t>(actual_threads), kInf);
         arm.running = actual_threads / arm_count + (a < actual_threads % arm_count ? 1 : 0);
     }
     if (verbose_ && portfolio) {
@@ -6208,11 +6208,10 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
         return *std::min_element(arm.active_bounds.begin(), arm.active_bounds.end());
     };
     // Under the arm's lock: the lowest bound of its open and reserved nodes.
+    // A gap test on the queue alone would stop the search while a worker
+    // holds a node of a lower bound, whose children then leave it open (#827).
     auto frontier_bound = [&](const TreeArm& arm) {
-        Real bound = arm.queue->bestBound();
-        if (persistent) {
-            bound = std::min(bound, active_bound(arm));
-        }
+        Real bound = std::min(arm.queue->bestBound(), active_bound(arm));
         // A portfolio arm's bound covers its dropped nodes too; off it the
         // caller adds them once the search ends.
         if (portfolio) {
@@ -6405,9 +6404,9 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
                     node.emplace(arm_queue.pop());
                     node_num = atomic_nodes.fetch_add(1, std::memory_order_relaxed) + 1;
                     ++arm.nodes;
+                    arm.active_bounds[static_cast<std::size_t>(thread_id)] = node->lp_bound;
+                    ++arm.active_nodes;
                     if (persistent) {
-                        arm.active_bounds[static_cast<std::size_t>(thread_id)] = node->lp_bound;
-                        ++arm.active_nodes;
                         Int peak = peak_active.load(std::memory_order_relaxed);
                         while (arm.active_nodes > peak &&
                                !peak_active.compare_exchange_weak(peak, arm.active_nodes,
@@ -6577,17 +6576,15 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
             // A portfolio arm's drops go with it, so that the arm that runs
             // out last reads every one of its nodes' (#800).
             bool wake_workers = false;
-            if (persistent || portfolio || !children.empty()) {
+            {
                 std::lock_guard<std::mutex> lock(arm.mutex);
                 for (auto& child : children) {
                     arm_queue.push(std::move(child));
                 }
                 arm.dropped_bound = std::min(arm.dropped_bound, local_node_scratch.dropped_bound);
-                if (persistent) {
-                    arm.active_bounds[static_cast<std::size_t>(thread_id)] = kInf;
-                    --arm.active_nodes;
-                    wake_workers = !children.empty() || arm.active_nodes == 0;
-                }
+                arm.active_bounds[static_cast<std::size_t>(thread_id)] = kInf;
+                --arm.active_nodes;
+                wake_workers = persistent && (!children.empty() || arm.active_nodes == 0);
             }
             if (wake_workers) {
                 arm.changed.notify_all();
@@ -6608,15 +6605,7 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
                 Real best_bound = -kInf;
                 for (auto& log_arm : arms) {
                     std::lock_guard<std::mutex> lock(log_arm.mutex);
-                    open_nodes += log_arm.queue->size();
-                    if (persistent) {
-                        open_nodes += log_arm.active_nodes;
-                    }
-                    // A non-persistent portfolio arm with every node in
-                    // flight shows an empty queue, which bounds nothing.
-                    if (portfolio && !persistent && log_arm.queue->empty() && !log_arm.finished) {
-                        continue;
-                    }
+                    open_nodes += log_arm.queue->size() + log_arm.active_nodes;
                     best_bound = std::max(best_bound, frontier_bound(log_arm));
                 }
                 if (best_bound == -kInf) {
