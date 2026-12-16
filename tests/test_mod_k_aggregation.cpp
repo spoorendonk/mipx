@@ -560,9 +560,12 @@ TEST_CASE("TransformedLp: a column on its simple bound has its distance from tha
     // closer than either simple bound. An integer column that no bound is
     // tight on is still measured from a simple one, so its value there is 1,
     // not the 3/13 to the variable bound (#810; HiGHS 1.16.1 reports 3/13).
+    // Without an upper bound of its own it is measured from the lower one.
+    const Real x3_upper = GENERATE(2.0, kInf);
+    CAPTURE(x3_upper);
     const LpProblem problem =
         makeProblem({4.0, 2.0, -2.0, 0.0, -6.0, 1.0}, {0.0, 0.0, -1.0, 0.0, 0.0, 0.0},
-                    {1.0, 1.0, 3.0, 2.0, 3.0, 2.5},
+                    {1.0, 1.0, 3.0, x3_upper, 3.0, 2.5},
                     {VarType::Binary, VarType::Binary, VarType::Integer, VarType::Integer,
                      VarType::Continuous, VarType::Continuous},
                     {{{-3.0, 0.0, 0.0, 0.0, 1.0, 0.0}, -kInf, 0.0},
@@ -600,7 +603,7 @@ TEST_CASE("TransformedLp: a column on its simple bound has its distance from tha
         if (inds[p] == 3) {
             found = true;
             CHECK_THAT(solval[p], WithinAbs(1.0, 1e-9));
-            CHECK(upper[p] == 2.0);
+            CHECK(upper[p] == x3_upper);
         }
     }
     CHECK(found);

@@ -13,10 +13,11 @@
 // - Ties between variable bounds are not broken by the node queue's counts,
 //   which are all zero at the root.
 // - Sums are in long double where HiGHS uses its double-double HighsCDouble.
-// - The value of a column measured from a simple bound is its distance from
-//   that bound. HiGHS gives the distance from the variable bound where an
-//   integer column has one closer by, so a base inequality's violation, and
-//   the cuts chosen by it, are off at the point (#810).
+// - An integer column measured from a simple bound takes the closer simple
+//   bound, and its value is the distance from it. HiGHS uses the distances
+//   from the variable bounds for both where those are closer by, so a base
+//   inequality's violation at the point is off, and the bound chosen may be
+//   infinite (#810).
 
 #include "mipx/core.h"
 #include "mipx/lp_problem.h"

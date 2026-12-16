@@ -468,7 +468,9 @@ bool TransformedLp::transform(std::vector<Index>& inds, std::vector<Real>& vals,
             type == BoundType::VariableUb) {
             continue;
         }
-        bool at_lb = lb_dist_[col] < ub_dist_[col];
+        // Not by lb_dist_ and ub_dist_: a variable bound closer by may be on
+        // the side whose simple bound is infinite.
+        bool at_lb = simple_lb_dist_[col] < simple_ub_dist_[col];
         if (ints_positive) {
             at_lb = (lower_[col] != -kInf && vals[j] > 0.0) || upper_[col] == kInf;
         }
