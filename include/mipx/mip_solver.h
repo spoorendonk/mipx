@@ -1288,8 +1288,9 @@ private:
         /// The serial tree's global rows, which its promoted cuts extend.
         LpProblem* conflict_global_rows = nullptr;
         /// The global rows a node's LP proofs read: conflict_global_rows in the
-        /// serial tree; for a parallel worker, whose LP holds only the model's
-        /// rows besides its local ones, a read-only copy shared by all (#789).
+        /// serial tree; for a parallel worker, whose LP holds the model's rows
+        /// and the root cuts besides its local ones (#807), a read-only copy
+        /// shared by all (#789).
         /// With the tree cut pool the copy also holds the pool's rows the
         /// worker's LP holds: shared in deterministic mode, where all workers
         /// sync together (#796), and the worker's own in opportunistic mode

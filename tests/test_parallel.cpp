@@ -1101,8 +1101,8 @@ TEST_CASE("Parallel: deterministic workers share global tree cuts through a pool
         checkSameTreeCutWork(solveWithTreeCuts(lp, 4, true, lp_proofs), expected);
     }
 
-    // With root cuts the queue starts from a basis over rows no worker LP
-    // holds; a worker must not warm-start it against the pool's rows.
+    // With root cuts the pool's rows come after them in every worker's LP
+    // (#807), and the queue starts from the root basis over both.
     const auto rooted = solveWithTreeCuts(lp, 4, true, lp_proofs, /*root_cuts=*/true);
     REQUIRE(rooted.result.status == Status::Optimal);
     CHECK_THAT(rooted.result.objective, WithinAbs(serial.result.objective, 1e-9));
@@ -1161,6 +1161,67 @@ TEST_CASE("Parallel: opportunistic workers share global tree cuts through a pool
                     CHECK(lpProofWork(run.conflicts) > 0);
                 }
             }
+        }
+    }
+}
+
+TEST_CASE("Parallel: tree workers keep the root cuts (#807)", "[parallel][tbb][cuts]") {
+    const auto mode = GENERATE(ParallelMode::Deterministic, ParallelMode::Opportunistic);
+    const Int threads = GENERATE(2, 4);
+    const bool lp_proofs = GENERATE(false, true);
+    CAPTURE(mode == ParallelMode::Deterministic, threads, lp_proofs);
+    const auto lp = buildProofKnapsack(24, 0);
+    const auto configure = [&](MipSolver& solver) {
+        solver.setVerbose(false);
+        solver.setPresolve(false);
+        solver.setSymmetryEnabled(false);
+        solver.setTreeCutsEnabled(false);
+        solver.setRootRestart(false);
+        solver.setCutoffProbing(false);
+        solver.setConflictBenchStats(true);
+        solver.setHeuristicSeed(1);
+        solver.load(lp);
+    };
+    MipSolver serial;
+    configure(serial);
+    const auto expected = serial.solve();
+    REQUIRE(expected.status == Status::Optimal);
+
+    for (const bool stop_early : {true, false}) {
+        CAPTURE(stop_early);
+        MipSolver solver;
+        configure(solver);
+        solver.setNumThreads(threads);
+        solver.setParallelMode(mode);
+        if (lp_proofs) {
+            // Worker proofs read the root cut rows too.
+            solver.setParallelConflicts(true);
+            solver.setConflictLpProofsEnabled(true);
+            solver.setConflictRayShorteningEnabled(true);
+            solver.setObjectivePropagationEnabled(false);
+        }
+        if (stop_early) {
+            solver.setNodeLimit(4);
+        }
+        const auto result = solver.solve();
+        REQUIRE(solver.getCutStats().root_cuts_added > 0);
+        // Every node starts from the root's basis or a worker's, which fit
+        // every worker's LP.
+        CHECK(solver.getLpStats().warm_starts > 0);
+        CHECK(solver.getLpStats().cold_starts == 0);
+        if (stop_early) {
+            // The nodes' LPs are no weaker than the root's after its cuts. The
+            // fixture maximizes.
+            const auto root_bound = solver.getConflictStats().root_bound_before_tree;
+            REQUIRE(result.status == Status::NodeLimit);
+            REQUIRE(root_bound.has_value());
+            CHECK(result.best_bound <= *root_bound + 1e-6);
+        } else if (result.status == Status::Optimal) {
+            CHECK_THAT(result.objective, WithinAbs(expected.objective, 1e-9));
+        } else {
+            // The default opportunistic dispatch can stop early (#446).
+            CHECK(mode == ParallelMode::Opportunistic);
+            CHECK(result.objective <= expected.objective + 1e-9);
         }
     }
 }

@@ -203,6 +203,33 @@ void appendTreeCutPoolRows(DualSimplexSolver& lp, std::span<const Cut> cuts) {
     lp.addRows(starts, col_indices, values, lower, upper);
 }
 
+/// Rows in the form DualSimplexSolver::addRows takes.
+struct LpRowBatch {
+    std::vector<Index> starts;
+    std::vector<Index> col_indices;
+    std::vector<Real> values;
+    std::vector<Real> lower;
+    std::vector<Real> upper;
+};
+
+/// The LP's rows from first_row on, in the model's units.
+LpRowBatch copyRowsFrom(const DualSimplexSolver& lp, Index first_row) {
+    LpRowBatch rows;
+    std::vector<Index> indices;
+    std::vector<Real> values;
+    for (Index row = first_row; row < lp.numRows(); ++row) {
+        Real lower;
+        Real upper;
+        lp.getRowExternal(row, indices, values, lower, upper);
+        rows.starts.push_back(static_cast<Index>(rows.col_indices.size()));
+        rows.col_indices.insert(rows.col_indices.end(), indices.begin(), indices.end());
+        rows.values.insert(rows.values.end(), values.begin(), values.end());
+        rows.lower.push_back(lower);
+        rows.upper.push_back(upper);
+    }
+    return rows;
+}
+
 /// Count binary, general-integer, and continuous variables.
 /// An integer variable with bounds [0,1] is reported as binary.
 void countVarTypes(const LpProblem& problem, Int& n_binary, Int& n_integer, Int& n_continuous) {
@@ -3590,19 +3617,16 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
 
     // Set basis for warm-start.
     t0 = std::chrono::steady_clock::now();
-    // A pool worker's LP holds the model's rows, then the pool's. A basis
-    // taken on such an LP, or on the model's rows alone, covers a prefix of
-    // them; a root LP basis over root cuts does not, whatever its size (#796).
+    // A pool worker's LP holds the root LP's rows, then the pool's, so a
+    // basis of the root LP or of any worker covers a prefix of them (#796,
+    // #807).
     const bool pool_worker = node_scratch.tree_cut_proposals != nullptr;
     const bool opportunistic_pool_worker =
         pool_worker && parallel_mode_ == ParallelMode::Opportunistic;
-    const bool pool_prefix_basis =
-        pool_worker && (node.basis_on_pool_rows || node.basis_rows == problem_.num_rows);
-    if (!node.basis.empty() && node.basis_rows == lp.numRows() &&
-        (!pool_worker || pool_prefix_basis)) {
+    if (!node.basis.empty() && node.basis_rows == lp.numRows()) {
         ++node_stats.warm_starts;
         lp.setBasis(node.basis);
-    } else if ((node_scratch.slack_cuts != nullptr || pool_prefix_basis) && !node.basis.empty() &&
+    } else if ((node_scratch.slack_cuts != nullptr || pool_worker) && !node.basis.empty() &&
                node.basis_rows < lp.numRows()) {
         // The tree only appends global rows, so the basis lacks the last ones:
         // put-back root cuts (#766), or the tree cut pool's rows (#796).
@@ -4559,7 +4583,6 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
         };
         solved_node.estimate = estimate();
         solved_node.basis_rows = lp.numRows() - static_cast<Index>(temp_local_rows.size());
-        solved_node.basis_on_pool_rows = node_scratch.tree_cut_proposals != nullptr;
         if (temp_local_rows.empty()) {
             solved_node.basis = lp.getBasis();
         } else {
@@ -5462,12 +5485,27 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
                               HeuristicRuntime& heuristic_runtime, SolutionPool& solution_pool,
                               Real& incumbent, std::vector<Real>& best_solution, Real root_bound,
                               const std::function<double()>& elapsed, const LpProblem* proof_rows) {
-    // Workers' LP rows are the model's, so the proof rows must match them.
+    // Workers' LPs hold the root LP's rows, so the proof rows must match them.
     if (proof_rows != nullptr &&
-        (proof_rows->num_rows != problem_.num_rows || proof_rows->num_cols != problem_.num_cols)) {
-        assert(false && "parallel proof rows differ from the model's");
+        (proof_rows->num_rows != root_lp.numRows() || proof_rows->num_cols != problem_.num_cols)) {
+        assert(false && "parallel proof rows differ from the root LP's");
         proof_rows = nullptr;
     }
+    // Each worker's LP starts as the root LP the queue's nodes come from: the
+    // model's rows, then the root cuts in the root LP's order, and the root
+    // basis. Without the cuts the tree would search a weaker relaxation than
+    // the one the root solved (#807).
+    const LpRowBatch root_cut_rows = copyRowsFrom(root_lp, problem_.num_rows);
+    const auto root_lp_basis = root_lp.getBasis();
+    const auto loadWorkerLp = [&](DualSimplexSolver& lp) {
+        setLpPricingOptions(lp, lpOptions(), dual_row_price_actual_work_, dual_retain_dse_weights_);
+        lp.load(problem_);
+        lp.addRows(root_cut_rows.starts, root_cut_rows.col_indices, root_cut_rows.values,
+                   root_cut_rows.lower, root_cut_rows.upper);
+        lp.setVerbose(false);
+        setLpDeadline(lp, Deadline::after(timeLeft()));
+        lp.setBasis(root_lp_basis);
+    };
     // Shared state protected by mutexes.
     std::mutex incumbent_mutex;
     std::atomic<Int> atomic_nodes{nodes_explored};
@@ -5531,7 +5569,7 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
         const bool parallel_conflicts = parallelConflictsActive();
         // The shared tree cut pool (#796): admitted in task order after each
         // batch, appended to every worker's LP before the next one, so all
-        // workers' LPs hold the model's rows and then the pool's, in order.
+        // workers' LPs hold the root LP's rows and then the pool's, in order.
         const bool tree_cut_pool = parallelTreeCutsActive();
         std::vector<Cut> shared_tree_cuts;
         std::size_t synced_tree_cuts = 0;
@@ -5558,12 +5596,7 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
         active_workers.reserve(static_cast<std::size_t>(actual_threads));
         for (Int t = 0; t < actual_threads; ++t) {
             auto& worker_ctx = workers[static_cast<std::size_t>(t)];
-            setLpPricingOptions(worker_ctx.lp, lpOptions(), dual_row_price_actual_work_,
-                                dual_retain_dse_weights_);
-            worker_ctx.lp.load(problem_);
-            worker_ctx.lp.setVerbose(false);
-            setLpDeadline(worker_ctx.lp, Deadline::after(timeLeft()));
-            worker_ctx.lp.setBasis(root_lp.getBasis());
+            loadWorkerLp(worker_ctx.lp);
             worker_ctx.current_lower = problem_.col_lower;
             worker_ctx.current_upper = problem_.col_upper;
             worker_ctx.touched_vars.reserve(static_cast<std::size_t>(problem_.num_cols));
@@ -6166,7 +6199,7 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
     // The shared tree cut pool (#797): a node's proposals are admitted under
     // the pool's lock when it ends, and a worker appends the rows admitted
     // since its last sync when it takes a node. The pool only grows, so
-    // every worker's LP holds the model's rows and then a prefix of the
+    // every worker's LP holds the root LP's rows and then a prefix of the
     // pool's, in pool order, and a node's basis covers a prefix of the rows
     // of whichever worker takes it.
     const bool tree_cut_pool = parallelTreeCutsActive();
@@ -6184,15 +6217,8 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
         const Int arm_index = thread_id % arm_count;
         TreeArm& arm = arms[static_cast<std::size_t>(arm_index)];
         NodeQueue& arm_queue = *arm.queue;
-        // Create thread-local LP solver by loading problem fresh.
         DualSimplexSolver local_lp;
-        setLpPricingOptions(local_lp, lpOptions(), dual_row_price_actual_work_,
-                            dual_retain_dse_weights_);
-        local_lp.load(problem_);
-        local_lp.setVerbose(false);
-        setLpDeadline(local_lp, Deadline::after(timeLeft()));
-        // Warm-start from root basis.
-        local_lp.setBasis(root_lp.getBasis());
+        loadWorkerLp(local_lp);
         std::vector<Real> current_lower = problem_.col_lower;
         std::vector<Real> current_upper = problem_.col_upper;
         std::vector<Index> root_symmetry_tightened;
@@ -8886,18 +8912,12 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     }
     LpProblem root_certificate_problem;
     LpProblem* root_certificate_problem_ptr = nullptr;
-    const bool serial_tree = num_threads_ <= 1;
-    const bool check_conflict_rays = serial_tree && conflictRayShorteningActive();
-    if (exact_refinement_mode_ != ExactRefinementMode::Off || check_conflict_rays ||
-        (serial_tree && lpConflictProofsActive())) {
+    // The tree's LP proofs read this copy, serial or parallel: the rows of the
+    // LP the tree starts from, from before incumbent-dependent fixings (#789).
+    const bool tree_lp_proofs = conflictRayShorteningActive() || lpConflictProofsActive();
+    if (exact_refinement_mode_ != ExactRefinementMode::Off || tree_lp_proofs) {
         root_certificate_problem = problem_;
         root_certificate_problem_ptr = &root_certificate_problem;
-    }
-    // A parallel worker's LP holds the model's rows and no root cuts, so its
-    // proofs read this copy, from before incumbent-dependent fixings (#789).
-    std::optional<LpProblem> parallel_proof_rows;
-    if (!serial_tree && (lpConflictProofsActive() || conflictRayShorteningActive())) {
-        parallel_proof_rows = problem_;
     }
     lp.setVerbose(false);
     SlackCutPool slack_cuts;
@@ -9506,7 +9526,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     if (use_parallel) {
         solveParallel(lp, queue, nodes_explored, total_lp_iters, total_work, root_runtime,
                       solution_pool, incumbent, best_solution, root_bound, elapsed,
-                      parallel_proof_rows ? &*parallel_proof_rows : nullptr);
+                      tree_lp_proofs ? root_certificate_problem_ptr : nullptr);
     } else {
         if (conflict_bench_stats_ && !queue.empty()) {
             conflict_stats_.bound_conflict_learning_in_tree = boundConflictLearningActive();
@@ -9554,8 +9574,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         solveSerial(lp, queue, nodes_explored, total_lp_iters, total_work, root_runtime,
                     solution_pool, incumbent, best_solution, root_bound, elapsed,
                     history_col_mapping, inference_history,
-                    (check_conflict_rays || lpConflictProofsActive()) ? root_certificate_problem_ptr
-                                                                      : nullptr,
+                    tree_lp_proofs ? root_certificate_problem_ptr : nullptr,
                     reconvergence_model ? &*reconvergence_model : nullptr, root_primals,
                     slack_cuts.empty() ? nullptr : &slack_cuts);
     }
