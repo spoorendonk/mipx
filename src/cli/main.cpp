@@ -2958,8 +2958,10 @@ int main(int argc, char* argv[]) {
                                                    : mipx::pointViolation(lp, postsolved);
                 const mipx::Real reduced_miss =
                     loaded_miss > 0.0 ? mipx::pointViolation(working, run.primals) : 0.0;
-                // The reduced point holds PDLP's tolerance, lifted or not, so
-                // only what postsolve adds can fail the residual (#813).
+                // The reduced point holds PDLP's tolerance, lifted or not, but
+                // the residual can still fail here: the rows presolve dropped
+                // count in its norm too, and postsolve adds its own rounding
+                // (#813).
                 const bool point_holds = loaded_miss <= reduced_miss + 1e-6;
                 const mipx::Real residual = pdlpResidual(lp, postsolved);
                 if (point_holds && residual <= pdlp_options.primal_tol) {

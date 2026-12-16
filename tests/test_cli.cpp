@@ -451,31 +451,44 @@ TEST_CASE("CLI: PDLP's written point holds the rows of the model as loaded", "[c
         const double tol = mipx::PdlpOptions{}.primal_tol;
         CHECK(mipx::pdlpRowResidual(lp, x, norm) <= tol);
         CHECK(mipx::pointViolation(lp, x) <= tol);
-        // PDLP's gap is relative to 1 + |primal| + |dual|.
-        CHECK(std::abs(std::stod(file.objective) - 3.08e6) <=
-              2.0 * mipx::PdlpOptions{}.optimality_tol * 3.08e6);
+        // PDLP's gap and dual residual tolerances allow about 900 here.
+        CHECK(std::abs(std::stod(file.objective) - 3.08e6) <= 1e-3 * 3.08e6);
     }
 }
 
-TEST_CASE("CLI: PDLP's lifted point holds the rows of the model as loaded", "[cli][pdlp]") {
-    // Issue #813: four copies of pdlp_zero_sides.lp fold to one, whose rows
-    // each count once in the L2 norm, where the model has four. The totals are
-    // so large that rounding keeps PDLP's polishing from its tolerance, so the
-    // folded point is no better than PDLP's own: before the lifted point was
-    // tested, the case without presolve was Optimal at 6.3e-5.
+TEST_CASE("CLI: PDLP's point holds rows that folding or presolve merged", "[cli][pdlp]") {
+    // Issue #813: a row that stands for k of the model's counts once in the L2
+    // norm of the LP that PDLP solves and k times in the model's. Copies of
+    // pdlp_zero_sides.lp fold to one, and presolve keeps one of a demand row's
+    // repeats. The totals are so large that rounding can keep PDLP's polishing
+    // from its tolerance. On the machine this was written on the points read
+    // back miss by 6.3e-5, 6.8e-5 and 1.0e-4, over the tolerance of 5e-5, and
+    // the model is solved again. Another iteration path may not miss, so what
+    // is tested is the point and not the second solve.
+    struct Case {
+        int copies;
+        int repeats;
+        const char* total;
+        const char* args;
+        const char* merged;
+    };
+    const std::vector<Case> cases = {
+        {4, 1, "100000000", " --lp-folding --no-presolve", "Folding: 9 rows"},
+        {4, 1, "30000000", " --lp-folding", "Folding: 9 rows"},
+        {1, 16, "30000000", "", "75 rows removed"},
+    };
     const int cost[4][5] = {{3, 7, 5, 9, 4}, {6, 2, 8, 5, 7}, {8, 6, 3, 4, 9}, {5, 8, 6, 7, 2}};
     const char* const supply[4] = {"0.31", "0.27", "0.24", "0.18"};
     const char* const demand[5] = {"0.12", "0.21", "0.16", "0.28", "0.18"};
     const std::string path = (std::filesystem::temp_directory_path() /
                               ("mipx_cli_pdlp_lift_" + std::to_string(::getpid()) + ".lp"))
                                  .string();
-    for (const auto& [total, args] :
-         {std::pair{"100000000", " --no-presolve"}, std::pair{"30000000", ""}}) {
-        INFO(total << args);
+    for (const Case& k : cases) {
+        INFO(k.copies << " copies, " << k.repeats << " repeats, " << k.total << k.args);
         std::ostringstream obj;
         std::ostringstream rows;
         std::ostringstream bounds;
-        for (int c = 0; c < 4; ++c) {
+        for (int c = 0; c < k.copies; ++c) {
             const auto x = [c](int i, int j) {
                 return " + x" + std::to_string(i) + std::to_string(j) + "_" + std::to_string(c);
             };
@@ -487,14 +500,15 @@ TEST_CASE("CLI: PDLP's lifted point holds the rows of the model as loaded", "[cl
                 }
                 rows << " - " << supply[i] << " t" << c << " <= 0\n";
             }
-            for (int j = 0; j < 5; ++j) {
-                rows << " d" << j << "_" << c << ":";
+            for (int d = 0; d < 5 * k.repeats; ++d) {
+                const int j = d / k.repeats;
+                rows << " d" << d << "_" << c << ":";
                 for (int i = 0; i < 4; ++i) {
                     rows << x(i, j);
                 }
                 rows << " - " << demand[j] << " t" << c << " = 0\n";
             }
-            bounds << " t" << c << " = " << total << "\n";
+            bounds << " t" << c << " = " << k.total << "\n";
         }
         {
             std::ofstream out(path, std::ios::binary | std::ios::trunc);
@@ -503,14 +517,14 @@ TEST_CASE("CLI: PDLP's lifted point holds the rows of the model as loaded", "[cl
                 << bounds.str() << "end\n";
         }
         const auto lp = mipx::readModel(path);
-        REQUIRE(lp.num_rows == 36);
-        const auto file =
-            solveToFile(path, std::string("--pdlp --no-gpu --lp-folding --quiet") + args);
-        CHECK(file.output.find("Folding: 9 rows") != std::string::npos);
+        REQUIRE(lp.num_rows == k.copies * (4 + 5 * k.repeats));
+        const auto file = solveToFile(path, std::string("--pdlp --no-gpu --quiet") + k.args);
+        CHECK(file.output.find(k.merged) != std::string::npos);
         CHECK(file.status == "Optimal");
         const auto x = pointOf(file, lp);
+        // PDLP tests its scaled point; unscaling rounds each term to 1e-8.
         CHECK(mipx::pdlpRowResidual(lp, x, mipx::PdlpOptimalityNorm::L2) <=
-              mipx::PdlpOptions{}.primal_tol);
+              mipx::PdlpOptions{}.primal_tol * (1.0 + 1e-2));
     }
     std::filesystem::remove(path);
 }
