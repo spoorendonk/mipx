@@ -996,8 +996,11 @@ public:
     /// and stops the others. In deterministic mode (#801) they advance in
     /// lockstep batches and share only at a batch's boundary, in arm order,
     /// where the first arm in arm order that proved the result wins, so a
-    /// run repeats at a fixed thread count. Needs TBB and at least two
-    /// threads; at most one arm per thread. 0 or 1 is off, the default.
+    /// run repeats at a fixed thread count, given what the deterministic
+    /// tree itself needs to (setDeterministicBatchBranching, which keeps
+    /// strong-branching probes' pseudocost updates to the boundary too).
+    /// Needs TBB and at least two threads; at most one arm per thread. 0 or
+    /// 1 is off, the default.
     void setPortfolioArms(Int arms) { portfolio_arms_ = arms; }
     [[nodiscard]] Int portfolioArms() const { return portfolio_arms_; }
     /// Arm `arm`'s node policy: arm 0 keeps the tree's own, then

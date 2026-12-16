@@ -5675,9 +5675,11 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
                 }
                 if (arm.finished) {
                     // A tree run out proves the result, unless a node of it
-                    // was dropped open: a later incumbent may close that.
+                    // was dropped open, outside the gap: a later incumbent
+                    // may close that.
                     const Real dropped = portfolio ? arm_dropped_bound(arm) : kInf;
-                    if (!(dropped < kInf && dropped < pruneBound(incumbent))) {
+                    if (!(dropped < kInf && dropped < pruneBound(incumbent)) ||
+                        (incumbent < kInf && computeGap(incumbent, dropped) < gap_tol_)) {
                         proving_arm = a;
                     }
                     continue;
@@ -6134,7 +6136,9 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
             return;
         }
         arm.finished = true;
-        if (arm.dropped_bound < kInf && arm.dropped_bound < pruneBound(inc)) {
+        // A drop open but within the gap still leaves the result proved.
+        if (arm.dropped_bound < kInf && arm.dropped_bound < pruneBound(inc) &&
+            !(inc < kInf && computeGap(inc, arm.dropped_bound) < gap_tol_)) {
             return;
         }
         Int none = -1;

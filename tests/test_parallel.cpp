@@ -1284,6 +1284,8 @@ TEST_CASE("Parallel: the portfolio is off by default (#800, #801)", "[parallel][
 TEST_CASE("Parallel: a deterministic portfolio repeats run to run (#801)", "[parallel][tbb]") {
     // The arms advance in lockstep and share only at batch boundaries, in
     // arm order, so a repeat gives the same tree, proving arm and result.
+    // Batch branching keeps the probes' pseudocost updates to the boundary
+    // too, as every deterministic repeat test needs.
     for (const bool infeasible : {false, true}) {
         CAPTURE(infeasible);
         const auto lp = infeasible ? buildSearchStagnationMip() : buildProofKnapsack(14, 1);
@@ -1303,6 +1305,7 @@ TEST_CASE("Parallel: a deterministic portfolio repeats run to run (#801)", "[par
                 solver.setCutsEnabled(false);
                 solver.setNumThreads(4);
                 solver.setParallelMode(ParallelMode::Deterministic);
+                solver.setDeterministicBatchBranching(true);
                 solver.setPortfolioArms(arms);
                 solver.load(lp);
                 auto result = solver.solve();
