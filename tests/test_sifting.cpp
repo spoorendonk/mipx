@@ -359,13 +359,35 @@ TEST_CASE("Sifting: phase 1 proves infeasibility or leaves it to the full LP", "
     REQUIRE(full.status == Status::Optimal);
     // z prices out on its scaled reduced cost.
     checkAnswer(lp, sift(lp, unguarded()), full.objective);
-    // With a tolerance that keeps z out, no bound proves the LP infeasible:
-    // the full LP gives the verdict.
+    // With a tolerance that would keep z out, phase 1 still takes it in, as
+    // a column of infinite range whose gain is negative beyond noise.
     SiftingOptions loose = unguarded();
     loose.dual_tolerance = 2.0;
     const SiftingResult run = sift(lp, loose);
     checkAnswer(lp, run, full.objective);
-    CHECK(run.stats.outcome == SiftingStats::Outcome::FullSolve);
+    CHECK(run.stats.outcome == SiftingStats::Outcome::Rounds);
+}
+
+TEST_CASE("Sifting: an infeasible LP of unbounded columns is proven so", "[sifting]") {
+    // Row 0 needs sum x >= 10, row 1 allows sum x + sum w <= 5; every column
+    // is x >= 0 with no upper bound (#628 review).
+    std::vector<Col> cols;
+    for (int j = 0; j < 40; ++j) {
+        cols.push_back(Col{.cost = static_cast<Real>(1 + j % 5),
+                           .lower = 0.0,
+                           .upper = kInf,
+                           .terms = {{0, 1.0}, {1, 1.0}}});
+    }
+    for (int j = 0; j < 200; ++j) {
+        cols.push_back(Col{
+            .cost = static_cast<Real>(j % 3), .lower = 0.0, .upper = kInf, .terms = {{1, 1.0}}});
+    }
+    const LpProblem lp = makeLp(cols, {10.0, -kInf}, {kInf, 5.0});
+    REQUIRE(solveFull(lp).status == Status::Infeasible);
+    const SiftingResult run = sift(lp, unguarded());
+    CHECK(run.result.status == Status::Infeasible);
+    CHECK(run.stats.outcome == SiftingStats::Outcome::Rounds);
+    CHECK(run.stats.final_columns < lp.num_cols);
 }
 
 TEST_CASE("Sifting: infeasible and unbounded LPs keep the dual simplex's verdict", "[sifting]") {

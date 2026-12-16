@@ -30,6 +30,10 @@ constexpr Real kInfeasible = 1e-6;
 /// A column without its upper bound (lazy_upper_bounds) gets it back above
 /// this over it.
 constexpr Real kOverUpper = 1e-9;
+/// In phase 1, a gain below this in size is rounding noise of a zero dual
+/// (a column it leaves out with infinite range still denies the
+/// infeasibility proof, and the full LP is solved).
+constexpr Real kGainNoise = 1e-12;
 
 /// Where a column sits while it is left out.
 enum class Home : char {
@@ -480,15 +484,18 @@ SiftingResult solveSifting(const LpProblem& lp, DualSimplexSolver& solver,
                 continue;
             }
             const Real g = gain(j);
-            const bool out_priced = g < -price_tolerance[j];
+            // Free columns are never left out (see Home).
+            const Real range = home[j] == Home::Lower ? lp.col_upper[j] - lp.col_lower[j] : kInf;
+            // In phase 1 a column of infinite range whose gain is negative
+            // beyond noise also joins: left out, it would deny the bound
+            // below its proof, and in the set the scaled solve judges it.
+            const bool out_priced =
+                g < -price_tolerance[j] || (phase1 && range >= kInf && g < -kGainNoise);
             priced_out += out_priced ? 1 : 0;
             if (options.fill || out_priced) {
                 priced.emplace_back(g, j);
             }
             if (phase1 && g < 0.0) {
-                // Free columns are never left out (see Home).
-                const Real range =
-                    home[j] == Home::Lower ? lp.col_upper[j] - lp.col_lower[j] : kInf;
                 bound_change = range >= kInf ? -kInf : bound_change + g * range;
             }
         }
