@@ -1050,6 +1050,14 @@ public:
         Int crash_pivots = 0;
         Int crash_slack_dual_infeasible = 0;
         Int crash_dual_infeasible = 0;
+        // A warm verdict's way to the cold retry (#804). reach_only_cleanup:
+        // a warm Optimal whose point held, refuted only by reach pricing
+        // (UnscaledOptimality::ReachOnly), went to the unscaled clean-up.
+        // cold_fallback: the warm verdict was given to the cold retry, after
+        // fallback_warm_iterations iterations (the clean-up's included).
+        bool reach_only_cleanup = false;
+        bool cold_fallback = false;
+        Int fallback_warm_iterations = 0;
     };
     [[nodiscard]] BasisStartStats basisStartStats() const { return basis_start_stats_; }
 

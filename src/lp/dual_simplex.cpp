@@ -1671,6 +1671,7 @@ LpResult DualSimplexSolver::solveWithColdFallback(const Deadline& deadline) {
         }
         if (scaled_ && has_basis_ && optimality == UnscaledOptimality::ReachOnly &&
             primalHoldsUnscaled()) {
+            basis_start_stats_.reach_only_cleanup = true;
             const LpResult clean = cleanUpUnscaled(res, deadline, CleanupCheck::ReachOnly);
             if (clean.status == Status::Optimal || clean.status == Status::Infeasible ||
                 clean.status == Status::Unbounded) {
@@ -1710,6 +1711,8 @@ LpResult DualSimplexSolver::solveWithColdFallback(const Deadline& deadline) {
         dse_weights = devex_weights_;
     }
     iter_limit_ = iter_limit - res.iterations;
+    basis_start_stats_.cold_fallback = true;
+    basis_start_stats_.fallback_warm_iterations = res.iterations;
     has_basis_ = false;
     LpResult cold = solveFromCurrentBasis(deadline);
     iter_limit_ = iter_limit;

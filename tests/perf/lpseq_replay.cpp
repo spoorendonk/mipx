@@ -156,13 +156,15 @@ void writeRefactorRow(std::ostream& out, const std::string& seq, const std::stri
 // ends on Devex), the solver starts each later solve on Devex until a solve
 // starts cold (DualSimplexSolver::solveFromCurrentBasis, setupInitialBasis),
 // unless auto_dse_each_solve starts it on DSE (dse_solve_restarts, #775).
-// The rest is DegeneracyStats and DseFallbackStats of the solve.
+// The rest is DegeneracyStats and DseFallbackStats of the solve, then
+// BasisStartStats' way from a warm verdict to the cold retry (#804).
 constexpr auto kPathCsvHeader =
     "seq,arm,iterations,added_columns,cold_start,devex_at_entry,dual_pivots,primal_pivots,"
     "retry_iterations,box_phase1_iterations,dual_degenerate_pivots,primal_degenerate_pivots,"
     "cost_perturbed,cost_shifted_columns,stall_cost_perturbations,cost_perturbation_removals,"
     "first_cost_perturbation_removal,cleanup_phases,final_dual_pricings,first_final_dual_pricing,"
-    "bound_flips,dse_fallbacks,first_fallback_iteration,devex_stall_switches,dse_solve_restarts\n";
+    "bound_flips,dse_fallbacks,first_fallback_iteration,devex_stall_switches,dse_solve_restarts,"
+    "reach_only_cleanup,cold_fallback,fallback_warm_iterations\n";
 
 // Writes the row and returns whether the solver's next solve starts on Devex.
 bool writePathRow(std::ostream& out, const std::string& seq, const std::string& arm, Int iterations,
@@ -170,7 +172,8 @@ bool writePathRow(std::ostream& out, const std::string& seq, const std::string& 
                   const DualSimplexSolver& dual) {
     const auto& d = dual.getDegeneracyStats();
     const auto& fb = dual.getDseFallbackStats();
-    const bool cold = dual.basisStartStats().cold_start;
+    const auto start = dual.basisStartStats();
+    const bool cold = start.cold_start;
     const Int fallbacks = fb.cost + fb.degenerate + fb.density + fb.weight_error;
     // A cold start clears a carried fallback, and so does a call that
     // auto_dse_each_solve starts on DSE, so only forced Devex remains.
@@ -184,7 +187,9 @@ bool writePathRow(std::ostream& out, const std::string& seq, const std::string& 
         << d.cost_perturbation_removals << ',' << d.first_cost_perturbation_removal << ','
         << d.cleanup_phases << ',' << d.final_dual_pricings << ',' << d.first_final_dual_pricing
         << ',' << d.bound_flips << ',' << fallbacks << ',' << fb.first_fallback_iteration << ','
-        << fb.devex_stall_switches << ',' << fb.dse_solve_restarts << '\n';
+        << fb.devex_stall_switches << ',' << fb.dse_solve_restarts << ','
+        << (start.reach_only_cleanup ? 1 : 0) << ',' << (start.cold_fallback ? 1 : 0) << ','
+        << start.fallback_warm_iterations << '\n';
     return carried || fallbacks > 0 || fb.devex_stall_switches > 0;
 }
 

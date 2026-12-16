@@ -4976,6 +4976,10 @@ TEST_CASE("DualSimplex: a warm reach-only failure tries unscaled cleanup (#711)"
         CHECK(solver.checkedOptimalObjective().has_value());
         CHECK(solver.getDegeneracyStats().final_dual_reach_entries == 2);
         CHECK_FALSE(solver.basisStartStats().cold_start);
+        // #804's counters: the clean-up ran and verified, no cold retry.
+        CHECK(solver.basisStartStats().reach_only_cleanup);
+        CHECK_FALSE(solver.basisStartStats().cold_fallback);
+        CHECK(solver.basisStartStats().fallback_warm_iterations == 0);
     }
     SECTION("cleanup that spends the solve budget restores the warm point") {
         solver.setOptions(options);
@@ -5002,6 +5006,8 @@ TEST_CASE("DualSimplex: a warm reach-only failure tries unscaled cleanup (#711)"
         CHECK(res.objective == 0.0);
         CHECK(solver.getDegeneracyStats().final_dual_reach_entries == 0);
         CHECK_FALSE(solver.basisStartStats().cold_start);
+        CHECK_FALSE(solver.basisStartStats().reach_only_cleanup);
+        CHECK_FALSE(solver.basisStartStats().cold_fallback);
     }
 }
 
@@ -5038,6 +5044,10 @@ TEST_CASE("DualSimplex: an unverified warm reach cleanup retries cold (#711)",
         CHECK(res.iterations == direct.iterations + 1);
         CHECK(res.work_units > direct.work_units);
         CHECK(solver.basisStartStats().cold_start);
+        // #804's counters: the clean-up's one iteration came before the retry.
+        CHECK(solver.basisStartStats().reach_only_cleanup);
+        CHECK(solver.basisStartStats().cold_fallback);
+        CHECK(solver.basisStartStats().fallback_warm_iterations == 1);
     }
     SECTION("the cold retry gets only the remaining iterations") {
         solver.setIterationLimit(2);

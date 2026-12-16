@@ -819,7 +819,7 @@ solve's path, to set a warm re-solve beside a cold one and beside HiGHS's
 phase counts (`--dev-log` below):
 
 ```text
-seq,arm,iterations,added_columns,cold_start,devex_at_entry,dual_pivots,primal_pivots,retry_iterations,box_phase1_iterations,dual_degenerate_pivots,primal_degenerate_pivots,cost_perturbed,cost_shifted_columns,stall_cost_perturbations,cost_perturbation_removals,first_cost_perturbation_removal,cleanup_phases,final_dual_pricings,first_final_dual_pricing,bound_flips,dse_fallbacks,first_fallback_iteration,devex_stall_switches,dse_solve_restarts
+seq,arm,iterations,added_columns,cold_start,devex_at_entry,dual_pivots,primal_pivots,retry_iterations,box_phase1_iterations,dual_degenerate_pivots,primal_degenerate_pivots,cost_perturbed,cost_shifted_columns,stall_cost_perturbations,cost_perturbation_removals,first_cost_perturbation_removal,cleanup_phases,final_dual_pricings,first_final_dual_pricing,bound_flips,dse_fallbacks,first_fallback_iteration,devex_stall_switches,dse_solve_restarts,reach_only_cleanup,cold_fallback,fallback_warm_iterations
 ```
 
 `added_columns` counts the columns added since the previous solve, and
@@ -832,6 +832,11 @@ until one starts cold, so a `dual-warm` row has 1 there after any earlier
 fallback (or switch back to DSE after a Devex stall) not followed by a cold
 start, unless `auto_dse_each_solve` started it on DSE: `dse_solve_restarts`
 is then 1. A `dual-cold` row has 0 unless `--pricing devex`.
+The last three are `BasisStartStats`' (#804): whether a warm optimum refuted
+only by reach pricing went to the unscaled clean-up, whether the warm verdict
+was given to the cold retry, and the iterations spent before that retry. A
+`dual-warm` row with `cold_start` 1 and `cold_fallback` 0 was loaded cold
+(the first solve, a reload, or an edit that dropped the basis).
 
 `mipx-lp-edit-bench` (`EXCLUDE_FROM_ALL`; `cmake --build build --target
 mipx-lp-edit-bench`) does the same for the solvers the replay loads afresh:
