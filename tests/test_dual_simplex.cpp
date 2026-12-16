@@ -2191,6 +2191,81 @@ TEST_CASE("DualSimplex: a restart from an intermediate basis escapes a zero dual
     CHECK_THAT(on.objective, WithinRel(cold_result.objective, 1e-6));
 }
 
+// The hard-stall guard with every cost zero (#805): the perturbation's base
+// was 0 there, so neither the entry's nor the guard's moved a cost, and every
+// dual step was zero, on fhnw-sq2 up to the 1M cap. The LP is the relaxation
+// of an order-5 magic square, of that instance's shape: 625 assignment columns
+// and the 25 cells' values. On the MIP's LP options it took zero steps to any
+// limit tried without the guard, and 1155 pivots with it, 737 of them before
+// it fired (a Release build). The guard-off arm asserts only the run the guard
+// needs, as another build may pivot differently.
+TEST_CASE("DualSimplex: the stall guard perturbs an LP with every cost zero",
+          "[dual_simplex][degeneracy]") {
+    constexpr Index k = 5;
+    const Index cells = k * k;
+    const Index n = cells * cells + cells;
+    const Index m = 3 * cells + 2 * k + 2;
+    std::vector<Triplet> trips;
+    for (Index c = 0; c < cells; ++c) {
+        for (Index v = 0; v < cells; ++v) {
+            const Index j = c * cells + v;
+            trips.push_back({c, j, 1.0});
+            trips.push_back({cells + v, j, 1.0});
+            trips.push_back({2 * cells + c, j, static_cast<Real>(v + 1)});
+        }
+        const Index value = cells * cells + c;
+        trips.push_back({2 * cells + c, value, -1.0});
+        trips.push_back({3 * cells + c / k, value, 1.0});
+        trips.push_back({3 * cells + k + c % k, value, 1.0});
+        if (c / k == c % k) {
+            trips.push_back({3 * cells + 2 * k, value, 1.0});
+        }
+        if (c / k + c % k == k - 1) {
+            trips.push_back({3 * cells + 2 * k + 1, value, 1.0});
+        }
+    }
+    LpProblem lp;
+    lp.name = "magic_square";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = n;
+    lp.num_rows = m;
+    lp.obj.assign(n, 0.0);
+    lp.col_lower.assign(n, 0.0);
+    lp.col_upper.assign(n, 1.0);
+    std::fill(lp.col_lower.begin() + cells * cells, lp.col_lower.end(), 1.0);
+    std::fill(lp.col_upper.begin() + cells * cells, lp.col_upper.end(), static_cast<Real>(cells));
+    lp.col_type.assign(n, VarType::Continuous);
+    lp.matrix = SparseMatrix(m, n, std::move(trips));
+    lp.row_lower.assign(m, 1.0);
+    std::fill(lp.row_lower.begin() + 2 * cells, lp.row_lower.begin() + 3 * cells, 0.0);
+    std::fill(lp.row_lower.begin() + 3 * cells, lp.row_lower.end(),
+              static_cast<Real>(k * (cells + 1)) / 2.0);
+    lp.row_upper = lp.row_lower;
+    auto run = [&](Int hard_stall_pivots) {
+        DualSimplexSolver solver;
+        solver.setVerbose(false);
+        auto opts = DualSimplexOptions::legacy();
+        opts.cost_perturbation_hard_stall_pivots = hard_stall_pivots;
+        solver.setOptions(opts);
+        solver.setIterationLimit(10 * (n + m));
+        solver.load(lp);
+        const LpResult result = solver.solve();
+        return std::pair{result, solver.getDegeneracyStats()};
+    };
+    const auto [off, off_stats] = run(0);
+    CHECK(off_stats.max_dual_zero_step_streak > n + m);
+    CHECK(off_stats.stall_cost_perturbations == 0);
+
+    const auto [on, on_stats] = run(DualSimplexOptions{}.cost_perturbation_hard_stall_pivots);
+    REQUIRE(on.status == Status::Optimal);
+    CHECK_THAT(on.objective, WithinAbs(0.0, 1e-9));
+    // Not perturbed at entry; the guard waits for rows + columns zero steps.
+    CHECK_FALSE(on_stats.cost_perturbed);
+    CHECK(on_stats.max_dual_zero_step_streak == n + m);
+    CHECK(on_stats.stall_cost_perturbations >= 1);
+    CHECK(on_stats.cost_perturbation_removals >= 1);
+}
+
 // The cost perturbation's shape variants (#428), each opt-in, on a cold
 // covering LP with zero costs on every third column and the rest spread over
 // 1..1000 (so the HiGHS shape damps C and ByTheBook does not): every variant,
@@ -2297,12 +2372,14 @@ TEST_CASE("DualSimplex: cost perturbation shape variants reach the unperturbed o
     CHECK(samePath(solveWith(Shape::HiGHS, false, 0, false), base));
 
     // With every cost zero the HiGHS shape's base is zero, so it does not
-    // perturb; ByTheBook's absolute term (10 Td) does, and the zero optimum
-    // stays.
+    // perturb at entry; ByTheBook's absolute term (10 Td) does, and the zero
+    // optimum stays.
     lp.obj.assign(n, 0.0);
     const Run zero_highs = solveWith(Shape::HiGHS, false, 0, false);
     const Run zero_book = solveWith(Shape::ByTheBook, false, 0, false);
     CHECK_FALSE(zero_highs.stats.cost_perturbed);
+    // Too few pivots for the zero-cost stall guard (#805).
+    CHECK(zero_highs.stats.stall_cost_perturbations == 0);
     CHECK(zero_book.stats.cost_perturbed);
     CHECK_THAT(zero_highs.result.objective, WithinAbs(0.0, 1e-9));
     CHECK_THAT(zero_book.result.objective, WithinAbs(0.0, 1e-9));

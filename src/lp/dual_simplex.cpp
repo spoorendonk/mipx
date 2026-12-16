@@ -3436,11 +3436,15 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         const uint32_t hash = static_cast<uint32_t>(k + 1) * 2654435761u;
         return static_cast<Real>(hash >> 8) / 16777216.0;
     };
-    auto costPerturbationBase = [&]() -> Real {
+    // With every cost zero the HiGHS shape's C, so its base, is 0: nothing
+    // moves at entry. A stall takes C as 1 (#805), or it would move nothing
+    // either and the zero dual steps could go on without end.
+    const bool zero_cost_base = !by_the_book && max_abs_cost_at_entry == 0.0;
+    auto costPerturbationBase = [&](bool stalled) -> Real {
         if (by_the_book) {
             return options_.cost_perturbation_multiplier;
         }
-        Real bigc = max_abs_cost_at_entry;
+        Real bigc = stalled && zero_cost_base ? 1.0 : max_abs_cost_at_entry;
         if (bigc > 100.0) {
             bigc = std::sqrt(std::sqrt(bigc));
         }
@@ -3474,7 +3478,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     // A warm box pass (#664) is perturbed as a cold one.
     if ((cold_start || box_phase1_pass_ || box_phase1_main_pass_) &&
         options_.enable_cost_perturbation && options_.cost_perturbation_multiplier > 0.0) {
-        const Real base = costPerturbationBase();
+        const Real base = costPerturbationBase(/*stalled=*/false);
         if (base > 0.0) {
             cost_perturb.assign(static_cast<std::size_t>(num_cols_), 0.0);
             degeneracy_stats_.max_cost_perturbation = 0.0;  // this application's
@@ -4549,21 +4553,27 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         // costs change. It joins cost_perturb and comes off with it. Zero
         // steps in a cleanup, where it does not fire, are not counted.
         // The hard-stall guard (#640) fires it at a longer run, without the
-        // option, in a pass that got no perturbation at entry.
+        // option, in a pass that got no perturbation at entry. With every cost
+        // zero (#805) every step is zero until it fires, stalled or not, so
+        // there it waits for rows + columns of them.
         if (in_cleanup_phase) {
             stall_cost_streak = 0;
         }
+        const Int hard_stall_pivots =
+            zero_cost_base ? std::max<Int>(options_.cost_perturbation_hard_stall_pivots, numVars())
+                           : options_.cost_perturbation_hard_stall_pivots;
         const bool stall_cost_opt_in = options_.enable_stall_cost_perturbation &&
                                        options_.cost_perturbation_stall_pivots > 0 &&
                                        stall_cost_streak >= options_.cost_perturbation_stall_pivots;
-        const bool stall_cost_guard =
-            !initial_cost_perturb && options_.cost_perturbation_hard_stall_pivots > 0 &&
-            stall_cost_streak >= options_.cost_perturbation_hard_stall_pivots;
+        const bool stall_cost_guard = !initial_cost_perturb &&
+                                      options_.cost_perturbation_hard_stall_pivots > 0 &&
+                                      stall_cost_streak >= hard_stall_pivots;
         if ((stall_cost_opt_in || stall_cost_guard) &&
             options_.cost_perturbation_multiplier > 0.0 && !in_cleanup_phase &&
             stall_cost_activations < options_.cost_perturbation_stall_max_activations) {
             stall_cost_streak = 0;
-            const Real base = costPerturbationBase() * std::pow(10.0, stall_cost_activations);
+            const Real base =
+                costPerturbationBase(/*stalled=*/true) * std::pow(10.0, stall_cost_activations);
             ++stall_cost_activations;
             bool moved = false;
             for (Index k : nonbasic_) {

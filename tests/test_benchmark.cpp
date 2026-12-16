@@ -375,6 +375,46 @@ TEST_CASE("MIPLIB: neos-787933's relaxation gets past its Devex stall",
     CHECK(solver.getDseFallbackStats().devex_stall_switches == 1);
 }
 
+TEST_CASE("MIPLIB: fhnw-sq2's root LP does not stall on its zero objective",
+          "[benchmark][miplib][solve][dual_simplex]") {
+    // Issue #805: every cost is zero, so the cost perturbation's base was zero
+    // and the dual simplex took zero dual steps to its 1M cap, on the MIP's
+    // LP options and in the MIP itself. The stall guard now perturbs after
+    // rows + columns of them, as if max|c| were 1. The pivot limits fail the
+    // stall, not a slower machine; the time limit only stops a hang.
+    const std::string path = testDataDir() + "/miplib/fhnw-sq2.mps.gz";
+    if (!fs::exists(path)) {
+        SKIP("fhnw-sq2 not downloaded. Run tests/data/download_miplib.sh");
+    }
+    const auto problem = readMps(path);
+
+    {
+        auto relaxation = problem;
+        for (auto& t : relaxation.col_type) {
+            t = VarType::Continuous;
+        }
+        DualSimplexSolver solver;
+        solver.setVerbose(false);
+        solver.setOptions(DualSimplexOptions::legacy());
+        solver.setIterationLimit(20000);
+        solver.load(relaxation);
+        const auto result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        CHECK_THAT(result.objective, WithinAbs(0.0, 1e-9));
+        CHECK(solver.getDegeneracyStats().stall_cost_perturbations >= 1);
+    }
+
+    MipSolver solver;
+    solver.setVerbose(false);
+    solver.setNodeLimit(1);
+    solver.setTimeLimit(600.0);
+    solver.load(problem);
+    const auto result = solver.solve();
+    // Any feasible point is optimal, so a root that finds one ends there.
+    CHECK((result.status == Status::NodeLimit || result.status == Status::Optimal));
+    CHECK(result.lp_iterations < 100000);
+}
+
 TEST_CASE("Netlib: pilot solves to its verified optimum through presolve",
           "[benchmark][netlib][solve]") {
     // Issue #206 reported pilot as solving below its optimum. It does not:

@@ -355,6 +355,9 @@ struct DualSimplexOptions {
     // multiplier * 5e-7 * C with C from max |c_j|. Taken off when the
     // perturbed LP is optimal; the primal-feasible phase then repairs the
     // dual infeasibilities that leaves. Applied on a cold start only.
+    // With every cost zero C, so the base, is 0 and no cost moves here, as in
+    // HiGHS (its "perturb as if max cost was 1" is set only when it reports
+    // the perturbation); the stall guard below covers that LP (#805).
     bool enable_cost_perturbation = true;
     Real cost_perturbation_multiplier = 1.0;
 
@@ -422,6 +425,13 @@ struct DualSimplexOptions {
     // the solver's own intermediate basis). 128 is above the longest runs
     // #427 saw on warm solves (30 on MIP node LPs, 60 on column-generation
     // sequences), so those take the same path. 0 or less: off.
+    // With every cost zero and the HiGHS shape (#805) no pass is perturbed at
+    // entry and every dual step is zero, so the guard covers cold starts too,
+    // waits for max(this, rows + columns) zero steps, and sizes the move with
+    // C = 1 (as the opt-in does). fhnw-sq2's root LP otherwise takes 1M zero
+    // steps to its cap. Perturbing such LPs at entry instead more than
+    // doubled the work of cryptanalysiskb128n5obj14's relaxation, which does
+    // not stall.
     Int cost_perturbation_hard_stall_pivots = 128;
 
     // Deterministic anti-degeneracy reduced-cost perturbation.
