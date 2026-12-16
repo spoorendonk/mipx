@@ -799,7 +799,14 @@ keep the default rule's BFRT mode, which `dualOptions` sets before either;
 add `--dual-option enable_bfrt=unset --dual-option
 enable_adaptive_bfrt=unset` to let it follow the pricing, as it does under
 `mipx-solve --dual-pricing` and `--dual-option pricing=...` alike.
-`mipx-solve` ignores `--dual-option` on a MIP, with a warning.
+
+On a MIP (#811) `mipx-solve --dual-option` sets the field on the options the
+search's LPs start from, `DualSimplexOptions::legacy()`, again after the other
+`--dual-*` flags a MIP takes; every other field keeps its `legacy()` value.
+All dual simplex solves of the search take it: the root (racing root
+included), nodes, strong branching, heuristics, parallel workers and
+sub-MIPs. The simplex that cleans up after a barrier or PDLP root does not,
+and the search sets its own time limits over `max_solve_seconds`.
 
 `--work-csv FILE` (#662) writes one row per solve and dual arm with the
 solve's seconds by phase, from `DualSimplexSolver::ActualWorkStats` (see its

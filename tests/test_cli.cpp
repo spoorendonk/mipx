@@ -1339,6 +1339,105 @@ TEST_CASE("CLI: --dual-row-price-actual-work reaches the dual simplex", "[cli]")
     CHECK(workUnits(actual) < workUnits(flat));
 }
 
+TEST_CASE("CLI: --dual-option reaches a MIP's root and node LPs", "[cli][mip]") {
+    // max c x over 8 packing rows and 24 general integers in [0, 3]: without
+    // a restart, cutoff probing or cuts it needs a tree of a few hundred nodes.
+    constexpr int kCols = 24;
+    constexpr int kRows = 8;
+    std::string model = "Maximize\n obj:";
+    for (int j = 0; j < kCols; ++j) {
+        model += " + " + std::to_string(5 + (7 * j) % 11) + " x" + std::to_string(j);
+    }
+    model += "\nSubject To\n";
+    for (int i = 0; i < kRows; ++i) {
+        model += " r" + std::to_string(i) + ":";
+        for (int j = 0; j < kCols; ++j) {
+            if ((i + 2 * j) % 3 != 0) {
+                model += " + " + std::to_string(1 + (3 * i + 5 * j + i * j) % 9) + " x" +
+                         std::to_string(j);
+            }
+        }
+        model += " <= " + std::to_string(60 + 7 * i) + "\n";
+    }
+    std::string bounds = "Bounds\n";
+    std::string generals = "Generals\n";
+    for (int j = 0; j < kCols; ++j) {
+        bounds += " 0 <= x" + std::to_string(j) + " <= 3\n";
+        generals += " x" + std::to_string(j);
+    }
+    const std::string path = (std::filesystem::temp_directory_path() /
+                              ("mipx_cli_dual_option_" + std::to_string(getpid()) + ".lp"))
+                                 .string();
+    {
+        std::ofstream out(path);
+        out << model << bounds << generals << "\nEnd\n";
+        REQUIRE(out.good());
+    }
+
+    struct Runs {
+        CliRun root;
+        CliRun tree;
+
+        [[nodiscard]] double nodeWork() const { return workUnits(tree) - workUnits(root); }
+    };
+    const auto solve = [&](const std::string& flags) {
+        const std::string base =
+            "'" + path + "' --threads 1 --no-cuts --no-root-restart --no-cutoff-probing " + flags;
+        Runs runs{runSolver(base + " --node-limit 1"), runSolver(base)};
+        for (const auto* run : {&runs.root, &runs.tree}) {
+            CHECK(run->exit_code == 0);
+            CHECK_FALSE(run->mentions("Warning"));
+        }
+        return runs;
+    };
+    const auto line = [](const CliRun& run, std::string_view key) {
+        const auto at = run.output.find(key);
+        REQUIRE(at != std::string::npos);
+        return run.output.substr(at, run.output.find('\n', at) - at);
+    };
+    const auto checkSamePath = [&](const Runs& a, const Runs& b) {
+        for (const auto& [x, y] : {std::pair{&a.root, &b.root}, std::pair{&a.tree, &b.tree}}) {
+            CHECK(line(*x, "Nodes: ") == line(*y, "Nodes: "));
+            CHECK(line(*x, "LP iterations: ") == line(*y, "LP iterations: "));
+        }
+    };
+    const auto checkSame = [&](const Runs& a, const Runs& b) {
+        checkSamePath(a, b);
+        CHECK(workUnits(a.root) == workUnits(b.root));
+        CHECK(workUnits(a.tree) == workUnits(b.tree));
+    };
+
+    const auto plain = solve("");
+    REQUIRE(workUnits(plain.root) > 0.0);
+    REQUIRE(plain.nodeWork() > 0.0);
+
+    // The actual charge for a row price changes the work but not the path.
+    const auto actual = solve("--dual-option row_price_actual_work=on");
+    checkSamePath(actual, plain);
+    CHECK(workUnits(actual.root) < workUnits(plain.root));
+    CHECK(actual.nodeWork() < plain.nodeWork());
+    checkSame(actual, solve("--dual-row-price-actual-work"));
+
+    // MipSolver sets these two fields over its LP options, from settings of
+    // their own, and the option still goes last.
+    checkSame(solve("--dual-row-price-actual-work --dual-option row_price_actual_work=off"), plain);
+    const auto retained = solve("--dual-option retain_dse_weights=on");
+    CHECK(line(retained.tree, "LP iterations: ") != line(plain.tree, "LP iterations: "));
+    checkSame(retained, solve("--dual-retain-dse-weights"));
+    checkSame(solve("--dual-retain-dse-weights --dual-option retain_dse_weights=off"), plain);
+
+    // Any other field reaches both through the LP options.
+    const auto devex = solve("--dual-option pricing=devex");
+    CHECK(workUnits(devex.root) != workUnits(plain.root));
+    CHECK(devex.nodeWork() != plain.nodeWork());
+
+    // A field set to its legacy() value changes nothing: the others are
+    // legacy()'s too, not an LP's.
+    checkSame(solve("--dual-option lu_forrest_tomlin=off"), plain);
+
+    std::filesystem::remove(path);
+}
+
 TEST_CASE("CLI: --dual-final-dual-tol reaches the dual simplex", "[cli]") {
     const std::string base = "'" + testDataDir() + "/grid2_master_0001.mps' --dual --no-presolve ";
     // On at 1e-9 by default (#685); 0 and --legacy-lp-defaults turn it off.

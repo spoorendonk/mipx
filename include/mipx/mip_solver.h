@@ -704,6 +704,8 @@ public:
     /// LU update or the LU prepass alone is enough for that.
     /// A model loaded with no integers and no native SOS sets is solved on
     /// DualSimplexOptions{} unless this is called: gt2 is the tree's reason.
+    /// They reach the sub-MIPs' LPs too, but not the simplex that cleans up
+    /// after a barrier or PDLP root (setLegacyCrossoverSimplex).
     void setLpOptions(const DualSimplexOptions& options) {
         lp_options_ = options;
         lp_options_set_ = true;

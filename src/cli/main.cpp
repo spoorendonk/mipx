@@ -623,7 +623,8 @@ int main(int argc, char* argv[]) {
     // Fuses CHUZC's passes over the candidates (DualSimplexOptions::fused_chuzc, #586).
     std::optional<bool> dual_fused_chuzc;
     // --dual-option NAME=VALUE (#779): any DualSimplexOptions field by its
-    // name, applied in order over every other dual flag on an LP solve.
+    // name, applied in order over every other dual flag, on an LP solve and
+    // on the options a MIP's LPs start from (#811).
     std::vector<std::string> dual_option_assignments;
     // The report lines' settings as the LP solve has them, --dual-option's
     // included.
@@ -1677,9 +1678,6 @@ int main(int argc, char* argv[]) {
         // would drop them (#254).
         const bool is_mip =
             lp.hasIntegers() || lp.hasNativeSos() || mipx::hasAdvancedModelFeatures(lp);
-        if (is_mip && !dual_option_assignments.empty()) {
-            std::fprintf(stderr, "Warning: --dual-option applies to an LP solve only; ignored\n");
-        }
         const mipx::PresolveOptions presolve_defaults =
             is_mip ? mipx::PresolveOptions::mip() : mipx::PresolveOptions{};
         mipx::PresolveOptions presolve_opts =
@@ -1737,6 +1735,21 @@ int main(int argc, char* argv[]) {
                 auto lp_opts = solver.getLpOptions();
                 lp_opts.devex_stall_dse_switch_pivots = *dual_devex_stall_switch;
                 solver.setLpOptions(lp_opts);
+            }
+            if (!dual_option_assignments.empty()) {
+                // Last, as on an LP solve, and on top of the search's own
+                // options, legacy(), not an LP's.
+                auto lp_opts = solver.getLpOptions();
+                lp_opts.row_price_actual_work = dual_row_price_actual_work;
+                setIfGiven(lp_opts.retain_dse_weights, dual_retain_dse_weights);
+                for (const auto& assignment : dual_option_assignments) {
+                    // Checked when parsed, so this cannot fail.
+                    (void)mipx::setDualSimplexOption(lp_opts, assignment);
+                }
+                solver.setLpOptions(lp_opts);
+                // The solver sets these two over its LP options.
+                solver.setDualRowPriceActualWork(lp_opts.row_price_actual_work);
+                solver.setDualRetainDseWeights(lp_opts.retain_dse_weights);
             }
             if (lp_mode == LpMode::Barrier) {
                 solver.setRootLpPolicy(mipx::RootLpPolicy::BarrierRoot);
