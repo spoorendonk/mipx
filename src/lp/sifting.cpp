@@ -477,7 +477,8 @@ SiftingResult solveSifting(const LpProblem& lp, DualSimplexSolver& solver,
         // Over the columns left out, the least the phase 1 objective can
         // change by when each moves over its whole range: with the duals y a
         // Lagrangian bound, so the restricted LP's phase 1 objective plus
-        // this bounds the full LP's from below.
+        // this bounds the full LP's from below, once the restricted LP's own
+        // nonbasic variables are charged too (below).
         Real bound_change = 0.0;
         for (Index j = 0; j < n; ++j) {
             if (in[j] != 0 || home[j] == Home::Fixed) {
@@ -488,7 +489,8 @@ SiftingResult solveSifting(const LpProblem& lp, DualSimplexSolver& solver,
             const Real range = home[j] == Home::Lower ? lp.col_upper[j] - lp.col_lower[j] : kInf;
             // In phase 1 a column of infinite range whose gain is negative
             // beyond noise also joins: left out, it would deny the bound
-            // below its proof, and in the set the scaled solve judges it.
+            // below its proof; in the set the scaled solve may move it, and
+            // if it stays at its bound the proof charges its reduced cost.
             const bool out_priced =
                 g < -price_tolerance[j] || (phase1 && range >= kInf && g < -kGainNoise);
             priced_out += out_priced ? 1 : 0;
@@ -503,9 +505,58 @@ SiftingResult solveSifting(const LpProblem& lp, DualSimplexSolver& solver,
 
         if (priced_out == 0) {
             if (phase1) {
+                // The restricted optimum is optimal only within the solver's
+                // dual tolerance: a nonbasic variable of the restricted LP
+                // whose reduced cost d has the wrong sign inside it can still
+                // lower the phase 1 objective, by d times its room to move,
+                // without bound if that is infinite (#628 review). The
+                // Lagrangian identity holds for any y, so the bound charges
+                // each its least change; basic ones have d = 0.
+                const std::vector<BasisStatus> sub_basis = solver.getBasis();
+                // The least of d * delta over delta in [-down, up].
+                const auto least = [](Real d, Real down, Real up) {
+                    down = std::max(down, 0.0);
+                    up = std::max(up, 0.0);
+                    if (d < 0.0) {
+                        return up >= kInf ? -kInf : d * up;
+                    }
+                    if (d > 0.0) {
+                        return down >= kInf ? -kInf : -d * down;
+                    }
+                    return 0.0;
+                };
                 Real phase1_objective = 0.0;
+                std::vector<Real> activity(m, 0.0);
+                Index artificial_seen = 0;  // in row order, + then - per row
                 for (std::size_t k = 0; k < order.size(); ++k) {
-                    phase1_objective += order[k] < 0 ? x[k] : 0.0;
+                    const Index j = order[k];
+                    const bool basic = sub_basis[k] == BasisStatus::Basic;
+                    if (j < 0) {
+                        const Index i = artificial_seen / 2;
+                        const Real sign = artificial_seen % 2 == 0 ? 1.0 : -1.0;
+                        ++artificial_seen;
+                        phase1_objective += x[k];
+                        activity[i] += sign * x[k];
+                        if (!basic) {
+                            bound_change += least(1.0 - sign * sense * y[i], x[k], kInf);
+                        }
+                        continue;
+                    }
+                    const auto col = lp.matrix.col(j);
+                    for (Index t = 0; t < col.size(); ++t) {
+                        activity[col.indices[t]] += col.values[t] * x[k];
+                    }
+                    if (!basic) {
+                        bound_change +=
+                            least(-sense * aty[j], x[k] - lowerIn(j), upperIn(j) - x[k]);
+                    }
+                }
+                for (Index i = 0; i < m; ++i) {
+                    if (sub_basis[order.size() + i] != BasisStatus::Basic) {
+                        bound_change +=
+                            least(sense * y[i], activity[i] - (lp.row_lower[i] - shift[i]),
+                                  (lp.row_upper[i] - shift[i]) - activity[i]);
+                    }
                 }
                 if (artificial > kInfeasible && phase1_objective + bound_change > kInfeasible) {
                     // No point of lp takes the artificials to 0: infeasible.

@@ -390,6 +390,41 @@ TEST_CASE("Sifting: an infeasible LP of unbounded columns is proven so", "[sifti
     CHECK(run.stats.final_columns < lp.num_cols);
 }
 
+TEST_CASE("Sifting: phase 1 charges its own columns' reduced costs", "[sifting]") {
+    // Feasible with z = 2e7: z's phase 1 gain, -5e-8, is inside the
+    // solver's dual tolerance, so z joins (an infinite range) but, unscaled
+    // and with no final dual tolerance, stays at 0 with that reduced cost;
+    // the proof must not then call the LP infeasible (#628 review).
+    std::vector<Col> cols;
+    for (int j = 0; j < 10; ++j) {
+        cols.push_back(Col{.cost = 1.0, .lower = 0.0, .upper = 1.0, .terms = {{0, 1.0}}});
+    }
+    cols.push_back(Col{.cost = 2.0, .lower = 0.0, .upper = kInf, .terms = {{0, 5e-8}, {1, 1.0}}});
+    for (int j = 0; j < 3; ++j) {
+        cols.push_back(Col{.cost = 0.0, .lower = 0.0, .upper = kInf, .terms = {{1, 1.0}}});
+    }
+    const LpProblem lp = makeLp(cols, {11.0, -kInf}, {kInf, 1e10});
+    DualSimplexOptions loose = simplexOptions();
+    loose.enable_scaling = false;
+    loose.final_dual_tolerance = 0.0;
+    DualSimplexSolver whole;
+    whole.setVerbose(false);
+    whole.setOptions(loose);
+    whole.load(lp);
+    const LpResult full = whole.solve();
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    solver.setOptions(loose);
+    const SiftingResult run = solveSifting(lp, solver, unguarded());
+    CHECK(run.result.status == full.status);
+    // No proof of infeasibility exists for a feasible LP.
+    CHECK_FALSE((run.result.status == Status::Infeasible &&
+                 run.stats.outcome == SiftingStats::Outcome::Rounds));
+    if (full.status == Status::Optimal) {
+        checkAnswer(lp, run, full.objective);
+    }
+}
+
 TEST_CASE("Sifting: infeasible and unbounded LPs keep the dual simplex's verdict", "[sifting]") {
     std::vector<Col> cols;
     for (int j = 0; j < 60; ++j) {

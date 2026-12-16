@@ -127,7 +127,8 @@ struct SiftingResult {
 /// 0 (then they are removed and the real costs put back) or no column prices
 /// out with them above 0. Infeasible is returned only when the duals then
 /// bound the artificials of every point of @p lp away from 0, each column
-/// left out moved over its whole range (an infinite range with a reduced
+/// left out moved over its whole range and each nonbasic variable of the
+/// restricted LP over its room (an infinite range or room with a reduced
 /// cost that improves at all proves nothing); otherwise the full LP is solved
 /// from scratch and gives the verdict (FullSolve). Optimal is returned
 /// only for a point that holds every row of @p lp to 1e-6 (pointViolation),
