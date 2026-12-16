@@ -1102,7 +1102,8 @@ TEST_CASE("Parallel: deterministic workers share global tree cuts through a pool
     }
 
     // With root cuts the pool's rows come after them in every worker's LP
-    // (#807), and the queue starts from the root basis over both.
+    // (#807). The root basis the queue starts from covers the model's rows and
+    // the root cuts, a prefix of that LP once pool rows are in it.
     const auto rooted = solveWithTreeCuts(lp, 4, true, lp_proofs, /*root_cuts=*/true);
     REQUIRE(rooted.result.status == Status::Optimal);
     CHECK_THAT(rooted.result.objective, WithinAbs(serial.result.objective, 1e-9));
@@ -1218,6 +1219,11 @@ TEST_CASE("Parallel: tree workers keep the root cuts (#807)", "[parallel][tbb][c
             CHECK(result.best_bound <= *root_bound + 1e-6);
         } else if (result.status == Status::Optimal) {
             CHECK_THAT(result.objective, WithinAbs(expected.objective, 1e-9));
+            if (lp_proofs && mode == ParallelMode::Deterministic) {
+                // Proof rows that do not match the workers' LPs are dropped,
+                // and no proof is learned. Opportunistic timing varies this.
+                CHECK(lpProofWork(solver.getConflictStats()) > 0);
+            }
         } else {
             // The default opportunistic dispatch can stop early (#446).
             CHECK(mode == ParallelMode::Opportunistic);
