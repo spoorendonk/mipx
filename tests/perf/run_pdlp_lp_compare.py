@@ -24,8 +24,12 @@ import subprocess
 import tempfile
 import time
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Callable
+
+
+MIPX_NORMS = ("l2", "linf")
 
 
 def instance_name(path: Path) -> str:
@@ -210,11 +214,14 @@ def run_mipx_pdlp(
     force_gpu: bool,
     time_limit: float,
     relax_integrality: bool,
+    norm: str = "l2",
 ) -> SolverResult:
     cmd = [
         binary,
         str(model),
         "--pdlp",
+        "--pdlp-opt-norm",
+        norm,
         "--quiet",
         "--print-backend",
         "--threads",
@@ -440,6 +447,11 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--force-mipx-gpu", action="store_true")
     p.add_argument("--no-mipx-cpu", action="store_true")
     p.add_argument("--no-mipx-gpu", action="store_true")
+    p.add_argument(
+        "--mipx-opt-norms",
+        default="l2",
+        help="Comma-separated mipx termination norms (l2, linf); linf rows end in _linf.",
+    )
     p.add_argument("--no-highs", action="store_true")
     p.add_argument("--highs-binary", default="")
     p.add_argument("--highs-ipx", action="store_true", help="Use HiGHS IPX instead of PDLP.")
@@ -449,6 +461,18 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--cuopt-cli", default="")
     p.add_argument("--cuopt-num-gpus", type=int, default=1)
     return p.parse_args()
+
+
+def parse_norms(text: str) -> list[str]:
+    norms = list(dict.fromkeys(n.strip() for n in text.split(",") if n.strip()))
+    if not norms or not set(norms) <= set(MIPX_NORMS):
+        raise SystemExit(f"--mipx-opt-norms takes a comma-separated subset of {MIPX_NORMS}")
+    return norms
+
+
+def mipx_row_name(lane: str, norm: str) -> str:
+    """The L2 rows, the default and the headline, keep the plain lane name."""
+    return lane if norm == "l2" else f"{lane}_{norm}"
 
 
 def collect_instances(instances_dir: Path, filt: str, max_instances: int) -> list[Path]:
@@ -550,6 +574,7 @@ def main() -> int:
     if not os.access(args.mipx_binary, os.X_OK):
         raise SystemExit(f"mipx binary not executable: {args.mipx_binary}")
 
+    norms = parse_norms(args.mipx_opt_norms)
     instances = collect_instances(args.instances_dir, args.instances, args.max_instances)
     highs_binary = None if args.no_highs else locate_highs_binary(args.highs_binary)
     highs_binary = resolve_executable(highs_binary)
@@ -565,38 +590,29 @@ def main() -> int:
     cuopt_cli = resolve_executable(cuopt_cli)
 
     solvers: list[tuple[str, Callable[[Path], SolverResult]]] = []
+    lanes: list[tuple[str, bool]] = []
     if not args.no_mipx_cpu:
-        solvers.append(
-            (
-                "mipx_pdlp_cpu",
-                lambda p: run_mipx_pdlp(
-                    args.mipx_binary,
-                    p,
-                    threads=args.threads,
-                    use_gpu=False,
-                    disable_presolve=args.disable_presolve,
-                    force_gpu=False,
-                    time_limit=args.time_limit,
-                    relax_integrality=args.relax_integrality,
-                ),
-            )
-        )
+        lanes.append(("mipx_pdlp_cpu", False))
     if not args.no_mipx_gpu:
-        solvers.append(
-            (
-                "mipx_pdlp_gpu",
-                lambda p: run_mipx_pdlp(
-                    args.mipx_binary,
-                    p,
-                    threads=args.threads,
-                    use_gpu=True,
-                    disable_presolve=args.disable_presolve,
-                    force_gpu=args.force_mipx_gpu,
-                    time_limit=args.time_limit,
-                    relax_integrality=args.relax_integrality,
-                ),
+        lanes.append(("mipx_pdlp_gpu", True))
+    for lane, use_gpu in lanes:
+        for norm in norms:
+            solvers.append(
+                (
+                    mipx_row_name(lane, norm),
+                    partial(
+                        run_mipx_pdlp,
+                        args.mipx_binary,
+                        threads=args.threads,
+                        use_gpu=use_gpu,
+                        disable_presolve=args.disable_presolve,
+                        force_gpu=use_gpu and args.force_mipx_gpu,
+                        time_limit=args.time_limit,
+                        relax_integrality=args.relax_integrality,
+                        norm=norm,
+                    ),
+                )
             )
-        )
     if cupdlpx_binary:
         solvers.append(
             (

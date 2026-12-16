@@ -943,11 +943,14 @@ TEST_CASE("PdlpSolver: a CUDA device present can run the PDLP kernels", "[pdlp][
 }
 
 TEST_CASE("PdlpSolver: GPU and CPU produce matching objectives", "[pdlp][gpu]") {
+    const auto norm = GENERATE(PdlpOptimalityNorm::L2, PdlpOptimalityNorm::LInf);
+    CAPTURE(norm == PdlpOptimalityNorm::LInf);
     auto lp = buildMediumLp();
 
     PdlpSolver cpu_solver;
     PdlpOptions cpu_opts;
     cpu_opts.verbose = false;
+    cpu_opts.optimality_norm = norm;
     cpu_opts.use_gpu = false;
     cpu_solver.setOptions(cpu_opts);
     cpu_solver.load(lp);
@@ -956,6 +959,7 @@ TEST_CASE("PdlpSolver: GPU and CPU produce matching objectives", "[pdlp][gpu]") 
     PdlpSolver gpu_solver;
     PdlpOptions gpu_opts;
     gpu_opts.verbose = false;
+    gpu_opts.optimality_norm = norm;
     gpu_opts.use_gpu = true;
     gpu_opts.gpu_min_rows = 0;
     gpu_opts.gpu_min_nnz = 0;
@@ -1014,6 +1018,8 @@ TEST_CASE("PdlpSolver: GPU convergence includes partial row and column blocks", 
     if (!PdlpSolver::gpuAvailable())
         SKIP("No usable CUDA device.");
 
+    const auto norm = GENERATE(PdlpOptimalityNorm::L2, PdlpOptimalityNorm::LInf);
+    CAPTURE(norm == PdlpOptimalityNorm::LInf);
     constexpr Index rows = 269;
     constexpr Index cols = 517;
     LpProblem lp;
@@ -1037,6 +1043,7 @@ TEST_CASE("PdlpSolver: GPU convergence includes partial row and column blocks", 
 
     PdlpOptions options;
     options.verbose = false;
+    options.optimality_norm = norm;
     options.use_gpu = true;
     options.gpu_min_rows = 0;
     options.gpu_min_nnz = 0;

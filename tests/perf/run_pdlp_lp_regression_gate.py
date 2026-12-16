@@ -2,12 +2,16 @@
 """Run PDLP LP self-regression gates (candidate vs baseline mipx binaries).
 
 Default gate:
-- strict algorithmic regression on `work_units` (CPU + forced-GPU lanes)
+- strict algorithmic regression on `work_units` (CPU + forced-GPU lanes), once
+  per termination norm (`--norms`, default both)
 
 Optional wall-clock gate (`--wall-clock-gate`):
 - CPU single-thread (`SIMD/AVX` proxy): `time_seconds`
 - CPU multi-thread (`--wall-mt-threads`): `time_seconds`
 - forced-GPU: `time_seconds`
+
+The wall-clock gates run L2 only: with the default restart rules the norm decides
+when PDHG stops, not what an iteration does.
 """
 
 from __future__ import annotations
@@ -21,6 +25,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from run_pdlp_lp_compare import mipx_row_name, parse_norms
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 PERF_DIR = ROOT_DIR / "tests" / "perf"
@@ -39,6 +44,7 @@ class GateScenario:
     force_gpu: bool
     max_regression_pct: float
     min_common_instances: int
+    norm: str = "l2"
 
 
 def parse_args() -> argparse.Namespace:
@@ -69,6 +75,11 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--metric", default="work_units")
     p.add_argument("--max-regression-pct", type=float, default=0.0)
     p.add_argument("--min-common-instances", type=int, default=5)
+    p.add_argument(
+        "--norms",
+        default="l2,linf",
+        help="Comma-separated termination norms the algorithmic gate runs (l2, linf).",
+    )
 
     # Optional wall-clock gates.
     p.add_argument(
@@ -230,7 +241,12 @@ def run_compare(
         str(max(1, scenario.threads)),
         "--time-limit",
         f"{scenario.time_limit:g}",
+        "--mipx-opt-norms",
+        scenario.norm,
         "--disable-presolve",
+        # Only the scenario's own lane is read below.
+        "--no-mipx-cpu" if scenario.solver == "mipx_pdlp_gpu" else "--no-mipx-gpu",
+        "--no-cupdlpx",
         "--no-highs",
         "--no-cuopt",
     ]
@@ -253,6 +269,7 @@ def run_scenario(
     max_instances: int,
 ) -> None:
     print(f"\n=== PDLP gate: {scenario.name} ({scenario.metric}) ===")
+    row_name = mipx_row_name(scenario.solver, scenario.norm)
     cand_compare = out_dir / f"{scenario.name}_candidate_compare.csv"
     base_compare = out_dir / f"{scenario.name}_baseline_compare.csv"
 
@@ -261,8 +278,8 @@ def run_scenario(
 
     cand_metric = out_dir / f"{scenario.name}_candidate_metric.csv"
     base_metric = out_dir / f"{scenario.name}_baseline_metric.csv"
-    filter_solver_csv(cand_compare, cand_metric, scenario.solver, scenario.metric)
-    filter_solver_csv(base_compare, base_metric, scenario.solver, scenario.metric)
+    filter_solver_csv(cand_compare, cand_metric, row_name, scenario.metric)
+    filter_solver_csv(base_compare, base_metric, row_name, scenario.metric)
 
     run(
         [
@@ -288,6 +305,7 @@ def is_executable(path: Path) -> bool:
 
 def main() -> int:
     args = parse_args()
+    norms = parse_norms(args.norms)
 
     candidate_binary = Path(args.candidate_binary)
     baseline_binary = Path(args.baseline_binary)
@@ -303,29 +321,24 @@ def main() -> int:
 
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    scenarios: list[GateScenario] = [
+    scenarios = [
         GateScenario(
-            name="algo_cpu",
-            solver="mipx_pdlp_cpu",
+            name=mipx_row_name(name, norm),
+            solver=solver,
             metric=args.metric,
             repeats=args.repeats,
             threads=1,
             time_limit=args.time_limit,
-            force_gpu=False,
+            force_gpu=force_gpu,
             max_regression_pct=args.max_regression_pct,
             min_common_instances=args.min_common_instances,
-        ),
-        GateScenario(
-            name="algo_gpu_forced",
-            solver="mipx_pdlp_gpu",
-            metric=args.metric,
-            repeats=args.repeats,
-            threads=1,
-            time_limit=args.time_limit,
-            force_gpu=True,
-            max_regression_pct=args.max_regression_pct,
-            min_common_instances=args.min_common_instances,
-        ),
+            norm=norm,
+        )
+        for norm in norms
+        for name, solver, force_gpu in (
+            ("algo_cpu", "mipx_pdlp_cpu", False),
+            ("algo_gpu_forced", "mipx_pdlp_gpu", True),
+        )
     ]
 
     for scenario in scenarios:

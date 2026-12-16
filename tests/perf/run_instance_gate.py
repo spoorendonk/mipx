@@ -29,7 +29,7 @@ incumbent is possible; doing so is follow-up work on #223.
 --write-expected records the classes seen at this run's time limit; pass
 --time-limit only together with per-row limits you mean to keep.
 
-    run_instance_gate.py lp  [--backends dual,barrier,pdlp]   # Netlib, per LP backend
+    run_instance_gate.py lp  [--backends dual,barrier,pdlp,pdlp-linf]   # Netlib, per LP backend
     run_instance_gate.py mip                                   # curated MIPLIB subset
     run_instance_gate.py barrier [--backends barrier-dense,barrier-sparse]  # CPU barrier, Netlib
     run_instance_gate.py barrier-cg [--backends ...]   # CPU barrier, later cg masters
@@ -130,7 +130,7 @@ SUITES: dict[str, Suite] = {
         "netlib.solu",
         GATE_DIR / "lp_expected.csv",
         10.0,
-        ("dual", "barrier", "pdlp"),
+        ("dual", "barrier", "pdlp", "pdlp-linf"),
         "tests/data/download_netlib.sh",
     ),
     "mip": Suite(
@@ -167,6 +167,9 @@ SUITES: dict[str, Suite] = {
 # The CPU barrier backends: --barrier on one normal-equations backend (#290),
 # GPU off so the gate measures the CPU path on every host.
 BARRIER_NE = {"barrier-dense": "dense", "barrier-sparse": "sparse"}
+
+# The PDLP backends: --pdlp under one termination norm (#150).
+PDLP_NORM = {"pdlp": "l2", "pdlp-linf": "linf"}
 
 
 def read_expected(path: Path, classes: tuple[str, ...] = CLASSES) -> list[Expectation]:
@@ -243,6 +246,8 @@ def solver_args(backend: str, time_limit: float) -> list[str]:
         args += ["--gap-tol", "1e-9"]
     elif backend in BARRIER_NE:
         args += ["--barrier", "--barrier-ne", BARRIER_NE[backend], "--no-gpu"]
+    elif backend in PDLP_NORM:
+        args += ["--pdlp", "--pdlp-opt-norm", PDLP_NORM[backend]]
     else:
         args.append(f"--{backend}")
     return args
@@ -343,7 +348,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "--backends",
         default="",
         help=(
-            "Comma-separated subset (lp: dual,barrier,pdlp; "
+            "Comma-separated subset (lp: dual,barrier,pdlp,pdlp-linf; "
             "barrier, barrier-cg: barrier-{dense,sparse})."
         ),
     )

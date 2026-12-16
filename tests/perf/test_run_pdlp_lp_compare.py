@@ -8,6 +8,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 COMPARE_SCRIPT = REPO_ROOT / "tests" / "perf" / "run_pdlp_lp_compare.py"
+GATE_SCRIPT = REPO_ROOT / "tests" / "perf" / "run_pdlp_lp_regression_gate.py"
 
 
 def make_executable(path: Path) -> None:
@@ -186,3 +187,83 @@ OUT
     assert len(rows) == 1
     assert rows[0]["solver"] == "mipx_pdlp_gpu"
     assert rows[0]["backend"] == "gpu"
+
+
+def norm_echo_solver(path: Path) -> None:
+    """A fake mipx whose iteration count tells which norm it was asked for."""
+    path.write_text(
+        """#!/usr/bin/env bash
+iters=0
+while [[ $# -gt 0 ]]; do
+  if [[ "$1" == "--pdlp-opt-norm" ]]; then
+    [[ "$2" == "l2" ]] && iters=2
+    [[ "$2" == "linf" ]] && iters=8
+  fi
+  shift
+done
+cat <<OUT
+PDLP backend: CPU
+Status: Optimal
+Objective: -8
+Iterations: ${iters}
+Work units: ${iters}
+Time: 0.02s
+OUT
+""",
+        encoding="utf-8",
+    )
+    make_executable(path)
+
+
+def test_compare_script_runs_each_requested_norm(tmp_path: Path) -> None:
+    instances_dir = tmp_path / "netlib"
+    instances_dir.mkdir()
+    (instances_dir / "toy.mps.gz").write_bytes(b"")
+    mipx = tmp_path / "fake_mipx.sh"
+    norm_echo_solver(mipx)
+
+    def rows(*extra: str) -> dict[str, str]:
+        out_csv = tmp_path / "norms.csv"
+        cmd = [sys.executable, str(COMPARE_SCRIPT), "--mipx-binary", str(mipx)]
+        cmd += ["--instances-dir", str(instances_dir), "--output", str(out_csv), "--repeats", "1"]
+        cmd += ["--no-cupdlpx", "--no-highs", "--no-cuopt", *extra]
+        proc = subprocess.run(cmd, capture_output=True, text=True, env=os.environ.copy())
+        assert proc.returncode == 0, proc.stdout + "\n" + proc.stderr
+        with out_csv.open(encoding="utf-8") as f:
+            return {row["solver"]: row["iterations"] for row in csv.DictReader(f)}
+
+    assert rows() == {"mipx_pdlp_cpu": "2", "mipx_pdlp_gpu": "2"}
+    assert rows("--mipx-opt-norms", "l2,linf", "--no-mipx-gpu") == {
+        "mipx_pdlp_cpu": "2",
+        "mipx_pdlp_cpu_linf": "8",
+    }
+
+
+def run_gate(tmp_path: Path, candidate: Path, baseline: Path) -> subprocess.CompletedProcess[str]:
+    instances_dir = tmp_path / "netlib"
+    instances_dir.mkdir(exist_ok=True)
+    (instances_dir / "toy.mps.gz").write_bytes(b"")
+    cmd = [sys.executable, str(GATE_SCRIPT), "--candidate-binary", str(candidate)]
+    cmd += ["--baseline-binary", str(baseline), "--netlib-dir", str(instances_dir)]
+    cmd += ["--tmp-dir", str(tmp_path / "out"), "--repeats", "1", "--min-common-instances", "1"]
+    return subprocess.run(cmd, capture_output=True, text=True, env=os.environ.copy())
+
+
+def test_regression_gate_checks_both_norms(tmp_path: Path) -> None:
+    baseline = tmp_path / "baseline.sh"
+    norm_echo_solver(baseline)
+    proc = run_gate(tmp_path, baseline, baseline)
+    assert proc.returncode == 0, proc.stdout + "\n" + proc.stderr
+    for name in ("algo_cpu", "algo_cpu_linf", "algo_gpu_forced", "algo_gpu_forced_linf"):
+        assert f"=== PDLP gate: {name} (work_units) ===" in proc.stdout
+
+    # A regression under Linf alone fails it.
+    candidate = tmp_path / "candidate.sh"
+    candidate.write_text(
+        baseline.read_text(encoding="utf-8").replace("iters=8", "iters=9"), encoding="utf-8"
+    )
+    make_executable(candidate)
+    proc = run_gate(tmp_path, candidate, baseline)
+    assert proc.returncode != 0
+    assert "=== PDLP gate: algo_cpu_linf " in proc.stdout
+    assert "algo_gpu_forced_linf" not in proc.stdout  # it stopped at the CPU lane

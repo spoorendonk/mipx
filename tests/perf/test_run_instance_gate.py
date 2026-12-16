@@ -109,6 +109,14 @@ def test_barrier_backends_run_the_cpu_barrier_on_one_ne_backend(backend: str, ne
     assert f"--{backend}" not in args
 
 
+@pytest.mark.parametrize(("backend", "norm"), [("pdlp", "l2"), ("pdlp-linf", "linf")])
+def test_pdlp_backends_run_one_termination_norm(backend: str, norm: str) -> None:
+    args = gate.solver_args(backend, 10.0)
+    assert args[args.index("--pdlp-opt-norm") + 1] == norm
+    assert "--pdlp" in args
+    assert "--pdlp-linf" not in args
+
+
 def test_barrier_backends_are_selectable_only_on_the_barrier_suite() -> None:
     def pick(suite: str, backends: str) -> list[str]:
         args = argparse.Namespace(suite=suite, backends=backends)

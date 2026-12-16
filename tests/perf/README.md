@@ -25,7 +25,7 @@ limited incumbent is follow-up work on #223.
 
 ```bash
 ./tests/data/download_netlib.sh && ./tests/data/download_miplib.sh --small
-python3 tests/perf/run_instance_gate.py lp      # all three LP backends
+python3 tests/perf/run_instance_gate.py lp      # dual, barrier, PDLP under both norms
 python3 tests/perf/run_instance_gate.py mip     # curated MIPLIB subset
 ctest --test-dir build -L instance-gate --output-on-failure   # both, via ctest
 ```
@@ -56,7 +56,9 @@ converging on one fails the gate (#256). Those rows were observed on the CPU
 barrier: the `lp` suite passes no `--no-gpu`, so a CUDA build runs the GPU
 barrier there, which no run has checked against them yet. PDLP also runs forplan, greenbeb and
 bnl2, which it once reported Optimal up to 7.7% from the optimum (#205): `dnf`
-is expected there, and the gate fails if they disagree again. The MIP list
+is expected there, and the gate fails if they disagree again. `pdlp` stops on
+L2 residuals and `pdlp-linf` on Linf ones (#150), over the same seven
+instances. The MIP list
 expects `match_1e-6` for flugpl, gen, gt2 and p0201. That includes gt2 after
 current main proved its optimum in under one second on one thread across
 seeds 1–8 (#350), superseding the temporary `dnf` expectation from #341.
@@ -1011,10 +1013,52 @@ Notes:
 - `--time-limit` is enforced as an external wall-clock cap by the harness so cross-solver PDLP runs remain comparable even though `mipx` PDLP CLI time-limit plumbing is still incomplete.
 - `backend` records actual `mipx` PDLP execution (`cpu` or `gpu`) when available, so the auto-GPU lane can be separated from threshold-driven CPU fallback.
 - `--no-mipx-cpu` or `--no-mipx-gpu` lets you benchmark only the relevant lane.
+- `--mipx-opt-norms l2,linf` runs each `mipx` lane once per termination norm (default `l2`). The L2 rows keep the plain name, the Linf rows end in `_linf`.
 - `--disable-presolve` isolates PDLP-kernel behavior and avoids presolve skew.
 - `--force-mipx-gpu` sets `--gpu-min-rows 0 --gpu-min-nnz 0` so the GPU path is always exercised.
 - `--highs-ipx` forces HiGHS IPX instead of attempting HiGHS PDLP.
 - `--relax-integrality` is supported for `mipx`, HiGHS, and cuOpt. The standalone `cuPDLPx` lane in this harness is LP-only.
+
+### Termination norm: L2 or Linf (#150)
+
+**Policy:** headline PDLP numbers, and the default (`--pdlp-opt-norm l2`), use
+L2. Use Linf rows beside them when the other solver stops on Linf, and never
+compare an L2 row with another solver's Linf row. The `work_units` regression
+gate below and the LP instance gate run both norms.
+
+With the default restart rules the norm enters only the stopping tests of the
+main loop and of polishing, so both norms follow the same iterates until one
+stops. (`restart_kkt_decay`, off by default, also reads it.)
+
+The CPU comparison behind this (2026-12-16): the 90 Netlib LPs with a reference
+in `netlib.solu`, presolve on, one thread per solve, 60 s limit, two passes with
+the pair order flipped. It ran on a shared Apple M5 Pro (6 + 12 cores of two
+speeds, four solves at once), so read the iterations, not the times, and compare
+neither with another machine's.
+
+| | L2, pass 0 / 1 | Linf, pass 0 / 1 |
+|---|---|---|
+| Solved | 73 / 73 | 73 / 73 |
+| `match_1e-6` | 68 / 68 | 68 / 67 |
+| `match_1e-4` | 5 / 5 | 5 / 6 |
+| `disagree` | 0 / 0 | 0 / 0 |
+| `dnf` | 17 / 17 | 17 / 17 |
+
+- Iterations, Linf over L2 on the LPs both solved: geomean 0.997 and 1.002 in
+  the two passes. To the first convergence, before polishing: 1.000, with the
+  same count on 63 of 72 and 64 of 73.
+- No LP is solved by one norm only. pilotnov and d2q06c differed in pass 0
+  because they run into the 60 s limit; at 300 s both norms solve both.
+- The largest differences come from how long polishing runs: share2b 235000
+  iterations under L2 and 156600 under Linf, fit1p 319200 and 365800, forplan
+  about 3.27M and 3.88M.
+- Solution quality is alike. etamacro is the one LP whose class the norm
+  decides: relative objective error 6.9e-7 under L2, 1.4e-6 under Linf, which
+  stops without polishing.
+
+GPU runs under both norms are not part of this comparison. The `[gpu]` tests
+"GPU and CPU produce matching objectives" and "GPU convergence includes partial
+row and column blocks" cover both norms on a CUDA host.
 
 PDLP self-regression gate (candidate vs baseline mipx binaries):
 
@@ -1025,9 +1069,13 @@ python3 tests/perf/run_pdlp_lp_regression_gate.py \
   --netlib-dir ./tests/data/netlib
 ```
 
-This default run enforces strict PDLP algorithmic regression (`work_units`) on:
-- `mipx_pdlp_cpu`
-- `mipx_pdlp_gpu` (forced GPU thresholds)
+This default run enforces strict PDLP algorithmic regression (`work_units`),
+once per termination norm (`--norms`, default `l2,linf`), on:
+- `mipx_pdlp_cpu` and `mipx_pdlp_cpu_linf`
+- `mipx_pdlp_gpu` and `mipx_pdlp_gpu_linf` (forced GPU thresholds)
+
+The wall-clock gates below run L2 only: the norm decides when PDLP stops, not
+what an iteration costs.
 
 Enable wall-clock gates (SIMD/AVX proxy, multithread probe, GPU):
 
