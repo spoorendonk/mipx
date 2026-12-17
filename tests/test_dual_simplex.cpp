@@ -42,6 +42,11 @@ struct DualSimplexPricingAccess {
     static bool dseActive(const DualSimplexSolver& solver) { return solver.dse_active_; }
     static bool dseFellBack(const DualSimplexSolver& solver) { return solver.dse_fell_back_; }
 
+    // DseFallbackRule::HiGHS's running density of the pivot row's structurals.
+    static Real rowApDensity(const DualSimplexSolver& solver) {
+        return solver.highs_dse_switch_.row_ap_density;
+    }
+
     // ||B^{-T} e_i||^2 per row of the current basis, from its factors.
     static std::vector<Real> exactDseWeights(const DualSimplexSolver& solver) {
         const auto m = static_cast<std::size_t>(solver.num_rows_);
@@ -3452,6 +3457,37 @@ TEST_CASE("DualSimplex: the nonbasic-only row price reaches the full scan's opti
             REQUIRE(solver.getRefactorStats().update_limit > 0);
             CHECK(solver.getRowPriceStats().nonbasic_row_builds == 1);
         }
+    }
+}
+
+TEST_CASE("DualSimplex: the row price counts the structurals the HiGHS fallback rule averages",
+          "[dual_simplex][row_price][dse]") {
+    // #840: the nonbasic-only assembly counts them as it goes; the full scan's
+    // row has basic columns too, so the rule walks it and leaves them out.
+    using Access = mipx::test::DualSimplexPricingAccess;
+    const auto lp = buildBoxedRangedLP(40, 120);
+    for (const bool force_dense : {false, true}) {
+        INFO("force_dense " << force_dense);
+        DualSimplexOptions opts;
+        opts.pricing = PricingStrategy::Auto;
+        opts.dse_fallback_rule = DseFallbackRule::HiGHS;
+        opts.force_dense_pivot_row = force_dense;
+        auto solve = [&](DualSimplexSolver& solver, bool nonbasic_only) {
+            opts.row_price_nonbasic_only = nonbasic_only;
+            solver.setVerbose(false);
+            solver.setOptions(opts);
+            solver.load(lp);
+            const auto result = solver.solve();
+            REQUIRE(result.status == Status::Optimal);
+            REQUIRE(Access::dseActive(solver));
+            return result.iterations;
+        };
+        DualSimplexSolver walked;
+        DualSimplexSolver counted;
+        const Int expected = solve(walked, false);
+        CHECK(solve(counted, true) == expected);
+        REQUIRE(Access::rowApDensity(walked) > 0.0);
+        CHECK(Access::rowApDensity(counted) == Access::rowApDensity(walked));
     }
 }
 

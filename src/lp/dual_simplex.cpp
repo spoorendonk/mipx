@@ -3903,6 +3903,8 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     }
 
     SparseWorkVector pivot_row_alpha(numVars());
+    // pivot_row_alpha's entries on structurals, from its last assembly.
+    std::size_t pivot_row_structurals = 0;
     // The row price's nonbasic-first row copy (row_price_nonbasic_only,
     // #549). The two pivot sites move their columns' entries. Every other
     // basis this loop installs (a crash, a restart, a restore) comes with a
@@ -3991,6 +3993,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     // so the next column clears and is built by it, not over all rows.
     std::vector<Index> pivot_col_pattern;
     pivot_col_pattern.reserve(static_cast<std::size_t>(num_rows_));
+    IndexSorter pivot_col_sorter;
     SparseWorkVector btran_work(num_rows_);
     // The pivot's y += theta_d rho, rho in btran_work: over rho's pattern when
     // it is sparse, else over all rows (#816). Both give the same y.
@@ -4045,8 +4048,9 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         }
         // The update of this column takes its Forrest-Tomlin spike from here.
         lu_.ftranSparse(pivot_col, pivot_col_pattern, SparseLU::Spike::Keep);
-        // Sorting costs k log k; past m / 16 entries (log k ~ 16) a scan of
-        // all m rows is the cheaper way to an ascending pattern.
+        // Past m / 16 entries a scan of all m rows gives the ascending
+        // pattern. The limit is the comparison sort's (k log k, log k ~ 16)
+        // from before #840; the charge below goes by it.
         visited += pivot_col_pattern.size() * 16 > static_cast<std::size_t>(num_rows_)
                        ? static_cast<std::uint64_t>(num_rows_)
                        : pivot_col_pattern.size();
@@ -4073,7 +4077,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 }
             }
         } else {
-            std::sort(pivot_col_pattern.begin(), pivot_col_pattern.end());
+            pivot_col_sorter.sort(pivot_col_pattern, num_rows_);
         }
         chargeWork(ActualWorkStats::ColumnSolve, visited);
         lapWork(ActualWorkStats::ColumnSolve);
@@ -4339,6 +4343,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         // Charge: the old row's clear, and below the assembly.
         chargeWork(ActualWorkStats::RowPrice, pivot_row_alpha.touched().size());
         pivot_row_alpha.clear();
+        pivot_row_structurals = 0;
         // The work this assembly does, charged under row_price_actual_work:
         // one unit per row visited (an abandoned sparse walk's rows and the
         // dense scan that resumes after it both count), plus each accumulated
@@ -4358,7 +4363,9 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             }
             auto rv = nb_rows != nullptr ? nb_rows->nonbasicRow(i) : matrix_.row(i);
             assembly_work += static_cast<uint64_t>(rv.size()) + 1;
+            const std::size_t touched_before = pivot_row_alpha.touched().size();
             pivot_row_alpha.addScaled(rho_i, rv.indices, rv.values);
+            pivot_row_structurals += pivot_row_alpha.touched().size() - touched_before;
             const Index slack = num_cols_ + i;
             if (nb_rows == nullptr || nonbasic_pos_[slack] >= 0) {
                 pivot_row_alpha.set(slack, -rho_i);
@@ -4929,7 +4936,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         }
 
         // Log every kLogFrequency iterations.
-        if (iterations_ % kLogFrequency == 0) {
+        if (verbose_ && iterations_ % kLogFrequency == 0) {
             // Compute current objective.
             Real obj_val = 0.0;
             for (Index k = 0; k < numVars(); ++k) {
@@ -4950,10 +4957,8 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             double solve_elapsed =
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - solve_start_)
                     .count();
-            if (verbose_) {
-                std::printf("%-7s  %9d  %20.10e  %11d  %7.2fs\n", "Dual", iterations_, obj_val,
-                            pinf_count, solve_elapsed);
-            }
+            std::printf("%-7s  %9d  %20.10e  %11d  %7.2fs\n", "Dual", iterations_, obj_val,
+                        pinf_count, solve_elapsed);
         }
 
 #ifdef MIPX_HAS_TBB
@@ -7592,12 +7597,18 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 const Real inv_m = 1.0 / static_cast<Real>(std::max<Index>(num_rows_, 1));
                 // HiGHS prices the row over the nonbasic columns only, so
                 // count the structurals that were nonbasic before the swap
-                // above: the entering one, not the leaving one.
+                // above: the entering one, not the leaving one. A
+                // nonbasic-only row price has no others in the row, so its
+                // assembly counted them (#840).
                 std::size_t row_ap_count = 0;
-                for (Index k : pivot_row_alpha.touched()) {
-                    if (k < num_cols_ &&
-                        (k == entering_var || (basis_pos_[k] < 0 && k != leaving_var))) {
-                        ++row_ap_count;
+                if (options_.row_price_nonbasic_only) {
+                    row_ap_count = pivot_row_structurals;
+                } else {
+                    for (Index k : pivot_row_alpha.touched()) {
+                        if (k < num_cols_ &&
+                            (k == entering_var || (basis_pos_[k] < 0 && k != leaving_var))) {
+                            ++row_ap_count;
+                        }
                     }
                 }
                 auto runningAverage = [](Real& density, Real local) {

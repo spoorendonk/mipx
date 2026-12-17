@@ -11,6 +11,55 @@
 
 namespace mipx {
 
+// Puts a list of distinct indices in ascending order. A bitmap with one
+// summary bit per word costs O(count + size / 4096), where a comparison sort's
+// k log k mispredicts its way through the list (#815).
+class IndexSorter {
+public:
+    // Every index must be in [0, size) and listed once.
+    void sort(std::span<Index> indices, Index size) {
+        assert(size >= 0);
+        if (indices.size() <= kComparisonSortMax) {
+            std::sort(indices.begin(), indices.end());
+            return;
+        }
+        const std::size_t words = (static_cast<std::size_t>(size) + 63) / 64;
+        if (bits_.size() != words) {
+            bits_.assign(words, 0);
+            summary_.assign((words + 63) / 64, 0);
+        }
+        uint64_t* const bits = bits_.data();
+        uint64_t* const summary = summary_.data();
+        for (const Index i : indices) {
+            assert(i >= 0 && i < size);
+            const auto u = static_cast<std::size_t>(i);
+            bits[u >> 6] |= uint64_t{1} << (u & 63);
+            summary[u >> 12] |= uint64_t{1} << ((u >> 6) & 63);
+        }
+        Index* out = indices.data();
+        for (std::size_t s = 0; s < summary_.size(); ++s) {
+            for (uint64_t in_summary = summary[s]; in_summary != 0; in_summary &= in_summary - 1) {
+                const std::size_t w =
+                    (s << 6) | static_cast<std::size_t>(std::countr_zero(in_summary));
+                for (uint64_t in_word = bits[w]; in_word != 0; in_word &= in_word - 1) {
+                    *out++ = static_cast<Index>(
+                        (w << 6) | static_cast<std::size_t>(std::countr_zero(in_word)));
+                }
+                bits[w] = 0;
+            }
+            summary[s] = 0;
+        }
+        assert(out == indices.data() + indices.size());
+    }
+
+private:
+    // Up to this many entries sort() compares.
+    static constexpr std::size_t kComparisonSortMax = 32;
+    // All zero between calls: a bit per index, and a bit per word of those.
+    std::vector<uint64_t> bits_;
+    std::vector<uint64_t> summary_;
+};
+
 // Dense-addressable work vector with sparse touched-entry tracking.
 // This is intended for hot simplex scratch state where most iterations touch
 // only a small subset of entries, but O(1) random access is still needed.
@@ -97,41 +146,8 @@ public:
     }
 
     // Puts the touched list in ascending order. It must hold each index once,
-    // which an external solver's list (touchedMut()) has to see to. A bitmap
-    // with one summary bit per word costs O(count + size / 4096), where a
-    // comparison sort's k log k mispredicts its way through the list (#815).
-    void sortTouched() {
-        if (touched_indices_.size() <= kComparisonSortMax) {
-            std::sort(touched_indices_.begin(), touched_indices_.end());
-            return;
-        }
-        const std::size_t words = (values_.size() + 63) / 64;
-        if (sort_bits_.size() != words) {
-            sort_bits_.assign(words, 0);
-            sort_summary_.assign((words + 63) / 64, 0);
-        }
-        uint64_t* const bits = sort_bits_.data();
-        uint64_t* const summary = sort_summary_.data();
-        for (const Index i : touched_indices_) {
-            const auto u = static_cast<std::size_t>(i);
-            bits[u >> 6] |= uint64_t{1} << (u & 63);
-            summary[u >> 12] |= uint64_t{1} << ((u >> 6) & 63);
-        }
-        Index* out = touched_indices_.data();
-        for (std::size_t s = 0; s < sort_summary_.size(); ++s) {
-            for (uint64_t in_summary = summary[s]; in_summary != 0; in_summary &= in_summary - 1) {
-                const std::size_t w =
-                    (s << 6) | static_cast<std::size_t>(std::countr_zero(in_summary));
-                for (uint64_t in_word = bits[w]; in_word != 0; in_word &= in_word - 1) {
-                    *out++ = static_cast<Index>(
-                        (w << 6) | static_cast<std::size_t>(std::countr_zero(in_word)));
-                }
-                bits[w] = 0;
-            }
-            summary[s] = 0;
-        }
-        assert(out == touched_indices_.data() + touched_indices_.size());
-    }
+    // which an external solver's list (touchedMut()) has to see to.
+    void sortTouched() { sorter_.sort(touched_indices_, size()); }
 
     [[nodiscard]] Real operator[](Index i) const {
         assert(i >= 0 && i < size());
@@ -167,13 +183,7 @@ private:
 
     std::vector<Real> values_;
     std::vector<Index> touched_indices_;
-
-    // Up to this many entries sortTouched() compares.
-    static constexpr std::size_t kComparisonSortMax = 32;
-    // sortTouched()'s scratch, all zero between calls: a bit per index, and a
-    // bit per word of those.
-    std::vector<uint64_t> sort_bits_;
-    std::vector<uint64_t> sort_summary_;
+    IndexSorter sorter_;
 };
 
 }  // namespace mipx
