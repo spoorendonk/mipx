@@ -208,6 +208,78 @@ TEST_CASE("CutPool: parallelism filtering", "[cuts]") {
     CHECK(pool.size() == 2);
 }
 
+TEST_CASE("CutPool: addCut's parallelism check agrees with cosineSimilarity", "[cuts]") {
+    // Issue #854. addCut scans the pool against a dense copy of the new cut; the
+    // reference merges each pair. A threshold just below the largest similarity
+    // must reject the cut and one just above must accept it, which holds the two
+    // together to within rounding. The scratch outlives each call, so an entry
+    // left in it by one cut would show in a later one.
+    constexpr Real kRounding = 1e-12;
+    std::mt19937 rng(854);
+    std::uniform_real_distribution<Real> unit(0.0, 1.0);
+    std::uniform_real_distribution<Real> coef(-10.0, 10.0);
+    const auto randomCut = [&] {
+        // Widths differ, so either cut may reach past the other's last column.
+        const auto cols = static_cast<Index>(5 + 195 * unit(rng));
+        const Real density = 0.05 + 0.9 * unit(rng);
+        Cut cut;
+        for (Index j = 0; j < cols; ++j) {
+            const Real v = coef(rng);
+            if (unit(rng) < density && std::abs(v) > 1e-3) {
+                cut.indices.push_back(j);
+                cut.values.push_back(v);
+            }
+        }
+        if (cut.indices.empty()) {
+            cut.indices.push_back(cols);
+            cut.values.push_back(1.0);
+        }
+        cut.upper = 1.0;
+        cut.efficacy = 1.0;
+        return cut;
+    };
+
+    int overlapping = 0;
+    for (int trial = 0; trial < 300; ++trial) {
+        CutPool pool;
+        pool.setParallelismThreshold(1.1);  // pools every cut
+        const int pooled = 1 + trial % 8;
+        for (int i = 0; i < pooled; ++i) {
+            REQUIRE(pool.addCut(randomCut()));
+        }
+        if (trial % 3 == 0) {
+            // A cut given back after a purge is compared like any other.
+            const Cut returned = randomCut();
+            REQUIRE(pool.addCut(returned));
+            const std::uint64_t id = pool.id(pool.size() - 1);
+            const std::vector<Index> last{pool.size() - 1};
+            pool.invalidate(last);
+            pool.purge();
+            REQUIRE(pool.size() == pooled);
+            pool.takeBack(id, returned);
+        }
+
+        const Cut cut = randomCut();
+        Real largest = 0.0;
+        std::uint64_t entries = 0;
+        for (Index i = 0; i < pool.size(); ++i) {
+            largest = std::max(largest, CutPool::cosineSimilarity(cut.indices, cut.values,
+                                                                  pool[i].indices, pool[i].values));
+            entries += cut.indices.size() + pool[i].indices.size();
+        }
+        if (largest > 0.0) {
+            ++overlapping;
+            pool.setParallelismThreshold(largest * (1.0 - kRounding));
+            CHECK_FALSE(pool.addCut(cut));
+        }
+        pool.setParallelismThreshold(largest * (1.0 + kRounding));
+        const std::uint64_t work_before = pool.scanWork();
+        CHECK(pool.addCut(cut));
+        CHECK(pool.scanWork() - work_before == 3 * entries);
+    }
+    CHECK(overlapping > 250);
+}
+
 TEST_CASE("CutPool: addCut rejects a numerically unsafe cut itself", "[cuts]") {
     // Issue #212. The screen is the pool's, not its callers', so a cut offered
     // straight to addCut is screened too -- however efficacious it claims to be.

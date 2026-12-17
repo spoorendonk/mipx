@@ -153,7 +153,8 @@ public:
     void setMinEfficacy(Real e) { min_efficacy_ = e; }
 
     /// Compute the cosine similarity between two sparse vectors with sorted
-    /// indices.
+    /// indices, by a merge. addCut compares one cut with many, so it scans
+    /// them against a dense copy of the cut instead (#854).
     [[nodiscard]] static Real cosineSimilarity(std::span<const Index> ind_a,
                                                std::span<const Real> val_a,
                                                std::span<const Index> ind_b,
@@ -165,7 +166,13 @@ private:
         bool installed = false;
         bool invalidated = false;
         std::uint64_t id = 0;
+        Real norm = 0.0;  // of cut.values, which never change in the pool
     };
+
+    /// Whether a pooled cut of at least this cut's efficacy is too parallel to
+    /// it. The cut must be numerically safe; norm is its Euclidean norm.
+    [[nodiscard]] bool tooParallel(const Cut& cut, Real norm);
+
     std::vector<Entry> cuts_;
     std::uint64_t next_id_ = 0;
     std::uint64_t scan_work_ = 0;

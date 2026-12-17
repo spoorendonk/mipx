@@ -74,6 +74,14 @@ Real cutLhs(const Cut& cut, std::span<const Real> primals) {
     return lhs;
 }
 
+Real euclideanNorm(std::span<const Real> values) {
+    Real norm_sq = 0.0;
+    for (const Real v : values) {
+        norm_sq += v * v;
+    }
+    return std::sqrt(norm_sq);
+}
+
 }  // namespace
 
 Real cutViolation(const Cut& cut, std::span<const Real> primals) {
@@ -172,8 +180,51 @@ Real CutPool::cosineSimilarity(std::span<const Index> ind_a, std::span<const Rea
     return std::abs(dot) / (std::sqrt(norm_a) * std::sqrt(norm_b));
 }
 
-// Ticks per entry of the two cuts cosineSimilarity reads.
+// Ticks per entry of the two cuts compared. Calibrated on cosineSimilarity's
+// merge and kept for the cheaper dense scan (#854): work units drive other
+// decisions, so a new charge would change the search.
 static constexpr std::uint64_t kScanTicks = 3;
+
+bool CutPool::tooParallel(const Cut& cut, Real norm) {
+    // The cut as a dense vector, all zero between calls. Per thread, not per
+    // pool: separators build short-lived pools.
+    static thread_local std::vector<Real> dense;
+    const auto cover = [](const Cut& c) {
+        const auto width = static_cast<std::size_t>(c.indices.back()) + 1;
+        if (dense.size() < width) {
+            dense.resize(width, 0.0);
+        }
+    };
+    cover(cut);
+    for (std::size_t k = 0; k < cut.indices.size(); ++k) {
+        dense[cut.indices[k]] = cut.values[k];
+    }
+
+    bool rejected = false;
+    for (const auto& entry : cuts_) {
+        const Cut& existing = entry.cut;
+        if (entry.invalidated || existing.valid_cutoff != cut.valid_cutoff) {
+            continue;
+        }
+        scan_work_ += kScanTicks * (cut.indices.size() + existing.indices.size());
+        cover(existing);
+        Real dot = 0.0;
+        for (std::size_t k = 0; k < existing.indices.size(); ++k) {
+            dot += dense[existing.indices[k]] * existing.values[k];
+        }
+        // Too parallel — only keep if strictly better efficacy.
+        if (std::abs(dot) / (norm * entry.norm) > parallelism_threshold_ &&
+            cut.efficacy <= existing.efficacy) {
+            rejected = true;
+            break;
+        }
+    }
+
+    for (const Index j : cut.indices) {
+        dense[j] = 0.0;
+    }
+    return rejected;
+}
 
 bool CutPool::addCut(Cut cut) {
     // The pool screens every cut itself, so no path into it can bypass
@@ -187,23 +238,12 @@ bool CutPool::addCut(Cut cut) {
         return false;
     }
 
-    // Check parallelism against existing cuts.
-    for (const auto& entry : cuts_) {
-        if (entry.invalidated || entry.cut.valid_cutoff != cut.valid_cutoff) {
-            continue;
-        }
-        const auto& existing = entry.cut;
-        scan_work_ += kScanTicks * (cut.indices.size() + existing.indices.size());
-        Real sim = cosineSimilarity(cut.indices, cut.values, existing.indices, existing.values);
-        if (sim > parallelism_threshold_) {
-            // Too parallel — only keep if strictly better efficacy.
-            if (cut.efficacy <= existing.efficacy) {
-                return false;
-            }
-        }
+    const Real norm = euclideanNorm(cut.values);
+    if (tooParallel(cut, norm)) {
+        return false;
     }
 
-    cuts_.push_back({.cut = std::move(cut), .id = next_id_++});
+    cuts_.push_back({.cut = std::move(cut), .id = next_id_++, .norm = norm});
     return true;
 }
 
@@ -246,7 +286,7 @@ std::vector<Index> CutPool::topByEfficacy(Index k, CutFamily skip_installed_fami
     std::vector<Index> indices;
     indices.reserve(cuts_.size());
     for (Index i = 0; i < size(); ++i) {
-        const auto& [cut, installed, invalidated, id] = cuts_[i];
+        const auto& [cut, installed, invalidated, id, norm] = cuts_[i];
         if (!invalidated && !cut.requiresCutoff() &&
             (!installed || skip_installed_family == CutFamily::Unknown ||
              cut.family != skip_installed_family)) {
@@ -267,7 +307,7 @@ std::vector<Index> CutPool::topByEfficacy(Index k, CutFamily skip_installed_fami
 std::vector<Index> CutPool::uninstalledByEfficacy() const {
     std::vector<Index> indices;
     for (Index i = 0; i < size(); ++i) {
-        const auto& [cut, installed, invalidated, id] = cuts_[i];
+        const auto& [cut, installed, invalidated, id, norm] = cuts_[i];
         if (!installed && !invalidated && cut.isUnconditionalGlobal() &&
             std::isfinite(cut.efficacy)) {
             indices.push_back(i);
@@ -285,7 +325,7 @@ std::vector<Index> CutPool::violatedByEfficacy(std::span<const Real> primals, Re
                                                std::span<const Real> guide) const {
     std::vector<std::pair<Index, Real>> ranked;
     for (Index i = 0; i < size(); ++i) {
-        const auto& [cut, installed, invalidated, id] = cuts_[i];
+        const auto& [cut, installed, invalidated, id, norm] = cuts_[i];
         if (installed || invalidated || cut.requiresCutoff()) {
             continue;
         }
@@ -325,7 +365,8 @@ void CutPool::markInstalled(std::span<const Index> indices) {
 void CutPool::takeBack(std::uint64_t id, const Cut& cut) {
     auto entry = std::ranges::find(cuts_, id, &Entry::id);
     if (entry == cuts_.end()) {
-        entry = cuts_.insert(cuts_.end(), {.cut = cut, .id = id});
+        entry =
+            cuts_.insert(cuts_.end(), {.cut = cut, .id = id, .norm = euclideanNorm(cut.values)});
     }
     entry->installed = false;
     entry->cut.age = 1;
@@ -344,7 +385,7 @@ std::vector<const Cut*> CutPool::inactiveGlobalCuts(Int limit, std::span<const I
     Index i = next != nullptr && *next >= 0 && *next < count ? *next : 0;
     for (Index scanned = 0; scanned < count && static_cast<Int>(candidates.size()) < limit;
          ++scanned) {
-        const auto& [cut, installed, invalidated, id] = cuts_[i];
+        const auto& [cut, installed, invalidated, id, norm] = cuts_[i];
         if (!installed && !invalidated && cut.isUnconditionalGlobal() &&
             std::ranges::find(selected, i) == selected.end()) {
             candidates.push_back(&cut);
