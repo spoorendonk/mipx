@@ -4287,8 +4287,10 @@ TEST_CASE("DualSimplex: fused CHUZC's short candidate list keeps the path",
             const auto result = solver.solve();
             REQUIRE(result.status == Status::Optimal);
             CHECK(solver.getDegeneracyStats().dual_pivots > 0);
+            const auto& stats = solver.getAdaptiveHarrisStats();
+            CHECK((stats.candidate_rescans > 0) == fused);
             return std::tuple{result.iterations, result.objective, solver.getPrimalValues(),
-                              solver.getReducedCosts()};
+                              solver.getReducedCosts(), stats.rejected_pivots};
         };
         CHECK(solveWith(true) == solveWith(false));
     }

@@ -986,6 +986,9 @@ public:
         Int overshot_repairs = 0;
         // Accepted dual pivots whose ratio test flipped bounds (#537).
         Int bfrt_flip_iterations = 0;
+        // Ratio tests whose fused scan ran again for the candidates it had
+        // left out, as the prefilter's first pass was not enough (#838).
+        Int candidate_rescans = 0;
     };
     [[nodiscard]] const AdaptiveHarrisStats& getAdaptiveHarrisStats() const {
         return adaptive_harris_stats_;

@@ -6907,6 +6907,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 }
                 if (short_list) {
                     fused.stored = collectFused(/*keep_all=*/true).stored;
+                    ++adaptive_harris_stats_.candidate_rescans;
                     short_list = false;
                     ratio_visited -= static_cast<std::uint64_t>(num_cands);
                     work_count = 0;
@@ -7285,9 +7286,10 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         // instead of every nonbasic gives the same reduced costs (each k is
         // updated on its own) at O(support) rather than O(n) (#281). A zero
         // step changes none (#838).
-        // Charge: the support's entries, or the packed ones, whichever loop
-        // below runs, if any, so that work limits fall where they did before
-        // #838; updateRowDuals charges y's.
+        // Charge: after the fused sparse scan the nonbasic entries it counted,
+        // else the row's support, whichever loop below runs, if any: the
+        // charges from before #838, so work limits fall where they did.
+        // updateRowDuals charges y's.
         chargeWork(ActualWorkStats::DualUpdate, rc_upd_count >= 0
                                                     ? static_cast<std::uint64_t>(rc_upd_count)
                                                     : pivot_row_alpha.touched().size());
