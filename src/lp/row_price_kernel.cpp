@@ -50,18 +50,21 @@ void addScaledSimd(SparseWorkVector& y, Real scale, std::span<const Index> indic
     std::size_t p = 0;
     for (; p + 4 <= n; p += 4) {
         const __m256d delta = _mm256_mul_pd(scale4, _mm256_loadu_pd(val + p));
-        if (_mm256_movemask_pd(_mm256_cmp_pd(delta, zero, _CMP_EQ_OQ)) != 0) [[unlikely]] {
+        const Index i0 = idx[p];
+        const Index i1 = idx[p + 1];
+        const Index i2 = idx[p + 2];
+        const Index i3 = idx[p + 3];
+        // A zero product, or a column repeated next to itself, as a caller's
+        // CSR with sorted rows may hold, takes the scalar loop.
+        if (_mm256_movemask_pd(_mm256_cmp_pd(delta, zero, _CMP_EQ_OQ)) != 0 || i0 == i1 ||
+            i1 == i2 || i2 == i3) [[unlikely]] {
             for (std::size_t q = p; q < p + 4; ++q) {
                 addOne(q);
             }
             continue;
         }
-        const Index i0 = idx[p];
-        const Index i1 = idx[p + 1];
-        const Index i2 = idx[p + 2];
-        const Index i3 = idx[p + 3];
         assert(std::min({i0, i1, i2, i3}) >= 0 && std::max({i0, i1, i2, i3}) < y.size());
-        assert(i0 != i1 && i0 != i2 && i0 != i3 && i1 != i2 && i1 != i3 && i2 != i3);
+        assert(i0 != i2 && i0 != i3 && i1 != i3);
         const __m128d lo = _mm_loadh_pd(_mm_load_sd(dense + i0), dense + i1);
         const __m128d hi = _mm_loadh_pd(_mm_load_sd(dense + i2), dense + i3);
         const __m256d before = _mm256_set_m128d(hi, lo);

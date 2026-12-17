@@ -9,8 +9,9 @@ namespace mipx {
 
 /// y.addScaled(scale, indices, values), four entries at a time where the
 /// library is built with AVX2 and addScaled() itself where it is not (#857).
-/// The indices must be distinct, as a matrix row's are. Values, touched list
-/// and its order are addScaled()'s, bit for bit.
+/// An index repeated in the list must sit next to its repeats, as in a matrix
+/// row with sorted columns (the simplex's own rows hold each column once).
+/// Values, touched list and its order are addScaled()'s, bit for bit.
 ///
 /// Only the arithmetic is vectorized: the loads and stores stay scalar, which
 /// beat AVX-512's gather and scatter on Zen 4. It is defined in its own source

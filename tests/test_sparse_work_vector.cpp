@@ -134,8 +134,19 @@ TEST_CASE("addScaledSimd matches addScaled bit for bit", "[core][row_price]") {
             // The last row touches every index: the list fills to size().
             for (int row = 0; row < 12; ++row) {
                 std::ranges::shuffle(all, rng);
-                const auto n = static_cast<std::size_t>(row == 11 ? size : length(rng));
-                const std::span<const Index> indices(all.data(), n);
+                auto n = static_cast<std::size_t>(row == 11 ? size : length(rng));
+                std::vector<Index> indices(all.begin(),
+                                           all.begin() + static_cast<std::ptrdiff_t>(n));
+                if (round % 3 == 0 && n > 0) {
+                    // Sorted, with repeats next to each other, as a caller's
+                    // CSR may hold them.
+                    std::ranges::sort(indices);
+                    for (std::size_t p = 0; p < n; p += 3) {
+                        indices.insert(indices.begin() + static_cast<std::ptrdiff_t>(p),
+                                       indices[p]);
+                        ++n;
+                    }
+                }
                 std::vector<Real> values;
                 for (std::size_t p = 0; p < n; ++p) {
                     values.push_back(rounding ? real(rng) : small(rng));
