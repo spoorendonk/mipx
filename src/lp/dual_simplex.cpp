@@ -53,6 +53,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <limits>
 #include <numbers>
 #include <numeric>
@@ -1337,6 +1338,7 @@ LpResult DualSimplexSolver::solve() {
     row_price_stats_ = RowPriceStats{};
     dse_fallback_stats_ = DseFallbackStats{};
     dse_init_stats_ = DseInitStats{};
+    chuzr_stats_ = ChuzrStats{};
     actual_work_ = ActualWorkStats{};
     // LU ticks from before this call (edits, tableau rows) are not its work.
     actual_lu_mark_ = lu_.workUnits().ticks();
@@ -3347,6 +3349,32 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     highs_dse_switch_ = HighsDseSwitch{};
     highs_dse_switch_.iteration0 = iterations_;
 
+    // CHUZR's short candidate list (#841). While short_live, short_rows holds
+    // exactly the infeasible rows whose score is at least short_cutoff,
+    // short_scores their scores, and short_slot[i] row i's place in both (-1
+    // if absent), so that the scan reads one array in order. A score changes
+    // where its row's value, bounds or weight do. A pivot changes those of its
+    // column's and its flips' rows, and clamps the weight of devex_clamp_row_,
+    // and each is then scored again (noteShortRows); anything that rewrites
+    // more of them clears short_live.
+    std::vector<Index> short_rows;
+    std::vector<Real> short_scores;
+    std::vector<Index> short_slot(static_cast<std::size_t>(num_rows_), -1);
+    std::vector<Real> short_nth;  // scratch of the build
+    Real short_cutoff = 0.0;
+    bool short_live = false;
+    bool short_built = false;  // a list was built and its service not yet judged
+    // A list longer than this is dropped, as one that ran out.
+    std::size_t short_max_rows = 0;
+    // Scans the live list has settled. One that settled few did not repay its
+    // build, so the next build waits short_wait full scans, twice as long
+    // each time in a row.
+    Int short_served = 0;
+    Int short_wait = 0;
+    Int short_wait_next = 0;
+    // Running average of the rows a pivot scores again, or would with a list.
+    Real short_touched_rows = 0.0;
+
     // Helper: initialize DSE weights.
     //
     // The exact initialization w_i = ||B^{-T} e_i||^2 requires m BTRANs and is
@@ -3425,6 +3453,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         if (dse_weights_valid_) {
             return;
         }
+        short_live = false;
         constexpr Index kExactInitMinDim = 50;
         const bool exact = std::exchange(dse_exact_init_pending_, false) ||
                            (options_.dse_exact_init && num_rows_ >= kExactInitMinDim &&
@@ -3473,6 +3502,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         dse_weights_valid_ = false;
         dse_row_exact_.clear();
         std::fill(devex_weights_.begin(), devex_weights_.end(), 1.0);
+        short_live = false;
         devex_reset_count_ = 0;
         if (dse_fallback_stats_.first_fallback_iteration < 0) {
             // The pivot in progress counts, as in HiGHS's switch rule.
@@ -5119,6 +5149,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 }
             }
             row_m_gen = merit_inputs_gen;
+            short_live = false;
             // Charge: the rows, once for their bounds and once for the scan
             // (not the fills, nor a stale row x's refresh).
             chargeWork(ActualWorkStats::Rebuild, 2 * static_cast<std::uint64_t>(num_rows_));
@@ -5173,12 +5204,53 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             }
         };
 
+        // Score the rows again on CHUZR's short list, once their merits and
+        // weights are final (#841). Rows off the list are first tested without
+        // the division, loosened by more than the rounding of either side, so
+        // that it misses no row.
+        auto noteShortRows = [&](std::span<const Index> rows) {
+            const Real low_cutoff = short_cutoff * (1.0 - 1e-12);
+            const Real* merit = row_m.data();
+            const Real* weight = devex_weights_.data();
+            const Index* pos_of = infeasible_pos.data();
+            chargeWork(ActualWorkStats::Pricing, rows.size());
+            for (const Index i : rows) {
+                const Index slot = short_slot[static_cast<std::size_t>(i)];
+                const bool infeasible = pos_of[i] >= 0;
+                if (slot < 0 && (!infeasible || !(merit[i] >= low_cutoff * weight[i]))) {
+                    continue;
+                }
+                const Real score = infeasible ? merit[i] / weight[i] : 0.0;
+                if (score >= short_cutoff) {
+                    if (slot >= 0) {
+                        short_scores[static_cast<std::size_t>(slot)] = score;
+                    } else {
+                        short_slot[static_cast<std::size_t>(i)] =
+                            static_cast<Index>(short_rows.size());
+                        short_rows.push_back(i);
+                        short_scores.push_back(score);
+                    }
+                } else if (slot >= 0) {
+                    // Swap-erase.
+                    const Index last = short_rows.back();
+                    short_rows[static_cast<std::size_t>(slot)] = last;
+                    short_scores[static_cast<std::size_t>(slot)] = short_scores.back();
+                    short_slot[static_cast<std::size_t>(last)] = slot;
+                    short_slot[static_cast<std::size_t>(i)] = -1;
+                    short_rows.pop_back();
+                    short_scores.pop_back();
+                }
+            }
+        };
+
         // Deferred infeasible set rebuild (from bound perturbation or stall restart).
         if (need_infeasible_rebuild) {
             rebuildInfeasibleSet();
             need_infeasible_rebuild = false;
         }
 
+        // The top of the loop (the iteration log, the limits) is not pricing.
+        lapWork(ActualWorkStats::Other);
         // ---- CHUZR: Find leaving variable (Devex pricing) ----
         // Reinitialize after an untracked pivot or an invalid weight update,
         // even when there was no reinversion.
@@ -5230,18 +5302,79 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             }
             chargeWork(ActualWorkStats::Pricing, infeasible_rows.size());
             row_m_gen = merit_inputs_gen;
+            short_live = false;
         }
 
         // Scan only the maintained infeasible set instead of all rows. By
         // default the score is scoreRow's: m / w, the same double as
         // viol * viol / w, and a row within tolerance (m == 0) scores 0 and is
         // never taken. chuzr_division_free compares instead (below).
+        // The count is the whole set's even when the short list settles the
+        // scan: work units pace the search and stay those of the full scan.
         work_.count(static_cast<uint64_t>(infeasible_rows.size()));  // pricing scan
-        chargeWork(ActualWorkStats::Pricing, infeasible_rows.size());
         current_pinf_count = static_cast<Int>(infeasible_rows.size());
-        {
+        const bool short_usable = options_.chuzr_short_list && !options_.chuzr_division_free &&
+                                  leaving_primal_tol >= kPrimalTol;
+        if (!short_usable) {
+            short_live = false;
+        }
+        if (short_live) {
+            // The best row is on the list if its score reaches the cutoff,
+            // and so is every row tied with it. The full scan takes the first
+            // of those in the set's order.
+            const std::size_t listed = short_rows.size();
+            chargeWork(ActualWorkStats::Pricing, listed);
+            chuzr_stats_.rows_scanned += static_cast<std::int64_t>(listed);
+            // Eight lanes, as one running maximum waits on itself.
+            std::array<Real, 8> best{};
+            const Real* const scores = short_scores.data();
+            std::size_t next = 0;
+            for (; next + best.size() <= listed; next += best.size()) {
+                for (std::size_t l = 0; l < best.size(); ++l) {
+                    best[l] = scores[next + l] > best[l] ? scores[next + l] : best[l];
+                }
+            }
+            for (; next < listed; ++next) {
+                best[0] = std::max(best[0], scores[next]);
+            }
+            max_score = *std::max_element(best.begin(), best.end());
+            Index leaving_pos = num_rows_;
+            for (std::size_t s = 0; s < listed; ++s) {
+                if (short_scores[s] == max_score) {
+                    const Index pos = infeasible_pos[static_cast<std::size_t>(short_rows[s])];
+                    if (pos < leaving_pos) {
+                        leaving_row = short_rows[s];
+                        leaving_pos = pos;
+                    }
+                }
+            }
+            if (leaving_row >= 0) {
+                ++short_served;
+                ++chuzr_stats_.short_scans;
+            }
+            if (leaving_row < 0 || listed > short_max_rows) {
+                short_live = false;  // run out, or grown long
+            }
+        }
+        const bool list_settled = leaving_row >= 0;
+#ifndef NDEBUG
+        const Index short_leaving_row = leaving_row;
+        if (short_leaving_row >= 0) {
+            max_score = 0.0;
+            leaving_row = -1;
+        }
+        const bool full_scan = true;
+#else
+        const bool full_scan = !list_settled;
+#endif
+        if (full_scan) {
             const Real* merit = row_m.data();
             const Real* weight = devex_weights_.data();
+            if (!list_settled) {  // not the Debug check of the list's choice
+                chargeWork(ActualWorkStats::Pricing, infeasible_rows.size());
+                ++chuzr_stats_.full_scans;
+                chuzr_stats_.rows_scanned += static_cast<std::int64_t>(infeasible_rows.size());
+            }
             if (leaving_primal_tol < kPrimalTol) {
                 // The final primal tolerance (#695): the set holds every row
                 // past it, those off by round-off on a large value too, which
@@ -5296,6 +5429,83 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                         max_score = score;
                         leaving_row = i;
                     }
+                }
+            }
+        }
+#ifndef NDEBUG
+        // Debug builds scan the whole set every time and check the list.
+        assert(short_leaving_row < 0 || short_leaving_row == leaving_row);
+#endif
+        if (short_built && !short_live) {
+            // The last list is gone, whatever dropped it.
+            constexpr Int kShortMinServed = 16;
+            constexpr Int kShortMaxWait = 1024;
+            short_built = false;
+            short_wait_next = short_served >= kShortMinServed
+                                  ? 0
+                                  : std::clamp(2 * short_wait_next, kShortMinServed, kShortMaxWait);
+            short_wait = short_wait_next;
+        }
+        // HiGHS's thresholds (HEkkDualRHS::createInfeasList): a set over 500
+        // rows and 1% of them all, and a list of 500 rows or 0.1% of the set.
+        // Its third, pivot columns under 5% dense, is not enough here, as the
+        // full scan streams its rows and the list's upkeep does not: on
+        // sing44 (2% dense) a pivot scores three quarters as many rows as the
+        // set holds, and the list tripled CHUZR's time. So the set must hold
+        // three times as many.
+        constexpr std::size_t kShortMinRows = 500;
+        if (short_usable && !short_live && infeasible_rows.size() > kShortMinRows &&
+            infeasible_rows.size() > static_cast<std::size_t>(num_rows_) / 100 &&
+            static_cast<Real>(infeasible_rows.size()) > 3.0 * short_touched_rows) {
+            if (short_wait > 0) {
+                --short_wait;
+            } else {
+                const std::size_t count = infeasible_rows.size();
+                const std::size_t target = std::max(kShortMinRows, count / 1000);
+                const auto shortScore = [&](Index i) -> Real {
+                    const Real score = row_m[static_cast<std::size_t>(i)] / devex_weights_[i];
+                    return score > 0.0 ? score : 0.0;  // and NaN
+                };
+                for (const Index i : short_rows) {
+                    short_slot[static_cast<std::size_t>(i)] = -1;
+                }
+                short_rows.clear();
+                short_scores.clear();
+                short_nth.clear();
+                for (const Index i : infeasible_rows) {
+                    short_nth.push_back(shortScore(i));
+                }
+                const auto nth = short_nth.begin() + static_cast<std::ptrdiff_t>(target - 1);
+                std::nth_element(short_nth.begin(), nth, short_nth.end(), std::greater<>{});
+                short_cutoff = *nth;
+                // The list takes every row tied at the cutoff. Where they are
+                // many, it takes the rows above them only.
+                if (static_cast<std::size_t>(std::count(nth, short_nth.end(), short_cutoff)) >
+                    target) {
+                    short_cutoff =
+                        std::nextafter(short_cutoff, std::numeric_limits<Real>::infinity());
+                }
+                // Above every score the floor makes up for an underflow.
+                if (short_cutoff > std::numeric_limits<Real>::min()) {
+                    for (const Index i : infeasible_rows) {
+                        const Real score = shortScore(i);
+                        if (score >= short_cutoff) {
+                            short_slot[static_cast<std::size_t>(i)] =
+                                static_cast<Index>(short_rows.size());
+                            short_rows.push_back(i);
+                            short_scores.push_back(score);
+                        }
+                    }
+                }
+                chargeWork(ActualWorkStats::Pricing, 2 * static_cast<std::uint64_t>(count));
+                short_live = !short_rows.empty();
+                short_max_rows = 4 * target;
+                short_served = 0;
+                if (short_live) {
+                    short_built = true;
+                    ++chuzr_stats_.list_builds;
+                } else {
+                    short_wait = 16;
                 }
             }
         }
@@ -6239,6 +6449,10 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 }
                 if (options_.dse_exact_pivot_weight) {
                     devex_weights_[leaving_row] = computed_weight;
+                    if (short_live) {
+                        // The pivot may yet be rejected, the weight kept.
+                        noteShortRows({&leaving_row, 1});
+                    }
                     if (dseRowsTracked()) {
                         dse_row_exact_[leaving_row] = 1;  // and after the pivot
                     }
@@ -7417,6 +7631,11 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             devex_weights_[leaving_row] = 1.0 / pivot_sq;
             devex_clamp_row_ = leaving_row;
         };
+        // The weight update clamps this row's weight, in the column or not.
+        const Index clamped_row = devex_clamp_row_;
+        if (clamped_row == kDevexClampAll) {
+            short_live = false;
+        }
         if (dse_active_) {
             // DSE (Dual Steepest Edge) weight update via Goldfarb-Forrest formula.
             //
@@ -7573,6 +7792,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             if (retainDseWeights() && !dse_weights_valid_) {
                 dse_row_exact_.clear();
                 std::fill(devex_weights_.begin(), devex_weights_.end(), 1.0);
+                short_live = false;
             }
             // Every weight is now at least kDualTol.
             devex_clamp_row_ = -1;
@@ -7693,6 +7913,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 // DSE for the pass) dropped the reference set: begin one at
                 // the basis before this pivot, as at a pass start.
                 beginDevexFramework(entering_var, leaving_var);
+                short_live = false;
             }
             Real computed_weight = 0.0;
             // Charge: the row's support here, the column's below (mipx's own
@@ -7755,6 +7976,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             if (options_.devex_highs_framework ? new_framework
                                                : devex_reset_count_ >= kDevexResetFreq) {
                 beginDevexFramework();
+                short_live = false;
             }
         } else {
             updateMipxDevexWeights();
@@ -7763,8 +7985,12 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 chargeWork(ActualWorkStats::WeightUpdate, devex_weights_.size());
                 std::fill(devex_weights_.begin(), devex_weights_.end(), 1.0);
                 devex_reset_count_ = 0;
+                short_live = false;
             }
         }
+        short_touched_rows =
+            0.95 * short_touched_rows +
+            0.05 * static_cast<Real>(pivot_col_support.size() + flip_pattern.size());
 
         lapWork(ActualWorkStats::WeightUpdate);
         // ---- LU update ----
@@ -7884,6 +8110,15 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             }
             chargeWork(ActualWorkStats::PrimalUpdate, pivot_col_tiny.size());
             lapWork(ActualWorkStats::PrimalUpdate);
+            if (short_live) {
+                // Every row the pivot gave a new value, bound or weight.
+                noteShortRows(flip_pattern);
+                noteShortRows(pivot_col_support);
+                if (clamped_row >= 0 && clamped_row < num_rows_) {
+                    noteShortRows({&clamped_row, 1});
+                }
+                lapWork(ActualWorkStats::Pricing);
+            }
         }
 
         // Track total iteration work for DSE cost/benefit analysis.

@@ -672,6 +672,19 @@ struct DualSimplexOptions {
     // Off by default; #562 has the A/B.
     bool chuzr_division_free = false;
 
+    // CHUZR scans a short list of candidates instead of every infeasible row
+    // while there are many of them and a pivot moves few rows (#841),
+    // after HiGHS's HEkkDualRHS::createInfeasList. The list holds every
+    // infeasible row whose score is at least a cutoff, the scores' 500th
+    // largest (or 0.1% of them) when it was built. Only the rows of a pivot's
+    // column and flips change score, and they are checked against the cutoff
+    // as they do, so the list stays complete; once no score in it reaches the
+    // cutoff, the next full scan builds another. Unlike HiGHS's, the row
+    // chosen is always the full scan's, ties included, so the path is
+    // bit-identical. Not used with chuzr_division_free, nor at the final
+    // primal tolerance.
+    bool chuzr_short_list = true;
+
     // CHUZC computes each candidate's dual slack, |alpha|, the Harris bound
     // and the row's finiteness and dual-infeasibility checks as it collects
     // the candidate (#586), as HiGHS's choosePossible does, instead of in
@@ -789,6 +802,7 @@ inline DualSimplexOptions DualSimplexOptions::legacy() {
     o.row_price_nonbasic_only = false;
     o.fused_update_passes = false;
     o.fused_chuzc = false;
+    o.chuzr_short_list = false;
     o.final_dual_tolerance = 0.0;
     o.final_primal_tolerance = 0.0;
     o.auto_dse_each_solve = false;
@@ -1098,6 +1112,15 @@ public:
         std::int64_t kept_rows = 0;      // warm_exact_dse_reuse (#829)
     };
     [[nodiscard]] const DseInitStats& getDseInitStats() const { return dse_init_stats_; }
+
+    /// CHUZR's scans in the most recent solve(), all passes (#841).
+    struct ChuzrStats {
+        std::int64_t full_scans = 0;    // of the whole infeasible set
+        std::int64_t short_scans = 0;   // settled by the short candidate list
+        std::int64_t list_builds = 0;   // short lists built
+        std::int64_t rows_scanned = 0;  // by both kinds of scan
+    };
+    [[nodiscard]] const ChuzrStats& getChuzrStats() const { return chuzr_stats_; }
 
     /// Basis starts and recoveries across all passes of the most recent solve().
     struct BasisStartStats {
@@ -1726,6 +1749,7 @@ private:
     RowPriceStats row_price_stats_{};
     DseFallbackStats dse_fallback_stats_{};
     DseInitStats dse_init_stats_{};
+    ChuzrStats chuzr_stats_{};
     // The second work counter (#622). Open for the length of a solve() under
     // actual_work_counter; closed, the two calls below do nothing.
     ActualWorkStats actual_work_{};
