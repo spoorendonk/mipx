@@ -225,7 +225,8 @@ public:
     [[nodiscard]] Index denseTailStepsForTesting() const { return dense_tail_steps_; }
 
     /// Peel the basis's column singletons (slacks among them), then its row
-    /// singletons, in a counting pass over a compact copy of the basis before
+    /// singletons (the other way round under setRowSingletonsFirst), in a
+    /// counting pass over a compact copy of the basis before
     /// the Markowitz structures are built, and build those for the remaining
     /// kernel only, as HiGHS's buildSimple does (#556). Singleton steps
     /// update no other entry, so the peeled factors' values are the ones the
@@ -266,7 +267,9 @@ public:
     /// kernel's structures for the kernel's rows and columns only, in an
     /// index space of their own (#579), and takes the column singletons' U
     /// rows straight from the pre-pass's row-wise copy in finishUStorage
-    /// rather than copying them out entry by entry first (#580). There, when
+    /// rather than copying them out entry by entry first (#580); under
+    /// setRowSingletonsFirst only those of setLogicalFirst's unit columns,
+    /// the others are copied out. There, when
     /// the filter drops no basis entry, the pre-pass reads the basis through
     /// views of the matrix's CSC instead of a copy, and L's adjacency and
     /// supernode detection jump the runs of steps with empty etas (#581).
