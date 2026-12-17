@@ -3494,6 +3494,20 @@ Index SparseLU::reachLimit() const {
         1, static_cast<Index>(2.0 * kHyperSparseMaxDensity * static_cast<Real>(dim_)));
 }
 
+void SparseLU::pruneSeeds(std::span<Real> x, std::vector<Index>& pattern) const {
+    if (solve_drop_tol_ == 0.0) {
+        return;
+    }
+    work_.count(static_cast<uint64_t>(pattern.size()));
+    std::erase_if(pattern, [&](Index step) {
+        if (std::abs(x[step]) > solve_drop_tol_) {
+            return false;
+        }
+        x[step] = 0.0;
+        return true;
+    });
+}
+
 bool SparseLU::useHyperSparse(SolveStage stage, std::size_t nnz) const {
     if (solve_kernel_ != SolveKernel::Auto) {
         return solve_kernel_ == SolveKernel::AlwaysHyperSparse;
@@ -3894,6 +3908,7 @@ void SparseLU::ftranSparse(std::span<Real> rhs, std::vector<Index>& pattern, Spi
             work_.count(static_cast<uint64_t>(steps.size()));
         }
     }
+    pruneSeeds(work, steps);
     solveUStage(work, steps);
 
     // Step 4: x = Q * y, leaving the scratch all zero again.
@@ -4109,6 +4124,7 @@ void SparseLU::btranSparse(std::span<Real> rhs, std::vector<Index>& pattern) con
         }
         applyRowEtasTranspose(work, steps);
     }
+    pruneSeeds(work, steps);
     solveLTransposeStage(work, steps);
 
     // Step 5: y = P^T * work: rhs[row_perm[step]] = work[step], leaving the

@@ -549,6 +549,13 @@ private:
     void solveUTransposeStage(std::span<Real> x, std::vector<Index>& pattern) const;
     void solveLTransposeStage(std::span<Real> x, std::vector<Index>& pattern) const;
 
+    /// Drop the steps whose value the drop tolerance takes as zero from
+    /// `pattern`, the first stage's result and the row etas' fill: the next
+    /// stage would search everything they reach for nothing. Without a
+    /// tolerance it keeps them all: fewer seeds change the order of the sums,
+    /// and those solves stay bit for bit as they were.
+    void pruneSeeds(std::span<Real> x, std::vector<Index>& pattern) const;
+
     /// Whether `stage` runs hyper-sparse on an input of `nnz` nonzeros.
     [[nodiscard]] bool useHyperSparse(SolveStage stage, std::size_t nnz) const;
     /// Fold a stage's result size into its density prediction.

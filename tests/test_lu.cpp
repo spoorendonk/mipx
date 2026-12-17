@@ -3476,6 +3476,50 @@ TEST_CASE("SparseLU: the solve drop tolerance leaves no tiny entry in a result",
     CHECK(tiny(1e-14) == 0);
 }
 
+TEST_CASE("SparseLU: a stage searches nothing from the steps the last one zeroed", "[lu]") {
+    // FTRAN of the basis column pivoted first leaves one nonzero after L^-1,
+    // at step 0, and round-off or zero in every other step it reached. Step 0
+    // has nothing above it in U, so with the drop tolerance the U stage scans
+    // no edge (#852); without it, it starts from all of them. BTRAN of the
+    // row pivoted first does the same between U^-T and L^-T.
+    constexpr Index n = 200;
+    const SparseMatrix A = heavyFillBasis(n, 0, 6, 8422U, true);
+    std::vector<Index> basis(n);
+    std::iota(basis.begin(), basis.end(), 0);
+    const bool transpose = GENERATE(false, true);
+    const bool by_row = GENERATE(false, true);
+    CAPTURE(transpose, by_row);
+    const auto edges = [&](Real drop) {
+        SparseLU lu;
+        lu.setForrestTomlin(true);
+        lu.setSolveKernel(SparseLU::SolveKernel::AlwaysHyperSparse);
+        lu.setLTransposeByRow(by_row);
+        lu.setSolveDropTolerance(drop);
+        lu.factorize(A, basis);
+        std::vector<Real> z(static_cast<std::size_t>(n), 0.0);
+        const Index first = transpose ? lu.rowPermutation()[0] : lu.colPermutation()[0];
+        z[static_cast<std::size_t>(first)] = 1.0;
+        std::vector<Real> x =
+            transpose ? denseMultiplyTranspose(A, basis, z) : denseMultiply(A, basis, z);
+        std::vector<Index> pattern;
+        for (Index i = 0; i < n; ++i) {
+            if (x[static_cast<std::size_t>(i)] != 0.0) {
+                pattern.push_back(i);
+            }
+        }
+        SparseLU::SolveStats stats;
+        lu.setSolveStats(&stats);
+        transpose ? lu.btranSparse(x, pattern) : lu.ftranSparse(x, pattern);
+        checkPattern(x, pattern);
+        checkClose(x, z);
+        const SparseLU::SolveStats::Stage& last = stats.stages[transpose ? 1 : 3];
+        CHECK(last.hyper == 1);
+        return last.reach_edges;
+    };
+    CHECK(edges(0.0) > 0);
+    CHECK(edges(1e-14) == 0);
+}
+
 TEST_CASE("SparseLU: a tiny unit right-hand side keeps no row eta under the drop tolerance",
           "[lu][forrest_tomlin]") {
     // BTRAN of 1e-13 e_p drops what U^-T e_p holds below 0.1. The update at p
