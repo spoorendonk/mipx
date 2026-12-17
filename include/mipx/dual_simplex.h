@@ -306,6 +306,14 @@ struct DualSimplexOptions {
     // singleton pre-pass. On by default (#609); the CLI's
     // --dual-lu-logical-first off.
     bool lu_logical_first = true;
+    // BTRAN's L^-T stage scatters over a row-wise copy of L, as HiGHS's does,
+    // instead of taking each reached step's dot product
+    // (SparseLU::setLTransposeByRow, #842). On by default.
+    bool lu_ltranspose_by_row = true;
+    // Entries of at most this magnitude are zero in the FTRAN and BTRAN
+    // solves (SparseLU::setSolveDropTolerance, #842). The default is HiGHS's
+    // 1e-14; 0 keeps every nonzero.
+    Real lu_solve_drop_tolerance = 1e-14;
     // Work-based refactor trigger (SparseLU::setWorkRefactorRatio, #556):
     // refactor once the update etas' solve work since the last
     // factorization reaches this ratio times that factorization's work, its
@@ -802,6 +810,8 @@ inline DualSimplexOptions DualSimplexOptions::legacy() {
     o.lu_threshold_pivot_search = false;
     o.lu_logical_first = false;
     o.lu_work_refactor_ratio = 0.0;
+    o.lu_ltranspose_by_row = false;
+    o.lu_solve_drop_tolerance = 0.0;
     o.row_price_nonbasic_only = false;
     o.fused_update_passes = false;
     o.fused_chuzc = false;

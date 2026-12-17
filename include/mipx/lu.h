@@ -305,6 +305,26 @@ public:
     /// Unit-column steps the last factorization took first (setLogicalFirst).
     [[nodiscard]] Index unitStepsForTesting() const { return unit_steps_; }
 
+    /// Keep a row-wise copy of L's values and run BTRAN's L^-T stage over it
+    /// (#842), as HiGHS's btranL does: each step's value, once final, is
+    /// scattered into the earlier steps whose etas hold it, and a zero skips
+    /// its row. Without it every step the stage reaches takes the dot product
+    /// of its whole eta, whatever is zero in it. The sums come in another
+    /// order, so results differ in round-off. Takes effect at the next
+    /// factorization. Off by default.
+    void setLTransposeByRow(bool enable) { ltranspose_by_row_ = enable; }
+    [[nodiscard]] bool lTransposeByRow() const { return ltranspose_by_row_; }
+    /// In the FTRAN and BTRAN stages, take a solution entry of at most `tol`
+    /// in magnitude as zero once it is final, before the division by U's
+    /// pivot, as HiGHS's solves do at 1e-14 (#842): it is not scattered,
+    /// it is zero in the result, and it is in neither the spike nor the row
+    /// eta a Forrest-Tomlin update stores from those solves. Such entries are
+    /// mostly cancellations that missed zero by round-off, each of which
+    /// spreads to everything it reaches. Product-form etas and mixed
+    /// precision ignore it. 0, the default, keeps every nonzero.
+    void setSolveDropTolerance(Real tol) { solve_drop_tol_ = std::max<Real>(0.0, tol); }
+    [[nodiscard]] Real solveDropTolerance() const { return solve_drop_tol_; }
+
     /// Enable/disable mixed-precision mode (FP32 factorization + FP64 iterative refinement).
     void setMixedPrecision(bool enable) { mixed_precision_enabled_ = enable; }
     [[nodiscard]] bool mixedPrecision() const { return mixed_precision_active_; }
@@ -507,6 +527,9 @@ private:
     /// Dense L and L^T solves in elimination order (supernodal when panels exist).
     void solveLDense(std::span<Real> x) const;
     void solveLTransposeDense(std::span<Real> x) const;
+    /// The dense L^T solve over L's row-wise copy (setLTransposeByRow);
+    /// `pattern` is replaced by the result's nonzeros, in reverse order.
+    void solveLTransposeRowsDense(std::span<Real> x, std::vector<Index>& pattern) const;
 
     /// Backward solve with U (upper triangular, row-wise).
     void solveU(std::span<Real> x) const;
@@ -640,6 +663,12 @@ private:
     // -> t.
     std::vector<Index> eta_rev_start_;
     std::vector<Index> eta_rev_src_;
+    // The etas' values in that order (setLTransposeByRow); the solves use them
+    // when the last factorization built them (ltranspose_rows_).
+    std::vector<Real> eta_rev_value_;
+    bool ltranspose_by_row_ = false;
+    bool ltranspose_rows_ = false;
+    Real solve_drop_tol_ = 0.0;
 
     // Supernodal grouping for dense panel L-solve.
     // A supernode is a group of consecutive elimination steps where the eta

@@ -2633,6 +2633,8 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
     // Build elimination-order eta adjacency for hyper-sparse solves.
     eta_target_.resize(eta_index_.size());
     eta_rev_start_.assign(static_cast<std::size_t>(dim_ + 1), 0);
+    ltranspose_rows_ = ltranspose_by_row_;
+    eta_rev_value_.resize(ltranspose_rows_ ? eta_index_.size() : 0);
     if (fast_setup_) {
         // The same adjacency without a visit to each step (#581): a
         // column-singleton step has an empty eta, and the pre-pass peels
@@ -2664,6 +2666,9 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
             for (Index k = eta_start_[step]; k < eta_start_[step + 1]; ++k) {
                 const Index pos = rev_cursor[static_cast<std::size_t>(eta_target_[k])]++;
                 eta_rev_src_[static_cast<std::size_t>(pos)] = step;
+                if (ltranspose_rows_) {
+                    eta_rev_value_[static_cast<std::size_t>(pos)] = eta_value_[k];
+                }
             }
         }
     } else {
@@ -2691,6 +2696,9 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
                 Index target = eta_target_[k];
                 Index pos = rev_cursor[static_cast<std::size_t>(target)]++;
                 eta_rev_src_[static_cast<std::size_t>(pos)] = step;
+                if (ltranspose_rows_) {
+                    eta_rev_value_[static_cast<std::size_t>(pos)] = eta_value_[k];
+                }
             }
         }
     }
@@ -3107,7 +3115,8 @@ void SparseLU::solveLDense(std::span<Real> work) const {
                 const Index* row_idx = snode_panel_row_indices_.data() + sn.row_offset;
                 for (Index c = 0; c < sn.width; ++c) {
                     Real wk = work[step + c];
-                    if (wk == 0.0) {
+                    if (std::abs(wk) <= solve_drop_tol_) {
+                        work[step + c] = 0.0;
                         continue;
                     }
                     const Real* col_panel = panel + c * sn.panel_rows;
@@ -3120,7 +3129,9 @@ void SparseLU::solveLDense(std::span<Real> work) const {
             } else {
                 // Scalar path for steps not in a supernode.
                 Real wk = work[step];
-                if (wk != 0.0) {
+                if (std::abs(wk) <= solve_drop_tol_) {
+                    work[step] = 0.0;
+                } else {
                     for (Index k = eta_start_[step]; k < eta_start_[step + 1]; ++k) {
                         work[eta_target_[k]] -= eta_value_[k] * wk;
                     }
@@ -3133,7 +3144,8 @@ void SparseLU::solveLDense(std::span<Real> work) const {
     // Standard dense L-solve (no supernodes).
     for (Index step = 0; step < dim_; ++step) {
         Real wk = work[step];
-        if (wk == 0.0) {
+        if (std::abs(wk) <= solve_drop_tol_) {
+            work[step] = 0.0;
             continue;
         }
         for (Index k = eta_start_[step]; k < eta_start_[step + 1]; ++k) {
@@ -3164,7 +3176,8 @@ void SparseLU::solveLTransposeDense(std::span<Real> work) const {
                     for (Index r = 0; r < sn.panel_rows; ++r) {
                         sum += col_panel[r] * work[row_idx[r]];
                     }
-                    work[sn.start + c] -= sum;
+                    const Real v = work[sn.start + c] - sum;
+                    work[sn.start + c] = std::abs(v) <= solve_drop_tol_ ? 0.0 : v;
                 }
                 step = sn.start - 1;
                 --snode_idx;
@@ -3174,7 +3187,8 @@ void SparseLU::solveLTransposeDense(std::span<Real> work) const {
                 for (Index k = eta_start_[step]; k < eta_start_[step + 1]; ++k) {
                     sum += eta_value_[k] * work[eta_target_[k]];
                 }
-                work[step] -= sum;
+                const Real v = work[step] - sum;
+                work[step] = std::abs(v) <= solve_drop_tol_ ? 0.0 : v;
                 --step;
             }
         }
@@ -3186,8 +3200,31 @@ void SparseLU::solveLTransposeDense(std::span<Real> work) const {
         for (Index k = eta_start_[step]; k < eta_start_[step + 1]; ++k) {
             sum += eta_value_[k] * work[eta_target_[k]];
         }
-        work[step] -= sum;
+        const Real v = work[step] - sum;
+        work[step] = std::abs(v) <= solve_drop_tol_ ? 0.0 : v;
     }
+}
+
+void SparseLU::solveLTransposeRowsDense(std::span<Real> work, std::vector<Index>& pattern) const {
+    pattern.clear();
+    uint64_t edges = 0;
+    const Index* start = eta_rev_start_.data();
+    const Index* src = eta_rev_src_.data();
+    const Real* value = eta_rev_value_.data();
+    for (Index step = dim_ - 1; step >= 0; --step) {
+        const Real v = work[step];
+        if (std::abs(v) <= solve_drop_tol_) {
+            work[step] = 0.0;
+            continue;
+        }
+        pattern.push_back(step);
+        const Index end = start[step + 1];
+        edges += static_cast<uint64_t>(end - start[step]);
+        for (Index k = start[step]; k < end; ++k) {
+            work[src[k]] -= value[k] * v;
+        }
+    }
+    work_.count(edges + static_cast<uint64_t>(dim_));
 }
 
 bool SparseLU::finishUStorage(const Deadline& deadline, bool remap_cols, const Index* col_to_orig,
@@ -3381,7 +3418,7 @@ void SparseLU::solveU(std::span<Real> x) const {
         for (Index k = u_start_[step]; k < end; ++k) {
             rhs -= u_val_[k] * x[u_col_[k]];
         }
-        x[step] = rhs * u_diag_inv_[step];
+        x[step] = std::abs(rhs) <= solve_drop_tol_ ? 0.0 : rhs * u_diag_inv_[step];
     };
     forEachUPivotBackward(row);
 }
@@ -3395,6 +3432,10 @@ void SparseLU::solveUColumnsDense(std::span<Real> x, std::vector<Index>& pattern
     pattern.clear();
     uint64_t edges = 0;
     const auto col = [&](Index step) {
+        if (std::abs(x[step]) <= solve_drop_tol_) {
+            x[step] = 0.0;
+            return;
+        }
         x[step] *= u_diag_inv_[step];
         const Real xj = x[step];
         if (xj == 0.0) {
@@ -3415,6 +3456,10 @@ void SparseLU::solveUTranspose(std::span<Real> x) const {
     // Forward substitution with U^T, in pivot order.
     work_.count(static_cast<uint64_t>(u_nnz_) + static_cast<uint64_t>(dim_));
     const auto row = [&](Index step) {
+        if (std::abs(x[step]) <= solve_drop_tol_) {
+            x[step] = 0.0;
+            return;
+        }
         x[step] *= u_diag_inv_[step];
         const Real val = x[step];
         if (val == 0.0) {
@@ -3477,19 +3522,23 @@ void SparseLU::countStage(SolveStage stage, bool hyper, std::span<const Real> wo
     st.hyper += hyper ? 1 : 0;
     st.result += pattern.size();
     const bool in_l = stage == kStageFtranL || stage == kStageBtranLTranspose;
+    const bool l_dots = stage == kStageBtranLTranspose && !ltranspose_rows_;
     for (const Index s : pattern) {
         const Real v = std::abs(work[s]);
         st.tiny += v != 0.0 && v <= 1e-14 ? 1 : 0;
         uint64_t len = 0;
-        if (in_l) {
+        if (stage == kStageBtranLTranspose && ltranspose_rows_) {
+            len = static_cast<uint64_t>(eta_rev_start_[s + 1] - eta_rev_start_[s]);
+        } else if (in_l) {
             len = static_cast<uint64_t>(eta_start_[s + 1] - eta_start_[s]);
         } else if (stage == kStageFtranU) {
             len = static_cast<uint64_t>(ucol_end_[s] - ucol_start_[s]);
         } else {
             len = static_cast<uint64_t>(u_end_[s] - u_start_[s]);
         }
-        // The L^-T stage takes dot products, over every step it reaches.
-        if (stage == kStageBtranLTranspose ? hyper : v != 0.0) {
+        // By column the L^-T stage takes dot products, over every step it
+        // reaches.
+        if (l_dots ? hyper : v != 0.0) {
             st.entries += len;
         }
         if (hyper) {
@@ -3498,7 +3547,7 @@ void SparseLU::countStage(SolveStage stage, bool hyper, std::span<const Real> wo
                                   : len;
         }
     }
-    if (stage == kStageBtranLTranspose && !hyper) {
+    if (l_dots && !hyper) {
         st.entries += static_cast<uint64_t>(eta_start_[dim_]);
     }
 }
@@ -3619,7 +3668,8 @@ void SparseLU::solveLStage(std::span<Real> work, std::vector<Index>& pattern) co
         for (Index i = reach_count_ - 1; i >= 0; --i) {
             const Index step = order[i];
             const Real wk = work[step];
-            if (wk == 0.0) {
+            if (std::abs(wk) <= solve_drop_tol_) {
+                work[step] = 0.0;
                 continue;
             }
             const Index end = eta_start_[step + 1];
@@ -3651,6 +3701,10 @@ void SparseLU::solveUStage(std::span<Real> work, std::vector<Index>& pattern) co
         uint64_t edges = 0;
         for (Index i = reach_count_ - 1; i >= 0; --i) {
             const Index col = order[i];
+            if (std::abs(work[col]) <= solve_drop_tol_) {
+                work[col] = 0.0;
+                continue;
+            }
             work[col] *= u_diag_inv_[col];
             const Real xj = work[col];
             if (xj == 0.0) {
@@ -3689,6 +3743,10 @@ void SparseLU::solveUTransposeStage(std::span<Real> work, std::vector<Index>& pa
         uint64_t edges = 0;
         for (Index i = reach_count_ - 1; i >= 0; --i) {
             const Index step = order[i];
+            if (std::abs(work[step]) <= solve_drop_tol_) {
+                work[step] = 0.0;
+                continue;
+            }
             work[step] *= u_diag_inv_[step];
             const Real val = work[step];
             if (val == 0.0) {
@@ -3716,7 +3774,30 @@ void SparseLU::solveLTransposeStage(std::span<Real> work, std::vector<Index>& pa
     const bool hyper = useHyperSparse(kStageBtranLTranspose, pattern.size()) &&
                        reach(pattern, eta_rev_start_.data(), eta_rev_start_.data() + 1,
                              eta_rev_src_.data(), reachLimit());
-    if (hyper) {
+    if (hyper && ltranspose_rows_) {
+        // Each step's value is final once the later steps that reach it are
+        // done, then scattered along its row of L.
+        const Index* order = reach_order_.data();
+        const Index* start = eta_rev_start_.data();
+        const Index* src = eta_rev_src_.data();
+        const Real* value = eta_rev_value_.data();
+        uint64_t edges = 0;
+        for (Index i = reach_count_ - 1; i >= 0; --i) {
+            const Index step = order[i];
+            const Real v = work[step];
+            if (std::abs(v) <= solve_drop_tol_) {
+                work[step] = 0.0;
+                continue;
+            }
+            const Index end = start[step + 1];
+            edges += static_cast<uint64_t>(end - start[step]);
+            for (Index k = start[step]; k < end; ++k) {
+                work[src[k]] -= value[k] * v;
+            }
+        }
+        work_.count(edges + static_cast<uint64_t>(reach_count_));
+        pattern.assign(order, order + reach_count_);
+    } else if (hyper) {
         // Step s takes the dot of its eta with its (later) targets, so every
         // target comes first: the reach runs over the reverse eta graph.
         const Index* order = reach_order_.data();
@@ -3729,10 +3810,13 @@ void SparseLU::solveLTransposeStage(std::span<Real> work, std::vector<Index>& pa
             for (Index k = eta_start_[step]; k < end; ++k) {
                 sum += eta_value_[k] * work[eta_target_[k]];
             }
-            work[step] -= sum;
+            const Real v = work[step] - sum;
+            work[step] = std::abs(v) <= solve_drop_tol_ ? 0.0 : v;
         }
         work_.count(edges + static_cast<uint64_t>(reach_count_));
         pattern.assign(order, order + reach_count_);
+    } else if (ltranspose_rows_) {
+        solveLTransposeRowsDense(work, pattern);
     } else {
         solveLTransposeDense(work);
         scanPattern(work, pattern);
@@ -3801,7 +3885,7 @@ void SparseLU::ftranSparse(std::span<Real> rhs, std::vector<Index>& pattern, Spi
             spike_idx_.clear();
             spike_val_.clear();
             for (Index step : steps) {
-                if (work[step] != 0.0) {
+                if (std::abs(work[step]) > solve_drop_tol_) {
                     spike_idx_.push_back(step);
                     spike_val_.push_back(work[step]);
                 }

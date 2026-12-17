@@ -306,6 +306,24 @@ entries, so the fills compare (#570). The
 source's header comment has the columns. A smoke test runs both on a small
 master; the times gate nothing.
 
+## LU Solve Replay (#842)
+
+`mipx-lu-replay MODEL --windows W1,W2,...` solves the LP cold with the dual's
+defaults (presolve off, one thread) and records the named factorization
+windows (ordinals from 0): the basis, then every BTRAN, FTRAN and update up to
+the next factorization, with the right-hand sides. It then replays them through
+a fresh `SparseLU` and reports, per solve type (`btran`, `ftran`, `dse`,
+`flip`) and updates since the factorization, the time per solve (the fastest
+of `--repeats`), the densities, and the entries the numeric passes multiply
+and the symbolic searches walk. `--save FILE` keeps the recording and
+`--load FILE` replays one without solving, which is how to compare settings on
+the same solves: `--dual-option lu_...=VALUE` sets the replayed LU's. With
+`-DMIPX_BENCH_HIGHS=ON`, `mipx-lu-replay-highs` runs the same solves through
+HiGHS's `HFactor` in turn with mipx's and exits 1 if the results differ.
+Factorizations and updates are not timed, so an option that shifts work into
+them needs full solves beside it. The source's header comment has the columns.
+A smoke test runs both on a small master; the times gate nothing.
+
 ## Dual Simplex Start From Approximate Duals (#618)
 
 `mipx-dual-start-bench MODEL` (`EXCLUDE_FROM_ALL`; `cmake --build build

@@ -3214,6 +3214,8 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     lu_.setThresholdPivotSearch(options_.lu_threshold_pivot_search);
     lu_.setLogicalFirst(options_.lu_logical_first);
     lu_.setWorkRefactorRatio(lu_work_ratio);
+    lu_.setLTransposeByRow(options_.lu_ltranspose_by_row);
+    lu_.setSolveDropTolerance(options_.lu_solve_drop_tolerance);
     // After each factorization the loop recomputes the basic primal values
     // and the duals, each a pass over [A | -I].
     lu_.setRefactorOverheadWork(2 * static_cast<uint64_t>(augmented_.numNonzeros()));

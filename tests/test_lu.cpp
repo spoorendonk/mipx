@@ -3310,6 +3310,136 @@ TEST_CASE("SparseLU: dense tail factors solve and take Forrest-Tomlin updates", 
     CHECK(lu.identityResidualForTesting(A, basis, n) < 1e-9);
 }
 
+TEST_CASE("SparseLU: L^-T by row and the solve drop tolerance solve as the plain kernels",
+          "[lu][hypersparse]") {
+    // setLTransposeByRow and setSolveDropTolerance (#842) against a fresh
+    // plain factorization, through updates, for both update forms, every
+    // kernel, and both passes that build the row-wise copy (setFastSetup).
+    constexpr Index n = 200;
+    constexpr Index extra = 40;
+    const auto [by_row, drop] =
+        GENERATE(table<bool, Real>({{true, 0.0}, {false, 1e-14}, {true, 1e-14}}));
+    const bool ft = GENERATE(false, true);
+    const bool fast_setup = GENERATE(false, true);
+    const bool heavy = GENERATE(false, true);
+    const auto kernel =
+        GENERATE(SparseLU::SolveKernel::Auto, SparseLU::SolveKernel::AlwaysHyperSparse,
+                 SparseLU::SolveKernel::AlwaysDense);
+    CAPTURE(by_row, drop, ft, fast_setup, heavy, static_cast<int>(kernel));
+
+    const SparseMatrix A =
+        heavy ? heavyFillBasis(n, extra, 6, 842U) : randomSparseBasis(n, extra, 842U);
+    std::vector<Index> basis(n);
+    std::iota(basis.begin(), basis.end(), 0);
+    SparseLU lu;
+    lu.setForrestTomlin(ft);
+    lu.setMaxUpdates(1000);
+    lu.setFastSetup(fast_setup);
+    lu.setSolveKernel(kernel);
+    lu.setLTransposeByRow(by_row);
+    lu.setSolveDropTolerance(drop);
+    lu.factorize(A, basis);
+    std::mt19937 rng(8420U);
+    checkAgainstFresh(lu, A, basis, rng);
+
+    for (Index u = 0; u < extra; ++u) {
+        const Index entering = n + u;
+        std::vector<Real> col = denseColumn(A, entering);
+        std::vector<Index> pattern;
+        for (Index i = 0; i < n; ++i) {
+            if (col[static_cast<std::size_t>(i)] != 0.0) {
+                pattern.push_back(i);
+            }
+        }
+        lu.ftranSparse(col, pattern, SparseLU::Spike::Keep);
+        const Index p = largestEntry(col);
+        lu.updateFromFtranColumn(p, col, pattern, SparseLU::Spike::Keep);
+        basis[static_cast<std::size_t>(p)] = entering;
+        if ((u + 1) % 20 == 0) {
+            checkAgainstFresh(lu, A, basis, rng);
+        }
+    }
+
+    // A setting changed after factorize() waits for the next one: the solves
+    // keep the L the factors hold.
+    lu.setLTransposeByRow(!by_row);
+    checkAgainstFresh(lu, A, basis, rng);
+    lu.factorize(A, basis);
+    checkAgainstFresh(lu, A, basis, rng);
+}
+
+TEST_CASE("SparseLU: L^-T by row skips the zeros the dot products multiply", "[lu]") {
+    // Two full diagonal blocks, so L has 45 entries in each. BTRAN of a unit
+    // vector in one of them leaves the other zero: the dense kernel's dot
+    // products take all 90, the row-wise scatter those of one block.
+    constexpr Index n = 20;
+    std::vector<Triplet> trips;
+    for (Index i = 0; i < n; ++i) {
+        for (Index j = i / 10 * 10; j < i / 10 * 10 + 10; ++j) {
+            trips.push_back({i, j, i == j ? 8.0 : 1.0 / static_cast<Real>(2 + i + 2 * j)});
+        }
+    }
+    const SparseMatrix A(n, n, trips);
+    std::vector<Index> basis(n);
+    std::iota(basis.begin(), basis.end(), 0);
+    uint64_t l_entries[2] = {0, 0};
+    std::vector<Real> result[2];
+    for (const bool by_row : {false, true}) {
+        SparseLU lu;
+        lu.setSolveKernel(SparseLU::SolveKernel::AlwaysDense);
+        lu.setLTransposeByRow(by_row);
+        lu.factorize(A, basis);
+        SparseLU::SolveStats stats;
+        lu.setSolveStats(&stats);
+        std::vector<Real> y(static_cast<std::size_t>(n), 0.0);
+        // The basis position eliminated last, so U^-T leaves one nonzero.
+        const Index last = lu.colPermutation()[static_cast<std::size_t>(n - 1)];
+        y[static_cast<std::size_t>(last)] = 1.0;
+        std::vector<Index> pattern{last};
+        lu.btranSparse(y, pattern);
+        checkPattern(y, pattern);
+        CHECK(stats.stages[1].solves == 1);
+        l_entries[by_row ? 1 : 0] = stats.stages[1].entries;
+        result[by_row ? 1 : 0] = y;
+    }
+    CHECK(l_entries[0] == 90);
+    CHECK(l_entries[1] == 45);
+    checkClose(result[1], result[0]);
+}
+
+TEST_CASE("SparseLU: the solve drop tolerance zeroes round-off", "[lu]") {
+    // B x = B e_0 up to a perturbation of 1e-15 in one entry: the exact
+    // solution carries it into every position, and the tolerance drops it.
+    const std::vector<Triplet> trips = {{0, 0, 4.0}, {0, 1, 1.0}, {0, 2, 1.0},
+                                        {1, 0, 1.0}, {1, 1, 4.0}, {1, 2, 1.0},
+                                        {2, 0, 1.0}, {2, 1, 1.0}, {2, 2, 4.0}};
+    const SparseMatrix A(3, 3, trips);
+    const std::vector<Index> basis = {0, 1, 2};
+    const auto kernel =
+        GENERATE(SparseLU::SolveKernel::AlwaysHyperSparse, SparseLU::SolveKernel::AlwaysDense);
+    const bool by_row = GENERATE(false, true);
+    const bool ft = GENERATE(false, true);
+    const bool transpose = GENERATE(false, true);
+    CAPTURE(static_cast<int>(kernel), by_row, ft, transpose);
+    const auto nonzeros = [&](Real drop) {
+        SparseLU lu;
+        lu.setForrestTomlin(ft);
+        lu.setSolveKernel(kernel);
+        lu.setLTransposeByRow(by_row);
+        lu.setSolveDropTolerance(drop);
+        lu.factorize(A, basis);
+        // A is symmetric, so one right-hand side serves both directions.
+        std::vector<Real> x = {4.0, 1.0, 1.0 + 1e-15};
+        std::vector<Index> pattern = {0, 1, 2};
+        transpose ? lu.btranSparse(x, pattern) : lu.ftranSparse(x, pattern);
+        checkPattern(x, pattern);
+        CHECK_THAT(x[0], WithinAbs(1.0, 1e-14));
+        return std::ranges::count_if(x, [](Real v) { return v != 0.0; });
+    };
+    CHECK(nonzeros(0.0) > 1);
+    CHECK(nonzeros(1e-14) == 1);
+}
+
 TEST_CASE("SparseLU: factor profiling changes no factor and counts every step", "[lu]") {
     // The bench-only profile (#556) puts each elimination step in one bin and
     // leaves the pivot sequence and the solves as an unprofiled build's.

@@ -5,8 +5,9 @@
 // --windows (ordinals of the solve's factorizations, from 0) is kept: its
 // basis, then every solve's right-hand side and every update, in order, to the
 // window's end. --save writes the recording to a file, --load replays one
-// instead of solving; a recording's SparseLU settings are the dual's defaults
-// in the build that replays it.
+// instead of solving. The dual's and the replayed SparseLU's settings are the
+// dual's defaults in the build at hand, with every --dual-option set on them;
+// with --load only the lu_* ones matter.
 //
 // Replay: per window, factorize its basis and run its solves and updates
 // through a fresh SparseLU set up as the dual sets up its own.
@@ -36,6 +37,7 @@
 // usage or read error, or an empty recording.
 
 #include "mipx/dual_simplex.h"
+#include "mipx/dual_simplex_option_names.h"
 #include "mipx/lu.h"
 #include "presolve_bench_common.h"
 
@@ -71,7 +73,7 @@ const std::string kUsage =
     " <model> --windows W1,W2,... [--save FILE] [--iterations K]\n"
     "       | --load FILE\n"
     "       [--name NAME] [--format auto|mps|lp] [--repeats N] [--csv FILE]\n"
-    "       [--check-tol T (1e-5)]\n";
+    "       [--check-tol T (1e-5)] [--dual-option NAME=VALUE]...\n";
 
 enum Kind : std::uint8_t { kBtran = 0, kFtran = 1, kDse = 2, kFlip = 3 };
 constexpr int kNumKinds = 4;
@@ -341,8 +343,7 @@ struct WindowRun {
     std::vector<Cell> work;  ///< One cell per event, seconds unused.
 };
 
-void setUp(SparseLU& lu) {
-    const DualSimplexOptions o;
+void setUp(SparseLU& lu, const DualSimplexOptions& o) {
     // As the dual's auto limit under the Forrest-Tomlin update; a window's
     // updates are replayed whatever it says.
     lu.setMaxUpdates(std::numeric_limits<Index>::max());
@@ -354,12 +355,14 @@ void setUp(SparseLU& lu) {
     lu.setSkipEmptyBuckets(o.lu_skip_empty_buckets);
     lu.setThresholdPivotSearch(o.lu_threshold_pivot_search);
     lu.setLogicalFirst(o.lu_logical_first);
+    lu.setLTransposeByRow(o.lu_ltranspose_by_row);
+    lu.setSolveDropTolerance(o.lu_solve_drop_tolerance);
 }
 
 class MipxReplay {
 public:
-    explicit MipxReplay(const SparseMatrix& matrix) : matrix_(matrix) {
-        setUp(lu_);
+    MipxReplay(const SparseMatrix& matrix, const DualSimplexOptions& options) : matrix_(matrix) {
+        setUp(lu_, options);
         const auto m = static_cast<std::size_t>(matrix.numRows());
         for (auto& x : x_) {
             x.assign(m, 0.0);
@@ -783,6 +786,7 @@ struct Options {
     std::string load;
     Int iterations = 0;
     double check_tol = 1e-5;
+    DualSimplexOptions dual;
 };
 
 Options parse(int argc, char** argv) {
@@ -812,6 +816,11 @@ Options parse(int argc, char** argv) {
             opt.iterations = static_cast<Int>(std::atoll(value().c_str()));
         } else if (arg == "--check-tol") {
             opt.check_tol = std::atof(value().c_str());
+        } else if (arg == "--dual-option") {
+            const auto set = setDualSimplexOption(opt.dual, value());
+            if (!set) {
+                pb::usageError(kUsage, set.error());
+            }
         } else {
             pb::usageError(kUsage, "unknown argument " + arg);
         }
@@ -827,6 +836,7 @@ Recording record(const Options& opt) {
     Recording rec;
     Recorder recorder(opt.windows, rec);
     DualSimplexSolver dual;
+    dual.setOptions(opt.dual);
     dual.setVerbose(false);
     if (opt.iterations > 0) {
         dual.setIterationLimit(opt.iterations);
@@ -915,7 +925,7 @@ int main(int argc, char** argv) {
                                  : pb::instanceName(opt.load.empty() ? opt.common.path : opt.load);
     const SparseMatrix matrix(rec.num_rows, rec.total_cols, rec.entries);
 
-    MipxReplay mipx_code(matrix);
+    MipxReplay mipx_code(matrix, opt.dual);
     Table mipx_table{};
     double mipx_nnz = 0.0;
     double max_diff = 0.0;
