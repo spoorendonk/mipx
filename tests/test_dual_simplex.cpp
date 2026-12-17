@@ -4258,6 +4258,42 @@ TEST_CASE("DualSimplex: fused CHUZC follows the default's path exactly", "[dual_
     }
 }
 
+TEST_CASE("DualSimplex: fused CHUZC's short candidate list keeps the path",
+          "[dual_simplex][chuzc]") {
+    // Wide enough for blocks of consecutive columns, with boxes so narrow that
+    // a row's infeasibility outlasts the prefilter's first pass, so the scan
+    // runs again for the candidates it left out (#838). Some columns are free,
+    // at no cost so the LP stays bounded.
+    auto lp = buildBoxedRangedLP(40, 2000);
+    for (Index j = 0; j < lp.num_cols; ++j) {
+        const auto uj = static_cast<std::size_t>(j);
+        if (j % 97 == 0) {
+            lp.col_lower[uj] = -kInf;
+            lp.col_upper[uj] = kInf;
+            lp.obj[uj] = 0.0;
+        }
+    }
+    for (const bool nonbasic_only : {true, false}) {
+        auto solveWith = [&](bool fused) {
+            DualSimplexOptions opts;
+            opts.enable_bfrt = true;
+            opts.enable_adaptive_bfrt = false;
+            opts.row_price_nonbasic_only = nonbasic_only;
+            opts.fused_chuzc = fused;
+            DualSimplexSolver solver;
+            solver.setVerbose(false);
+            solver.setOptions(opts);
+            solver.load(lp);
+            const auto result = solver.solve();
+            REQUIRE(result.status == Status::Optimal);
+            CHECK(solver.getDegeneracyStats().dual_pivots > 0);
+            return std::tuple{result.iterations, result.objective, solver.getPrimalValues(),
+                              solver.getReducedCosts()};
+        };
+        CHECK(solveWith(true) == solveWith(false));
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Hyper-sparse row-price kernel with adaptive dense fallback (#131)
 // ---------------------------------------------------------------------------

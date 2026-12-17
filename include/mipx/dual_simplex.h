@@ -679,7 +679,12 @@ struct DualSimplexOptions {
     // unused ratio, divides for the relative-pivot test only when a
     // multiply cannot settle it, and reads the bound gap only for the
     // candidates the large-step prefilter takes. After the sparse scan the
-    // reduced-cost update walks the nonbasic row entries it packed.
+    // reduced-cost update walks the nonbasic row entries it packed, which it
+    // does unless the last dual step was zero.
+    // The scan goes block by block, branch-free where no candidate of the
+    // block lowers the Harris bound, and stores only the candidates the
+    // prefilter's first pass can take; when that pass is not enough, it
+    // collects them all (#838).
     // Each value and the order of every pass are those of the passes it
     // replaces, so the path is bit-identical. A TBB build's parallel
     // candidate scan is not used with it, so enable_sip_parallel_candidates
