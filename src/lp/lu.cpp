@@ -394,6 +394,9 @@ void SparseLU::factorize(const SparseMatrix& matrix, std::span<const Index> basi
 
 bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index> basis_cols,
                               const Deadline& deadline) {
+    if (observer_ != nullptr) {
+        observer_->onFactorize(matrix, basis_cols);
+    }
     static constexpr Index kFastPivotMinDim = 500;
     // Maximum columns to inspect per nnz bucket in the general Markowitz search.
     static constexpr Index kMaxColsPerBucket = 8;
@@ -3467,6 +3470,39 @@ void SparseLU::recordDensity(SolveStage stage, std::size_t nnz) const {
     ema_density_[stage] = kEmaAlpha * density + (1.0 - kEmaAlpha) * ema_density_[stage];
 }
 
+void SparseLU::countStage(SolveStage stage, bool hyper, std::span<const Real> work,
+                          std::span<const Index> pattern) const {
+    SolveStats::Stage& st = solve_stats_->stages[stage];
+    ++st.solves;
+    st.hyper += hyper ? 1 : 0;
+    st.result += pattern.size();
+    const bool in_l = stage == kStageFtranL || stage == kStageBtranLTranspose;
+    for (const Index s : pattern) {
+        const Real v = std::abs(work[s]);
+        st.tiny += v != 0.0 && v <= 1e-14 ? 1 : 0;
+        uint64_t len = 0;
+        if (in_l) {
+            len = static_cast<uint64_t>(eta_start_[s + 1] - eta_start_[s]);
+        } else if (stage == kStageFtranU) {
+            len = static_cast<uint64_t>(ucol_end_[s] - ucol_start_[s]);
+        } else {
+            len = static_cast<uint64_t>(u_end_[s] - u_start_[s]);
+        }
+        // The L^-T stage takes dot products, over every step it reaches.
+        if (stage == kStageBtranLTranspose ? hyper : v != 0.0) {
+            st.entries += len;
+        }
+        if (hyper) {
+            st.reach_edges += stage == kStageBtranLTranspose
+                                  ? static_cast<uint64_t>(eta_rev_start_[s + 1] - eta_rev_start_[s])
+                                  : len;
+        }
+    }
+    if (stage == kStageBtranLTranspose && !hyper) {
+        st.entries += static_cast<uint64_t>(eta_start_[dim_]);
+    }
+}
+
 bool SparseLU::reach(std::span<const Index> seeds, const Index* adj_start, const Index* adj_end,
                      const Index* adj, Index limit) const {
     newMarkEpoch();
@@ -3573,9 +3609,10 @@ void scanPattern(std::span<const Real> x, std::vector<Index>& pattern) {
 }  // namespace
 
 void SparseLU::solveLStage(std::span<Real> work, std::vector<Index>& pattern) const {
-    if (useHyperSparse(kStageFtranL, pattern.size()) &&
-        reach(pattern, eta_start_.data(), eta_start_.data() + 1, eta_target_.data(),
-              reachLimit())) {
+    const bool hyper =
+        useHyperSparse(kStageFtranL, pattern.size()) &&
+        reach(pattern, eta_start_.data(), eta_start_.data() + 1, eta_target_.data(), reachLimit());
+    if (hyper) {
         // Reverse postorder: each step before the later steps its eta feeds.
         const Index* order = reach_order_.data();
         uint64_t edges = 0;
@@ -3598,11 +3635,16 @@ void SparseLU::solveLStage(std::span<Real> work, std::vector<Index>& pattern) co
         scanPattern(work, pattern);
     }
     recordDensity(kStageFtranL, pattern.size());
+    if (solve_stats_ != nullptr) {
+        countStage(kStageFtranL, hyper, work, pattern);
+    }
 }
 
 void SparseLU::solveUStage(std::span<Real> work, std::vector<Index>& pattern) const {
-    if (useHyperSparse(kStageFtranU, pattern.size()) &&
-        reach(pattern, ucol_start_.data(), ucol_end_.data(), ucol_row_.data(), reachLimit())) {
+    const bool hyper =
+        useHyperSparse(kStageFtranU, pattern.size()) &&
+        reach(pattern, ucol_start_.data(), ucol_end_.data(), ucol_row_.data(), reachLimit());
+    if (hyper) {
         // Column-oriented back substitution: x_j final, then scattered into
         // the earlier rows of column j. Reverse postorder puts j before them.
         const Index* order = reach_order_.data();
@@ -3632,11 +3674,15 @@ void SparseLU::solveUStage(std::span<Real> work, std::vector<Index>& pattern) co
         scanPattern(work, pattern);
     }
     recordDensity(kStageFtranU, pattern.size());
+    if (solve_stats_ != nullptr) {
+        countStage(kStageFtranU, hyper, work, pattern);
+    }
 }
 
 void SparseLU::solveUTransposeStage(std::span<Real> work, std::vector<Index>& pattern) const {
-    if (useHyperSparse(kStageBtranUTranspose, pattern.size()) &&
-        reach(pattern, u_start_.data(), u_end_.data(), u_col_.data(), reachLimit())) {
+    const bool hyper = useHyperSparse(kStageBtranUTranspose, pattern.size()) &&
+                       reach(pattern, u_start_.data(), u_end_.data(), u_col_.data(), reachLimit());
+    if (hyper) {
         // Forward substitution with U^T by rows: z_s final, then scattered
         // into the later columns of row s.
         const Index* order = reach_order_.data();
@@ -3661,12 +3707,16 @@ void SparseLU::solveUTransposeStage(std::span<Real> work, std::vector<Index>& pa
         scanPattern(work, pattern);
     }
     recordDensity(kStageBtranUTranspose, pattern.size());
+    if (solve_stats_ != nullptr) {
+        countStage(kStageBtranUTranspose, hyper, work, pattern);
+    }
 }
 
 void SparseLU::solveLTransposeStage(std::span<Real> work, std::vector<Index>& pattern) const {
-    if (useHyperSparse(kStageBtranLTranspose, pattern.size()) &&
-        reach(pattern, eta_rev_start_.data(), eta_rev_start_.data() + 1, eta_rev_src_.data(),
-              reachLimit())) {
+    const bool hyper = useHyperSparse(kStageBtranLTranspose, pattern.size()) &&
+                       reach(pattern, eta_rev_start_.data(), eta_rev_start_.data() + 1,
+                             eta_rev_src_.data(), reachLimit());
+    if (hyper) {
         // Step s takes the dot of its eta with its (later) targets, so every
         // target comes first: the reach runs over the reverse eta graph.
         const Index* order = reach_order_.data();
@@ -3688,6 +3738,9 @@ void SparseLU::solveLTransposeStage(std::span<Real> work, std::vector<Index>& pa
         scanPattern(work, pattern);
     }
     recordDensity(kStageBtranLTranspose, pattern.size());
+    if (solve_stats_ != nullptr) {
+        countStage(kStageBtranLTranspose, hyper, work, pattern);
+    }
 }
 
 // --------------------------------------------------------------------------
@@ -3707,6 +3760,9 @@ void SparseLU::ftranSparse(std::span<Real> rhs, std::vector<Index>& pattern) con
 
 void SparseLU::ftranSparse(std::span<Real> rhs, std::vector<Index>& pattern, Spike spike) const {
     assert(static_cast<Index>(rhs.size()) == dim_);
+    if (observer_ != nullptr) {
+        observer_->onFtran(rhs, pattern, spike == Spike::Keep);
+    }
 
     if (mixed_precision_active_ && ir_matrix_ != nullptr) {
         ftranMixed(rhs);
@@ -3906,6 +3962,9 @@ void SparseLU::btran(std::span<Real> rhs, std::vector<Index>& nonzero_rows) cons
 
 void SparseLU::btranSparse(std::span<Real> rhs, std::vector<Index>& pattern) const {
     assert(static_cast<Index>(rhs.size()) == dim_);
+    if (observer_ != nullptr) {
+        observer_->onBtran(rhs, pattern);
+    }
 
     if (mixed_precision_active_ && ir_matrix_ != nullptr) {
         btranMixed(rhs);
@@ -3978,6 +4037,9 @@ void SparseLU::btranSparse(std::span<Real> rhs, std::vector<Index>& pattern) con
         }
     }
     work_.count(2 * static_cast<uint64_t>(steps.size()));
+    if (observer_ != nullptr) {
+        observer_->onBtranResult(rhs, pattern);
+    }
 }
 
 void SparseLU::btranMixed(std::span<Real> rhs) const {
@@ -4128,6 +4190,9 @@ void SparseLU::updateFromFtranColumn(Index pivot_pos, std::span<const Real> tran
                                      std::span<const Index> pattern, Spike spike) {
     assert(pivot_pos >= 0 && pivot_pos < dim_);
     assert(static_cast<Index>(transformed_col.size()) == dim_);
+    if (observer_ != nullptr) {
+        observer_->onUpdate(pivot_pos);
+    }
 #ifndef NDEBUG
     // A repeated position would store its eta entry twice.
     newMarkEpoch();
@@ -4282,6 +4347,9 @@ void SparseLU::applyRowEtas(std::span<Real> x, std::vector<Index>& pattern) cons
     const uint64_t touched =
         static_cast<uint64_t>(fr_index_.size()) + static_cast<uint64_t>(count) + pattern.size();
     work_.count(touched);
+    if (solve_stats_ != nullptr) {
+        solve_stats_->row_eta_entries += fr_index_.size();
+    }
     // U's growth since factorize() stands in for what the spikes add to this
     // solve's U pass.
     update_solve_work_ += touched + static_cast<uint64_t>(std::max<Index>(0, u_nnz_ - u_nnz_base_));
@@ -4320,6 +4388,9 @@ void SparseLU::applyRowEtasTranspose(std::span<Real> x, std::vector<Index>& patt
                 mark[i] = id;
                 pattern.push_back(i);
             }
+        }
+        if (solve_stats_ != nullptr) {
+            solve_stats_->row_eta_entries += static_cast<uint64_t>(end - start[r]);
         }
     }
     work_.count(touched);

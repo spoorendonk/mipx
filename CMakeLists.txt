@@ -228,6 +228,11 @@ if(MIPX_BUILD_CLI)
     target_link_libraries(mipx-lu-bench PRIVATE mipx)
     mipx_set_compiler_flags(mipx-lu-bench)
 
+    # The dual's own LU solves, recorded and replayed alone (#842).
+    add_executable(mipx-lu-replay tests/perf/lu_replay.cpp)
+    target_link_libraries(mipx-lu-replay PRIVATE mipx)
+    mipx_set_compiler_flags(mipx-lu-replay)
+
     # AMD against nested dissection: fill of the barrier's systems (#633).
     add_executable(mipx-ordering-bench EXCLUDE_FROM_ALL tests/perf/ordering_bench.cpp)
     target_link_libraries(mipx-ordering-bench PRIVATE mipx)
@@ -318,6 +323,14 @@ if(MIPX_BENCH_HIGHS)
         target_compile_definitions(mipx-lu-bench-highs PRIVATE MIPX_LU_BENCH_USE_HIGHS)
         target_link_libraries(mipx-lu-bench-highs PRIVATE mipx highs::highs)
         mipx_set_compiler_flags(mipx-lu-bench-highs)
+    endif()
+
+    if(TARGET mipx-lu-replay)
+        # The same solves through HiGHS's HFactor as well (#842).
+        add_executable(mipx-lu-replay-highs tests/perf/lu_replay.cpp)
+        target_compile_definitions(mipx-lu-replay-highs PRIVATE MIPX_LU_REPLAY_USE_HIGHS)
+        target_link_libraries(mipx-lu-replay-highs PRIVATE mipx highs::highs)
+        mipx_set_compiler_flags(mipx-lu-replay-highs)
     endif()
 endif()
 

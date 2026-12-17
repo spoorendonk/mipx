@@ -157,6 +157,19 @@ foreach(_lu_bench mipx-lu-bench mipx-lu-bench-highs)
     endif()
 endforeach()
 
+# The LU solve replay (#842) on the same master: record, count, time. The
+# HiGHS build also fails if the two codes' results differ.
+foreach(_lu_replay mipx-lu-replay mipx-lu-replay-highs)
+    if(TARGET ${_lu_replay})
+        add_test(NAME "LU replay (${_lu_replay}): grid2_master_0001"
+            COMMAND ${_lu_replay} "${PROJECT_SOURCE_DIR}/tests/data/grid2_master_0001.mps"
+                --windows 0 --repeats 1)
+        set_tests_properties("LU replay (${_lu_replay}): grid2_master_0001" PROPERTIES
+            PASS_REGULAR_EXPRESSION "\ngrid2_master_0001,mipx,btran,"
+            FAIL_REGULAR_EXPRESSION "Error:")
+    endif()
+endforeach()
+
 # LP sequence replay (#267): column-generation masters from the public
 # CommaLab grid1 replayed on every LP solver. Each solve must reach the
 # recorded objective. The tests take seconds.

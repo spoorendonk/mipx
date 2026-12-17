@@ -14,6 +14,28 @@ namespace mipx {
 class Deadline;
 class SparseMatrix;
 
+/// Bench-only (#842): sees every factorization, solve and update of a
+/// SparseLU (SparseLU::setObserver), so a bench can record them and replay
+/// the same work elsewhere. The spans are the caller's, valid only during the
+/// call. A pattern lists every position where the vector may be nonzero.
+class LuObserver {
+public:
+    LuObserver() = default;
+    virtual ~LuObserver() = default;
+    LuObserver(const LuObserver&) = delete;
+    LuObserver& operator=(const LuObserver&) = delete;
+    /// Before a factorization of `matrix`'s columns `basis_cols`.
+    virtual void onFactorize(const SparseMatrix& matrix, std::span<const Index> basis_cols) = 0;
+    /// Before an FTRAN; `keep_spike` as ftranSparse's Spike::Keep.
+    virtual void onFtran(std::span<const Real> rhs, std::span<const Index> pattern,
+                         bool keep_spike) = 0;
+    /// Before a BTRAN, and after it with its result.
+    virtual void onBtran(std::span<const Real> rhs, std::span<const Index> pattern) = 0;
+    virtual void onBtranResult(std::span<const Real> result, std::span<const Index> pattern) = 0;
+    /// Before an update at basis position `pivot_pos`.
+    virtual void onUpdate(Index pivot_pos) = 0;
+};
+
 /// Sparse LU factorization with Markowitz pivoting and Forrest-Tomlin updates.
 ///
 /// After factorize(), the basis B is represented as:
@@ -407,6 +429,34 @@ public:
     }
     [[nodiscard]] const FactorProfile& factorProfile() const { return factor_profile_; }
 
+    /// Bench-only (#842): `observer` (null for none, the default) sees every
+    /// factorization, solve and update. It must outlive its use here.
+    void setObserver(LuObserver* observer) { observer_ = observer; }
+
+    /// Bench-only (#842): what the solves' triangular stages did, in the order
+    /// L^-1 (FTRAN), L^-T, U^-T (BTRAN), U^-1 (FTRAN). `entries` counts the
+    /// factor entries the numeric pass multiplied (zero partners of a dot
+    /// product included), `reach_edges` those the symbolic search walked (of
+    /// the searches that completed), `result` the stage's result pattern and
+    /// `tiny` its nonzeros of at most 1e-14 in magnitude, HiGHS's drop
+    /// tolerance. Counting walks the stage's result again, so time no solve
+    /// while it is on.
+    struct SolveStats {
+        struct Stage {
+            uint64_t solves = 0;
+            uint64_t hyper = 0;
+            uint64_t entries = 0;
+            uint64_t reach_edges = 0;
+            uint64_t result = 0;
+            uint64_t tiny = 0;
+        };
+        Stage stages[4];
+        uint64_t row_eta_entries = 0;
+    };
+    /// Counts go to `stats` until this is called again (null, the default,
+    /// turns counting off).
+    void setSolveStats(SolveStats* stats) { solve_stats_ = stats; }
+
 private:
     /// Solve stages whose result density is predicted (index into ema_density_).
     enum SolveStage : uint8_t {
@@ -481,6 +531,9 @@ private:
     [[nodiscard]] bool useHyperSparse(SolveStage stage, std::size_t nnz) const;
     /// Fold a stage's result size into its density prediction.
     void recordDensity(SolveStage stage, std::size_t nnz) const;
+    /// Adds one solve of `stage` to *solve_stats_ (setSolveStats).
+    void countStage(SolveStage stage, bool hyper, std::span<const Real> work,
+                    std::span<const Index> pattern) const;
 
     /// Depth-first reach of `seeds` in the graph whose node v has successors
     /// adj[adj_start[v] .. adj_end[v]) (adj_end = adj_start + 1 for a packed
@@ -863,6 +916,10 @@ private:
 
     // Deterministic work counter.
     mutable WorkUnits work_;
+
+    // Bench-only (setObserver, setSolveStats).
+    LuObserver* observer_ = nullptr;
+    SolveStats* solve_stats_ = nullptr;
 
     // Bench-only stage times (setFactorProfiling).
     bool factor_profiling_ = false;

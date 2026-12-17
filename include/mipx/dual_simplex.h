@@ -1305,6 +1305,9 @@ public:
     /// numCols() + i is row i's logical.
     [[nodiscard]] const SparseMatrix& basisMatrixForBench() const { return augmented_; }
     [[nodiscard]] std::span<const Index> basisColumnsForBench() const { return basis_; }
+    /// Bench-only (#842): `observer` sees the basis LU's factorizations,
+    /// solves and updates (SparseLU::setObserver).
+    void setLuObserverForBench(LuObserver* observer) { lu_.setObserver(observer); }
 
     /// Test-only (#544): before each refactorization inside the pivot loop
     /// of factors that carry updates, check B^-1 B e_k = e_k at about
