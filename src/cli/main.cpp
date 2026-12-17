@@ -610,7 +610,7 @@ int main(int argc, char* argv[]) {
     std::optional<bool> dual_lu_skip_empty_buckets;
     std::optional<bool> dual_lu_threshold_pivot_search;
     std::optional<bool> dual_lu_logical_first;
-    mipx::Real dual_lu_work_refactor_ratio = 0.0;
+    std::optional<mipx::Real> dual_lu_work_refactor_ratio;
     mipx::Real dual_box_perturbation_scale = std::numeric_limits<mipx::Real>::quiet_NaN();
     // Forces the dense pivot-row assembly (DualSimplexOptions::force_dense_pivot_row),
     // so the hyper-sparse row price can be benchmarked against it (#178).
@@ -2664,7 +2664,7 @@ int main(int argc, char* argv[]) {
                 setIfGiven(dopts.lu_skip_empty_buckets, dual_lu_skip_empty_buckets);
                 setIfGiven(dopts.lu_threshold_pivot_search, dual_lu_threshold_pivot_search);
                 setIfGiven(dopts.lu_logical_first, dual_lu_logical_first);
-                dopts.lu_work_refactor_ratio = dual_lu_work_refactor_ratio;
+                setIfGiven(dopts.lu_work_refactor_ratio, dual_lu_work_refactor_ratio);
                 dopts.force_dense_pivot_row = dual_dense_row_price;
                 dopts.row_price_actual_work = dual_row_price_actual_work;
                 dopts.actual_work_counter = dual_path_stats;
@@ -2826,8 +2826,10 @@ int main(int argc, char* argv[]) {
                 // As the barrier's and PDLP's crossover: the warm box pass (on
                 // since #774) was not measured on a crossover basis, nor was
                 // power-of-two Ruiz scaling (#786), nor the final primal
-                // tolerance (#695).
+                // tolerance (#695), and the work trigger's longer refactor
+                // window lost on the barrier's (#839).
                 simplex_options.warm_box_phase1 = false;
+                simplex_options.lu_work_refactor_ratio = 0.0;
                 simplex_options.final_primal_tolerance = 0.0;
                 simplex_options.scaling_strategy = mipx::ScalingStrategy::Auto;
                 simplex_options.scaling_round_pow2 = false;

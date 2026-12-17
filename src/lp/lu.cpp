@@ -4633,7 +4633,8 @@ SparseLU::RefactorReason SparseLU::refactorReason() const {
     if (max_u_entry_ > kGrowthLimit) {
         return RefactorReason::Growth;
     }
-    // Work-based trigger (opt-in, setWorkRefactorRatio, #556).
+    // Work-based trigger (setWorkRefactorRatio, #556); the dual simplex turns
+    // it on under the Forrest-Tomlin update (#839).
     if (work_refactor_ratio_ > 0.0 && num_updates_ >= kMinUpdatesForWorkRefactor &&
         static_cast<Real>(update_solve_work_) >=
             work_refactor_ratio_ *

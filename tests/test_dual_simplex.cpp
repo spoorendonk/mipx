@@ -38,6 +38,11 @@ struct DualSimplexPricingAccess {
 
     static Index pendingUpdates(const DualSimplexSolver& solver) { return solver.lu_.numUpdates(); }
 
+    // The refactor window the last solve gave the LU: cap and work ratio.
+    static std::pair<Index, Real> refactorWindow(const DualSimplexSolver& solver) {
+        return {solver.lu_.maxUpdates(), solver.lu_.workRefactorRatio()};
+    }
+
     // Auto's pricing state between calls: on DSE, or fallen back to Devex.
     static bool dseActive(const DualSimplexSolver& solver) { return solver.dse_active_; }
     static bool dseFellBack(const DualSimplexSolver& solver) { return solver.dse_fell_back_; }
@@ -556,6 +561,7 @@ TEST_CASE("DualSimplex: the work refactor ratio reaches the LU", "[dual_simplex]
     DualSimplexOptions opts;
     opts.lu_forrest_tomlin = true;
     opts.lu_update_limit = 400;
+    opts.lu_work_refactor_ratio = 0.0;
     DualSimplexSolver reference;
     reference.setVerbose(false);
     reference.setOptions(opts);
@@ -574,6 +580,45 @@ TEST_CASE("DualSimplex: the work refactor ratio reaches the LU", "[dual_simplex]
     REQUIRE(solver.getDegeneracyStats().dual_pivots > mipx::SparseLU::kMinUpdatesForWorkRefactor);
     CHECK(solver.getRefactorStats().update_work > 0);
     CHECK_THAT(result.objective, Catch::Matchers::WithinRel(expected.objective, 1e-9));
+}
+
+TEST_CASE("DualSimplex: the auto refactor window is the work trigger's under FT",
+          "[dual_simplex][refactor]") {
+    // What a solve gives the LU (#839): a 5000-update cap ended by the work
+    // trigger at 4 under the Forrest-Tomlin update, 300 updates when that
+    // trigger is turned off, and the product form's 75 without it.
+    using Access = mipx::test::DualSimplexPricingAccess;
+    using Window = std::pair<Index, Real>;
+    const auto lp = buildBoxedRangedLP(120, 360);
+    const auto window = [&lp](const DualSimplexOptions& opts) {
+        DualSimplexSolver solver;
+        solver.setVerbose(false);
+        solver.setOptions(opts);
+        solver.load(lp);
+        REQUIRE(solver.solve().status == Status::Optimal);
+        return Access::refactorWindow(solver);
+    };
+    CHECK(window(DualSimplexOptions{}) == Window{5000, 4.0});
+    CHECK(window(DualSimplexOptions::legacy()) == Window{75, 0.0});
+
+    // The legacy options turn the trigger off themselves, so the update alone
+    // does not bring it back.
+    DualSimplexOptions opts = DualSimplexOptions::legacy();
+    opts.lu_forrest_tomlin = true;
+    CHECK(window(opts) == Window{300, 0.0});
+
+    opts = DualSimplexOptions{};
+    opts.lu_work_refactor_ratio = 0.0;
+    CHECK(window(opts) == Window{300, 0.0});
+
+    opts = DualSimplexOptions{};
+    opts.lu_forrest_tomlin = false;
+    CHECK(window(opts) == Window{75, 0.0});
+
+    opts = DualSimplexOptions{};
+    opts.lu_update_limit = 120;
+    opts.lu_work_refactor_ratio = 8.0;
+    CHECK(window(opts) == Window{120, 8.0});
 }
 
 TEST_CASE("DualSimplex: warm DSE pricing survives weight overflow", "[dual_simplex][dse]") {

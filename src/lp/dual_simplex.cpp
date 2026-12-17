@@ -3174,6 +3174,14 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
 
     // Size LU update budget by default from basis dimension to reduce costly
     // full reinversions and update-drift stalls.
+    Real lu_work_ratio = options_.lu_work_refactor_ratio;
+    if (lu_work_ratio < 0.0) {
+        // Measured under the Forrest-Tomlin update only (#839): with the 5000
+        // cap below, 0.935 times the 300 window's cycles on a Netlib panel,
+        // where its worst LP beat 8's and 16's. Faster on pds-100 and
+        // snp-02-004-104, perhaps slightly slower on sing44.
+        lu_work_ratio = options_.lu_forrest_tomlin ? 4.0 : 0.0;
+    }
     Int lu_update_limit = options_.lu_update_limit;
     if (lu_update_limit <= 0) {
         // Product form: narrower bases benefit from earlier reinversion,
@@ -3182,8 +3190,14 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         // column, so it takes a longer window, ended early by the LU's cost
         // trigger. A 300 window with that trigger beat the 75/150 auto by
         // 1% (greenbea), 33% (pilot) and 21% (pilot87), and a 500 one with
-        // it by 2-10% less (#544).
-        lu_update_limit = options_.lu_forrest_tomlin ? 300 : ((num_rows_ < 2000) ? 75 : 150);
+        // it by 2-10% less (#544). Large LPs ran into that 300 nearly every
+        // time, so where the work trigger ends the window the count is only
+        // HiGHS's backstop (#839).
+        if (options_.lu_forrest_tomlin) {
+            lu_update_limit = lu_work_ratio > 0.0 ? 5000 : 300;
+        } else {
+            lu_update_limit = (num_rows_ < 2000) ? 75 : 150;
+        }
     }
     lu_.setMaxUpdates(lu_update_limit);
     lu_.setForrestTomlin(options_.lu_forrest_tomlin);
@@ -3199,7 +3213,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     lu_.setSkipEmptyBuckets(options_.lu_skip_empty_buckets);
     lu_.setThresholdPivotSearch(options_.lu_threshold_pivot_search);
     lu_.setLogicalFirst(options_.lu_logical_first);
-    lu_.setWorkRefactorRatio(options_.lu_work_refactor_ratio);
+    lu_.setWorkRefactorRatio(lu_work_ratio);
     // After each factorization the loop recomputes the basic primal values
     // and the duals, each a pass over [A | -I].
     lu_.setRefactorOverheadWork(2 * static_cast<uint64_t>(augmented_.numNonzeros()));

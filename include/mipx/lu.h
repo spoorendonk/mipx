@@ -124,7 +124,7 @@ public:
     /// (#517): a Forrest-Tomlin update failed its stability check (#543), the
     /// update count reached its limit, an updated U entry passed the growth
     /// limit, or the updates cost more than twice the base factors (small
-    /// bases only). UpdateWork is the opt-in work trigger
+    /// bases only). UpdateWork is the work trigger
     /// (setWorkRefactorRatio).
     enum class RefactorReason : uint8_t {
         None,

@@ -261,8 +261,9 @@ struct DualSimplexOptions {
     // Refactorization controls.
     bool enable_adaptive_refactorization = true;
     // Maximum basis updates before mandatory reinversion. Non-positive is
-    // auto: 75 below 2000 rows and 150 above for the product form, and 300
-    // under lu_forrest_tomlin (#544).
+    // auto: 75 below 2000 rows and 150 above for the product form. Under
+    // lu_forrest_tomlin it is 5000, HiGHS's cap, while the work trigger
+    // below ends the window (#839), and 300 without that trigger (#544).
     Int lu_update_limit = 0;
     // Basis update: a true Forrest-Tomlin update (the spike in U, one row
     // eta per update; #543) instead of the product form (a column eta of
@@ -309,9 +310,10 @@ struct DualSimplexOptions {
     // refactor once the update etas' solve work since the last
     // factorization reaches this ratio times that factorization's work, its
     // recompute of the primal and dual values included (two passes over
-    // [A | -I]). 0, the default, turns it off; the CLI's
+    // [A | -I]). 0 turns it off. Negative, the default, is auto: 4 under
+    // lu_forrest_tomlin (#839), off for the product form. The CLI's
     // --dual-lu-work-refactor R.
-    Real lu_work_refactor_ratio = 0.0;
+    Real lu_work_refactor_ratio = -1.0;
     Int adaptive_refactor_min_updates = 32;
     Int adaptive_refactor_stall_pivots = 64;
     Real adaptive_refactor_degenerate_pivot_tol = 1e-10;
@@ -799,6 +801,7 @@ inline DualSimplexOptions DualSimplexOptions::legacy() {
     o.lu_skip_empty_buckets = false;
     o.lu_threshold_pivot_search = false;
     o.lu_logical_first = false;
+    o.lu_work_refactor_ratio = 0.0;
     o.row_price_nonbasic_only = false;
     o.fused_update_passes = false;
     o.fused_chuzc = false;
@@ -1264,7 +1267,7 @@ public:
         Int start = 0;
         // Scheduled: the LU's update count reached lu_update_limit, or its
         // Forrest-Tomlin updates cost more than twice the base factors
-        // (small bases only); update_work: the opt-in work trigger
+        // (small bases only); update_work: the work trigger
         // (lu_work_refactor_ratio).
         Int update_limit = 0;
         Int update_cost = 0;

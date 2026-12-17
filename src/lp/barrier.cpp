@@ -3101,8 +3101,12 @@ bool BarrierSolver::runCrossover(bool probe_infeasibility, std::span<const Real>
     // Likewise power-of-two Ruiz scaling, the default since #786, measured on
     // dual simplex solves only: the clean-up keeps Auto, unrounded. And the
     // final primal tolerance (#695): an Infeasible of it on a presolved LP is
-    // for the caller to check, which a barrier's caller is not told of.
+    // for the caller to check, which a barrier's caller is not told of. The
+    // refactor window is the 300 updates without the work trigger: the longer
+    // one of #839 pivots a different path from a crossover basis, which cost
+    // 11% over a Netlib panel (d6cube 3329 -> 9479 iterations).
     ds_opts.warm_box_phase1 = false;
+    ds_opts.lu_work_refactor_ratio = 0.0;
     ds_opts.final_primal_tolerance = 0.0;
     ds_opts.scaling_strategy = ScalingStrategy::Auto;
     ds_opts.scaling_round_pow2 = false;
@@ -3135,6 +3139,7 @@ bool BarrierSolver::runCrossover(bool probe_infeasibility, std::span<const Real>
         DualSimplexOptions cold_opts =
             options_.legacy_simplex ? DualSimplexOptions::legacy() : DualSimplexOptions{};
         cold_opts.final_primal_tolerance = 0.0;
+        cold_opts.lu_work_refactor_ratio = 0.0;  // as the clean-up's (#839)
         cold_opts.scaling_strategy = ScalingStrategy::Auto;
         cold_opts.scaling_round_pow2 = false;
         cold_opts.stop_flag = options_.stop_flag;
