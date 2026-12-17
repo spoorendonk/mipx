@@ -317,7 +317,8 @@ a fresh `SparseLU` and reports, per solve type (`btran`, `ftran`, `dse`,
 of `--repeats`), the densities, and the entries the numeric passes multiply
 and the symbolic searches walk. `--save FILE` keeps the recording and
 `--load FILE` replays one without solving, which is how to compare settings on
-the same solves: `--dual-option lu_...=VALUE` sets the replayed LU's. With
+the same solves: `--dual-option lu_...=VALUE` sets the replayed LU's
+(the options `setUp()` in the source passes on). With
 `-DMIPX_BENCH_HIGHS=ON`, `mipx-lu-replay-highs` runs the same solves through
 HiGHS's `HFactor` in turn with mipx's and exits 1 if the results differ.
 Factorizations and updates are not timed, so an option that shifts work into

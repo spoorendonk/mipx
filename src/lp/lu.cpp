@@ -4090,7 +4090,10 @@ void SparseLU::btranSparse(std::span<Real> rhs, std::vector<Index>& pattern) con
     const Index unit_step = steps.size() == 1 ? steps[0] : -1;
     solveUTransposeStage(work, steps);
     if (forrest_tomlin_) {
-        if (unit_step >= 0) {
+        // The drop tolerance is absolute: under a right-hand side below 1 it
+        // would take more out of U^-T e_p than that, so such a row is not
+        // kept and the update computes its own.
+        if (unit_step >= 0 && (solve_drop_tol_ == 0.0 || std::abs(unit_val) >= 1.0)) {
             const Real scale = 1.0 / unit_val;
             ep_idx_.clear();
             ep_val_.clear();

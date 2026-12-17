@@ -3440,6 +3440,72 @@ TEST_CASE("SparseLU: the solve drop tolerance zeroes round-off", "[lu]") {
     CHECK(nonzeros(1e-14) == 1);
 }
 
+TEST_CASE("SparseLU: the solve drop tolerance leaves no tiny entry in a result", "[lu]") {
+    // B x = B z and B^T y = B^T z for a sparse z: the positions where z is
+    // zero come out as round-off, in every kernel's last stage.
+    constexpr Index n = 200;
+    const SparseMatrix A = heavyFillBasis(n, 0, 6, 8422U, true);
+    std::vector<Index> basis(n);
+    std::iota(basis.begin(), basis.end(), 0);
+    const auto kernel =
+        GENERATE(SparseLU::SolveKernel::AlwaysHyperSparse, SparseLU::SolveKernel::AlwaysDense);
+    const bool by_row = GENERATE(false, true);
+    const bool ft = GENERATE(false, true);
+    const bool transpose = GENERATE(false, true);
+    CAPTURE(static_cast<int>(kernel), by_row, ft, transpose);
+    std::vector<Real> z(static_cast<std::size_t>(n), 0.0);
+    z[3] = 1.0;
+    z[90] = -2.0;
+    const std::vector<Real> b =
+        transpose ? denseMultiplyTranspose(A, basis, z) : denseMultiply(A, basis, z);
+    const auto tiny = [&](Real drop) {
+        SparseLU lu;
+        lu.setForrestTomlin(ft);
+        lu.setSolveKernel(kernel);
+        lu.setLTransposeByRow(by_row);
+        lu.setSolveDropTolerance(drop);
+        lu.factorize(A, basis);
+        std::vector<Real> x = b;
+        transpose ? lu.btran(x) : lu.ftran(x);
+        checkClose(x, z);
+        // U^-1 tests an entry before dividing it by a pivot, here below 10.
+        const Real limit = transpose ? 1e-14 : 1e-15;
+        return std::ranges::count_if(x, [&](Real v) { return v != 0.0 && std::abs(v) <= limit; });
+    };
+    CHECK(tiny(0.0) > 0);
+    CHECK(tiny(1e-14) == 0);
+}
+
+TEST_CASE("SparseLU: a tiny unit right-hand side keeps no row eta under the drop tolerance",
+          "[lu][forrest_tomlin]") {
+    // BTRAN of 1e-13 e_p drops what U^-T e_p holds below 0.1. The update at p
+    // must not take its row eta from it.
+    constexpr Index n = 200;
+    constexpr Index extra = 10;
+    const SparseMatrix A = heavyFillBasis(n, extra, 6, 8423U);
+    std::vector<Index> basis(n);
+    std::iota(basis.begin(), basis.end(), 0);
+    SparseLU lu;
+    lu.setForrestTomlin(true);
+    lu.setMaxUpdates(1000);
+    lu.setSolveDropTolerance(1e-14);
+    lu.factorize(A, basis);
+    for (Index entering = n; entering < n + extra; ++entering) {
+        std::vector<Real> col = denseColumn(A, entering);
+        std::vector<Index> pattern(static_cast<std::size_t>(n));
+        std::iota(pattern.begin(), pattern.end(), 0);
+        lu.ftranSparse(col, pattern, SparseLU::Spike::Keep);
+        const Index p = largestEntry(col);
+        std::vector<Real> row(static_cast<std::size_t>(n), 0.0);
+        row[static_cast<std::size_t>(p)] = 1e-13;
+        std::vector<Index> row_pattern{p};
+        lu.btranSparse(row, row_pattern);
+        lu.updateFromFtranColumn(p, col, pattern, SparseLU::Spike::Keep);
+        basis[static_cast<std::size_t>(p)] = entering;
+    }
+    CHECK(lu.identityResidualForTesting(A, basis, n) < 1e-9);
+}
+
 TEST_CASE("SparseLU: factor profiling changes no factor and counts every step", "[lu]") {
     // The bench-only profile (#556) puts each elimination step in one bin and
     // leaves the pivot sequence and the solves as an unprofiled build's.

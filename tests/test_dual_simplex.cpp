@@ -3248,6 +3248,8 @@ TEST_CASE("DualSimplex: legacy() is every default before #609", "[dual_simplex]"
     CHECK_FALSE(o.lu_threshold_pivot_search);
     CHECK_FALSE(o.lu_logical_first);
     CHECK_FALSE(o.lu_ltranspose_by_row);
+    CHECK(DualSimplexOptions{}.lu_ltranspose_by_row);
+    CHECK(DualSimplexOptions{}.lu_solve_drop_tolerance == 1e-14);
     CHECK(o.lu_solve_drop_tolerance == 0.0);
     CHECK_FALSE(o.row_price_nonbasic_only);
     CHECK_FALSE(o.fused_update_passes);

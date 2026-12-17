@@ -7,7 +7,7 @@
 // window's end. --save writes the recording to a file, --load replays one
 // instead of solving. The dual's and the replayed SparseLU's settings are the
 // dual's defaults in the build at hand, with every --dual-option set on them;
-// with --load only the lu_* ones matter.
+// with --load only the lu_* ones setUp() passes on matter.
 //
 // Replay: per window, factorize its basis and run its solves and updates
 // through a fresh SparseLU set up as the dual sets up its own.
@@ -125,6 +125,7 @@ public:
         ++ordinal_;
         on_ = std::find(wanted_.begin(), wanted_.end(), ordinal_) != wanted_.end();
         rebuilding_ = true;
+        spike_kept_ = false;
         btran_index_.clear();
         btran_value_.clear();
         if (!on_) {
@@ -183,13 +184,22 @@ public:
         if (!on_ || rebuilding_) {
             return;
         }
+        spike_kept_ = spike_kept_ || keep_spike;
         add(keep_spike ? kFtran : (isBtranResult(rhs, pattern) ? kDse : kFlip), rhs, pattern);
     }
 
     void onUpdate(Index pivot_pos) override {
-        if (on_) {
-            out_.windows.back().events.push_back({kBtran, pivot_pos, 0, 0});
+        if (!on_) {
+            return;
         }
+        if (!spike_kept_) {
+            // A pivot whose entering column was not recorded (a primal one
+            // before the first unit BTRAN, say): end the window before it.
+            on_ = false;
+            return;
+        }
+        spike_kept_ = false;
+        out_.windows.back().events.push_back({kBtran, pivot_pos, 0, 0});
     }
 
 private:
@@ -228,6 +238,7 @@ private:
     bool on_ = false;
     bool rebuilding_ = true;
     bool unit_btran_ = false;
+    bool spike_kept_ = false;         ///< An entering column recorded since the last update.
     std::vector<Index> btran_index_;  ///< The last unit BTRAN's result.
     std::vector<Real> btran_value_;
 };

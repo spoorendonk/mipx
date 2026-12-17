@@ -455,12 +455,11 @@ public:
 
     /// Bench-only (#842): what the solves' triangular stages did, in the order
     /// L^-1 (FTRAN), L^-T, U^-T (BTRAN), U^-1 (FTRAN). `entries` counts the
-    /// factor entries the numeric pass multiplied (zero partners of a dot
-    /// product included), `reach_edges` those the symbolic search walked (of
-    /// the searches that completed), `result` the stage's result pattern and
-    /// `tiny` its nonzeros of at most 1e-14 in magnitude, HiGHS's drop
-    /// tolerance. Counting walks the stage's result again, so time no solve
-    /// while it is on.
+    /// factor entries the numeric pass multiplied (zero partners of L^-T's dot
+    /// products included, those of the product form's dense U^-1 not), `reach_edges` those the
+    /// symbolic search walked (of the searches that completed), `result` the stage's result pattern
+    /// and `tiny` its nonzeros of at most 1e-14 in magnitude, HiGHS's drop tolerance. Counting
+    /// walks the stage's result again, so time no solve while it is on.
     struct SolveStats {
         struct Stage {
             uint64_t solves = 0;
