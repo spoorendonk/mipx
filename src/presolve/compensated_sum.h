@@ -2,7 +2,9 @@
 
 #include "mipx/lp_problem.h"
 
+#include <bit>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 
 namespace mipx {
@@ -87,6 +89,25 @@ inline Real gapTo(const ProductSum& sum, Real side, Real& err) {
     return g;
 }
 
+/// std::nextafter(x, up ? +inf : -inf) with the same value, but inline: the
+/// library call is not, and activity tightening takes several per bound
+/// (#853). Doubles of one sign are ordered as their bit patterns are, so the
+/// next one away from zero is the pattern plus 1 and the next one towards it
+/// the pattern minus 1. Unlike the library call it raises no floating-point
+/// exception flags, which nothing here reads.
+inline Real nextDouble(Real x, bool up) {
+    if (!std::isfinite(x)) {
+        constexpr Real kInfinity = std::numeric_limits<Real>::infinity();
+        return std::nextafter(x, up ? kInfinity : -kInfinity);
+    }
+    if (x == 0.0) {
+        constexpr Real kSmallest = std::numeric_limits<Real>::denorm_min();
+        return up ? kSmallest : -kSmallest;
+    }
+    const auto bits = std::bit_cast<std::uint64_t>(x);
+    return std::bit_cast<Real>((x > 0.0) == up ? bits + 1 : bits - 1);
+}
+
 /// The bound (side - (sum - a b)) / a, the sum's own term for x_j taken
 /// back out exactly, rounded outward (`upper`: toward +inf) past every
 /// rounding the sum and the quotient carry, and exact when they carry none:
@@ -125,7 +146,6 @@ inline Real outwardResidualQuotient(Real side, const ProductSum& sum, Real a, Re
     Real num = 0.0;
     Real r = 0.0;
     twoSumExact(s2, small, num, r);
-    const Real inf = std::numeric_limits<Real>::infinity();
     const bool num_up = upper == (a > 0.0);
 
     // The tightest double q with q a past every numerator within `bound`
@@ -155,19 +175,21 @@ inline Real outwardResidualQuotient(Real side, const ProductSum& sum, Real a, Re
     };
     {
         Real q = num / a;
-        const Real out = upper ? inf : -inf;
-        const Real in = upper ? -inf : inf;
         bool found = false;
         for (int step = 0; step < 4 && std::isfinite(q); ++step) {
             if (holds(q)) {
                 found = true;
                 break;
             }
-            q = std::nextafter(q, out);
+            q = nextDouble(q, upper);  // outward
         }
         if (found) {
-            for (int step = 0; step < 4 && holds(std::nextafter(q, in)); ++step) {
-                q = std::nextafter(q, in);
+            for (int step = 0; step < 4; ++step) {
+                const Real inner = nextDouble(q, !upper);
+                if (!holds(inner)) {
+                    break;
+                }
+                q = inner;
             }
             return q;
         }
@@ -179,7 +201,7 @@ inline Real outwardResidualQuotient(Real side, const ProductSum& sum, Real a, Re
     err = (err + std::abs(r) + sum.dropped()) * (1.0 + 0x1p-48);
     if (err > 0.0) {
         num = num_up ? num + err : num - err;
-        num = std::nextafter(num, num_up ? inf : -inf);
+        num = nextDouble(num, num_up);
     }
     Real q = num / a;
     const Real rem = std::fma(q, a, -num);  // q a - num, exactly
@@ -187,9 +209,9 @@ inline Real outwardResidualQuotient(Real side, const ProductSum& sum, Real a, Re
     const bool q_below = a > 0.0 ? rem < 0.0 : rem > 0.0;
     const bool q_above = a > 0.0 ? rem > 0.0 : rem < 0.0;
     if (upper && q_below) {
-        q = std::nextafter(q, inf);
+        q = nextDouble(q, true);
     } else if (!upper && q_above) {
-        q = std::nextafter(q, -inf);
+        q = nextDouble(q, false);
     }
     return q;
 }

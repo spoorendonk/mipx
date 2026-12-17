@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
@@ -3174,6 +3175,52 @@ TEST_CASE("Presolve: activity tightening rounds a bound through a small coeffici
     const auto [objective, holds] = presolvedObjective(lp, presolver);
     CHECK(holds);
     CHECK_THAT(objective, WithinAbs(directOptimum(lp), 1e-9 * 546.0));
+}
+
+TEST_CASE("Presolve: the inline ulp step is std::nextafter bit for bit", "[presolve]") {
+    using Limits = std::numeric_limits<Real>;
+    const auto bits = [](Real x) { return std::bit_cast<std::uint64_t>(x); };
+    // Counted, not checked one by one: the random part takes 200000 doubles.
+    int wrong = 0;
+    Real first_wrong = 0.0;
+    const auto compare = [&](Real magnitude) {
+        for (const Real x : {magnitude, -magnitude}) {
+            for (const bool up : {false, true}) {
+                const Real expected = std::nextafter(x, up ? kInf : -kInf);
+                const Real got = nextDouble(x, up);
+                // A NaN's payload is not part of the contract.
+                const bool same =
+                    std::isnan(expected) ? std::isnan(got) : bits(got) == bits(expected);
+                if (!same && wrong++ == 0) {
+                    first_wrong = x;
+                }
+            }
+        }
+    };
+    // Zeros, the subnormals' ends, the normals' ends and the non-finite ones.
+    for (const Real x :
+         {0.0, Limits::denorm_min(), 2.0 * Limits::denorm_min(), std::nextafter(Limits::min(), 0.0),
+          Limits::min(), std::nextafter(Limits::max(), 0.0), Limits::max(), kInf,
+          Limits::quiet_NaN()}) {
+        compare(x);
+    }
+    // Every power of two, where the ulp changes, and its two neighbours.
+    for (int e = -1074; e <= 1023; ++e) {
+        const Real power = std::ldexp(1.0, e);
+        compare(power);
+        compare(std::nextafter(power, 0.0));
+        compare(std::nextafter(power, kInf));
+    }
+    // Random bit patterns spread over all exponents; those with the exponent
+    // cleared are subnormals.
+    std::mt19937_64 rng(853);
+    for (int k = 0; k < 100000; ++k) {
+        const std::uint64_t pattern = rng();
+        compare(std::bit_cast<Real>(pattern));
+        compare(std::bit_cast<Real>(pattern & ((std::uint64_t{1} << 52) - 1)));
+    }
+    CAPTURE(first_wrong);
+    CHECK(wrong == 0);
 }
 
 TEST_CASE("Presolve: an outward bound is the tightest double past the exact quotient",
