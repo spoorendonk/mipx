@@ -161,6 +161,7 @@ constexpr auto kFields = std::to_array<Field>({
     MIPX_FIELD(dse_exact_pivot_weight),
     MIPX_FIELD(fused_update_passes),
     MIPX_FIELD(chuzr_division_free),
+    MIPX_FIELD(chuzr_short_list),
     MIPX_FIELD(fused_chuzc),
     MIPX_FIELD(keep_basis_on_row_removal),
     MIPX_FIELD(column_removal_dual_ratio),

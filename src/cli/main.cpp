@@ -2463,6 +2463,7 @@ int main(int argc, char* argv[]) {
                 // The second work counter, filled under --dual-path-stats (#622).
                 std::optional<mipx::DualSimplexSolver::ActualWorkStats> actual_work;
                 std::optional<mipx::DualSimplexSolver::DseFallbackStats> dse_fallbacks;
+                mipx::DualSimplexSolver::ChuzrStats chuzr{};
                 std::optional<mipx::DualSimplexSolver::DegeneracyStats> degeneracy;
                 bool infeasible_at_final_tol = false;
                 std::optional<mipx::DualSimplexSolver::BasisStartStats> basis_start;
@@ -2526,6 +2527,7 @@ int main(int argc, char* argv[]) {
                 run.row_price = solver.getRowPriceStats();
                 run.actual_work = solver.getActualWorkStats();
                 run.dse_fallbacks = solver.getDseFallbackStats();
+                run.chuzr = solver.getChuzrStats();
                 run.degeneracy = solver.getDegeneracyStats();
                 run.infeasible_at_final_tol = solver.infeasibleAtFinalPrimalTol();
                 run.basis_start = solver.basisStartStats();
@@ -2705,6 +2707,7 @@ int main(int argc, char* argv[]) {
                     run.row_price = counts.row_price;
                     run.actual_work = counts.actual_work;
                     run.dse_fallbacks = counts.dse_fallbacks;
+                    run.chuzr = counts.chuzr;
                     run.degeneracy = counts.degeneracy;
                     run.infeasible_at_final_tol = counts.infeasible_at_final_tol;
                     if (run.inner_solves == 1) {
@@ -3092,6 +3095,13 @@ int main(int argc, char* argv[]) {
                     static_cast<int>(ds.max_dual_zero_step_streak),
                     static_cast<int>(ds.zero_step_cost_shifts), static_cast<int>(ds.bound_flips),
                     static_cast<int>(ds.flip_pivots), static_cast<int>(ds.max_degenerate_streak));
+                log.log(
+                    "Path CHUZR: full scans %lld, short list scans %lld, lists built %lld, "
+                    "rows scanned %lld\n",
+                    static_cast<long long>(run.chuzr.full_scans),
+                    static_cast<long long>(run.chuzr.short_scans),
+                    static_cast<long long>(run.chuzr.list_builds),
+                    static_cast<long long>(run.chuzr.rows_scanned));
                 log.log("Path primal: pivots %d, degenerate %d; retries %d\n",
                         static_cast<int>(ds.primal_pivots),
                         static_cast<int>(ds.primal_degenerate_pivots),

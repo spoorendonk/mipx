@@ -4332,6 +4332,75 @@ TEST_CASE("DualSimplex: fused CHUZC's short candidate list keeps the path",
     }
 }
 
+TEST_CASE("DualSimplex: CHUZR's short candidate list takes the full scan's path",
+          "[dual_simplex][chuzr]") {
+    // 1600 rows, all violated at the slack basis, and pivot columns confined
+    // to a block of 4, so the list is built (#841). As built the rows have
+    // four right-hand sides, so scores tie by the hundred, at the cutoff too;
+    // spread out, they do not.
+    const auto tied = buildBlockDiagonalLP(400, 6);
+    auto spread = tied;
+    for (Index i = 0; i < spread.num_rows; ++i) {
+        spread.row_lower[static_cast<std::size_t>(i)] += 0.001 * static_cast<Real>((i * 37) % 997);
+    }
+    // Each column also enters one row of another block, so a flipped column
+    // moves rows the entering one leaves alone, and those must be scored
+    // again too.
+    auto linked = spread;
+    {
+        std::vector<Real> values;
+        std::vector<Index> cols;
+        std::vector<Index> starts = {0};
+        std::vector<std::vector<Index>> links(static_cast<std::size_t>(linked.num_rows));
+        for (Index j = 0; j < linked.num_cols; ++j) {
+            const Index row = (4 * (j / 6) + 4 + (j * 211) % 1200) % linked.num_rows;
+            links[static_cast<std::size_t>(row)].push_back(j);
+        }
+        for (Index i = 0; i < linked.num_rows; ++i) {
+            const auto row = spread.matrix.row(i);
+            for (Index p = 0; p < row.size(); ++p) {
+                values.push_back(row.values[p]);
+                cols.push_back(row.indices[p]);
+            }
+            for (const Index j : links[static_cast<std::size_t>(i)]) {
+                values.push_back(0.25);
+                cols.push_back(j);
+            }
+            starts.push_back(static_cast<Index>(cols.size()));
+        }
+        linked.matrix = SparseMatrix(linked.num_rows, linked.num_cols, values, cols, starts);
+    }
+    std::fill(linked.col_upper.begin(), linked.col_upper.end(), 0.6);
+    const LpProblem* const lps[] = {&tied, &spread, &linked};
+    for (const LpProblem* lp : lps) {
+        for (const auto pricing : {PricingStrategy::Devex, PricingStrategy::SteepestEdge}) {
+            auto solveWith = [&](bool short_list) {
+                DualSimplexOptions opts;
+                opts.pricing = pricing;
+                opts.retain_dse_weights = pricing == PricingStrategy::SteepestEdge;
+                opts.enable_bfrt = true;
+                opts.enable_adaptive_bfrt = false;
+                opts.chuzr_short_list = short_list;
+                DualSimplexSolver solver;
+                solver.setVerbose(false);
+                solver.setOptions(opts);
+                solver.load(*lp);
+                const auto result = solver.solve();
+                REQUIRE(result.status == Status::Optimal);
+                const auto& stats = solver.getChuzrStats();
+                CHECK((stats.list_builds > 0) == short_list);
+                INFO("short scans " << stats.short_scans << " of " << result.iterations);
+                CHECK((stats.short_scans > 100) == short_list);
+                INFO("bound flips " << solver.getDegeneracyStats().bound_flips);
+                CHECK((solver.getDegeneracyStats().bound_flips > 100) == (lp == &linked));
+                return std::tuple{result.iterations, result.objective, result.work_units,
+                                  solver.getPrimalValues(), solver.getReducedCosts()};
+            };
+            CHECK(solveWith(true) == solveWith(false));
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Hyper-sparse row-price kernel with adaptive dense fallback (#131)
 // ---------------------------------------------------------------------------
