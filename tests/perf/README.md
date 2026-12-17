@@ -315,7 +315,9 @@ the next factorization, with the right-hand sides. It then replays them through
 a fresh `SparseLU` and reports, per solve type (`btran`, `ftran`, `dse`,
 `flip`) and updates since the factorization, the time per solve (the fastest
 of `--repeats`), the densities, and the entries the numeric passes multiply
-and the symbolic searches walk. `--save FILE` keeps the recording and
+and the symbolic searches walk, beside the fresh factors' entries in L and in
+U and the mean length of an update's row eta (#852). `--save FILE` keeps the
+recording and
 `--load FILE` replays one without solving, which is how to compare settings on
 the same solves: `--dual-option lu_...=VALUE` sets the replayed LU's
 (the options `setUp()` in the source passes on). With

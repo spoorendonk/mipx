@@ -77,6 +77,7 @@ constexpr auto kFields = std::to_array<Field>({
     MIPX_FIELD(lu_ft_drop_tolerance),
     MIPX_FIELD(lu_dense_switch_density),
     MIPX_FIELD(lu_singleton_prepass),
+    MIPX_FIELD(lu_row_singletons_first),
     MIPX_FIELD(lu_batched_bucket_moves),
     MIPX_FIELD(lu_fast_setup),
     MIPX_FIELD(lu_skip_empty_buckets),

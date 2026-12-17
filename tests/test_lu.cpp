@@ -4212,6 +4212,89 @@ TEST_CASE("SparseLU: logical-first pivots the unit columns first and still solve
     checkAgainstFresh(on, A, basis, rng);
 }
 
+TEST_CASE("SparseLU: row singletons first peels the same pivots and puts more in L", "[lu]") {
+    // setRowSingletonsFirst (#852) against the default order. A singleton
+    // stays one until it is taken, so both orders peel the same pivots and
+    // leave the same kernel, and L + U has the same size; a row singleton's
+    // step puts its entries in L. n = 700 has a BTF permutation, the others
+    // do not, and a tiny stored entry sends the fast setup to its copy.
+    const Index n = GENERATE(Index{90}, Index{700}, Index{1500});
+    const Real slack_share = GENERATE(0.5, 0.9);
+    const bool ft = GENERATE(false, true);
+    const auto [fast_setup, logical_first] =
+        GENERATE(table<bool, bool>({{false, false}, {true, false}, {true, true}}));
+    const bool tiny_entry = GENERATE(false, true);
+    CAPTURE(n, slack_share, ft, fast_setup, logical_first, tiny_entry);
+    SparseMatrix A = slackHeavyMatrix(n, n / 6, 3, 8520U);
+    std::vector<Index> basis = slackBasis(n, slack_share, 8521U);
+    if (tiny_entry) {
+        std::vector<Triplet> trips;
+        for (Index j = 0; j < A.numCols(); ++j) {
+            const SparseVectorView col = A.col(j);
+            for (Index k = 0; k < col.size(); ++k) {
+                trips.push_back({col.indices[k], j, col.values[k]});
+            }
+        }
+        const Index j = basis[0];
+        Index r = 0;
+        while (A.coeff(r, j) != 0.0) {
+            ++r;
+        }
+        trips.push_back({r, j, 1e-15});
+        A = SparseMatrix(n, A.numCols(), trips);
+    }
+
+    auto setUp = [&](SparseLU& lu, bool rows_first) {
+        lu.setForrestTomlin(ft);
+        lu.setMaxUpdates(1000);
+        lu.setSingletonPrepass(true);
+        lu.setFastSetup(fast_setup);
+        lu.setLogicalFirst(logical_first);
+        lu.setRowSingletonsFirst(rows_first);
+        lu.setFactorProfiling(true);
+        lu.factorize(A, basis);
+    };
+    SparseLU off;
+    SparseLU on;
+    setUp(off, false);
+    setUp(on, true);
+    CHECK(on.unitStepsForTesting() == off.unitStepsForTesting());
+    const Index peeled = on.prepassStepsForTesting();
+    CHECK(peeled == off.prepassStepsForTesting());
+    auto pivots = [&](const SparseLU& f) {
+        std::vector<std::pair<Index, Index>> out;
+        for (Index k = 0; k < peeled; ++k) {
+            out.emplace_back(f.rowPermutation()[static_cast<std::size_t>(k)],
+                             f.colPermutation()[static_cast<std::size_t>(k)]);
+        }
+        std::ranges::sort(out);
+        return out;
+    };
+    CHECK(pivots(on) == pivots(off));
+    const SparseLU::FactorProfile& p = on.factorProfile();
+    CHECK(p.row_singleton_steps > off.factorProfile().row_singleton_steps);
+    CHECK(p.col_singleton_steps + p.row_singleton_steps + p.kernel_steps == n);
+    CHECK(on.factorNnz() == off.factorNnz());
+    CHECK(on.lNnz() > off.lNnz());
+
+    CHECK(on.identityResidualForTesting(A, basis, n) < 1e-9);
+    std::mt19937 rng(8522U);
+    checkAgainstFresh(on, A, basis, rng);
+    const Index entering = std::min<Index>(n / 6, 60);  // the extra columns
+    for (Index u = 0; u < entering; ++u) {
+        enterColumn(on, A, basis, 2 * n + u);
+        if ((u + 1) % 20 == 0 || u + 1 == entering) {
+            checkAgainstFresh(on, A, basis, rng);
+        }
+    }
+    CHECK((on.rowEtaNnz() > 0) == ft);
+    // Again on the updated basis, reusing the last call's storage.
+    on.factorize(A, basis);
+    CHECK(on.rowEtaNnz() == 0);
+    CHECK(on.identityResidualForTesting(A, basis, n) < 1e-9);
+    checkAgainstFresh(on, A, basis, rng);
+}
+
 TEST_CASE("SparseLU: logical-first on triangular, identity and singular bases", "[lu]") {
     // Bases where the unit columns are few, all, or collide. Upper
     // triangular: only column 0 is a unit column, the rest follow as column

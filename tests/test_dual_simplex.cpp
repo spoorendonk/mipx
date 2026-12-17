@@ -3242,6 +3242,8 @@ TEST_CASE("DualSimplex: legacy() is every default before #609", "[dual_simplex]"
     CHECK_FALSE(o.lu_forrest_tomlin);
     CHECK(o.lu_dense_switch_density == 0.0);
     CHECK_FALSE(o.lu_singleton_prepass);
+    CHECK_FALSE(o.lu_row_singletons_first);
+    CHECK(DualSimplexOptions{}.lu_row_singletons_first);
     CHECK_FALSE(o.lu_batched_bucket_moves);
     CHECK_FALSE(o.lu_fast_setup);
     CHECK_FALSE(o.lu_skip_empty_buckets);

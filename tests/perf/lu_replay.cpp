@@ -31,7 +31,8 @@
 // column, its spike kept), dse (the BTRAN's result) and flip (any other FTRAN
 // between pivots). Solves of the rebuild after a factorization are skipped.
 // `rows` is the dimension, `factor_nnz` the mean L + U + diagonal entries of
-// the windows' fresh factors.
+// the windows' fresh factors, `l_nnz` and `u_nnz` L's and U's without the
+// diagonal, and `row_eta_len` the mean entries of an update's row eta.
 //
 // Exit 0; 1 when a result differs by more than --check-tol (1e-5); 2 on a
 // usage or read error, or an empty recording.
@@ -361,6 +362,7 @@ void setUp(SparseLU& lu, const DualSimplexOptions& o) {
     lu.setForrestTomlin(o.lu_forrest_tomlin);
     lu.setDenseSwitchDensity(o.lu_dense_switch_density);
     lu.setSingletonPrepass(o.lu_singleton_prepass);
+    lu.setRowSingletonsFirst(o.lu_row_singletons_first);
     lu.setBatchedBucketMoves(o.lu_batched_bucket_moves);
     lu.setFastSetup(o.lu_fast_setup);
     lu.setSkipEmptyBuckets(o.lu_skip_empty_buckets);
@@ -383,8 +385,11 @@ public:
     void start(const Window& w) {
         lu_.factorize(matrix_, w.basis);
         fresh_nnz_ = lu_.factorNnz();
+        fresh_l_nnz_ = lu_.lNnz();
     }
     [[nodiscard]] std::size_t freshNnz() const { return fresh_nnz_; }
+    [[nodiscard]] std::size_t freshLNnz() const { return fresh_l_nnz_; }
+    [[nodiscard]] std::size_t rowEtaNnz() const { return lu_.rowEtaNnz(); }
 
     double solve(const Window& w, const Event& e, Cell* work, Result* result) {
         std::vector<Real>& x = x_[e.kind];
@@ -446,6 +451,7 @@ private:
     std::array<std::vector<Real>, kNumKinds> x_;
     std::array<std::vector<Index>, kNumKinds> pattern_;
     std::size_t fresh_nnz_ = 0;
+    std::size_t fresh_l_nnz_ = 0;
 };
 
 #if defined(MIPX_LU_REPLAY_USE_HIGHS)
@@ -514,6 +520,7 @@ public:
             std::exit(pb::kExitUsage);
         }
         fresh_nnz_ = static_cast<std::size_t>(factor_.invert_num_el);
+        fresh_l_nnz_ = (factor_.*member(LIndex{})).size();
         // HFactor solves by row and has put the basic variables in pivot-row
         // order: mipx's position p is HiGHS's row row_of_[p]. A basic logical
         // is +e_i there and -e_i in mipx, so its position's values differ in
@@ -533,6 +540,10 @@ public:
         }
     }
     [[nodiscard]] std::size_t freshNnz() const { return fresh_nnz_; }
+    [[nodiscard]] std::size_t freshLNnz() const { return fresh_l_nnz_; }
+    [[nodiscard]] std::size_t rowEtaNnz() const {
+        return static_cast<std::size_t>((factor_.*member(PfStart{})).back());
+    }
 
     double solve(const Window& w, const Event& e, Cell* work, Result* result) {
         HVector& v = vec_[e.kind];
@@ -710,9 +721,18 @@ private:
     std::uint32_t epoch_ = 0;
     std::vector<HighsInt> queue_;
     std::size_t fresh_nnz_ = 0;
+    std::size_t fresh_l_nnz_ = 0;
 };
 
 #endif
+
+/// The windows' fresh factors and row etas in one code, summed.
+struct Fill {
+    double factor = 0.0;
+    double l = 0.0;
+    double row_eta = 0.0;
+    double updates = 0.0;
+};
 
 /// Replay `w` once. `run.best` takes the faster of its time and this one's;
 /// with `results` the pass counts instead, and keeps each solve's result.
@@ -736,6 +756,16 @@ void replayOnce(Replay& code, const Window& w, WindowRun& run, std::vector<Resul
             run.best[k] = std::min(run.best[k], code.solve(w, e, nullptr, nullptr));
         }
     }
+}
+
+/// `code` has just replayed `w`.
+template <typename Replay>
+void addTo(Fill& fill, const Replay& code, const Window& w) {
+    fill.factor += static_cast<double>(code.freshNnz());
+    fill.l += static_cast<double>(code.freshLNnz());
+    fill.row_eta += static_cast<double>(code.rowEtaNnz());
+    fill.updates += static_cast<double>(std::count_if(
+        w.events.begin(), w.events.end(), [](const Event& e) { return e.update_pos >= 0; }));
 }
 
 void addTo(Cell& cell, const Event& e, double seconds, const Cell& work) {
@@ -864,11 +894,13 @@ Recording record(const Options& opt) {
 }
 
 void emit(const std::string& csv, const std::string& instance, const char* solver,
-          const Table& table, Index rows, double factor_nnz, double max_diff) {
+          const Table& table, Index rows, std::size_t windows, const Fill& fill, double max_diff) {
+    const double factor_nnz = fill.factor / static_cast<double>(windows);
+    const double l_nnz = fill.l / static_cast<double>(windows);
     const std::string header =
         "instance,solver,kind,updates,solves,us_per_solve,rhs_density_pct,result_density_pct,"
         "tiny_pct_of_result,l_hyper_pct,u_hyper_pct,l_entries,l_reach_edges,u_entries,"
-        "u_reach_edges,row_eta_entries,rows,factor_nnz,max_diff";
+        "u_reach_edges,row_eta_entries,rows,factor_nnz,l_nnz,u_nnz,row_eta_len,max_diff";
     std::FILE* file = nullptr;
     bool fresh = true;
     if (!csv.empty()) {
@@ -895,7 +927,7 @@ void emit(const std::string& csv, const std::string& instance, const char* solve
             std::snprintf(
                 line, sizeof(line),
                 "%s,%s,%s,%s,%llu,%.3f,%.4f,%.4f,%.2f,%.1f,%.1f,%.0f,%.0f,%.0f,%.0f,%.0f,%d,"
-                "%.0f,%.2g",
+                "%.0f,%.0f,%.0f,%.1f,%.2g",
                 instance.c_str(), solver, kKindNames[static_cast<std::size_t>(kind)],
                 kBucketNames[static_cast<std::size_t>(b)],
                 static_cast<unsigned long long>(c.solves), 1e6 * c.seconds * per,
@@ -907,7 +939,8 @@ void emit(const std::string& csv, const std::string& instance, const char* solve
                 per * static_cast<double>(c.l.entries), per * static_cast<double>(c.l.reach_edges),
                 per * static_cast<double>(c.u.entries), per * static_cast<double>(c.u.reach_edges),
                 per * static_cast<double>(c.row_eta_entries), static_cast<int>(rows), factor_nnz,
-                max_diff);
+                l_nnz, factor_nnz - l_nnz - static_cast<double>(rows),
+                fill.row_eta / std::max(fill.updates, 1.0), max_diff);
             std::printf("%s\n", line);
             if (file != nullptr) {
                 std::fprintf(file, "%s\n", line);
@@ -938,25 +971,24 @@ int main(int argc, char** argv) {
 
     MipxReplay mipx_code(matrix, opt.dual);
     Table mipx_table{};
-    double mipx_nnz = 0.0;
+    Fill mipx_fill;
     double max_diff = 0.0;
 #if defined(MIPX_LU_REPLAY_USE_HIGHS)
     HighsReplay highs_code(matrix, rec.num_cols);
     Table highs_table{};
-    double highs_nnz = 0.0;
+    Fill highs_fill;
     std::vector<Real> scratch(static_cast<std::size_t>(rec.num_rows), 0.0);
 #endif
-    const double per_window = 1.0 / static_cast<double>(rec.windows.size());
     for (const Window& w : rec.windows) {
         WindowRun mipx_run;
         std::vector<Result> mipx_results;
         replayOnce(mipx_code, w, mipx_run, &mipx_results);
-        mipx_nnz += per_window * static_cast<double>(mipx_code.freshNnz());
+        addTo(mipx_fill, mipx_code, w);
 #if defined(MIPX_LU_REPLAY_USE_HIGHS)
         WindowRun highs_run;
         std::vector<Result> highs_results;
         replayOnce(highs_code, w, highs_run, &highs_results);
-        highs_nnz += per_window * static_cast<double>(highs_code.freshNnz());
+        addTo(highs_fill, highs_code, w);
         for (std::size_t k = 0; k < w.events.size(); ++k) {
             max_diff = std::max(max_diff, difference(mipx_results[k], highs_results[k], scratch));
         }
@@ -972,9 +1004,11 @@ int main(int argc, char** argv) {
         tally(w, highs_run, highs_table);
 #endif
     }
-    emit(opt.common.csv, instance, "mipx", mipx_table, rec.num_rows, mipx_nnz, max_diff);
+    emit(opt.common.csv, instance, "mipx", mipx_table, rec.num_rows, rec.windows.size(), mipx_fill,
+         max_diff);
 #if defined(MIPX_LU_REPLAY_USE_HIGHS)
-    emit(opt.common.csv, instance, "highs", highs_table, rec.num_rows, highs_nnz, max_diff);
+    emit(opt.common.csv, instance, "highs", highs_table, rec.num_rows, rec.windows.size(),
+         highs_fill, max_diff);
 #endif
     if (!(max_diff <= opt.check_tol)) {
         std::fprintf(stderr, "Error: the codes' results differ by %.3g\n", max_diff);

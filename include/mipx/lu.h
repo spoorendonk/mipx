@@ -234,6 +234,18 @@ public:
     /// block-wise elimination confines the search (more than one block).
     void setSingletonPrepass(bool enable) { singleton_prepass_ = enable; }
     [[nodiscard]] bool singletonPrepass() const { return singleton_prepass_; }
+    /// Peel the pre-pass's row singletons before its column singletons (#852),
+    /// not after. A column singleton's step leaves its row's other active
+    /// entries in U, a row singleton's its column's in L, so this moves
+    /// entries from U to L; their number stays the same. The rows of U, and
+    /// with them the Forrest-Tomlin update's row etas, get shorter: on pds-100
+    /// 1.8 entries per eta instead of 39. HiGHS's buildSimple takes a row
+    /// singleton where it meets one, for much the same split. The pivots are
+    /// the same in another order, so results differ in round-off. Takes effect
+    /// at the next factorization. Off by default here, on in the dual simplex's
+    /// LP defaults (DualSimplexOptions::lu_row_singletons_first).
+    void setRowSingletonsFirst(bool enable) { row_singletons_first_ = enable; }
+    [[nodiscard]] bool rowSingletonsFirst() const { return row_singletons_first_; }
     /// Eliminations the last factorization's singleton pre-pass took.
     [[nodiscard]] Index prepassStepsForTesting() const { return prepass_steps_; }
 
@@ -370,6 +382,13 @@ public:
             eta_start_.empty() ? 0 : static_cast<std::size_t>(eta_start_.back());
         return l_nnz + static_cast<std::size_t>(u_nnz_) + static_cast<std::size_t>(dim_);
     }
+
+    /// Of those, L's. factorNnz() - lNnz() - dimension() is U's share.
+    [[nodiscard]] std::size_t lNnz() const {
+        return eta_start_.empty() ? 0 : static_cast<std::size_t>(eta_start_.back());
+    }
+    /// Entries of the Forrest-Tomlin row etas of the updates so far.
+    [[nodiscard]] std::size_t rowEtaNnz() const { return fr_index_.size(); }
 
     /// Test-only: force the scalar eta L/L^T solve by suppressing supernode
     /// detection. This is not a tuning knob -- it exists so tests can check the
@@ -695,6 +714,7 @@ private:
     bool low_fill_pivot_search_ = false;
     Real dense_switch_density_ = 0.0;
     bool singleton_prepass_ = false;
+    bool row_singletons_first_ = false;
     bool batched_bucket_moves_ = false;
     bool fast_setup_ = false;
     bool prepass_views_ = false;

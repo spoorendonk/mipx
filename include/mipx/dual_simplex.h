@@ -283,6 +283,10 @@ struct DualSimplexOptions {
     // #556): peel column and row singletons before the Markowitz structures
     // are built. On by default (#609); the CLI's --dual-lu-prepass off.
     bool lu_singleton_prepass = true;
+    // Peel its row singletons before its column singletons
+    // (SparseLU::setRowSingletonsFirst, #852): shorter Forrest-Tomlin row etas.
+    // On by default; off under legacy().
+    bool lu_row_singletons_first = true;
     // Batched count-bucket moves in the factorization's Markowitz steps
     // (SparseLU::setBatchedBucketMoves, #570): the same factors, cheaper.
     // On by default (#609); the CLI's --dual-lu-batched-buckets off.
@@ -804,6 +808,7 @@ inline DualSimplexOptions DualSimplexOptions::legacy() {
     o.lu_forrest_tomlin = false;
     o.lu_dense_switch_density = 0.0;
     o.lu_singleton_prepass = false;
+    o.lu_row_singletons_first = false;
     o.lu_batched_bucket_moves = false;
     o.lu_fast_setup = false;
     o.lu_skip_empty_buckets = false;
