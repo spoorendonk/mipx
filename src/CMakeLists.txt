@@ -10,6 +10,7 @@ add_library(mipx STATIC
     lp/basis_store.cpp
     lp/triangular_crash.cpp
     lp/nonbasic_row_matrix.cpp
+    lp/row_price_kernel.cpp
     lp/exact_refinement.cpp
     lp/lp_crossover.cpp
     lp/barrier.cpp

@@ -43,6 +43,7 @@
 
 #include "mipx/sparse_work_vector.h"
 #include "nonbasic_row_matrix.h"
+#include "row_price_kernel.h"
 #include "triangular_crash.h"
 
 #include <algorithm>
@@ -4411,7 +4412,11 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             auto rv = nb_rows != nullptr ? nb_rows->nonbasicRow(i) : matrix_.row(i);
             assembly_work += static_cast<uint64_t>(rv.size()) + 1;
             const std::size_t touched_before = pivot_row_alpha.touched().size();
-            pivot_row_alpha.addScaled(rho_i, rv.indices, rv.values);
+            if (options_.row_price_simd) {
+                addScaledSimd(pivot_row_alpha, rho_i, rv.indices, rv.values);
+            } else {
+                pivot_row_alpha.addScaled(rho_i, rv.indices, rv.values);
+            }
             pivot_row_structurals += pivot_row_alpha.touched().size() - touched_before;
             const Index slack = num_cols_ + i;
             if (nb_rows == nullptr || nonbasic_pos_[slack] >= 0) {

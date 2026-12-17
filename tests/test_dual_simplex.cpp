@@ -3511,6 +3511,28 @@ TEST_CASE("DualSimplex: the nonbasic-only row price reaches the full scan's opti
     }
 }
 
+TEST_CASE("DualSimplex: the SIMD row price keeps the scalar loop's path",
+          "[dual_simplex][row_price]") {
+    const auto lp = buildBoxedRangedLP(40, 120);
+    for (const bool nonbasic_only : {false, true}) {
+        INFO("nonbasic_only " << nonbasic_only);
+        const auto solve = [&](bool simd) {
+            DualSimplexOptions opts;
+            opts.row_price_nonbasic_only = nonbasic_only;
+            opts.row_price_simd = simd;
+            DualSimplexSolver solver;
+            solver.setVerbose(false);
+            solver.setOptions(opts);
+            solver.load(lp);
+            const auto result = solver.solve();
+            REQUIRE(result.status == Status::Optimal);
+            REQUIRE(result.iterations > 0);
+            return std::tuple(result.iterations, result.objective, solver.getPrimalValues());
+        };
+        CHECK(solve(true) == solve(false));
+    }
+}
+
 TEST_CASE("DualSimplex: the row price counts the structurals the HiGHS fallback rule averages",
           "[dual_simplex][row_price][dse]") {
     // #840: the nonbasic-only assembly counts them as it goes; the full scan's

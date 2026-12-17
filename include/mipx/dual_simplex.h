@@ -652,6 +652,10 @@ struct DualSimplexOptions {
     // entries too.
     // On by default (#609).
     bool row_price_nonbasic_only = true;
+    // Add up the pivot row four entries at a time where the build has AVX2
+    // (#857); elsewhere it changes nothing. The row and its support order are
+    // the scalar loop's bit for bit, so the path is too. Off by default.
+    bool row_price_simd = false;
 
     // Optional cooperative stop flag for externally orchestrated solves.
     const std::atomic<bool>* stop_flag = nullptr;

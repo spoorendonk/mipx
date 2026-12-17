@@ -1,10 +1,14 @@
+#include "lp/row_price_kernel.h"
 #include "mipx/sparse_work_vector.h"
 
 #include <algorithm>
+#include <bit>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <cstdint>
 #include <numeric>
 #include <random>
+#include <span>
 #include <vector>
 
 namespace mipx {
@@ -111,6 +115,41 @@ TEST_CASE("SparseWorkVector addScaled matches add entry for entry", "[core]") {
             }
             bulk.clear();
             single.clear();
+        }
+    }
+}
+
+TEST_CASE("addScaledSimd matches addScaled bit for bit", "[core][row_price]") {
+    std::mt19937 rng(857);
+    std::uniform_real_distribution<Real> real(-3.0, 3.0);  // rounds, so a fused multiply-add shows
+    std::uniform_int_distribution<int> small(-2, 2);       // zeros and exact cancellation
+    for (const Index size : {1, 4, 7, 200}) {
+        std::vector<Index> all(static_cast<std::size_t>(size));
+        std::iota(all.begin(), all.end(), 0);
+        SparseWorkVector simd(size);
+        SparseWorkVector scalar(size);
+        std::uniform_int_distribution<Index> length(0, size);
+        for (int round = 0; round < 60; ++round) {
+            const bool rounding = round % 2 == 0;
+            // The last row touches every index: the list fills to size().
+            for (int row = 0; row < 12; ++row) {
+                std::ranges::shuffle(all, rng);
+                const auto n = static_cast<std::size_t>(row == 11 ? size : length(rng));
+                const std::span<const Index> indices(all.data(), n);
+                std::vector<Real> values;
+                for (std::size_t p = 0; p < n; ++p) {
+                    values.push_back(rounding ? real(rng) : small(rng));
+                }
+                const Real scale = rounding ? real(rng) : 0.5 * small(rng);
+                addScaledSimd(simd, scale, indices, values);
+                scalar.addScaled(scale, indices, values);
+            }
+            CHECK(std::ranges::equal(simd.touched(), scalar.touched()));
+            CHECK(std::ranges::equal(simd.dense(), scalar.dense(), [](Real a, Real b) {
+                return std::bit_cast<std::uint64_t>(a) == std::bit_cast<std::uint64_t>(b);
+            }));
+            simd.clear();
+            scalar.clear();
         }
     }
 }
