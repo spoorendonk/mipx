@@ -59,6 +59,7 @@
 #include <cassert>
 #include <chrono>
 #include <cmath>
+#include <compare>
 #include <cstring>
 #include <functional>
 #include <limits>
@@ -66,6 +67,7 @@
 #include <memory>
 #include <numeric>
 #include <set>
+#include <span>
 #include <stdexcept>
 #include <unordered_map>
 #include <utility>
@@ -232,6 +234,38 @@ inline uint64_t rowSupportHash(const PresolveMatrix& m, Index row,
         ++active;
     }
     return mixHash(h, static_cast<uint64_t>(active));
+}
+
+struct HashedRow {
+    uint64_t hash;
+    Index row;
+    auto operator<=>(const HashedRow&) const = default;
+};
+
+/// The rows of `rows` still in the model with hash(row), sorted: rows of equal
+/// hash are adjacent, in index order. One allocation, where a map of vectors
+/// takes two per distinct hash, most of them for a row on its own.
+template <typename Hash>
+std::vector<HashedRow> sortedRowHashes(const std::vector<Index>& rows,
+                                       const std::vector<bool>& row_removed, Hash hash) {
+    std::vector<HashedRow> hashed;
+    hashed.reserve(rows.size());
+    for (Index i : rows) {
+        if (!row_removed[i]) {
+            hashed.push_back({hash(i), i});
+        }
+    }
+    std::ranges::sort(hashed);
+    return hashed;
+}
+
+/// The run of equal hashes that starts at `begin` (< hashed.size()).
+std::span<const HashedRow> equalHashRun(const std::vector<HashedRow>& hashed, size_t begin) {
+    size_t end = begin + 1;
+    while (end < hashed.size() && hashed[end].hash == hashed[begin].hash) {
+        ++end;
+    }
+    return std::span(hashed).subspan(begin, end - begin);
 }
 
 /// Steps `it` past entries of removed lines and, optionally, stored zeros.
@@ -5229,31 +5263,24 @@ Index Presolver::removeDuplicateRows(LpProblem& lp, std::vector<bool>& col_remov
                                      std::vector<uint8_t>& next_dirty_rows,
                                      std::vector<uint8_t>& next_dirty_cols) {
     Index changes = 0;
-    std::unordered_map<uint64_t, std::vector<Index>> buckets;
-    buckets.reserve(static_cast<size_t>(lp.num_rows));
+    const std::vector<HashedRow> hashed = sortedRowHashes(
+        dirty_rows, row_removed, [&](Index i) { return rowPatternHash(*work_, i, col_removed); });
+    stats_.rows_examined += static_cast<Index>(hashed.size());
 
-    for (Index i : dirty_rows) {
-        if (row_removed[i]) {
-            continue;
-        }
-        ++stats_.rows_examined;
-        uint64_t h = rowPatternHash(*work_, i, col_removed);
-        buckets[h].push_back(i);
-    }
-
-    for (const auto& bucket : buckets) {
-        const auto& rows = bucket.second;
+    for (size_t begin = 0; begin < hashed.size();) {
+        const std::span<const HashedRow> rows = equalHashRun(hashed, begin);
+        begin += rows.size();
         if (rows.size() < 2) {
             continue;
         }
 
         for (size_t a = 0; a < rows.size(); ++a) {
-            Index i = rows[a];
+            Index i = rows[a].row;
             if (row_removed[i]) {
                 continue;
             }
             for (size_t b = a + 1; b < rows.size(); ++b) {
-                Index j = rows[b];
+                Index j = rows[b].row;
                 if (row_removed[j]) {
                     continue;
                 }
@@ -5302,17 +5329,9 @@ Index Presolver::removeParallelRows(LpProblem& lp, std::vector<bool>& col_remove
                                     std::vector<uint8_t>& next_dirty_rows,
                                     std::vector<uint8_t>& next_dirty_cols) {
     Index changes = 0;
-    std::unordered_map<uint64_t, std::vector<Index>> buckets;
-    buckets.reserve(static_cast<size_t>(lp.num_rows));
-
-    for (Index i : dirty_rows) {
-        if (row_removed[i]) {
-            continue;
-        }
-        ++stats_.rows_examined;
-        const uint64_t h = rowSupportHash(*work_, i, col_removed);
-        buckets[h].push_back(i);
-    }
+    const std::vector<HashedRow> hashed = sortedRowHashes(
+        dirty_rows, row_removed, [&](Index i) { return rowSupportHash(*work_, i, col_removed); });
+    stats_.rows_examined += static_cast<Index>(hashed.size());
 
     auto scaleInterval = [](Real lower, Real upper, Real scale) -> std::pair<Real, Real> {
         if (scale > 0.0) {
@@ -5321,18 +5340,19 @@ Index Presolver::removeParallelRows(LpProblem& lp, std::vector<bool>& col_remove
         return {upper * scale, lower * scale};
     };
 
-    for (const auto& bucket : buckets) {
-        const auto& rows = bucket.second;
+    for (size_t begin = 0; begin < hashed.size();) {
+        const std::span<const HashedRow> rows = equalHashRun(hashed, begin);
+        begin += rows.size();
         if (rows.size() < 2) {
             continue;
         }
         for (size_t a = 0; a < rows.size(); ++a) {
-            const Index i = rows[a];
+            const Index i = rows[a].row;
             if (row_removed[i]) {
                 continue;
             }
             for (size_t b = a + 1; b < rows.size(); ++b) {
-                const Index j = rows[b];
+                const Index j = rows[b].row;
                 if (row_removed[j]) {
                     continue;
                 }

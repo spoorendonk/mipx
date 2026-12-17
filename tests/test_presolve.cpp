@@ -1169,6 +1169,51 @@ TEST_CASE("Presolve: duplicate row removal", "[presolve]") {
     CHECK(reduced.num_rows == 1);
 }
 
+TEST_CASE("Presolve: interleaved groups of duplicate and parallel rows (#851)", "[presolve]") {
+    // Group g: x_g + x_(g+1 mod 5), three times with one tight side (5 + g),
+    // and once doubled with a weak one. The groups' rows alternate, and one
+    // row has no partner.
+    constexpr Index kGroups = 5;
+    LpProblem lp;
+    lp.name = "interleaved_row_groups";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = kGroups;
+    lp.obj.assign(kGroups, -1.0);
+    lp.col_lower.assign(kGroups, 0.0);
+    lp.col_upper.assign(kGroups, kInf);
+    lp.col_type.assign(kGroups, VarType::Continuous);
+
+    std::vector<Triplet> trips;
+    auto addRow = [&](Index a, Index b, Real coef, Real upper) {
+        const auto row = static_cast<Index>(lp.row_upper.size());
+        trips.push_back({row, a, coef});
+        trips.push_back({row, b, coef});
+        lp.row_lower.push_back(-kInf);
+        lp.row_upper.push_back(upper);
+    };
+    for (Index copy = 0; copy < 3; ++copy) {
+        for (Index g = 0; g < kGroups; ++g) {
+            addRow(g, (g + 1) % kGroups, 1.0, copy == g % 3 ? 5.0 + g : 30.0 + copy);
+        }
+    }
+    for (Index g = 0; g < kGroups; ++g) {
+        addRow(g, (g + 1) % kGroups, 2.0, 100.0);
+    }
+    addRow(0, 2, 1.0, 9.0);
+    lp.num_rows = static_cast<Index>(lp.row_upper.size());
+    lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, std::move(trips));
+
+    Presolver presolver;
+    const auto reduced = presolver.presolve(lp);
+
+    CHECK_FALSE(presolver.isInfeasible());
+    CHECK(presolver.stats().duplicate_row_changes == 2 * kGroups);
+    CHECK(presolver.stats().parallel_row_changes == kGroups);
+    auto upper = reduced.row_upper;
+    std::ranges::sort(upper);
+    CHECK(upper == std::vector<Real>{5.0, 6.0, 7.0, 8.0, 9.0, 9.0});
+}
+
 TEST_CASE("Presolve: parallel/antiparallel row removal", "[presolve]") {
     auto lp = buildParallelRowProblem();
 
