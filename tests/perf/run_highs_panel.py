@@ -33,6 +33,7 @@ import sys
 import threading
 import time
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -44,6 +45,7 @@ REPO = Path(__file__).resolve().parents[2]
 PANEL = Path(__file__).resolve().parent / "highs_panel.csv"
 MODEL_URL = "https://miplib.zib.de/WebData/instances/{}.mps.gz"
 GRACE = 30.0  # seconds past the time limit before a run is killed
+EnvOf = Callable[[Path, str], dict[str, str]]  # (cell's folder, solver) to variables
 
 
 @dataclass(frozen=True)
@@ -131,13 +133,20 @@ class Solve:
     the stamps hold.
     """
 
-    def __init__(self, args: list[str], log: Path, cap: float) -> None:
+    def __init__(
+        self, args: list[str], log: Path, cap: float, env: dict[str, str] | None = None
+    ) -> None:
         self.log = log
         self.load = os.getloadavg()[0]
         self.primary, self.replica = pty.openpty()
         self.start = time.monotonic()
         self.process = subprocess.Popen(
-            args, stdin=subprocess.DEVNULL, stdout=self.replica, stderr=self.replica, cwd=log.parent
+            args,
+            stdin=subprocess.DEVNULL,
+            stdout=self.replica,
+            stderr=self.replica,
+            cwd=log.parent,
+            env={**os.environ, **(env or {})},
         )
         self.ended = threading.Event()
         self.reader = threading.Thread(target=self._read)
@@ -217,6 +226,7 @@ def run_cells(
     out: Path,
     cap: float,
     jobs: int,
+    env: EnvOf | None = None,
 ) -> None:
     slots = Slots(jobs)
     threads = []
@@ -235,9 +245,8 @@ def run_cells(
         model = out / "models" / f"{cell}.mps.gz"
         for arm in order:
             args = command(arm, binaries[arm], model, cap, folder / f"{arm}.sol")
-            thread = threading.Thread(
-                target=finish, args=(Solve(args, folder / f"{arm}.log", cap),)
-            )
+            solve = Solve(args, folder / f"{arm}.log", cap, env(folder, arm) if env else None)
+            thread = threading.Thread(target=finish, args=(solve,))
             thread.start()
             threads.append(thread)
     for thread in threads:
@@ -277,7 +286,8 @@ def select_panel(args: argparse.Namespace) -> list[Instance]:
     return [i for i in panel if i.name in names]
 
 
-def run(args: argparse.Namespace) -> Path:
+def run(args: argparse.Namespace, env: EnvOf | None = None) -> Path:
+    """Runs the panel and returns its folder. ENV adds to a solver's environment."""
     binaries = {"mipx": args.mipx.resolve(strict=True), "highs": args.highs.resolve(strict=True)}
     panel = select_panel(args)
     out: Path = args.out.resolve()
@@ -299,7 +309,7 @@ def run(args: argparse.Namespace) -> Path:
     }
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     cells = plan_cells([i.name for i in panel], copies)
-    run_cells(cells, binaries, out, args.time_limit, args.jobs)
+    run_cells(cells, binaries, out, args.time_limit, args.jobs, env)
     return out
 
 

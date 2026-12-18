@@ -194,6 +194,53 @@ original model and each logged bound against the optimum. Look at an entry
 under "Wrong answers" by hand before filing it. Its tests:
 `uv run --no-project --with pytest pytest tests/perf/test_run_highs_panel.py`.
 
+### Where the time goes, by stage and by kernel (#888)
+
+`run_mip_profile.py` runs the same panel (originals only, unless `--copies`)
+with a sampling profiler preloaded into both solvers, and splits their CPU time
+by stage of the MIP, by phase of the simplex solver and by function. It needs
+macOS on Apple silicon, its command line tools, and both solvers built with
+debug information and a dSYM:
+
+```bash
+cmake -S . -B prof -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS=-g -DMIPX_BUILD_PYTHON=OFF
+cmake --build prof -j --target mipx-solve && dsymutil prof/mipx-solve
+
+# In HiGHS's source, v1.16.1. The linker option keeps the debug information
+# of its link-time optimization.
+cmake -S . -B prof -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS=-g \
+  -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-object_path_lto,$PWD/prof/lto.o"
+cmake --build prof -j --target highs-bin && dsymutil prof/lib/libhighs.1.16.dylib
+
+python3 tests/perf/run_mip_profile.py --mipx prof/mipx-solve --highs path/to/highs --out results
+python3 tests/perf/run_mip_profile.py --report results   # the tables again, no solves
+```
+
+Build mipx from the checkout that reports: the simplex phases come from the
+`lapWork` marks in its `src/lp/dual_simplex.cpp`, by line number. The report
+goes to stdout and `results/profile.md`. Reading it:
+
+- Shares are of one solve's own samples, so they compare how the two solvers
+  spend their time, not how fast they are. At a time limit, a share is of the
+  limit: the two are not at the same point of the search.
+- A sub-MIP's time is under its own stages; "in sub-MIPs" says how much that is.
+  "Other heuristics" is what is left: diving, rounding and setting sub-MIPs up.
+- "Other" is reading the model and setting up, and for HiGHS its analytic
+  centre and symmetry detection too.
+- A solve is sampled about every 9 ms, some 13,000 times in 120 s, so a share
+  under 0.1 % says nothing, and an instance that either solver ends in under
+  100 samples is left out of the means. The sampler costs about 2 % or less.
+- Look at a function's highest share beside its mean: several large ones come
+  from one instance.
+- Instructions per cycle are over the 9 ms between two samples of one stage.
+  Cache and branch misses need Instruments or root on macOS, and are not read.
+- Apple's cores differ in speed and solves move between them. `GHz` shows which
+  a solve had; a slow one inflates nothing but the wall time, while solves that
+  share a cache inflate the kernels that miss it.
+
+Its tests:
+`uv run --no-project --with pytest pytest tests/perf/test_run_mip_profile.py`.
+
 # Performance Regression Gate
 
 Use the benchmark scripts + `check_regression.py` to enforce no-regression policy.
