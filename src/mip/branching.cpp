@@ -703,6 +703,7 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
             ++telemetry.strong_branch_probes;
             telemetry.strong_branch_probe_iters += probe.iterations;
             telemetry.strong_branch_probe_work_units += probe.work_units;
+            telemetry.strong_branch_cutoffs += probe.status == Status::ObjectiveCutoff;
             ProbeOutcome outcome{probe};
             if (lookahead && probe.status == Status::Optimal && std::isfinite(probe.objective) &&
                 !deadline.passed()) {
@@ -716,7 +717,8 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
             return outcome;
         };
         const auto probeGain = [&](const LpResult& probe, Real predicted) {
-            if (probe.status == Status::Infeasible) {
+            // One stopped at the LP's objective cutoff closes its side as well.
+            if (probe.status == Status::Infeasible || probe.status == Status::ObjectiveCutoff) {
                 return kStrongInfeasibleGain;
             }
             // Keep iteration-limited probes eligible using their partial
@@ -731,6 +733,16 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
         };
         const bool replay = may_retry && mode != BranchScoreMode::Product;
         const auto record = [&](const Candidate& c, bool up, const LpResult& probe, Real gain) {
+            if (probe.status == Status::ObjectiveCutoff) {
+                if (std::ranges::none_of(selection.closed_sides, [&](const auto& side) {
+                        return side.variable == c.var && side.up == up;
+                    })) {
+                    selection.closed_sides.push_back({c.var, up, probe.objective});
+                }
+                // The pseudocost gets the gain that was proved, not the score
+                // of a closed side, which says more about the incumbent.
+                gain = std::max<Real>(0.0, probe.objective - node_objective);
+            }
             const StrongBranchPseudocostSample sample{c.var, up,
                                                       gain / (up ? c.up_dist : c.down_dist)};
             if (score_mode_ != BranchScoreMode::Product) {
@@ -738,9 +750,10 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
                 ++telemetry.pseudocost_updates_strong;
                 return;
             }
-            const bool observed = probe.status == Status::Infeasible ||
-                                  (probe.status == Status::Optimal &&
-                                   std::isfinite(probe.objective - node_objective));
+            const bool observed =
+                probe.status == Status::Infeasible ||
+                ((probe.status == Status::Optimal || probe.status == Status::ObjectiveCutoff) &&
+                 std::isfinite(probe.objective - node_objective));
             if (observed && std::isfinite(sample.gain_per_unit) &&
                 !(replay && std::ranges::any_of(pending_samples, [&](const auto& previous) {
                       return previous.variable == c.var && previous.up_direction == up;
@@ -862,6 +875,7 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
                 ++telemetry.strong_branch_planned_probes;
                 telemetry.strong_branch_probe_iters += outcome.result.iterations;
                 telemetry.strong_branch_probe_work_units += outcome.result.work_units;
+                telemetry.strong_branch_cutoffs += outcome.result.status == Status::ObjectiveCutoff;
             }
         }
 
@@ -961,6 +975,8 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
                     bound = kInf;  // Dual simplex validates the infeasibility ray.
                 } else if (result.status == Status::Optimal) {
                     bound = lp.checkedOptimalObjective();
+                } else if (result.status == Status::ObjectiveCutoff) {
+                    bound = result.objective;
                 }
             }
             lp.setColBounds(split.col, split.lower, split.upper);

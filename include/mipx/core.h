@@ -16,6 +16,9 @@ enum class Status {
     TimeLimit,
     NodeLimit,
     Error,
+    /// The dual simplex proved its objective cutoff
+    /// (DualSimplexSolver::setObjectiveCutoff) and stopped there.
+    ObjectiveCutoff,
 };
 
 enum class Sense {

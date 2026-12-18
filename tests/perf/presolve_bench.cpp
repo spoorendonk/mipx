@@ -202,6 +202,7 @@ const char* statusName(Status s) {
         case Status::TimeLimit:
         case Status::NodeLimit:
             return "limit";
+        case Status::ObjectiveCutoff:
         case Status::Error:
             break;
     }

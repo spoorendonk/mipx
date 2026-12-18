@@ -182,6 +182,7 @@ void printUsage(FILE* out) {
                  "[--reconvergence-cuts|--no-reconvergence-cuts] "
                  "[--conflict-ray-shortening|--no-conflict-ray-shortening] "
                  "[--conflict-lp-proofs|--no-conflict-lp-proofs] "
+                 "[--lp-objective-cutoff|--no-lp-objective-cutoff] "
                  "[--print-conflict-bench-stats (serial)] "
                  "[--print-rapid-learning-bench-stats (verbose serial)] "
                  "[--log-incumbents (verbose)] "
@@ -523,6 +524,7 @@ int main(int argc, char* argv[]) {
     bool reconvergence_cuts = false;
     bool conflict_ray_shortening = false;
     bool conflict_lp_proofs = false;
+    bool lp_objective_cutoff = false;
     bool print_conflict_bench_stats = false;
     bool print_rapid_learning_bench_stats = false;
     bool log_incumbents = false;
@@ -818,6 +820,10 @@ int main(int argc, char* argv[]) {
             conflict_lp_proofs = true;
         } else if (arg == "--no-conflict-lp-proofs") {
             conflict_lp_proofs = false;
+        } else if (arg == "--lp-objective-cutoff") {
+            lp_objective_cutoff = true;
+        } else if (arg == "--no-lp-objective-cutoff") {
+            lp_objective_cutoff = false;
         } else if (arg == "--print-conflict-bench-stats") {
             print_conflict_bench_stats = true;
         } else if (arg == "--print-rapid-learning-bench-stats") {
@@ -1943,6 +1949,7 @@ int main(int argc, char* argv[]) {
             solver.setReconvergenceCutsEnabled(reconvergence_cuts);
             solver.setConflictRayShorteningEnabled(conflict_ray_shortening);
             solver.setConflictLpProofsEnabled(conflict_lp_proofs);
+            solver.setLpObjectiveCutoffEnabled(lp_objective_cutoff);
             solver.setConflictBenchStats(collect_conflict_bench_stats);
             solver.setRapidLearningBenchStats(collect_rapid_learning_bench_stats);
             solver.setIncumbentLogEnabled(log_incumbents);

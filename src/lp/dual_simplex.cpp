@@ -1264,6 +1264,70 @@ void DualSimplexSolver::computeDuals() {
     lapWork(ActualWorkStats::Rebuild);
 }
 
+Real DualSimplexSolver::dualBound(std::span<const Real> cost, std::vector<Real>& y,
+                                  std::vector<Real>& d) {
+    lapWork(ActualWorkStats::Other);
+    const auto n = static_cast<std::size_t>(num_cols_);
+    const auto m = static_cast<std::size_t>(num_rows_);
+    y.assign(m, 0.0);
+    for (std::size_t i = 0; i < m; ++i) {
+        const Index k = basis_[i];
+        y[i] = k < num_cols_ ? cost[static_cast<std::size_t>(k)] : 0.0;
+    }
+    lu_.btran(y);
+    d.assign(n + m, 0.0);
+
+    // min c'x over rl <= Ax <= ru, l <= x <= u is at least
+    //   sum_i (y_i > 0 ? y_i rl_i : y_i ru_i) + sum_j (d_j > 0 ? d_j l_j : d_j u_j)
+    // for any y, with d = c - A'y. So a multiplier that needs an infinite side
+    // is set to zero and the bound still holds; d_j has no such freedom.
+    Real bound = 0.0;
+    for (std::size_t i = 0; i < m; ++i) {
+        const Real side = y[i] > 0.0 ? row_lower_[i] : row_upper_[i];
+        if (y[i] == 0.0 || basis_pos_[n + i] >= 0 || std::abs(side) == kInf) {
+            y[i] = 0.0;
+            continue;
+        }
+        bound += y[i] * side;
+        d[n + i] = y[i];
+    }
+    // Charge: as computeDuals, the variables, the rows and the columns priced.
+    std::uint64_t visited = n + 3 * static_cast<std::uint64_t>(m);
+    for (std::size_t j = 0; j < n; ++j) {
+        const auto cv = matrix_.col(static_cast<Index>(j));
+        visited += static_cast<std::uint64_t>(cv.size());
+        Real dj = cost[j];
+        Real largest = std::abs(dj);
+        for (Index p = 0; p < cv.size(); ++p) {
+            const Real term = y[static_cast<std::size_t>(cv.indices[p])] * cv.values[p];
+            dj -= term;
+            largest = std::max(largest, std::abs(term));
+        }
+        if (dj == 0.0) {
+            continue;
+        }
+        const Real side = dj > 0.0 ? col_lower_[j] : col_upper_[j];
+        if (std::abs(side) == kInf) {
+            // Nothing bounds this term. Under the dual tolerance in the
+            // model's units, or the round-off of its sum (a basic column's is
+            // all that), it counts as zero, as it does for an Optimal.
+            const Real scale = scaled_ ? col_scale_[j] : 1.0;
+            if (std::abs(dj) > std::max(kDualTol * scale, kCutoffRoundOff * largest)) {
+                bound = -kInf;
+                break;
+            }
+            continue;
+        }
+        bound += dj * side;
+        if (basis_pos_[j] < 0) {
+            d[j] = dj;
+        }
+    }
+    chargeWork(ActualWorkStats::Rebuild, visited);
+    lapWork(ActualWorkStats::Rebuild);
+    return std::isfinite(bound) ? bound : -kInf;
+}
+
 // ---------------------------------------------------------------------------
 //  Refactorize
 // ---------------------------------------------------------------------------
@@ -1864,7 +1928,7 @@ LpResult DualSimplexSolver::solveWithColdFallback(const Deadline& deadline) {
     cold.work_units += res.work_units;
     iterations_ = cold.iterations;
     if (cold.status == Status::Optimal || cold.status == Status::Infeasible ||
-        cold.status == Status::Unbounded) {
+        cold.status == Status::Unbounded || cold.status == Status::ObjectiveCutoff) {
         return cleanUpUnscaled(cold, deadline, CleanupCheck::Unchecked);
     }
     primal_ = std::move(primal);
@@ -2735,6 +2799,12 @@ LpResult DualSimplexSolver::cleanUpUnscaled(LpResult res, const Deadline& deadli
     {
         reach_cleanup_pass_ = reach_only || (primal_held && !tight_only);
         const ReachPass reach_pass{reach_cleanup_pass_};
+        // It repairs a verdict, so it runs to one: no cutoff (#889).
+        struct CutoffOff {
+            std::optional<Real>& cutoff;
+            std::optional<Real> saved;
+            ~CutoffOff() { cutoff = saved; }
+        } cutoff_off{objective_cutoff_, std::exchange(objective_cutoff_, std::nullopt)};
         clean = solveFromCurrentBasis(deadline);
     }
     iter_limit_ = iter_limit;
@@ -4964,6 +5034,69 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     };
 #endif
 
+    // The objective cutoff (#889), in internal units: minimizing, no offset.
+    // The proof costs a BTRAN and a pass over the matrix, so it waits for an
+    // estimate, the objective of the basic solution at the working costs: kept
+    // up by the dual pivots, and taken afresh every kCutoffSyncPivots
+    // iterations (shifts, primal pivots and drift move it) and before a proof.
+    struct ObjectiveCutoffCheck {
+        Real cutoff = kInf;   // kInf: off
+        Real trigger = kInf;  // the estimate a proof waits for
+        Real estimate = -kInf;
+        Real bound = -kInf;  // what the last proof proved
+        Int synced_at = -1;  // the iteration of the last fresh estimate
+        Int next_proof = 0;  // and the first one that may try a proof
+        Int wait = kCutoffProofWait;
+    } cutoff_check;
+    if (objective_cutoff_ && !box_phase1_pass_) {
+        const Real above_offset = *objective_cutoff_ - obj_offset_;
+        cutoff_check.cutoff = sense_ == Sense::Maximize ? -above_offset : above_offset;
+        cutoff_check.trigger = cutoff_check.cutoff;
+    }
+    const bool cutoff_on = cutoff_check.cutoff < kInf;
+    auto syncCutoffEstimate = [&]() {
+        Real obj = 0.0;
+        for (Index j = 0; j < num_cols_; ++j) {
+            obj += obj_[static_cast<std::size_t>(j)] * primal_[static_cast<std::size_t>(j)];
+        }
+        chargeWork(ActualWorkStats::Other, static_cast<std::uint64_t>(num_cols_));
+        cutoff_check.estimate = obj;
+        cutoff_check.synced_at = iterations_;
+    };
+    // Whether the current basis proves the cutoff; its multipliers and reduced
+    // costs for the true costs are then dual_ and reduced_cost_.
+    auto cutoffProved = [&]() -> bool {
+        auto& cc = cutoff_check;
+        if (cc.synced_at < 0 || iterations_ - cc.synced_at >= kCutoffSyncPivots) {
+            syncCutoffEstimate();
+        }
+        if (!(cc.estimate >= cc.trigger) || iterations_ < cc.next_proof) {
+            return false;
+        }
+        if (cc.synced_at != iterations_) {
+            syncCutoffEstimate();
+            if (!(cc.estimate >= cc.trigger)) {
+                return false;
+            }
+        }
+        std::vector<Real> y;
+        std::vector<Real> d;
+        cc.bound = dualBound(obj_at_entry, y, d);
+        if (cc.bound >= cc.cutoff) {
+            dual_ = std::move(y);
+            reduced_cost_ = std::move(d);
+            return true;
+        }
+        // The shifts and the perturbation hold the estimate above what the
+        // true costs prove. Wait for it to rise by as much, and for longer
+        // each time.
+        cc.next_proof = iterations_ + cc.wait;
+        cc.wait = std::min(2 * cc.wait, kCutoffProofMaxWait);
+        cc.trigger =
+            cc.bound > -kInf ? cc.cutoff + std::max(0.0, cc.estimate - cc.bound) : cc.cutoff;
+        return false;
+    };
+
     // Main dual simplex loop.
     while (iterations_ < iter_limit_) {
         ++loop_pass;
@@ -6624,6 +6757,11 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             continue;
         }
 
+        if (cutoff_on && cutoffProved()) {
+            status_ = Status::ObjectiveCutoff;
+            break;
+        }
+
         Index leaving_var = basis_[leaving_row];
         Real leaving_val = primal_[leaving_var];
         Real leaving_lb = lowerBoundFast(leaving_var);
@@ -7693,6 +7831,15 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         // If BFRT flipped variables, recompute primals after the basis swap.
 
         lapWork(ActualWorkStats::PrimalUpdate);
+        if (cutoff_on) {
+            // The objective moves by the entering step and the flips, each at
+            // its reduced cost before the pivot.
+            Real gain = reduced_cost_[entering_var] * theta_p;
+            for (std::size_t f = 0; f < bfrt_flipped.size(); ++f) {
+                gain += reduced_cost_[bfrt_flipped[f]] * bfrt_flip_delta[f];
+            }
+            cutoff_check.estimate += gain;
+        }
         // Update reduced costs.
         Real theta_d = reduced_cost_[entering_var] / alpha_entering;
         if (zero_dual_step) {
@@ -8369,7 +8516,8 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     }
 
     if (factors_available_ && iterations_ >= iter_limit_ && status_ != Status::Optimal &&
-        status_ != Status::Infeasible && status_ != Status::TimeLimit) {
+        status_ != Status::Infeasible && status_ != Status::TimeLimit &&
+        status_ != Status::ObjectiveCutoff) {
         status_ = Status::IterLimit;
     }
 
@@ -8385,7 +8533,8 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     if (costs_moved) {
         std::copy(obj_at_entry.begin(), obj_at_entry.end(), obj_.begin());
     }
-    if (stopped_shifted && factors_available_ && status_ != Status::Error) {
+    if (stopped_shifted && factors_available_ && status_ != Status::Error &&
+        status_ != Status::ObjectiveCutoff) {
         // Stopped before the shifts or the perturbation came off (a limit,
         // an infeasibility proof): report duals for the true costs.
         computeDuals();
@@ -8429,7 +8578,15 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     lu_.resetWorkUnits();
     actual_lu_mark_ = 0;
 
-    return {status_, getObjective(), iterations_, work_.units() - work_at_start};
+    Real objective = getObjective();
+    if (status_ == Status::ObjectiveCutoff) {
+        // The offset's round-off must not put a bound that met the cutoff
+        // short of it.
+        const Real bound = cutoff_check.bound;
+        objective = sense_ == Sense::Maximize ? std::min(-bound + obj_offset_, *objective_cutoff_)
+                                              : std::max(bound + obj_offset_, *objective_cutoff_);
+    }
+    return {status_, objective, iterations_, work_.units() - work_at_start};
 }
 
 // ---------------------------------------------------------------------------

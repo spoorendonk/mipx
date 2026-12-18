@@ -376,6 +376,11 @@ Int selectPlungeChild(const std::vector<BnbNode>& children, std::span<const Real
     if (children.size() < 2) {
         return 0;
     }
+    // Only a side that a strong-branch probe closed has another bound than
+    // its sibling (#889): dive into the open one.
+    if (children[0].lp_bound != children[1].lp_bound) {
+        return children[0].lp_bound < children[1].lp_bound ? 0 : 1;
+    }
     const Index var = children.front().branch.variable;
     if (var < 0 || var >= static_cast<Index>(primals.size())) {
         return 0;
@@ -556,6 +561,20 @@ public:
 private:
     DualSimplexSolver& lp_;
     std::vector<Index>& rows_;
+};
+
+/// The LP's objective cutoff for one scope; none outside it.
+class ScopedObjectiveCutoff {
+public:
+    ScopedObjectiveCutoff(DualSimplexSolver& lp, std::optional<Real> cutoff) : lp_(lp) {
+        lp_.setObjectiveCutoff(cutoff);
+    }
+    ~ScopedObjectiveCutoff() { lp_.setObjectiveCutoff(std::nullopt); }
+    ScopedObjectiveCutoff(const ScopedObjectiveCutoff&) = delete;
+    ScopedObjectiveCutoff& operator=(const ScopedObjectiveCutoff&) = delete;
+
+private:
+    DualSimplexSolver& lp_;
 };
 
 constexpr Real kLpFreeFeasTol = 1e-6;
@@ -2081,6 +2100,9 @@ void MipSolver::mergeNodeWorkStats(const NodeWorkStats& stats) {
     lp_stats_.pre_lp_propagation_calls += stats.pre_lp_propagation_calls;
     lp_stats_.pre_lp_propagation_pruned += stats.pre_lp_propagation_pruned;
     lp_stats_.pre_lp_propagation_fixings += stats.pre_lp_propagation_fixings;
+    lp_stats_.node_lp_iterations += stats.node_lp_iterations;
+    lp_stats_.node_lp_cutoffs += stats.node_lp_cutoffs;
+    lp_stats_.probe_closed_children += stats.probe_closed_children;
     probing_stats_.tree_implication_fixings += stats.probing_implication_fixings;
     probing_stats_.tree_implication_cutoffs += stats.probing_implication_cutoffs;
     addSos2PropagationStats(lp_stats_.tree_sos2_propagation, stats.sos2_propagation);
@@ -3190,14 +3212,15 @@ bool MipSolver::enforceSymmetryBounds(std::vector<Real>& lower, std::vector<Real
 LpResult MipSolver::resolveNodeLpWithoutVerdict(DualSimplexSolver& lp, const LpResult& first,
                                                 Int& node_iters_out, double& node_work_out) {
     if (first.status == Status::Optimal || first.status == Status::Infeasible ||
-        first.status == Status::TimeLimit) {
+        first.status == Status::ObjectiveCutoff || first.status == Status::TimeLimit) {
         return first;
     }
     lp.clearBasis();
     LpResult cold = lp.solve();
     node_iters_out += cold.iterations;
     node_work_out += cold.work_units;
-    const bool recovered = cold.status == Status::Optimal || cold.status == Status::Infeasible;
+    const bool recovered = cold.status == Status::Optimal || cold.status == Status::Infeasible ||
+                           cold.status == Status::ObjectiveCutoff;
     std::lock_guard<std::mutex> lock(no_verdict_mutex_);
     ++lp_stats_.node_lp_no_verdict;
     if (recovered) {
@@ -3470,6 +3493,31 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
             learnCheckedLpConflict(Status::Optimal);
         }
         return true;
+    };
+    // The objective at which the node LP and the probes may stop (#889): where
+    // an optimum would be pruned. With LP proofs it is past the cutoff those
+    // learn from, as a solve stopped short of it would teach nothing.
+    std::optional<Real> lp_cutoff;
+    if (lp_objective_cutoff_enabled_ && incumbent_snapshot < kInf) {
+        lp_cutoff = pruneBound(incumbent_snapshot);
+        if (use_lp_proofs) {
+            lp_cutoff =
+                std::max(*lp_cutoff,
+                         conflict_cutoff + 1e-9 * std::max<Real>(1.0, std::abs(conflict_cutoff)));
+        }
+    }
+    const auto solveNodeLp = [&](bool retry_without_verdict) {
+        const ScopedObjectiveCutoff scope(lp, lp_cutoff);
+        auto result = lp.solve();
+        Int iterations = result.iterations;
+        node_work_out += result.work_units;
+        if (retry_without_verdict) {
+            result = resolveNodeLpWithoutVerdict(lp, result, iterations, node_work_out);
+        }
+        node_iters_out += iterations;
+        node_stats.node_lp_iterations += iterations;
+        node_stats.node_lp_cutoffs += result.status == Status::ObjectiveCutoff;
+        return result;
     };
     struct RestoreIterationLimit {
         DualSimplexSolver& lp;
@@ -3849,18 +3897,18 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
 
     // Solve node LP.
     t0 = std::chrono::steady_clock::now();
-    auto node_result = lp.solve();
-    node_iters_out = node_result.iterations;
-    node_work_out += node_result.work_units;
-    node_result = resolveNodeLpWithoutVerdict(lp, node_result, node_iters_out, node_work_out);
+    node_iters_out = 0;
+    auto node_result = solveNodeLp(true);
     node_stats.lp_solve_seconds +=
         std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 
-    const bool cutoff = node_result.status == Status::Optimal && incumbent_snapshot < kInf &&
-                        node_result.objective >= pruneBound(incumbent_snapshot);
+    const bool cutoff = node_result.status == Status::ObjectiveCutoff ||
+                        (node_result.status == Status::Optimal && incumbent_snapshot < kInf &&
+                         node_result.objective >= pruneBound(incumbent_snapshot));
     const auto cutoff_history = node_scratch.branch_cutoff_history;
     if (!cutoff_history.empty() && node.branch.variable >= 0 &&
-        (node_result.status == Status::Optimal || node_result.status == Status::Infeasible)) {
+        (cutoff || node_result.status == Status::Optimal ||
+         node_result.status == Status::Infeasible)) {
         const Index col = mapping.empty() ? node.branch.variable : mapping[node.branch.variable];
         auto& branch = cutoff_history[col];
         auto& direction = node.branch.is_upper ? branch.down : branch.up;
@@ -3908,6 +3956,10 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
 
     if (node_result.status == Status::Infeasible) {
         learnLpInfeasibility();
+        return false;
+    }
+    if (node_result.status == Status::ObjectiveCutoff) {
+        cutoffNodeLp(node_result.objective);
         return false;
     }
     if (node_result.status != Status::Optimal) {
@@ -4177,10 +4229,7 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
                     return false;
                 }
                 const Real prev_obj = node_obj_out;
-                auto refresh = lp.solve();
-                node_iters_out += refresh.iterations;
-                node_work_out += refresh.work_units;
-                refresh = resolveNodeLpWithoutVerdict(lp, refresh, node_iters_out, node_work_out);
+                const auto refresh = solveNodeLp(true);
                 ++tree_presolve_delta.lp_resolves;
 
                 if (refresh.status == Status::Infeasible) {
@@ -4188,6 +4237,11 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
                     flushTreePresolveStats();
                     learnLpInfeasibility(explain_bounds ? dp.boundReasons() : nullptr,
                                          !node_scratch.rc_tightened.empty());
+                    return false;
+                }
+                if (refresh.status == Status::ObjectiveCutoff) {
+                    flushTreePresolveStats();
+                    cutoffNodeLp(refresh.objective);
                     return false;
                 }
                 if (refresh.status != Status::Optimal) {
@@ -4305,11 +4359,13 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
             if (!applySos2Bounds()) {
                 return false;
             }
-            auto refresh = lp.solve();
-            node_iters_out += refresh.iterations;
-            node_work_out += refresh.work_units;
+            const auto refresh = solveNodeLp(false);
             if (refresh.status == Status::Infeasible) {
                 learnLpInfeasibility(explain_bounds ? rc_dp.boundReasons() : nullptr, true);
+                return false;
+            }
+            if (refresh.status == Status::ObjectiveCutoff) {
+                cutoffNodeLp(refresh.objective);
                 return false;
             }
             if (refresh.status == Status::Optimal) {
@@ -4885,21 +4941,21 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
         }
     }
 
+    BranchingSelection selection;
     if (branch_var < 0) {
         const Real probe_reference = pre_lp_tightened ? node_obj_out : node_result.objective;
         const bool trace_scores = wantSerialBranchScores();
-        BranchingSelection selection;
+        const ScopedObjectiveCutoff probe_cutoff(lp, lp_cutoff);
         if (stable_branching) {
             const Int budget = strong_branching_enabled_ && strong_branch_budget_override >= 2
                                    ? strong_branch_budget_override
                                    : branching_rule_.strongBranchProbeBudget();
-            branch_var =
-                branching_rule_
-                    .selectDeferred(lp, problem_, node_primals_out, current_lower, current_upper,
-                                    probe_reference, budget, deferred_branching->telemetry,
-                                    deferred_branching->probe_samples,
-                                    node_scratch.strong_branch_probe_threads)
-                    .variable;
+            auto deferred = branching_rule_.selectDeferred(
+                lp, problem_, node_primals_out, current_lower, current_upper, probe_reference,
+                budget, deferred_branching->telemetry, deferred_branching->probe_samples,
+                node_scratch.strong_branch_probe_threads);
+            branch_var = deferred.variable;
+            selection.closed_sides = std::move(deferred.closed_sides);
         } else {
             std::lock_guard<std::mutex> lock(branching_mutex_);
             const Int saved_budget = branching_rule_.strongBranchProbeBudget();
@@ -5006,6 +5062,15 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
     auto [left, right] = createChildren(std::move(solved_node), branch_var, branch_value);
     left.lp_bound = child_bound;
     right.lp_bound = child_bound;
+    // A side a probe closed is pruned on this bound without an LP. With LP
+    // proofs it is solved, to learn from it.
+    if (lp_cutoff && !use_lp_proofs) {
+        for (auto* child : {&left, &right}) {
+            const Real closed = selection.closedBound(branch_var, child == &right);
+            node_stats.probe_closed_children += closed > -kInf;
+            child->lp_bound = std::max(child->lp_bound, closed);
+        }
+    }
     left.parent_objective = children_reference_objective;
     right.parent_objective = children_reference_objective;
     left.parent_clause_bounds = right.parent_clause_bounds = clause_bounds;
@@ -9796,6 +9861,10 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         }
     } else {
         std::lock_guard<std::mutex> lock(branching_mutex_);
+        const ScopedObjectiveCutoff probe_cutoff(lp,
+                                                 lp_objective_cutoff_enabled_ && incumbent < kInf
+                                                     ? std::optional<Real>(pruneBound(incumbent))
+                                                     : std::nullopt);
         const auto selection = branching_rule_.selectWithBranchTrace(
             lp, problem_, root_primals, problem_.col_lower, problem_.col_upper, root_bound, true,
             branching_stats_, {},
@@ -9810,7 +9879,8 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             branching_stats_.root_branch_variable = branch_var;
             auto [left, right] =
                 createChildren(std::move(root_node), branch_var, root_primals[branch_var]);
-            left.lp_bound = right.lp_bound = root_bound;
+            left.lp_bound = std::max(root_bound, selection.closedBound(branch_var, false));
+            right.lp_bound = std::max(root_bound, selection.closedBound(branch_var, true));
             left.estimate = right.estimate =
                 pseudocostNodeEstimate(branching_rule_, problem_, root_primals, root_bound);
             queue.push(std::move(left));
@@ -9981,6 +10051,14 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
                  lp_stats_.pre_lp_propagation_calls, lp_stats_.pre_lp_propagation_pruned,
                  lp_stats_.pre_lp_propagation_fixings);
         log_.log("Tree node LPs: first=%d\n", lp_stats_.warm_starts + lp_stats_.cold_starts);
+    }
+    if (verbose_) {
+        log_.log(
+            "LP cutoff: enabled=%s node_lp_it=%d node_lps_cut_off=%d probe_lp_it=%d "
+            "probes_cut_off=%d closed_children=%d\n",
+            lp_objective_cutoff_enabled_ ? "on" : "off", lp_stats_.node_lp_iterations,
+            lp_stats_.node_lp_cutoffs, branching_stats_.strong_branch_probe_iters,
+            branching_stats_.strong_branch_cutoffs, lp_stats_.probe_closed_children);
     }
     if (verbose_ && propagate_native_sos2) {
         const auto& stats = lp_stats_.tree_sos2_propagation;

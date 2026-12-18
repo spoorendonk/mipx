@@ -740,6 +740,8 @@ const char* statusName(Status s) {
             return "NodeLimit";
         case Status::Error:
             return "Error";
+        case Status::ObjectiveCutoff:
+            return "ObjectiveCutoff";
     }
     return "?";
 }

@@ -186,7 +186,8 @@ NB_MODULE(_core, m) {
         .value("IterLimit", Status::IterLimit)
         .value("TimeLimit", Status::TimeLimit)
         .value("NodeLimit", Status::NodeLimit)
-        .value("Error", Status::Error);
+        .value("Error", Status::Error)
+        .value("ObjectiveCutoff", Status::ObjectiveCutoff);
 
     nb::enum_<Sense>(m, "Sense")
         .value("Minimize", Sense::Minimize)

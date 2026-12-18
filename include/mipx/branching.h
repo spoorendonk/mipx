@@ -76,6 +76,14 @@ struct BranchSelectionTrace {
     std::optional<Real> competing_score{};
 };
 
+/// One side of a branching that a strong-branch probe closed: the LP's
+/// objective cutoff (DualSimplexSolver::setObjectiveCutoff) was proved there.
+struct ClosedBranchSide {
+    Index variable = -1;
+    bool up = false;
+    Real bound = -kInf;  // the child's proven bound, at least the cutoff
+};
+
 struct BranchingSelection {
     Index variable = -1;
     bool used_pseudocost = false;
@@ -84,6 +92,18 @@ struct BranchingSelection {
     Index cutoff_baseline = -1;
     /// Unperturbed pseudocost winner, if a competitive set was diversified.
     Index restart_baseline = -1;
+    /// The sides the probes closed, on any column, the chosen one or not.
+    std::vector<ClosedBranchSide> closed_sides{};
+
+    /// The bound a probe proved for that side of @p var, or -kInf.
+    [[nodiscard]] Real closedBound(Index var, bool up) const {
+        for (const auto& side : closed_sides) {
+            if (side.variable == var && side.up == up) {
+                return side.bound;
+            }
+        }
+        return -kInf;
+    }
 };
 
 struct MipDirectionalInferenceStats {
@@ -230,6 +250,8 @@ struct BranchingTelemetry {
     /// Probes run from a pass's plan, on probe threads (#799); included in
     /// strong_branch_probes.
     Int strong_branch_planned_probes = 0;
+    /// Probes stopped at the LP's objective cutoff (#889).
+    Int strong_branch_cutoffs = 0;
     Int pseudocost_uses = 0;
     Int pseudocost_hits = 0;
     /// Pseudocost samples recorded from strong-branch probes.
@@ -251,6 +273,7 @@ struct BranchingTelemetry {
         strong_branch_probe_work_units += other.strong_branch_probe_work_units;
         strong_branch_unplanned_probes += other.strong_branch_unplanned_probes;
         strong_branch_planned_probes += other.strong_branch_planned_probes;
+        strong_branch_cutoffs += other.strong_branch_cutoffs;
         pseudocost_uses += other.pseudocost_uses;
         pseudocost_hits += other.pseudocost_hits;
         pseudocost_updates_strong += other.pseudocost_updates_strong;

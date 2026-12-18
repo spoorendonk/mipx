@@ -160,6 +160,7 @@ Key options:
 | `--presolve-probing` / `--no-presolve-probing` | off | HiGHS's presolve probing over the clique table, scheduled as HiGHS schedules it |
 | `--presolve-probing-time <s>` | 5 | Its time limit, for all its calls in one presolve call |
 | `--clique-table` / `--no-clique-table` | on | Root conflict graph and clique table (propagation, clique cuts), skipped above `--clique-max-binaries` (2000) binaries |
+| `--lp-objective-cutoff` / `--no-lp-objective-cutoff` | off | Stop a node LP or a strong-branching probe once its dual bound proves nothing better than the incumbent below it, and prune a child a probe closed without solving it |
 | `--incumbent-dive <nodes>` / `--no-incumbent-dive` | 100 | Until there is an incumbent, search depth first with backtracking, in dives of about this many nodes; serial search only |
 | `--plunge-depth <n>` / `--no-plunge` | 0 (off) | Maximum consecutive dives after a branch; serial search only, and only once there is an incumbent unless `--no-incumbent-dive` is given |
 | `--plunge-bound-quotient <q>` | 0.05 | Decline a dive whose bound is this far (relative) behind the best |

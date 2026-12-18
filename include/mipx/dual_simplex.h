@@ -966,6 +966,28 @@ public:
     /// crash basis, as a first solve does.
     void clearBasis() { dropBasis(); }
     [[nodiscard]] Int getIterationLimit() const { return iter_limit_; }
+    /// Stop a solve() with Status::ObjectiveCutoff once the dual proves that
+    /// no feasible point is better than @p cutoff (#889): the objective,
+    /// offset included, is at least it when minimizing and at most it when
+    /// maximizing. An infinite or NaN cutoff, or none, is off (the default),
+    /// and the solve is then the one without this option. It stays set until
+    /// it is changed, and a copy of the solver carries it.
+    ///
+    /// Only the dual phase looks for it, before each pivot. The proof is made
+    /// from the multipliers of the true costs and the true bounds, so cost
+    /// shifts and perturbations cannot fake it; it trusts a reduced cost of
+    /// the wrong sign on an infinite bound only under the dual tolerance, as
+    /// an Optimal does. An LP that is infeasible may stop here too: the dual
+    /// passes every cutoff on its way to that verdict.
+    ///
+    /// After such a stop LpResult::objective is the proven bound, between the
+    /// cutoff and the optimum, and getDualValues() holds the multipliers that
+    /// prove it. The point is not feasible: getObjective() is its objective,
+    /// no bound. The basis is kept, and the next solve() starts from it.
+    void setObjectiveCutoff(std::optional<Real> cutoff) {
+        objective_cutoff_ = cutoff && std::isfinite(*cutoff) ? cutoff : std::nullopt;
+    }
+    [[nodiscard]] std::optional<Real> objectiveCutoff() const { return objective_cutoff_; }
     /// A cap on the work count W of one solve() (#651), 0 for none (the
     /// default). W is counted from the start of solve(): the actual work
     /// counter's ticks (getActualWorkStats(), entries visited, the LU's own
@@ -1467,6 +1489,13 @@ private:
     // Compute dual values and reduced costs.
     void computeDuals();
 
+    // The Lagrangian bound of the current basis's multipliers for the true
+    // costs @p cost (internal units), over the unperturbed bounds: at most the
+    // LP's internal optimum, offset left out, whatever the basis. -kInf when
+    // there is none. @p y and @p d get the multipliers it is taken at and
+    // their reduced costs.
+    Real dualBound(std::span<const Real> cost, std::vector<Real>& y, std::vector<Real>& d);
+
     // Refactorize the basis, counting it in refactor_stats_ under @p trigger
     // (#517); the no-deadline form is an edit call's, counted in
     // pending_edit_refactors_ until the next solve() (a load() drops it).
@@ -1625,6 +1654,8 @@ private:
     Index box_true_num_boxed_ = 0;
     Int iterations_ = 0;
     Int iter_limit_ = 1000000;
+    // setObjectiveCutoff's, in the model's sense with the offset.
+    std::optional<Real> objective_cutoff_;
     // setWorkLimit's cap (0: none), lu_.totalRefactorWork() at the start of
     // solve(), and the last solve()'s W and setup W.
     std::uint64_t work_limit_ = 0;
@@ -1739,6 +1770,14 @@ private:
     // Tolerances.
     static constexpr Real kPrimalTol = 1e-7;
     static constexpr Real kDualTol = 1e-7;
+    // The objective cutoff (#889): iterations between fresh estimates of the
+    // objective, and from a failed proof to the next, doubled each time up to
+    // the cap; and the round-off of a reduced cost, relative to its largest
+    // term.
+    static constexpr Int kCutoffSyncPivots = 10;
+    static constexpr Int kCutoffProofWait = 5;
+    static constexpr Int kCutoffProofMaxWait = 320;
+    static constexpr Real kCutoffRoundOff = 1e-14;
     // A dual step this small counts as zero in DegeneracyStats (#422).
     static constexpr Real kDualZeroStepTol = 1e-12;
     static constexpr Real kPivotTol = 1e-7;

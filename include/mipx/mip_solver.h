@@ -105,6 +105,14 @@ struct MipLpStats {
     Int node_lp_no_verdict = 0;
     /// Of those, the ones the cold re-solve gave a verdict.
     Int node_lp_no_verdict_recovered = 0;
+    /// Simplex iterations of the node LPs: each node's first solve, a cold
+    /// re-solve, and the re-solves after tree presolve and reduced-cost
+    /// fixing. Cut rounds and probes are not in it.
+    Int node_lp_iterations = 0;
+    /// Of those solves, the ones stopped at the objective cutoff, and the
+    /// children pruned because a strong-branch probe was (#889).
+    Int node_lp_cutoffs = 0;
+    Int probe_closed_children = 0;
     /// Nodes left unexplored because no re-solve gave a verdict (#283).
     Int nodes_dropped_no_verdict = 0;
     /// Nodes left unexplored because the time limit stopped their LP
@@ -931,6 +939,11 @@ public:
     /// Learn from checked LP cutoff and combined proofs in the serial tree.
     /// Off by default.
     void setConflictLpProofsEnabled(bool enabled) { conflict_lp_proofs_enabled_ = enabled; }
+    /// Stop node LPs and strong-branch probes as soon as their dual bound
+    /// proves that the incumbent cuts them off
+    /// (DualSimplexSolver::setObjectiveCutoff, #889), and prune a child that a
+    /// probe closed without solving it. Off by default.
+    void setLpObjectiveCutoffEnabled(bool enabled) { lp_objective_cutoff_enabled_ = enabled; }
     /// Turn strong branching off: branching then rests on pseudocosts alone,
     /// learned from the tree. Mainly for tests and experiments.
     void setStrongBranchingEnabled(bool enabled) { strong_branching_enabled_ = enabled; }
@@ -1351,6 +1364,9 @@ private:
         Int pre_lp_propagation_calls = 0;
         Int pre_lp_propagation_pruned = 0;
         Int pre_lp_propagation_fixings = 0;
+        Int node_lp_iterations = 0;
+        Int node_lp_cutoffs = 0;
+        Int probe_closed_children = 0;
         std::uint64_t probing_implication_fixings = 0;
         std::uint64_t probing_implication_cutoffs = 0;
         Sos2PropagationStats sos2_propagation;
@@ -2051,6 +2067,7 @@ private:
     bool reconvergence_cuts_enabled_ = false;
     bool conflict_ray_shortening_enabled_ = false;
     bool conflict_lp_proofs_enabled_ = false;
+    bool lp_objective_cutoff_enabled_ = false;
     bool strong_branching_enabled_ = true;
     Int tree_branch_lookahead_probe_cap_ = 0;
     bool tree_pseudocosts_enabled_ = true;

@@ -28,6 +28,8 @@ const char* statusName(mipx::Status status) {
             return "NodeLimit";
         case Error:
             return "Error";
+        case ObjectiveCutoff:
+            return "ObjectiveCutoff";
     }
     return "Unknown";
 }
