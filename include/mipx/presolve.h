@@ -659,7 +659,7 @@ struct PresolveOptions {
     bool enable_equation_probing = false;
 
     /// A MIP's defaults (#737): the member defaults above, which are an LP's
-    /// for any method, with the rules that are on by default for MIPs only switched on.
+    /// for any method, with the rules that a MIP panel supports switched on.
     /// MipSolver starts from these, and mipx-solve uses them on a MIP. A rule
     /// goes on here rather than in its member default when a MIP panel
     /// supports it and an LP gate does not (#716). Sparsify does (#746), and
