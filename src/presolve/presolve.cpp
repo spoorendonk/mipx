@@ -4362,8 +4362,15 @@ Index Presolver::tightenFromObjectiveCutoff(LpProblem& lp, const std::vector<boo
     largest_offset_ = std::max(largest_offset_, std::abs(lp.obj_offset));
     Real size = std::max({1.0, std::abs(*objective_cutoff_), largest_offset_});
     Real largest_cost = 0.0;
+    // What fixing continuous columns at one end of a width up to kTol can have
+    // added to the offset. A substituted column has no cost left here.
+    Real displaced = 0.0;
     for (Index j = 0; j < lp.num_cols; ++j) {
         largest_cost = std::max(largest_cost, std::abs(lp.obj[j]));
+        if (col_removed[j] && lp.col_type[j] == VarType::Continuous) {
+            const Real width = std::abs(lp.col_upper[j] - lp.col_lower[j]);
+            displaced += std::abs(lp.obj[j]) * std::min(width, kTol);
+        }
         if (col_removed[j] || lp.obj[j] == 0.0) {
             continue;
         }
@@ -4382,7 +4389,7 @@ Index Presolver::tightenFromObjectiveCutoff(LpProblem& lp, const std::vector<boo
     // The offset and the costs carry the rounding of earlier substitutions, and
     // the offset that of columns fixed up to kTol off, so leave room for both.
     const Real side =
-        sign * (*objective_cutoff_ - lp.obj_offset) + 1e-9 * size + kTol * largest_cost;
+        sign * (*objective_cutoff_ - lp.obj_offset) + 1e-9 * size + kTol * largest_cost + displaced;
     if (!std::isfinite(side)) {
         return 0;
     }
@@ -7633,6 +7640,10 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
                 total_changes += ch;
             }
             if (infeasible_) {
+                ++stats_.rounds;
+                if (total_changes > 0) {
+                    ++stats_.rounds_with_changes;
+                }
                 break;
             }
         }
