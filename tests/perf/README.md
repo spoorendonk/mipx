@@ -167,6 +167,33 @@ blocks, each column with its own integer markers, and keeps RHS, RANGES,
 BOUNDS and the other sections as they are. Row and column names do not change,
 so a solution maps by name onto the original model: check it there. Its tests: `uv run --with pytest pytest tests/perf/test_permute_mps.py`.
 
+## mipx against HiGHS on the MIPLIB panel (#869)
+
+`highs_panel.csv` holds the 20 MIPLIB 2017 instances of #705's comparison with
+the SHA-256 of each model file and its known optimum, and two easy ones for a
+smoke. One command solves each as the original and as two permuted copies with
+both solvers, on defaults, one thread and 120 s:
+
+```bash
+python3 tests/perf/run_highs_panel.py --highs path/to/highs --out results   # 120 runs
+python3 tests/perf/run_highs_panel.py --highs path/to/highs --out smoke --smoke --time-limit 10
+python3 tests/perf/run_highs_panel.py --report results   # the tables again, no solves
+```
+
+It needs Python 3.11 or later, a Release `build/mipx-solve` (or `--mipx`) and a
+HiGHS binary (the published table uses 1.16.1). Models are downloaded into
+`tests/data/highs_panel/` (or `--models`) on first use. The two runs of a cell
+start together, the first one alternating, with `--jobs` solves at a time
+(default 8): compare times within a cell, as they move with the machine's load.
+
+The report (stdout and `results/report.md`) has the solved counts and shifted
+geomeans (10 s shift, unsolved at the limit), each instance and cell, and where
+mipx's time went, read from its log: a phase's line is printed at its end, and
+each line is stamped when it arrives. Each final solution is checked against the
+original model and each logged bound against the optimum. Look at an entry
+under "Wrong answers" by hand before filing it. Its tests:
+`uv run --no-project --with pytest pytest tests/perf/test_run_highs_panel.py`.
+
 # Performance Regression Gate
 
 Use the benchmark scripts + `check_regression.py` to enforce no-regression policy.

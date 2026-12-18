@@ -41,6 +41,7 @@ tests/data/cg_masters/*
 # Legacy later-master exports (#358) and the v1 gate's downloaded sources (#483).
 tests/data/cg_masters_later/*
 tests/data/commalab/
+tests/data/highs_panel/
 
 # Scratch planning docs
 plan-barrier.md
