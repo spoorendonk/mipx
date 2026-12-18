@@ -16,13 +16,14 @@ The report (mip_profile_report.py) goes to stdout and DIR/profile.md.
 from __future__ import annotations
 
 import argparse
+import json
 import subprocess
 import sys
 from pathlib import Path
 
 import run_highs_panel as panel
 from highs_panel_report import ARMS
-from mip_profile_report import write_report
+from mip_profile_report import REPO, SIMPLEX, solver_images, write_report
 
 SAMPLER = Path(__file__).resolve().parent / "profile_sampler.c"
 
@@ -49,6 +50,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     return args
 
 
+def record_sources(out: Path, sources: dict[str, str]) -> None:
+    """Adds the solvers' files to SOURCES, for the report to check that it reads the same code."""
+    images = {path: panel.digest(Path(path)) for path in sorted(solver_images(out))}
+    (out / "sources.json").write_text(json.dumps({**sources, **images}, indent=2) + "\n")
+
+
 def run(args: argparse.Namespace) -> Path:
     sampler = args.out.resolve().with_suffix(".dylib")
     sampler.parent.mkdir(parents=True, exist_ok=True)
@@ -57,7 +64,13 @@ def run(args: argparse.Namespace) -> Path:
     def env(folder: Path, arm: str) -> dict[str, str]:
         return {"DYLD_INSERT_LIBRARIES": str(sampler), "MIPX_PROFILE": str(folder / arm)}
 
-    return panel.run(args, env)
+    sources = {SIMPLEX: panel.digest(REPO / SIMPLEX)}
+    out: Path = args.out.resolve()
+    try:
+        return panel.run(args, env)
+    finally:  # an interrupted run has cells to report too
+        if out.is_dir():
+            record_sources(out, sources)
 
 
 def main(argv: list[str]) -> int:

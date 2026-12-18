@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import array
+import json
+import sys
 from collections import Counter
 from typing import TYPE_CHECKING
 
 import mip_profile_report as report
 import pytest
+import run_highs_panel as panel
+import run_mip_profile as runner
+from highs_panel_report import ARMS
 from mip_profile_samples import Frame, Symbols, parse_atos, read_profile, stacks
 
 if TYPE_CHECKING:
@@ -165,10 +170,32 @@ def test_lp_phase_of_each_solver() -> None:
     assert mipx(Frame("mipx::SparseLU::factorize(int)"), solve) == "refactor"
     assert mipx(Frame("mipx::DualSimplexSolver::makeBasisMatrix()"), solve) == "set-up"
     assert mipx(Frame(MIPX_NODE)) is None
-    dse = stack(
-        "HEkkDual::iterate()", "HEkkDual::updateFtranDSE(HVectorBase*)", "HFactor::ftranU()"
-    )
-    assert report.lp_phase("highs", dse, laps) == "edge weights"
+
+
+@pytest.mark.parametrize(
+    ("frames", "expected"),
+    [
+        (("HEkkDual::updateFtranDSE(HVectorBase*)", "HFactor::ftranU()"), "edge weights"),
+        (("HEkkDual::updateFtran()", "HSimplexNla::ftran()", "HFactor::ftranL()"), "FTRAN"),
+        (("HEkkDual::chooseRow()", "HEkk::unitBtran()", "HSimplexNla::btran()"), "BTRAN"),
+        (("HEkkDual::chooseRow()",), "pricing"),
+        (("HEkk::tableauRowPrice()", "HighsSparseMatrix::priceByRow(bool)"), "PRICE"),
+        # What mipx's Rebuild mark covers: the factors, and x and the duals anew.
+        (("HEkkDual::rebuild()", "HEkk::computeFactor()", "HFactor::build()"), "refactor"),
+        (("HEkk::computeDual()", "HEkk::fullBtran()", "HSimplexNla::btran()"), "refactor"),
+        (("HEkk::computeDual()", "HighsSparseMatrix::priceByColumn(bool)"), "refactor"),
+        (("HEkk::computePrimal()", "HSimplexNla::ftran()"), "refactor"),
+        (("HEkkPrimal::rebuild()", "HEkk::computeDual()", "HSimplexNla::btran()"), "refactor"),
+        (
+            ("HEkk::computeDualSteepestEdgeWeight(int)", "HSimplexNla::btranInScaledSpace()"),
+            "edge weights",
+        ),
+        (("HEkkDual::iterateTasks()",), "other LP"),
+    ],
+)
+def test_lp_phase_of_highs(frames: tuple[str, ...], expected: str) -> None:
+    laps = report.LapLines(SIMPLEX)
+    assert report.lp_phase("highs", stack(HIGHS_LP, *frames), laps) == expected
 
 
 @pytest.mark.parametrize(
@@ -193,10 +220,27 @@ def test_own_function_passes_over_the_library_and_folded_code() -> None:
     assert report.own_function(frames) == "f"
 
 
+@pytest.mark.parametrize(
+    ("name", "library"),
+    [
+        ("std::__1::optional<int> mipx::f<double>(double)", False),
+        ("std::__1::vector<mipx::A, std::__1::allocator<mipx::A>> mipx::g<3>()", False),
+        ("mipx::f(std::__1::span<int>)", False),
+        ("void std::__1::sort<int*>(int*)", True),
+        ("std::__1::vector<int>::push_back[abi:ne200100](int const&)", True),
+        ("decltype(std::declval<F>()()) std::__1::__invoke<F>(F&&)", True),
+        ("libsystem_malloc.dylib", True),
+        ("", True),
+    ],
+)
+def test_a_library_function_is_one_whose_own_name_is(name: str, library: bool) -> None:
+    assert report.in_library(Frame(name)) == library
+
+
 def test_function_table_has_the_mean_over_all_cells_and_the_highest() -> None:
     def cell(samples: int, f: int) -> dict[str, report.Split]:
         counts = Counter({"f": f}) if f else Counter()
-        return {"mipx": report.Split(samples=samples, functions=counts)}
+        return {"mipx": report.Split(all_cycles=samples, functions=counts)}
 
     cells = {"a": cell(100, 10), "b": cell(200, 100), "c": cell(50, 0)}
     assert report.function_table("mipx", cells, "functions", 5)[2] == "| `f` | 20.0 | 50.0 | b |"
@@ -206,3 +250,108 @@ def test_a_solve_with_few_samples_stays_out_of_the_means() -> None:
     long = {"mipx": report.Split(samples=100), "highs": report.Split(samples=500)}
     short = {"mipx": report.Split(samples=99), "highs": report.Split(samples=500)}
     assert report.enough({"long": long, "short": short}) == {"long": long}
+
+
+def write_run(prefix: Path, image: str, cycles: list[int], wall: float) -> None:
+    """A solve's files, as profile_sampler.c and run_highs_panel.py write them."""
+    words = [word for c in cycles for word in (1, 2 * c, c, 0x1010, 0x1010)]
+    prefix.with_suffix(".samples").write_bytes(array.array("Q", words).tobytes())
+    prefix.with_suffix(".images").write_text(f"0x1000 {image}\n")
+    prefix.with_suffix(".json").write_text(json.dumps({"code": 0, "wall": wall}))
+    prefix.with_suffix(".log").write_text("")
+
+
+def write_results(out: Path, cells: dict[str, list[int]]) -> None:
+    manifest = {
+        "commit": "abc",
+        "highs_version": "HiGHS version 1.16.1 Githash n/a",
+        "machine": "a Mac",
+        "time_limit": 1.0,
+        "jobs": 2,
+        "started": "now",
+    }
+    (out / "manifest.json").write_text(json.dumps(manifest))
+    for cell, cycles in cells.items():
+        (out / cell).mkdir()
+        for arm in ARMS:
+            write_run(out / cell / arm, SYSTEM, cycles, 0.5)
+    sources = {report.SIMPLEX: panel.digest(report.REPO / report.SIMPLEX)}
+    runner.record_sources(out, sources)
+
+
+def test_split_weights_a_sample_by_its_cycles(tmp_path: Path) -> None:
+    words = []
+    for cycles, pc in ((0, 0x110), (900, 0x110), (100, 0x210), (200, 0x210)):
+        words += [1, 3 * cycles, cycles, 0x1000 + pc, 0x1000 + pc]
+    (tmp_path / "mipx.samples").write_bytes(array.array("Q", words).tobytes())
+    (tmp_path / "mipx.images").write_text(f"0x1000 {SOLVER}\n")
+    node = [Frame(MIPX_NODE), Frame(MIPX_MIP)]
+    known = {
+        (SOLVER, 0x110): [Frame("mipx::SparseLU::btran()"), Frame(MIPX_LP), *node],
+        (SOLVER, 0x10F): [Frame("mipx::SparseLU::btran()"), Frame(MIPX_LP), *node],
+        (SOLVER, 0x210): node,
+        (SOLVER, 0x20F): node,
+    }
+    symbols = Symbols(("mipx-solve",), known)
+    solve = report.split("mipx", tmp_path / "mipx", symbols, report.LapLines(SIMPLEX))
+    assert (solve.samples, solve.all_cycles) == (4, 1200)
+    assert solve.stages == {"node LP": 900, "nodes": 300}
+    assert solve.kernels == {"triangular solves": 900}
+    assert solve.functions == {"SparseLU::btran": 900, "MipSolver::processNode": 300}
+    assert solve.with_callees["MipSolver::processNode"] == 1200
+    assert report.share({"mipx": solve}, "stages", "nodes") == {"mipx": 25.0}
+    # The first of the two "nodes" samples follows another stage.
+    assert solve.cycles == {"node LP": 900, "nodes": 200}
+
+
+def test_report_of_a_results_folder(tmp_path: Path) -> None:
+    write_results(tmp_path, {"long-orig": [0, *[10] * 120], "killed-orig": [0, 10]})
+    (tmp_path / "killed-orig/highs.images").unlink()
+    text = report.write_report(tmp_path)
+    assert (tmp_path / "profile.md").read_text() == text
+    assert "left out: killed-orig" in text
+    row = next(line for line in text.splitlines() if line.startswith("| **mean**"))
+    assert row.split(" | ")[-1] == "100.0 / 100.0 |"
+
+
+@pytest.mark.parametrize("cycles", [[0, 10], [0], []])
+def test_report_of_solves_too_short_for_a_mean(tmp_path: Path, cycles: list[int]) -> None:
+    write_results(tmp_path, {"short-orig": cycles})
+    text = report.write_report(tmp_path)
+    row = next(line for line in text.splitlines() if line.startswith("| **mean**"))
+    assert row.split(" | ")[-1] == "- / - |"
+
+
+def test_report_refuses_code_that_changed_since(tmp_path: Path) -> None:
+    write_results(tmp_path, {"a-orig": [0, 10]})
+    solver = tmp_path / "mipx-solve"
+    solver.write_text("profiled")
+    (tmp_path / "a-orig/mipx.images").write_text(f"0x1000 {solver}\n0x9000 {SYSTEM}\n")
+    assert report.solver_images(tmp_path) == {str(solver)}
+    runner.record_sources(tmp_path, {})
+    report.check_sources(tmp_path)
+    solver.write_text("built again")
+    with pytest.raises(SystemExit, match="not what was profiled"):
+        report.write_report(tmp_path)
+    (tmp_path / "sources.json").unlink()
+    with pytest.raises(SystemExit, match="missing"):
+        report.write_report(tmp_path)
+
+
+def test_each_solver_gets_its_own_variables_and_the_inherited_ones(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("INHERITED", "kept")
+    solver = tmp_path / "solver.py"
+    code = "import os; print(os.environ['INHERITED'], os.environ['MIPX_PROFILE'])"
+    solver.write_text(f"#!{sys.executable}\n{code}\n")
+    solver.chmod(0o755)
+
+    def env(folder: Path, arm: str) -> dict[str, str]:
+        return {"MIPX_PROFILE": f"{folder.name}/{arm}"}
+
+    binaries = dict.fromkeys(ARMS, solver)
+    panel.run_cells([("a-orig", ARMS)], binaries, tmp_path, 20.0, 2, env)
+    for arm in ARMS:
+        log = (tmp_path / "a-orig" / f"{arm}.log").read_text()
+        assert log.split()[1:] == ["kept", f"a-orig/{arm}"]

@@ -217,12 +217,20 @@ python3 tests/perf/run_mip_profile.py --report results   # the tables again, no 
 ```
 
 Build mipx from the checkout that reports: the simplex phases come from the
-`lapWork` marks in its `src/lp/dual_simplex.cpp`, by line number. The report
-goes to stdout and `results/profile.md`. Reading it:
+`lapWork` marks in its `src/lp/dual_simplex.cpp`, by line number. The run
+records digests of that file and of the solvers in `results/sources.json`, and
+the report refuses a profile if one has changed since. The report goes to
+stdout and `results/profile.md`. Reading it:
 
-- Shares are of one solve's own samples, so they compare how the two solvers
+- Shares are of one solve's own CPU cycles, so they compare how the two solvers
   spend their time, not how fast they are. At a time limit, a share is of the
   limit: the two are not at the same point of the search.
+- All cycles since the last sample go to what the sample finds running. Samples
+  are not evenly spaced (code that makes system calls gets more, shorter ones),
+  so they are weighted by cycles; on #888's panel that moved no mean by more
+  than 0.4 points against counting them.
+- mipx's refactor phase is its `Rebuild` mark: the factors, and computing x and
+  the duals anew. HiGHS's is its rebuild, triangular solves and PRICE included.
 - A sub-MIP's time is under its own stages; "in sub-MIPs" says how much that is.
   "Other heuristics" is what is left: diving, rounding and setting sub-MIPs up.
 - "Other" is reading the model and setting up, and for HiGHS its analytic

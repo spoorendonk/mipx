@@ -11,6 +11,10 @@ Two splits of the same samples:
 mipx's simplex phases are those of its actual-work clock: dual_simplex.cpp marks
 the end of a phase with lapWork(phase), so a line belongs to the first mark
 after it. This reads the checkout's source, which must be the one profiled.
+
+A share is of a solve's cycles, not of its samples: the samples are not evenly
+spaced (profile_sampler.c), and code that makes system calls gets more of them.
+A sample's cycles, those since the one before, go to the stack it found.
 """
 
 from __future__ import annotations
@@ -24,10 +28,12 @@ from itertools import pairwise
 from pathlib import Path
 
 from highs_panel_report import ARMS
-from mip_profile_samples import Frame, Symbols, read_profile, stacks
+from mip_profile_samples import Frame, Symbols, read_images, read_profile, stacks
+from run_highs_panel import digest
 
 REPO = Path(__file__).resolve().parents[2]
 SOURCES = ("mipx-solve", "libhighs", "highs")
+SIMPLEX = "src/lp/dual_simplex.cpp"
 
 STAGES = (
     "presolve",
@@ -124,7 +130,10 @@ LAP_PHASE = {
     "LuUpdate": "LU update",
     "Other": "other LP",
 }
-# HiGHS's phases have functions of their own: the first match, innermost frame first.
+# mipx's Rebuild has the triangular solves and the PRICE of recomputing x and the
+# duals, so HiGHS's, wherever in the stack this is, are its refactor phase too.
+HIGHS_REBUILD = re.compile(r"\bHEkk(Dual|Primal)?::(rebuild|compute(Primal|Dual))\(")
+# HiGHS's other phases have functions of their own: the first match, innermost frame first.
 HIGHS_PHASES: Rules = (
     ("refactor", re.compile(r"\bHFactor::(build|rebuild)\(|\bHEkk::computeFactor\(")),
     ("LU update", re.compile(r"\bHFactor::update\(|\bHEkk::updateFactor\(")),
@@ -144,7 +153,6 @@ HIGHS_PHASES: Rules = (
     ("BTRAN", re.compile(r"\bHEkk::(btran|unitBtran)\(|\bHSimplexNla::btran\(")),
     ("ratio test", re.compile(r"\bHEkkDual::chooseColumn\w*\(")),
     ("pricing", re.compile(r"\bHEkkDual::chooseRow\(")),
-    ("refactor", re.compile(r"\bHEkk(Dual)?::(rebuild|compute(Primal|Dual)\w*)\(")),
     ("set-up", re.compile(r"\bHEkk(Dual)?::initialise\w*\(")),
 )
 # What mipx does for a solve before its first mark.
@@ -156,7 +164,7 @@ LP = {
 TRIANGULAR = re.compile(r"::(ftran|btran)\w*\(", re.IGNORECASE)
 ALLOCATION = re.compile(r"^libsystem_malloc\.dylib$|^libc\+\+abi\.dylib$")
 COPY = re.compile(r"^libsystem_platform\.dylib$")
-LIBRARY = re.compile(r"^(\w+[ *&]+)*std::|^_Z+NK?St|^decltype|^<|\.dylib$")
+LIBRARY = re.compile(r"^_Z+NK?St|^decltype|^<|\.dylib$")
 
 FEW = 100  # a solve with fewer samples is left out of the means
 KERNELS = ("triangular solves", "allocation", "memory copy and fill")
@@ -227,16 +235,22 @@ def stage(arm: str, stack: list[Frame]) -> str:
     return "nodes" if tree else "other"
 
 
+def highs_phase(stack: list[Frame]) -> str:
+    if any(HIGHS_REBUILD.search(frame.name) for frame in stack):
+        return "refactor"
+    for frame in stack:
+        for name, pattern in HIGHS_PHASES:
+            if pattern.search(frame.name):
+                return name
+    return "other LP"
+
+
 def lp_phase(arm: str, stack: list[Frame], laps: LapLines) -> str | None:
     """The simplex phase of a sample, or None outside the simplex solver."""
     if not any(LP[arm].search(frame.name) for frame in stack):
         return None
     if arm == "highs":
-        for frame in stack:
-            for name, pattern in HIGHS_PHASES:
-                if pattern.search(frame.name):
-                    return name
-        return "other LP"
+        return highs_phase(stack)
     if any("SparseLU::factorize" in frame.name for frame in stack):
         return "refactor"
     if any(MIPX_SET_UP.search(frame.name) for frame in stack):
@@ -247,10 +261,8 @@ def lp_phase(arm: str, stack: list[Frame], laps: LapLines) -> str | None:
     return "other LP"
 
 
-@functools.cache
-def short_name(frame: Frame) -> str:
-    """Class::function, without arguments, templates and namespaces; a lambda is its function."""
-    name = frame.name
+def qualified_name(name: str) -> str:
+    """A function without its return type, arguments and templates; a lambda is its function."""
     if name.startswith("_Z"):  # a generic lambda's, which atos leaves mangled
         at = re.match(r"_Z+NK?", name)
         parts = []
@@ -265,18 +277,32 @@ def short_name(frame: Frame) -> str:
     while (plain := re.sub(r"<[^<>]*>", "", name)) != name:
         name = plain
     name = re.sub(r"::(\$_\d+|'lambda).*$", "", name.partition("(")[0])
-    name = re.sub(r"^.* (?=\S+$)", "", name.strip())
-    return "::".join(name.split("::")[-2:]).removeprefix("mipx::")
+    return re.sub(r"^.* (?=\S+$)", "", name.strip())
+
+
+@functools.cache
+def short_name(frame: Frame) -> str:
+    """Class::function."""
+    return "::".join(qualified_name(frame.name).split("::")[-2:]).removeprefix("mipx::")
+
+
+@functools.cache
+def in_library(frame: Frame) -> bool:
+    """Whether a frame is the standard library's, a system library's or of no known function."""
+    name = frame.name
+    if not name or LIBRARY.search(name):
+        return True
+    return qualified_name(name).startswith("std::")
 
 
 def own_function(stack: list[Frame]) -> str:
     """The innermost function that is not the standard library's."""
-    return next((short_name(f) for f in stack if f.name and not LIBRARY.search(f.name)), "?")
+    return next((short_name(f) for f in stack if not in_library(f)), "?")
 
 
 @dataclass
 class Split:
-    """One solve's samples, counted."""
+    """One solve's cycles, by what its samples found running."""
 
     samples: int = 0
     all_cycles: int = 0
@@ -292,34 +318,38 @@ class Split:
     cycles: Counter[str] = field(default_factory=Counter)
 
 
+def kernels(stack: list[Frame], in_lp: bool) -> list[str]:
+    found = []
+    if in_lp and any(TRIANGULAR.search(frame.name) for frame in stack):
+        found.append("triangular solves")
+    if any(ALLOCATION.search(frame.name) for frame in stack):
+        found.append("allocation")
+    elif stack and COPY.search(stack[0].name):
+        found.append("memory copy and fill")
+    return found
+
+
 def split(arm: str, prefix: Path, symbols: Symbols, laps: LapLines) -> Split:
     profile = read_profile(prefix)
     found = stacks(profile, symbols)
     result = Split(len(found), sum(sample.cycles for sample in profile.samples))
     stages = []
-    for stack in found:
+    for stack, sample in zip(found, profile.samples, strict=True):
+        cycles = sample.cycles
         name = stage(arm, stack)
         stages.append(name)
-        result.stages[name] += 1
-        result.in_sub_mips += sub_mip(arm, stack)
-        result.functions[own_function(stack)] += 1
-        result.with_callees.update(
-            {short_name(f) for f in stack if f.name and not LIBRARY.search(f.name)}
-        )
-        parts = []
-        if phase := lp_phase(arm, stack, laps):
-            result.phases[phase] += 1
-            parts.append(phase)
-            if any(TRIANGULAR.search(frame.name) for frame in stack):
-                parts.append("triangular solves")
-        if any(ALLOCATION.search(frame.name) for frame in stack):
-            parts.append("allocation")
-        elif stack and COPY.search(stack[0].name):
-            parts.append("memory copy and fill")
-        for part in parts:
-            if part in KERNELS:
-                result.kernels[part] += 1
-            result.by_stage[f"{name}|{part}"] += 1
+        result.stages[name] += cycles
+        result.in_sub_mips += cycles * sub_mip(arm, stack)
+        result.functions[own_function(stack)] += cycles
+        for function in {short_name(f) for f in stack if not in_library(f)}:
+            result.with_callees[function] += cycles
+        phase = lp_phase(arm, stack, laps)
+        if phase:
+            result.phases[phase] += cycles
+            result.by_stage[f"{name}|{phase}"] += cycles
+        for kernel in kernels(stack, phase is not None):
+            result.kernels[kernel] += cycles
+            result.by_stage[f"{name}|{kernel}"] += cycles
     for (before, after), sample in zip(pairwise(stages), profile.samples[1:], strict=True):
         if before == after:
             result.instructions[after] += sample.instructions
@@ -331,12 +361,18 @@ def pair(values: dict[str, float | None]) -> str:
     return " / ".join("-" if values[arm] is None else f"{values[arm]:.1f}" for arm in ARMS)
 
 
+def percent(cycles: int, solve: Split) -> float | None:
+    return 100 * cycles / solve.all_cycles if solve.all_cycles else None
+
+
 def share(splits: dict[str, Split], of: str, name: str) -> dict[str, float | None]:
-    return {arm: 100 * getattr(s, of)[name] / s.samples for arm, s in splits.items()}
+    return {arm: percent(getattr(s, of)[name], s) for arm, s in splits.items()}
 
 
 def mean(cells: list[dict[str, Split]], of: str, name: str) -> dict[str, float | None]:
-    """Over the cells, each counting the same."""
+    """Over the cells, each counting the same; None if there are none."""
+    if not cells:
+        return dict.fromkeys(ARMS)
     shares = [share(splits, of, name) for splits in cells]
     return {arm: sum(s[arm] or 0.0 for s in shares) / len(shares) for arm in ARMS}
 
@@ -372,10 +408,10 @@ def function_table(arm: str, cells: dict[str, dict[str, Split]], of: str, count:
     """The COUNT functions with the highest mean share, and the cell with the highest of each."""
     shares: dict[str, dict[str, float]] = {}
     for cell, splits in cells.items():
-        for name, samples in getattr(splits[arm], of).items():
-            shares.setdefault(name, {})[cell] = 100 * samples / splits[arm].samples
+        for name, cycles in getattr(splits[arm], of).items():
+            shares.setdefault(name, {})[cell] = percent(cycles, splits[arm]) or 0.0
     rows = []
-    for name in sorted(shares, key=lambda n: -sum(shares[n].values()))[:count]:
+    for name in sorted(shares, key=lambda n: (-sum(shares[n].values()), n))[:count]:
         most = max(shares[name], key=lambda cell: shares[name][cell])
         average = sum(shares[name].values()) / len(cells)
         rows.append([f"`{name}`", f"{average:.1f}", f"{shares[name][most]:.1f}", most])
@@ -388,7 +424,7 @@ def render(
     manifest = json.loads((out / "manifest.json").read_text())
     every = list(enough(cells).values())
     text = [
-        "# Where the CPU time goes, mipx / HiGHS, % of a solve's samples",
+        "# Where the CPU time goes, mipx / HiGHS, % of a solve's cycles",
         "",
         f"mipx {manifest['commit']}, {manifest['highs_version'].partition(' Githash')[0]}. "
         f"{manifest['machine']}. Defaults, one thread, {manifest['time_limit']:g} s, "
@@ -407,7 +443,7 @@ def render(
                     cell,
                     pair({arm: walls[cell][arm] for arm in ARMS}),
                     pair({arm: s.all_cycles / walls[cell][arm] / 1e9 for arm, s in splits.items()}),
-                    pair({arm: 100 * s.in_sub_mips / s.samples for arm, s in splits.items()}),
+                    pair({arm: percent(s.in_sub_mips, s) for arm, s in splits.items()}),
                     *(pair(share(splits, "stages", name)) for name in STAGES),
                 ]
                 for cell, splits in cells.items()
@@ -434,15 +470,33 @@ def render(
         *table(["Stage", "mipx / HiGHS"], [[name, pair(ipc(every, name))] for name in STAGES]),
     ]
     for arm in ARMS:
-        text += [f"## Functions, {arm}: % of a solve's samples in the function itself", ""]
+        text += [f"## Functions, {arm}: % of a solve's cycles in the function itself", ""]
         text += function_table(arm, enough(cells), "functions", 30)
-        text += [f"## Functions, {arm}: % of a solve's samples, what it calls included", ""]
+        text += [f"## Functions, {arm}: % of a solve's cycles, what it calls included", ""]
         text += function_table(arm, enough(cells), "with_callees", 60)
     return "\n".join(text)
 
 
+def solver_images(out: Path) -> set[str]:
+    """The files that hold the profiled solvers' code."""
+    images = {path for run in out.glob("*/*.images") for _, path in read_images(run)}
+    return {path for path in images if Symbols(SOURCES).has_source(path)}
+
+
+def check_sources(out: Path) -> None:
+    """Refuses a profile whose solvers or simplex source have changed since."""
+    record = out / "sources.json"
+    if not record.is_file():
+        raise SystemExit(f"{record} is missing: the run that profiled did not end")
+    for name, expected in json.loads(record.read_text()).items():
+        path = REPO / name  # an image's is absolute
+        if not path.is_file() or digest(path) != expected:
+            raise SystemExit(f"{path} is not what was profiled: the report would name wrong code")
+
+
 def write_report(out: Path) -> str:
-    laps = LapLines((REPO / "src/lp/dual_simplex.cpp").read_text())
+    check_sources(out)
+    laps = LapLines((REPO / SIMPLEX).read_text())
     symbols = Symbols(SOURCES)
     cells: dict[str, dict[str, Split]] = {}
     walls: dict[str, dict[str, float]] = {}

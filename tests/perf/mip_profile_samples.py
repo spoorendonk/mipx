@@ -37,11 +37,15 @@ class Profile:
     images: list[tuple[int, str]]  # (start, path), by start
 
 
-def read_profile(prefix: Path) -> Profile:
+def read_images(path: Path) -> list[tuple[int, str]]:
     images = []
-    for line in prefix.with_suffix(".images").read_text().splitlines():
-        start, _, path = line.partition(" ")
-        images.append((int(start, 16), path))
+    for line in path.read_text().splitlines():
+        start, _, image = line.partition(" ")
+        images.append((int(start, 16), image))
+    return sorted(images)
+
+
+def read_profile(prefix: Path) -> Profile:
     words = array.array("Q")
     words.frombytes(prefix.with_suffix(".samples").read_bytes())
     samples = []
@@ -54,7 +58,7 @@ def read_profile(prefix: Path) -> Profile:
         # there, or the one the frame holds.)
         samples.append(Sample([stack[0], -link, *stack[1:]], instructions, cycles))
         at += 4 + depth
-    return Profile(samples, sorted(images))
+    return Profile(samples, read_images(prefix.with_suffix(".images")))
 
 
 _ATOS = re.compile(r"^(?P<name>.*) \(in [^()]*\)(?: \((?P<file>[^():]+):(?P<line>\d+)\)| \+ \d+)?$")
@@ -82,16 +86,18 @@ class Symbols:
     sources: tuple[str, ...]  # the images with debug information, by a part of their file name
     known: dict[tuple[str, int], list[Frame]] = field(default_factory=dict)
 
+    def has_source(self, path: str) -> bool:
+        return any(source in Path(path).name for source in self.sources)
+
     def load(self, wanted: Iterable[tuple[str, int]]) -> None:
         by_image: dict[str, set[int]] = {}
         for path, offset in wanted:
             if (path, offset) not in self.known:
                 by_image.setdefault(path, set()).add(offset)
         for path, offsets in by_image.items():
-            name = Path(path).name
-            if not any(source in name for source in self.sources):
+            if not self.has_source(path):
                 for offset in offsets:
-                    self.known[path, offset] = [Frame(name)]
+                    self.known[path, offset] = [Frame(Path(path).name)]
                 continue
             order = sorted(offsets)
             with tempfile.NamedTemporaryFile("w", suffix=".addresses") as f:
