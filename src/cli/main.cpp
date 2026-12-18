@@ -1243,7 +1243,15 @@ int main(int argc, char* argv[]) {
         } else if (arg == "--no-submip-rins") {
             submip_rins = false;
         } else if (arg == "--submip-stall-nodes" && i + 1 < argc) {
-            submip_stall_nodes = static_cast<mipx::Int>(std::atoll(argv[++i]));
+            const std::string_view value = argv[++i];
+            mipx::Int nodes = 0;
+            const auto end = value.data() + value.size();
+            const auto [parsed, ec] = std::from_chars(value.data(), end, nodes);
+            if (ec != std::errc{} || parsed != end || nodes < 0) {
+                std::fprintf(stderr, "--submip-stall-nodes requires a non-negative integer\n");
+                return 1;
+            }
+            submip_stall_nodes = nodes;
         } else if (arg == "--submip-rens") {
             submip_rens = true;
         } else if (arg == "--no-submip-rens") {

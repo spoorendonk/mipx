@@ -805,13 +805,25 @@ TEST_CASE("Stall limit: on by default, but not in nested sub-MIPs", "[rootsubmip
     for (Int k = 0; k < 20; ++k) {
         const LpProblem lp = randomKnapsacks(rng, 40, 5);
         CAPTURE(k);
+        // Set up as solveSubMip does below, but with the default limit: it ends
+        // sub-MIPs here, so it would also end nested ones that inherited it.
         MipSolver solver;
-        useWeakRoot(solver);
-        solver.setNodeLimit(1);
+        solver.setVerbose(false);
+        solver.setGapTolerance(0.0);
+        solver.setLpOptions(options);
+        solver.setPresolve(false);
+        solver.setCutsEnabled(false);
+        solver.setRootRestart(false);
+        solver.setPreRootFeasibilityJumpEnabled(false);
+        solver.setPreRootPortfolioEnabled(false);
+        solver.setRootSubMipLevel(1);
+        solver.setSubMipRinsEnabled(true);
+        solver.setNodeLimit(200);
         solver.load(lp);
         (void)solver.solve();
         stalled += solver.getRootReducedCostStats().sub_mips_stalled +
-                   solver.getSubMipRensStats().sub_mips_stalled;
+                   solver.getSubMipRensStats().sub_mips_stalled +
+                   solver.getSubMipRinsStats().sub_mips_stalled;
 
         NestedSubMips nested;
         (void)solveSubMip(

@@ -1845,6 +1845,12 @@ TEST_CASE("CLI: --submip-stall-nodes reaches the sub-MIPs", "[cli]") {
     CHECK(off.mentions("stalled=0"));
     CHECK_FALSE(off.mentions("stalled=1"));
     CHECK(on.mentions("stalled=1"));
+    for (const char* bad : {"off", "-1", "3x"}) {
+        CAPTURE(bad);
+        const auto refused = runSolver(base + "--submip-stall-nodes " + bad);
+        CHECK(refused.exit_code == 1);
+        CHECK(refused.mentions("--submip-stall-nodes requires a non-negative integer"));
+    }
     for (const auto* run : {&off, &on}) {
         CHECK(run->exit_code == 0);
         CHECK(run->mentions("Objective: 2.5800000000e+02"));
