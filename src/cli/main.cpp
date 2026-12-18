@@ -173,6 +173,7 @@ void printUsage(FILE* out) {
                  "[--conflicts|--no-conflicts] "
                  "[--conflict-watches|--no-conflict-watches] "
                  "[--conflict-activity-branching|--no-conflict-activity-branching] "
+                 "[--conflict-branch-override|--no-conflict-branch-override] "
                  "[--conflict-restart-threshold N] "
                  "[--geometric-restarts|--no-geometric-restarts] "
                  "[--incumbent-guided-restarts|--no-incumbent-guided-restarts] "
@@ -520,6 +521,7 @@ int main(int argc, char* argv[]) {
     bool conflicts_enabled = true;
     bool conflict_watches = false;
     bool conflict_activity_branching = false;
+    bool conflict_branch_override = true;
     mipx::Int conflict_restart_threshold = 0;
     bool geometric_restarts = false;
     bool incumbent_guided_restarts = false;
@@ -768,6 +770,10 @@ int main(int argc, char* argv[]) {
             conflict_activity_branching = true;
         } else if (arg == "--no-conflict-activity-branching") {
             conflict_activity_branching = false;
+        } else if (arg == "--conflict-branch-override") {
+            conflict_branch_override = true;
+        } else if (arg == "--no-conflict-branch-override") {
+            conflict_branch_override = false;
         } else if (arg == "--conflict-restart-threshold" && i + 1 < argc) {
             const std::string_view value = argv[++i];
             const char* end = value.data() + value.size();
@@ -1981,6 +1987,7 @@ int main(int argc, char* argv[]) {
             solver.setConflictsEnabled(conflicts_enabled);
             solver.setConflictWatchesEnabled(conflict_watches);
             solver.setConflictActivityBranchingEnabled(conflict_activity_branching);
+            solver.setConflictBranchOverrideEnabled(conflict_branch_override);
             solver.setConflictRestartThreshold(conflict_restart_threshold);
             solver.setGeometricRestartsEnabled(geometric_restarts);
             solver.setIncumbentGuidedRestartsEnabled(incumbent_guided_restarts);

@@ -5010,7 +5010,8 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
         Index baseline = selection.cutoff_baseline >= 0 ? selection.cutoff_baseline
                                                         : selection.inference_baseline;
         Index restart_baseline = selection.restart_baseline;
-        if (use_conflicts && !conflict_activity_branching_enabled_ && branch_var >= 0) {
+        if (use_conflicts && conflict_branch_override_enabled_ &&
+            !conflict_activity_branching_enabled_ && branch_var >= 0) {
             const auto scores = readableConflictScores(deferred_conflicts);
             const Index overridden = selectConflictAwareBranchVariable(
                 scores, node_primals_out, current_lower, current_upper, branch_var,

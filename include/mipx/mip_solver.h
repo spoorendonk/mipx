@@ -931,6 +931,13 @@ public:
     void setConflictActivityBranchingEnabled(bool enabled) {
         conflict_activity_branching_enabled_ = enabled;
     }
+    /// Let the fractional column of highest conflict activity replace the branching
+    /// rule's choice, whatever their pseudocosts. Conflict learning does not depend
+    /// on it, and it has no effect with setConflictActivityBranchingEnabled. On by
+    /// default; sub-MIPs keep the default whatever is set here.
+    void setConflictBranchOverrideEnabled(bool enabled) {
+        conflict_branch_override_enabled_ = enabled;
+    }
     /// Index learned path no-goods in the serial tree. Off by default.
     void setConflictWatchesEnabled(bool enabled) { conflict_watches_enabled_ = enabled; }
     /// Collect extra comparison counters for serial conflict benchmarks.
@@ -2093,6 +2100,7 @@ private:
     Int submip_stall_nodes_ = 12;
     bool conflicts_enabled_ = true;
     bool conflict_activity_branching_enabled_ = false;
+    bool conflict_branch_override_enabled_ = true;
     bool conflict_watches_enabled_ = false;
     bool conflict_bench_stats_ = false;
     bool rapid_learning_bench_stats_ = false;

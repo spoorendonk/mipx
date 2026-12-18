@@ -292,6 +292,17 @@ TEST_CASE("Serial branch trace reports the column a conflict override replaced",
         REQUIRE(event.competing_score);
         CHECK(*event.winning_score >= *event.competing_score);
     }
+
+    // Without the override the rule's choice stands and conflicts are still learned.
+    overrides.clear();
+    solver.setConflictBranchOverrideEnabled(false);
+    solver.load(problem);
+    const auto kept = solver.solve();
+    REQUIRE(kept.status == Status::Optimal);
+    CHECK_THAT(kept.objective, WithinAbs(-39.0, 1e-7));
+    CHECK(overrides.empty());
+    CHECK(solver.getConflictStats().branch_score_overrides == 0);
+    CHECK(solver.getConflictStats().learned > 0);
 }
 
 // ---------------------------------------------------------------------------
