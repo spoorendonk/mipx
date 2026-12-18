@@ -3202,6 +3202,46 @@ TEST_CASE("SparseLU: long columns beside a chain of rows", "[lu]") {
     }
 }
 
+TEST_CASE("SparseLU: steps take ties at a long column's largest", "[lu]") {
+    // The last column is long and linked (#864). Each early step takes out an
+    // entry that ties its largest, and the pivot search reads it in between.
+    constexpr Index K = 300;
+    constexpr Index n = 3 * K;
+    std::mt19937 rng(864U);
+    std::uniform_real_distribution<Real> val(0.5, 2.0);
+    std::vector<Triplet> trips;
+    for (Index k = 0; k < K; ++k) {
+        trips.push_back({k, k, 1.0});
+        trips.push_back({k, n - 1, 1.0});
+        trips.push_back({K + (2 * k) % (2 * K - 1), k, 0.5});
+        trips.push_back({K + (2 * k + 1) % (2 * K - 1), k, 0.5});
+    }
+    for (Index i = 0; i < 2 * K; ++i) {
+        trips.push_back({K + i, n - 1, i == 2 * K - 1 ? 1.0 : 0.25});
+    }
+    for (Index j = 0; j < 2 * K - 1; ++j) {
+        for (Index e = 0; e < 3; ++e) {
+            // A large diagonal keeps the factors from growing.
+            trips.push_back({K + (j + e) % (2 * K), K + j, val(rng) + (e == 0 ? 8.0 : 0.0)});
+        }
+    }
+    const SparseMatrix A(n, n, trips);
+    std::vector<Index> basis(n);
+    std::iota(basis.begin(), basis.end(), 0);
+
+    for (const bool prepass : {false, true}) {
+        for (const bool threshold : {false, true}) {
+            CAPTURE(prepass, threshold);
+            SparseLU lu;
+            lu.setSingletonPrepass(prepass);
+            lu.setFastSetup(prepass);
+            lu.setThresholdPivotSearch(threshold);
+            lu.factorize(A, basis);
+            CHECK(lu.identityResidualForTesting(A, basis, n) < 1e-9);
+        }
+    }
+}
+
 TEST_CASE("SparseLU: row storage layout leaves the pivot sequence unchanged", "[lu]") {
     // The pivot order hashed below was taken from the factorization before
     // rows were packed segments (#550), on the fast large-pivot search (dim
