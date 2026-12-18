@@ -6602,7 +6602,8 @@ TEST_CASE("Enumeration: every reduction holds at every feasible point", "[presol
     std::uniform_int_distribution<int> kind(0, 2);
     std::uniform_int_distribution<Index> column(0, n - 1);
     // What the full runs find beyond the propagation before the first row,
-    // and the runs cut short after some assignment.
+    // and the runs cut short inside a row: after an assignment, before any
+    // row is complete.
     Index fixed = 0;
     Index infeasible = 0;
     Index cliques = 0;
@@ -6693,11 +6694,12 @@ TEST_CASE("Enumeration: every reduction holds at every feasible point", "[presol
                 fixed += full.lower[j] == full.upper[j] && none.lower[j] != none.upper[j] ? 1 : 0;
             }
             cliques += full.cliques_found;
-            substitutions += static_cast<Index>(full.substitutions.size());
+            substitutions += full.substitutions.size() > none.substitutions.size() ? 1 : 0;
         }
         for (const std::uint64_t visits : {1, 4, 8, 16}) {
             const RowEnumeration limited = run(none.row_visits + visits);
-            cut_short += limited.stopped_at_work_limit && limited.assignments > 0 ? 1 : 0;
+            const bool inside = limited.assignments > 0 && limited.rows_enumerated == 0;
+            cut_short += limited.stopped_at_work_limit && inside ? 1 : 0;
         }
     }
     CHECK(fixed > 0);
