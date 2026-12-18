@@ -90,7 +90,10 @@ inline constexpr RootCutLimits kDefaultRootCutLimits{
 /// HiGHS's rule for when the root cut loop has stalled
 /// (HighsMipSolverData::evaluateRootNode): after three rounds in a row in which
 /// the LP point's smoothed movement away from the first root LP's grows by less
-/// than 1 %, and the objective's total gain by no more than 0.1 %.
+/// than 1 %, and the objective's total gain by no more than 0.1 %. Unlike
+/// HiGHS's, the sums are in plain double precision, the smallest gain that
+/// counts does not follow the feasibility tolerance, and a zero norm is not
+/// divided by.
 class RootCutStall {
 public:
     RootCutStall(std::span<const Real> first_primals, Real first_objective);
@@ -125,8 +128,7 @@ public:
 
     void resetNodeState(bool is_root, Index depth);
     [[nodiscard]] CutRoundPolicy beginRound(Int round, bool is_root, Index depth,
-                                            double node_cut_work_used,
-                                            double global_cut_work_used) const;
+                                            double node_cut_work_used, double global_cut_work_used);
 
     /// A family's return on investment, which the Auto mode demotes and
     /// promotes it by, is its LP gain per unit of work: its part of
@@ -164,7 +166,7 @@ private:
     double per_node_work_budget_ = 2.5e5;
     double per_round_work_budget_ = 5.0e4;
     double global_work_budget_ = 1.0e6;
-    Int node_rounds_used_ = 0;
+    Int current_round_ = 0;  // The last beginRound's.
     bool node_is_root_ = true;
     Index node_depth_ = 0;
 

@@ -16,6 +16,7 @@
 #include <cmath>
 #include <filesystem>
 #include <limits>
+#include <optional>
 #include <random>
 #include <set>
 #include <span>
@@ -2794,6 +2795,85 @@ TEST_CASE("MipSolver: the root cut defaults of #778", "[cuts]") {
     solver.setRootCutLimits({.rounds = 3});
     solver.setCutEffortMode(CutEffortMode::Conservative);
     CHECK(same(solver.getRootCutLimits(), RootCutLimits{.rounds = 3}));
+}
+
+TEST_CASE("MipSolver: the orthogonal selection's loop limits and the retry backoff (#874)",
+          "[cuts][integration]") {
+    // A multi-knapsack whose root loop runs for many rounds.
+    constexpr Index kCols = 40;
+    constexpr Index kRows = 6;
+    std::mt19937 rng(874);
+    const auto draw = [&](int low, int high) {
+        return static_cast<Real>(low +
+                                 static_cast<int>(rng() % static_cast<unsigned>(high - low + 1)));
+    };
+    LpProblem lp;
+    lp.num_rows = kRows;
+    lp.num_cols = kCols;
+    for (Index col = 0; col < kCols; ++col) {
+        lp.obj.push_back(-draw(10, 60));
+    }
+    lp.col_lower.assign(kCols, 0.0);
+    lp.col_upper.assign(kCols, 1.0);
+    lp.col_type.assign(kCols, VarType::Binary);
+    std::vector<Triplet> terms;
+    for (Index row = 0; row < kRows; ++row) {
+        Real total = 0.0;
+        for (Index col = 0; col < kCols; ++col) {
+            const Real value = draw(5, 50);
+            terms.push_back({row, col, value});
+            total += value;
+        }
+        lp.row_lower.push_back(-kInf);
+        lp.row_upper.push_back(std::floor(total / 3.0));
+    }
+    lp.matrix = SparseMatrix(kRows, kCols, std::move(terms));
+    REQUIRE(treeSizeRootRounds(lp) == 12);
+
+    struct Root {
+        Int rounds;
+        Int cuts;
+        bool stalled;
+        std::int64_t attempted;
+        Real objective;
+        bool operator==(const Root&) const = default;
+    };
+    const auto root = [&](bool orthogonal, bool backoff, std::optional<RootCutLimits> limits) {
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.setPresolve(false);
+        solver.setNodeLimit(1);
+        solver.setRootCutOrthogonalSelection(orthogonal);
+        solver.setRootCutRetryBackoff(backoff);
+        if (limits) {
+            solver.setRootCutLimits(*limits);
+        }
+        solver.load(lp);
+        const auto result = solver.solve();
+        const auto& stats = solver.getCutStats();
+        std::int64_t attempted = 0;
+        for (const auto& family : solver.getRootCutFamilyStats().families) {
+            attempted += family.attempted;
+        }
+        return Root{stats.root_rounds, stats.root_cuts_added, stats.root_loop_stalled, attempted,
+                    result.objective};
+    };
+
+    // HiGHS's round limit holds only without limits of one's own.
+    const auto limited = root(true, false, std::nullopt);
+    CHECK(limited.rounds == 12);
+    CHECK_FALSE(limited.stalled);
+    CHECK(root(true, false, RootCutLimits{}).rounds == 6);
+    // The stall rule holds with them too.
+    const auto stalled = root(true, false, RootCutLimits{.rounds = 400});
+    CHECK(stalled.rounds > 12);
+    CHECK(stalled.rounds < 400);
+    CHECK(stalled.stalled);
+    CHECK_FALSE(root(false, false, RootCutLimits{.rounds = 400}).stalled);
+
+    const auto backed_off = root(true, true, RootCutLimits{.rounds = 400});
+    CHECK(backed_off.attempted < stalled.attempted);
+    CHECK(root(true, true, RootCutLimits{.rounds = 400}) == backed_off);
 }
 
 TEST_CASE("MipSolver: root recheck installs carried cuts in a round with no new cuts",

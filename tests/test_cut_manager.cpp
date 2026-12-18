@@ -268,6 +268,15 @@ TEST_CASE("RootCutStall stops after three rounds without progress (#874)", "[cut
     CHECK(rounds_until_stall(still, [](Int round) { return round < 4 ? 11.0 : 12.0; }) == 7);
     // A total gain that grows by 0.1 % or less is none.
     CHECK(rounds_until_stall(still, [](Int round) { return 11.0 + 5e-4 * round; }) == 4);
+    // A gain below 1e-10 a round is none, even as the first of any.
+    CHECK(rounds_until_stall(still, [](Int round) { return 10.0 + 5e-11 * round; }) == 4);
+    // The smoothed direction of a point that alternates between two unit steps
+    // settles slowly: its progress by HiGHS's formula is 1, 0.707, 0.949, 0.919,
+    // 0.968, 0.978, ... A plain mean of the directions would stall in round 4.
+    const auto alternating = [](Int round) {
+        return round % 2 == 1 ? std::vector<Real>{1.0, 0.0} : std::vector<Real>{0.0, 1.0};
+    };
+    CHECK(rounds_until_stall(alternating, flat) == 10);
     // A point that never leaves the first one stalls too.
     CHECK(rounds_until_stall([&](Int) { return first; }, [](Int) { return 10.0; }) == 4);
 }

@@ -144,6 +144,9 @@ struct SerialBranchEvent {
 struct MipCutStats {
     Int root_rounds = 0;
     Int root_cuts_added = 0;
+    /// Whether a root cut loop ended by the stall rule of the near-orthogonal
+    /// selection (#874).
+    bool root_loop_stalled = false;
     /// Root rounds whose LP did not solve to optimality and were removed.
     Int root_rounds_backed_out = 0;
     /// Slack root cuts taken out of the LP again (#766).

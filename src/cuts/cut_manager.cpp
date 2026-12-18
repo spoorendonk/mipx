@@ -93,7 +93,7 @@ bool RootCutStall::record(std::span<const Real> primals, Real objective) {
         smooth_progress_ = progress;
     } else {
         constexpr Real kAlpha = 1.0 / 3.0;
-        constexpr Real kMinGain = 1e-10;  // HiGHS's 0.0001 * feasibility tolerance.
+        constexpr Real kMinGain = 1e-10;  // HiGHS's 0.0001 * feastol, at its default 1e-6.
         const Real next = (1.0 - kAlpha) * smooth_progress_ + kAlpha * progress;
         // HiGHS's test is strict, which zero progress twice would fail.
         const bool point_stalled =
@@ -122,12 +122,12 @@ void CutManager::setBudgets(double per_node_budget, double per_round_budget, dou
 void CutManager::resetNodeState(bool is_root, Index depth) {
     node_is_root_ = is_root;
     node_depth_ = depth;
-    node_rounds_used_ = 0;
+    current_round_ = 0;
 }
 
 CutRoundPolicy CutManager::beginRound(Int round, bool is_root, Index depth,
-                                      double node_cut_work_used,
-                                      double global_cut_work_used) const {
+                                      double node_cut_work_used, double global_cut_work_used) {
+    current_round_ = round;
     CutRoundPolicy policy;
     policy.family_enabled.fill(false);
     policy.per_family_cap.fill(0);
@@ -240,7 +240,6 @@ void CutManager::recordRound(
     const std::array<Int, static_cast<std::size_t>(CutFamily::Count)>& selected_by_family,
     Real lp_delta, Real orthogonality, double reopt_work, bool is_root, Index depth,
     bool allow_carried_cuts) {
-    ++node_rounds_used_;
     const Int total_selected =
         std::accumulate(selected_by_family.begin(), selected_by_family.end(), 0);
     const std::uint64_t separation_ticks = separation_stats.work();
@@ -298,7 +297,6 @@ void CutManager::recordRound(
 void CutManager::recordRetries(
     const CutSeparationStats& separation_stats,
     const std::array<Int, static_cast<std::size_t>(CutFamily::Count)>& selected_by_family) {
-    const Int round = node_rounds_used_ - 1;
     for (std::size_t fi = 0; fi < family_kpis_.size(); ++fi) {
         auto& kpi = family_kpis_[fi];
         const auto& tried = separation_stats.families[fi];
@@ -308,7 +306,7 @@ void CutManager::recordRetries(
         } else if (!kpi.enabled && (tried.attempted > 0 || tried.work > 0)) {
             // The cap only keeps the wait an Int.
             kpi.empty_retries = std::min<Int>(kpi.empty_retries + 1, 20);
-            kpi.next_retry = round + (kRetryInterval << kpi.empty_retries);
+            kpi.next_retry = current_round_ + (kRetryInterval << kpi.empty_retries);
         }
     }
 }

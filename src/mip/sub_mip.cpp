@@ -57,6 +57,8 @@ MipResult solveSubMip(const LpProblem& sub, const SubMipSettings& settings,
     // The root cut defaults of #778 were measured on whole solves only too.
     sub_solver.setRootCutLimits(RootCutLimits{});
     sub_solver.setRootCutRecheck(false);
+    sub_solver.setRootCutOrthogonalSelection(false);
+    sub_solver.setRootCutRetryBackoff(false);
     sub_solver.setPathCuts(false);
     sub_solver.setTableauCuts(false);
     sub_solver.setCliqueSearch(false);
