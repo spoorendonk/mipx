@@ -674,12 +674,19 @@ TEST_CASE("Stall limit: it ends a tree that has an incumbent to stall against", 
         CHECK_FALSE(solver.getSearchStats().stall_limit_reached);
         solver.setStallNodeLimit(1);
         const MipResult result = solver.solve();
+        const bool stopped = solver.getSearchStats().stall_limit_reached;
+        // The next solve starts clean.
+        solver.setStallNodeLimit(0);
+        const MipResult again = solver.solve();
+        CHECK_FALSE(solver.getSearchStats().stall_limit_reached);
+        CHECK(again.status == plain.status);
+        CHECK(again.nodes == plain.nodes);
         if (!optimum) {
             CHECK(result.status == Status::Infeasible);
             continue;
         }
         CHECK(result.nodes <= plain.nodes);
-        if (!solver.getSearchStats().stall_limit_reached) {
+        if (!stopped) {
             REQUIRE(result.status == Status::Optimal);
             CHECK_THAT(result.objective, WithinAbs(*optimum, kObjTol));
             ++searched;
@@ -731,6 +738,7 @@ TEST_CASE("Stall limit: it never acts without an incumbent", "[rootsubmip]") {
 TEST_CASE("Stall limit: the root sub-MIPs take it and the solve's tree does not", "[rootsubmip]") {
     std::mt19937 rng(8811);
     Int stalled = 0;
+    Int rins_stalled = 0;
     for (Int k = 0; k < 200; ++k) {
         const LpProblem lp = randomModel(rng, 8 + k % 5);
         const std::optional<Real> optimum = enumerateOptimum(lp);
@@ -739,6 +747,7 @@ TEST_CASE("Stall limit: the root sub-MIPs take it and the solve's tree does not"
             MipSolver solver;
             useWeakRoot(solver);
             solver.setSubMipStallNodes(nodes);
+            solver.setSubMipRinsEnabled(true);
             solver.load(lp);
             const MipResult result = solver.solve();
             CHECK_FALSE(solver.getSearchStats().stall_limit_reached);
@@ -748,11 +757,40 @@ TEST_CASE("Stall limit: the root sub-MIPs take it and the solve's tree does not"
             }
             const Int stopped = solver.getRootReducedCostStats().sub_mips_stalled +
                                 solver.getSubMipRensStats().sub_mips_stalled;
+            const Int rins = solver.getSubMipRinsStats().sub_mips_stalled;
             if (nodes == 0) {
-                CHECK(stopped == 0);
+                CHECK(stopped + rins == 0);
             }
+            rins_stalled += rins;
             stalled += stopped;
         }
     }
+    CAPTURE(stalled, rins_stalled);
     CHECK(stalled > 0);
+    CHECK(rins_stalled > 0);
+}
+
+TEST_CASE("Stall limit: the sub-MIPs nested in a sub-MIP do not take it", "[rootsubmip]") {
+    std::mt19937 rng(8812);
+    const DualSimplexOptions options = DualSimplexOptions::legacy();
+    Int stalled = 0;
+    Int nested_ran = 0;
+    for (Int k = 0; k < 200; ++k) {
+        const LpProblem lp = randomModel(rng, 8 + k % 5);
+        CAPTURE(k);
+        NestedSubMips nested;
+        (void)solveSubMip(lp,
+                          {.lp_options = options,
+                           .node_limit = 1000,
+                           .root_submip_level = 1,
+                           .submip_rins = true,
+                           .stall_nodes = 1},
+                          Deadline{}, &nested);
+        stalled += nested.stalled ? 1 : 0;
+        nested_ran += nested.deepest_level > 1 ? 1 : 0;
+        CHECK(nested.nested_stalled == 0);
+    }
+    CAPTURE(stalled, nested_ran);
+    CHECK(stalled > 0);
+    CHECK(nested_ran > 0);
 }

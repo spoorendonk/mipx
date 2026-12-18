@@ -64,7 +64,10 @@ MipResult solveSubMip(const LpProblem& sub, const SubMipSettings& settings,
     if (nested != nullptr) {
         *nested = {.deepest_level = sub_solver.getDeepestRootSubMipLevel(),
                    .rins_ran = sub_solver.getSubMipRinsStats().ran,
-                   .stalled = sub_solver.getSearchStats().stall_limit_reached};
+                   .stalled = sub_solver.getSearchStats().stall_limit_reached,
+                   .nested_stalled = sub_solver.getRootReducedCostStats().sub_mips_stalled +
+                                     sub_solver.getSubMipRensStats().sub_mips_stalled +
+                                     sub_solver.getSubMipRinsStats().sub_mips_stalled};
     }
     return result;
 }

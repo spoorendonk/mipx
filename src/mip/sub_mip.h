@@ -33,8 +33,9 @@ struct SubMipSettings {
 /// What a sub-MIP's own root sub-MIPs did: its MipSolver getters after the solve.
 struct NestedSubMips {
     Int deepest_level = 0;
-    bool rins_ran = false;  // RINS in the sub-MIP's own tree.
-    bool stalled = false;   // The sub-MIP's own tree ended at its stall limit.
+    bool rins_ran = false;   // RINS in the sub-MIP's own tree.
+    bool stalled = false;    // The sub-MIP's own tree ended at its stall limit.
+    Int nested_stalled = 0;  // The sub-MIPs in it that did.
 };
 
 /// Solve `sub` with `settings`, stopping at `deadline` when it is set.

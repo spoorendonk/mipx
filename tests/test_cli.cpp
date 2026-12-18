@@ -1836,12 +1836,19 @@ TEST_CASE("CLI: --submip-rins reaches the tree search", "[cli]") {
     }
 }
 
-#endif  // MIPX_HAS_SOLVE_BINARY && !_WIN32
-
-TEST_CASE("CLI: --submip-stall-nodes is read", "[cli]") {
-    const auto run =
-        runSolver("'" + testDataDir() + "/root_cuts_mip.lp' --threads 1 --submip-stall-nodes 1");
-    INFO(run.output);
-    CHECK(run.exit_code == 0);
-    CHECK(run.mentions("Objective: 2.5800000000e+02"));
+TEST_CASE("CLI: --submip-stall-nodes reaches the sub-MIPs", "[cli]") {
+    const std::string base = "'" + testDataDir() +
+                             "/root_cuts_mip.lp' --threads 1 --no-cuts --no-root-restart "
+                             "--no-cutoff-probing --verbose --submip-rins ";
+    const auto off = runSolver(base);
+    const auto on = runSolver(base + "--submip-stall-nodes 1");
+    CHECK(off.mentions("stalled=0"));
+    CHECK_FALSE(off.mentions("stalled=1"));
+    CHECK(on.mentions("stalled=1"));
+    for (const auto* run : {&off, &on}) {
+        CHECK(run->exit_code == 0);
+        CHECK(run->mentions("Objective: 2.5800000000e+02"));
+    }
 }
+
+#endif  // MIPX_HAS_SOLVE_BINARY && !_WIN32
