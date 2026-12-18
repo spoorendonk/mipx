@@ -77,6 +77,7 @@ Model drawModel(int kind, std::mt19937& rng) {
 TEST_CASE("DualSimplex: a basis inverse row cancels the other basic variables", "[cuts][tableau]") {
     std::mt19937 rng(8821);
     int checked = 0;
+    int scaled = 0;
     for (int trial = 0; trial < 60; ++trial) {
         Model m = drawModel(trial % 3, rng);
         // Coefficients far apart, so that the LP is scaled.
@@ -94,6 +95,7 @@ TEST_CASE("DualSimplex: a basis inverse row cancels the other basic variables", 
         if (lp.solve().status != Status::Optimal) {
             continue;
         }
+        scaled += lp.isScaled() ? 1 : 0;
         const Index num_cols = m.problem.num_cols;
         const Index num_vars = num_cols + m.problem.num_rows;
         std::vector<Index> rows;
@@ -126,6 +128,7 @@ TEST_CASE("DualSimplex: a basis inverse row cancels the other basic variables", 
         }
     }
     CHECK(checked > 200);
+    CHECK(scaled > 20);
 }
 
 TEST_CASE("Tableau separator: cuts keep every feasible point", "[cuts][tableau]") {

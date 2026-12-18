@@ -19,6 +19,8 @@
 // - A family may offer far fewer cuts here than HiGHS puts in its pool. The
 //   violated cuts of all rows are collected, and the most efficacious ones
 //   that the pool takes fill the family's budget.
+// - HiGHS skips the separation while its cut pool holds more than 10000 cuts
+//   (mip_pool_soft_limit). There is no such limit here.
 // - The separation stops at the deadline.
 
 #include "cut_candidates.h"
@@ -158,6 +160,7 @@ Int SeparatorManager::separateTableau(DualSimplexSolver& lp, const LpProblem& pr
     std::vector<FractionalBasic> basics = fractionalBasics(lp, trans_lp, primals);
     const std::int64_t tries_left = 5000 + 50 * tableau_calls_ - tableau_tries_;
     if (basics.empty() || tries_left <= 0) {
+        work_ += trans_lp.work();
         return 0;
     }
     const auto num_integral = static_cast<std::int64_t>(std::ranges::count_if(
