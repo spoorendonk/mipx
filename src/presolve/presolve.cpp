@@ -1650,7 +1650,12 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
             continue;
         }
         const Real elim_lb = lp.col_lower[best_elim];
-        const Real elim_ub = lp.col_upper[best_elim];
+        // Crossed within kTol, they are one value, or postsolve's clamp could
+        // end at the one x_k was not fixed for, off this row (#863). The rows
+        // dropped into them were checked at both.
+        const Real elim_ub = boundsCross(elim_lb, lp.col_upper[best_elim])
+                                 ? lp.col_upper[best_elim]
+                                 : std::max(elim_lb, lp.col_upper[best_elim]);
 
         // With fill-in, a row of x_e without x_k gets x_k: at most |col_e| - 1
         // inserts against the |col_e| entries of x_e and the x_k of row i
