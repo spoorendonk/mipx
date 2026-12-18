@@ -19,6 +19,7 @@ import argparse
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import run_highs_panel as panel
@@ -50,13 +51,23 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     return args
 
 
-def record_sources(out: Path, sources: dict[str, str]) -> None:
+def record_sources(out: Path, sources: dict[str, str], started: float) -> None:
     """Adds the solvers' files to SOURCES, for the report to check that it reads the same code."""
-    images = {path: panel.digest(Path(path)) for path in sorted(solver_images(out))}
+
+    def profiled(path: Path) -> str:
+        if not path.is_file() or path.stat().st_mtime > started:
+            return "changed during the run"  # no file's digest: the report refuses it
+        return panel.digest(path)
+
+    images = {path: profiled(Path(path)) for path in sorted(solver_images(out))}
     (out / "sources.json").write_text(json.dumps({**sources, **images}, indent=2) + "\n")
 
 
 def run(args: argparse.Namespace) -> Path:
+    out: Path = args.out.resolve()
+    if out.exists():  # its sources.json is of another run
+        raise SystemExit(f"{out} exists: --out is a new directory")
+    started = time.time()
     sampler = args.out.resolve().with_suffix(".dylib")
     sampler.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(["cc", "-O2", "-dynamiclib", "-o", sampler, SAMPLER], check=True)
@@ -65,12 +76,11 @@ def run(args: argparse.Namespace) -> Path:
         return {"DYLD_INSERT_LIBRARIES": str(sampler), "MIPX_PROFILE": str(folder / arm)}
 
     sources = {SIMPLEX: panel.digest(REPO / SIMPLEX)}
-    out: Path = args.out.resolve()
     try:
         return panel.run(args, env)
     finally:  # an interrupted run has cells to report too
         if out.is_dir():
-            record_sources(out, sources)
+            record_sources(out, sources, started)
 
 
 def main(argv: list[str]) -> int:

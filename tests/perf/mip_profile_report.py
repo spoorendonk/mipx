@@ -133,6 +133,8 @@ LAP_PHASE = {
 # mipx's Rebuild has the triangular solves and the PRICE of recomputing x and the
 # duals, so HiGHS's, wherever in the stack this is, are its refactor phase too.
 HIGHS_REBUILD = re.compile(r"\bHEkk(Dual|Primal)?::(rebuild|compute(Primal|Dual))\(")
+# A tableau row for a cut or a fixing has a BTRAN too. In mipx it has no mark.
+HIGHS_SOLVE = re.compile(r"\bHEkk::solve\(")
 # HiGHS's other phases have functions of their own: the first match, innermost frame first.
 HIGHS_PHASES: Rules = (
     ("refactor", re.compile(r"\bHFactor::(build|rebuild)\(|\bHEkk::computeFactor\(")),
@@ -241,7 +243,8 @@ def highs_phase(stack: list[Frame]) -> str:
     for frame in stack:
         for name, pattern in HIGHS_PHASES:
             if pattern.search(frame.name):
-                return name
+                solving = name != "BTRAN" or any(HIGHS_SOLVE.search(f.name) for f in stack)
+                return name if solving else "other LP"
     return "other LP"
 
 

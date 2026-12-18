@@ -231,6 +231,7 @@ stdout and `results/profile.md`. Reading it:
   than 0.4 points against counting them.
 - mipx's refactor phase is its `Rebuild` mark: the factors, and computing x and
   the duals anew. HiGHS's is its rebuild, triangular solves and PRICE included.
+  Tableau rows for cuts, outside a simplex solve, are "other LP" in both.
 - A sub-MIP's time is under its own stages; "in sub-MIPs" says how much that is.
   "Other heuristics" is what is left: diving, rounding and setting sub-MIPs up.
 - "Other" is reading the model and setting up, and for HiGHS its analytic

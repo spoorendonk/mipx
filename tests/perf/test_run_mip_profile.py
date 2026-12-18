@@ -5,6 +5,7 @@ from __future__ import annotations
 import array
 import json
 import sys
+import time
 from collections import Counter
 from typing import TYPE_CHECKING
 
@@ -195,7 +196,15 @@ def test_lp_phase_of_each_solver() -> None:
 )
 def test_lp_phase_of_highs(frames: tuple[str, ...], expected: str) -> None:
     laps = report.LapLines(SIMPLEX)
-    assert report.lp_phase("highs", stack(HIGHS_LP, *frames), laps) == expected
+    assert report.lp_phase("highs", stack(HIGHS_LP, "HEkk::solve(bool)", *frames), laps) == expected
+
+
+def test_a_tableau_row_for_a_cut_is_no_phase_of_either_solver() -> None:
+    laps = report.LapLines(SIMPLEX)
+    highs = stack("HighsTableauSeparator::separateLpSolution()", "HSimplexNla::btran(HVector&)")
+    assert report.lp_phase("highs", highs, laps) == "other LP"
+    mipx = stack("mipx::GomorySeparator::separate()", "mipx::SparseLU::btran(int)")
+    assert report.lp_phase("mipx", mipx, laps) == "other LP"
 
 
 @pytest.mark.parametrize(
@@ -276,7 +285,7 @@ def write_results(out: Path, cells: dict[str, list[int]]) -> None:
         for arm in ARMS:
             write_run(out / cell / arm, SYSTEM, cycles, 0.5)
     sources = {report.SIMPLEX: panel.digest(report.REPO / report.SIMPLEX)}
-    runner.record_sources(out, sources)
+    runner.record_sources(out, sources, time.time())
 
 
 def test_split_weights_a_sample_by_its_cycles(tmp_path: Path) -> None:
@@ -328,7 +337,10 @@ def test_report_refuses_code_that_changed_since(tmp_path: Path) -> None:
     solver.write_text("profiled")
     (tmp_path / "a-orig/mipx.images").write_text(f"0x1000 {solver}\n0x9000 {SYSTEM}\n")
     assert report.solver_images(tmp_path) == {str(solver)}
-    runner.record_sources(tmp_path, {})
+    runner.record_sources(tmp_path, {}, solver.stat().st_mtime - 1)  # built while it ran
+    with pytest.raises(SystemExit, match="not what was profiled"):
+        report.check_sources(tmp_path)
+    runner.record_sources(tmp_path, {}, time.time())
     report.check_sources(tmp_path)
     solver.write_text("built again")
     with pytest.raises(SystemExit, match="not what was profiled"):
@@ -355,3 +367,11 @@ def test_each_solver_gets_its_own_variables_and_the_inherited_ones(
     for arm in ARMS:
         log = (tmp_path / "a-orig" / f"{arm}.log").read_text()
         assert log.split()[1:] == ["kept", f"a-orig/{arm}"]
+
+
+def test_a_run_into_an_old_results_folder_leaves_its_record(tmp_path: Path) -> None:
+    (tmp_path / "sources.json").write_text("{}")
+    args = ["--mipx", "a", "--highs", "b", "--out", str(tmp_path)]
+    with pytest.raises(SystemExit, match="exists"):
+        runner.run(runner.parse_args(args))
+    assert (tmp_path / "sources.json").read_text() == "{}"
