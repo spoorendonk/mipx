@@ -945,17 +945,9 @@ void MipSolver::runRootSubMipRens(DualSimplexSolver& lp, std::span<const Real> r
     lp.setBasis(saved_basis);
 }
 
-bool MipSolver::subMipRinsAllowed(Int total_lp_iterations, Int node_lp_iterations, Int leaves,
-                                  Int nodes, Real open_weight) const {
-    const Real heuristic = root_submip_history_.lp_iterations;
-    // HiGHS's total, with each sub-MIP's iterations scaled as in the
-    // heuristics' count. rootSubMipAllowed keeps them in full; a sub-MIP's
-    // RINS would then never reach its 80%, as a sub-MIP with more than a fifth
-    // of the columns fixed raises the limit by more than it uses.
-    const Real total = root_submip_history_.earlier_lp_iterations +
-                       static_cast<Real>(total_lp_iterations) -
-                       root_submip_history_.unscaled_excess;
-    if (root_submip_level_ > 0) {
+bool treeHeuristicAllowed(const TreeHeuristicEffort& effort) {
+    const auto& [heuristic, total, tree, open_weight, leaves, nodes, sub_mip] = effort;
+    if (sub_mip) {
         return heuristic < 0.8 * total;
     }
     const Real pruned = std::clamp(1.0 - open_weight, 0.0, 1.0);
@@ -965,11 +957,25 @@ bool MipSolver::subMipRinsAllowed(Int total_lp_iterations, Int node_lp_iteration
     if (heuristic >= 100000.0 + (total - heuristic) / 2.0) {
         return false;
     }
-    // The heuristics' share of the iterations the whole tree is estimated to
-    // take, against an effort that grows as the tree closes.
-    const auto tree = static_cast<Real>(node_lp_iterations);
     const Real share = heuristic / ((total - tree) + tree / std::max(0.01, pruned));
     return share < std::max(0.3 / 0.8, std::min(pruned, 0.8) / 0.8) * 0.05;
+}
+
+bool MipSolver::subMipRinsAllowed(Int total_lp_iterations, Int node_lp_iterations, Int leaves,
+                                  Int nodes, Real open_weight) const {
+    // HiGHS's total, with each sub-MIP's iterations scaled as in the
+    // heuristics' count. rootSubMipAllowed keeps them in full; a sub-MIP's
+    // RINS would then never reach its 80%, as a sub-MIP with more than a fifth
+    // of the columns fixed raises the limit by more than it uses.
+    return treeHeuristicAllowed({.heuristic = root_submip_history_.lp_iterations,
+                                 .total = root_submip_history_.earlier_lp_iterations +
+                                          static_cast<Real>(total_lp_iterations) -
+                                          root_submip_history_.unscaled_excess,
+                                 .tree = static_cast<Real>(node_lp_iterations),
+                                 .open_weight = open_weight,
+                                 .leaves = leaves,
+                                 .nodes = nodes,
+                                 .sub_mip = root_submip_level_ > 0});
 }
 
 void MipSolver::runSubMipRins(const DualSimplexSolver& node_lp, std::span<const Real> node_primals,

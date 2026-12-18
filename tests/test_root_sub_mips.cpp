@@ -478,6 +478,7 @@ TEST_CASE("Sub-MIP RINS: it improves an incumbent and keeps the optimum", "[root
     Int ran = 0;
     Int improved = 0;
     Int same_tree = 0;
+    Int stopped = 0;
     for (Int k = 0; k < 200; ++k) {
         LpProblem lp = randomModel(rng, 4 + k % 5);
         if (k % 4 == 3) {
@@ -511,6 +512,7 @@ TEST_CASE("Sub-MIP RINS: it improves an incumbent and keeps the optimum", "[root
         const auto& rins = solver.getSubMipRinsStats();
         ran += rins.ran ? 1 : 0;
         improved += rins.incumbents;
+        stopped += rins.stopped_at_lp_allowance ? 1 : 0;
         if (rins.ran && rins.incumbents == 0) {
             // It works on a copy of the node LP, so the tree goes on unchanged.
             CHECK(result.nodes == without.nodes);
@@ -518,8 +520,9 @@ TEST_CASE("Sub-MIP RINS: it improves an incumbent and keeps the optimum", "[root
             ++same_tree;
         }
     }
-    CAPTURE(ran, improved, same_tree);
+    CAPTURE(ran, improved, same_tree, stopped);
     CHECK(ran > 0);
+    CHECK(stopped > 0);
     CHECK(improved > 0);
     CHECK(same_tree > 0);
 }
@@ -554,4 +557,38 @@ TEST_CASE("Sub-MIP RINS: it needs the root sub-MIPs and a level below the last",
         CHECK_FALSE(solver.getSubMipRinsStats().ran);
     }
     CHECK(ran > 0);
+}
+
+TEST_CASE("Sub-MIP RINS: its LP iteration limit grows as the tree closes", "[rootsubmip]") {
+    // In a sub-MIP, 80% of the total, whatever the tree.
+    CHECK(treeHeuristicAllowed({.heuristic = 799, .total = 1000, .sub_mip = true}));
+    CHECK_FALSE(treeHeuristicAllowed({.heuristic = 800, .total = 1000, .sub_mip = true}));
+
+    // As the tree starts, 5% and 10000.
+    TreeHeuristicEffort effort{.heuristic = 14999, .total = 100000, .tree = 50000};
+    CHECK(treeHeuristicAllowed(effort));
+    effort.heuristic = 15000;
+    CHECK_FALSE(treeHeuristicAllowed(effort));
+
+    // Ten leaves in, the tree is taken to need 100 times its iterations, as
+    // less than 1% of it is closed: 0.375 * 5% of 50000 + 5000000 is 94687.5.
+    effort.leaves = 10;
+    CHECK(treeHeuristicAllowed(effort));
+    effort.total = 1e6;  // Keeps the half of the total out of the way.
+    effort.tree = 50000;
+    effort.heuristic = 111562;  // 0.01875 * (950000 + 5000000) = 111562.5
+    CHECK(treeHeuristicAllowed(effort));
+    effort.heuristic = 111563;
+    CHECK_FALSE(treeHeuristicAllowed(effort));
+
+    // With 80% closed the factor is 1: 5% of 950000 + 62500 is 50625.
+    effort.open_weight = 0.2;
+    effort.heuristic = 50624;
+    CHECK(treeHeuristicAllowed(effort));
+    effort.heuristic = 50626;
+    CHECK_FALSE(treeHeuristicAllowed(effort));
+
+    // Never past 100000 and half of the other iterations.
+    effort = {.heuristic = 110000, .total = 120000, .tree = 119000, .leaves = 10};
+    CHECK_FALSE(treeHeuristicAllowed(effort));
 }

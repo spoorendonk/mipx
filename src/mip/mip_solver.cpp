@@ -5113,7 +5113,7 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
     Index reconvergence_installed = 0;
     const bool submip_rins =
         submip_rins_enabled_ && root_submips_enabled_ && root_submip_level_ < kMaxRootSubMipLevel;
-    const Int tree_start_lp_iters = total_lp_iters;
+    Int tree_node_lp_iters = 0;
     Int tree_leaves = 0;
     Int rins_calls = 0;
     Int rins_solves = 0;
@@ -5439,6 +5439,7 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
             ++policy_stats->nodes_closed;
         }
         total_lp_iters += node_iters;
+        tree_node_lp_iters += node_iters;
         total_work += node_work;
         bool improved_this_node = false;
 
@@ -5498,10 +5499,8 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
             for (const auto& child : children) {
                 open_weight += std::ldexp(1.0, -child.depth);
             }
-            const Int node_iterations =
-                total_lp_iters - tree_start_lp_iters - submip_rins_stats_.lp_iterations;
             const auto allowed = [&](Int rins_iterations) {
-                return subMipRinsAllowed(total_lp_iters + rins_iterations, node_iterations,
+                return subMipRinsAllowed(total_lp_iters + rins_iterations, tree_node_lp_iters,
                                          tree_leaves, nodes_explored, open_weight);
             };
             if (allowed(0)) {

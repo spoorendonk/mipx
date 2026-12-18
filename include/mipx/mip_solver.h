@@ -826,7 +826,8 @@ public:
     /// How deep this solve is nested in root sub-MIPs, 0 for a solve of its
     /// own. A nested one may spend 80% of its LP iterations on its own root
     /// sub-MIPs, as HiGHS's do, where a solve of its own has 5% and 10000.
-    /// Unlike HiGHS, the total holds the sub-MIPs' iterations unscaled (#765).
+    /// Unlike HiGHS, the total holds the sub-MIPs' iterations unscaled (#765),
+    /// except in the limit of setSubMipRinsEnabled.
     /// At kMaxRootSubMipLevel there are none.
     void setRootSubMipLevel(Int level) { root_submip_level_ = level; }
     /// Run HiGHS's RINS sub-MIP (#870) at the nodes of the serial tree, under an
@@ -1732,7 +1733,7 @@ private:
                        SolutionPool& solutions, Real& incumbent, std::vector<Real>& best_solution);
     /// HiGHS's moreHeuristicsAllowed, for RINS: whether the heuristics' share of
     /// the LP iterations leaves room. `open_weight` is the tree's open share,
-    /// `node_lp_iterations` what its own nodes took.
+    /// `node_lp_iterations` what its nodes took, their strong branching included.
     bool subMipRinsAllowed(Int total_lp_iterations, Int node_lp_iterations, Int leaves, Int nodes,
                            Real open_weight) const;
     /// HiGHS's root reduced-cost heuristic (#765) on root_lurking_bounds_, with
