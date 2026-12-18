@@ -1097,21 +1097,32 @@ LpProblem readMps(const std::string& filename, ReadDiagnostics* diag) {
             }
 
             case Section::Bounds: {
-                if (tokens.n < 3) {
+                if (tokens.n < 2) {
                     break;
                 }
                 auto bound_type = tokens[0];
-                // tokens[1] is bound name (ignored).
-                auto col_name = tokens[2];
-                Index col_idx = getOrCreateCol(col_name);
-                const bool has_value = tokens.n >= 4;
+                const bool needs_value = bound_type == "LO" || bound_type == "UP" ||
+                                         bound_type == "FX" || bound_type == "LI" ||
+                                         bound_type == "UI";
+                // tokens[1] is the bound set's name (ignored), or the column
+                // where the line leaves that name out, as HiGHS reads it too.
+                const bool no_set_name =
+                    tokens.n <= 3 && col_map.contains(tokens[1]) &&
+                    (tokens.n == 2 || needs_value || !col_map.contains(tokens[2]));
+                if (tokens.n == 2 && !no_set_name) {
+                    break;
+                }
+                const int name_pos = no_set_name ? 1 : 2;
+                Index col_idx = getOrCreateCol(tokens[name_pos]);
+                const bool has_value = tokens.n > name_pos + 1;
+                const auto value = [&] { return parseReal(tokens[name_pos + 1]); };
 
                 if (bound_type == "LO" && has_value) {
-                    prob.col_lower[col_idx] = parseReal(tokens[3]);
+                    prob.col_lower[col_idx] = value();
                 } else if (bound_type == "UP" && has_value) {
-                    prob.col_upper[col_idx] = parseReal(tokens[3]);
+                    prob.col_upper[col_idx] = value();
                 } else if (bound_type == "FX" && has_value) {
-                    Real v = parseReal(tokens[3]);
+                    Real v = value();
                     prob.col_lower[col_idx] = v;
                     prob.col_upper[col_idx] = v;
                 } else if (bound_type == "FR") {
@@ -1126,18 +1137,18 @@ LpProblem readMps(const std::string& filename, ReadDiagnostics* diag) {
                     prob.col_upper[col_idx] = 1.0;
                     prob.col_type[col_idx] = VarType::Binary;
                 } else if (bound_type == "LI" && has_value) {
-                    prob.col_lower[col_idx] = parseReal(tokens[3]);
+                    prob.col_lower[col_idx] = value();
                     prob.col_type[col_idx] = VarType::Integer;
                 } else if (bound_type == "UI" && has_value) {
-                    prob.col_upper[col_idx] = parseReal(tokens[3]);
+                    prob.col_upper[col_idx] = value();
                     prob.col_type[col_idx] = VarType::Integer;
                 } else if (bound_type == "SC") {
-                    const Real semi_lb = has_value ? parseReal(tokens[3]) : 1.0;
+                    const Real semi_lb = has_value ? value() : 1.0;
                     prob.col_type[col_idx] = VarType::SemiContinuous;
                     prob.col_lower[col_idx] = 0.0;
                     prob.col_semi_lower[col_idx] = std::max<Real>(0.0, semi_lb);
                 } else if (bound_type == "SI") {
-                    const Real semi_lb = has_value ? parseReal(tokens[3]) : 1.0;
+                    const Real semi_lb = has_value ? value() : 1.0;
                     prob.col_type[col_idx] = VarType::SemiInteger;
                     prob.col_lower[col_idx] = 0.0;
                     prob.col_semi_lower[col_idx] = std::max<Real>(0.0, semi_lb);

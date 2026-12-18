@@ -322,14 +322,19 @@ TEST_CASE("MPS reader: an integer column without bounds is [0, 1]", "[io][mps]")
         Real upper;
         VarType type = VarType::Integer;
     };
-    const auto c = GENERATE(Case{"", 0.0, 1.0}, Case{" LO bnd  x  0\n", 0.0, kInf},
-                            Case{" LO bnd  x  2\n", 2.0, kInf}, Case{" LI bnd  x  2\n", 2.0, kInf},
-                            Case{" UP bnd  x  7\n", 0.0, 7.0}, Case{" UI bnd  x  7\n", 0.0, 7.0},
-                            Case{" FX bnd  x  3\n", 3.0, 3.0}, Case{" MI bnd  x\n", -kInf, kInf},
-                            Case{" PL bnd  x\n", 0.0, kInf}, Case{" FR bnd  x\n", -kInf, kInf},
-                            Case{" BV bnd  x\n", 0.0, 1.0, VarType::Binary},
-                            Case{" SC bnd  x  3\n", 0.0, kInf, VarType::SemiContinuous},
-                            Case{" SI bnd  x  3\n", 0.0, kInf, VarType::SemiInteger});
+    const auto c = GENERATE(
+        Case{"", 0.0, 1.0}, Case{" LO bnd  x  0\n", 0.0, kInf}, Case{" LO bnd  x  2\n", 2.0, kInf},
+        Case{" LI bnd  x  2\n", 2.0, kInf}, Case{" UP bnd  x  7\n", 0.0, 7.0},
+        Case{" UI bnd  x  7\n", 0.0, 7.0}, Case{" FX bnd  x  3\n", 3.0, 3.0},
+        Case{" MI bnd  x\n", -kInf, kInf}, Case{" PL bnd  x\n", 0.0, kInf},
+        Case{" FR bnd  x\n", -kInf, kInf}, Case{" BV bnd  x\n", 0.0, 1.0, VarType::Binary},
+        Case{" SC bnd  x  3\n", 0.0, kInf, VarType::SemiContinuous},
+        Case{" SI bnd  x  3\n", 0.0, kInf, VarType::SemiInteger},
+        // The same without the bound set's name.
+        Case{" PL x\n", 0.0, kInf}, Case{" MI x\n", -kInf, kInf}, Case{" FR x\n", -kInf, kInf},
+        Case{" BV x\n", 0.0, 1.0, VarType::Binary}, Case{" BV x 1\n", 0.0, 1.0, VarType::Binary},
+        Case{" LO x 0\n", 0.0, kInf}, Case{" UP x 7\n", 0.0, 7.0}, Case{" FX x 3\n", 3.0, 3.0},
+        Case{" SC x 3\n", 0.0, kInf, VarType::SemiContinuous});
     INFO("bound: " << c.bound);
 
     const std::string path = testDataDir() + "/integer_default_bounds.mps";
