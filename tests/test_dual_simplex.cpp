@@ -2611,6 +2611,116 @@ TEST_CASE("DualSimplex: cost perturbation shape variants reach the unperturbed o
     CHECK_THAT(zero_book.result.objective, WithinAbs(0.0, 1e-9));
 }
 
+// cuOpt's two changes (#859), both off by default: a base scaled by
+// cost_perturbation_degenerate_factor when more than 1 in 20 of all variables
+// are nonbasic, boxed and at a zero reduced cost, and a leaving column's
+// perturbation taken off at each dual pivot. A covering LP over [0, 1] boxes
+// with every third cost zero is degenerate at the slack basis (15 of its 75
+// variables); with every cost nonzero it is not.
+TEST_CASE("DualSimplex: the degenerate start and the removal on leaving keep the optimum",
+          "[dual_simplex][degeneracy]") {
+    constexpr Index m = 30;
+    constexpr Index n = 45;
+    auto coverLp = [&](bool zero_costs) {
+        LpProblem lp;
+        lp.name = "cover_859";
+        lp.sense = Sense::Minimize;
+        lp.num_cols = n;
+        lp.num_rows = m;
+        lp.obj.resize(n);
+        for (Index j = 0; j < n; ++j) {
+            lp.obj[j] = zero_costs && j % 3 == 0 ? 0.0 : static_cast<Real>(1 + (j * 37) % 1000);
+        }
+        lp.col_lower.assign(n, 0.0);
+        lp.col_upper.assign(n, 1.0);
+        lp.col_type.assign(n, VarType::Continuous);
+        lp.row_lower.assign(m, 1.0);
+        lp.row_upper.assign(m, kInf);
+        std::vector<Triplet> trips;
+        unsigned s = 7;
+        for (Index i = 0; i < m; ++i) {
+            for (Index j = 0; j < n; ++j) {
+                s = s * 1103515245u + 12345u;
+                if (((s >> 16) & 7u) < 2u) {
+                    trips.push_back({i, j, 1.0 + static_cast<Real>((s >> 8) & 3u)});
+                }
+            }
+        }
+        lp.matrix = SparseMatrix(m, n, std::move(trips));
+        return lp;
+    };
+
+    const DualSimplexOptions defaults;
+    CHECK(defaults.cost_perturbation_degenerate_factor == 1.0);
+    CHECK_FALSE(defaults.cost_perturbation_remove_on_leave);
+
+    struct Run {
+        LpResult result;
+        DualSimplexSolver::DegeneracyStats stats;
+    };
+    auto solveWith = [&](const LpProblem& lp, Real factor, bool remove) {
+        DualSimplexSolver solver;
+        solver.setVerbose(false);
+        DualSimplexOptions opts = solver.getOptions();
+        opts.cost_perturbation_degenerate_factor = factor;
+        opts.cost_perturbation_remove_on_leave = remove;
+        solver.setOptions(opts);
+        solver.load(lp);
+        const LpResult result = solver.solve();
+        INFO("factor " << factor << " remove " << remove);
+        REQUIRE(result.status == Status::Optimal);
+        const std::vector<Real> x = solver.getPrimalValues();
+        REQUIRE(x.size() == static_cast<std::size_t>(n));
+        Real cx = 0.0;
+        for (Index j = 0; j < n; ++j) {
+            CHECK(x[j] >= -1e-9);
+            CHECK(x[j] <= 1.0 + 1e-9);
+            cx += lp.obj[j] * x[j];
+        }
+        CHECK_THAT(cx, WithinAbs(result.objective, 1e-6));
+        for (Index i = 0; i < m; ++i) {
+            Real ax = 0.0;
+            const auto row = lp.matrix.row(i);
+            for (Index p = 0; p < row.size(); ++p) {
+                ax += row.values[p] * x[row.indices[p]];
+            }
+            CHECK(ax >= 1.0 - 1e-9);
+        }
+        return Run{result, solver.getDegeneracyStats()};
+    };
+
+    for (const bool zero_costs : {true, false}) {
+        INFO("zero costs " << zero_costs);
+        const LpProblem lp = coverLp(zero_costs);
+        const Run neither = solveWith(lp, 1.0, false);
+        const Run degenerate = solveWith(lp, 20.0, false);
+        const Run remove = solveWith(lp, 1.0, true);
+        const Run both = solveWith(lp, 20.0, true);
+        for (const Run* r : {&neither, &degenerate, &remove, &both}) {
+            CHECK(r->stats.cost_perturbed);
+            CHECK_THAT(r->result.objective, WithinAbs(neither.result.objective, 1e-6));
+        }
+        // The factor scales the base only on the degenerate start.
+        CHECK(neither.stats.cost_perturbation_degenerate_starts == 0);
+        CHECK(remove.stats.cost_perturbation_degenerate_starts == 0);
+        const Real scale = zero_costs ? 20.0 : 1.0;
+        CHECK(degenerate.stats.cost_perturbation_degenerate_starts == (zero_costs ? 1 : 0));
+        CHECK(both.stats.cost_perturbation_degenerate_starts == (zero_costs ? 1 : 0));
+        CHECK_THAT(degenerate.stats.cost_perturbation_base,
+                   WithinRel(scale * neither.stats.cost_perturbation_base, 1e-12));
+        // Columns leave the basis with their perturbation only when asked.
+        CHECK(neither.stats.cost_perturbation_leave_removals == 0);
+        CHECK(neither.stats.cost_perturbation_leave_kept == 0);
+        CHECK(degenerate.stats.cost_perturbation_leave_removals == 0);
+        CHECK(remove.stats.cost_perturbation_leave_removals +
+                  remove.stats.cost_perturbation_leave_kept >=
+              1);
+        CHECK(both.stats.cost_perturbation_leave_removals +
+                  both.stats.cost_perturbation_leave_kept >=
+              1);
+    }
+}
+
 // The logical jitter's default follows the pricing (#642, decided in #644):
 // on under pure DSE, which has no Devex fallback and cycled forever among
 // zero-cost logicals at y = 0 on supportcase42's LP relaxation, and off under

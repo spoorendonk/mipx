@@ -3722,6 +3722,59 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         obj_[j] += shift;
         costs_moved = true;
     };
+    // cuOpt's remove_leaving_perturbation (cost_perturbation_remove_on_leave,
+    // #859), for a column k that a dual pivot has just made nonbasic: its
+    // cost moves its own reduced cost alone, so the true cost comes back
+    // wherever that keeps k dual feasible at its new bound. A boxed column
+    // keeps all of its perturbation otherwise; a one-sided one keeps the part
+    // that puts its reduced cost at zero. cuOpt's tight tolerance (1e-10)
+    // allows a wrong side that small. A fixed column takes any reduced cost.
+    // A free one, which cuOpt clears too, keeps its: off the basis it is dual
+    // feasible only at a zero reduced cost.
+    const bool remove_on_leave = options_.cost_perturbation_remove_on_leave && !box_phase1_pass_;
+    auto removeLeavingPerturbation = [&](Index k) {
+        constexpr Real kTightTol = 1e-10;
+        if (!has_cost_perturb || k >= num_cols_) {
+            return;
+        }
+        Real& perturb = cost_perturb[static_cast<std::size_t>(k)];
+        if (perturb == 0.0) {
+            return;
+        }
+        const Real lb = varLower(k);
+        const Real ub = varUpper(k);
+        const BasisStatus st = var_status_[k];
+        const Real rc_true = reduced_cost_[k] - perturb;
+        Real keep = 0.0;
+        if (st == BasisStatus::Fixed) {
+            // Dual feasible at any reduced cost.
+        } else if (lb != -kInf && ub != kInf) {
+            if ((st == BasisStatus::AtLower && rc_true < -kTightTol) ||
+                (st == BasisStatus::AtUpper && rc_true > kTightTol)) {
+                ++degeneracy_stats_.cost_perturbation_leave_kept;
+                return;
+            }
+        } else if (lb != -kInf) {
+            // At its lower bound, so it needs a reduced cost of 0 or more.
+            if (rc_true < -kTightTol) {
+                keep = -rc_true;
+            }
+        } else if (ub != kInf) {
+            if (rc_true > kTightTol) {
+                keep = -rc_true;
+            }
+        } else {
+            return;  // free
+        }
+        obj_[k] -= perturb - keep;
+        reduced_cost_[k] = rc_true + keep;
+        perturb = keep;
+        if (keep == 0.0) {
+            ++degeneracy_stats_.cost_perturbation_leave_removals;
+        } else {
+            ++degeneracy_stats_.cost_perturbation_leave_kept;
+        }
+    };
     // HiGHS's HEkkDual::correctDual, run after a rebuild in the dual phase:
     // a nonbasic whose reduced cost is wrong by Td or more flips to its other
     // bound when it has one, else its cost shifts to leave the reduced cost
@@ -3856,7 +3909,28 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     // A warm box pass (#664) is perturbed as a cold one.
     if ((cold_start || box_phase1_pass_ || box_phase1_main_pass_) &&
         options_.enable_cost_perturbation && options_.cost_perturbation_multiplier > 0.0) {
-        const Real base = costPerturbationBase(/*stalled=*/false);
+        Real base = costPerturbationBase(/*stalled=*/false);
+        // cuOpt's stronger start on a dual degenerate basis (#859): more than
+        // 1 in 20 of all variables nonbasic, boxed and with a zero reduced
+        // cost, read from the duals of the true costs computed above.
+        if (base > 0.0 && options_.cost_perturbation_degenerate_factor > 1.0) {
+            Index num_degenerate = 0;
+            for (Index k : nonbasic_) {
+                const bool true_col = box_phase1_pass_ && k < num_cols_;
+                const Real lb = true_col ? box_true_col_lower_[k] : varLower(k);
+                const Real ub = true_col ? box_true_col_upper_[k] : varUpper(k);
+                if (lb != -kInf && ub != kInf && ub - lb > kZeroTol &&
+                    std::abs(reduced_cost_[k]) < kDualTol) {
+                    ++num_degenerate;
+                }
+            }
+            chargeWork(ActualWorkStats::Other, nonbasic_.size());
+            if (20 * static_cast<std::int64_t>(num_degenerate) >
+                static_cast<std::int64_t>(numVars())) {
+                base *= options_.cost_perturbation_degenerate_factor;
+                ++degeneracy_stats_.cost_perturbation_degenerate_starts;
+            }
+        }
         if (base > 0.0) {
             cost_perturb.assign(static_cast<std::size_t>(num_cols_), 0.0);
             degeneracy_stats_.max_cost_perturbation = 0.0;  // this application's
@@ -7734,6 +7808,9 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             } else {
                 var_status_[leaving_var] = BasisStatus::AtUpper;
             }
+        }
+        if (remove_on_leave) {
+            removeLeavingPerturbation(leaving_var);
         }
 
         // Update nonbasic list.

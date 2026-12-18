@@ -3118,6 +3118,16 @@ int main(int argc, char* argv[]) {
                     static_cast<int>(ds.cost_perturbation_removals),
                     static_cast<int>(ds.stall_cost_perturbations),
                     static_cast<int>(ds.cost_shifted_columns));
+                if (ds.cost_perturbation_degenerate_starts > 0 ||
+                    ds.cost_perturbation_leave_removals > 0 ||
+                    ds.cost_perturbation_leave_kept > 0) {
+                    log.log(
+                        "Path costs (#859): degenerate starts %d; leaving columns' perturbation "
+                        "off %d, kept %d\n",
+                        static_cast<int>(ds.cost_perturbation_degenerate_starts),
+                        static_cast<int>(ds.cost_perturbation_leave_removals),
+                        static_cast<int>(ds.cost_perturbation_leave_kept));
+                }
                 log.log(
                     "Path bounds: perturbation activations %d, escalations %d, a priori %d, "
                     "primal stall %d; cleanups %d (budget out %d, rejected %d)\n",

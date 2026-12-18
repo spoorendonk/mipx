@@ -425,6 +425,29 @@ struct DualSimplexOptions {
     // #428 timed it neutral and kept it off (#644).
     std::optional<bool> cost_perturbation_logical_jitter;
 
+    // Two changes from cuOpt's dual phase 2 (NVIDIA/cuopt#1889, released in
+    // v26.10.00; #859), both off by default.
+    //
+    // A stronger start on a dual degenerate basis: when more than 1 in 20 of
+    // all variables (columns and logicals) are nonbasic, boxed (both bounds
+    // finite and apart) and have a reduced cost under the dual tolerance
+    // before the perturbation, the start-of-pass perturbation's base is
+    // multiplied by this factor. cuOpt's is 20 (its base goes from 5e-7 to
+    // 1e-5 times the damped max cost). 1 (or less) leaves it as it is. The
+    // stall-triggered perturbation is not scaled.
+    Real cost_perturbation_degenerate_factor = 1.0;
+    // Take a variable's cost perturbation off when it leaves the basis in a
+    // dual pivot (cuOpt's remove_leaving_perturbation). Being nonbasic, its
+    // cost moves its own reduced cost alone. A boxed one keeps the whole of it
+    // if taking it off would leave its reduced cost on the wrong side of its
+    // new bound; a one-sided one keeps only the part that puts the reduced
+    // cost at zero. Only columns carry a perturbation (a logical's jitter and
+    // shifts are on the columns of its row), so only a leaving column's comes
+    // off. Shifts held with the perturbation (zero steps, dual correction,
+    // stall) come off the same way. Not in a box phase 1 pass, whose
+    // perturbation is meant for the pass after it.
+    bool cost_perturbation_remove_on_leave = false;
+
     // Stall-triggered cost perturbation (#427), for the warm starts the one
     // above skips. Off by default. A run of cost_perturbation_stall_pivots
     // consecutive zero dual steps (refactors do not end it, a nonzero dual
@@ -1244,6 +1267,13 @@ public:
         // none).
         Real cost_perturbation_base = 0.0;
         Real max_cost_perturbation = 0.0;
+        // cost_perturbation_degenerate_factor (#859): passes whose start was
+        // found dual degenerate and whose base it scaled.
+        Int cost_perturbation_degenerate_starts = 0;
+        // cost_perturbation_remove_on_leave (#859): leaving columns whose
+        // perturbation came off in full, and those that kept some of it.
+        Int cost_perturbation_leave_removals = 0;
+        Int cost_perturbation_leave_kept = 0;
         // The solve's iteration count (dual_pivots + primal_pivots +
         // retry_iterations) when any cost perturbation (cold-start, stall or
         // zero-step shifts) first came off at an optimum, -1 when none did.
