@@ -34,6 +34,14 @@ struct DomainPropagationWork {
     PropagationWork reduced_cost;
 };
 
+/// How the visits of matrix rows since load() were answered, with the stored
+/// activities on (#891). Visits of rows the filter is off for are all full.
+struct RowVisitCounts {
+    std::uint64_t quiet = 0;      // by the stored activities, reading no entry
+    std::uint64_t refreshed = 0;  // after one scan for the row's largest range term
+    std::uint64_t full = 0;       // activities summed again, then the columns
+};
+
 /// Price the exact column bounds of an optimal LP, independently of any
 /// bounds already tightened in the cutoff working domain.
 struct ScheduledReducedCostInput {
@@ -190,6 +198,7 @@ public:
     /// by activity updates and in the implication graph: a deterministic
     /// measure of the work done. Clique propagation is not counted.
     [[nodiscard]] std::uint64_t entriesVisited() const { return entries_visited_; }
+    [[nodiscard]] const RowVisitCounts& rowVisitCounts() const { return row_visits_; }
     /// Rows a bound change has queued for the next propagate(). With none,
     /// propagate() sweeps every row; a caller whose domain is already at a
     /// propagation fixpoint can skip that sweep, which finds nothing.
@@ -204,8 +213,8 @@ private:
                           const BoundReasonSupports& supports);
     [[nodiscard]] bool checkCrossing(Index col);
     BoundReasonId recordRounding(Index col, bool is_upper, Real value, bool applied = true);
-    [[nodiscard]] BoundReasonSupports::Snapshot activityReasons(
-        SparseVectorView row, bool minimum, const Deadline* deadline = nullptr) const;
+    [[nodiscard]] BoundReasonSupports::Snapshot activityReasons(SparseVectorView row,
+                                                                bool minimum) const;
 
     struct InferencePass {
         Int& shared_visits_left;
@@ -235,7 +244,10 @@ private:
                            std::optional<Index> first_new_row = std::nullopt);
     bool propagateRows(Int& visits_left, InferencePass* pass = nullptr, bool sweep = true,
                        const Deadline* deadline = nullptr);
-    bool propagateRow(Index row, InferencePass* pass, const Deadline* deadline);
+    bool propagateRow(Index row, InferencePass* pass, PropagationWork* work,
+                      const Deadline* deadline, bool follow_implications = true);
+    /// The visit itself. source_row is -1 for a row outside the matrix; for a
+    /// matrix row, only propagateRow calls this, with the activities in sync.
     bool propagateActivity(SparseVectorView row, Real lower, Real upper, Index source_row,
                            InferencePass* pass, PropagationWork* work,
                            const Deadline* deadline = nullptr, bool follow_implications = true);
@@ -289,19 +301,24 @@ private:
     std::vector<BoundChange> changes_;
     std::vector<Checkpoint> checkpoint_stack_;
 
-    // Stored row activities (#722). They only ever skip a row visit that the
-    // full visit in propagateActivity would leave without effect; every other
-    // visit runs in full and refreshes them, so they never decide a bound.
-    struct RowActivity {
+    // Stored row activities (#722). They only ever skip a row visit, or a
+    // column of one, that the full visit in propagateActivity would leave
+    // without effect; every other visit sums the row again and refreshes them,
+    // so they never decide a bound.
+    // One cache line: a bound change touches one per entry of its column.
+    struct alignas(64) RowActivity {
         Real min = 0.0;        // finite part of the minimum activity
         Real max = 0.0;        // finite part of the maximum activity
         Real magnitude = 0.0;  // sum of the finite |terms| of both
         Real threshold = 0.0;  // at least max_j |a_j| times column j's range
         Real error = 0.0;      // bound on each stored sum's distance from the exact one
+        Real sides = 1.0;      // the largest of 1 and the row's finite |sides|
         Index inf_min = 0;     // infinite terms of the minimum activity
         Index inf_max = 0;
-        bool tracked = false;  // set by the row's first full visit
+        float rounding = 0.0F;  // of sums over the row, relative to its magnitude
+        bool tracked = false;   // set by the row's first full visit
     };
+    static_assert(sizeof(RowActivity) == 64);
     struct PendingBounds {
         Index col;
         Real lower;
@@ -311,10 +328,24 @@ private:
     /// Fold the change stack's new entries into the stored activities.
     void syncActivities();
     void applyActivityDelta(Index col, Real old_lower, Real old_upper);
-    /// True when a full visit of matrix row `row`, with sides rl and ru over
-    /// `length` terms, would leave everything as it is.
-    [[nodiscard]] bool rowIsQuiet(Index row, Real rl, Real ru, Index length) const;
-    [[nodiscard]] Real rangeTerm(Index col, Real a) const;
+    /// True when a full visit of matrix row `row` would leave everything as it
+    /// is.
+    [[nodiscard]] bool rowIsQuiet(Index row) const;
+    /// rowIsQuiet after setting the row's threshold, which bound changes only
+    /// ever raise, to its largest term now.
+    [[nodiscard]] bool rowIsQuietRefreshed(Index row, SparseVectorView entries);
+    /// The activity either side of the row leaves: no column whose range term
+    /// needs at most this (neededSlack) can be tightened. kInf when neither
+    /// side can tighten any column, -kInf when that is not known.
+    [[nodiscard]] Real rowSlack(Index row) const;
+    /// The slack at which a column of range term `term` is out of reach of the
+    /// full visit: the term and a margin for the stored sums' drift and for
+    /// the visit's own rounding.
+    [[nodiscard]] static Real neededSlack(const RowActivity& act, Real term) {
+        return term + act.error + act.rounding * (act.magnitude + act.sides + term);
+    }
+    /// The column's range as the filter sees it; times |a|, its range term.
+    [[nodiscard]] Real columnRange(Index col) const;
     /// No point in [lower, upper]. A lower bound of +inf (an upper one of -inf)
     /// admits none, though it does not exceed an infinite opposite bound: rows
     /// that tighten for ever push a bound there by overflow, and the column
@@ -327,7 +358,9 @@ private:
 
     std::uint64_t entries_visited_ = 0;
     bool activity_filter_ = true;
+    RowVisitCounts row_visits_;
     std::vector<RowActivity> activity_;
+    std::vector<Real> col_range_;      // columnRange of the bounds folded in
     std::size_t activity_synced_ = 0;  // entries of changes_ folded in
     Index tracked_rows_ = 0;
     Index crossed_cols_ = 0;  // columns whose bounds are crossed()

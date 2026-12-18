@@ -76,6 +76,27 @@ LpProblem make(bool branch_fixture) {
 
 }  // namespace reconvergence_fixture
 
+bool sameScope(const BoundReasonScope& a, const BoundReasonScope& b) {
+    return a.node_local == b.node_local && a.cutoff == b.cutoff;
+}
+
+bool sameReason(const BoundReason& a, const BoundReason& b) {
+    return a.endpoint.col == b.endpoint.col && a.endpoint.is_upper == b.endpoint.is_upper &&
+           a.endpoint.value == b.endpoint.value && a.source == b.source &&
+           a.source_index == b.source_index && a.level == b.level && sameScope(a.scope, b.scope) &&
+           a.previous == b.previous && std::ranges::equal(a.supports.ids(), b.supports.ids());
+}
+
+bool sameContradiction(const std::optional<BoundContradiction>& a,
+                       const std::optional<BoundContradiction>& b) {
+    if (!a || !b) {
+        return a.has_value() == b.has_value();
+    }
+    return a->source == b->source && a->source_index == b->source_index &&
+           sameScope(a->scope, b->scope) &&
+           std::ranges::equal(a->supports.ids(), b->supports.ids());
+}
+
 }  // namespace
 
 TEST_CASE("DomainPropagator: explicit row budget charges the contradictory visit", "[domain]") {
@@ -1628,8 +1649,9 @@ TEST_CASE("Domain: exhausting a row budget does not report a contradiction", "[d
 TEST_CASE("Domain: stored row activities skip only visits without effect", "[domain]") {
     // Random small MIPs, driven through the same bound changes, propagations
     // and backtracks with the activity filter on and off (#722): the bounds,
-    // the verdicts and the tightening counts must agree exactly. Some carry
-    // terms near 1e7 beside small ones, to stress the filter's margins.
+    // the verdicts, the tightening counts, and the reasons and contradictions
+    // where they are recorded (#891) must agree exactly. Some carry terms near
+    // 1e7 beside small ones, to stress the filter's margins.
     std::mt19937 rng(722);
     const auto pick = [&](const auto& values) {
         return values[std::uniform_int_distribution<std::size_t>(0, values.size() - 1)(rng)];
@@ -1641,8 +1663,10 @@ TEST_CASE("Domain: stored row activities skip only visits without effect", "[dom
     const std::array<Real, 7> sides{-6.0, -2.0, -0.5, 0.0, 1.0, 2.5, 6.0};
     const std::array<VarType, 3> types{VarType::Continuous, VarType::Integer, VarType::Binary};
 
-    for (int instance = 0; instance < 300; ++instance) {
-        const Index n = std::uniform_int_distribution<Index>(3, 10)(rng);
+    RowVisitCounts visits;
+    for (int instance = 0; instance < 400; ++instance) {
+        const bool wide = chance(0.2);
+        const Index n = std::uniform_int_distribution<Index>(wide ? 20 : 3, wide ? 40 : 10)(rng);
         const Index m = std::uniform_int_distribution<Index>(2, 8)(rng);
         const Real scale = chance(0.3) ? 1e7 : 1.0;
         std::vector<Triplet> triplets;
@@ -1683,6 +1707,26 @@ TEST_CASE("Domain: stored row activities skip only visits without effect", "[dom
         full.load(prob, reasons);
         full.setActivityFilter(false);
 
+        ImplicationGraph graph;
+        std::vector<Index> binaries;
+        for (Index j = 0; j < n; ++j) {
+            if (prob.col_type[j] == VarType::Binary) {
+                binaries.push_back(j);
+            }
+        }
+        if (binaries.size() >= 2 && chance(0.5)) {
+            graph.init(n, binaries);
+            for (std::size_t i = 0; i < binaries.size(); ++i) {
+                const Index from = pick(binaries);
+                const Index to = pick(binaries);
+                if (from != to) {
+                    graph.addImplication(from, chance(0.5), to, chance(0.5));
+                }
+            }
+            filtered.setImplicationGraph(&graph);
+            full.setImplicationGraph(&graph);
+        }
+
         Index depth = 0;
         for (int step = 0; step < 150; ++step) {
             INFO("instance " << instance << " step " << step);
@@ -1719,6 +1763,64 @@ TEST_CASE("Domain: stored row activities skip only visits without effect", "[dom
                 REQUIRE(filtered.getLower(j) == full.getLower(j));
                 REQUIRE(filtered.getUpper(j) == full.getUpper(j));
             }
+            if (!reasons) {
+                continue;
+            }
+            const BoundReasonTrail& trail = *filtered.boundReasons();
+            const BoundReasonTrail& expected = *full.boundReasons();
+            REQUIRE(sameContradiction(trail.contradiction(), expected.contradiction()));
+            for (Index j = 0; j < n; ++j) {
+                for (const bool is_upper : {false, true}) {
+                    const BoundReasonId id = trail.current(j, is_upper);
+                    REQUIRE(id == expected.current(j, is_upper));
+                    REQUIRE(sameReason(trail.reason(id), expected.reason(id)));
+                }
+            }
         }
+        visits.quiet += filtered.rowVisitCounts().quiet;
+        visits.refreshed += filtered.rowVisitCounts().refreshed;
+        visits.full += filtered.rowVisitCounts().full;
+        REQUIRE(full.rowVisitCounts().quiet == 0);
+        REQUIRE(full.rowVisitCounts().refreshed == 0);
     }
+    // Each way of answering a visit was put to the test.
+    CHECK(visits.quiet > 100);
+    CHECK(visits.refreshed > 100);
+    CHECK(visits.full > 100);
+}
+
+TEST_CASE("Domain: a stale row threshold is refreshed before a full visit", "[domain]") {
+    // x + y <= 12 on [0, 10]^2. Between x >= 4 and the backtrack, the largest
+    // range term falls from 10 to 5, below the slack of 8: one scan finds it,
+    // and the next visit needs none (#891).
+    const auto prob = makeProblem(2, 1, {{0, 0, 1.0}, {0, 1, 1.0}}, {-kInf}, {12.0}, {0.0, 0.0},
+                                  {10.0, 10.0}, {VarType::Integer, VarType::Integer});
+    DomainPropagator dp;
+    dp.load(prob);
+    const auto counts = [&dp] {
+        const RowVisitCounts& c = dp.rowVisitCounts();
+        return std::tuple{c.quiet, c.refreshed, c.full};
+    };
+    using Counts = std::tuple<std::uint64_t, std::uint64_t, std::uint64_t>;
+    REQUIRE(dp.propagate());
+    CHECK(counts() == Counts{0, 0, 1});
+    REQUIRE(dp.propagate());
+    CHECK(counts() == Counts{1, 0, 1});
+
+    dp.pushCheckpoint();
+    dp.setBound(0, 4.0, 5.0);
+    dp.setBound(1, 0.0, 5.0);
+    REQUIRE(dp.propagate());
+    CHECK(counts() == Counts{1, 1, 1});
+    dp.setBound(0, 5.0, 5.0);
+    REQUIRE(dp.propagate());
+    CHECK(counts() == Counts{2, 1, 1});
+    dp.popCheckpoint();
+
+    // Backtracking raises the threshold again, so y's deduction is not missed.
+    // The visit that the deduction queues is settled by a scan.
+    dp.setBound(0, 4.0, 5.0);
+    REQUIRE(dp.propagate());
+    CHECK(dp.getUpper(1) == 8.0);
+    CHECK(counts() == Counts{2, 2, 2});
 }

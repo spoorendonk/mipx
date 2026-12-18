@@ -72,6 +72,7 @@ void DomainPropagator::load(const LpProblem& problem, bool record_reasons, Index
     objective_tightenings_ = 0;
     objective_infeasible_ = false;
     entries_visited_ = 0;
+    row_visits_ = {};
     resetActivities();
 }
 
@@ -84,6 +85,7 @@ void DomainPropagator::resetActivities() {
     activity_.clear();
     activity_mark_.clear();
     activity_pending_.clear();
+    col_range_.clear();
     activity_synced_ = changes_.size();
     tracked_rows_ = 0;
     crossed_cols_ = 0;
@@ -91,17 +93,31 @@ void DomainPropagator::resetActivities() {
         return;
     }
     activity_.assign(num_rows_, {});
+    const auto starts = matrix_.csr_row_starts();
+    for (Index i = 0; i < num_rows_; ++i) {
+        RowActivity& act = activity_[i];
+        if (!std::isinf(row_lower_[i])) {
+            act.sides = std::max(act.sides, std::abs(row_lower_[i]));
+        }
+        if (!std::isinf(row_upper_[i])) {
+            act.sides = std::max(act.sides, std::abs(row_upper_[i]));
+        }
+        const auto length = static_cast<Real>(starts[i + 1] - starts[i]);
+        act.rounding = static_cast<float>(4 * (length + 8) * std::numeric_limits<Real>::epsilon());
+    }
     activity_mark_.assign(num_cols_, false);
+    col_range_.resize(num_cols_);
     for (Index j = 0; j < num_cols_; ++j) {
         crossed_cols_ += crossed(lower_[j], upper_[j]) ? 1 : 0;
+        col_range_[j] = columnRange(j);
     }
 }
 
-Real DomainPropagator::rangeTerm(Index col, Real a) const {
+Real DomainPropagator::columnRange(Index col) const {
     const Real lb = lower_[col];
     const Real ub = upper_[col];
     // A crossed column is counted in crossed_cols_, which stops all skips.
-    if (a == 0 || crossed(lb, ub)) {
+    if (crossed(lb, ub)) {
         return 0.0;
     }
     Real range = std::max<Real>(ub - lb, 0.0);
@@ -111,7 +127,7 @@ Real DomainPropagator::rangeTerm(Index col, Real a) const {
                                                   (std::isfinite(ub) && ub != std::floor(ub)))) {
         range += 1.0;
     }
-    return std::abs(a) * range;
+    return range;
 }
 
 void DomainPropagator::syncActivities() {
@@ -144,27 +160,33 @@ void DomainPropagator::applyActivityDelta(Index col, Real old_lower, Real old_up
     }
     crossed_cols_ +=
         (crossed(new_lower, new_upper) ? 1 : 0) - (crossed(old_lower, old_upper) ? 1 : 0);
+    const Real range = columnRange(col);
+    col_range_[col] = range;
     if (tracked_rows_ == 0) {
         return;
     }
-    constexpr Real kEps = std::numeric_limits<Real>::epsilon();
     // Mirror the full visit's terms, products and classification exactly.
-    const auto update = [](Real& sum, Index& infinite, Real& magnitude, Real& error, Real from,
-                           Real to) {
+    const auto shift = [](RowActivity& row, Real& sum, Index& infinite, Real from, Real to) {
+        constexpr Real kEps = std::numeric_limits<Real>::epsilon();
+        Real moved = 0.0;
         if (std::isinf(from)) {
             --infinite;
         } else {
             sum -= from;
-            magnitude -= std::abs(from);
+            row.magnitude -= std::abs(from);
+            moved += std::abs(from);
         }
         if (std::isinf(to)) {
             ++infinite;
         } else {
             sum += to;
-            magnitude += std::abs(to);
+            row.magnitude += std::abs(to);
+            moved += std::abs(to);
         }
-        error += 4 * kEps * (std::abs(from) + std::abs(to) + std::abs(sum));
+        row.error += 4 * kEps * (moved + std::abs(sum));
     };
+    const bool lower_moved = old_lower != new_lower;
+    const bool upper_moved = old_upper != new_upper;
     const auto cv = matrix_.col(col);
     entries_visited_ += cv.size();
     for (Index k = 0; k < cv.size(); ++k) {
@@ -173,18 +195,51 @@ void DomainPropagator::applyActivityDelta(Index col, Real old_lower, Real old_up
             continue;
         }
         const Real a = cv.values[k];
-        const Real old_min = (a > 0) ? a * old_lower : a * old_upper;
-        const Real old_max = (a > 0) ? a * old_upper : a * old_lower;
-        const Real new_min = (a > 0) ? a * new_lower : a * new_upper;
-        const Real new_max = (a > 0) ? a * new_upper : a * new_lower;
-        update(row.min, row.inf_min, row.magnitude, row.error, old_min, new_min);
-        update(row.max, row.inf_max, row.magnitude, row.error, old_max, new_max);
+        // The lower bound feeds the minimum activity when a > 0, the upper one
+        // otherwise.
+        if (lower_moved) {
+            shift(row, a > 0 ? row.min : row.max, a > 0 ? row.inf_min : row.inf_max, a * old_lower,
+                  a * new_lower);
+        }
+        if (upper_moved) {
+            shift(row, a > 0 ? row.max : row.min, a > 0 ? row.inf_max : row.inf_min, a * old_upper,
+                  a * new_upper);
+        }
         row.magnitude = std::max<Real>(row.magnitude, 0.0);
-        row.threshold = std::max(row.threshold, rangeTerm(col, a));
+        // Not a NaN term, of a zero entry in an unbounded column.
+        row.threshold = std::max(row.threshold, std::abs(a) * range);
     }
 }
 
-bool DomainPropagator::rowIsQuiet(Index row, Real rl, Real ru, Index length) const {
+Real DomainPropagator::rowSlack(Index row) const {
+    const RowActivity& act = activity_[row];
+    // A lower bound on the full visit's row tolerance, which also counts the
+    // terms. A side can tighten column j only when its slack is below
+    // |a_j| times j's range, and fails only when the slack is negative.
+    const Real row_tol = kTol * act.sides;
+    Real slack = kInf;
+    const auto limit = [&slack](Index infinite, Real room) {
+        if (infinite >= 2) {
+            return;
+        }
+        // A single infinite term's column may get a bound. A NaN counts as
+        // unknown too.
+        if (infinite == 1 || std::isnan(room)) {
+            slack = -kInf;
+        } else {
+            slack = std::min(slack, room);
+        }
+    };
+    if (row_upper_[row] != kInf) {
+        limit(act.inf_min, row_upper_[row] + row_tol - act.min);
+    }
+    if (row_lower_[row] != -kInf) {
+        limit(act.inf_max, act.max - row_lower_[row] + row_tol);
+    }
+    return slack;
+}
+
+bool DomainPropagator::rowIsQuiet(Index row) const {
     const RowActivity& act = activity_[row];
     if (!act.tracked) {
         return false;
@@ -193,32 +248,30 @@ bool DomainPropagator::rowIsQuiet(Index row, Real rl, Real ru, Index length) con
     if (act.inf_min >= 2 && act.inf_max >= 2) {
         return true;
     }
-    // Otherwise it checks every column of the row for a crossing.
-    if (crossed_cols_ > 0) {
+    // Otherwise it checks every column of the row for a crossing. A NaN
+    // anywhere fails the test.
+    return crossed_cols_ == 0 && rowSlack(row) >= neededSlack(act, act.threshold);
+}
+
+bool DomainPropagator::rowIsQuietRefreshed(Index row, SparseVectorView entries) {
+    RowActivity& act = activity_[row];
+    if (!act.tracked || crossed_cols_ > 0) {
         return false;
     }
-    Real sides = 1.0;
-    if (!std::isinf(rl)) {
-        sides = std::max(sides, std::abs(rl));
+    const Real slack = rowSlack(row);
+    if (!(slack >= neededSlack(act, 0.0))) {
+        return false;
     }
-    if (!std::isinf(ru)) {
-        sides = std::max(sides, std::abs(ru));
+    Real threshold = 0.0;
+    for (Index k = 0; k < entries.size(); ++k) {
+        const Real term = std::abs(entries.values[k]) * col_range_[entries.indices[k]];
+        if (term > slack) {
+            return false;
+        }
+        threshold = std::max(threshold, term);
     }
-    // A lower bound on the full visit's row tolerance, which also counts the
-    // terms. A side can tighten column j only when its slack is below
-    // |a_j| times j's range, and fails only when the slack is negative. The
-    // margin covers the stored sums' drift and the full visit's own rounding.
-    constexpr Real kEps = std::numeric_limits<Real>::epsilon();
-    const Real row_tol = kTol * sides;
-    const auto n = static_cast<Real>(length);
-    const Real need =
-        act.threshold + act.error + 4 * (n + 8) * kEps * (act.magnitude + sides + act.threshold);
-    // Written so that a NaN anywhere fails the test.
-    const bool upper_quiet =
-        ru == kInf || act.inf_min >= 2 || (act.inf_min == 0 && ru + row_tol - act.min >= need);
-    const bool lower_quiet =
-        rl == -kInf || act.inf_max >= 2 || (act.inf_max == 0 && act.max - rl + row_tol >= need);
-    return upper_quiet && lower_quiet;
+    act.threshold = threshold;
+    return slack >= neededSlack(act, threshold);
 }
 
 bool DomainPropagator::prepareTimedPropagation(const Deadline& deadline) const {
@@ -400,7 +453,8 @@ bool DomainPropagator::propagateRows(Int& visits_left, InferencePass* pass, bool
             ++pass->work.rows.visits;
         }
         const auto before = changes_.size();
-        const bool feasible = propagateRow(row, pass, deadline);
+        const bool feasible =
+            propagateRow(row, pass, pass != nullptr ? &pass->work.rows : nullptr, deadline);
         if (deadline != nullptr && deadline->passed()) {
             if (feasible && !row_in_queue_[row]) {
                 queue_.push_back(row);
@@ -901,17 +955,14 @@ BoundReasonId DomainPropagator::recordRounding(Index col, bool is_upper, Real va
                     : kNoBoundReason;
 }
 
-BoundReasonSupports::Snapshot DomainPropagator::activityReasons(SparseVectorView row, bool minimum,
-                                                                const Deadline* deadline) const {
-    if (!reasons_ || (deadline != nullptr && deadline->passed())) {
+BoundReasonSupports::Snapshot DomainPropagator::activityReasons(SparseVectorView row,
+                                                                bool minimum) const {
+    if (!reasons_) {
         return {};
     }
     auto result = std::make_shared<std::vector<BoundReasonId>>();
     result->reserve(row.indices.size());
     for (Index k = 0; k < row.size(); ++k) {
-        if (deadline != nullptr && k % 256 == 0 && deadline->passed()) {
-            return {};
-        }
         const auto id = row.values[k] == 0
                             ? kNoBoundReason
                             : reasons_->current(row.indices[k], (row.values[k] < 0) == minimum);
@@ -920,33 +971,59 @@ BoundReasonSupports::Snapshot DomainPropagator::activityReasons(SparseVectorView
     return result;
 }
 
-bool DomainPropagator::propagateRow(Index row, InferencePass* pass, const Deadline* deadline) {
-    return propagateActivity(matrix_.row(row), row_lower_[row], row_upper_[row], row, pass,
-                             pass != nullptr ? &pass->work.rows : nullptr, deadline);
+bool DomainPropagator::propagateRow(Index row, InferencePass* pass, PropagationWork* work,
+                                    const Deadline* deadline, bool follow_implications) {
+    // The stored activities can prove this visit a no-op (#722), perhaps only
+    // once the row's threshold is as low as its columns' ranges now allow.
+    if (activity_filter_) {
+        syncActivities();
+        if (rowIsQuiet(row)) {
+            ++row_visits_.quiet;
+            return true;
+        }
+    }
+    const auto entries = matrix_.row(row);
+    if (activity_filter_ && rowIsQuietRefreshed(row, entries)) {
+        // Charged as the full visit it stands for: callers bound their work by
+        // this count, so a cheaper charge would let them search further.
+        entries_visited_ += entries.size();
+        ++row_visits_.refreshed;
+        return true;
+    }
+    ++row_visits_.full;
+    return propagateActivity(entries, row_lower_[row], row_upper_[row], row, pass, work, deadline,
+                             follow_implications);
 }
 
 bool DomainPropagator::propagateActivity(SparseVectorView rv, Real rl, Real ru, Index row,
                                          InferencePass* pass, PropagationWork* work,
                                          const Deadline* deadline, bool follow_implications) {
-    // A matrix row's stored activities can prove this visit a no-op (#722).
-    // A caller passing a row index passes that matrix row (the terms the
-    // stored sums track); a cut passes -1.
     const bool track = row >= 0 && activity_filter_;
-    if (track) {
-        syncActivities();
-        if (rowIsQuiet(row, rl, ru, rv.size())) {
-            return true;
-        }
-    }
     entries_visited_ += rv.size();
-    // Save the endpoints that contributed to each activity sum. If an
-    // earlier implication tightens the target itself, subtracting its live
-    // contribution weakens the residual deduction from the saved endpoints.
-    BoundReasonTrail::ActivitySupports min_reasons{activityReasons(rv, true, deadline)};
-    BoundReasonTrail::ActivitySupports max_reasons{activityReasons(rv, false, deadline)};
     if (deadline != nullptr && deadline->passed()) {
         return true;
     }
+    // Save the endpoints that contributed to each activity sum at the visit's
+    // first deduction, before it changes any: most visits deduce nothing. If
+    // an earlier implication tightens the target itself, subtracting its live
+    // contribution weakens the residual deduction from the saved endpoints.
+    // The row's upper side only ever uses the minimum activity, its lower
+    // side the maximum.
+    BoundReasonTrail::ActivitySupports min_reasons;
+    BoundReasonTrail::ActivitySupports max_reasons;
+    bool explained = !reasons_;
+    const auto saveReasons = [&] {
+        if (explained) {
+            return;
+        }
+        explained = true;
+        if (!std::isinf(ru)) {
+            min_reasons.ids = activityReasons(rv, true);
+        }
+        if (!std::isinf(rl)) {
+            max_reasons.ids = activityReasons(rv, false);
+        }
+    };
     const BoundReasonSource source = row >= 0 ? BoundReasonSource::Row : BoundReasonSource::Opaque;
     const BoundReasonScope scope{.node_local = row >= global_rows_};
     const Int level = scope.node_local ? reason_level_ : 0;
@@ -1001,7 +1078,7 @@ bool DomainPropagator::propagateActivity(SparseVectorView rv, Real rl, Real ru, 
         if (track) {
             magnitude += std::isinf(contrib_min) ? 0.0 : std::abs(contrib_min);
             magnitude += std::isinf(contrib_max) ? 0.0 : std::abs(contrib_max);
-            threshold = std::max(threshold, rangeTerm(j, a));
+            threshold = std::max(threshold, std::abs(a) * col_range_[j]);
         }
     }
 
@@ -1009,14 +1086,14 @@ bool DomainPropagator::propagateActivity(SparseVectorView rv, Real rl, Real ru, 
         RowActivity& stored = activity_[row];
         tracked_rows_ += stored.tracked ? 0 : 1;
         constexpr Real kEps = std::numeric_limits<Real>::epsilon();
-        stored = {.min = act_min,
-                  .max = act_max,
-                  .magnitude = magnitude,
-                  .threshold = threshold,
-                  .error = static_cast<Real>(rv.size()) * kEps * magnitude,
-                  .inf_min = inf_min_count,
-                  .inf_max = inf_max_count,
-                  .tracked = true};
+        stored.min = act_min;
+        stored.max = act_max;
+        stored.magnitude = magnitude;
+        stored.threshold = threshold;
+        stored.error = static_cast<Real>(rv.size()) * kEps * magnitude;
+        stored.inf_min = inf_min_count;
+        stored.inf_max = inf_max_count;
+        stored.tracked = true;
     }
 
     // The row holds to kTol relative to its magnitude (#236). An absolute
@@ -1028,13 +1105,13 @@ bool DomainPropagator::propagateActivity(SparseVectorView rv, Real rl, Real ru, 
     const Real row_tol = kTol * scale;
     if (inf_min_count == 0 && act_min > ru + row_tol) {
         if (reasons_) {
-            reasons_->fail(source, min_reasons.ids, row, scope);
+            reasons_->fail(source, activityReasons(rv, true), row, scope);
         }
         return false;
     }
     if (inf_max_count == 0 && act_max < rl - row_tol) {
         if (reasons_) {
-            reasons_->fail(source, max_reasons.ids, row, scope);
+            reasons_->fail(source, activityReasons(rv, false), row, scope);
         }
         return false;
     }
@@ -1044,6 +1121,20 @@ bool DomainPropagator::propagateActivity(SparseVectorView rv, Real rl, Real ru, 
         return true;
     }
 
+    // Where no column is crossed, leave alone those whose range the slack of
+    // both sides covers. A side with one infinite term bounds only that
+    // term's column, which is never left alone.
+    const bool skip_covered = track && crossed_cols_ == 0;
+    Real slack = kInf;
+    if (skip_covered) {
+        if (!std::isinf(ru) && inf_min_count == 0) {
+            slack = std::min(slack, ru + row_tol - act_min);
+        }
+        if (!std::isinf(rl) && inf_max_count == 0) {
+            slack = std::min(slack, act_max - rl + row_tol);
+        }
+    }
+
     // Try to tighten each variable's bounds.
     for (Index k = 0; k < rv.size(); ++k) {
         if (deadline != nullptr && k % 256 == 0 && deadline->passed()) {
@@ -1051,6 +1142,10 @@ bool DomainPropagator::propagateActivity(SparseVectorView rv, Real rl, Real ru, 
         }
         Index j = rv.indices[k];
         Real a = rv.values[k];
+        if (skip_covered && j != inf_min_col && j != inf_max_col &&
+            slack >= neededSlack(activity_[row], std::abs(a) * col_range_[j])) {
+            continue;
+        }
 
         // Compute residual activity bounds excluding variable j.
         Real res_min;
@@ -1123,6 +1218,9 @@ bool DomainPropagator::propagateActivity(SparseVectorView rv, Real rl, Real ru, 
         const Real old_lower = lower_[j];
         const Real old_upper = upper_[j];
         bool changed = false;
+        if (new_ub < upper_[j] - kTol || new_lb > lower_[j] + kTol) {
+            saveReasons();
+        }
         if (new_ub < upper_[j] - kTol) {
             recordChange(j);
             upper_[j] = new_ub;

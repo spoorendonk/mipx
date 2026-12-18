@@ -274,8 +274,7 @@ bool DomainPropagator::propagateScheduled(Int& visits_left, DomainPropagationWor
                 if (!swept_rows.empty()) {
                     swept_rows[row] = true;
                 }
-                feasible = propagateActivity(matrix_.row(row), row_lower_[row], row_upper_[row],
-                                             row, nullptr, nullptr, inputs.deadline, false);
+                feasible = propagateRow(row, nullptr, nullptr, inputs.deadline, false);
                 if (stopped() && feasible && !row_in_queue_[row]) {
                     row_in_queue_[row] = true;
                     queue_.push_back(row);
