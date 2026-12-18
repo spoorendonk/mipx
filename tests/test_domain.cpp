@@ -1537,6 +1537,32 @@ TEST_CASE("Domain: a bound pushed to infinity is a contradiction", "[domain]") {
     }
 }
 
+TEST_CASE("Domain: the activity filter skips no row with a column at infinity", "[domain]") {
+    // x + y >= 0 with both upper bounds infinite bounds nothing, so a second
+    // visit has no effect, unless x sits at [inf, inf]: that holds no point,
+    // and the visit must say so with the filter on as with it off (#876).
+    // Mirrored, the same for [-inf, -inf].
+    for (const Real sign : {1.0, -1.0}) {
+        for (const bool filter : {true, false}) {
+            CAPTURE(sign, filter);
+            const Real bound_lo = sign > 0 ? 0.0 : -kInf;
+            const Real bound_up = sign > 0 ? kInf : 0.0;
+            auto prob = makeProblem(2, 1, {{0, 0, 1.0}, {0, 1, 1.0}}, {bound_lo}, {bound_up},
+                                    {bound_lo, bound_lo}, {bound_up, bound_up},
+                                    {VarType::Continuous, VarType::Continuous});
+            DomainPropagator dp;
+            dp.load(prob);
+            dp.setActivityFilter(filter);
+            CHECK(dp.propagate());
+            dp.pushCheckpoint();
+            dp.setBound(0, sign * kInf, sign * kInf);
+            CHECK_FALSE(dp.propagate());
+            dp.popCheckpoint();
+            CHECK(dp.propagate());
+        }
+    }
+}
+
 TEST_CASE("Domain: exhausting a row budget does not report a contradiction", "[domain]") {
     // The last row fixes both variables to zero and requeues itself. The
     // conflicting first row is therefore still queued after two visits.

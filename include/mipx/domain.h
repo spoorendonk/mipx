@@ -298,14 +298,22 @@ private:
     /// `length` terms, would leave everything as it is.
     [[nodiscard]] bool rowIsQuiet(Index row, Real rl, Real ru, Index length) const;
     [[nodiscard]] Real rangeTerm(Index col, Real a) const;
-    [[nodiscard]] bool crossed(Real lower, Real upper) const { return lower > upper + kTol; }
+    /// No point in [lower, upper]. A lower bound of +inf (an upper one of -inf)
+    /// admits none, though it does not exceed an infinite opposite bound: rows
+    /// that tighten for ever push a bound there by overflow, and the column
+    /// would then pass for one fixed at infinity (#862). checkCrossing and the
+    /// activity filter share this, or the filter skips a visit that fails
+    /// (#876).
+    [[nodiscard]] static bool crossed(Real lower, Real upper) {
+        return lower > upper + kTol || lower == kInf || upper == -kInf;
+    }
 
     std::uint64_t entries_visited_ = 0;
     bool activity_filter_ = true;
     std::vector<RowActivity> activity_;
     std::size_t activity_synced_ = 0;  // entries of changes_ folded in
     Index tracked_rows_ = 0;
-    Index crossed_cols_ = 0;  // columns with lower > upper + kTol
+    Index crossed_cols_ = 0;  // columns whose bounds are crossed()
     std::vector<bool> activity_mark_;
     std::vector<PendingBounds> activity_pending_;
 

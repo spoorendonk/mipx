@@ -339,6 +339,9 @@ public:
     /// precision ignore it. 0, the default, keeps every nonzero.
     void setSolveDropTolerance(Real tol) { solve_drop_tol_ = std::max<Real>(0.0, tol); }
     [[nodiscard]] Real solveDropTolerance() const { return solve_drop_tol_; }
+    /// U's pivots by elimination step, as the last factorization left them.
+    /// Valid until the next factorize() or update.
+    [[nodiscard]] std::span<const Real> pivotsForTesting() const { return u_diag_; }
 
     /// Enable/disable mixed-precision mode (FP32 factorization + FP64 iterative refinement).
     void setMixedPrecision(bool enable) { mixed_precision_enabled_ = enable; }

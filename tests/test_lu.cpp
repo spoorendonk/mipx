@@ -3553,9 +3553,21 @@ TEST_CASE("SparseLU: the solve drop tolerance leaves no tiny entry in a result",
         std::vector<Real> x = b;
         transpose ? lu.btran(x) : lu.ftran(x);
         checkClose(x, z);
-        // U^-1 tests an entry before dividing it by a pivot, here below 10.
-        const Real limit = transpose ? 1e-14 : 1e-15;
-        return std::ranges::count_if(x, [&](Real v) { return v != 0.0 && std::abs(v) <= limit; });
+        // U^-1, the last stage of FTRAN, tests an entry before it divides it
+        // by its pivot, so undo the division: the largest pivot depends on
+        // the random matrix, which the standard library's distributions make
+        // another one per platform (about 360 under libc++, #876). The last
+        // stage of BTRAN divides by nothing. The limit is just under the
+        // tolerance, for the rounding of the division and its undoing.
+        constexpr Real limit = 0.999 * 1e-14;
+        Index count = 0;
+        for (Index step = 0; step < n; ++step) {
+            const auto s = static_cast<std::size_t>(step);
+            const Real v = x[static_cast<std::size_t>(transpose ? step : lu.colPermutation()[s])];
+            const Real tested = transpose ? v : v * lu.pivotsForTesting()[s];
+            count += v != 0.0 && std::abs(tested) <= limit ? 1 : 0;
+        }
+        return count;
     };
     CHECK(tiny(0.0) > 0);
     CHECK(tiny(1e-14) == 0);
