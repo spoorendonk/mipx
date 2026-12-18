@@ -47,7 +47,8 @@ struct RowEnumeration : TableReductions {
     bool stopped_at_work_limit = false;
     /// Rows whose assignments were enumerated in full.
     Index rows_enumerated = 0;
-    /// Assignments propagated, feasible or not.
+    /// Assignments propagated through the rows, feasible or not; those the
+    /// clique table rules out before that are not counted.
     Index assignments = 0;
     /// Cliques handed to the clique table (HiGHS's numCliquesFound).
     Index cliques_found = 0;
@@ -60,7 +61,8 @@ struct RowEnumeration : TableReductions {
 /// when fixed down, capped at 5000; their sum, capped at 100, breaks ties,
 /// then a hash of the row), and a row that shares more than half of the
 /// shorter row's columns with a better one is dropped; at most 400 rows are
-/// kept. Every 0/1 assignment of a kept row's unfixed columns is propagated
+/// kept. Every 0/1 assignment of a kept row's unfixed columns is tried, by
+/// branching on one column after the other, down first, and propagated
 /// through the whole problem; over the assignments propagation leaves
 /// feasible, each column's least lower bound and greatest upper bound are
 /// valid bounds of the problem, and replace its own where tighter. The pass
@@ -79,8 +81,10 @@ struct RowEnumeration : TableReductions {
 /// - each tightening is propagated through the problem at once, where
 ///   HiGHS's next row propagates it under each of its assignments.
 ///
-/// With a clique table (#733), as HiGHS: each assignment propagates through
-/// the rows and the table's implications; a row whose feasible assignments
+/// With a clique table (#733), as HiGHS: each branch first takes the table's
+/// implications, which fix further columns of the row or end the branch
+/// before any row is visited (#906), and each assignment left propagates
+/// through the rows and the table's implications; a row whose feasible assignments
 /// have at most one column at 1 (or at 0) adds the clique of all its
 /// columns (an equation when the count never varies), and two columns equal
 /// or complementary in every feasible assignment add a size-two equation

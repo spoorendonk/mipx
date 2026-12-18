@@ -79,6 +79,13 @@ public:
         propagate(scratch_);
         return !infeasible_;
     }
+    /// The clique table's implications alone, transitively, of the binaries
+    /// fixed since mark(), with no row visited; false when infeasible. The
+    /// rows of every column changed stay queued for the next propagate().
+    bool propagateImplications() {
+        scratch_.clear();
+        return !infeasible_ && addImplications(scratch_, true);
+    }
     /// Start the changes propagate() reacts to at the trail's end (after a
     /// checkpoint push or pop), and drop the clique ranges past it.
     void mark() {

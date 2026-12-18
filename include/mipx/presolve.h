@@ -560,7 +560,7 @@ struct PresolveOptions {
     /// enumeration has no such limit (#715): its stop after more than 6 rows in
     /// a row that find nothing ends an unproductive call. MIPLIB ex10 needs the
     /// calls in full: they leave 8 of its 69,608 rows and solve it at the
-    /// root in about a minute on one thread, while at 30, the default before,
+    /// root in seconds on one thread (#906), while at 30, the default before,
     /// presolve takes 2 to 4 s and the root LP is unfinished at 120 s. Set a
     /// finite limit for reductions that do not depend on the machine's speed
     /// when the time limit would cut a call short.

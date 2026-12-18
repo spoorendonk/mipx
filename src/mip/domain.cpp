@@ -928,14 +928,25 @@ Int DomainPropagator::numTightened() const {
 
 void DomainPropagator::collectTightenedColumns(std::vector<Index>& columns) const {
     const auto base = checkpoint_stack_.empty() ? 0 : checkpoint_stack_.back().changes;
+    collectTightenedColumns(columns, static_cast<std::size_t>(base));
+}
+
+void DomainPropagator::collectTightenedColumns(std::vector<Index>& columns,
+                                               std::size_t from) const {
     columns.clear();
-    columns.reserve(changes_.size() - base);
-    for (std::size_t i = base; i < changes_.size(); ++i) {
+    columns.reserve(changes_.size() - from);
+    for (std::size_t i = from; i < changes_.size(); ++i) {
         columns.push_back(changes_[i].col);
     }
     std::ranges::sort(columns);
     const auto duplicate_tail = std::ranges::unique(columns);
     columns.erase(duplicate_tail.begin(), duplicate_tail.end());
+}
+
+void DomainPropagator::queueChangedRows(std::size_t from) {
+    for (std::size_t i = from; i < changes_.size(); ++i) {
+        enqueueColumn(changes_[i].col);
+    }
 }
 
 bool DomainPropagator::checkCrossing(Index col) {

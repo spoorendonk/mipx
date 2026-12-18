@@ -190,6 +190,13 @@ public:
     [[nodiscard]] Int numTightened() const;
     /// Collect distinct columns tightened since the last checkpoint, in column order.
     void collectTightenedColumns(std::vector<Index>& columns) const;
+    /// The same since the trail had `from` entries.
+    void collectTightenedColumns(std::vector<Index>& columns, std::size_t from) const;
+    /// Queue the rows of every column changed since the trail had `from`
+    /// entries. popCheckpoint() empties the queue, the rows of changes it
+    /// leaves in place included: for a caller that goes on from those
+    /// without having propagated them.
+    void queueChangedRows(std::size_t from);
     /// The bound-change trail: its length and the column of its i-th entry
     /// (popCheckpoint truncates it), for a caller that reacts to each change.
     [[nodiscard]] std::size_t numChanges() const { return changes_.size(); }

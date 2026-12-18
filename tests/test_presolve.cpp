@@ -6531,6 +6531,143 @@ TEST_CASE("Presolve: enumeration stops at its time limit", "[presolve]") {
     CHECK(columnKept(presolver.colMapping(), 0));
 }
 
+TEST_CASE("Enumeration: an assignment propagates every branch above it", "[presolve]") {
+    // Binaries x0, x1 and integer y in [0, 5]:
+    //   x0 + x1 >= 1,   y - x0 >= 0,   y + x0 - x1 >= 0.
+    // Each of the first row's three feasible assignments gives y >= 1, for
+    // x0 = x1 = 1 only through the second row. That assignment follows
+    // x0 = 1, x1 = 0, whose undoing must not lose the rows x0 = 1 queued.
+    LpProblem lp;
+    lp.name = "enumeration_branch_rows";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = 3;
+    lp.obj = {1.0, 1.0, 1.0};
+    lp.col_lower = {0.0, 0.0, 0.0};
+    lp.col_upper = {1.0, 1.0, 5.0};
+    lp.col_type = {VarType::Binary, VarType::Binary, VarType::Integer};
+    lp.num_rows = 3;
+    lp.row_lower = {1.0, 0.0, 0.0};
+    lp.row_upper = {kInf, kInf, kInf};
+    std::vector<Triplet> trips = {
+        {0, 0, 1.0}, {0, 1, 1.0}, {1, 2, 1.0}, {1, 0, -1.0}, {2, 2, 1.0}, {2, 0, 1.0}, {2, 1, -1.0},
+    };
+    lp.matrix = SparseMatrix(3, 3, std::move(trips));
+
+    const RowEnumeration found = enumerateRowSolutions(lp, Deadline{});
+    REQUIRE_FALSE(found.infeasible);
+    CHECK(found.rows_enumerated == 1);
+    CHECK(found.assignments == 4);
+    CHECK(found.lower[2] == 1.0);
+}
+
+TEST_CASE("Enumeration: the table's cliques rule out assignments unpropagated", "[presolve]") {
+    // x0 + ... + x7 = 1: of the 256 assignments, the row's clique leaves the
+    // eight with one column at 1, and the one with none.
+    constexpr Index n = 8;
+    LpProblem lp;
+    lp.name = "enumeration_partitioning";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = n;
+    lp.obj.assign(n, 1.0);
+    lp.col_lower.assign(n, 0.0);
+    lp.col_upper.assign(n, 1.0);
+    lp.col_type.assign(n, VarType::Binary);
+    lp.num_rows = 1;
+    lp.row_lower = {1.0};
+    lp.row_upper = {1.0};
+    std::vector<Triplet> trips;
+    for (Index j = 0; j < n; ++j) {
+        trips.push_back({0, j, 1.0});
+    }
+    lp.matrix = SparseMatrix(1, n, std::move(trips));
+
+    PresolveCliqueTable table(lp.num_cols);
+    const RowEnumeration found =
+        enumerateRowSolutions(lp, Deadline{}, &table, CliqueExtraction::kAllRows);
+    REQUIRE_FALSE(found.infeasible);
+    CHECK(found.rows_enumerated == 1);
+    CHECK(found.assignments <= n + 1);
+    CHECK(found.lower == lp.col_lower);
+    CHECK(found.upper == lp.col_upper);
+}
+
+TEST_CASE("Enumeration: every reduction holds at every feasible point", "[presolve]") {
+    // Random pure binary rows with the clique table, against all 2^n points.
+    constexpr Index n = 9;
+    std::mt19937 rng(906);
+    std::uniform_int_distribution<int> coefficient(-3, 3);
+    std::uniform_int_distribution<int> length(2, 5);
+    std::uniform_int_distribution<int> kind(0, 2);
+    std::uniform_int_distribution<Index> column(0, n - 1);
+    Index tightened = 0;
+    Index infeasible = 0;
+    for (int trial = 0; trial < 400; ++trial) {
+        INFO("trial " << trial);
+        LpProblem lp;
+        lp.name = "enumeration_random";
+        lp.sense = Sense::Minimize;
+        lp.num_cols = n;
+        lp.obj.assign(n, 1.0);
+        lp.col_lower.assign(n, 0.0);
+        lp.col_upper.assign(n, 1.0);
+        lp.col_type.assign(n, VarType::Binary);
+        lp.num_rows = 8;
+        std::vector<Triplet> trips;
+        std::vector<std::vector<Real>> dense(8, std::vector<Real>(n, 0.0));
+        for (Index i = 0; i < lp.num_rows; ++i) {
+            for (int k = length(rng); k > 0; --k) {
+                dense[i][column(rng)] = trial % 2 == 0 ? 1.0 : coefficient(rng);
+            }
+            for (Index j = 0; j < n; ++j) {
+                if (dense[i][j] != 0.0) {
+                    trips.push_back({i, j, dense[i][j]});
+                }
+            }
+            const int type = kind(rng);
+            lp.row_lower.push_back(type == 0 ? -kInf : 1.0);
+            lp.row_upper.push_back(type == 1 ? kInf : 1.0);
+        }
+        lp.matrix = SparseMatrix(lp.num_rows, n, std::move(trips));
+
+        PresolveCliqueTable table(lp.num_cols);
+        const RowEnumeration found =
+            enumerateRowSolutions(lp, Deadline{}, &table, CliqueExtraction::kAllRows);
+        Index feasible_points = 0;
+        for (unsigned point = 0; point < (1U << n); ++point) {
+            const auto x = [&](Index j) { return static_cast<Real>((point >> j) & 1U); };
+            bool feasible = true;
+            for (Index i = 0; i < lp.num_rows && feasible; ++i) {
+                Real activity = 0.0;
+                for (Index j = 0; j < n; ++j) {
+                    activity += dense[i][j] * x(j);
+                }
+                feasible = activity >= lp.row_lower[i] && activity <= lp.row_upper[i];
+            }
+            if (!feasible) {
+                continue;
+            }
+            ++feasible_points;
+            REQUIRE_FALSE(found.infeasible);
+            for (Index j = 0; j < n; ++j) {
+                REQUIRE(found.lower[j] <= x(j));
+                REQUIRE(found.upper[j] >= x(j));
+            }
+            for (const auto& s : found.substitutions) {
+                REQUIRE(x(s.substcol) == (s.complement ? 1.0 - x(s.replace) : x(s.replace)));
+            }
+        }
+        infeasible += found.infeasible ? 1 : 0;
+        if (!found.infeasible && feasible_points > 0) {
+            for (Index j = 0; j < n; ++j) {
+                tightened += found.lower[j] == found.upper[j] ? 1 : 0;
+            }
+        }
+    }
+    // The trials reach both outcomes.
+    CHECK(tightened > 0);
+    CHECK(infeasible > 0);
+}
+
 TEST_CASE("Enumeration: a work limit stops it between assignments", "[presolve]") {
     // buildEnumerationBoundMip: propagation alone caps z at 7, the first
     // row's assignments at 5.

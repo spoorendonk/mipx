@@ -375,8 +375,44 @@ RowEnumeration enumerateRowSolutions(const LpProblem& problem, const Deadline& d
     std::vector<Index> stamp(n, -1);
     std::vector<Index> vars;
     std::vector<Index> changed;
-    // The assignments of the current row that propagation left feasible.
+    // The assignments of the current row that propagation left feasible,
+    // the row's first column in the highest bit.
     std::vector<Index> feasible_masks;
+    // The branches on the current row's columns that are open, down first.
+    struct Branch {
+        Index col;
+        bool up;
+    };
+    std::vector<Branch> branches;
+    // Fix a column of the row, and what the clique table then implies.
+    const auto branch = [&](Index col, bool up) {
+        branches.push_back({col, up});
+        dp.pushCheckpoint();
+        domain.mark();
+        const Real value = up ? 1.0 : 0.0;
+        dp.setBound(col, value, value);
+        domain.propagateImplications();
+    };
+    const auto undoBranch = [&] {
+        const Branch last = branches.back();
+        branches.pop_back();
+        dp.popCheckpoint();
+        domain.mark();
+        domain.clearInfeasible();
+        return last;
+    };
+    // HiGHS's doBacktrack: up in the deepest branch that is still down;
+    // false when there is none.
+    const auto backtrack = [&] {
+        while (!branches.empty()) {
+            const Branch last = undoBranch();
+            if (!last.up) {
+                branch(last.col, true);
+                return true;
+            }
+        }
+        return false;
+    };
     const auto reset = [&](Index j) {
         worst_lower[j] = kInf;
         worst_upper[j] = -kInf;
@@ -407,27 +443,39 @@ RowEnumeration enumerateRowSolutions(const LpProblem& problem, const Deadline& d
         }
 
         const std::size_t k = vars.size();
-        const Index num_assignments = Index{1} << k;
+        const std::size_t base_changes = dp.numChanges();
         Index solutions = 0;
         bool cut_short = false;
         worst_cols.clear();
         feasible_masks.clear();
-        for (Index mask = 0; mask < num_assignments; ++mask) {
+        branch(vars.front(), false);
+        do {
+            while (!domain.infeasible()) {
+                const auto unfixed = std::ranges::find_if(
+                    vars, [&](Index j) { return dp.getLower(j) != dp.getUpper(j); });
+                if (unfixed == vars.end()) {
+                    break;
+                }
+                branch(*unfixed, false);
+            }
+            if (domain.infeasible()) {
+                continue;
+            }
             if (out_of_budget()) {
                 cut_short = true;
                 break;
             }
-            dp.pushCheckpoint();
-            domain.mark();
-            for (std::size_t b = 0; b < k; ++b) {
-                const Real value = ((mask >> (k - 1 - b)) & 1) != 0 ? 1.0 : 0.0;
-                dp.setBound(vars[b], value, value);
-            }
             const Index assignment = result.assignments++;
+            // Backtracking dropped the rows queued by the branches above it.
+            dp.queueChangedRows(base_changes);
             const bool feasible = domain.propagate();
             if (feasible) {
+                Index mask = 0;
+                for (const Index j : vars) {
+                    mask = 2 * mask + (dp.getLower(j) == 1.0 ? 1 : 0);
+                }
                 feasible_masks.push_back(mask);
-                dp.collectTightenedColumns(changed);
+                dp.collectTightenedColumns(changed, base_changes);
                 if (solutions == 0) {
                     for (const Index j : changed) {
                         worst_cols.push_back(j);
@@ -458,9 +506,9 @@ RowEnumeration enumerateRowSolutions(const LpProblem& problem, const Deadline& d
                 }
                 ++solutions;
             }
-            dp.popCheckpoint();
-            domain.mark();
-            domain.clearInfeasible();
+        } while (backtrack());
+        while (!branches.empty()) {
+            undoBranch();
         }
         if (cut_short) {
             for (const Index j : worst_cols) {
