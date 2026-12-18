@@ -43,7 +43,7 @@ public:
     SparseMatrix(Index rows, Index cols, std::vector<Triplet> triplets);
 
     /// Construct from pre-formed CSR arrays (moved in). col_indices must be
-    /// sorted within each row.
+    /// sorted within each row, without repeats.
     SparseMatrix(Index rows, Index cols, std::vector<Real> values, std::vector<Index> col_indices,
                  std::vector<Index> row_starts);
     SparseMatrix(const SparseMatrix& other);

@@ -44,6 +44,7 @@ struct KernelCol {
     Index count = 0;
     Index max_row = -1;
     Real max_abs = kColMaxStale;
+    Index end = 0;  // past its last live slot, in the singleton prefix only
 };
 
 // What a column's elimination reads and leaves per row: the row's multiplier
@@ -1635,6 +1636,15 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         }
         closeColumn(j, w - c_used);
     }
+    // The singleton prefix: the steps before the first general pivot search,
+    // without a pre-pass to take them. Each pivots on a singleton, so it
+    // updates no entry and fills none in, and no segment moves. A removed
+    // entry then leaves a tombstone (row -1) in its column too, and each
+    // row's entry keeps its slot there (r_slot, beside r_col), so taking it
+    // out is O(1): finding it by a scan is quadratic on a slack-heavy basis
+    // with a dense column.
+    bool singleton_prefix = !prepass;
+    static thread_local std::vector<Index> tl_r_slot;
     // The row segments, filled column by column, oldest entry first.
     {
         // A kernel-local kernel has no peeled rows or columns.
@@ -1648,13 +1658,40 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
             r_used += row.cap;
         }
         growRowStorage(0);
+        if (singleton_prefix) {
+            tl_r_slot.resize(tl_r_col.size());
+        }
         for (Index j = 0; j < kdim; ++j) {
             const Index end = kcol[j].start + kcol[j].count;
+            kcol[j].end = end;
             for (Index s = kcol[j].start; s < end; ++s) {
-                r_col[krow[c_row[s]].end++] = j;
+                const Index at = krow[c_row[s]].end++;
+                r_col[at] = j;
+                if (singleton_prefix) {
+                    tl_r_slot[static_cast<std::size_t>(at)] = s;
+                }
             }
         }
     }
+    const Index* const r_slot = tl_r_slot.data();
+    // Close the gaps the prefix left, in order.
+    auto endSingletonPrefix = [&] {
+        singleton_prefix = false;
+        for (Index j = 0; j < kdim; ++j) {
+            const KernelCol& col = kcol[j];
+            if (col.count == 0 || col.end == col.start + col.count) {
+                continue;
+            }
+            Index w = col.start;
+            for (Index s = col.start; s < col.end; ++s) {
+                if (c_row[s] >= 0) {
+                    c_row[w] = c_row[s];
+                    c_val[w++] = c_val[s];
+                }
+            }
+            assert(w == col.start + col.count);
+        }
+    };
 
     // --- Block-wise elimination setup ---
     // Under the BTF permutation the basis is block *lower* triangular: an entry
@@ -1885,6 +1922,25 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
     // The pivot row's other columns, newest first.
     static thread_local std::vector<Index> tl_pivot_row_cols;
     auto& pivot_row_cols = tl_pivot_row_cols;
+    // Their entries' slots, in the singleton prefix.
+    static thread_local std::vector<Index> tl_pivot_row_slots;
+    auto& pivot_row_slots = tl_pivot_row_slots;
+
+    // In the singleton prefix: take the entry in this slot out of column c
+    // and return it. A nonempty column's last slot before end stays live.
+    auto takeFromColumn = [&](Index slot, Index c) -> Real {
+        KernelCol& col = kcol[c];
+        c_row[slot] = -1;
+        while (col.end > col.start && c_row[col.end - 1] < 0) {
+            --col.end;
+        }
+        --col.count;
+        --alive_count;
+        if (col_active[c] != 0) {
+            col_buckets.move(col.count + 1, col.count, c);
+        }
+        return c_val[slot];
+    };
 
     // Eliminate the pivot from column c of the pivot row: take the pivot row's
     // entry u, returned, out of it, subtract u times each updated row's
@@ -2004,6 +2060,9 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
     // (setWorkRefactorRatio): each updated row's segment and the pivot row.
     uint64_t schur_ops = 0;
     auto finishDense = [&](Index step0) -> bool {
+        if (singleton_prefix) {
+            endSingletonPrefix();
+        }
         dense_tail_steps_ = dim_ - step0;
         const auto n = static_cast<std::size_t>(dim_ - step0);
         // Right-looking LU of an n x n block: ~n^3 / 3 multiply-adds.
@@ -2197,7 +2256,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         // factorization (#281).
         for (Index j = col_buckets.first(1); j >= 0; j = col_buckets.next(j)) {
             assert(col_active[j] != 0 && kcol[j].count == 1);
-            const Index s = kcol[j].start;
+            const Index s = singleton_prefix ? kcol[j].end - 1 : kcol[j].start;
             // Under block-wise elimination the singleton may sit in a row of a
             // later block; such a row is not an admissible pivot for this block.
             if (row_active[c_row[s]] == 0 || std::abs(c_val[s]) <= kZeroTol) {
@@ -2216,8 +2275,9 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
             for (Index i = row_buckets.first(1); i >= 0; i = row_buckets.next(i)) {
                 assert(row_active[i] != 0 && krow[i].count == 1);
                 // A nonempty row's last slot is live.
-                const Index c = r_col[krow[i].end - 1];
-                const Index s = slotInCol(i, c);
+                const Index last = krow[i].end - 1;
+                const Index c = r_col[last];
+                const Index s = singleton_prefix ? r_slot[last] : slotInCol(i, c);
                 if (std::abs(c_val[s]) > kZeroTol) {
                     choose(0, s, c);
                     break;
@@ -2230,6 +2290,9 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         }
 
         // General search over increasing column-nnz buckets.
+        if (best_markowitz > 0 && singleton_prefix) {
+            endSingletonPrefix();
+        }
         if (best_markowitz > 0 && profiling) {
             enterBin(factor_profile_.kernel_seconds);
             ++factor_profile_.kernel_steps;
@@ -2412,10 +2475,11 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         const Index pivot_row_others = krow[pivot_row].count - 1;
         rows_to_update.clear();
         {
-            const Index start = kcol[pivot_col].start;
-            for (Index s = start + kcol[pivot_col].count - 1; s >= start; --s) {
+            const KernelCol& col = kcol[pivot_col];
+            const Index end = singleton_prefix ? col.end : col.start + col.count;
+            for (Index s = end - 1; s >= col.start; --s) {
                 const Index ri = c_row[s];
-                if (ri == pivot_row) {
+                if (ri == pivot_row || ri < 0) {
                     continue;
                 }
                 const KernelRow& seg = krow[ri];
@@ -2435,9 +2499,13 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         // a(i, j) -= multiplier(i) * a(pivot_row, j) for each updated row i.
         // The row is copied out first, as a fill-in may move its segment.
         pivot_row_cols.clear();
+        pivot_row_slots.clear();
         for (Index s = krow[pivot_row].end - 1; s >= krow[pivot_row].start; --s) {
             if (r_col[s] != kDeadCol && r_col[s] != pivot_col) {
                 pivot_row_cols.push_back(r_col[s]);
+                if (singleton_prefix) {
+                    pivot_row_slots.push_back(r_slot[s]);
+                }
             }
         }
         for (std::size_t k = 0; k < pivot_row_cols.size(); ++k) {
@@ -2445,7 +2513,8 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
                 return false;
             }
             const Index c = pivot_row_cols[k];
-            const Real v = eliminateColumn(pivot_row, c);
+            const Real v = singleton_prefix ? takeFromColumn(pivot_row_slots[k], c)
+                                            : eliminateColumn(pivot_row, c);
             u_rows.col.push_back(uColumn(c));  // will remap to elimination order later
             u_rows.val.push_back(v);
             max_u_entry_ = std::max(max_u_entry_, std::abs(v));
