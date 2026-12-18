@@ -5087,8 +5087,11 @@ Real SparseLU::identityResidualForTesting(const SparseMatrix& matrix,
         std::fill(x.begin(), x.end(), 0.0);
         const SparseVectorView c = matrix.col(basis_cols[static_cast<std::size_t>(k)]);
         for (Index t = 0; t < c.size(); ++t) {
-            x[static_cast<std::size_t>(c.indices[static_cast<std::size_t>(t)])] =
-                c.values[static_cast<std::size_t>(t)];
+            // factorize leaves out entries in rows past the basis's dimension.
+            const Index row = c.indices[static_cast<std::size_t>(t)];
+            if (row < n) {
+                x[static_cast<std::size_t>(row)] = c.values[static_cast<std::size_t>(t)];
+            }
         }
         ftran(x);
         for (Index i = 0; i < n; ++i) {
