@@ -2661,6 +2661,43 @@ TEST_CASE("Pre-root Feasibility Jump passes over a row that no jump can violate"
     }
 }
 
+TEST_CASE("Pre-root Feasibility Jump scores a satisfied row that a jump can violate",
+          "[mip][heuristics]") {
+    // The only point is x2 = z = 1, x1 = u = 0. The search raises x1 first, for the
+    // large row, and then x2 for its own. The large row holds before and after x2
+    // moves, but only after it can x1 go back to 0 without violating the row. Were
+    // the row passed over there (#895), x1 would keep a score of about -kLarge, and
+    // the search would move u up and down until its work cap.
+    constexpr Real kLarge = 1e6;
+    const Real side = GENERATE(1.0, -1.0);  // The large row as a >= or as a <= row.
+    CAPTURE(side);
+    enum : Index { x1, x2, z, u, kCols };
+    LpProblem model;
+    model.num_cols = kCols;
+    model.num_rows = 5;
+    model.obj.assign(kCols, 0.0);
+    model.col_type.assign(kCols, VarType::Binary);
+    model.col_lower.assign(kCols, 0.0);
+    model.col_upper.assign(kCols, 1.0);
+    model.row_lower = {side > 0.0 ? kLarge : -kInf, 5.0, 1.0, -kInf, -kInf};
+    model.row_upper = {side > 0.0 ? kInf : -kLarge, kInf, kInf, 0.0, 0.0};
+    model.matrix = SparseMatrix(model.num_rows, kCols,
+                                {{0, x1, side * kLarge},
+                                 {0, x2, side * kLarge},
+                                 {1, x1, 5.0},
+                                 {1, z, 5.0},
+                                 {2, x2, 1.0},
+                                 {3, x1, 1.0},
+                                 {3, u, -1.0},
+                                 {4, u, 3.0}});
+    for (std::uint64_t seed = 1; seed <= 20; ++seed) {
+        CAPTURE(seed);
+        const auto found = heuristic_detail::runPreRootFeasibilityJump(model, seed, {}, 0);
+        REQUIRE(found.solution);
+        CHECK(pointHoldsModel(model, found.solution->values));
+    }
+}
+
 TEST_CASE("Pre-root Feasibility Jump retries refresh the target of a continuous slack",
           "[mip][heuristics]") {
     // Rows force every binary to 1, and their sum may exceed 1 only by y. Once y
