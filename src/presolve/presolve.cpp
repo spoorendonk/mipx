@@ -4685,6 +4685,11 @@ Index Presolver::dualFixing(LpProblem& lp, std::vector<bool>& col_removed,
     // with z = 1 it is at u_j (l_j). So x_j = l_j + (u_j - l_j) z (x_j = u_j
     // + (l_j - u_j) z) loses no optimum, and x_j is substituted out.
     //
+    // The complement (#873) is the same with 1 - z for z: z = 1 leaves r
+    // redundant and z = 0 forces x_j, as y does in sum_j x_j <= n y, where x_j
+    // = y. HiGHS's substituteCol has no such case; its probing with dual
+    // fixing finds those substitutions, one binary at a time.
+    //
     // HiGHS takes the bound z = 1 implies from every row holding x_j and z
     // that gives x_j a lower (upper) bound: those lock it downward (upward),
     // so r is the only one. Both tests are exact (ProductSum, #598) where
@@ -4748,57 +4753,63 @@ Index Presolver::dualFixing(LpProblem& lp, std::vector<bool>& col_removed,
         const Real target = direction > 0 ? uj : lj;
         const bool integral =
             lp.col_type[j] != VarType::Continuous && std::floor(lj) == lj && std::floor(uj) == uj;
-        // The value x_j must be pushed past (integral), or to, at z = 1.
+        // The value x_j must be pushed past (integral), or to, when z forces it.
         const Real test_value = integral ? target - static_cast<Real>(direction) : target;
         const Real aj_min = aj > 0.0 ? lj : uj;
         const Real aj_max = aj > 0.0 ? uj : lj;
+        // Whether z = 1 - forcing leaves r redundant and z = forcing forces
+        // x_j to target.
+        const auto decides = [&](Real az, Real forcing) -> bool {
+            // z at 1 - forcing: r's activity bounds with z's term there. Each
+            // gap is taken before err is read: gapTo sets err, and an operand
+            // of the comparison would be unsequenced with that write.
+            const Real min_z = az > 0.0 ? 0.0 : 1.0;  // z at r's least activity
+            const Real max_z = 1.0 - min_z;
+            const auto moveZ = [az](ProductSum& sum, Real from, Real to) {
+                if (from != to) {
+                    sum.add(az, to - from);
+                }
+            };
+            Real err = 0.0;
+            if (has_lower) {
+                ProductSum rest = act_min;
+                moveZ(rest, min_z, 1.0 - forcing);
+                const Real gap = gapTo(rest, lp.row_lower[r], err);
+                if (!(gap >= err)) {
+                    return false;
+                }
+            }
+            if (has_upper) {
+                ProductSum rest = act_max;
+                moveZ(rest, max_z, 1.0 - forcing);
+                const Real gap = gapTo(rest, lp.row_upper[r], err);
+                if (!(gap <= -err)) {
+                    return false;
+                }
+            }
+            // z at forcing: r's least (greatest) activity with x_j at
+            // test_value. Written to fail on a NaN gap.
+            ProductSum forced = upper_side ? act_min : act_max;
+            moveZ(forced, upper_side ? min_z : max_z, forcing);
+            forced.add(-aj, upper_side ? aj_min : aj_max);
+            forced.add(aj, test_value);
+            const Real gap = gapTo(forced, upper_side ? lp.row_upper[r] : lp.row_lower[r], err);
+            return upper_side ? (integral ? gap > err : gap >= err)
+                              : (integral ? gap < -err : gap <= -err);
+        };
+        const Real other = direction > 0 ? lj : uj;
         for (const auto [z, az] : work_->row(r)) {
             if (z == j || col_removed[z] || az == 0.0 || lp.col_type[z] == VarType::Continuous ||
                 lp.col_lower[z] != 0.0 || lp.col_upper[z] != 1.0) {
                 continue;
             }
-            // z = 0: r's activity bounds with z's term at 0. Each gap is
-            // taken before err is read: gapTo sets err, and an operand of
-            // the comparison would be unsequenced with that write.
-            Real err = 0.0;
-            if (has_lower) {
-                ProductSum rest = act_min;
-                if (az < 0.0) {
-                    rest.add(-az, 1.0);
-                }
-                const Real gap = gapTo(rest, lp.row_lower[r], err);
-                if (!(gap >= err)) {
-                    continue;
-                }
-            }
-            if (has_upper) {
-                ProductSum rest = act_max;
-                if (az > 0.0) {
-                    rest.add(-az, 1.0);
-                }
-                const Real gap = gapTo(rest, lp.row_upper[r], err);
-                if (!(gap <= -err)) {
-                    continue;
-                }
-            }
-            // z = 1: r's least (greatest) activity with x_j at test_value.
-            // Written to fail on a NaN gap.
-            ProductSum forced = upper_side ? act_min : act_max;
-            forced.add(-aj, upper_side ? aj_min : aj_max);
-            const Real z_at = upper_side ? (az > 0.0 ? 0.0 : 1.0) : (az > 0.0 ? 1.0 : 0.0);
-            if (z_at != 0.0) {
-                forced.add(-az, z_at);
-            }
-            forced.add(az, 1.0);
-            forced.add(aj, test_value);
-            const Real gap = gapTo(forced, upper_side ? lp.row_upper[r] : lp.row_lower[r], err);
-            const bool forces = upper_side ? (integral ? gap > err : gap >= err)
-                                           : (integral ? gap < -err : gap <= -err);
-            if (!forces) {
+            const bool direct = options_.enable_dual_fixing_substitution && decides(az, 1.0);
+            if (!direct && !(options_.enable_dual_fixing_complement && decides(az, 0.0))) {
                 continue;
             }
-            const Real offset = direction > 0 ? lj : uj;
-            const Real scale = direction > 0 ? uj - lj : lj - uj;
+            // x_j is at target when z forces it, at its other bound when not.
+            const Real offset = direct ? other : target;
+            const Real scale = direct ? target - other : other - target;
             if (!substituteByBinary(lp, j, z, offset, scale, col_removed, row_removed,
                                     row_active_nnz, col_active_nnz, next_dirty_rows,
                                     next_dirty_cols)) {
@@ -4822,7 +4833,11 @@ Index Presolver::dualFixing(LpProblem& lp, std::vector<bool>& col_removed,
             }
             ++changes;
             ++stats_.vars_removed;
-            ++stats_.dual_fixing_substitution_changes;
+            if (direct) {
+                ++stats_.dual_fixing_substitution_changes;
+            } else {
+                ++stats_.dual_fixing_complement_changes;
+            }
             return true;
         }
         return false;
@@ -4830,7 +4845,8 @@ Index Presolver::dualFixing(LpProblem& lp, std::vector<bool>& col_removed,
     // HiGHS substitutes only in a MIP's presolve; skipped with a proof log,
     // as the enumeration's substitutions are.
     const bool substitution_on =
-        options_.enable_dual_fixing_substitution && lp.hasIntegers() && work_->proof == nullptr;
+        (options_.enable_dual_fixing_substitution || options_.enable_dual_fixing_complement) &&
+        lp.hasIntegers() && work_->proof == nullptr;
 
     for (Index j : dirty_cols) {
         if (col_removed[j]) {

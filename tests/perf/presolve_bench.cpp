@@ -66,7 +66,8 @@ const std::string kUsage =
     "       [--csv FILE] [--check-postsolve [--solu FILE] [--rel-tol T] [--time-limit S]]\n"
     "       [--parallel-cols] [--free-col-substitution] [--doubleton-fill-in] [--aggregator]\n"
     "       [--zero-cost-singletons] [--extended-dual-fixing] [--single-equation-dual-fixing]\n"
-    "       [--dual-fixing-substitution] [--dominated-columns] [--dependent-equations]\n"
+    "       [--dual-fixing-substitution] [--dual-fixing-complement] [--dominated-columns] "
+    "[--dependent-equations]\n"
     "       [--dual-implied-equations] [--sparsify] [--skip-bound-only-rounds]\n";
 
 struct Options {
@@ -89,6 +90,8 @@ struct Options {
     bool single_equation_dual_fixing = false;
     /// PresolveOptions::enable_dual_fixing_substitution (#727)
     bool dual_fixing_substitution = false;
+    /// PresolveOptions::enable_dual_fixing_complement (#873)
+    bool dual_fixing_complement = false;
     /// PresolveOptions::enable_dominated_columns (#361)
     bool dominated_columns = false;
     /// PresolveOptions::enable_dependent_equations (#393)
@@ -135,6 +138,8 @@ Options parse(int argc, char** argv) {
             opt.single_equation_dual_fixing = true;
         } else if (arg == "--dual-fixing-substitution") {
             opt.dual_fixing_substitution = true;
+        } else if (arg == "--dual-fixing-complement") {
+            opt.dual_fixing_complement = true;
         } else if (arg == "--dominated-columns") {
             opt.dominated_columns = true;
         } else if (arg == "--dependent-equations") {
@@ -412,6 +417,7 @@ int main(int argc, char** argv) {
         popts.enable_extended_dual_fixing = opt.extended_dual_fixing;
         popts.enable_single_equation_dual_fixing = opt.single_equation_dual_fixing;
         popts.enable_dual_fixing_substitution = opt.dual_fixing_substitution;
+        popts.enable_dual_fixing_complement = opt.dual_fixing_complement;
         popts.enable_dominated_columns = opt.dominated_columns;
         popts.enable_dependent_equations = opt.dependent_equations;
         popts.enable_dual_implied_equations = opt.dual_implied_equations;
@@ -462,6 +468,7 @@ int main(int argc, char** argv) {
     row.addInt("extended_dual_fixing", st.extended_dual_fixing_changes);
     row.addInt("single_equation_dual_fixing", st.single_equation_dual_fixing_changes);
     row.addInt("dual_fixing_substitution", st.dual_fixing_substitution_changes);
+    row.addInt("dual_fixing_complement", st.dual_fixing_complement_changes);
     row.addInt("implied_row_dual_bounds", st.implied_row_dual_bounds);
     row.addReal("dual_bounds_seconds", st.dual_bounds_seconds);
     row.addInt("weakly_dominated_col", st.weakly_dominated_col_changes);

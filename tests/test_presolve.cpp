@@ -9174,6 +9174,215 @@ TEST_CASE("Presolve: dual-fixing substitution replaces a column by a binary", "[
     }
 }
 
+namespace {
+
+/// The complement substitution's options (#873): #727's own case off.
+PresolveOptions dualComplementOptions(bool on) {
+    PresolveOptions opts = extendedDualOptions(false);
+    opts.enable_dual_fixing_complement = on;
+    return opts;
+}
+
+/// checkDualSubstitution, under the complement's options.
+std::vector<Real> checkDualComplement(const LpProblem& lp, Presolver& presolver) {
+    auto full = presolveSolvePostsolve(lp, presolver, dualComplementOptions(true));
+    CHECK(pointViolation(lp, full) <= 1e-9);
+    const Real direct = directOptimum(lp);
+    CHECK_THAT(objectiveAt(lp, full), WithinAbs(direct, 1e-9 * std::max(1.0, std::abs(direct))));
+    CHECK(presolver.stats().dual_fixing_substitution_changes == 0);
+    return full;
+}
+
+/// A facility model as MIPLIB neos-787933's: min sum y_i over two facilities,
+/// x_i1 + x_i2 + x_i3 <= 3 y_i, and each client j covered, x_1j + x_2j >= 1.
+/// Columns: y_1, y_2, then x_1j, x_2j; all binary. Facility 2 cannot serve
+/// client 3 (its x is out of that row), so y_1 = 1.
+LpProblem facilityModel(Real y_coef) {
+    LpProblem lp = rowsModel({1.0, 1.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0}, std::vector<Real>(8, 0.0),
+                             std::vector<Real>(8, 1.0),
+                             {{-kInf, 0.0, {{0, -y_coef}, {2, 1.0}, {3, 1.0}, {4, 1.0}}},
+                              {-kInf, 0.0, {{1, -y_coef}, {5, 1.0}, {6, 1.0}, {7, 1.0}}},
+                              {1.0, kInf, {{2, 1.0}, {5, 1.0}}},
+                              {1.0, kInf, {{3, 1.0}, {6, 1.0}}},
+                              {1.0, kInf, {{4, 1.0}}}});
+    lp.col_type.assign(8, VarType::Binary);
+    return lp;
+}
+
+/// min z_cost z1 - x0 - y2 - y3: x0 <= z_coef z1, x0 - y3 >= -1 and
+/// x0 + y2 >= 1; x0 in [0, 4], z1 and y2 binary, y3 in [0, 10]. x0's one up
+/// lock is row 0: z1 = 1 leaves it redundant (z_coef >= 4), z1 = 0 forces
+/// x0 <= 0.
+LpProblem upComplementModel(Real z_coef, Real z_cost) {
+    LpProblem lp =
+        rowsModel({-1.0, z_cost, -1.0, -1.0}, {0.0, 0.0, 0.0, 0.0}, {4.0, 1.0, 1.0, 10.0},
+                  {{-kInf, 0.0, {{0, 1.0}, {1, -z_coef}}},
+                   {-1.0, kInf, {{0, 1.0}, {3, -1.0}}},
+                   {1.0, kInf, {{0, 1.0}, {2, 1.0}}}});
+    lp.col_type[1] = VarType::Binary;
+    lp.col_type[2] = VarType::Binary;
+    return lp;
+}
+
+}  // namespace
+
+TEST_CASE("Presolve: dual-fixing complement replaces a column by a binary", "[presolve]") {
+    SECTION("off, and #727's case alone, leave the column") {
+        const LpProblem lp = upComplementModel(4.0, 2.0);
+        for (const PresolveOptions& opts :
+             {dualComplementOptions(false), dualSubstitutionOptions(true)}) {
+            Presolver presolver;
+            presolveSolvePostsolve(lp, presolver, opts);
+            CHECK(presolver.stats().dual_fixing_complement_changes == 0);
+            CHECK(presolver.stats().dual_fixing_substitution_changes == 0);
+        }
+    }
+    SECTION("up: x0 = 4 z1, at z1 = 1 and at z1 = 0") {
+        for (const Real z_cost : {2.0, 20.0}) {
+            const LpProblem lp = upComplementModel(4.0, z_cost);
+            Presolver presolver;
+            const auto full = checkDualComplement(lp, presolver);
+            CHECK(presolver.stats().dual_fixing_complement_changes >= 1);
+            CHECK(presolver.stats().dual_fixing_changes >= 1);
+            CHECK_THAT(full[0], WithinAbs(z_cost < 10.0 ? 4.0 : 0.0, 1e-12));
+            CHECK_THAT(full[1], WithinAbs(z_cost < 10.0 ? 1.0 : 0.0, 1e-12));
+        }
+    }
+    SECTION("down: x0 = 4 - 4 z1, at z1 = 1 and at z1 = 0") {
+        // -x0 - 4 z1 <= -4: z1 = 0 forces x0 >= 4, z1 = 1 leaves x0 free.
+        for (const Real z_cost : {12.0, 1.0}) {
+            LpProblem lp = downSubstitutionModel(-4.0, z_cost);
+            lp.row_upper[0] = -4.0;
+            Presolver presolver;
+            const auto full = checkDualComplement(lp, presolver);
+            CHECK(presolver.stats().dual_fixing_complement_changes >= 1);
+            CHECK_THAT(full[0], WithinAbs(4.0 - 4.0 * full[1], 1e-12));
+            CHECK_THAT(full[1], WithinAbs(z_cost > 10.0 ? 0.0 : 1.0, 1e-12));
+        }
+    }
+    SECTION("up through a row's lower side, maximizing: -x0 + 4 z1 >= 0") {
+        LpProblem lp = upComplementModel(4.0, 2.0);
+        for (Real& c : lp.obj) {
+            c = -c;
+        }
+        lp.sense = Sense::Maximize;
+        lp.row_lower[0] = 0.0;
+        lp.row_upper[0] = kInf;
+        lp.matrix = SparseMatrix(
+            3, 4, {{0, 0, -1.0}, {0, 1, 4.0}, {1, 0, 1.0}, {1, 3, -1.0}, {2, 0, 1.0}, {2, 2, 1.0}});
+        Presolver presolver;
+        const auto full = checkDualComplement(lp, presolver);
+        CHECK(presolver.stats().dual_fixing_complement_changes >= 1);
+        CHECK_THAT(full[0], WithinAbs(4.0, 1e-12));
+        CHECK_THAT(full[1], WithinAbs(1.0, 1e-12));
+    }
+    SECTION("a shifted range: x0 in [1, 4] becomes 1 + 3 z1") {
+        // x0 - 3 z1 <= 1.
+        LpProblem lp = upComplementModel(3.0, 2.0);
+        lp.col_lower[0] = 1.0;
+        lp.row_upper[0] = 1.0;
+        Presolver presolver;
+        const auto full = checkDualComplement(lp, presolver);
+        CHECK(presolver.stats().dual_fixing_complement_changes >= 1);
+        CHECK_THAT(full[0], WithinAbs(1.0 + 3.0 * full[1], 1e-12));
+    }
+    SECTION("z1 = 1 not leaving the row redundant refuses it") {
+        // x0 + w <= 4 z1 with w in [0, 1] pushed up by its cost: at z1 = 1 the
+        // row still binds.
+        LpProblem lp = upComplementModel(4.0, 2.0);
+        lp.num_cols = 5;
+        lp.obj.push_back(-1.0);
+        lp.col_lower.push_back(0.0);
+        lp.col_upper.push_back(1.0);
+        lp.col_type.push_back(VarType::Continuous);
+        lp.col_names.emplace_back("c4");
+        lp.matrix = SparseMatrix(3, 5,
+                                 {{0, 0, 1.0},
+                                  {0, 1, -4.0},
+                                  {0, 4, 1.0},
+                                  {1, 0, 1.0},
+                                  {1, 3, -1.0},
+                                  {2, 0, 1.0},
+                                  {2, 2, 1.0}});
+        Presolver presolver;
+        checkDualComplement(lp, presolver);
+        CHECK(presolver.stats().dual_fixing_complement_changes == 0);
+    }
+    SECTION("z1 = 0 not forcing x0 to its bound refuses it") {
+        // x0 - 4 z1 <= 1 leaves x0 <= 1 at z1 = 0.
+        LpProblem lp = upComplementModel(4.0, 2.0);
+        lp.row_upper[0] = 1.0;
+        Presolver presolver;
+        checkDualComplement(lp, presolver);
+        CHECK(presolver.stats().dual_fixing_complement_changes == 0);
+    }
+    SECTION("an integer x0 is forced by rounding") {
+        // x0 integer in [0, 3]: 2 x0 - 5 z1 <= 1 leaves x0 <= 0.5 at z1 = 0,
+        // so x0 = 0; continuous, it would not be forced.
+        for (const bool integral : {true, false}) {
+            LpProblem lp = upComplementModel(4.0, 2.0);
+            lp.col_upper[0] = 3.0;
+            lp.row_upper[0] = 1.0;
+            lp.matrix = SparseMatrix(
+                3, 4,
+                {{0, 0, 2.0}, {0, 1, -5.0}, {1, 0, 1.0}, {1, 3, -1.0}, {2, 0, 1.0}, {2, 2, 1.0}});
+            if (integral) {
+                lp.col_type[0] = VarType::Integer;
+            }
+            Presolver presolver;
+            const auto full = checkDualComplement(lp, presolver);
+            CHECK((presolver.stats().dual_fixing_complement_changes >= 1) == integral);
+            if (integral) {
+                CHECK_THAT(full[0], WithinAbs(3.0 * full[1], 1e-12));
+            }
+        }
+    }
+    SECTION("an unbounded column on the forcing side refuses it") {
+        // x0 - y1 - 4 z2 <= 0 with y1 >= 0: z2 = 1 leaves the row redundant,
+        // but at z2 = 0 y1 lets x0 go up.
+        LpProblem lp = rowsModel({-1.0, 0.5, 10.0}, {0.0, 0.0, 0.0}, {4.0, kInf, 1.0},
+                                 {{-kInf, 0.0, {{0, 1.0}, {1, -1.0}, {2, -4.0}}}});
+        lp.col_type[2] = VarType::Binary;
+        Presolver presolver;
+        const auto full = checkDualComplement(lp, presolver);
+        CHECK(presolver.stats().dual_fixing_complement_changes == 0);
+        CHECK_THAT(objectiveAt(lp, full), WithinAbs(-2.0, 1e-9));
+    }
+    SECTION("no binary in the lock row, or an LP, refuses it") {
+        for (const bool lp_only : {false, true}) {
+            LpProblem lp = upComplementModel(4.0, 2.0);
+            lp.col_type[1] = VarType::Continuous;
+            if (lp_only) {
+                lp.col_type[2] = VarType::Continuous;
+            }
+            Presolver presolver;
+            checkDualComplement(lp, presolver);
+            CHECK(presolver.stats().dual_fixing_complement_changes == 0);
+        }
+    }
+    SECTION("a facility's columns all become its binary") {
+        for (const Real y_coef : {3.0, 133.0}) {
+            const LpProblem lp = facilityModel(y_coef);
+            Presolver presolver;
+            const auto full = checkDualComplement(lp, presolver);
+            CHECK(presolver.stats().dual_fixing_complement_changes >= 2);
+            CHECK_THAT(full[0], WithinAbs(1.0, 1e-12));
+            CHECK_THAT(full[1], WithinAbs(0.0, 1e-12));
+        }
+    }
+    SECTION("with #727's substitution and the single-equation extension on too") {
+        const LpProblem lp = upComplementModel(4.0, 2.0);
+        PresolveOptions opts = dualComplementOptions(true);
+        opts.enable_dual_fixing_substitution = true;
+        opts.enable_single_equation_dual_fixing = true;
+        Presolver presolver;
+        const auto full = presolveSolvePostsolve(lp, presolver, opts);
+        CHECK(pointViolation(lp, full) <= 1e-9);
+        CHECK_THAT(objectiveAt(lp, full), WithinAbs(directOptimum(lp), 1e-9));
+        CHECK(presolver.stats().dual_fixing_complement_changes >= 1);
+    }
+}
+
 TEST_CASE("Presolve: implied row-dual bounds behind the dominated-columns flag", "[presolve]") {
     // min 2x + z + w, x free, z, w in [0, 5]: x + z >= 1, x + w >= 1,
     // z + w <= 8. x's dual constraint y0 + y1 = 2 bounds y0, y1 <= 2 (#375).

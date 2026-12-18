@@ -854,6 +854,10 @@ std::vector<PresolveCase> presolveCases() {
     PresolveOptions dual_substitution = o;
     dual_substitution.enable_dual_fixing_substitution = true;
     cases.push_back({"dual-fixing substitution (opt-in)", dual_substitution});
+    // Projects as the substitution does, with 1 - z for z.
+    PresolveOptions dual_complement = o;
+    dual_complement.enable_dual_fixing_complement = true;
+    cases.push_back({"dual-fixing complement", dual_complement});
     // Projects: the equation forces every substituted column to the value
     // its substitution gives it.
     PresolveOptions equation_probing = o;
@@ -909,6 +913,7 @@ std::vector<PresolveCase> presolveCases() {
     all.enable_mip_opposing_rows = true;
     all.enable_extended_dual_fixing = true;
     all.enable_dual_fixing_substitution = true;
+    all.enable_dual_fixing_complement = true;
     all.enable_dependent_equations = true;
     all.enable_dual_implied_equations = true;
     all.enable_equation_probing = true;
@@ -987,6 +992,10 @@ std::vector<PresolveReduction> presolveReductions() {
         {"dual-fixing substitution", &PresolveStats::dual_fixing_substitution_changes,
          [](const PresolveOptions& o) {
              return o.enable_dual_fixing && o.enable_dual_fixing_substitution;
+         }},
+        {"dual-fixing complement", &PresolveStats::dual_fixing_complement_changes,
+         [](const PresolveOptions& o) {
+             return o.enable_dual_fixing && o.enable_dual_fixing_complement;
          }},
         // Runs on LPs only, as the put-back below.
         {"dominated columns", &PresolveStats::dominated_col_changes,
@@ -1210,6 +1219,11 @@ std::vector<LpProblem> presolveAuditModels() {
     // row, allowing x0 to reach its lower bound and help the upper row.
     models.push_back(makeModel(Sense::Minimize, {3, 1, 1, 5}, {1, 0, 0, 0}, {5, 6, 1, 1},
                                {C, C, B, B}, {{1, 1, 1, 0}, {1, 0, 0, 4}, {0, 0, 1, 1}},
+                               {6, -kInf, 1}, {kInf, 6, kInf}));
+    // The same with a third binary in the cover row, so that the dual-fixing
+    // complement (#873) does not take x3 for 1 - x2 first.
+    models.push_back(makeModel(Sense::Minimize, {3, 1, 1, 5, 4}, {1, 0, 0, 0, 0}, {5, 6, 1, 1, 1},
+                               {C, C, B, B, B}, {{1, 1, 1, 0, 0}, {1, 0, 0, 4, 0}, {0, 0, 1, 1, 1}},
                                {6, -kInf, 1}, {kInf, 6, kInf}));
     // Opposing MIP rows (#468): the two inequalities enforce the same
     // cardinality equation without changing which binary points are feasible.

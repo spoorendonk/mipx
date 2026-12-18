@@ -210,6 +210,9 @@ struct PresolveStats {
     /// Of dual_fixing_changes, the columns substituted out by a binary of
     /// their single lock row (enable_dual_fixing_substitution, #727).
     Index dual_fixing_substitution_changes = 0;
+    /// The same by that rule's complement (enable_dual_fixing_complement,
+    /// #873).
+    Index dual_fixing_complement_changes = 0;
     Index empty_col_changes = 0;
     Index duplicate_row_changes = 0;
     Index parallel_row_changes = 0;
@@ -461,6 +464,14 @@ struct PresolveOptions {
     /// with x = u + (l - u) z. Requires enable_dual_fixing; skipped with a
     /// proof log. Off by default: the #727 solve smoke showed no gain.
     bool enable_dual_fixing_substitution = false;
+    /// That substitution's complement on a MIP (#873): z = 1 leaves R
+    /// redundant and z = 0 forces x to its bound l, so x = l + (u - l) z (or
+    /// to u, x = u + (l - u) z). It takes x_j <= y out of a set cover or
+    /// facility model whose rows sum_j x_j <= n y are the only ones holding
+    /// the x_j back: on MIPLIB neos-787933 it removes 61,944 of 63,708 columns
+    /// and 1,766 of 1,897 rows. HiGHS finds these by probing with dual
+    /// fixing. Requires enable_dual_fixing; skipped with a proof log.
+    bool enable_dual_fixing_complement = false;
     /// Dominated columns from implied row-dual bounds, as HiGHS's
     /// detectDominatedCol (#361), on an LP: a column whose reduced cost the
     /// implied row-dual bounds (#375) keep positive (negative) is fixed at
