@@ -570,8 +570,15 @@ void MipSolver::runRootReducedCostSubMip(const DualSimplexSolver& lp, Real root_
     }
 }
 
+Real MipSolver::rootSubMipLpAllowance(Int lp_iterations) const {
+    const Real iterations =
+        root_submip_history_.earlier_lp_iterations + static_cast<Real>(lp_iterations);
+    return root_submip_level_ > 0 ? 0.8 * iterations : 0.05 * iterations + 10000.0;
+}
+
 void MipSolver::runRootSubMipRens(DualSimplexSolver& lp, std::span<const Real> root_primals,
-                                  Int root_lp_iterations, SolutionPool& solutions, Real& incumbent,
+                                  Int root_lp_iterations, Int total_lp_iterations,
+                                  SolutionPool& solutions, Real& incumbent,
                                   std::vector<Real>& best_solution) {
     auto& stats = submip_rens_stats_;
     stats = {};
@@ -681,6 +688,17 @@ void MipSolver::runRootSubMipRens(DualSimplexSolver& lp, std::span<const Real> r
         }
 
         const Int dive_iterations_before = stats.lp_iterations;
+        // Deviation: HiGHS lets the dive backtrack from pruned nodes for as
+        // long as there are open ones. Under an optimal incumbent every node
+        // gets pruned, and on hypothyroid-k1 that took all the time left
+        // (#867). So a pruned node past the root sub-MIPs' allowance of LP
+        // iterations ends the heuristic.
+        const auto overAllowance = [&]() {
+            return incumbent < kInf &&
+                   root_submip_history_.lp_iterations +
+                           static_cast<Real>(stats.lp_iterations - dive_iterations_before) >=
+                       rootSubMipLpAllowance(total_lp_iterations + stats.lp_iterations);
+        };
         while (true) {
             if (!evaluateNode()) {
                 break;
@@ -688,6 +706,10 @@ void MipSolver::runRootSubMipRens(DualSimplexSolver& lp, std::span<const Real> r
             if (heur.currentNodePruned()) {
                 ++nbacktracks;
                 ++stats.backtracks;
+                if (overAllowance()) {
+                    stats.stopped_at_lp_allowance = true;
+                    break;
+                }
                 if (!heur.backtrack()) {
                     break;
                 }
@@ -796,7 +818,7 @@ void MipSolver::runRootSubMipRens(DualSimplexSolver& lp, std::span<const Real> r
 
         // An LP the dive could not solve, or no node left (the dive closed
         // the whole neighbourhood), ends the heuristic.
-        if (lp_failed || !heur.hasNode()) {
+        if (lp_failed || stats.stopped_at_lp_allowance || !heur.hasNode()) {
             break;
         }
         fixingrate = fixing_rate.get();

@@ -9463,14 +9463,14 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             log_.log(
                 "%s: ran=%d dive_nodes=%d backtracks=%d sub_mips=%d "
                 "sub_mip_nodes=%d fixing_rate=%.3f incumbents=%d lp_iters=%d work=%.3f "
-                "incumbent=%.10g time=%.2f\n",
+                "incumbent=%.10g time=%.2f%s\n",
                 name, s.ran ? 1 : 0, s.dive_nodes, s.backtracks, s.sub_mips, s.sub_mip_nodes,
                 s.fixing_rate, s.incumbents, s.lp_iterations, s.work_units,
-                log_obj_sign_ * incumbent, elapsed());
+                log_obj_sign_ * incumbent, elapsed(),
+                s.stopped_at_lp_allowance ? " (LP allowance)" : "");
         }
     };
-    // HiGHS's moreHeuristicsAllowed at the root: 5% of the LP iterations, and
-    // 10000, or 80% in a sub-MIP. Without an incumbent there is no limit.
+    // rootSubMipLpAllowance(), and without an incumbent no limit.
     //
     // Deviation (#765, the maintainer's choice of 2026-12-14): HiGHS scales a
     // sub-MIP's LP iterations by its unfixed share both in the heuristics'
@@ -9486,12 +9486,8 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     // 3 paths each, the gap was 0.6 points better on average and no incumbent
     // was worse (#765 issuecomment-7666628603).
     const auto rootSubMipAllowed = [&]() {
-        const Real iterations =
-            root_submip_history_.earlier_lp_iterations + static_cast<Real>(total_lp_iters);
-        const Real allowed =
-            root_submip_level_ > 0 ? 0.8 * iterations : 0.05 * iterations + 10000.0;
-        return timeLeft() > 0.0 &&
-               (incumbent == kInf || root_submip_history_.lp_iterations < allowed);
+        return timeLeft() > 0.0 && (incumbent == kInf || root_submip_history_.lp_iterations <
+                                                             rootSubMipLpAllowance(total_lp_iters));
     };
     if (root_submips && root_int_inf > 0 && rootSubMipAllowed()) {
         runRootReducedCostSubMip(lp, root_bound, solution_pool, incumbent, best_solution);
@@ -9500,7 +9496,8 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     if (root_int_inf > 0 &&
         (root_submips_enabled_ ? root_submips && rootSubMipAllowed()
                                : submip_rens_enabled_ && incumbent == kInf && timeLeft() > 0.0)) {
-        runRootSubMipRens(lp, root_primals, root_lp_iters, solution_pool, incumbent, best_solution);
+        runRootSubMipRens(lp, root_primals, root_lp_iters, total_lp_iters, solution_pool, incumbent,
+                          best_solution);
         finishRootSubMip("Sub-MIP RENS", submip_rens_stats_);
     }
 
