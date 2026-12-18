@@ -827,6 +827,11 @@ public:
     void setPreRootFeasibilityJumpFreshRetries(Int retries) {
         pre_root_feasibility_jump_fresh_retries_ = std::max<Int>(0, retries);
     }
+    /// Work cap of each of those searches, as a multiple of the matrix nonzeros (at
+    /// least 1).
+    void setPreRootFeasibilityJumpFreshWork(Int per_nonzero) {
+        pre_root_feasibility_jump_fresh_work_ = std::max<Int>(1, per_nonzero);
+    }
     void setPreRootLpFreeEnabled(bool enabled) { pre_root_lp_free_enabled_ = enabled; }
     void setPreRootLpFreeWorkBudget(double max_work_units) {
         pre_root_lp_free_work_budget_ = std::max(1.0, max_work_units);
@@ -1995,6 +2000,7 @@ private:
     Int root_lp_rounding_iter_limit_ = HeuristicRuntimeConfig::kDefaultRootLpRoundingIterLimit;
     bool pre_root_feasibility_jump_enabled_ = true;
     Int pre_root_feasibility_jump_fresh_retries_ = 7;
+    Int pre_root_feasibility_jump_fresh_work_ = 256;
     bool pre_root_lp_free_enabled_ = false;
     bool pre_root_lp_free_early_stop_ = true;
     Int pre_root_lp_free_max_rounds_ = 24;

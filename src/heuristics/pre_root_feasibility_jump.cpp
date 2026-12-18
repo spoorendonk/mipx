@@ -13,7 +13,7 @@
 namespace mipx::heuristic_detail {
 namespace {
 
-constexpr std::uint64_t kWorkPerNonzero = 256;
+constexpr std::uint64_t kFirstWorkPerNonzero = 256;
 constexpr Real kScoreTol = 1e-10;
 
 class DenseSet {
@@ -84,16 +84,18 @@ struct Breakpoint {
 // kind of search finds a point on every model where the other one does.
 class JumpSearch {
 public:
-    JumpSearch(const LpProblem& problem, std::uint64_t seed, Deadline deadline, bool fresh_targets)
+    JumpSearch(const LpProblem& problem, std::uint64_t seed, Deadline deadline, bool fresh_targets,
+               std::uint64_t work_per_nonzero)
         : problem_(problem),
           deadline_(deadline),
           fresh_targets_(fresh_targets),
-          limit_(kWorkPerNonzero * std::max(1, problem.matrix.numNonzeros()) +
+          limit_(work_per_nonzero * std::max(1, problem.matrix.numNonzeros()) +
                  4ULL * (static_cast<std::uint64_t>(problem.num_rows) + problem.num_cols)),
           rng_(seed),
           values_(problem.num_cols),
           jumps_(problem.num_cols),
           rows_(problem.num_rows),
+          largest_shift_(problem.num_rows, 0.0),
           violated_(problem.num_rows),
           improving_(problem.num_cols),
           stale_(fresh_targets ? problem.num_cols : 0) {}
@@ -177,7 +179,28 @@ private:
         // another root phase has already built it, so the cap stays reproducible.
         return violated_.size() == 0 ||
                (spend(2ULL * problem_.matrix.numNonzeros() + problem_.num_cols) &&
-                refreshAllJumps());
+                boundRowShifts() && refreshAllJumps());
+    }
+
+    // The most that one jump can change each row's activity. It is infinite when
+    // a column of the row has an infinite range, or a target that follows the row.
+    bool boundRowShifts() {
+        for (Index i = 0; i < problem_.num_rows; ++i) {
+            const auto row = problem_.matrix.row(i);
+            if (!spend(1ULL + row.size())) {
+                return false;
+            }
+            for (Index k = 0; k < row.size(); ++k) {
+                const auto& jump = jumps_[row.indices[k]];
+                if (row.values[k] != 0.0 && jump.lower < jump.upper) {
+                    const Real shift = jump.follows_rows
+                                           ? kInf
+                                           : std::abs(row.values[k]) * (jump.upper - jump.lower);
+                    largest_shift_[i] = std::max(largest_shift_[i], shift);
+                }
+            }
+        }
+        return true;
     }
 
     bool recomputeActivities() {
@@ -434,10 +457,6 @@ private:
         const auto col = problem_.matrix.col(moved);
         for (Index k = 0; k < col.size(); ++k) {
             const Index i = col.indices[k];
-            const auto row = problem_.matrix.row(i);
-            if (!spend(1ULL + row.size())) {
-                return false;
-            }
             const Real old_activity = rows_[i].activity;
             const Real new_activity = old_activity + col.values[k] * change;
             if (!std::isfinite(new_activity)) {
@@ -445,6 +464,20 @@ private:
             }
             const Real lower = problem_.row_lower[i];
             const Real upper = problem_.row_upper[i];
+            // When no jump can violate the row, before or after this move, it adds
+            // nothing to any score, and its entries need no visit (#895).
+            if (std::min(old_activity, new_activity) - largest_shift_[i] >= lower &&
+                std::max(old_activity, new_activity) + largest_shift_[i] <= upper) {
+                if (!spend(1)) {
+                    return false;
+                }
+                setActivity(i, new_activity);
+                continue;
+            }
+            const auto row = problem_.matrix.row(i);
+            if (!spend(1ULL + row.size())) {
+                return false;
+            }
             const auto& penalty = rows_[i];
             const Real base_change =
                 penalty.cost(new_activity, lower, upper) - penalty.cost(old_activity, lower, upper);
@@ -482,6 +515,7 @@ private:
     std::vector<Real> values_;
     std::vector<Jump> jumps_;
     std::vector<RowPenalty> rows_;
+    std::vector<Real> largest_shift_;
     DenseSet violated_;
     DenseSet improving_;
     DenseSet stale_;
@@ -491,11 +525,16 @@ private:
 }  // namespace
 
 PreRootJumpResult runPreRootFeasibilityJump(const LpProblem& problem, std::uint64_t seed,
-                                            Deadline deadline, Int fresh_retries) {
+                                            Deadline deadline, Int fresh_retries,
+                                            Int fresh_work_per_nonzero) {
     PreRootJumpResult result;
     for (Int t = 0; t <= fresh_retries && !result.solution && !deadline.passed(); ++t) {
         const std::uint64_t earlier = result.work;
-        result = JumpSearch(problem, seed + static_cast<std::uint64_t>(t), deadline, t > 0).run();
+        const bool fresh = t > 0;
+        result = JumpSearch(problem, seed + static_cast<std::uint64_t>(t), deadline, fresh,
+                            fresh ? static_cast<std::uint64_t>(fresh_work_per_nonzero)
+                                  : kFirstWorkPerNonzero)
+                     .run();
         result.work += earlier;
     }
     return result;

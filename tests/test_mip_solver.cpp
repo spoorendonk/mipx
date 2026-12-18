@@ -2615,6 +2615,52 @@ TEST_CASE("Pre-root Feasibility Jump bounds deterministic work on conflicting ro
     CHECK(expired.work == 0);
 }
 
+TEST_CASE("Pre-root Feasibility Jump passes over a row that no jump can violate",
+          "[mip][heuristics]") {
+    // A cover of each pair of neighbors on a cycle, with or without a budget row over
+    // every binary that has room for all of them and one more (#895).
+    constexpr Index kBinaries = 200;
+    const auto cover = [](bool budget) {
+        LpProblem model;
+        model.num_cols = kBinaries;
+        model.num_rows = kBinaries + budget;
+        model.obj.assign(kBinaries, 1.0);
+        model.col_type.assign(kBinaries, VarType::Binary);
+        model.col_lower.assign(kBinaries, 0.0);
+        model.col_upper.assign(kBinaries, 1.0);
+        model.row_lower.assign(model.num_rows, 1.0);
+        model.row_upper.assign(model.num_rows, kInf);
+        std::vector<Triplet> entries;
+        for (Index j = 0; j < kBinaries; ++j) {
+            entries.push_back({j, j, 1.0});
+            entries.push_back({j, (j + 1) % kBinaries, 1.0});
+            if (budget) {
+                entries.push_back({kBinaries, j, 1.0});
+            }
+        }
+        if (budget) {
+            model.row_lower.back() = -kInf;
+            model.row_upper.back() = kBinaries + 1.0;
+        }
+        model.matrix = SparseMatrix(model.num_rows, kBinaries, entries);
+        return model;
+    };
+    const auto without = cover(false);
+    const auto with = cover(true);
+    for (std::uint64_t seed = 1; seed <= 5; ++seed) {
+        CAPTURE(seed);
+        const auto plain = heuristic_detail::runPreRootFeasibilityJump(without, seed, {}, 0);
+        const auto budget = heuristic_detail::runPreRootFeasibilityJump(with, seed, {}, 0);
+        REQUIRE(plain.solution);
+        REQUIRE(budget.solution);
+        CHECK(pointHoldsModel(with, budget.solution->values));
+        CHECK(budget.solution->values == plain.solution->values);
+        // Set-up reads the row a fixed number of times. At least half of the binaries
+        // move, and visiting the row for each would add about 100 reads of it.
+        CHECK(budget.work - plain.work < 20ULL * kBinaries);
+    }
+}
+
 TEST_CASE("Pre-root Feasibility Jump retries refresh the target of a continuous slack",
           "[mip][heuristics]") {
     // Rows force every binary to 1, and their sum may exceed 1 only by y. Once y
@@ -2661,13 +2707,17 @@ TEST_CASE("Pre-root Feasibility Jump retries refresh the target of a continuous 
             CHECK(fresh.work == stale.work);
         } else {
             CHECK(fresh.work > stale.work);
+            // A retry stops at its own work cap, here too small for its set-up.
+            CHECK_FALSE(
+                heuristic_detail::runPreRootFeasibilityJump(model, seed, {}, 1, 1).solution);
             ++trapped;
         }
     }
     CHECK(trapped > 0);
 
     // The solver retries by default, and not with zero retries.
-    const auto first_source = [&](std::uint64_t seed, std::optional<Int> retries) {
+    const auto first_source = [&](std::uint64_t seed, std::optional<Int> retries,
+                                  std::optional<Int> work = std::nullopt) {
         MipSolver solver;
         solver.setVerbose(false);
         solver.setPresolve(false);
@@ -2676,6 +2726,9 @@ TEST_CASE("Pre-root Feasibility Jump retries refresh the target of a continuous 
         solver.setHeuristicSeed(seed);
         if (retries) {
             solver.setPreRootFeasibilityJumpFreshRetries(*retries);
+        }
+        if (work) {
+            solver.setPreRootFeasibilityJumpFreshWork(*work);
         }
         solver.load(model);
         std::string first;
@@ -2693,7 +2746,10 @@ TEST_CASE("Pre-root Feasibility Jump retries refresh the target of a continuous 
     for (std::uint64_t seed = 1; seed <= 20; ++seed) {
         CAPTURE(seed);
         CHECK(first_source(seed, std::nullopt) == "pre_root_feasibility_jump");
-        missed += first_source(seed, 0) != "pre_root_feasibility_jump";
+        const bool miss = first_source(seed, 0) != "pre_root_feasibility_jump";
+        // A work cap too small for a retry leaves the first search alone.
+        CHECK((first_source(seed, std::nullopt, 1) != "pre_root_feasibility_jump") == miss);
+        missed += miss;
     }
     CHECK(missed > 0);
 }

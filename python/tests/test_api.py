@@ -222,6 +222,7 @@ def test_pre_root_feasibility_jump_can_be_toggled(enabled: bool) -> None:
     solver.set_verbose(False)
     solver.set_pre_root_feasibility_jump_enabled(enabled)
     solver.set_pre_root_feasibility_jump_fresh_retries(2 if enabled else 0)
+    solver.set_pre_root_feasibility_jump_fresh_work(512)
     solver.load(mipx.read_mps(str(data_path("cli_features.mps"))))
     result = solver.solve()
     assert result.status == mipx.Status.Optimal

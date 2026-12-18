@@ -7962,7 +7962,8 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         const auto now = Deadline::Clock::now();
         const auto deadline = Deadline::after(std::min(3.0, 0.25 * timeLeft(now)), now);
         auto jump = heuristic_detail::runPreRootFeasibilityJump(
-            problem_, heuristic_seed_, deadline, pre_root_feasibility_jump_fresh_retries_);
+            problem_, heuristic_seed_, deadline, pre_root_feasibility_jump_fresh_retries_,
+            pre_root_feasibility_jump_fresh_work_);
         auto validationWork = [](const LpProblem& model) {
             return static_cast<std::uint64_t>(model.matrix.numNonzeros()) + model.num_rows +
                    model.num_cols;
