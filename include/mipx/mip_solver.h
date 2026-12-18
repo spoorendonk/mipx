@@ -643,10 +643,13 @@ public:
     /// Replace the effort mode's root limits, each on its own; a zero keeps the
     /// mode's. Zero max cut rounds or the Off mode still runs no root round.
     /// A negative value throws std::invalid_argument. Until it is called, the
-    /// Auto effort mode takes kDefaultRootCutLimits (#778) and the other modes
-    /// keep their own; RootCutLimits{} keeps the mode's in every mode.
+    /// Auto effort mode takes kDefaultRootCutLimits (#778), with the number of
+    /// rounds of setRootCutOrthogonalSelection when that is on, and the other
+    /// modes keep their own; RootCutLimits{} keeps the mode's in every mode.
     void setRootCutLimits(const RootCutLimits& limits);
-    /// The root limits a solve takes: those set, else the default above.
+    /// The root limits set, else the default above. The orthogonal selection's
+    /// number of rounds depends on the problem and is not in it: the default's
+    /// is returned in its place.
     [[nodiscard]] RootCutLimits getRootCutLimits() const {
         if (root_cut_limits_set_ || cut_effort_mode_ != CutEffortMode::Auto) {
             return root_cut_limits_;

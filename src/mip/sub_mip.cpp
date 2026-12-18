@@ -57,6 +57,8 @@ MipResult solveSubMip(const LpProblem& sub, const SubMipSettings& settings,
     // The root cut defaults of #778 were measured on whole solves only too.
     sub_solver.setRootCutLimits(RootCutLimits{});
     sub_solver.setRootCutRecheck(false);
+    // HiGHS also ends a sub-MIP's root loop by its stall rule, after at most 5
+    // rounds. Here the loop keeps the effort mode's own end (#874).
     sub_solver.setRootCutOrthogonalSelection(false);
     sub_solver.setRootCutRetryBackoff(false);
     sub_solver.setPathCuts(false);

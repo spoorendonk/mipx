@@ -2838,11 +2838,13 @@ TEST_CASE("MipSolver: the orthogonal selection's loop limits and the retry backo
         Real objective;
         bool operator==(const Root&) const = default;
     };
-    const auto root = [&](bool orthogonal, bool backoff, std::optional<RootCutLimits> limits) {
+    const auto root = [&](bool orthogonal, bool backoff, std::optional<RootCutLimits> limits,
+                          CutEffortMode mode = CutEffortMode::Auto) {
         MipSolver solver;
         solver.setVerbose(false);
         solver.setPresolve(false);
         solver.setNodeLimit(1);
+        solver.setCutEffortMode(mode);
         solver.setRootCutOrthogonalSelection(orthogonal);
         solver.setRootCutRetryBackoff(backoff);
         if (limits) {
@@ -2864,6 +2866,8 @@ TEST_CASE("MipSolver: the orthogonal selection's loop limits and the retry backo
     CHECK(limited.rounds == 12);
     CHECK_FALSE(limited.stalled);
     CHECK(root(true, false, RootCutLimits{}).rounds == 6);
+    // The other effort modes keep their own number of rounds.
+    CHECK(root(true, false, std::nullopt, CutEffortMode::Conservative).rounds == 8);
     // The stall rule holds with them too.
     const auto stalled = root(true, false, RootCutLimits{.rounds = 400});
     CHECK(stalled.rounds > 12);

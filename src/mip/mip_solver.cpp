@@ -10485,10 +10485,10 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
     cut_manager.setBaseLimits(max_cut_rounds_, max_cuts_per_round_);
     RootCutLimits root_limits = getRootCutLimits();
     // The near-orthogonal selection always takes HiGHS's stall rule with it, and
-    // its round limit unless limits are set. In HiGHS that limit holds until
-    // the first restart. A restart inside evaluateRootNode lowers it to the
-    // rounds done so far, and a later root has none; here each loop has the
-    // limit of the problem it runs on (#874).
+    // in the Auto mode its round limit unless limits are set. In HiGHS a restart
+    // inside evaluateRootNode keeps that limit, lowered to the rounds done so
+    // far unless the loop was cut short (stall == -1), and a later root has
+    // none; here each loop has the limit of the problem it runs on (#874).
     std::optional<RootCutStall> stall;
     if (orthogonal_selection) {
         stall.emplace(lp.getPrimalValues(), lp.getObjective());
