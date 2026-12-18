@@ -9227,6 +9227,8 @@ LpProblem upComplementModel(Real z_coef, Real z_cost) {
 }  // namespace
 
 TEST_CASE("Presolve: dual-fixing complement replaces a column by a binary", "[presolve]") {
+    CHECK(PresolveOptions::mip().enable_dual_fixing_complement);
+    CHECK_FALSE(PresolveOptions{}.enable_dual_fixing_complement);
     SECTION("off, and #727's case alone, leave the column") {
         const LpProblem lp = upComplementModel(4.0, 2.0);
         for (const PresolveOptions& opts :

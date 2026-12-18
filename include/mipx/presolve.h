@@ -470,7 +470,8 @@ struct PresolveOptions {
     /// facility model whose rows sum_j x_j <= n y are the only ones holding
     /// the x_j back: on MIPLIB neos-787933 it removes 61,944 of 63,708 columns
     /// and 1,766 of 1,897 rows. HiGHS finds these by probing with dual
-    /// fixing. Requires enable_dual_fixing; skipped with a proof log.
+    /// fixing. Requires enable_dual_fixing; skipped with a proof log. On by
+    /// default for a MIP (mip()).
     bool enable_dual_fixing_complement = false;
     /// Dominated columns from implied row-dual bounds, as HiGHS's
     /// detectDominatedCol (#361), on an LP: a column whose reduced cost the
@@ -717,7 +718,9 @@ struct PresolveOptions {
     /// x - 2y <= 0 becomes x - 1.000000002 y <= 0). Parity fixing changes five
     /// of 249 MIPLIB models (#871): it solves enlight_hard, which the tree
     /// finds no point for in 120 s, and on permuted copies of the other four
-    /// the incumbents at 120 s are about even.
+    /// the incumbents at 120 s are about even. The dual-fixing complement
+    /// changes 36 of 317 (#873): it solves neos-787933, which takes over 120 s
+    /// without it, in about a second, and the other 35 are about even.
     [[nodiscard]] static PresolveOptions mip() {
         PresolveOptions o;
         o.enable_sparsify = true;
@@ -726,6 +729,7 @@ struct PresolveOptions {
         o.enable_integer_row_strengthening = true;
         o.enable_size_gate = true;
         o.enable_parity_fixing = true;
+        o.enable_dual_fixing_complement = true;
         return o;
     }
 
