@@ -417,3 +417,44 @@ TEST_CASE("Compact NodeQueue matches existing policies through mixed removals an
     }
     compare();
 }
+
+TEST_CASE("NodeQueue keeps the open weight through every insertion and removal", "[node_queue]") {
+    const bool compact = GENERATE(false, true);
+    NodeQueue queue(NodePolicy::BestFirst, compact);
+    CHECK(queue.openWeight() == 0.0);
+    // Powers of two down to 2^-7 add up exactly.
+    const auto check = [&] {
+        Real sum = 0.0;
+        queue.visitQueuedNodes([&](const BnbNode& node) { sum += std::ldexp(1.0, -node.depth); });
+        CHECK(queue.openWeight() == sum);
+    };
+    for (Int i = 0; i < 60; ++i) {
+        BnbNode node;
+        node.depth = i % 8;
+        node.lp_bound = 1.0 + i % 9;
+        queue.push(node);
+        check();
+        if (i % 3 == 2) {
+            queue.popById((i * 11) % (i + 1));
+            check();
+        }
+        if (i % 4 == 3) {
+            queue.pop();
+            check();
+        }
+        if (i % 17 == 16) {
+            queue.prune(7.0);
+            check();
+        }
+    }
+    auto nodes = queue.takeAll();
+    REQUIRE_FALSE(nodes.empty());
+    CHECK(queue.openWeight() == 0.0);
+    queue.replaceAll(std::move(nodes));
+    CHECK(queue.openWeight() > 0.0);
+    check();
+    while (!queue.empty()) {
+        queue.pop();
+    }
+    CHECK(queue.openWeight() == 0.0);
+}

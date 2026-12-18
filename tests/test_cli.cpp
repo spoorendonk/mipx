@@ -1760,4 +1760,25 @@ TEST_CASE("CLI: an Infeasible of the final primal tolerance is checked unpresolv
     }
 }
 
+TEST_CASE("CLI: --submip-rins reaches the tree search", "[cli]") {
+    // A root restart or cutoff probing could close the model without a tree.
+    const std::string base = "'" + testDataDir() +
+                             "/root_cuts_mip.lp' --threads 1 --no-cuts --no-root-restart "
+                             "--no-cutoff-probing --verbose ";
+    const auto off = runSolver(base);
+    const auto on = runSolver(base + "--submip-rins");
+    const auto toggled = runSolver(base + "--submip-rins --no-submip-rins");
+    // It shares the root sub-MIPs' budget and is off without them.
+    const auto no_root = runSolver(base + "--submip-rins --no-root-submip");
+
+    CHECK(on.mentions("Sub-MIP RINS: node="));
+    for (const auto* run : {&off, &toggled, &no_root}) {
+        CHECK_FALSE(run->mentions("Sub-MIP RINS:"));
+    }
+    for (const auto* run : {&off, &on, &toggled, &no_root}) {
+        CHECK(run->exit_code == 0);
+        CHECK(run->mentions("Objective: 2.5800000000e+02"));
+    }
+}
+
 #endif  // MIPX_HAS_SOLVE_BINARY && !_WIN32

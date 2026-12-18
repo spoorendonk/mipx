@@ -230,6 +230,7 @@ void NodeQueue::insertNode(BnbNode node) {
     if (!inserted) {
         throw std::runtime_error("NodeQueue duplicate node id");
     }
+    open_weight_ += std::ldexp(1.0, -it->second.node.depth);
     if (compact_) {
         it->second.compact_slot = compact_->insert(key);
         return;
@@ -242,6 +243,7 @@ void NodeQueue::insertNode(BnbNode node) {
 }
 
 void NodeQueue::eraseNode(std::map<Int, StoredNode>::iterator it) {
+    open_weight_ -= std::ldexp(1.0, -it->second.node.depth);
     if (compact_) {
         compact_->erase(it->second.compact_slot);
     } else {
@@ -390,6 +392,7 @@ std::vector<BnbNode> NodeQueue::takeAll() {
 
 void NodeQueue::clear() {
     nodes_.clear();
+    open_weight_ = 0.0;
     if (compact_)
         compact_->clear();
     best_bound_.clear();

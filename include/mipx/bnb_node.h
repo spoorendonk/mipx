@@ -100,6 +100,8 @@ public:
 
     Int size() const;
     bool empty() const;
+    /// The share of the tree still queued: 2^-depth summed over the nodes.
+    Real openWeight() const { return nodes_.empty() ? 0.0 : open_weight_; }
     void setPolicy(NodePolicy policy) { policy_ = policy; }
 
     /// Remove nodes with bound >= cutoff.
@@ -202,6 +204,7 @@ private:
     std::set<NodeKey, DepthBiasedLess> depth_biased_;
     std::optional<CompactIndexes> compact_;
     Int next_id_ = 0;
+    Real open_weight_ = 0.0;  // openWeight(), kept by every insertion and removal.
 };
 
 }  // namespace mipx

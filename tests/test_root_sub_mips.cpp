@@ -472,3 +472,86 @@ TEST_CASE("Root sub-MIPs: the RENS dive's point lies on the rows", "[rootsubmip]
     CHECK(solver.getSubMipRensStats().incumbents > 0);
     CHECK_THAT(result.objective, WithinAbs(1.0, 1e-9));
 }
+
+TEST_CASE("Sub-MIP RINS: it improves an incumbent and keeps the optimum", "[rootsubmip]") {
+    std::mt19937 rng(8701);
+    Int ran = 0;
+    Int improved = 0;
+    Int same_tree = 0;
+    for (Int k = 0; k < 200; ++k) {
+        LpProblem lp = randomModel(rng, 4 + k % 5);
+        if (k % 4 == 3) {
+            maximize(lp);
+        }
+        const std::optional<Real> optimum = enumerateOptimum(lp);
+        CAPTURE(k, optimum.value_or(kInf));
+
+        // One level above the last, RINS runs in this tree only: the root
+        // sub-MIPs are of the last level and do the same with and without it.
+        const auto solveWith = [&](MipSolver& solver, bool rins) {
+            useWeakRoot(solver);
+            solver.setRootSubMipLevel(MipSolver::kMaxRootSubMipLevel - 1);
+            solver.setSubMipRinsEnabled(rins);
+            solver.load(lp);
+            return solver.solve();
+        };
+        MipSolver plain;
+        const MipResult without = solveWith(plain, false);
+        CHECK_FALSE(plain.getSubMipRinsStats().ran);
+        MipSolver solver;
+        const MipResult result = solveWith(solver, true);
+        if (!optimum) {
+            CHECK(result.status == Status::Infeasible);
+            continue;
+        }
+        REQUIRE(result.status == Status::Optimal);
+        CHECK_THAT(result.objective, WithinAbs(*optimum, kObjTol));
+        REQUIRE(holds(lp, result.solution, 1e-6));
+
+        const auto& rins = solver.getSubMipRinsStats();
+        ran += rins.ran ? 1 : 0;
+        improved += rins.incumbents;
+        if (rins.ran && rins.incumbents == 0) {
+            // It works on a copy of the node LP, so the tree goes on unchanged.
+            CHECK(result.nodes == without.nodes);
+            CHECK(result.lp_iterations - rins.lp_iterations == without.lp_iterations);
+            ++same_tree;
+        }
+    }
+    CAPTURE(ran, improved, same_tree);
+    CHECK(ran > 0);
+    CHECK(improved > 0);
+    CHECK(same_tree > 0);
+}
+
+TEST_CASE("Sub-MIP RINS: it needs the root sub-MIPs and a level below the last", "[rootsubmip]") {
+    std::mt19937 rng(8702);
+    Int ran = 0;
+    for (Int k = 0; k < 60; ++k) {
+        const LpProblem lp = randomModel(rng, 4 + k % 5);
+        CAPTURE(k);
+        // As a sub-MIP: RINS runs in its tree, down to the level before the last.
+        const DualSimplexOptions options = DualSimplexOptions::legacy();
+        SubMipSettings settings{.lp_options = options, .node_limit = 1000, .submip_rins = true};
+        for (const Int level :
+             {0, 1, MipSolver::kMaxRootSubMipLevel - 1, MipSolver::kMaxRootSubMipLevel}) {
+            settings.root_submip_level = level;
+            NestedSubMips nested;
+            (void)solveSubMip(lp, settings, Deadline{}, &nested);
+            if (level == 0 || level == MipSolver::kMaxRootSubMipLevel) {
+                CHECK_FALSE(nested.rins_ran);
+            } else {
+                ran += nested.rins_ran ? 1 : 0;
+            }
+        }
+
+        MipSolver solver;
+        useWeakRoot(solver);
+        solver.setRootSubMipsEnabled(false);
+        solver.setSubMipRinsEnabled(true);
+        solver.load(lp);
+        (void)solver.solve();
+        CHECK_FALSE(solver.getSubMipRinsStats().ran);
+    }
+    CHECK(ran > 0);
+}

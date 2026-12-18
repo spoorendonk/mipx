@@ -24,11 +24,14 @@ struct SubMipSettings {
     /// The sub-MIP's MipSolver::setRootSubMipLevel, from 1, when it runs the
     /// root sub-MIPs itself. 0 for a sub-MIP without them.
     Int root_submip_level = 0;
+    /// MipSolver::setSubMipRinsEnabled.
+    bool submip_rins = false;
 };
 
 /// What a sub-MIP's own root sub-MIPs did: its MipSolver getters after the solve.
 struct NestedSubMips {
     Int deepest_level = 0;
+    bool rins_ran = false;  // RINS in the sub-MIP's own tree.
 };
 
 /// Solve `sub` with `settings`, stopping at `deadline` when it is set.

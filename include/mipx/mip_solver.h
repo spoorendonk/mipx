@@ -506,7 +506,7 @@ struct MipRootSubMipStats {
     Int incumbents = 0;           // Improving solutions found (dive LP or sub-MIP).
     Int lp_iterations = 0;        // Dive LPs and sub-MIPs.
     double work_units = 0.0;      // Dive LPs and sub-MIPs.
-    // The dive ended at a pruned node, past rootSubMipLpAllowance().
+    // The dive ended at a pruned node, past the sub-MIPs' LP iteration limit.
     bool stopped_at_lp_allowance = false;
 };
 
@@ -829,6 +829,11 @@ public:
     /// Unlike HiGHS, the total holds the sub-MIPs' iterations unscaled (#765).
     /// At kMaxRootSubMipLevel there are none.
     void setRootSubMipLevel(Int level) { root_submip_level_ = level; }
+    /// Run HiGHS's RINS sub-MIP (#870) at the nodes of the serial tree, under an
+    /// incumbent and an LP iteration budget, and in the trees of the root
+    /// sub-MIPs, which are always serial. Off with setRootSubMipsEnabled(false),
+    /// as it shares their budget.
+    void setSubMipRinsEnabled(bool enabled) { submip_rins_enabled_ = enabled; }
     void setSymmetryEnabled(bool enabled) { symmetry_enabled_ = enabled; }
     void setExactRefinementMode(ExactRefinementMode mode) { exact_refinement_mode_ = mode; }
     void setExactRefinementRationalCheck(bool enabled) {
@@ -1233,6 +1238,9 @@ public:
     /// The last root's RENS and root reduced-cost heuristic.
     const MipRootSubMipStats& getSubMipRensStats() const { return submip_rens_stats_; }
     const MipRootSubMipStats& getRootReducedCostStats() const { return root_reduced_cost_stats_; }
+    /// Summed over the RINS sub-MIPs of this solve's own tree; fixing_rate is
+    /// the last one's.
+    const MipRootSubMipStats& getSubMipRinsStats() const { return submip_rins_stats_; }
     /// The setRootSubMipLevel of the deepest root sub-MIP solved, 0 for none.
     Int getDeepestRootSubMipLevel() const { return root_submip_history_.deepest_level; }
     /// Share an allowance across systematic probing, rapid learning and LP look-ahead.
@@ -1713,6 +1721,20 @@ private:
     void runRootSubMipRens(DualSimplexSolver& lp, std::span<const Real> root_primals,
                            Int root_lp_iterations, Int total_lp_iterations, SolutionPool& solutions,
                            Real& incumbent, std::vector<Real>& best_solution);
+    struct SubMipDive;  // RENS's and RINS's shared dive, in sub_mip.cpp.
+    /// HiGHS's RINS at a tree node (#870): dive from the global bounds towards
+    /// what `node_primals` and the incumbent agree on, then solve a sub-MIP.
+    /// Works on a copy of `node_lp` and fills last_submip_rins_stats_.
+    /// `allowed(n)` is subMipRinsAllowed() once RINS has used n LP iterations.
+    void runSubMipRins(const DualSimplexSolver& node_lp, std::span<const Real> node_primals,
+                       std::span<const Real> root_primals, Int nodes_explored,
+                       Int total_lp_iterations, const std::function<bool(Int)>& allowed,
+                       SolutionPool& solutions, Real& incumbent, std::vector<Real>& best_solution);
+    /// HiGHS's moreHeuristicsAllowed, for RINS: whether the heuristics' share of
+    /// the LP iterations leaves room. `open_weight` is the tree's open share,
+    /// `node_lp_iterations` what its own nodes took.
+    bool subMipRinsAllowed(Int total_lp_iterations, Int node_lp_iterations, Int leaves, Int nodes,
+                           Real open_weight) const;
     /// HiGHS's root reduced-cost heuristic (#765) on root_lurking_bounds_, with
     /// `lp` giving the root's column bounds. Moves the incumbent like RENS
     /// does, and fills root_reduced_cost_stats_.
@@ -1730,7 +1752,7 @@ private:
     MipResult solveRootSubMip(const DomainPropagator& domain, Real fixing_rate, Real unfixed_share,
                               const char* source, std::uint64_t salt, MipRootSubMipStats& stats,
                               SolutionPool& solutions, Real& incumbent,
-                              std::vector<Real>& best_solution);
+                              std::vector<Real>& best_solution, Int node_limit);
     /// Take a root sub-MIP heuristic's point if it is feasible and better.
     bool acceptRootSubMipPoint(std::vector<Real> point, const char* source,
                                MipRootSubMipStats& stats, SolutionPool& solutions, Real& incumbent,
@@ -1952,6 +1974,7 @@ private:
     // On: mean gap 14 points better on the #705 panel, 12 on a fresh set (#765).
     bool root_submips_enabled_ = true;
     Int root_submip_level_ = 0;
+    bool submip_rins_enabled_ = false;
     bool conflicts_enabled_ = true;
     bool conflict_activity_branching_enabled_ = false;
     bool conflict_watches_enabled_ = false;
@@ -2123,10 +2146,14 @@ private:
     MipCutoffProbingStats cutoff_probing_stats_{};
     MipRootSubMipStats submip_rens_stats_{};
     MipRootSubMipStats root_reduced_cost_stats_{};
+    MipRootSubMipStats submip_rins_stats_{};
+    MipRootSubMipStats last_submip_rins_stats_{};
     /// Over one solve(), its root restarts included: HiGHS's heuristic LP
     /// iterations and the fixing rates of its sub-MIPs, by outcome.
     struct RootSubMipHistory {
         Real lp_iterations = 0.0;
+        // What scaling the sub-MIPs' iterations left out of lp_iterations.
+        Real unscaled_excess = 0.0;
         Int deepest_level = 0;
         // All LP iterations of the roots before a restart, and those of them
         // before the root heuristics.

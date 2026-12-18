@@ -288,6 +288,7 @@ void printUsage(FILE* out) {
                  "[--pre-root-fj|--no-pre-root-fj] "
                  "[--submip-rens|--no-submip-rens] "
                  "[--root-submip|--no-root-submip] "
+                 "[--submip-rins|--no-submip-rins (serial tree)] "
                  "[--pre-root-lpfree|--no-pre-root-lpfree] [--pre-root-work W] "
                  "[--pre-root-rounds N] [--pre-root-no-early-stop] "
                  "[--pre-root-lplight|--no-pre-root-lplight] "
@@ -485,6 +486,7 @@ int main(int argc, char* argv[]) {
     std::optional<bool> pre_root_fj;
     std::optional<bool> submip_rens;
     std::optional<bool> root_submip;
+    std::optional<bool> submip_rins;
     bool pre_root_lpfree = false;
     double pre_root_work = 5.0e4;
     mipx::Int pre_root_rounds = 24;
@@ -1180,6 +1182,10 @@ int main(int argc, char* argv[]) {
             root_submip = true;
         } else if (arg == "--no-root-submip") {
             root_submip = false;
+        } else if (arg == "--submip-rins") {
+            submip_rins = true;
+        } else if (arg == "--no-submip-rins") {
+            submip_rins = false;
         } else if (arg == "--submip-rens") {
             submip_rens = true;
         } else if (arg == "--no-submip-rens") {
@@ -1830,6 +1836,9 @@ int main(int argc, char* argv[]) {
             }
             if (root_submip) {
                 solver.setRootSubMipsEnabled(*root_submip);
+            }
+            if (submip_rins) {
+                solver.setSubMipRinsEnabled(*submip_rins);
             }
             if (submip_rens) {
                 solver.setSubMipRensEnabled(*submip_rens);
