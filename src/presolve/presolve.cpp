@@ -6141,7 +6141,7 @@ Index Presolver::fixParities(LpProblem& lp, const std::vector<bool>& col_removed
                              const std::vector<bool>& row_removed,
                              std::vector<uint8_t>& next_dirty_rows,
                              std::vector<uint8_t>& next_dirty_cols) {
-    // Below this a Real is an exact integer and so is every one next to it.
+    // A Real holds every integer up to this size, and the next one, exactly.
     constexpr Real kMaxExact = 0x1p52;
     // The elimination's limits. The whole rule then took at most 0.19 s on
     // 249 MIPLIB models (square47, 8.5M nonzeros; a loaded Apple M-series
@@ -6190,6 +6190,7 @@ Index Presolver::fixParities(LpProblem& lp, const std::vector<bool>& col_removed
 
     const ParitySystem::Result found = system.solve(kMaxWordOps, kMaxWords);
     stats_.parity_rows_skipped += found.rows_skipped;
+    stats_.parity_back_stops += found.back_stopped ? 1 : 0;
     if (found.infeasible) {
         infeasible_ = true;
         return 0;

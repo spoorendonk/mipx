@@ -1138,8 +1138,11 @@ std::vector<LpProblem> presolveAuditModels() {
     models.push_back(makeModel(Sense::Minimize, {-1, -2}, {0, 0}, {kInf, kInf}, {C, C},
                                {{1, 1}, {1, -1}}, {0.5, -1}, {4, 2}));
     // Parity fixing (#871): row i sums every x_j but x_i, less 2 y_i; modulo
-    // 2 the x_j have one solution, then none once x0 is out of the last row.
-    for (const Real x0_last : {1.0, 0.0}) {
+    // 2 the x_j have one solution. Without x0 in the last row, that row adds
+    // nothing to the second and third, so only x3 is known, or with an odd
+    // side contradicts them.
+    for (const auto& [x0_last, last_side] :
+         {std::pair<Real, Real>{1, 0}, std::pair<Real, Real>{0, 0}, std::pair<Real, Real>{0, 1}}) {
         models.push_back(makeModel(Sense::Minimize, {1, 2, -1, 3, 1, -1, 2, 1},
                                    std::vector<Real>(8, 0.0), {1, 1, 1, 1, 1, 1, 1, 1},
                                    {B, B, B, B, I, I, I, I},
@@ -1147,7 +1150,7 @@ std::vector<LpProblem> presolveAuditModels() {
                                     {1, 0, 1, 1, 0, -2, 0, 0},
                                     {1, 1, 0, 1, 0, 0, -2, 0},
                                     {x0_last, 1, 1, 0, 0, 0, 0, -2}},
-                                   {1, 0, 0, 0}, {1, 0, 0, 0}));
+                                   {1, 0, 0, last_side}, {1, 0, 0, last_side}));
     }
     std::mt19937 lp_rng(279);
     for (int t = 0; t < 50; ++t) {

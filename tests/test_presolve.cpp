@@ -1661,7 +1661,7 @@ TEST_CASE("Presolve: parity fixing moves an integer column's bounds", "[presolve
 }
 
 TEST_CASE("Presolve: parity fixing proves a system without a solution", "[presolve]") {
-    // The sum of x1 + x2 + x3 and x0's two rows leaves 0 = 1 mod 2.
+    // x0 + x1, x1 + x2 and x0 + x2 are each odd, and their sum is 0 = 1 mod 2.
     const LpProblem lp = denseRowModel(
         std::vector<Real>(6, 1.0), std::vector<Real>(6, 0.0), {3, 3, 3, 5, 5, 5},
         std::vector<VarType>(6, kI),

@@ -224,6 +224,9 @@ struct PresolveStats {
     Index parity_fixing_changes = 0;
     /// Equations that rule left out at its work or memory limit.
     Index parity_rows_skipped = 0;
+    /// Calls of that rule whose back substitution stopped at its work limit,
+    /// which may miss fixed columns too.
+    Index parity_back_stops = 0;
     /// Parallel continuous columns fixed (dominated) or merged (#308).
     Index parallel_col_changes = 0;
     /// Implied-free column singletons substituted out with their row (#324).
