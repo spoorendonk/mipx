@@ -504,27 +504,34 @@ void MipSolver::runRootReducedCostSubMip(const DualSimplexSolver& lp, Real root_
     const auto active = [&](const Change& c) {
         return c.is_upper ? domain.getUpper(c.col) <= c.bound : domain.getLower(c.col) >= c.bound;
     };
-    // False when the bounds cross or propagation finds the domain empty.
-    const auto apply = [&](const Change& c) {
+    // False when the bounds cross.
+    const auto set = [&](const Change& c) {
         if (c.is_upper ? c.bound < domain.getLower(c.col) : c.bound > domain.getUpper(c.col)) {
             return false;
         }
         domain.setBound(c.col, c.is_upper ? -kInf : c.bound, c.is_upper ? c.bound : kInf);
-        return domain.propagate();
+        return true;
     };
+    // False when the bounds cross or propagation finds the domain empty.
+    const auto apply = [&](const Change& c) { return set(c) && domain.propagate(); };
     const auto flipped = [](const Change& c) {
         return Change{c.cutoff, c.col, c.is_upper ? c.bound + 1.0 : c.bound - 1.0, !c.is_upper};
     };
 
     // What the incumbent already implies holds for every better point: HiGHS
-    // has it in its global domain, so it does not count as fixed here.
+    // has it in its global domain, so it does not count as fixed here. All of
+    // it holds at once, so one propagation does: one per change took 33 s on
+    // nw04, with 36 rows and 87482 columns (#867).
     for (const auto& change : root_lurking_bounds_->collect(lower, upper)) {
         if (change.cutoff < incumbent) {
             break;
         }
-        if (!active(change) && !apply(change)) {
+        if (!active(change) && !set(change)) {
             return;
         }
+    }
+    if (!domain.propagate()) {
+        return;
     }
     for (Index j = 0; j < problem_.num_cols; ++j) {
         lower[j] = domain.getLower(j);
@@ -545,12 +552,18 @@ void MipSolver::runRootReducedCostSubMip(const DualSimplexSolver& lp, Real root_
         if (active(change)) {
             continue;
         }
+        if (timeLeft() <= 0.0) {
+            break;  // Each change costs a propagation; no sub-MIP starts below.
+        }
         domain.pushCheckpoint();
         path.push_back(change);
         bool feasible = apply(change);
         while (!feasible) {
             if (path.empty()) {
                 return;  // Nothing better than the incumbent is left.
+            }
+            if (timeLeft() <= 0.0) {
+                return;
             }
             const Change undone = path.back();
             path.pop_back();
