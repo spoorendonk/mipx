@@ -23,8 +23,13 @@
 // --dual-lu-fast-setup (off) SparseLU::setFastSetup (#576),
 // --dual-lu-skip-empty-buckets (off) SparseLU::setSkipEmptyBuckets (#578),
 // --dual-lu-low-fill (off) SparseLU::setLowFillPivotSearch,
-// --dual-lu-threshold-search (off) SparseLU::setThresholdPivotSearch (#577), and
-// --dual-lu-logical-first (off) SparseLU::setLogicalFirst (#582).
+// --dual-lu-threshold-search (off) SparseLU::setThresholdPivotSearch (#577),
+// --dual-lu-logical-first (off) SparseLU::setLogicalFirst (#582), and
+// --dual-lu-row-singletons-first (off) SparseLU::setRowSingletonsFirst (#852).
+//
+// --save-basis FILE writes the basis the solve stopped at, and --load-basis
+// FILE factorizes a saved one without running a pivot (#847), so that two
+// builds time the same basis whatever their pivots do.
 //
 // mipx-lu-bench-highs (MIPX_BENCH_HIGHS) also factorizes the same basis with
 // HiGHS's HFactor::build, the structural columns as given and each basic
@@ -51,6 +56,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <fstream>
 #include <span>
 #include <string>
 #include <vector>
@@ -72,7 +78,9 @@ const std::string kUsage =
     "       [--dual-lu-prepass on|off (off)] [--dual-lu-batched-buckets on|off (off)]\n"
     "       [--dual-lu-fast-setup on|off (off)] [--dual-lu-skip-empty-buckets on|off (off)]\n"
     "       [--dual-lu-low-fill on|off (off)] [--dual-lu-threshold-search on|off (off)]\n"
-    "       [--dual-lu-logical-first on|off (off)]\n";
+    "       [--dual-lu-logical-first on|off (off)]\n"
+    "       [--dual-lu-row-singletons-first on|off (off)]\n"
+    "       [--save-basis FILE] [--load-basis FILE]\n";
 
 struct Options {
     pb::CommonOptions common;
@@ -87,6 +95,9 @@ struct Options {
     bool low_fill = false;       // likewise
     bool threshold = false;      // likewise
     bool logical_first = false;  // likewise
+    bool rows_first = false;     // likewise
+    std::string save_basis;
+    std::string load_basis;
 };
 
 Options parse(int argc, char** argv) {
@@ -178,6 +189,17 @@ Options parse(int argc, char** argv) {
             } else {
                 pb::usageError(kUsage, "--dual-lu-logical-first takes on or off");
             }
+        } else if (arg == "--dual-lu-row-singletons-first") {
+            const std::string mode = value();
+            if (mode == "on" || mode == "off") {
+                opt.rows_first = mode == "on";
+            } else {
+                pb::usageError(kUsage, "--dual-lu-row-singletons-first takes on or off");
+            }
+        } else if (arg == "--save-basis") {
+            opt.save_basis = value();
+        } else if (arg == "--load-basis") {
+            opt.load_basis = value();
         } else {
             pb::usageError(kUsage, "unknown argument " + arg);
         }
@@ -186,6 +208,39 @@ Options parse(int argc, char** argv) {
         pb::usageError(kUsage, "no model file given");
     }
     return opt;
+}
+
+/// The basis file: the matrix's rows and columns, then the basic columns.
+void saveBasis(const std::string& path, const SparseMatrix& matrix, std::span<const Index> basis) {
+    std::ofstream out(path);
+    out << matrix.numRows() << ' ' << matrix.numCols() << '\n';
+    for (Index c : basis) {
+        out << c << '\n';
+    }
+    if (!out.flush()) {
+        std::fprintf(stderr, "Error: cannot write %s\n", path.c_str());
+        std::exit(pb::kExitUsage);
+    }
+}
+
+std::vector<Index> loadBasis(const std::string& path, const SparseMatrix& matrix) {
+    std::ifstream in(path);
+    Index rows = -1;
+    Index cols = -1;
+    in >> rows >> cols;
+    std::vector<Index> basis;
+    for (Index c = 0; in >> c;) {
+        if (c < 0 || c >= matrix.numCols()) {
+            break;  // too short a basis, refused below
+        }
+        basis.push_back(c);
+    }
+    if (rows != matrix.numRows() || cols != matrix.numCols() ||
+        static_cast<Index>(basis.size()) != rows) {
+        std::fprintf(stderr, "Error: %s holds no basis of this model\n", path.c_str());
+        std::exit(pb::kExitUsage);
+    }
+    return basis;
 }
 
 const char* statusName(Status s) {
@@ -269,17 +324,23 @@ int main(int argc, char** argv) {
     dopts.lu_dense_switch_density = opt.dense_switch;
     dual.setOptions(dopts);
     dual.setVerbose(false);
-    dual.setIterationLimit(opt.iterations);
+    dual.setIterationLimit(opt.load_basis.empty() ? opt.iterations : 0);
     dual.load(lp);
     const LpResult res = dual.solve();
 
     const SparseMatrix& matrix = dual.basisMatrixForBench();
-    const std::vector<Index> basis_cols(dual.basisColumnsForBench().begin(),
-                                        dual.basisColumnsForBench().end());
+    std::vector<Index> basis_cols(dual.basisColumnsForBench().begin(),
+                                  dual.basisColumnsForBench().end());
+    if (!opt.load_basis.empty()) {
+        basis_cols = loadBasis(opt.load_basis, matrix);
+    }
     const Index num_cols = dual.numCols();
     if (basis_cols.empty() || static_cast<Index>(basis_cols.size()) != matrix.numRows()) {
         std::fprintf(stderr, "Error: the solve (%s) left no basis\n", statusName(res.status));
         return pb::kExitUsage;
+    }
+    if (!opt.save_basis.empty()) {
+        saveBasis(opt.save_basis, matrix, basis_cols);
     }
     Index logicals = 0;
     for (Index c : basis_cols) {
@@ -296,6 +357,7 @@ int main(int argc, char** argv) {
     lu.setLowFillPivotSearch(opt.low_fill);
     lu.setThresholdPivotSearch(opt.threshold);
     lu.setLogicalFirst(opt.logical_first);
+    lu.setRowSingletonsFirst(opt.rows_first);
     const int repeats = opt.common.repeats;
     std::vector<double> times;
     double profiled_total = 0.0;
