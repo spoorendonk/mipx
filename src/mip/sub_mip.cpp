@@ -360,11 +360,15 @@ private:
 
 }  // namespace
 
+bool MipSolver::subMipHeuristicsHandleModel() const {
+    return !problem_.hasNativeSos() && std::ranges::none_of(problem_.col_type, [](VarType t) {
+        return t == VarType::SemiContinuous || t == VarType::SemiInteger;
+    });
+}
+
 bool MipSolver::loadRootDomain(const DualSimplexSolver& lp, DomainPropagator& domain,
                                std::vector<Real>& lower, std::vector<Real>& upper) const {
-    if (problem_.hasNativeSos() || std::ranges::any_of(problem_.col_type, [](VarType t) {
-            return t == VarType::SemiContinuous || t == VarType::SemiInteger;
-        })) {
+    if (!subMipHeuristicsHandleModel()) {
         return false;
     }
     const Index n = problem_.num_cols;
@@ -961,21 +965,20 @@ bool treeHeuristicAllowed(const TreeHeuristicEffort& effort) {
     return share < std::max(0.3 / 0.8, std::min(pruned, 0.8) / 0.8) * 0.05;
 }
 
-bool MipSolver::subMipRinsAllowed(Int total_lp_iterations, Int node_lp_iterations, Int leaves,
-                                  Int nodes, Real open_weight) const {
+TreeHeuristicEffort MipSolver::subMipRinsEffort(Int total_lp_iterations, Int node_lp_iterations,
+                                                Int leaves, Int nodes, Real open_weight) const {
     // HiGHS's total, with each sub-MIP's iterations scaled as in the
     // heuristics' count. rootSubMipAllowed keeps them in full; a sub-MIP's
     // RINS would then never reach its 80%, as a sub-MIP with more than a fifth
     // of the columns fixed raises the limit by more than it uses.
-    return treeHeuristicAllowed({.heuristic = root_submip_history_.lp_iterations,
-                                 .total = root_submip_history_.earlier_lp_iterations +
-                                          static_cast<Real>(total_lp_iterations) -
-                                          root_submip_history_.unscaled_excess,
-                                 .tree = static_cast<Real>(node_lp_iterations),
-                                 .open_weight = open_weight,
-                                 .leaves = leaves,
-                                 .nodes = nodes,
-                                 .sub_mip = root_submip_level_ > 0});
+    return {.heuristic = root_submip_history_.lp_iterations,
+            .total = root_submip_history_.earlier_lp_iterations +
+                     static_cast<Real>(total_lp_iterations) - root_submip_history_.unscaled_excess,
+            .tree = static_cast<Real>(node_lp_iterations),
+            .open_weight = open_weight,
+            .leaves = leaves,
+            .nodes = nodes,
+            .sub_mip = root_submip_level_ > 0};
 }
 
 void MipSolver::runSubMipRins(const DualSimplexSolver& node_lp, std::span<const Real> node_primals,

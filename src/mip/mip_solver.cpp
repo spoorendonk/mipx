@@ -5111,8 +5111,9 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
         reconvergence_pool.setParallelismThreshold(kInf);
     }
     Index reconvergence_installed = 0;
-    const bool submip_rins =
-        submip_rins_enabled_ && root_submips_enabled_ && root_submip_level_ < kMaxRootSubMipLevel;
+    const bool submip_rins = submip_rins_enabled_ && root_submips_enabled_ &&
+                             root_submip_level_ < kMaxRootSubMipLevel &&
+                             subMipHeuristicsHandleModel();
     Int tree_node_lp_iters = 0;
     Int tree_leaves = 0;
     Int rins_calls = 0;
@@ -5500,18 +5501,21 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
                 open_weight += std::ldexp(1.0, -child.depth);
             }
             const auto allowed = [&](Int rins_iterations) {
-                return subMipRinsAllowed(total_lp_iters + rins_iterations, tree_node_lp_iters,
-                                         tree_leaves, nodes_explored, open_weight);
+                return treeHeuristicAllowed(subMipRinsEffort(total_lp_iters + rins_iterations,
+                                                             tree_node_lp_iters, tree_leaves,
+                                                             nodes_explored, open_weight));
             };
             if (allowed(0)) {
                 const Real before = incumbent;
                 runSubMipRins(lp, node_primals, root_primals, nodes_explored, total_lp_iters,
                               allowed, solution_pool, incumbent, best_solution);
                 const auto& s = last_submip_rins_stats_;
-                addSubMipStats(submip_rins_stats_, s);
+                if (s.ran) {
+                    addSubMipStats(submip_rins_stats_, s);
+                }
                 total_lp_iters += s.lp_iterations;
                 total_work += s.work_units;
-                if (verbose_) {
+                if (verbose_ && s.ran) {
                     log_.log(
                         "Sub-MIP RINS: node=%d dive_nodes=%d backtracks=%d sub_mips=%d "
                         "sub_mip_nodes=%d fixing_rate=%.3f incumbents=%d lp_iters=%d work=%.3f "
@@ -5687,6 +5691,10 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
         policy_stats->proof_completed = queue.empty() && !dropped_open;
     }
 
+    if (submip_rins) {
+        submip_rins_effort_ = subMipRinsEffort(total_lp_iters, tree_node_lp_iters, tree_leaves,
+                                               nodes_explored, queue.openWeight());
+    }
     total_lp_iters = reportedIterations();
     total_work = reportedWork();
     mergeNodeWorkStats(node_stats);
@@ -7357,6 +7365,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     root_reduced_cost_stats_ = {};
     submip_rens_stats_ = {};
     submip_rins_stats_ = {};
+    submip_rins_effort_ = {};
     conflict_watches_.reset();
     for (auto& clause : conflict_pool_) {
         recycleConflictClause(std::move(clause));

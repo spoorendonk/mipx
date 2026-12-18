@@ -510,6 +510,17 @@ struct MipRootSubMipStats {
     bool stopped_at_lp_allowance = false;
 };
 
+/// What HiGHS's moreHeuristicsAllowed reads at a tree node (#870).
+struct TreeHeuristicEffort {
+    Real heuristic = 0.0;    // LP iterations of the sub-MIP heuristics, scaled.
+    Real total = 0.0;        // Of the whole solve, those included.
+    Real tree = 0.0;         // Of the tree's own nodes.
+    Real open_weight = 1.0;  // The share of the tree still open.
+    Int leaves = 0;
+    Int nodes = 0;
+    bool sub_mip = false;
+};
+
 enum class RootLpLookaheadStop { NotRun, Exhausted, WorkLimit, Deadline, Allowance };
 
 struct MipRootLpLookaheadSample {
@@ -1242,6 +1253,9 @@ public:
     /// Summed over the RINS sub-MIPs of this solve's own tree; fixing_rate is
     /// the last one's.
     const MipRootSubMipStats& getSubMipRinsStats() const { return submip_rins_stats_; }
+    /// What RINS's LP iteration limit read as the serial tree ended; the
+    /// defaults when RINS was off or there was no tree.
+    const TreeHeuristicEffort& getSubMipRinsEffort() const { return submip_rins_effort_; }
     /// The setRootSubMipLevel of the deepest root sub-MIP solved, 0 for none.
     Int getDeepestRootSubMipLevel() const { return root_submip_history_.deepest_level; }
     /// Share an allowance across systematic probing, rapid learning and LP look-ahead.
@@ -1726,22 +1740,24 @@ private:
     /// HiGHS's RINS at a tree node (#870): dive from the global bounds towards
     /// what `node_primals` and the incumbent agree on, then solve a sub-MIP.
     /// Works on a copy of `node_lp` and fills last_submip_rins_stats_.
-    /// `allowed(n)` is subMipRinsAllowed() once RINS has used n LP iterations.
+    /// `allowed(n)`: its limit has room once RINS has used n LP iterations.
     void runSubMipRins(const DualSimplexSolver& node_lp, std::span<const Real> node_primals,
                        std::span<const Real> root_primals, Int nodes_explored,
                        Int total_lp_iterations, const std::function<bool(Int)>& allowed,
                        SolutionPool& solutions, Real& incumbent, std::vector<Real>& best_solution);
-    /// HiGHS's moreHeuristicsAllowed, for RINS: whether the heuristics' share of
-    /// the LP iterations leaves room. `open_weight` is the tree's open share,
-    /// `node_lp_iterations` what its nodes took, their strong branching included.
-    bool subMipRinsAllowed(Int total_lp_iterations, Int node_lp_iterations, Int leaves, Int nodes,
-                           Real open_weight) const;
+    /// What RINS's limit, treeHeuristicAllowed(), goes by. `open_weight` is the
+    /// tree's open share, `node_lp_iterations` what its nodes took, their strong
+    /// branching included.
+    TreeHeuristicEffort subMipRinsEffort(Int total_lp_iterations, Int node_lp_iterations,
+                                         Int leaves, Int nodes, Real open_weight) const;
     /// HiGHS's root reduced-cost heuristic (#765) on root_lurking_bounds_, with
     /// `lp` giving the root's column bounds. Moves the incumbent like RENS
     /// does, and fills root_reduced_cost_stats_.
     void runRootReducedCostSubMip(const DualSimplexSolver& lp, Real root_bound,
                                   SolutionPool& solutions, Real& incumbent,
                                   std::vector<Real>& best_solution);
+    /// False for a model with columns or SOS the sub-MIP heuristics cannot fix.
+    bool subMipHeuristicsHandleModel() const;
     /// Load `domain` with the root LP's column bounds and propagate. False when
     /// the sub-MIP heuristics do not handle the model, or nothing is left.
     bool loadRootDomain(const DualSimplexSolver& lp, DomainPropagator& domain,
@@ -2149,6 +2165,7 @@ private:
     MipRootSubMipStats root_reduced_cost_stats_{};
     MipRootSubMipStats submip_rins_stats_{};
     MipRootSubMipStats last_submip_rins_stats_{};
+    TreeHeuristicEffort submip_rins_effort_{};
     /// Over one solve(), its root restarts included: HiGHS's heuristic LP
     /// iterations and the fixing rates of its sub-MIPs, by outcome.
     struct RootSubMipHistory {

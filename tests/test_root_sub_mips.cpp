@@ -559,6 +559,68 @@ TEST_CASE("Sub-MIP RINS: it needs the root sub-MIPs and a level below the last",
     CHECK(ran > 0);
 }
 
+TEST_CASE("Sub-MIP RINS: its limit tells the tree's LP iterations from the heuristics'",
+          "[rootsubmip]") {
+    std::mt19937 rng(8703);
+    Int trees = 0;
+    Int scaled = 0;
+    for (Int k = 0; k < 100; ++k) {
+        const LpProblem lp = randomModel(rng, 8 + k % 5);
+        CAPTURE(k);
+        const auto solveWith = [&](MipSolver& solver, Int node_limit) {
+            useWeakRoot(solver);
+            solver.setSubMipRinsEnabled(true);
+            solver.setNodeLimit(node_limit);
+            solver.load(lp);
+            return solver.solve();
+        };
+        MipSolver root;
+        const Int root_iterations = solveWith(root, 0).lp_iterations;
+        REQUIRE(root.getSubMipRinsEffort().tree == 0.0);
+        MipSolver solver;
+        const MipResult result = solveWith(solver, 100000);
+        const auto& effort = solver.getSubMipRinsEffort();
+        if (effort.nodes == 0) {
+            continue;  // Closed at the root.
+        }
+
+        // The sub-MIPs' iterations are scaled in both counts or in neither.
+        const Int rins = solver.getSubMipRinsStats().lp_iterations;
+        const Int heuristics = rins + solver.getSubMipRensStats().lp_iterations +
+                               solver.getRootReducedCostStats().lp_iterations;
+        CHECK_THAT(effort.total - effort.heuristic,
+                   WithinAbs(static_cast<Real>(result.lp_iterations - heuristics), 1e-6));
+        scaled += effort.heuristic < static_cast<Real>(heuristics) - 1e-6 ? 1 : 0;
+
+        // The nodes' are all the others after the root. The tree's LP-limited
+        // RINS adds none here: it fixes columns where the node's LP has them.
+        CHECK(effort.tree == static_cast<Real>(result.lp_iterations - root_iterations - rins));
+        trees += effort.tree > 0.0 ? 1 : 0;
+    }
+    CAPTURE(trees, scaled);
+    CHECK(trees > 0);
+    CHECK(scaled > 0);
+}
+
+TEST_CASE("Sub-MIP RINS: it stays off on a model it cannot fix", "[rootsubmip]") {
+    std::mt19937 rng(8704);
+    Int trees = 0;
+    for (Int k = 0; k < 40; ++k) {
+        LpProblem lp = randomModel(rng, 6);
+        lp.sos_constraints = {{LpProblem::SosConstraint::Type::Sos2, {0, 1, 2}, {}, "sos2"}};
+        MipSolver solver;
+        useWeakRoot(solver);
+        solver.setSos2NativeBranching(true);
+        solver.setSubMipRinsEnabled(true);
+        solver.load(lp);
+        const MipResult result = solver.solve();
+        trees += result.nodes > 1 ? 1 : 0;
+        CHECK_FALSE(solver.getSubMipRinsStats().ran);
+        CHECK(solver.getSubMipRinsEffort().nodes == 0);
+    }
+    CHECK(trees > 0);
+}
+
 TEST_CASE("Sub-MIP RINS: its LP iteration limit grows as the tree closes", "[rootsubmip]") {
     // In a sub-MIP, 80% of the total, whatever the tree.
     CHECK(treeHeuristicAllowed({.heuristic = 799, .total = 1000, .sub_mip = true}));

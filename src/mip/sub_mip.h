@@ -38,20 +38,11 @@ struct NestedSubMips {
 [[nodiscard]] MipResult solveSubMip(const LpProblem& sub, const SubMipSettings& settings,
                                     const Deadline& deadline, NestedSubMips* nested = nullptr);
 
-/// What HiGHS's moreHeuristicsAllowed reads at a tree node.
-struct TreeHeuristicEffort {
-    Real heuristic = 0.0;    // LP iterations of the sub-MIP heuristics, scaled.
-    Real total = 0.0;        // Of the whole solve, those included.
-    Real tree = 0.0;         // Of the tree's own nodes.
-    Real open_weight = 1.0;  // The share of the tree still open.
-    Int leaves = 0;
-    Int nodes = 0;
-    bool sub_mip = false;
-};
-
-/// Whether another heuristic may start: 80% of the iterations in a sub-MIP;
-/// else 5% and 10000 as the tree starts, then 5% of what the whole tree is
-/// estimated to take, less a factor that rises to 1 as the tree closes.
+/// Whether another heuristic may start: below 80% of the iterations in a
+/// sub-MIP; else below 5% and 10000 as the tree starts. Later on, below 5% of
+/// what the whole solve is estimated to take, times a factor that rises from
+/// 0.375 to 1 as the tree closes, and below 100000 and half of the iterations
+/// not spent on the heuristics.
 ///
 /// Deviation: HiGHS counts strong branching's iterations apart, outside `tree`
 /// and outside the half of the total that bounds the heuristics.
@@ -61,8 +52,8 @@ struct TreeHeuristicEffort {
 /// as in HiGHS, its total scaled by the share of the columns left unfixed.
 /// Unlike HiGHS, `lp_iterations` holds the sub-MIP's own sub-MIPs in full, and
 /// the parent's total, which the budget is a share of, holds them all in full
-/// too (#765; see rootSubMipAllowed in mip_solver.cpp). RINS's limit takes them
-/// out of the total again (MipSolver::subMipRinsAllowed).
+/// too (#765; see rootSubMipAllowed in mip_solver.cpp). RINS's limit counts
+/// them scaled in the total too (MipSolver::subMipRinsEffort).
 [[nodiscard]] inline Real budgetedSubMipIterations(Int lp_iterations, Real unfixed_share) {
     return unfixed_share * static_cast<Real>(lp_iterations);
 }

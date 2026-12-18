@@ -1771,6 +1771,7 @@ TEST_CASE("CLI: --submip-rins reaches the tree search", "[cli]") {
     // It shares the root sub-MIPs' budget and is off without them.
     const auto no_root = runSolver(base + "--submip-rins --no-root-submip");
 
+    // Logged only for a run whose dive started.
     CHECK(on.mentions("Sub-MIP RINS: node="));
     for (const auto* run : {&off, &toggled, &no_root}) {
         CHECK_FALSE(run->mentions("Sub-MIP RINS:"));
