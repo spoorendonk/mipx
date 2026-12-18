@@ -62,7 +62,7 @@ def test_final_value_that_differs_by_rounding_is_the_logged_one() -> None:
 def test_withdrawn_incumbents_do_not_count() -> None:
     lines = [
         (10.0, "Incumbent: 1.0000000000e+02 at 10.000s (rounding)"),
-        (150.0, "Incumbents withdrawn: the model is solved again without presolve"),
+        (150.0, "Incumbents withdrawn: their points fail the loaded model"),
         (200.0, "Incumbent: 1.2000000000e+02 at 200.000s (rounding)"),
         (300.0, "Incumbent: 1.0500000000e+02 at 300.000s (diving)"),
     ]
@@ -71,6 +71,20 @@ def test_withdrawn_incumbents_do_not_count() -> None:
     assert report.primal_integral(found, 100.0, 600.0) == pytest.approx(
         200 + 100 * 20 / 120 + 300 * 5 / 105
     )
+
+
+def test_withdrawn_tree_values_are_no_wrong_answers() -> None:
+    row = "          2         1     163     448   {}   -2.000000e+01    35.00%  89.1s"
+    lines = [
+        (8.0, row.format("-2.700000e+01")),
+        (9.0, "Incumbents withdrawn: their points fail the loaded model"),
+        (10.0, "Status: Infeasible"),
+    ]
+    log = report.READERS["mipx"](lines, 10.0)
+    assert report.wrong_answers(log, "infeasible", None)
+    report.withdraw_events(lines, log)
+    assert not report.wrong_answers(log, "infeasible", None)
+    assert log.events == [Event(8.0, bound=-27.0, found=True)]
 
 
 @pytest.mark.parametrize(

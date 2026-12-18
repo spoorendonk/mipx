@@ -3112,6 +3112,13 @@ void MipSolver::logIncumbent(Real objective, const char* source) {
     log_.log("Incumbent: %.10e at %.3fs (%s)\n", log_obj_sign_ * objective, since.count(), source);
 }
 
+void MipSolver::withdrawIncumbentLog() {
+    if (log_incumbents_ && verbose_ && logged_incumbent_ < kInf) {
+        log_.log("Incumbents withdrawn: their points fail the loaded model\n");
+    }
+    logged_incumbent_ = kInf;
+}
+
 bool MipSolver::enforceSymmetryBounds(std::vector<Real>& lower, std::vector<Real>& upper,
                                       std::vector<Index>* tightened_vars,
                                       double* work_units) const {
@@ -7123,6 +7130,11 @@ MipResult MipSolver::solveMinimization(bool allow_subtree_history) {
         // A MIP's repair keeps the integers, which were optimal only for the
         // reduced model: its optimum stands only within the gap of the bound.
         if (result.status != Status::Optimal || result.gap < gap_tol_) {
+            // A repair that only rounds leaves the logged values true.
+            if (result.objective - logged_incumbent_ >
+                1e-6 * std::max(1.0, std::abs(result.objective))) {
+                withdrawIncumbentLog();
+            }
             if (result.status == Status::Optimal && result.gap > 0.0) {
                 result.gap_limit_reached = true;
             }
@@ -7135,6 +7147,7 @@ MipResult MipSolver::solveMinimization(bool allow_subtree_history) {
         result.gap = kInf;
         result.gap_limit_reached = false;
     }
+    withdrawIncumbentLog();
     // An LP repair the deadline stopped used the time left (#675). It ends
     // as an LP stopped on time does (#336), with no bound: the first run's
     // came from the reduced model, whose answer missed the model as loaded.
@@ -7165,11 +7178,6 @@ MipResult MipSolver::solveMinimization(bool allow_subtree_history) {
     const auto root_sos2_stats = lp_stats_.root_sos2_propagation;
     const auto tree_sos2_stats = lp_stats_.tree_sos2_propagation;
     const auto first_probing_stats = probing_stats_;
-    if (log_incumbents_ && verbose_ && logged_incumbent_ < kInf) {
-        // Their points failed the loaded model, so a reader must drop them.
-        log_.log("Incumbents withdrawn: the model is solved again without presolve\n");
-    }
-    logged_incumbent_ = kInf;
     MipResult again = solveMinimizationOnce(false);
     search_stats_.det_heur_gate_openings += first_gate_openings;
     addSos2PropagationStats(lp_stats_.root_sos2_propagation, root_sos2_stats);

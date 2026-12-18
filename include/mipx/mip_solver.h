@@ -898,7 +898,8 @@ public:
     /// Log a line for every improving incumbent when verbose, whatever found it,
     /// with its objective and the seconds since solve() began. Off by default.
     /// An "Incumbents withdrawn" line voids all before it: their points failed
-    /// the loaded model, which is then solved again without presolve.
+    /// the loaded model. A repaired point shows in the result alone, and a
+    /// solve without presolve may follow.
     void setIncumbentLogEnabled(bool enabled) { log_incumbents_ = enabled; }
 
     /// Record propagation explanations in the node domains (off by default).
@@ -1928,6 +1929,7 @@ private:
     Real logged_incumbent_ = kInf;
     std::chrono::steady_clock::time_point incumbent_log_start_;
     void logIncumbent(Real objective, const char* source);
+    void withdrawIncumbentLog();
 
     // Parameters.
     bool sos2_adjacent_intervals_ = false;

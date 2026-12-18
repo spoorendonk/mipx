@@ -69,6 +69,18 @@ def standing(lines: list[tuple[float, str]]) -> list[tuple[float, str]]:
     return [row for i, row in enumerate(lines) if i > last or not MIPX_INCUMBENT.match(row[1])]
 
 
+def withdraw_events(lines: list[tuple[float, str]], log: Log) -> None:
+    """Voids the values of the incumbents that other lines gave before the withdrawal.
+
+    They stay as incumbents without a known value: the bounds beside them are
+    cut off by them, so they prove nothing about the optimum.
+    """
+    end = max((t for t, text in lines if text.startswith(MIPX_WITHDRAWN)), default=None)
+    for event in log.events:
+        if end is not None and event.time <= end and event.incumbent is not None:
+            event.incumbent, event.found = None, True
+
+
 def improvements(
     arm: str, lines: list[tuple[float, str]], log: Log, wall: float
 ) -> list[Improvement]:
@@ -212,10 +224,11 @@ def read_result(
     folder: Path, arm: str, known: dict[str, Any], cap: float, checker: Checker
 ) -> Result:
     meta = json.loads((folder / f"{arm}.json").read_text())
-    lines = standing(stamped(folder / f"{arm}.log"))
+    lines = stamped(folder / f"{arm}.log")
     log = READERS[arm](lines, meta["wall"])
+    withdraw_events(lines, log)
     status, optimum = known["status"], known["optimum"]
-    found = improvements(arm, lines, log, meta["wall"])
+    found = improvements(arm, standing(lines), log, meta["wall"])
     wrong = [*wrong_answers(log, status, optimum), *checker.check(folder, arm, log)]
     in_time = meta["code"] == 0 and meta["wall"] <= cap + 1
     return Result(
@@ -366,8 +379,8 @@ def setup_text(manifest: dict[str, Any], pairs: Pairs) -> str:
     )
     if unproven:
         text += (
-            f"\nNot proven optimal, so a claim on it is not checked against the best known "
-            f"value: {', '.join(unproven)}.\n"
+            f"\nBest known value, not proven optimal: {', '.join(unproven)}. A claimed "
+            f"optimum or a dual bound above it counts as wrong, unless the solve found better.\n"
         )
     return text
 
