@@ -8,6 +8,7 @@
 #include <array>
 #include <atomic>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <cmath>
 #include <filesystem>
@@ -310,6 +311,71 @@ TEST_CASE("MPS reader: OBJSENSE on its own line or on the section line", "[io][m
     const auto result = solveFeatureModel(readWithSense("OBJSENSE\n    MAX\n"));
     REQUIRE(result.status == Status::Optimal);
     CHECK_THAT(result.objective, WithinAbs(4.0, 1e-9));
+}
+
+TEST_CASE("MPS reader: an integer column without bounds is [0, 1]", "[io][mps]") {
+    // HiGHS's rule, which MIPLIB's reference optima assume (#877): any bound
+    // takes the default away, also one that says nothing of the upper bound.
+    struct Case {
+        std::string bound;
+        Real lower;
+        Real upper;
+        VarType type = VarType::Integer;
+    };
+    const auto c = GENERATE(Case{"", 0.0, 1.0}, Case{" LO bnd  x  0\n", 0.0, kInf},
+                            Case{" LO bnd  x  2\n", 2.0, kInf}, Case{" LI bnd  x  2\n", 2.0, kInf},
+                            Case{" UP bnd  x  7\n", 0.0, 7.0}, Case{" UI bnd  x  7\n", 0.0, 7.0},
+                            Case{" FX bnd  x  3\n", 3.0, 3.0}, Case{" MI bnd  x\n", -kInf, kInf},
+                            Case{" PL bnd  x\n", 0.0, kInf}, Case{" FR bnd  x\n", -kInf, kInf},
+                            Case{" BV bnd  x\n", 0.0, 1.0, VarType::Binary},
+                            Case{" SC bnd  x  3\n", 0.0, kInf, VarType::SemiContinuous},
+                            Case{" SI bnd  x  3\n", 0.0, kInf, VarType::SemiInteger});
+    INFO("bound: " << c.bound);
+
+    const std::string path = testDataDir() + "/integer_default_bounds.mps";
+    {
+        std::ofstream out(path);
+        // y is continuous: its default stays [0, inf).
+        out << "NAME intdefault\nROWS\n N  obj\n G  r\nCOLUMNS\n"
+               "    M1  'MARKER'  'INTORG'\n"
+               "    x  obj  1  r  1\n"
+               "    M2  'MARKER'  'INTEND'\n"
+               "    y  obj  1  r  1\n"
+               "RHS\n    rhs  r  1\nBOUNDS\n"
+            << c.bound << "ENDATA\n";
+    }
+    const auto lp = readMps(path);
+    std::filesystem::remove(path);
+
+    REQUIRE(lp.num_cols == 2);
+    CHECK(lp.col_type[0] == c.type);
+    CHECK(lp.col_lower[0] == c.lower);
+    CHECK(lp.col_upper[0] == c.upper);
+    CHECK(lp.col_type[1] == VarType::Continuous);
+    CHECK(lp.col_upper[1] == kInf);
+}
+
+TEST_CASE("MPS writer: round trip keeps the bounds of integer columns", "[io][mps]") {
+    // An integer column that is [0, inf) needs a PL, or it reads back as [0, 1].
+    // Column a is empty, and stays an integer one.
+    LpProblem lp;
+    lp.num_cols = 6;
+    lp.obj = {0.0, 1.0, 1.0, 1.0, 1.0, 1.0};
+    lp.col_lower = {0.0, 2.0, -kInf, 0.0, -kInf, 0.0};
+    lp.col_upper = {kInf, kInf, kInf, 1.0, 4.0, kInf};
+    lp.col_type = {VarType::Integer, VarType::Integer, VarType::Integer,
+                   VarType::Integer, VarType::Integer, VarType::Continuous};
+    lp.col_names = {"a", "b", "c", "d", "e", "f"};
+    lp.matrix = SparseMatrix(0, 6, std::vector<Triplet>{});
+
+    const std::string path = testDataDir() + "/integer_bounds_roundtrip.mps";
+    writeMps(path, lp);
+    const auto reread = readMps(path);
+    std::filesystem::remove(path);
+
+    CHECK(reread.col_type == lp.col_type);
+    CHECK(reread.col_lower == lp.col_lower);
+    CHECK(reread.col_upper == lp.col_upper);
 }
 
 TEST_CASE("MPS writer: round trip keeps a maximisation", "[io][mps]") {

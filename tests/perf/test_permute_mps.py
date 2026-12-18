@@ -39,6 +39,8 @@ COLUMNS
     MARKER2   'MARKER'                 'INTORG'
     X3        PROFIT    3              CAP       4
     X3        R4        1
+    X4        PROFIT    1              CAP       1
+    X5        PROFIT    1              CAP       1
     MARKER2   'MARKER'                 'INTEND'
     Y2        PROFIT    2              MIN1      1
     Y2        R4        2
@@ -53,6 +55,7 @@ BOUNDS
  UP BND       X2        2
  UP BND       Y1        2.5
  BV BND       X3
+ PL BND       X5
  LO BND       Y2        0.5
  UP BND       Y2        1.5
 ENDATA
@@ -165,6 +168,9 @@ def test_permuted_copy_reads_as_the_same_model_with_the_same_optimum(
     assert canonical(copy_lines) == canonical(lines)  # the matrix too, by name
     model, objective = solve(src)
     copy, copy_objective = solve(dst)
+    if source == "model":  # integer without a bound is [0, 1], with a PL [0, inf) (#877)
+        upper = dict(zip(copy.col_names, copy.col_upper, strict=True))
+        assert (upper["X4"], upper["X5"]) == (1.0, float("inf"))
     assert copy.col_names != model.col_names or copy.row_names != model.row_names
     assert by_name(copy) == by_name(model)
     assert copy_objective == pytest.approx(objective, rel=1e-9, abs=1e-9)

@@ -134,10 +134,11 @@ void writeMps(const std::string& filename, const LpProblem& input) {
 
         const auto col_name = mpsName(col_names, j, 'C');
 
-        // Declare even empty columns when an SOS section can reference them.
         const Real cost = j < static_cast<Index>(problem->obj.size()) ? problem->obj[j] : 0.0;
+        bool declared = false;
         if (native_sos || cost != 0.0) {
             out << "    " << col_name << "  " << obj_name << "  " << cost << '\n';
+            declared = true;
         }
 
         // Matrix coefficients for this column.
@@ -147,7 +148,13 @@ void writeMps(const std::string& filename, const LpProblem& input) {
             if (val != 0.0) {
                 const auto row_name = mpsName(row_names, i, 'R');
                 out << "    " << col_name << "  " << row_name << "  " << val << '\n';
+                declared = true;
             }
+        }
+        // An empty column too: BOUNDS or SOS may name it, and only a line here
+        // makes it an integer one.
+        if (!declared) {
+            out << "    " << col_name << "  " << obj_name << "  0\n";
         }
     }
     if (in_int) {
@@ -205,7 +212,10 @@ void writeMps(const std::string& filename, const LpProblem& input) {
 
         const auto col_name = mpsName(col_names, j, 'C');
 
-        bool default_bounds = (lo == 0.0 && up == kInf);
+        // Between integer markers no bound at all means [0, 1], so an integer
+        // column that is [0, inf) says so with a PL (#877).
+        const bool bare_integer = type == VarType::Integer && lo == 0.0 && up == kInf;
+        bool default_bounds = (lo == 0.0 && up == kInf) && !bare_integer;
         if (type == VarType::Binary) {
             if (!has_bounds) {
                 out << "BOUNDS\n";
@@ -227,7 +237,9 @@ void writeMps(const std::string& filename, const LpProblem& input) {
                 out << "BOUNDS\n";
                 has_bounds = true;
             }
-            if (lo == -kInf && up == kInf) {
+            if (bare_integer) {
+                out << " PL bnd  " << col_name << '\n';
+            } else if (lo == -kInf && up == kInf) {
                 out << " FR bnd  " << col_name << '\n';
             } else {
                 if (lo != 0.0) {

@@ -48,6 +48,7 @@ class Model:
     lower: dict[str, float] = field(default_factory=dict)
     upper: dict[str, float] = field(default_factory=dict)
     objective: str = ""
+    bounded: set[str] = field(default_factory=set)  # the columns BOUNDS names
 
     def sides(self, row: str) -> tuple[float, float]:
         rhs, sense, span = self.rhs.get(row, 0.0), self.sense[row], self.ranges.get(row)
@@ -87,6 +88,7 @@ def add_bound(model: Model, tokens: list[str]) -> None:
         col, value = tokens[2] if len(tokens) > 2 else tokens[1], 0.0
     else:
         col, value = tokens[-2], float(tokens[-1])
+    model.bounded.add(col)
     if kind in ("BV", "LI", "UI"):
         model.integers.add(col)
     if kind in ("UP", "UI") and value < 0 and col not in model.lower:
@@ -153,6 +155,8 @@ def read_model(path: Path) -> Model:
             add_column(model, tokens, integer)
         elif section in SECTIONS:  # NAME is not, nor ENDATA
             SECTIONS[section](model, tokens)
+    # An integer column without any bound is [0, 1], as both solvers read it (#877).
+    model.upper.update(dict.fromkeys(model.integers - model.bounded, 1.0))
     return model
 
 

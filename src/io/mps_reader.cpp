@@ -814,6 +814,10 @@ LpProblem readMps(const std::string& filename, ReadDiagnostics* diag) {
     }
 
     bool in_integer_section = false;
+    // Integer-section columns no BOUNDS entry has named yet. Those left at the
+    // end are [0, 1], not [0, inf): HiGHS's rule, and the one MIPLIB's
+    // reference optima assume (#877).
+    std::vector<bool> default_binary;
     bool have_objective_row = false;
     bool saw_mps_section = false;
     std::string deferred_refusal;
@@ -856,6 +860,7 @@ LpProblem readMps(const std::string& filename, ReadDiagnostics* diag) {
         prob.col_upper.push_back(kInf);
         prob.col_type.push_back(VarType::Continuous);
         prob.col_semi_lower.push_back(0.0);
+        default_binary.push_back(false);
         return idx;
     };
 
@@ -1011,6 +1016,7 @@ LpProblem readMps(const std::string& filename, ReadDiagnostics* diag) {
 
                 if (in_integer_section) {
                     prob.col_type[col_idx] = VarType::Integer;
+                    default_binary[col_idx] = true;
                 }
 
                 // Process pairs: (row_name, value).
@@ -1135,7 +1141,12 @@ LpProblem readMps(const std::string& filename, ReadDiagnostics* diag) {
                     prob.col_type[col_idx] = VarType::SemiInteger;
                     prob.col_lower[col_idx] = 0.0;
                     prob.col_semi_lower[col_idx] = std::max<Real>(0.0, semi_lb);
+                } else {
+                    break;  // not a bound this reader applies
                 }
+                // Any bound takes the [0, 1] default away, also one that says
+                // nothing of the upper bound (LO, LI, MI): it is then infinite.
+                default_binary[col_idx] = false;
                 break;
             }
 
@@ -1159,6 +1170,12 @@ LpProblem readMps(const std::string& filename, ReadDiagnostics* diag) {
     }
     if (!obj_name.empty() && !have_objective_row) {
         throw std::runtime_error("MPS: OBJNAME '" + obj_name + "' names no free (N) row");
+    }
+
+    for (Index j = 0; j < prob.num_cols; ++j) {
+        if (default_binary[j]) {
+            prob.col_upper[j] = 1.0;
+        }
     }
 
     // Build CSR via counting sort (#2 — replaces triplet sort).

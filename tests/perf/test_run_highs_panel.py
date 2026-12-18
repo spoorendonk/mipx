@@ -61,6 +61,14 @@ def test_model_reads_ranges_bounds_and_offset(model: report.Model) -> None:
     assert model.lower == {"Z1": -math.inf}
 
 
+def test_integer_column_without_bounds_is_binary(tmp_path: Path) -> None:
+    path = tmp_path / "model.mps"
+    path.write_text(MODEL.replace(" UP BND       X1        5\n", ""))
+    assert report.read_model(path).upper == {"X1": 1, "Z1": 2}
+    path.write_text(MODEL.replace(" UP BND       X1        5\n", " LO BND       X1        0\n"))
+    assert report.read_model(path).upper == {"Z1": 2}
+
+
 def test_feasible_point_has_its_objective_and_no_violation(model: report.Model) -> None:
     assert report.check_point(model, {"X1": 2, "Y1": 1, "Z1": 1}) == (15, 0)
 
