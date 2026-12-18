@@ -126,6 +126,7 @@ Key options:
 | `--root-flow-cover` | off | Separate singleton signed flow covers from explicit on/off links and continuous balance rows at the root |
 | `--path-cuts` / `--no-path-cuts` | on | Separate CMIR and path mixing cuts of rows aggregated along paths of continuous columns at the root |
 | `--tableau-cuts` / `--no-tableau-cuts` | off | Separate lifted covers and CMIR cuts of rows summed by the basis inverse at the root |
+| `--clique-search` / `--no-clique-search` | off | Separate clique cuts at the root from a search over the rows' cliques and the conflicts found by probing |
 | `--sos1-native-branching` | off | Branch on which members may be nonzero in eligible SOS1 sets |
 | `--sos2-adjacent-intervals` | off | Linearize SOS2 with one binary per adjacent interval and a linear number of rows |
 | `--pre-root-fj` / `--no-pre-root-fj` | on | Seek a first feasible MIP point before the root LP with an nnz-scaled work cap. An explicitly enabled pre-root LP-free or LP-light portfolio takes precedence |

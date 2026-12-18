@@ -38,6 +38,7 @@ add_executable(mipx-tests
     test_mod_k_aggregation.cpp
     test_path_separator.cpp
     test_tableau_separator.cpp
+    test_clique_separator.cpp
     test_cover_lifting.cpp
     flow_cover_test.cpp
     test_parallel.cpp
@@ -115,7 +116,7 @@ set_property(SOURCE test_presolve_matrix.cpp test_presolve_clique_table.cpp test
     test_nd_ordering.cpp test_presolve.cpp test_gfk_solve.cpp
     test_parity_system.cpp
     test_mod_k_aggregation.cpp test_path_separator.cpp test_cover_lifting.cpp
-    test_sparse_work_vector.cpp
+    test_sparse_work_vector.cpp test_clique_separator.cpp
     APPEND PROPERTY INCLUDE_DIRECTORIES
     ${PROJECT_SOURCE_DIR}/src
 )

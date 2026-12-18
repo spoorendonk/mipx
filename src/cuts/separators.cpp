@@ -164,8 +164,10 @@ Int SeparatorManager::separate(DualSimplexSolver& lp, const LpProblem& problem,
                    ? separateImpliedBoundProbing(problem, model_point, pool, s)
                    : separateImpliedBound(problem, model_point, pool, s);
     });
-    runFamily(CutFamily::Clique,
-              [&](CutFamilyStats& s) { return separateClique(problem, model_point, pool, s); });
+    runFamily(CutFamily::Clique, [&](CutFamilyStats& s) {
+        return config_.clique_search ? separateCliqueSearch(problem, model_point, pool, s)
+                                     : separateClique(problem, model_point, pool, s);
+    });
     runFamily(CutFamily::ZeroHalf,
               [&](CutFamilyStats& s) { return separateZeroHalf(problem, model_point, pool, s); });
     runFamily(CutFamily::Mixing,

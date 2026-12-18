@@ -58,6 +58,7 @@ MipResult solveSubMip(const LpProblem& sub, const SubMipSettings& settings,
     sub_solver.setRootCutRecheck(false);
     sub_solver.setPathCuts(false);
     sub_solver.setTableauCuts(false);
+    sub_solver.setCliqueSearch(false);
     sub_solver.setLpObjectiveCutoffEnabled(false);  // So was #889's.
     if (deadline.isSet()) {
         sub_solver.setTimeLimit(deadline.remainingSeconds());

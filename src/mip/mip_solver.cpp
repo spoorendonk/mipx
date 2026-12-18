@@ -4441,6 +4441,7 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
             tree_config.path = false;                   // root only (#761)
             tree_config.tableau = false;                // root only (#882)
             tree_config.implied_bound_probing = false;  // root only (#754)
+            tree_config.clique_search = false;          // root only (#903)
             tree_config.mod_k_aggregation = false;      // root only (#755)
             tree_separators.setConfig(tree_config);
             // problem_ carries the global bounds, so strengthened cuts stay
@@ -10517,6 +10518,7 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
         round_config.cmir = familyEnabledThisRound(CutFamily::Cmir);
         round_config.cmir_delta_search = cut_family_config_.cmir_delta_search;
         round_config.implied_bound_probing = cut_family_config_.implied_bound_probing;
+        round_config.clique_search = cut_family_config_.clique_search;
         round_config.strong_cg = familyEnabledThisRound(CutFamily::StrongCg);
         round_config.lifted_cover = familyEnabledThisRound(CutFamily::LiftedCover);
         round_config.mod_k = familyEnabledThisRound(CutFamily::ModK);
@@ -10546,6 +10548,7 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
         // substitute a nonbasic row logical (Gomory) need that to know their
         // cut is global rather than node-local.
         separators.setGlobalRowCount(lp.numRows());
+        separators.setLpIterations(total_lp_iters);
         Int new_cuts = separators.separate(lp, problem_, primals, pool, round_family_stats, guide);
 
         // Fold the separation counters in before the early exits below, so the

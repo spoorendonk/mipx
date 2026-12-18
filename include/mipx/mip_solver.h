@@ -758,6 +758,10 @@ public:
     /// Cuts from rows summed by the basis inverse at the root, as HiGHS's
     /// tableau separator (#882). Off by default.
     void setTableauCuts(bool enabled) { cut_family_config_.tableau = enabled; }
+    /// Clique cuts at the root from a search over the rows' cliques and the
+    /// conflicts found by probing (HiGHS's separateCliques, #903), in place
+    /// of the row pairs and the stored cliques. Off by default.
+    void setCliqueSearch(bool enabled) { cut_family_config_.clique_search = enabled; }
     /// Lifted covers of the base inequalities of setCmirDeltaSearch,
     /// setModKAggregation and setPathCuts, as HiGHS (#757). Off by default.
     void setCutGenerationCovers(bool enabled) {

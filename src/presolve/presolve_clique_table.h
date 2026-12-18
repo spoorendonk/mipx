@@ -32,6 +32,7 @@
 #include <functional>
 #include <limits>
 #include <set>
+#include <span>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -99,9 +100,11 @@ public:
 /// getNumImplications, the row extraction (extractCliques, #734) and clique
 /// merging (runCliqueMerging, both overloads, with runCliqueSubsumption,
 /// cliqueSubsumption, collectCliques, queryNeighbourhood and
-/// shrinkToNeighbourhood, #735). Not translated here: extractObjCliques
-/// (mipx's presolve knows no objective limit), separation, partitioning and
-/// the B&B's use of the table.
+/// shrinkToNeighbourhood, #735), and the clique separation of the root's cut
+/// loop (separateCliques, with bronKerboschRecurse and
+/// partitionNeighbourhood, #903). Not translated here: extractObjCliques
+/// (mipx's presolve knows no objective limit), clique partitioning and the
+/// rest of the B&B's use of the table.
 ///
 /// Deviations from HiGHS, none a correctness matter:
 /// - HiGHS keeps a literal's cliques in hash trees; here they are hash maps
@@ -114,8 +117,7 @@ public:
 ///   (Fisher-Yates from the back), but from a splitmix64 stream of its own,
 ///   so the shuffled order differs;
 /// - queryNeighbourhood is HiGHS's serial branch (the parallel one gives the
-///   same indices), and the count of neighbourhood queries, which only
-///   separation reads, is not kept;
+///   same indices);
 /// - addClique leaves out the pruning of the B&B's open nodes (presolve has
 ///   none) and the debug-solution check;
 /// - the domain is behind CliqueDomain, which applies the table's
@@ -288,6 +290,22 @@ public:
     void runCliqueMerging(CliqueDomain& globaldomain, std::vector<CliqueVar>& clique,
                           bool equation = false);
 
+    /// HiGHS's separateCliques, up to its cuts (#903): cliques of the graph
+    /// of common cliques whose literals' values in `sol` sum to more than
+    /// 1.05, found by a Bron-Kerbosch search over the literals of `cols` (the
+    /// integer columns) with a positive value, the heaviest first. Once one is
+    /// found only cliques at least as heavy count, so the result holds the
+    /// heaviest ones found, at most 100. Each is then extended by literals of
+    /// value zero, greedily in a shuffled order. The search stops after 10000
+    /// calls or `max_queries` common-clique lookups; `queries` takes those it
+    /// made. The table then drops the cliques the result contains and keeps
+    /// the larger one instead.
+    std::vector<std::vector<CliqueVar>> separateCliques(const CliqueDomain& globaldom,
+                                                        std::span<const Real> sol,
+                                                        const std::vector<Index>& cols,
+                                                        Real feastol, std::int64_t max_queries,
+                                                        std::int64_t& queries);
+
     /// The literals merging lifted into a row: (origin row, literal).
     [[nodiscard]] std::vector<std::pair<Index, CliqueVar>>& getCliqueExtensions() {
         return cliqueextensions_;
@@ -349,6 +367,15 @@ private:
     /// order; returns how many.
     Index shrinkToNeighbourhood(std::vector<Index>& neighbourhood_inds, CliqueVar v, CliqueVar* q,
                                 Index n) const;
+    /// HiGHS's partitionNeighbourhood: move the literals of q[0, n) in a
+    /// common clique with v to the front, in order; returns how many.
+    Index partitionNeighbourhood(std::vector<Index>& neighbourhood_inds, CliqueVar v, CliqueVar* q,
+                                 Index n) const;
+    struct BronKerboschData;
+    /// HiGHS's bronKerboschRecurse: the literals data.p[0, p_len) extend the
+    /// clique data.r, and so do x[0, x_len), whose cliques were tried before.
+    void bronKerboschRecurse(BronKerboschData& data, Index p_len, const CliqueVar* x,
+                             Index x_len) const;
     /// Count, per clique, the literals of `clique` it holds, into
     /// cliquehits_ and cliquehitinds_.
     void collectCliques(const std::vector<CliqueVar>& clique);

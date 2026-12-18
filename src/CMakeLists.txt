@@ -89,6 +89,7 @@ add_library(mipx STATIC
     presolve/parity_system.cpp
     presolve/presolve.cpp
     presolve/presolve_clique_table.cpp
+    presolve/clique_search.cpp
     presolve/presolve_matrix.cpp
     presolve/presolve_proof.cpp
     cuts/cover_lifting.cpp
@@ -105,6 +106,7 @@ add_library(mipx STATIC
     cuts/cut_strengthening.cpp
     cuts/flow_cover.cpp
     cuts/implied_bound_probing.cpp
+    cuts/clique_separator.cpp
     cuts/intersection_cut.cpp
     cuts/lifted_covers.cpp
     cuts/mod_k.cpp

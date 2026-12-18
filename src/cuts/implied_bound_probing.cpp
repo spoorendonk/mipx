@@ -15,6 +15,8 @@
 // - runProbing's side effects (substitutions, global bound tightening,
 //   cliques and variable bounds) are not reproduced.
 // - A cut that would need an infinite global bound is skipped.
+// With the clique search on (#903) the probing is HiGHS's runProbing instead,
+// clique table and all (probeWithCliques), and only the last deviation is left.
 
 #include "mipx/domain.h"
 #include "mipx/lp_problem.h"
@@ -48,15 +50,24 @@ Int SeparatorManager::separateImpliedBoundProbing(const LpProblem& problem,
 
     // The global domain: the problem's bounds propagated to a fixpoint.
     DomainPropagator domain;
-    domain.load(problem);
-    if (!domain.propagate()) {
-        return 0;
-    }
-    std::vector<Real> lower(n);
-    std::vector<Real> upper(n);
-    for (Index j = 0; j < n; ++j) {
-        lower[j] = domain.getLower(j);
-        upper[j] = domain.getUpper(j);
+    std::vector<Real> lower;
+    std::vector<Real> upper;
+    if (config_.clique_search) {
+        if (!probeWithCliques(problem, primals)) {
+            return 0;
+        }
+        copyCliqueSearchBounds(lower, upper);
+    } else {
+        domain.load(problem);
+        if (!domain.propagate()) {
+            return 0;
+        }
+        lower.resize(n);
+        upper.resize(n);
+        for (Index j = 0; j < n; ++j) {
+            lower[j] = domain.getLower(j);
+            upper[j] = domain.getUpper(j);
+        }
     }
     auto isBinary = [&](Index j) {
         return isIntegerColumn(problem, j) && lower[j] == 0.0 && upper[j] == 1.0;
@@ -73,7 +84,7 @@ Int SeparatorManager::separateImpliedBoundProbing(const LpProblem& problem,
     // Probe the candidates not probed before: 1 first, then 0, as runProbing.
     std::vector<Index> tightened;
     for (const Index col : candidates) {
-        if (!isBinary(col) || probed_[col] != 0) {
+        if (config_.clique_search || !isBinary(col) || probed_[col] != 0) {
             continue;
         }
         if (pastDeadline()) {

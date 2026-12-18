@@ -228,6 +228,7 @@ void printUsage(FILE* out) {
                  "[--root-restart|--no-root-restart] "
                  "[--root-cut-removal|--no-root-cut-removal (one thread only)] "
                  "[--tableau-cuts|--no-tableau-cuts] "
+                 "[--clique-search|--no-clique-search] "
                  "[--modk-aggregation] [--path-cuts|--no-path-cuts] [--cutgen-covers] "
                  "[--root-cutoff-feedback] [--propagation-scheduler] "
                  "[--sos2-adjacent-intervals|--sos2-native-branching] "
@@ -581,6 +582,7 @@ int main(int argc, char* argv[]) {
     bool modk_aggregation = false;
     bool path_cuts = true;
     bool tableau_cuts = false;
+    bool clique_search = false;
     bool cutgen_covers = false;
     bool sos2_adjacent_intervals = false;
     bool sos1_native_branching = false;
@@ -1135,6 +1137,10 @@ int main(int argc, char* argv[]) {
             tableau_cuts = true;
         } else if (arg == "--no-tableau-cuts") {
             tableau_cuts = false;
+        } else if (arg == "--clique-search") {
+            clique_search = true;
+        } else if (arg == "--no-clique-search") {
+            clique_search = false;
         } else if (arg == "--cutgen-covers") {
             cutgen_covers = true;
         } else if (arg == "--sos1-native-branching") {
@@ -2014,6 +2020,7 @@ int main(int argc, char* argv[]) {
             solver.setModKAggregation(modk_aggregation);
             solver.setPathCuts(path_cuts);
             solver.setTableauCuts(tableau_cuts);
+            solver.setCliqueSearch(clique_search);
             solver.setCutGenerationCovers(cutgen_covers);
             if (cutoff_probing) {
                 solver.setCutoffProbing(*cutoff_probing);

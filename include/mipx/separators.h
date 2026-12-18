@@ -90,6 +90,11 @@ struct CutFamilyConfig {
     // variable-bound scan when on. Root only; off until a #705 panel smoke
     // shows it better.
     bool implied_bound_probing = false;
+    // Clique cuts from a search over every clique of a HiGHS clique table,
+    // which holds the rows' cliques and the edges found by probing the
+    // fractional binaries (HiGHS's separateCliques, #903), in place of the
+    // row pairs and the stored cliques when on. Root only.
+    bool clique_search = false;
     bool strong_cg = true;
     bool lifted_cover = true;
     bool mod_k = true;
@@ -122,6 +127,13 @@ struct CutFamilyConfig {
 
 class SeparatorManager {
 public:
+    SeparatorManager();
+    ~SeparatorManager();
+    SeparatorManager(const SeparatorManager&) = delete;
+    SeparatorManager& operator=(const SeparatorManager&) = delete;
+    SeparatorManager(SeparatorManager&&) noexcept;
+    SeparatorManager& operator=(SeparatorManager&&) noexcept;
+
     void setConfig(const CutFamilyConfig& config) { config_ = config; }
     [[nodiscard]] const CutFamilyConfig& config() const { return config_; }
     void setMaxCutsPerFamily(Int value) { max_cuts_per_family_ = std::max<Int>(1, value); }
@@ -134,6 +146,9 @@ public:
     /// to separate(), which must therefore hold wherever the cut is used.
     /// Applies to every family. Off by default until benchmarked.
     void setStrengthenCuts(bool enabled) { strengthen_cuts_ = enabled; }
+    /// The solve's LP iterations so far, which the clique search's work limit
+    /// grows with (HiGHS's total_lp_iterations).
+    void setLpIterations(std::int64_t n) { lp_iterations_ = n; }
     /// Attach a persistent clique table. When set, the clique family also
     /// separates maximal-clique inequalities from the table in addition to the
     /// pairwise row scan. The table must outlive the manager.
@@ -196,8 +211,18 @@ private:
     /// (implied_bound_probing.cpp, #754).
     Int separateImpliedBoundProbing(const LpProblem& problem, std::span<const Real> primals,
                                     CutPool& pool, CutFamilyStats& stats);
+    /// Probe the fractional binaries at `primals` not probed before, with the
+    /// clique table, and keep their implications and edges; false when the
+    /// problem is infeasible.
+    bool probeWithCliques(const LpProblem& problem, std::span<const Real> primals);
+    /// The global bounds probeWithCliques left.
+    void copyCliqueSearchBounds(std::vector<Real>& lower, std::vector<Real>& upper) const;
     Int separateClique(const LpProblem& problem, std::span<const Real> primals, CutPool& pool,
                        CutFamilyStats& stats);
+    /// The clique family while config_.clique_search is on
+    /// (clique_separator.cpp, #903).
+    Int separateCliqueSearch(const LpProblem& problem, std::span<const Real> primals, CutPool& pool,
+                             CutFamilyStats& stats);
     /// Separate maximal-clique inequalities held in the attached clique table.
     /// @param already_accepted  cuts the pairwise scan already took from the
     ///                          per-family budget.
@@ -294,6 +319,11 @@ private:
     // Indexed 2 * column + value; filled once per column, when it is probed.
     std::vector<std::vector<ProbingImplication>> probing_implications_;
     std::vector<std::uint8_t> probed_;  // per column
+    /// The clique table and the global domain config_.clique_search probes
+    /// with, kept across the calls one manager makes (clique_separator.cpp).
+    struct CliqueSearch;
+    std::unique_ptr<CliqueSearch> clique_search_;
+    std::int64_t lp_iterations_ = 0;
     // separateTableau()'s calls and the basis rows it tried, over the calls
     // one manager makes: HiGHS's getNumCalls() and numTries.
     std::int64_t tableau_calls_ = 0;
