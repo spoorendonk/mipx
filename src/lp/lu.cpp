@@ -26,6 +26,16 @@ namespace mipx {
 
 namespace {
 
+// An entry of the Markowitz kernel's active submatrix, in one record: a fill
+// or a removal touches all of it (#847).
+struct KernelEntry {
+    Index row;
+    Index col;
+    Index slot = -1;   // its slot in its row's segment; -1 once removed
+    Index cslot = -1;  // its slot in its column's segment
+    Real val;
+};
+
 // Hint that the cache line at p is read soon; p need not be readable.
 inline void prefetchRead([[maybe_unused]] const void* p) {
 #if defined(__GNUC__)
@@ -1393,30 +1403,10 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
     // Fill multiplier: 2x for very sparse, up to 5x for denser matrices.
     const std::size_t fill_mult = static_cast<std::size_t>(std::clamp(avg_col_nnz, 2.0, 5.0));
     const std::size_t reserve_nnz = std::max(dim_hint * fill_mult, basis_nnz_hint * std::size_t{2});
-    static thread_local std::vector<Index> tl_e_row;
-    static thread_local std::vector<Index> tl_e_col;
-    static thread_local std::vector<Real> tl_e_val;
-    static thread_local std::vector<Index> tl_e_slot;
-    static thread_local std::vector<Index> tl_e_cslot;
-    static thread_local std::vector<uint8_t> tl_e_alive;
-    auto& e_row = tl_e_row;
-    auto& e_col = tl_e_col;
-    auto& e_val = tl_e_val;
-    auto& e_slot = tl_e_slot;    // the entry's slot in its row's segment
-    auto& e_cslot = tl_e_cslot;  // the entry's slot in its column's segment
-    auto& e_alive = tl_e_alive;
-    e_row.clear();
-    e_col.clear();
-    e_val.clear();
-    e_slot.clear();
-    e_cslot.clear();
-    e_alive.clear();
-    e_row.reserve(reserve_nnz);
-    e_col.reserve(reserve_nnz);
-    e_val.reserve(reserve_nnz);
-    e_slot.reserve(reserve_nnz);
-    e_cslot.reserve(reserve_nnz);
-    e_alive.reserve(reserve_nnz);
+    static thread_local std::vector<KernelEntry> tl_entries;
+    auto& entries = tl_entries;
+    entries.clear();
+    entries.reserve(reserve_nnz);
 
     // Track alive entry count for compaction decisions.
     Index alive_count = 0;
@@ -1640,12 +1630,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
                 continue;
             }
             const Index rl = row_map[row];
-            e_row.push_back(rl);
-            e_col.push_back(jl);
-            e_val.push_back(pc_val[k]);
-            e_slot.push_back(-1);
-            e_cslot.push_back(-1);
-            e_alive.push_back(uint8_t{1});
+            entries.push_back({.row = rl, .col = jl, .val = pc_val[k]});
             ++alive_count;
             ++row_count[rl];
             ++col_count[jl];
@@ -1661,12 +1646,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
             if (pp_row_out[static_cast<std::size_t>(row)] != 0) {
                 continue;
             }
-            e_row.push_back(row);
-            e_col.push_back(j);
-            e_val.push_back(pc_val[k]);
-            e_slot.push_back(-1);
-            e_cslot.push_back(-1);
-            e_alive.push_back(uint8_t{1});
+            entries.push_back({.row = row, .col = j, .val = pc_val[k]});
             ++alive_count;
             ++row_count[row];
             ++col_count[j];
@@ -1689,12 +1669,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
 
             Index row = row_map[static_cast<std::size_t>(orig_row)];
 
-            e_row.push_back(row);
-            e_col.push_back(j);
-            e_val.push_back(val);
-            e_slot.push_back(-1);   // set when the row segments are laid out
-            e_cslot.push_back(-1);  // and the column segments
-            e_alive.push_back(uint8_t{1});
+            entries.push_back({.row = row, .col = j, .val = val});
             ++alive_count;
             ++row_count[row];
             ++col_count[j];
@@ -1717,13 +1692,13 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         }
         r_col.assign(static_cast<std::size_t>(next_start), kDeadCol);
         r_eidx.assign(static_cast<std::size_t>(next_start), -1);
-        const auto num_entries = static_cast<Index>(e_row.size());
+        const auto num_entries = static_cast<Index>(entries.size());
         for (Index e = 0; e < num_entries; ++e) {
             const auto es = static_cast<std::size_t>(e);
-            const Index slot = row_end[static_cast<std::size_t>(e_row[es])]++;
-            r_col[static_cast<std::size_t>(slot)] = e_col[es];
+            const Index slot = row_end[static_cast<std::size_t>(entries[es].row)]++;
+            r_col[static_cast<std::size_t>(slot)] = entries[es].col;
             r_eidx[static_cast<std::size_t>(slot)] = e;
-            e_slot[es] = slot;
+            entries[es].slot = slot;
         }
         // Columns likewise; column j's entries are the j-th run of entries.
         next_start = 0;
@@ -1737,9 +1712,9 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         c_eidx.assign(static_cast<std::size_t>(next_start), -1);
         for (Index e = 0; e < num_entries; ++e) {
             const auto es = static_cast<std::size_t>(e);
-            const Index slot = col_end[static_cast<std::size_t>(e_col[es])]++;
+            const Index slot = col_end[static_cast<std::size_t>(entries[es].col)]++;
             c_eidx[static_cast<std::size_t>(slot)] = e;
-            e_cslot[es] = slot;
+            entries[es].cslot = slot;
         }
     }
 
@@ -1800,31 +1775,17 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         }
     }
 
-    // Helper: remove entry from its row and column segments.
-    auto removeEntry = [&](Index eidx) {
-        if (e_alive[static_cast<std::size_t>(eidx)] == 0) {
-            return;
+    // Helper: take the entry in this slot out of its row: a tombstone, and
+    // the segment's end drops past trailing ones, so a nonempty row's last
+    // slot is live.
+    auto removeFromRow = [&](Index row, Index slot) {
+        const auto rs = static_cast<std::size_t>(row);
+        r_col[static_cast<std::size_t>(slot)] = kDeadCol;
+        while (row_end[rs] > row_start[rs] &&
+               r_col[static_cast<std::size_t>(row_end[rs] - 1)] == kDeadCol) {
+            --row_end[rs];
         }
-        e_alive[static_cast<std::size_t>(eidx)] = uint8_t{0};
-        --alive_count;
-        const Index row = e_row[static_cast<std::size_t>(eidx)];
-        const Index col = e_col[static_cast<std::size_t>(eidx)];
-        // Removing any other entry leaves the first largest one where it is.
-        if (col_max_entry[static_cast<std::size_t>(col)] == eidx) {
-            col_max_entry[static_cast<std::size_t>(col)] = kColMaxStale;
-        }
-
-        // Remove from the row segment: a tombstone, and the segment's end
-        // drops past trailing ones, so a nonempty row's last slot is live.
-        {
-            const auto rs = static_cast<std::size_t>(row);
-            r_col[static_cast<std::size_t>(e_slot[static_cast<std::size_t>(eidx)])] = kDeadCol;
-            while (row_end[rs] > row_start[rs] &&
-                   r_col[static_cast<std::size_t>(row_end[rs] - 1)] == kDeadCol) {
-                --row_end[rs];
-            }
-        }
-        if (row_active[static_cast<std::size_t>(row)] != 0 && !defer_buckets) {
+        if (row_active[rs] != 0 && !defer_buckets) {
             const Index old_count =
                 batched ? takeLinked(row_linked, row_count[row], row) : row_count[row];
             bucketRemove(row_bucket_head, row_bucket_prev, row_bucket_next, old_count, row);
@@ -1833,17 +1794,21 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         } else {
             --row_count[row];
         }
+    };
 
-        // Remove from the column segment the same way.
-        {
-            const auto cs = static_cast<std::size_t>(col);
-            c_eidx[static_cast<std::size_t>(e_cslot[static_cast<std::size_t>(eidx)])] = -1;
-            while (col_end[cs] > col_start[cs] &&
-                   c_eidx[static_cast<std::size_t>(col_end[cs] - 1)] < 0) {
-                --col_end[cs];
-            }
+    // Helper: take entry eidx, in this slot, out of its column the same way.
+    auto removeFromCol = [&](Index col, Index eidx, Index cslot) {
+        const auto cs = static_cast<std::size_t>(col);
+        // Removing any other entry leaves the first largest one where it is.
+        if (col_max_entry[cs] == eidx) {
+            col_max_entry[cs] = kColMaxStale;
         }
-        if (col_active[static_cast<std::size_t>(col)] != 0 && !defer_buckets) {
+        c_eidx[static_cast<std::size_t>(cslot)] = -1;
+        while (col_end[cs] > col_start[cs] &&
+               c_eidx[static_cast<std::size_t>(col_end[cs] - 1)] < 0) {
+            --col_end[cs];
+        }
+        if (col_active[cs] != 0 && !defer_buckets) {
             const Index old_count =
                 batched ? takeLinked(col_linked, col_count[col], col) : col_count[col];
             bucketRemove(col_bucket_head, col_bucket_prev, col_bucket_next, old_count, col);
@@ -1852,6 +1817,18 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         } else {
             --col_count[col];
         }
+    };
+
+    // Helper: remove entry from its row and column segments.
+    auto removeEntry = [&](Index eidx) {
+        KernelEntry& e = entries[static_cast<std::size_t>(eidx)];
+        if (e.slot < 0) {
+            return;
+        }
+        --alive_count;
+        removeFromRow(e.row, e.slot);
+        e.slot = -1;
+        removeFromCol(e.col, eidx, e.cslot);
     };
 
     // Helper: the first entry of largest |a| in col, newest first, among active rows,
@@ -1863,10 +1840,11 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         for (Index s = col_end[cs] - 1; s >= col_start[cs]; --s) {
             const Index eidx = c_eidx[static_cast<std::size_t>(s)];
             if (eidx < 0 ||
-                row_active[static_cast<std::size_t>(e_row[static_cast<std::size_t>(eidx)])] == 0) {
+                row_active[static_cast<std::size_t>(entries[static_cast<std::size_t>(eidx)].row)] ==
+                    0) {
                 continue;
             }
-            const Real absval = std::abs(e_val[static_cast<std::size_t>(eidx)]);
+            const Real absval = std::abs(entries[static_cast<std::size_t>(eidx)].val);
             if (absval > best_abs) {
                 best_abs = absval;
                 best = eidx;
@@ -1915,7 +1893,8 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
                 if (r_col[ss] == kDeadCol) {
                     continue;
                 }
-                e_slot[static_cast<std::size_t>(r_eidx[ss])] = static_cast<Index>(col_new.size());
+                entries[static_cast<std::size_t>(r_eidx[ss])].slot =
+                    static_cast<Index>(col_new.size());
                 col_new.push_back(r_col[ss]);
                 eidx_new.push_back(r_eidx[ss]);
             }
@@ -1945,7 +1924,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
             const auto ws = static_cast<std::size_t>(w);
             r_col[ws] = r_col[ss];
             r_eidx[ws] = r_eidx[ss];
-            e_slot[static_cast<std::size_t>(r_eidx[ws])] = w;
+            entries[static_cast<std::size_t>(r_eidx[ws])].slot = w;
             ++w;
         }
         for (Index s = w; s < row_end[rs]; ++s) {
@@ -1974,7 +1953,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
             const auto to = static_cast<std::size_t>(new_start + k);
             r_col[to] = r_col[from];
             r_eidx[to] = r_eidx[from];
-            e_slot[static_cast<std::size_t>(r_eidx[to])] = new_start + k;
+            entries[static_cast<std::size_t>(r_eidx[to])].slot = new_start + k;
             r_col[from] = kDeadCol;
         }
         row_start[rs] = new_start;
@@ -1995,7 +1974,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
                 if (e < 0) {
                     continue;
                 }
-                e_cslot[static_cast<std::size_t>(e)] = static_cast<Index>(eidx_new.size());
+                entries[static_cast<std::size_t>(e)].cslot = static_cast<Index>(eidx_new.size());
                 eidx_new.push_back(e);
             }
             const Index live = static_cast<Index>(eidx_new.size()) - new_start;
@@ -2016,7 +1995,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
                 continue;
             }
             c_eidx[static_cast<std::size_t>(w)] = e;
-            e_cslot[static_cast<std::size_t>(e)] = w;
+            entries[static_cast<std::size_t>(e)].cslot = w;
             ++w;
         }
         for (Index s = w; s < col_end[cs]; ++s) {
@@ -2041,7 +2020,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
             const auto from = static_cast<std::size_t>(col_start[cs] + k);
             const Index e = c_eidx[from];
             c_eidx[static_cast<std::size_t>(new_start + k)] = e;
-            e_cslot[static_cast<std::size_t>(e)] = new_start + k;
+            entries[static_cast<std::size_t>(e)].cslot = new_start + k;
             c_eidx[from] = -1;
         }
         col_start[cs] = new_start;
@@ -2051,13 +2030,8 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
 
     // Helper: add entry to its row and column segments.
     auto addEntry = [&](Index row, Index col, Real val) -> Index {
-        Index eidx = static_cast<Index>(e_row.size());
-        e_row.push_back(row);
-        e_col.push_back(col);
-        e_val.push_back(val);
-        e_slot.push_back(-1);
-        e_cslot.push_back(-1);
-        e_alive.push_back(uint8_t{1});
+        Index eidx = static_cast<Index>(entries.size());
+        entries.push_back({.row = row, .col = col, .val = val});
         ++alive_count;
         // The entry goes to the end of the column segment, so a walk meets
         // it first: it is the first largest unless a later entry is larger.
@@ -2077,7 +2051,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
             const Index slot = row_end[rs]++;
             r_col[static_cast<std::size_t>(slot)] = col;
             r_eidx[static_cast<std::size_t>(slot)] = eidx;
-            e_slot[static_cast<std::size_t>(eidx)] = slot;
+            entries[static_cast<std::size_t>(eidx)].slot = slot;
         }
         if (row_active[static_cast<std::size_t>(row)] != 0 && !defer_buckets) {
             const Index old_count = row_count[row];
@@ -2095,7 +2069,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
             }
             const Index slot = col_end[cs]++;
             c_eidx[static_cast<std::size_t>(slot)] = eidx;
-            e_cslot[static_cast<std::size_t>(eidx)] = slot;
+            entries[static_cast<std::size_t>(eidx)].cslot = slot;
         }
         if (col_active[static_cast<std::size_t>(col)] != 0 && !defer_buckets) {
             const Index old_count = col_count[col];
@@ -2197,7 +2171,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
                 const Index lj = col_local[static_cast<std::size_t>(c)];
                 assert(lj >= 0);
                 a[static_cast<std::size_t>(lj) * n + li] =
-                    e_val[static_cast<std::size_t>(r_eidx[static_cast<std::size_t>(s)])];
+                    entries[static_cast<std::size_t>(r_eidx[static_cast<std::size_t>(s)])].val;
             }
         }
         for (std::size_t k = 0; k < n; ++k) {
@@ -2361,10 +2335,11 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
             const Index eidx = c_eidx[static_cast<std::size_t>(col_end[js] - 1)];
             // Under block-wise elimination the singleton may sit in a row of a
             // later block; such a row is not an admissible pivot for this block.
-            if (row_active[static_cast<std::size_t>(e_row[static_cast<std::size_t>(eidx)])] == 0) {
+            if (row_active[static_cast<std::size_t>(entries[static_cast<std::size_t>(eidx)].row)] ==
+                0) {
                 continue;
             }
-            const Real absval = std::abs(e_val[static_cast<std::size_t>(eidx)]);
+            const Real absval = std::abs(entries[static_cast<std::size_t>(eidx)].val);
             if (absval <= kZeroTol) {
                 continue;
             }
@@ -2390,10 +2365,10 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
                 const Index eidx = row_end[is] > row_start[is]
                                        ? r_eidx[static_cast<std::size_t>(row_end[is] - 1)]
                                        : -1;
-                if (eidx < 0 || e_alive[static_cast<std::size_t>(eidx)] == 0) {
+                if (eidx < 0 || entries[static_cast<std::size_t>(eidx)].slot < 0) {
                     continue;
                 }
-                const Real absval = std::abs(e_val[static_cast<std::size_t>(eidx)]);
+                const Real absval = std::abs(entries[static_cast<std::size_t>(eidx)].val);
                 if (absval > kZeroTol) {
                     best_markowitz = 0;
                     best_entry = eidx;
@@ -2450,11 +2425,11 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
                         if (eidx < 0) {
                             continue;
                         }
-                        const Index ri = e_row[static_cast<std::size_t>(eidx)];
+                        const Index ri = entries[static_cast<std::size_t>(eidx)].row;
                         if (row_active[static_cast<std::size_t>(ri)] == 0) {
                             continue;
                         }
-                        const Real absval = std::abs(e_val[static_cast<std::size_t>(eidx)]);
+                        const Real absval = std::abs(entries[static_cast<std::size_t>(eidx)].val);
                         // Written so that a NaN is no candidate.
                         if (!(absval >= threshold) || absval <= kZeroTol) {
                             continue;
@@ -2490,7 +2465,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
                             continue;
                         }
                         const Index eidx = r_eidx[static_cast<std::size_t>(s)];
-                        const Real absval = std::abs(e_val[static_cast<std::size_t>(eidx)]);
+                        const Real absval = std::abs(entries[static_cast<std::size_t>(eidx)].val);
                         if (!(absval >= kPivotTol * colMax(c)) || absval <= kZeroTol) {
                             continue;
                         }
@@ -2557,7 +2532,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
                         const Index best_col_entry = col_max_entry[js];
                         const Real col_max = col_max_abs[js];
                         if (best_col_entry >= 0 && col_max > kZeroTol) {
-                            const Index ri = e_row[static_cast<std::size_t>(best_col_entry)];
+                            const Index ri = entries[static_cast<std::size_t>(best_col_entry)].row;
                             const long long m =
                                 static_cast<long long>(row_count[ri] - 1) * col_factor;
                             if (m < best_markowitz || (m == best_markowitz && col_max > best_abs)) {
@@ -2580,24 +2555,24 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
                     for (Index s = seg_last; s >= seg_first; --s) {
                         const Index eidx = c_eidx[static_cast<std::size_t>(s)];
                         if (eidx >= 0 && row_active[static_cast<std::size_t>(
-                                             e_row[static_cast<std::size_t>(eidx)])] != 0) {
-                            col_max =
-                                std::max(col_max, std::abs(e_val[static_cast<std::size_t>(eidx)]));
+                                             entries[static_cast<std::size_t>(eidx)].row)] != 0) {
+                            col_max = std::max(
+                                col_max, std::abs(entries[static_cast<std::size_t>(eidx)].val));
                         }
                     }
                     const Real threshold = kPivotTol * col_max;
                     for (Index s = seg_last; s >= seg_first; --s) {
                         const Index eidx = c_eidx[static_cast<std::size_t>(s)];
                         if (eidx < 0 || row_active[static_cast<std::size_t>(
-                                            e_row[static_cast<std::size_t>(eidx)])] == 0) {
+                                            entries[static_cast<std::size_t>(eidx)].row)] == 0) {
                             continue;
                         }
-                        const Real absval = std::abs(e_val[static_cast<std::size_t>(eidx)]);
+                        const Real absval = std::abs(entries[static_cast<std::size_t>(eidx)].val);
                         if (absval < threshold) {
                             continue;
                         }
 
-                        const Index ri = e_row[static_cast<std::size_t>(eidx)];
+                        const Index ri = entries[static_cast<std::size_t>(eidx)].row;
                         const long long row_factor = static_cast<long long>(row_count[ri] - 1);
                         if (row_factor > (best_markowitz / col_factor)) {
                             continue;
@@ -2622,9 +2597,9 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
             throw std::runtime_error("SparseLU::factorize: singular basis matrix");
         }
 
-        Index pivot_row = e_row[static_cast<std::size_t>(best_entry)];
-        Index pivot_col = e_col[static_cast<std::size_t>(best_entry)];
-        Real pivot_val = e_val[static_cast<std::size_t>(best_entry)];
+        Index pivot_row = entries[static_cast<std::size_t>(best_entry)].row;
+        Index pivot_col = entries[static_cast<std::size_t>(best_entry)].col;
+        Real pivot_val = entries[static_cast<std::size_t>(best_entry)].val;
 
         // Record permutations in original index space.
         // pivot_row/pivot_col are in internal (BTF-reordered) space.
@@ -2636,20 +2611,23 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         col_perm_inv_[orig_pivot_col] = step;
 
         // ---- Extract pivot row into U ----
-        // Gather all entries in the pivot row, newest first.
+        // Gather all entries in the pivot row, newest first, into U and, for
+        // the updates below, into the work vector.
         const auto prs = static_cast<std::size_t>(pivot_row);
+        work_indices.clear();
         for (Index s = row_end[prs] - 1; s >= row_start[prs]; --s) {
             const Index c = r_col[static_cast<std::size_t>(s)];
-            if (c == kDeadCol) {
+            if (c == kDeadCol || c == pivot_col) {
                 continue;
             }
-            const Index eidx = r_eidx[static_cast<std::size_t>(s)];
-            if (c != pivot_col) {
-                u_rows.col.push_back(uColumn(c));  // will remap to elimination order later
-                const Real v = e_val[static_cast<std::size_t>(eidx)];
-                u_rows.val.push_back(v);
-                max_u_entry_ = std::max(max_u_entry_, std::abs(v));
-            }
+            const Real v =
+                entries[static_cast<std::size_t>(r_eidx[static_cast<std::size_t>(s)])].val;
+            u_rows.col.push_back(uColumn(c));  // will remap to elimination order later
+            u_rows.val.push_back(v);
+            max_u_entry_ = std::max(max_u_entry_, std::abs(v));
+            work[c] = v;
+            work_indices.push_back(c);
+            in_pivot_row[static_cast<std::size_t>(c)] = uint8_t{1};
         }
         u_diag_[step] = pivot_val;
         u_diag_inv_[step] = 1.0 / pivot_val;
@@ -2660,20 +2638,6 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         // For each row i with a nonzero in pivot_col: multiplier = a(i, pivot_col) / pivot_val
         // Then for each entry in the pivot row: a(i, j) -= multiplier * a(pivot_row, j)
 
-        // Gather pivot row values into work vector.
-        work_indices.clear();
-        for (Index s = row_end[prs] - 1; s >= row_start[prs]; --s) {
-            const Index c = r_col[static_cast<std::size_t>(s)];
-            if (c == kDeadCol) {
-                continue;
-            }
-            if (c != pivot_col) {
-                work[c] = e_val[static_cast<std::size_t>(r_eidx[static_cast<std::size_t>(s)])];
-                work_indices.push_back(c);
-                in_pivot_row[static_cast<std::size_t>(c)] = uint8_t{1};
-            }
-        }
-
         // Collect rows to update (from pivot column, excluding pivot row).
         rows_to_update.clear();
         const auto pcs = static_cast<std::size_t>(pivot_col);
@@ -2682,11 +2646,12 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
             if (eidx < 0) {
                 continue;
             }
-            const Index row = e_row[static_cast<std::size_t>(eidx)];
+            const Index row = entries[static_cast<std::size_t>(eidx)].row;
             if (row == pivot_row) {
                 continue;
             }
-            rows_to_update.emplace_back(row, e_val[static_cast<std::size_t>(eidx)] / pivot_val);
+            rows_to_update.emplace_back(row,
+                                        entries[static_cast<std::size_t>(eidx)].val / pivot_val);
         }
 
         // Store L eta vector (using original row indices).
@@ -2749,11 +2714,11 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
                 const Index c = r_col[s];
                 const Index eidx = r_eidx[s];
                 const Real update_val = noContract(mult * work[c]);
-                const Real new_val = e_val[static_cast<std::size_t>(eidx)] - update_val;
+                const Real new_val = entries[static_cast<std::size_t>(eidx)].val - update_val;
                 if (std::abs(new_val) < kZeroTol) {
                     row_entry_for_col[c] = eidx;  // removed below
                 } else {
-                    e_val[static_cast<std::size_t>(eidx)] = new_val;
+                    entries[static_cast<std::size_t>(eidx)].val = new_val;
                     updateColMax(c, ri, eidx, std::abs(new_val));
                     row_entry_for_col[c] = kUpdatedInPlace;
                 }
@@ -2787,19 +2752,53 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
             deactivate(col_active, pivot_col);
         }
 
-        // Remove pivot row and pivot column from active submatrix.
-        // Remove all entries in pivot row, newest first. A removal only
-        // tombstones slots and lowers the segment's end past this one.
-        for (Index s = row_end[prs] - 1; s >= row_start[prs]; --s) {
-            if (r_col[static_cast<std::size_t>(s)] != kDeadCol) {
-                removeEntry(r_eidx[static_cast<std::size_t>(s)]);
+        // Remove pivot row and pivot column from active submatrix, entries
+        // newest first.
+        if (batched) {
+            // Both are inactive, and nothing reads them again: only the other
+            // end of each entry needs its segment and count kept.
+            for (Index s = row_end[prs] - 1; s >= row_start[prs]; --s) {
+                if (r_col[static_cast<std::size_t>(s)] == kDeadCol) {
+                    continue;
+                }
+                const Index eidx = r_eidx[static_cast<std::size_t>(s)];
+                KernelEntry& e = entries[static_cast<std::size_t>(eidx)];
+                if (e.col != pivot_col) {
+                    removeFromCol(e.col, eidx, e.cslot);
+                    e.slot = -1;
+                    --alive_count;
+                }
             }
-        }
-        // Remove all entries in pivot column, newest first, likewise.
-        for (Index s = col_end[pcs] - 1; s >= col_start[pcs]; --s) {
-            const Index eidx = c_eidx[static_cast<std::size_t>(s)];
-            if (eidx >= 0) {
-                removeEntry(eidx);
+            for (Index s = col_end[pcs] - 1; s >= col_start[pcs]; --s) {
+                const Index eidx = c_eidx[static_cast<std::size_t>(s)];
+                if (eidx < 0) {
+                    continue;
+                }
+                KernelEntry& e = entries[static_cast<std::size_t>(eidx)];
+                if (e.row != pivot_row) {
+                    removeFromRow(e.row, e.slot);
+                }
+                e.slot = -1;
+                --alive_count;
+            }
+            row_end[prs] = row_start[prs];
+            row_count[pivot_row] = 0;
+            col_end[pcs] = col_start[pcs];
+            col_count[pivot_col] = 0;
+            col_max_entry[pcs] = kColMaxStale;
+        } else {
+            // A removal only tombstones slots and lowers the segment's end
+            // past this one.
+            for (Index s = row_end[prs] - 1; s >= row_start[prs]; --s) {
+                if (r_col[static_cast<std::size_t>(s)] != kDeadCol) {
+                    removeEntry(r_eidx[static_cast<std::size_t>(s)]);
+                }
+            }
+            for (Index s = col_end[pcs] - 1; s >= col_start[pcs]; --s) {
+                const Index eidx = c_eidx[static_cast<std::size_t>(s)];
+                if (eidx >= 0) {
+                    removeEntry(eidx);
+                }
             }
         }
 
@@ -2825,7 +2824,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
 
         // Compact fill-in storage when alive ratio drops too low.
         // This reclaims dead entries and improves cache locality.
-        const auto total_entries = static_cast<Index>(e_row.size());
+        const auto total_entries = static_cast<Index>(entries.size());
         if (alive_count > 0 &&
             static_cast<long long>(total_entries) > 4LL * static_cast<long long>(alive_count) &&
             total_entries > static_cast<Index>(reserve_nnz)) {
@@ -2839,7 +2838,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
                 if (e % 1024 == 0 && deadline.passed()) {
                     return false;
                 }
-                if (e_alive[static_cast<std::size_t>(e)] != 0) {
+                if (entries[static_cast<std::size_t>(e)].slot >= 0) {
                     old_to_new[static_cast<std::size_t>(e)] = new_count++;
                 }
             }
@@ -2854,21 +2853,11 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
                 }
                 const auto es = static_cast<std::size_t>(e);
                 const auto nes = static_cast<std::size_t>(ne);
-                e_row[nes] = e_row[es];
-                e_col[nes] = e_col[es];
-                e_val[nes] = e_val[es];
-                e_slot[nes] = e_slot[es];
-                e_cslot[nes] = e_cslot[es];
-                e_alive[nes] = uint8_t{1};
+                entries[nes] = entries[es];
             }
             // Truncate to new size.
             const auto ns = static_cast<std::size_t>(new_count);
-            e_row.resize(ns);
-            e_col.resize(ns);
-            e_val.resize(ns);
-            e_slot.resize(ns);
-            e_cslot.resize(ns);
-            e_alive.resize(ns);
+            entries.resize(ns);
             // Update the row and column segments' live slots.
             for (Index i = 0; i < kdim; ++i) {
                 const auto is = static_cast<std::size_t>(i);
