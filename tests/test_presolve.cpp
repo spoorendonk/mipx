@@ -10535,6 +10535,31 @@ TEST_CASE("Presolve: a crossing within kTol no dropped row misses is accepted", 
     CHECK(pointViolation(lp, presolver.postsolve({})) <= 1e-6);
 }
 
+TEST_CASE("Presolve: a column eliminated with crossed bounds stays on its equation", "[presolve]") {
+    // #863 review. The bounds of x0 (or of -x0) cross by 1e-9 in their own
+    // rows, which is accepted. x1 was fixed for one of them and postsolve
+    // clamped x0 to the other, so the equation missed by 1e-5.
+    for (const Real sign : {1.0, -1.0}) {
+        for (const Real ratio : {1.0, -1.0}) {
+            CAPTURE(sign, ratio);
+            const LpProblem lp = rowsModel({1.0, 0.0, 0.0, 0.0}, {-kInf, -kInf, -kInf, -kInf},
+                                           {kInf, kInf, kInf, kInf},
+                                           {{0.0, kInf, {{0, sign}}},
+                                            {-kInf, -1e-9, {{0, sign}}},
+                                            {0.0, 0.0, {{0, 1e4}, {1, -1e4 * ratio}}},
+                                            {0.0, kInf, {{3, 1.0}}},
+                                            {0.0, kInf, {{2, 1.0}, {3, -1.0}}},
+                                            {0.0, kInf, {{1, 1.0}, {2, -1.0}}}});
+            Presolver presolver;
+            const LpProblem reduced = presolver.presolve(lp);
+            REQUIRE_FALSE(presolver.isInfeasible());
+            CHECK_FALSE(presolver.stats().gave_up_emptied_row);
+            REQUIRE(reduced.num_cols == 0);
+            CHECK(pointViolation(lp, presolver.postsolve({})) <= 1e-6);
+        }
+    }
+}
+
 TEST_CASE("Presolve: a dropped row's bounds follow its column through a parallel merge",
           "[presolve]") {
     // #863 review. x0 <= 1 comes from a dropped row, and x0 merges with the
