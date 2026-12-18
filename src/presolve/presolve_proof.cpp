@@ -135,17 +135,20 @@ void PresolveProof::intersectBound(Index col, ProofInterval implied) {
     const Real lower = std::max(bound.lower, implied.lower);
     const Real upper = std::min(bound.upper, implied.upper);
     // Keep an interval usable in a later row even if this inference crossed.
-    // Only the emptied-row check decides whether a miss is large enough.
+    // Only the checks below decide whether a miss is large enough.
     if (lower <= upper && lower < kInf && upper > -kInf) {
         bound = {lower, upper};
+    } else if (lower > upper) {
+        Real& gap = bound_gaps_[col];
+        gap = std::max(gap, lower - upper);
     }
 }
 
-ProofInterval PresolveProof::impliedBound(Index row, Index col) const {
+void PresolveProof::tightenFromRow(Index row, Index col) {
     const Row& proof = rows_[row];
     const auto term = proof.coefficients.find(col);
     if (term == proof.coefficients.end() || !finite(term->second)) {
-        return {};
+        return;
     }
     auto residual = proof.sides;
     for (const auto& [other, coefficient] : proof.coefficients) {
@@ -153,11 +156,7 @@ ProofInterval PresolveProof::impliedBound(Index row, Index col) const {
             residual = subtractProduct(residual, coefficient, bounds_[other]);
         }
     }
-    return boundFromResidual(residual, term->second);
-}
-
-void PresolveProof::tightenFromRow(Index row, Index col) {
-    intersectBound(col, impliedBound(row, col));
+    intersectBound(col, boundFromResidual(residual, term->second));
 }
 
 void PresolveProof::tightenAllFromRow(Index row) {
@@ -197,14 +196,12 @@ void PresolveProof::observeEmptiedRow(Index row, Real lower, Real upper, Real to
     }
 }
 
-void PresolveProof::observeCrossedBounds(Index row, Index col, Real miss, Real scale) {
+void PresolveProof::observeCrossedBounds(Index col, Real miss, Real scale) {
     // Every feasible point has the column in both intervals, so a gap between
-    // them proves there is none. intersectBound kept the earlier one.
-    const ProofInterval implied = impliedBound(row, col);
-    const ProofInterval& bound = bounds_[col];
-    const Real gap = std::max(implied.lower - bound.upper, bound.lower - implied.upper);
-    if (gap > 0.0) {
-        certified_excess_ = std::max(certified_excess_, std::min(miss, gap * scale));
+    // them proves there is none.
+    const auto gap = bound_gaps_.find(col);
+    if (gap != bound_gaps_.end()) {
+        certified_excess_ = std::max(certified_excess_, std::min(miss, gap->second * scale));
     }
 }
 

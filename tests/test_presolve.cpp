@@ -10442,6 +10442,63 @@ TEST_CASE("Presolve: dual implied equations call seed 177586 infeasible", "[pres
     } while (std::next_permutation(order.begin(), order.end()));
 }
 
+TEST_CASE("Presolve: a crossing within kTol is certified through the row that gave the bound",
+          "[presolve]") {
+    // #863. Each model is infeasible: a row with a coefficient of 1e4 bounds
+    // its column by -1e-9 from above, the other rows by 0 from below. Presolve
+    // drops that row, and takes the other bound, which misses it by 1e-5.
+    const RowSpec scaled = {-kInf, -1e-5, {{0, 1e4}}};
+    const RowSpec scaled1 = {-kInf, -1e-5, {{1, 1e4}}};
+    struct Case {
+        const char* name;
+        LpProblem lp;
+    };
+    const std::vector<Case> cases = {
+        {"singleton rows", rowsModel({1.0}, {-kInf}, {kInf}, {{0.0, kInf, {{0, 1.0}}}, scaled})},
+        {"singleton rows, the large one first",
+         rowsModel({1.0}, {-kInf}, {kInf}, {scaled, {0.0, kInf, {{0, 1.0}}}})},
+        {"doubleton equation",
+         rowsModel({1.0, 1.0}, {-kInf, -kInf}, {kInf, kInf},
+                   {scaled1, {0.0, kInf, {{0, 1.0}}}, {0.0, 0.0, {{0, 1.0}, {1, -1.0}}}})},
+        {"doubleton equation, negative ratio",
+         rowsModel({1.0, 1.0}, {-kInf, -kInf}, {kInf, kInf},
+                   {scaled1, {-kInf, 0.0, {{0, 1.0}}}, {0.0, 0.0, {{0, 1.0}, {1, 1.0}}}})},
+        {"activity bound", rowsModel({1.0, 0.0, 0.0}, {-kInf, -kInf, -kInf}, {kInf, kInf, kInf},
+                                     {scaled,
+                                      {0.0, kInf, {{2, 1.0}}},
+                                      {0.0, kInf, {{1, 1.0}, {2, -1.0}}},
+                                      {0.0, kInf, {{0, 1.0}, {1, -1.0}}}})},
+    };
+    for (const auto& c : cases) {
+        CAPTURE(c.name);
+        Presolver presolver;
+        presolver.presolve(c.lp);
+        CHECK(presolver.isInfeasible());
+        CHECK_FALSE(presolver.stats().gave_up_emptied_row);
+    }
+}
+
+TEST_CASE("Presolve: a crossing within kTol ignores the scale of a looser row", "[presolve]") {
+    // #863 review. x0 >= 0 and x0 <= -1e-9 cross within tolerance in both
+    // rows that give them; 1e6 x0 <= 1e6 gives neither, and its coefficient
+    // says nothing about the miss. No row order makes this infeasible or
+    // makes presolve give up.
+    const std::vector<RowSpec> rows = {
+        {-kInf, 1e6, {{0, 1e6}}}, {0.0, kInf, {{0, 1.0}}}, {-kInf, -1e-9, {{0, 1.0}}}};
+    std::vector<int> order = {0, 1, 2};
+    do {
+        CAPTURE(order);
+        const LpProblem lp =
+            rowsModel({1.0}, {-kInf}, {kInf}, {rows[order[0]], rows[order[1]], rows[order[2]]});
+        Presolver presolver;
+        const LpProblem reduced = presolver.presolve(lp);
+        REQUIRE_FALSE(presolver.isInfeasible());
+        CHECK_FALSE(presolver.stats().gave_up_emptied_row);
+        REQUIRE(reduced.num_cols == 0);
+        CHECK(std::abs(presolver.postsolve({})[0]) <= 1e-8);
+    } while (std::next_permutation(order.begin(), order.end()));
+}
+
 TEST_CASE("Presolve: dual implied equations are exact on seed 181828", "[presolve]") {
     // #598, seed 181828: the rule converted r1 on x0's upper bound, which
     // round 1's activity bound tightening had written within kTol. A later
