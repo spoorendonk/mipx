@@ -336,13 +336,18 @@ TEST_CASE("Hybrid branching learns from the tree on the side that was branched",
     problem.matrix = SparseMatrix(1, 3, std::vector<Triplet>{{0, 0, -1.0}, {0, 1, 2.0}});
 
     const bool propagate = GENERATE(false, true);
+#ifdef MIPX_HAS_TBB
     const Int threads = GENERATE(1, 2);
+#else
+    const Int threads = 1;  // Two threads learn no conflicts without the parallel tree.
+#endif
     CAPTURE(propagate, threads);
     MipSolver solver;
     solver.setVerbose(false);
     solver.setPresolve(false);
     solver.setCutsEnabled(false);
     solver.setStrongBranchingEnabled(false);  // Else a probe closes the side first.
+    solver.setCutoffProbing(false);           // It could fix y before the tree.
     solver.setTreePresolveEnabled(false);
     solver.setSymmetryEnabled(false);
     solver.setPreRootFeasibilityJumpEnabled(false);
@@ -374,6 +379,59 @@ TEST_CASE("Hybrid branching learns from the tree on the side that was branched",
     CHECK(rule.conflictScore(1, true) == 1.0);
     CHECK(rule.conflictScore(1, false) == 0.0);
 }
+
+#ifdef MIPX_HAS_TBB
+TEST_CASE("Hybrid branching counts a tree probe's closed side from a deterministic batch",
+          "[mip][branching]") {
+    // max 4a + 3.5b + x with 2a + 3b + x <= 3 and 2y = x. The root LP has only
+    // b fractional. With b = 1 all else is 0. With b = 0 the LP takes x = 1 and
+    // y = 1/2, so y is probed in that node alone, and y = 1 is infeasible.
+    constexpr Index y = 3;
+    LpProblem problem;
+    problem.num_cols = 4;
+    problem.num_rows = 2;
+    problem.col_lower.assign(4, 0.0);
+    problem.col_upper.assign(4, 1.0);
+    problem.col_type.assign(4, VarType::Binary);
+    problem.obj = {-4.0, -3.5, -1.0, 0.0};
+    problem.row_lower = {-kInf, 0.0};
+    problem.row_upper = {3.0, 0.0};
+    problem.matrix = SparseMatrix(
+        2, 4,
+        std::vector<Triplet>{{0, 0, 2.0}, {0, 1, 3.0}, {0, 2, 1.0}, {1, 2, -1.0}, {1, y, 2.0}});
+
+    MipSolver solver;
+    solver.setVerbose(false);
+    solver.setPresolve(false);
+    solver.setCutsEnabled(false);
+    solver.setTreePresolveEnabled(false);
+    solver.setPreLpPropagationEnabled(false);
+    solver.setSymmetryEnabled(false);
+    solver.setPreRootFeasibilityJumpEnabled(false);
+    solver.setRootSubMipsEnabled(false);
+    solver.setCutoffProbing(false);
+    solver.setObjectivePropagationEnabled(false);
+    solver.setLpObjectiveCutoffEnabled(false);
+    solver.setConflictsEnabled(false);
+    solver.setNumThreads(2);
+    solver.setParallelMode(ParallelMode::Deterministic);
+    solver.setDeterministicBatchBranching(true);
+    solver.setBranchScoreMode(BranchScoreMode::Hybrid);
+    solver.load(problem);
+    const auto result = solver.solve();
+    REQUIRE(result.status == Status::Optimal);
+    CHECK_THAT(result.objective, WithinAbs(-4.0, 1e-7));
+
+    const auto& rule = solver.getBranchingRule();
+    const auto& stats = solver.getBranchingStats();
+    CHECK(stats.root_branch_variable == 1);
+    // Each side of y has two samples, its probe's and its child's.
+    CHECK(rule.cutoffs(y, true) == 2);
+    CHECK(rule.upReliability(y) == 0);
+    CHECK(rule.cutoffs(y, false) == 0);
+    CHECK(rule.downReliability(y) == 2);
+}
+#endif
 
 // ---------------------------------------------------------------------------
 // Helper: root LP fractional but rounding can provide an incumbent.
