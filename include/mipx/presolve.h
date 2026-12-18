@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <span>
 #include <string>
 #include <unordered_map>
@@ -173,6 +174,11 @@ public:
     std::vector<Real> postsolve(const std::vector<Real>& presolved_solution,
                                 const std::vector<Index>& col_mapping, Index orig_num_cols) const;
 
+    /// The other way: a point of the loaded problem in the reduced problem's
+    /// columns (#896; see Presolver::mapForward).
+    [[nodiscard]] std::vector<Real> mapForward(std::span<const Real> x,
+                                               std::span<const Index> col_mapping) const;
+
     [[nodiscard]] Index size() const { return static_cast<Index>(ops_.size()); }
 
 private:
@@ -200,6 +206,8 @@ struct PresolveStats {
     Index integer_row_cg_strengthenings = 0;
     Index implied_equation_changes = 0;
     Index activity_bound_tightening_changes = 0;
+    /// Bounds moved by Presolver::setObjectiveCutoff's cutoff (#896).
+    Index objective_cutoff_changes = 0;
     Index dual_fixing_changes = 0;
     /// Of dual_fixing_changes, the columns fixed by the cases
     /// enable_extended_dual_fixing adds (#366).
@@ -345,6 +353,7 @@ struct PresolveStats {
     Real mip_singleton_stuffing_seconds = 0.0;
     Real implied_equation_seconds = 0.0;
     Real activity_bound_tightening_seconds = 0.0;
+    Real objective_cutoff_seconds = 0.0;
     Real dual_fixing_seconds = 0.0;
     Real empty_col_seconds = 0.0;
     Real coeff_tightening_seconds = 0.0;
@@ -787,8 +796,32 @@ public:
     /// Postsolve: given solution to presolved problem, reconstruct full solution.
     std::vector<Real> postsolve(const std::vector<Real>& presolved_solution) const;
 
-    /// Returns true if presolve detected infeasibility.
+    /// Carry a point of the loaded problem (one value per loaded column) through
+    /// the last presolve() into the reduced problem, one value per reduced column
+    /// (#896). Merged parallel columns get their combined value and removed
+    /// columns are dropped. The result is a starting point and nothing more: a
+    /// reduction that keeps only some of the points (dual fixing, a cutoff) can
+    /// leave it outside the reduced problem's rows and bounds, even when `x` is
+    /// feasible. Throws std::invalid_argument when `x` has another size.
+    [[nodiscard]] std::vector<Real> mapForward(std::span<const Real> x) const;
+
+    /// Returns true if presolve detected infeasibility. With cutoffTightened()
+    /// also true this means only that no point is better than the cutoff.
     [[nodiscard]] bool isInfeasible() const { return infeasible_; }
+
+    /// Let the next presolve() calls drop points whose objective is worse than
+    /// `cutoff` (#896), a value in the loaded problem's own sense and with its
+    /// offset, such as an incumbent's objective. Off by default; std::nullopt or
+    /// a value that is not finite turns it off. It only moves column bounds, to
+    /// those that the objective being no worse than the cutoff implies, and it
+    /// adds no row. So the reduced problem may hold no point, or a worse one than
+    /// the incumbent, while postsolve stays valid for each point it does hold.
+    void setObjectiveCutoff(std::optional<Real> cutoff) { objective_cutoff_ = cutoff; }
+
+    /// Whether the cutoff moved a bound, or left no point, in the last
+    /// presolve(). Then the reduced problem is not equivalent to the loaded one:
+    /// an infeasible one means that nothing is better than the cutoff.
+    [[nodiscard]] bool cutoffTightened() const { return cutoff_tightened_; }
 
     /// Access statistics.
     [[nodiscard]] const PresolveStats& stats() const { return stats_; }
@@ -868,6 +901,12 @@ private:
                                   const std::vector<Index>& dirty_rows,
                                   std::vector<uint8_t>& next_dirty_rows,
                                   std::vector<uint8_t>& next_dirty_cols);
+    /// Column bounds from the objective being no worse than objective_cutoff_
+    /// (#896; see the definition). Returns the bounds moved.
+    Index tightenFromObjectiveCutoff(LpProblem& lp, const std::vector<bool>& col_removed,
+                                     const std::vector<bool>& row_removed,
+                                     std::vector<uint8_t>& next_dirty_rows,
+                                     std::vector<uint8_t>& next_dirty_cols);
     Index dualFixing(LpProblem& lp, std::vector<bool>& col_removed, std::vector<bool>& row_removed,
                      std::vector<Index>& row_active_nnz, std::vector<Index>& col_active_nnz,
                      const std::vector<Index>& dirty_cols, std::vector<uint8_t>& next_dirty_rows,
@@ -1085,6 +1124,11 @@ private:
     Deadline deadline_;
     Deadline pass_deadline_;
     Index max_rounds_ = 20;
+    std::optional<Real> objective_cutoff_;
+    bool cutoff_tightened_ = false;
+    /// The largest objective offset seen by the cutoff pass in this call, which
+    /// the rounding of the current one is measured against.
+    Real largest_offset_ = 0.0;
     bool infeasible_ = false;
     /// An emptied row was dropped with an excess in (kFeasTol, rowTol]:
     /// within the slack, but too far for the postsolved point to hold the

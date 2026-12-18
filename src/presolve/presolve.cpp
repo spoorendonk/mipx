@@ -532,6 +532,8 @@ constexpr PresolveRuleStat kRuleStats[] = {
      &PresolveStats::dual_implied_equation_seconds},
     {"activity_bound_tightening", &PresolveStats::activity_bound_tightening_changes,
      &PresolveStats::activity_bound_tightening_seconds},
+    {"objective_cutoff", &PresolveStats::objective_cutoff_changes,
+     &PresolveStats::objective_cutoff_seconds},
     {"dominated_col", &PresolveStats::dominated_col_changes, &PresolveStats::dominated_col_seconds},
     {"dual_fixing", &PresolveStats::dual_fixing_changes, &PresolveStats::dual_fixing_seconds},
     {"empty_col", &PresolveStats::empty_col_changes, &PresolveStats::empty_col_seconds},
@@ -4337,6 +4339,96 @@ Index Presolver::activityBoundTightening(LpProblem& lp, std::vector<bool>& col_r
     return changes;
 }
 
+// Reads `objective <= cutoff` (>= for a maximization) as a row over the columns
+// that are left and moves their bounds to what it implies (#896). The row is
+// never added to the problem, so no reduction can substitute a column out of it.
+// What comes out is the same problem with tighter column bounds, which is an
+// ordinary problem to every reduction after it.
+Index Presolver::tightenFromObjectiveCutoff(LpProblem& lp, const std::vector<bool>& col_removed,
+                                            const std::vector<bool>& row_removed,
+                                            std::vector<uint8_t>& next_dirty_rows,
+                                            std::vector<uint8_t>& next_dirty_cols) {
+    if (!std::isfinite(*objective_cutoff_) || !std::isfinite(lp.obj_offset)) {
+        return 0;
+    }
+    const Real sign = lp.sense == Sense::Maximize ? -1.0 : 1.0;
+    const auto at_min = [&](Index j) {
+        return sign * lp.obj[j] > 0.0 ? lp.col_lower[j] : lp.col_upper[j];
+    };
+
+    ProductSum least;
+    Index infinite = 0;
+    Index infinite_col = -1;
+    largest_offset_ = std::max(largest_offset_, std::abs(lp.obj_offset));
+    Real size = std::max({1.0, std::abs(*objective_cutoff_), largest_offset_});
+    Real largest_cost = 0.0;
+    for (Index j = 0; j < lp.num_cols; ++j) {
+        largest_cost = std::max(largest_cost, std::abs(lp.obj[j]));
+        if (col_removed[j] || lp.obj[j] == 0.0) {
+            continue;
+        }
+        const Real bound = at_min(j);
+        if (std::abs(bound) >= kHugeBound) {
+            ++infinite;
+            infinite_col = j;
+        } else {
+            least.add(sign * lp.obj[j], bound);
+            size += std::abs(lp.obj[j] * bound);
+        }
+    }
+    if (infinite > 1 || !std::isfinite(size)) {
+        return 0;
+    }
+    // The offset and the costs carry the rounding of earlier substitutions, and
+    // the offset that of columns fixed up to kTol off, so leave room for both.
+    const Real side =
+        sign * (*objective_cutoff_ - lp.obj_offset) + 1e-9 * size + kTol * largest_cost;
+    if (!std::isfinite(side)) {
+        return 0;
+    }
+    if (infinite == 0) {
+        Real err = 0.0;
+        if (gapTo(least, side, err) > err) {
+            infeasible_ = true;
+            cutoff_tightened_ = true;
+            return 0;
+        }
+    }
+
+    Index changes = 0;
+    for (Index j = 0; j < lp.num_cols; ++j) {
+        const Real cost = sign * lp.obj[j];
+        if (col_removed[j] || cost == 0.0 || (infinite == 1 && infinite_col != j)) {
+            continue;
+        }
+        const bool upper = cost > 0.0;
+        Real bound = outwardResidualQuotient(side, least, cost, at_min(j), infinite == 0, upper);
+        if (!(std::abs(bound) < kHugeBound)) {
+            continue;  // NaN too.
+        }
+        const bool integral = lp.col_type[j] != VarType::Continuous;
+        Real& current = upper ? lp.col_upper[j] : lp.col_lower[j];
+        // Moving a continuous bound by a hair gains nothing and can repeat
+        // through every round.
+        Real least_move = kTol;
+        if (integral) {
+            const Real round_tol = integerRoundTol(cost, false);
+            bound = upper ? std::floor(bound + round_tol) : std::ceil(bound - round_tol);
+        } else if (const Real range = lp.col_upper[j] - lp.col_lower[j]; range < kHugeBound) {
+            least_move = std::max(kTol, 1e-3 * range);
+        }
+        if (upper ? bound < current - least_move : bound > current + least_move) {
+            current = bound;
+            ++changes;
+            ++stats_.bounds_tightened;
+            markRowsTouchingCol(*work_, j, row_removed, next_dirty_rows);
+            next_dirty_cols[j] = 1;
+        }
+    }
+    cutoff_tightened_ = cutoff_tightened_ || changes > 0;
+    return changes;
+}
+
 Index Presolver::dualFixing(LpProblem& lp, std::vector<bool>& col_removed,
                             std::vector<bool>& row_removed, std::vector<Index>& row_active_nnz,
                             std::vector<Index>& col_active_nnz,
@@ -7239,6 +7331,8 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
     orig_num_cols_ = 0;
     stats_ = PresolveStats{};
     infeasible_ = false;
+    cutoff_tightened_ = false;
+    largest_offset_ = std::abs(problem.obj_offset);
     emptied_row_in_band_ = false;
     sparsify_pending_ = true;
     enumeration_productive_ = true;
@@ -7526,6 +7620,20 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
             stats_.activity_bound_tightening_changes += ch;
             if (!options_.skip_bound_only_rounds || !lp_only) {
                 total_changes += ch;
+            }
+        }
+
+        if (objective_cutoff_ && !infeasible_) {
+            ch = timed(stats_.objective_cutoff_seconds, [&] {
+                return tightenFromObjectiveCutoff(lp, col_removed, row_removed, next_dirty_rows,
+                                                  next_dirty_cols);
+            });
+            stats_.objective_cutoff_changes += ch;
+            if (!options_.skip_bound_only_rounds || !lp_only) {
+                total_changes += ch;
+            }
+            if (infeasible_) {
+                break;
             }
         }
 
@@ -7829,7 +7937,9 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
         return {};
     }
 
-    if (emptied_row_in_band_ && !infeasible_) {
+    // The replay knows no cutoff, so it cannot judge bounds that came from one:
+    // presolve gives up below instead (#896).
+    if (emptied_row_in_band_ && !infeasible_ && !cutoff_tightened_) {
         // Carry the presolve bound tolerance through the certificate so
         // reductions cannot amplify a small bound displacement into a miss.
         const auto replay = presolve_detail::PresolveProof::replay(
@@ -7943,6 +8053,7 @@ LpProblem Presolver::giveUp(const LpProblem& problem) {
     std::iota(row_mapping_.begin(), row_mapping_.end(), 0);
     stats_ = {};
     infeasible_ = false;
+    cutoff_tightened_ = false;
     return problem;
 }
 
@@ -8233,6 +8344,32 @@ LpProblem Presolver::buildReducedProblem(const LpProblem& lp, const std::vector<
 
 std::vector<Real> Presolver::postsolve(const std::vector<Real>& presolved_solution) const {
     return postsolve_stack_.postsolve(presolved_solution, col_mapping_, orig_num_cols_);
+}
+
+std::vector<Real> PostsolveStack::mapForward(std::span<const Real> x,
+                                             std::span<const Index> col_mapping) const {
+    std::vector<Real> full(x.begin(), x.end());
+    // Only a merge gives a kept column another meaning. Every other reduction
+    // removes columns and leaves the values of the rest as they were.
+    for (const PostsolveOp& op : ops_) {
+        if (const auto* merge = std::get_if<PostsolveParallelCol>(&op)) {
+            full[merge->kept_col] += merge->scale * full[merge->removed_col];
+        }
+    }
+    std::vector<Real> reduced;
+    reduced.reserve(col_mapping.size());
+    for (const Index j : col_mapping) {
+        reduced.push_back(full[j]);
+    }
+    return reduced;
+}
+
+std::vector<Real> Presolver::mapForward(std::span<const Real> x) const {
+    if (x.size() != static_cast<std::size_t>(orig_num_cols_)) {
+        throw std::invalid_argument(
+            "Presolver::mapForward: the point needs one value per loaded column");
+    }
+    return postsolve_stack_.mapForward(x, col_mapping_);
 }
 
 bool pointHoldsModel(const LpProblem& model, std::span<const Real> x) {

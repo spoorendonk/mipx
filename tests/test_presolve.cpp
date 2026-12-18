@@ -11248,3 +11248,314 @@ TEST_CASE("Presolve: rowMapping names each reduced row's original row", "[presol
     const LpProblem again = presolver.presolve(lp);
     CHECK(static_cast<Index>(presolver.rowMapping().size()) == again.num_rows);
 }
+
+namespace {
+
+/// Knapsack cover: 3 x0 + 2 x1 + 4 x2 >= 5 over integers in [0, 10], at cost
+/// 2 x0 + 3 x1 + 5 x2 plus `offset`, negated for a maximization. The optimum is
+/// x0 = 2, at 4 before the offset.
+LpProblem cutoffCoverModel(Sense sense, Real offset) {
+    LpProblem lp;
+    lp.name = "cutoff_cover";
+    lp.sense = sense;
+    lp.obj_offset = offset;
+    lp.num_cols = 3;
+    const Real sign = sense == Sense::Minimize ? 1.0 : -1.0;
+    lp.obj = {sign * 2.0, sign * 3.0, sign * 5.0};
+    lp.col_lower.assign(3, 0.0);
+    lp.col_upper.assign(3, 10.0);
+    lp.col_type.assign(3, VarType::Integer);
+    lp.col_names = {"x0", "x1", "x2"};
+    lp.num_rows = 1;
+    lp.row_lower = {5.0};
+    lp.row_upper = {kInf};
+    lp.row_names = {"cover"};
+    lp.matrix = SparseMatrix(1, 3, {{0, 0, 3.0}, {0, 1, 2.0}, {0, 2, 4.0}});
+    return lp;
+}
+
+/// Only the cutoff pass, and what drops the columns and rows it decides.
+PresolveOptions cutoffOnlyOptions() {
+    PresolveOptions options = PresolveOptions::legacy();
+    options.enable_activity_bound_tightening = false;
+    options.enable_dual_fixing = false;
+    return options;
+}
+
+}  // namespace
+
+TEST_CASE("Presolve: an objective cutoff tightens column bounds", "[presolve][cutoff]") {
+    for (const Sense sense : {Sense::Minimize, Sense::Maximize}) {
+        for (const Real offset : {0.0, 100.0, -7.5}) {
+            CAPTURE(sense == Sense::Maximize, offset);
+            const LpProblem lp = cutoffCoverModel(sense, offset);
+            const Real sign = sense == Sense::Minimize ? 1.0 : -1.0;
+
+            Presolver plain;
+            plain.setOptions(cutoffOnlyOptions());
+            const LpProblem untouched = plain.presolve(lp);
+            CHECK_FALSE(plain.cutoffTightened());
+            CHECK(plain.stats().objective_cutoff_changes == 0);
+            REQUIRE(untouched.num_cols == 3);
+            CHECK(untouched.col_upper == lp.col_upper);
+
+            // Cost at most 7: x0 <= 3, x1 <= 2, x2 <= 1.
+            Presolver presolver;
+            presolver.setOptions(cutoffOnlyOptions());
+            presolver.setObjectiveCutoff(offset + sign * 7.0);
+            const LpProblem reduced = presolver.presolve(lp);
+            REQUIRE_FALSE(presolver.isInfeasible());
+            CHECK(presolver.cutoffTightened());
+            CHECK(presolver.stats().objective_cutoff_changes == 3);
+            CHECK(reduced.num_rows == 1);
+            CHECK(reduced.col_lower == lp.col_lower);
+            CHECK(reduced.col_upper == std::vector<Real>{3.0, 2.0, 1.0});
+
+            // Turned off again on the same instance.
+            presolver.setObjectiveCutoff(std::nullopt);
+            CHECK(presolver.presolve(lp).col_upper == lp.col_upper);
+            CHECK_FALSE(presolver.cutoffTightened());
+        }
+    }
+}
+
+TEST_CASE("Presolve: a cutoff nothing can reach is told apart from infeasibility",
+          "[presolve][cutoff]") {
+    for (const Sense sense : {Sense::Minimize, Sense::Maximize}) {
+        CAPTURE(sense == Sense::Maximize);
+        const Real sign = sense == Sense::Minimize ? 1.0 : -1.0;
+        LpProblem lp = cutoffCoverModel(sense, 20.0);
+
+        Presolver presolver;
+        // Below the cost of x = 0, which the pass sees without reading a row.
+        presolver.setObjectiveCutoff(20.0 - sign * 1.0);
+        presolver.presolve(lp);
+        CHECK(presolver.isInfeasible());
+        CHECK(presolver.cutoffTightened());
+
+        // Below the optimum only: the cover needs the bounds and the row.
+        presolver.setObjectiveCutoff(20.0 + sign * 1.0);
+        presolver.presolve(lp);
+        CHECK(presolver.isInfeasible());
+        CHECK(presolver.cutoffTightened());
+
+        // The optimum itself stays.
+        presolver.setObjectiveCutoff(20.0 + sign * 4.0);
+        const LpProblem at_optimum = presolver.presolve(lp);
+        REQUIRE_FALSE(presolver.isInfeasible());
+
+        // The same model with no point at all, and a cutoff that moves nothing.
+        lp.row_lower = {1000.0};
+        presolver.setObjectiveCutoff(20.0 + sign * 1e6);
+        presolver.presolve(lp);
+        CHECK(presolver.isInfeasible());
+        CHECK_FALSE(presolver.cutoffTightened());
+    }
+}
+
+TEST_CASE("Presolve: a cutoff is ignored where it bounds nothing", "[presolve][cutoff]") {
+    LpProblem lp = cutoffCoverModel(Sense::Minimize, 0.0);
+    Presolver presolver;
+    presolver.setOptions(cutoffOnlyOptions());
+    SECTION("not finite") {
+        for (const Real cutoff : {kInf, -kInf, std::numeric_limits<Real>::quiet_NaN()}) {
+            presolver.setObjectiveCutoff(cutoff);
+            CHECK(presolver.presolve(lp).col_upper == lp.col_upper);
+            CHECK_FALSE(presolver.isInfeasible());
+            CHECK_FALSE(presolver.cutoffTightened());
+        }
+    }
+    SECTION("two columns of unbounded improvement") {
+        lp.col_lower = {-kInf, -kInf, 0.0};
+        presolver.setObjectiveCutoff(7.0);
+        CHECK(presolver.presolve(lp).col_upper == lp.col_upper);
+        CHECK_FALSE(presolver.cutoffTightened());
+    }
+    SECTION("one column of unbounded improvement is bounded by the others") {
+        // 2 x0 <= 7 - 3 * 0 - 5 * 0, and nothing for x1 and x2.
+        // One round only: later ones can bound x0 from below through the row.
+        lp.col_lower = {-kInf, 0.0, 0.0};
+        presolver.setMaxRounds(1);
+        presolver.setObjectiveCutoff(7.0);
+        const LpProblem reduced = presolver.presolve(lp);
+        CHECK(reduced.col_upper == std::vector<Real>{3.0, 10.0, 10.0});
+        CHECK(presolver.cutoffTightened());
+    }
+}
+
+TEST_CASE("Presolve: gives up, not infeasible, on an emptied row after a cutoff",
+          "[presolve][cutoff]") {
+    // The replay of the reductions refutes the emptied row without a cutoff. It
+    // does not know the cutoff's bound on y, so presolve hands the model back.
+    LpProblem lp = buildEmptiedLargeRowProblem(1e9 - 2e-6);
+    lp.num_cols = 2;
+    lp.obj = {1.0, 1.0};
+    lp.col_lower = {1.0, 0.0};
+    lp.col_upper = {1.0, 10.0};
+    lp.col_type.assign(2, VarType::Continuous);
+    lp.col_names = {"x0", "y"};
+    lp.matrix = SparseMatrix(1, 2, std::vector<Triplet>{{0, 0, 1e9}});
+
+    Presolver presolver;
+    presolver.presolve(lp);
+    REQUIRE(presolver.isInfeasible());
+
+    presolver.setObjectiveCutoff(5.0);
+    const LpProblem reduced = presolver.presolve(lp);
+    checkGaveUp(presolver, lp, reduced);
+    CHECK_FALSE(presolver.cutoffTightened());
+    const std::vector<Real> x{1.0, 3.0};
+    CHECK(presolver.mapForward(x) == x);
+}
+
+TEST_CASE("Presolve: a cutoff never loses a point that is as good", "[presolve][cutoff]") {
+    // Random models over a small integer box, against enumeration.
+    std::mt19937 rng(896);
+    std::uniform_int_distribution<int> pick_coef(-5, 5);
+    std::uniform_int_distribution<int> pick_lower(-2, 1);
+    std::uniform_int_distribution<int> pick_width(1, 3);
+    std::uniform_int_distribution<int> pick_side(0, 3);
+    std::uniform_real_distribution<Real> unit(0.0, 1.0);
+
+    Index tightened = 0;
+    Index nothing_better = 0;
+    for (int trial = 0; trial < 400; ++trial) {
+        LpProblem lp;
+        lp.name = "cutoff_enum";
+        lp.sense = trial % 2 == 0 ? Sense::Minimize : Sense::Maximize;
+        lp.obj_offset = trial % 3 == 0 ? 0.0 : pick_coef(rng) + 0.25;
+        lp.num_cols = 4;
+        lp.num_rows = 2 + trial % 2;
+        for (Index j = 0; j < lp.num_cols; ++j) {
+            const Real lower = pick_lower(rng);
+            lp.obj.push_back(pick_coef(rng));
+            lp.col_lower.push_back(lower);
+            lp.col_upper.push_back(lower + pick_width(rng));
+            lp.col_type.push_back(VarType::Integer);
+            lp.col_names.push_back("x" + std::to_string(j));
+        }
+        std::vector<Triplet> entries;
+        for (Index i = 0; i < lp.num_rows; ++i) {
+            Real least = 0.0;
+            Real most = 0.0;
+            for (Index j = 0; j < lp.num_cols; ++j) {
+                const Real a = pick_coef(rng);
+                if (a != 0.0) {
+                    entries.push_back({i, j, a});
+                }
+                least += std::min(a * lp.col_lower[j], a * lp.col_upper[j]);
+                most += std::max(a * lp.col_lower[j], a * lp.col_upper[j]);
+            }
+            const Real side = std::round(least + unit(rng) * (most - least));
+            const int kind = pick_side(rng);
+            lp.row_lower.push_back(kind <= 1 ? side : -kInf);
+            lp.row_upper.push_back(kind >= 1 ? side : kInf);  // kind 1: an equation
+            lp.row_names.push_back("r" + std::to_string(i));
+        }
+        lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, std::move(entries));
+
+        const Real sign = lp.sense == Sense::Minimize ? 1.0 : -1.0;
+        std::vector<Real> objectives;  // Of the feasible points, best first.
+        std::vector<Real> x = lp.col_lower;
+        for (Index pos = 0; pos < lp.num_cols;) {
+            if (pointHoldsModel(lp, x)) {
+                objectives.push_back(objectiveAt(lp, x));
+            }
+            for (pos = 0; pos < lp.num_cols && x[pos] + 1.0 > lp.col_upper[pos]; ++pos) {
+                x[pos] = lp.col_lower[pos];
+            }
+            if (pos < lp.num_cols) {
+                x[pos] += 1.0;
+            }
+        }
+        if (objectives.empty()) {
+            continue;
+        }
+        std::ranges::sort(objectives, {}, [&](Real v) { return sign * v; });
+        const Real best = objectives.front();
+
+        for (const bool mip : {false, true}) {
+            for (const Real cutoff :
+                 {best, objectives[objectives.size() / 2], best + sign * 0.5, best - sign * 1.0}) {
+                INFO("trial " << trial << " mip options " << mip << " best " << best << " cutoff "
+                              << cutoff);
+                Presolver presolver;
+                presolver.setOptions(mip ? PresolveOptions::mip() : PresolveOptions{});
+                presolver.setObjectiveCutoff(cutoff);
+                const LpProblem reduced = presolver.presolve(lp);
+                tightened += presolver.stats().objective_cutoff_changes;
+                const bool reachable = sign * best <= sign * cutoff;
+                if (presolver.isInfeasible()) {
+                    CHECK_FALSE(reachable);
+                    CHECK(presolver.cutoffTightened());
+                    ++nothing_better;
+                    continue;
+                }
+                std::vector<Real> point;
+                if (reduced.num_cols > 0) {
+                    MipSolver solver;
+                    solver.setVerbose(false);
+                    solver.setPresolve(false);
+                    solver.load(reduced);
+                    const auto result = solver.solve();
+                    if (result.status == Status::Infeasible) {
+                        CHECK_FALSE(reachable);
+                        CHECK(presolver.cutoffTightened());
+                        continue;
+                    }
+                    REQUIRE(result.status == Status::Optimal);
+                    point = result.solution;
+                }
+                // What is left postsolves to a point of the loaded model, and to
+                // an optimum where the cutoff leaves one.
+                const auto full = presolver.postsolve(point);
+                CHECK(pointHoldsModel(lp, full));
+                if (reachable) {
+                    CHECK_THAT(objectiveAt(lp, full), WithinAbs(best, 1e-6));
+                }
+            }
+        }
+    }
+    CHECK(tightened > 500);
+    CHECK(nothing_better > 100);
+}
+
+TEST_CASE("Presolve: maps a point of the loaded model forward", "[presolve]") {
+    SECTION("a merged parallel column carries both values") {
+        // y = x0 + 2 x1, in order, then y itself merged: z = y - x2.
+        PostsolveStack stack;
+        stack.push(PostsolveParallelCol{0, 1, 2.0, 0.0, 3.0, 0.0, 1.0});
+        stack.push(PostsolveFixVariable{3, 5.0});
+        stack.push(PostsolveParallelCol{2, 0, -1.0, 0.0, 3.0, 0.0, 5.0});
+        const std::vector<Real> x{1.5, 0.5, 4.0, 9.0, 7.0};
+        const std::vector<Index> kept{2, 4};
+        CHECK(stack.mapForward(x, kept) == std::vector<Real>{4.0 - (1.5 + 2.0 * 0.5), 7.0});
+    }
+    SECTION("through presolve and back") {
+        // x2 has no cost, so it stays, and locks the merged column.
+        LpProblem lp = parallelColumnsModel(1.0, 2.0, 0.0, 3.0, 1.0, VarType::Continuous);
+        lp.row_lower[0] = 1.0;
+        Presolver presolver;
+        PresolveOptions options = withParallelCols();
+        options.enable_dual_fixing = false;
+        options.enable_activity_bound_tightening = false;
+        presolver.setOptions(options);
+        const LpProblem reduced = presolver.presolve(lp);
+        REQUIRE_FALSE(presolver.isInfeasible());
+        REQUIRE(presolver.stats().parallel_col_changes == 1);
+        const std::vector<Real> x{1.5, 0.75, 0.5};
+        REQUIRE(pointHoldsModel(lp, x));
+        const auto mapped = presolver.mapForward(x);
+        REQUIRE(static_cast<Index>(mapped.size()) == reduced.num_cols);
+        CHECK(pointHoldsModel(reduced, mapped));
+        CHECK_THAT(objectiveAt(reduced, mapped), WithinAbs(objectiveAt(lp, x), 1e-12));
+        const auto back = presolver.postsolve(mapped);
+        CHECK(pointHoldsModel(lp, back));
+        CHECK_THAT(objectiveAt(lp, back), WithinAbs(objectiveAt(lp, x), 1e-9));
+    }
+    SECTION("another size is refused") {
+        Presolver presolver;
+        presolver.presolve(cutoffCoverModel(Sense::Minimize, 0.0));
+        CHECK_THROWS_AS(presolver.mapForward(std::vector<Real>{1.0}), std::invalid_argument);
+    }
+}

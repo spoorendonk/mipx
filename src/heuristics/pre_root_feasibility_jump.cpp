@@ -7,6 +7,7 @@
 #include <cmath>
 #include <limits>
 #include <random>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -85,8 +86,9 @@ struct Breakpoint {
 class JumpSearch {
 public:
     JumpSearch(const LpProblem& problem, std::uint64_t seed, Deadline deadline, bool fresh_targets,
-               std::uint64_t work_per_nonzero)
+               std::uint64_t work_per_nonzero, std::span<const Real> start)
         : problem_(problem),
+          start_(start),
           deadline_(deadline),
           fresh_targets_(fresh_targets),
           limit_(work_per_nonzero * std::max(1, problem.matrix.numNonzeros()) +
@@ -167,7 +169,11 @@ private:
                 return false;
             }
             jump.follows_rows = fresh_targets_ && jump.lower < jump.upper && !hasTwoValues(jump);
-            values_[j] = std::clamp(0.0, jump.lower, jump.upper);
+            Real from = start_.empty() || !std::isfinite(start_[j]) ? 0.0 : start_[j];
+            if (jump.integral) {
+                from = std::round(from);
+            }
+            values_[j] = std::clamp(from, jump.lower, jump.upper);
             if (!std::isfinite(values_[j])) {
                 return false;
             }
@@ -506,6 +512,7 @@ private:
     }
 
     const LpProblem& problem_;
+    std::span<const Real> start_;  // Empty: every column starts at 0.
     Deadline deadline_;
     bool fresh_targets_;
     std::uint64_t limit_;
@@ -526,14 +533,20 @@ private:
 
 PreRootJumpResult runPreRootFeasibilityJump(const LpProblem& problem, std::uint64_t seed,
                                             Deadline deadline, Int fresh_retries,
-                                            Int fresh_work_per_nonzero) {
+                                            Int fresh_work_per_nonzero,
+                                            std::span<const Real> start) {
+    if (!start.empty() && start.size() != static_cast<std::size_t>(problem.num_cols)) {
+        throw std::invalid_argument(
+            "runPreRootFeasibilityJump: the start point needs one value per column");
+    }
     PreRootJumpResult result;
     for (Int t = 0; t <= fresh_retries && !result.solution && !deadline.passed(); ++t) {
         const std::uint64_t earlier = result.work;
         const bool fresh = t > 0;
         result = JumpSearch(problem, seed + static_cast<std::uint64_t>(t), deadline, fresh,
                             fresh ? static_cast<std::uint64_t>(fresh_work_per_nonzero)
-                                  : kFirstWorkPerNonzero)
+                                  : kFirstWorkPerNonzero,
+                            start)
                      .run();
         result.work += earlier;
     }

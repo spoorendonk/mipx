@@ -2615,6 +2615,57 @@ TEST_CASE("Pre-root Feasibility Jump bounds deterministic work on conflicting ro
     CHECK(expired.work == 0);
 }
 
+TEST_CASE("Pre-root Feasibility Jump starts from a given point", "[mip][heuristics]") {
+    // x0 + x1 + y >= 4, x0 and x1 integer in [0, 5], y in [0, 1].
+    LpProblem model;
+    model.num_cols = 3;
+    model.num_rows = 1;
+    model.obj = {1.0, 1.0, 1.0};
+    model.col_type = {VarType::Integer, VarType::Integer, VarType::Continuous};
+    model.col_lower = {0.0, 0.0, 0.0};
+    model.col_upper = {5.0, 5.0, 1.0};
+    model.row_lower = {4.0};
+    model.row_upper = {kInf};
+    model.matrix = SparseMatrix(1, 3, {{0, 0, 1.0}, {0, 1, 1.0}, {0, 2, 1.0}});
+    const auto from = [&](const std::vector<Real>& start) {
+        return heuristic_detail::runPreRootFeasibilityJump(model, 1, {}, 0, 256, start);
+    };
+
+    SECTION("a feasible start comes back as it is") {
+        const std::vector<Real> start{3.0, 2.0, 0.25};
+        const auto result = from(start);
+        REQUIRE(result.solution);
+        CHECK(result.solution->values == start);
+        CHECK_THAT(result.solution->objective, WithinAbs(5.25, 1e-12));
+    }
+    SECTION("rounded on integer columns and clamped to the bounds") {
+        const auto result = from({2.6, 1e30, -4.0});
+        REQUIRE(result.solution);
+        CHECK(result.solution->values == std::vector<Real>{3.0, 5.0, 0.0});
+    }
+    SECTION("a value that is not finite counts as 0") {
+        const auto result = from({kInf, 4.0, std::numeric_limits<Real>::quiet_NaN()});
+        REQUIRE(result.solution);
+        CHECK(result.solution->values == std::vector<Real>{0.0, 4.0, 0.0});
+    }
+    SECTION("an infeasible start is repaired") {
+        const auto result = from({1.0, 1.0, 0.5});
+        REQUIRE(result.solution);
+        CHECK(pointHoldsModel(model, result.solution->values));
+    }
+    SECTION("no start is the zero start") {
+        const auto none = heuristic_detail::runPreRootFeasibilityJump(model, 1, {}, 0);
+        const auto zero = from({0.0, 0.0, 0.0});
+        REQUIRE(none.solution);
+        REQUIRE(zero.solution);
+        CHECK(none.solution->values == zero.solution->values);
+        CHECK(none.work == zero.work);
+    }
+    SECTION("another size is refused") {
+        CHECK_THROWS_AS(from({1.0}), std::invalid_argument);
+    }
+}
+
 TEST_CASE("Pre-root Feasibility Jump passes over a row that no jump can violate",
           "[mip][heuristics]") {
     // A cover of each pair of neighbors on a cycle, with or without a budget row over
