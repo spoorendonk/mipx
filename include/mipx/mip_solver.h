@@ -506,6 +506,8 @@ struct MipRootSubMipStats {
     Int incumbents = 0;           // Improving solutions found (dive LP or sub-MIP).
     Int lp_iterations = 0;        // Dive LPs and sub-MIPs.
     double work_units = 0.0;      // Dive LPs and sub-MIPs.
+    // The dive ended at a pruned node, past rootSubMipLpAllowance().
+    bool stopped_at_lp_allowance = false;
 };
 
 enum class RootLpLookaheadStop { NotRun, Exhausted, WorkLimit, Deadline, Allowance };
@@ -1700,13 +1702,17 @@ private:
     [[nodiscard]] bool runRootRapidLearning(SolutionPool& solutions, const LpProblem* loaded,
                                             const Presolver* postsolve,
                                             const OverheadBudget::Phase& phase);
+    /// The LP iterations the root sub-MIPs may use once there is an incumbent,
+    /// when the solve has used `lp_iterations` (HiGHS's moreHeuristicsAllowed
+    /// at the root): 5% of them and 10000, or 80% in a sub-MIP.
+    [[nodiscard]] Real rootSubMipLpAllowance(Int lp_iterations) const;
     /// The root sub-MIP RENS (#718) on the root LP `lp`, whose bounds and
     /// basis it puts back. It moves `incumbent` and `best_solution` and
     /// submits to `solutions` when it improves on them. Fills
-    /// submip_rens_stats_.
+    /// submip_rens_stats_. `total_lp_iterations` is the solve's so far.
     void runRootSubMipRens(DualSimplexSolver& lp, std::span<const Real> root_primals,
-                           Int root_lp_iterations, SolutionPool& solutions, Real& incumbent,
-                           std::vector<Real>& best_solution);
+                           Int root_lp_iterations, Int total_lp_iterations, SolutionPool& solutions,
+                           Real& incumbent, std::vector<Real>& best_solution);
     /// HiGHS's root reduced-cost heuristic (#765) on root_lurking_bounds_, with
     /// `lp` giving the root's column bounds. Moves the incumbent like RENS
     /// does, and fills root_reduced_cost_stats_.

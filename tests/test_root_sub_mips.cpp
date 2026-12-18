@@ -409,6 +409,44 @@ TEST_CASE("Root sub-MIPs: they improve an incumbent and keep the optimum", "[roo
     CHECK(same_tree > 0);
 }
 
+TEST_CASE("Root sub-MIPs: the RENS dive ends at the LP allowance", "[rootsubmip]") {
+    // In a sub-MIP the allowance is 80% of the LP iterations so far, which
+    // these small roots reach. At the top level it is over 10000 (#867).
+    std::mt19937 rng(7655);
+    Int stopped = 0;
+    for (Int k = 0; k < 300; ++k) {
+        const LpProblem lp = randomModel(rng, 4 + k % 5);
+        const std::optional<Real> optimum = enumerateOptimum(lp);
+        if (!optimum) {
+            continue;
+        }
+        for (const Int level : {0, 1}) {
+            CAPTURE(k, level, *optimum);
+            MipSolver solver;
+            useWeakRoot(solver);
+            solver.setRootSubMipsEnabled(true);
+            solver.setRootSubMipLevel(level);
+            solver.load(lp);
+            const MipResult result = solver.solve();
+            REQUIRE(result.status == Status::Optimal);
+            CHECK_THAT(result.objective, WithinAbs(*optimum, kObjTol));
+            REQUIRE(holds(lp, result.solution, 1e-6));
+
+            const auto& rens = solver.getSubMipRensStats();
+            if (level == 0) {
+                CHECK_FALSE(rens.stopped_at_lp_allowance);
+            } else if (rens.stopped_at_lp_allowance) {
+                ++stopped;
+                // It stops at a pruned node.
+                CHECK(rens.ran);
+                CHECK(rens.backtracks > 0);
+            }
+        }
+    }
+    CAPTURE(stopped);
+    CHECK(stopped > 0);
+}
+
 TEST_CASE("Root sub-MIPs: the RENS dive's point lies on the rows", "[rootsubmip]") {
     // min y with y >= 4x - 2 and y >= 1 - 2x: at x = 0 the row gives y = 1,
     // and the bound propagation derives for y is a margin below that.
