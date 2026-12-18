@@ -1641,6 +1641,7 @@ LpProblem parityModel(std::vector<Real> sides, Real scale, VarType type, Real up
 TEST_CASE("Presolve: parity fixing solves a system with one solution", "[presolve]") {
     // The sides sum to 1 mod 2, and x_i = side_i + that sum: x = (0, 1, 1, 1),
     // as in enlight_hard (#871). Scaling the rows by 3 changes nothing.
+    CHECK(PresolveOptions::mip().enable_parity_fixing);
     for (const Real scale : {1.0, 3.0}) {
         const LpProblem lp = parityModel({1, 0, 0, 0}, scale, kB, 1.0);
         Presolver on = parityFixing(lp, true);

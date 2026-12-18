@@ -686,10 +686,8 @@ struct PresolveOptions {
     /// problem infeasible. No LP or bound argument sees this: enlight_hard
     /// is 100 equations sum(x) - 2 y = b whose binaries have one solution.
     /// Runs on a MIP only, at a fixpoint of the cheap reductions, again
-    /// while it finds something; not with the proof log. Off by default: of
-    /// 249 MIPLIB models it changes five, and solves enlight_hard, but on
-    /// copies of the other four (120 s, none solved either way) it lost one
-    /// incumbent, worsened one and improved one slightly.
+    /// while it finds something; not with the proof log. On by default for a
+    /// MIP (mip()).
     bool enable_parity_fixing = false;
 
     /// A MIP's defaults (#737): the member defaults above, which are an LP's
@@ -703,7 +701,10 @@ struct PresolveOptions {
     /// at a worse incumbent on air05 and n5-3. Coefficient tightening stays
     /// off: it cost hypothyroid-k1 its incumbent, and its 1e-9 margin blocks
     /// the aggregator's integer substitutions on physiciansched6-2 (#747,
-    /// x - 2y <= 0 becomes x - 1.000000002 y <= 0).
+    /// x - 2y <= 0 becomes x - 1.000000002 y <= 0). Parity fixing changes five
+    /// of 249 MIPLIB models (#871): it solves enlight_hard, which the tree
+    /// finds no point for in 120 s, and on permuted copies of the other four
+    /// the incumbents at 120 s are about even.
     [[nodiscard]] static PresolveOptions mip() {
         PresolveOptions o;
         o.enable_sparsify = true;
@@ -711,6 +712,7 @@ struct PresolveOptions {
         o.enable_aggregator_cancellation = true;
         o.enable_integer_row_strengthening = true;
         o.enable_size_gate = true;
+        o.enable_parity_fixing = true;
         return o;
     }
 
