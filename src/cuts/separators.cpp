@@ -123,6 +123,8 @@ bool SeparatorManager::isEnabled(CutFamily family) const {
             return config_.aggregate;
         case CutFamily::Path:
             return config_.path;
+        case CutFamily::Tableau:
+            return config_.tableau;
         case CutFamily::Unknown:
         case CutFamily::Count:
         default:
@@ -190,6 +192,8 @@ Int SeparatorManager::separate(DualSimplexSolver& lp, const LpProblem& problem,
               [&](CutFamilyStats& s) { return separateAggregates(problem, primals, pool, s); });
     runFamily(CutFamily::Path,
               [&](CutFamilyStats& s) { return separatePath(lp, problem, primals, pool, s); });
+    runFamily(CutFamily::Tableau,
+              [&](CutFamilyStats& s) { return separateTableau(lp, problem, primals, pool, s); });
 
     return total_added;
 }

@@ -1016,6 +1016,14 @@ public:
     /// has those, and the next solve's work units take them in.
     std::uint64_t getTableauRow(Index basis_pos, std::vector<Real>& tableau_row);
 
+    /// The row of the basis inverse behind getTableauRow(basis_pos), in
+    /// external space and by its nonzeros: weights w_i, rows ascending, for
+    /// which sum_i w_i (a_i x - s_i) has coefficient 1 on the basic variable
+    /// there and 0 on every other basic one. Empty without a factored basis.
+    /// Returns the entries found; the LU's counter has the BTRAN.
+    std::uint64_t getBasisInverseRow(Index basis_pos, std::vector<Index>& rows,
+                                     std::vector<Real>& weights);
+
     /// HiGHS's computeBasicDegenerateDuals: for each of `cols` that is basic
     /// at one of its bounds after an Optimal solve, set its entry of
     /// `reduced_costs` (external, as getReducedCosts() gives them) to the

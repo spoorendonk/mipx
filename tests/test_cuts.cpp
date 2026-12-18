@@ -3279,6 +3279,9 @@ CutFamilyConfig onlyFamilyConfig(CutFamily family) {
         case CutFamily::Path:
             config.path = true;
             break;
+        case CutFamily::Tableau:
+            config.tableau = true;
+            break;
         case CutFamily::Unknown:
         case CutFamily::Count:
         default:

@@ -4366,6 +4366,7 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
             tree_config.flow_cover = false;
             tree_config.aggregate = false;
             tree_config.path = false;                   // root only (#761)
+            tree_config.tableau = false;                // root only (#882)
             tree_config.implied_bound_probing = false;  // root only (#754)
             tree_config.mod_k_aggregation = false;      // root only (#755)
             tree_separators.setConfig(tree_config);
@@ -10209,6 +10210,7 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
     cut_manager.setFamilyEnabled(CutFamily::FlowCover, cut_family_config_.flow_cover);
     cut_manager.setFamilyEnabled(CutFamily::Aggregate, cut_family_config_.aggregate);
     cut_manager.setFamilyEnabled(CutFamily::Path, cut_family_config_.path);
+    cut_manager.setFamilyEnabled(CutFamily::Tableau, cut_family_config_.tableau);
 
     auto userFamilyEnabled = [&](CutFamily family) -> bool {
         switch (family) {
@@ -10244,6 +10246,8 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
                 return cut_family_config_.aggregate;
             case CutFamily::Path:
                 return cut_family_config_.path;
+            case CutFamily::Tableau:
+                return cut_family_config_.tableau;
             case CutFamily::Unknown:
             case CutFamily::Count:
             default:
@@ -10378,6 +10382,7 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
         round_config.flow_cover = familyEnabledThisRound(CutFamily::FlowCover);
         round_config.aggregate = familyEnabledThisRound(CutFamily::Aggregate);
         round_config.path = familyEnabledThisRound(CutFamily::Path);
+        round_config.tableau = familyEnabledThisRound(CutFamily::Tableau);
         separators.setConfig(round_config);
         separators.setMaxCutsPerFamily(std::max<Int>(1, policy.max_cuts_per_round));
 

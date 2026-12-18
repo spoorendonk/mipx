@@ -36,6 +36,7 @@ add_executable(mipx-tests
     test_parity_system.cpp
     test_mod_k_aggregation.cpp
     test_path_separator.cpp
+    test_tableau_separator.cpp
     test_cover_lifting.cpp
     flow_cover_test.cpp
     test_parallel.cpp

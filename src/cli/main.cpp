@@ -223,6 +223,7 @@ void printUsage(FILE* out) {
                  "[--cutoff-probing|--no-cutoff-probing] [--cutoff-probing-work N] "
                  "[--root-restart|--no-root-restart] "
                  "[--root-cut-removal|--no-root-cut-removal (one thread only)] "
+                 "[--tableau-cuts|--no-tableau-cuts] "
                  "[--modk-aggregation] [--path-cuts|--no-path-cuts] [--cutgen-covers] "
                  "[--root-cutoff-feedback] [--propagation-scheduler] "
                  "[--sos2-adjacent-intervals|--sos2-native-branching] "
@@ -562,6 +563,7 @@ int main(int argc, char* argv[]) {
     bool implbd_probing = false;
     bool modk_aggregation = false;
     bool path_cuts = true;
+    bool tableau_cuts = false;
     bool cutgen_covers = false;
     bool sos2_adjacent_intervals = false;
     bool sos1_native_branching = false;
@@ -1094,6 +1096,10 @@ int main(int argc, char* argv[]) {
             path_cuts = true;
         } else if (arg == "--no-path-cuts") {
             path_cuts = false;
+        } else if (arg == "--tableau-cuts") {
+            tableau_cuts = true;
+        } else if (arg == "--no-tableau-cuts") {
+            tableau_cuts = false;
         } else if (arg == "--cutgen-covers") {
             cutgen_covers = true;
         } else if (arg == "--sos1-native-branching") {
@@ -1935,6 +1941,7 @@ int main(int argc, char* argv[]) {
             solver.setImpliedBoundProbing(implbd_probing);
             solver.setModKAggregation(modk_aggregation);
             solver.setPathCuts(path_cuts);
+            solver.setTableauCuts(tableau_cuts);
             solver.setCutGenerationCovers(cutgen_covers);
             if (cutoff_probing) {
                 solver.setCutoffProbing(*cutoff_probing);

@@ -111,6 +111,7 @@ add_library(mipx STATIC
     cuts/mod_k_aggregation.cpp
     cuts/path_mixing.cpp
     cuts/path_separator.cpp
+    cuts/tableau_separator.cpp
     cuts/transformed_lp.cpp
 )
 

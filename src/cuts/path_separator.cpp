@@ -22,6 +22,7 @@
 //   relax it; the walk does not try to cancel such a column.
 // - The walks stop at the deadline.
 
+#include "cut_candidates.h"
 #include "cut_generation.h"
 #include "mipx/dual_simplex.h"
 #include "mipx/lp_problem.h"
@@ -35,7 +36,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <map>
 #include <span>
 #include <utility>
 #include <vector>
@@ -152,115 +152,18 @@ public:
     explicit SplitMix(std::uint64_t seed) : state_(seed) {}
 
     std::size_t below(std::size_t n) {
+        const std::uint64_t x = splitMixHash(state_);
         state_ += 0x9e3779b97f4a7c15ULL;
-        std::uint64_t x = state_;
-        x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
-        x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
-        return static_cast<std::size_t>((x ^ (x >> 31)) % n);
+        return static_cast<std::size_t>(x % n);
     }
 
 private:
     std::uint64_t state_;
 };
 
-/// The violated cuts found so far, without duplicates of each other or of the
-/// pool's.
-class Candidates {
-public:
-    Candidates(const CutPool& pool, std::span<const Real> primals) : primals_(primals) {
-        // As <= cuts, the form of the new ones: some families store >= cuts.
-        for (Index c = 0; c < pool.size(); ++c) {
-            Cut cut = pool[c];
-            if (cut.upper != kInf) {
-                isNew(cut);
-            }
-            if (cut.lower != -kInf) {
-                for (Real& v : cut.values) {
-                    v = -v;
-                }
-                isNew(cut);
-            }
-        }
-    }
-
-    bool add(const PathRow& row) {
-        std::vector<std::pair<Index, Real>> terms;
-        terms.reserve(row.inds.size());
-        for (std::size_t p = 0; p < row.inds.size(); ++p) {
-            terms.emplace_back(row.inds[p], row.vals[p]);
-        }
-        std::ranges::sort(terms);
-        Cut cut;
-        cut.family = CutFamily::Path;
-        cut.lower = -kInf;
-        cut.upper = row.rhs;
-        Real norm_sq = 0.0;
-        for (const auto& [col, val] : terms) {
-            cut.indices.push_back(col);
-            cut.values.push_back(val);
-            norm_sq += val * val;
-        }
-        if (!isNumericallySafeCut(cut)) {
-            return false;
-        }
-        cut.efficacy = cutViolation(cut, primals_) / std::sqrt(norm_sq);
-        if (!(cut.efficacy > cut_generation::kMinEfficacy) || !isNew(cut)) {
-            return false;
-        }
-        cuts_.push_back(std::move(cut));
-        return true;
-    }
-
-    /// The cuts, most efficacious first.
-    std::vector<Cut> take() {
-        std::ranges::stable_sort(
-            cuts_, [](const Cut& a, const Cut& b) { return a.efficacy > b.efficacy; });
-        return std::move(cuts_);
-    }
-
-    /// Ticks spent telling new cuts from known ones.
-    [[nodiscard]] std::uint64_t work() const { return work_; }
-
-private:
-    // Ticks per entry of a cut recorded or looked up.
-    static constexpr std::uint64_t kKnownTicks = 16;
-
-    /// HighsCutPool::isDuplicate: a known cut has the same support and is
-    /// parallel. Records the cut if not.
-    bool isNew(const Cut& cut) {
-        work_ += kKnownTicks * cut.indices.size();
-        Real norm_sq = 0.0;
-        for (Real v : cut.values) {
-            norm_sq += v * v;
-        }
-        std::vector<Real> unit;
-        unit.reserve(cut.values.size());
-        for (Real v : cut.values) {
-            unit.push_back(v / std::sqrt(norm_sq));
-        }
-        auto& known = known_[cut.indices];
-        for (const std::vector<Real>& other : known) {
-            Real cosine = 0.0;
-            for (std::size_t p = 0; p < unit.size(); ++p) {
-                cosine += unit[p] * other[p];
-            }
-            if (cosine >= 1.0 - 1e-6) {
-                return false;
-            }
-        }
-        known.push_back(std::move(unit));
-        return true;
-    }
-
-    std::span<const Real> primals_;
-    std::vector<Cut> cuts_;
-    std::uint64_t work_ = 0;
-    std::map<std::vector<Index>, std::vector<std::vector<Real>>> known_;
-};
-
 class PathSearch {
 public:
-    PathSearch(TransformedLp& trans_lp, const PathNetwork& net, Candidates& candidates,
+    PathSearch(TransformedLp& trans_lp, const PathNetwork& net, CutCandidates& candidates,
                CutFamilyStats& stats, bool lifted_covers,
                const std::function<bool()>& past_deadline)
         : trans_lp_(trans_lp),
@@ -295,7 +198,7 @@ private:
 
     TransformedLp& trans_lp_;
     const PathNetwork& net_;
-    Candidates& candidates_;
+    CutCandidates& candidates_;
     CutFamilyStats& stats_;
     bool lifted_covers_;
     const std::function<bool()>& past_deadline_;
@@ -428,7 +331,7 @@ Int SeparatorManager::separatePath(DualSimplexSolver& lp, const LpProblem& probl
     const PathNetwork net = buildNetwork(trans_lp);
     const std::vector<Real> duals = lp.getDualValues();
 
-    Candidates candidates(pool, primals);
+    CutCandidates candidates(pool, primals, CutFamily::Path);
     PathSearch search(trans_lp, net, candidates, stats, config_.cut_generation_covers,
                       past_deadline);
     for (Index i = 0; i < trans_lp.numRows() && !pastDeadline(); ++i) {

@@ -44,6 +44,8 @@ const char* cutFamilyName(CutFamily family) {
             return "aggregate";
         case CutFamily::Path:
             return "path";
+        case CutFamily::Tableau:
+            return "tableau";
         case CutFamily::Unknown:
         case CutFamily::Count:
         default:

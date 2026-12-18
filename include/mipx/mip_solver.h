@@ -704,6 +704,9 @@ public:
             case CutFamily::Path:
                 cut_family_config_.path = enabled;
                 break;
+            case CutFamily::Tableau:
+                cut_family_config_.tableau = enabled;
+                break;
             case CutFamily::Unknown:
             case CutFamily::Count:
             default:
@@ -729,6 +732,9 @@ public:
     /// Cuts from rows aggregated along paths at the root, as HiGHS's path
     /// separator (#761). On by default (#778).
     void setPathCuts(bool enabled) { cut_family_config_.path = enabled; }
+    /// Cuts from rows summed by the basis inverse at the root, as HiGHS's
+    /// tableau separator (#882). Off by default.
+    void setTableauCuts(bool enabled) { cut_family_config_.tableau = enabled; }
     /// Lifted covers of the base inequalities of setCmirDeltaSearch,
     /// setModKAggregation and setPathCuts, as HiGHS (#757). Off by default.
     void setCutGenerationCovers(bool enabled) {

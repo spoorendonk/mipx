@@ -30,6 +30,7 @@ enum class CutFamily : Int {
     FlowCover,
     Aggregate,
     Path,
+    Tableau,
     Count,
 };
 

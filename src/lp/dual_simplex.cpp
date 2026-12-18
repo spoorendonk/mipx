@@ -10074,6 +10074,34 @@ std::uint64_t DualSimplexSolver::getTableauRow(Index basis_pos, std::vector<Real
     return visited;
 }
 
+std::uint64_t DualSimplexSolver::getBasisInverseRow(Index basis_pos, std::vector<Index>& rows,
+                                                    std::vector<Real>& weights) {
+    rows.clear();
+    weights.clear();
+    if (!has_basis_ || !factors_available_) {
+        return 0;
+    }
+    std::vector<Real> rho(static_cast<std::size_t>(num_rows_), 0.0);
+    rho[basis_pos] = 1.0;
+    rows.assign(1, basis_pos);
+    lu_.btranSparse(rho, rows);
+    const auto visited = static_cast<std::uint64_t>(rows.size());
+    std::erase_if(rows, [&](Index i) { return std::abs(rho[i]) < kZeroTol; });
+    std::ranges::sort(rows);
+
+    // The scaling of getTableauRow()'s slack entries, whose negation this is.
+    const Index bvar = basis_[basis_pos];
+    Real basic_scale = 1.0;
+    if (scaled_) {
+        basic_scale = bvar < num_cols_ ? col_scale_[bvar] : 1.0 / row_scale_[bvar - num_cols_];
+    }
+    weights.reserve(rows.size());
+    for (const Index i : rows) {
+        weights.push_back(rho[i] * basic_scale * (scaled_ ? row_scale_[i] : 1.0));
+    }
+    return visited;
+}
+
 // Adding theta times the tableau row of a basic column r,
 // x_r + sum_j alpha_j x_j = const, to the objective keeps the optimum when x_r
 // sits at its bound, gives r the reduced cost theta and moves every nonbasic

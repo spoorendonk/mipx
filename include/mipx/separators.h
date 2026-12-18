@@ -115,6 +115,9 @@ struct CutFamilyConfig {
     // CMIR and path mixing cuts of rows aggregated along paths of continuous
     // columns (HiGHS's HighsPathSeparator, #761). Root only.
     bool path = false;
+    // Lifted covers and CMIR cuts of the LP rows summed by rows of the basis
+    // inverse (HiGHS's HighsTableauSeparator, #882). Root only.
+    bool tableau = false;
 };
 
 class SeparatorManager {
@@ -232,6 +235,9 @@ private:
     /// Path separator (path_separator.cpp, #761).
     Int separatePath(DualSimplexSolver& lp, const LpProblem& problem, std::span<const Real> primals,
                      CutPool& pool, CutFamilyStats& stats);
+    /// Tableau separator (tableau_separator.cpp, #882).
+    Int separateTableau(DualSimplexSolver& lp, const LpProblem& problem,
+                        std::span<const Real> primals, CutPool& pool, CutFamilyStats& stats);
 
     [[nodiscard]] bool isEnabled(CutFamily family) const;
 
@@ -288,6 +294,10 @@ private:
     // Indexed 2 * column + value; filled once per column, when it is probed.
     std::vector<std::vector<ProbingImplication>> probing_implications_;
     std::vector<std::uint8_t> probed_;  // per column
+    // separateTableau()'s calls and the basis rows it tried, over the calls
+    // one manager makes: HiGHS's getNumCalls() and numTries.
+    std::int64_t tableau_calls_ = 0;
+    std::int64_t tableau_tries_ = 0;
 };
 
 }  // namespace mipx
