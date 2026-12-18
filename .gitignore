@@ -42,6 +42,7 @@ tests/data/cg_masters/*
 tests/data/cg_masters_later/*
 tests/data/commalab/
 tests/data/highs_panel/
+tests/data/miplib_benchmark/
 
 # Scratch planning docs
 plan-barrier.md

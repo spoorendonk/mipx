@@ -1,0 +1,299 @@
+"""Tests of the MIPLIB 2017 benchmark runner and its report (#902)."""
+
+from __future__ import annotations
+
+import gzip
+import json
+import math
+import sys
+import threading
+import time
+from collections import Counter
+from typing import TYPE_CHECKING
+
+import miplib_benchmark_report as report
+import pytest
+import run_miplib_benchmark as runner
+from highs_panel_report import Event, Log
+from miplib_benchmark_report import Improvement
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+def test_set_has_the_240_instances_and_their_answers() -> None:
+    known = runner.read_set(runner.SET)
+    assert len(known) == 240
+    assert Counter(k["status"] for k in known.values()) == {
+        "optimal": 232,
+        "infeasible": 7,
+        "best": 1,
+    }
+    assert all(len(k["sha256"]) == 64 for k in known.values())
+    assert all((k["optimum"] is None) == (k["status"] == "infeasible") for k in known.values())
+
+
+# --- The incumbents ---
+
+HIGHS_ROWS = [
+    (1.0, "         0       0         0   0.00%   10     inf     inf   0  0  0   0   0.0s"),
+    (2.0, " H       0       0         0   0.00%   10     50     80.00%   0  0  0   0   0.0s"),
+    (3.0, "         1       0         0   0.00%   10     50     80.00%   0  0  0   0   0.0s"),
+    (4.0, "         2       0         0   0.00%   10     40     75.00%   0  0  0   0   0.0s"),
+]
+
+
+def test_highs_improvement_without_a_source_letter_has_no_time() -> None:
+    found = report.improvements("highs", HIGHS_ROWS, Log(objective=40.0), 5.0)
+    assert found == [Improvement(2.0, 50.0), Improvement(4.0, 40.0, timed=False)]
+
+
+def test_final_value_the_log_lacks_is_an_improvement_at_the_end() -> None:
+    lines = [(1.0, "Incumbent: 5.0000000000e+01 at 0.900s (rounding)")]
+    found = report.improvements("mipx", lines, Log(objective=40.0), 5.0)
+    assert found == [Improvement(1.0, 50.0), Improvement(5.0, 40.0, timed=False)]
+
+
+def test_final_value_that_differs_by_rounding_is_the_logged_one() -> None:
+    lines = [(1.0, "Incumbent: 4.0000000001e+01 at 0.900s (rounding)")]
+    assert len(report.improvements("mipx", lines, Log(objective=40.0), 5.0)) == 1
+
+
+def test_withdrawn_incumbents_do_not_count() -> None:
+    lines = [
+        (10.0, "Incumbent: 1.0000000000e+02 at 10.000s (rounding)"),
+        (150.0, "Incumbents withdrawn: the model is solved again without presolve"),
+        (200.0, "Incumbent: 1.2000000000e+02 at 200.000s (rounding)"),
+        (300.0, "Incumbent: 1.0500000000e+02 at 300.000s (diving)"),
+    ]
+    found = report.improvements("mipx", report.standing(lines), Log(objective=105.0), 600.0)
+    assert found == [Improvement(200.0, 120.0), Improvement(300.0, 105.0)]
+    assert report.primal_integral(found, 100.0, 600.0) == pytest.approx(
+        200 + 100 * 20 / 120 + 300 * 5 / 105
+    )
+
+
+@pytest.mark.parametrize(
+    ("value", "optimum", "gap"),
+    [
+        (50.0, 40.0, 0.2),
+        (-40.0, -50.0, 0.2),
+        (40.0, 40.0, 0.0),
+        (1e-9, 0.0, 0.0),
+        (3.0, 0.0, 1.0),
+        (0.0, -3.0, 1.0),
+        (1.0, -3.0, 1.0),
+        (39.0, 40.0, 0.0),  # better than a best known value
+    ],
+)
+def test_primal_gap(value: float, optimum: float, gap: float) -> None:
+    assert report.primal_gap(value, optimum) == pytest.approx(gap)
+
+
+def test_primal_integral_is_one_until_the_first_incumbent() -> None:
+    found = [Improvement(2.0, 50.0), Improvement(4.0, 40.0), Improvement(12.0, 30.0)]
+    assert report.primal_integral(found, 40.0, 10.0) == pytest.approx(2 * 1.0 + 2 * 0.2)
+    assert report.primal_integral([], 40.0, 10.0) == 10.0
+
+
+# --- The answers ---
+
+
+@pytest.mark.parametrize(
+    ("log", "status", "optimum", "wrong", "solved"),
+    [
+        (Log("Infeasible"), "infeasible", None, False, True),
+        (Log("Time limit"), "infeasible", None, False, False),
+        (Log("Optimal", 3.0), "infeasible", None, True, False),
+        (Log("Time limit", events=[Event(1.0, incumbent=3.0)]), "infeasible", None, True, False),
+        (Log("Infeasible"), "best", 110.0, True, False),
+        (Log("Optimal", 109.0, 109.0), "best", 110.0, False, True),
+        (Log("Optimal", 110.0, 110.0), "best", 110.0, False, True),
+        (Log("Optimal", 500.0, 500.0), "best", 110.0, True, False),
+        (Log("Time limit", 120.0, 115.0), "best", 110.0, True, False),
+        (Log("Primal infeasible or unbounded"), "infeasible", None, False, False),
+        (Log("Unbounded"), "infeasible", None, True, False),
+        (Log("Time limit", 111.0, 109.5), "best", 110.0, False, False),
+        (Log("Optimal", 40.0, 40.0), "optimal", 40.0, False, True),
+        (Log("Optimal", 41.0, 41.0), "optimal", 40.0, True, False),
+        (Log("Infeasible"), "optimal", 40.0, True, False),
+        (Log("Time limit", 40.0, 39.0), "optimal", 40.0, False, False),
+    ],
+)
+def test_answers_are_checked_against_what_is_known(
+    log: Log, status: str, optimum: float | None, wrong: bool, solved: bool
+) -> None:
+    found = report.wrong_answers(log, status, optimum)
+    assert bool(found) == wrong
+    assert (not found and report.is_solved(log, status, optimum)) == solved
+
+
+@pytest.mark.parametrize(
+    ("value", "optimum", "miss"),
+    [
+        (0.00393, 0.0038354, 0.0246650),
+        (0.0038354, 0.0038354, None),
+        (100.005, 100.0, None),
+        (5e-5, 0.0, math.inf),
+    ],
+)
+def test_a_small_optimum_met_only_in_absolute_terms_is_named(
+    value: float, optimum: float, miss: float | None
+) -> None:
+    log = Log("Optimal", value, value)
+    assert report.is_solved(log, "optimal", optimum)
+    found = report.loose_miss(log, optimum)
+    assert found is None if miss is None else found == pytest.approx(miss, rel=1e-3)
+
+
+# --- The runner ---
+
+
+def test_order_is_random_seeded_and_alternates_the_first_solver() -> None:
+    names = [f"i{k}" for k in range(20)]
+    pairs = runner.plan_pairs(names, 902)
+    assert pairs == runner.plan_pairs(names[::-1], 902)
+    assert sorted(name for name, _ in pairs) == sorted(names)
+    assert [name for name, _ in pairs] != sorted(names)
+    assert [order[0] for _, order in pairs] == ["mipx", "highs"] * 10
+
+
+def stand_in(path: Path, seconds: float = 0.0) -> Path:
+    """A solver that logs its start and end beside the runs, and nothing else."""
+    path.write_text(
+        f"#!{sys.executable}\n"
+        "import os, sys, time\n"
+        "t = time.monotonic()\n"
+        f"time.sleep({seconds})\n"
+        "with open('../calls', 'a') as f:\n"
+        "    f.write(f'{os.getcwd()} {os.path.basename(sys.argv[0])} {t} {time.monotonic()}\\n')\n"
+    )
+    path.chmod(0o755)
+    return path
+
+
+def window(tmp_path: Path, seconds: float = 0.0, cap: float = 5.0) -> runner.Window:
+    binaries = {arm: stand_in(tmp_path / arm, seconds) for arm in runner.ARMS}
+    out = tmp_path / "out"
+    out.mkdir(exist_ok=True)
+    return runner.Window(binaries, tmp_path, out, cap)
+
+
+def calls(out: Path) -> dict[str, list[tuple[str, float, float]]]:
+    """By pair, the solver, start and end of each call in order."""
+    found: dict[str, list[tuple[str, float, float]]] = {}
+    for line in (out / "calls").read_text().splitlines():
+        folder, arm, start, end = line.rsplit(maxsplit=3)
+        found.setdefault(folder.rsplit("/", 1)[1], []).append((arm, float(start), float(end)))
+    return found
+
+
+def test_a_pair_runs_one_solver_after_the_other_in_its_order(tmp_path: Path) -> None:
+    run = window(tmp_path, 0.05)
+    pairs = runner.plan_pairs(["a", "b", "c", "d"], 1)
+    run.run(pairs, 2, math.inf)
+    done = calls(run.out)
+    assert {name: tuple(arm for arm, *_ in solves) for name, solves in done.items()} == dict(pairs)
+    assert all(first[2] <= second[1] for first, second in done.values())
+    assert all(runner.pair_done(run.out / name) for name, _ in pairs)
+
+
+def test_half_a_pair_is_not_done_and_is_solved_again_whole(tmp_path: Path) -> None:
+    run = window(tmp_path)
+    (run.out / "a").mkdir()
+    (run.out / "a" / "mipx.json").write_text("{}")
+    assert not runner.pair_done(run.out / "a")
+    run.run([("a", runner.ARMS)], 1, math.inf)
+    assert json.loads((run.out / "a" / "mipx.json").read_text())["code"] == 0
+    assert len(calls(run.out)["a"]) == 2
+
+
+def test_no_pair_starts_that_could_outlast_the_window(tmp_path: Path) -> None:
+    run = window(tmp_path)
+    run.run([("a", runner.ARMS)], 1, time.monotonic() + 2 * (5.0 + runner.GRACE) - 1)
+    assert not (run.out / "a").exists()
+
+
+def test_a_stopped_window_leaves_no_result(tmp_path: Path) -> None:
+    run = window(tmp_path, 30.0, cap=60.0)
+    thread = threading.Thread(target=run.run, args=([("a", runner.ARMS)], 1, math.inf))
+    thread.start()
+    while not run.running:
+        time.sleep(0.01)
+    run.stop()
+    thread.join(10)
+    assert not thread.is_alive()
+    assert not list((run.out / "a").glob("*.json"))
+
+
+def test_a_later_window_must_be_the_same_run(tmp_path: Path) -> None:
+    manifest = {"commit": "a", "started": "now", "time_limit": 600.0, "binaries": {"mipx": "x"}}
+    runner.write_manifest(tmp_path, manifest)
+    runner.write_manifest(tmp_path, {**manifest, "commit": "b", "started": "later"})
+    assert json.loads((tmp_path / "manifest.json").read_text()) == manifest
+    with pytest.raises(SystemExit, match="binaries"):
+        runner.write_manifest(tmp_path, {**manifest, "binaries": {"mipx": "y"}})
+
+
+# --- The report of a run directory ---
+
+MODEL = """\
+NAME t
+ROWS
+ N obj
+ G r
+COLUMNS
+    MARKER 'MARKER' 'INTORG'
+    x obj 1 r 1
+    MARKER 'MARKER' 'INTEND'
+RHS
+    RHS r 2
+BOUNDS
+ UP BND x 9
+ENDATA
+"""
+MIPX = """\
+     1.000 Incumbent: 4.0000000000e+00 at 0.900s (rounding)
+     2.000 Incumbent: 2.0000000000e+00 at 1.900s (diving)
+     2.000 Status: Optimal
+     2.000 Objective: 2.0000000000e+00
+     2.000 Nodes: 3
+"""
+HIGHS = """\
+     1.000 Solving report
+     1.000   Status            Optimal
+     1.000   Primal bound      3
+     1.000   Dual bound        3
+     1.000   Gap               0% (tolerance: 0.01%)
+     1.000   Nodes             1
+"""
+
+
+def test_report_of_a_run(tmp_path: Path) -> None:
+    (tmp_path / "t.mps.gz").write_bytes(gzip.compress(MODEL.encode()))
+    known = {"status": "optimal", "optimum": 2.0, "sha256": ""}
+    manifest = {
+        "commit": "c", "started": "now", "highs_version": "HiGHS", "machine": "m", "jobs": 1,
+        "binaries": {"mipx": "x", "highs": "y"}, "time_limit": 10.0, "seed": 1,
+        "models": str(tmp_path), "instances": {"t": known, "unsolved": known},
+    }  # fmt: skip
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    folder = tmp_path / "t"
+    folder.mkdir()
+    for arm, log, x in (("mipx", MIPX, 2), ("highs", HIGHS, 3)):
+        (folder / f"{arm}.log").write_text(log)
+        (folder / f"{arm}.sol").write_text(f"# Columns 1\nx {x}\n")
+        (folder / f"{arm}.json").write_text('{"code": 0, "wall": 2.0, "load": 1.0}')
+    text = report.write_report(tmp_path)
+    assert "1 of 2 instances" in text
+    assert "| solved, of 1 | 1 | 0 |" in text
+    assert "- HiGHS on t: claims Optimal at 3.0, the optimum is 2" in text
+    assert "- HiGHS on t: 3 by 2.0 s" in text
+    # 1 s without an incumbent, 1 s at 4 against 2.
+    assert "| t | solved | 2.0 | 3 | 0.00 | 2 | 2 | 1.5 | WRONG (Optimal) |" in text
+    assert (tmp_path / "incumbents.csv").read_text().splitlines()[1:] == [
+        "t,mipx,1.000,4.0,1",
+        "t,mipx,2.000,2.0,1",
+        "t,highs,2.000,3.0,0",
+    ]
+    assert report.write_report(tmp_path) == text  # from the checks kept

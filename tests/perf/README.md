@@ -194,6 +194,40 @@ original model and each logged bound against the optimum. Look at an entry
 under "Wrong answers" by hand before filing it. Its tests:
 `uv run --no-project --with pytest pytest tests/perf/test_run_highs_panel.py`.
 
+### The whole MIPLIB 2017 benchmark set (#902)
+
+`miplib_benchmark.csv` holds the 240 instances of MIPLIB 2017's benchmark set
+with the SHA-256 of each model file and its known answer: an optimum, a best
+known value that nobody has proven (`best`: supportcase22), or `infeasible`.
+One command solves each with both solvers on defaults, one thread and 600 s, one
+after the other in the same job slot, the one that goes first alternating, the
+instances in a seeded random order:
+
+```bash
+python3 tests/perf/run_miplib_benchmark.py --highs path/to/highs --out results --window 7000
+python3 tests/perf/run_miplib_benchmark.py --highs path/to/highs --out smoke --smoke --time-limit 10
+python3 tests/perf/run_miplib_benchmark.py --report results   # the tables, no solves
+```
+
+That is up to 80 h of one-thread time, so it goes in windows: `--window S` starts
+no pair that could outlast S seconds, and the same command goes on with the pairs
+`results` lacks. It exits with 3 while pairs are left, and refuses other binaries,
+limits or seeds than the first window's. Write the report with `--report` then. Keep a copy of both binaries: a rebuild
+would change them between windows. `--jobs` is 6 by default. Models (0.6 GB)
+go into `tests/data/miplib_benchmark/` or `--models` on first use; where Python does
+not accept the server's certificate, put them there with `curl`.
+
+The report (stdout and `results/report.md`) has the solved counts, the shifted
+geomeans of the time and their ratio, wrong answers, each instance, and the primal
+integral: the primal gap `|value - optimum| / max(|value|, |optimum|)`, 1 before
+the first incumbent, summed over the time limit. It comes from the incumbents in
+the logs, each stamped when its line arrives. mipx logs them with
+`--log-incumbents` (a line per improvement, off by default), and HiGHS prints a
+row for each. `results/incumbents.csv` lists them all, for another definition of
+the integral, and the report names the improvements whose time a log lacks. Its
+tests: `uv run --no-project --with pytest pytest
+tests/perf/test_run_miplib_benchmark.py`.
+
 ### Where the time goes, by stage and by kernel (#888)
 
 `run_mip_profile.py` runs the same panel (originals only, unless `--copies`)

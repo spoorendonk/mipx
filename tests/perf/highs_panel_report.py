@@ -323,10 +323,11 @@ MIPX_EVENTS = (
     re.compile(r"Pre-root feasibility jump: .*objective=(?P<incumbent>\S+)"),
     re.compile(r"(?:Root reduced-cost sub-MIP|Sub-MIP RENS): .* incumbent=(?P<incumbent>\S+)"),
     re.compile(r"Root heuristics: .* wins=(?P<wins>[1-9]\d*)"),
+    re.compile(r"Incumbent: (?P<incumbent>\S+) at "),  # --log-incumbents
 )
 # Src Proc. InQueue | Leaves Expl. | BestBound BestSol Gap | ...
 HIGHS_ROW = re.compile(
-    r" ?[A-Za-z]? +[\d.]+[kMG]? +[\d.]+[kMG]? +[\d.]+[kMG]? +[\d.]+% +"
+    r" ?(?P<source>[A-Za-z]?) +[\d.]+[kMG]? +[\d.]+[kMG]? +[\d.]+[kMG]? +[\d.]+% +"
     r"(?P<bound>\S+) +(?P<incumbent>\S+) +\S+ "
 )
 
