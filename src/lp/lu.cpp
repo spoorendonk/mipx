@@ -36,15 +36,21 @@ struct KernelRow {
 };
 
 // A column of it: its segment of rows and values, slots [start, start + count)
-// with room for cap, and its largest |a| (colMax in factorizeUntil).
+// with room for cap, and its largest |a| (colMax in factorizeUntil). A linked
+// column (linkColumn there) has tombstones: its entries are in the first used
+// slots, the last of them live.
 constexpr Real kColMaxStale = -1.0;
+constexpr Index kColLinked = -1;
+constexpr Index kLinkMinCount = 64;  // a shorter column is never linked
+constexpr Index kMaxWaste = Index{1} << 30;
 struct KernelCol {
     Index start = 0;
     Index cap = 0;
     Index count = 0;
     Index max_row = -1;
     Real max_abs = kColMaxStale;
-    Index end = 0;  // past its last live slot, in the singleton prefix only
+    Index used = 0;   // set in a linked column only
+    Index waste = 0;  // entries its eliminations passed in vain, or kColLinked
 };
 
 // What a column's elimination reads and leaves per row: the row's multiplier
@@ -1510,7 +1516,8 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
     // start meets the live entries newest first: the walk orders fix the
     // pivot sequence (#532). Column j's entries sit in slots
     // [start, start + count) of c_row / c_val, the newest last, no
-    // tombstones: a removal closes the gap, in order.
+    // tombstones: a removal closes the gap, in order. The exception is a
+    // linked column (linkColumn).
     const Index kDeadCol = kdim;
     static thread_local std::vector<KernelRow> tl_kernel_rows;
     static thread_local std::vector<KernelCol> tl_kernel_cols;
@@ -1522,11 +1529,21 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
     // The segments' storage. Only the slots below r_used / c_used are given
     // to a segment; none is read before it is written.
     static thread_local std::vector<Index> tl_r_col;
+    static thread_local std::vector<Index> tl_r_slot;
     static thread_local std::vector<Index> tl_c_row;
     static thread_local std::vector<Real> tl_c_val;
     Index r_used = 0;
     Index c_used = 0;
     Index* r_col = tl_r_col.data();
+    // Beside r_col, once has_links: an entry's slot in its column, counted
+    // from the column's start. Set for the entries of linked columns only.
+    Index* r_slot = nullptr;
+    bool has_links = false;
+    auto startLinks = [&] {
+        has_links = true;
+        tl_r_slot.resize(std::max(tl_r_slot.size(), tl_r_col.size()));
+        r_slot = tl_r_slot.data();
+    };
     Index* c_row = tl_c_row.data();
     Real* c_val = tl_c_val.data();
     auto growRowStorage = [&](Index slots) {
@@ -1534,6 +1551,9 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         if (tl_r_col.size() < need) {
             tl_r_col.resize(std::max(need, 2 * tl_r_col.size()));
             r_col = tl_r_col.data();
+        }
+        if (has_links) {
+            startLinks();
         }
     };
     auto growColStorage = [&](Index slots) {
@@ -1637,14 +1657,11 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         closeColumn(j, w - c_used);
     }
     // The singleton prefix: the steps before the first general pivot search,
-    // without a pre-pass to take them. Each pivots on a singleton, so it
-    // updates no entry and fills none in, and no segment moves. A removed
-    // entry then leaves a tombstone (row -1) in its column too, and each
-    // row's entry keeps its slot there (r_slot, beside r_col), so taking it
-    // out is O(1): finding it by a scan is quadratic on a slack-heavy basis
+    // without a pre-pass to take them. Every column starts out linked: each
+    // step pivots on a singleton and takes its row out of the other columns,
+    // and finding the entries by a scan is quadratic on a slack-heavy basis
     // with a dense column.
     bool singleton_prefix = !prepass;
-    static thread_local std::vector<Index> tl_r_slot;
     // The row segments, filled column by column, oldest entry first.
     {
         // A kernel-local kernel has no peeled rows or columns.
@@ -1659,37 +1676,67 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         }
         growRowStorage(0);
         if (singleton_prefix) {
-            tl_r_slot.resize(tl_r_col.size());
+            startLinks();
         }
         for (Index j = 0; j < kdim; ++j) {
-            const Index end = kcol[j].start + kcol[j].count;
-            kcol[j].end = end;
-            for (Index s = kcol[j].start; s < end; ++s) {
-                const Index at = krow[c_row[s]].end++;
+            KernelCol& col = kcol[j];
+            for (Index k = 0; k < col.count; ++k) {
+                const Index at = krow[c_row[col.start + k]].end++;
                 r_col[at] = j;
                 if (singleton_prefix) {
-                    tl_r_slot[static_cast<std::size_t>(at)] = s;
+                    r_slot[at] = k;
                 }
+            }
+            if (singleton_prefix) {
+                col.used = col.count;
+                col.waste = kColLinked;
             }
         }
     }
-    const Index* const r_slot = tl_r_slot.data();
-    // Close the gaps the prefix left, in order.
+    // A long column that the steps pass through for an entry or two, such as a
+    // dense one beside a chain of rows, is linked: each of its entries keeps
+    // its slot in r_slot, beside its row's r_col, so a step meets only the
+    // entries it changes, and a removal leaves a tombstone (row -1).
+    auto linkColumn = [&](Index c) {
+        if (!has_links) {
+            startLinks();
+        }
+        KernelCol& col = kcol[c];
+        for (Index k = 0; k < col.count; ++k) {
+            Index at = krow[c_row[col.start + k]].start;
+            while (r_col[at] != c) {
+                ++at;
+            }
+            r_slot[at] = k;
+        }
+        col.used = col.count;
+        col.waste = kColLinked;
+    };
+    // Close a linked column's gaps, in order, and let go of the links. Whatever
+    // reads or moves a whole column does this first.
+    auto unlinkColumn = [&](Index c) {
+        KernelCol& col = kcol[c];
+        if (col.waste != kColLinked) {
+            return;
+        }
+        col.waste = 0;
+        if (col.used == col.count) {
+            return;
+        }
+        Index w = col.start;
+        for (Index s = col.start; s < col.start + col.used; ++s) {
+            if (c_row[s] >= 0) {
+                c_row[w] = c_row[s];
+                c_val[w++] = c_val[s];
+            }
+        }
+        assert(w == col.start + col.count);
+    };
     auto endSingletonPrefix = [&] {
         singleton_prefix = false;
+        has_links = false;
         for (Index j = 0; j < kdim; ++j) {
-            const KernelCol& col = kcol[j];
-            if (col.count == 0 || col.end == col.start + col.count) {
-                continue;
-            }
-            Index w = col.start;
-            for (Index s = col.start; s < col.end; ++s) {
-                if (c_row[s] >= 0) {
-                    c_row[w] = c_row[s];
-                    c_val[w++] = c_val[s];
-                }
-            }
-            assert(w == col.start + col.count);
+            unlinkColumn(j);
         }
     };
 
@@ -1759,6 +1806,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
     auto colMax = [&](Index c) -> Real {
         KernelCol& col = kcol[c];
         if (col.max_abs < 0.0) {
+            unlinkColumn(c);
             Real m = 0.0;
             for (Index s = col.start; s < col.start + col.count; ++s) {
                 if (row_active[c_row[s]] != 0) {
@@ -1770,7 +1818,8 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         }
         return col.max_abs;
     };
-    // The row of the newest entry of that size, after colMax(c) > 0.
+    // The row of the newest entry of that size, after colMax(c) > 0, in a
+    // column that is not linked.
     auto colMaxRow = [&](Index c) -> Index {
         KernelCol& col = kcol[c];
         if (col.max_row < 0) {
@@ -1783,14 +1832,28 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         }
         return col.max_row;
     };
-    // The slot of a live entry in its column.
+    // The slot of a live entry in its column, which is not linked.
     auto slotInCol = [&](Index row, Index c) -> Index {
+        assert(kcol[c].waste != kColLinked);
         Index s = kcol[c].start;
         while (c_row[s] != row) {
             ++s;
         }
         assert(s < kcol[c].start + kcol[c].count);
         return s;
+    };
+    // The same for the entry in this slot of the row, in any column. A scan
+    // counts toward linking the column.
+    auto slotFromRow = [&](Index row, Index row_slot) -> Index {
+        const Index c = r_col[row_slot];
+        KernelCol& col = kcol[c];
+        if (col.waste == kColLinked) {
+            return col.start + r_slot[row_slot];
+        }
+        if (col.count > kLinkMinCount) {
+            col.waste = std::min(col.waste + col.count, kMaxWaste);
+        }
+        return slotInCol(row, c);
     };
 
     // Take a live entry out of its row: a tombstone.
@@ -1812,6 +1875,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
     // with as much spare room as entries. Run when the segments moved to the
     // end of the storage have left too much of it unused.
     static thread_local std::vector<Index> tl_r_col_new;
+    static thread_local std::vector<Index> tl_r_slot_new;
     auto compactAllRows = [&]() {
         std::size_t need = 0;
         for (Index i = 0; i < kdim; ++i) {
@@ -1819,12 +1883,19 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         }
         tl_r_col_new.resize(std::max(need, tl_r_col.size()));
         Index* const to = tl_r_col_new.data();
+        if (has_links) {
+            tl_r_slot_new.resize(std::max(tl_r_slot.size(), tl_r_col_new.size()));
+        }
+        Index* const slot_to = tl_r_slot_new.data();
         Index next = 0;
         for (Index i = 0; i < kdim; ++i) {
             KernelRow& seg = krow[i];
             Index w = next;
             for (Index s = seg.start; s < seg.end; ++s) {
                 if (r_col[s] != kDeadCol) {
+                    if (has_links) {
+                        slot_to[w] = r_slot[s];
+                    }
                     to[w++] = r_col[s];
                 }
             }
@@ -1835,6 +1906,10 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         }
         tl_r_col.swap(tl_r_col_new);
         r_col = tl_r_col.data();
+        if (has_links) {
+            tl_r_slot.swap(tl_r_slot_new);
+            r_slot = tl_r_slot.data();
+        }
         r_used = next;
     };
 
@@ -1846,6 +1921,9 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         Index w = seg.start;
         for (Index s = seg.start; s < seg.end; ++s) {
             if (r_col[s] != kDeadCol) {
+                if (has_links) {
+                    r_slot[w] = r_slot[s];
+                }
                 r_col[w++] = r_col[s];
             }
         }
@@ -1864,13 +1942,17 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         const Index new_cap = 2 * live + 4;
         growRowStorage(new_cap);
         std::copy_n(r_col + seg.start, live, r_col + r_used);
+        if (has_links) {
+            std::copy_n(r_slot + seg.start, live, r_slot + r_used);
+        }
         seg.start = r_used;
         seg.end = r_used + live;
         seg.cap = new_cap;
         r_used += new_cap;
     };
 
-    // The same two for the column segments, which have no tombstones.
+    // The same two for the column segments. Both unlink what they move, and
+    // no tombstones are left.
     static thread_local std::vector<Index> tl_c_row_new;
     static thread_local std::vector<Real> tl_c_val_new;
     auto compactAllCols = [&]() {
@@ -1883,6 +1965,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         Index next = 0;
         for (Index j = 0; j < kdim; ++j) {
             KernelCol& col = kcol[j];
+            unlinkColumn(j);
             std::copy_n(c_row + col.start, col.count, tl_c_row_new.data() + next);
             std::copy_n(c_val + col.start, col.count, tl_c_val_new.data() + next);
             col.start = next;
@@ -1902,6 +1985,13 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
             return;
         }
         KernelCol& col = kcol[c];
+        if (col.waste == kColLinked) {
+            unlinkColumn(c);
+            // Enough room to pay for the pass.
+            if (col.count <= col.cap - col.cap / 4 - 1) {
+                return;
+            }
+        }
         const Index new_cap = 2 * col.count + 4;
         growColStorage(new_cap);
         std::copy_n(c_row + col.start, col.count, c_row + c_used);
@@ -1922,24 +2012,150 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
     // The pivot row's other columns, newest first.
     static thread_local std::vector<Index> tl_pivot_row_cols;
     auto& pivot_row_cols = tl_pivot_row_cols;
-    // Their entries' slots, in the singleton prefix.
+    // Their entries' slots, if has_links, as r_slot has them.
     static thread_local std::vector<Index> tl_pivot_row_slots;
     auto& pivot_row_slots = tl_pivot_row_slots;
+    // The updated rows' slots in all: what meeting only the step's own entries
+    // of a column costs at most.
+    long long update_slots = 0;
 
-    // In the singleton prefix: take the entry in this slot out of column c
-    // and return it. A nonempty column's last slot before end stays live.
-    auto takeFromColumn = [&](Index slot, Index c) -> Real {
+    // Append column c's fill-ins, -multiplier * u for each updated row that
+    // had no entry in it (last_col is not stamp), in rows_to_update's order.
+    // Returns the largest |a| of them and max_abs.
+    auto appendFills = [&] [[gnu::always_inline]] (Index c, Real u, uint64_t stamp,
+                                                   Real max_abs) -> Real {
         KernelCol& col = kcol[c];
-        c_row[slot] = -1;
-        while (col.end > col.start && c_row[col.end - 1] < 0) {
-            --col.end;
+        bool linked = col.waste == kColLinked;
+        Index len = linked ? col.used : col.count;
+        Index holes = len - col.count;
+        for (const KernelUpdatedRow& t : rows_to_update) {
+            if (row_update[t.row].last_col == stamp) {
+                continue;
+            }
+            const Real fill = -(t.mult * u);
+            if (!(std::abs(fill) >= kZeroTol)) {
+                continue;
+            }
+            if (len == col.cap) {
+                col.count = len - holes;
+                col.used = len;
+                colMakeRoom(c);
+                linked = false;
+                len = col.count;
+                holes = 0;
+            }
+            c_row[col.start + len] = t.row;
+            c_val[col.start + len] = fill;
+            max_abs = std::max(max_abs, std::abs(fill));
+            KernelRow& seg = krow[t.row];
+            if (seg.end == seg.start + seg.cap) {
+                rowMakeRoom(t.row);
+            }
+            if (linked) {
+                r_slot[seg.end] = len;
+            }
+            r_col[seg.end++] = c;
+            ++seg.count;
+            ++len;
         }
+        col.count = len - holes;
+        col.used = len;
+        return max_abs;
+    };
+
+    // eliminateColumn for a linked column, whose pivot row entry is in this
+    // slot: the same result from the step's own entries alone.
+    auto eliminateLinked = [&](Index slot, Index c) -> Real {
+        KernelCol& col = kcol[c];
+        const Index old_count = col.count;
+        Index* const row = c_row + col.start;
+        Real* const val = c_val + col.start;
+        const Real u = val[slot];
+        // The kept largest goes stale when an entry of its size shrinks.
+        auto shrinks = [&](Real old_abs) {
+            if (!(old_abs < col.max_abs)) {
+                col.max_abs = kColMaxStale;
+            }
+        };
+        row[slot] = -1;
         --col.count;
-        --alive_count;
-        if (col_active[c] != 0) {
-            col_buckets.move(col.count + 1, col.count, c);
+        shrinks(std::abs(u));
+        if (!rows_to_update.empty()) {
+            const uint64_t stamp = ++col_eliminations;
+            for (const KernelUpdatedRow& t : rows_to_update) {
+                const KernelRow& seg = krow[t.row];
+                Index at = seg.start;
+                while (at < seg.end && r_col[at] != c) {
+                    ++at;
+                }
+                if (at == seg.end) {
+                    continue;
+                }
+                row_update[t.row].last_col = stamp;
+                const Index k = r_slot[at];
+                const Real old_abs = std::abs(val[k]);
+                const Real v = val[k] - noContract(t.mult * u);
+                const Real absval = std::abs(v);
+                if (absval < kZeroTol) {
+                    dropFromRow(t.row, c);
+                    row[k] = -1;
+                    --col.count;
+                    shrinks(old_abs);
+                    continue;
+                }
+                val[k] = v;
+                if (col.max_abs < 0.0) {
+                    continue;
+                }
+                if (absval >= col.max_abs) {
+                    col.max_abs = absval;
+                    col.max_row = -1;
+                } else {
+                    shrinks(old_abs);
+                }
+            }
         }
-        return c_val[slot];
+        while (col.used > 0 && row[col.used - 1] < 0) {
+            --col.used;
+        }
+        if (!rows_to_update.empty()) {
+            const Real fill_max = appendFills(c, u, col_eliminations, 0.0);
+            if (col.max_abs >= 0.0 && fill_max >= col.max_abs) {
+                col.max_abs = fill_max;
+                col.max_row = -1;
+            }
+            // Under BTF an entry may be in a row that is not active yet.
+            if (use_btf) {
+                col.max_abs = kColMaxStale;
+            }
+        }
+        alive_count += col.count - old_count;
+        if (col_active[c] != 0) {
+            col_buckets.move(old_count, col.count, c);
+        }
+        return u;
+    };
+
+    // After a pass through all of a long column: link it once the entries met
+    // in vain outnumber eight passes and what linking it costs.
+    auto countWaste = [&](Index c, Index passed) {
+        KernelCol& col = kcol[c];
+        const long long vain = passed - 4 * (update_slots + 1);
+        if (vain <= 0) {
+            return;
+        }
+        col.waste = static_cast<Index>(std::min<long long>(col.waste + vain, kMaxWaste));
+        if (col.waste / 8 <= col.count) {
+            return;
+        }
+        long long cost = 0;
+        for (Index s = col.start; s < col.start + col.count; ++s) {
+            const KernelRow& seg = krow[c_row[s]];
+            cost += seg.end - seg.start;
+        }
+        if (col.waste == kMaxWaste || col.waste > cost) {
+            linkColumn(c);
+        }
     };
 
     // Eliminate the pivot from column c of the pivot row: take the pivot row's
@@ -1951,9 +2167,9 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
     auto eliminateColumn = [&](Index pivot_row, Index c) -> Real {
         KernelCol& col = kcol[c];
         const Index old_count = col.count;
-        Index at = slotInCol(pivot_row, c) - col.start;
-        Index* row = c_row + col.start;
-        Real* val = c_val + col.start;
+        const Index at = slotInCol(pivot_row, c) - col.start;
+        Index* const row = c_row + col.start;
+        Real* const val = c_val + col.start;
         const Real u = val[at];
         Index len = old_count - 1;
         if (rows_to_update.empty()) {
@@ -2001,31 +2217,9 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
                 }
                 len = w;
             }
-            for (const KernelUpdatedRow& t : rows_to_update) {
-                if (row_update[t.row].last_col == stamp) {
-                    continue;
-                }
-                const Real fill = -(t.mult * u);
-                if (!(std::abs(fill) >= kZeroTol)) {
-                    continue;
-                }
-                if (len == col.cap) {
-                    col.count = len;
-                    colMakeRoom(c);
-                    row = c_row + col.start;
-                    val = c_val + col.start;
-                }
-                row[len] = t.row;
-                val[len++] = fill;
-                max_abs = std::max(max_abs, std::abs(fill));
-                KernelRow& seg = krow[t.row];
-                if (seg.end == seg.start + seg.cap) {
-                    rowMakeRoom(t.row);
-                }
-                r_col[seg.end++] = c;
-                ++seg.count;
-            }
             col.count = len;
+            max_abs = appendFills(c, u, stamp, max_abs);
+            len = col.count;
             // Under BTF an entry may be in a row that is not active yet.
             col.max_abs = use_btf ? kColMaxStale : max_abs;
             col.max_row = -1;
@@ -2033,6 +2227,9 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         alive_count += len - old_count;
         if (col_active[c] != 0) {
             col_buckets.move(old_count, len, c);
+        }
+        if (old_count > kLinkMinCount) {
+            countWaste(c, old_count);
         }
         return u;
     };
@@ -2060,8 +2257,8 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
     // (setWorkRefactorRatio): each updated row's segment and the pivot row.
     uint64_t schur_ops = 0;
     auto finishDense = [&](Index step0) -> bool {
-        if (singleton_prefix) {
-            endSingletonPrefix();
+        for (Index j = 0; has_links && j < kdim; ++j) {
+            unlinkColumn(j);
         }
         dense_tail_steps_ = dim_ - step0;
         const auto n = static_cast<std::size_t>(dim_ - step0);
@@ -2256,7 +2453,8 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         // factorization (#281).
         for (Index j = col_buckets.first(1); j >= 0; j = col_buckets.next(j)) {
             assert(col_active[j] != 0 && kcol[j].count == 1);
-            const Index s = singleton_prefix ? kcol[j].end - 1 : kcol[j].start;
+            unlinkColumn(j);
+            const Index s = kcol[j].start;
             // Under block-wise elimination the singleton may sit in a row of a
             // later block; such a row is not an admissible pivot for this block.
             if (row_active[c_row[s]] == 0 || std::abs(c_val[s]) <= kZeroTol) {
@@ -2277,7 +2475,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
                 // A nonempty row's last slot is live.
                 const Index last = krow[i].end - 1;
                 const Index c = r_col[last];
-                const Index s = singleton_prefix ? r_slot[last] : slotInCol(i, c);
+                const Index s = slotFromRow(i, last);
                 if (std::abs(c_val[s]) > kZeroTol) {
                     choose(0, s, c);
                     break;
@@ -2318,6 +2516,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
                 for (Index j = col_buckets.first(count); j >= 0; j = col_buckets.next(j)) {
                     assert(col_active[j] != 0 && kcol[j].count == count);
                     const Real threshold = kPivotTol * colMax(j);
+                    unlinkColumn(j);
                     const Index start = kcol[j].start;
                     for (Index s = start + count - 1; s >= start; --s) {
                         const Index ri = c_row[s];
@@ -2349,9 +2548,10 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
                         if (m >= best_markowitz) {
                             continue;
                         }
-                        const Index slot = slotInCol(i, c);
+                        const Real col_max = colMax(c);  // may move the entry
+                        const Index slot = slotFromRow(i, s);
                         const Real absval = std::abs(c_val[slot]);
-                        if (!(absval >= kPivotTol * colMax(c)) || absval <= kZeroTol) {
+                        if (!(absval >= kPivotTol * col_max) || absval <= kZeroTol) {
                             continue;
                         }
                         choose(m, slot, c);
@@ -2403,6 +2603,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
                     }
 
                     const Real col_max = colMax(j);
+                    unlinkColumn(j);
                     if (use_fast_large_pivot) {
                         // Large-dimension fast path: evaluate one strongest candidate per column.
                         if (col_max > kZeroTol) {
@@ -2474,12 +2675,13 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         // For each row i with a nonzero in pivot_col: multiplier = a(i, pivot_col) / pivot_val
         const Index pivot_row_others = krow[pivot_row].count - 1;
         rows_to_update.clear();
+        update_slots = 0;
         {
+            unlinkColumn(pivot_col);
             const KernelCol& col = kcol[pivot_col];
-            const Index end = singleton_prefix ? col.end : col.start + col.count;
-            for (Index s = end - 1; s >= col.start; --s) {
+            for (Index s = col.start + col.count - 1; s >= col.start; --s) {
                 const Index ri = c_row[s];
-                if (ri == pivot_row || ri < 0) {
+                if (ri == pivot_row) {
                     continue;
                 }
                 const KernelRow& seg = krow[ri];
@@ -2488,6 +2690,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
                 row_update[ri].mult = mult;
                 eta_index_.push_back(row_to_orig[static_cast<std::size_t>(ri)]);
                 eta_value_.push_back(mult);
+                update_slots += seg.end - seg.start;
                 schur_ops += static_cast<uint64_t>(seg.end - seg.start) +
                              static_cast<uint64_t>(pivot_row_others);
             }
@@ -2503,7 +2706,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         for (Index s = krow[pivot_row].end - 1; s >= krow[pivot_row].start; --s) {
             if (r_col[s] != kDeadCol && r_col[s] != pivot_col) {
                 pivot_row_cols.push_back(r_col[s]);
-                if (singleton_prefix) {
+                if (has_links) {
                     pivot_row_slots.push_back(r_slot[s]);
                 }
             }
@@ -2513,8 +2716,8 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
                 return false;
             }
             const Index c = pivot_row_cols[k];
-            const Real v = singleton_prefix ? takeFromColumn(pivot_row_slots[k], c)
-                                            : eliminateColumn(pivot_row, c);
+            const Real v = kcol[c].waste == kColLinked ? eliminateLinked(pivot_row_slots[k], c)
+                                                       : eliminateColumn(pivot_row, c);
             u_rows.col.push_back(uColumn(c));  // will remap to elimination order later
             u_rows.val.push_back(v);
             max_u_entry_ = std::max(max_u_entry_, std::abs(v));

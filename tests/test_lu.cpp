@@ -3161,6 +3161,47 @@ TEST_CASE("SparseLU: heavy fill outgrows the packed row segments", "[lu]") {
     CHECK(lu.identityResidualForTesting(At, basis, n) < 1e-9);
 }
 
+TEST_CASE("SparseLU: long columns beside a chain of rows", "[lu]") {
+    // Each step of the chain meets the long columns for one or two of their
+    // entries, so the kernel keeps links into them instead of passing through
+    // all of each (#864). The unit values make entries cancel.
+    constexpr Index n = 900;
+    std::mt19937 rng(864U);
+    std::uniform_int_distribution<Index> row_dist(0, n - 1);
+    std::vector<Triplet> trips;
+    for (Index j = 0; j < n; ++j) {
+        if (j >= n - 3) {
+            for (Index i = 0; i < n; ++i) {
+                if (i == j || (i + j) % 4 != 0) {
+                    trips.push_back({i, j, i == j ? 5.0 : 1.0});
+                }
+            }
+            continue;
+        }
+        trips.push_back({j, j, 1.0});
+        trips.push_back({j + 1, j, -1.0});
+        const Index r = row_dist(rng);
+        if (j % 10 == 0 && r != j && r != j + 1) {
+            trips.push_back({r, j, 1.0});
+        }
+    }
+    const SparseMatrix A(n, n, trips);
+    std::vector<Index> basis(n);
+    std::iota(basis.begin(), basis.end(), 0);
+
+    for (const bool prepass : {false, true}) {
+        for (const bool threshold : {false, true}) {
+            CAPTURE(prepass, threshold);
+            SparseLU lu;
+            lu.setSingletonPrepass(prepass);
+            lu.setFastSetup(prepass);
+            lu.setThresholdPivotSearch(threshold);
+            lu.factorize(A, basis);
+            CHECK(lu.identityResidualForTesting(A, basis, n) < 1e-7);
+        }
+    }
+}
+
 TEST_CASE("SparseLU: row storage layout leaves the pivot sequence unchanged", "[lu]") {
     // The pivot order hashed below was taken from the factorization before
     // rows were packed segments (#550), on the fast large-pivot search (dim
