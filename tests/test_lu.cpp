@@ -3718,31 +3718,62 @@ TEST_CASE("SparseLU: factor profiling changes no factor and counts every step", 
 TEST_CASE("SparseLU: a deadline stops the elimination partway and the next factorization solves",
           "[lu][deadline]") {
     // The elimination asks its deadline by work done, not every step (#907):
-    // a deadline that passes a twentieth of the way in must still stop it
-    // partway, and the factors of the next call must solve. Cyclic: no
-    // singleton for the pre-pass, so every step is the elimination loop's.
+    // a deadline that passes during it must still stop it partway, and the
+    // factors of the next call must solve. Cyclic: no singletons at the start.
     constexpr Index n = 600;
     const SparseMatrix A = heavyFillBasis(n, 0, 12, 907U, true);
     std::vector<Index> basis(n);
     std::iota(basis.begin(), basis.end(), 0);
 
     SparseLU lu;
+    lu.factorize(A, basis);  // builds A's CSC
     using Clock = Deadline::Clock;
     const auto t0 = Clock::now();
-    lu.factorize(A, basis);  // builds A's CSC, so the timed call starts at the elimination
-    const auto full = Clock::now() - t0;
-    if (full < std::chrono::milliseconds(20)) {
-        SKIP("factorization too fast to stop partway");
+    lu.factorize(A, basis);
+    const double full = std::chrono::duration<double>(Clock::now() - t0).count();
+
+    // A busy machine may spend one attempt's whole limit before the
+    // elimination, or none of it: try several limits, and ask for one stop
+    // partway.
+    bool partway = false;
+    for (int attempt = 0; attempt < 64 && !partway; ++attempt) {
+        lu.setFactorProfiling(true);
+        const bool done = lu.factorizeUntil(
+            A, basis, Deadline::after(full * static_cast<double>(attempt % 8 + 1) / 10.0));
+        const SparseLU::FactorProfile& p = lu.factorProfile();
+        const Int steps =
+            p.col_singleton_steps + p.row_singleton_steps + p.kernel_steps + p.dense_tail_steps;
+        partway = !done && steps > 0 && steps < n;
     }
-    lu.setFactorProfiling(true);
-    CHECK_FALSE(lu.factorizeUntil(
-        A, basis, Deadline::after(std::chrono::duration<double>(full).count() / 20.0)));
-    const SparseLU::FactorProfile& p = lu.factorProfile();
-    CHECK(p.col_singleton_steps + p.row_singleton_steps + p.kernel_steps + p.dense_tail_steps < n);
+    CHECK(partway);
     lu.setFactorProfiling(false);
 
     REQUIRE(lu.factorizeUntil(A, basis, {}));
     CHECK(lu.identityResidualForTesting(A, basis, n) < 1e-9);
+}
+
+TEST_CASE("SparseLU: singleton steps ask the deadline by work, not per step", "[lu][deadline]") {
+    // #907: n column singletons, each pivot row crossing one dense column. The
+    // dense column is linked, so a step touches one entry of it: charging its
+    // whole length would ask the deadline on every step.
+    constexpr Index n = 8192;
+    std::vector<Triplet> trips;
+    for (Index j = 0; j + 1 < n; ++j) {
+        trips.push_back({j, j, 2.0});
+        trips.push_back({j, n - 1, 1.0});
+    }
+    trips.push_back({n - 1, n - 1, 3.0});
+    const SparseMatrix A(n, n, std::move(trips));
+    std::vector<Index> basis(n);
+    std::iota(basis.begin(), basis.end(), 0);
+
+    SparseLU lu;
+    lu.setFactorProfiling(true);
+    REQUIRE(lu.factorizeUntil(A, basis, Deadline::after(3600.0)));
+    const SparseLU::FactorProfile& p = lu.factorProfile();
+    REQUIRE(p.col_singleton_steps + p.row_singleton_steps == n);
+    CHECK(p.deadline_asks > 0);
+    CHECK(p.deadline_asks < n / 50);
 }
 
 TEST_CASE("SparseLU: dense tail is off by default and reports a singular basis", "[lu]") {

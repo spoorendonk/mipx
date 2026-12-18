@@ -149,13 +149,18 @@ public:
             return false;
         }
         left_ = stride_;
+        ++asks_;
         return deadline_.passed();
     }
+
+    /// How often it has asked the deadline.
+    [[nodiscard]] int asks() const { return asks_; }
 
 private:
     Deadline deadline_;  // a copy: a temporary may be passed in
     long long stride_;
     long long left_;
+    int asks_ = 0;
 };
 
 }  // namespace mipx

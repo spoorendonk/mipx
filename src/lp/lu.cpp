@@ -2789,16 +2789,17 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         if (has_links) {
             gatherStepSlots(pivot_row, pivot_col);
         }
-        // A column's elimination walks it and the updated rows' entries in it.
+        // A column's elimination touches the updated rows' entries in it, and
+        // walks the column unless it is linked (the long ones).
         const auto column_work = static_cast<long long>(1 + rows_to_update.size());
         for (std::size_t k = 0; k < pivot_row_cols.size(); ++k) {
             const Index c = pivot_row_cols[k];
-            if (poll.passed(column_work + kcol[c].count)) {
+            const bool linked = kcol[c].waste == kColLinked;
+            if (poll.passed(column_work + (linked ? 0 : kcol[c].count))) {
                 return false;
             }
-            const Real v = kcol[c].waste == kColLinked
-                               ? eliminateLinked(pivot_row, step_slots.data() + link_at[c], c)
-                               : eliminateColumn(pivot_row, c);
+            const Real v = linked ? eliminateLinked(pivot_row, step_slots.data() + link_at[c], c)
+                                  : eliminateColumn(pivot_row, c);
             link_at[c] = -1;
             u_rows.col.push_back(uColumn(c));  // will remap to elimination order later
             u_rows.val.push_back(v);
@@ -3130,6 +3131,9 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
     ir_step_ema_count_ = 0;
     ir_solves_count_ = 0;
     lap(factor_profile_.rest_seconds);
+    if (profiling) {
+        factor_profile_.deadline_asks += poll.asks();
+    }
     return !deadline.passed();
 }
 

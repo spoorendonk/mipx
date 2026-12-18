@@ -483,6 +483,9 @@ public:
         Int row_singleton_steps = 0;
         Int kernel_steps = 0;
         Int dense_tail_steps = 0;
+        /// Deadline checks by work done (DeadlinePoll), of the factorizations
+        /// that ran to the end.
+        Int deadline_asks = 0;
     };
     /// Turn the profile on or off; either way it starts again from zero.
     void setFactorProfiling(bool enable) {
