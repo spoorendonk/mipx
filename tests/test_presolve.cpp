@@ -6592,15 +6592,22 @@ TEST_CASE("Enumeration: the table's cliques rule out assignments unpropagated", 
 }
 
 TEST_CASE("Enumeration: every reduction holds at every feasible point", "[presolve]") {
-    // Random pure binary rows with the clique table, against all 2^n points.
+    // Random pure binary rows with the clique table, against all 2^n points;
+    // in full, and stopped by a work limit at various depths of a row, which
+    // must leave no branch's bounds behind.
     constexpr Index n = 9;
     std::mt19937 rng(906);
     std::uniform_int_distribution<int> coefficient(-3, 3);
     std::uniform_int_distribution<int> length(2, 5);
     std::uniform_int_distribution<int> kind(0, 2);
     std::uniform_int_distribution<Index> column(0, n - 1);
-    Index tightened = 0;
+    // What the full runs find beyond the propagation before the first row,
+    // and the runs cut short after some assignment.
+    Index fixed = 0;
     Index infeasible = 0;
+    Index cliques = 0;
+    Index substitutions = 0;
+    Index cut_short = 0;
     for (int trial = 0; trial < 400; ++trial) {
         INFO("trial " << trial);
         LpProblem lp;
@@ -6629,43 +6636,75 @@ TEST_CASE("Enumeration: every reduction holds at every feasible point", "[presol
         }
         lp.matrix = SparseMatrix(lp.num_rows, n, std::move(trips));
 
-        PresolveCliqueTable table(lp.num_cols);
-        const RowEnumeration found =
-            enumerateRowSolutions(lp, Deadline{}, &table, CliqueExtraction::kAllRows);
-        Index feasible_points = 0;
+        std::vector<unsigned> feasible_points;
         for (unsigned point = 0; point < (1U << n); ++point) {
-            const auto x = [&](Index j) { return static_cast<Real>((point >> j) & 1U); };
             bool feasible = true;
             for (Index i = 0; i < lp.num_rows && feasible; ++i) {
                 Real activity = 0.0;
                 for (Index j = 0; j < n; ++j) {
-                    activity += dense[i][j] * x(j);
+                    activity += dense[i][j] * static_cast<Real>((point >> j) & 1U);
                 }
                 feasible = activity >= lp.row_lower[i] && activity <= lp.row_upper[i];
             }
-            if (!feasible) {
-                continue;
-            }
-            ++feasible_points;
-            REQUIRE_FALSE(found.infeasible);
-            for (Index j = 0; j < n; ++j) {
-                REQUIRE(found.lower[j] <= x(j));
-                REQUIRE(found.upper[j] >= x(j));
-            }
-            for (const auto& s : found.substitutions) {
-                REQUIRE(x(s.substcol) == (s.complement ? 1.0 - x(s.replace) : x(s.replace)));
+            if (feasible) {
+                feasible_points.push_back(point);
             }
         }
-        infeasible += found.infeasible ? 1 : 0;
-        if (!found.infeasible && feasible_points > 0) {
-            for (Index j = 0; j < n; ++j) {
-                tightened += found.lower[j] == found.upper[j] ? 1 : 0;
+
+        const auto run = [&](std::uint64_t max_row_visits) {
+            INFO("work limit " << max_row_visits);
+            PresolveCliqueTable table(lp.num_cols);
+            RowEnumeration found = enumerateRowSolutions(
+                lp, Deadline{}, &table, CliqueExtraction::kAllRows, false, max_row_visits);
+            for (const unsigned point : feasible_points) {
+                const auto x = [&](Index j) { return static_cast<Index>((point >> j) & 1U); };
+                REQUIRE_FALSE(found.infeasible);
+                for (Index j = 0; j < n; ++j) {
+                    REQUIRE(found.lower[j] <= x(j));
+                    REQUIRE(found.upper[j] >= x(j));
+                }
+                for (const auto& s : found.substitutions) {
+                    REQUIRE(x(s.substcol) == (s.complement ? 1 - x(s.replace) : x(s.replace)));
+                }
+                for (Index id = 0; id < table.numCliqueSlots(); ++id) {
+                    const auto& clique = table.clique(id);
+                    if (clique.start == -1) {
+                        continue;
+                    }
+                    Index active = 0;
+                    for (Index pos = clique.start; pos < clique.end; ++pos) {
+                        active += x(table.entry(pos).col) == table.entry(pos).val ? 1 : 0;
+                    }
+                    REQUIRE(active <= 1);
+                }
             }
+            return found;
+        };
+
+        const RowEnumeration full = run(std::numeric_limits<std::uint64_t>::max());
+        const RowEnumeration none = run(0);
+        if (none.infeasible) {
+            continue;
+        }
+        REQUIRE(none.assignments == 0);
+        infeasible += full.infeasible ? 1 : 0;
+        if (!full.infeasible) {
+            for (Index j = 0; j < n; ++j) {
+                fixed += full.lower[j] == full.upper[j] && none.lower[j] != none.upper[j] ? 1 : 0;
+            }
+            cliques += full.cliques_found;
+            substitutions += static_cast<Index>(full.substitutions.size());
+        }
+        for (const std::uint64_t visits : {1, 4, 8, 16}) {
+            const RowEnumeration limited = run(none.row_visits + visits);
+            cut_short += limited.stopped_at_work_limit && limited.assignments > 0 ? 1 : 0;
         }
     }
-    // The trials reach both outcomes.
-    CHECK(tightened > 0);
+    CHECK(fixed > 0);
     CHECK(infeasible > 0);
+    CHECK(cliques > 0);
+    CHECK(substitutions > 0);
+    CHECK(cut_short > 0);
 }
 
 TEST_CASE("Enumeration: a work limit stops it between assignments", "[presolve]") {
