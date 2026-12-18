@@ -7,6 +7,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <memory>
@@ -3712,6 +3713,36 @@ TEST_CASE("SparseLU: factor profiling changes no factor and counts every step", 
     profiled.setFactorProfiling(false);
     profiled.factorize(A, basis);
     CHECK(profiled.factorProfile().factorizations == 0);
+}
+
+TEST_CASE("SparseLU: a deadline stops the elimination partway and the next factorization solves",
+          "[lu][deadline]") {
+    // The elimination asks its deadline by work done, not every step (#907):
+    // a deadline that passes a twentieth of the way in must still stop it
+    // partway, and the factors of the next call must solve. Cyclic: no
+    // singleton for the pre-pass, so every step is the elimination loop's.
+    constexpr Index n = 600;
+    const SparseMatrix A = heavyFillBasis(n, 0, 12, 907U, true);
+    std::vector<Index> basis(n);
+    std::iota(basis.begin(), basis.end(), 0);
+
+    SparseLU lu;
+    using Clock = Deadline::Clock;
+    const auto t0 = Clock::now();
+    lu.factorize(A, basis);  // builds A's CSC, so the timed call starts at the elimination
+    const auto full = Clock::now() - t0;
+    if (full < std::chrono::milliseconds(20)) {
+        SKIP("factorization too fast to stop partway");
+    }
+    lu.setFactorProfiling(true);
+    CHECK_FALSE(lu.factorizeUntil(
+        A, basis, Deadline::after(std::chrono::duration<double>(full).count() / 20.0)));
+    const SparseLU::FactorProfile& p = lu.factorProfile();
+    CHECK(p.col_singleton_steps + p.row_singleton_steps + p.kernel_steps + p.dense_tail_steps < n);
+    lu.setFactorProfiling(false);
+
+    REQUIRE(lu.factorizeUntil(A, basis, {}));
+    CHECK(lu.identityResidualForTesting(A, basis, n) < 1e-9);
 }
 
 TEST_CASE("SparseLU: dense tail is off by default and reports a singular basis", "[lu]") {

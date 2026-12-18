@@ -562,8 +562,8 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         return false;
     }
     // The elimination's deadline, read about every kPollStride entries
-    // touched (a step counts kPollStepWork): a clock read per step was 17 %
-    // of app1-1's cycles, whose steps are mostly singletons (#907).
+    // touched (a step counts kPollStepWork more): a clock read per step was
+    // 17 % of app1-1's cycles, whose steps are mostly singletons (#907).
     static constexpr long long kPollStride = 4096;
     static constexpr long long kPollStepWork = 16;
     DeadlinePoll poll(deadline, kPollStride);
@@ -2448,10 +2448,14 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
             step_bin = &bin;
         }
     };
+    // A step counts kPollStepWork plus the entries the last one's updated
+    // rows hold (schur_ops), which its L eta and row drops walk.
+    uint64_t schur_polled = schur_ops;
     for (Index step = prepass_steps_; step < dim_; ++step) {
-        if (poll.passed(kPollStepWork)) {
+        if (poll.passed(kPollStepWork + static_cast<long long>(schur_ops - schur_polled))) {
             return false;
         }
+        schur_polled = schur_ops;
         cur_step = step;
         // Advance to the next BTF diagonal block once the current one is fully
         // eliminated. Block b spans exactly the elimination steps
@@ -2559,7 +2563,12 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
             }
         }
 
-        // General search over increasing column-nnz buckets.
+        // General search over increasing column-nnz buckets. Its cost is
+        // not counted (it walks columns and empty counts up to kdim), so a
+        // step that takes it asks the deadline, as every step did before.
+        if (best_markowitz > 0 && poll.passed(kPollStride)) {
+            return false;
+        }
         if (best_markowitz > 0 && singleton_prefix) {
             endSingletonPrefix();
         }
@@ -2780,12 +2789,13 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         if (has_links) {
             gatherStepSlots(pivot_row, pivot_col);
         }
+        // A column's elimination walks it and the updated rows' entries in it.
         const auto column_work = static_cast<long long>(1 + rows_to_update.size());
         for (std::size_t k = 0; k < pivot_row_cols.size(); ++k) {
-            if (poll.passed(column_work)) {
+            const Index c = pivot_row_cols[k];
+            if (poll.passed(column_work + kcol[c].count)) {
                 return false;
             }
-            const Index c = pivot_row_cols[k];
             const Real v = kcol[c].waste == kColLinked
                                ? eliminateLinked(pivot_row, step_slots.data() + link_at[c], c)
                                : eliminateColumn(pivot_row, c);
@@ -2970,7 +2980,9 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         Index snode_start = 0;
 
         for (Index step = 0; step <= dim_; ++step) {
-            if (poll.passed(kPollStepWork)) {
+            // A step sorts and compares its eta's targets.
+            if (poll.passed(kPollStepWork +
+                            (step < dim_ ? eta_start_[step + 1] - eta_start_[step] : 0))) {
                 return false;
             }
             bool extend_snode = false;
