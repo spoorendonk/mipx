@@ -222,7 +222,7 @@ void writeMps(const std::string& filename, const LpProblem& input) {
                 has_bounds = true;
             }
             out << " BV bnd  " << col_name << '\n';
-            if (native_sos && (lo != 0.0 || up != 1.0)) {
+            if (lo != 0.0 || up != 1.0) {
                 out << " LO bnd  " << col_name << "  " << lo << '\n'
                     << " UP bnd  " << col_name << "  " << up << '\n';
             }

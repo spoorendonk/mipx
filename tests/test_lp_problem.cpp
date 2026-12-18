@@ -383,6 +383,28 @@ TEST_CASE("MPS writer: round trip keeps the bounds of integer columns", "[io][mp
     CHECK(reread.col_upper == lp.col_upper);
 }
 
+TEST_CASE("MPS writer: round trip keeps a fixed binary column fixed", "[io][mps]") {
+    // A bare BV reads back as [0, 1], so a binary column fixed at 0 or 1 (a
+    // sub-MIP's fixings) needs its bounds written after it (#908).
+    LpProblem lp;
+    lp.num_cols = 3;
+    lp.obj = {1.0, 1.0, 1.0};
+    lp.col_lower = {0.0, 1.0, 0.0};
+    lp.col_upper = {0.0, 1.0, 1.0};
+    lp.col_type = {VarType::Binary, VarType::Binary, VarType::Binary};
+    lp.col_names = {"zero", "one", "free"};
+    lp.matrix = SparseMatrix(0, 3, std::vector<Triplet>{});
+
+    const std::string path = testDataDir() + "/fixed_binary_roundtrip.mps";
+    writeMps(path, lp);
+    const auto reread = readMps(path);
+    std::filesystem::remove(path);
+
+    CHECK(reread.col_type == lp.col_type);
+    CHECK(reread.col_lower == lp.col_lower);
+    CHECK(reread.col_upper == lp.col_upper);
+}
+
 TEST_CASE("MPS writer: round trip keeps a maximisation", "[io][mps]") {
     LpProblem lp;
     lp.sense = Sense::Maximize;
