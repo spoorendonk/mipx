@@ -12,7 +12,10 @@
 // Deviations from HiGHS, none a correctness matter:
 // - Where there are more candidates than tries, HiGHS ranks them by the dual
 //   steepest edge weights if the LP has them. This always takes its other
-//   ranking, by fractionality.
+//   ranking, by fractionality, and breaks its ties by splitmix64.
+// - aggregate() relaxes every coefficient up to 1e-9 into a finite bound. HiGHS
+//   drops one only where its bound makes it negligible. Both keep a residue on
+//   a column without the bound, which fails the size test in isTractable().
 // - The LP iterations do not add to the total number of tries.
 // - A sum that needs a row valid only in a subtree is skipped: HiGHS's LP
 //   rows are all global.
