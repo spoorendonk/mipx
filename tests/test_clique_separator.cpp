@@ -318,6 +318,35 @@ TEST_CASE("Clique search: stops at its deadline", "[cuts][clique]") {
               .size() == 1);
 }
 
+TEST_CASE("Clique search: bounds that cross by round-off do not end the search", "[cuts][clique]") {
+    // The first call keeps z >= 0.3, and the next call's model has z's upper
+    // bound a little below that. Only a real crossing proves infeasibility.
+    for (const Real gap : {1e-12, 1e-3}) {
+        INFO("gap " << gap);
+        Model m = pairsThroughContinuous(4);
+        const Index z = m.addColumn(0.0, 0.0, 1.0, VarType::Continuous);  // in no row
+        m.finish();
+        LpProblem tightened = m.problem;
+        tightened.col_lower[z] = 0.3;
+        DualSimplexSolver lp;
+        lp.setVerbose(false);
+        lp.load(m.problem);
+        REQUIRE(lp.solve().status == Status::Optimal);
+        const std::vector<Real> point(static_cast<std::size_t>(m.problem.num_cols), 0.5);
+
+        SeparatorManager manager;
+        manager.setConfig(cliqueConfig(true));
+        CutSeparationStats stats;
+        CutPool first;
+        manager.separate(lp, tightened, point, first, stats);
+        REQUIRE(first.size() == 1);
+        m.problem.col_upper[z] = 0.3 - gap;
+        CutPool second;
+        manager.separate(lp, m.problem, point, second, stats);
+        CHECK(second.size() == (gap < 1e-6 ? 1 : 0));
+    }
+}
+
 TEST_CASE("Clique search: a manager starts afresh on a model of another size", "[cuts][clique]") {
     SeparatorManager manager;
     auto config = cliqueConfig(true);

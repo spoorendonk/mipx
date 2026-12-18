@@ -181,6 +181,9 @@ public:
     [[nodiscard]] std::int64_t numNeighbourhoodQueries() const {
         return num_neighbourhood_queries_;
     }
+    /// The (literal, clique) pairs subsumption has counted so far, which the
+    /// lookups above leave out.
+    [[nodiscard]] std::int64_t numSubsumptionHits() const { return num_subsumption_hits_; }
     [[nodiscard]] Index getNumFixings() const { return nfixings_; }
 
     void setMaxEntries(Index num_nz) { max_entries_ = 2000000 + 10 * num_nz; }
@@ -278,8 +281,10 @@ public:
     /// origin -1 (from a row no longer tracked, see rebuild) is extended by
     /// the per-clique overload and added back with no origin. Stops once the
     /// table has grown by `num_model_nonzeros` entries (HiGHS's
-    /// numModelNonzeros of the global domain).
-    void runCliqueMerging(CliqueDomain& globaldomain, Index num_model_nonzeros);
+    /// numModelNonzeros of the global domain), or before the next clique once
+    /// `past_deadline` holds, which leaves the rest as they were.
+    void runCliqueMerging(CliqueDomain& globaldomain, Index num_model_nonzeros,
+                          const std::function<bool()>& past_deadline = {});
 
     /// HiGHS's runCliqueMerging(globaldomain, clique, equation): append to
     /// `clique` a greedy, shuffled set of the unfixed literals in a common
@@ -427,6 +432,7 @@ private:
     Index nfixings_ = 0;
     Index num_entries_ = 0;
     mutable std::int64_t num_neighbourhood_queries_ = 0;
+    std::int64_t num_subsumption_hits_ = 0;
     Index max_entries_ = std::numeric_limits<Index>::max();
     bool in_presolve_probing_ = false;
 };

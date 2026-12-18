@@ -1227,6 +1227,7 @@ void PresolveCliqueTable::collectCliques(const std::vector<CliqueVar>& clique) {
             cliquehitinds_.push_back(cliqueid);
         }
         ++cliquehits_[at(cliqueid)];
+        ++num_subsumption_hits_;
     };
     for (const CliqueVar v : clique) {
         for (const auto& entry : inverted_[at(v.index())]) {
@@ -1413,7 +1414,8 @@ void PresolveCliqueTable::runCliqueMerging(CliqueDomain& globaldomain,
     processInfeasibleVertices(globaldomain);
 }
 
-void PresolveCliqueTable::runCliqueMerging(CliqueDomain& globaldomain, Index num_model_nonzeros) {
+void PresolveCliqueTable::runCliqueMerging(CliqueDomain& globaldomain, Index num_model_nonzeros,
+                                           const std::function<bool()>& past_deadline) {
     std::vector<CliqueVar> extensionvars;
     iscandidate_.resize(inverted_.size(), 0);
     std::vector<Index> neighbourhood_inds;
@@ -1432,6 +1434,9 @@ void PresolveCliqueTable::runCliqueMerging(CliqueDomain& globaldomain, Index num
         if (cliques_[at(k)].origin == -1) {
             have_non_model_cliques_to_merge = true;
             continue;
+        }
+        if (past_deadline && past_deadline()) {
+            return;
         }
         const Index start = cliques_[at(k)].start;
         const Index numclqvars = cliques_[at(k)].end - start;
@@ -1571,6 +1576,9 @@ void PresolveCliqueTable::runCliqueMerging(CliqueDomain& globaldomain, Index num
         for (Index k = 0; k != numcliqueslots; ++k) {
             if (cliques_[at(k)].start == -1 || cliques_[at(k)].origin != -1) {
                 continue;
+            }
+            if (past_deadline && past_deadline()) {
+                return;
             }
             extensionvars.assign(cliqueentries_.begin() + cliques_[at(k)].start,
                                  cliqueentries_.begin() + cliques_[at(k)].end);

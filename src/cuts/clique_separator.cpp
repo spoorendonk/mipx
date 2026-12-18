@@ -90,9 +90,14 @@ bool SeparatorManager::probeWithCliques(const LpProblem& problem, std::span<cons
     for (Index j = 0; j < n; ++j) {
         const Real lo = std::max(dp.getLower(j), search.lower[j]);
         const Real up = std::min(dp.getUpper(j), search.upper[j]);
-        if (lo > up) {
+        if (lo > up + kProbeFeasTol) {
             search.infeasible = true;
             return false;
+        }
+        if (lo > up) {
+            // The model's bounds and the last call's, derived apart, cross by
+            // round-off only: the model's stand.
+            continue;
         }
         if (lo > dp.getLower(j) || up < dp.getUpper(j)) {
             dp.setBound(j, lo, up);
@@ -100,10 +105,23 @@ bool SeparatorManager::probeWithCliques(const LpProblem& problem, std::span<cons
     }
     PropagatorDomain domain(dp, &table, problem.num_rows, deadline_);
     domain.recordCliqueRanges(true);
-    const auto fail = [&search] {
+    const std::int64_t queries_before = table.numNeighbourhoodQueries();
+    const std::int64_t hits_before = table.numSubsumptionHits();
+    const auto nnz = static_cast<std::uint64_t>(problem.matrix.numNonzeros());
+    // Walks over the columns (the bounds, cleanupFixed) and the nonzeros (the
+    // propagator's load, the rows' extraction), beside the counted work.
+    std::uint64_t walked = nnz + static_cast<std::uint64_t>(n);
+    const auto charge = [&] {
+        work_ += static_cast<std::uint64_t>(table.numNeighbourhoodQueries() - queries_before) +
+                 static_cast<std::uint64_t>(table.numSubsumptionHits() - hits_before) +
+                 kStepTicks * domain.rowVisits() + walked;
+    };
+    const auto fail = [&] {
+        charge();
         search.infeasible = true;
         return false;
     };
+    walked += static_cast<std::uint64_t>(n) + (search.extracted ? 0 : nnz);
     if (!prepareCliqueTable(
             domain, table, problem,
             search.extracted ? CliqueExtraction::kSetPacking : CliqueExtraction::kAllRows)) {
@@ -115,7 +133,6 @@ bool SeparatorManager::probeWithCliques(const LpProblem& problem, std::span<cons
     }
 
     const Index entries_before = table.getNumEntries();
-    const std::int64_t queries_before = table.numNeighbourhoodQueries();
     BinaryProbing found;
     BinaryProber prober(problem, dp, domain, table, found);
     for (Index j = 0; j < n && j < static_cast<Index>(primals.size()) && !table.isFull(); ++j) {
@@ -134,6 +151,11 @@ bool SeparatorManager::probeWithCliques(const LpProblem& problem, std::span<cons
         if (domain.infeasible()) {
             return fail();
         }
+        if (domain.stoppedAtDeadline()) {
+            // Cut short: what it found is valid, but the column is not done.
+            probed_[j] = 0;
+            break;
+        }
         for (const Index val : {0, 1}) {
             if (!prober.probed(j, val)) {
                 continue;
@@ -151,8 +173,10 @@ bool SeparatorManager::probeWithCliques(const LpProblem& problem, std::span<cons
             return fail();
         }
         table.cleanupFixed(domain);
+        walked += static_cast<std::uint64_t>(n);
         if (!domain.infeasible()) {
-            table.runCliqueMerging(domain, problem.matrix.numNonzeros());
+            table.runCliqueMerging(domain, problem.matrix.numNonzeros(),
+                                   [this] { return deadline_.passed(); });
         }
         search.next_cleanup = std::min(search.first_entries, table.getNumEntries());
         // Presolve's record of the rows merging changes.
@@ -163,11 +187,11 @@ bool SeparatorManager::probeWithCliques(const LpProblem& problem, std::span<cons
         return fail();
     }
     table.cleanupFixed(domain);
+    walked += static_cast<std::uint64_t>(n);
     if (domain.infeasible() || !domain.propagate()) {
         return fail();
     }
-    work_ += static_cast<std::uint64_t>(table.numNeighbourhoodQueries() - queries_before) +
-             kStepTicks * domain.rowVisits();
+    charge();
     for (Index j = 0; j < n; ++j) {
         search.lower[j] = dp.getLower(j);
         search.upper[j] = dp.getUpper(j);

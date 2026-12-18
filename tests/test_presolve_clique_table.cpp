@@ -553,6 +553,33 @@ TEST_CASE("PresolveCliqueTable: merging extends a rebuilt row's clique without a
     CHECK(table.getCliqueExtensions().empty());
 }
 
+TEST_CASE("PresolveCliqueTable: merging stops between cliques at its deadline",
+          "[presolve][clique_table]") {
+    // Two triangles of edges: a row's clique and an untracked row's (origin
+    // -1), each extended by the third column once it is merged.
+    for (const Index origin : {0, -1}) {
+        INFO("origin " << origin);
+        PresolveCliqueTable table(6);
+        TestDomain dom(6, table);
+        for (const Index first : {0, 3}) {
+            table.addClique(dom, {CV{first, 1}, CV{first + 1, 1}}, false, origin);
+            table.addClique(dom, {CV{first, 1}, CV{first + 2, 1}});
+            table.addClique(dom, {CV{first + 1, 1}, CV{first + 2, 1}});
+        }
+        table.runCliqueMerging(dom, 100, [] { return true; });
+        CHECK(table.numCliques() == 6);
+        int polls = 0;
+        table.runCliqueMerging(dom, 100, [&polls] { return polls++ == 1; });
+        CHECK(table.numCliques() == 4);
+        CHECK(findClique(table, {CV{0, 1}, CV{1, 1}, CV{2, 1}}) >= 0);
+        CHECK(table.haveCommonClique(CV{3, 1}, CV{4, 1}));
+        // A later call merges what was left.
+        table.runCliqueMerging(dom, 100);
+        CHECK(table.numCliques() == 2);
+        CHECK_FALSE(dom.infeasible());
+    }
+}
+
 TEST_CASE("PresolveCliqueTable: merging adds one of two candidates that share no clique",
           "[presolve][clique_table]") {
     PresolveCliqueTable table(4);
