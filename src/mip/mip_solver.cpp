@@ -10483,8 +10483,20 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
     CutManager cut_manager;
     cut_manager.setMode(cut_effort_mode_);
     cut_manager.setBaseLimits(max_cut_rounds_, max_cuts_per_round_);
-    const RootCutLimits root_limits = getRootCutLimits();
+    RootCutLimits root_limits = getRootCutLimits();
+    // The near-orthogonal selection takes HiGHS's round limit and stall rule
+    // with it, unless limits are set. HiGHS applies the limit only to the first
+    // root loop, and a restart's loop may take no more rounds than that one did;
+    // here each loop has the limit of the problem it runs on (#874).
+    std::optional<RootCutStall> stall;
+    if (orthogonal_selection) {
+        stall.emplace(lp.getPrimalValues(), lp.getObjective());
+        if (!root_cut_limits_set_ && cut_effort_mode_ == CutEffortMode::Auto) {
+            root_limits.rounds = treeSizeRootRounds(problem_);
+        }
+    }
     cut_manager.setRootLimits(root_limits);
+    cut_manager.setRootRetryBackoff(root_cut_retry_backoff_);
     cut_manager.setBudgets(cut_per_node_work_budget_, cut_per_round_work_budget_,
                            cut_global_work_budget_);
     cut_manager.resetNodeState(true, 0);
@@ -11083,8 +11095,15 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
             (cutoff_work.rows.tightenings > 0 || cutoff_work.objective.tightenings > 0 ||
              cutoff_work.reduced_cost.tightenings > 0 || cutoff_work.cliques.tightenings > 0 ||
              cutoff_work.implications.tightenings > 0);
-        if (scheduled_root && (cuts_this_round > 0 || !proposed_bounds.empty() ||
-                               retained_cutoff_bounds || cutoff_changed)) {
+        if (stall) {
+            if (stall->record(new_primals, new_obj)) {
+                if (verbose_) {
+                    log_.log("  cut-round %d: stalled, cut loop stopped\n", round + 1);
+                }
+                break;
+            }
+        } else if (scheduled_root && (cuts_this_round > 0 || !proposed_bounds.empty() ||
+                                      retained_cutoff_bounds || cutoff_changed)) {
             stagnation_rounds = 0;
         } else if (cuts_this_round > 0) {
             stagnation_rounds = improvement < kCutImprovementTol ? stagnation_rounds + 1 : 0;

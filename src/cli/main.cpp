@@ -220,7 +220,7 @@ void printUsage(FILE* out) {
                  "[--cut-effort conservative|auto|aggressive] [--root-cut-rounds N] "
                  "[--root-cuts-per-round N] [--root-cuts-per-family N] "
                  "[--root-cut-time-share F] [--root-cut-recheck|--no-root-cut-recheck] "
-                 "[--root-cut-orthogonal-selection] "
+                 "[--root-cut-orthogonal-selection] [--root-cut-retry-backoff] "
                  "[--root-cut-propagation] "
                  "[--root-cut-inference] "
                  "[--root-inactive-cut-propagation] "
@@ -570,6 +570,7 @@ int main(int argc, char* argv[]) {
     bool cut_strengthening = false;
     bool root_cut_recheck = true;
     bool root_cut_orthogonal_selection = false;
+    bool root_cut_retry_backoff = false;
     mipx::CutEffortMode cut_effort = mipx::CutEffortMode::Auto;
     // Each root cut limit given; the rest stay the solver's (#778).
     std::optional<mipx::Int> root_cut_rounds;
@@ -1086,6 +1087,8 @@ int main(int argc, char* argv[]) {
             root_cut_recheck = false;
         } else if (arg == "--root-cut-orthogonal-selection") {
             root_cut_orthogonal_selection = true;
+        } else if (arg == "--root-cut-retry-backoff") {
+            root_cut_retry_backoff = true;
         } else if (arg == "--cut-effort" && i + 1 < argc) {
             const std::string_view mode = argv[++i];
             if (mode == "conservative") {
@@ -2034,6 +2037,7 @@ int main(int argc, char* argv[]) {
             solver.setCutStrengthening(cut_strengthening);
             solver.setRootCutRecheck(root_cut_recheck);
             solver.setRootCutOrthogonalSelection(root_cut_orthogonal_selection);
+            solver.setRootCutRetryBackoff(root_cut_retry_backoff);
             solver.setCutEffortMode(cut_effort);
             if (root_cut_rounds || root_cuts_per_round || root_cuts_per_family ||
                 root_cut_time_share) {

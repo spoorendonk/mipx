@@ -47,6 +47,67 @@ std::vector<Index> selectUninstalledRootCuts(const CutPool& pool, const CutRound
     return selectByFamily(pool, policy, pool.uninstalledByEfficacy(), true);
 }
 
+Int treeSizeRootRounds(const LpProblem& problem) {
+    Real tree_size_log2 = 0.0;
+    for (Index j = 0; j < problem.num_cols; ++j) {
+        const VarType type = problem.col_type[j];
+        if (type != VarType::Continuous && type != VarType::SemiContinuous) {
+            const Real values = 1.0 + problem.col_upper[j] - problem.col_lower[j];
+            tree_size_log2 += std::ceil(std::log2(std::clamp(values, 1.0, 1024.0)));
+        }
+    }
+    return std::max<Int>(1, static_cast<Int>(2.0 * std::sqrt(tree_size_log2)));
+}
+
+RootCutStall::RootCutStall(std::span<const Real> first_primals, Real first_objective)
+    : first_primals_(first_primals.begin(), first_primals.end()),
+      average_direction_(first_primals.size(), 0.0),
+      first_objective_(first_objective),
+      last_objective_(first_objective) {}
+
+bool RootCutStall::record(std::span<const Real> primals, Real objective) {
+    ++rounds_;
+    Real movement = 0.0;
+    for (std::size_t j = 0; j < first_primals_.size(); ++j) {
+        const Real step = first_primals_[j] - primals[j];
+        movement += step * step;
+    }
+    // HiGHS divides by this norm and the average direction's even when one is
+    // zero. The progress is then NaN for good, and its loop can no longer
+    // stall. Here a point that has not moved has made no progress, and where
+    // the average vanishes, as it does in the second round if the direction is
+    // the first round's, the whole movement counts.
+    const Real scale = movement > 0.0 ? 1.0 / std::sqrt(movement) : 0.0;
+    Real average_norm = 0.0;
+    Real dot = 0.0;
+    for (std::size_t j = 0; j < first_primals_.size(); ++j) {
+        const Real step = first_primals_[j] - primals[j];
+        Real& average = average_direction_[j];
+        average = (scale * step - average) / static_cast<Real>(rounds_);
+        average_norm += average * average;
+        dot += average * step;
+    }
+    const Real progress = average_norm > 0.0 ? dot / std::sqrt(average_norm) : std::sqrt(movement);
+
+    if (rounds_ == 1) {
+        smooth_progress_ = progress;
+    } else {
+        constexpr Real kAlpha = 1.0 / 3.0;
+        constexpr Real kMinGain = 1e-10;  // HiGHS's 0.0001 * feasibility tolerance.
+        const Real next = (1.0 - kAlpha) * smooth_progress_ + kAlpha * progress;
+        // HiGHS's test is strict, which zero progress twice would fail.
+        const bool point_stalled =
+            next < smooth_progress_ * 1.01 || (next == 0.0 && smooth_progress_ == 0.0);
+        const bool objective_stalled =
+            objective - first_objective_ <= (last_objective_ - first_objective_) * 1.001 ||
+            objective - last_objective_ < kMinGain;
+        stalled_ = point_stalled && objective_stalled ? stalled_ + 1 : 0;
+        smooth_progress_ = next;
+    }
+    last_objective_ = objective;
+    return stalled_ >= kStalledRounds;
+}
+
 void CutManager::setBaseLimits(Int max_rounds, Int max_cuts_per_round) {
     base_max_rounds_ = std::max<Int>(1, max_rounds);
     base_max_cuts_per_round_ = std::max<Int>(1, max_cuts_per_round);
@@ -145,7 +206,10 @@ CutRoundPolicy CutManager::beginRound(Int round, bool is_root, Index depth,
                         enabled = false;
                     }
                 }
-                if (!enabled && (round % 5 == static_cast<Int>(fi % 5))) {
+                const bool backed_off =
+                    is_root && root_retry_backoff_ && round < family_kpis_[fi].next_retry;
+                if (!enabled && !backed_off &&
+                    round % kRetryInterval == static_cast<Int>(fi) % kRetryInterval) {
                     // Periodic probe rounds let throttled families prove ROI.
                     enabled = true;
                     cap = 1;
@@ -224,7 +288,28 @@ void CutManager::recordRound(
     }
 
     if (mode_ == CutEffortMode::Auto) {
+        if (is_root && root_retry_backoff_) {
+            recordRetries(separation_stats, selected_by_family);
+        }
         applyAutoAdjustments(is_root, depth, allow_carried_cuts);
+    }
+}
+
+void CutManager::recordRetries(
+    const CutSeparationStats& separation_stats,
+    const std::array<Int, static_cast<std::size_t>(CutFamily::Count)>& selected_by_family) {
+    const Int round = node_rounds_used_ - 1;
+    for (std::size_t fi = 0; fi < family_kpis_.size(); ++fi) {
+        auto& kpi = family_kpis_[fi];
+        const auto& tried = separation_stats.families[fi];
+        if (selected_by_family[fi] > 0) {
+            kpi.empty_retries = 0;
+            kpi.next_retry = 0;
+        } else if (!kpi.enabled && (tried.attempted > 0 || tried.work > 0)) {
+            // The cap only keeps the wait an Int.
+            kpi.empty_retries = std::min<Int>(kpi.empty_retries + 1, 20);
+            kpi.next_retry = round + (kRetryInterval << kpi.empty_retries);
+        }
     }
 }
 

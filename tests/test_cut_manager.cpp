@@ -2,6 +2,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <limits>
+#include <vector>
 
 using namespace mipx;
 
@@ -174,6 +175,101 @@ TEST_CASE("CutManager root limits each replace only their own auto limit", "[cut
         CHECK(policyFor({.rounds = root_rounds}, 4, false).run);
         CHECK_FALSE(policyFor({.rounds = root_rounds}, 5, false).run);
     }
+}
+
+TEST_CASE("CutManager backs off from a demoted family's empty root retries (#874)",
+          "[cuts][policy]") {
+    const auto clique = static_cast<std::size_t>(CutFamily::Clique);
+    REQUIRE(clique % 5 == 0);
+    // The rounds in which the demoted clique family runs. It installs a cut
+    // only in round `productive`, with too small a gain to be promoted.
+    const auto retries = [&](bool backoff, Int productive, bool is_root = true) {
+        CutManager manager;
+        manager.setBaseLimits(400, 20);
+        manager.setRootLimits({.rounds = 100});
+        manager.setRootRetryBackoff(backoff);
+        manager.resetNodeState(is_root, 0);
+        manager.setFamilyEnabled(CutFamily::Clique, false);
+        std::vector<Int> rounds;
+        for (Int round = 0; round < 100; ++round) {
+            const auto policy = manager.beginRound(round, is_root, 0, 0.0, 0.0);
+            REQUIRE(policy.run);
+            CutSeparationStats stats;
+            std::array<Int, static_cast<std::size_t>(CutFamily::Count)> selected{};
+            if (policy.family_enabled[clique]) {
+                rounds.push_back(round);
+                // The first retry finds no candidate, but takes work.
+                stats.at(CutFamily::Clique).attempted = round == 0 ? 0 : 4;
+                stats.at(CutFamily::Clique).work = 1000;
+                selected[clique] = round == productive ? 1 : 0;
+            }
+            manager.recordRound(stats, selected, 0.0, 1.0, 1.0, is_root, 0);
+            CHECK_FALSE(manager.familyEnabled(CutFamily::Clique));
+        }
+        return rounds;
+    };
+
+    std::vector<Int> every_fifth;
+    for (Int round = 0; round < 100; round += 5) {
+        every_fifth.push_back(round);
+    }
+    CHECK(retries(false, -1) == every_fifth);
+    CHECK(retries(true, -1) == std::vector<Int>{0, 10, 30, 70});
+    CHECK(retries(true, 30) == std::vector<Int>{0, 10, 30, 35, 45, 65});
+    // A tree node keeps the fixed interval.
+    CHECK(retries(true, -1, false) == every_fifth);
+}
+
+TEST_CASE("treeSizeRootRounds follows the integer columns' ranges (#874)", "[cuts][policy]") {
+    LpProblem problem;
+    const auto add = [&](VarType type, Real lower, Real upper) {
+        ++problem.num_cols;
+        problem.col_type.push_back(type);
+        problem.col_lower.push_back(lower);
+        problem.col_upper.push_back(upper);
+    };
+    add(VarType::Continuous, 0.0, 100.0);
+    add(VarType::Integer, 2.0, 2.0);
+    CHECK(treeSizeRootRounds(problem) == 1);
+    for (int i = 0; i < 100; ++i) {
+        add(VarType::Binary, 0.0, 1.0);
+    }
+    CHECK(treeSizeRootRounds(problem) == 20);
+    // Five values take three bits, and an unbounded column ten.
+    add(VarType::Integer, -2.0, 2.0);
+    for (int i = 0; i < 2; ++i) {
+        add(VarType::Integer, -kInf, kInf);
+    }
+    CHECK(treeSizeRootRounds(problem) == 22);  // 2 * sqrt(123)
+}
+
+TEST_CASE("RootCutStall stops after three rounds without progress (#874)", "[cuts][policy]") {
+    const std::vector<Real> first{0.0, 0.0};
+    const auto rounds_until_stall = [&](const auto& point, const auto& objective) {
+        RootCutStall stall(first, 10.0);
+        for (Int round = 1; round <= 50; ++round) {
+            if (stall.record(point(round), objective(round))) {
+                return round;
+            }
+        }
+        return Int{0};
+    };
+    const auto still = [](Int) { return std::vector<Real>{1.0, 0.0}; };
+    const auto moving = [](Int round) { return std::vector<Real>{Real(round), 0.0}; };
+    const auto flat = [](Int) { return 11.0; };
+    const auto rising = [](Int round) { return 10.0 + round; };
+
+    // Round 1 only sets the point to compare with.
+    CHECK(rounds_until_stall(still, flat) == 4);
+    // Either kind of progress keeps the loop going.
+    CHECK(rounds_until_stall(still, rising) == 0);
+    CHECK(rounds_until_stall(moving, flat) == 0);
+    // One round of progress starts the count again.
+    CHECK(rounds_until_stall(still, [](Int round) { return round < 4 ? 11.0 : 12.0; }) == 7);
+    // A total gain that grows by 0.1 % or less is none.
+    CHECK(rounds_until_stall(still, [](Int round) { return 11.0 + 5e-4 * round; }) == 4);
+    // A point that never leaves the first one stalls too.
+    CHECK(rounds_until_stall([&](Int) { return first; }, [](Int) { return 10.0; }) == 4);
 }
 
 TEST_CASE("CutManager policy decisions are deterministic", "[cuts][policy]") {

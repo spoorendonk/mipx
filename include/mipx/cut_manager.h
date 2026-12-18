@@ -2,10 +2,13 @@
 
 #include "mipx/core.h"
 #include "mipx/cut_pool.h"
+#include "mipx/lp_problem.h"
 #include "mipx/separators.h"
 
 #include <array>
+#include <span>
 #include <string>
+#include <vector>
 
 namespace mipx {
 
@@ -30,6 +33,8 @@ struct CutFamilyKpi {
     Int demotions = 0;
     Int promotions = 0;
     bool enabled = true;
+    Int empty_retries = 0;  // In a row (CutManager::setRootRetryBackoff).
+    Int next_retry = 0;     // The first root round that may retry the family.
 };
 
 struct CutRoundPolicy {
@@ -77,6 +82,34 @@ inline constexpr RootCutLimits kDefaultRootCutLimits{
 [[nodiscard]] std::vector<Index> selectUninstalledRootCuts(const CutPool& pool,
                                                            const CutRoundPolicy& policy);
 
+/// HiGHS's limit on the rounds of a solve's first root cut loop: twice the
+/// square root of the tree size's log2, to which an integer column adds at
+/// most 10 (HighsMipSolverData::evaluateRootNode). At least one here.
+[[nodiscard]] Int treeSizeRootRounds(const LpProblem& problem);
+
+/// HiGHS's rule for when the root cut loop has stalled
+/// (HighsMipSolverData::evaluateRootNode): after three rounds in a row in which
+/// the LP point's smoothed movement away from the first root LP's grows by less
+/// than 1 %, and the objective's total gain by no more than 0.1 %.
+class RootCutStall {
+public:
+    RootCutStall(std::span<const Real> first_primals, Real first_objective);
+
+    /// Record a round's LP optimum, of a minimization. True once stalled.
+    bool record(std::span<const Real> primals, Real objective);
+
+private:
+    static constexpr Int kStalledRounds = 3;
+
+    std::vector<Real> first_primals_;
+    std::vector<Real> average_direction_;
+    Real first_objective_;
+    Real last_objective_;
+    Real smooth_progress_ = 0.0;
+    Int rounds_ = 0;
+    Int stalled_ = 0;
+};
+
 class CutManager {
 public:
     void setMode(CutEffortMode mode) { mode_ = mode; }
@@ -84,6 +117,10 @@ public:
 
     void setBaseLimits(Int max_rounds, Int max_cuts_per_round);
     void setRootLimits(const RootCutLimits& limits) { root_limits_ = limits; }
+    /// The Auto mode retries a demoted family every fifth root round. With the
+    /// backoff, each retry in a row that installs none of the family's cuts
+    /// doubles the wait for the next, and an installed cut resets it (#874).
+    void setRootRetryBackoff(bool enabled) { root_retry_backoff_ = enabled; }
     void setBudgets(double per_node_budget, double per_round_budget, double global_budget);
 
     void resetNodeState(bool is_root, Index depth);
@@ -113,6 +150,9 @@ private:
     [[nodiscard]] static std::size_t familyIndex(CutFamily family) {
         return static_cast<std::size_t>(family);
     }
+    void recordRetries(
+        const CutSeparationStats& separation_stats,
+        const std::array<Int, static_cast<std::size_t>(CutFamily::Count)>& selected_by_family);
     void applyAutoAdjustments(bool is_root, Index depth, bool allow_carried_cuts);
     [[nodiscard]] bool conservativeFamilyEnabled(CutFamily family, bool is_root, Index depth) const;
 
@@ -120,6 +160,7 @@ private:
     Int base_max_rounds_ = 20;
     Int base_max_cuts_per_round_ = 50;
     RootCutLimits root_limits_{};
+    bool root_retry_backoff_ = false;
     double per_node_work_budget_ = 2.5e5;
     double per_round_work_budget_ = 5.0e4;
     double global_work_budget_ = 1.0e6;
@@ -128,6 +169,7 @@ private:
     Index node_depth_ = 0;
 
     std::array<CutFamilyKpi, static_cast<std::size_t>(CutFamily::Count)> family_kpis_{};
+    static constexpr Int kRetryInterval = 5;
     static constexpr Real kEmaAlpha = 0.35;
     static constexpr Real kDemoteRoi = 1e-7;
     static constexpr Real kPromoteRoi = 2e-6;
