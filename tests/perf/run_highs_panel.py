@@ -27,6 +27,7 @@ import platform
 import pty
 import select
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -160,7 +161,12 @@ class Solve:
                 f.write(f"{now:10.3f} {pending.decode(errors='replace').rstrip()}\n")
 
     def finish(self) -> None:
-        """Waits for the solver and writes its exit code, wall time and load."""
+        """Waits for the solver and writes its exit code, wall time and load.
+
+        Nothing is written for a solve that an interrupt of the whole run
+        ended (neither solver handles these signals), so the report skips its
+        cell. One killed at the limit counts as unsolved.
+        """
         code = self.process.wait()
         wall = time.monotonic() - self.start
         self.killer.cancel()
@@ -168,6 +174,8 @@ class Solve:
         self.reader.join()
         os.close(self.primary)
         os.close(self.replica)
+        if code in (-signal.SIGINT, -signal.SIGTERM):
+            return
         meta = {"code": code, "wall": round(wall, 3), "load": round(self.load, 2)}
         self.log.with_suffix(".json").write_text(json.dumps(meta) + "\n")
 
@@ -190,8 +198,25 @@ class Slots:
             self.changed.notify_all()
 
 
+def plan_cells(names: list[str], copies: list[str]) -> list[tuple[str, tuple[str, ...]]]:
+    """Each cell with its solvers in starting order, alternating over the
+    instances and over an instance's copies.
+
+    Copy by copy over the whole panel: a run cut short still covers it.
+    """
+    return [
+        (f"{name}-{copy}", ARMS if (i + c) % 2 == 0 else ARMS[::-1])
+        for c, copy in enumerate(copies)
+        for i, name in enumerate(names)
+    ]
+
+
 def run_cells(
-    cells: list[str], binaries: dict[str, Path], out: Path, cap: float, jobs: int
+    cells: list[tuple[str, tuple[str, ...]]],
+    binaries: dict[str, Path],
+    out: Path,
+    cap: float,
+    jobs: int,
 ) -> None:
     slots = Slots(jobs)
     threads = []
@@ -202,13 +227,13 @@ def run_cells(
         finally:
             slots.give()
 
-    for index, cell in enumerate(cells):
+    for index, (cell, order) in enumerate(cells):
         slots.take(len(ARMS))
         print(f"[{index + 1}/{len(cells)}] {cell}", file=sys.stderr, flush=True)
         folder = out / cell
         folder.mkdir()
         model = out / "models" / f"{cell}.mps.gz"
-        for arm in ARMS if index % 2 == 0 else reversed(ARMS):
+        for arm in order:
             args = command(arm, binaries[arm], model, cap, folder / f"{arm}.sol")
             thread = threading.Thread(
                 target=finish, args=(Solve(args, folder / f"{arm}.log", cap),)
@@ -273,8 +298,7 @@ def run(args: argparse.Namespace) -> Path:
         },
     }
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    # Copy by copy over the whole panel: a run cut short still covers it.
-    cells = [f"{i.name}-{copy}" for copy in copies for i in panel]
+    cells = plan_cells([i.name for i in panel], copies)
     run_cells(cells, binaries, out, args.time_limit, args.jobs)
     return out
 

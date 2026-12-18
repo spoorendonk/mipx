@@ -289,7 +289,9 @@ def phase_times(lines: list[tuple[float, str]], wall: float) -> tuple[dict[str, 
             continue
         add(phase, time - since)
         since, last = time, NEXT_PHASE[phase]
-        if line.startswith("Cutting planes "):
+        if line.startswith("Pre-root "):
+            last = "root LP"
+        elif line.startswith("Cutting planes "):
             last = "root heuristics"
         elif re.match(r" +Nodes +Active ", line):
             last = "tree"
@@ -424,7 +426,8 @@ def first_incumbent(log: Log, wall: float) -> tuple[float | None, float | None]:
 
 
 def wrong_bounds(events: list[Event], optimum: float) -> list[str]:
-    """Bounds past the optimum while every known incumbent is worse than it.
+    """Incumbents better than the optimum, and bounds past it while every
+    known incumbent is worse than it.
 
     With an optimal incumbent a bound past the optimum is right: it bounds
     what is better than the incumbent.
@@ -436,6 +439,11 @@ def wrong_bounds(events: list[Event], optimum: float) -> list[str]:
             incumbent = None
         if e.incumbent is not None:
             incumbent = e.incumbent
+            if incumbent < optimum - slack:
+                return [
+                    f"incumbent {incumbent:.10g} better than the optimum {optimum:.10g} "
+                    f"at {e.time:.1f} s"
+                ]
         if e.bound is None or e.bound <= optimum + slack:
             continue
         if incumbent is not None and incumbent > optimum + slack:
@@ -448,6 +456,8 @@ def wrong_point(log: Log, model: Model, point: dict[str, float] | None) -> list[
         return []
     if point is None:
         return ["an objective without a solution"]
+    if not all(map(math.isfinite, point.values())):
+        return ["the solution has a value that is not finite"]
     objective, violation = check_point(model, point)
     wrong = []
     if violation > TOL:
@@ -465,10 +475,17 @@ def wrong_claims(log: Log, optimum: float) -> list[str]:
         wrong.append(f"claims {log.status}")
     if log.objective is not None and log.objective < optimum - TOL * scale:
         wrong.append(f"objective {log.objective:.10g} better than the optimum {optimum:.10g}")
-    if log.status in ("Optimal", "Gap limit"):
+    claims = log.status in ("Optimal", "Gap limit")
+    if claims:
         allowed = max(log.gap or 0.0, GAP_RULE) + TOL
         if log.objective is None or abs(log.objective - optimum) > allowed * scale:
             wrong.append(f"claims {log.status} at {log.objective}, the optimum is {optimum:.10g}")
+    # As in wrong_bounds, but a solver that stops at its gap may claim its
+    # incumbent as the bound.
+    slack = (TOL + (GAP_RULE if claims else 0.0)) * scale
+    worse = log.objective is None or log.objective > optimum + slack
+    if worse and log.bound is not None and log.bound > optimum + slack:
+        wrong.append(f"final bound {log.bound:.10g} past the optimum {optimum:.10g}")
     return wrong
 
 

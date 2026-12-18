@@ -167,6 +167,12 @@ def test_mipx_phases_add_up_over_a_root_restart() -> None:
             "root cuts",
         ),
         ("     1.000 Presolve: 7 vars removed\n", 20.0, "root LP"),
+        (
+            "     1.000 Presolve: 7 vars removed\n"
+            "     1.000 Pre-root feasibility jump: work=79 stop=feasible objective=-4.0e+00\n",
+            20.0,
+            "root LP",
+        ),
     ],
 )
 def test_run_stopped_in_the_last_phase_that_took_time(text: str, wall: float, last: str) -> None:
@@ -208,11 +214,10 @@ def test_killed_highs_run_has_no_status() -> None:
         ([Event(1, incumbent=100), Event(2, bound=101)], False),  # nothing better is left
         ([Event(1, found=True), Event(2, bound=101)], False),  # it may be the optimum
         ([Event(1, bound=100)], False),
+        ([Event(1, incumbent=95), Event(2, incumbent=95, bound=101)], True),  # 95 is impossible
     ],
 )
-def test_bound_past_the_optimum_needs_an_optimal_incumbent(
-    events: list[Event], wrong: bool
-) -> None:
+def test_logged_bounds_and_incumbents_are_checked(events: list[Event], wrong: bool) -> None:
     assert bool(report.wrong_bounds(events, 100.0)) is wrong
 
 
@@ -225,6 +230,12 @@ def test_bound_past_the_optimum_needs_an_optimal_incumbent(
         (Log(status="Time limit", objective=105.0), False),
         (Log(status="Time limit", objective=99.0), True),
         (Log(status="Infeasible"), True),
+        # The final bound, which no event holds.
+        (Log(status="Time limit", objective=105.0, bound=102.9), True),
+        (Log(status="Time limit", objective=105.0, bound=99.0), False),
+        (Log(status="Time limit", bound=101.0), True),
+        (Log(status="Time limit", objective=100.0, bound=101.0), False),
+        (Log(status="Optimal", objective=100.005, bound=100.005), False),
     ],
 )
 def test_claims_are_checked_against_the_optimum(log: Log, wrong: bool) -> None:
@@ -235,7 +246,44 @@ def test_solution_files_of_both_solvers_are_read(tmp_path: Path) -> None:
     highs = tmp_path / "highs.sol"
     highs.write_text("Model status\n\n# Columns 2\nX1 2\nY1 1.5\n# Rows 1\nCAP 3.5\n")
     assert report.read_point(highs) == {"X1": 2, "Y1": 1.5}
+    mipx = tmp_path / "mipx.sol"
+    mipx.write_text("Status: Gap limit\nObjective: 15\nColumns: 2\nX1 2\nY1 1.5\n")
+    assert report.read_point(mipx) == {"X1": 2, "Y1": 1.5}
     assert report.read_point(tmp_path / "missing.sol") is None
+
+
+@pytest.mark.parametrize(
+    ("point", "wrong"),
+    [
+        ({"X1": 2, "Y1": 1, "Z1": 1}, False),
+        ({"X1": 2, "Y1": 1, "Z1": math.nan}, True),
+        ({"X1": math.inf, "Y1": 1, "Z1": 1}, True),
+        ({"X1": 2, "Y1": 2, "Z1": 1}, True),  # feasible, with another objective
+        (None, True),
+    ],
+)
+def test_final_solution_is_checked_against_the_model(
+    model: report.Model, point: dict[str, float] | None, wrong: bool
+) -> None:
+    assert bool(report.wrong_point(Log(objective=15.0), model, point)) is wrong
+
+
+def test_start_order_alternates_over_instances_and_copies() -> None:
+    for names in (["a", "b"], ["a", "b", "c"]):
+        first = {cell: order[0] for cell, order in runner.plan_cells(names, ["orig", "p1", "p2"])}
+        assert first["a-orig"] != first["b-orig"]
+        for name in names:
+            assert first[f"{name}-orig"] != first[f"{name}-p1"] != first[f"{name}-p2"]
+
+
+@pytest.mark.parametrize(("sent", "written"), [("INT", False), ("TERM", False), ("KILL", True)])
+def test_only_an_interrupted_solve_leaves_no_result(
+    tmp_path: Path, sent: str, written: bool
+) -> None:
+    log = tmp_path / "mipx.log"
+    runner.Solve(["sh", "-c", f"echo started; kill -{sent} $$"], log, 10.0).finish()
+    assert log.read_text().endswith(" started\n")
+    assert log.with_suffix(".json").exists() is written
 
 
 def test_panel_has_twenty_instances_and_two_for_the_smoke() -> None:
