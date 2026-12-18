@@ -2603,10 +2603,10 @@ TEST_CASE("Pre-root Feasibility Jump bounds deterministic work on conflicting ro
     model.row_upper = {kInf, 0.0};
     model.matrix = SparseMatrix(2, 1, {{0, 0, 1.0}, {1, 0, 1.0}});
 
-    const auto first = heuristic_detail::runPreRootFeasibilityJump(model, 1, {});
-    const auto repeat = heuristic_detail::runPreRootFeasibilityJump(model, 1, {});
+    const auto first = heuristic_detail::runPreRootFeasibilityJump(model, 1, {}, 0);
+    const auto repeat = heuristic_detail::runPreRootFeasibilityJump(model, 1, {}, 0);
     const auto expired =
-        heuristic_detail::runPreRootFeasibilityJump(model, 1, Deadline::after(0.0));
+        heuristic_detail::runPreRootFeasibilityJump(model, 1, Deadline::after(0.0), 7);
     CHECK_FALSE(first.solution);
     CHECK_FALSE(repeat.solution);
     CHECK_FALSE(expired.solution);
@@ -2617,9 +2617,9 @@ TEST_CASE("Pre-root Feasibility Jump bounds deterministic work on conflicting ro
 
 TEST_CASE("Pre-root Feasibility Jump retries refresh the target of a continuous slack",
           "[mip][heuristics]") {
-    // Rows force every binary to 1, and their sum may exceed 1 only by y. The
-    // target of y dates from when that row had room, so a jump there repairs
-    // nothing once the binaries have moved (#875).
+    // Rows force every binary to 1, and their sum may exceed 1 only by y. Once y
+    // has moved and that row holds, its target is 0. Without a refresh it stays 0
+    // while more binaries move, which repairs nothing, so y is stuck (#875).
     constexpr Index kBinaries = 12;
     LpProblem model;
     model.num_cols = kBinaries + 1;
@@ -2646,8 +2646,8 @@ TEST_CASE("Pre-root Feasibility Jump retries refresh the target of a continuous 
     const auto run = [&](std::uint64_t seed, Int retries) {
         return heuristic_detail::runPreRootFeasibilityJump(model, seed, {}, retries);
     };
-    // The draws of a seed depend on the standard library, and a few of them let
-    // y move last, where its old target is still good. So check many seeds.
+    // The draws of a seed depend on the standard library. In a few of them y first
+    // moves after the last binary and is not trapped, so check many seeds.
     Int trapped = 0;
     for (std::uint64_t seed = 1; seed <= 20; ++seed) {
         CAPTURE(seed);
@@ -2665,6 +2665,37 @@ TEST_CASE("Pre-root Feasibility Jump retries refresh the target of a continuous 
         }
     }
     CHECK(trapped > 0);
+
+    // The solver retries by default, and not with zero retries.
+    const auto first_source = [&](std::uint64_t seed, std::optional<Int> retries) {
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.setPresolve(false);
+        solver.setSymmetryEnabled(false);
+        solver.setNumThreads(1);
+        solver.setHeuristicSeed(seed);
+        if (retries) {
+            solver.setPreRootFeasibilityJumpFreshRetries(*retries);
+        }
+        solver.load(model);
+        std::string first;
+        solver.setIncumbentObserver([&](std::span<const Real>, const std::string& source) {
+            if (first.empty()) {
+                first = source;
+            }
+        });
+        const auto result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        CHECK_THAT(result.objective, WithinAbs(kBinaries - 1.0, 1e-6));
+        return first;
+    };
+    Int missed = 0;
+    for (std::uint64_t seed = 1; seed <= 20; ++seed) {
+        CAPTURE(seed);
+        CHECK(first_source(seed, std::nullopt) == "pre_root_feasibility_jump");
+        missed += first_source(seed, 0) != "pre_root_feasibility_jump";
+    }
+    CHECK(missed > 0);
 }
 
 TEST_CASE("A root deadline keeps the pre-root Feasibility Jump incumbent",

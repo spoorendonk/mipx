@@ -17,6 +17,6 @@ struct PreRootJumpResult {
 /// own seed and work cap. They also recompute the jump target of a non-binary
 /// column when one of its rows changes, not only when it moves itself (#875).
 PreRootJumpResult runPreRootFeasibilityJump(const LpProblem& problem, std::uint64_t seed,
-                                            Deadline deadline, Int fresh_retries = 0);
+                                            Deadline deadline, Int fresh_retries);
 
 }  // namespace mipx::heuristic_detail
