@@ -2,6 +2,7 @@
 #include "mipx/dual_simplex.h"
 #include "mipx/io.h"
 #include "mipx/mip_solver.h"
+#include "portable_random.h"
 #include "test_paths.hpp"
 
 #include <algorithm>
@@ -6097,20 +6098,19 @@ LpProblem keptBasisPacking() {
     lp.num_cols = kCols;
     lp.num_rows = kRows;
     std::mt19937 rng(890U);
-    std::uniform_real_distribution<Real> value(1.0, 9.0);
-    std::uniform_int_distribution<Index> row(0, kRows - 1);
+    const auto value = [&] { return 1.0 + 8.0 * mipx::test::drawUnit(rng); };
     std::vector<Triplet> entries;
     for (Index j = 0; j < kCols; ++j) {
-        lp.obj.push_back(-value(rng));
+        lp.obj.push_back(-value());
         lp.col_lower.push_back(0.0);
         lp.col_upper.push_back(1.0);
         lp.col_type.push_back(VarType::Continuous);
         std::set<Index> rows;
         while (rows.size() < 6) {
-            rows.insert(row(rng));
+            rows.insert(mipx::test::drawInt(rng, 0, kRows - 1));
         }
         for (const Index i : rows) {
-            entries.push_back({i, j, value(rng)});
+            entries.push_back({i, j, value()});
         }
     }
     lp.row_lower.assign(kRows, -kInf);
@@ -6219,6 +6219,8 @@ TEST_CASE("DualSimplex: a solve from a kept basis starts from its pricing weight
     };
     const auto node_weights = rowWeights();
     const std::vector<Real> unit(node_weights.size(), 1.0);
+    // Devex resets to unit weights every 200 pivots, so a model whose solve
+    // ends on such a pivot keeps none (#916).
     REQUIRE(node_weights != unit);
     const Index fixed = basicColumns(solver, lp.num_cols).front();
     auto kept = solver.keepBasis();

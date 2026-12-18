@@ -7,6 +7,7 @@
 #include "mipx/dual_simplex.h"
 #include "mipx/lp_problem.h"
 #include "mipx/variable_bounds.h"
+#include "portable_random.h"
 
 #include <algorithm>
 #include <cmath>
@@ -61,9 +62,7 @@ struct Model {
 
 struct Draw {
     std::mt19937& rng;
-    Real operator()(int lo, int hi) {
-        return static_cast<Real>(std::uniform_int_distribution<int>(lo, hi)(rng));
-    }
+    Real operator()(int lo, int hi) { return static_cast<Real>(test::drawInt(rng, lo, hi)); }
 };
 
 /// Production x_t with a setup or batches y_t, stock s_t, backlog at a cost in

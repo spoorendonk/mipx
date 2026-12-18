@@ -447,7 +447,8 @@ TEST_CASE("MipSolver: the clique search keeps the optimum", "[cuts][clique]") {
             continue;
         }
         REQUIRE(result.status == Status::Optimal);
-        CHECK_THAT(result.objective, WithinAbs(best, 1e-6));
+        // Loose: a point may be off an integer by the integrality tolerance.
+        CHECK_THAT(result.objective, WithinAbs(best, 1e-4));
     }
 }
 
