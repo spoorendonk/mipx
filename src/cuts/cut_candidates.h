@@ -19,22 +19,9 @@ namespace mipx {
 /// other or of the pool's.
 class CutCandidates {
 public:
+    /// The pool must not change before take().
     CutCandidates(const CutPool& pool, std::span<const Real> primals, CutFamily family)
-        : primals_(primals), family_(family) {
-        // As <= cuts, the form of the new ones: some families store >= cuts.
-        for (Index c = 0; c < pool.size(); ++c) {
-            Cut cut = pool[c];
-            if (cut.upper != kInf) {
-                isNew(cut);
-            }
-            if (cut.lower != -kInf) {
-                for (Real& v : cut.values) {
-                    v = -v;
-                }
-                isNew(cut);
-            }
-        }
-    }
+        : pool_(pool), primals_(primals), family_(family) {}
 
     /// Take the cut `row`, over structural columns. False when it is unsafe,
     /// not violated enough or known.
@@ -58,8 +45,9 @@ public:
         if (!isNumericallySafeCut(cut)) {
             return false;
         }
-        cut.efficacy = cutViolation(cut, primals_) / std::sqrt(norm_sq);
-        if (!(cut.efficacy > cut_generation::kMinEfficacy) || !isNew(cut)) {
+        const Real norm = std::sqrt(norm_sq);
+        cut.efficacy = cutViolation(cut, primals_) / norm;
+        if (!(cut.efficacy > cut_generation::kMinEfficacy) || !isNew(cut, norm)) {
             return false;
         }
         cuts_.push_back(std::move(cut));
@@ -81,22 +69,26 @@ public:
 private:
     // Ticks per entry of a cut recorded or looked up.
     static constexpr std::uint64_t kKnownTicks = 16;
+    // Ticks per entry of a candidate compared with another on its columns.
+    static constexpr std::uint64_t kCompareTicks = 3;
 
     /// HighsCutPool::isDuplicate: a known cut has the same support and is
-    /// parallel. Records the cut if not.
-    bool isNew(const Cut& cut) {
+    /// parallel. Records the cut if not. The pool's cuts are looked up one
+    /// candidate at a time: gathering them here first would compare every two
+    /// pooled cuts on the same columns, at each separation (#917).
+    bool isNew(const Cut& cut, Real norm) {
         work_ += kKnownTicks * cut.indices.size();
-        Real norm_sq = 0.0;
-        for (Real v : cut.values) {
-            norm_sq += v * v;
+        if (pool_.hasParallelSide(cut, norm, work_)) {
+            return false;
         }
         std::vector<Real> unit;
         unit.reserve(cut.values.size());
         for (Real v : cut.values) {
-            unit.push_back(v / std::sqrt(norm_sq));
+            unit.push_back(v / norm);
         }
         auto& known = known_[cut.indices];
         for (const std::vector<Real>& other : known) {
+            work_ += kCompareTicks * unit.size();
             Real cosine = 0.0;
             for (std::size_t p = 0; p < unit.size(); ++p) {
                 cosine += unit[p] * other[p];
@@ -109,6 +101,7 @@ private:
         return true;
     }
 
+    const CutPool& pool_;
     std::span<const Real> primals_;
     CutFamily family_;
     std::vector<Cut> cuts_;

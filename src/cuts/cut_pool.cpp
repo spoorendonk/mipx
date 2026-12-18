@@ -188,6 +188,9 @@ Real CutPool::cosineSimilarity(std::span<const Index> ind_a, std::span<const Rea
 // decisions, so a new charge would change the search.
 static constexpr std::uint64_t kScanTicks = 3;
 
+// HighsCutPool::isDuplicate's: cuts on the same columns are parallel from here.
+static constexpr Real kMinCosine = 1.0 - 1e-6;
+
 static std::uint64_t supportHash(std::span<const Index> indices) {
     std::uint64_t hash = indices.size();
     for (const Index j : indices) {
@@ -251,7 +254,6 @@ bool CutPool::tooParallel(const Cut& cut, Real norm) {
 }
 
 bool CutPool::isDuplicate(const Cut& cut, Real norm) {
-    constexpr Real kMinCosine = 1.0 - 1e-6;
     const std::size_t size = cut.indices.size();
     scan_work_ += kScanTicks * size;
     const auto [first, last] = by_support_.equal_range(supportHash(cut.indices));
@@ -273,6 +275,30 @@ bool CutPool::isDuplicate(const Cut& cut, Real norm) {
         const bool has_lower = (dot > 0.0 ? entry.cut.lower : -entry.cut.upper) > -kInf;
         return (has_upper || cut.upper == kInf) && (has_lower || cut.lower == -kInf);
     });
+}
+
+bool CutPool::hasParallelSide(const Cut& cut, Real norm, std::uint64_t& work) const {
+    const std::size_t size = cut.indices.size();
+    const auto matches = [&](const Entry& entry) {
+        if (entry.cut.indices.size() != size) {
+            return false;
+        }
+        work += kScanTicks * size;
+        if (entry.cut.indices != cut.indices) {
+            return false;
+        }
+        const Real cosine = std::inner_product(cut.values.begin(), cut.values.end(),
+                                               entry.cut.values.begin(), 0.0) /
+                            (norm * entry.norm);
+        return (cosine >= kMinCosine && entry.cut.upper != kInf) ||
+               (-cosine >= kMinCosine && entry.cut.lower != -kInf);
+    };
+    if (!duplicates_only_) {
+        return std::ranges::any_of(cuts_, matches);
+    }
+    work += kScanTicks * size;
+    const auto [first, last] = by_support_.equal_range(supportHash(cut.indices));
+    return std::any_of(first, last, [&](const auto& item) { return matches(cuts_[item.second]); });
 }
 
 bool CutPool::addCut(Cut cut) {

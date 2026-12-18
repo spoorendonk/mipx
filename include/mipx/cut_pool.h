@@ -144,6 +144,12 @@ public:
                                                              std::span<const Index> selected = {},
                                                              Index* next = nullptr) const;
 
+    /// Whether a pooled cut has the columns of `cut`, a'x <= b with Euclidean
+    /// norm `norm`, and bounds a side whose <= form is parallel to it
+    /// (HighsCutPool::isDuplicate). The efficacies don't matter, unlike in
+    /// addCut. Adds the ticks spent to `work`.
+    [[nodiscard]] bool hasParallelSide(const Cut& cut, Real norm, std::uint64_t& work) const;
+
     /// Ticks (work_units.h) addCut has spent comparing cuts with the pooled
     /// ones. A long cut against a full pool is most of a separator's time.
     [[nodiscard]] std::uint64_t scanWork() const { return scan_work_; }

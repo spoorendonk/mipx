@@ -12,10 +12,12 @@
 #include "test_paths.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <cmath>
 #include <filesystem>
 #include <limits>
+#include <numeric>
 #include <optional>
 #include <random>
 #include <set>
@@ -342,6 +344,40 @@ TEST_CASE("CutPool: rejectDuplicatesOnly keeps all but duplicates", "[cuts]") {
     pool.clear();
     CHECK(pool.addCut(lowerCut({0, 1}, {1.0, 1.0}, 1.0)));
     CHECK_FALSE(pool.addCut(lowerCut({0, 1}, {1.0, 1.0}, 1.0)));
+}
+
+TEST_CASE("CutPool: hasParallelSide finds a pooled side in <= form", "[cuts]") {
+    // Issue #917. With the index by columns and without.
+    const bool indexed = GENERATE(false, true);
+    CAPTURE(indexed);
+    CutPool pool;
+    if (indexed) {
+        pool.rejectDuplicatesOnly();
+    }
+    REQUIRE(pool.addCut(lowerCut({0, 1}, {1.0, 1.0}, 1.0)));
+    Cut upper = lowerCut({2, 3}, {1.0, 2.0}, -kInf);
+    upper.upper = 1.0;
+    REQUIRE(pool.addCut(upper));
+
+    std::uint64_t work = 0;
+    const auto known = [&](std::vector<Index> cols, std::vector<Real> vals) {
+        Cut cut = lowerCut(std::move(cols), std::move(vals), -kInf);
+        cut.upper = 0.0;
+        cut.efficacy = 100.0;  // Does not matter.
+        const Real norm = std::sqrt(
+            std::inner_product(cut.values.begin(), cut.values.end(), cut.values.begin(), 0.0));
+        return pool.hasParallelSide(cut, norm, work);
+    };
+    CHECK(known({0, 1}, {-3.0, -3.0}));
+    CHECK(known({2, 3}, {0.5, 1.0}));
+    CHECK(work > 0);
+    // The side the pooled cut leaves free.
+    CHECK_FALSE(known({0, 1}, {3.0, 3.0}));
+    CHECK_FALSE(known({2, 3}, {-0.5, -1.0}));
+    // Not parallel, and other columns.
+    CHECK_FALSE(known({0, 1}, {-1.0, -1.01}));
+    CHECK_FALSE(known({0, 2}, {-1.0, -1.0}));
+    CHECK_FALSE(known({0, 1, 2}, {-1.0, -1.0, -1e-5}));
 }
 
 TEST_CASE("CutPool: selectNearOrthogonal ranks by active coefficients", "[cuts]") {
