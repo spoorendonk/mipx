@@ -367,6 +367,10 @@ private:
     /// ascending.
     void queryNeighbourhood(std::vector<Index>& neighbourhood_inds, CliqueVar v, const CliqueVar* q,
                             Index n) const;
+    /// Stamp the literals in a common clique with v, and v itself, in
+    /// neighbour_mark_. False, with none stamped, when v's cliques hold more
+    /// than `max_marks` literals.
+    bool markNeighbours(CliqueVar v, Index max_marks) const;
     /// Keep in q[0, n) only the literals in a common clique with v, in
     /// order; returns how many.
     Index shrinkToNeighbourhood(std::vector<Index>& neighbourhood_inds, CliqueVar v, CliqueVar* q,
@@ -421,6 +425,13 @@ private:
     std::vector<Substitution> substitutions_;
     std::vector<Index> deletedrows_;
     std::vector<std::uint8_t> col_deleted_;
+
+    // Clique entries queryNeighbourhood marks rather than look one literal up:
+    // a lookup is a few hash probes, a mark one write (#917).
+    static constexpr Index kMarksPerLookup = 16;
+    // Per literal, the last markNeighbours call that stamped it.
+    mutable std::vector<std::uint32_t> neighbour_mark_;
+    mutable std::uint32_t neighbour_stamp_ = 0;
 
     // Merging's scratch and its record of lifted entries.
     std::vector<std::uint8_t> iscandidate_;

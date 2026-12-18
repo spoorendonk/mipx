@@ -1202,11 +1202,61 @@ void PresolveCliqueTable::queryNeighbourhood(std::vector<Index>& neighbourhood_i
     if (numCliques(v) == 0) {
         return;
     }
+    if (!markNeighbours(v, kMarksPerLookup * n)) {
+        for (Index i = 0; i < n; ++i) {
+            if (haveCommonClique(v, q[i])) {
+                neighbourhood_inds.push_back(i);
+            }
+        }
+        return;
+    }
     for (Index i = 0; i < n; ++i) {
-        if (haveCommonClique(v, q[i])) {
+        if (q[i].col == v.col) {
+            continue;
+        }
+        ++num_neighbourhood_queries_;  // As findCommonCliqueId would.
+        if (neighbour_mark_[at(q[i].index())] == neighbour_stamp_) {
             neighbourhood_inds.push_back(i);
         }
     }
+}
+
+bool PresolveCliqueTable::markNeighbours(CliqueVar v, Index max_marks) const {
+    const auto& large = inverted_[at(v.index())];
+    const auto& two = inverted_two_[at(v.index())];
+    const auto length = [&](Index cliqueid) {
+        return cliques_[at(cliqueid)].end - cliques_[at(cliqueid)].start;
+    };
+    if (numCliques(v) > max_marks) {
+        return false;
+    }
+    Index marks = 2 * static_cast<Index>(two.size());
+    for (const auto& entry : large) {
+        marks += length(entry.first);
+        if (marks > max_marks) {
+            return false;
+        }
+    }
+    if (marks > max_marks) {
+        return false;
+    }
+    if (++neighbour_stamp_ == 0) {
+        neighbour_mark_.clear();  // The stamps have wrapped round.
+        neighbour_stamp_ = 1;
+    }
+    neighbour_mark_.resize(inverted_.size(), 0);
+    const auto mark = [&](Index cliqueid) {
+        for (Index i = cliques_[at(cliqueid)].start; i != cliques_[at(cliqueid)].end; ++i) {
+            neighbour_mark_[at(cliqueentries_[at(i)].index())] = neighbour_stamp_;
+        }
+    };
+    for (const auto& entry : large) {
+        mark(entry.first);
+    }
+    for (const Index cliqueid : two) {
+        mark(cliqueid);
+    }
+    return true;
 }
 
 Index PresolveCliqueTable::shrinkToNeighbourhood(std::vector<Index>& neighbourhood_inds,

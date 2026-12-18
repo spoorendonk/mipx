@@ -6,9 +6,13 @@
 #include <algorithm>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <numeric>
+#include <random>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -606,4 +610,90 @@ TEST_CASE("PresolveCliqueTable: merging adds one of two candidates that share no
     CHECK(findClique(table, {CV{0, 1}, CV{other, 1}}) >= 0);
     CHECK(findClique(table, {CV{1, 1}, CV{other, 1}}) >= 0);
     CHECK(table.getDeletedRows().empty());
+}
+
+TEST_CASE("PresolveCliqueTable: separateCliques finds a random graph's largest cliques",
+          "[presolve][clique_table]") {
+    // Issue #917. Columns 0-19 have the value 0.4 and 20-39 zero. With `wide`,
+    // a clique of 1500 more columns holds two of them, so that their
+    // neighbours are looked up one by one, not marked.
+    const bool wide = GENERATE(false, true);
+    const auto seed = GENERATE(1U, 2U, 3U, 4U, 5U);
+    CAPTURE(wide, seed);
+    constexpr Index kSearched = 40;
+    constexpr Index kPositive = 20;
+    const Index n = wide ? kSearched + 1500 : kSearched;
+    PresolveCliqueTable table(n);
+    TestDomain dom(n, table);
+    std::vector<std::vector<bool>> edge(static_cast<std::size_t>(n),
+                                        std::vector<bool>(static_cast<std::size_t>(n)));
+    const auto adjacent = [&](Index a, Index b) {
+        return edge[static_cast<std::size_t>(a)][static_cast<std::size_t>(b)];
+    };
+    const auto add = [&](const std::vector<Index>& cols) {
+        std::vector<CV> clique;
+        for (const Index a : cols) {
+            clique.push_back(CV{a, 1});
+            for (const Index b : cols) {
+                edge[static_cast<std::size_t>(a)][static_cast<std::size_t>(b)] = a != b;
+            }
+        }
+        table.addClique(dom, clique);
+    };
+    std::mt19937 rng(seed);
+    for (Index c = 0; c < 90; ++c) {
+        std::set<Index> cols;
+        while (cols.size() < 2 + static_cast<std::size_t>(c % 4)) {
+            cols.insert(static_cast<Index>(rng() % kSearched));
+        }
+        add({cols.begin(), cols.end()});
+    }
+    if (wide) {
+        std::vector<Index> cols{0, 1};
+        for (Index j = kSearched; j < n; ++j) {
+            cols.push_back(j);
+        }
+        add(cols);
+    }
+    REQUIRE_FALSE(dom.infeasible());
+
+    // The most positive columns in one clique, over every clique of them.
+    std::size_t largest = 0;
+    const auto grow = [&](const auto& self, std::size_t size,
+                          const std::vector<Index>& rest) -> void {
+        largest = std::max(largest, size);
+        for (std::size_t i = 0; i < rest.size(); ++i) {
+            std::vector<Index> next;
+            for (std::size_t k = i + 1; k < rest.size(); ++k) {
+                if (adjacent(rest[i], rest[k])) {
+                    next.push_back(rest[k]);
+                }
+            }
+            self(self, size + 1, next);
+        }
+    };
+    std::vector<Index> cols(static_cast<std::size_t>(kSearched));
+    std::iota(cols.begin(), cols.end(), 0);
+    grow(grow, 0, {cols.begin(), cols.begin() + kPositive});
+    REQUIRE(largest >= 3);
+
+    std::vector<Real> sol(static_cast<std::size_t>(n), 0.0);
+    std::fill_n(sol.begin(), kPositive, 0.4);
+    std::int64_t queries = 0;
+    const auto cliques = table.separateCliques(dom, sol, cols, 1e-6, 1000000, queries);
+    CHECK(queries > 0);
+    REQUIRE_FALSE(cliques.empty());
+    for (const std::vector<CV>& clique : cliques) {
+        const auto joins = [&](Index j) {
+            return std::ranges::all_of(clique, [&](CV v) { return adjacent(v.col, j); });
+        };
+        CHECK(static_cast<std::size_t>(std::ranges::count_if(
+                  clique, [](CV v) { return v.col < kPositive; })) == largest);
+        for (const CV a : clique) {
+            for (const CV b : clique) {
+                CHECK((a == b || adjacent(a.col, b.col)));
+            }
+        }
+        CHECK(std::ranges::none_of(cols, joins));  // Nothing is left to extend it by.
+    }
 }
