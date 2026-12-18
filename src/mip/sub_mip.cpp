@@ -627,6 +627,9 @@ struct MipSolver::SubMipDive {
     Int node_limit;      // Of a sub-MIP.
     /// subMipShouldRetry: the LP iterations not spent on sub-MIP heuristics.
     Real other_iterations;
+    /// The dive solves no sub-MIP (HiGHS: in a sub-MIP with an improving
+    /// solution, numImprovingSols != 0).
+    bool dive_only = false;
 
     DomainPropagator domain{};
     std::vector<Real> global_lower{};
@@ -854,6 +857,11 @@ struct MipSolver::SubMipDive {
             if (fixingrate < kMinSubMipFixingRate || solver.timeLeft() <= 0.0) {
                 break;
             }
+            // HiGHS dives depth-first instead in a sub-MIP that has found an
+            // improving solution; we stop there too (the same deviation).
+            if (dive_only) {
+                break;
+            }
 
             const MipResult sub_result =
                 solver.solveRootSubMip(domain, fixingrate, fixing_rate->unfixedShare(), source,
@@ -1021,7 +1029,12 @@ void MipSolver::runSubMipRins(const DualSimplexSolver& node_lp, std::span<const 
                     .other_iterations = root_submip_history_.earlier_lp_iterations +
                                         static_cast<Real>(total_lp_iterations) -
                                         root_submip_history_.unscaled_excess -
-                                        root_submip_history_.lp_iterations};
+                                        root_submip_history_.lp_iterations,
+                    // A sub-MIP starts from a cutoff, not a solution, so its
+                    // incumbent is one it found: an improving solution.
+                    // Deviation: HiGHS's RENS takes the same rule, ours does
+                    // not yet (it runs on the default path; #908).
+                    .dive_only = root_submip_level_ > 0};
     if (!dive.load()) {
         return;
     }

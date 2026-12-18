@@ -500,10 +500,9 @@ TEST_CASE("Root sub-MIPs: the RENS dive's point lies on the rows", "[rootsubmip]
     CHECK_THAT(result.objective, WithinAbs(1.0, 1e-9));
 }
 
-TEST_CASE("Sub-MIP RINS: it improves an incumbent and keeps the optimum", "[rootsubmip]") {
+TEST_CASE("Sub-MIP RINS: in a sub-MIP it only dives and keeps the optimum", "[rootsubmip]") {
     std::mt19937 rng(8701);
     Int ran = 0;
-    Int improved = 0;
     Int same_tree = 0;
     Int stopped = 0;
     for (Int k = 0; k < 200; ++k) {
@@ -538,8 +537,10 @@ TEST_CASE("Sub-MIP RINS: it improves an incumbent and keeps the optimum", "[root
 
         const auto& rins = solver.getSubMipRinsStats();
         ran += rins.ran ? 1 : 0;
-        improved += rins.incumbents;
         stopped += rins.stopped_at_lp_allowance ? 1 : 0;
+        // In a sub-MIP its incumbent is one it found, so RINS only dives
+        // (HiGHS: numImprovingSols != 0).
+        CHECK(rins.sub_mips == 0);
         if (rins.ran && rins.incumbents == 0) {
             // It works on a copy of the node LP, so the tree goes on unchanged.
             CHECK(result.nodes == without.nodes);
@@ -547,11 +548,42 @@ TEST_CASE("Sub-MIP RINS: it improves an incumbent and keeps the optimum", "[root
             ++same_tree;
         }
     }
-    CAPTURE(ran, improved, same_tree, stopped);
+    CAPTURE(ran, same_tree, stopped);
     CHECK(ran > 0);
     CHECK(stopped > 0);
-    CHECK(improved > 0);
     CHECK(same_tree > 0);
+}
+
+TEST_CASE("Sub-MIP RINS: outside a sub-MIP it solves sub-MIPs that improve", "[rootsubmip]") {
+    std::mt19937 rng(8703);
+    Int sub_mips = 0;
+    Int improved = 0;
+    for (Int k = 0; k < 200; ++k) {
+        LpProblem lp = randomModel(rng, 4 + k % 5);
+        if (k % 4 == 3) {
+            maximize(lp);
+        }
+        const std::optional<Real> optimum = enumerateOptimum(lp);
+        CAPTURE(k, optimum.value_or(kInf));
+        MipSolver solver;
+        useWeakRoot(solver);
+        solver.setSubMipRinsEnabled(true);
+        solver.load(lp);
+        const MipResult result = solver.solve();
+        if (!optimum) {
+            CHECK(result.status == Status::Infeasible);
+            continue;
+        }
+        REQUIRE(result.status == Status::Optimal);
+        CHECK_THAT(result.objective, WithinAbs(*optimum, kObjTol));
+        REQUIRE(holds(lp, result.solution, 1e-6));
+        const auto& rins = solver.getSubMipRinsStats();
+        sub_mips += rins.sub_mips;
+        improved += rins.incumbents;
+    }
+    CAPTURE(sub_mips, improved);
+    CHECK(sub_mips > 0);
+    CHECK(improved > 0);
 }
 
 TEST_CASE("Sub-MIP RINS: it needs the root sub-MIPs and a level below the last", "[rootsubmip]") {
