@@ -3743,6 +3743,7 @@ TEST_CASE("MipSolver: a checked LP ray drops an irrelevant branch bound", "[mip]
     solver.setNumThreads(1);
     solver.setObjectivePropagationEnabled(false);  // It prunes the ray's node (#233).
     solver.setCutoffProbing(false);
+    solver.setLpObjectiveCutoffEnabled(false);  // It stops the LP short of the ray (#889).
     solver.load(lp);
     REQUIRE(solver.solve().status == Status::Optimal);
     CHECK(solver.getConflictStats().ray_qualified == 0);
@@ -4083,6 +4084,7 @@ TEST_CASE("MipSolver reuses ray conflicts that need the incumbent's bounds", "[m
         solver.setParallelConflicts(config.threads > 1);
         solver.setConflictWatchesEnabled(config.watches);
         solver.setConflictRayShorteningEnabled(true);
+        solver.setLpObjectiveCutoffEnabled(false);  // It stops an LP short of its ray (#889).
         solver.load(model);
         const auto result = solver.solve();
         REQUIRE(result.status == Status::Optimal);
@@ -4790,6 +4792,7 @@ TEST_CASE("MipSolver: directional inference counts distinct columns at the first
     solver.setPreLpPropagationEnabled(true);
     solver.setObjectivePropagationEnabled(false);  // Its tightenings shift the counts (#233).
     solver.setCutoffProbing(false);
+    solver.setLpObjectiveCutoffEnabled(false);  // A probe would close a child (#889).
     solver.load(lp);
 
     const auto baseline = solver.solve();
@@ -5209,6 +5212,7 @@ TEST_CASE("MipSolver: first child LP cutoffs use original columns and normalized
     SECTION("An infeasible LP counts even when no optimal objective exists") {
         lp.col_upper[2] = 1.5;
         solver.setPresolve(false);
+        solver.setLpObjectiveCutoffEnabled(false);  // It ends the LP before its verdict (#889).
         solver.setBranchCutoffStatsEnabled(true);
         solver.load(lp);
         REQUIRE(solver.solve().status == Status::Optimal);

@@ -975,10 +975,11 @@ public:
     ///
     /// Only the dual phase looks for it, before each pivot. The proof is made
     /// from the multipliers of the true costs and the true bounds, so cost
-    /// shifts and perturbations cannot fake it; it trusts a reduced cost of
-    /// the wrong sign on an infinite bound only under the dual tolerance, as
-    /// an Optimal does. An LP that is infeasible may stop here too: the dual
-    /// passes every cutoff on its way to that verdict.
+    /// shifts and perturbations cannot fake it. A reduced cost of the wrong
+    /// sign on an infinite bound is charged at the bound the rows imply for
+    /// its column, and there is no proof without one, however small it is. An
+    /// LP that is infeasible may stop here too: the dual passes every cutoff
+    /// on its way to that verdict.
     ///
     /// After such a stop LpResult::objective is the proven bound, between the
     /// cutoff and the optimum, and getDualValues() holds the multipliers that
@@ -1491,9 +1492,10 @@ private:
 
     // The Lagrangian bound of the current basis's multipliers for the true
     // costs @p cost (internal units), over the unperturbed bounds: at most the
-    // LP's internal optimum, offset left out, whatever the basis. -kInf when
-    // there is none. @p y and @p d get the multipliers it is taken at and
-    // their reduced costs.
+    // LP's internal optimum, offset left out, whatever the basis, up to
+    // round-off. A reduced cost that needs a side its column lacks takes the
+    // bound the rows imply for the column; with none the result is -kInf.
+    // @p y and @p d get the multipliers it is taken at and their reduced costs.
     Real dualBound(std::span<const Real> cost, std::vector<Real>& y, std::vector<Real>& d);
 
     // Refactorize the basis, counting it in refactor_stats_ under @p trigger
@@ -1778,6 +1780,9 @@ private:
     static constexpr Int kCutoffProofWait = 5;
     static constexpr Int kCutoffProofMaxWait = 320;
     static constexpr Real kCutoffRoundOff = 1e-14;
+    // And how far, relatively, a bound implied by the rows is moved outwards
+    // in the proof, for the round-off of the row's sum.
+    static constexpr Real kImpliedBoundRoom = 1e-9;
     // A dual step this small counts as zero in DegeneracyStats (#422).
     static constexpr Real kDualZeroStepTol = 1e-12;
     static constexpr Real kPivotTol = 1e-7;

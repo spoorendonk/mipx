@@ -242,8 +242,50 @@ TEST_CASE("DualSimplex: a cutoff out of reach leaves the solve as it was",
     }
 }
 
+TEST_CASE("DualSimplex: a proof charges a small price at how far its column can move",
+          "[dual_simplex][cutoff]") {
+    // min 50 z + 0.01 sum(w) - 9e-8 x, z >= 2, w >= 1, x <= 1e7 as a row. The
+    // price of x is under the dual tolerance, but x takes 0.9 off the optimum.
+    const bool legacy = GENERATE(false, true);
+    const Index small = 5;
+    LpProblem lp;
+    lp.num_rows = lp.num_cols = small + 2;
+    lp.obj.assign(lp.num_cols, 0.01);
+    lp.obj[0] = 50.0;
+    lp.obj[1] = -9e-8;
+    lp.col_type.assign(lp.num_cols, VarType::Continuous);
+    lp.col_lower.assign(lp.num_cols, 0.0);
+    lp.col_upper.assign(lp.num_cols, kInf);
+    lp.row_lower.assign(lp.num_rows, 1.0);
+    lp.row_upper.assign(lp.num_rows, kInf);
+    lp.row_lower[0] = 2.0;
+    lp.row_lower[1] = -kInf;
+    lp.row_upper[1] = 1e7;
+    std::vector<Triplet> entries;
+    for (Index k = 0; k < lp.num_cols; ++k) {
+        entries.push_back({k, k, 1.0});
+    }
+    lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, std::move(entries));
+    const Real optimum = 100.0 + 0.01 * static_cast<Real>(small) - 0.9;
+
+    for (const Real cutoff : {99.0, 99.5, 100.0}) {
+        CAPTURE(legacy, cutoff);
+        auto solver = makeSolver(lp, legacy);
+        solver.setObjectiveCutoff(cutoff);
+        const auto result = solver.solve();
+        if (cutoff < optimum) {
+            REQUIRE(result.status == Status::ObjectiveCutoff);
+            CHECK(result.objective >= cutoff);
+            CHECK(result.objective <= optimum + 1e-6);
+        } else {
+            CHECK(result.status == Status::Optimal);
+        }
+    }
+}
+
 TEST_CASE("DualSimplex: an infeasible LP ends infeasible or cut off under a cutoff",
           "[dual_simplex][cutoff]") {
+    Int stopped = 0;
     for (std::uint32_t seed = 1; seed <= 12; ++seed) {
         CAPTURE(seed);
         auto lp = coverLp(seed, 24, 30);
@@ -257,10 +299,12 @@ TEST_CASE("DualSimplex: an infeasible LP ends infeasible or cut off under a cuto
         const auto result = solver.solve();
         CHECK((result.status == Status::Infeasible || result.status == Status::ObjectiveCutoff));
         if (result.status == Status::ObjectiveCutoff) {
+            ++stopped;
             CHECK_THAT(lagrangianBound(lp, solver.getDualValues()),
                        WithinAbs(result.objective, 1e-5 * std::abs(result.objective)));
         }
     }
+    CHECK(stopped > 0);
 }
 
 TEST_CASE("Strong branching closes the side of a probe stopped at the cutoff",
@@ -357,4 +401,44 @@ TEST_CASE("MipSolver finds the same optimum with the LP objective cutoff", "[mip
     if (lp_proofs && threads == 1) {
         CHECK(learned > 0);
     }
+}
+
+TEST_CASE("The LP objective cutoff repeats with threads and planned probes",
+          "[mip][parallel][cutoff]") {
+    const Int threads = GENERATE(2, 4);
+    const bool planned = GENERATE(false, true);
+    CAPTURE(threads, planned);
+    Int cut_off = 0;
+    for (std::uint32_t seed = 1; seed <= 4; ++seed) {
+        CAPTURE(seed);
+        const Facility facility(seed);
+        struct Run {
+            Int nodes, iterations, node_cutoffs, probe_cutoffs, closed;
+            bool operator==(const Run&) const = default;
+        };
+        std::optional<Run> first;
+        for (Int repeat = 0; repeat < 2; ++repeat) {
+            MipSolver solver;
+            solver.setVerbose(false);
+            solver.setPresolve(false);
+            solver.setGapTolerance(0.0);
+            solver.setNumThreads(threads);
+            solver.setParallelMode(ParallelMode::Deterministic);
+            solver.setParallelStrongBranching(planned);
+            solver.setLpObjectiveCutoffEnabled(true);
+            solver.load(facility.model);
+            const auto result = solver.solve();
+            REQUIRE(result.status == Status::Optimal);
+            // Loose: a point may be off an integer by the integrality tolerance.
+            CHECK_THAT(result.objective, WithinAbs(facility.optimum, 1e-4));
+            const auto& stats = solver.getLpStats();
+            const auto& branching = solver.getBranchingStats();
+            const Run run{result.nodes, result.lp_iterations, stats.node_lp_cutoffs,
+                          branching.strong_branch_cutoffs, stats.probe_closed_children};
+            cut_off += run.node_cutoffs + run.probe_cutoffs;
+            CHECK(first.value_or(run) == run);
+            first = run;
+        }
+    }
+    CHECK(cut_off > 0);
 }

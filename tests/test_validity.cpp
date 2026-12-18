@@ -2537,6 +2537,7 @@ TEST_CASE("Validity: conflicts through reduced-cost fixings keep the enumerated 
         solver.setGapTolerance(0.0);
         solver.setCutsEnabled(false);
         solver.setPresolve(false);
+        solver.setLpObjectiveCutoffEnabled(false);  // It stops an LP short of its ray (#889).
         // Both flags, then each alone.
         solver.setBoundConflictLearningEnabled(t / 3 % 3 != 1);
         solver.setConflictRayShorteningEnabled(t / 3 % 3 != 2);

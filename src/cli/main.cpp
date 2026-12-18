@@ -524,7 +524,7 @@ int main(int argc, char* argv[]) {
     bool reconvergence_cuts = false;
     bool conflict_ray_shortening = false;
     bool conflict_lp_proofs = false;
-    bool lp_objective_cutoff = false;
+    bool lp_objective_cutoff = true;
     bool print_conflict_bench_stats = false;
     bool print_rapid_learning_bench_stats = false;
     bool log_incumbents = false;

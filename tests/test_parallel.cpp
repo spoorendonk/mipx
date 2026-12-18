@@ -838,9 +838,10 @@ ConflictRun solveWithConflicts(const LpProblem& lp, Int threads, bool parallel_c
     solver.setConflictRayShorteningEnabled(lp_proofs);
     solver.setConflictLpProofsEnabled(lp_proofs);
     if (lp_proofs) {
-        // Both prune a node before its LP could prove it (#233).
+        // These prune a node before its LP could prove it (#233, #889).
         solver.setObjectivePropagationEnabled(false);
         solver.setCutoffProbing(false);
+        solver.setLpObjectiveCutoffEnabled(false);
     }
     solver.setVerbose(false);
     solver.setPresolve(false);
@@ -940,6 +941,7 @@ TreeCutRun solveWithTreeCuts(const LpProblem& lp, Int threads, bool pool, bool l
         solver.setConflictRayShorteningEnabled(true);
         solver.setObjectivePropagationEnabled(false);
         solver.setCutoffProbing(false);
+        solver.setLpObjectiveCutoffEnabled(false);  // It stops an LP short of its ray.
     }
     solver.setNodeLimit(node_limit);
     solver.setHeuristicSeed(1);

@@ -942,7 +942,10 @@ public:
     /// Stop node LPs and strong-branch probes as soon as their dual bound
     /// proves that the incumbent cuts them off
     /// (DualSimplexSolver::setObjectiveCutoff, #889), and prune a child that a
-    /// probe closed without solving it. Off by default.
+    /// probe closed without solving it. On by default (#889's panel);
+    /// a sub-MIP runs without it. With an incumbent, an infeasible node LP
+    /// mostly stops here too, before the ray that conflict learning reads
+    /// (setConflictRayShorteningEnabled): turn it off to study those.
     void setLpObjectiveCutoffEnabled(bool enabled) { lp_objective_cutoff_enabled_ = enabled; }
     /// Turn strong branching off: branching then rests on pseudocosts alone,
     /// learned from the tree. Mainly for tests and experiments.
@@ -2067,7 +2070,7 @@ private:
     bool reconvergence_cuts_enabled_ = false;
     bool conflict_ray_shortening_enabled_ = false;
     bool conflict_lp_proofs_enabled_ = false;
-    bool lp_objective_cutoff_enabled_ = false;
+    bool lp_objective_cutoff_enabled_ = true;
     bool strong_branching_enabled_ = true;
     Int tree_branch_lookahead_probe_cap_ = 0;
     bool tree_pseudocosts_enabled_ = true;

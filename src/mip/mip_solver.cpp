@@ -9879,8 +9879,14 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             branching_stats_.root_branch_variable = branch_var;
             auto [left, right] =
                 createChildren(std::move(root_node), branch_var, root_primals[branch_var]);
-            left.lp_bound = std::max(root_bound, selection.closedBound(branch_var, false));
-            right.lp_bound = std::max(root_bound, selection.closedBound(branch_var, true));
+            left.lp_bound = right.lp_bound = root_bound;
+            if (!tree_lp_proofs) {  // As processNode: those learn from a closed side.
+                for (auto* child : {&left, &right}) {
+                    const Real closed = selection.closedBound(branch_var, child == &right);
+                    lp_stats_.probe_closed_children += closed > -kInf;
+                    child->lp_bound = std::max(child->lp_bound, closed);
+                }
+            }
             left.estimate = right.estimate =
                 pseudocostNodeEstimate(branching_rule_, problem_, root_primals, root_bound);
             queue.push(std::move(left));

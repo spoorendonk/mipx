@@ -1293,33 +1293,101 @@ Real DualSimplexSolver::dualBound(std::span<const Real> cost, std::vector<Real>&
     }
     // Charge: as computeDuals, the variables, the rows and the columns priced.
     std::uint64_t visited = n + 3 * static_cast<std::uint64_t>(m);
+
+    // The bound that the rows imply for a column without one of its own:
+    // each row's side less the least (or most) the other columns can add.
+    // Infinite when no row gives one.
+    struct Activity {
+        Real sum = 0.0;  // of the finite terms
+        Int infinite = 0;
+    };
+    std::vector<Activity> least;
+    std::vector<Activity> most;
+    const auto term = [&](Index j, Real a, bool minimum) {
+        return a * ((a > 0.0) == minimum ? col_lower_[j] : col_upper_[j]);
+    };
+    const auto impliedBound = [&](Index j, bool upper) {
+        if (least.empty()) {
+            least.resize(m);
+            most.resize(m);
+            for (Index i = 0; i < num_rows_; ++i) {
+                const auto rv = matrix_.row(i);
+                visited += static_cast<std::uint64_t>(rv.size());
+                for (Index p = 0; p < rv.size(); ++p) {
+                    for (const bool minimum : {true, false}) {
+                        if (rv.values[p] == 0.0) {
+                            continue;
+                        }
+                        auto& act = (minimum ? least : most)[static_cast<std::size_t>(i)];
+                        const Real t = term(rv.indices[p], rv.values[p], minimum);
+                        if (std::isfinite(t)) {
+                            act.sum += t;
+                        } else {
+                            ++act.infinite;
+                        }
+                    }
+                }
+            }
+        }
+        Real implied = upper ? kInf : -kInf;
+        const auto cv = matrix_.col(j);
+        visited += static_cast<std::uint64_t>(cv.size());
+        for (Index p = 0; p < cv.size(); ++p) {
+            const Real a = cv.values[p];
+            const Index i = cv.indices[p];
+            const bool minimum = (a > 0.0) == upper;
+            const Real side = minimum ? row_upper_[i] : row_lower_[i];
+            if (a == 0.0 || std::abs(side) == kInf) {
+                continue;
+            }
+            const auto& act = (minimum ? least : most)[static_cast<std::size_t>(i)];
+            const Real own = term(j, a, minimum);
+            const bool own_finite = std::isfinite(own);
+            if (act.infinite != (own_finite ? 0 : 1)) {
+                continue;
+            }
+            const Real limit = (side - (own_finite ? act.sum - own : act.sum)) / a;
+            implied = upper ? std::min(implied, limit) : std::max(implied, limit);
+        }
+        // Room for the round-off of the sums.
+        const Real room = kImpliedBoundRoom * std::max(1.0, std::abs(implied));
+        return upper ? implied + room : implied - room;
+    };
+
     for (std::size_t j = 0; j < n; ++j) {
         const auto cv = matrix_.col(static_cast<Index>(j));
         visited += static_cast<std::uint64_t>(cv.size());
         Real dj = cost[j];
         Real largest = std::abs(dj);
         for (Index p = 0; p < cv.size(); ++p) {
-            const Real term = y[static_cast<std::size_t>(cv.indices[p])] * cv.values[p];
-            dj -= term;
-            largest = std::max(largest, std::abs(term));
+            const Real price = y[static_cast<std::size_t>(cv.indices[p])] * cv.values[p];
+            dj -= price;
+            largest = std::max(largest, std::abs(price));
         }
         if (dj == 0.0) {
             continue;
         }
-        const Real side = dj > 0.0 ? col_lower_[j] : col_upper_[j];
+        const bool basic = basis_pos_[j] >= 0;
+        Real side = dj > 0.0 ? col_lower_[j] : col_upper_[j];
         if (std::abs(side) == kInf) {
-            // Nothing bounds this term. Under the dual tolerance in the
-            // model's units, or the round-off of its sum (a basic column's is
-            // all that), it counts as zero, as it does for an Optimal.
-            const Real scale = scaled_ ? col_scale_[j] : 1.0;
-            if (std::abs(dj) > std::max(kDualTol * scale, kCutoffRoundOff * largest)) {
+            // However small d_j is, a column that can move far makes its term
+            // large, so no tolerance applies here (#693 is the same trap for
+            // an Optimal). Only the round-off of the sum counts as zero; a
+            // basic column's d_j is all round-off, that of the BTRAN included.
+            if (std::abs(dj) <= kCutoffRoundOff * largest) {
+                continue;
+            }
+            side = impliedBound(static_cast<Index>(j), dj < 0.0);
+            if (std::abs(side) == kInf) {
+                if (basic && std::abs(dj) <= kResolvableRelTol * largest) {
+                    continue;
+                }
                 bound = -kInf;
                 break;
             }
-            continue;
         }
         bound += dj * side;
-        if (basis_pos_[j] < 0) {
+        if (!basic) {
             d[j] = dj;
         }
     }
