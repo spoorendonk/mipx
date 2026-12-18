@@ -63,6 +63,7 @@ constexpr PresolveRuleFlag kPresolveRuleFlags[] = {
     {"aggregator-cancellation", &mipx::PresolveOptions::enable_aggregator_cancellation},
     {"sparsify", &mipx::PresolveOptions::enable_sparsify},
     {"size-gate", &mipx::PresolveOptions::enable_size_gate},
+    {"skip-bound-only-rounds", &mipx::PresolveOptions::skip_bound_only_rounds, true},
     {"extended-dual-fixing", &mipx::PresolveOptions::enable_extended_dual_fixing},
     {"single-equation-dual-fixing", &mipx::PresolveOptions::enable_single_equation_dual_fixing},
     {"dual-fixing-substitution", &mipx::PresolveOptions::enable_dual_fixing_substitution},
@@ -266,6 +267,7 @@ void printUsage(FILE* out) {
                  "[--presolve-aggregator-cancellation|--no-presolve-aggregator-cancellation] "
                  "[--presolve-sparsify|--no-presolve-sparsify] "
                  "[--presolve-size-gate|--no-presolve-size-gate] "
+                 "[--presolve-skip-bound-only-rounds|--no-presolve-skip-bound-only-rounds] "
                  "[--presolve-extended-dual-fixing|--no-presolve-extended-dual-fixing] "
                  "[--presolve-single-equation-dual-fixing|"
                  "--no-presolve-single-equation-dual-fixing] "

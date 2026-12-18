@@ -406,6 +406,35 @@ TEST_CASE("BasisStore: checks an Infeasible of the final primal tolerance (#695)
         {1, 2, 7.0},   {2, 0, 10.0},  {2, 1, -1.0}, {2, 2, -7.0},   {3, 0, -0.01},
         {3, 1, -49.0}, {3, 2, -49.0}, {4, 1, 1.0},  {4, 2, 10000.0}};
     lp.matrix = SparseMatrix(5, 3, entries);
+    {
+        // Presolve stops before that rounding, as its later rounds would
+        // only move bounds (#844).
+        BasisStore store;
+        const auto out = store.solve(lp);
+        REQUIRE(out.result.status == Status::Optimal);
+        CHECK(std::abs(out.result.objective + 0.01) <= 1e-9);
+        CHECK_FALSE(out.resolved_without_presolve);
+    }
+    // Beside it, w_k + w_(k+1) + w_(k+2) = 3 with the last two w fixed at 1
+    // by the last rows: each round fixes the next w or two, so presolve goes
+    // on tightening the seed's bounds too.
+    constexpr Index kChain = 60;
+    std::vector<Triplet> chained = entries;
+    for (Index k = 0; k < kChain; ++k) {
+        lp.obj.push_back(0.0);
+        lp.col_lower.push_back(-kInf);
+        lp.col_upper.push_back(kInf);
+        lp.col_type.push_back(VarType::Continuous);
+        const Index length = k + 2 < kChain ? 3 : 1;
+        for (Index c = 0; c < length; ++c) {
+            chained.push_back({5 + k, 3 + k + c, 1.0});
+        }
+        lp.row_lower.push_back(static_cast<Real>(length));
+        lp.row_upper.push_back(static_cast<Real>(length));
+    }
+    lp.num_cols += kChain;
+    lp.num_rows += kChain;
+    lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, chained);
     BasisStore store;
     const auto out = store.solve(lp);
     REQUIRE(out.result.status == Status::Optimal);

@@ -7375,7 +7375,9 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
                                                next_dirty_rows, next_dirty_cols);
             });
             stats_.activity_bound_tightening_changes += ch;
-            total_changes += ch;
+            if (!options_.skip_bound_only_rounds || !lp_only) {
+                total_changes += ch;
+            }
         }
 
         if (dominated_columns) {

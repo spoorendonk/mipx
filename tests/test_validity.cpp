@@ -889,6 +889,7 @@ std::vector<PresolveCase> presolveCases() {
     PresolveOptions ktol_implied = o;
     ktol_implied.enable_column_gap_implied_equations = false;
     cases.push_back({"kTol-only implied equations (column gap off)", ktol_implied});
+    cases.push_back({"dual simplex LP defaults", PresolveOptions::dualSimplex()});
     PresolveOptions all = o;
     all.enable_coefficient_tightening = true;
     all.enable_integer_row_strengthening = true;

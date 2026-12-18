@@ -555,6 +555,15 @@ struct PresolveOptions {
     double probing_time_limit = 5.0;
     /// Derive column bounds from row activities inside the reduction loop.
     bool enable_activity_bound_tightening = true;
+    /// On an LP, a bound moved by activity bound tightening does not send
+    /// the reduction loop on to another round, nor hold back the passes that
+    /// wait for a round without changes, the aggregator first (#844). The
+    /// passes after it in its round still read the bound, and so does the
+    /// next round when another pass changed something. Without this, bounds
+    /// that creep towards a limit keep the loop going to its 20 rounds. Does
+    /// nothing on a MIP, where the bounds matter for their own sake. On in
+    /// dualSimplex(), the only LP method it was measured on.
+    bool skip_bound_only_rounds = false;
     /// On an LP, presolve ends by putting back each bound it tightened that
     /// the remaining rows imply (Presolver::relaxImpliedBounds, #279). With
     /// this on, a column without a cost keeps its tightened bounds. Such a
@@ -685,12 +694,15 @@ struct PresolveOptions {
     /// cancellation, which the barrier cannot (pilot-ja), and the zero-cost
     /// boxes the aggregator needs there (#843). mipx-solve starts from these
     /// under --dual, and MipSolver on a plain LP with the dual simplex at the
-    /// root. On 90 Netlib LPs they take 8.4 s against 11.2 s.
+    /// root. On 90 Netlib LPs they take 8.4 s against 11.2 s. Presolve also
+    /// stops once its rounds only move bounds (#844), which took 19% to 29%
+    /// off its own time there and left no more rows or columns in total.
     [[nodiscard]] static PresolveOptions dualSimplex() {
         PresolveOptions o;
         o.enable_aggregator = true;
         o.enable_aggregator_cancellation = true;
         o.keep_zero_cost_implied_bounds = true;
+        o.skip_bound_only_rounds = true;
         return o;
     }
 

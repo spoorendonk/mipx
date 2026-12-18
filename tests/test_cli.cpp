@@ -824,10 +824,10 @@ TEST_CASE("CLI: each opt-in presolve rule flag reaches the presolve options", "[
     CHECK_FALSE(off.mentions("Presolve opt-in rules:"));
     const auto help = runSolver("--help");
     CHECK_FALSE(off.mentions("Presolve default rules off:"));
-    for (const char* rule :
-         {"forcing-rows", "dual-fixing", "dependent-equations", "implied-equations",
-          "column-gap-implied-equations", "doubleton-cancellation", "enumeration",
-          "enumeration-clique-merging", "aggregator", "aggregator-cancellation"}) {
+    for (const char* rule : {"forcing-rows", "dual-fixing", "dependent-equations",
+                             "implied-equations", "column-gap-implied-equations",
+                             "doubleton-cancellation", "enumeration", "enumeration-clique-merging",
+                             "aggregator", "aggregator-cancellation", "skip-bound-only-rounds"}) {
         INFO(rule);
         const std::string flag = std::string("--presolve-") + rule;
         const auto toggled = runSolver(model + "--no" + flag.substr(1));
@@ -887,7 +887,7 @@ TEST_CASE("CLI: the aggregator is an LP default for --dual only", "[cli]") {
     CHECK(barrier.mentions("Presolve opt-in rules: aggregator\n"));
     CHECK(runSolver("--help").mentions(
         "On an LP under --barrier, --pdlp or --concurrent-root: aggregator off, "
-        "aggregator-cancellation off.\n"));
+        "aggregator-cancellation off, skip-bound-only-rounds off.\n"));
 }
 
 TEST_CASE("CLI: a MIP does not report the LP-only default presolve rules", "[cli]") {
@@ -992,12 +992,13 @@ TEST_CASE("CLI: --legacy-lp-defaults restores the old defaults under any flag", 
         "'" + testDataDir() + "/presolve_aggregator.lp' --dual --threads 1 ";
     CHECK(runSolver(presolved + "--legacy-lp-defaults")
               .mentions("Presolve default rules off: aggregator dependent-equations "
-                        "aggregator-cancellation\n"));
+                        "aggregator-cancellation skip-bound-only-rounds\n"));
     for (const char* flags : {"--legacy-lp-defaults --presolve-dependent-equations",
                               "--presolve-dependent-equations --legacy-lp-defaults"}) {
         INFO(flags);
         CHECK(runSolver(presolved + flags)
-                  .mentions("Presolve default rules off: aggregator aggregator-cancellation\n"));
+                  .mentions("Presolve default rules off: aggregator aggregator-cancellation "
+                            "skip-bound-only-rounds\n"));
     }
 }
 
@@ -1675,7 +1676,9 @@ TEST_CASE("CLI: the dual simplex's answers on #599's seeds 157364 and 86633 (#68
          " x1 r2 49.0\nRHS\n rhs r0 1.049\n rhs r1 48.899951099999996\n"
          " rhs r2 -3401.0033909999997\nBOUNDS\n LO bnd x0 1.0\n LO bnd x1 -49.0001\nENDATA\n",
          " --no-presolve-dual-fixing", "Objective: -4.9000000000e+07", false},
-        {"86633-loose", "", " --no-presolve-dual-fixing --dual-final-primal-tol 0",
+        {"86633-loose", "",
+         " --no-presolve-dual-fixing --dual-final-primal-tol 0 "
+         "--no-presolve-skip-bound-only-rounds",
          "Objective: -4.9000000000e+07", true},
     };
     for (const Case& c : cases) {
@@ -1720,8 +1723,11 @@ TEST_CASE("CLI: an Infeasible of the final primal tolerance is checked unpresolv
          " rhs r0 -10.0\n rhs r1 1.0\n rhs r2 10.0\n rhs r3 -0.00999999\nBOUNDS\n"
          " MI bnd x0\n UP bnd x0 1.0\n LO bnd x1 -100.0\n UP bnd x1 0.001\n"
          " LO bnd x2 -100.0\nENDATA\n",
-         "", "Objective: -1.0000000000e-02", true},
-        {"45619-aggregator", "", " --presolve-aggregator", "Objective: -1.0000000000e-02", true},
+         " --no-presolve-skip-bound-only-rounds", "Objective: -1.0000000000e-02", true},
+        {"45619-aggregator", "", " --presolve-aggregator --no-presolve-skip-bound-only-rounds",
+         "Objective: -1.0000000000e-02", true},
+        // Without the rounds that only move bounds (#844) it solves at once.
+        {"45619-default", "", "", "Objective: -1.0000000000e-02", false},
         {"61824",
          "NAME s61824\nROWS\n N obj\n G r0\n G r1\n L r2\n E r3\n G r4\nCOLUMNS\n"
          " x0 obj -10000.0\n x0 r1 -10000.0\n x0 r2 0.01\n x0 r3 0.001\n x0 r4 0.001\n"

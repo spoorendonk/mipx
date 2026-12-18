@@ -1000,6 +1000,78 @@ TEST_CASE("Presolve: an LP's implied bounds are put back, a MIP's kept", "[preso
     }
 }
 
+// min -x - y s.t. x - 0.9 y <= 0, y - 0.9 x <= 0, 0 <= x, y <= 100. Each round
+// of activity tightening takes 19% off both upper bounds and no other pass
+// finds anything, so only the round limit ends the loop, unless bounds do not
+// count towards another round (#844). On a MIP they always count.
+TEST_CASE("Presolve: rounds that only move bounds stop on request", "[presolve]") {
+    CHECK_FALSE(PresolveOptions{}.skip_bound_only_rounds);
+    CHECK_FALSE(PresolveOptions::legacy().skip_bound_only_rounds);
+    CHECK_FALSE(PresolveOptions::mip().skip_bound_only_rounds);
+    CHECK(PresolveOptions::dualSimplex().skip_bound_only_rounds);
+
+    LpProblem lp;
+    lp.name = "creeping_bounds";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = 2;
+    lp.obj = {-1.0, -1.0};
+    lp.col_lower = {0.0, 0.0};
+    lp.col_upper = {100.0, 100.0};
+    lp.col_type = {VarType::Continuous, VarType::Continuous};
+    lp.col_names = {"x", "y"};
+    lp.num_rows = 2;
+    lp.row_lower = {-kInf, -kInf};
+    lp.row_upper = {0.0, 0.0};
+    lp.row_names = {"r1", "r2"};
+    std::vector<Triplet> trips = {{0, 0, 1.0}, {0, 1, -0.9}, {1, 0, -0.9}, {1, 1, 1.0}};
+    lp.matrix = SparseMatrix(2, 2, std::move(trips));
+
+    const auto run = [](const LpProblem& problem, bool skip) {
+        Presolver presolver;
+        PresolveOptions options;
+        options.skip_bound_only_rounds = skip;
+        presolver.setOptions(options);
+        const auto reduced = presolver.presolve(problem);
+        REQUIRE_FALSE(presolver.isInfeasible());
+        CHECK(presolver.stats().activity_bound_tightening_changes > 0);
+
+        DualSimplexSolver solver;
+        solver.setVerbose(false);
+        solver.load(reduced);
+        const auto result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        CHECK_THAT(result.objective, WithinAbs(0.0, 1e-9));
+        return presolver.stats().rounds;
+    };
+    CHECK(run(lp, false) == 20);
+    CHECK(run(lp, true) == 1);
+
+    // A third row fixes z in the first round, so a second one follows.
+    LpProblem fixed = lp;
+    fixed.num_cols = 3;
+    fixed.obj.push_back(0.0);
+    fixed.col_lower.push_back(0.0);
+    fixed.col_upper.push_back(kInf);
+    fixed.col_type.push_back(VarType::Continuous);
+    fixed.col_names.emplace_back("z");
+    fixed.num_rows = 3;
+    fixed.row_lower.push_back(1.0);
+    fixed.row_upper.push_back(1.0);
+    fixed.row_names.emplace_back("r3");
+    fixed.matrix =
+        SparseMatrix(3, 3, {{0, 0, 1.0}, {0, 1, -0.9}, {1, 0, -0.9}, {1, 1, 1.0}, {2, 2, 1.0}});
+    CHECK(run(fixed, false) == 20);
+    const Index rounds = run(fixed, true);
+    CHECK(rounds > 1);
+    CHECK(rounds < 5);
+
+    LpProblem mip = lp;
+    mip.col_type = {VarType::Integer, VarType::Integer};
+    const Index mip_rounds = run(mip, false);
+    CHECK(mip_rounds > 1);
+    CHECK(run(mip, true) == mip_rounds);
+}
+
 // The dual simplex wants a box on a column without a cost (#843): with the
 // switch on, x keeps its tightened upper bound and y, which has a cost, gets
 // its own back.

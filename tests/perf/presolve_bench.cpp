@@ -67,7 +67,7 @@ const std::string kUsage =
     "       [--parallel-cols] [--free-col-substitution] [--doubleton-fill-in] [--aggregator]\n"
     "       [--zero-cost-singletons] [--extended-dual-fixing] [--single-equation-dual-fixing]\n"
     "       [--dual-fixing-substitution] [--dominated-columns] [--dependent-equations]\n"
-    "       [--dual-implied-equations] [--sparsify]\n";
+    "       [--dual-implied-equations] [--sparsify] [--skip-bound-only-rounds]\n";
 
 struct Options {
     pb::CommonOptions common;
@@ -97,6 +97,8 @@ struct Options {
     bool dual_implied_equations = false;
     /// PresolveOptions::enable_sparsify (#730)
     bool sparsify = false;
+    /// PresolveOptions::skip_bound_only_rounds (#844)
+    bool skip_bound_only_rounds = false;
     std::string solu;
     double rel_tol = 1e-6;
     double time_limit = -1.0;
@@ -141,6 +143,8 @@ Options parse(int argc, char** argv) {
             opt.dual_implied_equations = true;
         } else if (arg == "--sparsify") {
             opt.sparsify = true;
+        } else if (arg == "--skip-bound-only-rounds") {
+            opt.skip_bound_only_rounds = true;
         } else if (arg == "--solu") {
             opt.solu = value();
         } else if (arg == "--rel-tol") {
@@ -412,6 +416,7 @@ int main(int argc, char** argv) {
         popts.enable_dependent_equations = opt.dependent_equations;
         popts.enable_dual_implied_equations = opt.dual_implied_equations;
         popts.enable_sparsify = opt.sparsify;
+        popts.skip_bound_only_rounds = opt.skip_bound_only_rounds;
         presolver.setOptions(popts);
         try {
             // Into a fresh LP, so freeing the last repeat's is not timed.
