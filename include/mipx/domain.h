@@ -196,7 +196,9 @@ public:
     [[nodiscard]] Index changedColumn(std::size_t i) const { return changes_[i].col; }
     /// Entries read since load() by full visits of rows and the objective row,
     /// by activity updates and in the implication graph: a deterministic
-    /// measure of the work done. Clique propagation is not counted.
+    /// measure of the work done. A visit that a scan of the row settles is
+    /// charged as the full visit it replaces; a scan that a full visit follows
+    /// is not charged. Clique propagation is not counted.
     [[nodiscard]] std::uint64_t entriesVisited() const { return entries_visited_; }
     [[nodiscard]] const RowVisitCounts& rowVisitCounts() const { return row_visits_; }
     /// Rows a bound change has queued for the next propagate(). With none,

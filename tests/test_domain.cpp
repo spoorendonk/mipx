@@ -1771,9 +1771,13 @@ TEST_CASE("Domain: stored row activities skip only visits without effect", "[dom
             REQUIRE(sameContradiction(trail.contradiction(), expected.contradiction()));
             for (Index j = 0; j < n; ++j) {
                 for (const bool is_upper : {false, true}) {
-                    const BoundReasonId id = trail.current(j, is_upper);
+                    BoundReasonId id = trail.current(j, is_upper);
                     REQUIRE(id == expected.current(j, is_upper));
-                    REQUIRE(sameReason(trail.reason(id), expected.reason(id)));
+                    // The superseded ones too: other reasons may rest on them.
+                    while (id != kNoBoundReason) {
+                        REQUIRE(sameReason(trail.reason(id), expected.reason(id)));
+                        id = trail.reason(id).previous;
+                    }
                 }
             }
         }
@@ -1810,8 +1814,12 @@ TEST_CASE("Domain: a stale row threshold is refreshed before a full visit", "[do
     dp.pushCheckpoint();
     dp.setBound(0, 4.0, 5.0);
     dp.setBound(1, 0.0, 5.0);
+    const std::uint64_t charged = dp.entriesVisited();
     REQUIRE(dp.propagate());
     CHECK(counts() == Counts{1, 1, 1});
+    // One entry per column for the activity updates, and the row's two: the
+    // scan is charged as the full visit it replaces.
+    CHECK(dp.entriesVisited() == charged + 4);
     dp.setBound(0, 5.0, 5.0);
     REQUIRE(dp.propagate());
     CHECK(counts() == Counts{2, 1, 1});
