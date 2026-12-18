@@ -130,4 +130,32 @@ private:
     const std::atomic<bool>* stop_ = nullptr;
 };
 
+/// A Deadline read by work done, for loops whose steps are too cheap to read
+/// the clock on each: passed(work) adds `work` to a count and asks the
+/// deadline only once the count reaches `stride` since the last time it did,
+/// one subtraction and branch otherwise. The loop overshoots the deadline by
+/// at most `stride` units of its work, so size the stride and the units so
+/// that is microseconds. app1-1's factorizations read the clock once or twice
+/// per elimination step, mostly singletons, at 17 % of its cycles (#907).
+/// Local to one loop and one thread.
+class DeadlinePoll {
+public:
+    DeadlinePoll(Deadline deadline, long long stride)
+        : deadline_(deadline), stride_(stride), left_(stride) {}
+
+    [[nodiscard]] bool passed(long long work = 1) {
+        left_ -= work;
+        if (left_ > 0) {
+            return false;
+        }
+        left_ = stride_;
+        return deadline_.passed();
+    }
+
+private:
+    Deadline deadline_;  // a copy: a temporary may be passed in
+    long long stride_;
+    long long left_;
+};
+
 }  // namespace mipx

@@ -561,6 +561,12 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
     if (!basis_cols.empty() && !matrix.ensureCSC(deadline)) {
         return false;
     }
+    // The elimination's deadline, read about every kPollStride entries
+    // touched (a step counts kPollStepWork): a clock read per step was 17 %
+    // of app1-1's cycles, whose steps are mostly singletons (#907).
+    static constexpr long long kPollStride = 4096;
+    static constexpr long long kPollStepWork = 16;
+    DeadlinePoll poll(deadline, kPollStride);
     // Basis position p's column. The CSC is built, so the fast setup reads
     // it without col()'s per-call check (#576).
     auto basisCol = [&](Index p) {
@@ -2362,7 +2368,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
             }
         }
         for (std::size_t k = 0; k < n; ++k) {
-            if (deadline.passed()) {
+            if (poll.passed(static_cast<long long>((n - k) * (n - k)))) {
                 return false;
             }
             Real* ak = a.data() + k * n;  // column k
@@ -2443,7 +2449,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         }
     };
     for (Index step = prepass_steps_; step < dim_; ++step) {
-        if (deadline.passed()) {
+        if (poll.passed(kPollStepWork)) {
             return false;
         }
         cur_step = step;
@@ -2774,8 +2780,9 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         if (has_links) {
             gatherStepSlots(pivot_row, pivot_col);
         }
+        const auto column_work = static_cast<long long>(1 + rows_to_update.size());
         for (std::size_t k = 0; k < pivot_row_cols.size(); ++k) {
-            if (k % 32 == 0 && deadline.passed()) {
+            if (poll.passed(column_work)) {
                 return false;
             }
             const Index c = pivot_row_cols[k];
@@ -2963,7 +2970,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         Index snode_start = 0;
 
         for (Index step = 0; step <= dim_; ++step) {
-            if (deadline.passed()) {
+            if (poll.passed(kPollStepWork)) {
                 return false;
             }
             bool extend_snode = false;
@@ -3012,7 +3019,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
                     // Build the union of all target rows in this supernode.
                     union_targets.clear();
                     for (Index s = snode_start; s < step; ++s) {
-                        if (deadline.passed()) {
+                        if (poll.passed(1 + eta_start_[s + 1] - eta_start_[s])) {
                             return false;
                         }
                         for (Index k = eta_start_[s]; k < eta_start_[s + 1]; ++k) {
@@ -3042,10 +3049,10 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
                         // Build target -> panel_row map using the sorted union.
                         // Since union_targets is sorted, use binary search.
                         for (Index c = 0; c < snode_width; ++c) {
-                            if (deadline.passed()) {
+                            const Index s = snode_start + c;
+                            if (poll.passed(1 + eta_start_[s + 1] - eta_start_[s])) {
                                 return false;
                             }
-                            Index s = snode_start + c;
                             for (Index k = eta_start_[s]; k < eta_start_[s + 1]; ++k) {
                                 Index target = eta_target_[k];
                                 // Binary search in union_targets.

@@ -79,3 +79,33 @@ TEST_CASE("Deadline: the stop flag passes it whatever the time", "[deadline]") {
     CHECK(d.passed());
     CHECK(Deadline().orStop(&stop).passed());
 }
+
+TEST_CASE("DeadlinePoll: asks the deadline once a stride of work is done", "[deadline]") {
+    // A raised stop flag makes the deadline passed whenever it is asked, so
+    // the poll's answers show exactly when it asked.
+    std::atomic<bool> stop{true};
+    const Deadline d = Deadline().orStop(&stop);
+    DeadlinePoll poll(d, 10);
+    for (int i = 0; i < 9; ++i) {
+        CHECK_FALSE(poll.passed());
+    }
+    CHECK(poll.passed());
+    // Counted afresh after each ask.
+    CHECK_FALSE(poll.passed(9));
+    CHECK(poll.passed(1));
+    // Work of a stride or more asks every time.
+    CHECK(poll.passed(10));
+    CHECK(poll.passed(25));
+}
+
+TEST_CASE("DeadlinePoll: asks a deadline not passed and says so", "[deadline]") {
+    std::atomic<bool> stop{false};
+    const Deadline d = Deadline::after(3600.0).orStop(&stop);
+    DeadlinePoll poll(d, 4);
+    for (int i = 0; i < 8; ++i) {
+        CHECK_FALSE(poll.passed());
+    }
+    stop.store(true);
+    CHECK_FALSE(poll.passed(3));
+    CHECK(poll.passed(1));
+}
