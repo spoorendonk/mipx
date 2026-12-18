@@ -44,10 +44,12 @@ Concretely:
 - A bound crossing within 1e-8 is not a conflict anywhere. Node apply,
   symmetry enforcement, tree presolve, orbital fixing and the cutoff bounds
   all read it the same way (#234, #236). The one exception is presolve after
-  it has dropped a singleton row into a column's bounds: the crossing times
-  that row's coefficient is what the row then misses by (1e-9 through 1e4 is
-  1e-5), so past 1e-6 presolve treats it as an emptied row's miss, below: it
-  proves the model infeasible or gives up (#863).
+  it has dropped a singleton row that gave one of the crossed bounds: the
+  crossing times that row's coefficient is what the row then misses by (1e-9
+  through 1e4 is 1e-5), so past 1e-6 presolve treats it as an emptied row's
+  miss, below: it proves the model infeasible or gives up. A doubleton
+  substitution carries the coefficient over to the column that takes the
+  bound, times its ratio (#863).
 - Integer bounds round at the integer bound rounding tolerance, never at the
   crossing tolerance (#235, and the objective propagator in #236).
 - Slack added to a derived bound is safe only while the row stays in the
