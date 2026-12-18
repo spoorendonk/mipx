@@ -655,6 +655,13 @@ public:
     /// default (#778).
     void setRootCutRecheck(bool enabled) { root_cut_recheck_ = enabled; }
     [[nodiscard]] bool getRootCutRecheck() const { return root_cut_recheck_; }
+    /// Keep every root cut found that is not a duplicate, and install the
+    /// violated ones that CutPool::selectNearOrthogonal takes, with no limit
+    /// per round or family (#884). Off by default.
+    void setRootCutOrthogonalSelection(bool enabled) { root_cut_orthogonal_selection_ = enabled; }
+    [[nodiscard]] bool getRootCutOrthogonalSelection() const {
+        return root_cut_orthogonal_selection_;
+    }
     /// Propagate installed model and cut rows during root cut rounds. Off by default.
     void setRootCutPropagationEnabled(bool enabled) { root_cut_propagation_enabled_ = enabled; }
     /// Feed global cliques, implications and bounds back into root cut rounds.
@@ -1992,6 +1999,7 @@ private:
     RootCutLimits root_cut_limits_{};
     bool root_cut_limits_set_ = false;  // else getRootCutLimits() gives the default
     bool root_cut_recheck_ = true;
+    bool root_cut_orthogonal_selection_ = false;
     bool root_cut_propagation_enabled_ = false;
     bool root_cut_inference_enabled_ = false;
     bool root_inactive_cut_propagation_enabled_ = false;

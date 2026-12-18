@@ -280,6 +280,120 @@ TEST_CASE("CutPool: addCut's parallelism check agrees with cosineSimilarity", "[
     CHECK(overlapping > 250);
 }
 
+/// A cut sum(values * x[indices]) >= lower, with efficacy 0.5.
+static Cut lowerCut(std::vector<Index> indices, std::vector<Real> values, Real lower) {
+    Cut cut;
+    cut.indices = std::move(indices);
+    cut.values = std::move(values);
+    cut.lower = lower;
+    cut.efficacy = 0.5;
+    return cut;
+}
+
+TEST_CASE("CutPool: rejectDuplicatesOnly keeps all but duplicates", "[cuts]") {
+    // Issue #884.
+    CutPool pool;
+    REQUIRE(pool.addCut(lowerCut({0, 1}, {1.0, 1.0}, 1.0)));
+    REQUIRE(pool.addCut(lowerCut({2, 3}, {1.0, 1.0}, 1.0)));
+    // Set on a filled pool, it still knows the cuts already there.
+    pool.rejectDuplicatesOnly();
+    CHECK_FALSE(pool.addCut(lowerCut({0, 1}, {1.0, 1.0}, 1.0)));
+    CHECK_FALSE(pool.addCut(lowerCut({0, 1}, {2.0, 2.0}, 2.0)));
+    // Parallel, but no duplicates.
+    CHECK(pool.addCut(lowerCut({0, 1}, {1.0, 0.99}, 1.0)));
+    CHECK(pool.addCut(lowerCut({0, 1, 2}, {1.0, 1.0, 0.01}, 1.0)));
+    // A duplicate of better efficacy.
+    Cut better = lowerCut({0, 1}, {1.0, 1.0}, 1.5);
+    better.efficacy = 0.6;
+    CHECK(pool.addCut(better));
+    CHECK_FALSE(pool.addCut(better));
+    REQUIRE(pool.size() == 5);
+
+    // The same columns bounded on the other side are no duplicate; the pooled
+    // cut written with the other sign is.
+    CutPool sides;
+    sides.rejectDuplicatesOnly();
+    REQUIRE(sides.addCut(lowerCut({0, 1}, {1.0, 1.0}, 1.0)));
+    Cut upper = lowerCut({0, 1}, {-1.0, -1.0}, -kInf);
+    upper.upper = -1.0;
+    CHECK_FALSE(sides.addCut(upper));
+    upper.values = {1.0, 1.0};
+    upper.upper = 1.0;
+    CHECK(sides.addCut(upper));
+    // A ranged cut bounds both sides, which neither pooled cut does.
+    Cut ranged = lowerCut({0, 1}, {1.0, 1.0}, 1.0);
+    ranged.upper = 1.0;
+    CHECK(sides.addCut(ranged));
+    CHECK_FALSE(sides.addCut(ranged));
+    ranged.values = {-1.0, -1.0};
+    ranged.lower = ranged.upper = -1.0;
+    CHECK_FALSE(sides.addCut(ranged));
+
+    // The positions shift in a purge, and an invalidated cut rejects nothing.
+    const std::vector<Index> gone{1};
+    pool.invalidate(gone);
+    CHECK(pool.addCut(lowerCut({2, 3}, {1.0, 1.0}, 1.0)));
+    pool.purge();
+    REQUIRE(pool.size() == 5);
+    CHECK_FALSE(pool.addCut(lowerCut({2, 3}, {1.0, 1.0}, 1.0)));
+    CHECK_FALSE(pool.addCut(lowerCut({0, 1, 2}, {1.0, 1.0, 0.01}, 1.0)));
+
+    pool.clear();
+    CHECK(pool.addCut(lowerCut({0, 1}, {1.0, 1.0}, 1.0)));
+    CHECK_FALSE(pool.addCut(lowerCut({0, 1}, {1.0, 1.0}, 1.0)));
+}
+
+TEST_CASE("CutPool: selectNearOrthogonal ranks by active coefficients", "[cuts]") {
+    // Issue #884. The bounds are [0, 1]. The scores by hand: violation over
+    // (number x norm) of the coefficients off their least activity.
+    const std::vector<Real> x{0.2, 0.2, 0.2, 0.2, 1.0, 0.45, 0.45, 0.5};
+    const std::vector<Real> lower(x.size(), 0.0);
+    const std::vector<Real> upper(x.size(), 1.0);
+    CutPool pool;
+    pool.rejectDuplicatesOnly();
+    // 0.61 / (2 x 1.379) = 0.2212, the best.
+    REQUIRE(pool.addCut(lowerCut({0, 1}, {1.0, 0.95}, 1.0)));
+    // 0.6 / (2 x 1.414) = 0.2121: near the best, but parallel to it.
+    REQUIRE(pool.addCut(lowerCut({0, 1}, {1.0, 1.0}, 1.0)));
+    // The same score, as x4 is at its least activity and does not count.
+    // With x4 it would be 0.1155, too far from the best.
+    REQUIRE(pool.addCut(lowerCut({2, 3, 4}, {1.0, 1.0, 1.0}, 2.0)));
+    // The same score again, violated at the upper side: it points away from
+    // the first cut, so it is not parallel to it.
+    Cut opposite = lowerCut({0, 1}, {1.0, 1.0}, -kInf);
+    opposite.upper = -0.2;
+    REQUIRE(pool.addCut(opposite));
+    // 0.1 / (2 x 1.414) = 0.0354: too far from the best.
+    REQUIRE(pool.addCut(lowerCut({5, 6}, {1.0, 1.0}, 1.0)));
+    // Satisfied.
+    REQUIRE(pool.addCut(lowerCut({7}, {1.0}, 0.1)));
+    // Violated, but local or valid only under a cutoff.
+    Cut local = lowerCut({7}, {1.0}, 0.9);
+    local.local = true;
+    local.efficacy = 0.6;
+    REQUIRE(pool.addCut(local));
+    Cut conditional = lowerCut({7}, {1.0}, 0.9);
+    conditional.valid_cutoff = 10.0;
+    REQUIRE(pool.addCut(conditional));
+    pool.ageAll(x);
+
+    const auto select = [&] {
+        auto selected = pool.selectNearOrthogonal(x, lower, upper);
+        pool.markInstalled(selected);
+        std::ranges::sort(selected);
+        return selected;
+    };
+    CHECK(select() == std::vector<Index>{0, 2, 3});
+    for (Index i = 0; i < pool.size(); ++i) {
+        CAPTURE(i);
+        CHECK(pool[i].age == (i < 5 ? 0 : 1));
+    }
+    // The limit stays at 0.9 of the best score ever seen, until too few pass.
+    CHECK(select() == std::vector<Index>{1});
+    CHECK(select() == std::vector<Index>{4});
+    CHECK(select().empty());
+}
+
 TEST_CASE("CutPool: addCut rejects a numerically unsafe cut itself", "[cuts]") {
     // Issue #212. The screen is the pool's, not its callers', so a cut offered
     // straight to addCut is screened too -- however efficacious it claims to be.
@@ -2721,6 +2835,27 @@ TEST_CASE("MipSolver: root recheck installs carried cuts in a round with no new 
         CHECK(solver.getRootCutFamilyStats().at(CutFamily::Cover).accepted == 4);
         CHECK(solver.getCutStats().root_rounds == (recheck ? 2 : 1));
         CHECK(solver.getCutStats().root_cuts_added == (recheck ? 4 : 2));
+    }
+
+    // The near-orthogonal selection has no limit per family, and the four
+    // cuts share no column (#884).
+    for (const bool recheck : {false, true}) {
+        CAPTURE(recheck);
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.setPresolve(false);
+        solver.setMaxCutsPerRound(8);
+        solver.setRootCutLimits({.cuts_per_round = 1, .cuts_per_family = 1});
+        solver.setCutFamilyConfig(allCutFamilies(false));
+        solver.setCutFamilyEnabled(CutFamily::Cover, true);
+        solver.setRootCutRecheck(recheck);
+        solver.setRootCutOrthogonalSelection(true);
+        solver.load(lp);
+        const auto result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        CHECK_THAT(result.objective, WithinAbs(-8.0, 1e-6));
+        CHECK(solver.getCutStats().root_rounds == 1);
+        CHECK(solver.getCutStats().root_cuts_added == 4);
     }
 
     // With the recheck, a round installs what the family limit allows, and

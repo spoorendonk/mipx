@@ -489,6 +489,8 @@ NB_MODULE(_core, m) {
         .def("set_tree_cut_propagation_enabled", &MipSolver::setTreeCutPropagationEnabled,
              "enabled"_a)
         .def("set_root_cut_recheck", &MipSolver::setRootCutRecheck, "enabled"_a)
+        .def("set_root_cut_orthogonal_selection", &MipSolver::setRootCutOrthogonalSelection,
+             "enabled"_a)
         .def("set_root_cut_propagation_enabled", &MipSolver::setRootCutPropagationEnabled,
              "enabled"_a)
         .def("set_root_cut_inference_enabled", &MipSolver::setRootCutInferenceEnabled, "enabled"_a)

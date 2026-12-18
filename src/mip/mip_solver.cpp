@@ -10306,6 +10306,16 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
     }
 
     CutPool pool;
+    // HiGHS's mip_pool_soft_limit and mip_pool_age_limit. The first only caps a
+    // family's cuts in a round here; HiGHS also ages a pool above it faster.
+    // HiGHS ages every pooled cut that is not violated, but ageAll() keeps one
+    // that is binding at the LP point young, so such a cut stays longer here.
+    constexpr Int kPoolSoftLimit = 10000;
+    constexpr Int kPoolAgeLimit = 30;
+    const bool orthogonal_selection = root_cut_orthogonal_selection_;
+    if (orthogonal_selection) {
+        pool.rejectDuplicatesOnly();
+    }
     SeparatorManager separators;
     separators.setStrengthenCuts(cut_strengthening_);
     separators.setImpliedBoundDomainFeedback(root_cut_inference_enabled_);
@@ -10519,7 +10529,8 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
         round_config.path = familyEnabledThisRound(CutFamily::Path);
         round_config.tableau = familyEnabledThisRound(CutFamily::Tableau);
         separators.setConfig(round_config);
-        separators.setMaxCutsPerFamily(std::max<Int>(1, policy.max_cuts_per_round));
+        separators.setMaxCutsPerFamily(
+            orthogonal_selection ? kPoolSoftLimit : std::max<Int>(1, policy.max_cuts_per_round));
 
         auto primals = lp.getPrimalValues();
 
@@ -10554,7 +10565,8 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
             dst.strengthen_efficacy_gain += src.strengthen_efficacy_gain;
         }
 
-        if (new_cuts == 0 && !root_cut_recheck_ && !inactive_propagation && !cutoff_changed) {
+        if (new_cuts == 0 && !root_cut_recheck_ && !orthogonal_selection && !inactive_propagation &&
+            !cutoff_changed) {
             break;
         }
         // Past the deadline the round's cuts are not added: the re-solve
@@ -10567,7 +10579,14 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
         }
 
         std::vector<Index> selected_indices;
-        if (root_cut_recheck_ || new_cuts > 0) {
+        if (orthogonal_selection) {
+            const std::uint64_t scan_before = pool.scanWork();
+            selected_indices =
+                pool.selectNearOrthogonal(primals, problem_.col_lower, problem_.col_upper);
+            const double scan_work = static_cast<double>(pool.scanWork() - scan_before) * 1e-6;
+            total_work += scan_work;
+            cut_node_work += scan_work;
+        } else if (root_cut_recheck_ || new_cuts > 0) {
             selected_indices =
                 scheduled_root && !root_cut_recheck_
                     ? selectUninstalledRootCuts(pool, policy)
@@ -10842,7 +10861,7 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
             inference.implications.tightenings += inference_work.implications.tightenings;
             inference.inactive_cuts.tightenings += inference_work.inactive_cuts.tightenings;
         }
-        if (root_cut_recheck_ || inactive_propagation || scheduled_root ||
+        if (root_cut_recheck_ || orthogonal_selection || inactive_propagation || scheduled_root ||
             cut_family_config_.aggregate) {
             pool.markInstalled(selected_indices);
         }
@@ -10884,7 +10903,8 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
             }
         }
         pool.ageAll(new_primals, 1e-4, guide);
-        pool.purge(10, inactive_propagation ? &next_inactive_cut : nullptr);
+        pool.purge(orthogonal_selection ? kPoolAgeLimit : 10,
+                   inactive_propagation ? &next_inactive_cut : nullptr);
         if (remove_slack_cuts) {
             const auto aged = cut_rows.ageRows(lp, certificate_problem, pool, timeLeft());
             total_lp_iters += aged.iterations;

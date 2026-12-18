@@ -1,5 +1,6 @@
 #include "mipx/cut_pool.h"
 
+#include "cut_candidates.h"
 #include "mipx/lp_problem.h"  // kInf
 
 #include <algorithm>
@@ -187,6 +188,27 @@ Real CutPool::cosineSimilarity(std::span<const Index> ind_a, std::span<const Rea
 // decisions, so a new charge would change the search.
 static constexpr std::uint64_t kScanTicks = 3;
 
+static std::uint64_t supportHash(std::span<const Index> indices) {
+    std::uint64_t hash = indices.size();
+    for (const Index j : indices) {
+        hash = splitMixHash(hash ^ static_cast<std::uint64_t>(j));
+    }
+    return hash;
+}
+
+void CutPool::indexEntry(Index entry) {
+    if (duplicates_only_) {
+        by_support_.emplace(supportHash(cuts_[entry].cut.indices), entry);
+    }
+}
+
+void CutPool::rebuildIndex() {
+    by_support_.clear();
+    for (Index i = 0; i < size(); ++i) {
+        indexEntry(i);
+    }
+}
+
 bool CutPool::tooParallel(const Cut& cut, Real norm) {
     // The cut as a dense vector, all zero between calls. Per thread, not per
     // pool: separators build short-lived pools.
@@ -228,6 +250,31 @@ bool CutPool::tooParallel(const Cut& cut, Real norm) {
     return rejected;
 }
 
+bool CutPool::isDuplicate(const Cut& cut, Real norm) {
+    constexpr Real kMinCosine = 1.0 - 1e-6;
+    const std::size_t size = cut.indices.size();
+    scan_work_ += kScanTicks * size;
+    const auto [first, last] = by_support_.equal_range(supportHash(cut.indices));
+    return std::any_of(first, last, [&](const auto& item) {
+        const Entry& entry = cuts_[item.second];
+        if (entry.invalidated || entry.cut.valid_cutoff != cut.valid_cutoff ||
+            cut.efficacy > entry.cut.efficacy || entry.cut.indices != cut.indices) {
+            return false;
+        }
+        scan_work_ += kScanTicks * size;
+        const Real dot =
+            std::inner_product(cut.values.begin(), cut.values.end(), entry.cut.values.begin(), 0.0);
+        if (std::abs(dot) / (norm * entry.norm) < kMinCosine) {
+            return false;
+        }
+        // The pooled cut must bound every side this one does: a'x <= b is no
+        // duplicate of a'x >= c, but it is of -a'x >= -b.
+        const bool has_upper = (dot > 0.0 ? entry.cut.upper : -entry.cut.lower) < kInf;
+        const bool has_lower = (dot > 0.0 ? entry.cut.lower : -entry.cut.upper) > -kInf;
+        return (has_upper || cut.upper == kInf) && (has_lower || cut.lower == -kInf);
+    });
+}
+
 bool CutPool::addCut(Cut cut) {
     // The pool screens every cut itself, so no path into it can bypass
     // isNumericallySafeCut (issue #212).
@@ -241,11 +288,12 @@ bool CutPool::addCut(Cut cut) {
     }
 
     const Real norm = euclideanNorm(cut.values);
-    if (tooParallel(cut, norm)) {
+    if (duplicates_only_ ? isDuplicate(cut, norm) : tooParallel(cut, norm)) {
         return false;
     }
 
     cuts_.push_back({.cut = std::move(cut), .id = next_id_++, .norm = norm});
+    indexEntry(size() - 1);
     return true;
 }
 
@@ -281,7 +329,9 @@ void CutPool::purge(Int age_threshold, Index* next) {
         *next = before -
                 static_cast<Index>(std::count_if(cuts_.begin(), cuts_.begin() + before, expired));
     }
-    std::erase_if(cuts_, expired);
+    if (std::erase_if(cuts_, expired) > 0) {
+        rebuildIndex();
+    }
 }
 
 std::vector<Index> CutPool::topByEfficacy(Index k, CutFamily skip_installed_family) const {
@@ -358,6 +408,100 @@ std::vector<Index> CutPool::violatedByEfficacy(std::span<const Real> primals, Re
     return indices;
 }
 
+std::vector<Index> CutPool::selectNearOrthogonal(std::span<const Real> primals,
+                                                 std::span<const Real> col_lower,
+                                                 std::span<const Real> col_upper) {
+    constexpr Real kFeasTol = 1e-6;
+    constexpr Real kMaxParallelism = 0.1;
+
+    struct Candidate {
+        Real score = 0.0;
+        Index entry = 0;
+        Real sign = 1.0;  // -1 for a cut violated at its lower side
+    };
+    std::vector<Candidate> ranked;
+    for (Index i = 0; i < size(); ++i) {
+        Entry& entry = cuts_[i];
+        Cut& cut = entry.cut;
+        if (entry.installed || entry.invalidated || !cut.isUnconditionalGlobal()) {
+            continue;
+        }
+        scan_work_ += kScanTicks * cut.indices.size();
+        const Real violation = cutViolation(cut, primals);
+        if (violation <= kFeasTol) {
+            continue;
+        }
+        cut.age = 0;
+        // Coefficients at their least activity don't count: they would rank a
+        // lifted cut behind the weaker cut without them.
+        const Real sign = cut.upper < kInf && cutLhs(cut, primals) > cut.upper ? 1.0 : -1.0;
+        Real norm_sq = 0.0;
+        Int active = 0;
+        for (std::size_t k = 0; k < cut.indices.size(); ++k) {
+            const Index j = cut.indices[k];
+            if (sign * cut.values[k] > 0.0 ? primals[j] > col_lower[j] + kFeasTol
+                                           : primals[j] < col_upper[j] - kFeasTol) {
+                norm_sq += cut.values[k] * cut.values[k];
+                ++active;
+            }
+        }
+        if (active > 0) {
+            ranked.push_back({violation / (active * std::sqrt(norm_sq)), i, sign});
+        }
+    }
+    if (ranked.empty()) {
+        return {};
+    }
+    std::ranges::sort(ranked, [](const Candidate& a, const Candidate& b) {
+        return a.score != b.score ? a.score > b.score : a.entry < b.entry;
+    });
+
+    best_score_ = std::max(best_score_, ranked.front().score);
+    const Real min_score = min_score_factor_ * best_score_;
+    auto kept = static_cast<std::size_t>(std::ranges::count_if(
+        ranked, [min_score](const Candidate& c) { return c.score >= min_score; }));
+    if (kept <= ranked.size() / 20) {
+        kept = std::max<std::size_t>(ranked.size() / 2, 1);
+        min_score_factor_ = ranked[kept - 1].score / best_score_;
+    } else if (kept == ranked.size()) {
+        min_score_factor_ = ranked.back().score / best_score_;
+    }
+    ranked.resize(kept);
+
+    // Each candidate as a dense vector, against the cuts taken so far.
+    std::vector<Real> dense(primals.size(), 0.0);
+    std::vector<Candidate> taken;
+    for (const Candidate& c : ranked) {
+        const Entry& entry = cuts_[c.entry];
+        for (std::size_t k = 0; k < entry.cut.indices.size(); ++k) {
+            dense[entry.cut.indices[k]] = entry.cut.values[k];
+        }
+        scan_work_ += kScanTicks * entry.cut.indices.size();
+        const bool parallel = std::ranges::any_of(taken, [&](const Candidate& t) {
+            const Entry& other = cuts_[t.entry];
+            scan_work_ += kScanTicks * other.cut.indices.size();
+            Real dot = 0.0;
+            for (std::size_t k = 0; k < other.cut.indices.size(); ++k) {
+                dot += dense[other.cut.indices[k]] * other.cut.values[k];
+            }
+            return c.sign * t.sign * dot > kMaxParallelism * entry.norm * other.norm;
+        });
+        for (const Index j : entry.cut.indices) {
+            dense[j] = 0.0;
+        }
+        if (!parallel) {
+            taken.push_back(c);
+        }
+    }
+
+    std::vector<Index> selected;
+    selected.reserve(taken.size());
+    for (const Candidate& c : taken) {
+        selected.push_back(c.entry);
+    }
+    return selected;
+}
+
 void CutPool::markInstalled(std::span<const Index> indices) {
     for (const Index index : indices) {
         cuts_[index].installed = true;
@@ -369,6 +513,7 @@ void CutPool::takeBack(std::uint64_t id, const Cut& cut) {
     if (entry == cuts_.end()) {
         entry =
             cuts_.insert(cuts_.end(), {.cut = cut, .id = id, .norm = euclideanNorm(cut.values)});
+        indexEntry(size() - 1);
     }
     entry->installed = false;
     entry->cut.age = 1;

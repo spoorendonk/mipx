@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <limits>
 #include <span>
+#include <unordered_map>
 #include <vector>
 
 namespace mipx {
@@ -113,6 +114,15 @@ public:
                                                         Real min_violation,
                                                         std::span<const Real> guide = {}) const;
 
+    /// Select cuts for the LP as HiGHS 1.16.1 does (HighsCutPool::separate):
+    /// rank the violated uninstalled global cuts by violation over the norm and
+    /// number of the coefficients off their least activity, keep those near the
+    /// best score seen so far, and take greedily the ones nearly orthogonal to
+    /// every cut taken. A violated cut's age is set to zero.
+    [[nodiscard]] std::vector<Index> selectNearOrthogonal(std::span<const Real> primals,
+                                                          std::span<const Real> col_lower,
+                                                          std::span<const Real> col_upper);
+
     /// Record that these cuts are now rows of the LP.
     void markInstalled(std::span<const Index> indices);
 
@@ -145,10 +155,23 @@ public:
     [[nodiscard]] const Cut& operator[](Index i) const { return cuts_[i].cut; }
 
     /// Clear all cuts.
-    void clear() { cuts_.clear(); }
+    void clear() {
+        cuts_.clear();
+        rebuildIndex();
+    }
 
     /// Set the parallelism threshold (cosine similarity). Default 0.9.
     void setParallelismThreshold(Real t) { parallelism_threshold_ = t; }
+
+    /// Reject only duplicates, in place of the parallelism threshold: a cut
+    /// whose columns are exactly a pooled cut's, whose cosine similarity to it
+    /// is at least 1 - 1e-6 and which bounds no side that one leaves free, with
+    /// no better efficacy. They are found by a hash of the columns, so the pool
+    /// can grow large (#884).
+    void rejectDuplicatesOnly() {
+        duplicates_only_ = true;
+        rebuildIndex();
+    }
 
     /// Set the minimum efficacy for a cut to be accepted.
     void setMinEfficacy(Real e) { min_efficacy_ = e; }
@@ -170,13 +193,26 @@ private:
         Real norm = 0.0;  // of cut.values, which never change in the pool
     };
 
+    /// Add cuts_[entry] to by_support_, when that is in use.
+    void indexEntry(Index entry);
+    /// Build by_support_ again, as cuts_' positions have changed.
+    void rebuildIndex();
+
     /// Whether a pooled cut of at least this cut's efficacy is too parallel to
     /// it. The cut must be numerically safe; norm is its Euclidean norm.
     [[nodiscard]] bool tooParallel(const Cut& cut, Real norm);
+    /// The same for rejectDuplicatesOnly().
+    [[nodiscard]] bool isDuplicate(const Cut& cut, Real norm);
 
     std::vector<Entry> cuts_;
+    // cuts_ by a hash of their columns, filled only for rejectDuplicatesOnly().
+    std::unordered_multimap<std::uint64_t, Index> by_support_;
+    bool duplicates_only_ = false;
     std::uint64_t next_id_ = 0;
     std::uint64_t scan_work_ = 0;
+    // selectNearOrthogonal's score limit, adapted at each call.
+    Real best_score_ = 0.0;
+    Real min_score_factor_ = 0.9;
     Real parallelism_threshold_ = 0.9;
     Real min_efficacy_ = 1e-5;
 };
