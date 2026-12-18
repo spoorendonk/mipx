@@ -3766,7 +3766,8 @@ TEST_CASE("Presolve: a crossing the fixed columns explain is not infeasible (#84
         }
     }
     SECTION("seed 48272, in the defaults, through activity tightening alone") {
-        // Its one optimum is (0, 5, 0, 0), where r0 and r1 pin x2 to 0.
+        // r1, r2 and r3 pin x1 to 5 and x2 to 0. Its one optimum is
+        // (0, 5, 0, 0).
         const auto lp = buildScaledLp({-0.1, -1.0, -1.0, 2.0}, {-kInf, 4.0, 0.0, -kInf},
                                       {0.0, kInf, kInf, kInf}, {-kInf, -kInf, -0.005, -kInf, -kInf},
                                       {10.0, 5.0, kInf, -5.0, 0.001},
@@ -3785,11 +3786,33 @@ TEST_CASE("Presolve: a crossing the fixed columns explain is not infeasible (#84
             check(lp, options, -5.0);
         }
     }
-    SECTION("a real crossing is still infeasible") {
-        // 59691 with the last row's side 1e-5 further in: x0 <= -1.4e-5.
-        const auto lp = buildScaledLp({-2.0, -1.0}, {0.0, -kInf}, {100.001, 1100.0}, {-kInf, -kInf},
-                                      {10000.0, -1000.00001},
-                                      {{0, 1, 10.0}, {0, 0, 7.0}, {1, 0, -0.001}, {1, 1, -1.0}});
+    SECTION("a crossing past the charge, or past its cap, is infeasible") {
+        // 1e-6 x0 - a (the pinned columns) >= side, x0 <= 0, the pinned ones
+        // in [0, width]: no point comes closer than `side`. Fixing a pinned
+        // column charges the row a times width. Only x0 is left then, and it
+        // crosses its bound by `side` of the row's activity.
+        struct Case {
+            Index pinned;
+            Real width;
+            Real a;
+            Real side;
+        };
+        const auto [pinned, width, a, side] = GENERATE(values<Case>({
+            {0, 0.0, 0.0, 5e-8},     // Nothing charged.
+            {1, 5e-10, 10.0, 5e-8},  // 5e-9 charged.
+            {40, 1e-8, 1.0, 3e-7},   // 4e-7 charged, 1e-7 allowed.
+        }));
+        std::vector<Real> cost(1 + pinned, 0.0);
+        std::vector<Real> lower(1 + pinned, 0.0);
+        std::vector<Real> upper(1 + pinned, width);
+        std::vector<Triplet> row{{0, 0, 1e-6}};
+        cost[0] = 1.0;
+        lower[0] = -1.0;
+        upper[0] = 0.0;
+        for (Index j = 1; j <= pinned; ++j) {
+            row.push_back({0, j, -a});
+        }
+        const auto lp = buildScaledLp(cost, lower, upper, {side}, {kInf}, row);
         for (const auto& options : {PresolveOptions{}, aggregator, PresolveOptions::mip()}) {
             Presolver presolver;
             presolver.setOptions(options);
