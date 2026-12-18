@@ -1653,7 +1653,9 @@ TEST_CASE("CLI: the dual simplex's answers on #599's seeds 157364 and 86633 (#68
     // -3.00000299999, which the CLI returns since #693. 86633's is
     // -48999999.99999993: without dual fixing and #695's final primal
     // tolerance the postsolved point misses r2, the row presolve drops as
-    // dominated, by 0.0015, and the CLI solves again without presolve.
+    // dominated, by 0.0015, and the CLI solves again without presolve. It
+    // drops r2 only after rounds that move nothing but bounds, so both 86633
+    // cases keep those (#844).
     struct Case {
         std::string name;
         std::string mps;
@@ -1675,7 +1677,8 @@ TEST_CASE("CLI: the dual simplex's answers on #599's seeds 157364 and 86633 (#68
          " x0 r1 -0.1\n x0 r2 -1000.0\n x1 obj 1000000.0\n x1 r0 -0.001\n x1 r1 -1.0\n"
          " x1 r2 49.0\nRHS\n rhs r0 1.049\n rhs r1 48.899951099999996\n"
          " rhs r2 -3401.0033909999997\nBOUNDS\n LO bnd x0 1.0\n LO bnd x1 -49.0001\nENDATA\n",
-         " --no-presolve-dual-fixing", "Objective: -4.9000000000e+07", false},
+         " --no-presolve-dual-fixing --no-presolve-skip-bound-only-rounds",
+         "Objective: -4.9000000000e+07", false},
         {"86633-loose", "",
          " --no-presolve-dual-fixing --dual-final-primal-tol 0 "
          "--no-presolve-skip-bound-only-rounds",

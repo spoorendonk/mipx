@@ -7428,7 +7428,8 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
         }
 
         // The changes that hold the stages below back to a later round. Any
-        // change sends the loop on (total_changes). With the size gate
+        // change sends the loop on (total_changes), but for the bounds that
+        // skip_bound_only_rounds leaves out of both (#844). With the size gate
         // (#747), the aggregator's hold the stages below back only when it
         // shrinks the problem by more than HiGHS's 0.05%, and sparsify's
         // never: HiGHS's presolve loops back after the aggregator only then,

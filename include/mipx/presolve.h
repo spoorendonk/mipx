@@ -295,6 +295,8 @@ struct PresolveStats {
     /// #681). Every other count is then zero.
     bool gave_up_emptied_row = false;
     Index rounds = 0;
+    /// Rounds with a change that counts towards another round; under
+    /// skip_bound_only_rounds, an LP's moved bounds do not (#844).
     Index rounds_with_changes = 0;
     Index rows_examined = 0;
     Index cols_examined = 0;
