@@ -10478,25 +10478,40 @@ TEST_CASE("Presolve: a crossing within kTol is certified through the row that ga
     }
 }
 
-TEST_CASE("Presolve: a crossing within kTol ignores the scale of a looser row", "[presolve]") {
-    // #863 review. x0 >= 0 and x0 <= -1e-9 cross within tolerance in both
-    // rows that give them; 1e6 x0 <= 1e6 gives neither, and its coefficient
-    // says nothing about the miss. No row order makes this infeasible or
-    // makes presolve give up.
-    const std::vector<RowSpec> rows = {
-        {-kInf, 1e6, {{0, 1e6}}}, {0.0, kInf, {{0, 1.0}}}, {-kInf, -1e-9, {{0, 1.0}}}};
-    std::vector<int> order = {0, 1, 2};
-    do {
-        CAPTURE(order);
-        const LpProblem lp =
-            rowsModel({1.0}, {-kInf}, {kInf}, {rows[order[0]], rows[order[1]], rows[order[2]]});
-        Presolver presolver;
-        const LpProblem reduced = presolver.presolve(lp);
-        REQUIRE_FALSE(presolver.isInfeasible());
-        CHECK_FALSE(presolver.stats().gave_up_emptied_row);
-        REQUIRE(reduced.num_cols == 0);
-        CHECK(std::abs(presolver.postsolve({})[0]) <= 1e-8);
-    } while (std::next_permutation(order.begin(), order.end()));
+TEST_CASE("Presolve: a crossing within kTol no dropped row misses is accepted", "[presolve]") {
+    // #863 reviews. x0 >= 0 and x0 <= -1e-9 cross within tolerance in the rows
+    // that give them, and the row of 1e6 holds at both, whether far looser or
+    // within kTol. In no row order is that infeasible, or given up.
+    const RowSpec lower = {0.0, kInf, {{0, 1.0}}};
+    const RowSpec upper = {-kInf, -1e-9, {{0, 1.0}}};
+    for (const Real side : {1e6, 8e-3}) {
+        const std::vector<RowSpec> rows = {{-kInf, side, {{0, 1e6}}}, lower, upper};
+        std::vector<int> order = {0, 1, 2};
+        do {
+            CAPTURE(side, order);
+            const LpProblem lp =
+                rowsModel({1.0}, {-kInf}, {kInf}, {rows[order[0]], rows[order[1]], rows[order[2]]});
+            Presolver presolver;
+            const LpProblem reduced = presolver.presolve(lp);
+            REQUIRE_FALSE(presolver.isInfeasible());
+            CHECK_FALSE(presolver.stats().gave_up_emptied_row);
+            REQUIRE(reduced.num_cols == 0);
+            CHECK(pointViolation(lp, presolver.postsolve({})) <= 1e-6);
+        } while (std::next_permutation(order.begin(), order.end()));
+    }
+
+    // The large row is on the column the equation eliminates: postsolve clamps
+    // that column to its bounds, so the row holds at x1 = 0.
+    const LpProblem lp = rowsModel({1.0, 0.0, 1.0}, {-kInf, -kInf, 0.0}, {kInf, kInf, kInf},
+                                   {{-kInf, -1e-5, {{0, 1e4}}},
+                                    {0.0, 0.0, {{0, 1.0}, {1, -1.0}}},
+                                    {0.0, kInf, {{1, 1.0}, {2, -1.0}}}});
+    Presolver presolver;
+    const LpProblem reduced = presolver.presolve(lp);
+    REQUIRE_FALSE(presolver.isInfeasible());
+    CHECK_FALSE(presolver.stats().gave_up_emptied_row);
+    REQUIRE(reduced.num_cols == 0);
+    CHECK(pointViolation(lp, presolver.postsolve({})) <= 1e-6);
 }
 
 TEST_CASE("Presolve: dual implied equations are exact on seed 181828", "[presolve]") {
