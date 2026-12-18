@@ -38,6 +38,10 @@ struct NestedSubMips {
     Int nested_stalled = 0;  // The sub-MIPs in it that did.
 };
 
+/// Load `sub` into `sub_solver`, a new MipSolver, with `settings` and without
+/// the MipSolver defaults that were measured on whole solves only.
+void loadSubMip(MipSolver& sub_solver, const LpProblem& sub, const SubMipSettings& settings);
+
 /// Solve `sub` with `settings`, stopping at `deadline` when it is set.
 [[nodiscard]] MipResult solveSubMip(const LpProblem& sub, const SubMipSettings& settings,
                                     const Deadline& deadline, NestedSubMips* nested = nullptr);

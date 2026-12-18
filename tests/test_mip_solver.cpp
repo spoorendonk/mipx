@@ -2416,6 +2416,9 @@ TEST_CASE("MipSolver: root cut clique deductions feed the next implied-bound rou
     solver.setSymmetryEnabled(false);
     solver.setCliqueTableEnabled(true);
     solver.setRootCutRecheck(true);
+    // The defaults before #874, which the counts below are of.
+    solver.setRootCutOrthogonalSelection(false);
+    solver.setRowVariableBounds(false);
     solver.setExactRefinementMode(ExactRefinementMode::On);
     if (reject) {
         solver.setSystematicProbingEnabled(true);
@@ -2522,6 +2525,7 @@ TEST_CASE("MipSolver: inactive root pool deductions retain and roll back with th
     solver.setMaxCutsPerRound(1);
     solver.setRootCutLimits({});  // the root cut defaults before #778
     solver.setRootCutRecheck(false);
+    solver.setRootCutOrthogonalSelection(false);  // and before #874
     solver.setPathCuts(false);
     solver.setExactRefinementMode(ExactRefinementMode::On);
     for (Int f = 1; f < static_cast<Int>(CutFamily::Count); ++f) {
@@ -2643,6 +2647,7 @@ TEST_CASE("MipSolver: root cutoff feedback needs a validated incumbent", "[mip][
     solver.setPathCuts(false);
     solver.setCutEffortMode(CutEffortMode::Conservative);
     solver.setRootCutRecheck(true);
+    solver.setRootCutOrthogonalSelection(false);  // the default before #874
     solver.setExactRefinementMode(ExactRefinementMode::On);
     solver.load(model);
 
@@ -3055,6 +3060,7 @@ TEST_CASE("MipSolver: scheduled cut rounds make progress at a flat objective",
     solver.setRootCutPropagationEnabled(true);
     solver.setPropagationSchedulerEnabled(scheduled);
     solver.setRootCutRecheck(recheck);
+    solver.setRootCutOrthogonalSelection(false);  // the default before #874
     solver.setMaxCutsPerRound(1);
     solver.setMaxCutRounds(4);
     solver.setRootCutLimits({});  // the mode's own, the defaults before #778

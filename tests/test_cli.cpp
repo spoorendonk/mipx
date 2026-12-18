@@ -791,14 +791,16 @@ TEST_CASE("CLI: --format rejects an unknown value", "[cli][io]") {
     CHECK(run.mentions("Invalid --format value"));
 }
 
-// Issue #197: probing, presolve probing, the clique table and plunging are
-// off by default and were unreachable from the command line. cli_features.mps
+// Issue #197: probing, the clique table and plunging are off by default, and
+// with presolve probing (on for a MIP since #874) were unreachable from the
+// command line. cli_features.mps
 // is built so that each one fires: a 3-clique of BV columns, an implication
 // chain (x4 <= x5, x4 <= x6, x5 + x6 <= 1) that only probing fixes, and a
 // knapsack that branches once cuts are off. Enumeration (on by default since
 // #733) fixes x4 too and shrinks the clique, and the aggregator (on for a MIP
-// since #747) substitutes two of the columns, so the probing and clique table
-// runs switch both off (runFeaturesForProbing).
+// since #747) substitutes two of the columns, and presolve probing fixes x4, so
+// the probing and clique table runs switch all three off
+// (runFeaturesForProbing).
 namespace {
 
 CliRun runFeatures(const std::string& flags) {
@@ -806,7 +808,8 @@ CliRun runFeatures(const std::string& flags) {
 }
 
 CliRun runFeaturesForProbing(const std::string& flags) {
-    return runFeatures("--no-presolve-enumeration --no-presolve-aggregator " + flags);
+    return runFeatures("--no-presolve-enumeration --no-presolve-aggregator --no-presolve-probing " +
+                       flags);
 }
 
 }  // namespace
@@ -838,6 +841,8 @@ TEST_CASE("CLI: --help lists the feature flags", "[cli]") {
                              "--presolve-probing",
                              "--no-presolve-probing",
                              "--presolve-probing-time",
+                             "--no-root-cut-orthogonal-selection",
+                             "--no-root-cut-retry-backoff",
                              "--clique-table",
                              "--no-clique-table",
                              "--plunge-depth",
@@ -893,6 +898,8 @@ TEST_CASE("CLI: --probing reaches the solver", "[cli]") {
 }
 
 TEST_CASE("CLI: --presolve-probing reaches presolve", "[cli]") {
+    // On by default on a MIP since #874.
+    CHECK(runFeatures("--no-presolve-enumeration --no-presolve-aggregator").mentions(" probing="));
     const auto off = runFeaturesForProbing("");
     const auto on = runFeaturesForProbing("--presolve-probing");
     const auto toggled = runFeaturesForProbing("--presolve-probing --no-presolve-probing");

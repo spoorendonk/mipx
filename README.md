@@ -114,13 +114,13 @@ Key options:
 | `--tree-cut-propagation` | off | Requires `--tree-cuts`. Propagate newly installed cuts within a shared 64-visit node budget and re-solve on tightened bounds. The option also enables separation on private worker LPs in deterministic parallel search |
 | `--parallel-root-cuts` | off | With two or more threads, start each tree worker's LP from the root LP, its cuts and basis included, as the serial tree does. Off, the workers hold the model's rows only and search from a weaker bound |
 | `--cut-effort conservative\|auto\|aggressive` | auto | Set the cut limits and which cut families run. Auto drops a family that does not pay; aggressive never does. At the root, auto takes the larger root limits below by default; conservative and aggressive keep their own unless given |
-| `--root-cut-rounds N` | 50 in auto | Run at most `N` root cut rounds. Zero keeps the cut effort's own limit, 6 in auto |
-| `--root-cuts-per-round N` | 200 in auto | Install at most `N` cuts in a root round. Zero keeps the cut effort's own limit, 25 in auto |
-| `--root-cuts-per-family N` | 100 in auto | Install at most `N` cuts of one family in a root round. Zero keeps the cut effort's own limit, 8 in auto. A family auto has dropped keeps its limit of 1 |
+| `--root-cut-rounds N` | by model size in auto | Run at most `N` root cut rounds. Zero keeps the cut effort's own limit, 6 in auto. The default in auto is HiGHS's number of rounds (see `--root-cut-orthogonal-selection`), or 50 without that selection or when another root cut limit is given |
+| `--root-cuts-per-round N` | 200 in auto | With `--no-root-cut-orthogonal-selection`, install at most `N` cuts in a root round. Zero keeps the cut effort's own limit, 25 in auto |
+| `--root-cuts-per-family N` | 100 in auto | With `--no-root-cut-orthogonal-selection`, install at most `N` cuts of one family in a root round. Zero keeps the cut effort's own limit, 8 in auto. A family auto has dropped keeps its limit of 1 |
 | `--root-cut-time-share F` | 0.2 in auto | Start a root cut round after the first only while the loop has used less than `F` of the time limit; a root restart's loop takes `F` of the time left. In the deterministic mode, the default, the loop's work stands for its time, at 1000 work units a second, so that runs repeat. Zero sets no share, and without a time limit there is none to take |
-| `--root-cut-recheck` / `--no-root-cut-recheck` | on | Rank uninstalled root cuts by current efficacy and fill the round quota subject to family caps |
-| `--root-cut-orthogonal-selection` | off | Keep every root cut found that is not a duplicate, and install the violated ones that are nearly orthogonal to each other, best first, as HiGHS does. `--root-cuts-per-round`, `--root-cuts-per-family` and `--root-cut-recheck` then have no effect on the selection. The root cut loop then ends by HiGHS's stall rule instead of after two rounds in a row without gain, and in auto, unless one of the root cut limits above is given, after HiGHS's number of rounds, which grows with the number of integer columns, in place of 50 (#874). Raises the root bound on some models (#884), but takes longer to solve others |
-| `--root-cut-retry-backoff` | off | Auto retries a cut family it has dropped every fifth root round. Double that wait after each retry in a row that installs none of the family's cuts (#874) |
+| `--root-cut-recheck` / `--no-root-cut-recheck` | on | With `--no-root-cut-orthogonal-selection`, rank uninstalled root cuts by current efficacy and fill the round quota subject to family caps |
+| `--root-cut-orthogonal-selection` / `--no-root-cut-orthogonal-selection` | on | Keep every root cut found that is not a duplicate, and install the violated ones that are nearly orthogonal to each other, best first, as HiGHS does. `--root-cuts-per-round`, `--root-cuts-per-family` and `--root-cut-recheck` then have no effect on the selection, at any cut effort. The root cut loop then ends by HiGHS's stall rule instead of after two rounds in a row without gain, and in auto, unless one of the root cut limits above is given, after HiGHS's number of rounds, which grows with the number of integer columns, in place of 50 (#874). Raises the root bound on some models (#884), but takes longer to solve others |
+| `--root-cut-retry-backoff` / `--no-root-cut-retry-backoff` | on | Auto retries a cut family it has dropped every fifth root round. Double that wait after each retry in a row that installs none of the family's cuts (#874) |
 | `--root-cut-propagation` | off | Apply bounded row deductions from the root model and installed cuts during root cut rounds |
 | `--root-cut-inference` | off | Propagate installed rows and use retained global bounds in implied-bound separation. Also uses cliques with `--clique-table` and binary implications with `--probing` or `--systematic-probing` |
 | `--root-inactive-cut-propagation` | off | Use a bounded set of globally valid, uninstalled pool rows, including rows satisfied by the current LP point. Tightenings wake affected active rows |
@@ -128,9 +128,9 @@ Key options:
 | `--root-cut-propagation-row-budget N` | 0 | Stop after the cut batch that spends the cumulative visit budget, including visits to inactive cuts, cliques, and implications when enabled. Zero keeps only the per-round limit |
 | `--root-flow-cover` | off | Separate singleton signed flow covers from explicit on/off links and continuous balance rows at the root |
 | `--path-cuts` / `--no-path-cuts` | on | Separate CMIR and path mixing cuts of rows aggregated along paths of continuous columns at the root |
-| `--tableau-cuts` / `--no-tableau-cuts` | off | Separate lifted covers and CMIR cuts of rows summed by the basis inverse at the root |
-| `--clique-search` / `--no-clique-search` | off | Separate clique cuts at the root from a search over the rows' cliques and the conflicts found by probing |
-| `--row-variable-bounds` / `--no-row-variable-bounds` | off | Give the root's cut separators the variable bounds that single rows hold, such as `x <= 384 y` |
+| `--tableau-cuts` / `--no-tableau-cuts` | on | Separate lifted covers and CMIR cuts of rows summed by the basis inverse at the root |
+| `--clique-search` / `--no-clique-search` | on | Separate clique cuts at the root from a search over the rows' cliques and the conflicts found by probing |
+| `--row-variable-bounds` / `--no-row-variable-bounds` | on | Give the root's cut separators the variable bounds that single rows hold, such as `x <= 384 y` |
 | `--sos1-native-branching` | off | Branch on which members may be nonzero in eligible SOS1 sets |
 | `--sos2-adjacent-intervals` | off | Linearize SOS2 with one binary per adjacent interval and a linear number of rows |
 | `--pre-root-fj` / `--no-pre-root-fj` | on | Seek a first feasible MIP point before the root LP with an nnz-scaled work cap. An explicitly enabled pre-root LP-free or LP-light portfolio takes precedence |
@@ -164,7 +164,7 @@ Key options:
 | `--root-lp-lookahead-depth <n>` / `--root-lp-lookahead-work <n>` | 2 / 20000 | Explore two levels, or three with depth `3`, subject to the solve deadline. Share one work allowance across propagation and proof row visits, LP starts and simplex iterations. A zero work cap skips the stage |
 | `--root-learning-allowance <fraction> <work>` | off | Share an allowance across enabled systematic probing, rapid learning and LP look-ahead. With a finite solve limit use its fraction in [0, 1], capped by remaining time. With an infinite limit charge one unit per probing pair or rapid-learning node, look-ahead row or proof visit, LP start and simplex iteration |
 | `--restart-overhead-allowance <fraction> <work>` | off | Cap cumulative serial restart preparation. With a finite solve limit use its fraction in [0, 1], capped by remaining time. With an infinite limit charge one unit per preparation and one per queued node or path bound visited while looking for an incumbent-compatible node. Skip counts are per-node eligibility checks |
-| `--presolve-probing` / `--no-presolve-probing` | off | HiGHS's presolve probing over the clique table, scheduled as HiGHS schedules it |
+| `--presolve-probing` / `--no-presolve-probing` | on for a MIP | HiGHS's presolve probing over the clique table, scheduled as HiGHS schedules it |
 | `--presolve-probing-time <s>` | 5 | Its time limit, for all its calls in one presolve call |
 | `--clique-table` / `--no-clique-table` | on | Root conflict graph and clique table (propagation, clique cuts), skipped above `--clique-max-binaries` (2000) binaries |
 | `--probe-start basis\|factors\|factors-and-weights` | `factors` | What a strong-branching probe starts from: the node's basis, factorized anew; the node's factorization too, with the last probe's updates rolled back and unit pricing weights; or the node's pricing weights as well. Sub-MIPs always take the default |
@@ -198,9 +198,9 @@ Key options:
 | `--dual-row-price-actual-work` | off | LP solves (`--dual`): charge each pivot-row assembly the work it does (rows visited plus the nonzeros and slack entry of each row it accumulates) instead of the whole matrix, which changes `Work units:` and so, under the cost rule (`--dual-dse-fallback cost`, or `--legacy-lp-defaults`), the DSE-to-Devex cost fallback; the `DSE fallbacks:` line, printed on every dual LP solve not under `--quiet`, counts those fallbacks by cause (`DualSimplexOptions::row_price_actual_work`) |
 | `--dual-row-price-nonbasic` / `--dual-no-row-price-nonbasic` | on | LP solves (`--dual`): price the pivot row over the nonbasic columns only, from a row-wise copy of A that keeps each row's nonbasic entries first in their own order, as HiGHS's row copy does; each nonbasic alpha and the row's support order are the full scan's, but the support is smaller, and the sparse candidate scan's gate reads its size, so the path can differ (the row price's own kernel switch reads it too, which picks a kernel but not the values), as can the work units under `--dual-row-price-actual-work`, which charge each row its nonbasic entries (`DualSimplexOptions::row_price_nonbasic_only`, #549) |
 
-Run `./build/mipx-solve --help` for the full list. The probing and plunging
-switches are off by default until benchmarks decide otherwise; leaving a flag
-out keeps the solver's own default.
+Run `./build/mipx-solve --help` for the full list. The `--probing` and
+plunging switches are off by default until benchmarks decide otherwise; leaving
+a flag out keeps the solver's own default.
 
 `--legacy-lp-defaults` restores the LP and presolve defaults before #609 as a
 whole (the final dual tolerance of #685 and the DSE bundle of #666 off among
@@ -218,6 +218,16 @@ LPs only. The C++ forms are
 Root cut rounds select only cuts that are valid throughout the search tree
 independently of the incumbent cutoff. Serial search reuses those rows in
 descendant LPs (#525).
+
+Since #874 the near-orthogonal selection, the retry backoff, the tableau cuts,
+the clique search, the row variable bounds and, on a MIP, presolve probing are
+on by default. The evidence is small: 25 MIPLIB instances held out from their
+tuning, one 120 s run each on one thread. Both settings solved 6, no answer was
+wrong, and the mean gap was 43.9 % with them against 45.3 % without. On the 7
+instances that either solved, the new default took 0.31 times the time. It also
+lost something: eil33-2 was no longer solved, unitcal_7 ended without an
+incumbent, and some models solve more slowly, piperout-27 and app1-1 among
+them. The six `--no-` flags together restore the old default.
 
 Barrier dualization can shrink the normal equations on LPs with many more
 rows than columns. Returned solutions and objectives use the input model's

@@ -658,7 +658,8 @@ public:
     }
     void setCutsEnabled(bool e) { cuts_enabled_ = e; }
     /// Select uninstalled root cuts by violation at the current LP point. On by
-    /// default (#778).
+    /// default (#778); no effect with setRootCutOrthogonalSelection, which is
+    /// on by default too.
     void setRootCutRecheck(bool enabled) { root_cut_recheck_ = enabled; }
     [[nodiscard]] bool getRootCutRecheck() const { return root_cut_recheck_; }
     /// Keep every root cut found that is not a duplicate, and install the
@@ -666,14 +667,14 @@ public:
     /// per round or family (#884). The loop then ends by HiGHS's stall rule
     /// (RootCutStall), and in the Auto effort mode, unless setRootCutLimits is
     /// called, after HiGHS's round limit (treeSizeRootRounds) in place of the
-    /// default one (#874). Off by default.
+    /// default one (#874). On by default (#874), in every effort mode.
     void setRootCutOrthogonalSelection(bool enabled) { root_cut_orthogonal_selection_ = enabled; }
     [[nodiscard]] bool getRootCutOrthogonalSelection() const {
         return root_cut_orthogonal_selection_;
     }
     /// Wait longer and longer, in root cut rounds, to retry a demoted cut family
     /// whose retries install no cut (CutManager::setRootRetryBackoff, #874).
-    /// Off by default.
+    /// On by default (#874).
     void setRootCutRetryBackoff(bool enabled) { root_cut_retry_backoff_ = enabled; }
     [[nodiscard]] bool getRootCutRetryBackoff() const { return root_cut_retry_backoff_; }
     /// Propagate installed model and cut rows during root cut rounds. Off by default.
@@ -770,15 +771,15 @@ public:
     /// separator (#761). On by default (#778).
     void setPathCuts(bool enabled) { cut_family_config_.path = enabled; }
     /// Cuts from rows summed by the basis inverse at the root, as HiGHS's
-    /// tableau separator (#882). Off by default.
+    /// tableau separator (#882). On by default (#874).
     void setTableauCuts(bool enabled) { cut_family_config_.tableau = enabled; }
     /// Clique cuts at the root from a search over the rows' cliques and the
     /// conflicts found by probing (HiGHS's separateCliques, #903), in place
-    /// of the row pairs and the stored cliques. Off by default.
+    /// of the row pairs and the stored cliques. On by default (#874).
     void setCliqueSearch(bool enabled) { cut_family_config_.clique_search = enabled; }
     /// Give the root's separators the variable bounds that single model rows
     /// hold, such as x <= 384 y, as HiGHS (#910), beside those of probing.
-    /// Off by default.
+    /// On by default (#874).
     void setRowVariableBounds(bool enabled) { row_variable_bounds_ = enabled; }
     [[nodiscard]] bool getRowVariableBounds() const { return row_variable_bounds_; }
     /// Lifted covers of the base inequalities of setCmirDeltaSearch,
@@ -2050,8 +2051,8 @@ private:
     RootCutLimits root_cut_limits_{};
     bool root_cut_limits_set_ = false;  // else getRootCutLimits() gives the default
     bool root_cut_recheck_ = true;
-    bool root_cut_orthogonal_selection_ = false;
-    bool root_cut_retry_backoff_ = false;
+    bool root_cut_orthogonal_selection_ = true;
+    bool root_cut_retry_backoff_ = true;
     bool root_cut_propagation_enabled_ = false;
     bool root_cut_inference_enabled_ = false;
     bool root_inactive_cut_propagation_enabled_ = false;
@@ -2060,7 +2061,8 @@ private:
     Int root_cut_propagation_row_budget_ = 0;
     Int max_cuts_per_round_ = 50;
     bool cuts_enabled_ = true;
-    CutFamilyConfig cut_family_config_{.path = true};  // path cuts on since #778
+    // Path cuts on since #778, the clique search and tableau cuts since #874.
+    CutFamilyConfig cut_family_config_{.clique_search = true, .path = true, .tableau = true};
     CutEffortMode cut_effort_mode_ = CutEffortMode::Auto;
     double cut_per_node_work_budget_ = 2.5e5;
     double cut_per_round_work_budget_ = 5.0e4;
@@ -2290,7 +2292,7 @@ private:
     Int probing_max_probes_per_round_ = ProbingConfig{}.max_probes_per_round;
     ImplicationGraph implication_graph_;
     VariableBoundStore vb_store_;
-    bool row_variable_bounds_ = false;
+    bool row_variable_bounds_ = true;
     MipProbingStats probing_stats_{};
     OverheadBudget root_learning_overhead_;
     bool root_rapid_learning_enabled_ = false;

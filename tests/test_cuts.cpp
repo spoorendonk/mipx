@@ -2769,7 +2769,7 @@ TEST_CASE("MipSolver: setCutFamilyEnabled reaches every cut family", "[cuts][fam
     CHECK(all.multi_row);
 }
 
-TEST_CASE("MipSolver: the root cut defaults of #778", "[cuts]") {
+TEST_CASE("MipSolver: the root cut defaults of #778 and #874", "[cuts]") {
     const auto same = [](const RootCutLimits& a, const RootCutLimits& b) {
         return a.rounds == b.rounds && a.cuts_per_round == b.cuts_per_round &&
                a.cuts_per_family == b.cuts_per_family && a.time_share == b.time_share;
@@ -2777,6 +2777,13 @@ TEST_CASE("MipSolver: the root cut defaults of #778", "[cuts]") {
     MipSolver solver;
     CHECK(solver.getRootCutRecheck());
     CHECK(solver.getCutFamilyConfig().path);
+    // #874's, on together.
+    CHECK(solver.getRootCutOrthogonalSelection());
+    CHECK(solver.getRootCutRetryBackoff());
+    CHECK(solver.getCutFamilyConfig().clique_search);
+    CHECK(solver.getCutFamilyConfig().tableau);
+    CHECK(solver.getRowVariableBounds());
+    CHECK(solver.getRootPresolveOptions().enable_probing);
     CHECK(solver.getCutEffortMode() == CutEffortMode::Auto);
     CHECK(same(solver.getRootCutLimits(), kDefaultRootCutLimits));
     CHECK(kDefaultRootCutLimits.rounds == 50);
@@ -2847,6 +2854,10 @@ TEST_CASE("MipSolver: the orthogonal selection's loop limits and the retry backo
         solver.setCutEffortMode(mode);
         solver.setRootCutOrthogonalSelection(orthogonal);
         solver.setRootCutRetryBackoff(backoff);
+        // The families as they were before the rest of #874's defaults.
+        solver.setTableauCuts(false);
+        solver.setCliqueSearch(false);
+        solver.setRowVariableBounds(false);
         if (limits) {
             solver.setRootCutLimits(*limits);
         }
@@ -2908,6 +2919,7 @@ TEST_CASE("MipSolver: root recheck installs carried cuts in a round with no new 
         solver.setCutFamilyConfig(allCutFamilies(false));
         solver.setCutFamilyEnabled(CutFamily::Cover, true);
         solver.setRootCutRecheck(recheck);
+        solver.setRootCutOrthogonalSelection(false);  // the default before #874
         solver.load(lp);
         const auto result = solver.solve();
         REQUIRE(result.status == Status::Optimal);
@@ -2953,6 +2965,7 @@ TEST_CASE("MipSolver: root recheck installs carried cuts in a round with no new 
         solver.setCutFamilyConfig(allCutFamilies(false));
         solver.setCutFamilyEnabled(CutFamily::Cover, true);
         solver.setRootCutRecheck(true);
+        solver.setRootCutOrthogonalSelection(false);
         solver.setRootCutLimits(limits);
         solver.load(lp);
         const auto result = solver.solve();

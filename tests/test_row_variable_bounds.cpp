@@ -364,7 +364,7 @@ TEST_CASE("Row variable bounds: the path separator finds the short cut of an in-
 }
 
 TEST_CASE("MipSolver: row variable bounds keep the optimum", "[variable_bounds][cuts]") {
-    CHECK_FALSE(MipSolver{}.getRowVariableBounds());
+    CHECK(MipSolver{}.getRowVariableBounds());  // on by default since #874
     std::mt19937 rng(9101);
     int solved = 0;
     Int accepted_off = 0;

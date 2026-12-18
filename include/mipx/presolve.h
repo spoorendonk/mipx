@@ -581,13 +581,11 @@ struct PresolveOptions {
     /// once, then again on HiGHS's tryProbing (#751): while its probe budget
     /// lasts, after a call that ended in its early abort or removed more
     /// than 1% of the rows or of the columns. It replaced the older
-    /// ProbingEngine pass (#751). Off by default: the 20-instance HiGHS
-    /// panel (#883) solved 16 of 40 runs with it against 18, in 1.19 times
-    /// the time, every result correct. app1-1's share of that is chance (3
-    /// of 6 permuted copies solved either way), but piperout-08's presolve
-    /// goes from 0.2 s to over 9 s. It lifts physiciansched6-2's root LP from
-    /// 46620 to 48566, and to HiGHS's 48774 with enable_aggregator off too;
-    /// HiGHS without its probing gets 46622.
+    /// ProbingEngine pass (#751). It has no effect on an LP; on for a MIP, in
+    /// mip() (#874). It lifts physiciansched6-2's root LP from 46620 to
+    /// 48566, and to HiGHS's 48774 with enable_aggregator off too; HiGHS
+    /// without its probing gets 46622. Its cost is time: piperout-08's
+    /// presolve goes from 0.2 s to over 9 s (#901).
     bool enable_probing = false;
     /// Seconds for all of the probing calls of one presolve call.
     double probing_time_limit = 5.0;
@@ -734,6 +732,11 @@ struct PresolveOptions {
     /// the incumbents at 120 s are about even. The dual-fixing complement
     /// changes 36 of 317 (#873): it solves neos-787933, which takes over 120 s
     /// without it, in about a second, and the other 35 are about even.
+    /// Probing is on with the root cut defaults of #874, measured together: on
+    /// 25 MIPLIB instances held out from their tuning, one run each, both
+    /// solved 6, all results correct, at a mean gap of 43.9% with them against
+    /// 45.3% without. On its own, on the #705 panel (#883), probing solved 16
+    /// of 40 runs against 18, in 1.19 times the time.
     [[nodiscard]] static PresolveOptions mip() {
         PresolveOptions o;
         o.enable_sparsify = true;
@@ -743,6 +746,7 @@ struct PresolveOptions {
         o.enable_size_gate = true;
         o.enable_parity_fixing = true;
         o.enable_dual_fixing_complement = true;
+        o.enable_probing = true;
         return o;
     }
 

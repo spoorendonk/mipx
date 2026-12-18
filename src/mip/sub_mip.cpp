@@ -17,9 +17,7 @@
 
 namespace mipx {
 
-MipResult solveSubMip(const LpProblem& sub, const SubMipSettings& settings,
-                      const Deadline& deadline, NestedSubMips* nested) {
-    MipSolver sub_solver;
+void loadSubMip(MipSolver& sub_solver, const LpProblem& sub, const SubMipSettings& settings) {
     sub_solver.setDualRowPriceActualWork(settings.row_price_actual_work);
     sub_solver.setLpOptions(settings.lp_options);
     if (settings.retain_dse) {
@@ -66,10 +64,21 @@ MipResult solveSubMip(const LpProblem& sub, const SubMipSettings& settings,
     sub_solver.setCliqueSearch(false);
     sub_solver.setRowVariableBounds(false);
     sub_solver.setLpObjectiveCutoffEnabled(false);  // So was #889's.
+    sub_solver.load(sub);
+    // Presolve probing was measured on whole solves only too (#874). Set after
+    // load(), which settles the defaults a sub-MIP without integers takes.
+    PresolveOptions presolve_options = sub_solver.getRootPresolveOptions();
+    presolve_options.enable_probing = false;
+    sub_solver.setRootPresolveOptions(presolve_options);
+}
+
+MipResult solveSubMip(const LpProblem& sub, const SubMipSettings& settings,
+                      const Deadline& deadline, NestedSubMips* nested) {
+    MipSolver sub_solver;
+    loadSubMip(sub_solver, sub, settings);
     if (deadline.isSet()) {
         sub_solver.setTimeLimit(deadline.remainingSeconds());
     }
-    sub_solver.load(sub);
     MipResult result = sub_solver.solve();
     if (nested != nullptr) {
         *nested = {.deepest_level = sub_solver.getDeepestRootSubMipLevel(),

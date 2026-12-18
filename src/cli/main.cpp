@@ -221,7 +221,8 @@ void printUsage(FILE* out) {
                  "[--cut-effort conservative|auto|aggressive] [--root-cut-rounds N] "
                  "[--root-cuts-per-round N] [--root-cuts-per-family N] "
                  "[--root-cut-time-share F] [--root-cut-recheck|--no-root-cut-recheck] "
-                 "[--root-cut-orthogonal-selection] [--root-cut-retry-backoff] "
+                 "[--root-cut-orthogonal-selection|--no-root-cut-orthogonal-selection] "
+                 "[--root-cut-retry-backoff|--no-root-cut-retry-backoff] "
                  "[--root-cut-propagation] "
                  "[--root-cut-inference] "
                  "[--root-inactive-cut-propagation] "
@@ -570,8 +571,10 @@ int main(int argc, char* argv[]) {
     bool compact_node_queue = false;
     bool cut_strengthening = false;
     bool root_cut_recheck = true;
-    bool root_cut_orthogonal_selection = false;
-    bool root_cut_retry_backoff = false;
+    // The solver's own defaults, so that the two cannot drift apart (#874).
+    const mipx::MipSolver solver_defaults;
+    bool root_cut_orthogonal_selection = solver_defaults.getRootCutOrthogonalSelection();
+    bool root_cut_retry_backoff = solver_defaults.getRootCutRetryBackoff();
     mipx::CutEffortMode cut_effort = mipx::CutEffortMode::Auto;
     // Each root cut limit given; the rest stay the solver's (#778).
     std::optional<mipx::Int> root_cut_rounds;
@@ -590,9 +593,9 @@ int main(int argc, char* argv[]) {
     bool implbd_probing = false;
     bool modk_aggregation = false;
     bool path_cuts = true;
-    bool tableau_cuts = false;
-    bool clique_search = false;
-    bool row_variable_bounds = false;
+    bool tableau_cuts = solver_defaults.getCutFamilyConfig().tableau;
+    bool clique_search = solver_defaults.getCutFamilyConfig().clique_search;
+    bool row_variable_bounds = solver_defaults.getRowVariableBounds();
     bool cutgen_covers = false;
     bool sos2_adjacent_intervals = false;
     bool sos1_native_branching = false;
@@ -1090,8 +1093,12 @@ int main(int argc, char* argv[]) {
             root_cut_recheck = false;
         } else if (arg == "--root-cut-orthogonal-selection") {
             root_cut_orthogonal_selection = true;
+        } else if (arg == "--no-root-cut-orthogonal-selection") {
+            root_cut_orthogonal_selection = false;
         } else if (arg == "--root-cut-retry-backoff") {
             root_cut_retry_backoff = true;
+        } else if (arg == "--no-root-cut-retry-backoff") {
+            root_cut_retry_backoff = false;
         } else if (arg == "--cut-effort" && i + 1 < argc) {
             const std::string_view mode = argv[++i];
             if (mode == "conservative") {

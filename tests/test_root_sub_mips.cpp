@@ -354,6 +354,33 @@ TEST_CASE("Root sub-MIPs: the budget scales a sub-MIP's iterations in full", "[r
     CHECK(budgetedSubMipIterations(0, 0.5) == 0.0);
 }
 
+// #874's defaults were measured with sub-MIPs that run without them.
+TEST_CASE("Root sub-MIPs: a sub-MIP leaves out the whole solve's defaults", "[rootsubmip]") {
+    std::mt19937 rng(874);
+    LpProblem lp = randomModel(rng, 5);
+    const DualSimplexOptions options = DualSimplexOptions::legacy();
+    const SubMipSettings settings{.lp_options = options, .presolve = true, .cuts = true};
+    const auto loaded = [&] {
+        MipSolver sub;
+        loadSubMip(sub, lp, settings);
+        CHECK_FALSE(sub.getRootCutRecheck());
+        CHECK_FALSE(sub.getRootCutOrthogonalSelection());
+        CHECK_FALSE(sub.getRootCutRetryBackoff());
+        CHECK_FALSE(sub.getRowVariableBounds());
+        CHECK_FALSE(sub.getCutFamilyConfig().path);
+        CHECK_FALSE(sub.getCutFamilyConfig().tableau);
+        CHECK_FALSE(sub.getCutFamilyConfig().clique_search);
+        return sub.getRootPresolveOptions();
+    };
+    PresolveOptions expected = PresolveOptions::mip();
+    expected.enable_probing = false;
+    REQUIRE(lp.hasIntegers());
+    CHECK(loaded() == expected);
+    // With every integer column fixed away it is an LP, with an LP's rules.
+    lp.col_type.assign(lp.col_type.size(), VarType::Continuous);
+    CHECK(loaded() == PresolveOptions::dualSimplex());
+}
+
 TEST_CASE("Root sub-MIPs: the cutoff reaches the sub-MIP", "[rootsubmip]") {
     std::mt19937 rng(7651);
     Int solved = 0;

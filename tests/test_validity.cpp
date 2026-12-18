@@ -3138,14 +3138,23 @@ TEST_CASE("Regression #240: incumbents stay inside the column bounds with cuts o
          {0, -0.014999999999999999, 2.25, 1.7500000000000002e-05, 6.2500000000000003e-06}},
         {-100156.25, -0.095468750000000005, -kInf}, {-80156.25, kInf, kInf});
     lp.obj_offset = 9.5;
-    for (const bool presolve : {true, false}) {
-        INFO("presolve " << presolve);
+    // Only the root cut defaults before #874 back a round out here.
+    for (const auto& [presolve, old_cuts] : {std::pair{true, true}, std::pair{false, true},
+                                             std::pair{true, false}, std::pair{false, false}}) {
+        INFO("presolve " << presolve << " old cuts " << old_cuts);
         MipSolver solver;
         solver.setVerbose(false);
         solver.setNumThreads(1);
         solver.setNodeLimit(300);
         solver.setTimeLimit(2.0);
         solver.setPresolve(presolve);
+        if (old_cuts) {
+            solver.setRootCutOrthogonalSelection(false);
+            solver.setRootCutRetryBackoff(false);
+            solver.setTableauCuts(false);
+            solver.setCliqueSearch(false);
+            solver.setRowVariableBounds(false);
+        }
         std::vector<std::string> bad;
         solver.setIncumbentObserver([&](const std::vector<Real>& x, const std::string& source) {
             if (!pointFeasible(lp, x, kFeasTol * 10)) {
@@ -3154,7 +3163,9 @@ TEST_CASE("Regression #240: incumbents stay inside the column bounds with cuts o
         });
         solver.load(lp);
         const auto result = solver.solve();
-        CHECK(solver.getCutStats().root_rounds_backed_out > 0);
+        if (old_cuts) {
+            CHECK(solver.getCutStats().root_rounds_backed_out > 0);
+        }
         for (const auto& b : bad) {
             UNSCOPED_INFO(b);
         }

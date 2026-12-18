@@ -452,7 +452,7 @@ TEST_CASE("MipSolver: the clique search keeps the optimum", "[cuts][clique]") {
     }
 }
 
-TEST_CASE("CutFamilyConfig defaults leave the clique search off", "[cuts][clique]") {
+TEST_CASE("The clique search is on in MipSolver only", "[cuts][clique]") {
     CHECK_FALSE(CutFamilyConfig{}.clique_search);
-    CHECK_FALSE(MipSolver{}.getCutFamilyConfig().clique_search);
+    CHECK(MipSolver{}.getCutFamilyConfig().clique_search);  // on by default since #874
 }
