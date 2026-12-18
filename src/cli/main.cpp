@@ -298,6 +298,7 @@ void printUsage(FILE* out) {
                  "[--pre-root-fj|--no-pre-root-fj] "
                  "[--pre-root-fj-fresh-retries N] "
                  "[--pre-root-fj-fresh-work N] "
+                 "[--loaded-fj|--no-loaded-fj] "
                  "[--submip-rens|--no-submip-rens] "
                  "[--root-submip|--no-root-submip] "
                  "[--submip-rins|--no-submip-rins (serial tree)] "
@@ -505,6 +506,7 @@ int main(int argc, char* argv[]) {
     std::optional<bool> pre_root_fj;
     std::optional<mipx::Int> pre_root_fj_fresh_retries;
     std::optional<mipx::Int> pre_root_fj_fresh_work;
+    std::optional<bool> loaded_fj;
     std::optional<bool> submip_rens;
     std::optional<bool> root_submip;
     std::optional<bool> submip_rins;
@@ -1271,6 +1273,10 @@ int main(int argc, char* argv[]) {
                 return 1;
             }
             pre_root_fj_fresh_work = work;
+        } else if (arg == "--loaded-fj") {
+            loaded_fj = true;
+        } else if (arg == "--no-loaded-fj") {
+            loaded_fj = false;
         } else if (arg == "--root-submip") {
             root_submip = true;
         } else if (arg == "--no-root-submip") {
@@ -1950,6 +1956,9 @@ int main(int argc, char* argv[]) {
             }
             if (pre_root_fj_fresh_work) {
                 solver.setPreRootFeasibilityJumpFreshWork(*pre_root_fj_fresh_work);
+            }
+            if (loaded_fj) {
+                solver.setFeasibilityJumpBeforePresolve(*loaded_fj);
             }
             if (root_submip) {
                 solver.setRootSubMipsEnabled(*root_submip);

@@ -3294,6 +3294,37 @@ TEST_CASE("Regression #673: MipSolver checks a large-activity LP's postsolved po
     CHECK(std::abs(result.objective + 9999.9999993) <= 1e-9 * 1e4);
 }
 
+TEST_CASE("Validity: a repaired point near the cutoff is the answer of the retry", "[validity]") {
+    // The model above with x2 integer. At a gap tolerance of 0 the repaired
+    // point does not stand by itself, so the model is solved again without
+    // presolve. That solve can find nothing below the cutoff, a caller's or the
+    // one of the jump on the loaded model (#897), and the repaired point stands.
+    constexpr auto C = VarType::Continuous;
+    constexpr auto I = VarType::Integer;
+    const LpProblem lp =
+        makeModel(Sense::Minimize, {-1, 0, 0}, {-kInf, 0, 0}, {kInf, 10000000000.3, 1}, {C, C, I},
+                  {{1, 0, 1}, {-1e6, 1, 0}}, {-kInf, 1}, {20000, 1});
+    const Real optimum = -9999.9999993;
+    const bool loaded_jump = GENERATE(false, true);
+    for (const Real slack : {1e-7, 1e-3, 1e3, kInf}) {
+        CAPTURE(slack, loaded_jump);
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.setGapTolerance(0.0);
+        solver.setFeasibilityJumpBeforePresolve(loaded_jump);
+        if (slack < kInf) {
+            solver.setObjectiveCutoff(optimum + slack);
+        }
+        solver.load(lp);
+        const auto result = solver.solve();
+        INFO(describe(result.solution) << " status " << static_cast<int>(result.status));
+        CHECK(result.status == Status::Optimal);
+        REQUIRE_FALSE(result.solution.empty());
+        CHECK(pointFeasible(lp, result.solution, kFeasTol));
+        CHECK(std::abs(result.objective - optimum) <= 1e-9 * 1e4);
+    }
+}
+
 TEST_CASE("Regression #673: MipSolver keeps #668's infeasible seeds infeasible", "[validity]") {
     // Exactly infeasible LPs from #603's generator (seeds 11230, 45924,
     // 116738, 118972). Presolve called them infeasible itself until #668,

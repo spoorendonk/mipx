@@ -521,6 +521,8 @@ NB_MODULE(_core, m) {
              &MipSolver::setPreRootFeasibilityJumpFreshRetries, "retries"_a)
         .def("set_pre_root_feasibility_jump_fresh_work",
              &MipSolver::setPreRootFeasibilityJumpFreshWork, "per_nonzero"_a)
+        .def("set_feasibility_jump_before_presolve", &MipSolver::setFeasibilityJumpBeforePresolve,
+             "enabled"_a)
         .def("set_pre_root_lpfree_enabled", &MipSolver::setPreRootLpFreeEnabled, "enabled"_a)
         .def("set_pre_root_lplight_enabled", &MipSolver::setPreRootLpLightEnabled, "enabled"_a)
         .def("set_pre_root_portfolio_enabled", &MipSolver::setPreRootPortfolioEnabled, "enabled"_a)

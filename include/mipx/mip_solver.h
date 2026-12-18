@@ -864,6 +864,12 @@ public:
     void setPreRootFeasibilityJumpFreshWork(Int per_nonzero) {
         pre_root_feasibility_jump_fresh_work_ = std::max<Int>(1, per_nonzero);
     }
+    /// Run that jump on the loaded model too, before presolve (#897). Presolve then
+    /// keeps only points as good as the one it found, and the jump on the reduced
+    /// model starts from that point's image. Needs presolve and the pre-root jump.
+    void setFeasibilityJumpBeforePresolve(bool enabled) {
+        feasibility_jump_before_presolve_ = enabled;
+    }
     void setPreRootLpFreeEnabled(bool enabled) { pre_root_lp_free_enabled_ = enabled; }
     void setPreRootLpFreeWorkBudget(double max_work_units) {
         pre_root_lp_free_work_budget_ = std::max(1.0, max_work_units);
@@ -1855,6 +1861,9 @@ private:
     void recordLurkingBounds(DualSimplexSolver& lp, Real objective);
     /// solveMinimization for points below `cutoff`.
     MipResult solveBelowCutoff(Real cutoff);
+    /// solveBelowCutoff after a jump on the loaded model (#897). The jump's point
+    /// is the answer when the solve finds nothing better.
+    MipResult solveAfterLoadedJump(Real cutoff);
     /// The root LP's optimum, all of one basis.
     struct RootRelaxation {
         Real& bound;
@@ -2067,6 +2076,7 @@ private:
     bool pre_root_feasibility_jump_enabled_ = true;
     Int pre_root_feasibility_jump_fresh_retries_ = 7;
     Int pre_root_feasibility_jump_fresh_work_ = 1024;
+    bool feasibility_jump_before_presolve_ = false;
     bool pre_root_lp_free_enabled_ = false;
     bool pre_root_lp_free_early_stop_ = true;
     Int pre_root_lp_free_max_rounds_ = 24;
@@ -2229,6 +2239,10 @@ private:
     // Set for the run a root restart starts: the incumbent's objective, whose
     // point the caller holds. solve() sets it from objective_cutoff_.
     Real restart_cutoff_ = kInf;
+    // Set for the first solveMinimizationOnce() after a jump on the loaded
+    // model, which takes it: the jump's point, with its objective in
+    // restart_cutoff_ (#897).
+    const std::vector<Real>* loaded_jump_point_ = nullptr;
     std::optional<Real> objective_cutoff_;
     MipRootRestartStats root_restart_stats_{};
     // Off: better on the #705 panel, but the held-out check failed on its mean gap (#762).

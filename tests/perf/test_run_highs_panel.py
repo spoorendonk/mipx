@@ -236,6 +236,16 @@ def test_logged_bounds_and_incumbents_are_checked(events: list[Event], wrong: bo
     assert bool(report.wrong_bounds(Log(bound=bound, events=events), 100.0)) is wrong
 
 
+def test_worse_point_after_the_loaded_jumps_is_no_incumbent() -> None:
+    jump = "     1.000 Pre-root feasibility jump{}: work=79 stop=feasible objective={}\n"
+    logged = jump.format(" (loaded model)", "1.0e+02") + jump.format("", "1.2e+02")
+    log = report.read_mipx_log(
+        lines(logged + "     2.000 Root LP (dual -> dual): obj = 1.1e+02, 9 iters\n"), 10.0
+    )
+    assert [e.incumbent for e in log.events] == [100.0, 100.0, None]
+    assert report.wrong_bounds(log, 100.0) == []
+
+
 @pytest.mark.parametrize(("status", "wrong"), [("Gap limit", False), ("Time limit", True)])
 def test_bound_at_an_incumbent_within_the_gap_is_right_once_claimed(
     status: str, wrong: bool

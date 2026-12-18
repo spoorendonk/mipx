@@ -7099,7 +7099,7 @@ MipResult MipSolver::solve() {
         return {};
     }
     if (problem_.sense == Sense::Minimize) {
-        return solveBelowCutoff(objective_cutoff_.value_or(kInf));
+        return solveAfterLoadedJump(objective_cutoff_.value_or(kInf));
     }
     // The search solves minimizations only, so a maximization is solved as
     // min -c'x - offset and its objective values are negated back.
@@ -7112,11 +7112,110 @@ MipResult MipSolver::solve() {
     } restore{*this};
     negateObjective(problem_);
     log_obj_sign_ = -1.0;
-    MipResult result = solveBelowCutoff(objective_cutoff_ ? -*objective_cutoff_ : kInf);
+    MipResult result = solveAfterLoadedJump(objective_cutoff_ ? -*objective_cutoff_ : kInf);
     // 0.0 - x rather than -x, so an objective never set stays 0.0, not -0.0.
     result.objective = 0.0 - result.objective;
     result.best_bound = -result.best_bound;
     pre_root_stats_.incumbent_at_root = -pre_root_stats_.incumbent_at_root;
+    return result;
+}
+
+MipResult MipSolver::solveAfterLoadedJump(Real cutoff) {
+    if (!feasibility_jump_before_presolve_ || !pre_root_feasibility_jump_enabled_ || !presolve_ ||
+        pre_root_lp_free_enabled_ || pre_root_lp_light_enabled_ || !integer_bounds_ok_ ||
+        !problem_.hasIntegers() || problem_.hasNativeSos() || node_limit_ <= 0 ||
+        time_limit_ <= 0.0) {
+        return solveBelowCutoff(cutoff);
+    }
+    // One search with its own work cap, and no retries: the jump on the
+    // reduced model, which is smaller, has those.
+    const auto start = Deadline::Clock::now();
+    const auto deadline = Deadline::after(std::min(1.0, 0.1 * time_limit_), start);
+    auto jump = heuristic_detail::runPreRootFeasibilityJump(problem_, heuristic_seed_, deadline, 0);
+    HeuristicSolution point;
+    bool accepted = false;
+    if (jump.solution) {
+        point = std::move(*jump.solution);
+        jump.work += static_cast<std::uint64_t>(problem_.matrix.numNonzeros()) + problem_.num_rows +
+                     problem_.num_cols;
+        point.objective = heuristic_detail::computeObjective(problem_, point.values);
+        accepted = std::isfinite(point.objective) && isAcceptableIncumbent(point.values);
+    }
+    if (verbose_) {
+        log_.log("Pre-root feasibility jump (loaded model): work=%llu stop=%s objective=%.10e\n",
+                 static_cast<unsigned long long>(jump.work),
+                 accepted ? "feasible"
+                          : (jump.solution ? "rejected" : (deadline.passed() ? "guard" : "search")),
+                 log_obj_sign_ * (accepted ? point.objective : kInf));
+    }
+    const double jump_work = static_cast<double>(jump.work) * 1e-6;
+    // A point that misses the caller's cutoff is no answer.
+    const bool use_point = accepted && point.objective < cutoff;
+
+    struct RestoreRun {
+        MipSolver& solver;
+        double time_limit;
+        IncumbentObserver observer;
+        ~RestoreRun() {
+            solver.time_limit_ = time_limit;
+            solver.restart_cutoff_ = kInf;
+            solver.loaded_jump_point_ = nullptr;
+            solver.incumbent_observer_ = std::move(observer);
+        }
+    } restore{*this, time_limit_, incumbent_observer_};
+    constexpr const char* kSource = "loaded_feasibility_jump";
+    if (use_point) {
+        logIncumbent(point.objective, kSource);
+    }
+    if (use_point && incumbent_observer_) {
+        incumbent_observer_(point.values, kSource);
+        // The solve can find worse points on its way to a better one. The
+        // costs are copied: problem_ is the reduced model while it runs.
+        incumbent_observer_ = [outer = incumbent_observer_, costs = problem_.obj,
+                               offset = problem_.obj_offset, cutoff = point.objective](
+                                  const std::vector<Real>& x, const std::string& source) {
+            Real objective = offset;
+            for (std::size_t j = 0; j < costs.size(); ++j) {
+                objective += costs[j] * x[j];
+            }
+            if (objective < cutoff) {
+                outer(x, source);
+            }
+        };
+    }
+    const double jump_seconds =
+        std::chrono::duration<double>(Deadline::Clock::now() - start).count();
+    time_limit_ = std::max(0.0, time_limit_ - jump_seconds);
+    MipResult result;
+    if (use_point) {
+        restart_cutoff_ = point.objective;
+        loaded_jump_point_ = &point.values;
+        result = solveMinimization();
+    } else {
+        result = solveBelowCutoff(cutoff);
+    }
+    result.work_units += jump_work;
+    result.time_seconds += jump_seconds;
+    if (!use_point || result.status == Status::Unbounded ||
+        (!result.solution.empty() && result.objective < point.objective)) {
+        return result;
+    }
+    // Nothing better than the jump's point turned up. That point holds the
+    // loaded model, so a withdrawal of the solve's points did not mean it.
+    logIncumbent(point.objective, kSource);
+    result.solution = std::move(point.values);
+    result.objective = point.objective;
+    if (result.status == Status::Infeasible) {
+        result.status = Status::Optimal;
+        result.best_bound = point.objective;
+    }
+    result.best_bound = std::min(result.best_bound, point.objective);
+    result.gap = result.best_bound > -kInf ? computeGap(point.objective, result.best_bound) : kInf;
+    const bool at_limit = result.status == Status::NodeLimit || result.status == Status::TimeLimit;
+    if (at_limit && result.gap < gap_tol_) {
+        result.status = Status::Optimal;
+    }
+    result.gap_limit_reached = result.status == Status::Optimal && result.gap > 0.0;
     return result;
 }
 
@@ -7528,7 +7627,8 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
 
     // Print banner before presolve (uses original problem dimensions).
     const bool restarted = restart_cutoff_ < kInf;
-    if (verbose_ && problem_.hasIntegers() && !restarted) {
+    const std::vector<Real>* const loaded_jump_point = std::exchange(loaded_jump_point_, nullptr);
+    if (verbose_ && problem_.hasIntegers() && (!restarted || loaded_jump_point != nullptr)) {
         log_.log("mipx v0.3\n");
 
         // Thread count and platform capabilities.
@@ -7687,6 +7787,9 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             std::min({presolve_options.dependent_equations_time_limit,
                       std::max(1.0, std::min(0.01 * time_limit_, 100.0)), timeLeft()});
         presolver.setOptions(presolve_options);
+        if (loaded_jump_point != nullptr) {
+            presolver.setObjectiveCutoff(restart_cutoff_);
+        }
     }
     LpProblem working_problem;
     bool did_presolve = false;
@@ -7765,9 +7868,11 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         result.work_units = canonicalReportedWork(symmetry_pre_work);
         result.time_seconds = elapsed();
         if (verbose_) {
-            log_.log(integer_bounds_ok_ ? "Presolve detected infeasibility.\n"
-                                        : "An integer column has no integer value in its "
-                                          "bounds.\n");
+            log_.log(!integer_bounds_ok_ ? "An integer column has no integer value in its "
+                                           "bounds.\n"
+                     : loaded_jump_point != nullptr
+                         ? "Presolve found nothing better than the jump's point.\n"
+                         : "Presolve detected infeasibility.\n");
         }
         return result;
     }
@@ -8074,12 +8179,17 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     const bool pre_root_stage_enabled =
         (pre_root_lp_free_enabled_ || pre_root_lp_light_enabled_) && !discrete_vars.empty();
     if (pre_root_feasibility_jump_enabled_ && !pre_root_stage_enabled && best_solution.empty() &&
-        !discrete_vars.empty() && !problem_.hasNativeSos() && !restarted) {
+        !discrete_vars.empty() && !problem_.hasNativeSos() &&
+        (!restarted || loaded_jump_point != nullptr)) {
         const auto now = Deadline::Clock::now();
         const auto deadline = Deadline::after(std::min(3.0, 0.25 * timeLeft(now)), now);
+        std::vector<Real> start;
+        if (loaded_jump_point != nullptr) {
+            start = did_presolve ? presolver.mapForward(*loaded_jump_point) : *loaded_jump_point;
+        }
         auto jump = heuristic_detail::runPreRootFeasibilityJump(
             problem_, heuristic_seed_, deadline, pre_root_feasibility_jump_fresh_retries_,
-            pre_root_feasibility_jump_fresh_work_);
+            pre_root_feasibility_jump_fresh_work_, start);
         auto validationWork = [](const LpProblem& model) {
             return static_cast<std::uint64_t>(model.matrix.numNonzeros()) + model.num_rows +
                    model.num_cols;
@@ -9524,10 +9634,18 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     };
     if (restart_cutoff_ < incumbent) {
         // From here on the run looks only for what beats the restart's
-        // incumbent. Its point can violate the fixings, so there is none here.
+        // incumbent. Its point can violate the fixings, so there is none here,
+        // unless the jump held on to the loaded model's point: its image has
+        // the same objective up to rounding.
+        const bool same_point =
+            loaded_jump_point != nullptr && !best_solution.empty() &&
+            incumbent - restart_cutoff_ <= 1e-9 * std::max(1.0, std::abs(restart_cutoff_));
         incumbent = restart_cutoff_;
-        best_solution.clear();
-        if (objective_cutoff_ && root_bound >= pruneBound(incumbent)) {
+        if (!same_point) {
+            best_solution.clear();
+        }
+        if ((objective_cutoff_ || loaded_jump_point != nullptr) &&
+            root_bound >= pruneBound(incumbent)) {
             return incumbentOptimalResult();
         }
     }

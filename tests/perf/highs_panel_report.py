@@ -312,7 +312,9 @@ def phase_times(lines: list[tuple[float, str]], wall: float) -> tuple[dict[str, 
         add(phase, time - since)
         since, last = time, NEXT_PHASE[phase]
         # These lines end their phase.
-        if line.startswith("Pre-root "):
+        if line.startswith("Pre-root feasibility jump (loaded model)"):
+            last = "presolve"
+        elif line.startswith("Pre-root "):
             last = "root LP"
         elif line.startswith("Root LP "):
             last = "root cuts"
@@ -332,8 +334,13 @@ def phase_times(lines: list[tuple[float, str]], wall: float) -> tuple[dict[str, 
 MIPX_TREE = re.compile(
     r"[ *]{2} *\d+ +\d+ +-?\d+ +(?:\d+|-) +(?P<bound>\S+) +(?P<incumbent>\S+) +\S+ +\S+s$"
 )
+# The solve holds this point to its end, so a worse one logged later is no incumbent.
+MIPX_LOADED_JUMP = re.compile(
+    r"Pre-root feasibility jump \(loaded model\): .*objective=(?P<incumbent>\S+)"
+)
 MIPX_EVENTS = (
     MIPX_TREE,
+    MIPX_LOADED_JUMP,
     re.compile(r"Root LP \(.*obj = (?P<bound>[^,\s]+)"),
     re.compile(r"Cutting planes .* -> (?P<bound>\S+)$"),
     re.compile(r"Cutoff probing: .*bound=\S+->(?P<bound>\S+)"),
@@ -362,11 +369,16 @@ def read_events(
     cutoff: float | None = None,
 ) -> list[Event]:
     events = []
+    held = math.inf
     for time, line in lines:
         match = next((m for p in patterns if (m := p.match(line))), None)
         if match:
             got = match.groupdict()
             incumbent = number(got.get("incumbent"))
+            if incumbent is not None:
+                incumbent = min(incumbent, held)
+                if match.re is MIPX_LOADED_JUMP:
+                    held = incumbent
             if is_cutoff(incumbent, cutoff):
                 incumbent = None
             tree = match.re is MIPX_TREE or got.get("nodes", "0") != "0"

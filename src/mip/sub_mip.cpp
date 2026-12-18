@@ -34,6 +34,7 @@ MipResult solveSubMip(const LpProblem& sub, const SubMipSettings& settings,
     sub_solver.setHeuristicMode(HeuristicRuntimeMode::Deterministic);
     sub_solver.setHeuristicSeed(settings.seed);
     sub_solver.setPreRootFeasibilityJumpEnabled(false);
+    sub_solver.setFeasibilityJumpBeforePresolve(false);
     sub_solver.setPreRootLpFreeEnabled(false);
     sub_solver.setPreRootLpLightEnabled(false);
     sub_solver.setPreRootPortfolioEnabled(false);

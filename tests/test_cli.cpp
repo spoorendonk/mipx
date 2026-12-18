@@ -710,6 +710,20 @@ TEST_CASE("CLI: --log-incumbents logs each improvement once", "[cli][mip]") {
     }
 }
 
+TEST_CASE("CLI: --loaded-fj jumps before presolve and logs its point", "[cli][heuristics]") {
+    const std::string base =
+        "'" + testDataDir() + "/root_cuts_mip.lp' --threads 1 --verbose --log-incumbents ";
+    const std::string line = "Pre-root feasibility jump (loaded model): ";
+    CHECK_FALSE(runSolver(base).mentions(line));
+    CHECK_FALSE(runSolver(base + "--loaded-fj --no-loaded-fj").mentions(line));
+    CHECK_FALSE(runSolver(base + "--loaded-fj --no-presolve").mentions(line));
+    const auto run = runSolver(base + "--loaded-fj");
+    CHECK(run.exit_code == 0);
+    CHECK(run.mentions(line));
+    CHECK(run.mentions("(loaded_feasibility_jump)"));
+    CHECK(run.mentions("Objective: 2.5800000000e+02"));
+}
+
 TEST_CASE("CLI: an infeasible MIP reports no objective", "[cli]") {
     const auto run = runSolver("'" + testDataDir() + "/infeasible_mip.lp' --quiet");
 
