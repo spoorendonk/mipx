@@ -2615,6 +2615,58 @@ TEST_CASE("Pre-root Feasibility Jump bounds deterministic work on conflicting ro
     CHECK(expired.work == 0);
 }
 
+TEST_CASE("Pre-root Feasibility Jump retries refresh the target of a continuous slack",
+          "[mip][heuristics]") {
+    // Rows force every binary to 1, and their sum may exceed 1 only by y. The
+    // target of y dates from when that row had room, so a jump there repairs
+    // nothing once the binaries have moved (#875).
+    constexpr Index kBinaries = 12;
+    LpProblem model;
+    model.num_cols = kBinaries + 1;
+    model.num_rows = kBinaries + 1;
+    model.obj.assign(model.num_cols, 0.0);
+    model.obj.back() = 1.0;
+    model.col_type.assign(model.num_cols, VarType::Binary);
+    model.col_type.back() = VarType::Continuous;
+    model.col_lower.assign(model.num_cols, 0.0);
+    model.col_upper.assign(model.num_cols, 1.0);
+    model.col_upper.back() = kInf;
+    model.row_lower.assign(model.num_rows, 1.0);
+    model.row_lower.back() = -kInf;
+    model.row_upper.assign(model.num_rows, kInf);
+    model.row_upper.back() = 1.0;
+    std::vector<Triplet> entries;
+    for (Index j = 0; j < kBinaries; ++j) {
+        entries.push_back({j, j, 1.0});
+        entries.push_back({kBinaries, j, 1.0});
+    }
+    entries.push_back({kBinaries, kBinaries, -1.0});
+    model.matrix = SparseMatrix(model.num_rows, model.num_cols, entries);
+
+    const auto run = [&](std::uint64_t seed, Int retries) {
+        return heuristic_detail::runPreRootFeasibilityJump(model, seed, {}, retries);
+    };
+    // The draws of a seed depend on the standard library, and a few of them let
+    // y move last, where its old target is still good. So check many seeds.
+    Int trapped = 0;
+    for (std::uint64_t seed = 1; seed <= 20; ++seed) {
+        CAPTURE(seed);
+        const auto stale = run(seed, 0);
+        const auto fresh = run(seed, 1);
+        REQUIRE(fresh.solution);
+        CHECK(pointHoldsModel(model, fresh.solution->values));
+        // A search that finds a point ends the retries.
+        CHECK(run(seed, 3).work == fresh.work);
+        if (stale.solution) {
+            CHECK(fresh.work == stale.work);
+        } else {
+            CHECK(fresh.work > stale.work);
+            ++trapped;
+        }
+    }
+    CHECK(trapped > 0);
+}
+
 TEST_CASE("A root deadline keeps the pre-root Feasibility Jump incumbent",
           "[mip][heuristics][time_limit]") {
     const bool presolve = GENERATE(false, true);

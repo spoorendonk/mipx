@@ -286,6 +286,7 @@ void printUsage(FILE* out) {
                  "[--heur-deterministic|--heur-opportunistic] "
                  "[--root-feasjump-restarts N] [--root-lp-rounding-iterations N] "
                  "[--pre-root-fj|--no-pre-root-fj] "
+                 "[--pre-root-fj-fresh-retries N] "
                  "[--submip-rens|--no-submip-rens] "
                  "[--root-submip|--no-root-submip] "
                  "[--submip-rins|--no-submip-rins (serial tree)] "
@@ -484,6 +485,7 @@ int main(int argc, char* argv[]) {
     std::optional<mipx::Int> root_feasjump_restarts;
     std::optional<mipx::Int> root_lp_rounding_iterations;
     std::optional<bool> pre_root_fj;
+    std::optional<mipx::Int> pre_root_fj_fresh_retries;
     std::optional<bool> submip_rens;
     std::optional<bool> root_submip;
     std::optional<bool> submip_rins;
@@ -1178,6 +1180,17 @@ int main(int argc, char* argv[]) {
             pre_root_fj = true;
         } else if (arg == "--no-pre-root-fj") {
             pre_root_fj = false;
+        } else if (arg == "--pre-root-fj-fresh-retries" && i + 1 < argc) {
+            const std::string_view value = argv[++i];
+            mipx::Int retries = 0;
+            const auto end = value.data() + value.size();
+            const auto [parsed, ec] = std::from_chars(value.data(), end, retries);
+            if (ec != std::errc{} || parsed != end || retries < 0) {
+                std::fprintf(stderr,
+                             "--pre-root-fj-fresh-retries requires a non-negative integer\n");
+                return 1;
+            }
+            pre_root_fj_fresh_retries = retries;
         } else if (arg == "--root-submip") {
             root_submip = true;
         } else if (arg == "--no-root-submip") {
@@ -1833,6 +1846,9 @@ int main(int argc, char* argv[]) {
             }
             if (pre_root_fj) {
                 solver.setPreRootFeasibilityJumpEnabled(*pre_root_fj);
+            }
+            if (pre_root_fj_fresh_retries) {
+                solver.setPreRootFeasibilityJumpFreshRetries(*pre_root_fj_fresh_retries);
             }
             if (root_submip) {
                 solver.setRootSubMipsEnabled(*root_submip);

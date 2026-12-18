@@ -64,6 +64,7 @@ struct Jump {
     Real target = 0.0;
     Real score = 0.0;
     bool integral = false;
+    bool follows_rows = false;  // Its target is recomputed when its rows change.
 };
 
 struct Breakpoint {
@@ -74,11 +75,19 @@ struct Breakpoint {
 // Luteberget and Sartor, Feasibility Jump, sections 2.2–2.5.
 // The target is refreshed only for the variable that moves. Scores for
 // its neighbors stay current via the change in each shared row's contribution.
+//
+// `fresh_targets` departs from the paper on purpose (#875). A binary has only
+// one other value, so its target cannot go stale, but the best value of another
+// column depends on its rows. A continuous slack whose target dates from when
+// its row had room keeps it when the row becomes violated: that jump repairs
+// nothing, so the column never moves and the target is never refreshed. Neither
+// kind of search finds a point on every model where the other one does.
 class JumpSearch {
 public:
-    JumpSearch(const LpProblem& problem, std::uint64_t seed, Deadline deadline)
+    JumpSearch(const LpProblem& problem, std::uint64_t seed, Deadline deadline, bool fresh_targets)
         : problem_(problem),
           deadline_(deadline),
+          fresh_targets_(fresh_targets),
           limit_(kWorkPerNonzero * std::max(1, problem.matrix.numNonzeros()) +
                  4ULL * (static_cast<std::uint64_t>(problem.num_rows) + problem.num_cols)),
           rng_(seed),
@@ -86,7 +95,8 @@ public:
           jumps_(problem.num_cols),
           rows_(problem.num_rows),
           violated_(problem.num_rows),
-          improving_(problem.num_cols) {}
+          improving_(problem.num_cols),
+          stale_(fresh_targets ? problem.num_cols : 0) {}
 
     PreRootJumpResult run() {
         if (!initialize()) {
@@ -154,6 +164,7 @@ private:
             if (!(jump.lower <= jump.upper)) {
                 return false;
             }
+            jump.follows_rows = fresh_targets_ && jump.lower < jump.upper && !hasTwoValues(jump);
             values_[j] = std::clamp(0.0, jump.lower, jump.upper);
             if (!std::isfinite(values_[j])) {
                 return false;
@@ -202,6 +213,22 @@ private:
         return true;
     }
 
+    static bool hasTwoValues(const Jump& jump) {
+        return jump.integral && jump.upper - jump.lower == 1.0;
+    }
+
+    // Each column once, after all the row changes that made it stale.
+    bool refreshStaleJumps() {
+        while (stale_.size() > 0) {
+            const Index j = stale_[stale_.size() - 1];
+            stale_.set(j, false);
+            if (!refreshJump(j)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     bool refreshJump(Index j) {
         const auto col = problem_.matrix.col(j);
         if (!spend(1ULL + col.size())) {
@@ -211,7 +238,7 @@ private:
         const Real current = values_[j];
         Real target = current;
         if (col.size() > 0 && jump.lower < jump.upper) {
-            if (jump.integral && jump.upper - jump.lower == 1.0) {
+            if (hasTwoValues(jump)) {
                 target = current == jump.lower ? jump.upper : jump.lower;
             } else if (!minimizeColumn(j, col, target)) {
                 return false;
@@ -375,10 +402,17 @@ private:
             for (Index k = 0; k < row.size(); ++k) {
                 const Index j = row.indices[k];
                 auto& jump = jumps_[j];
+                if (jump.follows_rows) {
+                    stale_.set(j, true);
+                    continue;
+                }
                 const Real shift = row.values[k] * (jump.target - values_[j]);
                 jump.score += std::min(violation, lower ? shift : -shift);
                 improving_.set(j, jump.score > kScoreTol);
             }
+        }
+        if (!refreshStaleJumps()) {
+            return -1;
         }
         const auto row = problem_.matrix.row(violated_[sampleIndex(violated_.size())]);
         if (!spend(row.size())) {
@@ -417,7 +451,14 @@ private:
             for (Index p = 0; p < row.size(); ++p) {
                 const Index j = row.indices[p];
                 auto& jump = jumps_[j];
-                if (j == moved || jump.target == values_[j]) {
+                if (j == moved) {
+                    continue;
+                }
+                if (jump.follows_rows) {
+                    stale_.set(j, true);
+                    continue;
+                }
+                if (jump.target == values_[j]) {
                     continue;
                 }
                 const Real shift = row.values[p] * (jump.target - values_[j]);
@@ -428,11 +469,12 @@ private:
             }
             setActivity(i, new_activity);
         }
-        return refreshJump(moved);
+        return refreshStaleJumps() && refreshJump(moved);
     }
 
     const LpProblem& problem_;
     Deadline deadline_;
+    bool fresh_targets_;
     std::uint64_t limit_;
     std::uint64_t work_ = 0;
     std::uint64_t next_clock_check_ = 0;
@@ -442,17 +484,21 @@ private:
     std::vector<RowPenalty> rows_;
     DenseSet violated_;
     DenseSet improving_;
+    DenseSet stale_;
     std::vector<Breakpoint> points_;
 };
 
 }  // namespace
 
 PreRootJumpResult runPreRootFeasibilityJump(const LpProblem& problem, std::uint64_t seed,
-                                            Deadline deadline) {
-    if (deadline.passed()) {
-        return {};
+                                            Deadline deadline, Int fresh_retries) {
+    PreRootJumpResult result;
+    for (Int t = 0; t <= fresh_retries && !result.solution && !deadline.passed(); ++t) {
+        const std::uint64_t earlier = result.work;
+        result = JumpSearch(problem, seed + static_cast<std::uint64_t>(t), deadline, t > 0).run();
+        result.work += earlier;
     }
-    return JumpSearch(problem, seed, deadline).run();
+    return result;
 }
 
 }  // namespace mipx::heuristic_detail
