@@ -10109,9 +10109,10 @@ TEST_CASE("Presolve: dual implied equations still convert on the given bounds", 
     // #845's guard leaves the rule alone on bounds no reduction moved: x0
     // has cost 1 and only row 0, x0 + x1 >= 1, in its way down, and at its
     // given lower bound of -10 the row is tight before x1's given 5. So the
-    // row becomes x0 + x1 = 1. x1's cost keeps dual fixing off both.
+    // row becomes x0 + x1 = 1. x1's cost keeps dual fixing off both, and
+    // differs from x0's so that the two columns are not parallel.
     const LpProblem lp =
-        rowsModel({1.0, 1.0}, {-10.0, 0.0}, {10.0, 5.0}, {{1.0, kInf, {{0, 1.0}, {1, 1.0}}}});
+        rowsModel({1.0, 2.0}, {-10.0, 0.0}, {10.0, 5.0}, {{1.0, kInf, {{0, 1.0}, {1, 1.0}}}});
     PresolveOptions options;
     options.enable_dual_implied_equations = true;
     Presolver presolver;
