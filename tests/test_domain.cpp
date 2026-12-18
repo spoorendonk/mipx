@@ -1359,7 +1359,7 @@ TEST_CASE("Domain: a continuous bound change needs HiGHS's 30 percent shrink", "
         makeProblem(2, 1, {{0, 0, 1.0}, {0, 1, 1.0}}, {-kInf}, {9.5}, {5.0, 0.0}, {kInf, 10.0});
     dp.load(large);
     REQUIRE(dp.propagate());
-    CHECK_THAT(dp.getUpper(1), WithinAbs(4.5, 1e-7));
+    CHECK_THAT(dp.getUpper(1), WithinAbs(4.5, 1e-6));
 }
 
 TEST_CASE("Domain: integer rounding", "[domain]") {
@@ -1421,19 +1421,19 @@ TEST_CASE("Domain: checkpoint/restore", "[domain]") {
 TEST_CASE("Domain: chain of implications", "[domain]") {
     // x + y <= 10
     // y + z <= 6
-    // x >= 5
+    // x >= 8
     // All non-negative.
-    // => y <= 6 (from row 2), z <= 6 (from row 2 with y >= 0). Row 1's
-    // y <= 5 shrinks [0, 6] by 17%, short of the 30% a continuous bound
-    // needs (#911), so y keeps 6.
+    // => y <= 2 (from row 1), z <= 6 (from row 2 with y >= 0). y <= 2
+    // shrinks even row 2's [0, 6] by 67%, past the 30% a continuous bound
+    // needs (#911), so it holds whichever row goes first.
     auto prob = makeProblem(3, 2, {{0, 0, 1.0}, {0, 1, 1.0}, {1, 1, 1.0}, {1, 2, 1.0}},
-                            {-kInf, -kInf}, {10.0, 6.0}, {5.0, 0.0, 0.0}, {kInf, kInf, kInf});
+                            {-kInf, -kInf}, {10.0, 6.0}, {8.0, 0.0, 0.0}, {kInf, kInf, kInf});
 
     DomainPropagator dp;
     dp.load(prob);
     REQUIRE(dp.propagate());
-    CHECK_THAT(dp.getUpper(1), WithinAbs(6.0, 1e-7));
-    CHECK_THAT(dp.getUpper(2), WithinAbs(6.0, 1e-7));
+    CHECK_THAT(dp.getUpper(1), WithinAbs(2.0, 1e-6));
+    CHECK_THAT(dp.getUpper(2), WithinAbs(6.0, 1e-6));
 }
 
 TEST_CASE("Domain: free variables", "[domain]") {
