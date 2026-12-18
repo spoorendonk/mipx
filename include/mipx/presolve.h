@@ -1031,9 +1031,9 @@ private:
     /// in the row's activity, from where the model may hold it: at most kTol,
     /// or more for crossed bounds, which are fixed regardless. A fold
     /// multiplies it: 1.2e-9 reached 1.7e-6 in an emptied row, and a
-    /// feasible LP read as infeasible (#819). Only the budgets of the
-    /// implied-free aggregator and sparsify read it, not sideRounding: it is
-    /// a tolerance spent, not rounding.
+    /// feasible LP read as infeasible (#819). The budgets of the implied-free
+    /// aggregator and sparsify read it, and crossingAllowance (#846), not
+    /// sideRounding: it is a tolerance spent, not rounding.
     void chargeFixing(Index row, Real displacement);
     /// How far, in the row's activity, a bound the row implies may cross a
     /// column's opposite bound by the rounding of the row's sides alone: four
@@ -1041,6 +1041,13 @@ private:
     /// sides (#669). Not a tolerance: kTol of activity through a coefficient
     /// of 1e-6 would be a crossing of 0.01, a real one.
     [[nodiscard]] Real sideRounding(Index row) const;
+    /// sideRounding plus what the row's activity is off by already: the
+    /// displacement of the columns fixed in it and the rounding of its folded
+    /// coefficients (row_coef_rounding_), at most 1e-7. A crossing within it
+    /// is presolve's own doing: x2 fixed 6e-12 off moved a row of coefficient
+    /// 1e3 by 6e-9, which through 0.01 crossed x0's bounds by 6e-7 and read a
+    /// feasible LP as infeasible (#846, seed 174335 under the aggregator).
+    [[nodiscard]] Real crossingAllowance(Index row) const;
     /// Infeasibility tolerance of a row: kTol relative to its magnitude, the
     /// largest of 1, its original sides and every term folded into them. The
     /// sides carry the rounding of those terms, so an emptied row's rhs can be

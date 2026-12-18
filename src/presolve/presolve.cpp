@@ -906,12 +906,13 @@ Index Presolver::removeSingletonRows(LpProblem& lp, std::vector<bool>& col_remov
         // and read as infeasible (#669, seed 4343 with dominated columns); a
         // fixing of 1e6 x 1001.001 folded into a side at 1e9 rounds by 2e-8,
         // and through 0.3 crossed by 3e-8 (seed 114125 with single-equation
-        // dual fixing).
+        // dual fixing). So does one past it by what the columns fixed in the
+        // row have moved its activity (crossingAllowance, #846).
         if (lp.col_type[singleton_col] == VarType::Continuous) {
             const Real a_abs = std::abs(singleton_coeff);
             const Real lb = lp.col_lower[singleton_col];
             const Real ub = lp.col_upper[singleton_col];
-            const Real allowance = sideRounding(i);
+            const Real allowance = crossingAllowance(i);
             if (new_lb > ub && a_abs * (new_lb - ub) <= allowance) {
                 new_lb = ub;
             }
@@ -3376,6 +3377,12 @@ Real Presolver::sideRounding(Index row) const {
     return 4.0 * std::numeric_limits<Real>::epsilon() * row_scale_[row] + row_rounding_[row];
 }
 
+Real Presolver::crossingAllowance(Index row) const {
+    // What the aggregator's fold budget takes at most (kMaxShiftRounding).
+    constexpr Real kMaxCharge = 0.1 * heuristic_detail::kFeasTol;
+    return sideRounding(row) + std::min(row_coef_rounding_[row], kMaxCharge);
+}
+
 Index Presolver::removeForcingRows(LpProblem& lp, std::vector<bool>& col_removed,
                                    std::vector<bool>& row_removed,
                                    std::vector<Index>& row_active_nnz,
@@ -4239,10 +4246,11 @@ Index Presolver::activityBoundTightening(LpProblem& lp, std::vector<bool>& col_r
             }
             // The quotient is rounded outward, so a continuous bound past the
             // opposite one by no more, in the row's activity, than the
-            // rounding of the row's sides crosses by that rounding only, as a
-            // singleton row's may: it is taken as that bound (#669 review).
+            // rounding of the row's sides and the displacement of the columns
+            // fixed in it (crossingAllowance, #846) crosses by those only, as
+            // a singleton row's may: it is taken as that bound (#669 review).
             if (lp.col_type[j] == VarType::Continuous) {
-                const Real allowance = sideRounding(i);
+                const Real allowance = crossingAllowance(i);
                 const Real lb = lp.col_lower[j];
                 const Real ub = lp.col_upper[j];
                 if (new_lb > ub && std::abs(a) * (new_lb - ub) <= allowance) {

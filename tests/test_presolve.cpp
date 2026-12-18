@@ -3710,6 +3710,95 @@ TEST_CASE("Presolve: MipSolver checks an Infeasible of the final primal toleranc
     }
 }
 
+TEST_CASE("Presolve: a crossing the fixed columns explain is not infeasible (#846)", "[presolve]") {
+    // Feasible LPs of #599's generator, each with a column its rows pin to a
+    // single value. Activity tightening leaves the column a width
+    // of about 1e-11, the fixed-column step takes one end, and what that
+    // moves a row's activity by crossed another column's bounds through a
+    // small coefficient, past the rounding of the row's sides.
+    PresolveOptions aggregator;
+    aggregator.enable_aggregator = true;
+    const auto check = [](const LpProblem& lp, const PresolveOptions& options, Real optimum) {
+        Presolver presolver;
+        const auto [objective, holds] = presolvedObjective(lp, presolver, options);
+        CHECK(holds);
+        CHECK_THAT(objective, WithinAbs(optimum, 1e-6));
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.setNumThreads(1);
+        solver.setRootPresolveOptions(options);
+        solver.load(lp);
+        const auto result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        CHECK_THAT(result.objective, WithinAbs(optimum, 1e-6));
+        CHECK(pointHoldsModel(lp, result.solution));
+    };
+    SECTION("seed 174335, under the aggregator") {
+        // Its one feasible point is (0, 1e4, 0, 0).
+        const auto lp = buildScaledLp(
+            {0.001, 0.0, 7.0, -7.0}, {-kInf, 9999.9999, -kInf, -100.0}, {kInf, kInf, 0.0, 0.001},
+            {-10000.0, -kInf, -490000.0, 10000.0, 10000000.0}, {kInf, 0.0, kInf, kInf, kInf},
+            {{0, 0, 0.01},
+             {0, 1, -1.0},
+             {0, 2, 100.0},
+             {1, 3, 49.0},
+             {1, 0, 0.3},
+             {2, 1, -49.0},
+             {2, 2, 1000.0},
+             {3, 0, -0.1},
+             {3, 1, 1.0},
+             {3, 3, 49.0},
+             {3, 2, -0.001},
+             {4, 2, 1000000.0},
+             {4, 3, 0.1},
+             {4, 1, 1000.0}});
+        for (const auto& options : {PresolveOptions{}, aggregator, PresolveOptions::mip()}) {
+            check(lp, options, 0.0);
+        }
+    }
+    SECTION("seed 59691, in the defaults") {
+        // Its one feasible point is (0, 1000).
+        const auto lp = buildScaledLp({-2.0, -1.0}, {0.0, -kInf}, {100.001, 1100.0}, {-kInf, -kInf},
+                                      {10000.0, -1000.0},
+                                      {{0, 1, 10.0}, {0, 0, 7.0}, {1, 0, -0.001}, {1, 1, -1.0}});
+        for (const auto& options : {PresolveOptions{}, aggregator, PresolveOptions::mip()}) {
+            check(lp, options, -1000.0);
+        }
+    }
+    SECTION("seed 48272, in the defaults, through activity tightening alone") {
+        // Its one optimum is (0, 5, 0, 0), where r0 and r1 pin x2 to 0.
+        const auto lp = buildScaledLp({-0.1, -1.0, -1.0, 2.0}, {-kInf, 4.0, 0.0, -kInf},
+                                      {0.0, kInf, kInf, kInf}, {-kInf, -kInf, -0.005, -kInf, -kInf},
+                                      {10.0, 5.0, kInf, -5.0, 0.001},
+                                      {{0, 2, 1.0},
+                                       {0, 1, 2.0},
+                                       {1, 1, 1.0},
+                                       {1, 2, 1.0},
+                                       {2, 3, -0.001},
+                                       {2, 1, -0.001},
+                                       {3, 1, -1.0},
+                                       {3, 2, 10.0},
+                                       {3, 3, -0.3},
+                                       {4, 3, -0.001},
+                                       {4, 0, 7.0}});
+        for (const auto& options : {PresolveOptions{}, aggregator, PresolveOptions::mip()}) {
+            check(lp, options, -5.0);
+        }
+    }
+    SECTION("a real crossing is still infeasible") {
+        // 59691 with the last row's side 1e-5 further in: x0 <= -1.4e-5.
+        const auto lp = buildScaledLp({-2.0, -1.0}, {0.0, -kInf}, {100.001, 1100.0}, {-kInf, -kInf},
+                                      {10000.0, -1000.00001},
+                                      {{0, 1, 10.0}, {0, 0, 7.0}, {1, 0, -0.001}, {1, 1, -1.0}});
+        for (const auto& options : {PresolveOptions{}, aggregator, PresolveOptions::mip()}) {
+            Presolver presolver;
+            presolver.setOptions(options);
+            (void)presolver.presolve(lp);
+            CHECK(presolver.isInfeasible());
+        }
+    }
+}
+
 TEST_CASE("Presolve: a substituted row inherits no rounding from an exact pivot side",
           "[presolve]") {
     // #680's infeasible sweep, seed 6882 (#599's generator) as generated:
