@@ -1162,7 +1162,8 @@ private:
     std::vector<Real> row_coef_rel_abs_;
     /// The singleton rows dropped into a column's bounds, a list per column
     /// from its last: the bounds the row implies on the column, and its
-    /// |coefficient| (#863).
+    /// |coefficient| (#863). Merging a parallel column into it moves them as
+    /// it moves the column's bounds.
     struct DroppedRow {
         Real lower;
         Real upper;
