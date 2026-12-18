@@ -2787,21 +2787,29 @@ public:
                      std::span<const Index> /*basis_cols*/) override {
         ++seen_;
         if (seen_ >= first_ && seen_ < first_ + count_) {
+            if (seen_ == first_) {
+                updates_at_throw_ = updates_;
+            }
             throw std::runtime_error("SparseLU::factorize: singular basis matrix");
         }
+        updates_ = 0;
     }
     void onFtran(std::span<const Real> /*rhs*/, std::span<const Index> /*pattern*/,
                  bool /*keep_spike*/) override {}
     void onBtran(std::span<const Real> /*rhs*/, std::span<const Index> /*pattern*/) override {}
     void onBtranResult(std::span<const Real> /*result*/,
                        std::span<const Index> /*pattern*/) override {}
-    void onUpdate(Index /*pivot_pos*/) override {}
+    void onUpdate(Index /*pivot_pos*/) override { ++updates_; }
     [[nodiscard]] int seen() const { return seen_; }
+    // The updates past the last factorization when the first throw came.
+    [[nodiscard]] int updatesAtThrow() const { return updates_at_throw_; }
 
 private:
     int first_;
     int count_;
     int seen_ = 0;
+    int updates_ = 0;
+    int updates_at_throw_ = -1;
 };
 }  // namespace
 
@@ -2817,6 +2825,7 @@ TEST_CASE("DualSimplex: a singular basis mid-solve backtracks under singular_bac
         DualSimplexSolver::RefactorStats refactors;
         bool start_singular = false;
         int factorizations = 0;
+        int updates_at_throw = -1;
     };
     const auto run = [&lp](bool backtrack, int first, int count) {
         DualSimplexOptions opts;
@@ -2834,6 +2843,7 @@ TEST_CASE("DualSimplex: a singular basis mid-solve backtracks under singular_bac
         r.refactors = solver.getRefactorStats();
         r.start_singular = solver.basisStartStats().singular_recovery;
         r.factorizations = observer.seen();
+        r.updates_at_throw = observer.updatesAtThrow();
         return r;
     };
     const Run reference = run(true, 0, 0);
@@ -2846,6 +2856,8 @@ TEST_CASE("DualSimplex: a singular basis mid-solve backtracks under singular_bac
 
     SECTION("backtrack") {
         const Run r = run(true, 3, 1);
+        // A basis the updates made, more than one past the saved one.
+        REQUIRE(r.updates_at_throw > 1);
         optimal(r);
         CHECK(r.refactors.singular_backtrack == 1);
         CHECK(r.refactors.singular_recovery == 0);

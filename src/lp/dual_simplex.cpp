@@ -3327,6 +3327,17 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         std::vector<std::uint8_t> row_exact;
     } backtrack;
     bool backtrack_limit_lowered = false;
+    // A pass that ends on a lowered limit leaves the LU its own limit.
+    struct BacktrackLimitScope {
+        SparseLU& lu;
+        const bool& lowered;
+        Int limit;
+        ~BacktrackLimitScope() {
+            if (lowered) {
+                lu.setMaxUpdates(limit);
+            }
+        }
+    } backtrack_limit_scope{lu_, backtrack_limit_lowered, lu_update_limit};
     const auto putBacktrackingBasis = [&]() {
         if (!options_.singular_backtrack) {
             return;
@@ -3342,7 +3353,8 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         backtrack.primal = primal_;
         backtrack.weights = devex_weights_;
         backtrack.row_exact = dse_row_exact_;
-        // Charge: the copies.
+        // Charge: the copies. The only cost on a path that never goes
+        // singular, and only the work counter (and so a work limit) sees it.
         chargeWork(ActualWorkStats::Rebuild, 5 * static_cast<std::uint64_t>(numVars()) +
                                                  3 * static_cast<std::uint64_t>(num_rows_));
         if (backtrack_limit_lowered) {
@@ -3403,8 +3415,12 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             }
         } catch (const std::runtime_error&) {
             // HiGHS gives up on a backtrack within one update of the saved
-            // basis; here the crash basis takes over.
-            if (options_.singular_backtrack && backtrack.saved && updates > 1) {
+            // basis; here the crash basis takes over. So it does for a
+            // basis the updates did not make (a pass's start, a stall
+            // restart), whose distance from the saved one is not `updates`.
+            const bool from_updates =
+                trigger != &RefactorStats::start && trigger != &RefactorStats::stall_restart;
+            if (options_.singular_backtrack && backtrack.saved && from_updates && updates > 1) {
                 ++basis_epoch;
                 repair_rejected_row = -1;
                 getBacktrackingBasis();
@@ -7086,9 +7102,10 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 basis_pos_ = std::move(loose_optimum->basis_pos);
                 nonbasic_pos_ = std::move(loose_optimum->nonbasic_pos);
                 ++basis_epoch;
+                // The updates did not make this basis: no backtrack from it.
+                backtrack.saved = false;
                 // A basis that factored before: were it to come back singular,
-                // the slack basis or the backtracking basis put in its place
-                // would be no optimum.
+                // the slack basis put in its place would be no optimum.
                 const Int singular =
                     refactor_stats_.singular_recovery + refactor_stats_.singular_backtrack;
                 if (!factorBasis(&RefactorStats::empty_ratio_test)) {
