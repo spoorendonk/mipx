@@ -936,7 +936,6 @@ Index Presolver::removeSingletonRows(LpProblem& lp, std::vector<bool>& col_remov
         const Real a_abs = std::abs(singleton_coeff);
         if (new_lb > lp.col_lower[singleton_col] + kTol) {
             lp.col_lower[singleton_col] = new_lb;
-            lower_scale_[singleton_col] = a_abs;
             tightened = true;
             ++stats_.bounds_tightened;
             markRowsTouchingCol(*work_, singleton_col, row_removed, next_dirty_rows);
@@ -944,7 +943,6 @@ Index Presolver::removeSingletonRows(LpProblem& lp, std::vector<bool>& col_remov
         }
         if (new_ub < lp.col_upper[singleton_col] - kTol) {
             lp.col_upper[singleton_col] = new_ub;
-            upper_scale_[singleton_col] = a_abs;
             tightened = true;
             ++stats_.bounds_tightened;
             markRowsTouchingCol(*work_, singleton_col, row_removed, next_dirty_rows);
@@ -1006,13 +1004,8 @@ Index Presolver::removeSingletonRows(LpProblem& lp, std::vector<bool>& col_remov
             return changes;
         }
 
-        // A bound the row implies within kTol of the one kept is missed with it.
-        if (std::abs(implied_lb - lp.col_lower[singleton_col]) <= kTol) {
-            lower_scale_[singleton_col] = std::max(lower_scale_[singleton_col], a_abs);
-        }
-        if (std::abs(implied_ub - lp.col_upper[singleton_col]) <= kTol) {
-            upper_scale_[singleton_col] = std::max(upper_scale_[singleton_col], a_abs);
-        }
+        dropped_rows_.push_back({implied_lb, implied_ub, a_abs, last_dropped_row_[singleton_col]});
+        last_dropped_row_[singleton_col] = static_cast<Index>(dropped_rows_.size()) - 1;
         checkAbsorbedCrossing(lp, singleton_col);
         removeActiveRow(*work_, i, col_removed, row_removed, row_active_nnz, col_active_nnz,
                         next_dirty_rows, next_dirty_cols);
@@ -1803,17 +1796,6 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
             if (std::isnan(implied)) {
                 return;
             }
-            // x_e misses its bound by |beta| times what x_k misses this by.
-            const Real scale = std::abs(beta) * (eliminated_lower ? lower_scale_[best_elim]
-                                                                  : upper_scale_[best_elim]);
-            Real& kept_scale = kept_lower ? lower_scale_[best_keep] : upper_scale_[best_keep];
-            const Real kept = kept_lower ? lp.col_lower[best_keep] : lp.col_upper[best_keep];
-            const Real tighter = kept_lower ? implied - kept : kept - implied;
-            if (tighter > kTol) {
-                kept_scale = scale;
-            } else if (tighter >= -kTol) {
-                kept_scale = std::max(kept_scale, scale);
-            }
             if (kept_lower) {
                 if (implied > lp.col_lower[best_keep]) {
                     lp.col_lower[best_keep] = implied;
@@ -1866,15 +1848,14 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
                 lp.col_lower[best_keep] = lp.col_upper[best_keep];
             }
         } else if (crossing > 0.0) {
-            // The side that loses is missed, and so is a singleton row dropped
-            // into it, by as much as its coefficient makes of the crossing.
             if (upper_projected && !lower_projected) {
-                markAbsorbedMiss(best_keep, crossing, lower_scale_[best_keep]);
                 lp.col_lower[best_keep] = lp.col_upper[best_keep];
             } else {
-                markAbsorbedMiss(best_keep, crossing, upper_scale_[best_keep]);
                 lp.col_upper[best_keep] = lp.col_lower[best_keep];
             }
+            // A singleton row dropped into x_k's losing side is missed. Those
+            // dropped into x_e's hold, as postsolve clamps it to its bounds.
+            markDroppedRowMiss(best_keep, lp.col_lower[best_keep], lp.col_lower[best_keep]);
         }
         if (lower_projected || upper_projected) {
             markRowsTouchingCol(*work_, best_keep, row_removed, next_dirty_rows);
@@ -4296,15 +4277,12 @@ Index Presolver::activityBoundTightening(LpProblem& lp, std::vector<bool>& col_r
             }
 
             bool tightened = false;
-            // Row i stays, so it shows what a miss of these bounds does to it.
             if (new_ub < lp.col_upper[j] - kTol) {
                 lp.col_upper[j] = new_ub;
-                upper_scale_[j] = 1.0;
                 tightened = true;
             }
             if (new_lb > lp.col_lower[j] + kTol) {
                 lp.col_lower[j] = new_lb;
-                lower_scale_[j] = 1.0;
                 tightened = true;
             }
 
@@ -7254,8 +7232,8 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
     row_coef_rounding_.assign(lp.num_rows, 0.0);
     row_coef_rel_.assign(lp.num_rows, 0.0);
     row_coef_rel_abs_.assign(lp.num_rows, 0.0);
-    lower_scale_.assign(lp.num_cols, 1.0);
-    upper_scale_.assign(lp.num_cols, 1.0);
+    dropped_rows_.clear();
+    last_dropped_row_.assign(lp.num_cols, -1);
     entry_coef_rel_.clear();
     // A side at or past kHugeBound is none, as the reductions read it: 1e30
     // in the scale would make the row's tolerance 1e22 (#680).
@@ -7883,20 +7861,29 @@ bool Presolver::acceptEmptiedRow(const LpProblem& lp, Index row) {
 }
 
 void Presolver::checkAbsorbedCrossing(const LpProblem& lp, Index col) {
-    if (!boundsCross(lp.col_lower[col], lp.col_upper[col])) {
-        // Which of the two the column is fixed at is not known here.
-        markAbsorbedMiss(col, lp.col_lower[col] - lp.col_upper[col],
-                         std::max(lower_scale_[col], upper_scale_[col]));
+    const Real lower = lp.col_lower[col];
+    const Real upper = lp.col_upper[col];
+    if (lower > upper && !boundsCross(lower, upper)) {
+        markDroppedRowMiss(col, lower, upper);
     }
 }
 
-void Presolver::markAbsorbedMiss(Index col, Real crossing, Real scale) {
-    // Bounds crossed within kTol fix the column at one of them, and the row
+void Presolver::markDroppedRowMiss(Index col, Real lower, Real upper) {
+    // Bounds crossed within kTol fix the column at one of them, and a row
     // that gave the other misses by the crossing times its coefficient: 1e-9
     // through 1e4 is 1e-5, on an infeasible LP (#863, seed 177586). That row
     // is gone, so no emptied row shows the miss. It is acceptEmptiedRow's
     // band, and goes the same way: certified by the replay, or given up.
-    const Real miss = crossing * scale;
+    Real miss = 0.0;
+    Real scale = 0.0;
+    for (Index k = last_dropped_row_[col]; k >= 0; k = dropped_rows_[k].previous) {
+        const DroppedRow& row = dropped_rows_[k];
+        const Real row_miss = row.scale * std::max(lower - row.upper, row.lower - upper);
+        if (row_miss > miss) {
+            miss = row_miss;
+            scale = row.scale;
+        }
+    }
     if (!(miss > heuristic_detail::kFeasTol)) {
         return;
     }

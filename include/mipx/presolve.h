@@ -1069,7 +1069,7 @@ private:
     /// model as loaded, and nothing tells presolve's rounding from a real
     /// miss there. Unless presolve proves infeasibility, it gives up (#679).
     /// Set too by a column whose bounds cross within kTol but by as much in a
-    /// dropped singleton row (markAbsorbedMiss).
+    /// dropped singleton row (markDroppedRowMiss).
     bool emptied_row_in_band_ = false;
     /// HiGHS's trySparsify: sparsify runs at the next fixpoint, once, and
     /// again after probing.
@@ -1134,12 +1134,13 @@ private:
     /// slack; otherwise dropped, and past kFeasTol it marks the run to give
     /// up (#679). Returns false when infeasible.
     bool acceptEmptiedRow(const LpProblem& lp, Index row);
-    /// Column `col`'s bounds, crossed within kTol but by more than kFeasTol in
-    /// the activity of a dropped singleton row that gave one of them, mark the
-    /// run to give up unless the replay certifies the crossing (#863).
+    /// Column `col`'s bounds, crossed within kTol: which of them the column is
+    /// fixed at is not known, so both are checked (markDroppedRowMiss).
     void checkAbsorbedCrossing(const LpProblem& lp, Index col);
-    /// The same for a bound of `col` missed by `crossing`, of scale `scale`.
-    void markAbsorbedMiss(Index col, Real crossing, Real scale);
+    /// With `col` at `lower` or at `upper`, a singleton row dropped into its
+    /// bounds that misses by more than kFeasTol marks the run to give up,
+    /// unless the replay certifies the crossing (#863).
+    void markDroppedRowMiss(Index col, Real lower, Real upper);
     /// Hand back `problem` unreduced: empty postsolve stack, identity maps.
     [[nodiscard]] LpProblem giveUp(const LpProblem& problem);
 
@@ -1157,12 +1158,17 @@ private:
     /// the implied-free aggregator has changed one of the row's coefficients.
     std::vector<Real> row_coef_rel_;
     std::vector<Real> row_coef_rel_abs_;
-    /// What a miss of a column's lower (upper) bound is multiplied by in the
-    /// dropped singleton row that gave it: the row's |coefficient|, the
-    /// largest where several gave it within kTol, carried through doubleton
-    /// substitutions. 1 for a bound no dropped row gave (#863).
-    std::vector<Real> lower_scale_;
-    std::vector<Real> upper_scale_;
+    /// The singleton rows dropped into a column's bounds, a list per column
+    /// from its last: the bounds the row implies on the column, and its
+    /// |coefficient| (#863).
+    struct DroppedRow {
+        Real lower;
+        Real upper;
+        Real scale;
+        Index previous;
+    };
+    std::vector<DroppedRow> dropped_rows_;
+    std::vector<Index> last_dropped_row_;
     /// Each coefficient's own relative error, by row << 32 | column, for the
     /// entries the aggregator has produced; absent is exact.
     std::unordered_map<std::uint64_t, Real> entry_coef_rel_;
