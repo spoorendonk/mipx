@@ -503,6 +503,7 @@ TEST_CASE("Root sub-MIPs: the RENS dive's point lies on the rows", "[rootsubmip]
 TEST_CASE("Sub-MIP RINS: in a sub-MIP it only dives and keeps the optimum", "[rootsubmip]") {
     std::mt19937 rng(8701);
     Int ran = 0;
+    Int reached = 0;  // Solves whose last RINS got to where a sub-MIP would start.
     Int same_tree = 0;
     Int stopped = 0;
     for (Int k = 0; k < 200; ++k) {
@@ -541,6 +542,9 @@ TEST_CASE("Sub-MIP RINS: in a sub-MIP it only dives and keeps the optimum", "[ro
         // In a sub-MIP its incumbent is one it found, so RINS only dives
         // (HiGHS: numImprovingSols != 0).
         CHECK(rins.sub_mips == 0);
+        // The last RINS sets its fixing rate only once its dive is past the
+        // stops before a sub-MIP; from 0.1 on it would have solved one.
+        reached += rins.ran && rins.fixing_rate >= 0.1 ? 1 : 0;
         if (rins.ran && rins.incumbents == 0) {
             // It works on a copy of the node LP, so the tree goes on unchanged.
             CHECK(result.nodes == without.nodes);
@@ -548,16 +552,18 @@ TEST_CASE("Sub-MIP RINS: in a sub-MIP it only dives and keeps the optimum", "[ro
             ++same_tree;
         }
     }
-    CAPTURE(ran, same_tree, stopped);
+    CAPTURE(ran, same_tree, stopped, reached);
     CHECK(ran > 0);
     CHECK(stopped > 0);
     CHECK(same_tree > 0);
+    CHECK(reached > 0);
 }
 
-TEST_CASE("Sub-MIP RINS: outside a sub-MIP it solves sub-MIPs that improve", "[rootsubmip]") {
+TEST_CASE("Sub-MIP RINS: outside a sub-MIP it solves sub-MIPs and keeps the optimum",
+          "[rootsubmip]") {
     std::mt19937 rng(8703);
-    Int sub_mips = 0;
-    Int improved = 0;
+    Int with_sub_mips = 0;  // Solves in which RINS solved a sub-MIP.
+    Int improved = 0;       // Incumbents RINS found, by its dive or its sub-MIPs.
     for (Int k = 0; k < 200; ++k) {
         LpProblem lp = randomModel(rng, 4 + k % 5);
         if (k % 4 == 3) {
@@ -578,11 +584,11 @@ TEST_CASE("Sub-MIP RINS: outside a sub-MIP it solves sub-MIPs that improve", "[r
         CHECK_THAT(result.objective, WithinAbs(*optimum, kObjTol));
         REQUIRE(holds(lp, result.solution, 1e-6));
         const auto& rins = solver.getSubMipRinsStats();
-        sub_mips += rins.sub_mips;
+        with_sub_mips += rins.sub_mips > 0 ? 1 : 0;
         improved += rins.incumbents;
     }
-    CAPTURE(sub_mips, improved);
-    CHECK(sub_mips > 0);
+    CAPTURE(with_sub_mips, improved);
+    CHECK(with_sub_mips > 0);
     CHECK(improved > 0);
 }
 
