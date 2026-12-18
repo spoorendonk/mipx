@@ -966,6 +966,8 @@ Index Presolver::removeSingletonRows(LpProblem& lp, std::vector<bool>& col_remov
             }
         }
 
+        checkAbsorbedCrossing(lp, i, singleton_col, std::abs(singleton_coeff));
+
         // Dropping the row leaves the column's bounds as its only record, but a
         // tightening of at most kTol in column space was not applied above, and
         // the row can still exclude a gap of up to |a| * kTol of activity: with
@@ -1003,6 +1005,8 @@ Index Presolver::removeSingletonRows(LpProblem& lp, std::vector<bool>& col_remov
             return changes;
         }
 
+        bound_scale_[singleton_col] =
+            std::max(bound_scale_[singleton_col], std::abs(singleton_coeff));
         removeActiveRow(*work_, i, col_removed, row_removed, row_active_nnz, col_active_nnz,
                         next_dirty_rows, next_dirty_cols);
         ++changes;
@@ -7216,6 +7220,7 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
     row_coef_rounding_.assign(lp.num_rows, 0.0);
     row_coef_rel_.assign(lp.num_rows, 0.0);
     row_coef_rel_abs_.assign(lp.num_rows, 0.0);
+    bound_scale_.assign(lp.num_cols, 1.0);
     entry_coef_rel_.clear();
     // A side at or past kHugeBound is none, as the reductions read it: 1e30
     // in the scale would make the row's tolerance 1e22 (#680).
@@ -7840,6 +7845,27 @@ bool Presolver::acceptEmptiedRow(const LpProblem& lp, Index row) {
         emptied_row_in_band_ = true;
     }
     return true;
+}
+
+void Presolver::checkAbsorbedCrossing(const LpProblem& lp, Index row, Index col, Real scale) {
+    // Bounds crossed within kTol fix the column at one of them, and the row
+    // that gave the other misses by the crossing times its coefficient: 1e-9
+    // through 1e4 is 1e-5, on an infeasible LP (#863, seed 177586). That row
+    // is gone, so no emptied row shows the miss. It is acceptEmptiedRow's
+    // band, and goes the same way: certified by the replay, or given up.
+    const Real crossing = lp.col_lower[col] - lp.col_upper[col];
+    if (!(crossing > 0.0) || boundsCross(lp.col_lower[col], lp.col_upper[col])) {
+        return;
+    }
+    const Real row_scale = std::max(scale, bound_scale_[col]);
+    const Real miss = crossing * row_scale;
+    if (miss <= heuristic_detail::kFeasTol) {
+        return;
+    }
+    if (auto* proof = work_->proof) {
+        proof->observeCrossedBounds(row, col, miss, row_scale);
+    }
+    emptied_row_in_band_ = true;
 }
 
 LpProblem Presolver::giveUp(const LpProblem& problem) {

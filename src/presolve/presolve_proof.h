@@ -42,6 +42,9 @@ public:
     void tightenFromRow(Index row, Index col);
     void tightenAllFromRow(Index row);
     void observeEmptiedRow(Index row, Real lower, Real upper, Real tolerance);
+    /// Row `row` implies bounds on `col` that miss the ones kept for it by
+    /// `miss` in a row where the column's coefficient is `scale`.
+    void observeCrossedBounds(Index row, Index col, Real miss, Real scale);
     [[nodiscard]] Real certifiedExcess() const { return certified_excess_; }
 
 private:
@@ -50,6 +53,8 @@ private:
         std::map<Index, ProofInterval> coefficients;
     };
 
+    /// The bounds row `row` implies on `col`, from the other columns' bounds.
+    [[nodiscard]] ProofInterval impliedBound(Index row, Index col) const;
     void intersectBound(Index col, ProofInterval implied);
 
     std::vector<Row> rows_;
