@@ -824,7 +824,7 @@ Index Presolver::removeFixedVariables(LpProblem& lp, std::vector<bool>& col_remo
 
         // Adjust objective offset.
         lp.obj_offset += lp.obj[j] * value;
-        offset_terms_ += std::abs(lp.obj[j] * value);
+        noteOffset(lp.obj_offset);
 
         postsolve_stack_.push(PostsolveFixVariable{j, value});
     }
@@ -1204,7 +1204,7 @@ Index Presolver::removeSingletonCols(LpProblem& lp, std::vector<bool>& col_remov
 
         // Adjust objective.
         lp.obj_offset += obj * fix_value;
-        offset_terms_ += std::abs(obj * fix_value);
+        noteOffset(lp.obj_offset);
 
         postsolve_stack_.push(PostsolveSingletonCol{
             j, singleton_row, singleton_coeff, obj, lp.row_lower[singleton_row],
@@ -1338,7 +1338,7 @@ Index Presolver::substituteFreeColSingletons(LpProblem& lp, std::vector<bool>& c
 
         if (cj != 0.0) {
             lp.obj_offset += cj * t / a;
-            offset_terms_ += std::abs(cj * t / a);
+            noteOffset(lp.obj_offset);
             for (std::size_t k = 0; k < row_cols.size(); ++k) {
                 lp.obj[row_cols[k]] = substitutedCost(lp.obj[row_cols[k]], cj, row_coeffs[k], a);
                 largest_cost_ = std::max(largest_cost_, std::abs(lp.obj[row_cols[k]]));
@@ -1751,7 +1751,7 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
         }
 
         lp.obj_offset += lp.obj[best_elim] * alpha;
-        offset_terms_ += std::abs(lp.obj[best_elim] * alpha);
+        noteOffset(lp.obj_offset);
         lp.obj[best_keep] =
             substitutedCost(lp.obj[best_keep], lp.obj[best_elim], best_a_keep, best_a_elim);
         largest_cost_ = std::max(largest_cost_, std::abs(lp.obj[best_keep]));
@@ -2047,7 +2047,7 @@ Index Presolver::probeSingleEquations(LpProblem& lp, std::vector<bool>& col_remo
                     next_dirty_rows[row] = 1;
                 }
                 lp.obj_offset += lp.obj[j] * value;
-                offset_terms_ += std::abs(lp.obj[j] * value);
+                noteOffset(lp.obj_offset);
                 postsolve_stack_.push(PostsolveFixVariable{j, value});
             } else {
                 const auto [offset, scale] = substitution(t);
@@ -2797,7 +2797,7 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
         const Real cj = lp.obj[j];
         if (cj != 0.0) {
             lp.obj_offset += cj * t / a;
-            offset_terms_ += std::abs(cj * t / a);
+            noteOffset(lp.obj_offset);
             for (std::size_t n = 0; n < row_cols.size(); ++n) {
                 lp.obj[row_cols[n]] = substitutedCost(lp.obj[row_cols[n]], cj, row_coeffs[n], a);
                 largest_cost_ = std::max(largest_cost_, std::abs(lp.obj[row_cols[n]]));
@@ -3674,7 +3674,7 @@ Index Presolver::removeForcingRows(LpProblem& lp, std::vector<bool>& col_removed
                                next_dirty_rows, next_dirty_cols);
             ++stats_.vars_removed;
             lp.obj_offset += lp.obj[j] * fix_value;
-            offset_terms_ += std::abs(lp.obj[j] * fix_value);
+            noteOffset(lp.obj_offset);
 
             for (const auto [other_row, a] : work_->col(j)) {
                 if (row_removed[other_row] || other_row == i) {
@@ -4556,7 +4556,7 @@ Index Presolver::dualFixing(LpProblem& lp, std::vector<bool>& col_removed,
         ++changes;
         ++stats_.vars_removed;
         lp.obj_offset += lp.obj[k] * value;
-        offset_terms_ += std::abs(lp.obj[k] * value);
+        noteOffset(lp.obj_offset);
         postsolve_stack_.push(PostsolveFixVariable{k, value});
 
         for (const auto [row, a] : work_->col(k)) {
@@ -5355,7 +5355,7 @@ Index Presolver::removeDominatedColumns(LpProblem& lp, std::vector<bool>& col_re
             ++stats_.weakly_dominated_col_changes;
         }
         lp.obj_offset += lp.obj[j] * value;
-        offset_terms_ += std::abs(lp.obj[j] * value);
+        noteOffset(lp.obj_offset);
         postsolve_stack_.push(PostsolveFixVariable{j, value});
         for (const auto [row, a] : work_->col(j)) {
             if (!row_removed[row]) {
@@ -5439,7 +5439,7 @@ Index Presolver::removeEmptyColumns(LpProblem& lp, std::vector<bool>& col_remove
         ++changes;
         ++stats_.vars_removed;
         lp.obj_offset += lp.obj[j] * fix_value;
-        offset_terms_ += std::abs(lp.obj[j] * fix_value);
+        noteOffset(lp.obj_offset);
         postsolve_stack_.push(PostsolveFixVariable{j, fix_value});
     }
 
@@ -5882,7 +5882,7 @@ Index Presolver::removeParallelCols(LpProblem& lp, std::vector<bool>& col_remove
         removeActiveColumn(*work_, col, col_removed, row_removed, row_active_nnz, col_active_nnz,
                            next_dirty_rows, next_dirty_cols);
         lp.obj_offset += lp.obj[col] * value;
-        offset_terms_ += std::abs(lp.obj[col] * value);
+        noteOffset(lp.obj_offset);
         postsolve_stack_.push(PostsolveFixVariable{col, value});
         for (const auto [row, a] : work_->col(col)) {
             if (!row_removed[row]) {
@@ -6108,7 +6108,7 @@ Index Presolver::normaliseCliqueRows(LpProblem& lp, std::vector<bool>& col_remov
         removeActiveColumn(*work_, col, col_removed, row_removed, row_active_nnz, col_active_nnz,
                            next_dirty_rows, next_dirty_cols);
         lp.obj_offset += lp.obj[col] * value;
-        offset_terms_ += std::abs(lp.obj[col] * value);
+        noteOffset(lp.obj_offset);
         postsolve_stack_.push(PostsolveFixVariable{col, value});
         for (const auto [r, a] : work_->col(col)) {
             if (!row_removed[r]) {
@@ -6731,7 +6731,7 @@ bool Presolver::substituteByBinary(LpProblem& lp, Index s, Index r, Real offset,
     }
 
     lp.obj_offset += lp.obj[s] * offset;
-    offset_terms_ += std::abs(lp.obj[s] * offset);
+    noteOffset(lp.obj_offset);
     lp.obj[r] = substitutedCost(lp.obj[r], lp.obj[s], -scale, 1.0);
     largest_cost_ = std::max(largest_cost_, std::abs(lp.obj[r]));
     lp.obj[s] = 0.0;
@@ -7361,6 +7361,7 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
     infeasible_ = false;
     cutoff_tightened_ = false;
     offset_terms_ = std::abs(problem.obj_offset);
+    noted_offset_ = problem.obj_offset;
     largest_cost_ = 0.0;
     for (const Real c : problem.obj) {
         largest_cost_ = std::max(largest_cost_, std::abs(c));

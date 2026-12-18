@@ -816,6 +816,9 @@ public:
     /// those that the objective being no worse than the cutoff implies, and it
     /// adds no row. So the reduced problem may hold no point, or a worse one than
     /// the incumbent, while postsolve stays valid for each point it does hold.
+    /// A point worse than the cutoff may go even if its objective, summed in
+    /// floating point, meets it: where a substitution cancels costs, no room is
+    /// left for the rounding of their terms at large column values.
     void setObjectiveCutoff(std::optional<Real> cutoff) { objective_cutoff_ = cutoff; }
 
     /// Whether the cutoff moved a bound, or left no point, in the last
@@ -907,6 +910,13 @@ private:
                                      const std::vector<bool>& row_removed,
                                      std::vector<uint8_t>& next_dirty_rows,
                                      std::vector<uint8_t>& next_dirty_cols);
+    /// Called after each term put into the objective offset, for offset_terms_.
+    /// It takes the offset, not the term: a second use of the term's product
+    /// would keep GCC from fusing it into the sum, and so change the offset.
+    void noteOffset(Real offset) {
+        offset_terms_ += std::abs(offset - noted_offset_);
+        noted_offset_ = offset;
+    }
     Index dualFixing(LpProblem& lp, std::vector<bool>& col_removed, std::vector<bool>& row_removed,
                      std::vector<Index>& row_active_nnz, std::vector<Index>& col_active_nnz,
                      const std::vector<Index>& dirty_cols, std::vector<uint8_t>& next_dirty_rows,
@@ -1130,6 +1140,7 @@ private:
     /// this call put into the objective offset, and the largest cost a column
     /// has had. Terms that cancelled leave no trace in the offset or the costs.
     Real offset_terms_ = 0.0;
+    Real noted_offset_ = 0.0;
     Real largest_cost_ = 0.0;
     /// The most that the costs dropped with forcing columns can lower the
     /// objective by; infinite when one of them has no bound.
