@@ -183,6 +183,7 @@ void printUsage(FILE* out) {
                  "[--conflict-lp-proofs|--no-conflict-lp-proofs] "
                  "[--print-conflict-bench-stats (serial)] "
                  "[--print-rapid-learning-bench-stats (verbose serial)] "
+                 "[--log-incumbents (verbose)] "
                  "[--pre-lp-propagation|--no-pre-lp-propagation] "
                  "[--pre-lp-propagation-bounds|--no-pre-lp-propagation-bounds] "
                  "[--tree-presolve|--no-tree-presolve] "
@@ -515,6 +516,7 @@ int main(int argc, char* argv[]) {
     bool conflict_lp_proofs = false;
     bool print_conflict_bench_stats = false;
     bool print_rapid_learning_bench_stats = false;
+    bool log_incumbents = false;
     bool pre_lp_propagation = false;
     bool pre_lp_propagation_bounds = false;
     bool tree_presolve_enabled = true;
@@ -801,6 +803,8 @@ int main(int argc, char* argv[]) {
             print_conflict_bench_stats = true;
         } else if (arg == "--print-rapid-learning-bench-stats") {
             print_rapid_learning_bench_stats = true;
+        } else if (arg == "--log-incumbents") {
+            log_incumbents = true;
         } else if (arg == "--pre-lp-propagation") {
             pre_lp_propagation = true;
         } else if (arg == "--no-pre-lp-propagation") {
@@ -1901,6 +1905,7 @@ int main(int argc, char* argv[]) {
             solver.setConflictLpProofsEnabled(conflict_lp_proofs);
             solver.setConflictBenchStats(collect_conflict_bench_stats);
             solver.setRapidLearningBenchStats(collect_rapid_learning_bench_stats);
+            solver.setIncumbentLogEnabled(log_incumbents);
             solver.setPreLpPropagationEnabled(pre_lp_propagation);
             solver.setPreLpPropagationBoundsEnabled(pre_lp_propagation_bounds);
             solver.setTreePresolveEnabled(tree_presolve_enabled);

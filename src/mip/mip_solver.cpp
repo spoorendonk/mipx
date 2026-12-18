@@ -3102,6 +3102,16 @@ void MipSolver::logProgress(Int nodes, Int open, Int lp_iters, Real incumbent, R
     }
 }
 
+void MipSolver::logIncumbent(Real objective, const char* source) {
+    if (!log_incumbents_ || !verbose_ || !(objective < logged_incumbent_)) {
+        return;
+    }
+    logged_incumbent_ = objective;
+    const std::chrono::duration<double> since =
+        std::chrono::steady_clock::now() - incumbent_log_start_;
+    log_.log("Incumbent: %.10e at %.3fs (%s)\n", log_obj_sign_ * objective, since.count(), source);
+}
+
 bool MipSolver::enforceSymmetryBounds(std::vector<Real>& lower, std::vector<Real>& upper,
                                       std::vector<Index>* tightened_vars,
                                       double* work_units) const {
@@ -6973,6 +6983,8 @@ void negateObjective(LpProblem& problem) {
 }  // namespace
 
 MipResult MipSolver::solve() {
+    logged_incumbent_ = kInf;
+    incumbent_log_start_ = std::chrono::steady_clock::now();
     serial_branch_events_delivered_ = serial_branch_events_omitted_ = 0;
     branch_inference_stats_.clear();
     branch_subtree_history_.clear();
@@ -7153,6 +7165,11 @@ MipResult MipSolver::solveMinimization(bool allow_subtree_history) {
     const auto root_sos2_stats = lp_stats_.root_sos2_propagation;
     const auto tree_sos2_stats = lp_stats_.tree_sos2_propagation;
     const auto first_probing_stats = probing_stats_;
+    if (log_incumbents_ && verbose_ && logged_incumbent_ < kInf) {
+        // Their points failed the loaded model, so a reader must drop them.
+        log_.log("Incumbents withdrawn: the model is solved again without presolve\n");
+    }
+    logged_incumbent_ = kInf;
     MipResult again = solveMinimizationOnce(false);
     search_stats_.det_heur_gate_openings += first_gate_openings;
     addSos2PropagationStats(lp_stats_.root_sos2_propagation, root_sos2_stats);
@@ -7399,7 +7416,8 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     };
     bool bench_incumbent_seen = false;
     // The final result still goes through the loaded-model checks after postsolve.
-    const auto record_bench_incumbent = [&](Real objective, const char* source) {
+    const auto record_incumbent = [&](Real objective, const char* source) {
+        logIncumbent(objective, source);
         if (rapid_learning_bench_stats_ && !bench_incumbent_seen && restart_cutoff_ == kInf) {
             bench_incumbent_seen = true;
             log_.log("Rapid bench working incumbent: source=%s seconds=%.9g value=%.17g\n", source,
@@ -7409,7 +7427,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     const auto observe_bench_incumbents = [&](SolutionPool& pool) {
         if (rapid_learning_bench_stats_) {
             pool.setObserver([&](const HeuristicSolution& point, const std::string& source) {
-                record_bench_incumbent(point.objective, source.c_str());
+                record_incumbent(point.objective, source.c_str());
             });
         }
     };
@@ -7694,7 +7712,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         if (incumbent_observer_ && isAcceptableIncumbent(result.solution)) {
             incumbent_observer_(result.solution, "presolve");
         }
-        record_bench_incumbent(result.objective, "presolve");
+        record_incumbent(result.objective, "presolve");
         return result;
     }
 
@@ -7751,7 +7769,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     };
 
     auto observeIncumbents = [&](SolutionPool& pool) {
-        if (!incumbent_observer_) {
+        if (!incumbent_observer_ && !log_incumbents_) {
             return;
         }
         // The pool checks its points against the reduced model, and a
@@ -7759,8 +7777,12 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         // it checked there, repaired with its integers fixed, or not at all.
         // The repair's work is the observer's, not the search's. It finishes
         // a point already found, so it runs to its iteration cap (#351, #675).
+        // The log line has the pool's objective, without that check.
         pool.setObserver([&](const HeuristicSolution& solution, const std::string& source) {
-            record_bench_incumbent(solution.objective, source.c_str());
+            record_incumbent(solution.objective, source.c_str());
+            if (!incumbent_observer_) {
+                return;
+            }
             const LpProblem& loaded =
                 using_transformed_problem && !problem_restored ? original_problem : problem_;
             std::vector<Real> x =
@@ -7816,7 +7838,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         result.time_seconds = elapsed();
         if (lr.status == Status::Optimal) {
             result.solution = lp.getPrimalValues();
-            record_bench_incumbent(result.objective, "presolve_lp");
+            record_incumbent(result.objective, "presolve_lp");
             if (verbose_) {
                 std::fflush(stdout);
                 log_.log("\nOptimal: %.10e (%d iterations)\n", log_obj_sign_ * result.objective,
@@ -7951,6 +7973,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         if (auto best = solution_pool.bestSolution()) {
             incumbent = best->objective;
             best_solution = std::move(best->values);
+            logIncumbent(incumbent, "root_rapid_learning");
         }
     }
     observeIncumbents(solution_pool);

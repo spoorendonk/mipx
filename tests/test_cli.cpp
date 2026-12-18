@@ -23,6 +23,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -664,6 +665,27 @@ TEST_CASE("CLI: the root rounds from the points before and after the cuts", "[cl
     const auto without = runSolver(base + "--no-cuts");
     CHECK(without.mentions("zir=1/"));
     CHECK(without.mentions("lpround=1/"));
+}
+
+TEST_CASE("CLI: --log-incumbents logs each improvement once", "[cli][mip]") {
+    // #902: a maximization, so the values logged are in the model's own sense.
+    const std::string base = "'" + testDataDir() + "/root_cuts_mip.lp' --threads 1 ";
+    CHECK_FALSE(runSolver(base + "--verbose").mentions("Incumbent: "));
+    for (const char* presolve : {"", "--no-presolve "}) {
+        INFO(presolve);
+        const auto run = runSolver(base + "--verbose --log-incumbents " + presolve);
+        CHECK(run.exit_code == 0);
+        double last = -std::numeric_limits<double>::infinity();
+        const std::string key = "\nIncumbent: ";
+        for (auto at = run.output.find(key); at != std::string::npos;
+             at = run.output.find(key, at + 1)) {
+            const double value = std::stod(run.output.substr(at + key.size()));
+            CHECK(value > last);
+            last = value;
+        }
+        CHECK(last == 258.0);
+        CHECK(run.mentions("Objective: 2.5800000000e+02"));
+    }
 }
 
 TEST_CASE("CLI: an infeasible MIP reports no objective", "[cli]") {

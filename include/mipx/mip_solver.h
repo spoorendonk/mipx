@@ -895,6 +895,11 @@ public:
     void setConflictBenchStats(bool enabled) { conflict_bench_stats_ = enabled; }
     /// Emit phase and search observations for verbose serial rapid-learning benchmarks.
     void setRapidLearningBenchStats(bool enabled) { rapid_learning_bench_stats_ = enabled; }
+    /// Log a line for every improving incumbent when verbose, whatever found it,
+    /// with its objective and the seconds since solve() began. Off by default.
+    /// An "Incumbents withdrawn" line voids all before it: their points failed
+    /// the loaded model, which is then solved again without presolve.
+    void setIncumbentLogEnabled(bool enabled) { log_incumbents_ = enabled; }
 
     /// Record propagation explanations in the node domains (off by default).
     void setBoundReasonsEnabled(bool enabled) { bound_reasons_enabled_ = enabled; }
@@ -1916,6 +1921,13 @@ private:
     // -1 while a maximization is solved as its negation, so logs show objective
     // values in the model's own sense.
     Real log_obj_sign_ = 1.0;
+
+    // setIncumbentLogEnabled(): the best objective logged so far, minimized,
+    // and when solve() began. A root restart goes on with both.
+    bool log_incumbents_ = false;
+    Real logged_incumbent_ = kInf;
+    std::chrono::steady_clock::time_point incumbent_log_start_;
+    void logIncumbent(Real objective, const char* source);
 
     // Parameters.
     bool sos2_adjacent_intervals_ = false;
