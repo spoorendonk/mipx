@@ -640,21 +640,16 @@ private:
     /// Build FP32 copies of L and U factors from FP64 data.
     /// Returns false if element growth exceeds FP32 range.
     bool buildFp32Factors(const Deadline& deadline);
-    /// From the packed row-wise U that factorize() builds (u_start_ of size
-    /// dim+1, positions in u_col_): lay it out with u_row_spare_ spare slots
-    /// per row, build the column-wise copy and the identity pivot order.
-    /// With remap_cols, u_col_ still holds internal columns c, and each
-    /// becomes col_perm_inv_[col_to_orig[c]] (col_to_orig null: the
-    /// identity) as it is spread. Returns false if the deadline passes.
-    ///
-    /// With rows (fast setup, #580), the first rows->steps steps' U rows are
-    /// not in u_col_: step s's is row row_perm_[s] of the pre-pass's
-    /// row-wise basis copy without its pivot column col_perm_[s], and
-    /// u_start_ counts only the entries in u_col_, the later steps'. Needs
-    /// remap_cols and identity internal rows and columns (col_to_orig null).
-    /// The first whole_steps of them (setLogicalFirst's unit steps) have no
-    /// pivot entry in the copy, which leaves their columns out: their U row
-    /// is the whole row.
+    /// The steps' U rows as factorize() finds them, packed.
+    struct PackedURows {
+        std::vector<Index> col;
+        std::vector<Real> val;
+    };
+    /// U rows still in the pre-pass's row-wise basis copy (fast setup, #580):
+    /// step s's, s < steps, is row row_perm_[s] of the copy without its pivot
+    /// column col_perm_[s]. The first whole_steps of them (setLogicalFirst's
+    /// unit steps) have no pivot entry in the copy, which leaves their columns
+    /// out: their U row is the whole row.
     struct URowSource {
         const Index* row_start = nullptr;  ///< the copy's row r: [row_start[r], row_start[r+1])
         const Index* row_col = nullptr;
@@ -663,8 +658,32 @@ private:
         Index whole_steps = 0;
         Index nnz = 0;  ///< their U entries: the rows' lengths, less one each but whole_steps'
     };
-    bool finishUStorage(const Deadline& deadline, bool remap_cols = false,
-                        const Index* col_to_orig = nullptr, const URowSource* rows = nullptr);
+    /// U rows still in the basis columns (row singletons first, #847): those
+    /// of the unit steps, the first `steps`, are their rows' entries in the
+    /// basis columns `cols` (ascending, every column but the unit steps').
+    /// Column j's entries are row/val[beg[j] .. end[j]).
+    struct UColSource {
+        std::span<const Index> cols;
+        const Index* beg = nullptr;
+        const Index* end = nullptr;
+        const Index* row = nullptr;
+        const Real* val = nullptr;
+        Index steps = 0;
+    };
+    /// Lay U's rows out in u_col_/u_val_ with u_row_spare_ spare slots per
+    /// row, build the column-wise copy and the identity pivot order. u_start_
+    /// comes in as the packed starts (size dim+1) and leaves as the rows'
+    /// places. Returns false if the deadline passes.
+    ///
+    /// With remap_cols, packed holds internal columns c, and each becomes
+    /// col_perm_inv_[col_to_orig[c]] (col_to_orig null: the identity).
+    /// The first steps' rows may come from `rows` or from `unit_cols`, not
+    /// both; either needs remap_cols and a null col_to_orig. u_start_ counts
+    /// unit_cols' entries but not those of rows, and packed holds neither.
+    /// packed is left with unspecified contents.
+    bool finishUStorage(const Deadline& deadline, PackedURows& packed, bool remap_cols,
+                        const Index* col_to_orig, const URowSource* rows,
+                        const UColSource* unit_cols);
 
     Index dim_ = 0;
     // Number of BTF diagonal blocks the last factorization was confined to

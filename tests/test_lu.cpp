@@ -4276,6 +4276,17 @@ TEST_CASE("SparseLU: row singletons first peels the same pivots and puts more in
     CHECK(p.col_singleton_steps + p.row_singleton_steps + p.kernel_steps == n);
     CHECK(on.factorNnz() == off.factorNnz());
     CHECK(on.lNnz() > off.lNnz());
+    if (fast_setup && !logical_first) {
+        // The fast setup finds the row singletons without a row-wise copy of
+        // the basis (#847): the factors are the plain setup's, bit for bit.
+        SparseLU plain;
+        plain.setForrestTomlin(ft);
+        plain.setMaxUpdates(1000);
+        plain.setSingletonPrepass(true);
+        plain.setRowSingletonsFirst(true);
+        plain.factorize(A, basis);
+        CHECK(on.sameFactorsForTesting(plain));
+    }
 
     CHECK(on.identityResidualForTesting(A, basis, n) < 1e-9);
     std::mt19937 rng(8522U);
@@ -4293,6 +4304,74 @@ TEST_CASE("SparseLU: row singletons first peels the same pivots and puts more in
     CHECK(on.rowEtaNnz() == 0);
     CHECK(on.identityResidualForTesting(A, basis, n) < 1e-9);
     checkAgainstFresh(on, A, basis, rng);
+}
+
+TEST_CASE("SparseLU: row singletons first leaves a few columns to the other passes", "[lu]") {
+    // Only what the row singletons leave is copied row-wise for the column
+    // singletons and the kernel (#847). Here a lower triangle is all row
+    // singletons, and they leave three column singletons and a cycle of five
+    // columns. The larger basis goes first, so the smaller one finds every
+    // buffer and U's spare slots holding the larger one's contents.
+    const bool ft = GENERATE(false, true);
+    const bool logical_first = GENERATE(false, true);
+    CAPTURE(ft, logical_first);
+    constexpr Index kCycle = 5;
+    constexpr Index kTriangle = kCycle + 3;  // the first column of the triangle
+    auto matrix = [](Index n, unsigned seed) {
+        std::mt19937 gen(seed);
+        std::uniform_real_distribution<Real> val(-1.0, 1.0);
+        std::vector<Triplet> trips;
+        for (Index j = 0; j < kCycle; ++j) {
+            trips.push_back({j, j, 3.0 + val(gen)});
+            trips.push_back({(j + 1) % kCycle, j, val(gen)});
+        }
+        // Columns of one entry, in rows that reach into the cycle.
+        for (Index j = kCycle; j < kTriangle; ++j) {
+            trips.push_back({j, j, 3.0 + val(gen)});
+            trips.push_back({j, j - kCycle, val(gen)});
+            trips.push_back({j, kCycle - 1, val(gen)});
+        }
+        std::uniform_int_distribution<Index> any(0, n - 1);
+        for (Index j = kTriangle; j < n; ++j) {
+            trips.push_back({j, j, 3.0 + val(gen)});
+            // Into the rows above the triangle, and down the triangle.
+            trips.push_back({any(gen) % kTriangle, j, val(gen)});
+            if (j < n - 1) {
+                trips.push_back({j + 1 + any(gen) % (n - j - 1), j, val(gen)});
+            }
+        }
+        return SparseMatrix(n, n, trips);
+    };
+    auto setUp = [&](SparseLU& lu, bool fast_setup) {
+        lu.setForrestTomlin(ft);
+        lu.setSingletonPrepass(true);
+        lu.setFastSetup(fast_setup);
+        lu.setLogicalFirst(fast_setup && logical_first);
+        lu.setRowSingletonsFirst(true);
+    };
+    SparseLU reused;
+    setUp(reused, true);
+    std::mt19937 rng(8472U);
+    for (const Index n : {Index{1500}, Index{90}, Index{1200}}) {
+        CAPTURE(n);
+        const SparseMatrix A = matrix(n, 8470U + static_cast<unsigned>(n));
+        std::vector<Index> basis(static_cast<std::size_t>(n));
+        std::iota(basis.begin(), basis.end(), 0);
+        reused.factorize(A, basis);
+        // Logical-first takes the three columns of one entry as unit steps,
+        // before the row singletons.
+        CHECK(reused.unitStepsForTesting() == (logical_first ? kTriangle - kCycle : 0));
+        CHECK(reused.prepassStepsForTesting() == n - kCycle);
+        CHECK(reused.kernelDimForTesting() == kCycle);
+        CHECK(reused.identityResidualForTesting(A, basis, n) < 1e-9);
+        checkAgainstFresh(reused, A, basis, rng);
+        if (!logical_first) {
+            SparseLU plain;
+            setUp(plain, false);
+            plain.factorize(A, basis);
+            CHECK(reused.sameFactorsForTesting(plain));
+        }
+    }
 }
 
 TEST_CASE("SparseLU: logical-first on triangular, identity and singular bases", "[lu]") {

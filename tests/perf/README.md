@@ -298,7 +298,11 @@ defaults nor pure DSE's default jitter (#642) moves the bases.
 turns on the singleton pre-pass (`SparseLU::setSingletonPrepass`) for the
 timed factorizations only, so both settings factorize the same basis; its
 peeled steps count and time as column- and row-singleton steps, its compact
-copy of the basis as the build. With
+copy of the basis as the build. `--dual-lu-row-singletons-first on` peels the
+row singletons before the column singletons, as the LP default does (#852).
+`--save-basis FILE` writes the basis the solve stopped at, and
+`--load-basis FILE` factorizes a saved one without running a pivot, so that
+two builds time the same basis (#847). With
 `-DMIPX_BENCH_HIGHS=ON`, `mipx-lu-bench-highs` also times HiGHS's
 `HFactor::build` on the same basis and reports its kernel dimension.
 `factor_nnz` and `highs_factor_nnz` are each code's L + U + diagonal
