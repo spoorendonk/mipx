@@ -7,6 +7,10 @@ Everything here is read from a run's files, so the tables can be written again
   OUT/<instance>-<copy>/<arm>.log   the solver's output, each line after its arrival time
   OUT/<instance>-<copy>/<arm>.sol   the solution file it wrote
   OUT/<instance>-<copy>/<arm>.json  exit code, wall time, machine load
+  OUT/cutoff/<instance>-<copy>/     the same of the cells run with an objective cutoff (#898)
+
+With a cutoff and no solution yet, both solvers log the cutoff as their best
+solution. It is not read as one.
 """
 
 from __future__ import annotations
@@ -28,6 +32,10 @@ SHIFT = 10.0  # seconds, of the shifted geometric mean
 GAP_RULE = 1e-4  # both solvers' default relative gap
 STRICT_RULE = 1e-6
 CLAIMS = ("Optimal", "Gap limit")  # the statuses that claim the optimum
+# mipx's Infeasible once its bound is within the gap rule of the cutoff: a proof
+# of the optimum to the gap, without a solution.
+PROVEN = "Cutoff proven"
+CUTOFF = "cutoff"  # the folder of the cells run with one
 TOL = 1e-6  # feasibility, objective and bound checks, relative to max(1, |value|)
 
 
@@ -217,6 +225,7 @@ class Event:
     bound: float | None = None
     incumbent: float | None = None
     found: bool = False  # an incumbent whose value the line does not give
+    tree: bool = field(default=False, compare=False)  # logged after the first node
 
 
 @dataclass
@@ -229,6 +238,14 @@ class Log:
     events: list[Event] = field(default_factory=list)
     phases: dict[str, float] = field(default_factory=dict)
     last: str = ""  # mipx's phase when it stopped
+
+    @property
+    def root_bound(self) -> float | None:
+        """The last bound before the first node was processed."""
+        first = next((i for i, e in enumerate(self.events) if e.tree), None)
+        if self.nodes == 1 or (first is None and not self.nodes):
+            return self.bound  # the run ended in the root
+        return max((e.bound for e in self.events[:first] if e.bound is not None), default=None)
 
 
 def number(text: str | None) -> float | None:
@@ -327,20 +344,33 @@ MIPX_EVENTS = (
 )
 # Src Proc. InQueue | Leaves Expl. | BestBound BestSol Gap | ...
 HIGHS_ROW = re.compile(
-    r" ?(?P<source>[A-Za-z]?) +[\d.]+[kMG]? +[\d.]+[kMG]? +[\d.]+[kMG]? +[\d.]+% +"
+    r" ?(?P<source>[A-Za-z]?) +(?P<nodes>[\d.]+[kMG]?) +[\d.]+[kMG]? +[\d.]+[kMG]? +[\d.]+% +"
     r"(?P<bound>\S+) +(?P<incumbent>\S+) +\S+ "
 )
 
 
-def read_events(lines: list[tuple[float, str]], patterns: Iterable[re.Pattern[str]]) -> list[Event]:
+def is_cutoff(value: float | None, cutoff: float | None) -> bool:
+    """Whether a logged value, of 7 digits at the least, is the cutoff itself."""
+    if value is None or cutoff is None:
+        return False
+    return abs(value - cutoff) <= 1e-6 * max(1.0, abs(cutoff))
+
+
+def read_events(
+    lines: list[tuple[float, str]],
+    patterns: Iterable[re.Pattern[str]],
+    cutoff: float | None = None,
+) -> list[Event]:
     events = []
     for time, line in lines:
         match = next((m for p in patterns if (m := p.match(line))), None)
         if match:
             got = match.groupdict()
-            events.append(
-                Event(time, number(got.get("bound")), number(got.get("incumbent")), "wins" in got)
-            )
+            incumbent = number(got.get("incumbent"))
+            if is_cutoff(incumbent, cutoff):
+                incumbent = None
+            tree = match.re is MIPX_TREE or got.get("nodes", "0") != "0"
+            events.append(Event(time, number(got.get("bound")), incumbent, "wins" in got, tree))
     return events
 
 
@@ -349,30 +379,35 @@ def last_group(lines: list[tuple[float, str]], pattern: str) -> str | None:
     return found[-1].strip() if found else None
 
 
-def read_mipx_log(lines: list[tuple[float, str]], wall: float) -> Log:
-    log = Log(events=read_events(lines, MIPX_EVENTS))
+def read_mipx_log(lines: list[tuple[float, str]], wall: float, cutoff: float | None = None) -> Log:
+    log = Log(events=read_events(lines, MIPX_EVENTS, cutoff))
     log.status = last_group(lines, r"Status: (.+)$") or log.status
     log.objective = number(last_group(lines, r"Objective: (\S+)$"))
     log.nodes = int(last_group(lines, r"Nodes: (\d+)$") or 0)
     gap = number(last_group(lines, r"(?:Gap-limited|Best solution): .*\(gap (\S+)%\)"))
     log.gap = None if gap is None else gap / 100
     log.bound = max((e.bound for e in log.events if e.bound is not None), default=None)
+    if log.status == "Infeasible" and cutoff is not None and last_group(lines, "(Gap-limited): "):
+        log.status = PROVEN
+    best = cutoff if log.objective is None else log.objective  # what the gap is to
     if log.status == "Optimal" and log.objective is not None:
         log.bound, log.gap = log.objective, 0.0
-    elif log.bound is not None and log.objective is not None:
+    elif best is not None and (log.bound is not None or log.status == PROVEN):
         # The tree's last line can be older than the final gap, which is
         # printed to 0.01 %: take the bound it proves at the least.
+        bounds = [] if log.bound is None else [log.bound]
         if log.gap is not None:
-            proven = log.gap + 0.5e-4
-            log.bound = max(log.bound, log.objective - proven * max(1.0, abs(log.objective)))
+            bounds.append(best - (log.gap + 0.5e-4) * max(1.0, abs(best)))
         # Past the incumbent a bound only says that nothing better is left.
-        log.bound = min(log.bound, log.objective)
+        log.bound = min(max(bounds), best)
+    if log.objective is None:
+        log.gap = None
     log.phases, log.last = phase_times(lines, wall)
     return log
 
 
-def read_highs_log(lines: list[tuple[float, str]], wall: float) -> Log:
-    log = Log(events=read_events(lines, (HIGHS_ROW,)))
+def read_highs_log(lines: list[tuple[float, str]], wall: float, cutoff: float | None = None) -> Log:
+    log = Log(events=read_events(lines, (HIGHS_ROW,), cutoff))
     start = next(
         (i for i, (_, line) in enumerate(lines) if line.startswith("Solving report")), None
     )
@@ -385,10 +420,12 @@ def read_highs_log(lines: list[tuple[float, str]], wall: float) -> Log:
     gap = number(last_group(report, r" +Gap +([^\s%]+)%"))
     log.gap = None if gap is None else gap / 100
     log.nodes = int(last_group(report, r" +Nodes +(\d+)") or 0)
+    if is_cutoff(log.objective, cutoff):
+        log.objective = log.gap = None
     return log
 
 
-READERS: dict[str, Callable[[list[tuple[float, str]], float], Log]] = {
+READERS: dict[str, Callable[..., Log]] = {  # of the lines, the wall time and the cutoff, if any
     "mipx": read_mipx_log,
     "highs": read_highs_log,
 }
@@ -446,7 +483,7 @@ def wrong_bounds(log: Log, optimum: float) -> list[str]:
     """
     scale = max(1.0, abs(optimum))
     slack = TOL * scale
-    near = slack + (GAP_RULE * scale if log.status in CLAIMS else 0.0)
+    near = slack + (GAP_RULE * scale if log.status in (*CLAIMS, PROVEN) else 0.0)
     incumbent: float | None = math.inf  # None: found, its value not logged yet
     for e in [*log.events, Event(math.inf, log.bound, log.objective)]:
         when = f"at {e.time:.1f} s" if math.isfinite(e.time) else "at the end"
@@ -492,17 +529,32 @@ def wrong_claims(log: Log, optimum: float) -> list[str]:
     return wrong
 
 
+def ignored_cutoff(lines: list[tuple[float, str]], cutoff: float | None) -> list[str]:
+    """The released HiGHS 1.16.1 says that it drops the cutoff and solves without."""
+    dropped = any("Resetting the objective_bound" in line for _, line in lines)
+    return ["did not use the cutoff"] if cutoff is not None and dropped else []
+
+
 def read_run(
-    cell: Path, instance: str, copy: str, arm: str, optimum: float, cap: float, model: Model
+    cell: Path,
+    instance: str,
+    copy: str,
+    arm: str,
+    optimum: float,
+    cap: float,
+    model: Model,
+    cutoff: float | None = None,
 ) -> Run:
     meta: dict[str, Any] = json.loads((cell / f"{arm}.json").read_text())
-    log = READERS[arm](stamped(cell / f"{arm}.log"), meta["wall"])
+    lines = stamped(cell / f"{arm}.log")
+    log = READERS[arm](lines, meta["wall"], cutoff)
     wrong = [
+        *ignored_cutoff(lines, cutoff),
         *wrong_claims(log, optimum),
         *wrong_bounds(log, optimum),
         *wrong_point(log, model, read_point(cell / f"{arm}.sol")),
     ]
-    claims = meta["code"] == 0 and log.status in CLAIMS and not wrong
+    claims = meta["code"] == 0 and log.status in (*CLAIMS, PROVEN) and not wrong
     claims = claims and meta["wall"] <= cap + 1
     miss = math.inf if log.objective is None else abs(log.objective - optimum)
     miss /= max(1.0, abs(optimum))
@@ -510,23 +562,32 @@ def read_run(
     return Run(
         instance, copy, arm, optimum, meta["wall"], meta["code"], meta["load"], log,
         first_time, first_value, wrong,
-        solved=claims and miss <= GAP_RULE + 1e-9, strict=claims and miss <= STRICT_RULE,
+        solved=claims and (log.status == PROVEN or miss <= GAP_RULE + 1e-9),
+        strict=claims and miss <= STRICT_RULE,
     )  # fmt: skip
 
 
-def read_runs(out: Path, manifest: dict[str, Any]) -> list[Run]:
+def finished(cell: Path) -> bool:
+    return all((cell / f"{arm}.json").is_file() for arm in ARMS)
+
+
+def read_runs(out: Path, manifest: dict[str, Any], *, cutoff: bool = False) -> list[Run]:
+    """The runs of the finished cells without a cutoff, or of those with one."""
     runs = []
+    folder = out / CUTOFF if cutoff else out
     for name, entry in manifest["instances"].items():
-        model: Model | None = None
-        for copy in manifest["copies"]:
-            cell = out / f"{name}-{copy}"
-            if not all((cell / f"{arm}.json").is_file() for arm in ARMS):
-                continue  # a cell the run did not finish
-            model = model or read_model(out / entry["model"])
-            runs += [
-                read_run(cell, name, copy, arm, entry["optimum"], manifest["time_limit"], model)
-                for arm in ARMS
-            ]
+        value = manifest["cutoffs"][name] if cutoff else None
+        cells = {c: folder / f"{name}-{c}" for c in manifest["copies"]}
+        cells = {c: cell for c, cell in cells.items() if finished(cell)}
+        if not cells:
+            continue
+        model = read_model(out / entry["model"])
+        optimum, cap = entry["optimum"], manifest["time_limit"]
+        runs += [
+            read_run(cell, name, copy, arm, optimum, cap, model, value)
+            for copy, cell in cells.items()
+            for arm in ARMS
+        ]
     return runs
 
 
@@ -610,15 +671,19 @@ def instance_table(runs: list[Run], cap: float) -> str:
     return table(header, [row for _, row in rows])
 
 
-def run_columns(run: Run) -> list[str]:
+def outcome(run: Run) -> str:
     status = "yes" if run.solved else run.log.status
-    if run.code:
-        status += f" (exit {run.code})"
+    if run.solved and run.log.status == PROVEN:
+        status = "proven"
+    return f"{status} (exit {run.code})" if run.code else status
+
+
+def run_columns(run: Run) -> list[str]:
     first = "-"
     if run.first_time is not None:
         first = f"{run.first_time:.1f}: {fmt(run.first_value, '.7g')}"
     return [
-        status,
+        outcome(run),
         f"{run.wall:.1f}",
         fmt(run.log.gap, ".2f", 100),
         fmt(run.log.objective, ".7g"),
@@ -656,6 +721,93 @@ def phase_table(runs: list[Run]) -> str:
     )
 
 
+# --- The runs with a cutoff against those without ---
+
+GAP_FROM = 1.1  # the least time ratio, mipx's to HiGHS's, that is a gap
+GAP_KINDS = ("proof", "incumbent", "none")
+
+
+def time_ratio(cells: list[dict[str, Run]], cap: float) -> tuple[list[float], float]:
+    """Both solvers' shifted geomeans over the cells, and mipx's to HiGHS's."""
+    times = [shifted_geomean([charged(c[arm], cap, strict=False) for c in cells]) for arm in ARMS]
+    return times, (times[0] + SHIFT) / (times[1] + SHIFT)
+
+
+def gap_kind(ratio: float, cutoff_ratio: float) -> tuple[float | None, str]:
+    """The share of the gap, by its logarithm, that is left with the cutoff, and
+    what that makes the gap: a proof gap from one half on."""
+    if ratio <= GAP_FROM:
+        return None, "none"
+    share = math.log(cutoff_ratio) / math.log(ratio)
+    return share, "proof" if share >= 0.5 else "incumbent"
+
+
+def gap_table(plain: list[Run], cut: list[Run], cap: float) -> str:
+    """One row per instance, over the copies that were run both ways."""
+    cells = by_cell(plain), by_cell(cut)
+    shared = [key for key in cells[0] if key in cells[1]]
+    rows = []
+    kinds = dict.fromkeys(GAP_KINDS, 0)
+    for name in dict.fromkeys(instance for instance, _ in shared):
+        ways = [[way[key] for key in shared if key[0] == name] for way in cells]
+        measured = [time_ratio(way, cap) for way in ways]
+        share, kind = gap_kind(measured[0][1], measured[1][1])
+        kinds[kind] += 1
+        row = [name]
+        for way, (times, ratio) in zip(ways, measured, strict=True):
+            row += [f"{sum(c[arm].solved for c in way)}/{len(way)}" for arm in ARMS]
+            row += [*(f"{t:.1f}" for t in times), f"{ratio:.2f}"]
+        row += [fmt(share, ".0f", 100), kind]
+        row += [mean_gap([c["mipx"] for c in way], "dual_gap") for way in ways]
+        rows.append((measured[0][1], row))
+    rows.sort(key=lambda r: -r[0])
+    columns = ["mipx solved", "HiGHS solved", "mipx s", "HiGHS s", "ratio"]
+    header = ["Instance", *columns, *(f"cutoff: {c}" for c in columns), "gap left %", "gap"]
+    header += ["mipx dual gap %", "cutoff: mipx dual gap %"]
+    counts = ", ".join(f"{kind} {count}" for kind, count in kinds.items())
+    return f"Instances by gap: {counts}.\n\n" + table(header, [row for _, row in rows])
+
+
+def both_ways_table(plain: list[Run], cut: list[Run]) -> str:
+    """Every cell without and with the cutoff, one row each."""
+    ways = {"default": by_cell(plain), "cutoff": by_cell(cut)}
+    columns = ["solved", "s", "nodes", "root bound", "gap %", "dual gap %"]
+    rows = [
+        [
+            name,
+            copy,
+            way,
+            *(
+                value
+                for run in (cells[name, copy][arm] for arm in ARMS)
+                for value in (
+                    outcome(run),
+                    f"{run.wall:.1f}",
+                    fmt(run.log.nodes, ".0f"),
+                    fmt(run.log.root_bound, ".7g"),
+                    fmt(run.log.gap, ".2f", 100),
+                    fmt(run.dual_gap, ".2f", 100),
+                )
+            ),
+        ]
+        for name, copy in dict.fromkeys([*ways["default"], *ways["cutoff"]])
+        for way, cells in ways.items()
+        if (name, copy) in cells
+    ]
+    header = ["Instance", "copy", "arm", *columns, *(f"HiGHS {c}" for c in columns)]
+    return table(header, rows)
+
+
+CUTOFF_NOTE = """\
+Each cell ran a second time with the same objective cutoff for both solvers,
+just above the optimum. "gap left" is log(cutoff ratio) / log(ratio), of mipx's
+shifted geomean to HiGHS's: a proof gap from 50 % on, an incumbent gap below,
+none where the ratio is at most 1.1. "proven" is a mipx run whose bound came
+within the gap rule of the cutoff without a solution, and counts as solved.
+"gap" is the solver's own, "dual gap" that of its bound to the optimum.
+"""
+
+
 def setup_text(manifest: dict[str, Any], runs: list[Run]) -> str:
     loads = [r.load for r in runs]
     arms = manifest["binaries"]
@@ -665,7 +817,12 @@ def setup_text(manifest: dict[str, Any], runs: list[Run]) -> str:
         f"(SHA-256 `{arms['highs']}`). {manifest['machine']}. Defaults, one thread, "
         f"{manifest['time_limit']:g} s, {manifest['jobs']} solves at a time, both solvers of a "
         f"cell started together, in alternating order. 1-minute load at the starts "
-        f"{min(loads):.1f} to {max(loads):.1f}. Started {manifest['started']}.\n"
+        f"{min(loads):.1f} to {max(loads):.1f}. Started {manifest['started']}"
+        + "".join(
+            f", resumed {again['started']} with {again['jobs']}"
+            for again in manifest.get("resumed", [])
+        )
+        + ".\n"
     )
 
 
@@ -673,18 +830,30 @@ def write_report(out: Path) -> str:
     """The report of a run directory as Markdown, also written to OUT/report.md."""
     manifest = json.loads((out / "manifest.json").read_text())
     runs = read_runs(out, manifest)
+    cut = read_runs(out, manifest, cutoff=True) if "cutoffs" in manifest else []
     if not runs:
         raise SystemExit(f"{out} has no finished cells")
     cap = manifest["time_limit"]
-    wrong = [f"- {r.arm} on {r.instance} {r.copy}: {w}" for r in runs for w in r.wrong]
+    wrong = [
+        f"- {r.arm} on {r.instance} {r.copy}{way}: {w}"
+        for way, group in (("", runs), (", with the cutoff", cut))
+        for r in group
+        for w in r.wrong
+    ]
     sections = [
-        ("Setup", setup_text(manifest, runs)),
+        ("Setup", setup_text(manifest, [*runs, *cut])),
         ("Aggregate", aggregate_table(runs, cap)),
         ("Wrong answers", "\n".join(wrong or ["None."]) + "\n"),
         ("Per instance, over its copies", instance_table(runs, cap)),
         ("Every cell", cell_table(runs)),
         ("Where mipx's time went", phase_table(runs)),
     ]
+    if cut:
+        sections += [
+            ("Aggregate with the cutoff", aggregate_table(cut, cap)),
+            ("The gap with the cutoff", f"{CUTOFF_NOTE}\n{gap_table(runs, cut, cap)}"),
+            ("Every cell without and with the cutoff", both_ways_table(runs, cut)),
+        ]
     text = "\n".join(f"### {title}\n\n{body}" for title, body in sections)
     (out / "report.md").write_text(text)
     return text

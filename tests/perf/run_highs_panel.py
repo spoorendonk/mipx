@@ -10,7 +10,13 @@ alternating, and share the machine with the other cells' runs.
 
 Usage:
   run_highs_panel.py --highs BIN --out DIR [--mipx BIN] [--jobs N] [--smoke] ...
+  run_highs_panel.py --cutoff ...    # each cell a second time, with a cutoff (#898)
+  run_highs_panel.py --resume ...    # the cells an interrupted run in DIR lacks
   run_highs_panel.py --report DIR    # write DIR's tables again, solve nothing
+
+--cutoff gives both solvers the instance's optimum, plus a margin that keeps it,
+as an objective cutoff. It needs a HiGHS whose MIP solver heeds objective_bound:
+1.16.1 as released sets it back to infinity (tests/perf/README.md).
 
 The models are downloaded into --models on first use. The report
 (highs_panel_report.py) goes to stdout and DIR/report.md.
@@ -37,14 +43,18 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
-from highs_panel_report import ARMS, write_report
+from highs_panel_report import ARMS, CUTOFF, finished, write_report
 from permute_mps import permute, read_lines, write_lines
 
 REPO = Path(__file__).resolve().parents[2]
 PANEL = Path(__file__).resolve().parent / "highs_panel.csv"
 MODEL_URL = "https://miplib.zib.de/WebData/instances/{}.mps.gz"
 GRACE = 30.0  # seconds past the time limit before a run is killed
+# Of max(1, |optimum|), from the optimum to the cutoff: well above the 1e-6 below
+# it at which mipx prunes, well below both solvers' gap rule of 1e-4.
+CUTOFF_MARGIN = 1e-5
 EnvOf = Callable[[Path, str], dict[str, str]]  # (cell's folder, solver) to variables
 
 
@@ -53,6 +63,10 @@ class Instance:
     name: str
     optimum: float
     sha256: str
+
+    @property
+    def cutoff(self) -> float:
+        return self.optimum + CUTOFF_MARGIN * max(1.0, abs(self.optimum))
 
 
 def read_panel(path: Path, which: str) -> list[Instance]:
@@ -119,11 +133,21 @@ def commit() -> str:
     return first_line(["git", "describe", "--always", "--abbrev=12", "--exclude=*", "--dirty"])
 
 
-def command(arm: str, binary: Path, model: Path, cap: float, solution: Path) -> list[str]:
+def command(
+    arm: str, binary: Path, model: Path, cap: float, solution: Path, cutoff: float | None = None
+) -> list[str]:
+    """The solver's command line. HiGHS takes a cutoff only from an options file,
+    written here, beside the solution."""
     args = [str(binary), str(model), "--threads", "1"]
     if arm == "mipx":
-        return [*args, "--time-limit", f"{cap:g}", "--verbose", "--write-solution", str(solution)]
-    return [*args, "--time_limit", f"{cap:g}", "--solution_file", str(solution)]
+        args += ["--time-limit", f"{cap:g}", "--verbose", "--write-solution", str(solution)]
+        return args if cutoff is None else [*args, "--objective-cutoff", repr(cutoff)]
+    args += ["--time_limit", f"{cap:g}", "--solution_file", str(solution)]
+    if cutoff is None:
+        return args
+    options = solution.with_name("highs.opt")
+    options.write_text(f"objective_bound = {cutoff!r}\n")
+    return [*args, "--options_file", str(options)]
 
 
 class Solve:
@@ -220,6 +244,18 @@ def plan_cells(names: list[str], copies: list[str]) -> list[tuple[str, tuple[str
     ]
 
 
+def with_cutoff_cells(
+    cells: list[tuple[str, tuple[str, ...]]],
+) -> list[tuple[str, tuple[str, ...]]]:
+    """Each cell beside the same cell with the cutoff, the one that runs first
+    alternating apart from the solver that starts first."""
+    paired = []
+    for i, (cell, order) in enumerate(cells):
+        pair = [(cell, order), (f"{CUTOFF}/{cell}", order)]
+        paired += pair if i // 2 % 2 == 0 else pair[::-1]
+    return paired
+
+
 def run_cells(
     cells: list[tuple[str, tuple[str, ...]]],
     binaries: dict[str, Path],
@@ -227,7 +263,9 @@ def run_cells(
     cap: float,
     jobs: int,
     env: EnvOf | None = None,
+    cutoffs: dict[str, float] | None = None,
 ) -> None:
+    """Solves the cells. CUTOFFS holds the cutoff of each cell that has one."""
     slots = Slots(jobs)
     threads = []
 
@@ -241,10 +279,13 @@ def run_cells(
         slots.take(len(ARMS))
         print(f"[{index + 1}/{len(cells)}] {cell}", file=sys.stderr, flush=True)
         folder = out / cell
-        folder.mkdir()
-        model = out / "models" / f"{cell}.mps.gz"
+        if folder.exists():  # an interrupted run left it unfinished
+            shutil.rmtree(folder)
+        folder.mkdir(parents=True)
+        model = out / "models" / f"{folder.name}.mps.gz"
+        cutoff = (cutoffs or {}).get(cell)
         for arm in order:
-            args = command(arm, binaries[arm], model, cap, folder / f"{arm}.sol")
+            args = command(arm, binaries[arm], model, cap, folder / f"{arm}.sol", cutoff)
             solve = Solve(args, folder / f"{arm}.log", cap, env(folder, arm) if env else None)
             thread = threading.Thread(target=finish, args=(solve,))
             thread.start()
@@ -266,6 +307,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--time-limit", type=float, default=120.0)
     parser.add_argument("--instances", help="only these, separated by commas")
     parser.add_argument("--smoke", action="store_true", help="two easy instances, for seconds")
+    parser.add_argument(
+        "--cutoff", action="store_true", help="run each cell with an objective cutoff too"
+    )
+    parser.add_argument("--resume", action="store_true", help="finish the run in --out")
     parser.add_argument("--report", type=Path, metavar="DIR", help="only write DIR's report again")
     args = parser.parse_args(argv)
     if args.report is None and (args.highs is None or args.out is None):
@@ -286,13 +331,28 @@ def select_panel(args: argparse.Namespace) -> list[Instance]:
     return [i for i in panel if i.name in names]
 
 
+def start_or_resume(out: Path, manifest: dict[str, Any], resume: bool) -> dict[str, Any]:
+    """Checks that OUT is new, or that its run is the one to resume, whose manifest it keeps."""
+    path = out / "manifest.json"
+    if not resume:
+        out.mkdir(parents=True)
+        return manifest
+    if not path.is_file():
+        raise SystemExit(f"{out} has no run to resume")
+    first: dict[str, Any] = json.loads(path.read_text())
+    free = ("commit", "started", "jobs", "resumed")  # the binaries' hashes tell the code
+    for key in sorted((first.keys() | manifest.keys()) - set(free)):
+        if first.get(key) != manifest.get(key):
+            raise SystemExit(f"the run in {out} had another {key}")
+    again = {key: manifest[key] for key in ("started", "jobs")}
+    return {**first, "resumed": [*first.get("resumed", []), again]}
+
+
 def run(args: argparse.Namespace, env: EnvOf | None = None) -> Path:
     """Runs the panel and returns its folder. ENV adds to a solver's environment."""
     binaries = {"mipx": args.mipx.resolve(strict=True), "highs": args.highs.resolve(strict=True)}
     panel = select_panel(args)
     out: Path = args.out.resolve()
-    out.mkdir(parents=True)
-    prepare_models(panel, args.models, out, args.copies)
     copies = ["orig", *(f"p{seed}" for seed in range(1, args.copies + 1))]
     manifest = {
         "commit": commit(),
@@ -307,9 +367,19 @@ def run(args: argparse.Namespace, env: EnvOf | None = None) -> Path:
             i.name: {"optimum": i.optimum, "model": f"models/{i.name}-orig.mps.gz"} for i in panel
         },
     }
+    if args.cutoff:
+        manifest["cutoffs"] = {i.name: i.cutoff for i in panel}
+    manifest = start_or_resume(out, manifest, args.resume)
+    if not args.resume:
+        prepare_models(panel, args.models, out, args.copies)
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     cells = plan_cells([i.name for i in panel], copies)
-    run_cells(cells, binaries, out, args.time_limit, args.jobs, env)
+    cutoffs = {}
+    if args.cutoff:
+        cells = with_cutoff_cells(cells)
+        cutoffs = {f"{CUTOFF}/{i.name}-{copy}": i.cutoff for i in panel for copy in copies}
+    cells = [cell for cell in cells if not finished(out / cell[0])]
+    run_cells(cells, binaries, out, args.time_limit, args.jobs, env, cutoffs)
     return out
 
 

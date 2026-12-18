@@ -194,6 +194,31 @@ original model and each logged bound against the optimum. Look at an entry
 under "Wrong answers" by hand before filing it. Its tests:
 `uv run --no-project --with pytest pytest tests/perf/test_run_highs_panel.py`.
 
+`--resume` finishes a run that was cut: it solves the cells in `--out` that lack
+a result and refuses other binaries or settings. If the script outlived a solver
+that something else killed, that cell has a result with exit code -9: delete its
+folder first.
+
+`--cutoff` (#898) runs each cell a second time, next to the first, with the same
+objective cutoff for both solvers: the known optimum plus 1e-5 of
+`max(1, |optimum|)`. The gap to HiGHS that is left is in proving the optimum,
+the rest in finding it. HiGHS 1.16.1 as released drops the cutoff
+(`objective_bound`) when it solves a MIP, which the report lists as a wrong
+answer. Build it from source without these lines of `solveMip` in
+`highs/lp_data/HighsSolve.cpp`, for both kinds of run, and only for
+minimizations, which the panel's instances all are:
+
+```cpp
+  if (options.objective_bound < kHighsInf) {
+    // ... two warnings ...
+    options.objective_bound = kHighsInf;
+  }
+```
+
+With a cutoff the two still differ: HiGHS prunes by it but accepts a worse
+solution, mipx does not. mipx also stops once its bound is within the gap rule
+of the cutoff, without a solution (`proven` in the tables).
+
 ### The whole MIPLIB 2017 benchmark set (#902)
 
 `miplib_benchmark.csv` holds the 240 instances of MIPLIB 2017's benchmark set

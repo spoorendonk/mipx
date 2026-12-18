@@ -3,15 +3,12 @@
 from __future__ import annotations
 
 import math
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import highs_panel_report as report
 import pytest
 import run_highs_panel as runner
 from highs_panel_report import Event, Log
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 # min 2 X1 + Y1 + 10, with a ranged row of each sense, an integer column and
 # bounds of several kinds.
@@ -317,3 +314,188 @@ def test_panel_has_twenty_instances_and_two_for_the_smoke() -> None:
     smoke = runner.read_panel(runner.PANEL, "smoke")
     assert (len(panel), len(smoke)) == (20, 2)
     assert all(len(i.sha256) == 64 for i in panel + smoke)
+
+
+HIGHS_CUTOFF_LOG = (
+    "     0.335          0       0         0   0.00%   597             26374.26374"
+    "       98.76%        0      0      0         0     0.3s\n"
+    "     0.727          0       0         0   0.00%   25877.609268    26374.26374"
+    "       46.15%        0      0      2      4562     0.7s\n"
+    "    10.020          5       3         2  25.00%   26021.783345    26374"
+    "              1.34%      125     26   1596     84880    10.0s\n"
+)
+
+
+def highs_report(primal: str) -> str:
+    return (
+        "    10.020 Solving report\n"
+        "    10.020   Status            Time limit reached\n"
+        f"    10.020   Primal bound      {primal}\n"
+        "    10.020   Dual bound        26022\n"
+        "    10.020   Gap               1.33% (tolerance: 0.01%)\n"
+        "    10.020   Nodes             5\n"
+    )
+
+
+def test_cutoff_in_a_highs_log_is_no_incumbent() -> None:
+    cutoff = 26374.26374
+    log = report.read_highs_log(lines(HIGHS_CUTOFF_LOG + highs_report("26374")), 10.0, cutoff)
+    assert [e.incumbent for e in log.events] == [None, None, 26374]
+    assert log.objective == 26374
+    assert log.gap == pytest.approx(0.0133)
+    assert log.root_bound == 25877.609268
+    bare = report.read_highs_log(lines(highs_report("26374.26374")), 10.0, cutoff)
+    assert (bare.objective, bare.gap, bare.bound) == (None, None, 26022)
+
+
+MIPX_CUTOFF_LOG = """\
+     3.000 Root LP (dual -> dual): obj = 2.58e+04, 2960 iters
+     7.000      Nodes    Active  LPit/n  IntInf       BestBound    BestSolution      Gap   Time
+     8.000          2         1   16334     448    2.600000e+04    2.637426e+04     1.42%  8389.1s
+"""
+
+
+def mipx_end(status: str, gap_line: str = "") -> str:
+    ended = f"    10.000 Status: {status}\n    10.000 Objective: none\n    10.000 Nodes: 68\n"
+    return gap_line + ended
+
+
+def test_gap_limited_mipx_run_proves_the_cutoff() -> None:
+    cutoff = 26374.26374
+    limited = mipx_end("Infeasible", "     9.900 Gap-limited: 2.6374263740e+04 (gap 0.01%)\n")
+    log = report.read_mipx_log(lines(MIPX_CUTOFF_LOG + limited), 10.0, cutoff)
+    assert (log.status, log.objective, log.gap) == (report.PROVEN, None, None)
+    assert [e.incumbent for e in log.events] == [None, None]
+    assert log.bound == pytest.approx(cutoff - 1.5e-4 * cutoff)
+    assert log.root_bound == 25800
+    assert report.wrong_claims(log, 26374.0) + report.wrong_bounds(log, 26374.0) == []
+    # Without the cutoff, the same log is a wrong answer.
+    assert report.read_mipx_log(lines(limited), 10.0).status == "Infeasible"
+
+
+def test_bare_infeasible_under_a_cutoff_is_wrong() -> None:
+    log = report.read_mipx_log(lines(MIPX_CUTOFF_LOG + mipx_end("Infeasible")), 10.0, 26374.26374)
+    assert log.status == "Infeasible"
+    assert report.wrong_claims(log, 26374.0)
+
+
+def test_highs_that_drops_the_cutoff_is_reported() -> None:
+    dropped = lines("     0.010 Resetting the objective_bound value of 5 to the default of inf\n")
+    assert report.ignored_cutoff(dropped, 5.0)
+    assert report.ignored_cutoff(dropped, None) == []
+    assert report.ignored_cutoff(lines(HIGHS_CUTOFF_LOG), 5.0) == []
+
+
+@pytest.mark.parametrize(
+    ("log", "bound"),
+    [
+        (Log(nodes=9, events=[Event(1, 3), Event(2, 5), Event(3, 7, tree=True)]), 5),
+        (Log(nodes=1, bound=8, events=[Event(1, 3), Event(3, 7, tree=True)]), 8),
+        (Log(nodes=0, bound=4, events=[Event(1, 3)]), 4),
+        (Log(nodes=9, bound=8, events=[Event(1, 3)]), 3),  # no line from the tree
+        (Log(nodes=9, bound=8, events=[Event(3, 7, tree=True)]), None),
+    ],
+)
+def test_root_bound_is_the_last_before_the_tree(log: Log, bound: float | None) -> None:
+    assert log.root_bound == bound
+
+
+@pytest.mark.parametrize(
+    ("ratio", "cutoff_ratio", "share", "kind"),
+    [
+        (4.0, 4.0, 1.0, "proof"),
+        (4.0, 2.0, 0.5, "proof"),
+        (4.0, 1.9, 0.463, "incumbent"),
+        (4.0, 0.5, -0.5, "incumbent"),
+        (4.0, 8.0, 1.5, "proof"),
+        (1.1, 4.0, None, "none"),
+    ],
+)
+def test_gap_is_one_of_the_proof_if_half_of_it_is_left(
+    ratio: float, cutoff_ratio: float, share: float | None, kind: str
+) -> None:
+    left, got = report.gap_kind(ratio, cutoff_ratio)
+    assert got == kind
+    assert left == (None if share is None else pytest.approx(share, abs=1e-3))
+
+
+def test_cutoff_is_past_both_signs_of_optimum() -> None:
+    for optimum, cutoff in ((1000.0, 1000.01), (-1000.0, -999.99), (0.0, 1e-5)):
+        assert runner.Instance("a", optimum, "").cutoff == pytest.approx(cutoff, rel=1e-9)
+
+
+def test_each_cell_is_paired_with_its_cutoff_cell() -> None:
+    cells = runner.plan_cells(["a", "b", "c"], ["orig", "p1"])
+    paired = runner.with_cutoff_cells(cells)
+    assert len(paired) == 2 * len(cells)
+    seen = set()
+    for (cell, order), one, two in zip(cells, paired[::2], paired[1::2], strict=True):
+        assert {one, two} == {(cell, order), (f"cutoff/{cell}", order)}
+        seen.add((one[0].startswith("cutoff/"), order[0]))
+    assert len(seen) == 4  # either arm starts with either solver
+
+
+def test_commands_carry_the_cutoff(tmp_path: Path) -> None:
+    for arm in report.ARMS:
+        solution = tmp_path / f"{arm}.sol"
+        plain = runner.command(arm, Path("bin"), Path("m.mps"), 5.0, solution)
+        assert str(solution) in plain
+        assert not {"--objective-cutoff", "--options_file"} & set(plain)
+    assert not (tmp_path / "highs.opt").exists()
+    mipx = runner.command("mipx", Path("bin"), Path("m.mps"), 5.0, tmp_path / "a.sol", -2.99997)
+    assert mipx[-2:] == ["--objective-cutoff", "-2.99997"]
+    highs = runner.command("highs", Path("bin"), Path("m.mps"), 5.0, tmp_path / "a.sol", -2.99997)
+    assert highs[-2:] == ["--options_file", str(tmp_path / "highs.opt")]
+    assert (tmp_path / "highs.opt").read_text() == "objective_bound = -2.99997\n"
+
+
+SOLVER = """\
+#!/bin/sh
+echo "$@" >> "$0.calls"
+"""
+
+
+def test_resume_solves_only_the_unfinished_cells(tmp_path: Path) -> None:
+    binaries = []
+    for arm in report.ARMS:
+        binary = tmp_path / arm
+        binary.write_text(SOLVER)
+        binary.chmod(0o755)
+        binaries += [f"--{arm}", str(binary)]
+    models = tmp_path / "models"
+    models.mkdir()
+    out = tmp_path / "out"
+    args = runner.parse_args(
+        [*binaries, "--models", str(models), "--out", str(out), "--copies", "0", "--cutoff",
+         "--smoke", "--jobs", "2"]
+    )  # fmt: skip
+
+    def solve(**changes: object) -> list[str]:
+        for arm in report.ARMS:
+            (tmp_path / f"{arm}.calls").unlink(missing_ok=True)
+        runner.run(type(args)(**{**vars(args), **changes}))
+        calls = tmp_path / "mipx.calls"
+        return calls.read_text().splitlines() if calls.exists() else []
+
+    with pytest.raises(SystemExit, match="no run to resume"):
+        solve(resume=True)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(runner, "prepare_models", lambda *_: None)
+        assert len(solve()) == 4
+    cells = sorted(p.parent for p in out.rglob("mipx.json"))
+    assert len(cells) == 4
+    assert solve(resume=True) == []
+
+    unfinished = next(c for c in cells if c.parent.name == "cutoff")
+    (unfinished / "highs.json").unlink()
+    (unfinished / "stale").touch()
+    (again,) = solve(resume=True, jobs=4)
+    assert f"{unfinished.name}.mps.gz" in again
+    assert "--objective-cutoff" in again
+    assert report.finished(unfinished)
+    assert not (unfinished / "stale").exists()
+
+    with pytest.raises(SystemExit, match="another time_limit"):
+        solve(resume=True, time_limit=7.0)
+    with pytest.raises(SystemExit, match="another cutoffs"):
+        solve(resume=True, cutoff=False)
