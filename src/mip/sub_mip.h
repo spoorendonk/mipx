@@ -26,12 +26,15 @@ struct SubMipSettings {
     Int root_submip_level = 0;
     /// MipSolver::setSubMipRinsEnabled.
     bool submip_rins = false;
+    /// MipSolver::setStallNodeLimit.
+    Int stall_nodes = 0;
 };
 
 /// What a sub-MIP's own root sub-MIPs did: its MipSolver getters after the solve.
 struct NestedSubMips {
     Int deepest_level = 0;
     bool rins_ran = false;  // RINS in the sub-MIP's own tree.
+    bool stalled = false;   // The sub-MIP's own tree ended at its stall limit.
 };
 
 /// Solve `sub` with `settings`, stopping at `deadline` when it is set.

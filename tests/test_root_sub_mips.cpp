@@ -654,3 +654,105 @@ TEST_CASE("Sub-MIP RINS: its LP iteration limit grows as the tree closes", "[roo
     effort = {.heuristic = 110000, .total = 120000, .tree = 119000, .leaves = 10};
     CHECK_FALSE(treeHeuristicAllowed(effort));
 }
+
+TEST_CASE("Stall limit: it ends a tree that has an incumbent to stall against", "[rootsubmip]") {
+    std::mt19937 rng(8810);
+    Int stalled = 0;
+    Int searched = 0;
+    for (Int k = 0; k < 200; ++k) {
+        LpProblem lp = randomModel(rng, 6 + k % 6);
+        if (k % 2 == 1) {
+            maximize(lp);
+        }
+        const std::optional<Real> optimum = enumerateOptimum(lp);
+        CAPTURE(k, optimum.value_or(kInf));
+        MipSolver solver;
+        useWeakRoot(solver);
+        solver.setRootSubMipsEnabled(false);
+        solver.load(lp);
+        const MipResult plain = solver.solve();
+        CHECK_FALSE(solver.getSearchStats().stall_limit_reached);
+        solver.setStallNodeLimit(1);
+        const MipResult result = solver.solve();
+        if (!optimum) {
+            CHECK(result.status == Status::Infeasible);
+            continue;
+        }
+        CHECK(result.nodes <= plain.nodes);
+        if (!solver.getSearchStats().stall_limit_reached) {
+            REQUIRE(result.status == Status::Optimal);
+            CHECK_THAT(result.objective, WithinAbs(*optimum, kObjTol));
+            ++searched;
+            continue;
+        }
+        ++stalled;
+        CHECK(result.status == Status::NodeLimit);
+        REQUIRE(holds(lp, result.solution, 1e-6));
+        // The bound still holds: the open nodes are in it.
+        const Real sign = lp.sense == Sense::Minimize ? 1.0 : -1.0;
+        CHECK(sign * result.best_bound <= sign * *optimum + kObjTol);
+        CHECK(sign * result.objective >= sign * *optimum - kObjTol);
+    }
+    CAPTURE(stalled, searched);
+    CHECK(stalled > 0);
+    CHECK(searched > 0);
+}
+
+TEST_CASE("Stall limit: it never acts without an incumbent", "[rootsubmip]") {
+    // An even sum cannot be 7, which only the tree finds out.
+    constexpr Index n = 8;
+    LpProblem lp;
+    lp.num_cols = n;
+    lp.obj.assign(n, 1.0);
+    lp.col_lower.assign(n, 0.0);
+    lp.col_upper.assign(n, 1.0);
+    lp.col_type.assign(n, VarType::Binary);
+    lp.num_rows = 1;
+    lp.row_lower = {7.0};
+    lp.row_upper = {7.0};
+    std::vector<Triplet> entries;
+    for (Index j = 0; j < n; ++j) {
+        entries.push_back({0, j, 2.0});
+    }
+    lp.matrix = SparseMatrix(1, n, entries);
+
+    MipSolver solver;
+    useWeakRoot(solver);
+    solver.setPresolve(false);
+    solver.setRootSubMipsEnabled(false);
+    solver.setStallNodeLimit(1);
+    solver.load(lp);
+    const MipResult result = solver.solve();
+    CHECK(result.nodes > 2);
+    CHECK(result.status == Status::Infeasible);
+    CHECK_FALSE(solver.getSearchStats().stall_limit_reached);
+}
+
+TEST_CASE("Stall limit: the root sub-MIPs take it and the solve's tree does not", "[rootsubmip]") {
+    std::mt19937 rng(8811);
+    Int stalled = 0;
+    for (Int k = 0; k < 200; ++k) {
+        const LpProblem lp = randomModel(rng, 8 + k % 5);
+        const std::optional<Real> optimum = enumerateOptimum(lp);
+        for (const Int nodes : {0, 1}) {
+            CAPTURE(k, optimum.value_or(kInf), nodes);
+            MipSolver solver;
+            useWeakRoot(solver);
+            solver.setSubMipStallNodes(nodes);
+            solver.load(lp);
+            const MipResult result = solver.solve();
+            CHECK_FALSE(solver.getSearchStats().stall_limit_reached);
+            REQUIRE(result.status == (optimum ? Status::Optimal : Status::Infeasible));
+            if (optimum) {
+                CHECK_THAT(result.objective, WithinAbs(*optimum, kObjTol));
+            }
+            const Int stopped = solver.getRootReducedCostStats().sub_mips_stalled +
+                                solver.getSubMipRensStats().sub_mips_stalled;
+            if (nodes == 0) {
+                CHECK(stopped == 0);
+            }
+            stalled += stopped;
+        }
+    }
+    CHECK(stalled > 0);
+}

@@ -41,6 +41,7 @@ MipResult solveSubMip(const LpProblem& sub, const SubMipSettings& settings,
     sub_solver.setRootSubMipsEnabled(settings.root_submip_level > 0);
     sub_solver.setRootSubMipLevel(settings.root_submip_level);
     sub_solver.setSubMipRinsEnabled(settings.submip_rins);
+    sub_solver.setStallNodeLimit(settings.stall_nodes);
     if (settings.cutoff < kInf) {
         sub_solver.setObjectiveCutoff(settings.cutoff);
     }
@@ -62,7 +63,8 @@ MipResult solveSubMip(const LpProblem& sub, const SubMipSettings& settings,
     MipResult result = sub_solver.solve();
     if (nested != nullptr) {
         *nested = {.deepest_level = sub_solver.getDeepestRootSubMipLevel(),
-                   .rins_ran = sub_solver.getSubMipRinsStats().ran};
+                   .rins_ran = sub_solver.getSubMipRinsStats().ran,
+                   .stalled = sub_solver.getSearchStats().stall_limit_reached};
     }
     return result;
 }
@@ -410,7 +412,8 @@ MipResult MipSolver::solveRootSubMip(const DomainPropagator& domain, Real fixing
                                      Int node_limit) {
     // Deviations: the sub-MIP takes the model's rows, not the root LP's cuts,
     // and neither the parent's pseudocosts nor its cliques. It has no limit of
-    // 12 stalled dives or 500 leaves beside its node limit.
+    // 500 leaves beside its node limit, and HiGHS's of 12 stalled nodes only
+    // with setSubMipStallNodes, which nested sub-MIPs do not inherit.
     LpProblem sub = problem_;
     for (Index j = 0; j < sub.num_cols; ++j) {
         sub.col_lower[j] = domain.getLower(j);
@@ -428,10 +431,12 @@ MipResult MipSolver::solveRootSubMip(const DomainPropagator& domain, Real fixing
                                     .cuts = true,
                                     .cutoff = incumbent,
                                     .root_submip_level = level,
-                                    .submip_rins = submip_rins_enabled_},
+                                    .submip_rins = submip_rins_enabled_,
+                                    .stall_nodes = submip_stall_nodes_},
                                    Deadline::after(timeLeft()), &nested);
     ++stats.sub_mips;
     stats.sub_mip_nodes += result.nodes;
+    stats.sub_mips_stalled += nested.stalled ? 1 : 0;
     stats.lp_iterations += result.lp_iterations;
     stats.work_units += std::max(0.0, result.work_units);
     const Real budgeted = budgetedSubMipIterations(result.lp_iterations, unfixed_share);

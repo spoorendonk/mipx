@@ -312,6 +312,8 @@ struct MipSearchStats {
     Int incumbent_dive_nodes = 0;
     /// Times such a dive went on from a dead end with its deepest open node.
     Int incumbent_dive_backtracks = 0;
+    /// The tree ended at setStallNodeLimit.
+    bool stall_limit_reached = false;
     /// Openings of the work-unit heuristic gate in the deterministic parallel tree.
     uint64_t det_heur_gate_openings = 0;
     /// Serial restarts whose conflict activity reached the configured threshold.
@@ -502,6 +504,7 @@ struct MipRootSubMipStats {
     Int sub_mips = 0;             // Sub-MIPs solved (a retry adds one).
     Int sub_mip_nodes = 0;        // Their nodes.
     Int sub_mips_infeasible = 0;  // Those with nothing better than the incumbent.
+    Int sub_mips_stalled = 0;     // Those ended by setSubMipStallNodes.
     Real fixing_rate = 0.0;       // The last sub-MIP's, or the dive's at its end.
     Int incumbents = 0;           // Improving solutions found (dive LP or sub-MIP).
     Int lp_iterations = 0;        // Dive LPs and sub-MIPs.
@@ -591,6 +594,11 @@ public:
     /// Apply local forced-support fixings when solving a model with native SOS2 sets.
     void setSos2Propagation(bool enabled) { sos2_propagation_enabled_ = enabled; }
     void setNodeLimit(Int limit) { node_limit_ = limit; }
+    /// End the serial tree once this many nodes in a row had an estimate no
+    /// better than the incumbent when they were taken from the queue (HiGHS's
+    /// mip_max_stall_nodes, #881). The status is then NodeLimit. Without an
+    /// incumbent or cutoff it never acts. Zero, the default, is no limit.
+    void setStallNodeLimit(Int nodes) { stall_node_limit_ = std::max<Int>(0, nodes); }
     /// Look only for points strictly better than this objective value, in the
     /// loaded model's sense. A solve that proves there are none ends
     /// Infeasible, to the gap tolerance; one that stops first has no point. Empty: no cutoff.
@@ -864,6 +872,10 @@ public:
     /// sub-MIPs, which are always serial. Off with setRootSubMipsEnabled(false),
     /// as it shares their budget.
     void setSubMipRinsEnabled(bool enabled) { submip_rins_enabled_ = enabled; }
+    /// setStallNodeLimit of the root sub-MIPs and RINS's that this solve starts
+    /// itself (#881). Zero, the default, is no limit. HiGHS has 12, also for the
+    /// sub-MIPs nested in those: ending these early cost turia its incumbent.
+    void setSubMipStallNodes(Int nodes) { submip_stall_nodes_ = std::max<Int>(0, nodes); }
     void setSymmetryEnabled(bool enabled) { symmetry_enabled_ = enabled; }
     void setExactRefinementMode(ExactRefinementMode mode) { exact_refinement_mode_ = mode; }
     void setExactRefinementRationalCheck(bool enabled) {
@@ -2026,6 +2038,8 @@ private:
     bool root_submips_enabled_ = true;
     Int root_submip_level_ = 0;
     bool submip_rins_enabled_ = false;
+    Int stall_node_limit_ = 0;
+    Int submip_stall_nodes_ = 0;
     bool conflicts_enabled_ = true;
     bool conflict_activity_branching_enabled_ = false;
     bool conflict_watches_enabled_ = false;

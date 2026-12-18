@@ -5059,6 +5059,7 @@ static void addSubMipStats(MipRootSubMipStats& total, const MipRootSubMipStats& 
     total.sub_mips += run.sub_mips;
     total.sub_mip_nodes += run.sub_mip_nodes;
     total.sub_mips_infeasible += run.sub_mips_infeasible;
+    total.sub_mips_stalled += run.sub_mips_stalled;
     total.fixing_rate = run.fixing_rate;
     total.incumbents += run.incumbents;
     total.lp_iterations += run.lp_iterations;
@@ -5197,6 +5198,7 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
     const bool incumbent_dive_enabled = incumbent_dive_nodes_ > 0 && num_threads_ <= 1;
     std::vector<Int> dive_open;
     Int dive_nodes = 0;
+    Int stalled_nodes = 0;  // In a row (setStallNodeLimit).
 
     while (!queue.empty()) {
         if (nodes_explored >= node_limit_) {
@@ -5222,6 +5224,17 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
             if (queue.empty()) {
                 break;
             }
+        }
+        // After the pruning, so that a tree it closes still counts as searched.
+        if (stall_node_limit_ > 0 && stalled_nodes >= stall_node_limit_) {
+            search_stats_.stall_limit_reached = true;
+            if (subtree_history) {
+                subtree_history->recordNodeLimit();
+            }
+            if (verbose_) {
+                log_.log("Stall limit reached.\n");
+            }
+            break;
         }
 
         Real best_bound = queue.bestBound();
@@ -5430,6 +5443,11 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
         }
         ++search_stats_.strong_budget_updates;
         ++nodes_explored;
+        // As HiGHS, a node dived into is not counted either way.
+        if (!plunged_into_node && !continued_dive) {
+            const bool stalled = incumbent < kInf && node.estimate >= pruneBound(incumbent);
+            stalled_nodes = stalled ? stalled_nodes + 1 : 0;
+        }
         if (policy_stats) {
             ++policy_stats->nodes_selected;
         }
@@ -5536,10 +5554,11 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
                 if (verbose_ && s.ran) {
                     log_.log(
                         "Sub-MIP RINS: node=%d dive_nodes=%d backtracks=%d sub_mips=%d "
-                        "sub_mip_nodes=%d fixing_rate=%.3f incumbents=%d lp_iters=%d work=%.3f "
+                        "stalled=%d sub_mip_nodes=%d fixing_rate=%.3f incumbents=%d lp_iters=%d "
+                        "work=%.3f "
                         "incumbent=%.10g time=%.2f%s\n",
-                        nodes_explored, s.dive_nodes, s.backtracks, s.sub_mips, s.sub_mip_nodes,
-                        s.fixing_rate, s.incumbents, s.lp_iterations, s.work_units,
+                        nodes_explored, s.dive_nodes, s.backtracks, s.sub_mips, s.sub_mips_stalled,
+                        s.sub_mip_nodes, s.fixing_rate, s.incumbents, s.lp_iterations, s.work_units,
                         log_obj_sign_ * incumbent, elapsed(),
                         s.stopped_at_lp_allowance ? " (LP allowance)" : "");
                 }
@@ -9563,10 +9582,10 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         if (verbose_) {
             log_.log(
                 "%s: ran=%d dive_nodes=%d backtracks=%d sub_mips=%d "
-                "sub_mip_nodes=%d fixing_rate=%.3f incumbents=%d lp_iters=%d work=%.3f "
+                "stalled=%d sub_mip_nodes=%d fixing_rate=%.3f incumbents=%d lp_iters=%d work=%.3f "
                 "incumbent=%.10g time=%.2f%s\n",
-                name, s.ran ? 1 : 0, s.dive_nodes, s.backtracks, s.sub_mips, s.sub_mip_nodes,
-                s.fixing_rate, s.incumbents, s.lp_iterations, s.work_units,
+                name, s.ran ? 1 : 0, s.dive_nodes, s.backtracks, s.sub_mips, s.sub_mips_stalled,
+                s.sub_mip_nodes, s.fixing_rate, s.incumbents, s.lp_iterations, s.work_units,
                 log_obj_sign_ * incumbent, elapsed(),
                 s.stopped_at_lp_allowance ? " (LP allowance)" : "");
         }
@@ -9904,11 +9923,11 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     // can leave out dropped nodes: with some dropped, the gap may still be open
     // and no limit reached, which is no limit's status. A node the deadline
     // stopped is the time limit's, even when it was the last (#351).
-    const bool limit_hit = (!queue.empty() && (!dropped_open || nodes_explored >= node_limit_ ||
+    const bool node_limit_hit = nodes_explored >= node_limit_ || search_stats_.stall_limit_reached;
+    const bool limit_hit = (!queue.empty() && (!dropped_open || node_limit_hit ||
                                                result.time_seconds >= time_limit_)) ||
                            (dropped_open && lp_stats_.nodes_dropped_time_limit > 0);
-    const Status limit_status =
-        nodes_explored >= node_limit_ ? Status::NodeLimit : Status::TimeLimit;
+    const Status limit_status = node_limit_hit ? Status::NodeLimit : Status::TimeLimit;
     if (incumbent < kInf) {
         result.objective = incumbent;
         result.solution = std::move(best_solution);
