@@ -10468,6 +10468,22 @@ TEST_CASE("Presolve: a crossing within kTol is certified through the row that ga
                                       {0.0, kInf, {{2, 1.0}}},
                                       {0.0, kInf, {{1, 1.0}, {2, -1.0}}},
                                       {0.0, kInf, {{0, 1.0}, {1, -1.0}}}})},
+        // The equation that eliminates x0 has the large coefficient: it
+        // bounds x1 by x0's bound, and misses once postsolve clamps x0.
+        {"eliminated equation",
+         rowsModel({1.0, 0.0, 0.0, 0.0}, {-kInf, -kInf, -kInf, -kInf}, {kInf, kInf, kInf, kInf},
+                   {{-kInf, -1e-9, {{0, 1.0}}},
+                    {0.0, 0.0, {{0, 1e4}, {1, -1e4}}},
+                    {0.0, kInf, {{3, 1.0}}},
+                    {0.0, kInf, {{2, 1.0}, {3, -1.0}}},
+                    {0.0, kInf, {{1, 1.0}, {2, -1.0}}}})},
+        {"eliminated equation, negative ratio",
+         rowsModel({-1.0, 0.0, 0.0, 0.0}, {-kInf, -kInf, -kInf, -kInf}, {kInf, kInf, kInf, kInf},
+                   {{1e-9, kInf, {{0, 1.0}}},
+                    {0.0, 0.0, {{0, 1e4}, {1, 1e4}}},
+                    {0.0, kInf, {{3, 1.0}}},
+                    {0.0, kInf, {{2, 1.0}, {3, -1.0}}},
+                    {0.0, kInf, {{1, 1.0}, {2, -1.0}}}})},
     };
     for (const auto& c : cases) {
         CAPTURE(c.name);

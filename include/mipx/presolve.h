@@ -300,8 +300,9 @@ struct PresolveStats {
     Index implied_bounds_relaxed = 0;
     /// Presolve emptied a row whose excess over its side was past 1e-6 but
     /// within its row slack, and so returned the problem unreduced (#679,
-    /// #681); or it dropped a singleton row that its column's crossed bounds
-    /// miss by more than 1e-6 (#863). Every other count is then zero.
+    /// #681); or it dropped a singleton row or a doubleton equation that its
+    /// column's crossed bounds miss by more than 1e-6 (#863). Every other
+    /// count is then zero.
     bool gave_up_emptied_row = false;
     Index rounds = 0;
     /// Rounds with a change that counts towards another round; under
@@ -1071,7 +1072,7 @@ private:
     /// model as loaded, and nothing tells presolve's rounding from a real
     /// miss there. Unless presolve proves infeasibility, it gives up (#679).
     /// Set too by a column whose bounds cross within kTol but by as much in a
-    /// dropped singleton row (markDroppedRowMiss).
+    /// row dropped into a column's bounds (markDroppedRowMiss).
     bool emptied_row_in_band_ = false;
     /// HiGHS's trySparsify: sparsify runs at the next fixpoint, once, and
     /// again after probing.
@@ -1139,7 +1140,7 @@ private:
     /// Column `col`'s bounds, crossed within kTol: which of them the column is
     /// fixed at is not known, so both are checked (markDroppedRowMiss).
     void checkAbsorbedCrossing(const LpProblem& lp, Index col);
-    /// With `col` at `lower` or at `upper`, a singleton row dropped into its
+    /// With `col` at `lower` or at `upper`, a row dropped into its
     /// bounds that misses by more than kFeasTol marks the run to give up,
     /// unless the replay certifies the crossing (#863).
     void markDroppedRowMiss(Index col, Real lower, Real upper);
@@ -1160,10 +1161,11 @@ private:
     /// the implied-free aggregator has changed one of the row's coefficients.
     std::vector<Real> row_coef_rel_;
     std::vector<Real> row_coef_rel_abs_;
-    /// The singleton rows dropped into a column's bounds, a list per column
-    /// from its last: the bounds the row implies on the column, and its
-    /// |coefficient| (#863). Merging a parallel column into it moves them as
-    /// it moves the column's bounds.
+    /// The rows dropped into a column's bounds, a list per column from its
+    /// last: the bounds the row implies on the column, and its |coefficient|
+    /// (#863). They are singleton rows, and the doubleton equations that
+    /// eliminated another column, whose bounds they project. Merging a
+    /// parallel column into it moves them as it moves the column's bounds.
     struct DroppedRow {
         Real lower;
         Real upper;

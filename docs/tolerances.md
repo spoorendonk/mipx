@@ -44,7 +44,8 @@ Concretely:
 - A bound crossing within 1e-8 is not a conflict anywhere. Node apply,
   symmetry enforcement, tree presolve, orbital fixing and the cutoff bounds
   all read it the same way (#234, #236). The one exception is presolve after
-  it has dropped a singleton row into a column's bounds: fixed at the other
+  it has dropped a singleton row into a column's bounds, or a doubleton
+  equation that projects the eliminated column's onto it: fixed at the other
   of the crossed bounds, the column misses that row by up to the crossing
   times its coefficient (1e-9 through 1e4 is 1e-5), so past 1e-6 presolve
   treats it as an emptied row's miss, below: it proves the model infeasible
