@@ -13,6 +13,36 @@
 
 namespace mipx {
 
+bool DomainPropagator::acceptContinuousUpper(Real lower, Real upper, Real& bound) {
+    if (std::fabs(bound - lower) <= kContinuousSnapTol) {
+        bound = lower;
+    }
+    if (std::isinf(upper)) {
+        return true;
+    }
+    if (bound + kContinuousMinChange >= upper) {
+        return false;
+    }
+    const Real width =
+        std::isinf(lower) ? std::max(std::fabs(upper), std::fabs(bound)) : upper - lower;
+    return upper - bound >= kContinuousMinShrink * width;
+}
+
+bool DomainPropagator::acceptContinuousLower(Real lower, Real upper, Real& bound) {
+    if (std::fabs(upper - bound) <= kContinuousSnapTol) {
+        bound = upper;
+    }
+    if (std::isinf(lower)) {
+        return true;
+    }
+    if (bound - kContinuousMinChange <= lower) {
+        return false;
+    }
+    const Real width =
+        std::isinf(upper) ? std::max(std::fabs(lower), std::fabs(bound)) : upper - lower;
+    return bound - lower >= kContinuousMinShrink * width;
+}
+
 void DomainPropagator::load(const LpProblem& problem, bool record_reasons, Index global_rows) {
     num_cols_ = problem.num_cols;
     num_rows_ = problem.num_rows;
@@ -1076,6 +1106,18 @@ bool DomainPropagator::propagateActivity(SparseVectorView rv, Real rl, Real ru, 
         if (integral) {
             new_ub = std::floor(new_ub + kIntRoundTol);
             new_lb = std::ceil(new_lb - kIntRoundTol);
+        } else {
+            // Both against the domain before this row changes it, as HiGHS.
+            const bool keep_ub =
+                !std::isinf(new_ub) && acceptContinuousUpper(lower_[j], upper_[j], new_ub);
+            const bool keep_lb =
+                !std::isinf(new_lb) && acceptContinuousLower(lower_[j], upper_[j], new_lb);
+            if (!keep_ub) {
+                new_ub = kInf;
+            }
+            if (!keep_lb) {
+                new_lb = -kInf;
+            }
         }
 
         const Real old_lower = lower_[j];

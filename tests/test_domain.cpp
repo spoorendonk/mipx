@@ -1319,6 +1319,49 @@ TEST_CASE("Domain: simple bound tightening", "[domain]") {
     CHECK_THAT(dp.getLower(0), WithinAbs(3.0, 1e-7));
 }
 
+TEST_CASE("Domain: a continuous bound change needs HiGHS's 30 percent shrink", "[domain]") {
+    Real bound = 7.5;
+    // A finite domain [0, 10]: 25% is refused, 30% kept.
+    CHECK_FALSE(DomainPropagator::acceptContinuousUpper(0.0, 10.0, bound));
+    bound = 7.0;
+    CHECK(DomainPropagator::acceptContinuousUpper(0.0, 10.0, bound));
+    bound = 3.0;
+    CHECK(DomainPropagator::acceptContinuousLower(0.0, 10.0, bound));
+    bound = 2.5;
+    CHECK_FALSE(DomainPropagator::acceptContinuousLower(0.0, 10.0, bound));
+    // An infinite old bound always takes the new one.
+    bound = 1e6;
+    CHECK(DomainPropagator::acceptContinuousUpper(0.0, kInf, bound));
+    bound = -1e6;
+    CHECK(DomainPropagator::acceptContinuousLower(-kInf, 0.0, bound));
+    // With the opposite side infinite, the shrink is of the larger magnitude.
+    bound = 69.0;
+    CHECK(DomainPropagator::acceptContinuousUpper(-kInf, 100.0, bound));
+    bound = 71.0;
+    CHECK_FALSE(DomainPropagator::acceptContinuousUpper(-kInf, 100.0, bound));
+    // At most 1000 feastol is refused, however narrow the domain.
+    bound = 0.0005;
+    CHECK_FALSE(DomainPropagator::acceptContinuousUpper(0.0, 0.001, bound));
+    // A bound within epsilon of the opposite one snaps to it.
+    bound = 1e-10;
+    CHECK(DomainPropagator::acceptContinuousUpper(0.0, 1.0, bound));
+    CHECK(bound == 0.0);
+
+    // Through a row: x + y <= 9.5 with x >= 0, y in [0, 10] moves y by 5%, so
+    // y keeps its bound; with x >= 5 it moves by 55%, and y <= 4.5.
+    auto small =
+        makeProblem(2, 1, {{0, 0, 1.0}, {0, 1, 1.0}}, {-kInf}, {9.5}, {0.0, 0.0}, {kInf, 10.0});
+    DomainPropagator dp;
+    dp.load(small);
+    REQUIRE(dp.propagate());
+    CHECK(dp.getUpper(1) == 10.0);
+    auto large =
+        makeProblem(2, 1, {{0, 0, 1.0}, {0, 1, 1.0}}, {-kInf}, {9.5}, {5.0, 0.0}, {kInf, 10.0});
+    dp.load(large);
+    REQUIRE(dp.propagate());
+    CHECK_THAT(dp.getUpper(1), WithinAbs(4.5, 1e-7));
+}
+
 TEST_CASE("Domain: integer rounding", "[domain]") {
     // 2x <= 5, x >= 0, x integer => x <= 2
     auto prob = makeProblem(1, 1, {{0, 0, 2.0}}, {-kInf}, {5.0}, {0.0}, {kInf}, {VarType::Integer});
@@ -1380,14 +1423,16 @@ TEST_CASE("Domain: chain of implications", "[domain]") {
     // y + z <= 6
     // x >= 5
     // All non-negative.
-    // => y <= 5 (from row 1), z <= 6 (from row 2 with y >= 0).
+    // => y <= 6 (from row 2), z <= 6 (from row 2 with y >= 0). Row 1's
+    // y <= 5 shrinks [0, 6] by 17%, short of the 30% a continuous bound
+    // needs (#911), so y keeps 6.
     auto prob = makeProblem(3, 2, {{0, 0, 1.0}, {0, 1, 1.0}, {1, 1, 1.0}, {1, 2, 1.0}},
                             {-kInf, -kInf}, {10.0, 6.0}, {5.0, 0.0, 0.0}, {kInf, kInf, kInf});
 
     DomainPropagator dp;
     dp.load(prob);
     REQUIRE(dp.propagate());
-    CHECK_THAT(dp.getUpper(1), WithinAbs(5.0, 1e-7));
+    CHECK_THAT(dp.getUpper(1), WithinAbs(6.0, 1e-7));
     CHECK_THAT(dp.getUpper(2), WithinAbs(6.0, 1e-7));
 }
 
@@ -1424,15 +1469,16 @@ TEST_CASE("Domain: no tightening when already tight", "[domain]") {
 
 TEST_CASE("Domain: negative coefficients", "[domain]") {
     // -2x + y = 4, x in [0, 10], y in [0, 10]
-    // => x <= 3, y >= 4.
+    // => x <= 3, y >= 4, each within the row's slack (kTol times its
+    // magnitude): a second visit no longer shaves that off (#911).
     auto prob =
         makeProblem(2, 1, {{0, 0, -2.0}, {0, 1, 1.0}}, {4.0}, {4.0}, {0.0, 0.0}, {10.0, 10.0});
 
     DomainPropagator dp;
     dp.load(prob);
     REQUIRE(dp.propagate());
-    CHECK_THAT(dp.getUpper(0), WithinAbs(3.0, 1e-7));
-    CHECK_THAT(dp.getLower(1), WithinAbs(4.0, 1e-7));
+    CHECK_THAT(dp.getUpper(0), WithinAbs(3.0, 1e-6));
+    CHECK_THAT(dp.getLower(1), WithinAbs(4.0, 1e-6));
 }
 
 TEST_CASE("Domain: binary variable fixing", "[domain]") {

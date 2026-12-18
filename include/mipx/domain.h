@@ -67,6 +67,23 @@ public:
     /// stops tightening early.
     static constexpr Int kMaxRowRounds = 100;
 
+    /// HiGHS's acceptance of a continuous column's bound derived from a row
+    /// (HighsDomain::adjustedUb/adjustedLb, feastol 1e-6, epsilon 1e-9): a
+    /// bound within kContinuousSnapTol of the opposite bound snaps to it, and
+    /// is kept only if the old bound is infinite, or it tightens by more than
+    /// kContinuousMinChange and by at least kContinuousMinShrink of the
+    /// domain's width (of the larger magnitude of the two bounds when the
+    /// opposite bound is infinite). Without it, continuous bounds creep a
+    /// little per sweep, and the presolve enumeration of one sub-MIP took 34
+    /// sweeps per assignment (#911).
+    static constexpr Real kContinuousSnapTol = 1e-9;
+    static constexpr Real kContinuousMinChange = 1000.0 * 1e-6;
+    static constexpr Real kContinuousMinShrink = 0.3;
+    /// Whether to accept `bound` as the new upper (lower) bound of a
+    /// continuous column with bounds [lower, upper]; snaps `bound` first.
+    static bool acceptContinuousUpper(Real lower, Real upper, Real& bound);
+    static bool acceptContinuousLower(Real lower, Real upper, Real& bound);
+
     /// Initialize with problem data. When recording, rows after global_rows
     /// are local to this domain. A negative global_rows makes all rows global.
     void load(const LpProblem& problem, bool record_reasons = false, Index global_rows = -1);

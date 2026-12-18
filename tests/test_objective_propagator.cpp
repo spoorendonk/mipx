@@ -338,10 +338,17 @@ TEST_CASE("MipSolver: objective propagation tightens and keeps the optimum", "[m
 // coefficients, next to the integer knapsack, cross like that now and then.
 TEST_CASE("ObjectiveCutoffBounds: a column pinned within tolerance prunes nothing",
           "[mip][objprop]") {
+    // Three continuous columns linked by equalities: the first fixed, the
+    // other two pinned within kTol of the point the rows force. Before #236
+    // the propagator crossed such columns by a few 1e-12 (the #234 case);
+    // until #911 its creep through the equality chain pinned them itself,
+    // and the test searched for models where it did. A continuous bound now
+    // needs a 30% shrink, so the model pins them. The cutoff bounds and the
+    // solver must still lose nothing on such a domain.
     std::mt19937 rng(1);
     std::uniform_real_distribution<double> coef(-50.0, 50.0);
-    Int crossed = 0;
-    for (int t = 0; t < 200000 && crossed < 3; ++t) {
+    constexpr Real kPin = 0.5 * DomainPropagator::kTol;
+    for (int t = 0; t < 3; ++t) {
         const double xs[3] = {coef(rng), coef(rng), coef(rng)};
         LpProblem lp = integerKnapsack();
         const Index n = lp.num_cols;
@@ -365,32 +372,17 @@ TEST_CASE("ObjectiveCutoffBounds: a column pinned within tolerance prunes nothin
         lp.num_cols = n + 3;
         lp.num_rows = 4;
         lp.obj.insert(lp.obj.end(), 3, 0.0);
-        lp.col_lower.insert(lp.col_lower.end(), {xs[0], -100.0, -100.0});
-        lp.col_upper.insert(lp.col_upper.end(), {xs[0], 100.0, 100.0});
+        lp.col_lower.insert(lp.col_lower.end(), {xs[0], xs[1], xs[2]});
+        lp.col_upper.insert(lp.col_upper.end(), {xs[0], xs[1] + kPin, xs[2] + kPin});
         lp.col_type.insert(lp.col_type.end(), 3, VarType::Continuous);
         lp.row_lower = {rhs[0], rhs[1], rhs[2], -kInf};
         lp.row_upper = {rhs[0], rhs[1], rhs[2], lp.row_upper[0]};
         lp.matrix = SparseMatrix(4, lp.num_cols, std::move(trips));
 
+        INFO("model t=" << t);
         DomainPropagator dp;
         dp.load(lp);
-        if (!dp.propagate()) {
-            continue;
-        }
-        // The propagator pins the two free columns through the equality
-        // chain. Before #236 it crossed them by a few 1e-12 (the #234
-        // case); a derived bound now keeps the row's slack, so they land
-        // pinned within kTol instead of crossed. The cutoff bounds and the
-        // solver must still lose nothing on such a domain.
-        bool cross = false;
-        for (Index j = n + 1; j < lp.num_cols; ++j) {
-            cross = cross || dp.getLower(j) > dp.getUpper(j) - DomainPropagator::kTol;
-        }
-        if (!cross) {
-            continue;
-        }
-        ++crossed;
-        INFO("model t=" << t);
+        REQUIRE(dp.propagate());
 
         ObjectivePropagator objective;
         objective.load(lp);
@@ -423,7 +415,6 @@ TEST_CASE("ObjectiveCutoffBounds: a column pinned within tolerance prunes nothin
         }
         CHECK_THAT(objectives[1], WithinAbs(objectives[0], 1e-6));
     }
-    CHECK(crossed == 3);
 }
 
 TEST_CASE("ObjectiveCutoffBounds: a node crossed within kCrossTol keeps its swapped interval",

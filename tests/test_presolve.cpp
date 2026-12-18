@@ -6920,14 +6920,16 @@ TEST_CASE("Probing: a non-binary column takes the hull of both probes", "[presol
 
 TEST_CASE("Probing: a continuous column's hull bounds from two binaries merge", "[presolve]") {
     // w - 5x <= 3, w + 5x <= 8: x's probes cap w at 3. w + 5z >= 2,
-    // w - 5z >= -3: z's probes lift w to 2. No row alone does either.
+    // w - 5z >= -3: z's probes lift w to 2. No row alone does either. Each
+    // probe shrinks w's [0, 5] by 40%, past the 30% a continuous bound
+    // needs (#911).
     LpProblem lp;
     lp.name = "probing_hull_merge";
     lp.sense = Sense::Minimize;
     lp.num_cols = 3;
     lp.obj = {1.0, -1.0, 1.0};
     lp.col_lower = {0.0, 0.0, 0.0};
-    lp.col_upper = {1.0, 10.0, 1.0};
+    lp.col_upper = {1.0, 5.0, 1.0};
     lp.col_type = {VarType::Binary, VarType::Continuous, VarType::Binary};
     lp.num_rows = 4;
     lp.row_lower = {-kInf, -kInf, 2.0, -3.0};
