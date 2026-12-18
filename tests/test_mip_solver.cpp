@@ -838,8 +838,8 @@ TEST_CASE("MipSolver: LP with no integers", "[mip]") {
 }
 
 // #737: the root presolve of a MIP starts from PresolveOptions::mip() and
-// that of a plain LP from PresolveOptions' defaults; options a caller sets
-// are used as given on either. The getter returns the ones the solve uses.
+// that of a plain LP from PresolveOptions::dualSimplex(); options a caller
+// sets are used as given on either. The getter returns the ones the solve uses.
 TEST_CASE("MipSolver: root presolve options default by problem type", "[mip]") {
     auto lp = buildSimpleMip();
     lp.col_type = {VarType::Continuous, VarType::Continuous};
@@ -858,10 +858,18 @@ TEST_CASE("MipSolver: root presolve options default by problem type", "[mip]") {
 
     MipSolver lp_solver;
     lp_solver.load(lp);
-    CHECK(lp_solver.getRootPresolveOptions() == PresolveOptions{});
+    CHECK(lp_solver.getRootPresolveOptions() == PresolveOptions::dualSimplex());
+    // #846: the barrier fails with the aggregator, so an LP gets it only
+    // where the dual simplex solves the root.
+    for (const auto policy : {RootLpPolicy::BarrierRoot, RootLpPolicy::PdlpRoot,
+                              RootLpPolicy::ConcurrentRootExperimental}) {
+        lp_solver.setRootLpPolicy(policy);
+        CHECK(lp_solver.getRootPresolveOptions() == PresolveOptions{});
+    }
+    lp_solver.setRootLpPolicy(RootLpPolicy::DualDefault);
     // Get, change one rule, set, on an LP: the LP defaults stay.
     lp_solver.setRootPresolveOptions(flipped(lp_solver.getRootPresolveOptions()));
-    CHECK(lp_solver.getRootPresolveOptions() == flipped(PresolveOptions{}));
+    CHECK(lp_solver.getRootPresolveOptions() == flipped(PresolveOptions::dualSimplex()));
 
     // Options set before load() are used as given on an LP too.
     MipSolver set_first;

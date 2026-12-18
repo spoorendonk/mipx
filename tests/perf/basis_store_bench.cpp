@@ -5,8 +5,8 @@
 // Every solve here is the LP relaxation of the model as given (integer
 // columns read as continuous). Two arms:
 //   cold  : the pipeline BasisStore runs for a member without a stored basis,
-//           without the store: default presolve (the model as given when
-//           presolve is infeasible or removes nothing), the dual simplex with
+//           without the store: PresolveOptions::dualSimplex() (the model as given
+//           when presolve is infeasible or removes nothing), the dual simplex with
 //           its defaults on the LP that leaves, postsolve, and the CLI's check
 //           on the model as given, which solves the model again without
 //           presolve when presolve added a miss of more than 1e-6.
@@ -287,6 +287,7 @@ Solve coldSolve(const LpProblem& model, double time_limit) {
     options.max_solve_seconds = -1.0;
     Solve s;
     Presolver presolver;
+    presolver.setOptions(PresolveOptions::dualSimplex());
     const LpProblem reduced = presolver.presolve(model);
     const bool presolved = !presolver.isInfeasible() && (presolver.stats().vars_removed > 0 ||
                                                          presolver.stats().rows_removed > 0);

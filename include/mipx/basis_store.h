@@ -95,12 +95,12 @@ struct BasisStoreResult {
 /// side types, with costs, sides and finite bounds that move. Nothing in the
 /// library uses it unless asked.
 ///
-/// solve() keys the model as given, before presolve (#646: default presolve
-/// does not reduce a family's members alike). The bases are stored in the
+/// solve() keys the model as given, before presolve (#646: presolve does not
+/// reduce a family's members alike). The bases are stored in the
 /// model's own column and row ids, each written from the reduced LP its
 /// member was solved on (Presolver::colMapping(), rowMapping()); a variable
 /// that presolve removed has no stored status. A new member is presolved
-/// with the default options, the picked basis mapped onto its reduced LP by
+/// with PresolveOptions::dualSimplex(), the picked basis mapped onto its reduced LP by
 /// id, completed (completeBasis()), loaded with setBasis and solved with
 /// warm_verdict_as_cold (#645) under the guard. The answer is postsolved and
 /// checked on the model as given, as the CLI checks it, and the basis of an

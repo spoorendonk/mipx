@@ -592,11 +592,12 @@ public:
     }
     void setPresolve(bool p) { presolve_ = p; }
     /// The root presolve's options. Unset, a MIP takes PresolveOptions::mip()
-    /// and a plain LP PresolveOptions' defaults (#737); set, they are used as
-    /// given on either. The getter returns the ones a solve of the loaded
-    /// model would use (a MIP's before load()). To change one rule, load the
-    /// model, then get these, change it and set them, so the loaded model's
-    /// defaults stay.
+    /// and a plain LP PresolveOptions::dualSimplex() when the dual simplex
+    /// solves the root, else PresolveOptions' defaults (#737, #846); set, they
+    /// are used as given on either. The getter returns the ones a solve of the
+    /// loaded model would use (a MIP's before load()). To change one rule,
+    /// load the model and set the root LP policy, then get these, change it
+    /// and set them, so the loaded model's defaults stay.
     void setRootPresolveOptions(const PresolveOptions& options) {
         presolve_options_ = options;
         presolve_options_set_ = true;
@@ -1910,9 +1911,14 @@ private:
         options.final_primal_tolerance = 0.0;
         return options;
     }
-    // presolve_options_, or an LP's defaults when the caller set none (#737).
+    // presolve_options_, or an LP's defaults when the caller set none (#737):
+    // those of the dual simplex only where it solves the root (#846).
     [[nodiscard]] PresolveOptions presolveOptions() const {
-        return loaded_lp_ && !presolve_options_set_ ? PresolveOptions{} : presolve_options_;
+        if (!loaded_lp_ || presolve_options_set_) {
+            return presolve_options_;
+        }
+        return root_lp_policy_ == RootLpPolicy::DualDefault ? PresolveOptions::dualSimplex()
+                                                            : PresolveOptions{};
     }
     bool legacy_crossover_simplex_ = true;
     bool dual_row_price_actual_work_ = false;

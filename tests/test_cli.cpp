@@ -827,7 +827,7 @@ TEST_CASE("CLI: each opt-in presolve rule flag reaches the presolve options", "[
     for (const char* rule :
          {"forcing-rows", "dual-fixing", "dependent-equations", "implied-equations",
           "column-gap-implied-equations", "doubleton-cancellation", "enumeration",
-          "enumeration-clique-merging"}) {
+          "enumeration-clique-merging", "aggregator", "aggregator-cancellation"}) {
         INFO(rule);
         const std::string flag = std::string("--presolve-") + rule;
         const auto toggled = runSolver(model + "--no" + flag.substr(1));
@@ -840,10 +840,10 @@ TEST_CASE("CLI: each opt-in presolve rule flag reaches the presolve options", "[
         CHECK(help.mentions(flag + "|--no" + flag.substr(1)));
     }
     for (const char* rule :
-         {"coeff-tightening", "aggregator", "free-col-substitution", "zero-cost-singletons",
-          "dominated-columns", "dual-implied-equations", "proven-implied-equations",
-          "parallel-cols", "doubleton-fill-in", "aggregator-cancellation", "extended-dual-fixing",
-          "single-equation-dual-fixing", "probing", "size-gate"}) {
+         {"coeff-tightening", "free-col-substitution", "zero-cost-singletons", "dominated-columns",
+          "dual-implied-equations", "proven-implied-equations", "parallel-cols",
+          "doubleton-fill-in", "extended-dual-fixing", "single-equation-dual-fixing", "probing",
+          "size-gate"}) {
         INFO(rule);
         const std::string flag = std::string("--presolve-") + rule;
         const auto on = runSolver(model + flag);
@@ -856,11 +856,38 @@ TEST_CASE("CLI: each opt-in presolve rule flag reaches the presolve options", "[
         CHECK(help.mentions(flag + "|--no" + flag.substr(1)));
     }
     // Two rules are named in table order, whatever the order of the flags.
-    CHECK(runSolver(model + "--presolve-parallel-cols --presolve-aggregator")
-              .mentions("Presolve opt-in rules: aggregator parallel-cols\n"));
+    CHECK(runSolver(model + "--presolve-parallel-cols --presolve-coeff-tightening")
+              .mentions("Presolve opt-in rules: coeff-tightening parallel-cols\n"));
     // No rule is named when presolve is off.
-    CHECK_FALSE(runSolver(model + "--presolve-aggregator --no-presolve")
+    CHECK_FALSE(runSolver(model + "--presolve-parallel-cols --no-presolve")
                     .mentions("Presolve opt-in rules:"));
+}
+
+// #846: the aggregator is a default only where the dual simplex solves the LP,
+// as the barrier fails with it on Netlib pilot-ja.
+TEST_CASE("CLI: the aggregator is an LP default for --dual only", "[cli]") {
+    const std::string model = "'" + testDataDir() + "/presolve_aggregator.lp' --threads 1 ";
+    for (const char* method : {"", "--dual"}) {
+        INFO(method);
+        const auto run = runSolver(model + method);
+        CHECK(run.exit_code == 0);
+        CHECK(run.mentions("aggregator=1"));
+    }
+    for (const char* flags : {"--barrier", "--pdlp", "--concurrent-root",
+                              "--dual --no-presolve-aggregator", "--dual --legacy-lp-defaults"}) {
+        INFO(flags);
+        const auto run = runSolver(model + flags);
+        CHECK(run.exit_code == 0);
+        CHECK_FALSE(run.mentions("aggregator="));
+    }
+    // The flag still turns it on for another method, as a rule that is not
+    // its default.
+    const auto barrier = runSolver(model + "--barrier --presolve-aggregator");
+    CHECK(barrier.mentions("aggregator=1"));
+    CHECK(barrier.mentions("Presolve opt-in rules: aggregator\n"));
+    CHECK(runSolver("--help").mentions(
+        "On an LP under --barrier, --pdlp or --concurrent-root: aggregator off, "
+        "aggregator-cancellation off.\n"));
 }
 
 TEST_CASE("CLI: a MIP does not report the LP-only default presolve rules", "[cli]") {
@@ -889,7 +916,8 @@ TEST_CASE("CLI: a MIP takes the MIP presolve rule defaults", "[cli]") {
     const auto end = help.output.find(".\n", at);
     REQUIRE(end != std::string::npos);
     const std::string list = help.output.substr(at + label.size(), end - at - label.size());
-    CHECK((list == "none") == (mipx::PresolveOptions::mip() == mipx::PresolveOptions{}));
+    CHECK((list == "none") ==
+          (mipx::PresolveOptions::mip() == mipx::PresolveOptions::dualSimplex()));
 
     const auto mip_defaults = runFeatures("");
     CHECK(mip_defaults.exit_code == 0);
@@ -962,18 +990,20 @@ TEST_CASE("CLI: --legacy-lp-defaults restores the old defaults under any flag", 
     // The presolve half, in either order.
     const std::string presolved =
         "'" + testDataDir() + "/presolve_aggregator.lp' --dual --threads 1 ";
-    const std::string rule = "Presolve default rules off: dependent-equations\n";
-    CHECK(runSolver(presolved + "--legacy-lp-defaults").mentions(rule));
+    CHECK(runSolver(presolved + "--legacy-lp-defaults")
+              .mentions("Presolve default rules off: aggregator dependent-equations "
+                        "aggregator-cancellation\n"));
     for (const char* flags : {"--legacy-lp-defaults --presolve-dependent-equations",
                               "--presolve-dependent-equations --legacy-lp-defaults"}) {
         INFO(flags);
-        CHECK_FALSE(runSolver(presolved + flags).mentions("Presolve default rules off:"));
+        CHECK(runSolver(presolved + flags)
+                  .mentions("Presolve default rules off: aggregator aggregator-cancellation\n"));
     }
 }
 
 TEST_CASE("CLI: --presolve-aggregator reaches presolve", "[cli]") {
     const std::string model = "'" + testDataDir() + "/presolve_aggregator.lp' --dual --threads 1 ";
-    const auto off = runSolver(model);
+    const auto off = runSolver(model + "--no-presolve-aggregator");
     const auto on = runSolver(model + "--presolve-aggregator");
     for (const auto* run : {&off, &on}) {
         CHECK(run->exit_code == 0);
@@ -990,9 +1020,9 @@ TEST_CASE("CLI: --presolve-aggregator reaches presolve", "[cli]") {
 TEST_CASE("CLI: the aggregator and doubleton fill-in keep zero-cost boxes for --dual", "[cli]") {
     const std::string model = "'" + testDataDir() + "/presolve_zero_cost_box.lp' --threads 1 ";
     const std::pair<const char*, int> cases[] = {
-        {"--dual", 2},
-        {"--dual --presolve-aggregator", 1},
-        {"--dual --presolve-doubleton-fill-in", 1},
+        {"--dual", 1},
+        {"--dual --no-presolve-aggregator", 2},
+        {"--dual --no-presolve-aggregator --presolve-doubleton-fill-in", 1},
         {"--dual --presolve-aggregator --legacy-lp-defaults", 2},
         {"--pdlp --presolve-aggregator", 2},
     };

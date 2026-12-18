@@ -412,8 +412,9 @@ struct PresolveOptions {
     /// The aggregator (#348), after HiGHS's: substitute an implied-free
     /// continuous column out of an equation into every other row it is in,
     /// filling in, and remove both. Runs once the other passes reach a
-    /// fixpoint (see enable_size_gate). Off for an LP: it breaks the LP
-    /// barrier on Netlib pilot4 and perold (#716). On for a MIP, in mip()
+    /// fixpoint (see enable_size_gate). Off here, as the LP barrier fails on
+    /// Netlib pilot-ja with it (#846; on pilot4 and perold in #716). On for
+    /// the dual simplex, in dualSimplex() (#846), and for a MIP, in mip()
     /// (#747).
     bool enable_aggregator = false;
     /// Remove a zero-cost continuous column singleton whose row has both
@@ -559,13 +560,13 @@ struct PresolveOptions {
     /// this on, a column without a cost keeps its tightened bounds. Such a
     /// column's reduced cost often ends at zero, with either sign once the
     /// dual simplex drops its cost perturbation: a boxed column then moves to
-    /// its other bound, a one-sided one needs a primal phase. The CLI turns it
-    /// on for --dual with enable_aggregator or enable_doubleton_fill_in, which
-    /// leave many of them: 422 on satellites2-40's root LP with the
-    /// aggregator, which then solves in 3 s and not in 60 s without this
-    /// (#843). Off by default: under the default rules the dual simplex does
-    /// 3% less work with it on Netlib, but no less on MIPLIB's root LPs, and
-    /// twice as much on dano3_3.
+    /// its other bound, a one-sided one needs a primal phase. On in
+    /// dualSimplex(), and the CLI turns it on for --dual with
+    /// enable_aggregator or enable_doubleton_fill_in, which leave many of
+    /// them: 422 on satellites2-40's root LP with the aggregator, which then
+    /// solves in 3 s and not in 60 s without this (#843). Off by default:
+    /// without those two rules the dual simplex does 3% less work with it on
+    /// Netlib, but no less on MIPLIB's root LPs, and twice as much on dano3_3.
     bool keep_zero_cost_implied_bounds = false;
     /// Fix an expensive continuous column at its lower bound when a cheaper
     /// continuous singleton can replace it in its only lower row (#465).
@@ -589,8 +590,8 @@ struct PresolveOptions {
     /// erasing the entry, instead of refusing the candidate (#716). On a
     /// multicommodity network (MIPLIB's n5-3), an arc's total flow
     /// z = sum_k x_k cancels each x_k from rows already holding it. The
-    /// entry's rounding is charged as any other fold's. Off for an LP, as
-    /// the aggregator is; on for a MIP, in mip() (#747).
+    /// entry's rounding is charged as any other fold's. On where the
+    /// aggregator is: in dualSimplex() (#846) and in mip() (#747).
     bool enable_aggregator_cancellation = false;
     /// HiGHS's sparsify (#730, HPresolve::sparsify): add a multiple of an
     /// equation to another row when that cancels more of the row's entries
@@ -657,8 +658,8 @@ struct PresolveOptions {
     /// Off by default until benchmarked.
     bool enable_equation_probing = false;
 
-    /// A MIP's defaults (#737): the member defaults above, which are an LP's,
-    /// with the rules that are on by default for MIPs only switched on.
+    /// A MIP's defaults (#737): the member defaults above, which are an LP's
+    /// for any method, with the rules that are on by default for MIPs only switched on.
     /// MipSolver starts from these, and mipx-solve uses them on a MIP. A rule
     /// goes on here rather than in its member default when a MIP panel
     /// supports it and an LP gate does not (#716). Sparsify does (#746), and
@@ -676,6 +677,20 @@ struct PresolveOptions {
         o.enable_aggregator_cancellation = true;
         o.enable_integer_row_strengthening = true;
         o.enable_size_gate = true;
+        return o;
+    }
+
+    /// The defaults of an LP that goes to the dual simplex (#846): the member
+    /// defaults, which any LP method can follow, with the aggregator and its
+    /// cancellation, which the barrier cannot (pilot-ja), and the zero-cost
+    /// boxes the aggregator needs there (#843). mipx-solve starts from these
+    /// under --dual, and MipSolver on a plain LP with the dual simplex at the
+    /// root. On 90 Netlib LPs they take 8.4 s against 11.2 s.
+    [[nodiscard]] static PresolveOptions dualSimplex() {
+        PresolveOptions o;
+        o.enable_aggregator = true;
+        o.enable_aggregator_cancellation = true;
+        o.keep_zero_cost_implied_bounds = true;
         return o;
     }
 

@@ -33,8 +33,7 @@
 namespace {
 
 /// The presolve rules that mipx-solve turns on with --presolve-<flag> and
-/// off with --no-presolve-<flag> (#574). Each default is PresolveOptions's
-/// on an LP and PresolveOptions::mip()'s on a MIP (#737).
+/// off with --no-presolve-<flag> (#574). Each default is presolveDefaults()'s.
 struct PresolveRuleFlag {
     std::string_view flag;
     bool mipx::PresolveOptions::* option;
@@ -114,14 +113,24 @@ bool parsePresolveRuleFlag(std::string_view arg, PresolveRuleSettings& settings)
     return false;
 }
 
-/// The presolve options a solve starts from: PresolveOptions' defaults on an
-/// LP, PresolveOptions::mip()'s on a MIP, with
+/// The default presolve options: PresolveOptions::mip() on a MIP,
+/// PresolveOptions::dualSimplex() on an LP the dual simplex solves, and
+/// PresolveOptions' own on an LP for another method (#846).
+mipx::PresolveOptions presolveDefaults(bool mip, bool dual) {
+    if (mip) {
+        return mipx::PresolveOptions::mip();
+    }
+    return dual ? mipx::PresolveOptions::dualSimplex() : mipx::PresolveOptions{};
+}
+
+/// The presolve options a solve starts from: presolveDefaults(), with
 /// --legacy-lp-defaults's rules from PresolveOptions::legacy(), and the
 /// command line's `settings` over both, whatever their order.
-mipx::PresolveOptions resolvePresolveRules(bool mip, bool legacy,
+mipx::PresolveOptions resolvePresolveRules(bool mip, bool dual, bool legacy,
                                            const PresolveRuleSettings& settings) {
-    mipx::PresolveOptions options = mip ? mipx::PresolveOptions::mip() : mipx::PresolveOptions{};
-    const mipx::PresolveOptions lp_defaults;
+    mipx::PresolveOptions options = presolveDefaults(mip, dual);
+    // A MIP takes only the rules whose member default legacy() changes.
+    const mipx::PresolveOptions lp_defaults = mip ? mipx::PresolveOptions{} : options;
     const mipx::PresolveOptions legacy_defaults = mipx::PresolveOptions::legacy();
     for (std::size_t r = 0; r < kNumPresolveRuleFlags; ++r) {
         const auto option = kPresolveRuleFlags[r].option;
@@ -134,18 +143,18 @@ mipx::PresolveOptions resolvePresolveRules(bool mip, bool legacy,
     return options;
 }
 
-/// The kPresolveRuleFlags rules whose default on a MIP differs from an LP's,
-/// each as "<flag> on|off", comma-separated; "none" when none does.
-std::string formatMipPresolveDefaults() {
-    const mipx::PresolveOptions lp_defaults;
-    const mipx::PresolveOptions mip_defaults = mipx::PresolveOptions::mip();
+/// The kPresolveRuleFlags rules whose setting in `options` differs from an LP's
+/// default under the dual simplex, each as "<flag> on|off", comma-separated;
+/// "none" when none does.
+std::string formatPresolveDefaults(const mipx::PresolveOptions& options) {
+    const mipx::PresolveOptions dual_defaults = mipx::PresolveOptions::dualSimplex();
     std::string out;
     for (const auto& rule : kPresolveRuleFlags) {
-        if (mip_defaults.*rule.option != lp_defaults.*rule.option) {
+        if (options.*rule.option != dual_defaults.*rule.option) {
             if (!out.empty()) {
                 out += ", ";
             }
-            out += std::string(rule.flag) + (mip_defaults.*rule.option ? " on" : " off");
+            out += std::string(rule.flag) + (options.*rule.option ? " on" : " off");
         }
     }
     return out.empty() ? "none" : out;
@@ -372,8 +381,10 @@ void printUsage(FILE* out) {
                  "give a wrong optimum or call a feasible LP infeasible (mipx #598).\n");
     std::fprintf(out,
                  "\n"
-                 "Presolve rules whose default differs on a MIP from an LP's: %s.\n",
-                 formatMipPresolveDefaults().c_str());
+                 "Presolve rules whose default differs on a MIP from an LP's: %s.\n"
+                 "On an LP under --barrier, --pdlp or --concurrent-root: %s.\n",
+                 formatPresolveDefaults(presolveDefaults(true, true)).c_str(),
+                 formatPresolveDefaults(presolveDefaults(false, false)).c_str());
 }
 
 /// --write-solution: the summary's status and objective, then one
@@ -1713,10 +1724,10 @@ int main(int argc, char* argv[]) {
         // would drop them (#254).
         const bool is_mip =
             lp.hasIntegers() || lp.hasNativeSos() || mipx::hasAdvancedModelFeatures(lp);
-        const mipx::PresolveOptions presolve_defaults =
-            is_mip ? mipx::PresolveOptions::mip() : mipx::PresolveOptions{};
+        const bool dual = lp_mode == LpMode::Dual;
+        const mipx::PresolveOptions presolve_defaults = presolveDefaults(is_mip, dual);
         mipx::PresolveOptions presolve_opts =
-            resolvePresolveRules(is_mip, legacy_lp_defaults, presolve_rules);
+            resolvePresolveRules(is_mip, dual, legacy_lp_defaults, presolve_rules);
         if (presolve_probing_time) {
             presolve_opts.probing_time_limit = *presolve_probing_time;
         }

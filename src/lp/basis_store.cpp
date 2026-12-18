@@ -471,9 +471,10 @@ BasisStoreResult BasisStore::solve(const LpProblem& lp, const DualSimplexOptions
     }
     out.key_matched = family != nullptr && !family->entries.empty();
 
-    // Presolve as the CLI does: an infeasible verdict or no reduction solves
-    // the model as given.
+    // Presolve as the CLI does under --dual: an infeasible verdict or no
+    // reduction solves the model as given.
     Presolver presolver;
+    presolver.setOptions(PresolveOptions::dualSimplex());
     LpProblem reduced = presolver.presolve(model);
     out.presolved = !presolver.isInfeasible() &&
                     (presolver.stats().vars_removed > 0 || presolver.stats().rows_removed > 0);

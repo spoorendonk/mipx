@@ -190,7 +190,8 @@ out keeps the solver's own default.
 
 `--legacy-lp-defaults` restores the LP and presolve defaults before #609 as a
 whole (the final dual tolerance of #685 and the DSE bundle of #666 off among
-them, and the inward bound perturbation of #843 on; the column-gap
+them, the aggregator of #846 too, and the inward bound perturbation of #843
+on; the column-gap
 implied-equation test of #677 stays on, as the kTol rule it replaced gets
 well-posed LPs wrong), and flags beside it
 override it wherever they stand. On a MIP it changes nothing: a MIP's dual
