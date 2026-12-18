@@ -7141,16 +7141,19 @@ MipResult MipSolver::solveAfterLoadedJump(Real cutoff) {
         point.objective = heuristic_detail::computeObjective(problem_, point.values);
         accepted = std::isfinite(point.objective) && isAcceptableIncumbent(point.values);
     }
-    if (verbose_) {
-        log_.log("Pre-root feasibility jump (loaded model): work=%llu stop=%s objective=%.10e\n",
-                 static_cast<unsigned long long>(jump.work),
-                 accepted ? "feasible"
-                          : (jump.solution ? "rejected" : (deadline.passed() ? "guard" : "search")),
-                 log_obj_sign_ * (accepted ? point.objective : kInf));
-    }
-    const double jump_work = static_cast<double>(jump.work) * 1e-6;
     // A point that misses the caller's cutoff is no answer.
     const bool use_point = accepted && point.objective < cutoff;
+    if (verbose_) {
+        const char* stop = use_point           ? "feasible"
+                           : accepted          ? "cutoff"
+                           : jump.solution     ? "rejected"
+                           : deadline.passed() ? "guard"
+                                               : "search";
+        log_.log("Pre-root feasibility jump (loaded model): work=%llu stop=%s objective=%.10e\n",
+                 static_cast<unsigned long long>(jump.work), stop,
+                 log_obj_sign_ * (use_point ? point.objective : kInf));
+    }
+    const double jump_work = static_cast<double>(jump.work) * 1e-6;
 
     struct RestoreRun {
         MipSolver& solver;
@@ -8227,12 +8230,12 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         }
         total_work += static_cast<double>(jump.work) * 1e-6;
         if (verbose_) {
-            log_.log("Pre-root feasibility jump: work=%llu stop=%s objective=%.10e\n",
+            log_.log("Pre-root feasibility jump: work=%llu stop=%s objective=%.10e%s\n",
                      static_cast<unsigned long long>(jump.work),
                      accepted
                          ? "feasible"
                          : (jump.solution ? "rejected" : (deadline.passed() ? "guard" : "search")),
-                     log_obj_sign_ * incumbent);
+                     log_obj_sign_ * incumbent, start.empty() ? "" : " start=loaded");
         }
     }
     if (pre_root_stage_enabled) {

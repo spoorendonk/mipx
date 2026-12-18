@@ -722,6 +722,17 @@ TEST_CASE("CLI: --loaded-fj jumps before presolve and logs its point", "[cli][he
     CHECK(run.mentions(line));
     CHECK(run.mentions("(loaded_feasibility_jump)"));
     CHECK(run.mentions("Objective: 2.5800000000e+02"));
+    // The jump on the presolved model starts from that point.
+    CHECK(run.mentions(" start=loaded"));
+    CHECK_FALSE(runSolver(base).mentions(" start=loaded"));
+
+    // Presolve uses its objective, and a caller's cutoff it misses drops it.
+    const std::string tiny = "'" + testDataDir() + "/tiny.lp' --threads 1 --verbose ";
+    CHECK_FALSE(runSolver(tiny).mentions(" objective_cutoff="));
+    CHECK(runSolver(tiny + "--loaded-fj").mentions(" objective_cutoff="));
+    const auto missed = runSolver(tiny + "--loaded-fj --objective-cutoff 10");
+    CHECK(missed.mentions("stop=cutoff objective="));
+    CHECK_FALSE(missed.mentions(" objective_cutoff="));
 }
 
 TEST_CASE("CLI: an infeasible MIP reports no objective", "[cli]") {

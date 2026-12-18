@@ -287,6 +287,15 @@ NEXT_PHASE = {
     "root heuristics": "root heuristics",
     "other root": "other root",
 }
+# The lines that end their phase, and the phase after them. The first match counts.
+PHASE_ENDS: tuple[tuple[str, str], ...] = (
+    (r"Pre-root feasibility jump \(loaded model\)", "presolve"),
+    (r"Pre-root ", "root LP"),
+    (r"Root LP ", "root cuts"),
+    (r"Cutting planes ", "root heuristics"),
+    (r"Root restart ", "presolve"),
+    (r" +Nodes +Active ", "tree"),
+)
 
 
 def phase_times(lines: list[tuple[float, str]], wall: float) -> tuple[dict[str, float], str]:
@@ -310,20 +319,9 @@ def phase_times(lines: list[tuple[float, str]], wall: float) -> tuple[dict[str, 
         if phase is None:
             continue
         add(phase, time - since)
-        since, last = time, NEXT_PHASE[phase]
-        # These lines end their phase.
-        if line.startswith("Pre-root feasibility jump (loaded model)"):
-            last = "presolve"
-        elif line.startswith("Pre-root "):
-            last = "root LP"
-        elif line.startswith("Root LP "):
-            last = "root cuts"
-        elif line.startswith("Cutting planes "):
-            last = "root heuristics"
-        elif line.startswith("Root restart "):
-            last = "presolve"
-        elif re.match(r" +Nodes +Active ", line):
-            last = "tree"
+        since = time
+        last = next((p for end, p in PHASE_ENDS if re.match(end, line)), NEXT_PHASE[phase])
+        if last == "tree":
             break
     last = last or "presolve"
     add(last, max(0.0, wall - since))
