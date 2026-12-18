@@ -947,8 +947,9 @@ public:
     }
     /// Let the fractional column of highest conflict activity replace the branching
     /// rule's choice, whatever their pseudocosts. Conflict learning does not depend
-    /// on it, and it has no effect with setConflictActivityBranchingEnabled. On by
-    /// default; sub-MIPs keep the default whatever is set here.
+    /// on it, and it has no effect with setConflictActivityBranchingEnabled or
+    /// BranchScoreMode::Hybrid, whose score has a conflict term. On by default;
+    /// sub-MIPs keep the default whatever is set here.
     void setConflictBranchOverrideEnabled(bool enabled) {
         conflict_branch_override_enabled_ = enabled;
     }
@@ -1005,6 +1006,7 @@ public:
     /// factors, with unit pricing weights. Sub-MIPs keep the default.
     void setProbeStart(ProbeStart start) { branching_rule_.setProbeStart(start); }
     /// Choose the directional gain score used by reliability branching.
+    /// Sub-MIPs keep the default.
     void setBranchScoreMode(BranchScoreMode mode) { branching_rule_.setScoreMode(mode); }
     /// Measure the first domain propagation pass of each serial variable-branch child.
     void setDirectionalInferenceEnabled(bool enabled) { directional_inference_enabled_ = enabled; }
@@ -1292,6 +1294,9 @@ public:
         return exact_refinement_stats_;
     }
     const BranchingTelemetry& getBranchingStats() const { return branching_stats_; }
+    /// The branching rule, with what it learned in the last solve. Its columns
+    /// are those of the problem after presolve.
+    const ReliabilityBranching& getBranchingRule() const { return branching_rule_; }
     /// Probe the root LP's fractional binaries under the incumbent's cutoff
     /// before the tree, and re-solve the root LP with what that fixes (#763).
     /// A pass that fixes no column leaves the root's bounds and LP as they
@@ -1585,6 +1590,7 @@ private:
         bool tree_sample_under_clauses = false;
         BranchingTelemetry telemetry;
         std::vector<StrongBranchPseudocostSample> probe_samples;
+        std::vector<BranchOutcomeSample> outcomes;  // BranchScoreMode::Hybrid.
     };
 
     struct DeferredTreePresolve {
@@ -1721,6 +1727,9 @@ private:
         return reconvergence_cuts_enabled_ && cuts_enabled_ &&
                cut_effort_mode_ != CutEffortMode::Off && conflicts_enabled_ && num_threads_ <= 1 &&
                model_continuous_vars_ == 0;
+    }
+    [[nodiscard]] bool hybridBranchScore() const {
+        return branching_rule_.scoreMode() == BranchScoreMode::Hybrid;
     }
     [[nodiscard]] bool boundConflictLearningActive() const {
         return bound_conflict_learning_enabled_ && treeConflictsActive();

@@ -302,6 +302,20 @@ struct StrongBranchPseudocostSample {
     Index variable = -1;
     bool up_direction = false;
     Real gain_per_unit = 0.0;
+    /// BranchScoreMode::Hybrid: the probe closed its side, which counts as a
+    /// cutoff and has no gain.
+    bool cutoff = false;
+};
+
+/// What a child node showed about its branching besides its LP's gain, for
+/// BranchScoreMode::Hybrid (#913).
+struct BranchOutcomeSample {
+    Index variable = -1;
+    bool up_direction = false;
+    /// The child was closed before its LP.
+    bool cutoff = false;
+    /// Bound changes of the child's first propagation pass, if it had one.
+    std::optional<Int> inferences{};
 };
 
 /// What a solved child node's LP says about the branching that created it:
@@ -326,7 +340,13 @@ struct TreePseudocostSample {
     }
 };
 
-enum class BranchScoreMode { LargerGain, Balanced, Product };
+/// How a branching candidate's two directional gains make one score. Hybrid
+/// follows HiGHS's HighsPseudocost::getScore as a whole (#913): the product of
+/// the gains over the squared average cost, then, with small weights, the
+/// conflict, cutoff and inference histories. In it a side with no sample takes
+/// the average cost, a closed side is a cutoff and not a cost, and the score
+/// alone ranks the candidates to probe.
+enum class BranchScoreMode { LargerGain, Balanced, Product, Hybrid };
 
 /// What a strong-branching probe starts from (#890): the node's basis alone,
 /// factorized anew, its pricing weights as setBasis() leaves them (reset, unless
@@ -343,6 +363,7 @@ public:
 
     void reset(Index num_cols);
     void setScoreMode(BranchScoreMode mode) { score_mode_ = mode; }
+    [[nodiscard]] BranchScoreMode scoreMode() const { return score_mode_; }
     void setBalancedScore(bool enabled) {
         setScoreMode(enabled ? BranchScoreMode::Balanced : BranchScoreMode::LargerGain);
     }
@@ -373,6 +394,10 @@ public:
     }
     void setSymmetryManager(const SymmetryManager* manager) { symmetry_manager_ = manager; }
 
+    /// Whether both sides have enough observations to go without a probe: cost
+    /// samples, and in Hybrid mode the probes that closed the side, which the
+    /// other modes sample as a cost. HiGHS counts cost samples alone, but also
+    /// ends strong branching by its share of the LP iterations.
     [[nodiscard]] bool isReliable(Index var) const;
     [[nodiscard]] Real upPseudoCost(Index var) const;
     [[nodiscard]] Real downPseudoCost(Index var) const;
@@ -381,12 +406,45 @@ public:
 
     void updatePseudoCost(Index var, bool up_direction, Real gain_per_unit);
 
+    /// The mean of all cost samples, or the pseudocost fallback before the
+    /// first one: any positive cost ranks the unsampled columns alike.
+    [[nodiscard]] Real averagePseudoCost() const {
+        return average_cost_.meanOr(pseudocost_fallback_);
+    }
+    /// The cost a node estimate takes for one side. In Hybrid mode a side below
+    /// the reliability threshold is blended toward the average cost.
+    [[nodiscard]] Real estimateCost(Index var, bool up_direction) const;
+
+    /// The histories that only Hybrid mode's score reads.
+    void addCutoff(Index var, bool up_direction);
+    void addInferences(Index var, bool up_direction, Int inferences);
+    void recordOutcome(const BranchOutcomeSample& sample);
+    /// Open one learned conflict, whose bounds then weigh more than those of
+    /// the conflicts before it; addConflictBound() adds each of its bounds.
+    void beginConflict();
+    void addConflictBound(Index var, bool is_upper);
+    [[nodiscard]] Int cutoffs(Index var, bool up_direction) const;
+    /// The mean bound changes of a side's children, empty before the first one.
+    [[nodiscard]] std::optional<Real> meanInferences(Index var, bool up_direction) const;
+    /// A side's conflict score, a bound of the latest conflict counting 1.
+    [[nodiscard]] Real conflictScore(Index var, bool up_direction) const;
+
+    /// Hybrid mode's score of a candidate with these two gains.
+    [[nodiscard]] Real hybridScore(Index var, Real down_gain, Real up_gain) const {
+        return hybridScore(var, down_gain, up_gain, averagePseudoCost());
+    }
+
+    /// Record a probe's sample: a cost, or a cutoff.
+    void recordProbe(const StrongBranchPseudocostSample& sample);
+
     /// Record the pseudocost sample a solved child node yields: the gain of
     /// its LP objective over the parent's, per unit of branching distance.
     /// Only an optimal child LP that is not cut off carries a gain; an
     /// infeasible or cut-off child, or one whose LP stopped early, is counted
-    /// as skipped and records nothing.
-    /// Returns true when a sample was recorded.
+    /// as skipped and records nothing. Hybrid mode differs in two ways, as
+    /// HiGHS does: an infeasible or stopped LP is a cutoff, and an optimal one
+    /// past the cutoff still carries its gain.
+    /// Returns true when a cost sample was recorded.
     bool updateFromChild(const TreePseudocostSample& sample, BranchingTelemetry& telemetry);
 
     BranchingSelection select(DualSimplexSolver& lp, const LpProblem& problem,
@@ -456,6 +514,36 @@ private:
         Int down_count = 0;
     };
 
+    struct RunningMean {
+        Real mean = 0.0;
+        std::int64_t count = 0;
+
+        void add(Real value) {
+            ++count;
+            mean += (value - mean) / static_cast<Real>(count);
+        }
+        [[nodiscard]] Real meanOr(Real fallback) const { return count > 0 ? mean : fallback; }
+    };
+
+    // One side of a column, as Hybrid mode's score reads it.
+    struct SideHistory {
+        Int cutoffs = 0;
+        Int probe_cutoffs = 0;  // Those of cutoffs that a probe found.
+        RunningMean inferences;
+        Real conflict = 0.0;  // In units of conflict_weight_.
+    };
+    struct ColumnHistory {
+        SideHistory down;
+        SideHistory up;
+    };
+
+    [[nodiscard]] SideHistory& side(Index var, bool up_direction) {
+        auto& history = histories_[var];
+        return up_direction ? history.up : history.down;
+    }
+    [[nodiscard]] Real hybridScore(Index var, Real down_gain, Real up_gain,
+                                   Real average_cost) const;
+
     // Scalar modes keep their ordinary Real score. Product scores keep
     // a normalized mantissa and exponent, even outside the range of Real.
     struct RankScore {
@@ -521,6 +609,12 @@ private:
     }
 
     std::vector<PseudoCost> pseudocosts_;
+    std::vector<ColumnHistory> histories_;
+    RunningMean average_cost_;
+    RunningMean average_inferences_;
+    std::int64_t total_cutoffs_ = 0;
+    Real total_conflict_ = 0.0;
+    Real conflict_weight_ = 1.0;
     Int reliability_threshold_ = 4;
     Int strong_branch_max_candidates_ = 8;
     Int strong_branch_probe_budget_ = kDefaultStrongBranchProbeBudget;  // Directional probes.

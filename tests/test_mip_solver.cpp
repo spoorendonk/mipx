@@ -303,6 +303,76 @@ TEST_CASE("Serial branch trace reports the column a conflict override replaced",
     CHECK(overrides.empty());
     CHECK(solver.getConflictStats().branch_score_overrides == 0);
     CHECK(solver.getConflictStats().learned > 0);
+
+    // The hybrid score has a conflict term of its own, so nothing overrides it.
+    solver.setConflictBranchOverrideEnabled(true);
+    solver.setBranchScoreMode(BranchScoreMode::Hybrid);
+    for (const bool propagate : {false, true}) {
+        solver.setPreLpPropagationEnabled(propagate);
+        solver.setTreePresolveEnabled(propagate);
+        solver.load(problem);
+        const auto hybrid = solver.solve();
+        REQUIRE(hybrid.status == Status::Optimal);
+        CHECK_THAT(hybrid.objective, WithinAbs(-39.0, 1e-7));
+        CHECK(overrides.empty());
+        CHECK(solver.getConflictStats().branch_score_overrides == 0);
+        CHECK(solver.getConflictStats().learned > 0);
+    }
+}
+
+TEST_CASE("Hybrid branching learns from the tree on the side that was branched",
+          "[mip][branching]") {
+    // max x + z/2 with 2y = x: the LP takes x = 1, y = 1/2. Branching y up is
+    // infeasible, by propagation alone, and branching it down fixes x at 0.
+    LpProblem problem;
+    problem.num_cols = 3;
+    problem.num_rows = 1;
+    problem.col_lower.assign(3, 0.0);
+    problem.col_upper.assign(3, 1.0);
+    problem.col_type.assign(3, VarType::Binary);
+    problem.obj = {-1.0, 0.0, -0.5};
+    problem.row_lower = {0.0};
+    problem.row_upper = {0.0};
+    problem.matrix = SparseMatrix(1, 3, std::vector<Triplet>{{0, 0, -1.0}, {0, 1, 2.0}});
+
+    const bool propagate = GENERATE(false, true);
+    const Int threads = GENERATE(1, 2);
+    CAPTURE(propagate, threads);
+    MipSolver solver;
+    solver.setVerbose(false);
+    solver.setPresolve(false);
+    solver.setCutsEnabled(false);
+    solver.setStrongBranchingEnabled(false);  // Else a probe closes the side first.
+    solver.setTreePresolveEnabled(false);
+    solver.setSymmetryEnabled(false);
+    solver.setPreRootFeasibilityJumpEnabled(false);
+    solver.setRootSubMipsEnabled(false);
+    solver.setObjectivePropagationEnabled(false);
+    solver.setLpObjectiveCutoffEnabled(false);
+    solver.setConflictsEnabled(true);
+    solver.setParallelConflicts(true);
+    solver.setNumThreads(threads);
+    solver.setParallelMode(ParallelMode::Deterministic);
+    solver.setPreLpPropagationEnabled(propagate);
+    solver.setBranchScoreMode(BranchScoreMode::Hybrid);
+    solver.load(problem);
+    const auto result = solver.solve();
+    REQUIRE(result.status == Status::Optimal);
+    CHECK_THAT(result.objective, WithinAbs(-0.5, 1e-7));
+
+    const auto& rule = solver.getBranchingRule();
+    // Closed once, before its LP or by it, and never counted twice.
+    CHECK(rule.cutoffs(1, true) == 1);
+    CHECK(rule.cutoffs(1, false) == 0);
+    CHECK(rule.downReliability(1) == 1);
+    CHECK(rule.upReliability(1) == 0);
+    CHECK(solver.getBranchingStats().pseudocost_tree_skipped == (propagate ? 0 : 1));
+    // y = 0 fixes x.
+    CHECK(rule.meanInferences(1, false).has_value() == propagate);
+    CHECK(rule.meanInferences(1, false).value_or(1.0) == 1.0);
+    // The conflict is y >= 1.
+    CHECK(rule.conflictScore(1, true) == 1.0);
+    CHECK(rule.conflictScore(1, false) == 0.0);
 }
 
 // ---------------------------------------------------------------------------

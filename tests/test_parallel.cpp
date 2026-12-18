@@ -728,6 +728,7 @@ TEST_CASE("Parallel: the deterministic mode repeats its search work by default (
 TEST_CASE("Parallel: deterministic parallel strong branching repeats its search work (#799)",
           "[parallel][tbb][branching]") {
     const auto lp = buildSearchStagnationMip();
+    const auto mode = GENERATE(BranchScoreMode::LargerGain, BranchScoreMode::Hybrid);
     const auto run = [&](bool parallel_strong_branching) {
         MipSolver solver;
         solver.setVerbose(false);
@@ -739,6 +740,7 @@ TEST_CASE("Parallel: deterministic parallel strong branching repeats its search 
         solver.setDeterministicBatchBranching(true);
         solver.setSearchProfile(SearchProfile::Stable);
         solver.setParallelStrongBranching(parallel_strong_branching);
+        solver.setBranchScoreMode(mode);
         solver.setNodeLimit(60);
         solver.setHeuristicSeed(1);
         solver.load(lp);

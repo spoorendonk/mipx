@@ -1255,6 +1255,260 @@ TEST_CASE("ReliabilityBranching stops strong branching at a passed deadline",
     CHECK(selection.used_pseudocost);
 }
 
+namespace {
+
+// HiGHS's map of one term: the two sides' product over the squared average.
+Real hybridTerm(Real ratio) {
+    return 1.0 - 1.0 / (1.0 + ratio);
+}
+
+}  // namespace
+
+TEST_CASE("Hybrid score adds each HiGHS term with its weight", "[branching]") {
+    using Catch::Matchers::WithinAbs;
+    ReliabilityBranching rule;
+    rule.reset(2);
+    rule.setScoreMode(BranchScoreMode::Hybrid);
+    // A side without history enters at 1e-6, over an average of at least that.
+    const Real empty = hybridTerm(1e-6);
+
+    // With no sample anywhere the average cost is the fallback of 1.
+    CHECK_THAT(rule.hybridScore(0, 0.5, 0.5), WithinAbs(0.2 + (1e-2 + 2e-4) * empty, 1e-14));
+
+    rule.updatePseudoCost(0, false, 2.0);
+    rule.updatePseudoCost(0, true, 6.0);
+    CHECK(rule.averagePseudoCost() == 4.0);
+    const Real cost = hybridTerm(1.0 * 3.0 / 16.0);
+    CHECK_THAT(rule.hybridScore(0, 1.0, 3.0), WithinAbs(cost + (1e-2 + 2e-4) * empty, 1e-14));
+
+    // One conflict with both of column 0's bounds: 1 per side, 1 per column.
+    rule.beginConflict();
+    rule.addConflictBound(0, true);
+    rule.addConflictBound(0, false);
+    const Real conflict = 1e-2 * hybridTerm(1.0);
+    CHECK_THAT(rule.hybridScore(0, 1.0, 3.0), WithinAbs(cost + conflict + 2e-4 * empty, 1e-14));
+
+    // Each side: one cutoff to one cost sample. Overall two to two.
+    rule.addCutoff(0, false);
+    rule.addCutoff(0, true);
+    const Real cutoff = 1e-4 * hybridTerm(1.0);
+    CHECK_THAT(rule.hybridScore(0, 1.0, 3.0),
+               WithinAbs(cost + conflict + cutoff + 1e-4 * empty, 1e-14));
+
+    rule.addInferences(0, false, 2);
+    rule.addInferences(0, true, 8);
+    const Real inference = 1e-4 * hybridTerm(16.0 / 25.0);
+    CHECK_THAT(rule.hybridScore(0, 1.0, 3.0),
+               WithinAbs(cost + conflict + cutoff + inference, 1e-14));
+
+    rule.reset(2);
+    CHECK_THAT(rule.hybridScore(0, 0.5, 0.5), WithinAbs(0.2 + (1e-2 + 2e-4) * empty, 1e-14));
+}
+
+TEST_CASE("Hybrid conflict scores are kept per direction", "[branching]") {
+    ReliabilityBranching rule;
+    rule.reset(2);
+    rule.setScoreMode(BranchScoreMode::Hybrid);
+    // Two conflicts on one side of column 0, one on each side of column 1.
+    for (const bool is_upper : {false, true}) {
+        rule.beginConflict();
+        rule.addConflictBound(0, true);
+        rule.addConflictBound(1, is_upper);
+    }
+    CHECK(rule.hybridScore(1, 0.5, 0.5) > rule.hybridScore(0, 0.5, 0.5));
+}
+
+TEST_CASE("Hybrid conflict scores weigh later conflicts more, through the rescale", "[branching]") {
+    using Catch::Matchers::WithinRel;
+    ReliabilityBranching rule;
+    rule.reset(2);
+    rule.setScoreMode(BranchScoreMode::Hybrid);
+    // Column 0 is in the first conflict, up and down, and column 1 in the last.
+    rule.beginConflict();
+    rule.addConflictBound(0, false);
+    rule.addConflictBound(0, true);
+    // 1.02^349 > 1000 > 1.02^348, so the weight is rescaled once on the way.
+    const Int later = GENERATE(1, 347, 348, 400);
+    for (Int i = 0; i < later; ++i) {
+        rule.beginConflict();
+    }
+    rule.addConflictBound(1, false);
+    const Real old = std::pow(1.02, -later);
+    CHECK_THAT(rule.conflictScore(0, true), WithinRel(old, 1e-9));
+    CHECK_THAT(rule.conflictScore(0, false), WithinRel(old, 1e-9));
+    CHECK_THAT(rule.conflictScore(1, true), WithinRel(1.0, 1e-12));
+    CHECK(rule.conflictScore(1, false) == 0.0);
+
+    // The average is over both columns: their three bounds, halved.
+    const Real average = (2.0 * old + 1.0) / 2.0;
+    const Real expected = hybridTerm(0.25) + 1e-2 * hybridTerm(old * old / (average * average)) +
+                          2e-4 * hybridTerm(1e-6);
+    CHECK_THAT(rule.hybridScore(0, 0.5, 0.5), WithinRel(expected, 1e-12));
+}
+
+TEST_CASE("Hybrid mode gives an unsampled side the average cost", "[branching]") {
+    using Catch::Matchers::WithinAbs;
+    ReliabilityBranching rule;
+    rule.reset(3);
+    rule.setScoreMode(BranchScoreMode::Hybrid);
+    CHECK(rule.upPseudoCost(1) == 1.0);
+    rule.updatePseudoCost(0, false, 100.0);
+    rule.updatePseudoCost(0, true, 300.0);
+    CHECK(rule.upPseudoCost(1) == 200.0);
+    CHECK(rule.downPseudoCost(0) == 100.0);
+    // One sample of the four that make a side reliable weighs 0.925.
+    CHECK_THAT(rule.estimateCost(0, false), WithinAbs(0.925 * 100.0 + 0.075 * 200.0, 1e-9));
+    CHECK(rule.estimateCost(1, true) == 200.0);
+    for (Int i = 0; i < 3; ++i) {
+        rule.updatePseudoCost(0, false, 100.0);
+    }
+    CHECK_THAT(rule.estimateCost(0, false), WithinAbs(100.0, 1e-9));
+
+    rule.setScoreMode(BranchScoreMode::LargerGain);
+    CHECK(rule.upPseudoCost(1) == 1.0);
+    CHECK(rule.estimateCost(0, true) == 300.0);
+}
+
+TEST_CASE("Hybrid choice does not depend on the objective's scale", "[branching]") {
+    auto lp = twoBinaryProbeProblem();
+    const Real scale = GENERATE(1.0, 1e4);
+    // Column 0 has the larger gain, column 1 the larger product.
+    ScriptedBranchProbes solver({{Status::Optimal, scale * 1.0},
+                                 {Status::Optimal, scale * 20.0},
+                                 {Status::Optimal, scale * 6.0},
+                                 {Status::Optimal, scale * 6.0}});
+    solver.load(lp);
+    ReliabilityBranching branching;
+    branching.reset(lp.num_cols);
+    branching.setScoreMode(BranchScoreMode::Hybrid);
+    BranchingTelemetry telemetry;
+    const std::vector<Real> primals = {0.5, 0.5};
+    CHECK(branching.select(solver, lp, primals, lp.col_lower, lp.col_upper, 0.0, true, telemetry)
+              .variable == 1);
+    CHECK(telemetry.pseudocost_updates_strong == 4);
+    // Without a probe the samples alone rank the two columns the same way.
+    branching.setStrongBranchProbeBudget(0);
+    CHECK(branching.select(solver, lp, primals, lp.col_lower, lp.col_upper, 0.0, false, telemetry)
+              .variable == 1);
+}
+
+TEST_CASE("Hybrid probes count a closed side as a cutoff and branch on it", "[branching]") {
+    auto lp = twoBinaryProbeProblem();
+    const Status closed = GENERATE(Status::Infeasible, Status::ObjectiveCutoff);
+    const Real gain = GENERATE(50.0, 5e6);  // Also past kStrongInfeasibleGain.
+    ScriptedBranchProbes solver(
+        {{Status::Optimal, gain}, {Status::Optimal, gain}, {Status::Optimal, 0.0}, {closed, 1.0}});
+    solver.load(lp);
+    ReliabilityBranching branching;
+    branching.reset(lp.num_cols);
+    branching.setScoreMode(BranchScoreMode::Hybrid);
+    BranchingTelemetry telemetry;
+    const std::vector<Real> primals = {0.5, 0.5};
+    const auto selection =
+        branching.select(solver, lp, primals, lp.col_lower, lp.col_upper, 0.0, true, telemetry);
+    CHECK(selection.variable == 1);
+    CHECK(selection.closed_sides.size() == (closed == Status::ObjectiveCutoff ? 1 : 0));
+    CHECK(branching.cutoffs(1, true) == 1);
+    CHECK(branching.cutoffs(1, false) == 0);
+    CHECK(branching.upReliability(1) == 0);
+    CHECK(branching.downReliability(1) == 1);
+    CHECK_THAT(branching.averagePseudoCost(), Catch::Matchers::WithinRel(4.0 * gain / 3.0, 1e-12));
+    CHECK(telemetry.pseudocost_updates_strong == 3);
+}
+
+TEST_CASE("Hybrid counts a probe's closed side toward reliability, not a child's", "[branching]") {
+    ReliabilityBranching branching;
+    branching.reset(2);
+    branching.setScoreMode(BranchScoreMode::Hybrid);
+    branching.setReliabilityThreshold(2);
+    for (int i = 0; i < 2; ++i) {
+        branching.recordProbe({.variable = 0, .up_direction = false, .gain_per_unit = 1.0});
+        branching.recordProbe({.variable = 1, .up_direction = false, .gain_per_unit = 1.0});
+    }
+    for (int i = 0; i < 2; ++i) {
+        CHECK_FALSE(branching.isReliable(0));
+        branching.recordProbe({.variable = 0, .up_direction = true, .cutoff = true});
+        branching.recordOutcome({.variable = 1, .up_direction = true, .cutoff = true});
+    }
+    // Else a column whose side always closes would be probed at every node.
+    CHECK(branching.isReliable(0));
+    CHECK(branching.upReliability(0) == 0);
+    CHECK(branching.cutoffs(0, true) == 2);
+    CHECK_FALSE(branching.isReliable(1));
+    CHECK(branching.cutoffs(1, true) == 2);
+}
+
+TEST_CASE("Hybrid probes leave no sample without a verdict", "[branching]") {
+    auto lp = twoBinaryProbeProblem();
+    ScriptedBranchProbes solver({{Status::IterLimit, 10.0},
+                                 {Status::IterLimit, 10.0},
+                                 {Status::Error},
+                                 {Status::Optimal, kInf}});
+    solver.load(lp);
+    ReliabilityBranching branching;
+    branching.reset(lp.num_cols);
+    branching.setScoreMode(BranchScoreMode::Hybrid);
+    BranchingTelemetry telemetry;
+    const std::vector<Real> primals = {0.5, 0.5};
+    CHECK(branching.select(solver, lp, primals, lp.col_lower, lp.col_upper, 0.0, true, telemetry)
+              .variable == 0);
+    CHECK(telemetry.pseudocost_updates_strong == 0);
+    for (const Index col : {0, 1}) {
+        for (const bool up : {false, true}) {
+            CHECK(branching.cutoffs(col, up) == 0);
+        }
+        CHECK(branching.upReliability(col) + branching.downReliability(col) == 0);
+    }
+}
+
+TEST_CASE("Hybrid keeps a closed down side when the up probe runs out of time", "[branching]") {
+    auto lp = twoBinaryProbeProblem();
+    ScriptedBranchProbes solver({{Status::Optimal, 5.0},
+                                 {Status::Optimal, 5.0},
+                                 {Status::Infeasible},
+                                 {Status::TimeLimit}});
+    solver.load(lp);
+    ReliabilityBranching branching;
+    branching.reset(lp.num_cols);
+    branching.setScoreMode(BranchScoreMode::Hybrid);
+    BranchingTelemetry telemetry;
+    const std::vector<Real> primals = {0.5, 0.5};
+    CHECK(branching.select(solver, lp, primals, lp.col_lower, lp.col_upper, 0.0, true, telemetry)
+              .variable == 1);
+    CHECK(branching.cutoffs(1, false) == 1);
+}
+
+TEST_CASE("Hybrid mode learns cutoffs and gains from children as HiGHS does", "[branching]") {
+    ReliabilityBranching branching;
+    branching.reset(3);
+    branching.setScoreMode(BranchScoreMode::Hybrid);
+    BranchingTelemetry telemetry;
+    BnbNode parent;
+    parent.lp_bound = 10.0;
+    const auto [down, up] = createChildren(std::move(parent), 1, 2.5);
+
+    for (const Status status : {Status::Infeasible, Status::ObjectiveCutoff}) {
+        CHECK_FALSE(branching.updateFromChild(
+            TreePseudocostSample::fromChild(down, status, 12.0, status != Status::Infeasible),
+            telemetry));
+    }
+    CHECK(branching.cutoffs(1, false) == 2);
+    CHECK(branching.downReliability(1) == 0);
+    CHECK(telemetry.pseudocost_tree_skipped == 2);
+    // An optimal LP past the cutoff is a gain, not a cutoff.
+    CHECK(branching.updateFromChild(
+        TreePseudocostSample::fromChild(up, Status::Optimal, 13.0, true), telemetry));
+    CHECK(branching.cutoffs(1, true) == 0);
+    CHECK(branching.upPseudoCost(1) == 6.0);
+    // A child whose LP stopped early says nothing.
+    CHECK_FALSE(branching.updateFromChild(
+        TreePseudocostSample::fromChild(up, Status::IterLimit, 11.0), telemetry));
+    CHECK(branching.cutoffs(1, true) == 0);
+
+    branching.recordOutcome({1, true, true, 4});
+    CHECK(branching.cutoffs(1, true) == 1);
+}
+
 TEST_CASE("pseudocostNodeEstimate matches the hand-computed sum", "[branching][search]") {
     LpProblem problem;
     problem.num_cols = 3;
@@ -1404,8 +1658,8 @@ PlannedProbeRun runPlannedProbes(BranchScoreMode mode, Int lookahead_cap, Int th
 
 TEST_CASE("Planned strong-branch probes select and record the same at 1 and 4 threads",
           "[branching]") {
-    const auto mode =
-        GENERATE(BranchScoreMode::LargerGain, BranchScoreMode::Balanced, BranchScoreMode::Product);
+    const auto mode = GENERATE(BranchScoreMode::LargerGain, BranchScoreMode::Balanced,
+                               BranchScoreMode::Product, BranchScoreMode::Hybrid);
     const Int lookahead_cap = GENERATE(0, 6);
     const auto one = runPlannedProbes(mode, lookahead_cap, 1);
     const auto four = runPlannedProbes(mode, lookahead_cap, 4);

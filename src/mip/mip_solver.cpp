@@ -2539,6 +2539,13 @@ void MipSolver::publishConflict(ConflictClause clause, ConflictSource source,
             conflict_scores_[lit.variable] += bump;
         }
     }
+    if (hybridBranchScore() && !clause.literals.empty()) {
+        std::lock_guard<std::mutex> lock(branching_mutex_);
+        branching_rule_.beginConflict();
+        for (const auto& lit : clause.literals) {
+            branching_rule_.addConflictBound(lit.variable, lit.is_upper);
+        }
+    }
 
     if (conflict_watches_ && !clause.bound_scope && !clause.literals.empty()) {
         // Moving the owning vector between pool entries preserves its buffer.
@@ -3339,6 +3346,19 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
             live_sample = &(history[col].*direction);
         }
     }
+    const auto recordOutcome = [&](bool closed, std::optional<Int> inferences) {
+        const BranchOutcomeSample sample{node.branch.variable, !node.branch.is_upper, closed,
+                                         inferences};
+        if (deferred_branching != nullptr) {
+            deferred_branching->outcomes.push_back(sample);
+        } else {
+            std::lock_guard<std::mutex> lock(branching_mutex_);
+            branching_rule_.recordOutcome(sample);
+        }
+    };
+    const bool record_outcomes =
+        hybridBranchScore() && tree_pseudocosts_enabled_ && node.branch.variable >= 0;
+    bool count_inferences = record_outcomes;
     const auto propagateChild = [&](DomainPropagator& dp, bool pre_lp = false) {
         auto& input = node_scratch.propagation_input_bounds;
         const bool measure = inference != nullptr || live_sample != nullptr;
@@ -3348,7 +3368,12 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
                 input[j] = {dp.getLower(j), dp.getUpper(j)};
             }
         }
+        const auto changes_before = dp.numChanges();
         const bool feasible = pre_lp ? dp.propagate(problem_.num_rows) : propagateNode(dp);
+        if (count_inferences) {
+            recordOutcome(false, static_cast<Int>(dp.numChanges() - changes_before));
+            count_inferences = false;
+        }
         if (inference != nullptr) {
             --inference->skipped;
             inference->cutoffs += !feasible;
@@ -3532,6 +3557,17 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
     if (incumbent_snapshot < kInf && node.lp_bound >= pruneBound(incumbent_snapshot)) {
         return false;
     }
+
+    // Any return from here to the LP closes the node: a cutoff of its branching.
+    struct ClosedBeforeLp {
+        const decltype(recordOutcome)& record;
+        bool armed;
+        ~ClosedBeforeLp() {
+            if (armed) {
+                record(true, std::nullopt);
+            }
+        }
+    } closed_before_lp{recordOutcome, record_outcomes};
 
     // Restore variables touched by the previous node to root bounds.
     auto t0 = std::chrono::steady_clock::now();
@@ -3896,6 +3932,7 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
     }
 
     // Solve node LP.
+    closed_before_lp.armed = false;
     t0 = std::chrono::steady_clock::now();
     node_iters_out = 0;
     auto node_result = solveNodeLp(true);
@@ -5010,7 +5047,7 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
         Index baseline = selection.cutoff_baseline >= 0 ? selection.cutoff_baseline
                                                         : selection.inference_baseline;
         Index restart_baseline = selection.restart_baseline;
-        if (use_conflicts && conflict_branch_override_enabled_ &&
+        if (use_conflicts && conflict_branch_override_enabled_ && !hybridBranchScore() &&
             !conflict_activity_branching_enabled_ && branch_var >= 0) {
             const auto scores = readableConflictScores(deferred_conflicts);
             const Index overridden = selectConflictAwareBranchVariable(
@@ -6191,10 +6228,12 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
                     conflict_stats_.clause_pseudocost_updates +=
                         updated && task.branching.tree_sample_under_clauses;
                 }
+                for (const auto& sample : task.branching.outcomes) {
+                    branching_rule_.recordOutcome(sample);
+                }
                 if (deterministic_batch_branching_) {
                     for (const auto& sample : task.branching.probe_samples) {
-                        branching_rule_.updatePseudoCost(sample.variable, sample.up_direction,
-                                                         sample.gain_per_unit);
+                        branching_rule_.recordProbe(sample);
                     }
                     branching_stats_ += task.branching.telemetry;
                 }

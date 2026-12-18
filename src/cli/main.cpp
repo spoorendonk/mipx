@@ -206,7 +206,8 @@ void printUsage(FILE* out) {
                  "[--objective-integrality|--no-objective-integrality] "
                  "[--tree-pseudocosts|--no-tree-pseudocosts] "
                  "[--balanced-branch-score|--no-balanced-branch-score] "
-                 "[--branch-score max|balanced|product (last score option wins, default max)] "
+                 "[--branch-score max|balanced|product|hybrid "
+                 "(last score option wins, default max)] "
                  "[--probe-start basis|factors|factors-and-weights (default factors)] "
                  "[--directional-inference (serial tree)] "
                  "[--branch-subtree-history (serial tree without restarts)] "
@@ -1023,8 +1024,10 @@ int main(int argc, char* argv[]) {
                 branch_score_mode = mipx::BranchScoreMode::Balanced;
             } else if (mode == "product") {
                 branch_score_mode = mipx::BranchScoreMode::Product;
+            } else if (mode == "hybrid") {
+                branch_score_mode = mipx::BranchScoreMode::Hybrid;
             } else {
-                std::fprintf(stderr, "--branch-score requires max, balanced, or product\n");
+                std::fprintf(stderr, "--branch-score requires max, balanced, product, or hybrid\n");
                 return 1;
             }
         } else if (arg == "--probe-start" && i + 1 < argc) {
@@ -2189,6 +2192,8 @@ int main(int argc, char* argv[]) {
                 geometric_restarts ? "on" : "off");
             if (branch_score_mode == mipx::BranchScoreMode::Product) {
                 log.log("Reliability branch score: product\n");
+            } else if (branch_score_mode == mipx::BranchScoreMode::Hybrid) {
+                log.log("Reliability branch score: hybrid\n");
             }
 
             const char* status_text = "Error";

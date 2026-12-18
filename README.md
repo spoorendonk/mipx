@@ -100,7 +100,8 @@ Key options:
 | `--cuts` / `--no-cuts` | on | Cutting planes |
 | `--conflict-watches` / `--no-conflict-watches` | off | Index learned path no-goods by watched bound conditions in the serial tree |
 | `--conflict-activity-branching` / `--no-conflict-activity-branching` | off | Bias serial pseudocost ranking by decayed learned-conflict activity |
-| `--conflict-branch-override` / `--no-conflict-branch-override` | on | Let the fractional column of highest conflict activity replace the branching rule's choice. No effect with `--conflict-activity-branching` |
+| `--conflict-branch-override` / `--no-conflict-branch-override` | on | Let the fractional column of highest conflict activity replace the branching rule's choice. No effect with `--conflict-activity-branching` or `--branch-score hybrid` |
+| `--branch-score max\|balanced\|product\|hybrid` | max | How a branching candidate's two directional gains make one score. `hybrid` follows HiGHS's score as a whole: the product over the squared average cost plus small conflict, cutoff and inference terms |
 | `--conflict-restart-threshold <n>` | 0 | Restart serial search when recent conflict activity reaches `n` and the open queue exceeds the restart floor. Use 0 to disable the trigger |
 | `--geometric-restarts` / `--no-geometric-restarts` | off | Delay enabled serial restart triggers for 96 nodes from the start of tree search. Double the minimum interval after each restart |
 | `--incumbent-guided-restarts` / `--no-incumbent-guided-restarts` | off | For the first selection after an enabled serial restart, prefer the oldest queued path that accepts the incumbent's integer values and native SOS2 support |
