@@ -11557,6 +11557,72 @@ TEST_CASE("Presolve: a cutoff leaves room for every column fixed slightly off",
     }
 }
 
+TEST_CASE("Presolve: a cutoff leaves room for large terms that cancelled", "[presolve][cutoff]") {
+    // At x1 = x3 = 1e9 and x2 = 0.7 the objective summed left to right is
+    // 0.69995, as doubles near 1e12 are 1.2e-4 apart. Presolve folds both large
+    // terms into the offset, where they cancel, before it reads the cutoff.
+    for (const Sense sense : {Sense::Minimize, Sense::Maximize}) {
+        const Real sign = sense == Sense::Minimize ? 1.0 : -1.0;
+        LpProblem lp;
+        lp.sense = sense;
+        lp.num_cols = 3;
+        lp.obj = {sign * 1e3, sign, sign * -1e3};
+        lp.col_lower = {1e9, 0.7, 1e9};
+        lp.col_upper = {1e9, 1.0, 1e9};
+        lp.col_type.assign(3, VarType::Continuous);
+        lp.matrix = SparseMatrix(0, 3, {});
+        const Real cutoff = 1e9 * lp.obj[0] + 0.7 * lp.obj[1] + 1e9 * lp.obj[2];
+        REQUIRE(sign * cutoff < 0.7 - 1e-5);
+        Presolver presolver;
+        presolver.setOptions(cutoffOnlyOptions());
+        presolver.setObjectiveCutoff(cutoff);
+        presolver.presolve(lp);
+        CHECK_FALSE(presolver.isInfeasible());
+    }
+}
+
+TEST_CASE("Presolve: a cutoff leaves room for a forcing column's dropped cost",
+          "[presolve][cutoff]") {
+    // The forcing column x goes with its two rows, x - z1 - 2 z2 >= -1e6 and
+    // x - 2 z1 - z2 >= -1e6, and its cost of 1e-9 in the first round. Both hold
+    // both z, as a singleton would be fixed first. y1 is free until activity
+    // tightening has come up the chain y1 >= y2 >= y3 >= w in later rounds, so
+    // only then does the cutoff pass have a least objective: 0, without x's -1e-3.
+    LpProblem lp;
+    lp.num_cols = 7;
+    lp.num_rows = 5;
+    lp.obj = {1e-9, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0};  // x, y1, y2, y3, w, z1, z2
+    lp.col_lower = {-1e6, -kInf, -kInf, -kInf, 0.0, 0.0, 0.0};
+    lp.col_upper = {kInf, kInf, kInf, kInf, 1.0, 1.0, 1.0};
+    lp.col_type.assign(7, VarType::Continuous);
+    lp.row_lower = {0.0, 0.0, 0.0, -1e6, -1e6};
+    lp.row_upper.assign(5, kInf);
+    lp.matrix = SparseMatrix(5, 7,
+                             {{0, 1, 1.0},
+                              {0, 2, -1.0},
+                              {1, 2, 1.0},
+                              {1, 3, -1.0},
+                              {2, 3, 1.0},
+                              {2, 4, -1.0},
+                              {3, 0, 1.0},
+                              {3, 5, -1.0},
+                              {3, 6, -2.0},
+                              {4, 0, 1.0},
+                              {4, 5, -2.0},
+                              {4, 6, -1.0}});
+    const std::vector<Real> point{-1e6, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    REQUIRE(pointHoldsModel(lp, point));
+    PresolveOptions options = cutoffOnlyOptions();
+    options.enable_activity_bound_tightening = true;
+    options.enable_dominated_columns = true;
+    Presolver presolver;
+    presolver.setOptions(options);
+    presolver.setObjectiveCutoff(-1e-3);  // The objective at the point.
+    presolver.presolve(lp);
+    CHECK(presolver.stats().forcing_col_changes == 1);
+    CHECK_FALSE(presolver.isInfeasible());
+}
+
 TEST_CASE("Presolve: a cutoff keeps the optimum of an LP", "[presolve][cutoff]") {
     // Random boxed LPs with a feasible point, against a solve without presolve.
     std::mt19937 rng(8960);

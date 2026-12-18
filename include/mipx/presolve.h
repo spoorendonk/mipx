@@ -1126,9 +1126,14 @@ private:
     Index max_rounds_ = 20;
     std::optional<Real> objective_cutoff_;
     bool cutoff_tightened_ = false;
-    /// The largest objective offset seen by the cutoff pass in this call, which
-    /// the rounding of the current one is measured against.
-    Real largest_offset_ = 0.0;
+    /// What the cutoff pass measures rounding against: the sizes of all terms
+    /// this call put into the objective offset, and the largest cost a column
+    /// has had. Terms that cancelled leave no trace in the offset or the costs.
+    Real offset_terms_ = 0.0;
+    Real largest_cost_ = 0.0;
+    /// The most that the costs dropped with forcing columns can lower the
+    /// objective by; infinite when one of them has no bound.
+    Real dropped_costs_ = 0.0;
     bool infeasible_ = false;
     /// An emptied row was dropped with an excess in (kFeasTol, rowTol]:
     /// within the slack, but too far for the postsolved point to hold the
