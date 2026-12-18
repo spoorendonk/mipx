@@ -10559,6 +10559,31 @@ TEST_CASE("Presolve: a column eliminated with crossed bounds stays on its equati
     }
 }
 
+TEST_CASE("Presolve: a doubleton between crossed columns keeps its equation", "[presolve]") {
+    // #863 review. x1's own bounds cross by 1e-9 and x0's project between
+    // them, crossed too or not: x1 was fixed at 0, off the equation by 5e-6.
+    for (const Real x0_upper : {-2e-9, -5e-10}) {
+        CAPTURE(x0_upper);
+        const Real x0_lower = x0_upper == -2e-9 ? -5e-10 : -kInf;
+        const LpProblem lp =
+            rowsModel({1.0, 0.0, 0.0, 0.0}, {-kInf, -kInf, -kInf, -kInf}, {kInf, kInf, kInf, kInf},
+                      {{x0_lower, kInf, {{0, 1.0}}},
+                       {-kInf, x0_upper, {{0, 1.0}}},
+                       {0.0, kInf, {{1, 1.0}}},
+                       {-kInf, -1e-9, {{1, 1.0}}},
+                       {0.0, 0.0, {{0, 1e4}, {1, -1e4}}},
+                       {0.0, kInf, {{3, 1.0}}},
+                       {0.0, kInf, {{2, 1.0}, {3, -1.0}}},
+                       {0.0, kInf, {{1, 1.0}, {2, -1.0}}}});
+        Presolver presolver;
+        const LpProblem reduced = presolver.presolve(lp);
+        REQUIRE_FALSE(presolver.isInfeasible());
+        CHECK_FALSE(presolver.stats().gave_up_emptied_row);
+        REQUIRE(reduced.num_cols == 0);
+        CHECK(pointViolation(lp, presolver.postsolve({})) <= 1e-6);
+    }
+}
+
 TEST_CASE("Presolve: a dropped row's bounds follow its column through a parallel merge",
           "[presolve]") {
     // #863 review. x0 <= 1 comes from a dropped row, and x0 merges with the

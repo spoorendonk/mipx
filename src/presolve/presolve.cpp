@@ -1859,11 +1859,12 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
                 lp.col_lower[best_keep] = lp.col_upper[best_keep];
             }
         } else if (crossing > 0.0) {
-            if (upper_projected && !lower_projected) {
-                lp.col_lower[best_keep] = lp.col_upper[best_keep];
-            } else {
-                lp.col_upper[best_keep] = lp.col_lower[best_keep];
-            }
+            // With no side projected, x_k's own bounds crossed: the nearest
+            // value that keeps the row (#863).
+            const Real value =
+                std::max(std::min(lp.col_lower[best_keep], equation.upper), equation.lower);
+            lp.col_lower[best_keep] = value;
+            lp.col_upper[best_keep] = value;
             // A singleton row dropped into x_k's losing side is missed. Those
             // dropped into x_e's hold, as postsolve clamps it to its bounds.
             markDroppedRowMiss(best_keep, lp.col_lower[best_keep], lp.col_lower[best_keep]);
