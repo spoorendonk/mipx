@@ -368,7 +368,15 @@ def test_gap_limited_mipx_run_proves_the_cutoff() -> None:
     assert [e.incumbent for e in log.events] == [None, None]
     assert log.bound == pytest.approx(cutoff - 1.5e-4 * cutoff)
     assert log.root_bound == 25800
-    assert report.wrong_claims(log, 26374.0) + report.wrong_bounds(log, 26374.0) == []
+    assert report.wrong_claims(log, 26374.0) + report.wrong_bounds(log, 26374.0, cutoff) == []
+    # The tree's last line may be past the optimum, up to the cutoff.
+    late = MIPX_CUTOFF_LOG.replace("2.600000e+04", "2.637420e+04")
+    log = report.read_mipx_log(lines(late + limited), 10.0, cutoff)
+    assert log.bound == 26374.2
+    assert report.wrong_bounds(log, 26374.0, cutoff) == []
+    # Not so in a run that the time limit stopped.
+    log = report.read_mipx_log(lines(late + mipx_end("Time limit")), 10.0, cutoff)
+    assert report.wrong_bounds(log, 26374.0, cutoff)
     # Without the cutoff, the same log is a wrong answer.
     assert report.read_mipx_log(lines(limited), 10.0).status == "Infeasible"
 

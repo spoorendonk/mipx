@@ -195,9 +195,10 @@ under "Wrong answers" by hand before filing it. Its tests:
 `uv run --no-project --with pytest pytest tests/perf/test_run_highs_panel.py`.
 
 `--resume` finishes a run that was cut: it solves the cells in `--out` that lack
-a result and refuses other binaries or settings. If the script outlived a solver
-that something else killed, that cell has a result with exit code -9: delete its
-folder first.
+a result and refuses other binaries or settings. Only `--jobs` may differ, which
+the report states: it moves the machine's load, so prefer the same. If the
+script outlived a solver that something else killed, that cell has a result with
+exit code -9: delete its folder first.
 
 `--cutoff` (#898) runs each cell a second time, next to the first, with the same
 objective cutoff for both solvers: the known optimum plus 1e-5 of

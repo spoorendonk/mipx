@@ -9,8 +9,8 @@ Everything here is read from a run's files, so the tables can be written again
   OUT/<instance>-<copy>/<arm>.json  exit code, wall time, machine load
   OUT/cutoff/<instance>-<copy>/     the same of the cells run with an objective cutoff (#898)
 
-With a cutoff and no solution yet, both solvers log the cutoff as their best
-solution. It is not read as one.
+With a cutoff, both solvers log it as their best solution until they have a
+better one. It is not read as one.
 """
 
 from __future__ import annotations
@@ -473,18 +473,21 @@ def first_incumbent(log: Log, wall: float) -> tuple[float | None, float | None]:
     return (times[0] if times else wall), (values[0][1] if values else log.objective)
 
 
-def wrong_bounds(log: Log, optimum: float) -> list[str]:
+def wrong_bounds(log: Log, optimum: float, cutoff: float | None = None) -> list[str]:
     """Incumbents better than the optimum, and bounds past it while every
     known incumbent is worse than it, logged or final.
 
     With an optimal incumbent a bound past the optimum is right: it bounds
     what is better than the incumbent. So it is with one within the gap rule
-    once the solver stops there.
+    once the solver stops there, and with the cutoff itself if the solver
+    stopped within the gap rule of that.
     """
     scale = max(1.0, abs(optimum))
     slack = TOL * scale
     near = slack + (GAP_RULE * scale if log.status in (*CLAIMS, PROVEN) else 0.0)
     incumbent: float | None = math.inf  # None: found, its value not logged yet
+    if log.status == PROVEN and cutoff is not None:
+        incumbent = cutoff
     for e in [*log.events, Event(math.inf, log.bound, log.objective)]:
         when = f"at {e.time:.1f} s" if math.isfinite(e.time) else "at the end"
         if e.found:
@@ -551,7 +554,7 @@ def read_run(
     wrong = [
         *ignored_cutoff(lines, cutoff),
         *wrong_claims(log, optimum),
-        *wrong_bounds(log, optimum),
+        *wrong_bounds(log, optimum, cutoff),
         *wrong_point(log, model, read_point(cell / f"{arm}.sol")),
     ]
     claims = meta["code"] == 0 and log.status in (*CLAIMS, PROVEN) and not wrong
@@ -819,7 +822,7 @@ def setup_text(manifest: dict[str, Any], runs: list[Run]) -> str:
         f"cell started together, in alternating order. 1-minute load at the starts "
         f"{min(loads):.1f} to {max(loads):.1f}. Started {manifest['started']}"
         + "".join(
-            f", resumed {again['started']} with {again['jobs']}"
+            f", resumed {again['started']} with {again['jobs']} solves at a time"
             for again in manifest.get("resumed", [])
         )
         + ".\n"
