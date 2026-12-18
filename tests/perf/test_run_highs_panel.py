@@ -173,6 +173,13 @@ def test_mipx_phases_add_up_over_a_root_restart() -> None:
             20.0,
             "root LP",
         ),
+        (
+            "     1.000 Presolve: 7 vars removed\n"
+            "     5.000 Root LP (dual -> dual): obj = 1.0e+00, 2960 iters\n",
+            20.0,
+            "root cuts",
+        ),
+        ("     5.000 Root restart 1: 40 columns fixed\n", 20.0, "presolve"),
     ],
 )
 def test_run_stopped_in_the_last_phase_that_took_time(text: str, wall: float, last: str) -> None:
@@ -218,7 +225,18 @@ def test_killed_highs_run_has_no_status() -> None:
     ],
 )
 def test_logged_bounds_and_incumbents_are_checked(events: list[Event], wrong: bool) -> None:
-    assert bool(report.wrong_bounds(events, 100.0)) is wrong
+    # What a killed run logged is judged without a final objective.
+    bound = max((e.bound for e in events if e.bound is not None), default=None)
+    assert bool(report.wrong_bounds(Log(bound=bound, events=events), 100.0)) is wrong
+
+
+@pytest.mark.parametrize(("status", "wrong"), [("Gap limit", False), ("Time limit", True)])
+def test_bound_at_an_incumbent_within_the_gap_is_right_once_claimed(
+    status: str, wrong: bool
+) -> None:
+    last = Event(1, bound=100.005, incumbent=100.005)
+    log = Log(status=status, objective=100.005, bound=100.005, events=[last])
+    assert bool(report.wrong_bounds(log, 100.0)) is wrong
 
 
 @pytest.mark.parametrize(
@@ -238,8 +256,8 @@ def test_logged_bounds_and_incumbents_are_checked(events: list[Event], wrong: bo
         (Log(status="Optimal", objective=100.005, bound=100.005), False),
     ],
 )
-def test_claims_are_checked_against_the_optimum(log: Log, wrong: bool) -> None:
-    assert bool(report.wrong_claims(log, 100.0)) is wrong
+def test_final_answers_are_checked_against_the_optimum(log: Log, wrong: bool) -> None:
+    assert bool(report.wrong_claims(log, 100.0) + report.wrong_bounds(log, 100.0)) is wrong
 
 
 def test_solution_files_of_both_solvers_are_read(tmp_path: Path) -> None:

@@ -27,6 +27,7 @@ ARMS = ("mipx", "highs")
 SHIFT = 10.0  # seconds, of the shifted geometric mean
 GAP_RULE = 1e-4  # both solvers' default relative gap
 STRICT_RULE = 1e-6
+CLAIMS = ("Optimal", "Gap limit")  # the statuses that claim the optimum
 TOL = 1e-6  # feasibility, objective and bound checks, relative to max(1, |value|)
 
 
@@ -289,10 +290,15 @@ def phase_times(lines: list[tuple[float, str]], wall: float) -> tuple[dict[str, 
             continue
         add(phase, time - since)
         since, last = time, NEXT_PHASE[phase]
+        # These lines end their phase.
         if line.startswith("Pre-root "):
             last = "root LP"
+        elif line.startswith("Root LP "):
+            last = "root cuts"
         elif line.startswith("Cutting planes "):
             last = "root heuristics"
+        elif line.startswith("Root restart "):
+            last = "presolve"
         elif re.match(r" +Nodes +Active ", line):
             last = "tree"
             break
@@ -425,29 +431,30 @@ def first_incumbent(log: Log, wall: float) -> tuple[float | None, float | None]:
     return (times[0] if times else wall), (values[0][1] if values else log.objective)
 
 
-def wrong_bounds(events: list[Event], optimum: float) -> list[str]:
+def wrong_bounds(log: Log, optimum: float) -> list[str]:
     """Incumbents better than the optimum, and bounds past it while every
-    known incumbent is worse than it.
+    known incumbent is worse than it, logged or final.
 
     With an optimal incumbent a bound past the optimum is right: it bounds
-    what is better than the incumbent.
+    what is better than the incumbent. So it is with one within the gap rule
+    once the solver stops there.
     """
-    slack = TOL * max(1.0, abs(optimum))
+    scale = max(1.0, abs(optimum))
+    slack = TOL * scale
+    near = slack + (GAP_RULE * scale if log.status in CLAIMS else 0.0)
     incumbent: float | None = math.inf  # None: found, its value not logged yet
-    for e in events:
+    for e in [*log.events, Event(math.inf, log.bound, log.objective)]:
+        when = f"at {e.time:.1f} s" if math.isfinite(e.time) else "at the end"
         if e.found:
             incumbent = None
         if e.incumbent is not None:
             incumbent = e.incumbent
             if incumbent < optimum - slack:
-                return [
-                    f"incumbent {incumbent:.10g} better than the optimum {optimum:.10g} "
-                    f"at {e.time:.1f} s"
-                ]
+                return [f"incumbent {incumbent:.10g} better than the optimum {optimum:.10g} {when}"]
         if e.bound is None or e.bound <= optimum + slack:
             continue
-        if incumbent is not None and incumbent > optimum + slack:
-            return [f"bound {e.bound:.10g} past the optimum {optimum:.10g} at {e.time:.1f} s"]
+        if incumbent is not None and incumbent > optimum + near:
+            return [f"bound {e.bound:.10g} past the optimum {optimum:.10g} {when}"]
     return []
 
 
@@ -473,19 +480,10 @@ def wrong_claims(log: Log, optimum: float) -> list[str]:
     scale = max(1.0, abs(optimum))
     if "infeasible" in log.status.lower() or "unbounded" in log.status.lower():
         wrong.append(f"claims {log.status}")
-    if log.objective is not None and log.objective < optimum - TOL * scale:
-        wrong.append(f"objective {log.objective:.10g} better than the optimum {optimum:.10g}")
-    claims = log.status in ("Optimal", "Gap limit")
-    if claims:
+    if log.status in CLAIMS:
         allowed = max(log.gap or 0.0, GAP_RULE) + TOL
         if log.objective is None or abs(log.objective - optimum) > allowed * scale:
             wrong.append(f"claims {log.status} at {log.objective}, the optimum is {optimum:.10g}")
-    # As in wrong_bounds, but a solver that stops at its gap may claim its
-    # incumbent as the bound.
-    slack = (TOL + (GAP_RULE if claims else 0.0)) * scale
-    worse = log.objective is None or log.objective > optimum + slack
-    if worse and log.bound is not None and log.bound > optimum + slack:
-        wrong.append(f"final bound {log.bound:.10g} past the optimum {optimum:.10g}")
     return wrong
 
 
@@ -496,10 +494,10 @@ def read_run(
     log = READERS[arm](stamped(cell / f"{arm}.log"), meta["wall"])
     wrong = [
         *wrong_claims(log, optimum),
-        *wrong_bounds(log.events, optimum),
+        *wrong_bounds(log, optimum),
         *wrong_point(log, model, read_point(cell / f"{arm}.sol")),
     ]
-    claims = meta["code"] == 0 and log.status in ("Optimal", "Gap limit") and not wrong
+    claims = meta["code"] == 0 and log.status in CLAIMS and not wrong
     claims = claims and meta["wall"] <= cap + 1
     miss = math.inf if log.objective is None else abs(log.objective - optimum)
     miss /= max(1.0, abs(optimum))
@@ -657,7 +655,8 @@ def setup_text(manifest: dict[str, Any], runs: list[Run]) -> str:
     loads = [r.load for r in runs]
     arms = manifest["binaries"]
     return (
-        f"mipx {manifest['commit']} (SHA-256 `{arms['mipx']}`), {manifest['highs_version']} "
+        f"mipx (SHA-256 `{arms['mipx']}`) run from a checkout at {manifest['commit']}, "
+        f"{manifest['highs_version']} "
         f"(SHA-256 `{arms['highs']}`). {manifest['machine']}. Defaults, one thread, "
         f"{manifest['time_limit']:g} s, {manifest['jobs']} solves at a time, both solvers of a "
         f"cell started together, in alternating order. 1-minute load at the starts "
