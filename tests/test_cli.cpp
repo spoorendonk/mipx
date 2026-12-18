@@ -697,6 +697,38 @@ TEST_CASE("CLI: an infeasible MIP reports no objective", "[cli]") {
     CHECK_FALSE(run.mentions("Objective: 0"));
 }
 
+TEST_CASE("CLI: --objective-cutoff keeps only better points", "[cli][mip]") {
+    // The optimum is -10, a minimum.
+    const std::string model = "'" + testDataDir() + "/knapsack4_bv.mps' --threads 1 --gap-tol 0 ";
+    const auto plain = runSolver(model);
+    CHECK(plain.mentions("Status: Optimal"));
+    CHECK_FALSE(plain.mentions("Objective cutoff"));
+
+    const auto worse = runSolver(model + "--verbose --objective-cutoff -9");
+    CHECK(worse.exit_code == 0);
+    CHECK(worse.mentions("Objective cutoff: -9"));
+    CHECK(worse.mentions("Status: Optimal"));
+
+    const auto at = runSolver(model + "--objective-cutoff -10");
+    CHECK(at.exit_code == 0);
+    CHECK(at.mentions("Status: Infeasible"));
+    CHECK(at.mentions("Objective: none"));
+}
+
+TEST_CASE("CLI: --objective-cutoff refuses what it cannot use", "[cli][mip]") {
+    for (const char* invalid : {"abc", "1x", "nan", "inf"}) {
+        INFO(invalid);
+        const auto run =
+            runSolver("'" + testDataDir() + "/no_incumbent_mip.lp' --objective-cutoff " +
+                      std::string(invalid));
+        CHECK(run.exit_code != 0);
+        CHECK(run.mentions("Invalid --objective-cutoff value"));
+    }
+    const auto lp = runSolver("'" + testDataDir() + "/lp_format.lp' --objective-cutoff 1");
+    CHECK(lp.exit_code != 0);
+    CHECK(lp.mentions("--objective-cutoff needs a MIP"));
+}
+
 TEST_CASE("CLI: --format lp forces the LP reader", "[cli][io]") {
     // The override has to work in both directions, not just as a rejection.
     const auto run = runSolver("'" + testDataDir() + "/lp_format.lp' --format lp");

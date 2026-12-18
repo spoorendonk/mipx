@@ -167,7 +167,8 @@ void printUsage(FILE* out) {
     std::fprintf(out,
                  "Usage: mipx-solve <model-file> [--format auto|mps|lp] "
                  "[--threads N] [--time-limit S] "
-                 "[--node-limit N] [--compact-node-queue] [--gap-tol G] [--no-cuts|--cuts] "
+                 "[--node-limit N] [--compact-node-queue] [--gap-tol G] [--objective-cutoff V] "
+                 "[--no-cuts|--cuts] "
                  "[--no-presolve|--presolve] [--barrier|--pdlp|--dual|--concurrent-root] "
                  "[--conflicts|--no-conflicts] "
                  "[--conflict-watches|--no-conflict-watches] "
@@ -362,6 +363,11 @@ void printUsage(FILE* out) {
                  "LP's optimum,\n"
                  "or a MIP's incumbent, carries a point.\n"
                  "\n"
+                 "--objective-cutoff looks only for a MIP's points strictly better than V, "
+                 "in the\n"
+                 "model's sense. Infeasible then means that there are none, to the gap "
+                 "tolerance.\n"
+                 "\n"
                  "The model file is read as MPS unless it ends in .lp, "
                  "ignoring any .gz/.bz2\n"
                  "compression suffix. --format overrides that choice.\n"
@@ -453,6 +459,7 @@ int main(int argc, char* argv[]) {
     double time_limit = -1.0;  // negative = use solver default
     mipx::Int node_limit = mipx::MipSolver::kDefaultNodeLimit;
     double gap_tol = 1e-4;
+    std::optional<mipx::Real> objective_cutoff;
     bool verbose = true;
     bool print_backend = false;
     bool print_det_heur_gate = false;
@@ -717,6 +724,16 @@ int main(int argc, char* argv[]) {
             compact_node_queue = true;
         } else if (arg == "--gap-tol" && i + 1 < argc) {
             gap_tol = std::atof(argv[++i]);
+        } else if (arg == "--objective-cutoff" && i + 1 < argc) {
+            char* end = nullptr;
+            const mipx::Real value = std::strtod(argv[++i], &end);
+            if (end == argv[i] || *end != '\0' || !std::isfinite(value)) {
+                std::fprintf(stderr,
+                             "Invalid --objective-cutoff value: %s (expected a finite number)\n",
+                             argv[i]);
+                return 1;
+            }
+            objective_cutoff = value;
         } else if (arg == "--no-cuts") {
             cuts_enabled = false;
         } else if (arg == "--cuts") {
@@ -1771,6 +1788,10 @@ int main(int argc, char* argv[]) {
         // would drop them (#254).
         const bool is_mip =
             lp.hasIntegers() || lp.hasNativeSos() || mipx::hasAdvancedModelFeatures(lp);
+        if (objective_cutoff && !is_mip) {
+            std::fprintf(stderr, "Error: --objective-cutoff needs a MIP\n");
+            return 1;
+        }
         const bool dual = lp_mode == LpMode::Dual;
         const mipx::PresolveOptions presolve_defaults = presolveDefaults(is_mip, dual);
         mipx::PresolveOptions presolve_opts =
@@ -1812,6 +1833,10 @@ int main(int argc, char* argv[]) {
             }
             solver.setNodeLimit(node_limit);
             solver.setGapTolerance(gap_tol);
+            if (objective_cutoff && verbose) {
+                log.log("Objective cutoff: %.17g\n", *objective_cutoff);
+            }
+            solver.setObjectiveCutoff(objective_cutoff);
             solver.setVerbose(verbose);
             solver.setPresolve(presolve);
             solver.setRootPresolveOptions(presolve_opts);
