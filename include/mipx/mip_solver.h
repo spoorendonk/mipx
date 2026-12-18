@@ -2000,7 +2000,7 @@ private:
     Int root_lp_rounding_iter_limit_ = HeuristicRuntimeConfig::kDefaultRootLpRoundingIterLimit;
     bool pre_root_feasibility_jump_enabled_ = true;
     Int pre_root_feasibility_jump_fresh_retries_ = 7;
-    Int pre_root_feasibility_jump_fresh_work_ = 256;
+    Int pre_root_feasibility_jump_fresh_work_ = 1024;
     bool pre_root_lp_free_enabled_ = false;
     bool pre_root_lp_free_early_stop_ = true;
     Int pre_root_lp_free_max_rounds_ = 24;

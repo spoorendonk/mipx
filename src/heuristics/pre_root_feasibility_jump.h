@@ -19,6 +19,6 @@ struct PreRootJumpResult {
 /// when one of its rows changes, not only when it moves itself (#875).
 PreRootJumpResult runPreRootFeasibilityJump(const LpProblem& problem, std::uint64_t seed,
                                             Deadline deadline, Int fresh_retries,
-                                            Int fresh_work_per_nonzero = 256);
+                                            Int fresh_work_per_nonzero = 1024);
 
 }  // namespace mipx::heuristic_detail
