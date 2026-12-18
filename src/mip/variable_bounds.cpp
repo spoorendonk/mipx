@@ -1,10 +1,12 @@
 #include "mipx/variable_bounds.h"
 
+#include "mipx/deadline.h"
 #include "mipx/lp_problem.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <utility>
 #include <vector>
@@ -126,6 +128,7 @@ public:
         others_.clear();
         long double rhs = bound;
         const auto row = problem_.matrix.row(i);
+        ticks_ += static_cast<std::uint64_t>(row.size());
         for (Index k = 0; k < row.size(); ++k) {
             const Index col = row.indices[k];
             const Real val = direction * row.values[k];
@@ -141,15 +144,24 @@ public:
                 (isBinary(col) ? binaries_ : others_).push_back({col, val});
             }
         }
-        for (const Term& y : binaries_) {
-            if (full()) {
-                return;
-            }
-            for (const Term& x : others_) {
-                addBound(i, rhs, x, y);
+        // The larger the binary's coefficient, the tighter the bound: the
+        // first binary that gives a column none ends its scan, so a long row
+        // costs no more than its entries and the bounds it gives.
+        std::ranges::stable_sort(binaries_, std::ranges::greater{},
+                                 [](const Term& t) { return std::abs(t.val); });
+        ticks_ += binaries_.size() + others_.size();
+        for (const Term& x : others_) {
+            for (const Term& y : binaries_) {
+                ++ticks_;
+                if (full() || !addBound(i, rhs, x, y)) {
+                    break;
+                }
             }
         }
     }
+
+    /// Row entries and pairs visited.
+    [[nodiscard]] std::uint64_t ticks() const { return ticks_; }
 
     std::vector<RowBound> upper;
     std::vector<RowBound> lower;
@@ -166,12 +178,13 @@ private:
                problem_.col_upper[col] == 1.0;
     }
     /// The shifted column x' >= 0 of x has |a_x| x' <= rhs - |a_y| when the
-    /// shifted binary is 1, and |a_x| x' <= rhs when it is 0.
-    void addBound(Index i, long double rhs, const Term& x, const Term& y) {
+    /// shifted binary is 1, and |a_x| x' <= rhs when it is 0. False if that
+    /// bounds x no tighter than its own bounds and the row do already.
+    bool addBound(Index i, long double rhs, const Term& x, const Term& y) {
         const Real col_lower = problem_.col_lower[x.col];
         const Real col_upper = problem_.col_upper[x.col];
         if (col_lower == col_upper) {
-            return;
+            return false;
         }
         const long double a = std::abs(x.val);
         // x' is integral only if the bound it is shifted by is.
@@ -186,7 +199,7 @@ private:
             std::min(static_cast<long double>(col_upper) - col_lower, implied(rhs));
         const long double at_one = implied(rhs - std::abs(y.val));
         if (!(at_one < range - kRowBoundFeasTol)) {
-            return;
+            return false;
         }
         // x' <= constant + coeff * y, in the binary's own value.
         const bool complemented = y.val < 0.0;
@@ -194,17 +207,16 @@ private:
         const long double constant = complemented ? at_one : range;
         // x = lower + x', or x = upper - x' for a negative coefficient.
         const bool negated = x.val < 0.0;
-        const RowBound bound{
-            x.col, y.col, static_cast<Real>(coeff),
-            static_cast<Real>(negated ? constant - col_upper : constant + col_lower), i};
-        const Real column_bound = negated ? -col_lower : col_upper;
-        if (bound.minValue() < column_bound - kRowBoundFeasTol) {
-            (negated ? lower : upper).push_back(bound);
-        }
+        (negated ? lower : upper)
+            .push_back({x.col, y.col, static_cast<Real>(coeff),
+                        static_cast<Real>(negated ? constant - col_upper : constant + col_lower),
+                        i});
+        return true;
     }
 
     const LpProblem& problem_;
     std::size_t max_bounds_;
+    std::uint64_t ticks_ = 0;
     std::vector<Term> binaries_;
     std::vector<Term> others_;
 };
@@ -250,9 +262,9 @@ Int mergeRowBounds(std::vector<RowBound>& found, Real sign,
 
 }  // namespace
 
-void VariableBoundStore::addFromRows(const LpProblem& problem) {
+std::uint64_t VariableBoundStore::addFromRows(const LpProblem& problem, const Deadline& deadline) {
     RowBoundReader reader(problem, 5000000 + 10 * static_cast<std::size_t>(problem.num_cols));
-    for (Index i = 0; i < problem.num_rows; ++i) {
+    for (Index i = 0; i < problem.num_rows && !deadline.passed(); ++i) {
         const auto row = problem.matrix.row(i);
         const bool semi = std::ranges::any_of(row.indices, [&](Index j) {
             return problem.col_type[j] == VarType::SemiContinuous ||
@@ -265,6 +277,7 @@ void VariableBoundStore::addFromRows(const LpProblem& problem) {
     }
     num_vubs_ += mergeRowBounds(reader.upper, 1.0, vubs_);
     num_vlbs_ += mergeRowBounds(reader.lower, -1.0, vlbs_);
+    return reader.ticks();
 }
 
 const std::vector<VariableUpperBound>& VariableBoundStore::vubs(Index var) const {

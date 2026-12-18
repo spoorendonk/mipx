@@ -10328,17 +10328,21 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
     separators.setImpliedBoundDomainFeedback(root_cut_inference_enabled_);
     // One separator call can outlast a short limit (rail507's cmir takes
     // seconds), so separation stops at the deadline too (#336).
-    separators.setDeadline(Deadline::after(timeLeft()));
+    const Deadline separation_deadline = Deadline::after(timeLeft());
+    separators.setDeadline(separation_deadline);
     // With the rows' bounds the loop has a store of its own: the tree's
     // separators keep probing's (#910).
     VariableBoundStore root_bounds;
     const VariableBoundStore* bounds = &vb_store_;
+    double row_bound_work = 0.0;
     if (row_variable_bounds_) {
         root_bounds = vb_store_;
         if (vb_store_.numVUBs() == 0 && vb_store_.numVLBs() == 0) {
             root_bounds.init(problem_.num_cols);
         }
-        root_bounds.addFromRows(problem_);
+        row_bound_work =
+            static_cast<double>(root_bounds.addFromRows(problem_, separation_deadline)) * 1e-6;
+        total_work += row_bound_work;
         bounds = &root_bounds;
         if (verbose_) {
             log_.log("Row variable bounds: %d upper, %d lower\n", root_bounds.numVUBs(),
@@ -10452,7 +10456,7 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
         return restored.status;
     };
     Int stagnation_rounds = 0;
-    double cut_node_work = 0.0;
+    double cut_node_work = row_bound_work;
     Int propagation_visits_left = root_cut_propagation_row_budget_;
     const bool limit_propagation_visits = propagation_visits_left > 0;
     auto recordPropagationWork = [&](Int visits, const DomainPropagationWork& work,

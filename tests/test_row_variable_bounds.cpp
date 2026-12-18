@@ -1,6 +1,7 @@
 // Variable bounds read from single rows for the root's separators (#910).
 
 #include "cut_models.h"
+#include "mipx/deadline.h"
 #include "mipx/dual_simplex.h"
 #include "mipx/mip_solver.h"
 #include "mipx/separators.h"
@@ -256,6 +257,32 @@ TEST_CASE("Row variable bounds: the tighter bound of a pair stays", "[variable_b
         CHECK(store.vubs(x)[0].source_row == -1);
         CHECK(store.numVUBs() == 1);
     }
+}
+
+TEST_CASE("Row variable bounds: a long slack row costs its entries only",
+          "[variable_bounds][cuts]") {
+    // Binary 0 alone bounds the columns; a smaller coefficient ends the scan.
+    constexpr Index kEach = 500;
+    Model m;
+    std::vector<std::pair<Index, Real>> terms;
+    for (Index j = 0; j < kEach; ++j) {
+        terms.emplace_back(m.addColumn(1.0, 0.0, 1.0, VarType::Binary), j == 0 ? 10.0 : 1.0);
+    }
+    for (Index j = 0; j < kEach; ++j) {
+        terms.emplace_back(m.addColumn(1.0, 0.0, 2.0, VarType::Continuous), 1.0);
+    }
+    m.addRow(terms, -kInf, 11.0);
+    m.finish();
+    VariableBoundStore store;
+    store.init(m.problem.num_cols);
+    CHECK(store.addFromRows(m.problem) < 10 * kEach);
+    CHECK(store.numVUBs() == kEach);
+    CHECK(store.impliedUpper(kEach, 0, true) == 1.0);
+
+    VariableBoundStore late;
+    late.init(m.problem.num_cols);
+    CHECK(late.addFromRows(m.problem, Deadline::after(0.0)) == 0);
+    CHECK(late.numVUBs() == 0);
 }
 
 TEST_CASE("Row variable bounds: every feasible point satisfies them", "[variable_bounds][cuts]") {

@@ -1,7 +1,9 @@
 #pragma once
 
 #include "mipx/core.h"
+#include "mipx/deadline.h"
 
+#include <cstdint>
 #include <span>
 #include <vector>
 
@@ -56,16 +58,19 @@ public:
     /// other column of a row, the bound the row's other columns leave the
     /// column when the binary takes its costly value. Of the bounds of one
     /// column by one binary the one with the tighter extreme value stays.
-    /// Stops after HiGHS's 5000000 + 10 * num_cols bounds. The store must have
-    /// the problem's columns (init).
+    /// Stops at the deadline, or after 5000000 + 10 * num_cols bounds. The
+    /// store must have the problem's columns (init). Returns the work in
+    /// ticks: row entries and pairs visited.
     ///
-    /// Deviations: a column's range is cut to the one the row itself implies,
-    /// where HiGHS's propagated domain already has it; rows
+    /// Deviations from HiGHS: a column's range is cut to the one the row
+    /// itself implies, where HiGHS's propagated domain already has it; rows
     /// with a semicontinuous column are left out; a coefficient below 1e-9
-    /// still counts in the row's activity; HiGHS's rounding of a
-    /// fractional constant on an integer column (strengthenVarBound) is left
-    /// out, as integer column bounds leave none.
-    void addFromRows(const LpProblem& problem);
+    /// still counts in the row's activity; a pair that several rows bound
+    /// counts towards the limit each time, not once, so that the limit holds
+    /// the work too; HiGHS's rounding of a fractional constant on an integer
+    /// column (strengthenVarBound) is left out, as integer column bounds
+    /// leave none.
+    std::uint64_t addFromRows(const LpProblem& problem, const Deadline& deadline = {});
 
     /// Get all VUBs for a variable.
     [[nodiscard]] const std::vector<VariableUpperBound>& vubs(Index var) const;
