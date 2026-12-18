@@ -9985,21 +9985,102 @@ TEST_CASE("Presolve: single-equation dual fixing takes a row as redundant only e
     }
 }
 
-TEST_CASE("Presolve: dual implied equations stay within kTol on seed 181828", "[presolve]") {
-    // #598, seed 181828: a tolerance limit of the opt-in rule, pinned as a
-    // band. With the rule, a later pass drops a row within kTol: the point
-    // misses the LP by 1.5e-9 of activity, and x0's cost of 1e6 makes that
-    // a relative error of 1.0017e-6 in the objective. The objective lies
-    // between the exact optimum and that of the LP with every finite side
-    // and bound moved out by kTol. With the rule off it is exact. The band
-    // catches a regression past kTol's reach; a fix lands inside it and
-    // does not show here.
+namespace {
+
+// What a direct Presolver caller makes of an LP with the dual implied
+// equations rule on or off: presolve's infeasible, or the reduced LP's
+// status from the dual simplex and the postsolved point.
+struct DualImpliedRun {
+    bool presolve_infeasible = false;
+    Status status = Status::Error;
+    std::vector<Real> full;
+};
+
+DualImpliedRun runDualImplied(const LpProblem& lp, bool rule) {
+    PresolveOptions options;
+    options.enable_dual_implied_equations = rule;
+    Presolver presolver;
+    presolver.setOptions(options);
+    const LpProblem reduced = presolver.presolve(lp);
+    DualImpliedRun run;
+    if (presolver.isInfeasible()) {
+        run.presolve_infeasible = true;
+        return run;
+    }
+    std::vector<Real> x;
+    run.status = Status::Optimal;
+    if (reduced.num_cols > 0) {
+        DualSimplexSolver solver;
+        solver.setVerbose(false);
+        solver.load(reduced);
+        run.status = solver.solve().status;
+        if (run.status != Status::Optimal) {
+            return run;
+        }
+        x = solver.getPrimalValues();
+    }
+    run.full = presolver.postsolve(x);
+    return run;
+}
+
+}  // namespace
+
+TEST_CASE("Presolve: dual implied equations read only the given bounds on seed 35905",
+          "[presolve]") {
+    // #845, random seed 35905 of #603's generator: x0 - x1 >= 4 (r0),
+    // x0 - x1 <= 4 (r1) and x0 - x1 >= 4.000004 (r2) leave no point.
+    // Unguarded, the rule converted a row on a bound activity tightening had
+    // written within kTol, and the reduced LP was empty and optimal: an
+    // infeasible LP called feasible, 4e-9 off. It reads the given bounds
+    // only now, and no caller gets an optimum.
+    const LpProblem lp = rowsModel({1e6, 0.0}, {1.0, -4.0}, {101.001, -2.999},
+                                   {{-kInf, -12.0, {{0, -3.0}, {1, 3.0}}},
+                                    {-kInf, 0.004, {{0, 0.001}, {1, -0.001}}},
+                                    {4.000004, kInf, {{0, 1.0}, {1, -1.0}}}});
+    for (const bool rule : {true, false}) {
+        CAPTURE(rule);
+        const DualImpliedRun run = runDualImplied(lp, rule);
+        CHECK((run.presolve_infeasible || run.status != Status::Optimal));
+    }
+}
+
+TEST_CASE("Presolve: dual implied equations call infeasible seed 177586 optimal", "[presolve]") {
+    // #845, random seed 177586 of #603's generator, infeasible exactly. The
+    // limit that keeps the rule opt-in, pinned. The rule makes
+    // 10 x0 - 100 x1 <= 0 an equation, which is valid. x1's bounds then
+    // cross by about 1e-9, within kTol, and row 1's 1e4 makes that a miss of
+    // 1e-5: a direct Presolver caller gets an optimum. mipx-solve checks
+    // the postsolved point, rejects it and solves again without presolve,
+    // which says infeasible. With the rule off, presolve says infeasible.
+    // A fix makes the rule-on case fail here, and turns it into the rule-off
+    // check.
+    const LpProblem lp = rowsModel({0.001, 2.0}, {-kInf, -kInf}, {kInf, kInf},
+                                   {{-kInf, 0.0, {{0, -1.0}, {1, 3.0}}},
+                                    {1e-5, kInf, {{0, -0.3}, {1, -10000.0}}},
+                                    {0.0, kInf, {{0, -10.0}, {1, -3.0}}},
+                                    {-kInf, 0.0, {{0, 10.0}, {1, -100.0}}}});
+    const DualImpliedRun off = runDualImplied(lp, false);
+    CHECK((off.presolve_infeasible || off.status != Status::Optimal));
+    const DualImpliedRun on = runDualImplied(lp, true);
+    REQUIRE_FALSE(on.presolve_infeasible);
+    REQUIRE(on.status == Status::Optimal);
+    // The miss a caller that checks the point sees.
+    CHECK(pointViolation(lp, on.full) > 1e-6);
+}
+
+TEST_CASE("Presolve: dual implied equations are exact on seed 181828", "[presolve]") {
+    // #598, seed 181828: the rule converted r1 on x0's upper bound, which
+    // round 1's activity bound tightening had written within kTol. A later
+    // pass dropped a row within kTol, the point missed the LP by 1.5e-9 of
+    // activity, and x0's cost of 1e6 made that a relative error of 1.0e-6
+    // in the objective. The rule reads the given bounds only now (#845):
+    // r1 stays an inequality and the objective is exact, as with the rule
+    // off.
     const LpProblem lp = rowsModel({1e6, -10.0}, {-kInf, -kInf}, {kInf, 0.5},
                                    {{-kInf, -0.04998995, {{1, -0.1}, {0, 2.0}}},
                                     {-kInf, 499.9995, {{1, 1000.0}, {0, -1.0}}},
                                     {-kInf, -0.04900005, {{1, -0.1}, {0, -100.0}}}});
     const Real optimum = -14.998984901020105;  // exact, from a rational simplex
-    const Real relaxed = -14.999084911019095;  // exact, every side and bound out by kTol
     for (const bool rule : {true, false}) {
         CAPTURE(rule);
         PresolveOptions options;
@@ -10019,15 +10100,24 @@ TEST_CASE("Presolve: dual implied equations stay within kTol on seed 181828", "[
         const auto full = presolver.postsolve(x);
         const Real objective = objectiveAt(lp, full);
         CAPTURE(objective);
-        if (rule) {
-            CHECK(pointViolation(lp, full) <= 1e-8);
-            CHECK(objective >= relaxed);
-            CHECK(objective <= optimum + 1e-12);
-        } else {
-            CHECK(pointViolation(lp, full) <= 1e-9);
-            CHECK_THAT(objective, WithinRel(optimum, 1e-12));
-        }
+        CHECK(pointViolation(lp, full) <= 1e-9);
+        CHECK_THAT(objective, WithinRel(optimum, 1e-12));
     }
+}
+
+TEST_CASE("Presolve: dual implied equations still convert on the given bounds", "[presolve]") {
+    // #845's guard leaves the rule alone on bounds no reduction moved: x0
+    // has cost 1 and only row 0, x0 + x1 >= 1, in its way down, and at its
+    // given lower bound of -10 the row is tight before x1's given 5. So the
+    // row becomes x0 + x1 = 1. x1's cost keeps dual fixing off both.
+    const LpProblem lp =
+        rowsModel({1.0, 1.0}, {-10.0, 0.0}, {10.0, 5.0}, {{1.0, kInf, {{0, 1.0}, {1, 1.0}}}});
+    PresolveOptions options;
+    options.enable_dual_implied_equations = true;
+    Presolver presolver;
+    presolver.setOptions(options);
+    (void)presolver.presolve(lp);
+    CHECK(presolver.stats().dual_implied_equation_changes >= 1);
 }
 
 namespace {

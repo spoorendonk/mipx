@@ -770,12 +770,11 @@ private:
                                  const std::vector<Index>& dirty_rows,
                                  std::vector<uint8_t>& next_dirty_rows,
                                  std::vector<uint8_t>& next_dirty_cols);
-    Index convertDualImpliedEquations(LpProblem& lp, const std::vector<bool>& col_removed,
-                                      const std::vector<bool>& row_removed,
-                                      const std::vector<Index>& row_active_nnz,
-                                      std::vector<uint8_t>& converted,
-                                      std::vector<uint8_t>& next_dirty_rows,
-                                      std::vector<uint8_t>& next_dirty_cols);
+    Index convertDualImpliedEquations(
+        LpProblem& lp, const std::vector<bool>& col_removed, const std::vector<bool>& row_removed,
+        const std::vector<Index>& row_active_nnz, const std::vector<Real>& input_col_lower,
+        const std::vector<Real>& input_col_upper, std::vector<uint8_t>& converted,
+        std::vector<uint8_t>& next_dirty_rows, std::vector<uint8_t>& next_dirty_cols);
     Index activityBoundTightening(LpProblem& lp, std::vector<bool>& col_removed,
                                   std::vector<bool>& row_removed,
                                   const std::vector<Index>& dirty_rows,

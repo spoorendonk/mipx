@@ -3970,14 +3970,21 @@ Index Presolver::detectImpliedEquations(LpProblem& lp, std::vector<bool>& col_re
 // errors kept, and no tolerance: the bound divided out in doubles hides a slack of up to the
 // rounding of the side, which the equation would cut off.
 //
+// That check is exact only on bounds the LP came with (#845): it reads a
+// column bound only while it is the one presolve was given. A bound another
+// reduction wrote, as activity bound tightening's, is implied within the
+// tolerance only, and the equation turns that slack into a point off the LP,
+// which a later substitution can scale up. Random seed 181828 converted on
+// such a bound and ended 1.0e-6 off the optimum. A relaxed bound (implied
+// bounds relaxed to infinity) is not read either.
+//
 // A row both of whose sides can be reached that way has no optimum to be
 // tight at and is left to the solver.
-Index Presolver::convertDualImpliedEquations(LpProblem& lp, const std::vector<bool>& col_removed,
-                                             const std::vector<bool>& row_removed,
-                                             const std::vector<Index>& row_active_nnz,
-                                             std::vector<uint8_t>& converted,
-                                             std::vector<uint8_t>& next_dirty_rows,
-                                             std::vector<uint8_t>& next_dirty_cols) {
+Index Presolver::convertDualImpliedEquations(
+    LpProblem& lp, const std::vector<bool>& col_removed, const std::vector<bool>& row_removed,
+    const std::vector<Index>& row_active_nnz, const std::vector<Real>& input_col_lower,
+    const std::vector<Real>& input_col_upper, std::vector<uint8_t>& converted,
+    std::vector<uint8_t>& next_dirty_rows, std::vector<uint8_t>& next_dirty_cols) {
     if (infeasible_) {
         return 0;
     }
@@ -4029,11 +4036,16 @@ Index Presolver::convertDualImpliedEquations(LpProblem& lp, const std::vector<bo
             return false;
         }
         const Real bound = falls ? lp.col_lower[x] : lp.col_upper[x];
+        if (bound != (falls ? input_col_lower[x] : input_col_upper[x])) {
+            return false;
+        }
         if (std::abs(bound) < kHugeBound) {
             // y where it lets x move the least: a * bound + b * other must
             // not be beyond the side (below it for at_upper).
-            const Real other = (b > 0.0) == at_lower ? lp.col_upper[y] : lp.col_lower[y];
-            if (std::abs(other) >= kHugeBound) {
+            const bool y_upper = (b > 0.0) == at_lower;
+            const Real other = y_upper ? lp.col_upper[y] : lp.col_lower[y];
+            if (other != (y_upper ? input_col_upper[y] : input_col_lower[y]) ||
+                std::abs(other) >= kHugeBound) {
                 return false;
             }
             CompensatedSum excess;
@@ -7143,6 +7155,11 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
     const bool dominated_columns = options_.enable_dominated_columns && lp_only;
     const bool dual_implied_equations = options_.enable_dual_implied_equations && lp_only;
     std::vector<uint8_t> dual_converted(dual_implied_equations ? lp.num_rows : 0, 0);
+    // The column bounds presolve was given, the only ones that rule reads.
+    const std::vector<Real> input_col_lower =
+        dual_implied_equations ? lp.col_lower : std::vector<Real>{};
+    const std::vector<Real> input_col_upper =
+        dual_implied_equations ? lp.col_upper : std::vector<Real>{};
     // HiGHS runs dependent equations on an LP only, too.
     bool dependent_equations_done = false;
 
@@ -7328,13 +7345,13 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
         }
 
         // Before this round's activity bound tightening, whose bounds are
-        // implied within the tolerance only: this round, they would hide the
-        // exact ones. Those it wrote in earlier rounds can still hide some.
+        // implied within the tolerance only: the rule reads no bound a
+        // reduction wrote, so they would hide the given ones this round.
         if (dual_implied_equations) {
             ch = timed(stats_.dual_implied_equation_seconds, [&] {
                 return convertDualImpliedEquations(lp, col_removed, row_removed, row_active_nnz,
-                                                   dual_converted, next_dirty_rows,
-                                                   next_dirty_cols);
+                                                   input_col_lower, input_col_upper, dual_converted,
+                                                   next_dirty_rows, next_dirty_cols);
             });
             stats_.dual_implied_equation_changes += ch;
             total_changes += ch;
