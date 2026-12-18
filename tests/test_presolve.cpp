@@ -10416,28 +10416,30 @@ TEST_CASE("Presolve: dual implied equations read only the given bounds on seed 3
     }
 }
 
-TEST_CASE("Presolve: dual implied equations call infeasible seed 177586 optimal", "[presolve]") {
-    // #845, random seed 177586 of #603's generator, infeasible exactly. The
-    // limit that keeps the rule opt-in, pinned. The rule makes
-    // 10 x0 - 100 x1 <= 0 an equation, which is valid. x1's bounds then
-    // cross by about 1e-9, within kTol, and row 1's 1e4 makes that a miss of
-    // 1e-5: a direct Presolver caller gets an optimum. mipx-solve checks
-    // the postsolved point, rejects it and solves again without presolve,
-    // which says infeasible. With the rule off, presolve says infeasible.
-    // A fix makes the rule-on case fail here, and turns it into the rule-off
-    // check.
-    const LpProblem lp = rowsModel({0.001, 2.0}, {-kInf, -kInf}, {kInf, kInf},
-                                   {{-kInf, 0.0, {{0, -1.0}, {1, 3.0}}},
-                                    {1e-5, kInf, {{0, -0.3}, {1, -10000.0}}},
-                                    {0.0, kInf, {{0, -10.0}, {1, -3.0}}},
-                                    {-kInf, 0.0, {{0, 10.0}, {1, -100.0}}}});
-    const DualImpliedRun off = runDualImplied(lp, false);
-    CHECK((off.presolve_infeasible || off.status != Status::Optimal));
-    const DualImpliedRun on = runDualImplied(lp, true);
-    REQUIRE_FALSE(on.presolve_infeasible);
-    REQUIRE(on.status == Status::Optimal);
-    // The miss a caller that checks the point sees.
-    CHECK(pointViolation(lp, on.full) > 1e-6);
+TEST_CASE("Presolve: dual implied equations call seed 177586 infeasible", "[presolve]") {
+    // #863, random seed 177586 of #603's generator, infeasible exactly. The
+    // rule makes 10 x0 - 100 x1 <= 0 an equation, which is valid, and the
+    // other rows become singletons on x1: x1 >= 0 from row 0, through a
+    // coefficient of 7, and x1 <= -1e-9 from row 1, through one of 1e4. They
+    // cross within kTol, so x1 was fixed at 0 and row 1 missed by 1e-5. The
+    // row order decides which of the two meets the crossing.
+    const std::vector<RowSpec> rows = {{-kInf, 0.0, {{0, -1.0}, {1, 3.0}}},
+                                       {1e-5, kInf, {{0, -0.3}, {1, -10000.0}}},
+                                       {0.0, kInf, {{0, -10.0}, {1, -3.0}}},
+                                       {-kInf, 0.0, {{0, 10.0}, {1, -100.0}}}};
+    std::vector<int> order = {0, 1, 2, 3};
+    do {
+        std::vector<RowSpec> permuted;
+        for (const int i : order) {
+            permuted.push_back(rows[i]);
+        }
+        const LpProblem lp = rowsModel({0.001, 2.0}, {-kInf, -kInf}, {kInf, kInf}, permuted);
+        for (const bool rule : {true, false}) {
+            CAPTURE(order, rule);
+            const DualImpliedRun run = runDualImplied(lp, rule);
+            CHECK((run.presolve_infeasible || run.status == Status::Infeasible));
+        }
+    } while (std::next_permutation(order.begin(), order.end()));
 }
 
 TEST_CASE("Presolve: dual implied equations are exact on seed 181828", "[presolve]") {

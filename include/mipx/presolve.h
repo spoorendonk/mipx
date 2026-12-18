@@ -300,7 +300,8 @@ struct PresolveStats {
     Index implied_bounds_relaxed = 0;
     /// Presolve emptied a row whose excess over its side was past 1e-6 but
     /// within its row slack, and so returned the problem unreduced (#679,
-    /// #681). Every other count is then zero.
+    /// #681); or it dropped a singleton row that its column's crossed bounds
+    /// miss by more than 1e-6 (#863). Every other count is then zero.
     bool gave_up_emptied_row = false;
     Index rounds = 0;
     /// Rounds with a change that counts towards another round; under
@@ -1069,6 +1070,8 @@ private:
     /// within the slack, but too far for the postsolved point to hold the
     /// model as loaded, and nothing tells presolve's rounding from a real
     /// miss there. Unless presolve proves infeasibility, it gives up (#679).
+    /// Set too by a column whose bounds cross within kTol but by as much in a
+    /// dropped singleton row (checkAbsorbedCrossing).
     bool emptied_row_in_band_ = false;
     /// HiGHS's trySparsify: sparsify runs at the next fixpoint, once, and
     /// again after probing.
@@ -1133,6 +1136,11 @@ private:
     /// slack; otherwise dropped, and past kFeasTol it marks the run to give
     /// up (#679). Returns false when infeasible.
     bool acceptEmptiedRow(const LpProblem& lp, Index row);
+    /// Column `col`'s bounds after `row`, of coefficient `scale`, was read into
+    /// them: crossed within kTol, but by more than kFeasTol in the activity of
+    /// a singleton row that gave one, they mark the run to give up unless the
+    /// replay certifies the crossing (#863).
+    void checkAbsorbedCrossing(const LpProblem& lp, Index row, Index col, Real scale);
     /// Hand back `problem` unreduced: empty postsolve stack, identity maps.
     [[nodiscard]] LpProblem giveUp(const LpProblem& problem);
 
@@ -1150,6 +1158,9 @@ private:
     /// the implied-free aggregator has changed one of the row's coefficients.
     std::vector<Real> row_coef_rel_;
     std::vector<Real> row_coef_rel_abs_;
+    /// The largest |coefficient| of the singleton rows dropped into a column's
+    /// bounds, at least 1: what a miss of those bounds is worth in a row (#863).
+    std::vector<Real> bound_scale_;
     /// Each coefficient's own relative error, by row << 32 | column, for the
     /// entries the aggregator has produced; absent is exact.
     std::unordered_map<std::uint64_t, Real> entry_coef_rel_;

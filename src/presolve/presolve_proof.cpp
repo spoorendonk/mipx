@@ -141,11 +141,11 @@ void PresolveProof::intersectBound(Index col, ProofInterval implied) {
     }
 }
 
-void PresolveProof::tightenFromRow(Index row, Index col) {
+ProofInterval PresolveProof::impliedBound(Index row, Index col) const {
     const Row& proof = rows_[row];
     const auto term = proof.coefficients.find(col);
     if (term == proof.coefficients.end() || !finite(term->second)) {
-        return;
+        return {};
     }
     auto residual = proof.sides;
     for (const auto& [other, coefficient] : proof.coefficients) {
@@ -153,7 +153,11 @@ void PresolveProof::tightenFromRow(Index row, Index col) {
             residual = subtractProduct(residual, coefficient, bounds_[other]);
         }
     }
-    intersectBound(col, boundFromResidual(residual, term->second));
+    return boundFromResidual(residual, term->second);
+}
+
+void PresolveProof::tightenFromRow(Index row, Index col) {
+    intersectBound(col, impliedBound(row, col));
 }
 
 void PresolveProof::tightenAllFromRow(Index row) {
@@ -190,6 +194,17 @@ void PresolveProof::observeEmptiedRow(Index row, Real lower, Real upper, Real to
     }
     if (-upper > tolerance && residual.upper < 0.0) {
         certified_excess_ = std::max(certified_excess_, std::min(-upper, -residual.upper));
+    }
+}
+
+void PresolveProof::observeCrossedBounds(Index row, Index col, Real miss, Real scale) {
+    // Every feasible point has the column in both intervals, so a gap between
+    // them proves there is none. intersectBound kept the earlier one.
+    const ProofInterval implied = impliedBound(row, col);
+    const ProofInterval& bound = bounds_[col];
+    const Real gap = std::max(implied.lower - bound.upper, bound.lower - implied.upper);
+    if (gap > 0.0) {
+        certified_excess_ = std::max(certified_excess_, std::min(miss, gap * scale));
     }
 }
 
