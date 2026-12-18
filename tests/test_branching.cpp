@@ -1347,7 +1347,8 @@ struct PlannedProbeRun {
 // of minus infinity: every probe gain is then non-finite, so a product pass
 // stops at its first probe and the larger-gain replay pass reads its cache.
 PlannedProbeRun runPlannedProbes(BranchScoreMode mode, Int lookahead_cap, Int threads,
-                                 bool replay_pass = false) {
+                                 bool replay_pass = false, ProbeStart start = ProbeStart::Basis,
+                                 bool drop_factors = false) {
     const LpProblem lp = plannedProbeKnapsack();
     DualSimplexSolver solver;
     solver.setVerbose(false);
@@ -1367,6 +1368,7 @@ PlannedProbeRun runPlannedProbes(BranchScoreMode mode, Int lookahead_cap, Int th
     branching.setScoreMode(mode);
     branching.setStrongBranchProbeBudget(16);
     branching.setStrongBranchProbeThreads(threads);
+    branching.setProbeStart(start);
 
     const Real node_objective = replay_pass ? -kInf : result.objective;
     run.deferred_variable =
@@ -1380,6 +1382,13 @@ PlannedProbeRun runPlannedProbes(BranchScoreMode mode, Int lookahead_cap, Int th
 
     BranchSelectionHistories histories;
     histories.tree_lookahead_probe_cap = lookahead_cap;
+    if (drop_factors) {
+        const auto basis = solver.getBasis();
+        std::vector<BasisStatus> slack(basis.size(), BasisStatus::AtLower);
+        std::fill(slack.begin() + lp.num_cols, slack.end(), BasisStatus::Basic);
+        solver.setBasis(slack);
+        solver.setBasis(basis);
+    }
     run.variable = branching
                        .selectWithHistories(solver, lp, primals, lp.col_lower, lp.col_upper,
                                             result.objective, false, run.telemetry, {}, histories)
@@ -1446,4 +1455,38 @@ TEST_CASE("Planned strong-branch probes plan the replay pass from its cache", "[
         CHECK(four.deferred_samples[i].up_direction == one.deferred_samples[i].up_direction);
         CHECK(four.deferred_samples[i].gain_per_unit == one.deferred_samples[i].gain_per_unit);
     }
+}
+
+TEST_CASE("Strong-branch probes from kept factors choose and record as from the basis",
+          "[branching][kept_basis]") {
+    const auto start = GENERATE(ProbeStart::Factors, ProbeStart::FactorsAndWeights);
+    const Int threads = GENERATE(0, 1, 4);
+    const Int lookahead_cap = GENERATE(0, 6);
+    CAPTURE(static_cast<int>(start), threads, lookahead_cap);
+    const auto basis = runPlannedProbes(BranchScoreMode::LargerGain, lookahead_cap, threads, false);
+    const auto kept =
+        runPlannedProbes(BranchScoreMode::LargerGain, lookahead_cap, threads, false, start);
+
+    CHECK(kept.variable == basis.variable);
+    CHECK(kept.deferred_variable == basis.deferred_variable);
+    CHECK(kept.telemetry.strong_branch_probes == basis.telemetry.strong_branch_probes);
+    for (std::size_t j = 0; j < basis.up_pseudocost.size(); ++j) {
+        CHECK_THAT(kept.up_pseudocost[j], Catch::Matchers::WithinAbs(basis.up_pseudocost[j], 1e-7));
+        CHECK_THAT(kept.down_pseudocost[j],
+                   Catch::Matchers::WithinAbs(basis.down_pseudocost[j], 1e-7));
+    }
+    CHECK(basis.telemetry.strong_branch_kept_starts == 0);
+    CHECK(basis.telemetry.strong_branch_refactors >= basis.telemetry.strong_branch_probes);
+    CHECK(kept.telemetry.strong_branch_kept_starts == kept.telemetry.strong_branch_probes);
+    CHECK(kept.telemetry.strong_branch_refactors < basis.telemetry.strong_branch_refactors);
+}
+
+TEST_CASE("Planned strong-branch probes count the factorization they share once",
+          "[branching][kept_basis]") {
+    const Int threads = GENERATE(1, 4);
+    const auto run =
+        runPlannedProbes(BranchScoreMode::LargerGain, 0, threads, false, ProbeStart::Factors, true);
+    REQUIRE(run.telemetry.strong_branch_planned_probes > 2);
+    CHECK(run.telemetry.strong_branch_kept_starts == run.telemetry.strong_branch_probes);
+    CHECK(run.telemetry.strong_branch_refactors == 1);
 }

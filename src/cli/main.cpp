@@ -206,6 +206,7 @@ void printUsage(FILE* out) {
                  "[--tree-pseudocosts|--no-tree-pseudocosts] "
                  "[--balanced-branch-score|--no-balanced-branch-score] "
                  "[--branch-score max|balanced|product (last score option wins, default max)] "
+                 "[--probe-start basis|factors|factors-and-weights (default factors)] "
                  "[--directional-inference (serial tree)] "
                  "[--branch-subtree-history (serial tree without restarts)] "
                  "[--inference-branch-coverage (serial tree)] "
@@ -527,6 +528,7 @@ int main(int argc, char* argv[]) {
     bool conflict_ray_shortening = false;
     bool conflict_lp_proofs = false;
     bool lp_objective_cutoff = true;
+    mipx::ProbeStart probe_start = mipx::ProbeStart::Factors;
     bool print_conflict_bench_stats = false;
     bool print_rapid_learning_bench_stats = false;
     bool log_incumbents = false;
@@ -1012,6 +1014,19 @@ int main(int argc, char* argv[]) {
                 branch_score_mode = mipx::BranchScoreMode::Product;
             } else {
                 std::fprintf(stderr, "--branch-score requires max, balanced, or product\n");
+                return 1;
+            }
+        } else if (arg == "--probe-start" && i + 1 < argc) {
+            const std::string_view start = argv[++i];
+            if (start == "basis") {
+                probe_start = mipx::ProbeStart::Basis;
+            } else if (start == "factors") {
+                probe_start = mipx::ProbeStart::Factors;
+            } else if (start == "factors-and-weights") {
+                probe_start = mipx::ProbeStart::FactorsAndWeights;
+            } else {
+                std::fprintf(stderr,
+                             "--probe-start requires basis, factors, or factors-and-weights\n");
                 return 1;
             }
         } else if (arg == "--directional-inference") {
@@ -1984,6 +1999,7 @@ int main(int argc, char* argv[]) {
             solver.setObjectiveIntegralityEnabled(objective_integrality);
             solver.setTreePseudocostsEnabled(tree_pseudocosts);
             solver.setBranchScoreMode(branch_score_mode);
+            solver.setProbeStart(probe_start);
             solver.setDirectionalInferenceEnabled(directional_inference);
             solver.setBranchSubtreeHistoryEnabled(branch_subtree_history);
             solver.setInferenceBranchCoverageEnabled(inference_branch_coverage);

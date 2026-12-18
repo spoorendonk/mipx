@@ -120,6 +120,23 @@ public:
     void updateFromFtranColumn(Index pivot_pos, std::span<const Real> transformed_col,
                                std::span<const Index> pattern, Spike spike = Spike::Discard);
 
+    /// A point in the updates since the last factorize(), to roll back to
+    /// (#890).
+    struct UpdateMark {
+        uint64_t factor_gen = 0;
+        Index num_updates = 0;
+        uint64_t update_solve_work = 0;
+        Real max_u_entry = 0.0;
+    };
+    [[nodiscard]] UpdateMark markUpdates() const {
+        return {factor_gen_, num_updates_, update_solve_work_, max_u_entry_};
+    }
+    /// Drops the product-form updates made since `mark`, so that the solves
+    /// give what they gave there, bit for bit. False, with the factors as they
+    /// were, if they cannot go back: they were refactorized since, or took a
+    /// Forrest-Tomlin update, which overwrites U.
+    [[nodiscard]] bool rollBackUpdates(const UpdateMark& mark);
+
     /// Forrest-Tomlin update (#543), opt-in, from the next factorize(): an
     /// update replaces the column of U at the pivot with the spike, moves the
     /// pivot last in U's order, and stores one row eta between L and U,

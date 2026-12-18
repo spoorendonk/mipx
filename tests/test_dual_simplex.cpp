@@ -14,6 +14,8 @@
 #include <cstdint>
 #include <filesystem>
 #include <optional>
+#include <random>
+#include <set>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -35,6 +37,11 @@ struct DualSimplexPricingAccess {
         if (!solver.dse_weights_valid_) {
             return {};
         }
+        return solver.devex_weights_;
+    }
+
+    // As they are, DSE or Devex, whether or not the next solve would take them.
+    static std::span<const Real> rowWeights(const DualSimplexSolver& solver) {
         return solver.devex_weights_;
     }
 
@@ -6078,4 +6085,206 @@ TEST_CASE("DualSimplex: a warm reach cleanup keeps a validated primal ray (#711)
     CHECK(ray[0] > 0.0);
     CHECK(solver.getDegeneracyStats().final_dual_reach_entries == 1);
     CHECK_FALSE(solver.basisStartStats().cold_start);
+}
+
+namespace {
+
+// A packing LP over boxed columns whose optimum has many basic structurals.
+LpProblem keptBasisPacking() {
+    constexpr Index kCols = 80;
+    constexpr Index kRows = 40;
+    LpProblem lp;
+    lp.num_cols = kCols;
+    lp.num_rows = kRows;
+    std::mt19937 rng(890U);
+    std::uniform_real_distribution<Real> value(1.0, 9.0);
+    std::uniform_int_distribution<Index> row(0, kRows - 1);
+    std::vector<Triplet> entries;
+    for (Index j = 0; j < kCols; ++j) {
+        lp.obj.push_back(-value(rng));
+        lp.col_lower.push_back(0.0);
+        lp.col_upper.push_back(1.0);
+        lp.col_type.push_back(VarType::Continuous);
+        std::set<Index> rows;
+        while (rows.size() < 6) {
+            rows.insert(row(rng));
+        }
+        for (const Index i : rows) {
+            entries.push_back({i, j, value(rng)});
+        }
+    }
+    lp.row_lower.assign(kRows, -kInf);
+    lp.row_upper.assign(kRows, 20.0);
+    lp.matrix = SparseMatrix(kRows, kCols, entries);
+    return lp;
+}
+
+std::vector<Index> basicColumns(const DualSimplexSolver& solver, Index num_cols) {
+    const auto basis = solver.getBasis();
+    std::vector<Index> out;
+    for (Index j = 0; j < num_cols; ++j) {
+        if (basis[static_cast<std::size_t>(j)] == BasisStatus::Basic) {
+            out.push_back(j);
+        }
+    }
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("DualSimplex: a solve from a kept basis ends as one from the basis alone",
+          "[dual_simplex][kept_basis]") {
+    auto options = DualSimplexOptions::legacy();
+    options.lu_forrest_tomlin = GENERATE(false, true);
+    // At 2 updates nearly every solve refactorizes, so the LU cannot go back.
+    options.lu_update_limit = GENERATE(0, 2);
+    options.retain_dse_weights = GENERATE(false, true);
+    options.pricing = GENERATE(PricingStrategy::Auto, PricingStrategy::Devex);
+    const bool keep_weights = GENERATE(false, true);
+    CAPTURE(options.lu_forrest_tomlin, options.lu_update_limit, options.retain_dse_weights,
+            static_cast<int>(options.pricing), keep_weights);
+    const LpProblem lp = keptBasisPacking();
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    solver.setOptions(options);
+    solver.load(lp);
+    REQUIRE(solver.solve().status == Status::Optimal);
+    const auto basis = solver.getBasis();
+    const auto columns = basicColumns(solver, lp.num_cols);
+    REQUIRE(columns.size() > 10);
+    DualSimplexSolver fresh = solver;
+
+    auto kept = solver.keepBasis();
+    REQUIRE(kept);
+    Int kept_refactors = 0;
+    Int fresh_refactors = 0;
+    bool solve_refactorized = false;
+    for (const Index j : columns) {
+        for (const Real fixed : {0.0, 1.0}) {
+            CAPTURE(j, fixed);
+            fresh.setBasis(basis);
+            fresh.setColBounds(j, fixed, fixed);
+            const auto want = fresh.solve();
+            fresh_refactors += fresh.getRefactorStats().total();
+            CHECK_FALSE(fresh.basisStartStats().kept_factors);
+            fresh.setColBounds(j, 0.0, 1.0);
+
+            REQUIRE(solver.returnToBasis(*kept, keep_weights));
+            CHECK(solver.getBasis() == basis);
+            solver.setColBounds(j, fixed, fixed);
+            const auto got = solver.solve();
+            const auto& refactors = solver.getRefactorStats();
+            CHECK(solver.basisStartStats().kept_factors);
+            CHECK(refactors.start == 0);
+            // The return factorizes only if the LU could not go back: after a
+            // solve that factorized, or updated a Forrest-Tomlin LU.
+            CHECK(refactors.edits <= 1);
+            if (!options.lu_forrest_tomlin) {
+                CHECK(refactors.edits == (solve_refactorized ? 1 : 0));
+            }
+            solve_refactorized = refactors.total() > refactors.edits;
+            kept_refactors += refactors.total();
+            solver.setColBounds(j, 0.0, 1.0);
+
+            REQUIRE(got.status == want.status);
+            CHECK_THAT(got.objective, WithinAbs(want.objective, 1e-6));
+        }
+    }
+    if (!options.lu_forrest_tomlin && options.lu_update_limit == 0) {
+        CHECK(kept_refactors < fresh_refactors);
+    }
+
+    // Back at the node's own bounds, its optimum stands.
+    REQUIRE(solver.returnToBasis(*kept, keep_weights));
+    const auto again = solver.solve();
+    CHECK(again.status == Status::Optimal);
+    CHECK(again.iterations == 0);
+}
+
+TEST_CASE("DualSimplex: a solve from a kept basis starts from its pricing weights if asked",
+          "[dual_simplex][kept_basis]") {
+    auto options = DualSimplexOptions::legacy();
+    options.pricing = GENERATE(PricingStrategy::SteepestEdge, PricingStrategy::Devex);
+    options.retain_dse_weights = GENERATE(false, true);
+    CAPTURE(static_cast<int>(options.pricing), options.retain_dse_weights);
+    const LpProblem lp = keptBasisPacking();
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    solver.setOptions(options);
+    solver.load(lp);
+    REQUIRE(solver.solve().status == Status::Optimal);
+    const auto rowWeights = [&] {
+        const auto weights = mipx::test::DualSimplexPricingAccess::rowWeights(solver);
+        return std::vector<Real>(weights.begin(), weights.end());
+    };
+    const auto node_weights = rowWeights();
+    const std::vector<Real> unit(node_weights.size(), 1.0);
+    REQUIRE(node_weights != unit);
+    const Index fixed = basicColumns(solver, lp.num_cols).front();
+    auto kept = solver.keepBasis();
+    REQUIRE(kept);
+
+    for (const bool keep_weights : {true, false, true}) {
+        CAPTURE(keep_weights);
+        solver.setColBounds(fixed, 0.0, 0.0);
+        REQUIRE(solver.solve().iterations > 0);
+        CHECK(rowWeights() != node_weights);
+        solver.setColBounds(fixed, 0.0, 1.0);
+        REQUIRE(solver.returnToBasis(*kept, keep_weights));
+        // No pivot, so the weights it ends with are those it started from.
+        REQUIRE(solver.solve().iterations == 0);
+        CHECK(rowWeights() == (keep_weights ? node_weights : unit));
+    }
+}
+
+TEST_CASE("DualSimplex: a kept basis outlives another basis but no edit of the model",
+          "[dual_simplex][kept_basis]") {
+    const LpProblem lp = keptBasisPacking();
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    solver.setOptions(DualSimplexOptions::legacy());
+    solver.load(lp);
+    CHECK_FALSE(solver.keepBasis());  // no basis yet
+    const auto root = solver.solve();
+    REQUIRE(root.status == Status::Optimal);
+    const auto basis = solver.getBasis();
+    auto kept = solver.keepBasis();
+    REQUIRE(kept);
+
+    // setBasis drops the factors, so the return factorizes the kept basis.
+    std::vector<BasisStatus> slack(basis.size(), BasisStatus::AtLower);
+    std::fill(slack.begin() + lp.num_cols, slack.end(), BasisStatus::Basic);
+    solver.setBasis(slack);
+    REQUIRE(solver.returnToBasis(*kept, true));
+    CHECK(solver.getBasis() == basis);
+    const auto back = solver.solve();
+    CHECK(back.status == Status::Optimal);
+    CHECK(back.iterations == 0);
+    CHECK(solver.basisStartStats().kept_factors);
+    CHECK(solver.getRefactorStats().total() == 1);
+    CHECK_THAT(back.objective, WithinAbs(root.objective, 1e-9));
+
+    // A setBasis after the return starts as it always did, the same basis too.
+    REQUIRE(solver.returnToBasis(*kept, true));
+    solver.setBasis(basis);
+    REQUIRE(solver.solve().status == Status::Optimal);
+    CHECK_FALSE(solver.basisStartStats().kept_factors);
+
+    // Removing the added row gives back the dimensions, not the kept basis.
+    const std::vector<Index> starts = {0};
+    const std::vector<Index> indices = {0, 1};
+    const std::vector<Real> values = {1.0, 1.0};
+    const std::vector<Real> lower = {-kInf};
+    const std::vector<Real> upper = {1.5};
+    REQUIRE(solver.returnToBasis(*kept, true));
+    solver.addRows(starts, indices, values, lower, upper);
+    CHECK_FALSE(solver.returnToBasis(*kept, true));
+    REQUIRE(solver.solve().status == Status::Optimal);
+    CHECK_FALSE(solver.basisStartStats().kept_factors);
+    const std::vector<Index> added = {lp.num_rows};
+    solver.removeRows(added);
+    CHECK_FALSE(solver.returnToBasis(*kept, true));
+    const auto last = solver.solve();
+    REQUIRE(last.status == Status::Optimal);
+    CHECK_THAT(last.objective, WithinAbs(root.objective, 1e-6));
 }

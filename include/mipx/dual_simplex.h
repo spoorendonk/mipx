@@ -920,6 +920,40 @@ public:
     /// column and row and exactly one Basic entry per row.
     void setBasis(std::span<const BasisStatus> basis) override;
 
+    /// A basis to come back to with its factorization (#890): from keepBasis(),
+    /// for returnToBasis() on the same solver, which no copy of it is.
+    class KeptBasis {
+        friend class DualSimplexSolver;
+        std::vector<Index> basis_;
+        std::vector<Index> nonbasic_;
+        std::vector<Index> basis_pos_;
+        std::vector<Index> nonbasic_pos_;
+        std::vector<BasisStatus> var_status_;
+        std::vector<Real> weights_;
+        std::vector<std::uint8_t> row_exact_;
+        Int weight_resets_ = 0;
+        bool weights_dse_ = false;
+        SparseLU::UpdateMark lu_mark_{};
+        std::uint64_t structure_serial_ = 0;
+    };
+    /// Keeps the current basis, its pricing weights and the point its
+    /// factorization is at, factorizing if an edit dropped the factors.
+    /// Nothing without a basis, or if it cannot be factorized.
+    [[nodiscard]] std::optional<KeptBasis> keepBasis();
+    /// Installs `kept` again, as setBasis() would, and starts the next solve()
+    /// from its factors rather than factorizing: the product-form updates made
+    /// since are rolled back. Where the LU cannot go back (a factorization or a
+    /// Forrest-Tomlin update since), it factorizes `kept` once, and `kept` then
+    /// marks those factors. With `keep_weights` that solve also starts from the
+    /// kept pricing weights, else from 1. False, changing nothing, if the
+    /// model was loaded or had rows or columns added or removed since.
+    bool returnToBasis(KeptBasis& kept, bool keep_weights);
+    /// Hands over the count of factorizations that keepBasis(), returnToBasis()
+    /// and the edit calls made since the last solve(), which would else be in
+    /// the next one's RefactorStats::edits: before a copy, so that only one
+    /// solver reports them.
+    [[nodiscard]] Int takePendingRefactors() { return std::exchange(pending_edit_refactors_, 0); }
+
     void addRows(std::span<const Index> starts, std::span<const Index> indices,
                  std::span<const Real> values, std::span<const Real> lower,
                  std::span<const Real> upper) override;
@@ -1220,6 +1254,7 @@ public:
     /// Basis starts and recoveries across all passes of the most recent solve().
     struct BasisStartStats {
         bool cold_start = false;
+        bool kept_factors = false;  // started from returnToBasis()'s factors
         bool singular_recovery = false;
         // The triangular crash (#614), summed over its runs but for the
         // dual infeasible columns, which are the last run's: structurals only,
@@ -1397,6 +1432,13 @@ public:
         Int cold_restore = 0;
         Int unscaled_cleanup = 0;
         Int edits = 0;
+
+        [[nodiscard]] Int total() const {
+            return start + update_limit + update_cost + update_work + growth + ft_unstable +
+                   pivot_rejected + pivot_mismatch + empty_ratio_test + no_bfrt_group + ray_guard +
+                   singular_recovery + singular_backtrack + degenerate_stall + bfrt_high_flip +
+                   stall_restart + cold_restore + unscaled_cleanup + edits;
+        }
     };
     [[nodiscard]] const RefactorStats& getRefactorStats() const { return refactor_stats_; }
 
@@ -1684,6 +1726,17 @@ private:
     // Factorizations started, so state built from a basis (the row price's
     // nonbasic row copy, #549) can tell it was built before the latest one.
     uint64_t factorization_serial_ = 0;
+    // Loads and row or column edits, which a KeptBasis does not survive (#890).
+    std::uint64_t structure_serial_ = 0;
+    // Set by returnToBasis() for the next pass alone: it starts from the
+    // factors at hand, and with kept_start_weights_ from the weights too.
+    // Whatever installs another basis or edits the model clears it.
+    bool kept_start_ = false;
+    bool kept_start_weights_ = false;
+    // Factorizes basis_ unless the factors at hand are its own, for an edit
+    // call; `source_current` says that augmented_ is [A | -I] of the model.
+    // False on a singular basis or a passed deadline.
+    bool factorizeCurrentBasis(bool source_current = false);
     bool verbose_ = true;
     BasisStartStats basis_start_stats_;
 

@@ -10109,6 +10109,12 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
                 pseudocost_hit_rate, branching_stats_.pseudocost_updates_strong,
                 branching_stats_.pseudocost_updates_tree, branching_stats_.pseudocost_tree_skipped,
                 branching_stats_.strong_branch_planned_probes);
+            log_.log(
+                "Strong branching: probe_lp_it=%d probe_refactors=%d kept_starts=%d "
+                "seconds=%.3f\n",
+                branching_stats_.strong_branch_probe_iters,
+                branching_stats_.strong_branch_refactors,
+                branching_stats_.strong_branch_kept_starts, branching_stats_.strong_branch_seconds);
         }
         if (cut_stats_.root_rounds > 0 || cut_stats_.tree_rounds > 0) {
             log_.log(

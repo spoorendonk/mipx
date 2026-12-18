@@ -418,6 +418,37 @@ TEST_CASE("MipSolver finds the same optimum with the LP objective cutoff", "[mip
     }
 }
 
+TEST_CASE("MipSolver finds the same optimum from every strong-branching probe start",
+          "[mip][kept_basis]") {
+    const auto start =
+        GENERATE(ProbeStart::Basis, ProbeStart::Factors, ProbeStart::FactorsAndWeights);
+    const Int threads = GENERATE(1, 2);
+    const bool cutoff = GENERATE(false, true);
+    CAPTURE(static_cast<int>(start), threads, cutoff);
+    Int probes = 0;
+    Int kept_starts = 0;
+    for (std::uint32_t seed = 1; seed <= 6; ++seed) {
+        CAPTURE(seed);
+        const Facility facility(seed);
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.setPresolve(false);
+        solver.setCutsEnabled(false);
+        solver.setGapTolerance(0.0);
+        solver.setNumThreads(threads);
+        solver.setLpObjectiveCutoffEnabled(cutoff);
+        solver.setProbeStart(start);
+        solver.load(facility.model);
+        const auto result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        CHECK_THAT(result.objective, WithinAbs(facility.optimum, 1e-6));
+        probes += solver.getBranchingStats().strong_branch_probes;
+        kept_starts += solver.getBranchingStats().strong_branch_kept_starts;
+    }
+    CHECK(probes > 0);
+    CHECK(kept_starts == (start == ProbeStart::Basis ? 0 : probes));
+}
+
 TEST_CASE("The LP objective cutoff repeats with threads and planned probes",
           "[mip][parallel][cutoff]") {
     const Int threads = GENERATE(2, 4);

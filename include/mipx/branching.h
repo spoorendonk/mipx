@@ -252,6 +252,12 @@ struct BranchingTelemetry {
     Int strong_branch_planned_probes = 0;
     /// Probes stopped at the LP's objective cutoff (#889).
     Int strong_branch_cutoffs = 0;
+    /// Basis factorizations in and for the probes, the probes that started
+    /// from the node's factors (#890), and the wall time of strong branching,
+    /// its tree lookahead included.
+    Int strong_branch_refactors = 0;
+    Int strong_branch_kept_starts = 0;
+    double strong_branch_seconds = 0.0;
     Int pseudocost_uses = 0;
     Int pseudocost_hits = 0;
     /// Pseudocost samples recorded from strong-branch probes.
@@ -274,6 +280,9 @@ struct BranchingTelemetry {
         strong_branch_unplanned_probes += other.strong_branch_unplanned_probes;
         strong_branch_planned_probes += other.strong_branch_planned_probes;
         strong_branch_cutoffs += other.strong_branch_cutoffs;
+        strong_branch_refactors += other.strong_branch_refactors;
+        strong_branch_kept_starts += other.strong_branch_kept_starts;
+        strong_branch_seconds += other.strong_branch_seconds;
         pseudocost_uses += other.pseudocost_uses;
         pseudocost_hits += other.pseudocost_hits;
         pseudocost_updates_strong += other.pseudocost_updates_strong;
@@ -319,6 +328,13 @@ struct TreePseudocostSample {
 
 enum class BranchScoreMode { LargerGain, Balanced, Product };
 
+/// What a strong-branching probe starts from (#890): the node's basis alone,
+/// factorized anew, its pricing weights as setBasis() leaves them (reset, unless
+/// the LP is at that basis already); the node's factors
+/// too, the updates of the probe before it rolled back, with unit weights; or
+/// its pricing weights as well.
+enum class ProbeStart { Basis, Factors, FactorsAndWeights };
+
 class ReliabilityBranching {
 public:
     static constexpr Int kDefaultStrongBranchProbeBudget = 8;
@@ -348,6 +364,7 @@ public:
         strong_branch_probe_threads_ = std::max<Int>(0, threads);
     }
     [[nodiscard]] Int strongBranchProbeThreads() const { return strong_branch_probe_threads_; }
+    void setProbeStart(ProbeStart start) { probe_start_ = start; }
     void setStrongBranchIterLimit(Int iters) {
         strong_branch_iter_limit_ = std::max<Int>(1, iters);
     }
@@ -509,6 +526,7 @@ private:
     Int strong_branch_probe_budget_ = kDefaultStrongBranchProbeBudget;  // Directional probes.
     Int strong_branch_probe_threads_ = 0;  // 0: serial probes on the node's LP.
     Int strong_branch_iter_limit_ = 60;
+    ProbeStart probe_start_ = ProbeStart::Factors;
     Real pseudocost_fallback_ = 1.0;
     BranchScoreMode score_mode_ = BranchScoreMode::LargerGain;
     static constexpr Real kStrongInfeasibleGain = 1e4;

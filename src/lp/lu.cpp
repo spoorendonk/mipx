@@ -4625,6 +4625,54 @@ void SparseLU::updateFromFtranColumn(Index pivot_pos, std::span<const Real> tran
     ++num_updates_;
 }
 
+bool SparseLU::rollBackUpdates(const UpdateMark& mark) {
+    // A Forrest-Tomlin update moves factor_gen_ too.
+    if (mark.factor_gen != factor_gen_ || mark.num_updates > num_updates_) {
+        return false;
+    }
+    work_.count(static_cast<uint64_t>(num_updates_ - mark.num_updates));
+    while (num_updates_ > mark.num_updates) {
+        const auto u = static_cast<std::size_t>(--num_updates_);
+        const auto first = static_cast<std::size_t>(ft_start_[u]);
+        work_.count(static_cast<uint64_t>(ft_index_.size() - first));
+        // Newest entry first, so each is its row's head when it goes.
+        for (std::size_t k = ft_index_.size(); k-- > first;) {
+            ft_row_head_[static_cast<std::size_t>(ft_index_[k])] = ft_row_next_[k];
+        }
+        ft_index_.resize(first);
+        ft_value_.resize(first);
+        ft_row_next_.resize(first);
+        ft_entry_eta_.resize(first);
+        ft_start_.pop_back();
+
+        if (ft_is_dense_[u] != 0) {
+            const auto dense_first = static_cast<std::size_t>(ft_dense_offset_[u]);
+            ft_dense_nnz_ -= static_cast<uint64_t>(
+                std::count_if(ft_dense_value_.begin() + static_cast<std::ptrdiff_t>(dense_first),
+                              ft_dense_value_.end(), [](Real v) { return v != 0.0; }));
+            ft_dense_value_.resize(dense_first);
+        }
+        ft_is_dense_.pop_back();
+        ft_dense_offset_.pop_back();
+
+        ft_last_pivot_[static_cast<std::size_t>(ft_pivot_pos_[u])] = ft_prev_pivot_[u];
+        ft_prev_pivot_.pop_back();
+        ft_pivot_head_.pop_back();
+        ft_pivot_pos_.pop_back();
+        ft_pivot_val_.pop_back();
+        ft_pivot_inv_.pop_back();
+    }
+    if (mixed_precision_active_) {
+        ft_value_f32_.resize(ft_value_.size());
+        ft_pivot_val_f32_.resize(ft_pivot_val_.size());
+        ft_pivot_inv_f32_.resize(ft_pivot_inv_.size());
+        ft_dense_value_f32_.resize(ft_dense_value_.size());
+    }
+    update_solve_work_ = mark.update_solve_work;
+    max_u_entry_ = mark.max_u_entry;
+    return true;
+}
+
 // --------------------------------------------------------------------------
 //  Forrest-Tomlin update (#543), after HiGHS 1.16's HFactor::updateFT,
 //  ftranFT and btranFT.

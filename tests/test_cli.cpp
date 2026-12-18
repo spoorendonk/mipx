@@ -98,6 +98,28 @@ TEST_CASE("CLI: root propagation row budget rejects invalid counts", "[cli][mip]
     }
 }
 
+TEST_CASE("CLI: --probe-start reaches strong branching", "[cli][mip]") {
+    const std::string solve =
+        "'" + testDataDir() + "/root_cuts_mip.lp' --threads 1 --no-presolve --no-cuts --verbose ";
+    const auto keptStarts = [](const CliRun& run) {
+        const std::string key = " kept_starts=";
+        const auto at = run.output.find(key);
+        REQUIRE(at != std::string::npos);
+        return std::atoi(run.output.c_str() + at + key.size());
+    };
+    for (const auto* value : {"basis", "factors", "factors-and-weights"}) {
+        CAPTURE(value);
+        const auto run = runSolver(solve + "--probe-start " + value);
+        CHECK(run.exit_code == 0);
+        CHECK(run.mentions("Status: Optimal"));
+        CHECK(run.mentions("Objective: 2.5800000000e+02"));
+        CHECK((keptStarts(run) > 0) == (std::string_view(value) != "basis"));
+    }
+    const auto refused = runSolver(solve + "--probe-start weights");
+    CHECK(refused.exit_code != 0);
+    CHECK(refused.mentions("--probe-start requires basis, factors, or factors-and-weights"));
+}
+
 TEST_CASE("CLI: an LP-format file forced to MPS is rejected", "[cli][io]") {
     const auto run = runSolver("'" + testDataDir() + "/lp_format.lp' --format mps");
 

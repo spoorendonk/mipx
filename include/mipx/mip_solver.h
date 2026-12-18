@@ -969,6 +969,9 @@ public:
     /// Give the weaker branch direction more weight in reliability branching.
     /// Off by default, which scores a branch by its larger directional gain.
     void setBalancedBranchScore(bool enabled) { branching_rule_.setBalancedScore(enabled); }
+    /// What a strong-branching probe starts from (#890): by default the node's
+    /// factors, with unit pricing weights. Sub-MIPs keep the default.
+    void setProbeStart(ProbeStart start) { branching_rule_.setProbeStart(start); }
     /// Choose the directional gain score used by reliability branching.
     void setBranchScoreMode(BranchScoreMode mode) { branching_rule_.setScoreMode(mode); }
     /// Measure the first domain propagation pass of each serial variable-branch child.

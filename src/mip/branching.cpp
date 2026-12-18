@@ -1,10 +1,12 @@
 #include "mipx/branching.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <limits>
 #include <numbers>
 #include <optional>
+#include <utility>
 
 #ifdef MIPX_HAS_TBB
 #include <tbb/parallel_for.h>
@@ -644,14 +646,32 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
     const bool lookahead = lookahead_remaining > 0 && !force_strong_branch;
     Int distinct_probed = 0;
     bool started_probing = false;
+    // The node's basis with its factors (#890), for the probes of both passes.
+    std::optional<DualSimplexSolver::KeptBasis> kept_basis;
+    const bool keep_weights = probe_start_ == ProbeStart::FactorsAndWeights;
+    const auto countProbeStart = [&](const DualSimplexSolver& probe_lp) {
+        telemetry.strong_branch_refactors += probe_lp.getRefactorStats().total();
+        telemetry.strong_branch_kept_starts += probe_lp.basisStartStats().kept_factors;
+    };
     const auto strongWinner = [&]() -> std::optional<Index> {
         if ((!force_strong_branch && best_reliable != nullptr) || probe_budget < 2) {
             return -1;
         }
         telemetry.strong_branch_calls += !started_probing;
         started_probing = true;
+        struct Timer {
+            double& seconds;
+            std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+            ~Timer() {
+                seconds +=
+                    std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+            }
+        } timer{telemetry.strong_branch_seconds};
 
         const auto saved_basis = lp.getBasis();
+        if (probe_start_ != ProbeStart::Basis && !kept_basis) {
+            kept_basis = lp.keepBasis();
+        }
         const Int old_limit = lp.getIterationLimit();
         lp.setIterationLimit(strong_branch_iter_limit_);
 
@@ -697,9 +717,12 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
                 return *outcome;
             }
             telemetry.strong_branch_unplanned_probes += planned_probing;
-            lp.setBasis(saved_basis);
+            if (!kept_basis || !lp.returnToBasis(*kept_basis, keep_weights)) {
+                lp.setBasis(saved_basis);
+            }
             lp.setColBounds(c.var, lower, upper);
             const auto probe = lp.solve();
+            countProbeStart(lp);
             ++telemetry.strong_branch_probes;
             telemetry.strong_branch_probe_iters += probe.iterations;
             telemetry.strong_branch_probe_work_units += probe.work_units;
@@ -839,12 +862,20 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
             // now, so its outcome depends on its bounds alone, not on the
             // thread that ran it or the probes that ran before it.
             planned_outcomes.assign(planned.size(), ProbeOutcome{});
+            if (kept_basis && !planned.empty()) {
+                // The copies take the factors along, but not their count.
+                static_cast<void>(lp.returnToBasis(*kept_basis, keep_weights));
+                telemetry.strong_branch_refactors += lp.takePendingRefactors();
+            }
+            std::vector<std::pair<Int, bool>> planned_starts(planned.size());
             const auto runPlanned = [&](DualSimplexSolver& probe_lp, std::size_t i) {
                 const auto& p = planned[i];
                 probe_lp = lp;
                 probe_lp.setColBounds(p.variable, p.lower, p.upper);
                 auto& outcome = planned_outcomes[i];
                 outcome.result = probe_lp.solve();
+                planned_starts[i] = {probe_lp.getRefactorStats().total(),
+                                     probe_lp.basisStartStats().kept_factors};
                 if (lookahead && outcome.result.status == Status::Optimal &&
                     std::isfinite(outcome.result.objective) && !deadline.passed()) {
                     outcome.split = firstChildSplit(probe_lp, problem, col_lower, col_upper,
@@ -869,6 +900,10 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
                 for (std::size_t share = 0; share < shares; ++share) {
                     runShare(share);
                 }
+            }
+            for (const auto& [refactors, kept_start] : planned_starts) {
+                telemetry.strong_branch_refactors += refactors;
+                telemetry.strong_branch_kept_starts += kept_start;
             }
             for (const auto& outcome : planned_outcomes) {
                 ++telemetry.strong_branch_probes;

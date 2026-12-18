@@ -4876,3 +4876,104 @@ TEST_CASE("SparseLU: threshold pivot search solves accurately", "[lu]") {
     }
     CHECK(max_residual < 1e-9);
 }
+
+TEST_CASE("SparseLU: rolling updates back restores the marked solves bit for bit",
+          "[lu][rollback]") {
+    // Sparse product-form etas, and at n >= kFtDenseMinDim dense-stored ones.
+    const bool dense = GENERATE(false, true);
+    const Int kept_updates = GENERATE(0, 3);
+    CAPTURE(dense, kept_updates);
+    const Index n = dense ? 600 : 80;
+    constexpr Index kExtra = 12;
+    std::mt19937 rng(890U);
+    std::uniform_real_distribution<Real> val_dist(-1.0, 1.0);
+    std::vector<Triplet> trips;
+    for (Index j = 0; j < n; ++j) {
+        trips.push_back({j, j, 4.0 + val_dist(rng)});
+        if (j + 7 < n) {
+            trips.push_back({j + 7, j, 0.5 * val_dist(rng)});
+        }
+    }
+    for (Index j = n; j < n + kExtra; ++j) {
+        // Alternate full and sparse columns in the dense case.
+        const Index step = dense && j % 2 == 0 ? 1 : 17;
+        for (Index i = 0; i < n; i += step) {
+            trips.push_back({i, j, (i == j - n ? 8.0 : 0.0) + 0.1 * val_dist(rng)});
+        }
+    }
+    const SparseMatrix A(n, n + kExtra, trips);
+    std::vector<Index> basis(static_cast<std::size_t>(n));
+    std::iota(basis.begin(), basis.end(), 0);
+    SparseLU lu;
+    lu.factorize(A, basis);
+
+    const auto solves = [&] {
+        std::vector<std::vector<Real>> out;
+        for (const Index k : {Index{0}, Index{5}, n / 2, n - 1}) {
+            std::vector<Real> x(static_cast<std::size_t>(n), 0.0);
+            x[static_cast<std::size_t>(k)] = 1.0;
+            auto y = x;
+            std::vector<Index> pattern = {k};
+            lu.ftranSparse(x, pattern);
+            pattern = {k};
+            lu.btranSparse(y, pattern);
+            out.push_back(std::move(x));
+            out.push_back(std::move(y));
+        }
+        for (const bool transpose : {false, true}) {
+            auto x = makeRhs(n, 1.5);
+            transpose ? lu.btran(x) : lu.ftran(x);
+            out.push_back(std::move(x));
+        }
+        return out;
+    };
+
+    Index entering = n;
+    for (Int u = 0; u < kept_updates; ++u) {
+        enterColumn(lu, A, basis, entering++);
+    }
+    const auto mark = lu.markUpdates();
+    const auto marked_basis = basis;
+    const auto want = solves();
+
+    // Twice: the updates made after a rollback go as well.
+    for (Int round = 0; round < 2; ++round) {
+        for (Index j = entering + round; j < n + kExtra; ++j) {
+            enterColumn(lu, A, basis, j);
+        }
+        REQUIRE(lu.numUpdates() > kept_updates);
+        CHECK(solves() != want);
+        REQUIRE(lu.rollBackUpdates(mark));
+        basis = marked_basis;
+        CHECK(lu.numUpdates() == kept_updates);
+        CHECK(solves() == want);
+    }
+
+    // An update after the rollback solves with the basis it makes.
+    enterColumn(lu, A, basis, entering);
+    auto x = makeRhs(n, 2.5);
+    const auto b = x;
+    lu.ftran(x);
+    checkClose(denseMultiply(A, basis, x), b);
+
+    lu.factorize(A, marked_basis);
+    CHECK_FALSE(lu.rollBackUpdates(mark));
+}
+
+TEST_CASE("SparseLU: Forrest-Tomlin updates do not roll back", "[lu][rollback][forrest_tomlin]") {
+    constexpr Index n = 60;
+    const SparseMatrix A = randomSparseBasis(n, 2, 890U);
+    std::vector<Index> basis(n);
+    std::iota(basis.begin(), basis.end(), 0);
+    SparseLU lu;
+    lu.setForrestTomlin(true);
+    lu.factorize(A, basis);
+    const auto mark = lu.markUpdates();
+    CHECK(lu.rollBackUpdates(mark));
+    enterColumn(lu, A, basis, n);
+    CHECK_FALSE(lu.rollBackUpdates(mark));
+    auto x = makeRhs(n, 2.5);
+    const auto b = x;
+    lu.ftran(x);
+    checkClose(denseMultiply(A, basis, x), b);
+}
