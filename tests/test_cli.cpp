@@ -984,6 +984,26 @@ TEST_CASE("CLI: --presolve-aggregator reaches presolve", "[cli]") {
     CHECK_FALSE(off.mentions("aggregator="));
 }
 
+// The dual simplex keeps a zero-cost column's implied bounds with either of the
+// two rules that stall it without them (#843), and only then: of the model's
+// two implied upper bounds, presolve puts back the one with a cost.
+TEST_CASE("CLI: the aggregator and doubleton fill-in keep zero-cost boxes for --dual", "[cli]") {
+    const std::string model = "'" + testDataDir() + "/presolve_zero_cost_box.lp' --threads 1 ";
+    const std::pair<const char*, int> cases[] = {
+        {"--dual", 2},
+        {"--dual --presolve-aggregator", 1},
+        {"--dual --presolve-doubleton-fill-in", 1},
+        {"--dual --presolve-aggregator --legacy-lp-defaults", 2},
+        {"--pdlp --presolve-aggregator", 2},
+    };
+    for (const auto& [flags, relaxed] : cases) {
+        INFO(flags);
+        const auto run = runSolver(model + flags);
+        CHECK(run.exit_code == 0);
+        CHECK(run.mentions("implied_bounds_relaxed=" + std::to_string(relaxed)));
+    }
+}
+
 TEST_CASE("CLI: --clique-table reaches the solver", "[cli]") {
     // On by default (#182, #770); the last flag given wins.
     const auto by_default = runFeaturesForProbing("");

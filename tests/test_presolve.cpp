@@ -1000,6 +1000,38 @@ TEST_CASE("Presolve: an LP's implied bounds are put back, a MIP's kept", "[preso
     }
 }
 
+// The dual simplex wants a box on a column without a cost (#843): with the
+// switch on, x keeps its tightened upper bound and y, which has a cost, gets
+// its own back.
+TEST_CASE("Presolve: a zero-cost column keeps its implied bounds on request", "[presolve]") {
+    CHECK_FALSE(PresolveOptions{}.keep_zero_cost_implied_bounds);
+    CHECK_FALSE(PresolveOptions::legacy().keep_zero_cost_implied_bounds);
+
+    LpProblem lp = buildImpliedUpperBoundProblem(VarType::Continuous);
+    lp.obj = {0.0, -2.0};
+    for (const bool keep : {false, true}) {
+        INFO("keep " << keep);
+        Presolver presolver;
+        PresolveOptions options;
+        options.keep_zero_cost_implied_bounds = keep;
+        presolver.setOptions(options);
+        const auto reduced = presolver.presolve(lp);
+        REQUIRE_FALSE(presolver.isInfeasible());
+        REQUIRE(reduced.num_cols == 2);
+        CHECK(std::isfinite(reduced.col_upper[0]) == keep);
+        CHECK(std::isinf(reduced.col_upper[1]));
+        CHECK(presolver.stats().implied_bounds_relaxed >= 1);
+
+        DualSimplexSolver solver;
+        solver.setVerbose(false);
+        solver.load(reduced);
+        const auto result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        // x = 1.5, y = 2.5.
+        CHECK_THAT(result.objective, WithinAbs(-5.0, 1e-9));
+    }
+}
+
 // min 2x + y s.t. x >= 2.5, x + y >= 3, 0 <= x <= x_ub, 0 <= y <= 0.50005.
 // The second row implies only x >= 2.49995, so x >= 2.5 from the singleton
 // row must stay; with x_ub large, taking x's term out of the row's running

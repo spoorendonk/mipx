@@ -7913,6 +7913,9 @@ Index Presolver::relaxImpliedBounds(LpProblem& lp, const LpProblem& original,
         if (col_removed[j]) {
             continue;
         }
+        if (options_.keep_zero_cost_implied_bounds && lp.obj[j] == 0.0) {
+            continue;
+        }
         for (const bool upper : {true, false}) {
             const Real current = upper ? lp.col_upper[j] : lp.col_lower[j];
             const Real orig = upper ? original.col_upper[j] : original.col_lower[j];

@@ -1575,6 +1575,42 @@ TEST_CASE("Regression #298: an optimum reached under bound perturbation is a ver
     CHECK(stats.bound_perturbation_activations >= 1);
 }
 
+// The inward perturbation throws a primal phase out (#843). chainLp()'s slack
+// basis is primal feasible, so without it the solve is primal pivots only; at
+// a stall threshold of one the first degenerate pivot shrinks the box, the
+// basics on their bounds become infeasible and dual pivots must repair them.
+// It is off by default and on in legacy().
+TEST_CASE("DualSimplex: the inward stall perturbation sends a primal phase back to the dual",
+          "[dual_simplex][degeneracy]") {
+    CHECK_FALSE(DualSimplexOptions{}.enable_bound_perturbation);
+    CHECK(DualSimplexOptions::legacy().enable_bound_perturbation);
+
+    const LpProblem lp = chainLp();
+    auto solveWith = [&](bool inward) {
+        DualSimplexSolver solver;
+        // legacy() has no box phase 1, which would take the primal phase's place.
+        DualSimplexOptions opts = DualSimplexOptions::legacy();
+        opts.enable_cost_perturbation = false;
+        opts.enable_bound_perturbation = inward;
+        opts.bound_perturbation_stall_pivots = 1;
+        opts.bound_perturbation_magnitude = 1e-3;
+        solver.setOptions(opts);
+        solver.setVerbose(false);
+        solver.load(lp);
+        const auto result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        CHECK_THAT(result.objective, WithinAbs(-10.5, 1e-9));
+        return solver.getDegeneracyStats();
+    };
+    const auto off = solveWith(false);
+    CHECK(off.bound_perturbation_activations == 0);
+    CHECK(off.primal_degenerate_pivots >= 1);
+    CHECK(off.dual_pivots == 0);
+    const auto on = solveWith(true);
+    CHECK(on.bound_perturbation_activations >= 1);
+    CHECK(on.dual_pivots >= 1);
+}
+
 // The a priori outward bound perturbation (#425) on Beale's cycling example:
 // the slack basis is primal feasible and degenerate, so the solve goes
 // straight to the primal phase, where the perturbation comes on before the

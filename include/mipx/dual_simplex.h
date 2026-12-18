@@ -493,8 +493,17 @@ struct DualSimplexOptions {
     Int dual_perturbation_stall_pivots = 64;
     Real dual_perturbation_magnitude = 1e-8;
 
-    // Stall-triggered primal bound perturbation (deterministic).
-    bool enable_bound_perturbation = true;
+    // Stall-triggered primal bound perturbation (deterministic): after
+    // bound_perturbation_stall_pivots degenerate pivots in a row every box
+    // shrinks to (lb + eps, ub - eps) until a non-degenerate pivot. Off by
+    // default since #843, on in legacy(), which a MIP's search starts from. A
+    // primal phase's degenerate basics sit on their bounds, so shrinking the
+    // box makes them infeasible and sends the solve back to the dual phase:
+    // on satellites2-40's root LP with presolve's aggregator about 9800 rows
+    // at once, and the objective from -29.9997, the optimum being -30, to
+    // -1196. A stalled primal phase has primal_stall_perturbation_pivots,
+    // which widens the box instead.
+    bool enable_bound_perturbation = false;
     Int bound_perturbation_stall_pivots = 512;
     Real bound_perturbation_magnitude = 1e-8;
     Int bound_perturbation_max_activations = 4;
@@ -852,6 +861,7 @@ inline DualSimplexOptions DualSimplexOptions::legacy() {
     o.lu_work_refactor_ratio = 0.0;
     o.lu_ltranspose_by_row = false;
     o.lu_solve_drop_tolerance = 0.0;
+    o.enable_bound_perturbation = true;
     o.row_price_nonbasic_only = false;
     o.fused_update_passes = false;
     o.fused_chuzc = false;

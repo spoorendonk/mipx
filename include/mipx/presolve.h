@@ -554,6 +554,19 @@ struct PresolveOptions {
     double probing_time_limit = 5.0;
     /// Derive column bounds from row activities inside the reduction loop.
     bool enable_activity_bound_tightening = true;
+    /// On an LP, presolve ends by putting back each bound it tightened that
+    /// the remaining rows imply (Presolver::relaxImpliedBounds, #279). With
+    /// this on, a column without a cost keeps its tightened bounds. Such a
+    /// column's reduced cost often ends at zero, with either sign once the
+    /// dual simplex drops its cost perturbation: a boxed column then moves to
+    /// its other bound, a one-sided one needs a primal phase. The CLI turns it
+    /// on for --dual with enable_aggregator or enable_doubleton_fill_in, which
+    /// leave many of them: 422 on satellites2-40's root LP with the
+    /// aggregator, which then solves in 3 s and not in 60 s without this
+    /// (#843). Off by default: under the default rules the dual simplex does
+    /// 3% less work with it on Netlib, but no less on MIPLIB's root LPs, and
+    /// twice as much on dano3_3.
+    bool keep_zero_cost_implied_bounds = false;
     /// Fix an expensive continuous column at its lower bound when a cheaper
     /// continuous singleton can replace it in its only lower row (#465).
     /// MIP only, independent of enable_dual_fixing. Off by default.

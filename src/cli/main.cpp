@@ -2410,6 +2410,11 @@ int main(int argc, char* argv[]) {
             // Activity tightening can box one-sided columns, adding rows to
             // the barrier's standard form or degrading its crossover basis (#444).
             presolve_opts.enable_activity_bound_tightening = lp_mode != LpMode::Barrier;
+            // The zero-cost columns these two rules leave one-sided stall the
+            // dual simplex (#843).
+            presolve_opts.keep_zero_cost_implied_bounds =
+                lp_mode == LpMode::Dual && !legacy_lp_defaults &&
+                (presolve_opts.enable_aggregator || presolve_opts.enable_doubleton_fill_in);
             mipx::Presolver presolver;
             presolver.setOptions(presolve_opts);
             auto working = lp;
