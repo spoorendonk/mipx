@@ -1786,6 +1786,11 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
         }
         bool lower_projected = false;
         bool upper_projected = false;
+        // This row as one dropped into x_k's bounds: past them x_e, which
+        // postsolve clamps, leaves the row to miss (#863).
+        DroppedRow equation{-std::numeric_limits<Real>::infinity(),
+                            std::numeric_limits<Real>::infinity(), std::abs(best_a_keep),
+                            last_dropped_row_[best_keep]};
         auto tightenKeptBound = [&](Real bound, bool eliminated_lower) {
             if (std::isinf(bound)) {
                 return;
@@ -1796,6 +1801,7 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
             if (std::isnan(implied)) {
                 return;
             }
+            (kept_lower ? equation.lower : equation.upper) = implied;
             if (kept_lower) {
                 if (implied > lp.col_lower[best_keep]) {
                     lp.col_lower[best_keep] = implied;
@@ -1856,6 +1862,11 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
             // A singleton row dropped into x_k's losing side is missed. Those
             // dropped into x_e's hold, as postsolve clamps it to its bounds.
             markDroppedRowMiss(best_keep, lp.col_lower[best_keep], lp.col_lower[best_keep]);
+        }
+        // A miss by the rounding of the row's sides was accepted above.
+        if (!side_rounding_only) {
+            dropped_rows_.push_back(equation);
+            last_dropped_row_[best_keep] = static_cast<Index>(dropped_rows_.size()) - 1;
         }
         if (lower_projected || upper_projected) {
             markRowsTouchingCol(*work_, best_keep, row_removed, next_dirty_rows);
