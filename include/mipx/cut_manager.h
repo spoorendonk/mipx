@@ -65,7 +65,9 @@ struct RootCutLimits {
 
 /// The root limits MipSolver takes in the Auto effort mode unless told others:
 /// the larger budget, with a fifth of the time limit for the loop (#778).
-/// RootCutLimits{} keeps the effort mode's own.
+/// RootCutLimits{} keeps the effort mode's own. With the orthogonal selection,
+/// on by default (#874), only the time share holds: treeSizeRootRounds gives
+/// the rounds, and nothing limits the cuts per round or family.
 inline constexpr RootCutLimits kDefaultRootCutLimits{
     .rounds = 50, .cuts_per_round = 200, .cuts_per_family = 100, .time_share = 0.2};
 

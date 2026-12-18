@@ -791,16 +791,14 @@ TEST_CASE("CLI: --format rejects an unknown value", "[cli][io]") {
     CHECK(run.mentions("Invalid --format value"));
 }
 
-// Issue #197: probing, the clique table and plunging are off by default, and
-// with presolve probing (on for a MIP since #874) were unreachable from the
-// command line. cli_features.mps
-// is built so that each one fires: a 3-clique of BV columns, an implication
-// chain (x4 <= x5, x4 <= x6, x5 + x6 <= 1) that only probing fixes, and a
-// knapsack that branches once cuts are off. Enumeration (on by default since
-// #733) fixes x4 too and shrinks the clique, and the aggregator (on for a MIP
-// since #747) substitutes two of the columns, and presolve probing fixes x4, so
-// the probing and clique table runs switch all three off
-// (runFeaturesForProbing).
+// Issue #197: probing, presolve probing, the clique table and plunging were
+// unreachable from the command line. cli_features.mps is built so that each
+// one fires: a 3-clique of BV columns, an implication chain (x4 <= x5,
+// x4 <= x6, x5 + x6 <= 1) that only probing fixes, and a knapsack that
+// branches once cuts are off. Three MIP defaults get in the way of the probing
+// and clique table runs, which switch them off (runFeaturesForProbing):
+// enumeration (#733) fixes x4 too and shrinks the clique, the aggregator
+// (#747) substitutes two of the columns, and presolve probing (#874) fixes x4.
 namespace {
 
 CliRun runFeatures(const std::string& flags) {

@@ -113,7 +113,7 @@ Key options:
 | `--pre-lp-propagation-bounds` / `--no-pre-lp-propagation-bounds` | off | Apply bounded row deductions before simplex at depth-scheduled tree presolve nodes of all-discrete models in serial or opportunistic search |
 | `--tree-cut-propagation` | off | Requires `--tree-cuts`. Propagate newly installed cuts within a shared 64-visit node budget and re-solve on tightened bounds. The option also enables separation on private worker LPs in deterministic parallel search |
 | `--parallel-root-cuts` | off | With two or more threads, start each tree worker's LP from the root LP, its cuts and basis included, as the serial tree does. Off, the workers hold the model's rows only and search from a weaker bound |
-| `--cut-effort conservative\|auto\|aggressive` | auto | Set the cut limits and which cut families run. Auto drops a family that does not pay; aggressive never does. At the root, auto takes the larger root limits below by default; conservative and aggressive keep their own unless given |
+| `--cut-effort conservative\|auto\|aggressive` | auto | Set the cut limits and which cut families run. Auto drops a family that does not pay; aggressive never does. At the root, auto's number of rounds follows the model's size by default, and conservative and aggressive keep their own unless given. The limits on cuts per root round and per family, a mode's or those given below, hold only with `--no-root-cut-orthogonal-selection` |
 | `--root-cut-rounds N` | by model size in auto | Run at most `N` root cut rounds. Zero keeps the cut effort's own limit, 6 in auto. The default in auto is HiGHS's number of rounds (see `--root-cut-orthogonal-selection`), or 50 without that selection or when another root cut limit is given |
 | `--root-cuts-per-round N` | 200 in auto | With `--no-root-cut-orthogonal-selection`, install at most `N` cuts in a root round. Zero keeps the cut effort's own limit, 25 in auto |
 | `--root-cuts-per-family N` | 100 in auto | With `--no-root-cut-orthogonal-selection`, install at most `N` cuts of one family in a root round. Zero keeps the cut effort's own limit, 8 in auto. A family auto has dropped keeps its limit of 1 |
@@ -226,8 +226,9 @@ tuning, one 120 s run each on one thread. Both settings solved 6, no answer was
 wrong, and the mean gap was 43.9 % with them against 45.3 % without. On the 7
 instances that either solved, the new default took 0.31 times the time. It also
 lost something: eil33-2 was no longer solved, unitcal_7 ended without an
-incumbent, and some models solve more slowly, piperout-27 and app1-1 among
-them. The six `--no-` flags together restore the old default.
+incumbent, and piperout-27 was slower. So were app1-1, irp and piperout-08 on
+the panel the settings were tuned on (#917). The six `--no-` flags together
+restore the old default.
 
 Barrier dualization can shrink the normal equations on LPs with many more
 rows than columns. Returned solutions and objectives use the input model's
