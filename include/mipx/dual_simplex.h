@@ -295,8 +295,8 @@ struct DualSimplexOptions {
     // dual simplex keeps the crash basis.
     bool singular_backtrack = true;
     // Batched count-bucket moves in the factorization's Markowitz steps
-    // (SparseLU::setBatchedBucketMoves, #570): the same factors, cheaper.
-    // On by default (#609); the CLI's --dual-lu-batched-buckets off.
+    // (SparseLU::setBatchedBucketMoves, #570). No effect since #864: the
+    // kernel always batches them, with the same factors.
     bool lu_batched_bucket_moves = true;
     // Cut the factorization's setup around its kernel, same pivots
     // (SparseLU::setFastSetup, #576). On by default (#609); the CLI's

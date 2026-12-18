@@ -250,11 +250,11 @@ public:
     /// Eliminations the last factorization's singleton pre-pass took.
     [[nodiscard]] Index prepassStepsForTesting() const { return prepass_steps_; }
 
-    /// Move each row and column the Schur update of a Markowitz step touches
-    /// to its count bucket once, as the step removes its pivot row and
-    /// column, instead of on every fill-in and cancellation, as HiGHS's
-    /// buildKernel does (#570). Those moves leave the buckets' order, and so
-    /// every pivot choice and the factors, as they were. Off by default.
+    /// No effect since #864: the kernel always moves each row and column a
+    /// Markowitz step touches to its count bucket once per step, as HiGHS's
+    /// buildKernel does (#570), where off used to move them on every fill-in
+    /// and cancellation. The factors were the same either way. Kept for the
+    /// options and command lines that name it.
     void setBatchedBucketMoves(bool enable) { batched_bucket_moves_ = enable; }
     [[nodiscard]] bool batchedBucketMoves() const { return batched_bucket_moves_; }
     /// Cut the factorization's setup around the Markowitz kernel (#576),

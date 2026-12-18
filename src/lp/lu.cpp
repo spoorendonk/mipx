@@ -26,14 +26,119 @@ namespace mipx {
 
 namespace {
 
-// An entry of the Markowitz kernel's active submatrix, in one record: a fill
-// or a removal touches all of it (#847).
-struct KernelEntry {
+// A row of the Markowitz kernel's active submatrix: its segment of column
+// indices, slots [start, end) with room for cap, and its live entries.
+struct KernelRow {
+    Index start = 0;
+    Index end = 0;
+    Index cap = 0;
+    Index count = 0;
+};
+
+// A column of it: its segment of rows and values, slots [start, start + count)
+// with room for cap, and its largest |a| (colMax in factorizeUntil).
+constexpr Real kColMaxStale = -1.0;
+struct KernelCol {
+    Index start = 0;
+    Index cap = 0;
+    Index count = 0;
+    Index max_row = -1;
+    Real max_abs = kColMaxStale;
+};
+
+// What a column's elimination reads and leaves per row: the row's multiplier
+// in the step under way, 0 if the step does not update it, and the number of
+// the last column elimination that met an entry of it.
+struct KernelRowUpdate {
+    Real mult = 0.0;
+    uint64_t last_col = 0;
+};
+
+// A row the step under way updates, and its count before the step.
+struct KernelUpdatedRow {
     Index row;
-    Index col;
-    Index slot = -1;   // its slot in its row's segment; -1 once removed
-    Index cslot = -1;  // its slot in its column's segment
-    Real val;
+    Index old_count;
+    Real mult;
+};
+
+// HFactor-style count buckets: the active rows or columns in a doubly linked
+// list per count, the newest first. With track_nonempty, bit c of a bitmap is
+// set exactly while count c's bucket is not empty.
+class CountBuckets {
+public:
+    void reset(Index n, bool track_nonempty) {
+        head_.assign(static_cast<std::size_t>(n) + 1, -1);
+        links_.assign(static_cast<std::size_t>(n), Link{});
+        bits_.assign(track_nonempty ? (head_.size() + 63) / 64 : 0, uint64_t{0});
+    }
+    [[nodiscard]] Index first(Index count) const { return head_[static_cast<std::size_t>(count)]; }
+    [[nodiscard]] Index next(Index id) const { return links_[static_cast<std::size_t>(id)].next; }
+    // The smallest nonempty count at or above from, or the number of buckets
+    // if there is none. Needs track_nonempty.
+    [[nodiscard]] Index nextNonempty(Index from) const {
+        auto w = static_cast<std::size_t>(from) / 64;
+        if (w >= bits_.size()) {
+            return static_cast<Index>(head_.size());
+        }
+        uint64_t word = bits_[w] & (~uint64_t{0} << (static_cast<unsigned>(from) % 64));
+        while (word == 0) {
+            if (++w == bits_.size()) {
+                return static_cast<Index>(head_.size());
+            }
+            word = bits_[w];
+        }
+        return static_cast<Index>(w * 64 + static_cast<std::size_t>(std::countr_zero(word)));
+    }
+    // Put id at the head of count's bucket; a count of 0 has none.
+    void add(Index count, Index id) {
+        if (count <= 0) {
+            return;
+        }
+        const auto cs = static_cast<std::size_t>(count);
+        const Index first = head_[cs];
+        links_[static_cast<std::size_t>(id)] = {.prev = -1, .next = first};
+        if (first >= 0) {
+            links_[static_cast<std::size_t>(first)].prev = id;
+        }
+        head_[cs] = id;
+        if (!bits_.empty()) {
+            bits_[cs / 64] |= uint64_t{1} << (cs % 64);
+        }
+    }
+    // Take id out of count's bucket, where it is unless count is 0.
+    void remove(Index count, Index id) {
+        if (count <= 0) {
+            return;
+        }
+        const auto cs = static_cast<std::size_t>(count);
+        const Link link = links_[static_cast<std::size_t>(id)];
+        if (link.prev >= 0) {
+            links_[static_cast<std::size_t>(link.prev)].next = link.next;
+        } else {
+            assert(head_[cs] == id);
+            head_[cs] = link.next;
+            if (link.next < 0 && !bits_.empty()) {
+                bits_[cs / 64] &= ~(uint64_t{1} << (cs % 64));
+            }
+        }
+        if (link.next >= 0) {
+            links_[static_cast<std::size_t>(link.next)].prev = link.prev;
+        }
+    }
+    // To the head of its new count's bucket, also if the count is the same.
+    void move(Index old_count, Index new_count, Index id) {
+        remove(old_count, id);
+        add(new_count, id);
+    }
+
+private:
+    struct Link {
+        Index prev = -1;
+        Index next = -1;
+    };
+    std::vector<Index> head_;
+    std::vector<Link> links_;
+    std::vector<uint64_t> bits_;
 };
 
 // Hint that the cache line at p is read soon; p need not be readable.
@@ -1381,340 +1486,173 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         return kernel_local ? col_to_orig[static_cast<std::size_t>(c)] : c;
     };
 
-    // Build dense-ish active submatrix from selected columns.
-    // active[i][j] = value at (original_row i, basis_position j).
-    // Entries live in flat vectors; each row and each column is a packed
-    // segment of slots.
-
-    // Collect nonzeros into column-oriented lists.
-    // For the active submatrix we track: row indices, column indices,
-    // values, and counts for Markowitz.
-
-    const std::size_t dim_hint = static_cast<std::size_t>(std::max<Index>(0, dim_));
+    // The active submatrix (#864), stored as HiGHS's HFactor does: a column's
+    // entries inline, row index and value, in a packed segment, and a row's
+    // as column indices alone. Eliminating column by column then reads and
+    // writes each touched column once, in order. The other end of an entry
+    // is found by scanning a short segment: a pivot row entry's value in its
+    // column, a removed entry's slot in its row.
+    const auto kdim_s = static_cast<std::size_t>(kdim);
     // The pre-pass has summed it already; the fast setup reuses that sum.
     std::size_t basis_nnz_hint = fast_setup_ && prepass ? pp_basis_nnz : 0;
     for (Index j = 0; !(fast_setup_ && prepass) && j < dim_; ++j) {
         basis_nnz_hint += static_cast<std::size_t>(basisCol(j).size());
     }
-    // Estimate fill-in: use a multiplier based on average column density.
-    // Denser matrices produce more fill; scale reservation accordingly.
-    const Real avg_col_nnz =
-        dim_hint > 0 ? static_cast<Real>(basis_nnz_hint) / static_cast<Real>(dim_hint) : 1.0;
-    // Fill multiplier: 2x for very sparse, up to 5x for denser matrices.
-    const std::size_t fill_mult = static_cast<std::size_t>(std::clamp(avg_col_nnz, 2.0, 5.0));
-    const std::size_t reserve_nnz = std::max(dim_hint * fill_mult, basis_nnz_hint * std::size_t{2});
-    static thread_local std::vector<KernelEntry> tl_entries;
-    auto& entries = tl_entries;
-    entries.clear();
-    entries.reserve(reserve_nnz);
 
-    // Track alive entry count for compaction decisions.
+    // The number of live entries, for the compaction decisions.
     Index alive_count = 0;
 
-    // Rows are packed segments (#550): row i's entries sit in slots
-    // [row_start[i], row_end[i]) of r_col / r_eidx, room for row_cap[i], the
-    // newest last. A removed entry leaves a tombstone (column kDeadCol) until
-    // the segment is compacted, in order. So a walk from row_end down to
-    // row_start meets the live entries newest first, as the linked lists'
-    // head insertion did: the walk orders that fix the pivot sequence (#532)
-    // are unchanged, and the Schur update's row walk reads contiguous slots
-    // instead of chasing a next link per entry, its time on pilot87.
-    // Columns are packed segments the same way: c_eidx holds column j's
-    // entries in [col_start[j], col_end[j]), the newest last, a tombstone
-    // -1, and walks go from col_end down, newest first, as the lists did.
+    // Row i's column indices sit in slots [start, end) of r_col, room for
+    // cap, the newest last. A removed entry leaves a tombstone (kDeadCol)
+    // until the segment is compacted, in order, and end drops past trailing
+    // ones, so a nonempty row's last slot is live. A walk from end down to
+    // start meets the live entries newest first: the walk orders fix the
+    // pivot sequence (#532). Column j's entries sit in slots
+    // [start, start + count) of c_row / c_val, the newest last, no
+    // tombstones: a removal closes the gap, in order.
     const Index kDeadCol = kdim;
+    static thread_local std::vector<KernelRow> tl_kernel_rows;
+    static thread_local std::vector<KernelCol> tl_kernel_cols;
+    tl_kernel_rows.assign(kdim_s, KernelRow{});
+    tl_kernel_cols.assign(kdim_s, KernelCol{});
+    KernelRow* const krow = tl_kernel_rows.data();
+    KernelCol* const kcol = tl_kernel_cols.data();
+
+    // The segments' storage. Only the slots below r_used / c_used are given
+    // to a segment; none is read before it is written.
     static thread_local std::vector<Index> tl_r_col;
-    static thread_local std::vector<Index> tl_r_eidx;
-    static thread_local std::vector<Index> tl_row_start;
-    static thread_local std::vector<Index> tl_row_end;
-    static thread_local std::vector<Index> tl_row_cap;
-    auto& r_col = tl_r_col;
-    auto& r_eidx = tl_r_eidx;
-    auto& row_start = tl_row_start;
-    auto& row_end = tl_row_end;
-    auto& row_cap = tl_row_cap;
-    r_col.clear();
-    r_eidx.clear();
-    row_start.assign(static_cast<std::size_t>(kdim), 0);
-    row_end.assign(static_cast<std::size_t>(kdim), 0);
-    row_cap.assign(static_cast<std::size_t>(kdim), 0);
+    static thread_local std::vector<Index> tl_c_row;
+    static thread_local std::vector<Real> tl_c_val;
+    Index r_used = 0;
+    Index c_used = 0;
+    Index* r_col = tl_r_col.data();
+    Index* c_row = tl_c_row.data();
+    Real* c_val = tl_c_val.data();
+    auto growRowStorage = [&](Index slots) {
+        const auto need = static_cast<std::size_t>(r_used) + static_cast<std::size_t>(slots);
+        if (tl_r_col.size() < need) {
+            tl_r_col.resize(std::max(need, 2 * tl_r_col.size()));
+            r_col = tl_r_col.data();
+        }
+    };
+    auto growColStorage = [&](Index slots) {
+        const auto need = static_cast<std::size_t>(c_used) + static_cast<std::size_t>(slots);
+        if (tl_c_row.size() < need) {
+            tl_c_row.resize(std::max(need, 2 * tl_c_row.size()));
+            c_row = tl_c_row.data();
+        }
+        if (tl_c_val.size() < tl_c_row.size()) {
+            tl_c_val.resize(tl_c_row.size());
+            c_val = tl_c_val.data();
+        }
+    };
 
-    static thread_local std::vector<Index> tl_c_eidx;
-    static thread_local std::vector<Index> tl_col_start;
-    static thread_local std::vector<Index> tl_col_end;
-    static thread_local std::vector<Index> tl_col_cap;
-    auto& c_eidx = tl_c_eidx;
-    auto& col_start = tl_col_start;
-    auto& col_end = tl_col_end;
-    auto& col_cap = tl_col_cap;
-    c_eidx.clear();
-    col_start.assign(static_cast<std::size_t>(kdim), 0);
-    col_end.assign(static_cast<std::size_t>(kdim), 0);
-    col_cap.assign(static_cast<std::size_t>(kdim), 0);
-
-    static thread_local std::vector<Index> tl_row_count;
-    static thread_local std::vector<Index> tl_col_count;
     static thread_local std::vector<uint8_t> tl_row_active;
     static thread_local std::vector<uint8_t> tl_col_active;
-    auto& row_count = tl_row_count;
-    auto& col_count = tl_col_count;
-    auto& row_active = tl_row_active;
-    auto& col_active = tl_col_active;
-    row_count.assign(static_cast<std::size_t>(kdim), 0);
-    col_count.assign(static_cast<std::size_t>(kdim), 0);
-    row_active.assign(static_cast<std::size_t>(kdim), uint8_t{1});
-    col_active.assign(static_cast<std::size_t>(kdim), uint8_t{1});
+    tl_row_active.assign(kdim_s, uint8_t{1});
+    tl_col_active.assign(kdim_s, uint8_t{1});
+    uint8_t* const row_active = tl_row_active.data();
+    uint8_t* const col_active = tl_col_active.data();
 
-    // The large-dimension pivot search's per-column result: the first entry
-    // of largest |a| among the column's entries in active rows, and that |a|
-    // (-1 if there is none). Each step rescans the heads of the low-count
-    // buckets, mostly columns the last step left alone, and walking their
-    // lists was most of the factorization (#531). Adds, removals and value
-    // changes keep the result by the walk's own rule (first strictly larger
-    // wins, list heads first); where that cannot tell (the largest shrinks or
-    // goes, a tie, rows of a BTF block becoming active) the column is marked
-    // stale and walked again. So a cached result is the one a walk would give.
-    constexpr Index kColMaxStale = -2;
-    static thread_local std::vector<Index> tl_col_max_entry;
-    static thread_local std::vector<Real> tl_col_max_abs;
-    auto& col_max_entry = tl_col_max_entry;
-    auto& col_max_abs = tl_col_max_abs;
-    col_max_entry.assign(static_cast<std::size_t>(kdim), kColMaxStale);
-    col_max_abs.assign(static_cast<std::size_t>(kdim), 0.0);
-
-    // HFactor-style count buckets: intrusive lists keyed by count.
-    static thread_local std::vector<Index> tl_row_bucket_head;
-    static thread_local std::vector<Index> tl_col_bucket_head;
-    static thread_local std::vector<Index> tl_row_bucket_prev;
-    static thread_local std::vector<Index> tl_row_bucket_next;
-    static thread_local std::vector<Index> tl_col_bucket_prev;
-    static thread_local std::vector<Index> tl_col_bucket_next;
-    auto& row_bucket_head = tl_row_bucket_head;
-    auto& col_bucket_head = tl_col_bucket_head;
-    auto& row_bucket_prev = tl_row_bucket_prev;
-    auto& row_bucket_next = tl_row_bucket_next;
-    auto& col_bucket_prev = tl_col_bucket_prev;
-    auto& col_bucket_next = tl_col_bucket_next;
-    row_bucket_head.assign(static_cast<std::size_t>(kdim + 1), -1);
-    col_bucket_head.assign(static_cast<std::size_t>(kdim + 1), -1);
-    row_bucket_prev.assign(static_cast<std::size_t>(kdim), -1);
-    row_bucket_next.assign(static_cast<std::size_t>(kdim), -1);
-    col_bucket_prev.assign(static_cast<std::size_t>(kdim), -1);
-    col_bucket_next.assign(static_cast<std::size_t>(kdim), -1);
-
-    // Nonempty column count buckets (setSkipEmptyBuckets, #578): bit c is set
-    // exactly while col_bucket_head[c] >= 0, so the general pivot search can
-    // jump to the next nonempty bucket instead of testing each count up to
-    // kdim. Only bucketAdd and bucketRemove change a head, and they keep it.
+    // HFactor-style count buckets: intrusive lists keyed by count. The
+    // columns' keep a bitmap of the nonempty ones (setSkipEmptyBuckets, #578),
+    // so the general pivot search can jump to the next nonempty bucket
+    // instead of testing each count up to kdim.
     const bool skip_empty = skip_empty_buckets_;
-    static thread_local std::vector<uint64_t> tl_col_bucket_bits;
-    auto& col_bucket_bits = tl_col_bucket_bits;
-    if (skip_empty) {
-        col_bucket_bits.assign((col_bucket_head.size() + 63) / 64, uint64_t{0});
-    }
-    // The bitmap of head's buckets, or null: row buckets, or the flag off.
-    auto bucketBits = [&](const std::vector<Index>& head) -> uint64_t* {
-        return skip_empty && &head == &col_bucket_head ? col_bucket_bits.data() : nullptr;
-    };
-    // The smallest nonempty column count bucket at or above from, or
-    // col_bucket_head.size() if there is none.
-    auto nextNonemptyColBucket = [&](Index from) -> Index {
-        const std::size_t nwords = col_bucket_bits.size();
-        auto w = static_cast<std::size_t>(from) / 64;
-        if (w >= nwords) {
-            return static_cast<Index>(col_bucket_head.size());
-        }
-        uint64_t word = col_bucket_bits[w] & (~uint64_t{0} << (static_cast<unsigned>(from) % 64));
-        while (word == 0) {
-            if (++w == nwords) {
-                return static_cast<Index>(col_bucket_head.size());
-            }
-            word = col_bucket_bits[w];
-        }
-        return static_cast<Index>(w * 64 + static_cast<std::size_t>(std::countr_zero(word)));
-    };
-
-    auto bucketAdd = [&](std::vector<Index>& head, std::vector<Index>& prev,
-                         std::vector<Index>& next, Index count, Index id) {
-        if (count <= 0) {
-            return;
-        }
-        const std::size_t cs = static_cast<std::size_t>(count);
-        const std::size_t ids = static_cast<std::size_t>(id);
-        const Index first = head[cs];
-        prev[ids] = -1;
-        next[ids] = first;
-        if (first >= 0) {
-            prev[static_cast<std::size_t>(first)] = id;
-        }
-        head[cs] = id;
-        if (uint64_t* bits = bucketBits(head)) {
-            bits[cs / 64] |= uint64_t{1} << (cs % 64);
-        }
-    };
-
-    auto bucketRemove = [&](std::vector<Index>& head, std::vector<Index>& prev,
-                            std::vector<Index>& next, Index count, Index id) {
-        if (count <= 0) {
-            return;
-        }
-        const std::size_t cs = static_cast<std::size_t>(count);
-        const std::size_t ids = static_cast<std::size_t>(id);
-        const Index p = prev[ids];
-        const Index n = next[ids];
-        if (p < 0 && n < 0 && head[cs] != id) {
-            return;
-        }
-        if (p >= 0) {
-            next[static_cast<std::size_t>(p)] = n;
-        } else {
-            head[cs] = n;
-            uint64_t* bits = bucketBits(head);
-            if (bits != nullptr && n < 0) {
-                bits[cs / 64] &= ~(uint64_t{1} << (cs % 64));
-            }
-        }
-        if (n >= 0) {
-            prev[static_cast<std::size_t>(n)] = p;
-        }
-        prev[ids] = -1;
-        next[ids] = -1;
-    };
-
-    // Batched bucket moves (setBatchedBucketMoves, #570). While a step's Schur
-    // update runs (defer_buckets), fills and cancellations change counts and
-    // move no node. A row or column the update touches keeps its pivot entry,
-    // so it stays in a bucket, linked under the count it had before the
-    // update: row_linked[i] / col_linked[j] (-1: linked under its count, as
-    // usual). The step's removal of its pivot row and column then moves each
-    // touched node once, from there, to the head of its bucket, in the order
-    // the per-entry moves leave it: those also end at those removals, and a
-    // move changes no other node's place in its list. The pivot row and
-    // column leave the buckets before those removals, not count by count.
-    const bool batched = batched_bucket_moves_;
-    bool defer_buckets = false;
-    static thread_local std::vector<Index> tl_row_linked;
-    static thread_local std::vector<Index> tl_col_linked;
-    auto& row_linked = tl_row_linked;
-    auto& col_linked = tl_col_linked;
-    if (batched) {
-        row_linked.assign(static_cast<std::size_t>(kdim), -1);
-        col_linked.assign(static_cast<std::size_t>(kdim), -1);
-    }
-    // The count bucket node id is linked under, and its linking cleared.
-    auto takeLinked = [](std::vector<Index>& linked, Index count, Index id) {
-        const auto ids = static_cast<std::size_t>(id);
-        const Index at = linked[ids];
-        if (at < 0) {
-            return count;
-        }
-        linked[ids] = -1;
-        return at;
-    };
-
-    auto deactivate = [](std::vector<uint8_t>& active, Index idx) {
-        active[static_cast<std::size_t>(idx)] = uint8_t{0};
-    };
+    static thread_local CountBuckets tl_row_buckets;
+    static thread_local CountBuckets tl_col_buckets;
+    auto& row_buckets = tl_row_buckets;
+    auto& col_buckets = tl_col_buckets;
+    row_buckets.reset(kdim, false);
+    col_buckets.reset(kdim, skip_empty);
 
     // Populate from matrix columns using BTF-reordered indices.
     // Internal column j corresponds to basis_cols[col_order[j]].
     // Internal row index = row_map[original_row].
     // After the pre-pass, only the kernel's entries, from its compact copy
     // (already filtered), in the same order; in kernel-local indices with
-    // the fast setup.
+    // the fast setup. Each segment gets as much spare room as entries, for
+    // the fill-in; a peeled row or column takes no entries: no room.
+    auto closeColumn = [&](Index j, Index count) {
+        KernelCol& col = kcol[j];
+        col.start = c_used;
+        col.count = count;
+        col.cap = 2 * count + 4;
+        c_used += col.cap;
+        alive_count += count;
+    };
     for (Index jl = 0; kernel_local && jl < kdim; ++jl) {
         const Index j = col_to_orig[static_cast<std::size_t>(jl)];
+        growColStorage(2 * (pc_end[j] - pc_beg[j]) + 4);
+        Index w = c_used;
         for (Index k = pc_beg[j]; k < pc_end[j]; ++k) {
             const auto row = static_cast<std::size_t>(pc_row[k]);
             if (pp_row_out[row] != 0) {
                 continue;
             }
             const Index rl = row_map[row];
-            entries.push_back({.row = rl, .col = jl, .val = pc_val[k]});
-            ++alive_count;
-            ++row_count[rl];
-            ++col_count[jl];
+            c_row[w] = rl;
+            c_val[w++] = pc_val[k];
+            ++krow[rl].count;
         }
+        closeColumn(jl, w - c_used);
     }
     for (Index j = 0; prepass && !kernel_local && j < dim_; ++j) {
-        const auto js = static_cast<std::size_t>(j);
-        if (pp_col_out[js] != 0) {
+        if (pp_col_out[static_cast<std::size_t>(j)] != 0) {
             continue;
         }
+        growColStorage(2 * (pc_end[j] - pc_beg[j]) + 4);
+        Index w = c_used;
         for (Index k = pc_beg[j]; k < pc_end[j]; ++k) {
             const Index row = pc_row[k];
             if (pp_row_out[static_cast<std::size_t>(row)] != 0) {
                 continue;
             }
-            entries.push_back({.row = row, .col = j, .val = pc_val[k]});
-            ++alive_count;
-            ++row_count[row];
-            ++col_count[j];
+            c_row[w] = row;
+            c_val[w++] = pc_val[k];
+            ++krow[row].count;
         }
+        closeColumn(j, w - c_used);
     }
     for (Index j = 0; !prepass && j < dim_; ++j) {
         if (j % 256 == 0 && deadline.passed()) {
             return false;
         }
         auto colview = basisCol(col_order[j]);
+        growColStorage(2 * static_cast<Index>(colview.size()) + 4);
+        Index w = c_used;
         for (Index k = 0; k < colview.size(); ++k) {
-            Index orig_row = colview.indices[k];
-            Real val = colview.values[k];
-            if (std::abs(val) < kZeroTol) {
+            const Index orig_row = colview.indices[k];
+            const Real val = colview.values[k];
+            // Rows outside the basis dimension are skipped.
+            if (std::abs(val) < kZeroTol || orig_row >= dim_) {
                 continue;
             }
-            if (orig_row >= dim_) {
-                continue;  // skip rows outside basis dimension
-            }
-
-            Index row = row_map[static_cast<std::size_t>(orig_row)];
-
-            entries.push_back({.row = row, .col = j, .val = val});
-            ++alive_count;
-            ++row_count[row];
-            ++col_count[j];
+            const Index row = row_map[static_cast<std::size_t>(orig_row)];
+            c_row[w] = row;
+            c_val[w++] = val;
+            ++krow[row].count;
         }
+        closeColumn(j, w - c_used);
     }
-
-    // Lay the row segments out with as much spare room as entries, for the
-    // fill-in, and fill them in entry order, oldest first.
+    // The row segments, filled column by column, oldest entry first.
     {
-        Index next_start = 0;
         // A kernel-local kernel has no peeled rows or columns.
         const bool peeled = prepass && !kernel_local;
         for (Index i = 0; i < kdim; ++i) {
-            const auto is = static_cast<std::size_t>(i);
-            row_start[is] = next_start;
-            row_end[is] = next_start;
-            // A peeled row takes no entries: no room.
-            row_cap[is] = peeled && pp_row_out[is] != 0 ? 0 : 2 * row_count[i] + 4;
-            next_start += row_cap[is];
+            KernelRow& row = krow[i];
+            row.start = r_used;
+            row.end = r_used;
+            const bool out = peeled && pp_row_out[static_cast<std::size_t>(i)] != 0;
+            row.cap = out ? 0 : 2 * row.count + 4;
+            r_used += row.cap;
         }
-        r_col.assign(static_cast<std::size_t>(next_start), kDeadCol);
-        r_eidx.assign(static_cast<std::size_t>(next_start), -1);
-        const auto num_entries = static_cast<Index>(entries.size());
-        for (Index e = 0; e < num_entries; ++e) {
-            const auto es = static_cast<std::size_t>(e);
-            const Index slot = row_end[static_cast<std::size_t>(entries[es].row)]++;
-            r_col[static_cast<std::size_t>(slot)] = entries[es].col;
-            r_eidx[static_cast<std::size_t>(slot)] = e;
-            entries[es].slot = slot;
-        }
-        // Columns likewise; column j's entries are the j-th run of entries.
-        next_start = 0;
+        growRowStorage(0);
         for (Index j = 0; j < kdim; ++j) {
-            const auto js = static_cast<std::size_t>(j);
-            col_start[js] = next_start;
-            col_end[js] = next_start;
-            col_cap[js] = peeled && pp_col_out[js] != 0 ? 0 : 2 * col_count[j] + 4;
-            next_start += col_cap[js];
-        }
-        c_eidx.assign(static_cast<std::size_t>(next_start), -1);
-        for (Index e = 0; e < num_entries; ++e) {
-            const auto es = static_cast<std::size_t>(e);
-            const Index slot = col_end[static_cast<std::size_t>(entries[es].col)]++;
-            c_eidx[static_cast<std::size_t>(slot)] = e;
-            entries[es].cslot = slot;
+            const Index end = kcol[j].start + kcol[j].count;
+            for (Index s = kcol[j].start; s < end; ++s) {
+                r_col[krow[c_row[s]].end++] = j;
+            }
         }
     }
 
@@ -1730,7 +1668,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
     //
     // We enforce that by only ever exposing the current block's rows and columns
     // to the Markowitz search: rows/columns of later blocks are held inactive,
-    // which keeps them out of the count buckets while addEntry/removeEntry still
+    // which keeps them out of the count buckets while the eliminations still
     // maintain their counts, and they are admitted when their block starts.
     //
     // Caveat, and why this is opt-in (setBtfBlockElimination, default off):
@@ -1748,17 +1686,17 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
 
     auto activateBlockRange = [&](Index from, Index to) {
         for (Index p = from; p < to; ++p) {
-            row_active[static_cast<std::size_t>(p)] = uint8_t{1};
-            col_active[static_cast<std::size_t>(p)] = uint8_t{1};
-            bucketAdd(row_bucket_head, row_bucket_prev, row_bucket_next, row_count[p], p);
-            bucketAdd(col_bucket_head, col_bucket_prev, col_bucket_next, col_count[p], p);
+            row_active[p] = uint8_t{1};
+            col_active[p] = uint8_t{1};
+            row_buckets.add(krow[p].count, p);
+            col_buckets.add(kcol[p].count, p);
         }
     };
 
     if (use_btf) {
         for (Index p = block_end; p < dim_; ++p) {
-            row_active[static_cast<std::size_t>(p)] = uint8_t{0};
-            col_active[static_cast<std::size_t>(p)] = uint8_t{0};
+            row_active[p] = uint8_t{0};
+            col_active[p] = uint8_t{0};
         }
     }
     activateBlockRange(0, block_end);
@@ -1767,348 +1705,281 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         for (Index p = 0; p < dim_; ++p) {
             const auto ps = static_cast<std::size_t>(p);
             if (pp_row_out[ps] != 0) {
-                row_active[ps] = uint8_t{0};
+                row_active[p] = uint8_t{0};
             }
             if (pp_col_out[ps] != 0) {
-                col_active[ps] = uint8_t{0};
+                col_active[p] = uint8_t{0};
             }
         }
     }
 
-    // Helper: take the entry in this slot out of its row: a tombstone, and
-    // the segment's end drops past trailing ones, so a nonempty row's last
-    // slot is live.
-    auto removeFromRow = [&](Index row, Index slot) {
-        const auto rs = static_cast<std::size_t>(row);
-        r_col[static_cast<std::size_t>(slot)] = kDeadCol;
-        while (row_end[rs] > row_start[rs] &&
-               r_col[static_cast<std::size_t>(row_end[rs] - 1)] == kDeadCol) {
-            --row_end[rs];
-        }
-        if (row_active[rs] != 0 && !defer_buckets) {
-            const Index old_count =
-                batched ? takeLinked(row_linked, row_count[row], row) : row_count[row];
-            bucketRemove(row_bucket_head, row_bucket_prev, row_bucket_next, old_count, row);
-            --row_count[row];
-            bucketAdd(row_bucket_head, row_bucket_prev, row_bucket_next, row_count[row], row);
-        } else {
-            --row_count[row];
-        }
-    };
-
-    // Helper: take entry eidx, in this slot, out of its column the same way.
-    auto removeFromCol = [&](Index col, Index eidx, Index cslot) {
-        const auto cs = static_cast<std::size_t>(col);
-        // Removing any other entry leaves the first largest one where it is.
-        if (col_max_entry[cs] == eidx) {
-            col_max_entry[cs] = kColMaxStale;
-        }
-        c_eidx[static_cast<std::size_t>(cslot)] = -1;
-        while (col_end[cs] > col_start[cs] &&
-               c_eidx[static_cast<std::size_t>(col_end[cs] - 1)] < 0) {
-            --col_end[cs];
-        }
-        if (col_active[cs] != 0 && !defer_buckets) {
-            const Index old_count =
-                batched ? takeLinked(col_linked, col_count[col], col) : col_count[col];
-            bucketRemove(col_bucket_head, col_bucket_prev, col_bucket_next, old_count, col);
-            --col_count[col];
-            bucketAdd(col_bucket_head, col_bucket_prev, col_bucket_next, col_count[col], col);
-        } else {
-            --col_count[col];
-        }
-    };
-
-    // Helper: remove entry from its row and column segments.
-    auto removeEntry = [&](Index eidx) {
-        KernelEntry& e = entries[static_cast<std::size_t>(eidx)];
-        if (e.slot < 0) {
-            return;
-        }
-        --alive_count;
-        removeFromRow(e.row, e.slot);
-        e.slot = -1;
-        removeFromCol(e.col, eidx, e.cslot);
-    };
-
-    // Helper: the first entry of largest |a| in col, newest first, among active rows,
-    // and that |a|; (-1, 0) if there is none.
-    auto walkColMax = [&](Index col) -> std::pair<Index, Real> {
-        Index best = -1;
-        Real best_abs = 0.0;
-        const auto cs = static_cast<std::size_t>(col);
-        for (Index s = col_end[cs] - 1; s >= col_start[cs]; --s) {
-            const Index eidx = c_eidx[static_cast<std::size_t>(s)];
-            if (eidx < 0 ||
-                row_active[static_cast<std::size_t>(entries[static_cast<std::size_t>(eidx)].row)] ==
-                    0) {
-                continue;
-            }
-            const Real absval = std::abs(entries[static_cast<std::size_t>(eidx)].val);
-            if (absval > best_abs) {
-                best_abs = absval;
-                best = eidx;
-            }
-        }
-        return {best, best_abs};
-    };
-
-    // Helper: keep col's cached largest entry after entry eidx of row takes
-    // the value of magnitude absval.
-    auto updateColMax = [&](Index col, Index row, Index eidx, Real absval) {
-        const auto cs = static_cast<std::size_t>(col);
-        if (col_max_entry[cs] == kColMaxStale || row_active[static_cast<std::size_t>(row)] == 0) {
-            return;
-        }
-        if (col_max_entry[cs] == eidx) {
-            // Written so that a NaN also marks it stale: the walk skips NaN.
-            if (!(absval >= col_max_abs[cs])) {
-                col_max_entry[cs] = kColMaxStale;  // another entry may now be largest
-            } else {
-                col_max_abs[cs] = absval;
-            }
-        } else if (absval > col_max_abs[cs]) {
-            col_max_entry[cs] = eidx;
-            col_max_abs[cs] = absval;
-        } else if (absval == col_max_abs[cs]) {
-            col_max_entry[cs] = kColMaxStale;  // a tie: walk order decides
-        }
-    };
-
-    // Helper: lay every row segment out again, live entries only and in
-    // order, each with as much spare room as entries. Run when the segments
-    // moved to the end of the storage have left too much of it unused.
-    static thread_local std::vector<Index> tl_r_col_new;
-    static thread_local std::vector<Index> tl_r_eidx_new;
-    auto compactAllRows = [&]() {
-        auto& col_new = tl_r_col_new;
-        auto& eidx_new = tl_r_eidx_new;
-        col_new.clear();
-        eidx_new.clear();
-        for (Index i = 0; i < kdim; ++i) {
-            const auto is = static_cast<std::size_t>(i);
-            const auto new_start = static_cast<Index>(col_new.size());
-            for (Index s = row_start[is]; s < row_end[is]; ++s) {
-                const auto ss = static_cast<std::size_t>(s);
-                if (r_col[ss] == kDeadCol) {
-                    continue;
+    // A column's largest |a| among its entries in active rows, 0 if there is
+    // none. Each step rescans the heads of the low-count buckets, mostly
+    // columns the last step left alone, so it is kept (#531): the elimination
+    // of a column sets it as it goes, and whatever else may change it marks
+    // it stale (negative). Every live entry's row is active, except the rows
+    // of later BTF blocks.
+    auto colMax = [&](Index c) -> Real {
+        KernelCol& col = kcol[c];
+        if (col.max_abs < 0.0) {
+            Real m = 0.0;
+            for (Index s = col.start; s < col.start + col.count; ++s) {
+                if (row_active[c_row[s]] != 0) {
+                    m = std::max(m, std::abs(c_val[s]));  // skips a NaN
                 }
-                entries[static_cast<std::size_t>(r_eidx[ss])].slot =
-                    static_cast<Index>(col_new.size());
-                col_new.push_back(r_col[ss]);
-                eidx_new.push_back(r_eidx[ss]);
             }
-            const Index live = static_cast<Index>(col_new.size()) - new_start;
-            row_start[is] = new_start;
-            row_end[is] = new_start + live;
-            row_cap[is] = 2 * live + 4;
-            col_new.resize(static_cast<std::size_t>(new_start + row_cap[is]), kDeadCol);
-            eidx_new.resize(static_cast<std::size_t>(new_start + row_cap[is]), -1);
+            col.max_abs = m;
+            col.max_row = -1;
         }
-        r_col.swap(col_new);
-        r_eidx.swap(eidx_new);
+        return col.max_abs;
+    };
+    // The row of the newest entry of that size, after colMax(c) > 0.
+    auto colMaxRow = [&](Index c) -> Index {
+        KernelCol& col = kcol[c];
+        if (col.max_row < 0) {
+            Index s = col.start + col.count - 1;
+            while (std::abs(c_val[s]) != col.max_abs || row_active[c_row[s]] == 0) {
+                --s;
+            }
+            assert(s >= col.start);
+            col.max_row = c_row[s];
+        }
+        return col.max_row;
+    };
+    // The slot of a live entry in its column.
+    auto slotInCol = [&](Index row, Index c) -> Index {
+        Index s = kcol[c].start;
+        while (c_row[s] != row) {
+            ++s;
+        }
+        assert(s < kcol[c].start + kcol[c].count);
+        return s;
     };
 
-    // Helper: make room for one more slot at the end of row's segment.
-    // Tombstones are dropped first, in order; a segment with none moves to
-    // the end of the storage with twice the room.
-    auto rowMakeRoom = [&](Index row) {
-        const auto rs = static_cast<std::size_t>(row);
-        const Index start = row_start[rs];
-        Index w = start;
-        for (Index s = start; s < row_end[rs]; ++s) {
-            const auto ss = static_cast<std::size_t>(s);
-            if (r_col[ss] == kDeadCol) {
-                continue;
+    // Take a live entry out of its row: a tombstone.
+    auto dropFromRow = [&](Index row, Index c) {
+        KernelRow& seg = krow[row];
+        Index s = seg.start;
+        while (r_col[s] != c) {
+            ++s;
+        }
+        assert(s < seg.end);
+        r_col[s] = kDeadCol;
+        while (seg.end > seg.start && r_col[seg.end - 1] == kDeadCol) {
+            --seg.end;
+        }
+        --seg.count;
+    };
+
+    // Lay every row segment out again, live entries only and in order, each
+    // with as much spare room as entries. Run when the segments moved to the
+    // end of the storage have left too much of it unused.
+    static thread_local std::vector<Index> tl_r_col_new;
+    auto compactAllRows = [&]() {
+        std::size_t need = 0;
+        for (Index i = 0; i < kdim; ++i) {
+            need += 2 * static_cast<std::size_t>(krow[i].count) + 4;
+        }
+        tl_r_col_new.resize(std::max(need, tl_r_col.size()));
+        Index* const to = tl_r_col_new.data();
+        Index next = 0;
+        for (Index i = 0; i < kdim; ++i) {
+            KernelRow& seg = krow[i];
+            Index w = next;
+            for (Index s = seg.start; s < seg.end; ++s) {
+                if (r_col[s] != kDeadCol) {
+                    to[w++] = r_col[s];
+                }
             }
-            const auto ws = static_cast<std::size_t>(w);
-            r_col[ws] = r_col[ss];
-            r_eidx[ws] = r_eidx[ss];
-            entries[static_cast<std::size_t>(r_eidx[ws])].slot = w;
-            ++w;
+            seg.start = next;
+            seg.end = w;
+            seg.cap = 2 * (w - next) + 4;
+            next += seg.cap;
         }
-        for (Index s = w; s < row_end[rs]; ++s) {
-            r_col[static_cast<std::size_t>(s)] = kDeadCol;
+        tl_r_col.swap(tl_r_col_new);
+        r_col = tl_r_col.data();
+        r_used = next;
+    };
+
+    // Make room for one more slot at the end of row's segment. Tombstones are
+    // dropped first, in order; a segment with none moves to the end of the
+    // storage with twice the room.
+    auto rowMakeRoom = [&](Index row) {
+        KernelRow& seg = krow[row];
+        Index w = seg.start;
+        for (Index s = seg.start; s < seg.end; ++s) {
+            if (r_col[s] != kDeadCol) {
+                r_col[w++] = r_col[s];
+            }
         }
-        row_end[rs] = w;
-        if (w < start + row_cap[rs]) {
+        seg.end = w;
+        if (w < seg.start + seg.cap) {
             return;
         }
-        const Index live = w - start;
         // A fresh layout takes about 2 * alive + 4 * dim slots; lay it out
         // again once the storage is half as large again.
-        const auto used = static_cast<long long>(r_col.size());
-        if (used > 3LL * (static_cast<long long>(alive_count) + 2LL * dim_)) {
+        if (static_cast<long long>(r_used) >
+            3LL * (static_cast<long long>(alive_count) + 2LL * dim_)) {
             compactAllRows();
-            if (row_end[rs] < row_start[rs] + row_cap[rs]) {
-                return;
-            }
-        }
-        const auto new_start = static_cast<Index>(r_col.size());
-        const Index new_cap = 2 * live + 4;
-        r_col.resize(static_cast<std::size_t>(new_start + new_cap), kDeadCol);
-        r_eidx.resize(static_cast<std::size_t>(new_start + new_cap), -1);
-        for (Index k = 0; k < live; ++k) {
-            const auto from = static_cast<std::size_t>(row_start[rs] + k);
-            const auto to = static_cast<std::size_t>(new_start + k);
-            r_col[to] = r_col[from];
-            r_eidx[to] = r_eidx[from];
-            entries[static_cast<std::size_t>(r_eidx[to])].slot = new_start + k;
-            r_col[from] = kDeadCol;
-        }
-        row_start[rs] = new_start;
-        row_end[rs] = new_start + live;
-        row_cap[rs] = new_cap;
-    };
-
-    // The same two helpers for the column segments.
-    static thread_local std::vector<Index> tl_c_eidx_new;
-    auto compactAllCols = [&]() {
-        auto& eidx_new = tl_c_eidx_new;
-        eidx_new.clear();
-        for (Index j = 0; j < kdim; ++j) {
-            const auto js = static_cast<std::size_t>(j);
-            const auto new_start = static_cast<Index>(eidx_new.size());
-            for (Index s = col_start[js]; s < col_end[js]; ++s) {
-                const Index e = c_eidx[static_cast<std::size_t>(s)];
-                if (e < 0) {
-                    continue;
-                }
-                entries[static_cast<std::size_t>(e)].cslot = static_cast<Index>(eidx_new.size());
-                eidx_new.push_back(e);
-            }
-            const Index live = static_cast<Index>(eidx_new.size()) - new_start;
-            col_start[js] = new_start;
-            col_end[js] = new_start + live;
-            col_cap[js] = 2 * live + 4;
-            eidx_new.resize(static_cast<std::size_t>(new_start + col_cap[js]), -1);
-        }
-        c_eidx.swap(eidx_new);
-    };
-    auto colMakeRoom = [&](Index col) {
-        const auto cs = static_cast<std::size_t>(col);
-        const Index start = col_start[cs];
-        Index w = start;
-        for (Index s = start; s < col_end[cs]; ++s) {
-            const Index e = c_eidx[static_cast<std::size_t>(s)];
-            if (e < 0) {
-                continue;
-            }
-            c_eidx[static_cast<std::size_t>(w)] = e;
-            entries[static_cast<std::size_t>(e)].cslot = w;
-            ++w;
-        }
-        for (Index s = w; s < col_end[cs]; ++s) {
-            c_eidx[static_cast<std::size_t>(s)] = -1;
-        }
-        col_end[cs] = w;
-        if (w < start + col_cap[cs]) {
             return;
         }
-        const Index live = w - start;
-        const auto used = static_cast<long long>(c_eidx.size());
-        if (used > 3LL * (static_cast<long long>(alive_count) + 2LL * dim_)) {
-            compactAllCols();
-            if (col_end[cs] < col_start[cs] + col_cap[cs]) {
-                return;
-            }
-        }
-        const auto new_start = static_cast<Index>(c_eidx.size());
+        const Index live = seg.end - seg.start;
         const Index new_cap = 2 * live + 4;
-        c_eidx.resize(static_cast<std::size_t>(new_start + new_cap), -1);
-        for (Index k = 0; k < live; ++k) {
-            const auto from = static_cast<std::size_t>(col_start[cs] + k);
-            const Index e = c_eidx[from];
-            c_eidx[static_cast<std::size_t>(new_start + k)] = e;
-            entries[static_cast<std::size_t>(e)].cslot = new_start + k;
-            c_eidx[from] = -1;
-        }
-        col_start[cs] = new_start;
-        col_end[cs] = new_start + live;
-        col_cap[cs] = new_cap;
+        growRowStorage(new_cap);
+        std::copy_n(r_col + seg.start, live, r_col + r_used);
+        seg.start = r_used;
+        seg.end = r_used + live;
+        seg.cap = new_cap;
+        r_used += new_cap;
     };
 
-    // Helper: add entry to its row and column segments.
-    auto addEntry = [&](Index row, Index col, Real val) -> Index {
-        Index eidx = static_cast<Index>(entries.size());
-        entries.push_back({.row = row, .col = col, .val = val});
-        ++alive_count;
-        // The entry goes to the end of the column segment, so a walk meets
-        // it first: it is the first largest unless a later entry is larger.
-        if (col_max_entry[static_cast<std::size_t>(col)] != kColMaxStale &&
-            row_active[static_cast<std::size_t>(row)] != 0) {
-            const Real absval = std::abs(val);
-            if (absval > 0.0 && absval >= col_max_abs[static_cast<std::size_t>(col)]) {
-                col_max_entry[static_cast<std::size_t>(col)] = eidx;
-                col_max_abs[static_cast<std::size_t>(col)] = absval;
-            }
+    // The same two for the column segments, which have no tombstones.
+    static thread_local std::vector<Index> tl_c_row_new;
+    static thread_local std::vector<Real> tl_c_val_new;
+    auto compactAllCols = [&]() {
+        std::size_t need = 0;
+        for (Index j = 0; j < kdim; ++j) {
+            need += 2 * static_cast<std::size_t>(kcol[j].count) + 4;
         }
-        {
-            const auto rs = static_cast<std::size_t>(row);
-            if (row_end[rs] == row_start[rs] + row_cap[rs]) {
-                rowMakeRoom(row);
-            }
-            const Index slot = row_end[rs]++;
-            r_col[static_cast<std::size_t>(slot)] = col;
-            r_eidx[static_cast<std::size_t>(slot)] = eidx;
-            entries[static_cast<std::size_t>(eidx)].slot = slot;
+        tl_c_row_new.resize(std::max(need, tl_c_row.size()));
+        tl_c_val_new.resize(tl_c_row_new.size());
+        Index next = 0;
+        for (Index j = 0; j < kdim; ++j) {
+            KernelCol& col = kcol[j];
+            std::copy_n(c_row + col.start, col.count, tl_c_row_new.data() + next);
+            std::copy_n(c_val + col.start, col.count, tl_c_val_new.data() + next);
+            col.start = next;
+            col.cap = 2 * col.count + 4;
+            next += col.cap;
         }
-        if (row_active[static_cast<std::size_t>(row)] != 0 && !defer_buckets) {
-            const Index old_count = row_count[row];
-            bucketRemove(row_bucket_head, row_bucket_prev, row_bucket_next, old_count, row);
-            ++row_count[row];
-            bucketAdd(row_bucket_head, row_bucket_prev, row_bucket_next, row_count[row], row);
-        } else {
-            ++row_count[row];
+        tl_c_row.swap(tl_c_row_new);
+        tl_c_val.swap(tl_c_val_new);
+        c_row = tl_c_row.data();
+        c_val = tl_c_val.data();
+        c_used = next;
+    };
+    auto colMakeRoom = [&](Index c) {
+        if (static_cast<long long>(c_used) >
+            3LL * (static_cast<long long>(alive_count) + 2LL * dim_)) {
+            compactAllCols();
+            return;
         }
-
-        {
-            const auto cs = static_cast<std::size_t>(col);
-            if (col_end[cs] == col_start[cs] + col_cap[cs]) {
-                colMakeRoom(col);
-            }
-            const Index slot = col_end[cs]++;
-            c_eidx[static_cast<std::size_t>(slot)] = eidx;
-            entries[static_cast<std::size_t>(eidx)].cslot = slot;
-        }
-        if (col_active[static_cast<std::size_t>(col)] != 0 && !defer_buckets) {
-            const Index old_count = col_count[col];
-            bucketRemove(col_bucket_head, col_bucket_prev, col_bucket_next, old_count, col);
-            ++col_count[col];
-            bucketAdd(col_bucket_head, col_bucket_prev, col_bucket_next, col_count[col], col);
-        } else {
-            ++col_count[col];
-        }
-        return eidx;
+        KernelCol& col = kcol[c];
+        const Index new_cap = 2 * col.count + 4;
+        growColStorage(new_cap);
+        std::copy_n(c_row + col.start, col.count, c_row + c_used);
+        std::copy_n(c_val + col.start, col.count, c_val + c_used);
+        col.start = c_used;
+        col.cap = new_cap;
+        c_used += new_cap;
     };
 
     // Work vectors reused across reinversions to reduce allocator traffic.
-    static thread_local std::vector<Real> tl_work;
-    static thread_local std::vector<Index> tl_work_indices;
-    static thread_local std::vector<Index> tl_row_entry_for_col;
-    static thread_local std::vector<uint8_t> tl_in_pivot_row;
-    static thread_local std::vector<std::pair<Index, Real>> tl_rows_to_update;
-    auto& work = tl_work;
-    auto& work_indices = tl_work_indices;
-    // Per row update: -1, or the row's entry in that pivot-row column to
-    // remove, or kUpdatedInPlace. Reset to -1 as the update finishes.
-    auto& row_entry_for_col = tl_row_entry_for_col;
-    constexpr Index kUpdatedInPlace = -2;
-    // Per step: 1 for the pivot row's columns (work_indices), else 0. Its
-    // last element, for kDeadCol, stays 0, so the row update skips a
-    // tombstone without a test of its own.
-    auto& in_pivot_row = tl_in_pivot_row;
+    static thread_local std::vector<KernelRowUpdate> tl_row_update;
+    tl_row_update.assign(kdim_s, KernelRowUpdate{});
+    KernelRowUpdate* const row_update = tl_row_update.data();
+    uint64_t col_eliminations = 0;
+    // The rows a step updates, in the pivot column's order, newest first.
+    static thread_local std::vector<KernelUpdatedRow> tl_rows_to_update;
     auto& rows_to_update = tl_rows_to_update;
-    // Per updated row: its slots in pivot-row columns, in slot order.
-    static thread_local std::vector<Index> tl_hit_slots;
-    auto& hit_slots = tl_hit_slots;
-    work.assign(static_cast<std::size_t>(kdim), 0.0);
-    work_indices.clear();
-    work_indices.reserve(static_cast<std::size_t>(kdim));
-    row_entry_for_col.assign(static_cast<std::size_t>(kdim), -1);
-    in_pivot_row.assign(static_cast<std::size_t>(kdim) + 1, uint8_t{0});
-    rows_to_update.clear();
-    rows_to_update.reserve(static_cast<std::size_t>(kdim));
+    // The pivot row's other columns, newest first.
+    static thread_local std::vector<Index> tl_pivot_row_cols;
+    auto& pivot_row_cols = tl_pivot_row_cols;
+
+    // Eliminate the pivot from column c of the pivot row: take the pivot row's
+    // entry u, returned, out of it, subtract u times each updated row's
+    // multiplier, drop what cancels and append the fill-ins, in
+    // rows_to_update's order. The column's elimination meets every entry, so
+    // it also finds the new largest one. A row's fill-ins go to its segment
+    // as the columns are eliminated, in the pivot row's order.
+    auto eliminateColumn = [&](Index pivot_row, Index c) -> Real {
+        KernelCol& col = kcol[c];
+        const Index old_count = col.count;
+        Index at = slotInCol(pivot_row, c) - col.start;
+        Index* row = c_row + col.start;
+        Real* val = c_val + col.start;
+        const Real u = val[at];
+        Index len = old_count - 1;
+        if (rows_to_update.empty()) {
+            std::copy(row + at + 1, row + old_count, row + at);
+            std::copy(val + at + 1, val + old_count, val + at);
+            col.count = len;
+            // Removing a smaller entry leaves the largest where it is.
+            if (!(std::abs(u) < col.max_abs)) {
+                col.max_abs = kColMaxStale;
+            }
+        } else {
+            const uint64_t stamp = ++col_eliminations;
+            Real max_abs = 0.0;
+            bool cancelled = false;
+            auto subtract = [&] [[gnu::always_inline]] (Index from, Index to) {
+                const Index r = row[from];
+                KernelRowUpdate& upd = row_update[r];
+                // A row the step leaves alone has multiplier 0.
+                const Real v = val[from] - noContract(upd.mult * u);
+                const Real absval = std::abs(v);
+                upd.last_col = stamp;
+                row[to] = r;
+                val[to] = v;
+                max_abs = std::max(max_abs, absval);
+                cancelled |= absval < kZeroTol;
+            };
+            for (Index k = 0; k < at; ++k) {
+                subtract(k, k);
+            }
+            for (Index k = at; k < len; ++k) {
+                subtract(k + 1, k);
+            }
+            if (cancelled) {
+                Index w = 0;
+                max_abs = 0.0;
+                for (Index k = 0; k < len; ++k) {
+                    const Real absval = std::abs(val[k]);
+                    if (absval < kZeroTol) {
+                        dropFromRow(row[k], c);
+                        continue;
+                    }
+                    row[w] = row[k];
+                    val[w++] = val[k];
+                    max_abs = std::max(max_abs, absval);
+                }
+                len = w;
+            }
+            for (const KernelUpdatedRow& t : rows_to_update) {
+                if (row_update[t.row].last_col == stamp) {
+                    continue;
+                }
+                const Real fill = -(t.mult * u);
+                if (!(std::abs(fill) >= kZeroTol)) {
+                    continue;
+                }
+                if (len == col.cap) {
+                    col.count = len;
+                    colMakeRoom(c);
+                    row = c_row + col.start;
+                    val = c_val + col.start;
+                }
+                row[len] = t.row;
+                val[len++] = fill;
+                max_abs = std::max(max_abs, std::abs(fill));
+                KernelRow& seg = krow[t.row];
+                if (seg.end == seg.start + seg.cap) {
+                    rowMakeRoom(t.row);
+                }
+                r_col[seg.end++] = c;
+                ++seg.count;
+            }
+            col.count = len;
+            // Under BTF an entry may be in a row that is not active yet.
+            col.max_abs = use_btf ? kColMaxStale : max_abs;
+            col.max_row = -1;
+        }
+        alive_count += len - old_count;
+        if (col_active[c] != 0) {
+            col_buckets.move(old_count, len, c);
+        }
+        return u;
+    };
 
     // The dense tail (setDenseSwitchDensity, opt-in): once the active
     // submatrix is dense enough, the sparse steps spend their time on slot
@@ -2127,7 +1998,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
     static thread_local std::vector<Real> tl_dense;
     static thread_local std::vector<Index> tl_dense_rows;
     static thread_local std::vector<Index> tl_dense_cols;
-    static thread_local std::vector<Index> tl_dense_col_local;
+    static thread_local std::vector<Index> tl_dense_row_local;
     dense_tail_steps_ = 0;
     // The entries the eliminations touch, for the work trigger
     // (setWorkRefactorRatio): each updated row's segment and the pivot row.
@@ -2139,39 +2010,34 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         schur_ops += static_cast<uint64_t>(n) * n * n / 3 + static_cast<uint64_t>(n) * n;
         auto& rows = tl_dense_rows;
         auto& cols = tl_dense_cols;
-        auto& col_local = tl_dense_col_local;
+        auto& row_local = tl_dense_row_local;
         auto& a = tl_dense;
         rows.clear();
         cols.clear();
         for (Index i = 0; i < kdim; ++i) {
-            if (row_active[static_cast<std::size_t>(i)] != 0) {
+            if (row_active[i] != 0) {
                 rows.push_back(i);
             }
-            if (col_active[static_cast<std::size_t>(i)] != 0) {
+            if (col_active[i] != 0) {
                 cols.push_back(i);
             }
         }
         assert(rows.size() == n && cols.size() == n);
         // Sparser columns first, ties by index: less fill in the tail.
         std::stable_sort(cols.begin(), cols.end(),
-                         [&](Index x, Index y) { return col_count[x] < col_count[y]; });
-        col_local.assign(static_cast<std::size_t>(kdim), -1);
+                         [&](Index x, Index y) { return kcol[x].count < kcol[y].count; });
+        row_local.assign(kdim_s, -1);
         for (std::size_t k = 0; k < n; ++k) {
-            col_local[static_cast<std::size_t>(cols[k])] = static_cast<Index>(k);
+            row_local[static_cast<std::size_t>(rows[k])] = static_cast<Index>(k);
         }
         // a(i, j) is a[j * n + i].
         a.assign(n * n, 0.0);
-        for (std::size_t li = 0; li < n; ++li) {
-            const auto is = static_cast<std::size_t>(rows[li]);
-            for (Index s = row_start[is]; s < row_end[is]; ++s) {
-                const Index c = r_col[static_cast<std::size_t>(s)];
-                if (c == kDeadCol) {
-                    continue;
-                }
-                const Index lj = col_local[static_cast<std::size_t>(c)];
-                assert(lj >= 0);
-                a[static_cast<std::size_t>(lj) * n + li] =
-                    entries[static_cast<std::size_t>(r_eidx[static_cast<std::size_t>(s)])].val;
+        for (std::size_t lj = 0; lj < n; ++lj) {
+            const KernelCol& col = kcol[cols[lj]];
+            for (Index s = col.start; s < col.start + col.count; ++s) {
+                const Index li = row_local[static_cast<std::size_t>(c_row[s])];
+                assert(li >= 0);
+                a[lj * n + static_cast<std::size_t>(li)] = c_val[s];
             }
         }
         for (std::size_t k = 0; k < n; ++k) {
@@ -2269,11 +2135,9 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
             // The block's rows become active: a column with an entry in one
             // of them may have a new largest admissible entry.
             for (Index p = block_end; p < next_end; ++p) {
-                const auto ps = static_cast<std::size_t>(p);
-                for (Index s = row_start[ps]; s < row_end[ps]; ++s) {
-                    const Index c = r_col[static_cast<std::size_t>(s)];
-                    if (c != kDeadCol) {
-                        col_max_entry[static_cast<std::size_t>(c)] = kColMaxStale;
+                for (Index s = krow[p].start; s < krow[p].end; ++s) {
+                    if (r_col[s] != kDeadCol) {
+                        kcol[r_col[s]].max_abs = kColMaxStale;
                     }
                 }
             }
@@ -2306,9 +2170,18 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         // Find pivot minimizing (row_nnz - 1) * (col_nnz - 1)
         // among entries with |a_ij| >= kPivotTol * max|a_*j|.
 
-        Index best_entry = -1;
-        long long best_markowitz = static_cast<long long>(dim_) * dim_;
+        Index pivot_row = -1;
+        Index pivot_col = -1;
+        Real pivot_val = 0.0;
         Real best_abs = 0.0;
+        long long best_markowitz = static_cast<long long>(dim_) * dim_;
+        auto choose = [&](long long markowitz, Index slot, Index c) {
+            best_markowitz = markowitz;
+            pivot_row = c_row[slot];
+            pivot_col = c;
+            pivot_val = c_val[slot];
+            best_abs = std::abs(pivot_val);
+        };
 
         // First check singleton columns from count buckets (Markowitz = 0).
         // The first admissible one is taken: eliminating a column singleton
@@ -2322,30 +2195,15 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         // largest |a| instead made every step O(#singletons), O(dim^2) on a
         // slack-heavy basis: 97% of the time on pds-100, ~17 s per
         // factorization (#281).
-        for (Index j = col_bucket_head[1]; j >= 0;
-             j = col_bucket_next[static_cast<std::size_t>(j)]) {
-            if (col_active[static_cast<std::size_t>(j)] == 0 || col_count[j] != 1) {
-                continue;
-            }
-            // A nonempty segment's last slot is live.
-            const auto js = static_cast<std::size_t>(j);
-            if (col_end[js] == col_start[js]) {
-                continue;
-            }
-            const Index eidx = c_eidx[static_cast<std::size_t>(col_end[js] - 1)];
+        for (Index j = col_buckets.first(1); j >= 0; j = col_buckets.next(j)) {
+            assert(col_active[j] != 0 && kcol[j].count == 1);
+            const Index s = kcol[j].start;
             // Under block-wise elimination the singleton may sit in a row of a
             // later block; such a row is not an admissible pivot for this block.
-            if (row_active[static_cast<std::size_t>(entries[static_cast<std::size_t>(eidx)].row)] ==
-                0) {
+            if (row_active[c_row[s]] == 0 || std::abs(c_val[s]) <= kZeroTol) {
                 continue;
             }
-            const Real absval = std::abs(entries[static_cast<std::size_t>(eidx)].val);
-            if (absval <= kZeroTol) {
-                continue;
-            }
-            best_markowitz = 0;
-            best_entry = eidx;
-            best_abs = absval;
+            choose(0, s, j);
             break;
         }
         if (profiling && best_markowitz == 0) {
@@ -2355,24 +2213,13 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
 
         // Check singleton rows from count buckets.
         if (best_markowitz > 0) {
-            for (Index i = row_bucket_head[1]; i >= 0;
-                 i = row_bucket_next[static_cast<std::size_t>(i)]) {
-                if (row_active[static_cast<std::size_t>(i)] == 0 || row_count[i] != 1) {
-                    continue;
-                }
-                // A nonempty row's last slot is live (removeEntry), its newest entry.
-                const auto is = static_cast<std::size_t>(i);
-                const Index eidx = row_end[is] > row_start[is]
-                                       ? r_eidx[static_cast<std::size_t>(row_end[is] - 1)]
-                                       : -1;
-                if (eidx < 0 || entries[static_cast<std::size_t>(eidx)].slot < 0) {
-                    continue;
-                }
-                const Real absval = std::abs(entries[static_cast<std::size_t>(eidx)].val);
-                if (absval > kZeroTol) {
-                    best_markowitz = 0;
-                    best_entry = eidx;
-                    best_abs = absval;
+            for (Index i = row_buckets.first(1); i >= 0; i = row_buckets.next(i)) {
+                assert(row_active[i] != 0 && krow[i].count == 1);
+                // A nonempty row's last slot is live.
+                const Index c = r_col[krow[i].end - 1];
+                const Index s = slotInCol(i, c);
+                if (std::abs(c_val[s]) > kZeroTol) {
+                    choose(0, s, c);
                     break;
                 }
             }
@@ -2399,82 +2246,55 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         const bool threshold_search =
             threshold_pivot_search_ && dim_ >= kFastPivotMinDim && !low_fill_pivot_search_;
         if (best_markowitz > 0 && threshold_search) {
-            auto colMax = [&](Index c) -> Real {
-                const auto cs = static_cast<std::size_t>(c);
-                if (col_max_entry[cs] == kColMaxStale) {
-                    std::tie(col_max_entry[cs], col_max_abs[cs]) = walkColMax(c);
-                }
-                assert(walkColMax(c) == std::pair(col_max_entry[cs], col_max_abs[cs]));
-                return col_max_abs[cs];
-            };
             // HiGHS's min(nwork, 8), taken after its loop's nwork-- .
             const Index search_limit = std::min<Index>(dim_ - step - 1, 8);
             Index search_count = 0;
             bool found = false;
             for (Index count = 2; !found && count <= kdim; ++count) {
                 const long long count_factor = static_cast<long long>(count - 1);
-                for (Index j = col_bucket_head[static_cast<std::size_t>(count)]; j >= 0;
-                     j = col_bucket_next[static_cast<std::size_t>(j)]) {
-                    if (col_active[static_cast<std::size_t>(j)] == 0 || col_count[j] != count) {
-                        continue;
-                    }
+                for (Index j = col_buckets.first(count); j >= 0; j = col_buckets.next(j)) {
+                    assert(col_active[j] != 0 && kcol[j].count == count);
                     const Real threshold = kPivotTol * colMax(j);
-                    const auto js = static_cast<std::size_t>(j);
-                    for (Index s = col_end[js] - 1; s >= col_start[js]; --s) {
-                        const Index eidx = c_eidx[static_cast<std::size_t>(s)];
-                        if (eidx < 0) {
-                            continue;
-                        }
-                        const Index ri = entries[static_cast<std::size_t>(eidx)].row;
-                        if (row_active[static_cast<std::size_t>(ri)] == 0) {
-                            continue;
-                        }
-                        const Real absval = std::abs(entries[static_cast<std::size_t>(eidx)].val);
+                    const Index start = kcol[j].start;
+                    for (Index s = start + count - 1; s >= start; --s) {
+                        const Index ri = c_row[s];
+                        const long long m = count_factor * (krow[ri].count - 1);
+                        const Real absval = std::abs(c_val[s]);
                         // Written so that a NaN is no candidate.
-                        if (!(absval >= threshold) || absval <= kZeroTol) {
+                        if (m >= best_markowitz || !(absval >= threshold) || absval <= kZeroTol ||
+                            row_active[ri] == 0) {
                             continue;
                         }
-                        const long long m = count_factor * (row_count[ri] - 1);
-                        if (m < best_markowitz) {
-                            best_markowitz = m;
-                            best_entry = eidx;
-                            best_abs = absval;
-                            found = found || row_count[ri] < count;
-                        }
+                        choose(m, s, j);
+                        found = found || krow[ri].count < count;
                     }
-                    if (search_count++ >= search_limit && best_entry >= 0) {
+                    if (search_count++ >= search_limit && pivot_row >= 0) {
                         found = true;
                     }
                     if (found) {
                         break;
                     }
                 }
-                for (Index i = row_bucket_head[static_cast<std::size_t>(count)]; i >= 0;
-                     i = row_bucket_next[static_cast<std::size_t>(i)]) {
-                    if (row_active[static_cast<std::size_t>(i)] == 0 || row_count[i] != count) {
-                        continue;
-                    }
-                    const auto is = static_cast<std::size_t>(i);
-                    for (Index s = row_end[is] - 1; s >= row_start[is]; --s) {
-                        const Index c = r_col[static_cast<std::size_t>(s)];
-                        if (c == kDeadCol || col_active[static_cast<std::size_t>(c)] == 0) {
+                for (Index i = row_buckets.first(count); i >= 0; i = row_buckets.next(i)) {
+                    assert(row_active[i] != 0 && krow[i].count == count);
+                    for (Index s = krow[i].end - 1; s >= krow[i].start; --s) {
+                        const Index c = r_col[s];
+                        if (c == kDeadCol || col_active[c] == 0) {
                             continue;
                         }
-                        const long long m = count_factor * (col_count[c] - 1);
+                        const long long m = count_factor * (kcol[c].count - 1);
                         if (m >= best_markowitz) {
                             continue;
                         }
-                        const Index eidx = r_eidx[static_cast<std::size_t>(s)];
-                        const Real absval = std::abs(entries[static_cast<std::size_t>(eidx)].val);
+                        const Index slot = slotInCol(i, c);
+                        const Real absval = std::abs(c_val[slot]);
                         if (!(absval >= kPivotTol * colMax(c)) || absval <= kZeroTol) {
                             continue;
                         }
-                        best_markowitz = m;
-                        best_entry = eidx;
-                        best_abs = absval;
-                        found = found || col_count[c] <= count;
+                        choose(m, slot, c);
+                        found = found || kcol[c].count <= count;
                     }
-                    if (search_count++ >= search_limit && best_entry >= 0) {
+                    if (search_count++ >= search_limit && pivot_row >= 0) {
                         found = true;
                     }
                     if (found) {
@@ -2496,12 +2316,12 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
                 if (skip_empty) {
                     // The counts this jumps over are the empty buckets the
                     // test below would skip one by one.
-                    nnz = nextNonemptyColBucket(nnz);
+                    nnz = col_buckets.nextNonempty(nnz);
                     if (nnz > kdim) {
                         break;
                     }
-                    assert(col_bucket_head[static_cast<std::size_t>(nnz)] >= 0);
-                } else if (col_bucket_head[static_cast<std::size_t>(nnz)] < 0) {
+                    assert(col_buckets.first(nnz) >= 0);
+                } else if (col_buckets.first(nnz) < 0) {
                     continue;
                 }
 
@@ -2512,76 +2332,47 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
                 }
 
                 Index cols_inspected = 0;
-                for (Index j = col_bucket_head[static_cast<std::size_t>(nnz)]; j >= 0;
-                     j = col_bucket_next[static_cast<std::size_t>(j)]) {
-                    if (col_active[static_cast<std::size_t>(j)] == 0 || col_count[j] != nnz) {
-                        continue;
-                    }
+                for (Index j = col_buckets.first(nnz); j >= 0; j = col_buckets.next(j)) {
+                    assert(col_active[j] != 0 && kcol[j].count == nnz);
                     // Limit columns inspected per bucket to control search time.
-                    if (++cols_inspected > kMaxColsPerBucket && best_entry >= 0) {
+                    if (++cols_inspected > kMaxColsPerBucket && pivot_row >= 0) {
                         break;
                     }
 
+                    const Real col_max = colMax(j);
                     if (use_fast_large_pivot) {
                         // Large-dimension fast path: evaluate one strongest candidate per column.
-                        const auto js = static_cast<std::size_t>(j);
-                        if (col_max_entry[js] == kColMaxStale) {
-                            std::tie(col_max_entry[js], col_max_abs[js]) = walkColMax(j);
-                        }
-                        assert(walkColMax(j) == std::pair(col_max_entry[js], col_max_abs[js]));
-                        const Index best_col_entry = col_max_entry[js];
-                        const Real col_max = col_max_abs[js];
-                        if (best_col_entry >= 0 && col_max > kZeroTol) {
-                            const Index ri = entries[static_cast<std::size_t>(best_col_entry)].row;
+                        if (col_max > kZeroTol) {
+                            const Index ri = colMaxRow(j);
                             const long long m =
-                                static_cast<long long>(row_count[ri] - 1) * col_factor;
+                                static_cast<long long>(krow[ri].count - 1) * col_factor;
                             if (m < best_markowitz || (m == best_markowitz && col_max > best_abs)) {
-                                best_markowitz = m;
-                                best_entry = best_col_entry;
-                                best_abs = col_max;
+                                choose(m, slotInCol(ri, j), j);
                             }
                         }
                         continue;
                     }
 
-                    // Two-pass thresholded Markowitz scan for this column.
-                    // Both passes skip rows of later BTF blocks: they are not
+                    // Thresholded Markowitz scan of this column. Rows of later
+                    // BTF blocks are skipped, here and in colMax: they are not
                     // admissible pivots here, and letting them set col_max could
                     // threshold away every admissible candidate and make a
                     // nonsingular block look singular.
-                    Real col_max = 0.0;
-                    const Index seg_first = col_start[static_cast<std::size_t>(j)];
-                    const Index seg_last = col_end[static_cast<std::size_t>(j)] - 1;
-                    for (Index s = seg_last; s >= seg_first; --s) {
-                        const Index eidx = c_eidx[static_cast<std::size_t>(s)];
-                        if (eidx >= 0 && row_active[static_cast<std::size_t>(
-                                             entries[static_cast<std::size_t>(eidx)].row)] != 0) {
-                            col_max = std::max(
-                                col_max, std::abs(entries[static_cast<std::size_t>(eidx)].val));
-                        }
-                    }
                     const Real threshold = kPivotTol * col_max;
-                    for (Index s = seg_last; s >= seg_first; --s) {
-                        const Index eidx = c_eidx[static_cast<std::size_t>(s)];
-                        if (eidx < 0 || row_active[static_cast<std::size_t>(
-                                            entries[static_cast<std::size_t>(eidx)].row)] == 0) {
+                    const Index start = kcol[j].start;
+                    for (Index s = start + nnz - 1; s >= start; --s) {
+                        const Index ri = c_row[s];
+                        const Real absval = std::abs(c_val[s]);
+                        if (row_active[ri] == 0 || absval < threshold) {
                             continue;
                         }
-                        const Real absval = std::abs(entries[static_cast<std::size_t>(eidx)].val);
-                        if (absval < threshold) {
-                            continue;
-                        }
-
-                        const Index ri = entries[static_cast<std::size_t>(eidx)].row;
-                        const long long row_factor = static_cast<long long>(row_count[ri] - 1);
+                        const long long row_factor = static_cast<long long>(krow[ri].count - 1);
                         if (row_factor > (best_markowitz / col_factor)) {
                             continue;
                         }
                         const long long m = row_factor * col_factor;
                         if (m < best_markowitz || (m == best_markowitz && absval > best_abs)) {
-                            best_markowitz = m;
-                            best_entry = eidx;
-                            best_abs = absval;
+                            choose(m, s, j);
                         }
                     }
                 }
@@ -2593,299 +2384,90 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
             }
         }
 
-        if (best_entry < 0 || best_abs < kZeroTol) {
+        if (pivot_row < 0 || best_abs < kZeroTol) {
             throw std::runtime_error("SparseLU::factorize: singular basis matrix");
         }
 
-        Index pivot_row = entries[static_cast<std::size_t>(best_entry)].row;
-        Index pivot_col = entries[static_cast<std::size_t>(best_entry)].col;
-        Real pivot_val = entries[static_cast<std::size_t>(best_entry)].val;
-
         // Record permutations in original index space.
         // pivot_row/pivot_col are in internal (BTF-reordered) space.
-        Index orig_pivot_row = row_to_orig[static_cast<std::size_t>(pivot_row)];
-        Index orig_pivot_col = col_to_orig[static_cast<std::size_t>(pivot_col)];
+        const Index orig_pivot_row = row_to_orig[static_cast<std::size_t>(pivot_row)];
+        const Index orig_pivot_col = col_to_orig[static_cast<std::size_t>(pivot_col)];
         row_perm_[step] = orig_pivot_row;
         col_perm_[step] = orig_pivot_col;
         row_perm_inv_[orig_pivot_row] = step;
         col_perm_inv_[orig_pivot_col] = step;
 
-        // ---- Extract pivot row into U ----
-        // Gather all entries in the pivot row, newest first, into U and, for
-        // the updates below, into the work vector.
-        const auto prs = static_cast<std::size_t>(pivot_row);
-        work_indices.clear();
-        for (Index s = row_end[prs] - 1; s >= row_start[prs]; --s) {
-            const Index c = r_col[static_cast<std::size_t>(s)];
-            if (c == kDeadCol || c == pivot_col) {
-                continue;
+        // The pivot row and column leave the buckets first. A column of the
+        // pivot row then moves once, when it is eliminated, and an updated
+        // row once, when all of them are (#570): each to the head of its new
+        // count's bucket, in the pivot row's and column's order. Those orders
+        // fix the later pivot choices (#532).
+        row_buckets.remove(krow[pivot_row].count, pivot_row);
+        col_buckets.remove(kcol[pivot_col].count, pivot_col);
+        row_active[pivot_row] = uint8_t{0};
+        col_active[pivot_col] = uint8_t{0};
+
+        // ---- L eta vector: the pivot column's multipliers ----
+        // For each row i with a nonzero in pivot_col: multiplier = a(i, pivot_col) / pivot_val
+        const Index pivot_row_others = krow[pivot_row].count - 1;
+        rows_to_update.clear();
+        {
+            const Index start = kcol[pivot_col].start;
+            for (Index s = start + kcol[pivot_col].count - 1; s >= start; --s) {
+                const Index ri = c_row[s];
+                if (ri == pivot_row) {
+                    continue;
+                }
+                const KernelRow& seg = krow[ri];
+                const Real mult = c_val[s] / pivot_val;
+                rows_to_update.push_back({.row = ri, .old_count = seg.count, .mult = mult});
+                row_update[ri].mult = mult;
+                eta_index_.push_back(row_to_orig[static_cast<std::size_t>(ri)]);
+                eta_value_.push_back(mult);
+                schur_ops += static_cast<uint64_t>(seg.end - seg.start) +
+                             static_cast<uint64_t>(pivot_row_others);
             }
-            const Real v =
-                entries[static_cast<std::size_t>(r_eidx[static_cast<std::size_t>(s)])].val;
+        }
+        eta_start_.push_back(static_cast<Index>(eta_index_.size()));
+
+        // ---- The pivot row into U, and the active submatrix's update ----
+        // Column by column in the pivot row's order, newest first:
+        // a(i, j) -= multiplier(i) * a(pivot_row, j) for each updated row i.
+        // The row is copied out first, as a fill-in may move its segment.
+        pivot_row_cols.clear();
+        for (Index s = krow[pivot_row].end - 1; s >= krow[pivot_row].start; --s) {
+            if (r_col[s] != kDeadCol && r_col[s] != pivot_col) {
+                pivot_row_cols.push_back(r_col[s]);
+            }
+        }
+        for (std::size_t k = 0; k < pivot_row_cols.size(); ++k) {
+            if (k % 32 == 0 && deadline.passed()) {
+                return false;
+            }
+            const Index c = pivot_row_cols[k];
+            const Real v = eliminateColumn(pivot_row, c);
             u_rows.col.push_back(uColumn(c));  // will remap to elimination order later
             u_rows.val.push_back(v);
             max_u_entry_ = std::max(max_u_entry_, std::abs(v));
-            work[c] = v;
-            work_indices.push_back(c);
-            in_pivot_row[static_cast<std::size_t>(c)] = uint8_t{1};
         }
         u_diag_[step] = pivot_val;
         u_diag_inv_[step] = 1.0 / pivot_val;
         max_u_entry_ = std::max(max_u_entry_, std::abs(pivot_val));
         endURow();
 
-        // ---- Compute L eta vector (multipliers) and update active submatrix ----
-        // For each row i with a nonzero in pivot_col: multiplier = a(i, pivot_col) / pivot_val
-        // Then for each entry in the pivot row: a(i, j) -= multiplier * a(pivot_row, j)
-
-        // Collect rows to update (from pivot column, excluding pivot row).
-        rows_to_update.clear();
-        const auto pcs = static_cast<std::size_t>(pivot_col);
-        for (Index s = col_end[pcs] - 1; s >= col_start[pcs]; --s) {
-            const Index eidx = c_eidx[static_cast<std::size_t>(s)];
-            if (eidx < 0) {
-                continue;
-            }
-            const Index row = entries[static_cast<std::size_t>(eidx)].row;
-            if (row == pivot_row) {
-                continue;
-            }
-            rows_to_update.emplace_back(row,
-                                        entries[static_cast<std::size_t>(eidx)].val / pivot_val);
-        }
-
-        // Store L eta vector (using original row indices).
-        for (auto& [ri, mult] : rows_to_update) {
-            eta_index_.push_back(row_to_orig[static_cast<std::size_t>(ri)]);
-            eta_value_.push_back(mult);
-        }
-        eta_start_.push_back(static_cast<Index>(eta_index_.size()));
-
-        if (batched) {
-            for (const auto& [ri, mult] : rows_to_update) {
-                if (row_active[static_cast<std::size_t>(ri)] != 0) {
-                    row_linked[static_cast<std::size_t>(ri)] = row_count[ri];
-                }
-            }
-            for (const Index c : work_indices) {
-                if (col_active[static_cast<std::size_t>(c)] != 0) {
-                    col_linked[static_cast<std::size_t>(c)] = col_count[c];
-                }
-            }
-            defer_buckets = true;
-        }
-
-        // Update rows.
-        for (std::size_t r = 0; r < rows_to_update.size(); ++r) {
-            if (r % 32 == 0 && deadline.passed()) {
-                return false;
-            }
-            const auto [ri, mult] = rows_to_update[r];
-            // One pass over the row's segment: an entry in a pivot-row column
-            // takes its new value in place, or is marked for removal. Every
-            // other entry is left alone, unread past its column, and so is a
-            // tombstone (kDeadCol is never in the pivot row). Removals and
-            // fill-ins then go in pivot-row order, the order that fixes the
-            // count buckets' order and so the later pivot choices (#532), so
-            // this pass may go in slot order: each column is met once.
-            // The slots in pivot-row columns are found first without a
-            // branch, every slot stored and the count advanced by its mark:
-            // the mark is data, and a branch on it mispredicted most of what
-            // remained of this walk's time once rows were packed.
-            const auto ris = static_cast<std::size_t>(ri);
-            const Index seg_start = row_start[ris];
-            const Index seg_len = row_end[ris] - seg_start;
-            schur_ops += static_cast<uint64_t>(seg_len) + work_indices.size();
-            if (hit_slots.size() < static_cast<std::size_t>(seg_len)) {
-                hit_slots.resize(static_cast<std::size_t>(seg_len));
-            }
-            Index num_hits = 0;
-            {
-                const Index* seg_col = r_col.data() + seg_start;
-                const uint8_t* mark = in_pivot_row.data();
-                Index* hits = hit_slots.data();
-                for (Index k = 0; k < seg_len; ++k) {
-                    hits[num_hits] = seg_start + k;
-                    num_hits += mark[seg_col[k]];
-                }
-            }
-            for (Index h = 0; h < num_hits; ++h) {
-                const auto s = static_cast<std::size_t>(hit_slots[static_cast<std::size_t>(h)]);
-                const Index c = r_col[s];
-                const Index eidx = r_eidx[s];
-                const Real update_val = noContract(mult * work[c]);
-                const Real new_val = entries[static_cast<std::size_t>(eidx)].val - update_val;
-                if (std::abs(new_val) < kZeroTol) {
-                    row_entry_for_col[c] = eidx;  // removed below
-                } else {
-                    entries[static_cast<std::size_t>(eidx)].val = new_val;
-                    updateColMax(c, ri, eidx, std::abs(new_val));
-                    row_entry_for_col[c] = kUpdatedInPlace;
-                }
-            }
-
-            for (Index c : work_indices) {
-                const Index row_entry = row_entry_for_col[c];
-                row_entry_for_col[c] = -1;
-                if (row_entry >= 0) {
-                    removeEntry(row_entry);
-                } else if (row_entry == -1) {
-                    const Real update_val = mult * work[c];
-                    const Real new_val = -update_val;
-                    if (std::abs(new_val) >= kZeroTol) {
-                        addEntry(ri, c, new_val);
-                    }
-                }
+        // Take the pivot column out of the updated rows, and both out of the
+        // active submatrix.
+        for (const KernelUpdatedRow& t : rows_to_update) {
+            dropFromRow(t.row, pivot_col);
+            row_update[t.row].mult = 0.0;
+            if (row_active[t.row] != 0) {
+                row_buckets.move(t.old_count, krow[t.row].count, t.row);
             }
         }
-        defer_buckets = false;
-        if (batched) {
-            // The pivot row and column leave the buckets now, not one count
-            // at a time as their entries go: inactive, their removals below
-            // move only the other end of each entry. Neither move changes
-            // another node's place in its list.
-            bucketRemove(row_bucket_head, row_bucket_prev, row_bucket_next, row_count[pivot_row],
-                         pivot_row);
-            bucketRemove(col_bucket_head, col_bucket_prev, col_bucket_next, col_count[pivot_col],
-                         pivot_col);
-            deactivate(row_active, pivot_row);
-            deactivate(col_active, pivot_col);
-        }
-
-        // Remove pivot row and pivot column from active submatrix, entries
-        // newest first.
-        if (batched) {
-            // Both are inactive, and nothing reads them again: only the other
-            // end of each entry needs its segment and count kept.
-            for (Index s = row_end[prs] - 1; s >= row_start[prs]; --s) {
-                if (r_col[static_cast<std::size_t>(s)] == kDeadCol) {
-                    continue;
-                }
-                const Index eidx = r_eidx[static_cast<std::size_t>(s)];
-                KernelEntry& e = entries[static_cast<std::size_t>(eidx)];
-                if (e.col != pivot_col) {
-                    removeFromCol(e.col, eidx, e.cslot);
-                    e.slot = -1;
-                    --alive_count;
-                }
-            }
-            for (Index s = col_end[pcs] - 1; s >= col_start[pcs]; --s) {
-                const Index eidx = c_eidx[static_cast<std::size_t>(s)];
-                if (eidx < 0) {
-                    continue;
-                }
-                KernelEntry& e = entries[static_cast<std::size_t>(eidx)];
-                if (e.row != pivot_row) {
-                    removeFromRow(e.row, e.slot);
-                }
-                e.slot = -1;
-                --alive_count;
-            }
-            row_end[prs] = row_start[prs];
-            row_count[pivot_row] = 0;
-            col_end[pcs] = col_start[pcs];
-            col_count[pivot_col] = 0;
-            col_max_entry[pcs] = kColMaxStale;
-        } else {
-            // A removal only tombstones slots and lowers the segment's end
-            // past this one.
-            for (Index s = row_end[prs] - 1; s >= row_start[prs]; --s) {
-                if (r_col[static_cast<std::size_t>(s)] != kDeadCol) {
-                    removeEntry(r_eidx[static_cast<std::size_t>(s)]);
-                }
-            }
-            for (Index s = col_end[pcs] - 1; s >= col_start[pcs]; --s) {
-                const Index eidx = c_eidx[static_cast<std::size_t>(s)];
-                if (eidx >= 0) {
-                    removeEntry(eidx);
-                }
-            }
-        }
-
-        if (row_count[pivot_row] > 0) {
-            bucketRemove(row_bucket_head, row_bucket_prev, row_bucket_next, row_count[pivot_row],
-                         pivot_row);
-        }
-        if (col_count[pivot_col] > 0) {
-            bucketRemove(col_bucket_head, col_bucket_prev, col_bucket_next, col_count[pivot_col],
-                         pivot_col);
-        }
-        deactivate(row_active, pivot_row);
-        deactivate(col_active, pivot_col);
-#ifndef NDEBUG
-        // Every node the update left linked under an old count was moved.
-        for (const auto& [ri, mult] : rows_to_update) {
-            assert(!batched || row_linked[static_cast<std::size_t>(ri)] < 0);
-        }
-        for (const Index c : work_indices) {
-            assert(!batched || col_linked[static_cast<std::size_t>(c)] < 0);
-        }
-#endif
-
-        // Compact fill-in storage when alive ratio drops too low.
-        // This reclaims dead entries and improves cache locality.
-        const auto total_entries = static_cast<Index>(entries.size());
-        if (alive_count > 0 &&
-            static_cast<long long>(total_entries) > 4LL * static_cast<long long>(alive_count) &&
-            total_entries > static_cast<Index>(reserve_nnz)) {
-            // Build a compacted copy: remap alive entries to contiguous storage.
-            // First, build an old-to-new index map.
-            static thread_local std::vector<Index> tl_old_to_new;
-            auto& old_to_new = tl_old_to_new;
-            old_to_new.assign(static_cast<std::size_t>(total_entries), -1);
-            Index new_count = 0;
-            for (Index e = 0; e < total_entries; ++e) {
-                if (e % 1024 == 0 && deadline.passed()) {
-                    return false;
-                }
-                if (entries[static_cast<std::size_t>(e)].slot >= 0) {
-                    old_to_new[static_cast<std::size_t>(e)] = new_count++;
-                }
-            }
-            // Compact arrays in-place.
-            for (Index e = 0; e < total_entries; ++e) {
-                if (e % 1024 == 0 && deadline.passed()) {
-                    return false;
-                }
-                const Index ne = old_to_new[static_cast<std::size_t>(e)];
-                if (ne < 0) {
-                    continue;
-                }
-                const auto es = static_cast<std::size_t>(e);
-                const auto nes = static_cast<std::size_t>(ne);
-                entries[nes] = entries[es];
-            }
-            // Truncate to new size.
-            const auto ns = static_cast<std::size_t>(new_count);
-            entries.resize(ns);
-            // Update the row and column segments' live slots.
-            for (Index i = 0; i < kdim; ++i) {
-                const auto is = static_cast<std::size_t>(i);
-                for (Index s = row_start[is]; s < row_end[is]; ++s) {
-                    const auto ss = static_cast<std::size_t>(s);
-                    if (r_col[ss] != kDeadCol) {
-                        r_eidx[ss] = old_to_new[static_cast<std::size_t>(r_eidx[ss])];
-                    }
-                }
-                for (Index s = col_start[is]; s < col_end[is]; ++s) {
-                    Index& e = c_eidx[static_cast<std::size_t>(s)];
-                    if (e >= 0) {
-                        e = old_to_new[static_cast<std::size_t>(e)];
-                    }
-                }
-                // A cached entry is alive, so it has a new index.
-                Index& cached = col_max_entry[static_cast<std::size_t>(i)];
-                if (cached >= 0) {
-                    cached = old_to_new[static_cast<std::size_t>(cached)];
-                }
-            }
-        }
-
-        // Clean up work vector.
-        for (Index c : work_indices) {
-            work[c] = 0.0;
-            in_pivot_row[static_cast<std::size_t>(c)] = uint8_t{0};
-        }
+        alive_count -= kcol[pivot_col].count;
+        krow[pivot_row].end = krow[pivot_row].start;
+        krow[pivot_row].count = 0;
+        kcol[pivot_col].count = 0;
     }
     if (step_bin != nullptr) {
         lap(*step_bin);
