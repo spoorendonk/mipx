@@ -1630,6 +1630,37 @@ TEST_CASE("Domain: the activity filter skips no row with a column at infinity", 
     }
 }
 
+TEST_CASE("Domain: an overflowed row slack skips nothing", "[domain]") {
+    // Near the largest double, a slack and the range term it is held against
+    // both overflow to infinity, which must not read as a side that cannot
+    // tighten (#891).
+    for (const bool filter : {true, false}) {
+        CAPTURE(filter);
+        // x <= 1e308 on [-1e308, 1.5e308], in the row's first visit.
+        const auto one = makeProblem(1, 1, {{0, 0, 1.0}}, {-kInf}, {1e308}, {-1e308}, {1.5e308},
+                                     {VarType::Integer});
+        DomainPropagator first;
+        first.load(one);
+        first.setActivityFilter(filter);
+        REQUIRE(first.propagate());
+        CHECK(first.getUpper(0) < 1.1e308);
+
+        // x + y <= 1: the stored minimum overflows, and stays there once x is
+        // fixed at 0, where a fresh sum is finite and bounds y.
+        const auto two =
+            makeProblem(2, 1, {{0, 0, 1.0}, {0, 1, 1.0}}, {-kInf}, {1.0}, {-1.5e308, -1.5e308},
+                        {1e308, 1e308}, {VarType::Integer, VarType::Integer});
+        DomainPropagator stored;
+        stored.load(two);
+        stored.setActivityFilter(filter);
+        REQUIRE(stored.propagate());
+        CHECK(stored.getUpper(1) == 1e308);
+        stored.setBound(0, 0.0, 0.0);
+        REQUIRE(stored.propagate());
+        CHECK(stored.getUpper(1) < 1e301);  // the tolerance of terms this large
+    }
+}
+
 TEST_CASE("Domain: exhausting a row budget does not report a contradiction", "[domain]") {
     // The last row fixes both variables to zero and requeues itself. The
     // conflicting first row is therefore still queued after two visits.

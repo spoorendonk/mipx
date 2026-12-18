@@ -222,9 +222,9 @@ Real DomainPropagator::rowSlack(Index row) const {
         if (infinite >= 2) {
             return;
         }
-        // A single infinite term's column may get a bound. A NaN counts as
-        // unknown too.
-        if (infinite == 1 || std::isnan(room)) {
+        // A single infinite term's column may get a bound. A NaN or an
+        // overflow counts as unknown too: a fresh sum may well be finite.
+        if (infinite == 1 || !std::isfinite(room)) {
             slack = -kInf;
         } else {
             slack = std::min(slack, room);
@@ -1124,15 +1124,18 @@ bool DomainPropagator::propagateActivity(SparseVectorView rv, Real rl, Real ru, 
     // Where no column is crossed, leave alone those whose range the slack of
     // both sides covers. A side with one infinite term bounds only that
     // term's column, which is never left alone.
-    const bool skip_covered = track && crossed_cols_ == 0;
+    // A slack that overflows (or is NaN) covers nothing.
+    bool skip_covered = track && crossed_cols_ == 0;
     Real slack = kInf;
-    if (skip_covered) {
-        if (!std::isinf(ru) && inf_min_count == 0) {
-            slack = std::min(slack, ru + row_tol - act_min);
-        }
-        if (!std::isinf(rl) && inf_max_count == 0) {
-            slack = std::min(slack, act_max - rl + row_tol);
-        }
+    const auto limitSlack = [&](Real room) {
+        skip_covered = skip_covered && std::isfinite(room);
+        slack = std::min(slack, room);
+    };
+    if (!std::isinf(ru) && inf_min_count == 0) {
+        limitSlack(ru + row_tol - act_min);
+    }
+    if (!std::isinf(rl) && inf_max_count == 0) {
+        limitSlack(act_max - rl + row_tol);
     }
 
     // Try to tighten each variable's bounds.
