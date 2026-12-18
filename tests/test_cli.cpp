@@ -1840,7 +1840,7 @@ TEST_CASE("CLI: --submip-stall-nodes reaches the sub-MIPs", "[cli]") {
     const std::string base = "'" + testDataDir() +
                              "/root_cuts_mip.lp' --threads 1 --no-cuts --no-root-restart "
                              "--no-cutoff-probing --verbose --submip-rins ";
-    const auto off = runSolver(base);
+    const auto off = runSolver(base + "--submip-stall-nodes 0");
     const auto on = runSolver(base + "--submip-stall-nodes 1");
     CHECK(off.mentions("stalled=0"));
     CHECK_FALSE(off.mentions("stalled=1"));

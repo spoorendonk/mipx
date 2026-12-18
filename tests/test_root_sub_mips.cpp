@@ -37,6 +37,33 @@ void useWeakRoot(MipSolver& solver) {
     solver.setCutsEnabled(false);
 }
 
+/// Enough close solutions for 12 stalled nodes in a row, also in a nested sub-MIP.
+LpProblem randomKnapsacks(std::mt19937& rng, Index columns, Index rows) {
+    LpProblem lp;
+    lp.num_cols = columns;
+    lp.num_rows = rows;
+    lp.col_lower.assign(columns, 0.0);
+    lp.col_upper.assign(columns, 1.0);
+    lp.col_type.assign(columns, VarType::Binary);
+    lp.row_lower.assign(rows, -kInf);
+    std::uniform_int_distribution<int> weight(10, 60);
+    for (Index j = 0; j < columns; ++j) {
+        lp.obj.push_back(-static_cast<Real>(weight(rng)));
+    }
+    std::vector<Triplet> entries;
+    for (Index i = 0; i < rows; ++i) {
+        Real total = 0.0;
+        for (Index j = 0; j < columns; ++j) {
+            const Real a = weight(rng);
+            entries.push_back({i, j, a});
+            total += a;
+        }
+        lp.row_upper.push_back(std::floor(total / 2.0));
+    }
+    lp.matrix = SparseMatrix(rows, columns, entries);
+    return lp;
+}
+
 }  // namespace
 
 TEST_CASE("Objective cutoff: only better points are found", "[rootsubmip]") {
@@ -768,6 +795,36 @@ TEST_CASE("Stall limit: the root sub-MIPs take it and the solve's tree does not"
     CAPTURE(stalled, rins_stalled);
     CHECK(stalled > 0);
     CHECK(rins_stalled > 0);
+}
+
+TEST_CASE("Stall limit: on by default, but not in nested sub-MIPs", "[rootsubmip]") {
+    std::mt19937 rng(8813);
+    const DualSimplexOptions options = DualSimplexOptions::legacy();
+    Int stalled = 0;
+    Int nested_ran = 0;
+    for (Int k = 0; k < 20; ++k) {
+        const LpProblem lp = randomKnapsacks(rng, 40, 5);
+        CAPTURE(k);
+        MipSolver solver;
+        useWeakRoot(solver);
+        solver.setNodeLimit(1);
+        solver.load(lp);
+        (void)solver.solve();
+        stalled += solver.getRootReducedCostStats().sub_mips_stalled +
+                   solver.getSubMipRensStats().sub_mips_stalled;
+
+        NestedSubMips nested;
+        (void)solveSubMip(
+            lp,
+            {.lp_options = options, .node_limit = 200, .root_submip_level = 1, .submip_rins = true},
+            Deadline{}, &nested);
+        nested_ran += nested.deepest_level > 1 ? 1 : 0;
+        CHECK_FALSE(nested.stalled);
+        CHECK(nested.nested_stalled == 0);
+    }
+    CAPTURE(stalled, nested_ran);
+    CHECK(stalled > 0);
+    CHECK(nested_ran > 0);
 }
 
 TEST_CASE("Stall limit: the sub-MIPs nested in a sub-MIP do not take it", "[rootsubmip]") {

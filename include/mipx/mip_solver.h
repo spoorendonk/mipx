@@ -873,8 +873,8 @@ public:
     /// as it shares their budget.
     void setSubMipRinsEnabled(bool enabled) { submip_rins_enabled_ = enabled; }
     /// setStallNodeLimit of the root sub-MIPs and RINS's that this solve starts
-    /// itself (#881). Zero, the default, is no limit. HiGHS has 12, also for the
-    /// sub-MIPs nested in those: ending these early cost turia its incumbent.
+    /// itself (#881). Zero is no limit. The default is HiGHS's 12. HiGHS also has
+    /// it for the sub-MIPs nested in those, where it cost turia its incumbent.
     void setSubMipStallNodes(Int nodes) { submip_stall_nodes_ = std::max<Int>(0, nodes); }
     void setSymmetryEnabled(bool enabled) { symmetry_enabled_ = enabled; }
     void setExactRefinementMode(ExactRefinementMode mode) { exact_refinement_mode_ = mode; }
@@ -2039,7 +2039,8 @@ private:
     Int root_submip_level_ = 0;
     bool submip_rins_enabled_ = false;
     Int stall_node_limit_ = 0;
-    Int submip_stall_nodes_ = 0;
+    // On: saves nodes where it acts (turia, nw04), with the same incumbents (#881).
+    Int submip_stall_nodes_ = 12;
     bool conflicts_enabled_ = true;
     bool conflict_activity_branching_enabled_ = false;
     bool conflict_watches_enabled_ = false;

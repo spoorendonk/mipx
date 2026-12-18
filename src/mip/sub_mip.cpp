@@ -42,6 +42,8 @@ MipResult solveSubMip(const LpProblem& sub, const SubMipSettings& settings,
     sub_solver.setRootSubMipLevel(settings.root_submip_level);
     sub_solver.setSubMipRinsEnabled(settings.submip_rins);
     sub_solver.setStallNodeLimit(settings.stall_nodes);
+    // The limit ends there: in nested sub-MIPs it cost turia its incumbent (#881).
+    sub_solver.setSubMipStallNodes(0);
     if (settings.cutoff < kInf) {
         sub_solver.setObjectiveCutoff(settings.cutoff);
     }
@@ -415,8 +417,8 @@ MipResult MipSolver::solveRootSubMip(const DomainPropagator& domain, Real fixing
                                      Int node_limit) {
     // Deviations: the sub-MIP takes the model's rows, not the root LP's cuts,
     // and neither the parent's pseudocosts nor its cliques. It has no limit of
-    // 500 leaves beside its node limit, and HiGHS's of 12 stalled nodes only
-    // with setSubMipStallNodes, which nested sub-MIPs do not inherit.
+    // 500 leaves beside its node limit, and the sub-MIPs nested in it have none
+    // of HiGHS's 12 stalled nodes (setSubMipStallNodes).
     LpProblem sub = problem_;
     for (Index j = 0; j < sub.num_cols; ++j) {
         sub.col_lower[j] = domain.getLower(j);
