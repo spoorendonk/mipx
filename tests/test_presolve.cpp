@@ -7407,6 +7407,78 @@ TEST_CASE("Regression #818: presolve returns on infeasible sweep seeds with inte
     }
 }
 
+TEST_CASE("Regression #862: bounds pushed to infinity are infeasible, not a fixing", "[presolve]") {
+    // Seeds 273 and 79 of #603's sweep with every even column integer:
+    // enumeration's propagation overflowed an integer column's bounds to
+    // [inf, inf] (seed 79: [-inf, -inf]), and fixing the column there made
+    // the objective offset -inf (NaN).
+    LpProblem seed273 = buildSweepSeedLp(
+        "seed273", {10.0, 1.0, -0.3}, {-kInf, -103.0, -103.0}, {kInf, -2.999, kInf},
+        {-kInf, -3004996.9, -kInf, -29999.93, -kInf, -1082.0769970000001},
+        {-2988.9, kInf, -5147.005147, kInf, 500.02950996999994, -1079.997},
+        {{0, 1, 1000.0},
+         {0, 2, -2.0},
+         {0, 0, 1.0},
+         {1, 1, -1.0},
+         {1, 0, -1000.0},
+         {1, 2, 1000000.0},
+         {2, 2, 49.0},
+         {2, 0, -1000.0},
+         {3, 2, 10000.0},
+         {3, 1, 0.01},
+         {4, 2, -0.01},
+         {4, 0, 100.0},
+         {5, 0, -10.0},
+         {5, 2, 10.0},
+         {5, 1, -0.001}});
+    LpProblem seed79 = buildSweepSeedLp(
+        "seed79", {0.0, 0.0, -1000.0}, {-kInf, -kInf, -kInf}, {kInf, 1.0, kInf},
+        {1000001005.000005, -89.99909, -kInf, -kInf}, {kInf, kInf, -2990.0, -9994.009994},
+        {{0, 0, 1000000.0},
+         {0, 2, 1.0},
+         {1, 1, 10.0},
+         {1, 0, -0.1},
+         {2, 1, 10.0},
+         {2, 0, -3.0},
+         {3, 2, 1.0},
+         {3, 1, 1.0},
+         {3, 0, -10.0}});
+    for (LpProblem* lp : {&seed273, &seed79}) {
+        CAPTURE(lp->name);
+        for (Index j = 0; j < lp->num_cols; j += 2) {
+            lp->col_type[j] = VarType::Integer;
+        }
+        for (const bool mip_defaults : {false, true}) {
+            CAPTURE(mip_defaults);
+            Presolver presolver;
+            presolver.setOptions(mip_defaults ? PresolveOptions::mip() : PresolveOptions{});
+            (void)presolver.presolve(*lp);
+            CHECK(presolver.isInfeasible());
+        }
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.setTimeLimit(5.0);
+        solver.load(*lp);
+        CHECK(solver.solve().status == Status::Infeasible);
+    }
+}
+
+TEST_CASE("Presolve: an overflowing objective offset gives the model back as loaded (#862)",
+          "[presolve]") {
+    // x0 is fixed at 1e306 and costs 1e6 a unit: 1e312 is no double.
+    const LpProblem lp =
+        buildSweepSeedLp("overflow", {1e6, 1.0, 1.0}, {1e306, 0.0, 0.0}, {1e306, 10.0, 10.0}, {1.0},
+                         {kInf}, {{0, 1, 1.0}, {0, 2, 1.0}});
+    Presolver presolver;
+    const LpProblem reduced = presolver.presolve(lp);
+    CHECK_FALSE(presolver.isInfeasible());
+    CHECK(reduced.obj_offset == 0.0);
+    CHECK(reduced.num_cols == lp.num_cols);
+    CHECK(reduced.num_rows == lp.num_rows);
+    const std::vector<Real> x{1e306, 1.0, 0.0};
+    CHECK(presolver.postsolve(x) == x);
+}
+
 TEST_CASE("Regression #679: exactly infeasible sweep LPs stay infeasible through presolve",
           "[presolve]") {
     // Seeds 359 and 1434 of #603's sweep, both exactly infeasible. A

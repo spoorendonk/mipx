@@ -855,7 +855,11 @@ void DomainPropagator::collectTightenedColumns(std::vector<Index>& columns) cons
 }
 
 bool DomainPropagator::checkCrossing(Index col) {
-    if (!(lower_[col] > upper_[col] + kTol)) {
+    // A lower bound of +inf (an upper one of -inf) admits no point, though it
+    // does not exceed an infinite opposite bound: rows that tighten for ever
+    // push a bound there by overflow, and the column would then pass for one
+    // fixed at infinity (#862).
+    if (!(lower_[col] > upper_[col] + kTol) && lower_[col] != kInf && upper_[col] != -kInf) {
         return true;
     }
     if (reasons_) {

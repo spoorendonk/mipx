@@ -1518,6 +1518,25 @@ TEST_CASE("Domain: propagation stops on a row that tightens for ever", "[domain]
     CHECK(dp.getLower(0) == 0.0);
 }
 
+TEST_CASE("Domain: a bound pushed to infinity is a contradiction", "[domain]") {
+    // x >= y and 1e-200 y >= x over integers, x >= 1 and y free: y >= 1e200,
+    // then x >= 1e200, then y's bound overflows, and [inf, inf] holds no point
+    // (#862). Mirrored, the same for [-inf, -inf].
+    for (const Real sign : {1.0, -1.0}) {
+        CAPTURE(sign);
+        const Real row_lo = sign > 0 ? 0.0 : -kInf;
+        const Real row_up = sign > 0 ? kInf : 0.0;
+        const Real x_lo = sign > 0 ? 1.0 : -kInf;
+        const Real x_up = sign > 0 ? kInf : -1.0;
+        auto prob = makeProblem(2, 2, {{0, 0, 1.0}, {0, 1, -1.0}, {1, 0, -1.0}, {1, 1, 1e-200}},
+                                {row_lo, row_lo}, {row_up, row_up}, {x_lo, -kInf}, {x_up, kInf},
+                                {VarType::Integer, VarType::Integer});
+        DomainPropagator dp;
+        dp.load(prob);
+        CHECK_FALSE(dp.propagate());
+    }
+}
+
 TEST_CASE("Domain: exhausting a row budget does not report a contradiction", "[domain]") {
     // The last row fixes both variables to zero and requeues itself. The
     // conflicting first row is therefore still queued after two visits.

@@ -1078,6 +1078,13 @@ private:
     }
 
     static constexpr Real kTol = 1e-8;
+
+    /// Whether a column's bounds admit no point: crossed by more than kTol,
+    /// or a lower bound of +inf or an upper one of -inf, which crosses no
+    /// infinite opposite bound but would fix the column at infinity (#862).
+    [[nodiscard]] static constexpr bool boundsCross(Real lower, Real upper) {
+        return lower > upper + kTol || lower == kInf || upper == -kInf;
+    }
 };
 
 /// Whether `x` holds `model`: every bound and row to 1e-6, and integral where

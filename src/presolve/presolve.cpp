@@ -741,6 +741,10 @@ Index Presolver::removeFixedVariables(LpProblem& lp, std::vector<bool>& col_remo
             continue;
         }
         ++stats_.cols_examined;
+        if (boundsCross(lp.col_lower[j], lp.col_upper[j])) {
+            infeasible_ = true;
+            return changes;
+        }
         const Real width = lp.col_upper[j] - lp.col_lower[j];
         if (std::abs(width) > kTol) {
             continue;
@@ -973,7 +977,7 @@ Index Presolver::removeSingletonRows(LpProblem& lp, std::vector<bool>& col_remov
             const bool ub_gap = implied_ub < lp.col_upper[singleton_col] &&
                                 a_abs * (lp.col_upper[singleton_col] - implied_ub) > kTol;
             if (lb_gap || ub_gap) {
-                if (lp.col_lower[singleton_col] > lp.col_upper[singleton_col] + kTol) {
+                if (boundsCross(lp.col_lower[singleton_col], lp.col_upper[singleton_col])) {
                     infeasible_ = true;
                     return changes;
                 }
@@ -991,7 +995,7 @@ Index Presolver::removeSingletonRows(LpProblem& lp, std::vector<bool>& col_remov
         // the column before the end-of-round crossed-bound scan runs -- that
         // scan only looks at columns still present -- so the contradiction has
         // to be reported here or it is lost entirely.
-        if (lp.col_lower[singleton_col] > lp.col_upper[singleton_col] + kTol) {
+        if (boundsCross(lp.col_lower[singleton_col], lp.col_upper[singleton_col])) {
             infeasible_ = true;
             return changes;
         }
@@ -1028,7 +1032,7 @@ Index Presolver::removeSingletonCols(LpProblem& lp, std::vector<bool>& col_remov
         // Fixing a column with crossed bounds at one of them would bury the
         // contradiction in the postsolve stack, so report it instead -- the
         // same guard removeEmptyColumns already applies.
-        if (lp.col_lower[j] > lp.col_upper[j] + kTol) {
+        if (boundsCross(lp.col_lower[j], lp.col_upper[j])) {
             infeasible_ = true;
             return changes;
         }
@@ -4269,7 +4273,7 @@ Index Presolver::activityBoundTightening(LpProblem& lp, std::vector<bool>& col_r
                 lp.col_upper[j] = std::floor(lp.col_upper[j] + kTol);
             }
 
-            if (lp.col_lower[j] > lp.col_upper[j] + kTol) {
+            if (boundsCross(lp.col_lower[j], lp.col_upper[j])) {
                 infeasible_ = true;
                 return changes;
             }
@@ -4793,7 +4797,7 @@ Index Presolver::dualFixing(LpProblem& lp, std::vector<bool>& col_removed,
 
         // Same guard as removeSingletonCols: a lock-based fix would bury a
         // crossed bound in the postsolve stack instead of reporting it.
-        if (lp.col_lower[j] > lp.col_upper[j] + kTol) {
+        if (boundsCross(lp.col_lower[j], lp.col_upper[j])) {
             infeasible_ = true;
             return changes;
         }
@@ -5206,7 +5210,7 @@ Index Presolver::removeEmptyColumns(LpProblem& lp, std::vector<bool>& col_remove
             continue;
         }
         ++stats_.cols_examined;
-        if (lp.col_lower[j] > lp.col_upper[j] + kTol) {
+        if (boundsCross(lp.col_lower[j], lp.col_upper[j])) {
             infeasible_ = true;
             return changes;
         }
@@ -6254,7 +6258,7 @@ Index Presolver::applyTableReductions(LpProblem& lp, const TableReductions& foun
         }
         const Real new_lo = raise ? lo : lp.col_lower[j];
         const Real new_up = lower_ub ? up : lp.col_upper[j];
-        if (new_lo > new_up + kTol) {
+        if (boundsCross(new_lo, new_up)) {
             infeasible_ = true;
             return changes;
         }
@@ -7603,7 +7607,7 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
 
         // Check for infeasibility: any non-removed variable with lb > ub.
         for (Index j = 0; j < lp.num_cols; ++j) {
-            if (!col_removed[j] && lp.col_lower[j] > lp.col_upper[j] + kTol) {
+            if (!col_removed[j] && boundsCross(lp.col_lower[j], lp.col_upper[j])) {
                 infeasible_ = true;
                 break;
             }
@@ -7688,6 +7692,11 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
         LpProblem unreduced = giveUp(problem);
         stats_.gave_up_emptied_row = true;
         return unreduced;
+    }
+    // Fixings whose cost overflows leave an offset no objective can be read
+    // from, so the model goes on as loaded (#862).
+    if (!infeasible_ && !std::isfinite(lp.obj_offset) && std::isfinite(problem.obj_offset)) {
+        return giveUp(problem);
     }
     return buildReducedProblem(lp, col_removed, row_removed);
 }
