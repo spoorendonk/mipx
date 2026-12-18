@@ -82,8 +82,9 @@ inline Model lotSizing(std::mt19937& rng) {
         const Index x = m.addColumn(draw(0, 3), 0.0, capacity * most, VarType::Continuous);
         const Index y =
             m.addColumn(draw(5, 30), 0.0, most, batches ? VarType::Integer : VarType::Binary);
-        const Index next =
-            m.addColumn(draw(0, 2), 0.0, draw(0, 1) == 0.0 ? 12.0 : kInf, VarType::Continuous);
+        const Real holding = draw(0, 2);
+        const Real most_stock = draw(0, 1) == 0.0 ? 12.0 : kInf;
+        const Index next = m.addColumn(holding, 0.0, most_stock, VarType::Continuous);
         std::vector<std::pair<Index, Real>> row = {{x, 1.0}, {next, -1.0}};
         if (stock >= 0) {
             row.emplace_back(stock, 1.0);

@@ -126,7 +126,8 @@ TEST_CASE("Path mixing: random aggregations give valid cuts", "[cuts][path]") {
             std::vector<TransformedLp::RowWeight> weights;
             std::vector<PathRow> path(static_cast<std::size_t>(draw(2, 4)));
             for (PathRow& row : path) {
-                const Real weight = draw(1, 2) * (draw(0, 3) == 0.0 ? 1.0 : -1.0);
+                const Real size = draw(1, 2);
+                const Real weight = draw(0, 3) == 0.0 ? size : -size;
                 weights.push_back({static_cast<Index>(draw(0, m.problem.num_rows - 1)), weight});
                 trans_lp.aggregate(weights, false, row.inds, row.vals, row.rhs);
             }
