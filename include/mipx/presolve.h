@@ -572,9 +572,13 @@ struct PresolveOptions {
     /// once, then again on HiGHS's tryProbing (#751): while its probe budget
     /// lasts, after a call that ended in its early abort or removed more
     /// than 1% of the rows or of the columns. It replaced the older
-    /// ProbingEngine pass (#751). Off by default: on #751's smoke panel it
-    /// kept every result correct but was mixed, a better incumbent on one
-    /// model against 20% and more longer solves on two.
+    /// ProbingEngine pass (#751). Off by default: the 20-instance HiGHS
+    /// panel (#883) solved 16 of 40 runs with it against 18, in 1.19 times
+    /// the time, every result correct. app1-1's share of that is chance (3
+    /// of 6 permuted copies solved either way), but piperout-08's presolve
+    /// goes from 0.2 s to over 9 s. It lifts physiciansched6-2's root LP from
+    /// 46620 to 48566, and to HiGHS's 48774 with enable_aggregator off too;
+    /// HiGHS without its probing gets 46622.
     bool enable_probing = false;
     /// Seconds for all of the probing calls of one presolve call.
     double probing_time_limit = 5.0;
