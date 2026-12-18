@@ -1006,6 +1006,12 @@ public:
     /// What a strong-branching probe starts from (#890): by default the node's
     /// factors, with unit pricing weights. Sub-MIPs keep the default.
     void setProbeStart(ProbeStart start) { branching_rule_.setProbeStart(start); }
+    /// Bound strong branching below the root by a share of the search's LP
+    /// iterations, as HiGHS does (#915). Off by default; a sub-MIP runs
+    /// without it.
+    void setStrongBranchLpBudgetEnabled(bool enabled) {
+        branching_rule_.setStrongBranchLpBudgetEnabled(enabled);
+    }
     /// Choose the directional gain score used by reliability branching.
     /// Sub-MIPs keep the default.
     void setBranchScoreMode(BranchScoreMode mode) { branching_rule_.setScoreMode(mode); }
@@ -1430,6 +1436,9 @@ private:
     };
 
     void mergeNodeWorkStats(const NodeWorkStats& stats);
+    /// Add to the search's LP iterations, without probes and heuristics, that
+    /// bound strong branching (setStrongBranchLpBudgetEnabled).
+    void countProbeBudgetIterations(Int iterations);
     bool applyProbingImplications(DualSimplexSolver& lp, std::vector<Real>& lower,
                                   std::vector<Real>& upper, std::vector<Index>& touched,
                                   NodeWorkStats& stats) const;
@@ -2251,6 +2260,7 @@ private:
     ReliabilityBranching branching_rule_;
     BranchingTelemetry branching_stats_{};
     std::mutex branching_mutex_;
+    std::int64_t probe_budget_iterations_ = 0;
     mutable std::mutex tree_presolve_stats_mutex_;
     mutable std::mutex rc_fixing_stats_mutex_;
     // Guards the no-verdict fields of lp_stats_, which node workers update.

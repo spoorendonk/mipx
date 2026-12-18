@@ -102,6 +102,24 @@ void ReliabilityBranching::reset(Index num_cols) {
     total_cutoffs_ = 0;
     total_conflict_ = 0.0;
     conflict_weight_ = 1.0;
+    setSpentLpIterations(0, 0);
+}
+
+Int ReliabilityBranching::probeReliability() const {
+    if (!strong_branch_lp_budget_) {
+        return reliability_threshold_;
+    }
+    const std::int64_t budget = strongBranchLpBudget();
+    const std::int64_t half = budget / 2;
+    if (spent_probe_iterations_ > budget) {
+        return 0;
+    }
+    if (spent_probe_iterations_ <= half) {
+        return reliability_threshold_;
+    }
+    const Real used =
+        static_cast<Real>(spent_probe_iterations_ - half) / static_cast<Real>(budget - half);
+    return static_cast<Int>(reliability_threshold_ - used * (reliability_threshold_ - 1));
 }
 
 bool ReliabilityBranching::isReliable(Index var) const {
@@ -109,8 +127,8 @@ bool ReliabilityBranching::isReliable(Index var) const {
         return false;
     const auto& pc = pseudocosts_[var];
     const auto& [down, up] = histories_[var];
-    return pc.up_count + up.probe_cutoffs >= reliability_threshold_ &&
-           pc.down_count + down.probe_cutoffs >= reliability_threshold_;
+    const Int needed = probeReliability();
+    return pc.up_count + up.probe_cutoffs >= needed && pc.down_count + down.probe_cutoffs >= needed;
 }
 
 Real ReliabilityBranching::upPseudoCost(Index var) const {
@@ -662,6 +680,7 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
         *trace = {};
     }
     ++telemetry.selections;
+    telemetry.strong_branch_over_budget += probeReliability() == 0;
 
     std::vector<Candidate> candidates;
     candidates.reserve(static_cast<std::size_t>(problem.num_cols));

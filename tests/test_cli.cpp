@@ -120,6 +120,37 @@ TEST_CASE("CLI: --probe-start reaches strong branching", "[cli][mip]") {
     CHECK(refused.mentions("--probe-start requires basis, factors, or factors-and-weights"));
 }
 
+TEST_CASE("CLI: --strong-branch-lp-budget counts the search's and the probes' iterations",
+          "[cli][mip]") {
+    const std::string solve =
+        "'" + testDataDir() + "/root_cuts_mip.lp' --no-presolve --no-cuts --verbose ";
+    const auto number = [](const CliRun& run, const std::string& key) {
+        const auto at = run.output.find(key);
+        REQUIRE(at != std::string::npos);
+        return std::atoll(run.output.c_str() + at + key.size());
+    };
+    for (const auto* threads :
+         {"--threads 1 ", "--threads 2 ", "--threads 2 --parallel-mode opportunistic "}) {
+        CAPTURE(threads);
+        const auto run = runSolver(solve + threads + "--strong-branch-lp-budget");
+        CHECK(run.exit_code == 0);
+        CHECK(run.mentions("Objective: 2.5800000000e+02"));
+        // The rule's own counts: the root LP's and the nodes' iterations, no
+        // probe's and no heuristic's, and every probe's.
+        const auto nodes = number(run, " node_lp_it=");
+        const auto probes = number(run, "Strong branching: probe_lp_it=");
+        const auto search = number(run, "Root LP (dual -> dual): obj = 2.6301539053e+02, ") + nodes;
+        CHECK(nodes > 0);
+        CHECK(probes > 0);
+        CHECK(run.mentions("Strong branching budget: search_lp_it=" + std::to_string(search) +
+                           " probe_lp_it=" + std::to_string(probes) +
+                           " budget=" + std::to_string((100'000 + search / 2) / 4) + "\n"));
+    }
+    const auto off = runSolver(solve + "--threads 1");
+    CHECK(off.exit_code == 0);
+    CHECK_FALSE(off.mentions("Strong branching budget:"));
+}
+
 TEST_CASE("CLI: an LP-format file forced to MPS is rejected", "[cli][io]") {
     const auto run = runSolver("'" + testDataDir() + "/lp_format.lp' --format mps");
 

@@ -258,6 +258,8 @@ struct BranchingTelemetry {
     Int strong_branch_refactors = 0;
     Int strong_branch_kept_starts = 0;
     double strong_branch_seconds = 0.0;
+    /// Selections made with the probing budget spent (#915).
+    Int strong_branch_over_budget = 0;
     Int pseudocost_uses = 0;
     Int pseudocost_hits = 0;
     /// Pseudocost samples recorded from strong-branch probes.
@@ -283,6 +285,7 @@ struct BranchingTelemetry {
         strong_branch_refactors += other.strong_branch_refactors;
         strong_branch_kept_starts += other.strong_branch_kept_starts;
         strong_branch_seconds += other.strong_branch_seconds;
+        strong_branch_over_budget += other.strong_branch_over_budget;
         pseudocost_uses += other.pseudocost_uses;
         pseudocost_hits += other.pseudocost_hits;
         pseudocost_updates_strong += other.pseudocost_updates_strong;
@@ -386,6 +389,29 @@ public:
     }
     [[nodiscard]] Int strongBranchProbeThreads() const { return strong_branch_probe_threads_; }
     void setProbeStart(ProbeStart start) { probe_start_ = start; }
+    /// Bound all probing by a share of the search's LP iterations, as HiGHS
+    /// does (#915). Off by default. The budget is (100,000 + S / 2) / 4, where
+    /// S is the search's iterations outside probes and heuristics. Past half of
+    /// it the samples that make a column reliable fall linearly from the
+    /// threshold to 1; past all of it they are 0, so only a forced selection
+    /// probes. HiGHS drops the division by 4 after its third restart; here it
+    /// always applies, and each root restart counts anew.
+    void setStrongBranchLpBudgetEnabled(bool enabled) { strong_branch_lp_budget_ = enabled; }
+    [[nodiscard]] bool strongBranchLpBudgetEnabled() const { return strong_branch_lp_budget_; }
+    /// The LP iterations so far: the search's, without probes and heuristics,
+    /// and the probes'. Not while another thread selects.
+    void setSpentLpIterations(std::int64_t search, std::int64_t probes) {
+        spent_search_iterations_ = search;
+        spent_probe_iterations_ = probes;
+    }
+    /// The counts set above, and the probe iterations they allow.
+    [[nodiscard]] std::int64_t spentSearchIterations() const { return spent_search_iterations_; }
+    [[nodiscard]] std::int64_t spentProbeIterations() const { return spent_probe_iterations_; }
+    [[nodiscard]] std::int64_t strongBranchLpBudget() const {
+        return (100'000 + spent_search_iterations_ / 2) / 4;
+    }
+    /// The samples per side that now make a column reliable.
+    [[nodiscard]] Int probeReliability() const;
     void setStrongBranchIterLimit(Int iters) {
         strong_branch_iter_limit_ = std::max<Int>(1, iters);
     }
@@ -621,6 +647,9 @@ private:
     Int strong_branch_probe_threads_ = 0;  // 0: serial probes on the node's LP.
     Int strong_branch_iter_limit_ = 60;
     ProbeStart probe_start_ = ProbeStart::Factors;
+    bool strong_branch_lp_budget_ = false;
+    std::int64_t spent_search_iterations_ = 0;
+    std::int64_t spent_probe_iterations_ = 0;
     Real pseudocost_fallback_ = 1.0;
     BranchScoreMode score_mode_ = BranchScoreMode::LargerGain;
     static constexpr Real kStrongInfeasibleGain = 1e4;

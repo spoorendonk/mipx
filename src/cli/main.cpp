@@ -209,6 +209,7 @@ void printUsage(FILE* out) {
                  "[--branch-score max|balanced|product|hybrid "
                  "(last score option wins, default max)] "
                  "[--probe-start basis|factors|factors-and-weights (default factors)] "
+                 "[--strong-branch-lp-budget|--no-strong-branch-lp-budget] "
                  "[--directional-inference (serial tree)] "
                  "[--branch-subtree-history (serial tree without restarts)] "
                  "[--inference-branch-coverage (serial tree)] "
@@ -536,6 +537,7 @@ int main(int argc, char* argv[]) {
     bool conflict_lp_proofs = false;
     bool lp_objective_cutoff = true;
     mipx::ProbeStart probe_start = mipx::ProbeStart::Factors;
+    bool strong_branch_lp_budget = false;
     bool print_conflict_bench_stats = false;
     bool print_rapid_learning_bench_stats = false;
     bool log_incumbents = false;
@@ -1033,6 +1035,10 @@ int main(int argc, char* argv[]) {
                 std::fprintf(stderr, "--branch-score requires max, balanced, product, or hybrid\n");
                 return 1;
             }
+        } else if (arg == "--strong-branch-lp-budget") {
+            strong_branch_lp_budget = true;
+        } else if (arg == "--no-strong-branch-lp-budget") {
+            strong_branch_lp_budget = false;
         } else if (arg == "--probe-start" && i + 1 < argc) {
             const std::string_view start = argv[++i];
             if (start == "basis") {
@@ -2035,6 +2041,7 @@ int main(int argc, char* argv[]) {
             solver.setTreePseudocostsEnabled(tree_pseudocosts);
             solver.setBranchScoreMode(branch_score_mode);
             solver.setProbeStart(probe_start);
+            solver.setStrongBranchLpBudgetEnabled(strong_branch_lp_budget);
             solver.setDirectionalInferenceEnabled(directional_inference);
             solver.setBranchSubtreeHistoryEnabled(branch_subtree_history);
             solver.setInferenceBranchCoverageEnabled(inference_branch_coverage);

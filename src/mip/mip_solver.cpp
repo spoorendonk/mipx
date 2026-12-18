@@ -2090,6 +2090,16 @@ bool MipSolver::propagateNode(DomainPropagator& dp) {
     return ok;
 }
 
+void MipSolver::countProbeBudgetIterations(Int iterations) {
+    if (!branching_rule_.strongBranchLpBudgetEnabled()) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(branching_mutex_);
+    probe_budget_iterations_ += iterations;
+    branching_rule_.setSpentLpIterations(probe_budget_iterations_,
+                                         branching_stats_.strong_branch_probe_iters);
+}
+
 void MipSolver::mergeNodeWorkStats(const NodeWorkStats& stats) {
     lp_stats_.node_bound_apply_seconds += stats.bound_apply_seconds;
     lp_stats_.node_basis_set_seconds += stats.basis_set_seconds;
@@ -5581,6 +5591,7 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
         }
         total_lp_iters += node_iters;
         tree_node_lp_iters += node_iters;
+        countProbeBudgetIterations(node_iters);
         total_work += node_work;
         bool improved_this_node = false;
 
@@ -6238,6 +6249,7 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
                     branching_stats_ += task.branching.telemetry;
                 }
                 total_lp_iters += task.node_iters;
+                countProbeBudgetIterations(task.node_iters);
                 total_work += task.node_work;
 
                 bool found_incumbent = false;
@@ -6782,6 +6794,7 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
                 commitOpportunisticConflicts(local_conflicts);
             }
             atomic_lp_iters.fetch_add(node_iters, std::memory_order_relaxed);
+            countProbeBudgetIterations(node_iters);
             atomic_work.count(workUnitTicks(node_work));
 
             bool found_incumbent = false;
@@ -9763,6 +9776,8 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         timeLeft() > 0.0 ? root_runtime.runRootPortfolio(root_ctx, incumbent, best_solution)
                          : RootHeuristicOutcome{};
     const Int root_lp_iters = total_lp_iters;
+    probe_budget_iterations_ = 0;
+    countProbeBudgetIterations(root_lp_iters);
     total_lp_iters += root_heur_outcome.lp_iterations;
     total_work += root_heur_outcome.work_units;
     if (verbose_) {
@@ -10272,10 +10287,18 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
                 branching_stats_.strong_branch_planned_probes);
             log_.log(
                 "Strong branching: probe_lp_it=%d probe_refactors=%d kept_starts=%d "
-                "seconds=%.3f\n",
+                "over_budget=%d seconds=%.3f\n",
                 branching_stats_.strong_branch_probe_iters,
                 branching_stats_.strong_branch_refactors,
-                branching_stats_.strong_branch_kept_starts, branching_stats_.strong_branch_seconds);
+                branching_stats_.strong_branch_kept_starts,
+                branching_stats_.strong_branch_over_budget, branching_stats_.strong_branch_seconds);
+            if (branching_rule_.strongBranchLpBudgetEnabled()) {
+                log_.log(
+                    "Strong branching budget: search_lp_it=%lld probe_lp_it=%lld budget=%lld\n",
+                    static_cast<long long>(branching_rule_.spentSearchIterations()),
+                    static_cast<long long>(branching_rule_.spentProbeIterations()),
+                    static_cast<long long>(branching_rule_.strongBranchLpBudget()));
+            }
         }
         if (cut_stats_.root_rounds > 0 || cut_stats_.tree_rounds > 0) {
             log_.log(

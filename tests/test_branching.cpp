@@ -1461,6 +1461,57 @@ TEST_CASE("Hybrid probes leave no sample without a verdict", "[branching]") {
     }
 }
 
+TEST_CASE("Strong-branch LP budget lowers the samples a reliable column needs", "[branching]") {
+    ReliabilityBranching branching;
+    branching.reset(1);
+    branching.setReliabilityThreshold(8);
+    branching.setSpentLpIterations(0, 1'000'000);
+    CHECK(branching.probeReliability() == 8);  // Off by default.
+
+    branching.setStrongBranchLpBudgetEnabled(true);
+    CHECK(branching.strongBranchLpBudget() == 25'000);
+    CHECK(branching.probeReliability() == 0);
+    const auto needed = [&](std::int64_t probes) {
+        branching.setSpentLpIterations(80'000, probes);
+        return branching.probeReliability();
+    };
+    CHECK(needed(0) == 8);
+    CHECK(branching.strongBranchLpBudget() == 35'000);  // (100,000 + 80,000 / 2) / 4.
+    CHECK(needed(17'500) == 8);
+    CHECK(needed(26'250) == 4);  // Half way down: 8 - 0.5 * 7, rounded down.
+    CHECK(needed(35'000) == 1);
+    CHECK(needed(35'001) == 0);
+    CHECK(branching.isReliable(0));
+    branching.reset(1);
+    CHECK(branching.probeReliability() == 8);
+}
+
+TEST_CASE("A spent strong-branch LP budget stops all but forced probing", "[branching]") {
+    auto lp = twoBinaryProbeProblem();
+    const auto mode = GENERATE(BranchScoreMode::LargerGain, BranchScoreMode::Hybrid);
+    ScriptedBranchProbes solver({{Status::Optimal, 5.0},
+                                 {Status::Optimal, 5.0},
+                                 {Status::Optimal, 1.0},
+                                 {Status::Optimal, 1.0}});
+    solver.load(lp);
+    ReliabilityBranching branching;
+    branching.reset(lp.num_cols);
+    branching.setScoreMode(mode);
+    branching.setStrongBranchLpBudgetEnabled(true);
+    branching.setSpentLpIterations(0, 25'001);
+    BranchingTelemetry telemetry;
+    const std::vector<Real> primals = {0.5, 0.5};
+    const auto select = [&](bool force) {
+        return branching.select(solver, lp, primals, lp.col_lower, lp.col_upper, 0.0, force,
+                                telemetry);
+    };
+    CHECK(select(false).variable >= 0);
+    CHECK(telemetry.strong_branch_probes == 0);
+    CHECK(telemetry.strong_branch_over_budget == 1);
+    CHECK(select(true).variable == 0);
+    CHECK(telemetry.strong_branch_probes == 4);
+}
+
 TEST_CASE("Hybrid keeps a closed down side when the up probe runs out of time", "[branching]") {
     auto lp = twoBinaryProbeProblem();
     ScriptedBranchProbes solver({{Status::Optimal, 5.0},
