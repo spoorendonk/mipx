@@ -244,26 +244,41 @@ TEST_CASE("DualSimplex: a cutoff out of reach leaves the solve as it was",
 
 TEST_CASE("DualSimplex: a proof charges a small price at how far its column can move",
           "[dual_simplex][cutoff]") {
-    // min 50 z + 0.01 sum(w) - 9e-8 x, z >= 2, w >= 1, x <= 1e7 as a row. The
+    // min 50 z + 0.01 sum(w) - 9e-8 x, z >= 2, w >= 1, x + w_0 <= 1e7 + 1. The
     // price of x is under the dual tolerance, but x takes 0.9 off the optimum.
+    // Also with -x for x, with the row negated, and with x free.
     const bool legacy = GENERATE(false, true);
+    const Real mirror = GENERATE(1.0, -1.0);
+    const Real negate = GENERATE(1.0, -1.0);
+    const bool free = GENERATE(false, true);
+    CAPTURE(mirror, negate, free);
     const Index small = 5;
     LpProblem lp;
     lp.num_rows = lp.num_cols = small + 2;
     lp.obj.assign(lp.num_cols, 0.01);
     lp.obj[0] = 50.0;
-    lp.obj[1] = -9e-8;
+    lp.obj[1] = -9e-8 * mirror;
     lp.col_type.assign(lp.num_cols, VarType::Continuous);
     lp.col_lower.assign(lp.num_cols, 0.0);
     lp.col_upper.assign(lp.num_cols, kInf);
     lp.row_lower.assign(lp.num_rows, 1.0);
     lp.row_upper.assign(lp.num_rows, kInf);
     lp.row_lower[0] = 2.0;
-    lp.row_lower[1] = -kInf;
-    lp.row_upper[1] = 1e7;
-    std::vector<Triplet> entries;
+    lp.row_lower[1] = negate > 0.0 ? -kInf : -1e7 - 1.0;
+    lp.row_upper[1] = negate > 0.0 ? 1e7 + 1.0 : kInf;
+    if (mirror < 0.0) {
+        lp.col_lower[1] = -kInf;
+        lp.col_upper[1] = 0.0;
+    }
+    if (free) {
+        lp.col_lower[1] = -kInf;
+        lp.col_upper[1] = kInf;
+    }
+    std::vector<Triplet> entries{{1, 1, mirror * negate}, {1, 2, negate}};
     for (Index k = 0; k < lp.num_cols; ++k) {
-        entries.push_back({k, k, 1.0});
+        if (k != 1) {
+            entries.push_back({k, k, 1.0});
+        }
     }
     lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, std::move(entries));
     const Real optimum = 100.0 + 0.01 * static_cast<Real>(small) - 0.9;

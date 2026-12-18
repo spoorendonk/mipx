@@ -944,7 +944,8 @@ public:
     /// (DualSimplexSolver::setObjectiveCutoff, #889), and prune a child that a
     /// probe closed without solving it. On by default (#889's panel);
     /// a sub-MIP runs without it. With an incumbent, an infeasible node LP
-    /// mostly stops here too, before the ray that conflict learning reads
+    /// mostly stops here too, and then teaches neither the no-good that
+    /// conflict learning takes from an infeasible LP nor a ray to shorten
     /// (setConflictRayShorteningEnabled): turn it off to study those.
     void setLpObjectiveCutoffEnabled(bool enabled) { lp_objective_cutoff_enabled_ = enabled; }
     /// Turn strong branching off: branching then rests on pseudocosts alone,

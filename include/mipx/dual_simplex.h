@@ -977,9 +977,10 @@ public:
     /// from the multipliers of the true costs and the true bounds, so cost
     /// shifts and perturbations cannot fake it. A reduced cost of the wrong
     /// sign on an infinite bound is charged at the bound the rows imply for
-    /// its column, and there is no proof without one, however small it is. An
-    /// LP that is infeasible may stop here too: the dual passes every cutoff
-    /// on its way to that verdict.
+    /// its column, and there is no proof without one, however small it is,
+    /// unless it is the round-off of its own sum. An LP that is infeasible
+    /// may stop here too: the dual passes every cutoff on its way to that
+    /// verdict.
     ///
     /// After such a stop LpResult::objective is the proven bound, between the
     /// cutoff and the optimum, and getDualValues() holds the multipliers that
@@ -1494,7 +1495,9 @@ private:
     // costs @p cost (internal units), over the unperturbed bounds: at most the
     // LP's internal optimum, offset left out, whatever the basis, up to
     // round-off. A reduced cost that needs a side its column lacks takes the
-    // bound the rows imply for the column; with none the result is -kInf.
+    // bound the rows imply for the column; with none the result is -kInf,
+    // unless the reduced cost is round-off (kCutoffRoundOff of its terms, or
+    // kResolvableRelTol for a basic column), which counts as zero.
     // @p y and @p d get the multipliers it is taken at and their reduced costs.
     Real dualBound(std::span<const Real> cost, std::vector<Real>& y, std::vector<Real>& d);
 

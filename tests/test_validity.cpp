@@ -2529,36 +2529,43 @@ TEST_CASE("Validity: conflicts through reduced-cost fixings keep the enumerated 
             }
         }
         INFO("model " << t << ":\n" << describe(lp));
-        MipSolver solver;
-        solver.setVerbose(false);
-        solver.setNumThreads(config.threads);
-        solver.setParallelMode(config.mode);
-        solver.setParallelConflicts(config.threads > 1);
-        solver.setGapTolerance(0.0);
-        solver.setCutsEnabled(false);
-        solver.setPresolve(false);
-        solver.setLpObjectiveCutoffEnabled(false);  // It stops an LP short of its ray (#889).
-        // Both flags, then each alone.
-        solver.setBoundConflictLearningEnabled(t / 3 % 3 != 1);
-        solver.setConflictRayShorteningEnabled(t / 3 % 3 != 2);
-        solver.load(lp);
-        const auto result = solver.solve();
-        const auto& stats = solver.getConflictStats();
-        total.rc_bounds_explained += stats.rc_bounds_explained;
-        total.rc_bounds_unexplained += stats.rc_bounds_unexplained;
-        total.ray_after_fixing += stats.ray_after_fixing;
-        total.ray_after_fixing_qualified += stats.ray_after_fixing_qualified;
-        total.ray_explained += stats.ray_explained;
-        total.bound_conflicts_learned += stats.bound_conflicts_learned;
-        total.bound_conflict_fallbacks += stats.bound_conflict_fallbacks;
-        CHECK(stats.ray_after_fixing_qualified <= stats.ray_after_fixing);
-        if (best == kInf) {
-            CHECK(result.status == Status::Infeasible);
-            continue;
+        // The LP cutoff stops most LPs short of their rays (#889), so the
+        // counts are taken without it and the answers checked with it too.
+        for (const bool lp_cutoff : {true, false}) {
+            CAPTURE(lp_cutoff);
+            MipSolver solver;
+            solver.setVerbose(false);
+            solver.setNumThreads(config.threads);
+            solver.setParallelMode(config.mode);
+            solver.setParallelConflicts(config.threads > 1);
+            solver.setGapTolerance(0.0);
+            solver.setCutsEnabled(false);
+            solver.setPresolve(false);
+            solver.setLpObjectiveCutoffEnabled(lp_cutoff);
+            // Both flags, then each alone.
+            solver.setBoundConflictLearningEnabled(t / 3 % 3 != 1);
+            solver.setConflictRayShorteningEnabled(t / 3 % 3 != 2);
+            solver.load(lp);
+            const auto result = solver.solve();
+            const auto& stats = solver.getConflictStats();
+            if (!lp_cutoff) {
+                total.rc_bounds_explained += stats.rc_bounds_explained;
+                total.rc_bounds_unexplained += stats.rc_bounds_unexplained;
+                total.ray_after_fixing += stats.ray_after_fixing;
+                total.ray_after_fixing_qualified += stats.ray_after_fixing_qualified;
+                total.ray_explained += stats.ray_explained;
+                total.bound_conflicts_learned += stats.bound_conflicts_learned;
+                total.bound_conflict_fallbacks += stats.bound_conflict_fallbacks;
+            }
+            CHECK(stats.ray_after_fixing_qualified <= stats.ray_after_fixing);
+            if (best == kInf) {
+                CHECK(result.status == Status::Infeasible);
+                continue;
+            }
+            REQUIRE(result.status == Status::Optimal);
+            CHECK(pointFeasible(lp, result.solution, kFeasTol));
+            CHECK_THAT(result.objective, WithinAbs(best, 100 * kObjTol));
         }
-        REQUIRE(result.status == Status::Optimal);
-        CHECK(pointFeasible(lp, result.solution, kFeasTol));
-        CHECK_THAT(result.objective, WithinAbs(best, 100 * kObjTol));
     }
     INFO("fixings explained " << total.rc_bounds_explained << " unexplained "
                               << total.rc_bounds_unexplained << " rays after fixing "

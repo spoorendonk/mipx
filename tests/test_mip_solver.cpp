@@ -4074,29 +4074,37 @@ TEST_CASE("MipSolver reuses ray conflicts that need the incumbent's bounds", "[m
             optimum = std::min(optimum, std::ranges::max(load));
         }
 
-        MipSolver solver;
-        solver.setVerbose(false);
-        solver.setPresolve(false);
-        solver.setCutsEnabled(false);
-        solver.setGapTolerance(0.0);
-        solver.setNumThreads(config.threads);
-        solver.setParallelMode(config.mode);
-        solver.setParallelConflicts(config.threads > 1);
-        solver.setConflictWatchesEnabled(config.watches);
-        solver.setConflictRayShorteningEnabled(true);
-        solver.setLpObjectiveCutoffEnabled(false);  // It stops an LP short of its ray (#889).
-        solver.load(model);
-        const auto result = solver.solve();
-        REQUIRE(result.status == Status::Optimal);
-        CHECK_THAT(result.objective, WithinAbs(optimum, 1e-6));
-        const auto& stats = solver.getConflictStats();
-        CHECK(stats.ray_path_literals >= stats.ray_qualified + stats.ray_literals_dropped);
-        CHECK(stats.learned_literals >= stats.learned);
-        shortened += stats.ray_shortened;
-        scoped += stats.ray_scoped;
-        resolved += stats.ray_resolved;
-        reused += stats.ray_reused + stats.ray_tightenings;
-        samples += stats.clause_pseudocost_updates;
+        // The LP cutoff stops most LPs short of their rays (#889), so the
+        // counts are taken without it and the answers checked with it too.
+        for (const bool lp_cutoff : {true, false}) {
+            CAPTURE(lp_cutoff);
+            MipSolver solver;
+            solver.setVerbose(false);
+            solver.setPresolve(false);
+            solver.setCutsEnabled(false);
+            solver.setGapTolerance(0.0);
+            solver.setNumThreads(config.threads);
+            solver.setParallelMode(config.mode);
+            solver.setParallelConflicts(config.threads > 1);
+            solver.setConflictWatchesEnabled(config.watches);
+            solver.setConflictRayShorteningEnabled(true);
+            solver.setLpObjectiveCutoffEnabled(lp_cutoff);
+            solver.load(model);
+            const auto result = solver.solve();
+            REQUIRE(result.status == Status::Optimal);
+            CHECK_THAT(result.objective, WithinAbs(optimum, 1e-6));
+            const auto& stats = solver.getConflictStats();
+            CHECK(stats.ray_path_literals >= stats.ray_qualified + stats.ray_literals_dropped);
+            CHECK(stats.learned_literals >= stats.learned);
+            if (lp_cutoff) {
+                continue;
+            }
+            shortened += stats.ray_shortened;
+            scoped += stats.ray_scoped;
+            resolved += stats.ray_resolved;
+            reused += stats.ray_reused + stats.ray_tightenings;
+            samples += stats.clause_pseudocost_updates;
+        }
     }
     CAPTURE(shortened, scoped, resolved, reused, samples);
 #ifndef MIPX_HAS_TBB
