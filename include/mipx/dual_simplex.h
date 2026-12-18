@@ -287,6 +287,13 @@ struct DualSimplexOptions {
     // (SparseLU::setRowSingletonsFirst, #852): shorter Forrest-Tomlin row etas.
     // On by default; off under legacy().
     bool lu_row_singletons_first = true;
+    // A basis that factors singular goes back to the basis of the last
+    // factorization that succeeded, and the LU takes half the updates it had
+    // until the next one succeeds, as HiGHS's HEkk::getNonsingularInverse
+    // does (#860). Off: a crash basis, which starts the pass over; it stays
+    // the fallback. On by default (#860); off under legacy(), so the MIP's
+    // dual simplex keeps the crash basis.
+    bool singular_backtrack = true;
     // Batched count-bucket moves in the factorization's Markowitz steps
     // (SparseLU::setBatchedBucketMoves, #570): the same factors, cheaper.
     // On by default (#609); the CLI's --dual-lu-batched-buckets off.
@@ -813,6 +820,7 @@ inline DualSimplexOptions DualSimplexOptions::legacy() {
     o.lu_dense_switch_density = 0.0;
     o.lu_singleton_prepass = false;
     o.lu_row_singletons_first = false;
+    o.singular_backtrack = false;
     o.lu_batched_bucket_moves = false;
     o.lu_fast_setup = false;
     o.lu_skip_empty_buckets = false;
@@ -1296,7 +1304,8 @@ public:
         // small on use; row and column pivots that disagree; an empty ratio
         // test on a dual-infeasible basis; no BFRT group; the primal ray
         // guard on updated factors; a singular basis replaced by a crash
-        // basis.
+        // basis; or by the basis of the last factorization that succeeded
+        // (singular_backtrack).
         Int growth = 0;
         Int ft_unstable = 0;
         Int pivot_rejected = 0;
@@ -1305,6 +1314,7 @@ public:
         Int no_bfrt_group = 0;
         Int ray_guard = 0;
         Int singular_recovery = 0;
+        Int singular_backtrack = 0;
         // Adaptive: a degenerate pivot streak, consecutive high-flip BFRT
         // iterations, a stall restart from a crash basis.
         Int degenerate_stall = 0;

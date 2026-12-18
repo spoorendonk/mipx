@@ -1288,8 +1288,8 @@ bool DualSimplexSolver::refactorize(const Deadline& deadline, Int RefactorStats:
     // crash, restart, restore or a new pass's basis.
     const bool basis_from_updates =
         trigger != &RefactorStats::start && trigger != &RefactorStats::singular_recovery &&
-        trigger != &RefactorStats::stall_restart && trigger != &RefactorStats::cold_restore &&
-        trigger != &RefactorStats::unscaled_cleanup;
+        trigger != &RefactorStats::singular_backtrack && trigger != &RefactorStats::stall_restart &&
+        trigger != &RefactorStats::cold_restore && trigger != &RefactorStats::unscaled_cleanup;
     if (basis_check_samples_ > 0 && basis_from_updates && factors_available_ &&
         lu_.numUpdates() > 0) {
         ++basis_check_.checks;
@@ -3305,16 +3305,123 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     std::vector<Real> row_m(static_cast<std::size_t>(num_rows_));
     std::uint64_t merit_inputs_gen = 0;
     std::uint64_t row_m_gen = ~std::uint64_t{0};
+    // HiGHS's backtracking basis (HEkk::putBacktrackingBasis and
+    // getNonsingularInverse; singular_backtrack, #860): the basis of the last
+    // factorization that succeeded, with its nonbasic values and pricing
+    // weights. A basis that then factors singular goes back to it, and the LU
+    // takes half the updates it had until the next factorization succeeds.
+    // Without it, the crash basis below starts the pass over: on pilot87 a
+    // singular basis 340 primal pivots past the optimum of the perturbed
+    // costs cost 14000 more iterations.
+    struct BacktrackBasis {
+        bool saved = false;
+        bool weights_valid = false;
+        bool dse_active = false;
+        std::vector<Index> basis;
+        std::vector<Index> nonbasic;
+        std::vector<Index> basis_pos;
+        std::vector<Index> nonbasic_pos;
+        std::vector<BasisStatus> var_status;
+        std::vector<Real> primal;
+        std::vector<Real> weights;
+        std::vector<std::uint8_t> row_exact;
+    } backtrack;
+    bool backtrack_limit_lowered = false;
+    const auto putBacktrackingBasis = [&]() {
+        if (!options_.singular_backtrack) {
+            return;
+        }
+        backtrack.saved = true;
+        backtrack.weights_valid = dse_weights_valid_;
+        backtrack.dse_active = dse_active_;
+        backtrack.basis = basis_;
+        backtrack.nonbasic = nonbasic_;
+        backtrack.basis_pos = basis_pos_;
+        backtrack.nonbasic_pos = nonbasic_pos_;
+        backtrack.var_status = var_status_;
+        backtrack.primal = primal_;
+        backtrack.weights = devex_weights_;
+        backtrack.row_exact = dse_row_exact_;
+        // Charge: the copies.
+        chargeWork(ActualWorkStats::Rebuild, 5 * static_cast<std::uint64_t>(numVars()) +
+                                                 3 * static_cast<std::uint64_t>(num_rows_));
+        if (backtrack_limit_lowered) {
+            backtrack_limit_lowered = false;
+            lu_.setMaxUpdates(lu_update_limit);
+        }
+    };
+    // Puts the saved basis back. Its nonbasics at a bound take that bound as
+    // it is now (a bound perturbation may have come or gone since), the
+    // others the values they had then; the callers recompute the basics and
+    // the duals, as after a crash basis. Its weights come back if the
+    // pricing is still the one they were kept for.
+    const auto getBacktrackingBasis = [&]() {
+        basis_ = backtrack.basis;
+        nonbasic_ = backtrack.nonbasic;
+        basis_pos_ = backtrack.basis_pos;
+        nonbasic_pos_ = backtrack.nonbasic_pos;
+        var_status_ = backtrack.var_status;
+        for (const Index k : nonbasic_) {
+            const std::size_t ks = static_cast<std::size_t>(k);
+            switch (var_status_[ks]) {
+                case BasisStatus::AtLower:
+                case BasisStatus::Fixed:
+                    primal_[ks] = varLower(k);
+                    break;
+                case BasisStatus::AtUpper:
+                    primal_[ks] = varUpper(k);
+                    break;
+                default:
+                    primal_[ks] = backtrack.primal[ks];
+                    break;
+            }
+        }
+        if (backtrack.dse_active == dse_active_) {
+            devex_weights_ = backtrack.weights;
+            dse_row_exact_ = backtrack.row_exact;
+            dse_weights_valid_ = backtrack.weights_valid;
+        } else {
+            std::fill(devex_weights_.begin(), devex_weights_.end(), 1.0);
+            dse_row_exact_.clear();
+            dse_weights_valid_ = false;
+        }
+        devex_reset_count_ = 0;
+        chargeWork(ActualWorkStats::Rebuild, 5 * static_cast<std::uint64_t>(numVars()) +
+                                                 3 * static_cast<std::uint64_t>(num_rows_));
+    };
     const auto factorBasis = [&](Int RefactorStats::* trigger) -> bool {
         row_bounds_valid = false;
         row_x_valid = false;
         lapWork(ActualWorkStats::Other);
+        // The updates the basis is past the last factorization by.
+        const Int updates = factors_available_ ? lu_.numUpdates() : 0;
         try {
             if (refactorize(deadline, trigger)) {
                 lapWork(ActualWorkStats::Rebuild);
+                putBacktrackingBasis();
                 return true;
             }
         } catch (const std::runtime_error&) {
+            // HiGHS gives up on a backtrack within one update of the saved
+            // basis; here the crash basis takes over.
+            if (options_.singular_backtrack && backtrack.saved && updates > 1) {
+                ++basis_epoch;
+                repair_rejected_row = -1;
+                getBacktrackingBasis();
+                try {
+                    // It factored before, so it should again.
+                    if (refactorize(deadline, &RefactorStats::singular_backtrack)) {
+                        lapWork(ActualWorkStats::Rebuild);
+                        lu_.setMaxUpdates(std::max<Int>(updates / 2, 1));
+                        backtrack_limit_lowered = true;
+                        return true;
+                    }
+                    status_ = stoppedStatus(deadline);
+                    return false;
+                } catch (const std::runtime_error&) {
+                    backtrack.saved = false;
+                }
+            }
             basis_start_stats_.singular_recovery = true;
             ++basis_epoch;
             repair_rejected_row = -1;
@@ -3322,6 +3429,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             try {
                 if (refactorize(deadline, &RefactorStats::singular_recovery)) {
                     lapWork(ActualWorkStats::Rebuild);
+                    putBacktrackingBasis();
                     return true;
                 }
             } catch (const std::runtime_error&) {
@@ -6979,12 +7087,15 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 nonbasic_pos_ = std::move(loose_optimum->nonbasic_pos);
                 ++basis_epoch;
                 // A basis that factored before: were it to come back singular,
-                // the slack basis put in its place would be no optimum.
-                const Int singular = refactor_stats_.singular_recovery;
+                // the slack basis or the backtracking basis put in its place
+                // would be no optimum.
+                const Int singular =
+                    refactor_stats_.singular_recovery + refactor_stats_.singular_backtrack;
                 if (!factorBasis(&RefactorStats::empty_ratio_test)) {
                     break;
                 }
-                if (refactor_stats_.singular_recovery != singular) {
+                if (refactor_stats_.singular_recovery + refactor_stats_.singular_backtrack !=
+                    singular) {
                     status_ = Status::Error;
                     break;
                 }

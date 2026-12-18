@@ -2537,8 +2537,9 @@ int main(int argc, char* argv[]) {
                     .total = rs.start + rs.update_limit + rs.update_cost + rs.update_work +
                              rs.growth + rs.ft_unstable + rs.pivot_rejected + rs.pivot_mismatch +
                              rs.empty_ratio_test + rs.no_bfrt_group + rs.ray_guard +
-                             rs.singular_recovery + rs.degenerate_stall + rs.bfrt_high_flip +
-                             rs.stall_restart + rs.cold_restore + rs.unscaled_cleanup + rs.edits,
+                             rs.singular_recovery + rs.singular_backtrack + rs.degenerate_stall +
+                             rs.bfrt_high_flip + rs.stall_restart + rs.cold_restore +
+                             rs.unscaled_cleanup + rs.edits,
                     .update_limit = rs.update_limit,
                     .update_cost = rs.update_cost,
                     .update_work = rs.update_work};
@@ -3150,18 +3151,19 @@ int main(int argc, char* argv[]) {
                 log.log(
                     "Path refactors: start %d, update limit %d, update cost %d, update work %d, "
                     "growth %d, FT unstable %d, pivot rejected %d, pivot mismatch %d, empty "
-                    "ratio test %d, no BFRT group %d, ray guard %d, singular %d, degenerate "
-                    "stall %d, BFRT high flip %d, stall restart %d, cold restore %d, unscaled "
-                    "cleanup %d, edits %d\n",
+                    "ratio test %d, no BFRT group %d, ray guard %d, singular %d, singular "
+                    "backtrack %d, degenerate stall %d, BFRT high flip %d, stall restart %d, cold "
+                    "restore %d, unscaled cleanup %d, edits %d\n",
                     static_cast<int>(rc.start), static_cast<int>(rc.update_limit),
                     static_cast<int>(rc.update_cost), static_cast<int>(rc.update_work),
                     static_cast<int>(rc.growth), static_cast<int>(rc.ft_unstable),
                     static_cast<int>(rc.pivot_rejected), static_cast<int>(rc.pivot_mismatch),
                     static_cast<int>(rc.empty_ratio_test), static_cast<int>(rc.no_bfrt_group),
                     static_cast<int>(rc.ray_guard), static_cast<int>(rc.singular_recovery),
-                    static_cast<int>(rc.degenerate_stall), static_cast<int>(rc.bfrt_high_flip),
-                    static_cast<int>(rc.stall_restart), static_cast<int>(rc.cold_restore),
-                    static_cast<int>(rc.unscaled_cleanup), static_cast<int>(rc.edits));
+                    static_cast<int>(rc.singular_backtrack), static_cast<int>(rc.degenerate_stall),
+                    static_cast<int>(rc.bfrt_high_flip), static_cast<int>(rc.stall_restart),
+                    static_cast<int>(rc.cold_restore), static_cast<int>(rc.unscaled_cleanup),
+                    static_cast<int>(rc.edits));
             }
             if (dual_path_stats && run.actual_work) {
                 // The second work counter (#622), re-solve included: beside

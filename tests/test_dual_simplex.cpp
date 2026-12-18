@@ -14,6 +14,8 @@
 #include <cstdint>
 #include <filesystem>
 #include <optional>
+#include <span>
+#include <stdexcept>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -511,8 +513,8 @@ TEST_CASE("DualSimplex: refactorizations are counted by trigger", "[dual_simplex
     const auto total = [](const DualSimplexSolver::RefactorStats& r) {
         return r.start + r.update_limit + r.update_cost + r.update_work + r.growth + r.ft_unstable +
                r.pivot_rejected + r.pivot_mismatch + r.empty_ratio_test + r.no_bfrt_group +
-               r.ray_guard + r.singular_recovery + r.degenerate_stall + r.bfrt_high_flip +
-               r.stall_restart + r.cold_restore + r.unscaled_cleanup + r.edits;
+               r.ray_guard + r.singular_recovery + r.singular_backtrack + r.degenerate_stall +
+               r.bfrt_high_flip + r.stall_restart + r.cold_restore + r.unscaled_cleanup + r.edits;
     };
     DualSimplexSolver solver;
     solver.setVerbose(false);
@@ -2775,6 +2777,95 @@ TEST_CASE("DualSimplex: singular warm-start basis recovers to valid solve",
     CHECK_FALSE(solver.basisStartStats().cold_start);
 }
 
+namespace {
+// Counts a solve's factorizations, and from the `first`th on throws `count`
+// times what the LU throws on a singular basis, before it factors.
+class SingularFactorizations final : public mipx::LuObserver {
+public:
+    SingularFactorizations(int first, int count) : first_(first), count_(count) {}
+    void onFactorize(const SparseMatrix& /*matrix*/,
+                     std::span<const Index> /*basis_cols*/) override {
+        ++seen_;
+        if (seen_ >= first_ && seen_ < first_ + count_) {
+            throw std::runtime_error("SparseLU::factorize: singular basis matrix");
+        }
+    }
+    void onFtran(std::span<const Real> /*rhs*/, std::span<const Index> /*pattern*/,
+                 bool /*keep_spike*/) override {}
+    void onBtran(std::span<const Real> /*rhs*/, std::span<const Index> /*pattern*/) override {}
+    void onBtranResult(std::span<const Real> /*result*/,
+                       std::span<const Index> /*pattern*/) override {}
+    void onUpdate(Index /*pivot_pos*/) override {}
+    [[nodiscard]] int seen() const { return seen_; }
+
+private:
+    int first_;
+    int count_;
+    int seen_ = 0;
+};
+}  // namespace
+
+TEST_CASE("DualSimplex: a singular basis mid-solve backtracks under singular_backtrack",
+          "[dual_simplex][basis]") {
+    // #860: the third factorization, a scheduled one past updates, is made
+    // to fail as a singular basis does. singular_backtrack goes back to the
+    // basis of the second and reaches the optimum from there; without it, or
+    // when the backtracked basis fails too, the crash basis does.
+    const auto lp = buildBoxedRangedLP(120, 360);
+    struct Run {
+        LpResult result;
+        DualSimplexSolver::RefactorStats refactors;
+        bool start_singular = false;
+        int factorizations = 0;
+    };
+    const auto run = [&lp](bool backtrack, int first, int count) {
+        DualSimplexOptions opts;
+        opts.lu_update_limit = 10;
+        opts.singular_backtrack = backtrack;
+        SingularFactorizations observer(first, count);
+        DualSimplexSolver solver;
+        solver.setVerbose(false);
+        solver.setOptions(opts);
+        solver.load(lp);
+        solver.setLuObserverForBench(&observer);
+        Run r;
+        r.result = solver.solve();
+        solver.setLuObserverForBench(nullptr);
+        r.refactors = solver.getRefactorStats();
+        r.start_singular = solver.basisStartStats().singular_recovery;
+        r.factorizations = observer.seen();
+        return r;
+    };
+    const Run reference = run(true, 0, 0);
+    REQUIRE(reference.result.status == Status::Optimal);
+    REQUIRE(reference.factorizations >= 5);
+    const auto optimal = [&](const Run& r) {
+        REQUIRE(r.result.status == Status::Optimal);
+        CHECK_THAT(r.result.objective, WithinRel(reference.result.objective, 1e-9));
+    };
+
+    SECTION("backtrack") {
+        const Run r = run(true, 3, 1);
+        optimal(r);
+        CHECK(r.refactors.singular_backtrack == 1);
+        CHECK(r.refactors.singular_recovery == 0);
+        CHECK_FALSE(r.start_singular);
+    }
+    SECTION("off: a crash basis") {
+        const Run r = run(false, 3, 1);
+        optimal(r);
+        CHECK(r.refactors.singular_backtrack == 0);
+        CHECK(r.refactors.singular_recovery == 1);
+        CHECK(r.start_singular);
+    }
+    SECTION("a backtracked basis that fails too: a crash basis") {
+        const Run r = run(true, 3, 2);
+        optimal(r);
+        CHECK(r.refactors.singular_backtrack == 1);
+        CHECK(r.refactors.singular_recovery == 1);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Test: BTRAN sparse support -> buildPivotRowAlphaFromWork round-trip (#138)
 // ---------------------------------------------------------------------------
@@ -3244,6 +3335,8 @@ TEST_CASE("DualSimplex: legacy() is every default before #609", "[dual_simplex]"
     CHECK_FALSE(o.lu_singleton_prepass);
     CHECK_FALSE(o.lu_row_singletons_first);
     CHECK(DualSimplexOptions{}.lu_row_singletons_first);
+    CHECK_FALSE(o.singular_backtrack);
+    CHECK(DualSimplexOptions{}.singular_backtrack);
     CHECK_FALSE(o.lu_batched_bucket_moves);
     CHECK_FALSE(o.lu_fast_setup);
     CHECK_FALSE(o.lu_skip_empty_buckets);
