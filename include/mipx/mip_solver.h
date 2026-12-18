@@ -762,6 +762,11 @@ public:
     /// conflicts found by probing (HiGHS's separateCliques, #903), in place
     /// of the row pairs and the stored cliques. Off by default.
     void setCliqueSearch(bool enabled) { cut_family_config_.clique_search = enabled; }
+    /// Give the root's separators the variable bounds that single model rows
+    /// hold, such as x <= 384 y, as HiGHS (#910), beside those of probing.
+    /// Off by default.
+    void setRowVariableBounds(bool enabled) { row_variable_bounds_ = enabled; }
+    [[nodiscard]] bool getRowVariableBounds() const { return row_variable_bounds_; }
     /// Lifted covers of the base inequalities of setCmirDeltaSearch,
     /// setModKAggregation and setPathCuts, as HiGHS (#757). Off by default.
     void setCutGenerationCovers(bool enabled) {
@@ -2239,6 +2244,7 @@ private:
     Int probing_max_probes_per_round_ = ProbingConfig{}.max_probes_per_round;
     ImplicationGraph implication_graph_;
     VariableBoundStore vb_store_;
+    bool row_variable_bounds_ = false;
     MipProbingStats probing_stats_{};
     OverheadBudget root_learning_overhead_;
     bool root_rapid_learning_enabled_ = false;

@@ -10329,8 +10329,24 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
     // One separator call can outlast a short limit (rail507's cmir takes
     // seconds), so separation stops at the deadline too (#336).
     separators.setDeadline(Deadline::after(timeLeft()));
-    if (vb_store_.numVUBs() > 0 || vb_store_.numVLBs() > 0) {
-        separators.setVariableBoundStore(&vb_store_);
+    // With the rows' bounds the loop has a store of its own: the tree's
+    // separators keep probing's (#910).
+    VariableBoundStore root_bounds;
+    const VariableBoundStore* bounds = &vb_store_;
+    if (row_variable_bounds_) {
+        root_bounds = vb_store_;
+        if (vb_store_.numVUBs() == 0 && vb_store_.numVLBs() == 0) {
+            root_bounds.init(problem_.num_cols);
+        }
+        root_bounds.addFromRows(problem_);
+        bounds = &root_bounds;
+        if (verbose_) {
+            log_.log("Row variable bounds: %d upper, %d lower\n", root_bounds.numVUBs(),
+                     root_bounds.numVLBs());
+        }
+    }
+    if (bounds->numVUBs() > 0 || bounds->numVLBs() > 0) {
+        separators.setVariableBoundStore(bounds);
     }
     if (isCliqueTableEnabled()) {
         // Attach even when the table is still empty: cuts extracted during the

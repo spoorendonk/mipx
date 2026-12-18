@@ -7,6 +7,8 @@
 
 namespace mipx {
 
+struct LpProblem;
+
 /// A variable upper bound (VUB): x_j <= a * y_k + b, where y_k is binary.
 /// When y_k = 0: x_j <= b.  When y_k = 1: x_j <= a + b.
 struct VariableUpperBound {
@@ -47,6 +49,23 @@ public:
 
     /// Add a VLB for variable `var`: var >= coeff * binary_var + constant.
     void addVLB(Index var, Index binary_var, Real coeff, Real constant, Index source_row = -1);
+
+    /// Add the variable bounds that single rows of `problem` give under its
+    /// column bounds (#910), as HiGHS's HighsCliqueTable::extractCliques and
+    /// HighsImplications::addVUB / addVLB: for each binary and each unfixed
+    /// other column of a row, the bound the row's other columns leave the
+    /// column when the binary takes its costly value. Of the bounds of one
+    /// column by one binary the one with the tighter extreme value stays.
+    /// Stops after HiGHS's 5000000 + 10 * num_cols bounds. The store must have
+    /// the problem's columns (init).
+    ///
+    /// Deviations: a column's range is cut to the one the row itself implies,
+    /// where HiGHS's propagated domain already has it; rows
+    /// with a semicontinuous column are left out; a coefficient below 1e-9
+    /// still counts in the row's activity; HiGHS's rounding of a
+    /// fractional constant on an integer column (strengthenVarBound) is left
+    /// out, as integer column bounds leave none.
+    void addFromRows(const LpProblem& problem);
 
     /// Get all VUBs for a variable.
     [[nodiscard]] const std::vector<VariableUpperBound>& vubs(Index var) const;

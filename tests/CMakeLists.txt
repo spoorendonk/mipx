@@ -39,6 +39,7 @@ add_executable(mipx-tests
     test_path_separator.cpp
     test_tableau_separator.cpp
     test_clique_separator.cpp
+    test_row_variable_bounds.cpp
     test_cover_lifting.cpp
     flow_cover_test.cpp
     test_parallel.cpp
