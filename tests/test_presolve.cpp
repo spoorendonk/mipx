@@ -10500,17 +10500,55 @@ TEST_CASE("Presolve: a crossing within kTol no dropped row misses is accepted", 
     }
 
     // The large row is on the column the equation eliminates: postsolve clamps
-    // that column to its bounds, so the row holds at x1 = 0.
-    const LpProblem lp = rowsModel({1.0, 0.0, 1.0}, {-kInf, -kInf, 0.0}, {kInf, kInf, kInf},
-                                   {{-kInf, -1e-5, {{0, 1e4}}},
-                                    {0.0, 0.0, {{0, 1.0}, {1, -1.0}}},
-                                    {0.0, kInf, {{1, 1.0}, {2, -1.0}}}});
+    // that column to its bounds, so the row holds at x1 = 0. x2 hands x3's
+    // bound on within one pass over the rows, so that x1's bounds cross there,
+    // and no forcing row fixes it first.
+    const LpProblem lp =
+        rowsModel({1.0, 0.0, 0.0, 0.0}, {-kInf, -kInf, -kInf, -kInf}, {kInf, kInf, kInf, kInf},
+                  {{-kInf, -1e-5, {{0, 1e4}}},
+                   {0.0, 0.0, {{0, 1.0}, {1, -1.0}}},
+                   {0.0, kInf, {{3, 1.0}}},
+                   {0.0, kInf, {{2, 1.0}, {3, -1.0}}},
+                   {0.0, kInf, {{1, 1.0}, {2, -1.0}}}});
     Presolver presolver;
     const LpProblem reduced = presolver.presolve(lp);
     REQUIRE_FALSE(presolver.isInfeasible());
     CHECK_FALSE(presolver.stats().gave_up_emptied_row);
     REQUIRE(reduced.num_cols == 0);
     CHECK(pointViolation(lp, presolver.postsolve({})) <= 1e-6);
+}
+
+TEST_CASE("Presolve: a dropped row's bounds follow its column through a parallel merge",
+          "[presolve]") {
+    // #863 review. x0 <= 1 comes from a dropped row, and x0 merges with the
+    // parallel x1, whose part of the sum is at most 4, into y <= 5. The other
+    // rows ask for y >= 5 + 1e-9, so x0 = 1 + 1e-9 and the dropped row misses
+    // by 1e-9 times its coefficient: nothing through 2, 1e-5 through 1e4.
+    PresolveOptions options;
+    options.enable_parallel_cols = true;
+    for (const Real s : {1.0, -1.0}) {
+        for (const Real scale : {2.0, 1e4}) {
+            CAPTURE(s, scale);
+            const LpProblem lp =
+                rowsModel({1.0, s, 0.0, 1.0}, {0.0, s > 0.0 ? 0.0 : -kInf, -kInf, -kInf},
+                          {kInf, s > 0.0 ? kInf : 0.0, kInf, kInf},
+                          {{-kInf, scale, {{0, scale}}},
+                           {-kInf, 4.0, {{1, s}}},
+                           {5.0 + 1e-9, kInf, {{3, 1.0}}},
+                           {0.0, kInf, {{2, 1.0}, {3, -1.0}}},
+                           {0.0, kInf, {{0, 1.0}, {1, s}, {2, -1.0}}}});
+            Presolver presolver;
+            presolver.setOptions(options);
+            const LpProblem reduced = presolver.presolve(lp);
+            CHECK_FALSE(presolver.stats().gave_up_emptied_row);
+            CHECK(presolver.isInfeasible() == (scale == 1e4));
+            if (!presolver.isInfeasible()) {
+                CHECK(presolver.stats().parallel_col_changes >= 1);
+                REQUIRE(reduced.num_cols == 0);
+                CHECK(pointViolation(lp, presolver.postsolve({})) <= 1e-6);
+            }
+        }
+    }
 }
 
 TEST_CASE("Presolve: dual implied equations are exact on seed 181828", "[presolve]") {

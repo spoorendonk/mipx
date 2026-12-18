@@ -5841,8 +5841,17 @@ Index Presolver::removeParallelCols(LpProblem& lp, std::vector<bool>& col_remove
             const Real rl = lp.col_lower[rem];
             const Real ru = lp.col_upper[rem];
             postsolve_stack_.push(PostsolveParallelCol{keep, rem, s, kl, ku, rl, ru});
-            lp.col_lower[keep] = s > 0.0 ? kl + s * rl : kl + s * ru;
-            lp.col_upper[keep] = s > 0.0 ? ku + s * ru : ku + s * rl;
+            const Real add_lower = s > 0.0 ? s * rl : s * ru;
+            const Real add_upper = s > 0.0 ? s * ru : s * rl;
+            lp.col_lower[keep] = kl + add_lower;
+            lp.col_upper[keep] = ku + add_upper;
+            // Postsolve clamps x_rem to its bounds, so a y outside its own
+            // leaves the excess on x_keep and the rows dropped into it: their
+            // bounds move with the column's (#863).
+            for (Index k = last_dropped_row_[keep]; k >= 0; k = dropped_rows_[k].previous) {
+                dropped_rows_[k].lower += add_lower;
+                dropped_rows_[k].upper += add_upper;
+            }
             removeActiveColumn(*work_, rem, col_removed, row_removed, row_active_nnz,
                                col_active_nnz, next_dirty_rows, next_dirty_cols);
             next_dirty_cols[keep] = 1;
