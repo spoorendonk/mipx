@@ -323,6 +323,9 @@ private:
     /// with, kept across the calls one manager makes (clique_separator.cpp).
     struct CliqueSearch;
     std::unique_ptr<CliqueSearch> clique_search_;
+    // probeWithCliques ran to its end in this separate() call, whose
+    // implied-bound and clique families share it.
+    bool cliques_probed_ = false;
     std::int64_t lp_iterations_ = 0;
     // separateTableau()'s calls and the basis rows it tried, over the calls
     // one manager makes: HiGHS's getNumCalls() and numTries.

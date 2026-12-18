@@ -297,14 +297,13 @@ public:
     /// found only cliques at least as heavy count, so the result holds the
     /// heaviest ones found, at most 100. Each is then extended by literals of
     /// value zero, greedily in a shuffled order. The search stops after 10000
-    /// calls or `max_queries` common-clique lookups; `queries` takes those it
-    /// made. The table then drops the cliques the result contains and keeps
-    /// the larger one instead.
-    std::vector<std::vector<CliqueVar>> separateCliques(const CliqueDomain& globaldom,
-                                                        std::span<const Real> sol,
-                                                        const std::vector<Index>& cols,
-                                                        Real feastol, std::int64_t max_queries,
-                                                        std::int64_t& queries);
+    /// calls or `max_queries` common-clique lookups, or once `past_deadline`
+    /// holds; `queries` takes the lookups it made. The table then drops the cliques the result
+    /// contains and keeps the larger one instead.
+    std::vector<std::vector<CliqueVar>> separateCliques(
+        const CliqueDomain& globaldom, std::span<const Real> sol, const std::vector<Index>& cols,
+        Real feastol, std::int64_t max_queries, std::int64_t& queries,
+        const std::function<bool()>& past_deadline = {});
 
     /// The literals merging lifted into a row: (origin row, literal).
     [[nodiscard]] std::vector<std::pair<Index, CliqueVar>>& getCliqueExtensions() {

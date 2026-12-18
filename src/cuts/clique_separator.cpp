@@ -10,6 +10,8 @@
 // gives the cuts.
 //
 // Deviations from HiGHS:
+// - The search also stops at the deadline, and the family's cut budget
+//   (setMaxCutsPerFamily) caps the cuts of a call.
 // - The table starts from the rows of the LpProblem passed in, extracted on
 //   the first call. HiGHS carries presolve's table over, with the conflicts
 //   presolve's own probing found.
@@ -65,22 +67,26 @@ SeparatorManager& SeparatorManager::operator=(SeparatorManager&&) noexcept = def
 
 bool SeparatorManager::probeWithCliques(const LpProblem& problem, std::span<const Real> primals) {
     const Index n = problem.num_cols;
-    if (static_cast<Index>(probed_.size()) != n) {
+    // The table's own size, as the caller may have resized probed_.
+    if (clique_search_ == nullptr || static_cast<Index>(clique_search_->lower.size()) != n) {
         probed_.assign(n, 0);
         probing_implications_.assign(2 * static_cast<std::size_t>(n), {});
-        clique_search_.reset();
-    }
-    if (clique_search_ == nullptr) {
         clique_search_ = std::make_unique<CliqueSearch>(problem);
     }
     CliqueSearch& search = *clique_search_;
     if (search.infeasible) {
         return false;
     }
+    if (cliques_probed_) {
+        return true;
+    }
     PresolveCliqueTable& table = search.table;
 
     DomainPropagator dp;
     dp.load(problem);
+    if (!dp.prepareTimedPropagation(deadline_)) {
+        return false;
+    }
     for (Index j = 0; j < n; ++j) {
         const Real lo = std::max(dp.getLower(j), search.lower[j]);
         const Real up = std::min(dp.getUpper(j), search.upper[j]);
@@ -166,6 +172,7 @@ bool SeparatorManager::probeWithCliques(const LpProblem& problem, std::span<cons
         search.lower[j] = dp.getLower(j);
         search.upper[j] = dp.getUpper(j);
     }
+    cliques_probed_ = true;
     return true;
 }
 
@@ -241,6 +248,9 @@ Int SeparatorManager::separateCliqueSearch(const LpProblem& problem, std::span<c
             continue;
         }
         cols.push_back(j);
+        if (accepted >= max_cuts_per_family_) {
+            continue;
+        }
         if (primals[j] > search.upper[j] + kProbeFeasTol) {
             entries.assign({{j, 1.0}});
             add(entries, search.upper[j]);
@@ -254,16 +264,20 @@ Int SeparatorManager::separateCliqueSearch(const LpProblem& problem, std::span<c
     const std::int64_t max_queries = 1000000 +
                                      100 * static_cast<std::int64_t>(problem.matrix.numNonzeros()) +
                                      1000 * lp_iterations_ - search.queries;
-    if (max_queries < 0) {
+    if (max_queries < 0 || accepted >= max_cuts_per_family_ || pastDeadline()) {
         return accepted;
     }
     FixedBounds domain(search.lower, search.upper);
     std::int64_t queries = 0;
     const auto cliques =
-        search.table.separateCliques(domain, primals, cols, kProbeFeasTol, max_queries, queries);
+        search.table.separateCliques(domain, primals, cols, kProbeFeasTol, max_queries, queries,
+                                     [this] { return pastDeadline(); });
     search.queries += queries;
     work_ += static_cast<std::uint64_t>(queries);
     for (const auto& clique : cliques) {
+        if (accepted >= max_cuts_per_family_) {
+            break;
+        }
         entries.clear();
         Real rhs = 1.0;
         for (const PresolveCliqueTable::CliqueVar v : clique) {

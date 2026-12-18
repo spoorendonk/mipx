@@ -9,6 +9,7 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <span>
 #include <utility>
 #include <vector>
@@ -38,13 +39,17 @@ struct PresolveCliqueTable::BronKerboschData {
     Index maxcalls = 10000;
     Index maxcliques = 100;
     std::int64_t last_query = 0;  // numNeighbourhoodQueries() to stop after
+    const std::function<bool()>* past_deadline = nullptr;
 
     [[nodiscard]] Real weight(CliqueVar v) const {
         return v.val != 0 ? sol[at(v.col)] : 1.0 - sol[at(v.col)];
     }
+    [[nodiscard]] bool pastDeadline() const {
+        return past_deadline != nullptr && *past_deadline && (*past_deadline)();
+    }
     [[nodiscard]] bool stop(std::int64_t queries) const {
         return maxcalls == ncalls || static_cast<Index>(cliques.size()) == maxcliques ||
-               queries > last_query;
+               queries > last_query || pastDeadline();
     }
 };
 
@@ -149,12 +154,14 @@ void PresolveCliqueTable::bronKerboschRecurse(BronKerboschData& data, Index p_le
 
 std::vector<std::vector<PresolveCliqueTable::CliqueVar>> PresolveCliqueTable::separateCliques(
     const CliqueDomain& globaldom, std::span<const Real> sol, const std::vector<Index>& cols,
-    Real feastol, std::int64_t max_queries, std::int64_t& queries) {
+    Real feastol, std::int64_t max_queries, std::int64_t& queries,
+    const std::function<bool()>& past_deadline) {
     const std::int64_t first_query = num_neighbourhood_queries_;
     BronKerboschData data;
     data.sol = sol;
     data.feastol = feastol;
     data.last_query = first_query + max_queries;
+    data.past_deadline = &past_deadline;
 
     for (const Index col : cols) {
         if (colsubstituted_[at(col)] != 0 || col_deleted_[at(col)] != 0) {
@@ -170,6 +177,9 @@ std::vector<std::vector<PresolveCliqueTable::CliqueVar>> PresolveCliqueTable::se
     bronKerboschRecurse(data, static_cast<Index>(data.p.size()), nullptr, 0);
 
     for (std::vector<CliqueVar>& clique : data.cliques) {
+        if (data.pastDeadline()) {
+            break;  // an unextended clique is as valid
+        }
         auto extension_end = static_cast<Index>(data.z.size());
         for (const CliqueVar v : clique) {
             extension_end =
@@ -191,7 +201,7 @@ std::vector<std::vector<PresolveCliqueTable::CliqueVar>> PresolveCliqueTable::se
     queries = num_neighbourhood_queries_ - first_query;
 
     // HiGHS subsumes when the table has more than two cliques.
-    if (cliques_.size() > 2) {
+    if (cliques_.size() > 2 && !data.pastDeadline()) {
         for (std::vector<CliqueVar> clique : data.cliques) {
             const Index nremoved = runCliqueSubsumption(globaldom, clique);
             if (!clique.empty() && nremoved != 0) {

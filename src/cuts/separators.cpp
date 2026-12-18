@@ -136,6 +136,7 @@ Int SeparatorManager::separate(DualSimplexSolver& lp, const LpProblem& problem,
                                std::span<const Real> primals, CutPool& pool,
                                CutSeparationStats& stats, std::span<const Real> guide) {
     problem_ = &problem;
+    cliques_probed_ = false;
     Int total_added = 0;
     const auto model_point = guide.empty() ? primals : guide;
 

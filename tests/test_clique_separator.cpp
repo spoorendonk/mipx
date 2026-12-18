@@ -278,6 +278,73 @@ TEST_CASE("Clique search: a column that probing fixes gives a cut of one column"
     CHECK(pool[0].upper == 0.0);
 }
 
+TEST_CASE("Clique search: the family's cut budget caps a call", "[cuts][clique]") {
+    // Every pair of x0, x1, x2 and of x3, x4, x5 conflicts: two equal cliques.
+    Model m;
+    for (Index j = 0; j < 6; ++j) {
+        m.addColumn(-1.0, 0.0, 1.0, VarType::Binary);
+    }
+    for (const Index first : {0, 3}) {
+        m.addRow({{first, 1.0}, {first + 1, 1.0}}, -kInf, 1.0);
+        m.addRow({{first, 1.0}, {first + 2, 1.0}}, -kInf, 1.0);
+        m.addRow({{first + 1, 1.0}, {first + 2, 1.0}}, -kInf, 1.0);
+    }
+    m.finish();
+    DualSimplexSolver lp;
+    lp.setVerbose(false);
+    lp.load(m.problem);
+    REQUIRE(lp.solve().status == Status::Optimal);
+
+    for (const Int cap : {1, 50}) {
+        SeparatorManager manager;
+        manager.setConfig(cliqueConfig(true));
+        manager.setMaxCutsPerFamily(cap);
+        CutPool pool;
+        CutSeparationStats stats;
+        manager.separate(lp, m.problem, std::vector<Real>(6, 0.5), pool, stats);
+        CHECK(pool.size() == std::min<Index>(cap, 2));
+    }
+}
+
+TEST_CASE("Clique search: stops at its deadline", "[cuts][clique]") {
+    PresolveCliqueTable table(3);
+    FreeDomain domain;
+    table.addClique(domain, {CV{0, 1}, CV{1, 1}, CV{2, 1}});
+    const std::vector<Real> sol(3, 0.5);
+    std::int64_t queries = 0;
+    CHECK(table.separateCliques(domain, sol, {0, 1, 2}, 1e-6, 1000, queries, [] { return true; })
+              .empty());
+    CHECK(table.separateCliques(domain, sol, {0, 1, 2}, 1e-6, 1000, queries, [] { return false; })
+              .size() == 1);
+}
+
+TEST_CASE("Clique search: a manager starts afresh on a model of another size", "[cuts][clique]") {
+    SeparatorManager manager;
+    auto config = cliqueConfig(true);
+    // This family runs first and resizes the probing record they share.
+    config.implied_bound = config.implied_bound_probing = true;
+    manager.setConfig(config);
+    for (const Index n : {3, 6}) {
+        const Model m = pairsThroughContinuous(n);
+        DualSimplexSolver lp;
+        lp.setVerbose(false);
+        lp.load(m.problem);
+        REQUIRE(lp.solve().status == Status::Optimal);
+        CutPool pool;
+        CutSeparationStats stats;
+        const std::vector<Real> point(static_cast<std::size_t>(m.problem.num_cols), 0.5);
+        manager.separate(lp, m.problem, point, pool, stats);
+        Index cliques = 0;
+        for (Index k = 0; k < pool.size(); ++k) {
+            if (pool[k].family == CutFamily::Clique) {
+                ++cliques;
+                CHECK(pool[k].indices.size() == static_cast<std::size_t>(n));
+            }
+        }
+        CHECK(cliques == 1);
+    }
+}
+
 TEST_CASE("Clique search: cuts keep every integer point", "[cuts][clique]") {
     const bool implied_bounds = GENERATE(false, true);
     Index cuts = 0;
