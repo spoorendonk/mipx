@@ -816,8 +816,8 @@ public:
     }
     /// Searches to add, one at a time, while that one finds no point. They share its
     /// deadline, and each has its own work cap. They recompute the jump target of a non-binary
-    /// column when one of its rows changes, not only when it moves itself (#875). Zero, the
-    /// default, adds none.
+    /// column when one of its rows changes, not only when it moves itself (#875). Zero
+    /// adds none.
     void setPreRootFeasibilityJumpFreshRetries(Int retries) {
         pre_root_feasibility_jump_fresh_retries_ = std::max<Int>(0, retries);
     }
@@ -1988,7 +1988,7 @@ private:
     Int root_feasjump_max_restarts_ = HeuristicRuntimeConfig::kDefaultRootFeasibilityJumpRestarts;
     Int root_lp_rounding_iter_limit_ = HeuristicRuntimeConfig::kDefaultRootLpRoundingIterLimit;
     bool pre_root_feasibility_jump_enabled_ = true;
-    Int pre_root_feasibility_jump_fresh_retries_ = 0;
+    Int pre_root_feasibility_jump_fresh_retries_ = 7;
     bool pre_root_lp_free_enabled_ = false;
     bool pre_root_lp_free_early_stop_ = true;
     Int pre_root_lp_free_max_rounds_ = 24;
