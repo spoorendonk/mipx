@@ -2826,6 +2826,7 @@ TEST_CASE("DualSimplex: a singular basis mid-solve backtracks under singular_bac
         bool start_singular = false;
         int factorizations = 0;
         int updates_at_throw = -1;
+        Index update_cap = 0;  // the LU's, after the solve
     };
     const auto run = [&lp](bool backtrack, int first, int count) {
         DualSimplexOptions opts;
@@ -2844,6 +2845,7 @@ TEST_CASE("DualSimplex: a singular basis mid-solve backtracks under singular_bac
         r.start_singular = solver.basisStartStats().singular_recovery;
         r.factorizations = observer.seen();
         r.updates_at_throw = observer.updatesAtThrow();
+        r.update_cap = mipx::test::DualSimplexPricingAccess::refactorWindow(solver).first;
         return r;
     };
     const Run reference = run(true, 0, 0);
@@ -2852,6 +2854,8 @@ TEST_CASE("DualSimplex: a singular basis mid-solve backtracks under singular_bac
     const auto optimal = [&](const Run& r) {
         REQUIRE(r.result.status == Status::Optimal);
         CHECK_THAT(r.result.objective, WithinRel(reference.result.objective, 1e-9));
+        // The halved limit does not outlive the pass.
+        CHECK(r.update_cap == 10);
     };
 
     SECTION("backtrack") {
