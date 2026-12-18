@@ -33,6 +33,7 @@ add_executable(mipx-tests
     test_cuts.cpp
     test_cut_manager.cpp
     test_gfk_solve.cpp
+    test_parity_system.cpp
     test_mod_k_aggregation.cpp
     test_path_separator.cpp
     test_cover_lifting.cpp
@@ -104,11 +105,13 @@ set_property(SOURCE test_barrier.cpp test_barrier_dense_cols.cpp test_barrier_ti
 # (src/lp/nd_ordering.h, #629), presolve's dependent equations
 # (src/presolve/dependent_equations.h, #679), activity tightening's
 # outward quotient (src/presolve/compensated_sum.h, #669), the GF(k) solver
-# of mod-k cuts (src/cuts/gfk_solve.h, #756), and the lifted covers of the
-# shared cut generation (src/cuts/cover_lifting.h, #757).
+# of mod-k cuts (src/cuts/gfk_solve.h, #756), the lifted covers of the
+# shared cut generation (src/cuts/cover_lifting.h, #757), and parity
+# fixing's GF(2) system (src/presolve/parity_system.h, #871).
 set_property(SOURCE test_presolve_matrix.cpp test_presolve_clique_table.cpp test_dual_bounds.cpp test_rank_revealing_lu.cpp
     test_pdlp.cpp test_pdlp_residual.cpp test_nonbasic_row_matrix.cpp test_triangular_crash.cpp
     test_nd_ordering.cpp test_presolve.cpp test_gfk_solve.cpp
+    test_parity_system.cpp
     test_mod_k_aggregation.cpp test_path_separator.cpp test_cover_lifting.cpp
     test_sparse_work_vector.cpp
     APPEND PROPERTY INCLUDE_DIRECTORIES

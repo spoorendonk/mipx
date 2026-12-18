@@ -219,6 +219,11 @@ struct PresolveStats {
     /// Columns substituted out (or fixed) by simple probing on a single
     /// equation (enable_equation_probing, #752); each such equation goes too.
     Index equation_probing_changes = 0;
+    /// Bounds of integer columns tightened to the parity the all-integer
+    /// equations give them (enable_parity_fixing, #871).
+    Index parity_fixing_changes = 0;
+    /// Equations that rule left out at its work or memory limit.
+    Index parity_rows_skipped = 0;
     /// Parallel continuous columns fixed (dominated) or merged (#308).
     Index parallel_col_changes = 0;
     /// Implied-free column singletons substituted out with their row (#324).
@@ -319,6 +324,7 @@ struct PresolveStats {
     Real singleton_col_seconds = 0.0;
     Real doubleton_eq_seconds = 0.0;
     Real equation_probing_seconds = 0.0;
+    Real parity_fixing_seconds = 0.0;
     Real forcing_row_seconds = 0.0;
     Real dominated_row_seconds = 0.0;
     Real duplicate_row_seconds = 0.0;
@@ -668,6 +674,20 @@ struct PresolveOptions {
     /// the row goes. On a MIP only; not with the proof log or native SOS.
     /// Off by default until benchmarked.
     bool enable_equation_probing = false;
+    /// Parity fixing (#871): modulo 2, each equation over integer columns
+    /// with integral coefficients (divided by their greatest common
+    /// divisor) and an integral side is a linear equation over GF(2) in
+    /// the columns with an odd coefficient. A column whose parity is the
+    /// same in every solution of that system gets its bounds moved to that
+    /// parity, which fixes a binary; a system without a solution proves the
+    /// problem infeasible. No LP or bound argument sees this: enlight_hard
+    /// is 100 equations sum(x) - 2 y = b whose binaries have one solution.
+    /// Runs on a MIP only, at a fixpoint of the cheap reductions, again
+    /// while it finds something; not with the proof log. Off by default: of
+    /// 249 MIPLIB models it changes five, and solves enlight_hard, but on
+    /// copies of the other four (120 s, none solved either way) it lost one
+    /// incumbent, worsened one and improved one slightly.
+    bool enable_parity_fixing = false;
 
     /// A MIP's defaults (#737): the member defaults above, which are an LP's
     /// for any method, with the rules that a MIP panel supports switched on.
@@ -881,6 +901,12 @@ private:
                                        const std::vector<Index>& dirty_rows,
                                        std::vector<uint8_t>& next_dirty_rows,
                                        std::vector<uint8_t>& next_dirty_cols);
+    /// Parity fixing (enable_parity_fixing, #871; described there). Returns
+    /// the number of bounds moved.
+    Index fixParities(LpProblem& lp, const std::vector<bool>& col_removed,
+                      const std::vector<bool>& row_removed, std::vector<uint8_t>& next_dirty_rows,
+                      std::vector<uint8_t>& next_dirty_cols);
+
     /// Simple probing on a single equation (enable_equation_probing, #752;
     /// see the definition).
     Index probeSingleEquations(LpProblem& lp, std::vector<bool>& col_removed,
@@ -1045,6 +1071,9 @@ private:
     /// The enumeration pass runs at a fixpoint only while its last call
     /// tightened a bound (HiGHS reruns it while it shrinks the problem).
     bool enumeration_productive_ = true;
+    /// Parity fixing runs at a fixpoint only while its last call tightened
+    /// a bound.
+    bool parity_productive_ = true;
     /// HiGHS's tryProbing: probing runs at the next fixpoint (#751). Set
     /// before the first call; after each, while HiGHS's probe budget lasts
     /// and the call ended in its early abort or removed more than 1% of the

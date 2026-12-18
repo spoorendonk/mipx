@@ -86,6 +86,7 @@ add_library(mipx STATIC
     presolve/lp_folding.cpp
     lp/lazy_rows.cpp
     lp/sifting.cpp
+    presolve/parity_system.cpp
     presolve/presolve.cpp
     presolve/presolve_clique_table.cpp
     presolve/presolve_matrix.cpp

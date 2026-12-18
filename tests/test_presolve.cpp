@@ -1608,6 +1608,89 @@ constexpr VarType kC = VarType::Continuous;
 
 }  // namespace
 
+/// Presolve with parity fixing on and the rules off that could get there first.
+Presolver parityFixing(const LpProblem& lp, bool on) {
+    PresolveOptions options;
+    options.enable_parity_fixing = on;
+    options.enable_enumeration = false;
+    Presolver presolver;
+    presolver.setOptions(options);
+    static_cast<void>(presolver.presolve(lp));
+    return presolver;
+}
+
+/// Four parity equations, row i summing every x_j but x_i, less 2 y_i, with
+/// the given sides; x0..x3 have type and upper bound `type` and `upper`, and
+/// y0..y3 are integers in [0, 9]. Modulo 2 the x_j have one solution.
+LpProblem parityModel(std::vector<Real> sides, Real scale, VarType type, Real upper) {
+    std::vector<std::vector<Real>> rows;
+    for (int i = 0; i < 4; ++i) {
+        std::vector<Real> row(8, 0.0);
+        for (int j = 0; j < 4; ++j) {
+            row[j] = i == j ? 0.0 : scale;
+        }
+        row[4 + i] = -2.0 * scale;
+        rows.push_back(std::move(row));
+        sides[i] *= scale;
+    }
+    return denseRowModel({1, 1, 1, 1, 0, 0, 0, 0}, std::vector<Real>(8, 0.0),
+                         {upper, upper, upper, upper, 9, 9, 9, 9},
+                         {type, type, type, type, kI, kI, kI, kI}, rows, sides, sides);
+}
+
+TEST_CASE("Presolve: parity fixing solves a system with one solution", "[presolve]") {
+    // The sides sum to 1 mod 2, and x_i = side_i + that sum: x = (0, 1, 1, 1),
+    // as in enlight_hard (#871). Scaling the rows by 3 changes nothing.
+    for (const Real scale : {1.0, 3.0}) {
+        const LpProblem lp = parityModel({1, 0, 0, 0}, scale, kB, 1.0);
+        Presolver on = parityFixing(lp, true);
+        CHECK_FALSE(on.isInfeasible());
+        CHECK(on.stats().parity_fixing_changes == 4);
+        CHECK(on.stats().vars_removed == 8);
+        const std::vector<Real> x = on.postsolve({});
+        CHECK(x == std::vector<Real>{0, 1, 1, 1, 1, 1, 1, 1});
+        CHECK(parityFixing(lp, false).stats().parity_fixing_changes == 0);
+    }
+}
+
+TEST_CASE("Presolve: parity fixing moves an integer column's bounds", "[presolve]") {
+    // x in [0, 4]: x0 is even and keeps its bounds, the others go to [1, 3].
+    Presolver on = parityFixing(parityModel({1, 0, 0, 0}, 1.0, kI, 4.0), true);
+    CHECK_FALSE(on.isInfeasible());
+    CHECK(on.stats().parity_fixing_changes == 6);
+}
+
+TEST_CASE("Presolve: parity fixing proves a system without a solution", "[presolve]") {
+    // The sum of x1 + x2 + x3 and x0's two rows leaves 0 = 1 mod 2.
+    const LpProblem lp = denseRowModel(
+        std::vector<Real>(6, 1.0), std::vector<Real>(6, 0.0), {3, 3, 3, 5, 5, 5},
+        std::vector<VarType>(6, kI),
+        {{1, 1, 0, -2, 0, 0}, {0, 1, 1, 0, -2, 0}, {1, 0, 1, 0, 0, -2}}, {1, 1, 1}, {1, 1, 1});
+    CHECK(parityFixing(lp, true).isInfeasible());
+    CHECK_FALSE(parityFixing(lp, false).isInfeasible());
+}
+
+TEST_CASE("Presolve: parity fixing reads only integral all-integer equations", "[presolve]") {
+    SECTION("a continuous column") {
+        LpProblem lp = parityModel({1, 0, 0, 0}, 1.0, kB, 1.0);
+        for (int j = 4; j < 8; ++j) {
+            lp.col_type[j] = kC;
+        }
+        CHECK(parityFixing(lp, true).stats().parity_fixing_changes == 0);
+    }
+    SECTION("a coefficient off a whole number") {
+        const LpProblem lp = parityModel({1, 0, 0, 0}, 1.0 + 1e-9, kB, 1.0);
+        CHECK(parityFixing(lp, true).stats().parity_fixing_changes == 0);
+    }
+    SECTION("an inequality") {
+        LpProblem lp = parityModel({1, 0, 0, 0}, 1.0, kB, 1.0);
+        for (int i = 0; i < 4; ++i) {
+            lp.row_upper[i] += 1.0;
+        }
+        CHECK(parityFixing(lp, true).stats().parity_fixing_changes == 0);
+    }
+}
+
 TEST_CASE("Presolve: equation probing substitutes a symmetric equation's columns", "[presolve]") {
     // 2 x0 + x1 + x2 = 2: activity in [0, 4], x0 spans half of it, so
     // x1 = x2 = 1 - x0. The optimum is x = (0, 1, 1, 0) at -1.

@@ -48,6 +48,7 @@
 #include "dual_bounds.h"
 #include "enumeration.h"
 #include "integral_scale.h"
+#include "parity_system.h"
 #include "presolve_clique_table.h"
 #include "presolve_matrix.h"
 #include "presolve_probing.h"
@@ -547,6 +548,7 @@ constexpr PresolveRuleStat kRuleStats[] = {
      &PresolveStats::mip_singleton_stuffing_seconds},
     {"mip_singleton_exchange", &PresolveStats::mip_singleton_exchange_changes,
      &PresolveStats::mip_singleton_exchange_seconds},
+    {"parity_fixing", &PresolveStats::parity_fixing_changes, &PresolveStats::parity_fixing_seconds},
     {"enumeration", &PresolveStats::enumeration_changes, &PresolveStats::enumeration_seconds},
     {"probing", &PresolveStats::probing_changes, &PresolveStats::probing_seconds},
     // HiGHS's bench calls the rule dependent_equations.
@@ -6135,6 +6137,91 @@ Index Presolver::normaliseCliqueRows(LpProblem& lp, std::vector<bool>& col_remov
     return changes;
 }
 
+Index Presolver::fixParities(LpProblem& lp, const std::vector<bool>& col_removed,
+                             const std::vector<bool>& row_removed,
+                             std::vector<uint8_t>& next_dirty_rows,
+                             std::vector<uint8_t>& next_dirty_cols) {
+    // Below this a Real is an exact integer and so is every one next to it.
+    constexpr Real kMaxExact = 0x1p52;
+    // The elimination's limits. The whole rule then took at most 0.19 s on
+    // 249 MIPLIB models (square47, 8.5M nonzeros; a loaded Apple M-series
+    // core), and the stored rows 64 MB.
+    constexpr std::uint64_t kMaxWordOps = 100'000'000;
+    constexpr std::uint64_t kMaxWords = 8'000'000;
+    const auto exactInteger = [](Real v) { return std::abs(v) <= kMaxExact && v == std::trunc(v); };
+
+    ParitySystem system;
+    std::vector<std::pair<Index, std::int64_t>> terms;
+    std::vector<Index> odd_cols;
+    for (Index i = 0; i < lp.num_rows; ++i) {
+        const Real side = lp.row_lower[i];
+        if (row_removed[i] || side != lp.row_upper[i] || !exactInteger(side)) {
+            continue;
+        }
+        terms.clear();
+        std::int64_t divisor = 0;
+        bool integral = true;
+        for (const auto [j, a] : work_->row(i)) {
+            if (col_removed[j] || a == 0.0) {
+                continue;
+            }
+            if (lp.col_type[j] == VarType::Continuous || !exactInteger(a)) {
+                integral = false;
+                break;
+            }
+            terms.emplace_back(j, static_cast<std::int64_t>(a));
+            divisor = std::gcd(divisor, terms.back().second);
+        }
+        const auto rhs = static_cast<std::int64_t>(side);
+        if (!integral || terms.empty() || rhs % divisor != 0) {
+            continue;
+        }
+        odd_cols.clear();
+        for (const auto [j, a] : terms) {
+            if (a / divisor % 2 != 0) {
+                odd_cols.push_back(j);
+            }
+        }
+        system.addRow(odd_cols, rhs / divisor % 2 != 0);
+    }
+    if (system.numRows() == 0) {
+        return 0;
+    }
+
+    const ParitySystem::Result found = system.solve(kMaxWordOps, kMaxWords);
+    stats_.parity_rows_skipped += found.rows_skipped;
+    if (found.infeasible) {
+        infeasible_ = true;
+        return 0;
+    }
+    Index changes = 0;
+    for (const auto [j, odd] : found.fixed) {
+        // The bounds rounded to whole numbers, then each moved to the parity.
+        const auto wrongParity = [odd](Real v) {
+            return std::abs(v) < kMaxExact && (std::fmod(v, 2.0) != 0.0) != odd;
+        };
+        Real lo = std::ceil(lp.col_lower[j] - kTol);
+        Real up = std::floor(lp.col_upper[j] + kTol);
+        const bool raise = wrongParity(lo);
+        const bool lower = wrongParity(up);
+        if (!raise && !lower) {
+            continue;
+        }
+        lo += raise ? 1.0 : 0.0;
+        up -= lower ? 1.0 : 0.0;
+        if (lo > up) {
+            infeasible_ = true;
+            return changes;
+        }
+        lp.col_lower[j] = lo;
+        lp.col_upper[j] = up;
+        next_dirty_cols[j] = 1;
+        markRowsTouchingCol(*work_, j, row_removed, next_dirty_rows);
+        changes += (raise ? 1 : 0) + (lower ? 1 : 0);
+    }
+    return changes;
+}
+
 Index Presolver::enumerationPass(LpProblem& lp, std::vector<bool>& col_removed,
                                  std::vector<bool>& row_removed, std::vector<Index>& row_active_nnz,
                                  std::vector<Index>& col_active_nnz,
@@ -7096,6 +7183,7 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
     emptied_row_in_band_ = false;
     sparsify_pending_ = true;
     enumeration_productive_ = true;
+    parity_productive_ = true;
     try_probing_ = true;
 
     // Work on a copy.
@@ -7516,6 +7604,20 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
                                             col_active_nnz, next_dirty_rows, next_dirty_cols);
             });
             stats_.mip_opposing_row_changes += ch;
+            total_changes += ch;
+            held_changes += ch;
+        }
+
+        // Parity fixing (#871) holds at the integer points only, so not with
+        // the proof log, whose rows hold at every feasible point.
+        if (options_.enable_parity_fixing && !lp_only && parity_productive_ && held_changes == 0 &&
+            !infeasible_ && work_->proof == nullptr) {
+            ch = timed(stats_.parity_fixing_seconds, [&] {
+                return fixParities(lp, col_removed, row_removed, next_dirty_rows, next_dirty_cols);
+            });
+            parity_productive_ = ch > 0;
+            stats_.parity_fixing_changes += ch;
+            stats_.bounds_tightened += ch;
             total_changes += ch;
             held_changes += ch;
         }

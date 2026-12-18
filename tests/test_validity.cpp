@@ -859,6 +859,10 @@ std::vector<PresolveCase> presolveCases() {
     PresolveOptions equation_probing = o;
     equation_probing.enable_equation_probing = true;
     cases.push_back({"equation probing (opt-in)", equation_probing});
+    // Projects: every integer point of the equations has the parities.
+    PresolveOptions parity = o;
+    parity.enable_parity_fixing = true;
+    cases.push_back({"parity fixing (opt-in)", parity});
     // Weak domination fixes a column with a zero reduced cost, so with no
     // objective it drops feasible points, as dual fixing does.
     PresolveOptions dominated = o;
@@ -908,6 +912,7 @@ std::vector<PresolveCase> presolveCases() {
     all.enable_dependent_equations = true;
     all.enable_dual_implied_equations = true;
     all.enable_equation_probing = true;
+    all.enable_parity_fixing = true;
     cases.push_back({"all opt-in but parallel columns and single equations", all});
     all.enable_parallel_cols = true;
     all.enable_single_equation_dual_fixing = true;
@@ -939,6 +944,8 @@ std::vector<PresolveReduction> presolveReductions() {
          }},
         {"equation probing", &PresolveStats::equation_probing_changes,
          [](const PresolveOptions& o) { return o.enable_equation_probing; }},
+        {"parity fixing", &PresolveStats::parity_fixing_changes,
+         [](const PresolveOptions& o) { return o.enable_parity_fixing; }},
         {"forcing rows", &PresolveStats::forcing_row_changes,
          [](const PresolveOptions& o) { return o.enable_forcing_rows; }},
         {"dominated rows", &PresolveStats::dominated_row_changes, always},
@@ -1130,6 +1137,18 @@ std::vector<LpProblem> presolveAuditModels() {
     // relaxed again at the end.
     models.push_back(makeModel(Sense::Minimize, {-1, -2}, {0, 0}, {kInf, kInf}, {C, C},
                                {{1, 1}, {1, -1}}, {0.5, -1}, {4, 2}));
+    // Parity fixing (#871): row i sums every x_j but x_i, less 2 y_i; modulo
+    // 2 the x_j have one solution, then none once x0 is out of the last row.
+    for (const Real x0_last : {1.0, 0.0}) {
+        models.push_back(makeModel(Sense::Minimize, {1, 2, -1, 3, 1, -1, 2, 1},
+                                   std::vector<Real>(8, 0.0), {1, 1, 1, 1, 1, 1, 1, 1},
+                                   {B, B, B, B, I, I, I, I},
+                                   {{0, 1, 1, 1, -2, 0, 0, 0},
+                                    {1, 0, 1, 1, 0, -2, 0, 0},
+                                    {1, 1, 0, 1, 0, 0, -2, 0},
+                                    {x0_last, 1, 1, 0, 0, 0, 0, -2}},
+                                   {1, 0, 0, 0}, {1, 0, 0, 0}));
+    }
     std::mt19937 lp_rng(279);
     for (int t = 0; t < 50; ++t) {
         ModelSpec spec;

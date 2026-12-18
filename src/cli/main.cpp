@@ -58,6 +58,7 @@ constexpr PresolveRuleFlag kPresolveRuleFlags[] = {
     {"parallel-cols", &mipx::PresolveOptions::enable_parallel_cols},
     {"parallel-row-intersection", &mipx::PresolveOptions::enable_parallel_row_intersection},
     {"equation-probing", &mipx::PresolveOptions::enable_equation_probing},
+    {"parity-fixing", &mipx::PresolveOptions::enable_parity_fixing},
     {"doubleton-fill-in", &mipx::PresolveOptions::enable_doubleton_fill_in},
     {"doubleton-cancellation", &mipx::PresolveOptions::enable_doubleton_cancellation},
     {"aggregator-cancellation", &mipx::PresolveOptions::enable_aggregator_cancellation},
@@ -262,6 +263,7 @@ void printUsage(FILE* out) {
                  "[--presolve-parallel-row-intersection|"
                  "--no-presolve-parallel-row-intersection] "
                  "[--presolve-equation-probing|--no-presolve-equation-probing] "
+                 "[--presolve-parity-fixing|--no-presolve-parity-fixing] "
                  "[--presolve-doubleton-fill-in|--no-presolve-doubleton-fill-in] "
                  "[--presolve-doubleton-cancellation|--no-presolve-doubleton-cancellation] "
                  "[--presolve-aggregator-cancellation|--no-presolve-aggregator-cancellation] "
