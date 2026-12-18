@@ -207,7 +207,9 @@ the rest in finding it. HiGHS 1.16.1 as released drops the cutoff
 (`objective_bound`) when it solves a MIP, which the report lists as a wrong
 answer. Build it from source without these lines of `solveMip` in
 `highs/lp_data/HighsSolve.cpp`, for both kinds of run, and only for
-minimizations, which the panel's instances all are:
+minimizations, which the panel's instances all are. Build it with
+`-DBUILD_SHARED_LIBS=OFF`: the run records the hash of the executable, which
+does not tell one shared library from another.
 
 ```cpp
   if (options.objective_bound < kHighsInf) {

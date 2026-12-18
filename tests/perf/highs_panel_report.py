@@ -480,20 +480,19 @@ def wrong_bounds(log: Log, optimum: float, cutoff: float | None = None) -> list[
     With an optimal incumbent a bound past the optimum is right: it bounds
     what is better than the incumbent. So it is with one within the gap rule
     once the solver stops there, and with the cutoff itself if the solver
-    stopped within the gap rule of that.
+    stopped within the gap rule of that, whatever worse point it logged.
     """
     scale = max(1.0, abs(optimum))
     slack = TOL * scale
     near = slack + (GAP_RULE * scale if log.status in (*CLAIMS, PROVEN) else 0.0)
-    incumbent: float | None = math.inf  # None: found, its value not logged yet
-    if log.status == PROVEN and cutoff is not None:
-        incumbent = cutoff
+    known = cutoff if log.status == PROVEN and cutoff is not None else math.inf
+    incumbent: float | None = known  # None: found, its value not logged yet
     for e in [*log.events, Event(math.inf, log.bound, log.objective)]:
         when = f"at {e.time:.1f} s" if math.isfinite(e.time) else "at the end"
         if e.found:
             incumbent = None
         if e.incumbent is not None:
-            incumbent = e.incumbent
+            incumbent = min(e.incumbent, known)
             if incumbent < optimum - slack:
                 return [f"incumbent {incumbent:.10g} better than the optimum {optimum:.10g} {when}"]
         if e.bound is None or e.bound <= optimum + slack:

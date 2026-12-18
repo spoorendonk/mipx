@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 from pathlib import Path
 
@@ -374,6 +375,11 @@ def test_gap_limited_mipx_run_proves_the_cutoff() -> None:
     log = report.read_mipx_log(lines(late + limited), 10.0, cutoff)
     assert log.bound == 26374.2
     assert report.wrong_bounds(log, 26374.0, cutoff) == []
+    # Nor does a point worse than the cutoff, which mipx cannot use, change that.
+    jump = "     1.000 Pre-root feasibility jump: work=79 stop=feasible objective=3.0e+04\n"
+    log = report.read_mipx_log(lines(jump + late + limited), 10.0, cutoff)
+    assert log.events[0].incumbent == 30000
+    assert report.wrong_bounds(log, 26374.0, cutoff) == []
     # Not so in a run that the time limit stopped.
     log = report.read_mipx_log(lines(late + mipx_end("Time limit")), 10.0, cutoff)
     assert report.wrong_bounds(log, 26374.0, cutoff)
@@ -433,14 +439,19 @@ def test_cutoff_is_past_both_signs_of_optimum() -> None:
 
 
 def test_each_cell_is_paired_with_its_cutoff_cell() -> None:
-    cells = runner.plan_cells(["a", "b", "c"], ["orig", "p1"])
-    paired = runner.with_cutoff_cells(cells)
+    names, copies = ["a", "b", "c", "d"], ["orig", "p1", "p2"]
+    cells = runner.plan_cells(names, copies)
+    paired = runner.with_cutoff_cells(cells, len(names))
     assert len(paired) == 2 * len(cells)
+    first = {}
     seen = set()
     for (cell, order), one, two in zip(cells, paired[::2], paired[1::2], strict=True):
         assert {one, two} == {(cell, order), (f"cutoff/{cell}", order)}
-        seen.add((one[0].startswith("cutoff/"), order[0]))
+        first[cell] = one[0].startswith("cutoff/")
+        seen.add((first[cell], order[0]))
     assert len(seen) == 4  # either arm starts with either solver
+    for name in names:
+        assert first[f"{name}-orig"] != first[f"{name}-p1"] != first[f"{name}-p2"]
 
 
 def test_commands_carry_the_cutoff(tmp_path: Path) -> None:
@@ -493,6 +504,7 @@ def test_resume_solves_only_the_unfinished_cells(tmp_path: Path) -> None:
     cells = sorted(p.parent for p in out.rglob("mipx.json"))
     assert len(cells) == 4
     assert solve(resume=True) == []
+    assert "resumed" not in json.loads((out / "manifest.json").read_text())
 
     unfinished = next(c for c in cells if c.parent.name == "cutoff")
     (unfinished / "highs.json").unlink()
@@ -502,6 +514,8 @@ def test_resume_solves_only_the_unfinished_cells(tmp_path: Path) -> None:
     assert "--objective-cutoff" in again
     assert report.finished(unfinished)
     assert not (unfinished / "stale").exists()
+    (resumed,) = json.loads((out / "manifest.json").read_text())["resumed"]
+    assert resumed["jobs"] == 4
 
     with pytest.raises(SystemExit, match="another time_limit"):
         solve(resume=True, time_limit=7.0)

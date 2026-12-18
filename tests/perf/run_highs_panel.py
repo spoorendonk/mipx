@@ -245,14 +245,16 @@ def plan_cells(names: list[str], copies: list[str]) -> list[tuple[str, tuple[str
 
 
 def with_cutoff_cells(
-    cells: list[tuple[str, tuple[str, ...]]],
+    cells: list[tuple[str, tuple[str, ...]]], instances: int
 ) -> list[tuple[str, tuple[str, ...]]]:
-    """Each cell beside the same cell with the cutoff, the one that runs first
-    alternating apart from the solver that starts first."""
+    """Each of plan_cells' cells beside the same cell with the cutoff. The one
+    that runs first alternates over an instance's copies, and over pairs of
+    instances, so that each comes with either solver first."""
     paired = []
-    for i, (cell, order) in enumerate(cells):
+    for index, (cell, order) in enumerate(cells):
+        c, i = divmod(index, instances)
         pair = [(cell, order), (f"{CUTOFF}/{cell}", order)]
-        paired += pair if i // 2 % 2 == 0 else pair[::-1]
+        paired += pair if (i // 2 + c) % 2 == 0 else pair[::-1]
     return paired
 
 
@@ -372,13 +374,14 @@ def run(args: argparse.Namespace, env: EnvOf | None = None) -> Path:
     manifest = start_or_resume(out, manifest, args.resume)
     if not args.resume:
         prepare_models(panel, args.models, out, args.copies)
-    (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     cells = plan_cells([i.name for i in panel], copies)
     cutoffs = {}
     if args.cutoff:
-        cells = with_cutoff_cells(cells)
+        cells = with_cutoff_cells(cells, len(panel))
         cutoffs = {f"{CUTOFF}/{i.name}-{copy}": i.cutoff for i in panel for copy in copies}
     cells = [cell for cell in cells if not finished(out / cell[0])]
+    if cells:  # else the resume did nothing, and the manifest should not name it
+        (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     run_cells(cells, binaries, out, args.time_limit, args.jobs, env, cutoffs)
     return out
 
