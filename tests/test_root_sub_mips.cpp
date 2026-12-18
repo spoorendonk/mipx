@@ -805,8 +805,8 @@ TEST_CASE("Stall limit: on by default, but not in nested sub-MIPs", "[rootsubmip
     for (Int k = 0; k < 20; ++k) {
         const LpProblem lp = randomKnapsacks(rng, 40, 5);
         CAPTURE(k);
-        // Set up as solveSubMip does below, but with the default limit: it ends
-        // sub-MIPs here, so it would also end nested ones that inherited it.
+        // Close to what solveSubMip sets up below, but with the default limit: it
+        // ends sub-MIPs here, so these models are hard enough for it to act.
         MipSolver solver;
         solver.setVerbose(false);
         solver.setGapTolerance(0.0);
