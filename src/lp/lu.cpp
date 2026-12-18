@@ -1817,6 +1817,26 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         }
     }
 
+    // The largest |a| of a column's entries in active rows, 0 if there is none,
+    // and the row of the newest entry of that size.
+    auto walkColMax = [&](Index c) -> std::pair<Real, Index> {
+        const KernelCol& col = kcol[c];
+        Real max_abs = 0.0;
+        Index max_row = -1;
+        const Index slots = col.waste == kColLinked ? col.used : col.count;
+        for (Index s = col.start; s < col.start + slots; ++s) {
+            const Index i = c_row[s];
+            if (i < 0 || row_active[i] == 0) {
+                continue;
+            }
+            const Real absval = std::abs(c_val[s]);
+            if (absval >= max_abs) {  // skips a NaN
+                max_abs = absval;
+                max_row = i;
+            }
+        }
+        return {max_abs, max_row};
+    };
     // A column's largest |a| among its entries in active rows, 0 if there is
     // none. Each step rescans the heads of the low-count buckets, mostly
     // columns the last step left alone, so it is kept (#531): the elimination
@@ -1829,23 +1849,10 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
             if (col.waste == kColLinked && col.used / 2 > col.count) {
                 unlinkColumn(c);  // mostly tombstones
             }
-            Real m = 0.0;
-            Index max_row = -1;
-            const Index slots = col.waste == kColLinked ? col.used : col.count;
-            for (Index s = col.start; s < col.start + slots; ++s) {
-                const Index i = c_row[s];
-                if (i < 0 || row_active[i] == 0) {
-                    continue;
-                }
-                const Real absval = std::abs(c_val[s]);
-                if (absval >= m) {  // skips a NaN
-                    m = absval;
-                    max_row = i;
-                }
-            }
-            col.max_abs = m;
-            col.max_row = max_row;
+            std::tie(col.max_abs, col.max_row) = walkColMax(c);
         }
+        assert(walkColMax(c).first == col.max_abs);
+        assert(col.max_row < 0 || walkColMax(c).second == col.max_row);
         return col.max_abs;
     };
     // The row of the newest entry of that size, after colMax(c) > 0, in a
@@ -2099,9 +2106,9 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
 
     // Append column c's fill-ins, -multiplier * u for each updated row that
     // had no entry in it (last_col is not stamp), in rows_to_update's order.
-    // Returns the largest |a| of them and max_abs.
-    auto appendFills = [&] [[gnu::always_inline]] (Index c, Real u, uint64_t stamp,
-                                                   Real max_abs) -> Real {
+    // max_abs and max_row follow the largest |a|, the newest of a tie.
+    auto appendFills = [&] [[gnu::always_inline]] (Index c, Real u, uint64_t stamp, Real& max_abs,
+                                                   Index& max_row) {
         KernelCol& col = kcol[c];
         bool linked = false;
         Index len = 0;
@@ -2128,6 +2135,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
             }
             c_row[col.start + len] = t.row;
             c_val[col.start + len] = fill;
+            max_row = std::abs(fill) >= max_abs ? t.row : max_row;
             max_abs = std::max(max_abs, std::abs(fill));
             KernelRow& seg = krow[t.row];
             if (seg.end == seg.start + seg.cap) {
@@ -2142,7 +2150,6 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         }
         col.count = len - holes;
         col.used = len;
-        return max_abs;
     };
 
     // eliminateColumn for a linked column, whose slots for the step start at
@@ -2155,7 +2162,16 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
         const Real u = val[*slots];
         row[*slots] = -1;
         --col.count;
-        shrinkInCol(pivot_row, c, std::abs(u));
+        // The entries the step leaves alone are at most the kept largest, so
+        // it, or a larger one, holds if the step makes such an entry, even if
+        // the one it named goes or shrinks.
+        const bool known = col.max_abs >= 0.0;
+        bool lost = false;
+        bool held = false;
+        auto shrinks = [&](Index r, Real old_abs) {
+            lost |= !(old_abs < col.max_abs) && (col.max_row < 0 || col.max_row == r);
+        };
+        shrinks(pivot_row, std::abs(u));
         const uint64_t stamp = ++col_eliminations;
         for (const KernelUpdatedRow& t : rows_to_update) {
             const Index k = *++slots;
@@ -2170,30 +2186,39 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
                 dropFromRow(t.row, c);
                 row[k] = -1;
                 --col.count;
-                shrinkInCol(t.row, c, old_abs);
+                shrinks(t.row, old_abs);
                 continue;
             }
             val[k] = v;
-            if (col.max_abs >= 0.0 && absval >= col.max_abs) {
+            if (known && absval >= col.max_abs) {
+                // Of a tie with another row, the newest entry is not known.
+                if (absval > col.max_abs) {
+                    col.max_row = t.row;
+                } else if (col.max_row != t.row) {
+                    col.max_row = -1;
+                }
                 col.max_abs = absval;
-                col.max_row = -1;
+                held = true;
             } else {
-                shrinkInCol(t.row, c, old_abs);
+                shrinks(t.row, old_abs);
             }
         }
         while (col.used > 0 && row[col.used - 1] < 0) {
             --col.used;
         }
         if (!rows_to_update.empty()) {
-            const Real fill_max = appendFills(c, u, stamp, 0.0);
-            if (col.max_abs >= 0.0 && fill_max >= col.max_abs) {
+            Real fill_max = 0.0;
+            Index fill_row = -1;
+            appendFills(c, u, stamp, fill_max, fill_row);
+            if (known && fill_row >= 0 && fill_max >= col.max_abs) {
                 col.max_abs = fill_max;
-                col.max_row = -1;
+                col.max_row = fill_row;
+                held = true;
             }
-            // Under BTF an entry may be in a row that is not active yet.
-            if (use_btf) {
-                col.max_abs = kColMaxStale;
-            }
+        }
+        // Under BTF an entry may be in a row that is not active yet.
+        if ((lost && !held) || (use_btf && !rows_to_update.empty())) {
+            col.max_abs = kColMaxStale;
         }
         alive_count += col.count - old_count;
         if (col_active[c] != 0) {
@@ -2259,11 +2284,12 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
                 len = w;
             }
             col.count = len;
-            max_abs = appendFills(c, u, stamp, max_abs);
+            Index max_row = -1;
+            appendFills(c, u, stamp, max_abs, max_row);
             len = col.count;
             // Under BTF an entry may be in a row that is not active yet.
             col.max_abs = use_btf ? kColMaxStale : max_abs;
-            col.max_row = -1;
+            col.max_row = max_row;
         }
         alive_count += len - old_count;
         if (col_active[c] != 0) {
