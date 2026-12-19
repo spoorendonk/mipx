@@ -204,12 +204,7 @@ void DomainPropagator::applyActivityDelta(Index col, Real old_lower, Real old_up
     const bool upper_moved = old_upper != new_upper;
     const auto cv = matrix_.col(col);
     entries_visited_ += cv.size();
-    for (Index k = 0; k < cv.size(); ++k) {
-        RowActivity& row = activity_[cv.indices[k]];
-        if (!row.tracked) {
-            continue;
-        }
-        const Real a = cv.values[k];
+    const auto update = [&](RowActivity& row, Real a) {
         // The lower bound feeds the minimum activity when a > 0, the upper one
         // otherwise.
         if (lower_moved) {
@@ -223,6 +218,41 @@ void DomainPropagator::applyActivityDelta(Index col, Real old_lower, Real old_up
         row.magnitude = std::max<Real>(row.magnitude, 0.0);
         // Not a NaN term, of a zero entry in an unbounded column.
         row.threshold = std::max(row.threshold, std::abs(a) * range);
+    };
+    const Real old_bound = lower_moved ? old_lower : old_upper;
+    const Real new_bound = lower_moved ? new_lower : new_upper;
+    if (lower_moved != upper_moved && std::isfinite(old_bound) && std::isfinite(new_bound)) {
+        // Nearly every change: one side, between finite bounds. The same
+        // operations in the same order as update()'s, so the same bits,
+        // without its branches on each entry (#932).
+        constexpr Real kEps = std::numeric_limits<Real>::epsilon();
+        for (Index k = 0; k < cv.size(); ++k) {
+            RowActivity& row = activity_[cv.indices[k]];
+            if (!row.tracked) {
+                continue;
+            }
+            const Real a = cv.values[k];
+            const Real from = a * old_bound;
+            const Real to = a * new_bound;
+            const Real moved = std::abs(from) + std::abs(to);
+            if (!(moved <= std::numeric_limits<Real>::max())) [[unlikely]] {
+                update(row, a);  // a product overflowed
+                continue;
+            }
+            Real& sum = (a > 0) == lower_moved ? row.min : row.max;
+            const Real shifted = sum - from + to;
+            sum = shifted;
+            row.error += 4 * kEps * (moved + std::abs(shifted));
+            row.magnitude = std::max<Real>(row.magnitude - std::abs(from) + std::abs(to), 0.0);
+            row.threshold = std::max(row.threshold, std::abs(a) * range);
+        }
+        return;
+    }
+    for (Index k = 0; k < cv.size(); ++k) {
+        RowActivity& row = activity_[cv.indices[k]];
+        if (row.tracked) {
+            update(row, cv.values[k]);
+        }
     }
 }
 
