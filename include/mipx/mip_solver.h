@@ -1050,8 +1050,9 @@ public:
     void setTightenRefutedSidesEnabled(bool enabled) { tighten_refuted_sides_ = enabled; }
     /// Start a node from the integer column bounds that its parent's
     /// propagation and reduced-cost fixing found, not only from the branchings
-    /// (#928). Off by default; a sub-MIP runs without it.
+    /// (#928). On by default (#929); a sub-MIP runs without it.
     void setInheritBoundsEnabled(bool enabled) { inherit_bounds_ = enabled; }
+    [[nodiscard]] bool getInheritBoundsEnabled() const { return inherit_bounds_; }
     /// Choose the directional gain score used by reliability branching. Hybrid
     /// by default (#915); a sub-MIP always runs with LargerGain.
     void setBranchScoreMode(BranchScoreMode mode) { branching_rule_.setScoreMode(mode); }
@@ -2259,7 +2260,7 @@ private:
     bool conflict_lp_proofs_enabled_ = false;
     bool lp_objective_cutoff_enabled_ = true;
     bool tighten_refuted_sides_ = false;
-    bool inherit_bounds_ = false;
+    bool inherit_bounds_ = true;
     bool strong_branching_enabled_ = true;
     Int tree_branch_lookahead_probe_cap_ = 0;
     bool tree_pseudocosts_enabled_ = true;

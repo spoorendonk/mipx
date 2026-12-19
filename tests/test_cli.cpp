@@ -210,12 +210,16 @@ TEST_CASE("CLI: --inherit-bounds reports the nodes", "[cli][mip]") {
     for (const auto* threads :
          {"--threads 1 ", "--threads 2 ", "--threads 2 --parallel-mode opportunistic "}) {
         CAPTURE(threads);
-        const auto on = runSolver(solve + threads + "--inherit-bounds");
-        CHECK(on.exit_code == 0);
-        CHECK(on.mentions("Objective: 2.5800000000e+02"));
-        CHECK(on.mentions("Inherited bounds: nodes="));
-        CHECK_FALSE(on.mentions("Inherited bounds: nodes=0 "));
-        const auto off = runSolver(solve + threads + "--inherit-bounds --no-inherit-bounds");
+        // On by default (#929).
+        for (const auto* flags : {"", "--no-inherit-bounds --inherit-bounds"}) {
+            CAPTURE(flags);
+            const auto on = runSolver(solve + threads + flags);
+            CHECK(on.exit_code == 0);
+            CHECK(on.mentions("Objective: 2.5800000000e+02"));
+            CHECK(on.mentions("Inherited bounds: nodes="));
+            CHECK_FALSE(on.mentions("Inherited bounds: nodes=0 "));
+        }
+        const auto off = runSolver(solve + threads + "--no-inherit-bounds");
         CHECK(off.exit_code == 0);
         CHECK_FALSE(off.mentions("Inherited bounds:"));
     }

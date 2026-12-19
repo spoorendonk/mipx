@@ -4274,10 +4274,11 @@ TEST_CASE("MipSolver reuses ray conflicts that need the incumbent's bounds", "[m
             optimum = std::min(optimum, std::ranges::max(load));
         }
 
-        // The LP cutoff stops most LPs short of their rays (#889), so the
-        // counts are taken without it and the answers checked with it too.
-        for (const bool lp_cutoff : {true, false}) {
-            CAPTURE(lp_cutoff);
+        // The LP cutoff stops most LPs short of their rays (#889), and inherited
+        // bounds hold what the clauses found for the parent (#929), so the
+        // counts are taken without them and the answers checked with them too.
+        for (const bool defaults : {true, false}) {
+            CAPTURE(defaults);
             MipSolver solver;
             solver.setVerbose(false);
             solver.setPresolve(false);
@@ -4288,7 +4289,8 @@ TEST_CASE("MipSolver reuses ray conflicts that need the incumbent's bounds", "[m
             solver.setParallelConflicts(config.threads > 1);
             solver.setConflictWatchesEnabled(config.watches);
             solver.setConflictRayShorteningEnabled(true);
-            solver.setLpObjectiveCutoffEnabled(lp_cutoff);
+            solver.setLpObjectiveCutoffEnabled(defaults);
+            solver.setInheritBoundsEnabled(defaults);
             solver.load(model);
             const auto result = solver.solve();
             REQUIRE(result.status == Status::Optimal);
@@ -4296,7 +4298,7 @@ TEST_CASE("MipSolver reuses ray conflicts that need the incumbent's bounds", "[m
             const auto& stats = solver.getConflictStats();
             CHECK(stats.ray_path_literals >= stats.ray_qualified + stats.ray_literals_dropped);
             CHECK(stats.learned_literals >= stats.learned);
-            if (lp_cutoff) {
+            if (defaults) {
                 continue;
             }
             shortened += stats.ray_shortened;
@@ -6360,6 +6362,7 @@ TEST_CASE("MipSolver: serial restarts prefer an incumbent-compatible path", "[mi
     MipSolver solver;
     // The tree below is this score's, not the default's (#915).
     solver.setBranchScoreMode(BranchScoreMode::LargerGain);
+    solver.setInheritBoundsEnabled(false);  // Nor does it inherit bounds (#929).
     solver.setVerbose(false);
     solver.setNumThreads(1);
     solver.setCutsEnabled(false);

@@ -544,7 +544,6 @@ int main(int argc, char* argv[]) {
     mipx::ProbeStart probe_start = mipx::ProbeStart::Factors;
     bool probe_until_best_reliable = false;
     bool tighten_refuted_sides = false;
-    bool inherit_bounds = false;
     bool print_conflict_bench_stats = false;
     bool print_rapid_learning_bench_stats = false;
     bool log_incumbents = false;
@@ -583,6 +582,7 @@ int main(int argc, char* argv[]) {
     const mipx::MipSolver solver_defaults;
     auto branch_score_mode = solver_defaults.getBranchScoreMode();
     bool strong_branch_lp_budget = solver_defaults.getStrongBranchLpBudgetEnabled();
+    bool inherit_bounds = solver_defaults.getInheritBoundsEnabled();
     bool root_cut_orthogonal_selection = solver_defaults.getRootCutOrthogonalSelection();
     bool root_cut_retry_backoff = solver_defaults.getRootCutRetryBackoff();
     mipx::CutEffortMode cut_effort = mipx::CutEffortMode::Auto;

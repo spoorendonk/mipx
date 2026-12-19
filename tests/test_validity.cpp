@@ -41,6 +41,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace mipx;
@@ -2235,8 +2236,12 @@ TEST_CASE("Validity: conflicts through a continuous objective column keep the op
             }
             best = std::min(best, std::max(loads[0], loads[1]));
         }
-        for (const bool lp_proofs : {false, true}) {
-            INFO("model " << t << " LP proofs " << lp_proofs << ":\n" << describe(lp));
+        // Inherited bounds hold what the conflicts found for the parent (#929),
+        // so the counts are taken without them.
+        for (const auto& [lp_proofs, inherit] :
+             {std::pair{false, false}, std::pair{false, true}, std::pair{true, true}}) {
+            INFO("model " << t << " LP proofs " << lp_proofs << " inherit " << inherit << ":\n"
+                          << describe(lp));
             MipSolver solver;
             solver.setVerbose(false);
             solver.setNumThreads(1);
@@ -2246,13 +2251,14 @@ TEST_CASE("Validity: conflicts through a continuous objective column keep the op
             solver.setSymmetryEnabled(false);
             solver.setBoundConflictLearningEnabled(true);
             solver.setConflictLpProofsEnabled(lp_proofs);
+            solver.setInheritBoundsEnabled(inherit);
             solver.load(lp);
             const auto result = solver.solve();
             REQUIRE(result.status == Status::Optimal);
             CHECK(pointFeasible(lp, result.solution, kFeasTol));
             CHECK_THAT(result.objective, WithinAbs(best, 10 * kObjTol));
             const auto& stats = solver.getConflictStats();
-            if (!lp_proofs) {
+            if (!lp_proofs && !inherit) {
                 learned += stats.bound_conflicts_learned;
                 reused += stats.bound_conflict_tightenings + stats.bound_conflict_cutoffs;
             }

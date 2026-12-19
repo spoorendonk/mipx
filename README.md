@@ -175,7 +175,7 @@ Key options:
 | `--strong-branch-lp-budget` / `--no-strong-branch-lp-budget` | on | Bound strong branching below the root by a share of the search's LP iterations, as HiGHS does: fewer samples make a column reliable past half of the budget, and none are needed past all of it. Sub-MIPs run without it |
 | `--probe-until-best-reliable` / `--no-probe-until-best-reliable` | off | Below the root, probe until the best-scored column is reliable, not only where no candidate is. Needs `--strong-branch-lp-budget`. Sub-MIPs always take the default |
 | `--tighten-refuted-sides` / `--no-tighten-refuted-sides` | off | Below the root, propagate each side of a strong-branch probe before its LP, and at the first refuted side take the other side's bound and solve the node again instead of branching. The log counts the refuted sides. Sub-MIPs always take the default |
-| `--inherit-bounds` / `--no-inherit-bounds` | off | Start a node from the integer column bounds that its parent's propagation and reduced-cost fixing found, not only from the branchings. Sub-MIPs always take the default |
+| `--inherit-bounds` / `--no-inherit-bounds` | on | Start a node from the integer column bounds that its parent's propagation and reduced-cost fixing found, not only from the branchings. Sub-MIPs run without it |
 | `--lp-objective-cutoff` / `--no-lp-objective-cutoff` | on | Stop a node LP or a strong-branching probe once its dual bound proves nothing better than the incumbent below it, and prune a child a probe closed without solving it. With an incumbent, an infeasible node LP mostly stops there too, and then teaches neither the no-good that conflict learning takes from it nor the ray of `--conflict-ray-shortening` |
 | `--incumbent-dive <nodes>` / `--no-incumbent-dive` | 100 | Until there is an incumbent, search depth first with backtracking, in dives of about this many nodes; serial search only |
 | `--plunge-depth <n>` / `--no-plunge` | 0 (off) | Maximum consecutive dives after a branch; serial search only, and only once there is an incumbent unless `--no-incumbent-dive` is given |
@@ -251,6 +251,18 @@ set; neither setting solved any of the 20 benchmark instances, where the mean
 gap was 41.3 % against 43.9 %. rmatr100-p10 lost, 5.7 % against 4.5 %. More
 than one thread was not measured. `--branch-score max
 --no-strong-branch-lp-budget` restores the old default.
+
+Since #929 a node starts from the integer column bounds that its parent's
+propagation and reduced-cost fixing found. The evidence is small: 36 MIPLIB
+instances held out from its tuning, three copies each, one 60 s run per cell on
+one thread, with no wrong answer. 13 of 108 runs were solved against 11, the
+time ratio was 0.95 over the 14 copies that either solved, and the mean gap was
+35.01 % against 35.17 %. That takes the first root's bound where a run stopped
+after a root restart with a weaker one: ten such runs logged a weaker gap, or
+none. As logged, with no gap counted as 100 %, it was 35.94 % against 35.24 %.
+neos-498623 lost: solved in 19 s without it, not in 60 s with it. A larger tree
+can take about twice the memory. More than one thread was not measured.
+`--no-inherit-bounds` restores the old default.
 
 Barrier dualization can shrink the normal equations on LPs with many more
 rows than columns. Returned solutions and objectives use the input model's
