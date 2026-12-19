@@ -5,7 +5,7 @@
 
 namespace mipx {
 
-class LpProblem;
+struct LpProblem;
 
 /// Tighten the coefficients of a one-sided cut on its integer columns, using
 /// the column bounds of @p problem (coefficient tightening, Savelsbergh 1994).

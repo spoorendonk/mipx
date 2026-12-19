@@ -6016,19 +6016,6 @@ Index Presolver::removeParallelCols(LpProblem& lp, std::vector<bool>& col_remove
 // Presolver — root probing
 // =============================================================================
 
-namespace {
-
-/// Returns true when the column behaves as a 0/1 variable.
-inline bool isBinaryCol(const LpProblem& lp, Index col) {
-    if (lp.col_type[col] == VarType::Continuous) {
-        return false;
-    }
-    return lp.col_lower[col] > -1e-8 && lp.col_lower[col] < 1e-8 &&
-           lp.col_upper[col] > 1.0 - 1e-8 && lp.col_upper[col] < 1.0 + 1e-8;
-}
-
-}  // namespace
-
 LpProblem Presolver::propagationView(const LpProblem& lp, const std::vector<bool>& col_removed,
                                      const std::vector<bool>& row_removed) const {
     // The current reduced problem, in the same row/column indexing as `lp`:

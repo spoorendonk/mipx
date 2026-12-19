@@ -255,7 +255,8 @@ private:
     Real objective_ = 0.0;
     Int iterations_ = 0;
     bool used_gpu_ = false;
-    bool gpu_fallback_ = false;  // solveGpu() could not start; solve() runs on the CPU
+    // solveGpu() could not start; solve() runs on the CPU. Unread without CUDA.
+    [[maybe_unused]] bool gpu_fallback_ = false;
     PdlpRestartStats restart_stats_{};
 
     // Warm-start (original/unscaled space).

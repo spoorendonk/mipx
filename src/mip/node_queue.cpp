@@ -8,7 +8,9 @@ namespace mipx {
 
 NodeQueue::NodeQueue(NodePolicy policy, bool compact_indexes) : policy_(policy) {
     if (compact_indexes)
-        compact_.emplace();
+        // A value, as Clang takes a nested class with default member initializers
+        // for not default constructible where the class declares the optional.
+        compact_.emplace(CompactIndexes{});
 }
 
 namespace {
