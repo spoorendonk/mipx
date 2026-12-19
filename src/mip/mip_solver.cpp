@@ -3211,7 +3211,7 @@ bool MipSolver::enforceSymmetryBounds(std::vector<Real>& lower, std::vector<Real
     }
 
     if (work_units != nullptr) {
-        *work_units += static_cast<double>(fixes.size());
+        *work_units += static_cast<double>(fixes.size()) * kSymmetryWorkUnit;
     }
 
     std::vector<unsigned char> seen;
@@ -3256,7 +3256,7 @@ bool MipSolver::enforceSymmetryBounds(std::vector<Real>& lower, std::vector<Real
             }
         }
         if (work_units != nullptr && changed) {
-            *work_units += static_cast<double>(fixes.size());
+            *work_units += static_cast<double>(fixes.size()) * kSymmetryWorkUnit;
         }
     }
     return true;

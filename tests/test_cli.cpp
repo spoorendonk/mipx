@@ -1355,11 +1355,42 @@ TEST_CASE("CLI: a progress row counts every open node", "[cli][mip]") {
     // Rows written before a node's children were queued, or before the rest of
     // a batch was committed, read as a closed gap, and the bound fell back in
     // the next row (#887).
+    //
+    // A row comes once a work unit, so it takes a dense model, with nodes of
+    // about a unit each, to write rows on neighbouring nodes of a small tree.
     const int threads = GENERATE(1, 2);
-    const auto run =
-        runSolver("'" + testDataDir() + "/cli_features.mps' --threads " + std::to_string(threads) +
-                  " --no-cuts --no-root-restart --no-cutoff-probing"
-                  " --branch-score max");
+    constexpr int m = 80;
+    constexpr int n = 160;
+    const std::string path = (std::filesystem::temp_directory_path() /
+                              ("mipx_cli_rows_" + std::to_string(::getpid()) + ".lp"))
+                                 .string();
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out << "min\n obj:";
+        for (int j = 0; j < n; ++j) {
+            out << " + " << 20 + (j * j * 5 + j) % 17 << " x" << j;
+        }
+        out << "\nst\n";
+        for (int i = 0; i < m; ++i) {
+            int total = 0;
+            out << " r" << i << ":";
+            for (int j = 0; j < n; ++j) {
+                const int weight = 5 + (i * i * 7 + j * j * 3 + i * j * 11) % 41;
+                out << " + " << weight << " x" << j;
+                total += weight;
+            }
+            out << " >= " << total / 5 << "\n";
+        }
+        out << "binaries\n";
+        for (int j = 0; j < n; ++j) {
+            out << " x" << j << "\n";
+        }
+        out << "end\n";
+    }
+    const auto run = runSolver("'" + path + "' --threads " + std::to_string(threads) +
+                               " --no-cuts --no-root-restart --no-cutoff-probing"
+                               " --branch-score max --node-limit 20");
+    std::filesystem::remove(path);
     INFO(run.output);
     REQUIRE(run.exit_code == 0);
     const auto header = run.output.find("BestSolution");

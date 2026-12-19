@@ -1836,6 +1836,9 @@ TEST_CASE("MipSolver: symmetry cuts are applied when presolve is off", "[mip][sy
     CHECK(on_stats.cuts_applied);
     CHECK(on_stats.detect_work_units > 0.0);
     CHECK(on_stats.cut_work_units > 0.0);
+    // The symmetry steps count in the units of the rest of the work, which is
+    // far below one unit here. A budget on the total work holds both (#955).
+    CHECK(on.work_units < 1.0);
 }
 
 TEST_CASE("MipSolver: issue 185 model A keeps the optimum at defaults", "[mip][symmetry]") {
@@ -4949,7 +4952,7 @@ TEST_CASE("MipSolver learns combined LP proofs on a model with a continuous colu
           "[mip][conflicts]") {
     // min z, z >= the value a two-row knapsack leaves out. Most of its closed
     // LPs give a plain cutoff proof, and a few need the combined one.
-    constexpr Index n = 16;
+    constexpr Index n = 22;
     constexpr Index z = n;
     LpProblem lp;
     lp.num_cols = n + 1;
@@ -4967,7 +4970,7 @@ TEST_CASE("MipSolver learns combined LP proofs on a model with a continuous colu
     for (Index j = 0; j < n; ++j) {
         const Real a = 5.0 + (j * 4) % 11;
         const Real b = 4.0 + (j * 9) % 13;
-        const Real c = a + b + (j * 3) % 7;
+        const Real c = a + b + (j * 2) % 7;
         entries.push_back({0, j, a});
         entries.push_back({1, j, b});
         entries.push_back({2, j, c});

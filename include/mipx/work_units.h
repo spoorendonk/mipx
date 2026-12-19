@@ -12,6 +12,11 @@ namespace mipx {
 /// models, 920 in the geometric mean (#808).
 inline constexpr double kWorkUnitsPerSecond = 1000.0;
 
+/// Work units of one step of symmetry detection or enforcement, the weight
+/// WorkUnits gives a tick. Unscaled, the steps used up the budgets that other
+/// work shares with them, such as a restarted root's cut loop (#955).
+inline constexpr double kSymmetryWorkUnit = 1e-6;
+
 /// Deterministic work counter for platform-independent performance measurement.
 ///
 /// Counts weighted units of work (nonzeros touched, candidates scanned, etc.)

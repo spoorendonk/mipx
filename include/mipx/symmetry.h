@@ -32,6 +32,8 @@ public:
     [[nodiscard]] bool isCanonical(Index var) const;
     [[nodiscard]] const std::vector<std::vector<Index>>& orbits() const;
     [[nodiscard]] const std::vector<OrbitalFix>& orbitalFixes() const;
+    /// What detection and the added rows took, in the units of a solve's
+    /// total work.
     [[nodiscard]] double detectWorkUnits() const;
     [[nodiscard]] double cutWorkUnits() const;
 
@@ -101,8 +103,8 @@ private:
     OrbitalFixer orbital_fixer_;
     mutable IsomorphismPruner isomorphism_pruner_;
     SymbreakGenerator symbreak_generator_;
-    double detect_work_units_ = 0.0;
-    double cut_work_units_ = 0.0;
+    double detect_steps_ = 0.0;
+    double cut_steps_ = 0.0;
     bool used_full_detection_ = false;
 
     /// Max incidence graph size for full automorphism detection.

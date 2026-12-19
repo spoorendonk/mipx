@@ -1170,7 +1170,10 @@ TEST_CASE("SymmetryManager orbit and cut order is deterministic", "[symmetry]") 
     CHECK(working.row_names.size() == static_cast<std::size_t>(working.num_rows));
     CHECK(working.row_names[2] == "sym_cut_0_1");
     CHECK(working.row_names[3] == "sym_cut_2_3");
-    CHECK(manager.cutWorkUnits() == 4.0);
+    // A step each for 4 columns, their 4 entries and the orbits' 4 members,
+    // and one for each entry of the cuts, at 1e-6 units a step (#955).
+    CHECK_THAT(manager.detectWorkUnits(), Catch::Matchers::WithinAbs(12e-6, 1e-15));
+    CHECK_THAT(manager.cutWorkUnits(), Catch::Matchers::WithinAbs(4e-6, 1e-15));
 }
 
 TEST_CASE("Symmetry detection enforces canonical branching", "[branching][symmetry]") {

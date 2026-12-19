@@ -5,6 +5,7 @@
 #include "mipx/schreier_sims.h"
 #include "mipx/sparse_matrix.h"
 #include "mipx/symbreak.h"
+#include "mipx/work_units.h"
 
 #include <algorithm>
 #include <bit>
@@ -68,7 +69,7 @@ void SymmetryManager::detectByColumnSignature(const LpProblem& problem) {
     for (Index j = 0; j < problem.num_cols; ++j) {
         if (problem.col_type[j] == VarType::Continuous)
             continue;
-        detect_work_units_ += 1.0;
+        detect_steps_ += 1.0;
         ColumnSignature sig;
         sig.obj = problem.obj[j];
         sig.lb = problem.col_lower[j];
@@ -78,7 +79,7 @@ void SymmetryManager::detectByColumnSignature(const LpProblem& problem) {
         sig.entries.reserve(static_cast<size_t>(column.size()));
         for (Index k = 0; k < column.size(); ++k) {
             sig.entries.emplace_back(column.indices[k], column.values[k]);
-            detect_work_units_ += 1.0;
+            detect_steps_ += 1.0;
         }
         buckets[sig].push_back(j);
     }
@@ -102,11 +103,11 @@ void SymmetryManager::detectByColumnSignature(const LpProblem& problem) {
 void SymmetryManager::detectByAutomorphism(const LpProblem& problem) {
     // Build incidence graph.
     ColoredGraph graph = buildIncidenceGraph(problem);
-    detect_work_units_ += static_cast<double>(graph.num_vertices);
+    detect_steps_ += static_cast<double>(graph.num_vertices);
 
     // Compute automorphisms.
     automorphism_result_ = computeAutomorphisms(graph, problem.num_cols);
-    detect_work_units_ += automorphism_result_.work_units;
+    detect_steps_ += automorphism_result_.work_units;
 
     // Use the variable orbits from automorphism computation.
     orbits_ = automorphism_result_.orbits;
@@ -115,7 +116,7 @@ void SymmetryManager::detectByAutomorphism(const LpProblem& problem) {
     // Build Schreier-Sims structure if we have generators.
     if (!automorphism_result_.generators.empty()) {
         schreier_sims_.build(automorphism_result_.generators, graph.num_vertices, problem.num_cols);
-        detect_work_units_ += schreier_sims_.buildWorkUnits();
+        detect_steps_ += schreier_sims_.buildWorkUnits();
 
         // Set up orbital fixer.
         orbital_fixer_.setSchreierSims(&schreier_sims_);
@@ -133,8 +134,8 @@ void SymmetryManager::detect(const LpProblem& problem) {
     orbits_.clear();
     canonical_.assign(static_cast<std::size_t>(problem.num_cols), -1);
     orbital_fixes_.clear();
-    detect_work_units_ = 0.0;
-    cut_work_units_ = 0.0;
+    detect_steps_ = 0.0;
+    cut_steps_ = 0.0;
     used_full_detection_ = false;
     automorphism_result_ = {};
 
@@ -146,8 +147,8 @@ void SymmetryManager::detectFull(const LpProblem& problem) {
     orbits_.clear();
     canonical_.assign(static_cast<std::size_t>(problem.num_cols), -1);
     orbital_fixes_.clear();
-    detect_work_units_ = 0.0;
-    cut_work_units_ = 0.0;
+    detect_steps_ = 0.0;
+    cut_steps_ = 0.0;
     used_full_detection_ = false;
     automorphism_result_ = {};
 
@@ -172,7 +173,7 @@ void SymmetryManager::detectFull(const LpProblem& problem) {
 
 void SymmetryManager::buildCanonicalMapping() {
     for (const auto& orbit : orbits_) {
-        detect_work_units_ += static_cast<double>(orbit.size());
+        detect_steps_ += static_cast<double>(orbit.size());
         Index canon = orbit.front();
         for (Index var : orbit) {
             canonical_[static_cast<std::size_t>(var)] = canon;
@@ -208,11 +209,11 @@ const std::vector<OrbitalFix>& SymmetryManager::orbitalFixes() const {
 }
 
 double SymmetryManager::detectWorkUnits() const {
-    return detect_work_units_;
+    return detect_steps_ * kSymmetryWorkUnit;
 }
 
 double SymmetryManager::cutWorkUnits() const {
-    return cut_work_units_;
+    return cut_steps_ * kSymmetryWorkUnit;
 }
 
 Index SymmetryManager::addSymmetryCuts(LpProblem& problem) {
@@ -221,7 +222,7 @@ Index SymmetryManager::addSymmetryCuts(LpProblem& problem) {
     if (problem.row_names.size() < static_cast<std::size_t>(problem.num_rows)) {
         problem.row_names.resize(static_cast<std::size_t>(problem.num_rows));
     }
-    cut_work_units_ = 0.0;
+    cut_steps_ = 0.0;
     Index added = 0;
     for (const auto& fix : orbital_fixes_) {
         std::vector<std::pair<Index, Real>> entries = {
@@ -246,7 +247,7 @@ Index SymmetryManager::addSymmetryCuts(LpProblem& problem) {
         problem.row_upper.push_back(0.0);
         problem.row_names.push_back(std::format("sym_cut_{}_{}", fix.canonical, fix.variable));
         ++added;
-        cut_work_units_ += 2.0;
+        cut_steps_ += 2.0;
     }
     problem.num_rows = problem.matrix.numRows();
     return added;
@@ -267,7 +268,7 @@ Index SymmetryManager::addSymbreakConstraints(LpProblem& problem) {
         symbreak_generator_.generate(automorphism_result_.generators, types, problem.num_cols);
 
     Index added = SymbreakGenerator::addConstraints(problem, constraints);
-    cut_work_units_ += static_cast<double>(added) * 2.0;
+    cut_steps_ += static_cast<double>(added) * 2.0;
     return added;
 }
 
