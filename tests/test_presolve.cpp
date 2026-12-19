@@ -10067,8 +10067,11 @@ LpProblem dualImpliedModel(Real x_lower = -kInf) {
 }  // namespace
 
 TEST_CASE("Presolve: dual implied equations convert a row tight at every optimum", "[presolve]") {
-    SECTION("off by default") {
+    SECTION("on by default for the dual simplex alone (#880)") {
+        CHECK(PresolveOptions::dualSimplex().enable_dual_implied_equations);
         CHECK_FALSE(PresolveOptions{}.enable_dual_implied_equations);
+        CHECK_FALSE(PresolveOptions::mip().enable_dual_implied_equations);
+        CHECK_FALSE(PresolveOptions::legacy().enable_dual_implied_equations);
         CHECK(convertedInOneRound(dualImpliedModel(), false) == 0);
     }
     SECTION("at its lower side") {

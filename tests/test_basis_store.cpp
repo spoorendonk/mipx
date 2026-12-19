@@ -328,8 +328,9 @@ TEST_CASE("BasisStore: a member whose presolve keeps other rows", "[basis_store]
 
 TEST_CASE("BasisStore: a member presolve leaves whole after one it reduced", "[basis_store]") {
     // Three dense >= rows over x0..x2 with positive costs leave presolve
-    // nothing; x3, only in x0 + x3 <= 8, goes with a cost of +1 (dual
-    // fixing) and stays with -1.
+    // nothing; x3, only in x0 + x1 + x3 <= 8, goes with a cost of +1 (dual
+    // fixing) and stays with -1 (in a row of two entries, dual implied
+    // equations would remove it).
     const auto lpWith = [](Real cost3) {
         LpProblem lp;
         lp.num_cols = 4;
@@ -351,6 +352,7 @@ TEST_CASE("BasisStore: a member presolve leaves whole after one it reduced", "[b
                                   {2, 1, 3.0},
                                   {2, 2, 2.0},
                                   {3, 0, 1.0},
+                                  {3, 1, 1.0},
                                   {3, 3, 1.0}});
         return lp;
     };

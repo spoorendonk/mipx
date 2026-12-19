@@ -876,7 +876,7 @@ std::vector<PresolveCase> presolveCases() {
     // A conversion needs a cost, so with no objective it drops nothing.
     PresolveOptions dual_implied = o;
     dual_implied.enable_dual_implied_equations = true;
-    cases.push_back({"dual implied equations (opt-in)", dual_implied});
+    cases.push_back({"dual implied equations (dual simplex default)", dual_implied});
     // A dependent equation holds wherever the others do, so dropping it
     // keeps every feasible point. On the audit's LPs the pass runs but finds
     // no equation left (see presolveReductions()); the case checks that

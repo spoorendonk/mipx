@@ -409,7 +409,8 @@ TEST_CASE("CLI: --time-limit reaches the barrier", "[cli][barrier]") {
 
 TEST_CASE("CLI: activity bound tightening is skipped for barrier LPs", "[cli][barrier]") {
     const std::string model = "'" + testDataDir() + "/presolve_activity_bounds.lp'";
-    const auto dual = runSolver(model + " --dual");
+    // Dual implied equations, a --dual default, would leave no column here.
+    const auto dual = runSolver(model + " --dual --no-presolve-dual-implied-equations");
     const auto barrier = runSolver(model + " --barrier --no-gpu");
 
     for (const auto* run : {&dual, &barrier}) {
@@ -540,7 +541,9 @@ TEST_CASE("CLI: --write-solution writes the LP's point in the model as loaded", 
         const char* path;  ///< What the run must print to show its path.
     };
     for (const Case& c :
-         {Case{"presolve_activity_bounds.lp", "--dual", 1e-9, "Presolve: 1 vars removed"},
+         {Case{"presolve_activity_bounds.lp", "--dual --no-presolve-dual-implied-equations", 1e-9,
+               "Presolve: 1 vars removed"},
+          Case{"presolve_activity_bounds.lp", "--dual", 1e-9, "Presolve: 4 vars removed"},
           Case{"presolve_activity_bounds.lp", "--dual --no-presolve", 1e-9, "Status: Optimal"},
           Case{"presolve_misses_row_lp.lp", "--dual", 1e-6,
                "Postsolved point misses the model as loaded"},
@@ -1037,10 +1040,11 @@ TEST_CASE("CLI: each opt-in presolve rule flag reaches the presolve options", "[
     CHECK_FALSE(off.mentions("Presolve opt-in rules:"));
     const auto help = runSolver("--help");
     CHECK_FALSE(off.mentions("Presolve default rules off:"));
-    for (const char* rule : {"forcing-rows", "dual-fixing", "dependent-equations",
-                             "implied-equations", "column-gap-implied-equations",
-                             "doubleton-cancellation", "enumeration", "enumeration-clique-merging",
-                             "aggregator", "aggregator-cancellation", "skip-bound-only-rounds"}) {
+    for (const char* rule :
+         {"forcing-rows", "dual-fixing", "dependent-equations", "implied-equations",
+          "column-gap-implied-equations", "doubleton-cancellation", "enumeration",
+          "enumeration-clique-merging", "aggregator", "aggregator-cancellation",
+          "skip-bound-only-rounds", "dual-implied-equations"}) {
         INFO(rule);
         const std::string flag = std::string("--presolve-") + rule;
         const auto toggled = runSolver(model + "--no" + flag.substr(1));
@@ -1054,9 +1058,8 @@ TEST_CASE("CLI: each opt-in presolve rule flag reaches the presolve options", "[
     }
     for (const char* rule :
          {"coeff-tightening", "free-col-substitution", "zero-cost-singletons", "dominated-columns",
-          "dual-implied-equations", "proven-implied-equations", "parallel-cols",
-          "doubleton-fill-in", "extended-dual-fixing", "single-equation-dual-fixing", "probing",
-          "size-gate"}) {
+          "proven-implied-equations", "parallel-cols", "doubleton-fill-in", "extended-dual-fixing",
+          "single-equation-dual-fixing", "probing", "size-gate"}) {
         INFO(rule);
         const std::string flag = std::string("--presolve-") + rule;
         const auto on = runSolver(model + flag);
@@ -1100,7 +1103,8 @@ TEST_CASE("CLI: the aggregator is an LP default for --dual only", "[cli]") {
     CHECK(barrier.mentions("Presolve opt-in rules: aggregator\n"));
     CHECK(runSolver("--help").mentions(
         "On an LP under --barrier, --pdlp or --concurrent-root: aggregator off, "
-        "aggregator-cancellation off, skip-bound-only-rounds off.\n"));
+        "dual-implied-equations off, aggregator-cancellation off, "
+        "skip-bound-only-rounds off.\n"));
 }
 
 TEST_CASE("CLI: a MIP does not report the LP-only default presolve rules", "[cli]") {
@@ -1205,13 +1209,14 @@ TEST_CASE("CLI: --legacy-lp-defaults restores the old defaults under any flag", 
         "'" + testDataDir() + "/presolve_aggregator.lp' --dual --threads 1 ";
     CHECK(runSolver(presolved + "--legacy-lp-defaults")
               .mentions("Presolve default rules off: aggregator dependent-equations "
-                        "aggregator-cancellation skip-bound-only-rounds\n"));
+                        "dual-implied-equations aggregator-cancellation "
+                        "skip-bound-only-rounds\n"));
     for (const char* flags : {"--legacy-lp-defaults --presolve-dependent-equations",
                               "--presolve-dependent-equations --legacy-lp-defaults"}) {
         INFO(flags);
         CHECK(runSolver(presolved + flags)
-                  .mentions("Presolve default rules off: aggregator aggregator-cancellation "
-                            "skip-bound-only-rounds\n"));
+                  .mentions("Presolve default rules off: aggregator dual-implied-equations "
+                            "aggregator-cancellation skip-bound-only-rounds\n"));
     }
 }
 

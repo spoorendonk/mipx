@@ -514,11 +514,13 @@ struct PresolveOptions {
     /// gain made equations, after HiGHS's isImpliedEquation test (#594): the
     /// row's dual is strictly signed, and the doubleton rule or
     /// free column substitution can then remove it. Rows whose coefficients
-    /// are more than 1e3 apart are left alone. LP-only and off by default
-    /// until benchmarked. On a badly scaled LP, the later passes'
-    /// rounding and the solver's tolerances can, against the new equations,
-    /// end in a wrong optimum or a feasible LP called infeasible (#598): not
-    /// to be a default, or part of one, while that is open.
+    /// are more than 1e3 apart are left alone. LP-only; on in dualSimplex()
+    /// (#880), the only LP method it was measured on. Where the answer hangs
+    /// on tolerances, it can change the verdict either way: of the 126,955
+    /// random LPs of #880's sweep with an optimum or none feasible, 17 were
+    /// newly wrong with it and 17 newly right. None of the newly wrong ones
+    /// is well posed: a change of 1e-9 in the sides and bounds changes the
+    /// answer, or the dual simplex is wrong without presolve too.
     bool enable_dual_implied_equations = false;
     /// Make a row an equation when its least (greatest) activity is within
     /// kTol, 1e-8 in the row's own units, of its upper (lower) side, and, by
@@ -772,12 +774,16 @@ struct PresolveOptions {
     /// root. On 90 Netlib LPs they take 8.4 s against 11.2 s. Presolve also
     /// stops once its rounds only move bounds (#844), which took 19% to 29%
     /// off its own time there and left no more rows or columns in total.
+    /// Dual implied equations (#880) take 28 MIPLIB root LPs from 221 s to
+    /// 170 s, all of it on two: neos-873061 from 31 s to 0.7 s and thor50dday
+    /// from 21 s to 0.3 s. The other 26, and Netlib, take as long as before.
     [[nodiscard]] static PresolveOptions dualSimplex() {
         PresolveOptions o;
         o.enable_aggregator = true;
         o.enable_aggregator_cancellation = true;
         o.keep_zero_cost_implied_bounds = true;
         o.skip_bound_only_rounds = true;
+        o.enable_dual_implied_equations = true;
         return o;
     }
 

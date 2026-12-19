@@ -407,11 +407,7 @@ void printUsage(FILE* out) {
                  "on wide LPs\n"
                  "only together with --dual-adaptive-bfrt: under --dual-pricing auto the "
                  "gate that\n"
-                 "holds them back is off.\n"
-                 "\n"
-                 "--presolve-dual-implied-equations is experimental: on a badly scaled "
-                 "LP it can\n"
-                 "give a wrong optimum or call a feasible LP infeasible (mipx #598).\n");
+                 "holds them back is off.\n");
     std::fprintf(out,
                  "\n"
                  "Presolve rules whose default differs on a MIP from an LP's: %s.\n"
