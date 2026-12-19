@@ -8475,7 +8475,8 @@ std::vector<Real> PostsolveStack::mapForward(std::span<const Real> x,
 std::vector<SparseRow> PostsolveStack::mapRowsForward(std::span<const SparseRow> rows,
                                                       std::span<const Index> col_mapping,
                                                       Index orig_num_cols, const LpProblem& reduced,
-                                                      std::uint64_t& work) const {
+                                                      std::uint64_t& work,
+                                                      const Deadline& deadline) const {
     // CutPool takes no row whose coefficients span more than 1e8.
     constexpr Real kSmallestRatio = 1e-8;
     std::vector<Index> reduced_col(static_cast<std::size_t>(orig_num_cols), -1);
@@ -8518,6 +8519,10 @@ std::vector<SparseRow> PostsolveStack::mapRowsForward(std::span<const SparseRow>
 
     std::vector<SparseRow> mapped;
     for (const SparseRow& row : rows) {
+        // A row visits every operation, so one clock read a row is little.
+        if (deadline.passed()) {
+            break;
+        }
         lower = row.lower;
         upper = row.upper;
         largest = 0.0;
@@ -8602,7 +8607,8 @@ std::vector<SparseRow> PostsolveStack::mapRowsForward(std::span<const SparseRow>
 std::vector<SparseRow> Presolver::mapRowsForward(std::span<const SparseRow> rows,
                                                  const LpProblem& reduced,
                                                  std::uint64_t& work) const {
-    return postsolve_stack_.mapRowsForward(rows, col_mapping_, orig_num_cols_, reduced, work);
+    return postsolve_stack_.mapRowsForward(rows, col_mapping_, orig_num_cols_, reduced, work,
+                                           deadline_.limitBy(pass_deadline_));
 }
 
 std::vector<Real> Presolver::mapForward(std::span<const Real> x) const {

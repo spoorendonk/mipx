@@ -12282,6 +12282,16 @@ TEST_CASE("Presolve: maps a valid row of the loaded model forward", "[presolve]"
         CHECK(mapped[0].indices == std::vector<Index>{1});
         CHECK_THAT(mapped[0].upper, Catch::Matchers::WithinAbs(0.0, 1e-12));
     }
+    SECTION("past its deadline it maps no further row") {
+        PostsolveStack stack;
+        stack.push(PostsolveFixVariable{1, 2.0});
+        const std::vector<SparseRow> rows(3, SparseRow{{0, 1}, {1.0, 1.0}, -kInf, 5.0});
+        CHECK(stack.mapRowsForward(rows, kept, kCols, reduced, work, Deadline::after(0.0)).empty());
+        CHECK(work == 0);
+        CHECK(stack.mapRowsForward(rows, kept, kCols, reduced, work, Deadline::after(3600.0))
+                  .size() == 3);
+        CHECK(work > 0);
+    }
     SECTION("a row that holds at the postsolved point holds at the reduced one") {
         std::mt19937 rng(958);
         std::uniform_int_distribution<int> coefficient(-5, 5);
@@ -12324,6 +12334,34 @@ TEST_CASE("Presolve: maps a valid row of the loaded model forward", "[presolve]"
         }
         CHECK(tight > 0);
     }
+}
+
+TEST_CASE("Presolve: mapping rows forward keeps to the presolver's deadlines", "[presolve]") {
+    // x1 is fixed at 2, so the row's other column goes on.
+    LpProblem lp;
+    lp.num_cols = 3;
+    lp.num_rows = 1;
+    lp.obj = {-1.0, 0.0, -1.0};
+    lp.col_lower = {0.0, 2.0, 0.0};
+    lp.col_upper = {4.0, 2.0, 4.0};
+    lp.col_type.assign(3, VarType::Continuous);
+    lp.row_lower = {-kInf};
+    lp.row_upper = {5.0};
+    lp.matrix = SparseMatrix(1, 3, {{0, 0, 1.0}, {0, 1, 1.0}, {0, 2, 2.0}});
+    Presolver presolver;
+    presolver.setMaxRounds(1);
+    const LpProblem reduced = presolver.presolve(lp);
+    REQUIRE(reduced.num_cols == 2);
+    const SparseRow row{{0, 1, 2}, {1.0, 1.0, 1.0}, -kInf, 6.0};
+    std::uint64_t work = 0;
+    REQUIRE(presolver.mapRowsForward({&row, 1}, reduced, work).size() == 1);
+    SECTION("the solve's") {
+        presolver.setDeadline(Deadline::after(0.0));
+    }
+    SECTION("the passes'") {
+        presolver.setPassDeadline(Deadline::after(0.0));
+    }
+    CHECK(presolver.mapRowsForward({&row, 1}, reduced, work).empty());
 }
 
 TEST_CASE("Presolve: maps a point of the loaded model forward", "[presolve]") {

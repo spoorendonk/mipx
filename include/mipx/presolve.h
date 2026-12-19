@@ -188,12 +188,10 @@ public:
                                                std::span<const Index> col_mapping) const;
 
     /// Rows over the loaded columns as rows over the reduced ones (#958; see
-    /// Presolver::mapRowsForward).
-    [[nodiscard]] std::vector<SparseRow> mapRowsForward(std::span<const SparseRow> rows,
-                                                        std::span<const Index> col_mapping,
-                                                        Index orig_num_cols,
-                                                        const LpProblem& reduced,
-                                                        std::uint64_t& work) const;
+    /// Presolver::mapRowsForward). Past `deadline`, only the rows mapped so far.
+    [[nodiscard]] std::vector<SparseRow> mapRowsForward(
+        std::span<const SparseRow> rows, std::span<const Index> col_mapping, Index orig_num_cols,
+        const LpProblem& reduced, std::uint64_t& work, const Deadline& deadline = {}) const;
 
     [[nodiscard]] Index size() const { return static_cast<Index>(ops_.size()); }
 
@@ -852,8 +850,9 @@ public:
     /// postsolved point satisfies a row satisfies the mapped one. A removed
     /// column that is no affine function of the others is relaxed to its
     /// bounds, which can leave a side open; a row with no finite side or no
-    /// column left is not returned. Adds the operations and entries visited to
-    /// `work`.
+    /// column left is not returned. Past setDeadline's or setPassDeadline's
+    /// point it returns only the rows mapped so far. Adds the operations and
+    /// entries visited to `work`.
     [[nodiscard]] std::vector<SparseRow> mapRowsForward(std::span<const SparseRow> rows,
                                                         const LpProblem& reduced,
                                                         std::uint64_t& work) const;
