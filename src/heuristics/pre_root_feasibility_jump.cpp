@@ -6,6 +6,7 @@
 #include <bit>
 #include <cmath>
 #include <limits>
+#include <optional>
 #include <random>
 #include <stdexcept>
 #include <utility>
@@ -16,6 +17,10 @@ namespace {
 
 constexpr std::uint64_t kFirstWorkPerNonzero = 256;
 constexpr Real kScoreTol = 1e-10;
+// The objective phase: the least relative gain of a better point, and its work in all as
+// a multiple of its work since the last one. Both are those of HiGHS's jump.
+constexpr Real kMinObjectiveGain = 1e-4;
+constexpr std::uint64_t kObjectiveWorkRounds = 4;
 
 class DenseSet {
 public:
@@ -83,16 +88,26 @@ struct Breakpoint {
 // its row had room keeps it when the row becomes violated: that jump repairs
 // nothing, so the column never moves and the target is never refreshed. Neither
 // kind of search finds a point on every model where the other one does.
+//
+// With `objective_work_per_nonzero` above 0 the search goes on from its first point
+// (#941), as HiGHS's does: each local minimum without a violated row raises a weight
+// on the objective, which the scores then count, and moves a random column. Targets
+// ignore the objective. It differs from HiGHS's on purpose in two things: HiGHS notes
+// that a raise made a jump improving only when one of the column's rows changes, and
+// here that is noted at once. And each point kept here is checked on fresh row sums,
+// at the cost of a pass over the model.
 class JumpSearch {
 public:
     JumpSearch(const LpProblem& problem, std::uint64_t seed, Deadline deadline, bool fresh_targets,
-               std::uint64_t work_per_nonzero, std::span<const Real> start)
+               std::uint64_t work_per_nonzero, std::span<const Real> start,
+               std::uint64_t objective_work_per_nonzero)
         : problem_(problem),
           start_(start),
           deadline_(deadline),
           fresh_targets_(fresh_targets),
           limit_(work_per_nonzero * std::max(1, problem.matrix.numNonzeros()) +
                  4ULL * (static_cast<std::uint64_t>(problem.num_rows) + problem.num_cols)),
+          objective_work_(objective_work_per_nonzero * std::max(1, problem.matrix.numNonzeros())),
           rng_(seed),
           values_(problem.num_cols),
           jumps_(problem.num_cols),
@@ -103,39 +118,122 @@ public:
           stale_(fresh_targets ? problem.num_cols : 0) {}
 
     PreRootJumpResult run() {
-        if (!initialize()) {
-            return {std::nullopt, work_};
+        if (initialize()) {
+            search();
+            keepLastClimb();
         }
-        while (true) {
-            if (violated_.size() == 0) {
-                // A fresh CSR dot product can expose drift in the running sums.
-                // Rebuild scores only if that check finds violations to repair.
-                if (!recomputeActivities()) {
-                    break;
-                }
-                if (violated_.size() == 0) {
-                    if (!spend(values_.size())) {
-                        break;
-                    }
-                    const Real objective = computeObjective(problem_, values_);
-                    if (std::isfinite(objective)) {
-                        return {HeuristicSolution{std::move(values_), objective}, work_};
-                    }
-                    break;
-                }
-                if (!refreshAllJumps()) {
-                    break;
-                }
-            }
-            const Index next = improving_.size() == 0 ? escapeLocalMinimum() : sampleImproving();
-            if (next < 0 || !move(next)) {
-                break;
-            }
-        }
-        return {std::nullopt, work_};
+        return {std::move(best_), work_};
     }
 
 private:
+    // Ends at the first point without an objective phase, else at a work cap.
+    void search() {
+        while (true) {
+            Index next = -1;
+            if (violated_.size() == 0 && improvesBest()) {
+                // A climb through better and better points checks only its last one, or
+                // the checks would use up the work (#941). Without a violated row an
+                // improving jump that violates none gains in the objective.
+                if (best_ && improvesOn(climbed_)) {
+                    renewLimit();
+                }
+                if (best_ && improving_.size() > 0) {
+                    next = sampleImproving();
+                }
+                if (next < 0 || !keepsRows(next)) {
+                    // A fresh CSR dot product can expose drift in the running sums.
+                    // Rebuild scores only if that check finds violations to repair.
+                    if (!recomputeActivities()) {
+                        return;
+                    }
+                    if (violated_.size() > 0) {
+                        if (!refreshAllJumps()) {
+                            return;
+                        }
+                        next = -1;
+                    } else if (!recordPoint()) {
+                        return;
+                    }
+                }
+            }
+            if (next < 0) {
+                next = improving_.size() == 0 ? escapeLocalMinimum() : sampleImproving();
+            }
+            if (next < 0 || !move(next)) {
+                return;
+            }
+        }
+    }
+
+    // Whether the jump of column j leaves each row as it needs to be. Its visits are
+    // at most those of the move that follows, and are not charged.
+    [[nodiscard]] bool keepsRows(Index j) const {
+        const Real change = jumps_[j].target - values_[j];
+        const auto col = problem_.matrix.col(j);
+        for (Index k = 0; k < col.size(); ++k) {
+            const Index i = col.indices[k];
+            const Real activity = rows_[i].activity + col.values[k] * change;
+            if (!(activity >= problem_.row_lower[i] - kFeasTol &&
+                  activity <= problem_.row_upper[i] + kFeasTol)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // A cap or the deadline can end the search within a climb. One pass over the model,
+    // outside both, then keeps the point it got to.
+    void keepLastClimb() {
+        if (!best_ || violated_.size() > 0 || !improvesBest()) {
+            return;
+        }
+        limit_ = work_ + problem_.matrix.numNonzeros() + problem_.num_rows + problem_.num_cols;
+        next_clock_check_ = std::numeric_limits<std::uint64_t>::max();
+        if (recomputeActivities() && violated_.size() == 0) {
+            recordPoint();
+        }
+    }
+
+    [[nodiscard]] bool improvesOn(Real objective) const {
+        return objective - objective_ > kMinObjectiveGain * std::max(1.0, std::abs(objective_));
+    }
+
+    [[nodiscard]] bool improvesBest() const { return !best_ || improvesOn(best_->objective); }
+
+    // At a better point, checked or not, the search gets its work cap anew.
+    void renewLimit() {
+        climbed_ = objective_;
+        limit_ = std::min(work_ + objective_work_, objective_limit_);
+    }
+
+    // Keeps the current values as the best point. False: the search ends here.
+    bool recordPoint() {
+        if (!spend(values_.size())) {
+            return false;
+        }
+        objective_ = computeObjective(problem_, values_);
+        if (!std::isfinite(objective_)) {
+            return false;
+        }
+        if (best_ && !improvesBest()) {
+            return true;  // Only drift in the running objective made it look better.
+        }
+        const bool first = !best_;
+        best_ = HeuristicSolution{values_, objective_};
+        if (objective_work_ == 0) {
+            return false;
+        }
+        if (first) {
+            // A start without a violated row needed no scores until now.
+            if (!jumps_ready_ && !prepareJumps()) {
+                return false;
+            }
+            objective_limit_ = work_ + kObjectiveWorkRounds * objective_work_;
+        }
+        renewLimit();
+        return true;
+    }
+
     bool spend(std::uint64_t visits) {
         if (visits > limit_ - work_) {
             return false;
@@ -181,11 +279,15 @@ private:
         if (!recomputeActivities()) {
             return false;
         }
+        return violated_.size() == 0 || prepareJumps();
+    }
+
+    bool prepareJumps() {
+        jumps_ready_ = true;
         // The first column read may build CSC. Charge its passes even when
         // another root phase has already built it, so the cap stays reproducible.
-        return violated_.size() == 0 ||
-               (spend(2ULL * problem_.matrix.numNonzeros() + problem_.num_cols) &&
-                boundRowShifts() && refreshAllJumps());
+        return spend(2ULL * problem_.matrix.numNonzeros() + problem_.num_cols) &&
+               boundRowShifts() && refreshAllJumps();
     }
 
     // The most that one jump can change each row's activity. It is infinite when
@@ -286,6 +388,7 @@ private:
                 jump.score += row.cost(row.activity, problem_.row_lower[i], problem_.row_upper[i]) -
                               row.cost(next, problem_.row_lower[i], problem_.row_upper[i]);
             }
+            jump.score -= objective_weight_ * problem_.obj[j] * (target - current);
         }
         improving_.set(j, jump.score > kScoreTol);
         return true;
@@ -417,7 +520,26 @@ private:
         return std::uniform_int_distribution<Index>(0, count - 1)(rng_);
     }
 
+    // Only reached with an objective phase, at a point no better than the best one.
+    Index raiseObjectiveWeight() {
+        if (!spend(values_.size())) {
+            return -1;
+        }
+        objective_weight_ += 1.0;
+        for (Index j = 0; j < problem_.num_cols; ++j) {
+            auto& jump = jumps_[j];
+            if (problem_.obj[j] != 0.0 && jump.target != values_[j]) {
+                jump.score -= problem_.obj[j] * (jump.target - values_[j]);
+                improving_.set(j, jump.score > kScoreTol);
+            }
+        }
+        return sampleIndex(problem_.num_cols);
+    }
+
     Index escapeLocalMinimum() {
+        if (violated_.size() == 0) {
+            return raiseObjectiveWeight();
+        }
         for (const Index i : violated_) {
             const auto row = problem_.matrix.row(i);
             if (!spend(1ULL + row.size())) {
@@ -460,6 +582,7 @@ private:
     bool move(Index moved) {
         const Real change = jumps_[moved].target - values_[moved];
         values_[moved] = jumps_[moved].target;
+        objective_ += problem_.obj[moved] * change;
         const auto col = problem_.matrix.col(moved);
         for (Index k = 0; k < col.size(); ++k) {
             const Index i = col.indices[k];
@@ -516,6 +639,8 @@ private:
     Deadline deadline_;
     bool fresh_targets_;
     std::uint64_t limit_;
+    std::uint64_t objective_work_;  // Cap since the last better point. 0: no objective phase.
+    std::uint64_t objective_limit_ = 0;
     std::uint64_t work_ = 0;
     std::uint64_t next_clock_check_ = 0;
     std::mt19937_64 rng_;
@@ -527,18 +652,26 @@ private:
     DenseSet improving_;
     DenseSet stale_;
     std::vector<Breakpoint> points_;
+    std::optional<HeuristicSolution> best_;
+    Real objective_ = 0.0;  // Of values_, kept up to date from the first point on.
+    Real climbed_ = kInf;   // The objective of the last better point, checked or not.
+    Real objective_weight_ = 0.0;
+    bool jumps_ready_ = false;
 };
 
 }  // namespace
 
 PreRootJumpResult runPreRootFeasibilityJump(const LpProblem& problem, std::uint64_t seed,
                                             Deadline deadline, Int fresh_retries,
-                                            Int fresh_work_per_nonzero,
-                                            std::span<const Real> start) {
+                                            Int fresh_work_per_nonzero, std::span<const Real> start,
+                                            Int objective_work_per_nonzero) {
     if (!start.empty() && start.size() != static_cast<std::size_t>(problem.num_cols)) {
         throw std::invalid_argument(
             "runPreRootFeasibilityJump: the start point needs one value per column");
     }
+    const bool has_objective = std::ranges::any_of(problem.obj, [](Real c) { return c != 0.0; });
+    const std::uint64_t objective_work =
+        has_objective ? static_cast<std::uint64_t>(std::max(0, objective_work_per_nonzero)) : 0;
     PreRootJumpResult result;
     for (Int t = 0; t <= fresh_retries && !result.solution && !deadline.passed(); ++t) {
         const std::uint64_t earlier = result.work;
@@ -546,7 +679,7 @@ PreRootJumpResult runPreRootFeasibilityJump(const LpProblem& problem, std::uint6
         result = JumpSearch(problem, seed + static_cast<std::uint64_t>(t), deadline, fresh,
                             fresh ? static_cast<std::uint64_t>(fresh_work_per_nonzero)
                                   : kFirstWorkPerNonzero,
-                            start)
+                            start, objective_work)
                      .run();
         result.work += earlier;
     }

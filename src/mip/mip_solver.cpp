@@ -8573,7 +8573,8 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         }
         auto jump = heuristic_detail::runPreRootFeasibilityJump(
             problem_, heuristic_seed_, deadline, pre_root_feasibility_jump_fresh_retries_,
-            pre_root_feasibility_jump_fresh_work_, start);
+            pre_root_feasibility_jump_fresh_work_, start,
+            pre_root_feasibility_jump_objective_work_);
         auto validationWork = [](const LpProblem& model) {
             return static_cast<std::uint64_t>(model.matrix.numNonzeros()) + model.num_rows +
                    model.num_cols;

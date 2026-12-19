@@ -853,6 +853,32 @@ TEST_CASE("CLI: --log-incumbents logs each improvement once", "[cli][mip]") {
     }
 }
 
+TEST_CASE("CLI: --pre-root-fj-objective-work keeps the jump going", "[cli][heuristics]") {
+    // #941: the model has an objective, so the search works on after its first point.
+    const std::string base =
+        "'" + testDataDir() + "/root_cuts_mip.lp' --threads 1 --verbose --no-presolve ";
+    const auto work = [&](const std::string& option) {
+        const auto run = runSolver(base + option);
+        CHECK(run.exit_code == 0);
+        CHECK(run.mentions("Objective: 2.5800000000e+02"));
+        const std::string key = "Pre-root feasibility jump: work=";
+        const auto found = run.output.find(key);
+        REQUIRE(found != std::string::npos);
+        return std::stoull(run.output.substr(found + key.size()));
+    };
+    const auto first_point = work("--pre-root-fj-objective-work 0");
+    const auto some = work("--pre-root-fj-objective-work 16");
+    CHECK(some > first_point);
+    CHECK(work("--pre-root-fj-objective-work 256") > some);
+    CHECK(work("") == first_point);
+    for (const char* bad : {"off", "-1", "3x"}) {
+        CAPTURE(bad);
+        const auto refused = runSolver(base + "--pre-root-fj-objective-work " + bad);
+        CHECK(refused.exit_code == 1);
+        CHECK(refused.mentions("--pre-root-fj-objective-work requires a non-negative integer"));
+    }
+}
+
 TEST_CASE("CLI: --loaded-fj jumps before presolve and logs its point", "[cli][heuristics]") {
     const std::string base =
         "'" + testDataDir() + "/root_cuts_mip.lp' --threads 1 --verbose --log-incumbents ";

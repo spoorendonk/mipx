@@ -2812,6 +2812,179 @@ TEST_CASE("Pre-root Feasibility Jump starts from a given point", "[mip][heuristi
     }
 }
 
+TEST_CASE("Pre-root Feasibility Jump goes on from its first point for the objective",
+          "[mip][heuristics]") {
+    // As many binaries as possible, no two neighbors on a cycle. All at 0 is the
+    // first point, and no binary improves on it until the objective has a weight (#941).
+    constexpr Index kBinaries = 30;
+    LpProblem model;
+    model.num_cols = kBinaries;
+    model.num_rows = kBinaries;
+    model.obj.assign(kBinaries, -1.0);
+    model.col_type.assign(kBinaries, VarType::Binary);
+    model.col_lower.assign(kBinaries, 0.0);
+    model.col_upper.assign(kBinaries, 1.0);
+    model.row_lower.assign(kBinaries, -kInf);
+    model.row_upper.assign(kBinaries, 1.0);
+    std::vector<Triplet> entries;
+    for (Index j = 0; j < kBinaries; ++j) {
+        entries.push_back({j, j, 1.0});
+        entries.push_back({j, (j + 1) % kBinaries, 1.0});
+    }
+    model.matrix = SparseMatrix(kBinaries, kBinaries, entries);
+    const auto run = [&](std::uint64_t seed, Int objective_work,
+                         const std::vector<Real>& start = {}) {
+        return heuristic_detail::runPreRootFeasibilityJump(model, seed, {}, 0, 1024, start,
+                                                           objective_work);
+    };
+    const auto objective_of = [](const std::vector<Real>& x) {
+        return -std::accumulate(x.begin(), x.end(), 0.0);
+    };
+
+    for (std::uint64_t seed = 1; seed <= 20; ++seed) {
+        CAPTURE(seed);
+        const auto first = run(seed, 0);
+        REQUIRE(first.solution);
+        CHECK(first.solution->objective == 0.0);
+        const auto better = run(seed, 256);
+        REQUIRE(better.solution);
+        CHECK(pointHoldsModel(model, better.solution->values));
+        CHECK(better.solution->objective == objective_of(better.solution->values));
+        // With a weight of 1 it adds binaries until each one left out has a neighbor in.
+        CHECK(better.solution->objective <= -kBinaries / 3.0);
+        CHECK(run(seed, 256).work == better.work);
+        // At most four times the cap after the first point, and the set-up of the scores.
+        CHECK(better.work <= first.work + (4 * 256 + 20) * 2ULL * kBinaries);
+        // It never returns a worse point than the one it starts from.
+        std::vector<Real> best(kBinaries, 0.0);
+        for (Index j = 0; j < kBinaries; j += 2) {
+            best[j] = 1.0;
+        }
+        const auto kept = run(seed, 256, best);
+        REQUIRE(kept.solution);
+        CHECK(kept.solution->values == best);
+    }
+
+    SECTION("a model without an objective ends at its first point") {
+        model.obj.assign(kBinaries, 0.0);
+        CHECK(run(1, 256).work == run(1, 0).work);
+    }
+    SECTION("the solver takes the better point when it is asked to") {
+        const auto first_objective = [&](Int objective_work) {
+            MipSolver solver;
+            solver.setVerbose(false);
+            solver.setPresolve(false);
+            solver.setSymmetryEnabled(false);
+            solver.setNumThreads(1);
+            solver.setPreRootFeasibilityJumpObjectiveWork(objective_work);
+            std::optional<Real> objective;
+            solver.setIncumbentObserver([&](const std::vector<Real>& x, const std::string& source) {
+                if (!objective) {
+                    CHECK(source == "pre_root_feasibility_jump");
+                    objective = objective_of(x);
+                }
+            });
+            solver.load(model);
+            CHECK(solver.solve().status == Status::Optimal);
+            return objective.value_or(kInf);
+        };
+        CHECK(first_objective(0) == 0.0);
+        CHECK(first_objective(-1) == 0.0);
+        CHECK(first_objective(256) <= -kBinaries / 3.0);
+    }
+}
+
+TEST_CASE("Pre-root Feasibility Jump climbs to a better point at the cost of its moves",
+          "[mip][heuristics]") {
+    // The cycle above, so large that a pass over the model at each better point would use
+    // up the work after some hundred of them. A climb has a thousand steps or more (#941).
+    constexpr Index kBinaries = 3000;
+    LpProblem model;
+    model.num_cols = kBinaries;
+    model.num_rows = kBinaries;
+    model.obj.assign(kBinaries, -1.0);
+    model.col_type.assign(kBinaries, VarType::Binary);
+    model.col_lower.assign(kBinaries, 0.0);
+    model.col_upper.assign(kBinaries, 1.0);
+    model.row_lower.assign(kBinaries, -kInf);
+    model.row_upper.assign(kBinaries, 1.0);
+    std::vector<Triplet> entries;
+    for (Index j = 0; j < kBinaries; ++j) {
+        entries.push_back({j, j, 1.0});
+        entries.push_back({j, (j + 1) % kBinaries, 1.0});
+    }
+    model.matrix = SparseMatrix(kBinaries, kBinaries, entries);
+    // At a work of 16 the cap ends the search within its first climbs, and the point it
+    // got to is kept.
+    for (const Int work : {16, 256}) {
+        CAPTURE(work);
+        const auto result =
+            heuristic_detail::runPreRootFeasibilityJump(model, 1, {}, 0, 1024, {}, work);
+        REQUIRE(result.solution);
+        CHECK(pointHoldsModel(model, result.solution->values));
+        CHECK(result.solution->objective <= -kBinaries / 3.0);
+    }
+}
+
+TEST_CASE("Pre-root Feasibility Jump improves the point of a retry", "[mip][heuristics]") {
+    // The model of the retry test below, which traps the first search on some seeds, and
+    // beside it integers that start at 3, cost 1 each and share a row with room for all.
+    // In a retry each move makes the search score the others anew. Only if it counts the
+    // objective then do they all go to 0 (#941).
+    constexpr Index kBinaries = 12;
+    constexpr Index kIntegers = 30;
+    LpProblem model;
+    model.num_cols = kBinaries + 1 + kIntegers;
+    model.num_rows = kBinaries + 2;
+    model.obj.assign(model.num_cols, 1.0);
+    std::fill_n(model.obj.begin(), kBinaries, 0.0);
+    model.col_type.assign(model.num_cols, VarType::Integer);
+    std::fill_n(model.col_type.begin(), kBinaries, VarType::Binary);
+    model.col_type[kBinaries] = VarType::Continuous;
+    model.col_lower.assign(model.num_cols, 0.0);
+    model.col_upper.assign(model.num_cols, 3.0);
+    std::fill_n(model.col_upper.begin(), kBinaries, 1.0);
+    model.col_upper[kBinaries] = kInf;
+    model.row_lower.assign(model.num_rows, 1.0);
+    model.row_upper.assign(model.num_rows, kInf);
+    model.row_lower[kBinaries] = -kInf;
+    model.row_upper[kBinaries] = 1.0;
+    model.row_lower[kBinaries + 1] = -kInf;
+    model.row_upper[kBinaries + 1] = 3.0 * kIntegers;
+    std::vector<Triplet> entries;
+    for (Index j = 0; j < kBinaries; ++j) {
+        entries.push_back({j, j, 1.0});
+        entries.push_back({kBinaries, j, 1.0});
+    }
+    entries.push_back({kBinaries, kBinaries, -1.0});
+    std::vector<Real> start(model.num_cols, 0.0);
+    for (Index j = kBinaries + 1; j < model.num_cols; ++j) {
+        entries.push_back({kBinaries + 1, j, 1.0});
+        start[j] = 3.0;
+    }
+    model.matrix = SparseMatrix(model.num_rows, model.num_cols, entries);
+
+    const auto run = [&](std::uint64_t seed, Int retries, Int objective_work) {
+        return heuristic_detail::runPreRootFeasibilityJump(model, seed, {}, retries, 1024, start,
+                                                           objective_work);
+    };
+    // A move scores 30 columns anew, much work for so few nonzeros.
+    constexpr Int kWork = 2048;
+    Int retried = 0;
+    for (std::uint64_t seed = 1; seed <= 20; ++seed) {
+        CAPTURE(seed);
+        if (run(seed, 0, kWork).solution) {
+            continue;
+        }
+        ++retried;
+        const auto better = run(seed, 1, kWork);
+        REQUIRE(better.solution);
+        CHECK(pointHoldsModel(model, better.solution->values));
+        CHECK_THAT(better.solution->objective, WithinAbs(kBinaries - 1.0, 1e-6));
+    }
+    CHECK(retried > 0);
+}
+
 TEST_CASE("Pre-root Feasibility Jump passes over a row that no jump can violate",
           "[mip][heuristics]") {
     // A cover of each pair of neighbors on a cycle, with or without a budget row over

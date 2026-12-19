@@ -901,6 +901,13 @@ public:
     void setPreRootFeasibilityJumpFreshWork(Int per_nonzero) {
         pre_root_feasibility_jump_fresh_work_ = std::max<Int>(1, per_nonzero);
     }
+    /// Work, as a multiple of the matrix nonzeros, that a search with a point may spend
+    /// without finding a better one, with four times as much in all. It puts a growing
+    /// weight on the objective (#941). Zero stops a search at its first point, as the
+    /// jump on the loaded model always does.
+    void setPreRootFeasibilityJumpObjectiveWork(Int per_nonzero) {
+        pre_root_feasibility_jump_objective_work_ = std::max<Int>(0, per_nonzero);
+    }
     /// Run that jump on the loaded model too, before presolve (#897). Presolve then
     /// keeps only points as good as the one it found, and the jump on the reduced
     /// model starts from that point's image. Needs presolve and the pre-root jump.
@@ -2273,6 +2280,7 @@ private:
     bool pre_root_feasibility_jump_enabled_ = true;
     Int pre_root_feasibility_jump_fresh_retries_ = 7;
     Int pre_root_feasibility_jump_fresh_work_ = 1024;
+    Int pre_root_feasibility_jump_objective_work_ = 0;
     bool feasibility_jump_before_presolve_ = false;
     bool pre_root_lp_free_enabled_ = false;
     bool pre_root_lp_free_early_stop_ = true;

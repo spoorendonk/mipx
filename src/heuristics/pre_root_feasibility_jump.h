@@ -14,7 +14,7 @@ struct PreRootJumpResult {
     std::uint64_t work = 0;
 };
 
-/// LP-free, first-feasible search on the reduced model. When it finds no point,
+/// LP-free search for a feasible point on the reduced model. When it finds no point,
 /// up to `fresh_retries` more searches follow from the same start, each with its
 /// own seed and a work cap of `fresh_work_per_nonzero` (at least 1) times the
 /// matrix nonzeros. They also recompute the jump target of a non-binary column
@@ -24,9 +24,15 @@ struct PreRootJumpResult {
 /// column, rounded on an integer column and clamped to the column's bounds. The
 /// point need not be feasible. A value that is not finite counts as 0, which is
 /// where every column starts without it.
+///
+/// A search ends at its first point when `objective_work_per_nonzero` is 0 or the
+/// model has no objective. Else it goes on for better ones, with a growing weight on
+/// the objective (#941), until that many times the matrix nonzeros of work bring
+/// none, or four times as much in all, and returns the best.
 PreRootJumpResult runPreRootFeasibilityJump(const LpProblem& problem, std::uint64_t seed,
                                             Deadline deadline, Int fresh_retries,
                                             Int fresh_work_per_nonzero = 1024,
-                                            std::span<const Real> start = {});
+                                            std::span<const Real> start = {},
+                                            Int objective_work_per_nonzero = 0);
 
 }  // namespace mipx::heuristic_detail

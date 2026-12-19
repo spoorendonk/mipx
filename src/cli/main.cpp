@@ -309,6 +309,7 @@ void printUsage(FILE* out) {
                  "[--pre-root-fj|--no-pre-root-fj] "
                  "[--pre-root-fj-fresh-retries N] "
                  "[--pre-root-fj-fresh-work N] "
+                 "[--pre-root-fj-objective-work N] "
                  "[--loaded-fj|--no-loaded-fj] "
                  "[--submip-rens|--no-submip-rens] "
                  "[--root-submip|--no-root-submip] "
@@ -514,6 +515,7 @@ int main(int argc, char* argv[]) {
     std::optional<bool> pre_root_fj;
     std::optional<mipx::Int> pre_root_fj_fresh_retries;
     std::optional<mipx::Int> pre_root_fj_fresh_work;
+    std::optional<mipx::Int> pre_root_fj_objective_work;
     std::optional<bool> loaded_fj;
     std::optional<bool> submip_rens;
     std::optional<bool> root_submip;
@@ -1341,6 +1343,17 @@ int main(int argc, char* argv[]) {
                 return 1;
             }
             pre_root_fj_fresh_work = work;
+        } else if (arg == "--pre-root-fj-objective-work" && i + 1 < argc) {
+            const std::string_view value = argv[++i];
+            mipx::Int work = 0;
+            const auto end = value.data() + value.size();
+            const auto [parsed, ec] = std::from_chars(value.data(), end, work);
+            if (ec != std::errc{} || parsed != end || work < 0) {
+                std::fprintf(stderr,
+                             "--pre-root-fj-objective-work requires a non-negative integer\n");
+                return 1;
+            }
+            pre_root_fj_objective_work = work;
         } else if (arg == "--loaded-fj") {
             loaded_fj = true;
         } else if (arg == "--no-loaded-fj") {
@@ -2043,6 +2056,9 @@ int main(int argc, char* argv[]) {
             }
             if (pre_root_fj_fresh_work) {
                 solver.setPreRootFeasibilityJumpFreshWork(*pre_root_fj_fresh_work);
+            }
+            if (pre_root_fj_objective_work) {
+                solver.setPreRootFeasibilityJumpObjectiveWork(*pre_root_fj_objective_work);
             }
             if (loaded_fj) {
                 solver.setFeasibilityJumpBeforePresolve(*loaded_fj);
