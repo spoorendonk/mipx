@@ -167,6 +167,53 @@ blocks, each column with its own integer markers, and keeps RHS, RANGES,
 BOUNDS and the other sections as they are. Row and column names do not change,
 so a solution maps by name onto the original model: check it there. Its tests: `uv run --with pytest pytest tests/perf/test_permute_mps.py`.
 
+## Held-out sets for a change of a default (#949)
+
+A change of a MIP default is judged on models that no earlier change of its kind
+was judged or tuned on. `heldout_register.csv` records that, one row per MIPLIB
+2017 model, with one column per kind of change: `branching` (and node
+selection), `heuristics` (and sub-MIPs), `cuts`, `presolve`, `conflicts` (and
+propagation) and `node_lp`. Each holds the numbers of the issues that compared
+two versions of mipx on the model for that kind.
+
+```bash
+python3 tests/perf/draw_heldout_set.py                         # what is left
+python3 tests/perf/draw_heldout_set.py heuristics --issue N    # the next unread set
+```
+
+A draw prints the set's models with their known optimum and SHA-256, and marks
+them as read in the register. Commit the register before the first run on them:
+if another session drew the same set, the rebase conflicts, and the later one
+draws again. If smokes for a change use other models, add the issue to their
+rows by hand.
+
+There are two fresh sets, of 41 and 40 models, and main solved only 5 of each
+within 60 s: the collection has few easy models left that it solves with a tree.
+They judge gaps. For the solved count and the time ratio, add a draw from the
+reserve, where it solved 33 of 59.
+
+The other columns:
+
+- `source`: `benchmark` for MIPLIB 2017's benchmark set, else `collection`.
+- `family`: the collection's model group, else the submitter and name stem. The
+  sets and the reserve together have at most 3 models of one.
+- `known`, `optimum`: the state and value in MIPLIB's solution file (v38), as in
+  `miplib_benchmark.csv`; `none` is a model without an entry there. One value
+  is mipx's and HiGHS's instead: `australia-abs-cta`, whose published point
+  needs binaries at 8e-6 (#931).
+- `set`: a number for the sets that no change had read when they were made, or
+  `reserve` for models read for some kinds only. `--reserve COUNT` draws from
+  these the ones unread for the kind, seeded with the issue's number.
+- `screen`, `seconds`, `nodes`, `gap` (%): main at eecebed on the original
+  model, defaults, one thread, 60 s. `solved` took at least 1 s and more than
+  one node, `trivial` less, `unsolved` ended with an incumbent and a tree, and
+  `none` is the rest. Only solved and unsolved models are in a set.
+
+The models are not in git. Download them from
+`https://miplib.zib.de/WebData/instances/<name>.mps.gz` and check the SHA-256.
+Tests: `uv run --no-project --with pytest pytest
+tests/perf/test_draw_heldout_set.py`.
+
 ## mipx against HiGHS on the MIPLIB panel (#869)
 
 `highs_panel.csv` holds the 20 MIPLIB 2017 instances of #705's comparison with

@@ -1,0 +1,104 @@
+"""draw_heldout_set.py draws unread sets only, and the register it draws from is sound (#949)."""
+
+from __future__ import annotations
+
+import csv
+from collections import Counter
+from typing import TYPE_CHECKING
+
+import draw_heldout_set as draw
+import pytest
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+def row(name: str, which: str, screen: str = "unsolved", **read: str) -> draw.Row:
+    base = {"name": name, "known": "optimal", "optimum": "1", "sha256": "0", "set": which}
+    return base | {"screen": screen} | dict.fromkeys(draw.KINDS, "") | read
+
+
+@pytest.fixture
+def register(tmp_path: Path) -> Path:
+    rows = [
+        row("a", "1", cuts="12"),
+        row("b", "1"),
+        row("c", "2"),
+        row("d", "2", branching="7"),
+        row("e", "10"),
+        row("f", ""),
+        *(row(f"r{i}", "reserve", "solved" if i < 4 else "unsolved") for i in range(8)),
+        row("s", "reserve", "solved", cuts="12"),
+    ]
+    path = tmp_path / "register.csv"
+    draw.write_register(path, rows)
+    return path
+
+
+def drawn(capsys: pytest.CaptureFixture[str]) -> list[str]:
+    return [line.split(",")[0] for line in capsys.readouterr().out.splitlines()[1:]]
+
+
+def test_draw_skips_a_set_with_any_model_read_for_the_kind(
+    register: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert draw.main(["cuts", "--issue", "20", "--register", str(register)]) == 0
+    assert drawn(capsys) == ["c", "d"]
+
+
+def test_draw_marks_the_set_for_its_kind_only_and_the_next_draw_moves_on(
+    register: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = ["cuts", "--register", str(register)]
+    draw.main([*args, "--issue", "20"])
+    rows = {r["name"]: r for r in draw.read_register(register)}
+    assert [rows[n]["cuts"] for n in "abcde"] == ["12", "", "20", "20", ""]
+    assert rows["d"]["branching"] == "7"
+    capsys.readouterr()
+    assert draw.main([*args, "--issue", "21"]) == 0
+    assert drawn(capsys) == ["e"]
+    assert draw.main([*args, "--issue", "22"]) == 1
+    assert drawn(capsys) == []
+
+
+def test_dry_run_changes_nothing(register: Path) -> None:
+    before = register.read_bytes()
+    draw.main(["cuts", "--issue", "20", "--dry-run", "--register", str(register)])
+    assert register.read_bytes() == before
+
+
+def test_reserve_draw_is_unread_balanced_and_repeatable(register: Path) -> None:
+    rows = draw.read_register(register)
+    first = draw.from_reserve(rows, "cuts", 4, 20)
+    assert first == draw.from_reserve(rows, "cuts", 4, 20)
+    assert Counter(r["screen"] for r in first) == {"solved": 2, "unsolved": 2}
+    assert "s" not in {r["name"] for r in first}
+    assert draw.from_reserve(rows, "cuts", 9, 20) == []
+    assert len(draw.from_reserve(rows, "branching", 9, 20)) == 9
+
+
+def test_a_draw_needs_an_issue(register: Path) -> None:
+    with pytest.raises(SystemExit):
+        draw.main(["cuts", "--register", str(register)])
+
+
+def test_the_register_is_sound() -> None:
+    rows = draw.read_register(draw.REGISTER)
+    names = [r["name"] for r in rows]
+    assert names == sorted(set(names))
+    assert {r["source"] for r in rows} == {"benchmark", "collection"}
+    assert {r["known"] for r in rows} <= {"optimal", "best", "infeasible", "none"}
+    for r in rows:
+        assert (r["optimum"] != "") == (r["known"] in ("optimal", "best")), r["name"]
+        assert all(i.isdigit() for k in draw.KINDS for i in draw.issues(r, k)), r["name"]
+    pool = [r for r in rows if r["set"]]
+    assert all(r["source"] == "collection" and len(r["sha256"]) == 64 for r in pool)
+    assert {r["screen"] for r in pool} <= {"solved", "unsolved"}
+    assert max(Counter(r["family"] for r in pool).values()) <= 3
+
+
+def test_the_register_holds_the_whole_benchmark_set() -> None:
+    with (draw.REGISTER.parent / "miplib_benchmark.csv").open(newline="") as f:
+        benchmark = {r["name"] for r in csv.DictReader(f)}
+    rows = draw.read_register(draw.REGISTER)
+    assert {r["name"] for r in rows if r["source"] == "benchmark"} == benchmark
