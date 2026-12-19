@@ -309,6 +309,76 @@ TEST_CASE("A chain of refuted sides tightens one node", "[mip][refuted]") {
     }
 }
 
+TEST_CASE("The rounds of one node share the LP budget of strong branching", "[mip][refuted]") {
+    // The gadgets of the chain above, with their x just above 0, next to a
+    // knapsack block. The block's columns score higher, and no column becomes
+    // reliable while the budget lasts, so each round probes the block again
+    // before it refutes a gadget. With a budget for each round, one node would
+    // spend several.
+    constexpr Index kGadgets = 80;
+    constexpr Index kBlockCols = 120;
+    constexpr Index kBlockRows = 60;
+    constexpr Index kBlock = 4 * kGadgets;
+    auto lp = binaries(kBlock + kBlockCols);
+    std::vector<Triplet> entries;
+    std::vector<Real> lower;
+    std::vector<Real> upper;
+    for (Index i = 0; i < kGadgets; ++i) {
+        lp.obj[i] = 1.0;
+        const Index y = kGadgets + 3 * i;
+        for (Index k = 0; k < 3; ++k) {
+            lp.col_type[y + k] = VarType::Continuous;
+            const auto row = static_cast<Index>(lower.size());
+            entries.push_back({row, i, -100.0});
+            entries.push_back({row, y + k, 1.0});
+            entries.push_back({row, y + (k + 1) % 3, 1.0});
+            lower.push_back(-kInf);
+            upper.push_back(1.0);
+        }
+        const auto row = static_cast<Index>(lower.size());
+        for (Index k = 0; k < 3; ++k) {
+            entries.push_back({row, y + k, 1.0});
+        }
+        lower.push_back(2.0);
+        upper.push_back(kInf);
+    }
+    std::mt19937 rng(7);
+    for (Index j = 0; j < kBlockCols; ++j) {
+        lp.obj[kBlock + j] = -static_cast<Real>(1000 + rng() % 1000);
+    }
+    for (Index i = 0; i < kBlockRows; ++i) {
+        const auto row = static_cast<Index>(lower.size());
+        Real total = 0.0;
+        for (Index j = 0; j < kBlockCols; ++j) {
+            const auto weight = static_cast<Real>(10 + rng() % 90);
+            total += weight;
+            entries.push_back({row, kBlock + j, weight});
+        }
+        lower.push_back(-kInf);
+        upper.push_back(std::floor(total / 2.0));
+    }
+    setRows(lp, entries, lower, upper);
+    const std::vector<TreeMode> shared_rule{{1, ParallelMode::Deterministic, false},
+                                            {2, ParallelMode::Opportunistic, false}};
+    for (const auto& mode : shared_rule) {
+        CAPTURE(mode.threads);
+        MipSolver solver;
+        configure(solver, mode, true);
+        solver.setBranchScoreMode(BranchScoreMode::Hybrid);
+        solver.setStrongBranchLpBudgetEnabled(true);
+        solver.setProbeEveryUnreliable(true);
+        solver.setStrongBranchReliability(1000);
+        solver.setNodeLimit(3);
+        solver.load(lp);
+        const auto result = solver.solve();
+        CHECK(refutedSides(solver) > result.nodes);
+        const Int spent = solver.getBranchingStats().strong_branch_probe_iters;
+        const Int budget = (100'000 + result.lp_iterations / 2) / 4;
+        CHECK(spent > budget / 2);
+        CHECK(spent < budget + budget / 10);
+    }
+}
+
 TEST_CASE("A node with both sides of a column refuted is pruned", "[mip][refuted]") {
     // An even left side is never 7. With three columns free and 1.5 of them
     // left to set, propagation refutes both sides of each. With two or fewer
