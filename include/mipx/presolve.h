@@ -1183,11 +1183,10 @@ private:
     bool doubtful_verdict_ = false;
     /// An integer column took a bound rounded a whole unit on from a value
     /// less than kDoubtfulMiss past its rounding tolerance, or the clique
-    /// table's reductions came from displaced rows.
+    /// table's reductions or a parity came from displaced rows.
     bool rounded_by_a_hair_ = false;
-    /// Fixings moved a row by enough that, grown through a small coefficient,
-    /// it can pass the propagator's tolerance (chargeFixing), so what integer
-    /// logic concludes from the rows may be wrong.
+    /// Some row is displaced (rowDisplaced), so what enumeration and probing
+    /// conclude from propagating over all the rows may be wrong.
     bool row_displaced_ = false;
     /// HiGHS's trySparsify: sparsify runs at the next fixpoint, once, and
     /// again after probing.
@@ -1263,8 +1262,12 @@ private:
     void columnInfeasible(Real lower, Real upper);
     /// Infeasible by integer logic (enumeration, probing, parity, the
     /// aggregator's integrality test), which has no miss to measure: doubtful
-    /// only after a bound rounded by a hair or on displaced rows.
-    void integerInfeasible();
+    /// only after a bound rounded by a hair or if `displaced`, when a row the
+    /// verdict rests on is.
+    void integerInfeasible(bool displaced);
+    /// Fixings moved the row by enough that, grown through a small
+    /// coefficient, it can pass the propagator's tolerance.
+    bool rowDisplaced(Index row) const;
     /// Column `col`'s bounds, crossed within kTol: which of them the column is
     /// fixed at is not known, so both are checked (markDroppedRowMiss).
     void checkAbsorbedCrossing(const LpProblem& lp, Index col);

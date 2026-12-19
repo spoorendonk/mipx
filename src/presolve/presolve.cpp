@@ -2347,6 +2347,7 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
     };
 
     enum class Integral { No, Yes, Infeasible };
+    Index infeasible_row = -1;  // The row that gave Integral::Infeasible.
     // HiGHS's isImpliedIntegral (HPresolveImpliedInts.cpp): an integer x_j
     // stays integral once substituted when some equation of x_j has every
     // other column integer, and its coefficients and side are integral over
@@ -2373,6 +2374,7 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
                 continue;
             }
             if (fractionality(lp.row_upper[r] * scale) > kPrimalFeasTol) {
+                infeasible_row = r;
                 return Integral::Infeasible;
             }
             return Integral::Yes;
@@ -2407,6 +2409,7 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
             }
             // HiGHS leaves this to its next row presolve; mipx checks here.
             if (lp.row_lower[r] > lp.row_upper[r] + kPrimalFeasTol) {
+                infeasible_row = r;
                 return Integral::Infeasible;
             }
         }
@@ -2544,7 +2547,7 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
         if (isIntegerCol(j)) {
             const Integral integral = impliedIntegral(j);
             if (integral == Integral::Infeasible) {
-                integerInfeasible();
+                integerInfeasible(rowDisplaced(infeasible_row));
                 return changes;
             }
             if (integral == Integral::No) {
@@ -3415,11 +3418,14 @@ void Presolver::addSideRounding(Index row, Real shift, Real lo, Real up) {
 void Presolver::chargeFixing(Index row, Real displacement) {
     row_coef_rounding_[row] += std::abs(displacement);
     row_coef_rel_abs_[row] += std::abs(displacement);
+    row_displaced_ = row_displaced_ || rowDisplaced(row);
+}
+
+bool Presolver::rowDisplaced(Index row) const {
     // Dividing the row by a small coefficient, as normaliseCliqueRows and a
     // merge of parallel rows do, grows the displacement with no charge here.
     constexpr Real kLargestGrowth = 1e3;
-    row_displaced_ =
-        row_displaced_ || row_coef_rounding_[row] > DomainPropagator::kTol / kLargestGrowth;
+    return row_coef_rounding_[row] > DomainPropagator::kTol / kLargestGrowth;
 }
 
 Real Presolver::sideRounding(Index row) const {
@@ -6327,6 +6333,7 @@ Index Presolver::fixParities(LpProblem& lp, const std::vector<bool>& col_removed
     ParitySystem system;
     std::vector<std::pair<Index, std::int64_t>> terms;
     std::vector<Index> odd_cols;
+    bool displaced = false;
     for (Index i = 0; i < lp.num_rows; ++i) {
         const Real side = lp.row_lower[i];
         if (row_removed[i] || side != lp.row_upper[i] || !exactInteger(side)) {
@@ -6357,6 +6364,7 @@ Index Presolver::fixParities(LpProblem& lp, const std::vector<bool>& col_removed
             }
         }
         system.addRow(odd_cols, rhs / divisor % 2 != 0);
+        displaced = displaced || rowDisplaced(i);
     }
     if (system.numRows() == 0) {
         return 0;
@@ -6366,9 +6374,11 @@ Index Presolver::fixParities(LpProblem& lp, const std::vector<bool>& col_removed
     stats_.parity_rows_skipped += found.rows_skipped;
     stats_.parity_back_stops += found.back_stopped ? 1 : 0;
     if (found.infeasible) {
-        integerInfeasible();
+        integerInfeasible(displaced);
         return 0;
     }
+    // A parity taken from a displaced row may be the wrong one.
+    rounded_by_a_hair_ = rounded_by_a_hair_ || (displaced && !found.fixed.empty());
     Index changes = 0;
     for (const auto [j, odd] : found.fixed) {
         // The bounds rounded to whole numbers, then each moved to the parity.
@@ -6386,7 +6396,7 @@ Index Presolver::fixParities(LpProblem& lp, const std::vector<bool>& col_removed
         lo += raise ? 1.0 : 0.0;
         up -= lower ? 1.0 : 0.0;
         if (lo > up) {
-            integerInfeasible();
+            integerInfeasible(displaced);
             return changes;
         }
         lp.col_lower[j] = lo;
@@ -6449,7 +6459,7 @@ Index Presolver::enumerationPass(LpProblem& lp, std::vector<bool>& col_removed,
     stats_.enumeration_rows += found.rows_enumerated;
     stats_.enumeration_cliques += found.cliques_found;
     if (found.infeasible) {
-        integerInfeasible();
+        integerInfeasible(row_displaced_);
         return changes;
     }
     TableCounts counts;
@@ -6679,7 +6689,7 @@ Index Presolver::probingPass(LpProblem& lp, std::vector<bool>& col_removed,
     stats_.probing_cliques += found.cliques_added;
     early_abort = found.early_abort;
     if (found.infeasible) {
-        integerInfeasible();
+        integerInfeasible(row_displaced_);
         return changes;
     }
     TableCounts counts;
@@ -8092,10 +8102,10 @@ void Presolver::rowInfeasible(Real miss) {
     }
 }
 
-void Presolver::integerInfeasible() {
+void Presolver::integerInfeasible(bool displaced) {
     if (!infeasible_) {
         infeasible_ = true;
-        doubtful_verdict_ = rounded_by_a_hair_ || row_displaced_;
+        doubtful_verdict_ = rounded_by_a_hair_ || displaced;
     }
 }
 

@@ -1669,6 +1669,19 @@ TEST_CASE("Presolve: parity fixing proves a system without a solution", "[presol
         {{1, 1, 0, -2, 0, 0}, {0, 1, 1, 0, -2, 0}, {1, 0, 1, 0, 0, -2}}, {1, 1, 1}, {1, 1, 1});
     CHECK(parityFixing(lp, true).isInfeasible());
     CHECK_FALSE(parityFixing(lp, false).isInfeasible());
+
+    // Nor over unbounded integers, beside a row that fixing s moves by 5e-9:
+    // the verdict does not rest on that row, and no bound or divisor could
+    // prove it again (#942).
+    const LpProblem beside = denseRowModel(
+        {0, 0, 0, 0, 0, 0, 1, -1, -1}, {-kInf, -kInf, -kInf, -kInf, -kInf, -kInf, 0, 0, 0},
+        {kInf, kInf, kInf, kInf, kInf, kInf, 5e-9, 1, 1}, {kI, kI, kI, kI, kI, kI, kC, kC, kC},
+        {{3, 5, 0, 2, 0, 0, 0, 0, 0},
+         {0, 3, 5, 0, 2, 0, 0, 0, 0},
+         {5, 0, 3, 0, 0, 2, 0, 0, 0},
+         {0, 0, 0, 0, 0, 0, -1, 1, 1}},
+        {1, 0, 0, -kInf}, {1, 0, 0, 1.5});
+    CHECK(parityFixing(beside, true).isInfeasible());
 }
 
 TEST_CASE("Presolve: parity fixing reads only integral all-integer equations", "[presolve]") {
