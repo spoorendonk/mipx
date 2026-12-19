@@ -1013,9 +1013,9 @@ enable_adaptive_bfrt=unset` to let it follow the pricing, as it does under
 `mipx-solve --dual-pricing` and `--dual-option pricing=...` alike.
 
 On a MIP (#811) `mipx-solve --dual-option` sets the field on the options the
-search's LPs start from, `DualSimplexOptions::legacy()`, again after the other
+search's LPs start from, `DualSimplexOptions::mip()`, again after the other
 `--dual-*` flags a MIP takes; a field that none of them names keeps its
-`legacy()` value. A MIP prints no `--dual-path-stats` lines, so the options
+`mip()` value. A MIP prints no `--dual-path-stats` lines, so the options
 that only count for them (`actual_work_counter`) show nothing there.
 All dual simplex solves of the search take it: the root (racing root
 included), nodes, strong branching, heuristics, parallel workers and

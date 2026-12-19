@@ -41,6 +41,7 @@
 
 #include "mipx/dual_simplex.h"
 
+#include "../simd.h"
 #include "mipx/sparse_work_vector.h"
 #include "nonbasic_row_matrix.h"
 #include "row_price_kernel.h"
@@ -63,10 +64,6 @@
 #include <stdexcept>
 #include <utility>
 #include <vector>
-
-#if defined(__AVX2__) && !defined(MIPX_FP_CONTRACT_OFF)
-#include <immintrin.h>
-#endif
 
 #ifdef MIPX_HAS_TBB
 #include <tbb/blocked_range.h>
@@ -267,28 +264,13 @@ inline void axpyInPlace(std::span<Real> dst, std::span<const Real> src, Real alp
                         const DualSimplexOptions& options) {
     assert(dst.size() == src.size());
     (void)options;
-#if defined(__AVX2__) && !defined(MIPX_FP_CONTRACT_OFF)
-    if (options.enable_simd_kernels && options.simd_min_length > 0 &&
-        static_cast<Index>(dst.size()) >= options.simd_min_length) {
-        const __m256d a = _mm256_set1_pd(alpha);
-        std::size_t i = 0;
-        const std::size_t n = dst.size();
-        for (; i + 4 <= n; i += 4) {
-            __m256d d = _mm256_loadu_pd(dst.data() + i);
-            __m256d s = _mm256_loadu_pd(src.data() + i);
-#if defined(__FMA__)
-            d = _mm256_fmadd_pd(a, s, d);
-#else
-            d = _mm256_add_pd(d, _mm256_mul_pd(a, s));
-#endif
-            _mm256_storeu_pd(dst.data() + i, d);
+    if constexpr (simd::kDenseReal4) {
+        if (options.enable_simd_kernels && options.simd_min_length > 0 &&
+            static_cast<Index>(dst.size()) >= options.simd_min_length) {
+            simd::axpy<simd::NativeReal4>(dst.data(), src.data(), alpha, dst.size());
+            return;
         }
-        for (; i < n; ++i) {
-            dst[i] += alpha * src[i];
-        }
-        return;
     }
-#endif
     for (std::size_t i = 0; i < dst.size(); ++i) {
         dst[i] += alpha * src[i];
     }
@@ -4791,7 +4773,12 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     auto buildPivotRowAlphaFromWork = [&]() {
         // Charge: the old row's clear, and below the assembly.
         chargeWork(ActualWorkStats::RowPrice, pivot_row_alpha.touched().size());
-        pivot_row_alpha.clear();
+        if (options_.row_price_untracked &&
+            pivot_row_alpha.touched().size() * 2 > static_cast<std::size_t>(numVars())) {
+            pivot_row_alpha.clearDense();
+        } else {
+            pivot_row_alpha.clear();
+        }
         pivot_row_structurals = 0;
         // The work this assembly does, charged under row_price_actual_work:
         // one unit per row visited (an abandoned sparse walk's rows and the
@@ -4813,7 +4800,9 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             auto rv = nb_rows != nullptr ? nb_rows->nonbasicRow(i) : matrix_.row(i);
             assembly_work += static_cast<uint64_t>(rv.size()) + 1;
             const std::size_t touched_before = pivot_row_alpha.touched().size();
-            if (options_.row_price_simd) {
+            // Without a vector type the call is the scalar loop out of line,
+            // 2 % slower in all on the long recordings (#894).
+            if (simd::kHasNativeReal4 && options_.row_price_simd) {
                 addScaledSimd(pivot_row_alpha, rho_i, rv.indices, rv.values);
             } else {
                 pivot_row_alpha.addScaled(rho_i, rv.indices, rv.values);
@@ -4857,7 +4846,35 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 }
             }
         }
-        if (!completed_sparse) {
+        if (!completed_sparse && options_.row_price_untracked &&
+            predicted_density > kRowPriceUntrackedMinDensity) {
+            // Most entries end up touched, so sum without listing them and
+            // list them at the end (#894): ascending, and without those that
+            // cancelled to zero. The ratio test and the updates read a row
+            // this full by variable, so the list's order shows only where the
+            // prediction missed.
+            Real* const alpha = pivot_row_alpha.data();
+            for (Index i = dense_scan_from; i < num_rows_; ++i) {
+                ++assembly_work;
+                const Real rho_i = btran_work[i];
+                if (std::abs(rho_i) < kZeroTol) {
+                    continue;
+                }
+                const auto rv = nb_rows != nullptr ? nb_rows->nonbasicRow(i) : matrix_.row(i);
+                assembly_work += static_cast<uint64_t>(rv.size()) + 1;
+                addScaledUntracked(alpha, rho_i, rv.indices, rv.values);
+                const Index slack = num_cols_ + i;
+                if (nb_rows == nullptr || nonbasic_pos_[slack] >= 0) {
+                    alpha[slack] = -rho_i;
+                }
+            }
+            std::vector<Index>& touched = pivot_row_alpha.touchedMut();
+            touched.resize(static_cast<std::size_t>(numVars()) + 8);
+            touched.resize(
+                static_cast<std::size_t>(nonzeroIndices(alpha, numVars(), touched.data())));
+            pivot_row_structurals = static_cast<std::size_t>(
+                std::ranges::lower_bound(touched, num_cols_) - touched.begin());
+        } else if (!completed_sparse) {
             for (Index i = dense_scan_from; i < num_rows_; ++i) {
                 accumulateRow(i);
             }

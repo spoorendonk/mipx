@@ -693,8 +693,20 @@ struct DualSimplexOptions {
     bool row_price_nonbasic_only = true;
     // Add up the pivot row four entries at a time where the build has AVX2
     // (#857); elsewhere it changes nothing. The row and its support order are
-    // the scalar loop's bit for bit, so the path is too. Off by default.
-    bool row_price_simd = false;
+    // the scalar loop's bit for bit, so the path is too. On by default (#894):
+    // on the 15 CommaLAB recordings, six paired repeats, it took 0.97 of the
+    // scalar loop's total time (0.94 on grid9, 0.97 on planar150, at most 1.012
+    // on any). Off in legacy(), on in mip().
+    bool row_price_simd = true;
+    // Where the last rows were dense (kRowPriceUntrackedMinDensity), add the
+    // row up without listing the entries touched and find them by one scan at
+    // the end (#894). The row's values are the same bit for bit, but the list
+    // is ascending and leaves out entries that cancelled to zero, so a tie in
+    // the ratio test can fall another way on a row that comes out less than
+    // half full. On by default: on the 15 CommaLAB recordings, five paired
+    // repeats, the iterations were the same and the total time 0.92 (planar150
+    // 0.90, grid9 0.93, at most 1.007 on any). Off in legacy().
+    bool row_price_untracked = true;
 
     // Optional cooperative stop flag for externally orchestrated solves.
     const std::atomic<bool>* stop_flag = nullptr;
@@ -832,6 +844,13 @@ struct DualSimplexOptions {
     /// unrounded factors (Ruiz with scaling_round_pow2 since #786); the CLI's
     /// --legacy-lp-defaults.
     [[nodiscard]] static DualSimplexOptions legacy();
+
+    /// What MipSolver's LPs start from (#894): legacy() with the faster passes
+    /// that keep its path: fused_chuzc, fused_update_passes and row_price_simd
+    /// bit for bit, row_price_untracked but for the order of some ties. On
+    /// #869's panel, one thread, 2000 nodes and two repeats, every finished
+    /// search was legacy()'s, at 0.93 of its CPU time (geomean).
+    [[nodiscard]] static DualSimplexOptions mip();
 };
 
 inline DualSimplexOptions DualSimplexOptions::legacy() {
@@ -863,6 +882,8 @@ inline DualSimplexOptions DualSimplexOptions::legacy() {
     o.lu_solve_drop_tolerance = 0.0;
     o.enable_bound_perturbation = true;
     o.row_price_nonbasic_only = false;
+    o.row_price_simd = false;
+    o.row_price_untracked = false;
     o.fused_update_passes = false;
     o.fused_chuzc = false;
     o.chuzr_short_list = false;
@@ -871,6 +892,15 @@ inline DualSimplexOptions DualSimplexOptions::legacy() {
     o.auto_dse_each_solve = false;
     o.keep_basis_on_row_removal = false;
     o.column_removal_dual_ratio = false;
+    return o;
+}
+
+inline DualSimplexOptions DualSimplexOptions::mip() {
+    DualSimplexOptions o = legacy();
+    o.row_price_simd = true;
+    o.row_price_untracked = true;
+    o.fused_update_passes = true;
+    o.fused_chuzc = true;
     return o;
 }
 
@@ -1900,6 +1930,9 @@ private:
     // of rho; above it the sequential dense scan wins on locality.
     static constexpr Real kRowPriceMaxDensity = 0.12;
     static constexpr Real kRowPriceEmaAlpha = 0.15;
+    // Predicted alpha density above which row_price_untracked lists the row's
+    // entries by a scan instead of as they are touched.
+    static constexpr Real kRowPriceUntrackedMinDensity = 0.5;
     // Mid-assembly bail-out budget, as a multiple of kRowPriceMaxDensity.
     // Matches the LU solves, which bail from the hyper-sparse iteration to a
     // dense scan once the output exceeds 2x the entry threshold.

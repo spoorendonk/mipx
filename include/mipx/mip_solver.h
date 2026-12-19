@@ -817,8 +817,8 @@ public:
     void setRootLpPolicy(RootLpPolicy policy) { root_lp_policy_ = policy; }
     /// Options of every dual simplex the search creates (root, racing root,
     /// node and heuristic LPs), under the two settings below, which are set on
-    /// each, and its own deadlines. The search keeps the defaults before #609,
-    /// DualSimplexOptions::legacy(): the MIP gate's gt2 goes from optimal at
+    /// each, and its own deadlines. The search keeps the path of the defaults
+    /// before #609, DualSimplexOptions::mip(): the MIP gate's gt2 goes from optimal at
     /// 1350 nodes to unsolved after 60657 and 100 s on the new ones, and the
     /// LU update or the LU prepass alone is enough for that.
     /// A model loaded with no integers and no native SOS sets is solved on
@@ -2190,7 +2190,7 @@ private:
     double cut_per_round_work_budget_ = 5.0e4;
     double cut_global_work_budget_ = 1.0e6;
     RootLpPolicy root_lp_policy_ = RootLpPolicy::DualDefault;
-    DualSimplexOptions lp_options_ = DualSimplexOptions::legacy();
+    DualSimplexOptions lp_options_ = DualSimplexOptions::mip();
     bool lp_options_set_ = false;
     // The loaded model is a plain LP (set by load(), before presolve).
     bool loaded_lp_ = false;

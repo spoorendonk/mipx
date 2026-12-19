@@ -483,7 +483,9 @@ Regression gates and benchmark scripts for Netlib LP, MIPLIB MIP, Mittelman, and
   `applyFTTransposeSparse`).
 - LP defaults changed in #609: `DualSimplexOptions::legacy()` and
   `PresolveOptions::legacy()` are the old ones, and `MipSolver` starts from
-  `DualSimplexOptions::legacy()`.
+  `DualSimplexOptions::mip()`: `legacy()` with the faster passes that keep its
+  path (#894). Hand-written SIMD goes through `src/simd.h`, whose portable type
+  the tests hold the others to.
 - `PresolveOptions`' member defaults are those of an LP for any method.
   `PresolveOptions::dualSimplex()` holds an LP's for the dual simplex (#846)
   and `PresolveOptions::mip()` a MIP's (#737). A presolve rule that only the

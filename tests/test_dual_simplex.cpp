@@ -3519,6 +3519,8 @@ TEST_CASE("DualSimplex: legacy() is every default before #609", "[dual_simplex]"
     CHECK_FALSE(o.row_price_nonbasic_only);
     CHECK_FALSE(o.fused_update_passes);
     CHECK_FALSE(o.fused_chuzc);
+    CHECK_FALSE(o.row_price_simd);
+    CHECK_FALSE(o.row_price_untracked);
     // Ruiz with power-of-two factors by default since #786; legacy() keeps
     // Auto (above), unrounded.
     CHECK(DualSimplexOptions{}.scaling_strategy == ScalingStrategy::Ruiz);
@@ -3621,6 +3623,11 @@ TEST_CASE("MipSolver: only a pure LP takes the new dual defaults", "[mip][lp]") 
     // #609: the tree keeps the old defaults (gt2), a plain LP solved through
     // MipSolver does not, and setLpOptions wins over both.
     CHECK_FALSE(MipSolver().getLpOptions().lu_forrest_tomlin);
+    // It does take the passes that leave the path as it is (#894).
+    CHECK(MipSolver().getLpOptions().row_price_simd);
+    CHECK(MipSolver().getLpOptions().row_price_untracked);
+    CHECK(MipSolver().getLpOptions().fused_update_passes);
+    CHECK(MipSolver().getLpOptions().fused_chuzc);
     const auto lp = buildBoxedRangedLP(40, 120);
     const auto dualIterations = [&](const DualSimplexOptions& opts) {
         DualSimplexSolver solver;
@@ -3648,7 +3655,7 @@ TEST_CASE("MipSolver: only a pure LP takes the new dual defaults", "[mip][lp]") 
     CHECK(mipIterations(false) == fresh);
     CHECK(mipIterations(true) == legacy);
 
-    // With an integer column the model is a MIP, and stays on legacy().
+    // With an integer column the model is a MIP, and stays on legacy()'s path.
     auto mip = lp;
     mip.col_type[0] = VarType::Integer;
     const auto treeIterations = [&](const DualSimplexOptions* opts) {
@@ -3779,10 +3786,11 @@ TEST_CASE("DualSimplex: the SIMD row price keeps the scalar loop's path",
     const auto lp = buildBoxedRangedLP(40, 120);
     for (const bool nonbasic_only : {false, true}) {
         INFO("nonbasic_only " << nonbasic_only);
-        const auto solve = [&](bool simd) {
+        const auto solve = [&](bool simd, bool untracked = false) {
             DualSimplexOptions opts;
             opts.row_price_nonbasic_only = nonbasic_only;
             opts.row_price_simd = simd;
+            opts.row_price_untracked = untracked;
             DualSimplexSolver solver;
             solver.setVerbose(false);
             solver.setOptions(opts);
@@ -3793,6 +3801,9 @@ TEST_CASE("DualSimplex: the SIMD row price keeps the scalar loop's path",
             return std::tuple(result.iterations, result.objective, solver.getPrimalValues());
         };
         CHECK(solve(true) == solve(false));
+        // The same values listed in another order (#894): this LP has no tie
+        // that the order decides.
+        CHECK(solve(true, true) == solve(false));
     }
 }
 
