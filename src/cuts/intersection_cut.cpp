@@ -16,11 +16,10 @@ using tableau_detail::Candidate;
 using tableau_detail::collectCandidates;
 using tableau_detail::ColumnBox;
 using tableau_detail::CutBuilder;
+using tableau_detail::DeviationCache;
 using tableau_detail::finalizeCut;
 using tableau_detail::makeColumnBox;
 using tableau_detail::makeRowProvenance;
-using tableau_detail::RowProvenance;
-using tableau_detail::RowScratch;
 
 constexpr Real kIntTol = 1e-6;
 constexpr Real kCoeffTol = 1e-10;
@@ -40,10 +39,8 @@ Real rayCoefficient(Real alpha) {
 
 /// Everything a tableau family needs from the LP to turn a row into a cut.
 struct TableauContext {
-    std::vector<BasisStatus> basis;
-    RowProvenance provenance;
+    DeviationCache deviations;
     ColumnBox box;
-    RowScratch scratch;
     CutBuilder builder;
 };
 
@@ -97,11 +94,10 @@ Int SeparatorManager::separateIntersectionCut(DualSimplexSolver& lp, const LpPro
     }
     const Index total_vars = num_cols + lp.numRows();
 
-    TableauContext ctx{lp.getBasis(),
-                       makeRowProvenance(lp, problem, global_row_count_, local_rows_),
-                       makeColumnBox(lp, problem),
-                       {},
-                       {}};
+    TableauContext ctx{
+        {problem, lp, makeRowProvenance(lp, problem, global_row_count_, local_rows_)},
+        makeColumnBox(lp, problem),
+        {}};
     const auto candidates = collectCandidates(lp, problem, primals, kIntTol);
     const Index max_try = std::min(static_cast<Index>(candidates.size()),
                                    static_cast<Index>(max_cuts_per_family_ * 2));
@@ -135,8 +131,7 @@ Int SeparatorManager::separateIntersectionCut(DualSimplexSolver& lp, const LpPro
             return rayCoefficient((t_dev > 0.0) ? t_dev / f0 : -t_dev / (1.0 - f0));
         };
         ctx.builder.reset(num_cols);
-        if (!accumulateTerms(problem, lp, ctx.basis, present, coefficient, ctx.provenance,
-                             ctx.scratch, ctx.builder)) {
+        if (!accumulateTerms(ctx.deviations, present, coefficient, ctx.builder)) {
             continue;
         }
         if (emitCut(CutFamily::IntersectionCut, ctx, offer)) {
@@ -178,11 +173,10 @@ Int SeparatorManager::separateMultiRow(DualSimplexSolver& lp, const LpProblem& p
     if (candidates.size() < 2)
         return 0;
 
-    TableauContext ctx{lp.getBasis(),
-                       makeRowProvenance(lp, problem, global_row_count_, local_rows_),
-                       makeColumnBox(lp, problem),
-                       {},
-                       {}};
+    TableauContext ctx{
+        {problem, lp, makeRowProvenance(lp, problem, global_row_count_, local_rows_)},
+        makeColumnBox(lp, problem),
+        {}};
 
     // Limit pairs to avoid combinatorial explosion.
     const Index max_cands = std::min(static_cast<Index>(candidates.size()), Index{8});
@@ -243,8 +237,7 @@ Int SeparatorManager::separateMultiRow(DualSimplexSolver& lp, const LpProblem& p
                 return rayCoefficient(alpha);
             };
             ctx.builder.reset(num_cols);
-            if (!accumulateTerms(problem, lp, ctx.basis, present, coefficient, ctx.provenance,
-                                 ctx.scratch, ctx.builder)) {
+            if (!accumulateTerms(ctx.deviations, present, coefficient, ctx.builder)) {
                 continue;
             }
             if (emitCut(CutFamily::MultiRow, ctx, offer)) {

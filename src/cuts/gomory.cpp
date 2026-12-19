@@ -17,11 +17,10 @@ using tableau_detail::accumulateTerms;
 using tableau_detail::collectCandidates;
 using tableau_detail::ColumnBox;
 using tableau_detail::CutBuilder;
+using tableau_detail::DeviationCache;
 using tableau_detail::finalizeCut;
 using tableau_detail::makeColumnBox;
 using tableau_detail::makeRowProvenance;
-using tableau_detail::RowProvenance;
-using tableau_detail::RowScratch;
 
 /// GMI coefficient of a deviation variable.
 ///
@@ -136,16 +135,15 @@ Int GomorySeparator::separate(DualSimplexSolver& lp, const LpProblem& problem,
 
     // Rows the caller has not vouched for are treated as node-local: a cut
     // that substitutes their logical is only valid where they are.
-    const RowProvenance provenance = makeRowProvenance(lp, problem, global_row_count_, local_rows_);
+    DeviationCache deviations(problem, lp,
+                              makeRowProvenance(lp, problem, global_row_count_, local_rows_));
     const ColumnBox box = makeColumnBox(lp, problem);
 
-    auto basis = lp.getBasis();
     const auto candidates = collectCandidates(lp, problem, primals, kIntTol);
     const auto max_try =
         std::min(static_cast<Index>(candidates.size()), static_cast<Index>(max_cuts_ * 2));
 
     std::vector<Real> tab_row(static_cast<std::size_t>(total_vars));
-    RowScratch scratch;
     CutBuilder builder;
 
     for (Index ci = 0; ci < max_try && num_cuts < max_cuts_; ++ci) {
@@ -169,8 +167,7 @@ Int GomorySeparator::separate(DualSimplexSolver& lp, const LpProblem& problem,
             return gmiCoefficient(sign * tab_row[k], integral, f0);
         };
         builder.reset(num_cols);
-        if (!accumulateTerms(problem, lp, basis, present, coefficient, provenance, scratch,
-                             builder)) {
+        if (!accumulateTerms(deviations, present, coefficient, builder)) {
             ++stats_.rows_skipped;
             continue;
         }
@@ -184,7 +181,7 @@ Int GomorySeparator::separate(DualSimplexSolver& lp, const LpProblem& problem,
         ++stats_.cuts_built;
 
         // A long cut that stays in the LP costs every node LP more than its
-        // bound is worth: on eil33-2, 10 to 19 of them over all 4516 columns
+        // bound is worth: on eil33-2, 10 to 18 of them over all 4516 columns
         // took an LP iteration's work to 1.6 to 2.2 times (#923). HiGHS
         // shortens the base row to this length, at no loss for entries at
         // their bound. All of a GMI cut's entries count against it, so one

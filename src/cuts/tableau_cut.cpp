@@ -28,15 +28,27 @@ bool boundIsLocal(Real bound, Real global_bound, Real sign) {
     return (sign > 0.0) ? (bound > global_bound) : (bound < global_bound);
 }
 
+}  // namespace
+
+DeviationCache::DeviationCache(const LpProblem& problem, const DualSimplexSolver& lp,
+                               const RowProvenance& provenance)
+    : problem_(problem),
+      lp_(lp),
+      provenance_(provenance),
+      basis_(lp.getBasis()),
+      state_(basis_.size(), State::Unknown),
+      deviations_(basis_.size()),
+      rows_(static_cast<std::size_t>(lp.numRows())) {}
+
 /// True when the activity a^T x of the given row is integer at every
 /// integer-feasible point: integer coefficients on integer columns only.
-bool rowActivityIsIntegral(const LpProblem& problem, const RowScratch& row) {
+bool DeviationCache::activityIsIntegral(const ExternalRow& row) const {
     for (std::size_t p = 0; p < row.indices.size(); ++p) {
         const Index j = row.indices[p];
-        if (j < 0 || j >= problem.num_cols) {
+        if (j < 0 || j >= problem_.num_cols) {
             return false;
         }
-        if (!isIntegerValued(problem.col_type[j])) {
+        if (!isIntegerValued(problem_.col_type[j])) {
             return false;
         }
         if (!isIntegralValue(row.values[p], kDataIntTol)) {
@@ -49,19 +61,19 @@ bool rowActivityIsIntegral(const LpProblem& problem, const RowScratch& row) {
 /// The deviation is delta = x_k - l_k when the column sits at its lower bound
 /// and delta = u_k - x_k when it sits at its upper bound, measured from the
 /// bound the LP holds the column at.
-bool describeStructural(const LpProblem& problem, const DualSimplexSolver& lp, Index k,
-                        BasisStatus status, Deviation& dev) {
+bool DeviationCache::describeStructural(Index k, Deviation& dev) const {
+    const BasisStatus status = basis_[k];
     Real lp_lower = 0.0;
     Real lp_upper = 0.0;
-    lp.getColBounds(k, lp_lower, lp_upper);
+    lp_.getColBounds(k, lp_lower, lp_upper);
 
-    Real global_bound = problem.col_lower[k];
+    Real global_bound = problem_.col_lower[k];
     dev.sign = 1.0;
     dev.bound = lp_lower;
     if (status == BasisStatus::AtUpper) {
         dev.sign = -1.0;
         dev.bound = lp_upper;
-        global_bound = problem.col_upper[k];
+        global_bound = problem_.col_upper[k];
     } else if (status != BasisStatus::AtLower && status != BasisStatus::Fixed) {
         return false;  // nonbasic free: delta is not sign-constrained
     }
@@ -69,7 +81,7 @@ bool describeStructural(const LpProblem& problem, const DualSimplexSolver& lp, I
         return false;
     }
     dev.local = boundIsLocal(dev.bound, global_bound, dev.sign);
-    dev.integral = isIntegerValued(problem.col_type[k]) && isIntegralValue(dev.bound, kDataIntTol);
+    dev.integral = isIntegerValued(problem_.col_type[k]) && isIntegralValue(dev.bound, kDataIntTol);
     return true;
 }
 
@@ -79,17 +91,16 @@ bool describeStructural(const LpProblem& problem, const DualSimplexSolver& lp, I
 /// an upper bound, so the logical can only sit there), >= rows, ranged rows
 /// (either bound) and equality rows (Fixed, handled as the lower bound, which
 /// equals the upper one).
-bool describeLogical(const LpProblem& problem, const DualSimplexSolver& lp, Index row,
-                     BasisStatus status, const RowProvenance& provenance, RowScratch& scratch,
-                     Deviation& dev) {
+bool DeviationCache::describeLogical(Index row, BasisStatus status, Deviation& dev) {
     // As for a structural column: delta >= 0 rests on the row holding, so a row
     // the caller has not vouched for makes the cut local whatever coefficient
     // comes out.
-    dev.local = provenance.isLocal(row);
+    dev.local = provenance_.isLocal(row);
 
     Real row_lower = 0.0;
     Real row_upper = 0.0;
-    lp.getRowExternal(row, scratch.indices, scratch.values, row_lower, row_upper);
+    ExternalRow& external = rows_[row];
+    lp_.getRowExternal(row, external.indices, external.values, row_lower, row_upper);
 
     dev.sign = 1.0;
     dev.bound = row_lower;
@@ -102,12 +113,48 @@ bool describeLogical(const LpProblem& problem, const DualSimplexSolver& lp, Inde
     if (!std::isfinite(dev.bound)) {
         return false;
     }
-    dev.integral =
-        isIntegralValue(dev.bound, kDataIntTol) && rowActivityIsIntegral(problem, scratch);
+    dev.integral = isIntegralValue(dev.bound, kDataIntTol) && activityIsIntegral(external);
     return true;
 }
 
-}  // namespace
+const Deviation* DeviationCache::find(Index k) {
+    if (state_[k] == State::Unknown) {
+        Deviation& dev = deviations_[k];
+        const bool usable = (k < problem_.num_cols)
+                                ? describeStructural(k, dev)
+                                : describeLogical(k - problem_.num_cols, basis_[k], dev);
+        state_[k] = usable ? State::Usable : State::Unusable;
+    }
+    return state_[k] == State::Usable ? &deviations_[k] : nullptr;
+}
+
+bool DeviationCache::apply(Index k, Real coeff, CutBuilder& builder) const {
+    // A negligible coefficient is not dropped here: dropping a term of a >= cut
+    // strengthens it, so it goes into the cut and finalizeCut drops it there
+    // against the column's range, relaxing the right-hand side to match.
+    if (coeff == 0.0) {
+        return true;
+    }
+    const Index num_cols = problem_.num_cols;
+    const Deviation& dev = deviations_[k];
+    if (k < num_cols) {
+        builder.add(k, dev.sign * coeff);
+        builder.rhs += dev.sign * coeff * dev.bound;
+        return true;
+    }
+    // Substituting spreads the term over the row's structural columns, which
+    // is what makes the cut expressible in x.
+    const ExternalRow& row = rows_[k - num_cols];
+    for (std::size_t p = 0; p < row.indices.size(); ++p) {
+        const Index j = row.indices[p];
+        if (j < 0 || j >= num_cols) {
+            return false;
+        }
+        builder.add(j, dev.sign * coeff * row.values[p]);
+    }
+    builder.rhs += dev.sign * coeff * dev.bound;
+    return true;
+}
 
 RowProvenance makeRowProvenance(const DualSimplexSolver& lp, const LpProblem& problem,
                                 Index global_row_count, std::span<const Index> local_rows) {
@@ -124,41 +171,6 @@ ColumnBox makeColumnBox(const DualSimplexSolver& lp, const LpProblem& problem) {
         lp.getColBounds(j, box.lp_lower[j], box.lp_upper[j]);
     }
     return box;
-}
-
-bool describeDeviation(const LpProblem& problem, const DualSimplexSolver& lp, Index k,
-                       BasisStatus status, const RowProvenance& provenance, RowScratch& scratch,
-                       Deviation& dev) {
-    if (k < problem.num_cols) {
-        return describeStructural(problem, lp, k, status, dev);
-    }
-    return describeLogical(problem, lp, k - problem.num_cols, status, provenance, scratch, dev);
-}
-
-bool applyDeviation(Index k, Index num_cols, const Deviation& dev, Real coeff,
-                    const RowScratch& scratch, CutBuilder& builder) {
-    // A negligible coefficient is not dropped here: dropping a term of a >= cut
-    // strengthens it, so it goes into the cut and finalizeCut drops it there
-    // against the column's range, relaxing the right-hand side to match.
-    if (coeff == 0.0) {
-        return true;
-    }
-    if (k < num_cols) {
-        builder.add(k, dev.sign * coeff);
-        builder.rhs += dev.sign * coeff * dev.bound;
-        return true;
-    }
-    // Substituting spreads the term over the row's structural columns, which
-    // is what makes the cut expressible in x.
-    for (std::size_t p = 0; p < scratch.indices.size(); ++p) {
-        const Index j = scratch.indices[p];
-        if (j < 0 || j >= num_cols) {
-            return false;
-        }
-        builder.add(j, dev.sign * coeff * scratch.values[p]);
-    }
-    builder.rhs += dev.sign * coeff * dev.bound;
-    return true;
 }
 
 bool finalizeCut(CutBuilder& builder, const ColumnBox& box, Real coeff_tol, Cut& cut, Real& norm_sq,

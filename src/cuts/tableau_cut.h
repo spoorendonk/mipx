@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <span>
 #include <vector>
 
@@ -50,12 +51,6 @@ inline bool isIntegralValue(Real v, Real tol) {
 inline bool isIntegerValued(VarType t) {
     return t == VarType::Integer || t == VarType::Binary || t == VarType::SemiInteger;
 }
-
-/// Scratch buffers for the row of a substituted logical, reused across rows.
-struct RowScratch {
-    std::vector<Index> indices;
-    std::vector<Real> values;
-};
 
 /// Which LP rows a cut may lean on and stay valid tree-wide.
 struct RowProvenance {
@@ -118,19 +113,54 @@ struct Deviation {
     bool local = false;
 };
 
-/// Describe the deviation of nonbasic variable @p k (a structural column when
-/// k < num_cols, else the logical of row k - num_cols). For a logical, the
-/// row is left in @p scratch for applyDeviation. Returns false when delta_k
-/// has no finite reference bound or is not sign-constrained, which makes the
-/// whole tableau row unusable.
-bool describeDeviation(const LpProblem& problem, const DualSimplexSolver& lp, Index k,
-                       BasisStatus status, const RowProvenance& provenance, RowScratch& scratch,
-                       Deviation& dev);
+/// The deviations of an LP's nonbasic variables, each described on first use
+/// and kept. The tableau rows of one separation call share most of their
+/// variables, and describing a logical unscales its whole LP row (#924).
+///
+/// Refers to the problem, the LP and the provenance's rows, and is valid only
+/// while the LP's basis, bounds and rows stay as they were at construction:
+/// make one per separation call.
+class DeviationCache {
+public:
+    DeviationCache(const LpProblem& problem, const DualSimplexSolver& lp,
+                   const RowProvenance& provenance);
 
-/// Add coeff * delta_k to the cut. Returns false when a substituted row
-/// reaches outside the structural columns.
-bool applyDeviation(Index k, Index num_cols, const Deviation& dev, Real coeff,
-                    const RowScratch& scratch, CutBuilder& builder);
+    /// Structural columns first, then the row logicals.
+    [[nodiscard]] Index numVars() const { return static_cast<Index>(basis_.size()); }
+    [[nodiscard]] bool isBasic(Index k) const { return basis_[k] == BasisStatus::Basic; }
+
+    /// The deviation of nonbasic variable @p k (a structural column when
+    /// k < num_cols, else the logical of row k - num_cols). Null when delta_k
+    /// has no finite reference bound or is not sign-constrained, which makes
+    /// the whole tableau row unusable.
+    const Deviation* find(Index k);
+
+    /// Add coeff * delta_k to the cut, for a variable find() has described.
+    /// Returns false when a substituted row reaches outside the structural
+    /// columns.
+    bool apply(Index k, Real coeff, CutBuilder& builder) const;
+
+private:
+    enum class State : std::uint8_t { Unknown, Usable, Unusable };
+
+    /// An LP row in external (unscaled) space.
+    struct ExternalRow {
+        std::vector<Index> indices;
+        std::vector<Real> values;
+    };
+
+    bool describeStructural(Index k, Deviation& dev) const;
+    bool describeLogical(Index row, BasisStatus status, Deviation& dev);
+    [[nodiscard]] bool activityIsIntegral(const ExternalRow& row) const;
+
+    const LpProblem& problem_;
+    const DualSimplexSolver& lp_;
+    RowProvenance provenance_;
+    std::vector<BasisStatus> basis_;
+    std::vector<State> state_;
+    std::vector<Deviation> deviations_;
+    std::vector<ExternalRow> rows_;  // per LP row, filled with its logical's deviation
+};
 
 /// Accumulate the term of every nonbasic variable of a tableau row (or of a
 /// set of rows read together). @p present(k) says whether variable k appears
@@ -140,28 +170,25 @@ bool applyDeviation(Index k, Index num_cols, const Deviation& dev, Real coeff,
 /// the derivation needs delta_k >= 0 for every variable of the row.
 /// Returns false when a term cannot be formed, which makes the row unusable.
 template <class Present, class Coefficient>
-bool accumulateTerms(const LpProblem& problem, const DualSimplexSolver& lp,
-                     std::span<const BasisStatus> basis, Present&& present,
-                     Coefficient&& coefficient, const RowProvenance& provenance,
-                     RowScratch& scratch, CutBuilder& builder) {
-    const Index num_cols = problem.num_cols;
-    const auto total_vars = static_cast<Index>(basis.size());
+bool accumulateTerms(DeviationCache& deviations, Present&& present, Coefficient&& coefficient,
+                     CutBuilder& builder) {
+    const Index total_vars = deviations.numVars();
     for (Index k = 0; k < total_vars; ++k) {
-        if (basis[k] == BasisStatus::Basic || !present(k)) {
+        if (deviations.isBasic(k) || !present(k)) {
             continue;
         }
-        Deviation dev;
-        if (!describeDeviation(problem, lp, k, basis[k], provenance, scratch, dev)) {
+        const Deviation* dev = deviations.find(k);
+        if (dev == nullptr) {
             return false;
         }
-        if (dev.local) {
+        if (dev->local) {
             builder.local = true;
         }
-        const Real coeff = coefficient(k, dev.sign, dev.integral);
+        const Real coeff = coefficient(k, dev->sign, dev->integral);
         if (!std::isfinite(coeff)) {
             return false;
         }
-        if (!applyDeviation(k, num_cols, dev, coeff, scratch, builder)) {
+        if (!deviations.apply(k, coeff, builder)) {
             return false;
         }
     }
