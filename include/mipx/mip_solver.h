@@ -1029,7 +1029,8 @@ public:
     /// Below the root, a side that a strong-branch probe refutes tightens the
     /// node by the other side's bound, and the node is solved again without
     /// being counted again, instead of branching on the column (#921). Each
-    /// side is propagated before its probe's LP. Off by default; a sub-MIP runs
+    /// side is propagated before its probe's LP. A node that took 100 such
+    /// bounds branches as usual. Off by default; a sub-MIP runs
     /// without it. No conflict is learned from a refuted side.
     void setTightenRefutedSidesEnabled(bool enabled) { tighten_refuted_sides_ = enabled; }
     /// Choose the directional gain score used by reliability branching.

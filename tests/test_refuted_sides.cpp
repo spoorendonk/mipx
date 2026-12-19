@@ -310,8 +310,9 @@ TEST_CASE("A chain of refuted sides tightens one node", "[mip][refuted]") {
 }
 
 TEST_CASE("A node with both sides of a column refuted is pruned", "[mip][refuted]") {
-    // An even left side is never 7. Propagation sees it only once a single
-    // column is free, where both of its sides are refuted.
+    // An even left side is never 7. Propagation sees it once a single column is
+    // free: from two free columns on, it refutes both sides of either, and with
+    // one it finds the node itself empty. No side is left for a probe's LP.
     constexpr Index kCols = 7;
     auto lp = binaries(kCols);
     std::vector<Triplet> entries;
@@ -333,6 +334,7 @@ TEST_CASE("A node with both sides of a column refuted is pruned", "[mip][refuted
             nodes[tighten] = result.nodes;
             CHECK((refutedSides(solver) > 0) == tighten);
             CHECK((solver.getLpStats().sides_refuted_by_propagation > 0) == tighten);
+            CHECK(solver.getLpStats().sides_refuted_by_lp == 0);
         }
         CHECK(nodes[true] < nodes[false]);
     }
@@ -431,4 +433,26 @@ TEST_CASE("The deterministic tree repeats its search with tightened nodes", "[mi
         }
     }
     CHECK(refuted > 0);
+}
+
+TEST_CASE("The node limit stops a search whose refuted sides never end", "[mip][refuted]") {
+    // 2x - 2y = 1 has no integer point, and each refuted side moves one column
+    // by one: a chain as long as the domain, all of it at one node if nothing
+    // ended it.
+    LpProblem lp = binaries(2);
+    lp.col_type = {VarType::Integer, VarType::Integer};
+    lp.col_upper = {1e9, 1e9};
+    lp.obj = {1.0, 1.0};
+    setRows(lp, {{0, 0, 2.0}, {0, 1, -2.0}}, {1.0}, {1.0});
+    for (const auto& mode : kTreeModes) {
+        CAPTURE(mode.threads, static_cast<int>(mode.parallel), mode.batch_branching);
+        MipSolver solver;
+        configure(solver, mode, true);
+        solver.setNodeLimit(5);
+        solver.load(lp);
+        const auto result = solver.solve();
+        CHECK(result.status == Status::NodeLimit);
+        CHECK(refutedSides(solver) > 0);
+        CHECK(refutedSides(solver) <= 100 * result.nodes);
+    }
 }

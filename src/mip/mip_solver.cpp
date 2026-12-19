@@ -3335,19 +3335,23 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
                             DeferredBranching* deferred_branching,
                             const DeferredTreePresolve* deferred_tree_presolve,
                             DeferredConflicts* deferred_conflicts) {
+    // Each round adds a bound strictly inside an integer column's domain, so
+    // they end, but a wide domain can take as many rounds as it has values, and
+    // no node limit counts them. A node past this many branches as usual.
+    constexpr Int kMaxTightenings = 100;
+    Int tightenings = 0;
     std::optional<BnbNode> tightened;
     const auto round = [&](bool first) {
-        return processNodeRound(lp, node, incumbent_snapshot, children_out, node_obj_out,
-                                node_primals_out, node_iters_out, node_work_out, current_lower,
-                                current_upper, touched_vars, node_scratch, node_stats, int_inf_out,
-                                strong_branch_budget_override, deferred_branching,
-                                deferred_tree_presolve, deferred_conflicts, first,
-                                tighten_refuted_sides_ ? &tightened : nullptr);
+        return processNodeRound(
+            lp, node, incumbent_snapshot, children_out, node_obj_out, node_primals_out,
+            node_iters_out, node_work_out, current_lower, current_upper, touched_vars, node_scratch,
+            node_stats, int_inf_out, strong_branch_budget_override, deferred_branching,
+            deferred_tree_presolve, deferred_conflicts, first,
+            tighten_refuted_sides_ && tightenings < kMaxTightenings ? &tightened : nullptr);
     };
     bool branched = round(true);
-    // Each round adds a bound strictly inside an integer column's domain, so
-    // they end.
     while (tightened) {
+        ++tightenings;
         node = std::move(*tightened);
         tightened.reset();
         const Int iterations = node_iters_out;
@@ -5061,10 +5065,10 @@ bool MipSolver::processNodeRound(
                 }
                 domain.feasible = kept->propagate(problem_.num_rows);
             }
-            // The LP has a point where propagation finds none: a matter of
-            // tolerances, which refutes neither side.
+            // Propagation rounds integer bounds, so it can find the node empty
+            // where the LP has a fractional point. Then every side is empty.
             if (!domain.feasible) {
-                return false;
+                return true;
             }
             auto& dp = *domain.propagator;
             const Real lower = dp.getLower(col);
