@@ -936,7 +936,8 @@ public:
     void setRootSubMipLevel(Int level) { root_submip_level_ = level; }
     /// Run HiGHS's RINS sub-MIP (#870) at the nodes of the serial tree, under an
     /// incumbent and an LP iteration budget and at least 100 nodes apart (#936),
-    /// and in the trees of the root sub-MIPs, which are always serial. Off with
+    /// twice as many after each call in a row without an incumbent (#940), and in
+    /// the trees of the root sub-MIPs, which are always serial. Off with
     /// setRootSubMipsEnabled(false), as it shares their budget.
     void setSubMipRinsEnabled(bool enabled) { submip_rins_enabled_ = enabled; }
     /// setStallNodeLimit of the root sub-MIPs and RINS's that this solve starts

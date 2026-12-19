@@ -799,6 +799,43 @@ TEST_CASE("Sub-MIP RINS: its calls in a tree are a number of nodes apart", "[roo
     CHECK(repeated > 0);
 }
 
+TEST_CASE("Sub-MIP RINS: calls without an incumbent come ever further apart", "[rootsubmip]") {
+    CHECK(subMipRinsSpacing(0) == kSubMipRinsNodeSpacing);
+    CHECK(subMipRinsSpacing(1) == 2 * kSubMipRinsNodeSpacing);
+    CHECK(subMipRinsSpacing(3) == 8 * kSubMipRinsNodeSpacing);
+    CHECK(subMipRinsSpacing(1000000) == subMipRinsSpacing(20));
+
+    std::mt19937 rng(9401);
+    Int repeated = 0;  // Solves with at least three calls, none with an incumbent.
+    Int successes = 0;
+    for (const Int level : {0, MipSolver::kMaxRootSubMipLevel - 1}) {
+        for (Int k = 0; k < 10; ++k) {
+            const LpProblem lp = randomKnapsacks(rng, 60, 10);
+            MipSolver solver;
+            useWeakRoot(solver);
+            solver.setRootSubMipLevel(level);
+            solver.setSubMipRinsEnabled(true);
+            solver.setNodeLimit(2000);
+            solver.load(lp);
+            const MipResult result = solver.solve();
+            const auto& rins = solver.getSubMipRinsStats();
+            CAPTURE(level, k, result.nodes, rins.tree_calls, rins.incumbents);
+            if (rins.incumbents > 0) {
+                ++successes;
+                continue;
+            }
+            Int fewest = 0;  // Nodes between the first call and the last.
+            for (Int call = 1; call < rins.tree_calls; ++call) {
+                fewest += subMipRinsSpacing(call);
+            }
+            CHECK(result.nodes >= fewest);
+            repeated += rins.tree_calls > 2 ? 1 : 0;
+        }
+    }
+    CAPTURE(repeated, successes);
+    CHECK(repeated > 0);
+}
+
 TEST_CASE("Sub-MIP RINS: it needs the root sub-MIPs and a level below the last", "[rootsubmip]") {
     std::mt19937 rng(8702);
     Int ran = 0;

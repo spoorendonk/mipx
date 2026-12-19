@@ -5472,6 +5472,7 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
     Int tree_node_lp_iters = 0;
     Int tree_leaves = 0;
     std::optional<Int> last_submip_rins_node;
+    Int submip_rins_failures = 0;  // Calls in a row without an incumbent.
     Int rins_calls = 0;
     Int rins_solves = 0;
     Int rins_found = 0;
@@ -5886,7 +5887,7 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
         tree_leaves += children.empty() ? 1 : 0;
         const bool submip_rins_due =
             !last_submip_rins_node ||
-            nodes_explored - *last_submip_rins_node >= kSubMipRinsNodeSpacing;
+            nodes_explored - *last_submip_rins_node >= subMipRinsSpacing(submip_rins_failures);
         if (submip_rins && submip_rins_due && branched && node_scratch.from_queue &&
             incumbent < kInf && timeLeft() > 0.0) {
             Real open_weight = queue.openWeight();
@@ -5905,6 +5906,7 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
                 auto& s = last_submip_rins_stats_;
                 if (s.ran) {
                     last_submip_rins_node = nodes_explored;
+                    submip_rins_failures = incumbent < before ? 0 : submip_rins_failures + 1;
                     s.tree_calls = 1;
                     addSubMipStats(submip_rins_stats_, s);
                 }

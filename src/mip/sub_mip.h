@@ -4,6 +4,7 @@
 #include "mipx/domain.h"
 #include "mipx/mip_solver.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 
@@ -63,6 +64,13 @@ void loadSubMip(MipSolver& sub_solver, const LpProblem& sub, const SubMipSetting
 /// plunging (the default), every node under an incumbent is taken from the
 /// queue, and the effort rule alone let RINS run at several in a row.
 inline constexpr Int kSubMipRinsNodeSpacing = 100;
+
+/// The fewest nodes to a tree's next RINS after `failures` calls in a row that
+/// found no incumbent: twice as many for each (#940). Deviation: HiGHS keeps
+/// calling at the same rate, which cost time on models that mipx solves.
+[[nodiscard]] constexpr Int subMipRinsSpacing(Int failures) {
+    return kSubMipRinsNodeSpacing << std::min<Int>(failures, 20);
+}
 
 /// Whether another heuristic may start: below 80% of the iterations in a
 /// sub-MIP; else below 5% and 10000 as the tree starts. Later on, below 5% of
