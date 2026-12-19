@@ -8,6 +8,10 @@
 #include <cstddef>
 #include <vector>
 
+#if defined(__AVX512F__) && defined(__AVX512VL__)
+#include <immintrin.h>
+#endif
+
 namespace mipx {
 
 namespace {

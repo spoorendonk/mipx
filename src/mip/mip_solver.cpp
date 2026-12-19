@@ -115,7 +115,7 @@ void setLpPricingOptions(DualSimplexSolver& lp, const DualSimplexOptions& lp_opt
     auto opts = lp_options;
     opts.row_price_actual_work = row_price_actual_work;
     // Unless setDualRetainDseWeights was called, the options' own value: an
-    // LP's defaults keep the weights (#666), the search's, legacy(), do not.
+    // LP's defaults keep the weights (#666), the search's, mip(), do not.
     opts.retain_dse_weights = retain_dse.value_or(lp_options.retain_dse_weights);
     lp.setOptions(opts);
 }

@@ -701,9 +701,11 @@ struct DualSimplexOptions {
     // Where the last rows were dense (kRowPriceUntrackedMinDensity), add the
     // row up without listing the entries touched and find them by one scan at
     // the end (#894). The row's values are the same bit for bit, but the list
-    // is ascending and leaves out entries that cancelled to zero, so a tie in
-    // the ratio test can fall another way on a row that comes out less than
-    // half full. On by default: on the 15 CommaLAB recordings, five paired
+    // is ascending and leaves out entries that cancelled to zero. So the path
+    // can differ: a tie in the ratio test can fall another way on a row that
+    // comes out less than half full, and the row's count, which
+    // DseFallbackRule::HiGHS averages, is smaller by the cancelled entries.
+    // On by default: on the 15 CommaLAB recordings, five paired
     // repeats, the iterations were the same and the total time 0.92 (planar150
     // 0.90, grid9 0.93, at most 1.007 on any). Off in legacy().
     bool row_price_untracked = true;
@@ -847,7 +849,7 @@ struct DualSimplexOptions {
 
     /// What MipSolver's LPs start from (#894): legacy() with the faster passes
     /// that keep its path: fused_chuzc, fused_update_passes and row_price_simd
-    /// bit for bit, row_price_untracked but for the order of some ties. On
+    /// bit for bit, row_price_untracked but for what its comment says. On
     /// #869's panel, one thread, 2000 nodes and two repeats, every finished
     /// search was legacy()'s, at 0.93 of its CPU time (geomean).
     [[nodiscard]] static DualSimplexOptions mip();
@@ -1175,6 +1177,7 @@ public:
         Int sparse_assemblies = 0;     // assemblies completed by the sparse kernel
         Int dense_assemblies = 0;      // assemblies completed by the dense kernel
         Int fill_in_fallbacks = 0;     // sparse assemblies abandoned mid-way for fill-in
+        Int untracked_assemblies = 0;  // dense assemblies under row_price_untracked's scan (#894)
         Real ema_alpha_density = 0.0;  // EMA of assembled alpha-row density (live state)
         Int nonbasic_row_builds = 0;   // builds of row_price_nonbasic_only's row copy (#816)
     };

@@ -4772,11 +4772,12 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     // resume the dense scan at the first row the walk has not yet reached.
     auto buildPivotRowAlphaFromWork = [&]() {
         // Charge: the old row's clear, and below the assembly.
-        chargeWork(ActualWorkStats::RowPrice, pivot_row_alpha.touched().size());
         if (options_.row_price_untracked &&
             pivot_row_alpha.touched().size() * 2 > static_cast<std::size_t>(numVars())) {
+            chargeWork(ActualWorkStats::RowPrice, static_cast<std::uint64_t>(numVars()));
             pivot_row_alpha.clearDense();
         } else {
+            chargeWork(ActualWorkStats::RowPrice, pivot_row_alpha.touched().size());
             pivot_row_alpha.clear();
         }
         pivot_row_structurals = 0;
@@ -4852,7 +4853,8 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             // list them at the end (#894): ascending, and without those that
             // cancelled to zero. The ratio test and the updates read a row
             // this full by variable, so the list's order shows only where the
-            // prediction missed.
+            // prediction missed. The counts below leave the cancelled out too.
+            ++row_price_stats_.untracked_assemblies;
             Real* const alpha = pivot_row_alpha.data();
             for (Index i = dense_scan_from; i < num_rows_; ++i) {
                 ++assembly_work;
@@ -4874,6 +4876,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 static_cast<std::size_t>(nonzeroIndices(alpha, numVars(), touched.data())));
             pivot_row_structurals = static_cast<std::size_t>(
                 std::ranges::lower_bound(touched, num_cols_) - touched.begin());
+            chargeWork(ActualWorkStats::RowPrice, static_cast<std::uint64_t>(numVars()));
         } else if (!completed_sparse) {
             for (Index i = dense_scan_from; i < num_rows_; ++i) {
                 accumulateRow(i);

@@ -818,9 +818,9 @@ public:
     /// Options of every dual simplex the search creates (root, racing root,
     /// node and heuristic LPs), under the two settings below, which are set on
     /// each, and its own deadlines. The search keeps the path of the defaults
-    /// before #609, DualSimplexOptions::mip(): the MIP gate's gt2 goes from optimal at
-    /// 1350 nodes to unsolved after 60657 and 100 s on the new ones, and the
-    /// LU update or the LU prepass alone is enough for that.
+    /// before #609, DualSimplexOptions::mip(): the MIP gate's gt2 goes from
+    /// optimal at 1350 nodes to unsolved after 60657 and 100 s on the new ones,
+    /// and the LU update or the LU prepass alone is enough for that.
     /// A model loaded with no integers and no native SOS sets is solved on
     /// DualSimplexOptions{} unless this is called: gt2 is the tree's reason.
     /// They reach the sub-MIPs' LPs too, but not the simplex that cleans up
@@ -834,17 +834,17 @@ public:
     }
     /// The search's options. For a pure LP they are not the ones in use
     /// until setLpOptions is called, so get, change and set moves a pure
-    /// LP to the defaults before #609: start from DualSimplexOptions{}.
+    /// LP to the search's, mip(): start from DualSimplexOptions{}.
     [[nodiscard]] const DualSimplexOptions& getLpOptions() const { return lp_options_; }
     /// The crossover clean-up's and PDLP's simplex on the defaults before #609
-    /// (BarrierOptions::legacy_simplex, PdlpOptions::legacy_simplex). On, as
-    /// the dual simplex's are.
+    /// (BarrierOptions::legacy_simplex, PdlpOptions::legacy_simplex). On: the
+    /// path the search's own LPs keep, without the faster passes of mip().
     void setLegacyCrossoverSimplex(bool enabled) { legacy_crossover_simplex_ = enabled; }
     /// Charge dual-simplex pivot-row assembly for the work it performs.
     void setDualRowPriceActualWork(bool enabled) { dual_row_price_actual_work_ = enabled; }
     /// Keep DSE weights in every dual simplex the search creates, overriding
     /// the LP options' retain_dse_weights; until called, theirs applies (off
-    /// in legacy(), on in a pure LP's DualSimplexOptions{}, #666).
+    /// in mip(), on in a pure LP's DualSimplexOptions{}, #666).
     void setDualRetainDseWeights(bool enabled) { dual_retain_dse_weights_ = enabled; }
     void setBarrierAlgorithm(BarrierAlgorithm algo) { barrier_algorithm_ = algo; }
     void setBarrierOrdering(BarrierOrdering ord) { barrier_ordering_ = ord; }

@@ -20,6 +20,8 @@
 // double, so a kernel gives the same bits with each, but for mulAdd(): it
 // rounds once where the instruction set has a fused multiply-add and twice
 // where it has none. PortableReal4's is left to the compiler's contraction.
+// operator* keeps its product from being contracted into a following sum,
+// which GCC does to the intrinsics' too.
 // Another instruction set (NEON, as two float64x2_t) needs one more struct of
 // this shape and a line at NativeReal4.
 namespace mipx::simd {
@@ -67,7 +69,7 @@ struct PortableReal4 {
     }
     friend PortableReal4 operator*(PortableReal4 a, PortableReal4 b) {
         for (std::size_t l = 0; l < 4; ++l) {
-            a.v[l] *= b.v[l];
+            a.v[l] = noContract(a.v[l] * b.v[l]);
         }
         return a;
     }
@@ -118,7 +120,13 @@ struct Avx2Real4 {
         _mm_storeh_pd(base + i[3], hi);
     }
     friend Avx2Real4 operator+(Avx2Real4 a, Avx2Real4 b) { return {_mm256_add_pd(a.v, b.v)}; }
-    friend Avx2Real4 operator*(Avx2Real4 a, Avx2Real4 b) { return {_mm256_mul_pd(a.v, b.v)}; }
+    friend Avx2Real4 operator*(Avx2Real4 a, Avx2Real4 b) {
+        __m256d product = _mm256_mul_pd(a.v, b.v);
+#if defined(__GNUC__)
+        asm("" : "+x"(product));  // noContract(), for four lanes
+#endif
+        return {product};
+    }
     static Avx2Real4 mulAdd(Avx2Real4 a, Avx2Real4 b, Avx2Real4 c) {
 #if defined(__FMA__)
         return {_mm256_fmadd_pd(a.v, b.v, c.v)};

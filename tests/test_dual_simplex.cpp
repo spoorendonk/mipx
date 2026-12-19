@@ -3798,6 +3798,7 @@ TEST_CASE("DualSimplex: the SIMD row price keeps the scalar loop's path",
             const auto result = solver.solve();
             REQUIRE(result.status == Status::Optimal);
             REQUIRE(result.iterations > 0);
+            CHECK((solver.getRowPriceStats().untracked_assemblies > 0) == untracked);
             return std::tuple(result.iterations, result.objective, solver.getPrimalValues());
         };
         CHECK(solve(true) == solve(false));

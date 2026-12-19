@@ -33,7 +33,7 @@ void addScaledUntracked(Real* y, Real scale, std::span<const Index> indices,
 /// overwritten with anything.
 Index nonzeroIndices(const Real* x, Index n, Index* out);
 
-/// The same loop over the portable type in every build, for the tests.
+/// addScaledSimd()'s loop over the portable type in every build, for the tests.
 void addScaledPortable(SparseWorkVector& y, Real scale, std::span<const Index> indices,
                        std::span<const Real> values);
 

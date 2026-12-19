@@ -1972,7 +1972,7 @@ int main(int argc, char* argv[]) {
             }
             if (!dual_option_assignments.empty()) {
                 // Last, as on an LP solve, and on top of the search's own
-                // options, legacy(), not an LP's.
+                // options, mip(), not an LP's.
                 auto lp_opts = solver.getLpOptions();
                 lp_opts.row_price_actual_work = dual_row_price_actual_work;
                 setIfGiven(lp_opts.retain_dse_weights, dual_retain_dse_weights);
@@ -2735,6 +2735,7 @@ int main(int argc, char* argv[]) {
                     run.row_price->sparse_assemblies += earlier.row_price->sparse_assemblies;
                     run.row_price->dense_assemblies += earlier.row_price->dense_assemblies;
                     run.row_price->fill_in_fallbacks += earlier.row_price->fill_in_fallbacks;
+                    run.row_price->untracked_assemblies += earlier.row_price->untracked_assemblies;
                 }
                 if (run.dse_fallbacks && earlier.dse_fallbacks) {
                     run.dse_fallbacks->cost += earlier.dse_fallbacks->cost;
