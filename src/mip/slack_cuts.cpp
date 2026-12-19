@@ -215,7 +215,8 @@ bool SlackCutPool::addNodeCut(const Cut& cut) {
             return false;
         }
         if (lower <= cut.lower && upper >= cut.upper) {
-            entry = {.cut = cut, .from_node = true};
+            // In place of a removed root cut, it stays when the node cuts go.
+            entry = {.cut = cut, .from_node = entry.from_node};
             return true;
         }
     }

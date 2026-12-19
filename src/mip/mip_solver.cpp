@@ -10781,7 +10781,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             log_.log("Slack root cuts: %d removed, %d put back in the tree\n",
                      cut_stats_.root_cuts_removed, cut_stats_.tree_cuts_put_back);
         }
-        if (cut_stats_.node_cut_calls > 0) {
+        if (node_cuts && cut_stats_.node_cut_calls > 0) {
             log_.log(
                 "Node cuts: %d separations, %d pooled, %d added, work %.0f against %.0f of LPs%s\n",
                 cut_stats_.node_cut_calls, cut_stats_.node_cuts_pooled, cut_stats_.node_cuts_added,

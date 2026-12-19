@@ -209,7 +209,18 @@ TEST_CASE("Node cuts: the pool keeps the tighter of two parallel cuts", "[nodecu
     REQUIRE(cuts.size() == 1);
     CHECK(cuts[0].upper == 1.0);
     CHECK(cuts[0].values[0] == 2.0);
+    CHECK(pool.numNodeCutsTaken() == 0);  // It stands for the root cut.
+
+    CHECK(pool.addNodeCut(upperCut({1}, {1.0}, 0.5)));
+    CHECK(pool.separate(x, lower, upper).size() == 1);
     CHECK(pool.numNodeCutsTaken() == 1);
+}
+
+TEST_CASE("Node cuts: a root cut that one replaced outlives the node cuts", "[nodecuts]") {
+    SlackCutPool pool({upperCut({0, 1}, {1.0, 1.0}, 1.0)});
+    CHECK(pool.addNodeCut(upperCut({0, 1}, {2.0, 2.0}, 1.0)));
+    CHECK(pool.addNodeCut(upperCut({0}, {1.0}, 0.5)));
+    CHECK(pool.size() == 2);
     pool.dropNodeCuts();
-    CHECK(pool.empty());
+    CHECK(pool.size() == 1);
 }

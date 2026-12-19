@@ -75,7 +75,8 @@ public:
 
     /// Pool a cut made at a tree node, which must hold in the whole tree. Of it
     /// and a parallel cut on the same columns only the tighter one stays.
-    /// Returns whether the pool changed.
+    /// Returns whether the pool changed. In place of a removed root cut it counts
+    /// as one.
     bool addNodeCut(const Cut& cut);
     /// Drop the cuts made at tree nodes that are still in the pool.
     void dropNodeCuts();
