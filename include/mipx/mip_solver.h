@@ -2049,6 +2049,10 @@ private:
     [[nodiscard]] MipResult runRootRestart(Real incumbent, std::vector<Real> best_solution,
                                            double root_work, Real root_bound,
                                            IncumbentObserver observer);
+    /// The line that ends a solve's log: its objective and, unless that is
+    /// proven optimal, its gap. Under an objective cutoff with no solution
+    /// the gap is to the cutoff.
+    void logClosingLine(const MipResult& result);
     void runRootLpLookahead(const DualSimplexOptions& root_options,
                             std::span<const Real> root_primals,
                             std::span<const BasisStatus> root_basis, Real root_objective,

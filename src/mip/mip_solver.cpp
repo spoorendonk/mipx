@@ -7809,6 +7809,17 @@ bool MipSolver::wantRootRestart(Real incumbent, Real root_bound, bool presolved)
     return fixed > 0 && static_cast<Real>(fixed) >= 0.025 * static_cast<Real>(integers);
 }
 
+void MipSolver::logClosingLine(const MipResult& result) {
+    const Real objective = log_obj_sign_ * result.objective;
+    if (result.status == Status::Optimal && !result.gap_limit_reached) {
+        log_.log("Optimal: %.10e\n", objective);
+        return;
+    }
+    log_.log("%s: %.10e (gap %.2f%%)\n",
+             result.status == Status::Optimal ? "Gap-limited" : "Best solution", objective,
+             result.gap * 100.0);
+}
+
 MipResult MipSolver::runRootRestart(Real incumbent, std::vector<Real> best_solution,
                                     double root_work, Real root_bound, IncumbentObserver observer) {
     const auto [fixed, integers] = countFixedIntegers(problem_);
@@ -7869,22 +7880,21 @@ MipResult MipSolver::runRootRestart(Real incumbent, std::vector<Real> best_solut
         result.status = Status::Error;
         result.best_bound = root_bound;
     }
-    const bool root_bound_is_better = root_bound > result.best_bound;
+    const bool at_limit = result.status == Status::NodeLimit || result.status == Status::TimeLimit;
+    // The run logged its gap without the first root's bound, or none where a
+    // limit came in its root LP (#929).
+    const bool logged_gap_is_weaker =
+        (at_limit || result.gap_limit_reached) && root_bound > result.best_bound;
     result.best_bound = std::min(std::max(result.best_bound, root_bound), result.objective);
     result.gap = computeGap(result.objective, result.best_bound);
     // The first root's bound can close the gap of a run its own left open.
-    const bool at_limit = result.status == Status::NodeLimit || result.status == Status::TimeLimit;
     if (at_limit && result.gap < gap_tol_) {
         result.status = Status::Optimal;
         result.gap_limit_reached = true;
     }
     result.gap_limit_reached = result.gap_limit_reached && result.gap > 0.0;
-    if (verbose_ && at_limit && root_bound_is_better) {
-        // The run logged its gap without that bound, or none where the limit
-        // came in its root LP (#929).
-        log_.log("%s: %.10e (gap %.2f%%)\n",
-                 result.status == Status::Optimal ? "Gap-limited" : "Best solution",
-                 log_obj_sign_ * result.objective, result.gap * 100.0);
+    if (verbose_ && logged_gap_is_weaker) {
+        logClosingLine(result);
     }
     return result;
 }
@@ -10824,16 +10834,8 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             log_.log("\nExplored %s nodes, %s LP iterations, %.1fs\n", node_buf, iter_buf,
                      result.time_seconds);
         }
-        if (result.status == Status::Optimal) {
-            if (result.gap_limit_reached) {
-                log_.log("Gap-limited: %.10e (gap %.2f%%)\n", log_obj_sign_ * result.objective,
-                         result.gap * 100.0);
-            } else {
-                log_.log("Optimal: %.10e\n", log_obj_sign_ * result.objective);
-            }
-        } else if (incumbent < kInf) {
-            log_.log("Best solution: %.10e (gap %.2f%%)\n", log_obj_sign_ * result.objective,
-                     result.gap * 100.0);
+        if (result.status == Status::Optimal || incumbent < kInf) {
+            logClosingLine(result);
         }
     }
 

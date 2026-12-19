@@ -259,7 +259,8 @@ one thread, with no wrong answer. 13 of 108 runs were solved against 11, the
 time ratio was 0.95 over the 14 copies that either solved, and the mean gap was
 35.01 % against 35.17 %. That takes the first root's bound where a run stopped
 after a root restart with a weaker one: ten such runs logged a weaker gap, or
-none. As logged, with no gap counted as 100 %, it was 35.94 % against 35.24 %.
+none. As logged, with no gap counted as 100 %, it was 35.94 % against 35.24 %,
+which failed the rule set before the run; the correction was found afterwards.
 neos-498623 lost: solved in 19 s without it, not in 60 s with it. A larger tree
 can take about twice the memory. More than one thread was not measured.
 `--no-inherit-bounds` restores the old default.

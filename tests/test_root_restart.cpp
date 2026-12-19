@@ -127,6 +127,14 @@ std::string loggedBy(Run&& run) {
     return text;
 }
 
+/// The last "(gap x%)" of `log` is the gap of `result`, to the digits printed.
+void checkLastLoggedGap(const std::string& log, const MipResult& result) {
+    const std::size_t at = log.rfind("(gap ");
+    REQUIRE(at != std::string::npos);
+    CHECK_THAT(std::strtod(log.c_str() + at + 5, nullptr),
+               WithinAbs(100.0 * result.gap, 0.005 + 1e-9));
+}
+
 }  // namespace
 
 TEST_CASE("Root restart: optima match enumeration", "[rootrestart]") {
@@ -255,12 +263,58 @@ TEST_CASE("Root restart: a limit in the second root LP leaves the first root's g
         REQUIRE(solver.getRootRestartStats().restarts > 0);
         REQUIRE(result.status == Status::TimeLimit);
         REQUIRE(std::isfinite(result.gap));
-        const std::size_t at = log.rfind("(gap ");
-        REQUIRE(at != std::string::npos);
-        CHECK_THAT(std::strtod(log.c_str() + at + 5, nullptr),
-                   WithinAbs(100.0 * result.gap, 0.005 + 1e-9));
+        checkLastLoggedGap(log, result);
     }
     CHECK(stopped > 0);
+}
+
+TEST_CASE("Root restart: the last gap in the log is the one returned", "[rootrestart]") {
+    // The run after the restart logs its own gap first, which is weaker where
+    // the first root had the better bound.
+    for (const Sense sense : {Sense::Minimize, Sense::Maximize}) {
+        for (const bool node_limit : {true, false}) {
+            CAPTURE(sense == Sense::Maximize, node_limit);
+            std::mt19937 rng(930);
+            Int logged_again = 0;
+            for (Int k = 0; k < 300 && logged_again < 1; ++k) {
+                LpProblem lp = node_limit ? randomModel(rng, 6 + k % 6) : wideModel(rng);
+                if (sense == Sense::Maximize) {
+                    lp.sense = sense;
+                    for (Real& c : lp.obj) {
+                        c = -c;
+                    }
+                }
+                CAPTURE(k);
+                MipSolver solver;
+                solver.setVerbose(true);
+                solver.setRootHeuristicThresholds(0, 0);
+                solver.setRootRestart(true);
+                if (node_limit) {
+                    solver.setGapTolerance(0.0);
+                    solver.setNodeLimit(2);
+                } else {
+                    solver.setGapTolerance(0.01 * (1 + k % 8));
+                }
+                solver.load(lp);
+                MipResult result;
+                const std::string log = loggedBy([&] { result = solver.solve(); });
+                if (solver.getRootRestartStats().restarts == 0) {
+                    continue;
+                }
+                INFO(log);
+                if (result.status == Status::NodeLimit || result.gap_limit_reached) {
+                    checkLastLoggedGap(log, result);
+                    const std::size_t last = log.rfind("(gap ");
+                    logged_again += log.rfind("(gap ", last - 1) != std::string::npos ? 1 : 0;
+                } else if (const std::size_t at = log.rfind("Gap-limited: ");
+                           at != std::string::npos) {
+                    // A proven optimum is not left as a gap-limited one.
+                    CHECK(log.find("Optimal: ", at) != std::string::npos);
+                }
+            }
+            CHECK(logged_again > 0);
+        }
+    }
 }
 
 TEST_CASE("Root restart: mixed-integer models, and an LP left after it", "[rootrestart]") {
