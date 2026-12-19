@@ -1183,13 +1183,18 @@ Index Presolver::removeSingletonCols(LpProblem& lp, std::vector<bool>& col_remov
             // that bound. Singleton-row tightening narrows the column to the
             // row-implied range on a later pass, after which the same fix is
             // valid -- so skipping here costs the reduction nothing.
+            //
+            // The miss is taken as shiftRowSides leaves it, for that is what
+            // the emptied row is judged by: 0.99999999 is not below 1 - kTol
+            // in floating point, but 1 - 0.99999999 is above kTol, so the fix
+            // was taken and the row it emptied read as infeasible (#937).
             const Real activity = singleton_coeff * fix_value;
             if (!std::isinf(lp.row_lower[singleton_row]) &&
-                activity < lp.row_lower[singleton_row] - kTol) {
+                lp.row_lower[singleton_row] - activity > kTol) {
                 continue;
             }
             if (!std::isinf(lp.row_upper[singleton_row]) &&
-                activity > lp.row_upper[singleton_row] + kTol) {
+                activity - lp.row_upper[singleton_row] > kTol) {
                 continue;
             }
         }

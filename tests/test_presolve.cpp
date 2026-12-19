@@ -8875,6 +8875,36 @@ TEST_CASE("Presolve: a singleton row implying a sub-tolerance bound is kept", "[
     CHECK(applied.stats().singleton_row_changes >= 1);
 }
 
+TEST_CASE("Presolve: a bound just short of its singleton row is not infeasible", "[presolve]") {
+    // #937: min x with x >= 1 as a row and x >= 1 - 1e-8 as its bound. The fix
+    // at the bound was accepted, as 1 - 1e-8 is not below 1 - kTol in floating
+    // point, and what it left of the row, 1.000000005e-8, read as infeasible.
+    for (const Real a : {1.0, -1.0}) {
+        CAPTURE(a);
+        LpProblem lp;
+        lp.num_cols = 1;
+        lp.obj = {1.0};
+        lp.col_lower = {0.99999999};
+        lp.col_upper = {kInf};
+        lp.col_type = {VarType::Continuous};
+        lp.num_rows = 1;
+        lp.row_lower = {a > 0.0 ? 1.0 : -kInf};
+        lp.row_upper = {a > 0.0 ? kInf : -1.0};
+        lp.matrix = SparseMatrix(1, 1, {{0, 0, a}});
+
+        Presolver presolver;
+        const auto reduced = presolver.presolve(lp);
+        CHECK_FALSE(presolver.isInfeasible());
+
+        // Bounds that miss the row by more than that are still infeasible.
+        lp.col_lower = {0.0};
+        lp.col_upper = {0.9999};
+        Presolver crossed;
+        (void)crossed.presolve(lp);
+        CHECK(crossed.isInfeasible());
+    }
+}
+
 // =============================================================================
 // Instance-driven regression: Netlib bore3d (issue #210)
 // =============================================================================
