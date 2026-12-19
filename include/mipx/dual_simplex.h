@@ -1494,9 +1494,12 @@ private:
                degeneracy_stats_.retry_iterations;
     }
 
-    /// Build augmented_ = [A | -I], the matrix the basis is factorized from.
+    /// The only way to change matrix_: it marks augmented_ out of date.
+    void setMatrix(SparseMatrix matrix);
+    /// Build [A | -I], the matrix the basis is factorized from.
     [[nodiscard]] static std::optional<SparseMatrix> makeBasisMatrix(const SparseMatrix& matrix,
                                                                      const Deadline& deadline);
+    /// Bring augmented_ up to date with matrix_. False at the deadline.
     [[nodiscard]] bool buildBasisMatrixSource(const Deadline& deadline = {});
     /// Swap each basic column in @p cols for a nonbasic variable (removeCols):
     /// the one removalRatioEntering picks under column_removal_dual_ratio,
@@ -1639,6 +1642,8 @@ private:
     std::vector<Real> row_upper_;   // size num_rows
     SparseMatrix matrix_{0, 0};     // original constraint matrix
     SparseMatrix augmented_{0, 0};  // [A | -I]
+    // augmented_ is that of matrix_ as it is now (setMatrix()).
+    bool augmented_current_ = false;
 
     // Scaling factors.
     std::vector<Real> row_scale_;  // size num_rows

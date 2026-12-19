@@ -6367,3 +6367,73 @@ TEST_CASE("DualSimplex: a kept basis outlives another basis but no edit of the m
     REQUIRE(last.status == Status::Optimal);
     CHECK_THAT(last.objective, WithinAbs(root.objective, 1e-6));
 }
+
+TEST_CASE("DualSimplex: solves share the basis matrix until the model's matrix changes",
+          "[dual_simplex][kept_basis]") {
+    const LpProblem lp = keptBasisPacking();
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    solver.setOptions(DualSimplexOptions::legacy());
+    solver.load(lp);
+    REQUIRE(solver.solve().status == Status::Optimal);
+    const auto entries = [&] { return solver.basisMatrixForBench().row(0).values.data(); };
+    const Real* const first = entries();
+
+    // New bounds, sides and costs leave the matrix as it is.
+    solver.setColBounds(0, 1.0, 1.0);
+    REQUIRE(solver.solve().status == Status::Optimal);
+    CHECK(entries() == first);
+    solver.setColBounds(0, lp.col_lower[0], lp.col_upper[0]);
+    solver.setObjective(lp.obj);
+    REQUIRE(solver.solve().status == Status::Optimal);
+    CHECK(entries() == first);
+
+    // Each edit of the matrix reaches the next solve: [A | -I] has its rows
+    // and columns, and the optimum is a fresh solver's.
+    const auto check = [&](const LpProblem& model) {
+        const auto got = solver.solve();
+        DualSimplexSolver fresh;
+        fresh.setVerbose(false);
+        fresh.setOptions(DualSimplexOptions::legacy());
+        fresh.load(model);
+        const auto want = fresh.solve();
+        REQUIRE(want.status == Status::Optimal);
+        REQUIRE(got.status == Status::Optimal);
+        CHECK_THAT(got.objective, WithinAbs(want.objective, 1e-6));
+        const SparseMatrix& matrix = solver.basisMatrixForBench();
+        CHECK(matrix.numRows() == model.num_rows);
+        CHECK(matrix.numCols() == model.num_cols + model.num_rows);
+        CHECK(matrix.numNonzeros() == model.matrix.numNonzeros() + model.num_rows);
+    };
+    const std::vector<Index> starts = {0};
+    const std::vector<Index> indices = {0, 1};
+    const std::vector<Real> values = {1.0, 1.0};
+    const std::vector<Real> lower = {-kInf};
+    const std::vector<Real> upper = {0.5};
+    LpProblem cut = lp;
+    cut.matrix.addRow(indices, values);
+    cut.row_lower.push_back(lower[0]);
+    cut.row_upper.push_back(upper[0]);
+    if (!cut.row_names.empty()) {
+        cut.row_names.emplace_back("cut");
+    }
+    ++cut.num_rows;
+    solver.addRows(starts, indices, values, lower, upper);
+    check(cut);
+    const std::vector<Index> added = {lp.num_rows};
+    solver.removeRows(added);
+    check(lp);
+
+    // Another model of the same shape.
+    LpProblem other = lp;
+    std::vector<Real> scaled(lp.matrix.csr_values().begin(), lp.matrix.csr_values().end());
+    for (std::size_t k = 0; k < scaled.size(); k += 2) {
+        scaled[k] *= 2.0;
+    }
+    other.matrix = SparseMatrix(
+        lp.num_rows, lp.num_cols, std::move(scaled),
+        std::vector<Index>(lp.matrix.csr_col_indices().begin(), lp.matrix.csr_col_indices().end()),
+        std::vector<Index>(lp.matrix.csr_row_starts().begin(), lp.matrix.csr_row_starts().end()));
+    solver.load(other);
+    check(other);
+}

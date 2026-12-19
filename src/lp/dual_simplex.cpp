@@ -387,7 +387,7 @@ bool DualSimplexSolver::loadUntil(const LpProblem& problem, const Deadline& dead
     col_upper_ = problem.col_upper;
     row_lower_ = problem.row_lower;
     row_upper_ = problem.row_upper;
-    matrix_ = problem.matrix;
+    setMatrix(problem.matrix);
     scaling_dropped_ = false;
     scalings_ = 0;
 
@@ -980,7 +980,7 @@ bool DualSimplexSolver::applyScaling(const Deadline& deadline) {
     factors_available_ = false;
     dse_weights_valid_ = false;
     dse_row_exact_.clear();
-    matrix_ = std::move(*scaled);
+    setMatrix(std::move(*scaled));
     ++scalings_;
 
     // Scale bounds: row bounds *= row_scale, col bounds /= col_scale (since x = C * x').
@@ -1044,12 +1044,23 @@ std::optional<SparseMatrix> DualSimplexSolver::makeBasisMatrix(const SparseMatri
     return copySimplexMatrix(matrix, true, deadline, [](Index, Index, Real a) { return a; });
 }
 
+void DualSimplexSolver::setMatrix(SparseMatrix matrix) {
+    matrix_ = std::move(matrix);
+    augmented_current_ = false;
+}
+
 bool DualSimplexSolver::buildBasisMatrixSource(const Deadline& deadline) {
+    // A tree's node LPs differ in their bounds alone, so most solves find the
+    // last one's copy, with the CSC its factorization built (#892).
+    if (augmented_current_) {
+        return !deadline.passed();
+    }
     auto augmented = makeBasisMatrix(matrix_, deadline);
     if (!augmented || deadline.passed()) {
         return false;
     }
     augmented_ = std::move(*augmented);
+    augmented_current_ = true;
     return true;
 }
 
@@ -2885,7 +2896,7 @@ LpResult DualSimplexSolver::cleanUpUnscaled(LpResult res, const Deadline& deadli
                                  primalRayHoldsUnscaled(deadline) &&
                                  (tight_held || primalHoldsUnscaled(true)) && !deadline.passed();
 
-    matrix_ = std::move(matrix);
+    setMatrix(std::move(matrix));
     row_lower_ = std::move(row_lower);
     row_upper_ = std::move(row_upper);
     col_lower_ = std::move(col_lower);
@@ -9353,7 +9364,7 @@ void DualSimplexSolver::addRows(std::span<const Index> starts, std::span<const I
         }
     }
     const auto entries = static_cast<Index>(triplets.size());
-    matrix_ = SparseMatrix(num_rows_, num_cols_, std::move(triplets));
+    setMatrix(SparseMatrix(num_rows_, num_cols_, std::move(triplets)));
     // Duplicates are summed in scaled units: no rounding of the model's sum.
     scaling_dropped_ |= matrix_.numNonzeros() < entries;
 
@@ -9423,7 +9434,7 @@ bool DualSimplexSolver::unapplyScaling(const Deadline& deadline) {
     factors_available_ = false;
     dse_weights_valid_ = false;
     dse_row_exact_.clear();
-    matrix_ = std::move(*unscaled);
+    setMatrix(std::move(*unscaled));
     for (Index i = 0; i < num_rows_; ++i) {
         if (row_lower_[i] != -kInf) {
             row_lower_[i] /= row_scale_[i];
@@ -9577,7 +9588,7 @@ void DualSimplexSolver::removeRows(std::span<const Index> rows) {
     if (scaled_) {
         row_scale_ = std::move(new_row_scale);
     }
-    matrix_ = SparseMatrix(num_rows_, num_cols_, std::move(triplets));
+    setMatrix(SparseMatrix(num_rows_, num_cols_, std::move(triplets)));
 
     // Try to preserve basis via slack index remapping.
     if (has_basis_) {
@@ -9958,7 +9969,7 @@ void DualSimplexSolver::addCols(std::span<const Index> starts, std::span<const I
     }
     num_cols_ += k;
     const auto entries = static_cast<Index>(triplets.size());
-    matrix_ = SparseMatrix(num_rows_, num_cols_, std::move(triplets));
+    setMatrix(SparseMatrix(num_rows_, num_cols_, std::move(triplets)));
     // Duplicates are summed in scaled units: no rounding of the model's sum.
     scaling_dropped_ |= matrix_.numNonzeros() < entries;
 
@@ -10302,7 +10313,7 @@ void DualSimplexSolver::removeCols(std::span<const Index> cols) {
     compact(col_upper_, old_cols);
     compact(col_scale_, old_cols);
     num_cols_ = new_cols;
-    matrix_ = SparseMatrix(num_rows_, num_cols_, std::move(triplets));
+    setMatrix(SparseMatrix(num_rows_, num_cols_, std::move(triplets)));
 
     if (!keep) {
         dropBasis();
