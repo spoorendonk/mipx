@@ -183,16 +183,9 @@ TEST_CASE("ReliabilityBranching updates pseudocost reliability counters", "[bran
     CHECK_THAT(branching.upPseudoCost(1), Catch::Matchers::WithinAbs(4.0, 1e-12));
 }
 
-TEST_CASE("Tree branch look-ahead compares two complete pairs within its probe cap",
-          "[branching]") {
-    const auto mode =
-        GENERATE(BranchScoreMode::LargerGain, BranchScoreMode::Balanced, BranchScoreMode::Product);
-    const Int cap = GENERATE(0, 7, 8);
-    const auto injected =
-        GENERATE(std::optional<Status>{}, std::optional{Status::IterLimit},
-                 std::optional{Status::TimeLimit}, std::optional{Status::Optimal});
-    CAPTURE(cap, injected);
+namespace {
 
+LpProblem vShapedSplitProblem() {
     // Independent V-shaped costs put the root at x=z=y=0.5. Branching on
     // x costs 4 and is initially preferred to y and z. The second split in
     // index order pairs x with z (5, 5), but y with x (4.25, 7). Max and
@@ -226,6 +219,22 @@ TEST_CASE("Tree branch look-ahead compares two complete pairs within its probe c
                                                   {6, 1, 1.0},
                                                   {7, 0, -1.0},
                                                   {7, 1, 1.0}});
+    return lp;
+}
+
+}  // namespace
+
+TEST_CASE("Tree branch look-ahead compares two complete pairs within its probe cap",
+          "[branching]") {
+    const auto mode =
+        GENERATE(BranchScoreMode::LargerGain, BranchScoreMode::Balanced, BranchScoreMode::Product);
+    const Int cap = GENERATE(0, 7, 8);
+    const auto injected =
+        GENERATE(std::optional<Status>{}, std::optional{Status::IterLimit},
+                 std::optional{Status::TimeLimit}, std::optional{Status::Optimal});
+    CAPTURE(cap, injected);
+
+    const LpProblem lp = vShapedSplitProblem();
     struct ProbeSolver : DualSimplexSolver {
         std::optional<Status> injected;
         std::vector<Status> results;
@@ -1626,6 +1635,60 @@ TEST_CASE("Probing until the best is reliable stops once a probed column leads",
     CHECK(probes({{Status::Infeasible}, {Status::Optimal, 0.0}}) == std::pair{0, 2});
 }
 
+TEST_CASE("Look-ahead leaves a pair alone that a reliable column outscores", "[branching]") {
+    // Column 0 probes at (4, 4) and column 2 at (0.25, 3), which the look-ahead
+    // prefers. Column 1 is reliable at half of its cost a side, between or below.
+    const LpProblem lp = vShapedSplitProblem();
+    const bool between = GENERATE(false, true);
+    CAPTURE(between);
+    DualSimplexSolver simplex;
+    simplex.load(lp);
+    const auto parent = simplex.solve();
+    REQUIRE(parent.status == Status::Optimal);
+
+    ReliabilityBranching branching;
+    branching.reset(lp.num_cols);
+    branching.setReliabilityThreshold(1);
+    branching.setPseudocostFallback(100.0);
+    branching.setStrongBranchLpBudgetEnabled(true);
+    branching.setProbeUntilBestReliable(true);
+    for (const bool up : {false, true}) {
+        branching.updatePseudoCost(1, up, between ? 7.0 : 1.0);
+    }
+    BranchingTelemetry telemetry;
+    const auto selection = branching.selectWithHistories(
+        simplex, lp, simplex.getPrimalValues(), lp.col_lower, lp.col_upper, parent.objective, false,
+        telemetry, {}, {.tree_lookahead_probe_cap = 8});
+    CHECK(telemetry.strong_branch_probes == 4);
+    CHECK(telemetry.tree_lookahead.comparisons == (between ? 0 : 1));
+    CHECK(selection.variable == (between ? 0 : 2));
+}
+
+TEST_CASE("Probing until the best is reliable keeps a product pass's probes", "[branching]") {
+    auto lp = twoBinaryProbeProblem();
+    // Column 0 is predicted best, and probed first. The non-finite gain of
+    // column 1 ends the product pass, with the LP budget spent by then.
+    ScriptedBranchProbes solver({{Status::Optimal, 1.0, 5'000},
+                                 {Status::Optimal, 1.0, 5'000},
+                                 {Status::Optimal, kInf, 20'000},
+                                 {Status::Optimal, 4.0}});
+    solver.load(lp);
+    ReliabilityBranching branching;
+    branching.reset(lp.num_cols);
+    branching.setScoreMode(BranchScoreMode::Product);
+    branching.setStrongBranchLpBudgetEnabled(true);
+    branching.setProbeUntilBestReliable(true);
+    for (const bool up : {false, true}) {
+        branching.updatePseudoCost(0, up, 20.0);
+        branching.updatePseudoCost(1, up, 10.0);
+    }
+    BranchingTelemetry telemetry;
+    const std::vector<Real> primals = {0.5, 0.5};
+    CHECK(branching.select(solver, lp, primals, lp.col_lower, lp.col_upper, 0.0, false, telemetry)
+              .variable == 1);
+    CHECK(telemetry.strong_branch_probes == 4);
+}
+
 TEST_CASE("Hybrid keeps a closed down side when the up probe runs out of time", "[branching]") {
     auto lp = twoBinaryProbeProblem();
     ScriptedBranchProbes solver({{Status::Optimal, 5.0},
@@ -1896,6 +1959,18 @@ TEST_CASE("Planned strong-branch probes plan the replay pass from its cache", "[
         CHECK(four.deferred_samples[i].up_direction == one.deferred_samples[i].up_direction);
         CHECK(four.deferred_samples[i].gain_per_unit == one.deferred_samples[i].gain_per_unit);
     }
+}
+
+TEST_CASE("Probing until the best is reliable solves no probe of a product pass twice",
+          "[branching]") {
+    const Int threads = GENERATE(0, 1, 4);
+    CAPTURE(threads);
+    const auto run = runPlannedProbes(BranchScoreMode::Product, 0, threads, true, ProbeStart::Basis,
+                                      false, true);
+    // The first pair's gains are infinite, so nothing is predicted above it.
+    CHECK(run.deferred_telemetry.strong_branch_probes == 2);
+    CHECK(run.deferred_telemetry.strong_branch_unplanned_probes == 0);
+    CHECK(run.deferred_variable >= 0);
 }
 
 TEST_CASE("Strong-branch probes from kept factors choose and record as from the basis",

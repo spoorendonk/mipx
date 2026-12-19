@@ -151,7 +151,8 @@ TEST_CASE("CLI: --strong-branch-lp-budget counts the search's and the probes' it
     CHECK_FALSE(off.mentions("Strong branching budget:"));
 }
 
-TEST_CASE("CLI: --probe-until-best-reliable probes more, under the LP budget alone", "[cli][mip]") {
+TEST_CASE("CLI: --probe-until-best-reliable changes the probing, under the LP budget alone",
+          "[cli][mip]") {
     const std::string solve = "'" + testDataDir() +
                               "/root_cuts_mip.lp' --no-presolve --no-cuts --verbose "
                               "--branch-score hybrid --strong-branch-lp-budget ";
@@ -163,12 +164,15 @@ TEST_CASE("CLI: --probe-until-best-reliable probes more, under the LP budget alo
         REQUIRE(at != std::string::npos);
         return std::atoll(run.output.c_str() + at + key.size());
     };
-    CHECK(probes(runSolver(solve + "--threads 1 --probe-until-best-reliable")) !=
-          probes(runSolver(solve + "--threads 1")));
-    for (const auto* threads : {"--threads 2 ", "--threads 2 --parallel-mode opportunistic "}) {
+    // Both deterministic, so the counts differ by the setting alone.
+    for (const auto* threads : {"--threads 1 ", "--threads 2 "}) {
         CAPTURE(threads);
-        CHECK(probes(runSolver(solve + threads + "--probe-until-best-reliable")) > 0);
+        CHECK(probes(runSolver(solve + threads + "--probe-until-best-reliable")) !=
+              probes(runSolver(solve + threads)));
     }
+    CHECK(probes(runSolver(
+              solve + "--threads 2 --parallel-mode opportunistic --probe-until-best-reliable")) >
+          0);
     const auto refused = runSolver(solve +
                                    "--no-strong-branch-lp-budget "
                                    "--probe-until-best-reliable");

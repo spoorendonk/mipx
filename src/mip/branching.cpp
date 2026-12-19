@@ -919,6 +919,15 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
         auto in_order = shortlist.begin();
         const auto nextCandidate = [&]() -> const Candidate* {
             if (until_best) {
+                // The pass after a product pass first takes over the columns
+                // probed there, which are settled whatever they are predicted.
+                for (const auto& c : shortlist) {
+                    if (std::ranges::contains(cached_probes, c.var, &CachedProbe::variable) &&
+                        !std::ranges::contains(pairs, c.var, &ProbedPair::variable) &&
+                        !std::ranges::contains(skipped, c.var)) {
+                        return &c;
+                    }
+                }
                 return nextUnsettled();
             }
             while (in_order != shortlist.end()) {
@@ -984,17 +993,22 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
             }
             return nullptr;
         };
+        const auto countFreshProbe = [&](Index variable, bool up, const ProbeOutcome& outcome) {
+            --fresh_probes_remaining;
+            selection_probe_iterations += outcome.result.iterations;
+            if (mode == BranchScoreMode::Product) {
+                cached_probes.push_back({variable, up, outcome});
+            }
+        };
         const auto probeDirection = [&](const Candidate& c, bool up, Real lower, Real upper,
                                         const ProbeOutcome* cached) {
             if (cached != nullptr) {
                 return *cached;
             }
-            --fresh_probes_remaining;
             if (const ProbeOutcome* outcome =
                     planned_probing ? plannedResult(c.var, up) : nullptr) {
-                selection_probe_iterations += outcome->result.iterations;
-                if (mode == BranchScoreMode::Product) {
-                    cached_probes.push_back({c.var, up, *outcome});
+                if (!until_best) {
+                    countFreshProbe(c.var, up, *outcome);
                 }
                 return *outcome;
             }
@@ -1007,7 +1021,6 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
             countProbeStart(lp);
             ++telemetry.strong_branch_probes;
             telemetry.strong_branch_probe_iters += probe.iterations;
-            selection_probe_iterations += probe.iterations;
             telemetry.strong_branch_probe_work_units += probe.work_units;
             telemetry.strong_branch_cutoffs += probe.status == Status::ObjectiveCutoff;
             ProbeOutcome outcome{probe};
@@ -1017,9 +1030,7 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
                     firstChildSplit(lp, problem, col_lower, col_upper, c.var, lower, upper);
             }
             lp.setColBounds(c.var, col_lower[c.var], col_upper[c.var]);
-            if (mode == BranchScoreMode::Product) {
-                cached_probes.push_back({c.var, up, outcome});
-            }
+            countFreshProbe(c.var, up, outcome);
             return outcome;
         };
         const auto probeGain = [&](const LpResult& probe, Real predicted) {
@@ -1223,6 +1234,13 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
                 telemetry.strong_branch_probe_work_units += outcome.result.work_units;
                 telemetry.strong_branch_cutoffs += outcome.result.status == Status::ObjectiveCutoff;
             }
+            if (until_best) {
+                // Both sides of one column are solved by now, and count even
+                // where the down side ends the pass.
+                for (std::size_t i = 0; i < planned.size(); ++i) {
+                    countFreshProbe(planned[i].variable, planned[i].up, planned_outcomes[i]);
+                }
+            }
         };
         if (planned_probing && !until_best) {
             Int plan_remaining = probe_budget;
@@ -1389,7 +1407,12 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
             return pairRank(pair.col, closed(*down) ? 0.0 : *down, closed(*up) ? 0.0 : *up,
                             closed(*down) + closed(*up));
         };
-        if (winner && lookahead_pairs[0] && lookahead_pairs[1] &&
+        // A reliable column that scores above the second pair is the runner-up,
+        // and has no probe to look ahead from.
+        const bool second_pair_is_next =
+            lookahead_pairs[1] && !(until_best && best_reliable != nullptr &&
+                                    best_reliable->pseudo_score > lookahead_pairs[1]->score);
+        if (winner && lookahead_pairs[0] && second_pair_is_next &&
             *winner == lookahead_pairs[0]->col && std::isfinite(node_objective) &&
             std::ranges::all_of(lookahead_pairs,
                                 [](const auto& pair) { return pair->down && pair->up; })) {
