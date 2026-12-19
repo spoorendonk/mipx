@@ -1426,7 +1426,7 @@ public:
     /// After a restarted root's own cut loop, add the cuts that were in the LP of
     /// the root before it and that the new LP's point violates, carried through
     /// the presolve in between (#958). They stay cuts: presolve does not see
-    /// them, and they can leave the LP again. Off by default.
+    /// them, and they can leave the LP again. On by default.
     void setRestartCuts(bool enabled) { restart_cuts_enabled_ = enabled; }
     /// With an incumbent or a cutoff at hand after the root LP, fix by reduced
     /// costs and by one pass of cutoff probing (where that is on) before the
@@ -2509,7 +2509,10 @@ private:
     // On: it acted on 3 of the 208 instances tried and was better on each (#764).
     bool root_restart_enabled_ = true;
     bool early_root_restart_enabled_ = false;
-    bool restart_cuts_enabled_ = false;
+    // On: time ratio 0.90 on the runs it changes on #869's panel (#958) and 0.85
+    // on a held-out set, there over nine solved runs of five models, 0.94 without
+    // its best model (#960). Gaps tie.
+    bool restart_cuts_enabled_ = true;
     // On: marginally better on the held-out set #766 named as the judge (5 of 32
     // gaps better, 2 worse), though worse on three instances of the #705 panel.
     bool root_cut_removal_enabled_ = true;

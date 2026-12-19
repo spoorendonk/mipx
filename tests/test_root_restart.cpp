@@ -427,7 +427,9 @@ TEST_CASE("Root restart: the first root's cuts carry over", "[rootrestart]") {
             solver.setNumThreads(threads);
             solver.setGapTolerance(0.0);
             solver.setRootRestart(keep);
-            solver.setRestartCuts(keep);
+            if (!keep) {
+                solver.setRestartCuts(false);  // on by default (#960)
+            }
             solver.setEarlyRootRestart(k % 4 == 0);
             solver.load(lp);
             results[keep] = solver.solve();
