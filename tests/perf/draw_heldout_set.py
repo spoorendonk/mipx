@@ -3,8 +3,9 @@
 
 A held-out model judges a change of a default only if no earlier change of that
 kind was judged, or tuned, on it. The register, tests/perf/heldout_register.csv,
-has one row per model and one column per kind of change, with the numbers of the
-issues that read the model for that kind.
+has one row per model of the benchmark set and per other model that was read or
+screened. It has one column per kind of change, with the numbers of the issues
+that read the model for that kind.
 
 Usage:
   draw_heldout_set.py                          # what is left, per set and kind
