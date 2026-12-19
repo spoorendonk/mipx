@@ -8919,14 +8919,30 @@ TEST_CASE("Regression #942: presolve's own displacements do not make a model inf
     tie.row_lower = {0.0, -1.0};
     tie.row_upper = {kInf, -1.0};
     tie.matrix = SparseMatrix(2, 2, {{0, 0, -1.0}, {1, 0, 1.0}, {1, 1, -1.0}});
-    // An unrelated integer column fixed a rounding off 1 proves nothing.
+    // Unrelated integer columns a rounding off their row or an integer prove
+    // nothing.
     LpProblem tie_and_fixed = tie;
     tie_and_fixed.num_cols = 3;
     tie_and_fixed.obj.push_back(0.0);
     tie_and_fixed.col_lower.push_back(1.0 - 1e-12);
     tie_and_fixed.col_upper.push_back(1.0 - 1e-12);
     tie_and_fixed.col_type.push_back(VarType::Integer);
-    tie_and_fixed.matrix = SparseMatrix(2, 3, {{0, 0, -1.0}, {1, 0, 1.0}, {1, 1, -1.0}});
+    tie_and_fixed.num_rows = 3;
+    tie_and_fixed.row_lower.push_back(1.0 - 1e-12);
+    tie_and_fixed.row_upper.push_back(1.0 - 1e-12);
+    tie_and_fixed.matrix =
+        SparseMatrix(3, 3, {{0, 0, -1.0}, {1, 0, 1.0}, {1, 1, -1.0}, {2, 2, 1.0}});
+    LpProblem tie_and_side = tie;
+    tie_and_side.num_cols = 4;
+    tie_and_side.obj.resize(4, 0.0);
+    tie_and_side.col_lower.resize(4, 0.0);
+    tie_and_side.col_upper.resize(4, 1.0);
+    tie_and_side.col_type.resize(4, VarType::Integer);
+    tie_and_side.num_rows = 3;
+    tie_and_side.row_lower.push_back(2.0 + 1e-12);
+    tie_and_side.row_upper.push_back(2.0 + 1e-12);
+    tie_and_side.matrix =
+        SparseMatrix(3, 4, {{0, 0, -1.0}, {1, 0, 1.0}, {1, 1, -1.0}, {2, 2, 1.0}, {2, 3, 1.0}});
 
     // Feasible at x = (0, 5): 1e-8 of activity through 0.001 is 1e-5 in the
     // second column.
@@ -8964,7 +8980,34 @@ TEST_CASE("Regression #942: presolve's own displacements do not make a model inf
                                       {1, 3, 6.0},
                                       {1, 4, 7.0}});
 
-    for (const LpProblem* lp : {&tie, &tie_and_fixed, &small_coefficient, &enumerated}) {
+    // Feasible at x = (1, 1, 0) with both continuous columns at 5e-9. Fixed at
+    // 0, they leave the first row 1.9e-8 short of two of the x, and no bound is
+    // rounded before enumeration finds that the others need two.
+    LpProblem covered;
+    covered.num_cols = 5;
+    covered.obj = {0.0, 0.0, 0.0, 1.0, 1.0};
+    covered.col_lower.assign(5, 0.0);
+    covered.col_upper = {1.0, 1.0, 1.0, 5e-9, 5e-9};
+    covered.col_type.assign(3, VarType::Integer);
+    covered.col_type.resize(5, VarType::Continuous);
+    covered.num_rows = 4;
+    covered.row_lower = {-kInf, 1.0, 1.0, 1.0};
+    covered.row_upper = {2e-3 - 1.9e-8, kInf, kInf, kInf};
+    covered.matrix = SparseMatrix(4, 5,
+                                  {{0, 0, 1e-3},
+                                   {0, 1, 1e-3},
+                                   {0, 2, 1e-3},
+                                   {0, 3, -2.0},
+                                   {0, 4, -2.0},
+                                   {1, 0, 1.0},
+                                   {1, 1, 1.0},
+                                   {2, 1, 1.0},
+                                   {2, 2, 1.0},
+                                   {3, 0, 1.0},
+                                   {3, 2, 1.0}});
+
+    for (const LpProblem* lp :
+         {&tie, &tie_and_fixed, &tie_and_side, &small_coefficient, &enumerated, &covered}) {
         for (const auto& options : {PresolveOptions{}, PresolveOptions::legacy(),
                                     PresolveOptions::dualSimplex(), PresolveOptions::mip()}) {
             CAPTURE(lp->num_rows, lp->num_cols);
@@ -9009,6 +9052,11 @@ TEST_CASE("Presolve: a small miss that the replay proves stays infeasible (#942)
     lattice.row_lower = {13.7};
     lattice.row_upper = {13.7};
     CHECK(proves(lattice));
+    // 0.1 is no decimal as a double: x = (3 * 2^30, 2^30) gives 2^-25 exactly.
+    lattice.matrix = SparseMatrix(1, 2, {{0, 0, 0.1}, {0, 1, -0.3}});
+    lattice.row_lower = {0x1p-25};
+    lattice.row_upper = {0x1p-25};
+    CHECK_FALSE(proves(lattice));
 
     // x0 + x1 >= 2 + 1e-4 with both at most 1, in continuous columns.
     LpProblem activity;

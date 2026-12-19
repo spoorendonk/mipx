@@ -48,6 +48,7 @@
 #include "dual_bounds.h"
 #include "enumeration.h"
 #include "integral_scale.h"
+#include "mipx/domain.h"
 #include "parity_system.h"
 #include "presolve_clique_table.h"
 #include "presolve_matrix.h"
@@ -3414,6 +3415,7 @@ void Presolver::addSideRounding(Index row, Real shift, Real lo, Real up) {
 void Presolver::chargeFixing(Index row, Real displacement) {
     row_coef_rounding_[row] += std::abs(displacement);
     row_coef_rel_abs_[row] += std::abs(displacement);
+    row_displaced_ = row_displaced_ || row_coef_rounding_[row] > DomainPropagator::kTol;
 }
 
 Real Presolver::sideRounding(Index row) const {
@@ -6528,6 +6530,9 @@ Index Presolver::applyTableReductions(LpProblem& lp, const TableReductions& foun
             return changes;
         }
         const bool was_fixed = lp.col_upper[j] - lp.col_lower[j] <= kTol;
+        // What a displaced row cut off may be a whole unit too much.
+        rounded_by_a_hair_ =
+            rounded_by_a_hair_ || (row_displaced_ && lp.col_type[j] != VarType::Continuous);
         lp.col_lower[j] = new_lo;
         lp.col_upper[j] = std::max(new_up, new_lo);
         next_dirty_cols[j] = 1;
@@ -7365,6 +7370,7 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
     emptied_row_in_band_ = false;
     doubtful_verdict_ = false;
     rounded_by_a_hair_ = false;
+    row_displaced_ = false;
     sparsify_pending_ = true;
     enumeration_productive_ = true;
     parity_productive_ = true;
@@ -8085,7 +8091,7 @@ void Presolver::rowInfeasible(Real miss) {
 void Presolver::integerInfeasible() {
     if (!infeasible_) {
         infeasible_ = true;
-        doubtful_verdict_ = rounded_by_a_hair_;
+        doubtful_verdict_ = rounded_by_a_hair_ || row_displaced_;
     }
 }
 

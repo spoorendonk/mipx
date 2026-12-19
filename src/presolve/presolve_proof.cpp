@@ -48,12 +48,18 @@ constexpr Real kScaledRounding = 4.0 * std::numeric_limits<Real>::epsilon();
 // integralScale's own tolerance, to find the scale that rounding is checked at.
 constexpr Real kCoefficientTol = 1e-9;
 
+// The largest term whose coefficient rounding the decimal lattice gives room
+// for. Past it a double no longer resolves the row to the feasibility
+// tolerance, so no solver could hold a point to the row.
+constexpr Real kLargestTerm = 1e9;
+
 }  // namespace
 
 PresolveProof::PresolveProof(const LpProblem& problem, Real bound_tolerance, bool use_integrality)
     : rows_(problem.num_rows),
       bounds_(problem.num_cols),
       integer_(problem.num_cols, false),
+      off_integer_(problem.num_cols, 0.0),
       tolerance_(bound_tolerance) {
     for (Index col = 0; col < problem.num_cols; ++col) {
         const Real lower = problem.col_lower[col];
@@ -72,7 +78,13 @@ PresolveProof::PresolveProof(const LpProblem& problem, Real bound_tolerance, boo
             // The rounded range replaces the loaded one: kept beside it, a
             // column fixed at 1 - 1e-12 would cross its own rounding.
             integer_[col] = true;
-            bounds_[col] = roundInward(range);
+            for (const Real bound : {lower, upper}) {
+                const Real off = std::abs(bound - std::round(bound));
+                if (off <= bound_tolerance) {
+                    off_integer_[col] = std::max(off_integer_[col], off);
+                }
+            }
+            bounds_[col] = roundInward(col, range);
             if (bounds_[col].lower > bounds_[col].upper) {
                 bound_gaps_[col] = bounds_[col].lower - bounds_[col].upper;
                 bounds_[col] = range;
@@ -87,8 +99,10 @@ PresolveProof::PresolveProof(const LpProblem& problem, Real bound_tolerance, boo
             (use_integrality && problem.row_lower[row] - problem.row_upper[row] > Presolver::kTol);
         if (bound_tolerance > 0.0) {
             // A side displaced by just one ulp in the input can acquire a
-            // much larger miss after subtracting another row.
-            proof.sides = relaxInput(proof.sides, 0.0);
+            // much larger miss after subtracting another row. A proof of
+            // infeasibility gives the sides what the bounds get: fixed and
+            // integer columns have no room of their own.
+            proof.sides = relaxInput(proof.sides, use_integrality ? bound_tolerance : 0.0);
         }
         const auto loaded = problem.matrix.row(row);
         for (Index entry = 0; entry < loaded.size(); ++entry) {
@@ -176,14 +190,15 @@ void PresolveProof::addMultiple(Index row, Index source_row, Real scale) {
     }
 }
 
-ProofInterval PresolveProof::roundInward(ProofInterval range) const {
-    return {std::ceil(range.lower - tolerance_), std::floor(range.upper + tolerance_)};
+ProofInterval PresolveProof::roundInward(Index col, ProofInterval range) const {
+    return {proofOutward(std::ceil(range.lower - tolerance_) - off_integer_[col], -kInf),
+            proofOutward(std::floor(range.upper + tolerance_) + off_integer_[col], kInf)};
 }
 
 void PresolveProof::intersectBound(Index col, ProofInterval implied) {
     auto& bound = bounds_[col];
     if (integer_[col]) {
-        implied = roundInward(implied);
+        implied = roundInward(col, implied);
     }
     const Real lower = std::max(bound.lower, implied.lower);
     const Real upper = std::min(bound.upper, implied.upper);
@@ -276,12 +291,16 @@ bool PresolveProof::missesLattice(Index row) const {
     std::int64_t divisor = 0;
     std::vector<Real> coefficients;
     bool fractional = false;
+    Real terms = 0.0;  // The size of the candidates' terms.
     for (const auto& [col, coefficient] : rows_[row].coefficients) {
         const Real a = coefficient.lower;
-        const bool candidate = integer_[col] && bounds_[col].lower < bounds_[col].upper &&
+        // Free: room for two integers, not one and what off_integer_ adds.
+        const bool candidate = integer_[col] && bounds_[col].upper - bounds_[col].lower > 0.5 &&
                                a == coefficient.upper && std::abs(a) < kExactInteger;
         if (candidate) {
             coefficients.push_back(a);
+            const Real largest = std::max(std::abs(bounds_[col].lower), bounds_[col].upper);
+            terms += std::min(std::abs(a) * largest, kLargestTerm);
         } else {
             scaled_sides = subtractProduct(scaled_sides, coefficient, bounds_[col]);
         }
@@ -297,7 +316,7 @@ bool PresolveProof::missesLattice(Index row) const {
     };
     if (divisor != 0 && finite(sides)) {
         const Real unit = static_cast<Real>(divisor);
-        if (noInteger((sides.lower - tolerance_) / unit, (sides.upper + tolerance_) / unit)) {
+        if (noInteger(sides.lower / unit, sides.upper / unit)) {
             return true;
         }
     }
@@ -305,7 +324,8 @@ bool PresolveProof::missesLattice(Index row) const {
         return false;
     }
     // 0.7 x - 7 y is a multiple of 0.7. The double nearest 0.7 stands for it,
-    // as the model was written in decimals, so the sides get room for that.
+    // as the model was written in decimals, so the sides get room for what
+    // its rounding can add to the terms.
     const Real scale =
         integral_scale_detail::integralScale(coefficients, kCoefficientTol, kCoefficientTol);
     if (scale <= 0.0 || !std::ranges::all_of(coefficients, [scale](Real a) {
@@ -314,9 +334,8 @@ bool PresolveProof::missesLattice(Index row) const {
         })) {
         return false;
     }
-    const auto room = [this](Real side) { return tolerance_ * std::max(1.0, std::abs(side)); };
-    return noInteger((scaled_sides.lower - room(scaled_sides.lower)) * scale,
-                     (scaled_sides.upper + room(scaled_sides.upper)) * scale);
+    const Real room = kScaledRounding * terms;
+    return noInteger((scaled_sides.lower - room) * scale, (scaled_sides.upper + room) * scale);
 }
 
 bool PresolveProof::propagatesToInfeasible(const Deadline& deadline) {

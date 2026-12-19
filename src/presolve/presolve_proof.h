@@ -29,7 +29,8 @@ public:
     };
 
     /// With `use_integrality`, every bound of an integer column is rounded
-    /// inward with the bound tolerance to spare.
+    /// inward with the bound tolerance to spare, and the row sides are widened
+    /// by that tolerance.
     explicit PresolveProof(const LpProblem& problem, Real bound_tolerance = 0.0,
                            bool use_integrality = false);
     /// With a positive bound tolerance, replay widens nonfixed input bounds
@@ -67,9 +68,9 @@ private:
         std::map<Index, ProofInterval> coefficients;
     };
 
-    /// Rounded to integers with the tolerance to spare: a side a rounding
-    /// past an integer does not cut it off.
-    [[nodiscard]] ProofInterval roundInward(ProofInterval range) const;
+    /// Moved in to the outermost integers it reaches to within the tolerance,
+    /// and past them by off_integer_.
+    [[nodiscard]] ProofInterval roundInward(Index col, ProofInterval range) const;
     /// Keep only `implied` of `col`'s bounds, rounded inward on an integer one.
     void intersectBound(Index col, ProofInterval implied);
     [[nodiscard]] bool propagatesToInfeasible(const Deadline& deadline);
@@ -80,6 +81,9 @@ private:
     std::vector<Row> rows_;
     std::vector<ProofInterval> bounds_;
     std::vector<bool> integer_;  ///< Columns whose integrality the proof uses.
+    /// How far an integer column's loaded bounds lie from the integers they
+    /// stand for, so that one fixed at 1 - 1e-12 keeps that value.
+    std::vector<Real> off_integer_;
     Real tolerance_ = 0.0;
     bool sides_crossed_ = false;  ///< A row's loaded sides cross.
     bool tightened_ = false;      ///< A bound moved since this was last cleared.
