@@ -132,7 +132,7 @@ TEST_CASE("CLI: --strong-branch-lp-budget counts the search's and the probes' it
     for (const auto* threads :
          {"--threads 1 ", "--threads 2 ", "--threads 2 --parallel-mode opportunistic "}) {
         CAPTURE(threads);
-        const auto run = runSolver(solve + threads + "--strong-branch-lp-budget");
+        const auto run = runSolver(solve + threads);  // On by default (#915).
         CHECK(run.exit_code == 0);
         CHECK(run.mentions("Objective: 2.5800000000e+02"));
         // The rule's own counts: the root LP's and the nodes' iterations, no
@@ -146,9 +146,16 @@ TEST_CASE("CLI: --strong-branch-lp-budget counts the search's and the probes' it
                            " probe_lp_it=" + std::to_string(probes) +
                            " budget=" + std::to_string((100'000 + search / 2) / 4) + "\n"));
     }
-    const auto off = runSolver(solve + "--threads 1");
+    const auto off = runSolver(solve + "--threads 1 --no-strong-branch-lp-budget");
     CHECK(off.exit_code == 0);
     CHECK_FALSE(off.mentions("Strong branching budget:"));
+}
+
+TEST_CASE("CLI: a MIP branches by the hybrid score by default", "[cli][mip]") {
+    const std::string solve = "'" + testDataDir() + "/root_cuts_mip.lp' --verbose ";
+    const std::string line = "Reliability branch score: hybrid";
+    CHECK(runSolver(solve).mentions(line));
+    CHECK_FALSE(runSolver(solve + "--branch-score max").mentions(line));
 }
 
 TEST_CASE("CLI: --probe-until-best-reliable changes the probing, under the LP budget alone",
@@ -1255,11 +1262,15 @@ TEST_CASE("CLI: --root-cut-removal warns that more threads ignore it", "[cli]") 
 }
 
 TEST_CASE("CLI: --plunge-depth reaches the tree search", "[cli]") {
-    // A root restart or cutoff probing closes the model without a tree.
-    const auto off = runFeatures("--no-cuts --no-root-restart --no-cutoff-probing");
-    const auto on = runFeatures("--no-cuts --no-root-restart --no-cutoff-probing --plunge-depth 4");
-    const auto toggled =
-        runFeatures("--no-cuts --no-root-restart --no-cutoff-probing --plunge-depth 4 --no-plunge");
+    // A root restart or cutoff probing closes the model without a tree, and
+    // the default score leaves no plunge in it (#915).
+    const auto off =
+        runFeatures("--no-cuts --no-root-restart --no-cutoff-probing --branch-score max");
+    const auto on = runFeatures(
+        "--no-cuts --no-root-restart --no-cutoff-probing --branch-score max --plunge-depth 4");
+    const auto toggled = runFeatures(
+        "--no-cuts --no-root-restart --no-cutoff-probing --branch-score max --plunge-depth 4 "
+        "--no-plunge");
 
     CHECK(on.exit_code == 0);
     CHECK(on.mentions("Plunge: nodes="));

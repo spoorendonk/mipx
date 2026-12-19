@@ -64,6 +64,9 @@ void loadSubMip(MipSolver& sub_solver, const LpProblem& sub, const SubMipSetting
     sub_solver.setCliqueSearch(false);
     sub_solver.setRowVariableBounds(false);
     sub_solver.setLpObjectiveCutoffEnabled(false);  // So was #889's.
+    // And so were the hybrid branching score and the probing budget (#915).
+    sub_solver.setBranchScoreMode(BranchScoreMode::LargerGain);
+    sub_solver.setStrongBranchLpBudgetEnabled(false);
     sub_solver.load(sub);
     // Presolve probing was measured on whole solves only too (#874). Set after
     // load(), which settles the defaults a sub-MIP without integers takes.

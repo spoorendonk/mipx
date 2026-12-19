@@ -957,8 +957,9 @@ public:
     /// Let the fractional column of highest conflict activity replace the branching
     /// rule's choice, whatever their pseudocosts. Conflict learning does not depend
     /// on it, and it has no effect with setConflictActivityBranchingEnabled or
-    /// BranchScoreMode::Hybrid, whose score has a conflict term. On by default;
-    /// sub-MIPs keep the default whatever is set here.
+    /// BranchScoreMode::Hybrid, whose score has a conflict term. The override is
+    /// on by default, but Hybrid is the default score too, so it acts only with
+    /// another score, as in sub-MIPs, which keep it on whatever is set here.
     void setConflictBranchOverrideEnabled(bool enabled) {
         conflict_branch_override_enabled_ = enabled;
     }
@@ -1009,16 +1010,19 @@ public:
         tree_branch_lookahead_probe_cap_ = std::max<Int>(0, cap);
     }
     /// Give the weaker branch direction more weight in reliability branching.
-    /// Off by default, which scores a branch by its larger directional gain.
+    /// Replaces the score mode: off scores a branch by its larger directional gain.
     void setBalancedBranchScore(bool enabled) { branching_rule_.setBalancedScore(enabled); }
     /// What a strong-branching probe starts from (#890): by default the node's
     /// factors, with unit pricing weights. Sub-MIPs keep the default.
     void setProbeStart(ProbeStart start) { branching_rule_.setProbeStart(start); }
     /// Bound strong branching below the root by a share of the search's LP
-    /// iterations, as HiGHS does (#915). Off by default; a sub-MIP runs
+    /// iterations, as HiGHS does (#915). On by default; a sub-MIP runs
     /// without it.
     void setStrongBranchLpBudgetEnabled(bool enabled) {
         branching_rule_.setStrongBranchLpBudgetEnabled(enabled);
+    }
+    [[nodiscard]] bool getStrongBranchLpBudgetEnabled() const {
+        return branching_rule_.strongBranchLpBudgetEnabled();
     }
     /// Below the root, probe until the best-scored column is reliable (#920).
     /// Off by default, and without effect unless the LP budget above is on; a
@@ -1033,9 +1037,10 @@ public:
     /// bounds branches as usual. Off by default; a sub-MIP runs
     /// without it. No conflict is learned from a refuted side.
     void setTightenRefutedSidesEnabled(bool enabled) { tighten_refuted_sides_ = enabled; }
-    /// Choose the directional gain score used by reliability branching.
-    /// Sub-MIPs keep the default.
+    /// Choose the directional gain score used by reliability branching. Hybrid
+    /// by default (#915); a sub-MIP always runs with LargerGain.
     void setBranchScoreMode(BranchScoreMode mode) { branching_rule_.setScoreMode(mode); }
+    [[nodiscard]] BranchScoreMode getBranchScoreMode() const { return branching_rule_.scoreMode(); }
     /// Measure the first domain propagation pass of each serial variable-branch child.
     void setDirectionalInferenceEnabled(bool enabled) { directional_inference_enabled_ = enabled; }
     /// Record proof-closed directional subtrees in ordinary serial search.

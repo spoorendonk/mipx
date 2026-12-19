@@ -539,7 +539,6 @@ int main(int argc, char* argv[]) {
     bool conflict_lp_proofs = false;
     bool lp_objective_cutoff = true;
     mipx::ProbeStart probe_start = mipx::ProbeStart::Factors;
-    bool strong_branch_lp_budget = false;
     bool probe_until_best_reliable = false;
     bool tighten_refuted_sides = false;
     bool print_conflict_bench_stats = false;
@@ -564,7 +563,6 @@ int main(int argc, char* argv[]) {
     std::optional<bool> objective_propagation;
     bool objective_integrality = false;
     bool tree_pseudocosts = true;
-    auto branch_score_mode = mipx::BranchScoreMode::LargerGain;
     bool directional_inference = false;
     bool branch_subtree_history = false;
     bool inference_branch_coverage = false;
@@ -579,6 +577,8 @@ int main(int argc, char* argv[]) {
     bool root_cut_recheck = true;
     // The solver's own defaults, so that the two cannot drift apart (#874).
     const mipx::MipSolver solver_defaults;
+    auto branch_score_mode = solver_defaults.getBranchScoreMode();
+    bool strong_branch_lp_budget = solver_defaults.getStrongBranchLpBudgetEnabled();
     bool root_cut_orthogonal_selection = solver_defaults.getRootCutOrthogonalSelection();
     bool root_cut_retry_backoff = solver_defaults.getRootCutRetryBackoff();
     mipx::CutEffortMode cut_effort = mipx::CutEffortMode::Auto;

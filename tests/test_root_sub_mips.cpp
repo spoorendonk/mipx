@@ -354,7 +354,7 @@ TEST_CASE("Root sub-MIPs: the budget scales a sub-MIP's iterations in full", "[r
     CHECK(budgetedSubMipIterations(0, 0.5) == 0.0);
 }
 
-// #874's defaults were measured with sub-MIPs that run without them.
+// #874's and #915's defaults were measured with sub-MIPs that run without them.
 TEST_CASE("Root sub-MIPs: a sub-MIP leaves out the whole solve's defaults", "[rootsubmip]") {
     std::mt19937 rng(874);
     LpProblem lp = randomModel(rng, 5);
@@ -370,6 +370,8 @@ TEST_CASE("Root sub-MIPs: a sub-MIP leaves out the whole solve's defaults", "[ro
         CHECK_FALSE(sub.getCutFamilyConfig().path);
         CHECK_FALSE(sub.getCutFamilyConfig().tableau);
         CHECK_FALSE(sub.getCutFamilyConfig().clique_search);
+        CHECK(sub.getBranchScoreMode() == BranchScoreMode::LargerGain);
+        CHECK_FALSE(sub.getStrongBranchLpBudgetEnabled());
         return sub.getRootPresolveOptions();
     };
     PresolveOptions expected = PresolveOptions::mip();

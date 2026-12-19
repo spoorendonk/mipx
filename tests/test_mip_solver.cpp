@@ -255,6 +255,8 @@ TEST_CASE("Serial branch trace reports the column a conflict override replaced",
     problem.matrix = SparseMatrix(problem.num_rows, problem.num_cols, std::move(triplets));
 
     MipSolver solver;
+    // The tree below is this score's, not the default's (#915).
+    solver.setBranchScoreMode(BranchScoreMode::LargerGain);
     solver.setVerbose(false);
     solver.setPresolve(false);
     solver.setCutsEnabled(false);
@@ -3809,6 +3811,8 @@ TEST_CASE("MipSolver: learned and aged conflict activity changes a tree branch",
                               {5, r, -0.25}});
 
     MipSolver solver;
+    // The tree below is this score's, not the default's (#915).
+    solver.setBranchScoreMode(BranchScoreMode::LargerGain);
     solver.setVerbose(false);
     solver.setNumThreads(1);
     solver.setCutsEnabled(false);
@@ -4904,6 +4908,8 @@ TEST_CASE("MipSolver: pre-LP propagation prunes a child and restores sibling bou
     CHECK_THAT(relaxation.getPrimalValues()[1], WithinAbs(0.5, 1e-8));
 
     MipSolver solver;
+    // The tree below is this score's, not the default's (#915).
+    solver.setBranchScoreMode(BranchScoreMode::LargerGain);
     solver.setVerbose(false);
     solver.setPresolve(false);
     solver.setCutsEnabled(false);
@@ -6351,6 +6357,8 @@ TEST_CASE("MipSolver: serial restarts prefer an incumbent-compatible path", "[mi
     lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, std::move(entries));
 
     MipSolver solver;
+    // The tree below is this score's, not the default's (#915).
+    solver.setBranchScoreMode(BranchScoreMode::LargerGain);
     solver.setVerbose(false);
     solver.setNumThreads(1);
     solver.setCutsEnabled(false);

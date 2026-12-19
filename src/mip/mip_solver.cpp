@@ -1672,7 +1672,11 @@ void addSos2PropagationStats(Sos2PropagationStats& total, const Sos2PropagationS
 
 }  // namespace
 
-MipSolver::MipSolver() = default;
+MipSolver::MipSolver() {
+    // Measured together, on whole solves only (#915): loadSubMip() undoes both.
+    branching_rule_.setScoreMode(BranchScoreMode::Hybrid);
+    branching_rule_.setStrongBranchLpBudgetEnabled(true);
+}
 MipSolver::~MipSolver() = default;
 
 void MipSolver::load(const LpProblem& problem) {

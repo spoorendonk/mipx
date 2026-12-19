@@ -100,8 +100,8 @@ Key options:
 | `--cuts` / `--no-cuts` | on | Cutting planes |
 | `--conflict-watches` / `--no-conflict-watches` | off | Index learned path no-goods by watched bound conditions in the serial tree |
 | `--conflict-activity-branching` / `--no-conflict-activity-branching` | off | Bias serial pseudocost ranking by decayed learned-conflict activity |
-| `--conflict-branch-override` / `--no-conflict-branch-override` | on | Let the fractional column of highest conflict activity replace the branching rule's choice. No effect with `--conflict-activity-branching` or `--branch-score hybrid` |
-| `--branch-score max\|balanced\|product\|hybrid` | max | How a branching candidate's two directional gains make one score. `hybrid` follows HiGHS's score as a whole: the product over the squared average cost plus small conflict, cutoff and inference terms |
+| `--conflict-branch-override` / `--no-conflict-branch-override` | on | Let the fractional column of highest conflict activity replace the branching rule's choice. No effect with `--conflict-activity-branching` or the default `--branch-score hybrid` |
+| `--branch-score max\|balanced\|product\|hybrid` | hybrid | How a branching candidate's two directional gains make one score. `hybrid` follows HiGHS's score as a whole: the product over the squared average cost plus small conflict, cutoff and inference terms. Sub-MIPs always take `max` |
 | `--conflict-restart-threshold <n>` | 0 | Restart serial search when recent conflict activity reaches `n` and the open queue exceeds the restart floor. Use 0 to disable the trigger |
 | `--geometric-restarts` / `--no-geometric-restarts` | off | Delay enabled serial restart triggers for 96 nodes from the start of tree search. Double the minimum interval after each restart |
 | `--incumbent-guided-restarts` / `--no-incumbent-guided-restarts` | off | For the first selection after an enabled serial restart, prefer the oldest queued path that accepts the incumbent's integer values and native SOS2 support |
@@ -168,7 +168,7 @@ Key options:
 | `--presolve-probing-time <s>` | 5 | Its time limit, for all its calls in one presolve call |
 | `--clique-table` / `--no-clique-table` | on | Root conflict graph and clique table (propagation, clique cuts), skipped above `--clique-max-binaries` (2000) binaries |
 | `--probe-start basis\|factors\|factors-and-weights` | `factors` | What a strong-branching probe starts from: the node's basis, factorized anew; the node's factorization too, with the last probe's updates rolled back and unit pricing weights; or the node's pricing weights as well. Sub-MIPs always take the default |
-| `--strong-branch-lp-budget` / `--no-strong-branch-lp-budget` | off | Bound strong branching below the root by a share of the search's LP iterations, as HiGHS does: fewer samples make a column reliable past half of the budget, and none are needed past all of it. Sub-MIPs always take the default |
+| `--strong-branch-lp-budget` / `--no-strong-branch-lp-budget` | on | Bound strong branching below the root by a share of the search's LP iterations, as HiGHS does: fewer samples make a column reliable past half of the budget, and none are needed past all of it. Sub-MIPs run without it |
 | `--probe-until-best-reliable` / `--no-probe-until-best-reliable` | off | Below the root, probe until the best-scored column is reliable, not only where no candidate is. Needs `--strong-branch-lp-budget`. Sub-MIPs always take the default |
 | `--tighten-refuted-sides` / `--no-tighten-refuted-sides` | off | Below the root, propagate each side of a strong-branch probe before its LP, and at the first refuted side take the other side's bound and solve the node again instead of branching. The log counts the refuted sides. Sub-MIPs always take the default |
 | `--lp-objective-cutoff` / `--no-lp-objective-cutoff` | on | Stop a node LP or a strong-branching probe once its dual bound proves nothing better than the incumbent below it, and prune a child a probe closed without solving it. With an incumbent, an infeasible node LP mostly stops there too, and then teaches neither the no-good that conflict learning takes from it nor the ray of `--conflict-ray-shortening` |
@@ -232,6 +232,17 @@ lost something: eil33-2 was no longer solved, unitcal_7 ended without an
 incumbent, and piperout-27 was slower. So were app1-1, irp and piperout-08 on
 the panel the settings were tuned on (#917). The six `--no-` flags together
 restore the old default.
+
+Since #915 a MIP branches by the hybrid score, with strong branching bounded by
+the LP budget. The evidence is small: 26 MIPLIB instances held out from their
+tuning, three copies each, one 60 s run per cell on one thread, with no wrong
+answer. 18 of 78 runs were solved against 16, and the mean gap was 31.7 %
+against 33.9 %. The solved runs, and so the time ratio of 0.74, come only from
+6 small models that the old default already solved, from outside the benchmark
+set; neither setting solved any of the 20 benchmark instances, where the mean
+gap was 41.3 % against 43.9 %. rmatr100-p10 lost, 5.7 % against 4.5 %. More
+than one thread was not measured. `--branch-score max
+--no-strong-branch-lp-budget` restores the old default.
 
 Barrier dualization can shrink the normal equations on LPs with many more
 rows than columns. Returned solutions and objectives use the input model's
