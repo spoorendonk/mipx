@@ -837,7 +837,10 @@ public:
     /// each, and its own deadlines. The search keeps the path of the defaults
     /// before #609, DualSimplexOptions::mip(): the new ones solved 52 against
     /// 50 of #869's 60 panel runs, but 36 against 41 of 80 on held-out models,
-    /// at 1.15 times the node LP time per iteration (#887).
+    /// at 1.15 times the node LP time per iteration (#887). In a later
+    /// panel run, mip() plus only lu_forrest_tomlin and lu_singleton_prepass
+    /// took 0.84 times mip()'s node LP time per iteration, but solved 51 of 60
+    /// against its 54 (#954).
     /// A model loaded with no integers and no native SOS sets is solved on
     /// DualSimplexOptions{} unless this is called.
     /// They reach the sub-MIPs' LPs too, but not the simplex that cleans up
