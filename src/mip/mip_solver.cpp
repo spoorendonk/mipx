@@ -3839,10 +3839,15 @@ bool MipSolver::processNodeRound(
             touched_vars.push_back(col);
             ++columns;
         }
-        node_stats.inherited_bound_nodes += columns > 0;
-        node_stats.inherited_bound_columns += columns;
+        // A later round's list is what this same node found in the one before.
+        if (first_round) {
+            node_stats.inherited_bound_nodes += columns > 0;
+            node_stats.inherited_bound_columns += columns;
+        }
     }
 
+    // Set once SOS2 fixes a column that the children do not inherit.
+    bool sos2_fixed_uninherited = false;
     const auto applySos2Bounds = [&]() {
         if (!sos2_propagation_enabled_ || problem_.native_sos2.empty()) {
             return true;
@@ -3855,6 +3860,8 @@ bool MipSolver::processNodeRound(
         for (Index j : tightened) {
             lp.setColBounds(j, 0.0, 0.0);
             touched_vars.push_back(j);
+            sos2_fixed_uninherited |=
+                problem_.col_type[j] != VarType::Integer && problem_.col_type[j] != VarType::Binary;
         }
         if (stats.prunes > 0) {
             // A refresh can be pruned after the first LP populated these.
@@ -4554,7 +4561,10 @@ bool MipSolver::processNodeRound(
     }
     flushRcStats();
     if (inherit_bounds_) {
-        children_reference_objective = last_lp_has_bounds ? node_obj_out : -kInf;
+        // Fixings by SOS2 are not implied by the LP, so they can raise its
+        // objective above what the children start from.
+        children_reference_objective =
+            last_lp_has_bounds && !sos2_fixed_uninherited ? node_obj_out : -kInf;
     }
 
     auto& tree_cut_stats = node_stats.cuts;

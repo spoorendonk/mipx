@@ -244,6 +244,32 @@ TEST_CASE("No clause learned below inherited bounds cuts off a point it should k
     }
 }
 
+TEST_CASE("A node solved again after a refuted side counts its inherited bounds once",
+          "[mip][inherit]") {
+    Int inherited = 0;
+    Int refuted = 0;
+    for (std::uint32_t seed = 1; seed <= 40; ++seed) {
+        CAPTURE(seed);
+        const Model model(seed);
+        MipSolver solver;
+        configure(solver, kTreeModes[0], Learning::Off, true);
+        solver.setTightenRefutedSidesEnabled(true);
+        solver.load(model.lp);
+        const auto result = solver.solve();
+        if (model.best < kInf) {
+            CHECK_THAT(result.objective, WithinAbs(model.best, 1e-5));
+        }
+        const auto& stats = solver.getLpStats();
+        // No list at the root, so at most every other node counts.
+        CHECK(stats.inherited_bound_nodes <= std::max<Int>(result.nodes - 1, 0));
+        inherited += stats.inherited_bound_nodes;
+        refuted += stats.sides_refuted_by_propagation + stats.sides_refuted_by_lp +
+                   stats.sides_refuted_by_cutoff;
+    }
+    CHECK(inherited > 0);
+    CHECK(refuted > 0);
+}
+
 TEST_CASE("The deterministic tree repeats its search with inherited bounds", "[mip][inherit]") {
     const auto run = [](const LpProblem& lp) {
         MipSolver solver;
