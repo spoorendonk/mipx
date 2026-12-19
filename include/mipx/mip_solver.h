@@ -2516,6 +2516,8 @@ private:
     // On: it acted on 3 of the 208 instances tried and was better on each (#764).
     bool root_restart_enabled_ = true;
     bool early_root_restart_enabled_ = false;
+    // Off: 0.977 of the time on the 24 panel runs it changes, but on a held-out
+    // set three gap losses, no win, and 1.006 on the solved runs it changes (#956).
     bool root_fixing_after_heuristics_ = false;
     // On: time ratio 0.90 on the runs it changes on #869's panel (#958) and 0.85
     // on a held-out set, there over nine solved runs of five models, 0.94 without
