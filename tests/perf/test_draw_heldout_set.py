@@ -13,6 +13,17 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
+OTHER_SOURCES = {
+    "miplib2010",
+    "miplib2010-submissions",
+    "miplib2003",
+    "miplib2003-contrib",
+    "miplib3",
+    "miplib2",
+    "mittelmann",
+}
+
+
 def row(name: str, which: str, screen: str = "unsolved", **read: str) -> draw.Row:
     base = {"name": name, "known": "optimal", "optimum": "1", "sha256": "0", "set": which}
     return base | {"screen": screen} | dict.fromkeys(draw.KINDS, "") | read
@@ -96,19 +107,41 @@ def test_a_draw_needs_an_issue(register: Path) -> None:
         draw.main(["cuts", "--register", str(register)])
 
 
+def test_a_draw_says_where_each_model_is(
+    register: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    urls = tmp_path / "urls.csv"
+    urls.write_text("name,url,member\nd,https://x.org/old.tar,old/d.mps\n")
+    monkeypatch.setattr(draw, "URLS", urls)
+    draw.main(["cuts", "--issue", "20", "--register", str(register)])
+    rows = {r["name"]: r for r in csv.DictReader(capsys.readouterr().out.splitlines())}
+    assert rows["c"]["url"] == "https://miplib.zib.de/WebData/instances/c.mps.gz"
+    assert (rows["d"]["url"], rows["d"]["member"]) == ("https://x.org/old.tar", "old/d.mps")
+
+
 def test_the_register_is_sound() -> None:
     rows = draw.read_register(draw.REGISTER)
     names = [r["name"] for r in rows]
     assert names == sorted(set(names))
-    assert {r["source"] for r in rows} == {"benchmark", "collection"}
+    assert {r["source"] for r in rows} == {"benchmark", "collection", *OTHER_SOURCES}
     assert {r["known"] for r in rows} <= {"optimal", "best", "infeasible", "none"}
     for r in rows:
         assert (r["optimum"] != "") == (r["known"] in ("optimal", "best")), r["name"]
         assert all(i.isdigit() for k in draw.KINDS for i in draw.issues(r, k)), r["name"]
     pool = [r for r in rows if r["set"]]
-    assert all(r["source"] == "collection" and len(r["sha256"]) == 64 for r in pool)
+    assert all(r["source"] != "benchmark" and len(r["sha256"]) == 64 for r in pool)
     assert {r["screen"] for r in pool} <= {"solved", "unsolved"}
     assert max(Counter(r["family"] for r in pool).values()) <= 3
+
+
+def test_every_model_outside_the_collection_has_a_url() -> None:
+    urls = draw.read_register(draw.URLS)
+    assert all(u["url"].startswith("https://") for u in urls)
+    other = {r["name"] for r in draw.read_register(draw.REGISTER) if r["source"] in OTHER_SOURCES}
+    assert [u["name"] for u in urls] == sorted(other)
 
 
 def test_the_register_holds_the_whole_benchmark_set() -> None:

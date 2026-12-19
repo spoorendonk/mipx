@@ -181,8 +181,8 @@ python3 tests/perf/draw_heldout_set.py                         # what is left
 python3 tests/perf/draw_heldout_set.py heuristics --issue N    # the next unread set
 ```
 
-A draw prints the set's models with their known optimum and SHA-256, and marks
-them as read in the register. Commit the register before the first run on them:
+A draw prints the set's models with their known optimum, SHA-256 and download
+address, and marks them as read in the register. Commit the register before the first run on them:
 if another session drew the same set, the rebase conflicts, and the later one
 draws again. If smokes for a change use other models, add the issue to their
 rows by hand.
@@ -192,11 +192,16 @@ model that a change was judged on, and the 231 of #949's screen. No issue is
 known to have judged a change on a model without a row; when you use one, add
 its row in name order.
 
-There are two fresh sets, of 41 and 40 models, and main solved only 5 of each
-within 60 s: the collection has few easy models left that it solves with a tree.
-They judge gaps. For the solved count and the time ratio, add a draw from the
-reserve with `--reserve COUNT`. How many of its 59 models are unread depends on
-the kind; at the start:
+It also has 224 models of #957's screen, which the collection does not have
+(see "Other sources" below).
+
+There are four fresh sets. Sets 1 and 2, of 41 and 40 models, are from the
+collection, and main solved only 5 of each within 60 s: the collection has few
+easy models left that it solves with a tree. Sets 3 and 4, of 44 and 43 models,
+are from the other sources, and main solved 7 and 6 of them. They judge gaps. For the
+solved count and the time ratio, add a draw from the reserve with
+`--reserve COUNT`. How many of its 59 models are unread depends on the kind; at
+the start:
 
 | | branching | heuristics | cuts | presolve | conflicts | node_lp |
 |---|---:|---:|---:|---:|---:|---:|
@@ -205,25 +210,61 @@ the kind; at the start:
 
 The other columns:
 
-- `source`: `benchmark` for MIPLIB 2017's benchmark set, else `collection`.
+- `source`: `benchmark` for MIPLIB 2017's benchmark set, `collection` for the
+  rest of its collection, else one of the other sources below.
 - `family`: the collection's model group, else the submitter and name stem. The
-  sets and the reserve together have at most 3 models of one.
+  other sources' models are joined to these groups by name, and their neos and
+  ns models to the group of the collection's nearest neos or ns model in shape,
+  density and column types, if one is near: a guess, made to keep the limit, not
+  knowledge of the models. `like <name>` is a group of such models with none
+  near; a model with none near that resembles one with a group is in that
+  group. The sets and the reserve together have at most 3 models of one, where
+  `neos-pseudoapplication-87` and `-93` count as one for sets 3 and 4.
 - `known`, `optimum`: the state and value in MIPLIB's solution file (v38), as in
   `miplib_benchmark.csv`; `none` is a model without an entry there. One value
   is mipx's and HiGHS's instead: `australia-abs-cta`, whose published point
-  needs binaries at 8e-6 (#931).
+  needs binaries at 8e-6 (#931). For the other sources it is MIPLIB 2010's
+  solution file, the MIPLIB 3 and 2 catalogues or COR@L's table of bounds; a
+  model in none of these has the value that mipx and HiGHS 1.16.1 both
+  proved, or `none`. With `none`, check each incumbent against the model, and
+  compare the arms' bounds with each other's incumbents: a wrong bound shows
+  only where some run has a better point.
 - `set`: a number for the sets that no change had read when they were made, or
   `reserve` for models read for some kinds only. `--reserve COUNT` draws from
   these the ones unread for the kind, seeded with the issue's number.
-- `screen`, `seconds`, `nodes`, `gap` (%): main at eecebed on the original
-  model, defaults, one thread, 60 s. `solved` took at least 1 s and more than
-  one node, `trivial` less, `unsolved` ended with an incumbent and a tree,
-  `error` is a failed root LP (#699), and `none` is the rest. Only solved and
-  unsolved models are in a set, split at random with seed 949.
+- `screen`, `seconds`, `nodes`, `gap` (%): main at eecebed, for the other
+  sources at 46597c0, on the original model, defaults, one thread, 60 s.
+  `solved` took at least 1 s and more than one node, `trivial` less, `unsolved` ended with an incumbent and a tree,
+  `error` is a run without a verdict (#699), and `none` is the rest. Only solved
+  and unsolved models are in a set, split at random with seed 949 (sets 3 and 4:
+  957).
 
-The models are not in git. Download them from
-`https://miplib.zib.de/WebData/instances/<name>.mps.gz` and check that
-file's SHA-256. Tests: `uv run --no-project --with pytest pytest
+The models are not in git. Download those of the collection from
+`https://miplib.zib.de/WebData/instances/<name>.mps.gz`, and the others as
+`heldout_urls.csv` says: `url`, and for an archive the `member` in it. Check the
+SHA-256 of that file or member.
+
+### Other sources (#957)
+
+| `source` | What it is | Terms of use found |
+|---|---|---|
+| `miplib2010` | [MIPLIB 2010](https://miplib2010.zib.de), the complete archive | none stated |
+| `miplib2010-submissions` | models sent in for it, as sent | "Use at your own risk" |
+| `miplib2003`, `miplib3`, `miplib2` | the older releases | none stated |
+| `miplib2003-contrib` | models sent in for MIPLIB 2003 | "Use at your own risk" |
+| `mittelmann` | [Hans Mittelmann's `ftp/milp`](https://plato.asu.edu/ftp/milp/) | none stated |
+
+As no licence says that the models may be passed on, do not commit or repost them.
+A model with the rows, columns and nonzeros of a collection model is left out
+as a copy, and so is `var.SmallEmery.m6.j6`, which differs from the benchmark's
+`var-smallemery-m6j6` by 2 nonzeros. Three that formulate the problem of another
+model anew are in the register but in no set: `gesa3_o` and
+`normalized-reduced-mps-v2-20-10-gesa3` (`gesa3`, in set 4) and `neos-911880`
+(the benchmark's `neos-911970`). The models `normalized-*` are from the
+pseudo-Boolean competition; those made from a model of the MIPLIB 2017
+collection are left out too. `gesa2`, `rgn` and `vpm2` are not in it.
+
+Tests: `uv run --no-project --with pytest pytest
 tests/perf/test_draw_heldout_set.py`.
 
 ## mipx against HiGHS on the MIPLIB panel (#869)

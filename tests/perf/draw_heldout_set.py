@@ -13,8 +13,9 @@ Usage:
   draw_heldout_set.py KIND --issue N --reserve 20   # or 20 models of the reserve
   draw_heldout_set.py KIND --issue N --dry-run      # show the draw, mark nothing
 
-Prints the drawn models as CSV (name, known, optimum, sha256). Commit the changed
-register before the first run on them.
+Prints the drawn models as CSV (name, known, optimum, sha256, and where to get
+them: url and, for an archive, member). Commit the changed register before the
+first run on them.
 """
 
 from __future__ import annotations
@@ -27,9 +28,11 @@ import sys
 from pathlib import Path
 
 REGISTER = Path(__file__).resolve().parent / "heldout_register.csv"
+URLS = REGISTER.with_name("heldout_urls.csv")  # Of the models outside MIPLIB 2017's collection.
+COLLECTION_URL = "https://miplib.zib.de/WebData/instances/{}.mps.gz"
 KINDS = ("branching", "heuristics", "cuts", "presolve", "conflicts", "node_lp")
 RESERVE = "reserve"
-OUTPUT = ("name", "known", "optimum", "sha256")
+OUTPUT = ("name", "known", "optimum", "sha256", "url", "member")
 Row = dict[str, str]
 
 
@@ -105,10 +108,13 @@ def status(rows: list[Row]) -> str:
 
 
 def as_csv(drawn: list[Row]) -> str:
+    places = {r["name"]: r for r in read_register(URLS)}
     out = io.StringIO()
     writer = csv.DictWriter(out, OUTPUT, extrasaction="ignore", lineterminator="\n")
     writer.writeheader()
-    writer.writerows(drawn)
+    for row in drawn:
+        place = {"url": COLLECTION_URL.format(row["name"]), "member": ""}
+        writer.writerow(row | places.get(row["name"], place))
     return out.getvalue()
 
 
