@@ -8905,6 +8905,137 @@ TEST_CASE("Presolve: a bound just short of its singleton row is not infeasible",
     }
 }
 
+TEST_CASE("Regression #942: presolve's own displacements do not make a model infeasible",
+          "[presolve]") {
+    // Feasible at x = (0, 1): fixing the first column, of width 1e-8, left the
+    // second row 1e-8 and a rounding short.
+    LpProblem tie;
+    tie.num_cols = 2;
+    tie.obj = {-1.0, 0.0};
+    tie.col_lower = {-1e-8, 1.0};
+    tie.col_upper = {0.0, 1.0};
+    tie.col_type = {VarType::Continuous, VarType::Continuous};
+    tie.num_rows = 2;
+    tie.row_lower = {0.0, -1.0};
+    tie.row_upper = {kInf, -1.0};
+    tie.matrix = SparseMatrix(2, 2, {{0, 0, -1.0}, {1, 0, 1.0}, {1, 1, -1.0}});
+    // An unrelated integer column fixed a rounding off 1 proves nothing.
+    LpProblem tie_and_fixed = tie;
+    tie_and_fixed.num_cols = 3;
+    tie_and_fixed.obj.push_back(0.0);
+    tie_and_fixed.col_lower.push_back(1.0 - 1e-12);
+    tie_and_fixed.col_upper.push_back(1.0 - 1e-12);
+    tie_and_fixed.col_type.push_back(VarType::Integer);
+    tie_and_fixed.matrix = SparseMatrix(2, 3, {{0, 0, -1.0}, {1, 0, 1.0}, {1, 1, -1.0}});
+
+    // Feasible at x = (0, 5): 1e-8 of activity through 0.001 is 1e-5 in the
+    // second column.
+    LpProblem small_coefficient;
+    small_coefficient.num_cols = 2;
+    small_coefficient.obj = {-1.0, -1.0};
+    small_coefficient.col_lower = {0.0, -995.0};
+    small_coefficient.col_upper = {2e-8, 5.0};
+    small_coefficient.col_type = {VarType::Continuous, VarType::Continuous};
+    small_coefficient.num_rows = 1;
+    small_coefficient.row_lower = {0.004999995};
+    small_coefficient.row_upper = {0.005000005};
+    small_coefficient.matrix = SparseMatrix(1, 2, {{0, 0, -0.5}, {0, 1, 0.001}});
+
+    // Feasible at x0 = 1 with both continuous columns at 5e-9. Fixed at 0,
+    // they leave x0 <= 1 - 2e-5, which rounds to 0, and only enumeration
+    // shows that the second row then has no point.
+    LpProblem enumerated;
+    enumerated.num_cols = 7;
+    enumerated.obj = {0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0};
+    enumerated.col_lower.assign(7, 0.0);
+    enumerated.col_upper = {1.0, 1.0, 1.0, 1.0, 1.0, 5e-9, 5e-9};
+    enumerated.col_type.assign(5, VarType::Integer);
+    enumerated.col_type.resize(7, VarType::Continuous);
+    enumerated.num_rows = 2;
+    enumerated.row_lower = {-kInf, 8.0};
+    enumerated.row_upper = {1e-3 - 2e-8, 8.0};
+    enumerated.matrix = SparseMatrix(2, 7,
+                                     {{0, 0, 1e-3},
+                                      {0, 5, -2.0},
+                                      {0, 6, -2.0},
+                                      {1, 0, 8.0},
+                                      {1, 1, 4.0},
+                                      {1, 2, 5.0},
+                                      {1, 3, 6.0},
+                                      {1, 4, 7.0}});
+
+    for (const LpProblem* lp : {&tie, &tie_and_fixed, &small_coefficient, &enumerated}) {
+        for (const auto& options : {PresolveOptions{}, PresolveOptions::legacy(),
+                                    PresolveOptions::dualSimplex(), PresolveOptions::mip()}) {
+            CAPTURE(lp->num_rows, lp->num_cols);
+            Presolver presolver;
+            presolver.setOptions(options);
+            (void)presolver.presolve(*lp);
+            CHECK_FALSE(presolver.isInfeasible());
+        }
+    }
+}
+
+TEST_CASE("Presolve: a small miss that the replay proves stays infeasible (#942)", "[presolve]") {
+    // x0 + x1 = side over integers: no bound is finite, so only the integer
+    // terms' common divisor shows the 1e-3.
+    LpProblem lattice;
+    lattice.num_cols = 2;
+    lattice.obj = {1.0, 0.0};
+    lattice.col_lower = {1.0, -kInf};
+    lattice.col_upper = {kInf, kInf};
+    lattice.col_type = {VarType::Integer, VarType::Integer};
+    lattice.num_rows = 1;
+    lattice.row_lower = {5.001};
+    lattice.row_upper = {5.001};
+    lattice.matrix = SparseMatrix(1, 2, {{0, 0, 1.0}, {0, 1, 1.0}});
+    const auto proves = [](const LpProblem& lp) {
+        return presolve_detail::PresolveProof::replay(lp, PresolveOptions{}, 20, {}, 1e-9, true)
+            .infeasible;
+    };
+    CHECK(proves(lattice));
+    lattice.row_lower = {5.0};
+    lattice.row_upper = {5.0};
+    CHECK_FALSE(proves(lattice));
+    // A rounding past the integer proves nothing.
+    lattice.row_lower = {5.0 + 1e-12};
+    lattice.row_upper = {5.0 + 1e-12};
+    CHECK_FALSE(proves(lattice));
+    // 0.7 x0 - 7 x1 is a multiple of 0.7: 14 is one, 13.7 is not.
+    lattice.matrix = SparseMatrix(1, 2, {{0, 0, 0.7}, {0, 1, -7.0}});
+    lattice.row_lower = {14.0};
+    lattice.row_upper = {14.0};
+    CHECK_FALSE(proves(lattice));
+    lattice.row_lower = {13.7};
+    lattice.row_upper = {13.7};
+    CHECK(proves(lattice));
+
+    // x0 + x1 >= 2 + 1e-4 with both at most 1, in continuous columns.
+    LpProblem activity;
+    activity.num_cols = 2;
+    activity.obj = {1.0, 1.0};
+    activity.col_lower = {0.0, 0.0};
+    activity.col_upper = {1.0, 1.0};
+    activity.col_type = {VarType::Continuous, VarType::Continuous};
+    activity.num_rows = 1;
+    activity.row_lower = {2.0001};
+    activity.row_upper = {kInf};
+    activity.matrix = SparseMatrix(1, 2, {{0, 0, 1.0}, {0, 1, 1.0}});
+    LpProblem crossed = activity;
+    crossed.row_lower = {0.0};
+    crossed.col_lower = {1.001, 0.0};
+    LpProblem crossed_sides = activity;
+    crossed_sides.row_lower = {1.001};
+    crossed_sides.row_upper = {1.0};
+    for (const LpProblem* lp : {&activity, &crossed, &crossed_sides}) {
+        CAPTURE(lp->row_lower[0], lp->col_lower[0]);
+        CHECK(proves(*lp));
+        Presolver presolver;
+        (void)presolver.presolve(*lp);
+        CHECK(presolver.isInfeasible() == (lp != &crossed_sides));
+    }
+}
+
 // =============================================================================
 // Instance-driven regression: Netlib bore3d (issue #210)
 // =============================================================================

@@ -8200,8 +8200,8 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         } else {
             if (verbose_ && stats.gave_up_emptied_row) {
                 log_.log(
-                    "Presolve: gave up, an emptied row missed its side past 1e-6 "
-                    "(#679)\n\n");
+                    "Presolve: gave up, a miss is too small to tell from its own rounding "
+                    "(#679, #942)\n\n");
             }
             working_problem = problem_;
         }

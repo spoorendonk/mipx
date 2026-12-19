@@ -1,7 +1,12 @@
 #include "presolve_proof.h"
 
+#include "integral_scale.h"
+
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <limits>
+#include <numeric>
 
 namespace mipx::presolve_detail {
 namespace {
@@ -27,22 +32,59 @@ bool finite(ProofInterval range) {
 
 constexpr ProofInterval kZero{0.0, 0.0};
 
+// Each pass can feed the next one's bounds, and a cycle of rows may converge
+// only in the limit.
+constexpr int kMaxCheckPasses = 10;
+
+constexpr Index kRowsPerDeadlineCheck = 1024;
+
+// Doubles past it skip integers.
+constexpr Real kExactInteger = 0x1p53;
+
+// How far off an integer a scaled coefficient may be, relative to itself: the
+// rounding of a decimal read into a double and of the scaling.
+constexpr Real kScaledRounding = 4.0 * std::numeric_limits<Real>::epsilon();
+
+// integralScale's own tolerance, to find the scale that rounding is checked at.
+constexpr Real kCoefficientTol = 1e-9;
+
 }  // namespace
 
-PresolveProof::PresolveProof(const LpProblem& problem, Real bound_tolerance)
-    : rows_(problem.num_rows), bounds_(problem.num_cols) {
+PresolveProof::PresolveProof(const LpProblem& problem, Real bound_tolerance, bool use_integrality)
+    : rows_(problem.num_rows),
+      bounds_(problem.num_cols),
+      integer_(problem.num_cols, false),
+      tolerance_(bound_tolerance) {
     for (Index col = 0; col < problem.num_cols; ++col) {
-        auto range = loadedRange(problem.col_lower[col], problem.col_upper[col]);
+        const Real lower = problem.col_lower[col];
+        const Real upper = problem.col_upper[col];
+        auto range = loadedRange(lower, upper);
+        if (use_integrality && lower - upper > Presolver::kTol) {
+            bound_gaps_[col] = lower - upper;  // Crossed as loaded, past presolve's own slack.
+        }
         // A column fixed by the input supplies its exact value. A bound on
         // a movable column can already be tight to within kTol.
         if (bound_tolerance > 0.0 && range.lower != range.upper) {
             range = relaxInput(range, bound_tolerance);
         }
         bounds_[col] = range;
+        if (use_integrality && problem.col_type[col] != VarType::Continuous) {
+            // The rounded range replaces the loaded one: kept beside it, a
+            // column fixed at 1 - 1e-12 would cross its own rounding.
+            integer_[col] = true;
+            bounds_[col] = roundInward(range);
+            if (bounds_[col].lower > bounds_[col].upper) {
+                bound_gaps_[col] = bounds_[col].lower - bounds_[col].upper;
+                bounds_[col] = range;
+            }
+        }
     }
     for (Index row = 0; row < problem.num_rows; ++row) {
         Row& proof = rows_[row];
         proof.sides = loadedRange(problem.row_lower[row], problem.row_upper[row]);
+        sides_crossed_ =
+            sides_crossed_ ||
+            (use_integrality && problem.row_lower[row] - problem.row_upper[row] > Presolver::kTol);
         if (bound_tolerance > 0.0) {
             // A side displaced by just one ulp in the input can acquire a
             // much larger miss after subtracting another row.
@@ -61,20 +103,24 @@ PresolveProof::PresolveProof(const LpProblem& problem, Real bound_tolerance)
 
 PresolveProof::ReplayResult PresolveProof::replay(const LpProblem& problem,
                                                   const PresolveOptions& options, Index max_rounds,
-                                                  Deadline deadline, Real bound_tolerance) {
+                                                  Deadline deadline, Real bound_tolerance,
+                                                  bool prove_infeasible) {
     if (deadline.passed()) {
         return {};
     }
-    PresolveProof proof(problem, bound_tolerance);
+    PresolveProof proof(problem, bound_tolerance, prove_infeasible);
     Presolver presolver;
     presolver.setOptions(options);
     presolver.setMaxRounds(max_rounds);
     presolver.setDeadline(deadline);
     presolver.presolveImpl(problem, &proof);
     const auto& stats = presolver.stats();
-    return deadline.passed() ? ReplayResult{}
-                             : ReplayResult{proof.certified_excess_, stats.doubleton_eq_changes,
-                                            stats.forcing_row_changes, stats.aggregator_changes};
+    return deadline.passed()
+               ? ReplayResult{}
+               : ReplayResult{proof.certified_excess_,
+                              prove_infeasible && proof.provesInfeasible(problem, deadline),
+                              stats.doubleton_eq_changes, stats.forcing_row_changes,
+                              stats.aggregator_changes};
 }
 
 void PresolveProof::fold(Index row, Index col) {
@@ -130,13 +176,23 @@ void PresolveProof::addMultiple(Index row, Index source_row, Real scale) {
     }
 }
 
+ProofInterval PresolveProof::roundInward(ProofInterval range) const {
+    return {std::ceil(range.lower - tolerance_), std::floor(range.upper + tolerance_)};
+}
+
 void PresolveProof::intersectBound(Index col, ProofInterval implied) {
     auto& bound = bounds_[col];
+    if (integer_[col]) {
+        implied = roundInward(implied);
+    }
     const Real lower = std::max(bound.lower, implied.lower);
     const Real upper = std::min(bound.upper, implied.upper);
+    diverged_ = diverged_ || (lower >= kHugeBound && bound.lower < kHugeBound) ||
+                (upper <= -kHugeBound && bound.upper > -kHugeBound);
     // Keep an interval usable in a later row even if this inference crossed.
     // Only the checks below decide whether a miss is large enough.
     if (lower <= upper && lower < kInf && upper > -kInf) {
+        tightened_ = tightened_ || lower > bound.lower || upper < bound.upper;
         bound = {lower, upper};
     } else if (lower > upper) {
         Real& gap = bound_gaps_[col];
@@ -194,6 +250,97 @@ void PresolveProof::observeEmptiedRow(Index row, Real lower, Real upper, Real to
     if (-upper > tolerance && residual.upper < 0.0) {
         certified_excess_ = std::max(certified_excess_, std::min(-upper, -residual.upper));
     }
+}
+
+bool PresolveProof::provesInfeasible(const LpProblem& problem, const Deadline& deadline) {
+    if (sides_crossed_ || propagatesToInfeasible(deadline)) {
+        return true;
+    }
+    if (deadline.passed()) {
+        return false;
+    }
+    // A substitution widens the rows it fills, so the rows as loaded can show
+    // what the transformed ones no longer do. Every bound is on an original
+    // column and holds for them too.
+    PresolveProof loaded(problem, tolerance_, true);
+    loaded.bounds_ = bounds_;
+    return loaded.propagatesToInfeasible(deadline);
+}
+
+bool PresolveProof::missesLattice(Index row) const {
+    // Integer coefficients on integer columns give a multiple of their gcd.
+    // The other terms move to the sides.
+    auto sides = rows_[row].sides;
+    // The sides less only the terms that no scale makes integral.
+    auto scaled_sides = sides;
+    std::int64_t divisor = 0;
+    std::vector<Real> coefficients;
+    bool fractional = false;
+    for (const auto& [col, coefficient] : rows_[row].coefficients) {
+        const Real a = coefficient.lower;
+        const bool candidate = integer_[col] && bounds_[col].lower < bounds_[col].upper &&
+                               a == coefficient.upper && std::abs(a) < kExactInteger;
+        if (candidate) {
+            coefficients.push_back(a);
+        } else {
+            scaled_sides = subtractProduct(scaled_sides, coefficient, bounds_[col]);
+        }
+        if (candidate && a == std::trunc(a)) {
+            divisor = std::gcd(divisor, static_cast<std::int64_t>(a));
+        } else {
+            fractional = fractional || candidate;
+            sides = subtractProduct(sides, coefficient, bounds_[col]);
+        }
+    }
+    const auto noInteger = [](Real below, Real above) {
+        return std::ceil(proofOutward(below, -kInf)) > std::floor(proofOutward(above, kInf));
+    };
+    if (divisor != 0 && finite(sides)) {
+        const Real unit = static_cast<Real>(divisor);
+        if (noInteger((sides.lower - tolerance_) / unit, (sides.upper + tolerance_) / unit)) {
+            return true;
+        }
+    }
+    if (!fractional || !finite(scaled_sides)) {
+        return false;
+    }
+    // 0.7 x - 7 y is a multiple of 0.7. The double nearest 0.7 stands for it,
+    // as the model was written in decimals, so the sides get room for that.
+    const Real scale =
+        integral_scale_detail::integralScale(coefficients, kCoefficientTol, kCoefficientTol);
+    if (scale <= 0.0 || !std::ranges::all_of(coefficients, [scale](Real a) {
+            const Real scaled = a * scale;
+            return std::abs(scaled - std::round(scaled)) <= kScaledRounding * std::abs(scaled);
+        })) {
+        return false;
+    }
+    const auto room = [this](Real side) { return tolerance_ * std::max(1.0, std::abs(side)); };
+    return noInteger((scaled_sides.lower - room(scaled_sides.lower)) * scale,
+                     (scaled_sides.upper + room(scaled_sides.upper)) * scale);
+}
+
+bool PresolveProof::propagatesToInfeasible(const Deadline& deadline) {
+    const auto empty = [this] { return diverged_ || !bound_gaps_.empty(); };
+    for (int pass = 0; pass < kMaxCheckPasses && !empty(); ++pass) {
+        tightened_ = false;
+        for (Index row = 0; row < static_cast<Index>(rows_.size()) && !empty(); ++row) {
+            if (row % kRowsPerDeadlineCheck == 0 && deadline.passed()) {
+                return false;
+            }
+            auto residual = rows_[row].sides;
+            for (const auto& [col, coefficient] : rows_[row].coefficients) {
+                residual = subtractProduct(residual, coefficient, bounds_[col]);
+            }
+            if (residual.lower > 0.0 || residual.upper < 0.0 || missesLattice(row)) {
+                return true;
+            }
+            tightenAllFromRow(row);
+        }
+        if (!tightened_) {
+            break;
+        }
+    }
+    return empty();
 }
 
 void PresolveProof::observeCrossedBounds(Index col, Real miss, Real scale) {

@@ -2664,8 +2664,8 @@ int main(int argc, char* argv[]) {
                 } else {
                     if (stats.gave_up_emptied_row) {
                         log.log(
-                            "Presolve: gave up, an emptied row missed its side past 1e-6 "
-                            "(#679)\n");
+                            "Presolve: gave up, a miss is too small to tell from its own rounding "
+                            "(#679, #942)\n");
                     }
                     working = lp;
                 }

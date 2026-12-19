@@ -315,8 +315,9 @@ struct PresolveStats {
     /// Presolve emptied a row whose excess over its side was past 1e-6 but
     /// within its row slack, and so returned the problem unreduced (#679,
     /// #681); or it dropped a singleton row or a doubleton equation that its
-    /// column's crossed bounds miss by more than 1e-6 (#863). Every other
-    /// count is then zero.
+    /// column's crossed bounds miss by more than 1e-6 (#863); or it found the
+    /// problem infeasible by a small miss that it could not prove (#942).
+    /// Every other count is then zero.
     bool gave_up_emptied_row = false;
     Index rounds = 0;
     /// Rounds with a change that counts towards another round; under
@@ -1177,6 +1178,12 @@ private:
     /// Set too by a column whose bounds cross within kTol but by as much in a
     /// row dropped into a column's bounds (markDroppedRowMiss).
     bool emptied_row_in_band_ = false;
+    /// The infeasible verdict misses by no more than presolve's displacements
+    /// can, or follows a bound rounded by a hair, so it needs a proof (#942).
+    bool doubtful_verdict_ = false;
+    /// An integer column took a bound rounded a whole unit on from a value
+    /// less than kDoubtfulMiss past its rounding tolerance.
+    bool rounded_by_a_hair_ = false;
     /// HiGHS's trySparsify: sparsify runs at the next fixpoint, once, and
     /// again after probing.
     bool sparsify_pending_ = true;
@@ -1240,6 +1247,19 @@ private:
     /// slack; otherwise dropped, and past kFeasTol it marks the run to give
     /// up (#679). Returns false when infeasible.
     bool acceptEmptiedRow(const LpProblem& lp, Index row);
+    /// Round bounds of an integer column, its own or ones implied for it,
+    /// inward with `tol` to spare. Notes one that a hair more would have kept
+    /// a unit out, if it tightens the column's bounds `col_lower` and
+    /// `col_upper`.
+    void roundBounds(Real& lower, Real& upper, Real tol, Real col_lower, Real col_upper);
+    /// Infeasible: a row's activity misses a side by `miss`.
+    void rowInfeasible(Real miss);
+    /// Infeasible: a column's bounds cross.
+    void columnInfeasible(Real lower, Real upper);
+    /// Infeasible by integer logic (enumeration, probing, parity, the
+    /// aggregator's integrality test), which has no miss to measure: doubtful
+    /// only after a bound rounded by a hair.
+    void integerInfeasible();
     /// Column `col`'s bounds, crossed within kTol: which of them the column is
     /// fixed at is not known, so both are checked (markDroppedRowMiss).
     void checkAbsorbedCrossing(const LpProblem& lp, Index col);
@@ -1288,6 +1308,15 @@ private:
     }
 
     static constexpr Real kTol = 1e-8;
+    /// A verdict that misses by no more than this needs a proof. kTol of
+    /// activity through a coefficient of 1e-3 is 1e-5 in a column, and a
+    /// second such step 1e-2; of 2859 wrong verdicts in #942's sweep, 2824
+    /// miss by less.
+    static constexpr Real kDoubtfulMiss = 1e-2;
+    /// How far that proof moves the loaded bounds out, and how far past an
+    /// integer it rounds them back: above the rounding of the input, below
+    /// every feasibility tolerance.
+    static constexpr Real kCertificateTol = 1e-9;
 
     /// Whether a column's bounds admit no point: crossed by more than kTol,
     /// or a lower bound of +inf or an upper one of -inf, which crosses no

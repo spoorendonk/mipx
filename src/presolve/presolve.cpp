@@ -746,7 +746,7 @@ Index Presolver::removeFixedVariables(LpProblem& lp, std::vector<bool>& col_remo
         }
         ++stats_.cols_examined;
         if (boundsCross(lp.col_lower[j], lp.col_upper[j])) {
-            infeasible_ = true;
+            columnInfeasible(lp.col_lower[j], lp.col_upper[j]);
             return changes;
         }
         const Real width = lp.col_upper[j] - lp.col_lower[j];
@@ -931,8 +931,8 @@ Index Presolver::removeSingletonRows(LpProblem& lp, std::vector<bool>& col_remov
         const Real implied_ub = new_ub;
         if (lp.col_type[singleton_col] != VarType::Continuous) {
             const Real round_tol = integerRoundTol(singleton_coeff, true);
-            new_lb = std::ceil(new_lb - round_tol);
-            new_ub = std::floor(new_ub + round_tol);
+            roundBounds(new_lb, new_ub, round_tol, lp.col_lower[singleton_col],
+                        lp.col_upper[singleton_col]);
         }
 
         bool tightened = false;
@@ -954,8 +954,9 @@ Index Presolver::removeSingletonRows(LpProblem& lp, std::vector<bool>& col_remov
 
         // Integer rounding.
         if (lp.col_type[singleton_col] != VarType::Continuous) {
-            Real rounded_lb = std::ceil(lp.col_lower[singleton_col] - kTol);
-            Real rounded_ub = std::floor(lp.col_upper[singleton_col] + kTol);
+            Real rounded_lb = lp.col_lower[singleton_col];
+            Real rounded_ub = lp.col_upper[singleton_col];
+            roundBounds(rounded_lb, rounded_ub, kTol, rounded_lb, rounded_ub);
             if (rounded_lb > lp.col_lower[singleton_col] + kTol) {
                 lp.col_lower[singleton_col] = rounded_lb;
                 tightened = true;
@@ -985,7 +986,7 @@ Index Presolver::removeSingletonRows(LpProblem& lp, std::vector<bool>& col_remov
             if (lb_gap || ub_gap) {
                 checkAbsorbedCrossing(lp, singleton_col);
                 if (boundsCross(lp.col_lower[singleton_col], lp.col_upper[singleton_col])) {
-                    infeasible_ = true;
+                    columnInfeasible(lp.col_lower[singleton_col], lp.col_upper[singleton_col]);
                     return changes;
                 }
                 if (tightened) {
@@ -1003,7 +1004,7 @@ Index Presolver::removeSingletonRows(LpProblem& lp, std::vector<bool>& col_remov
         // scan only looks at columns still present -- so the contradiction has
         // to be reported here or it is lost entirely.
         if (boundsCross(lp.col_lower[singleton_col], lp.col_upper[singleton_col])) {
-            infeasible_ = true;
+            columnInfeasible(lp.col_lower[singleton_col], lp.col_upper[singleton_col]);
             return changes;
         }
 
@@ -1043,7 +1044,7 @@ Index Presolver::removeSingletonCols(LpProblem& lp, std::vector<bool>& col_remov
         // contradiction in the postsolve stack, so report it instead -- the
         // same guard removeEmptyColumns already applies.
         if (boundsCross(lp.col_lower[j], lp.col_upper[j])) {
-            infeasible_ = true;
+            columnInfeasible(lp.col_lower[j], lp.col_upper[j]);
             return changes;
         }
 
@@ -1846,7 +1847,7 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
                                         lp.col_type[best_keep] == VarType::Continuous &&
                                         std::abs(best_a_keep) * crossing <= sideRounding(i);
         if (crossing > kTol && !side_rounding_only) {
-            infeasible_ = true;
+            columnInfeasible(lp.col_lower[best_keep], lp.col_upper[best_keep]);
             return changes;
         }
         // Bounds crossed within kTol fix x_k, uncrossed so the reduced LP does
@@ -2542,7 +2543,7 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
         if (isIntegerCol(j)) {
             const Integral integral = impliedIntegral(j);
             if (integral == Integral::Infeasible) {
-                infeasible_ = true;
+                integerInfeasible();
                 return changes;
             }
             if (integral == Integral::No) {
@@ -3516,11 +3517,11 @@ Index Presolver::removeForcingRows(LpProblem& lp, std::vector<bool>& col_removed
         // exactly on the row read as infeasible (#236).
         const Real row_tol = kTol * scale;
         if (min_finite && up_finite && min_up - min_up_err > row_tol) {
-            infeasible_ = true;
+            rowInfeasible(min_up);
             return changes;
         }
         if (max_finite && lo_finite && max_lo + max_lo_err < -row_tol) {
-            infeasible_ = true;
+            rowInfeasible(-max_lo);
             return changes;
         }
 
@@ -4306,8 +4307,7 @@ Index Presolver::activityBoundTightening(LpProblem& lp, std::vector<bool>& col_r
             }
             if (lp.col_type[j] != VarType::Continuous) {
                 const Real round_tol = integerRoundTol(a, false);
-                new_ub = std::floor(new_ub + round_tol);
-                new_lb = std::ceil(new_lb - round_tol);
+                roundBounds(new_lb, new_ub, round_tol, lp.col_lower[j], lp.col_upper[j]);
             }
 
             bool tightened = false;
@@ -4321,12 +4321,12 @@ Index Presolver::activityBoundTightening(LpProblem& lp, std::vector<bool>& col_r
             }
 
             if (tightened && lp.col_type[j] != VarType::Continuous) {
-                lp.col_lower[j] = std::ceil(lp.col_lower[j] - kTol);
-                lp.col_upper[j] = std::floor(lp.col_upper[j] + kTol);
+                roundBounds(lp.col_lower[j], lp.col_upper[j], kTol, lp.col_lower[j],
+                            lp.col_upper[j]);
             }
 
             if (boundsCross(lp.col_lower[j], lp.col_upper[j])) {
-                infeasible_ = true;
+                columnInfeasible(lp.col_lower[j], lp.col_upper[j]);
                 return changes;
             }
 
@@ -4778,7 +4778,7 @@ Index Presolver::dualFixing(LpProblem& lp, std::vector<bool>& col_removed,
             // Same guard as the column loop: report a crossed bound rather
             // than bury it in the postsolve stack.
             if (lp.col_lower[e.col] > lp.col_upper[e.col] + kTol) {
-                infeasible_ = true;
+                columnInfeasible(lp.col_lower[e.col], lp.col_upper[e.col]);
                 return;
             }
             // As the extended case's fixes, these can leave a tight row's
@@ -4970,7 +4970,7 @@ Index Presolver::dualFixing(LpProblem& lp, std::vector<bool>& col_removed,
         // Same guard as removeSingletonCols: a lock-based fix would bury a
         // crossed bound in the postsolve stack instead of reporting it.
         if (boundsCross(lp.col_lower[j], lp.col_upper[j])) {
-            infeasible_ = true;
+            columnInfeasible(lp.col_lower[j], lp.col_upper[j]);
             return changes;
         }
 
@@ -5390,7 +5390,7 @@ Index Presolver::removeEmptyColumns(LpProblem& lp, std::vector<bool>& col_remove
         }
         ++stats_.cols_examined;
         if (boundsCross(lp.col_lower[j], lp.col_upper[j])) {
-            infeasible_ = true;
+            columnInfeasible(lp.col_lower[j], lp.col_upper[j]);
             return changes;
         }
 
@@ -5644,14 +5644,14 @@ bool Presolver::intersectParallelRow(LpProblem& lp, Index keep, Index rem, Real 
     const Real tol = rowTol(keep);
     if (ub < lp.row_upper[keep]) {
         if (ub < lp.row_lower[keep] - tol) {
-            infeasible_ = true;
+            rowInfeasible(lp.row_lower[keep] - ub);
             return false;
         }
         lp.row_upper[keep] = std::max(ub, lp.row_lower[keep]);
     }
     if (lb > lp.row_lower[keep]) {
         if (lb > lp.row_upper[keep] + tol) {
-            infeasible_ = true;
+            rowInfeasible(lb - lp.row_upper[keep]);
             return false;
         }
         lp.row_lower[keep] = std::min(lb, lp.row_upper[keep]);
@@ -6360,7 +6360,7 @@ Index Presolver::fixParities(LpProblem& lp, const std::vector<bool>& col_removed
     stats_.parity_rows_skipped += found.rows_skipped;
     stats_.parity_back_stops += found.back_stopped ? 1 : 0;
     if (found.infeasible) {
-        infeasible_ = true;
+        integerInfeasible();
         return 0;
     }
     Index changes = 0;
@@ -6369,8 +6369,9 @@ Index Presolver::fixParities(LpProblem& lp, const std::vector<bool>& col_removed
         const auto wrongParity = [odd](Real v) {
             return std::abs(v) < kMaxExact && (std::fmod(v, 2.0) != 0.0) != odd;
         };
-        Real lo = std::ceil(lp.col_lower[j] - kTol);
-        Real up = std::floor(lp.col_upper[j] + kTol);
+        Real lo = lp.col_lower[j];
+        Real up = lp.col_upper[j];
+        roundBounds(lo, up, kTol, lo, up);
         const bool raise = wrongParity(lo);
         const bool lower = wrongParity(up);
         if (!raise && !lower) {
@@ -6379,7 +6380,7 @@ Index Presolver::fixParities(LpProblem& lp, const std::vector<bool>& col_removed
         lo += raise ? 1.0 : 0.0;
         up -= lower ? 1.0 : 0.0;
         if (lo > up) {
-            infeasible_ = true;
+            integerInfeasible();
             return changes;
         }
         lp.col_lower[j] = lo;
@@ -6442,7 +6443,7 @@ Index Presolver::enumerationPass(LpProblem& lp, std::vector<bool>& col_removed,
     stats_.enumeration_rows += found.rows_enumerated;
     stats_.enumeration_cliques += found.cliques_found;
     if (found.infeasible) {
-        infeasible_ = true;
+        integerInfeasible();
         return changes;
     }
     TableCounts counts;
@@ -6523,7 +6524,7 @@ Index Presolver::applyTableReductions(LpProblem& lp, const TableReductions& foun
         const Real new_lo = raise ? lo : lp.col_lower[j];
         const Real new_up = lower_ub ? up : lp.col_upper[j];
         if (boundsCross(new_lo, new_up)) {
-            infeasible_ = true;
+            columnInfeasible(new_lo, new_up);
             return changes;
         }
         const bool was_fixed = lp.col_upper[j] - lp.col_lower[j] <= kTol;
@@ -6669,7 +6670,7 @@ Index Presolver::probingPass(LpProblem& lp, std::vector<bool>& col_removed,
     stats_.probing_cliques += found.cliques_added;
     early_abort = found.early_abort;
     if (found.infeasible) {
-        infeasible_ = true;
+        integerInfeasible();
         return changes;
     }
     TableCounts counts;
@@ -7362,6 +7363,8 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
     }
     dropped_costs_ = 0.0;
     emptied_row_in_band_ = false;
+    doubtful_verdict_ = false;
+    rounded_by_a_hair_ = false;
     sparsify_pending_ = true;
     enumeration_productive_ = true;
     parity_productive_ = true;
@@ -7922,7 +7925,7 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
         // Check for infeasibility: any non-removed variable with lb > ub.
         for (Index j = 0; j < lp.num_cols; ++j) {
             if (!col_removed[j] && boundsCross(lp.col_lower[j], lp.col_upper[j])) {
-                infeasible_ = true;
+                columnInfeasible(lp.col_lower[j], lp.col_upper[j]);
                 break;
             }
         }
@@ -7978,6 +7981,21 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
             problem, options_, max_rounds_, deadline_.limitBy(pass_deadline_), kTol);
         infeasible_ = replay.excess > heuristic_detail::kFeasTol;
     }
+    // A doubtful verdict may come from presolve's own displacements: a column
+    // fixed 1e-8 off moves its rows, two of them add up, and a small
+    // coefficient turns 1e-8 of activity into 1e-5 of a column (#942). It
+    // stands only if the replay proves it; otherwise give up below.
+    if (infeasible_ && doubtful_verdict_) {
+        const bool proven =
+            !cutoff_tightened_ && presolve_detail::PresolveProof::replay(
+                                      problem, options_, max_rounds_,
+                                      deadline_.limitBy(pass_deadline_), kCertificateTol, true)
+                                      .infeasible;
+        if (!proven) {
+            infeasible_ = false;
+            emptied_row_in_band_ = true;
+        }
+    }
 
     for (Index i = 0; i < static_cast<Index>(dual_converted.size()); ++i) {
         stats_.dual_implied_equations_eliminated +=
@@ -8031,7 +8049,7 @@ bool Presolver::acceptEmptiedRow(const LpProblem& lp, Index row) {
     // give up and hand on the model as loaded (#681).
     const Real excess = std::max(lp.row_lower[row], -lp.row_upper[row]);
     if (excess > rowTol(row)) {
-        infeasible_ = true;
+        rowInfeasible(excess);
         return false;
     }
     if (excess > heuristic_detail::kFeasTol) {
@@ -8042,6 +8060,44 @@ bool Presolver::acceptEmptiedRow(const LpProblem& lp, Index row) {
         emptied_row_in_band_ = true;
     }
     return true;
+}
+
+void Presolver::roundBounds(Real& lower, Real& upper, Real tol, Real col_lower, Real col_upper) {
+    const Real up = std::ceil(lower - tol);
+    const Real down = std::floor(upper + tol);
+    rounded_by_a_hair_ =
+        rounded_by_a_hair_ ||
+        (up > col_lower + kTol && up > std::ceil(lower - tol - kDoubtfulMiss)) ||
+        (down < col_upper - kTol && down < std::floor(upper + tol + kDoubtfulMiss));
+    lower = up;
+    upper = down;
+}
+
+void Presolver::rowInfeasible(Real miss) {
+    // The round goes on over half-made reductions, so only the first verdict's
+    // miss means anything.
+    if (!infeasible_) {
+        infeasible_ = true;
+        doubtful_verdict_ = rounded_by_a_hair_ || miss <= kDoubtfulMiss;
+    }
+}
+
+void Presolver::integerInfeasible() {
+    if (!infeasible_) {
+        infeasible_ = true;
+        doubtful_verdict_ = rounded_by_a_hair_;
+    }
+}
+
+void Presolver::columnInfeasible(Real lower, Real upper) {
+    const Real miss = lower - upper;
+    if (!infeasible_ && !std::isfinite(miss)) {
+        // Bounds pushed to infinity (#862): no displacement does that.
+        infeasible_ = true;
+        doubtful_verdict_ = false;
+        return;
+    }
+    rowInfeasible(miss);
 }
 
 void Presolver::checkAbsorbedCrossing(const LpProblem& lp, Index col) {
