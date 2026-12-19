@@ -89,6 +89,27 @@ def test_violations_are_found(
     assert report.check_point(model, point)[1] == pytest.approx(violation)
 
 
+@pytest.mark.parametrize(("value", "violation"), [(0, 0.0), (1, 1.0)])
+def test_indicator_row_counts_only_where_it_is_on(
+    tmp_path: Path, value: int, violation: float
+) -> None:
+    path = tmp_path / "model.mps"
+    indicators = f"INDICATORS\n IF MIN1      X1        {value}\nENDATA\n"
+    path.write_text(MODEL.replace("ENDATA\n", indicators))
+    # X1 = 1 and Y1 = 1 miss nothing but MIN1, raised to 2 here.
+    model = report.read_model(path)
+    model.rhs["MIN1"] = 2
+    point = {"X1": 1, "Y1": 1}
+    assert report.check_point(model, point)[1] == pytest.approx(violation / 2)
+
+
+def test_indicator_on_an_unknown_row_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "model.mps"
+    path.write_text(MODEL.replace("ENDATA\n", "INDICATORS\n IF NOPE X1 1\nENDATA\n"))
+    with pytest.raises(ValueError, match="INDICATORS"):
+        report.read_model(path)
+
+
 def test_column_the_model_lacks_is_refused(model: report.Model) -> None:
     with pytest.raises(ValueError, match="NOPE"):
         report.check_point(model, {"NOPE": 1})

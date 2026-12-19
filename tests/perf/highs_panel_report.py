@@ -56,6 +56,8 @@ class Model:
     lower: dict[str, float] = field(default_factory=dict)
     upper: dict[str, float] = field(default_factory=dict)
     objective: str = ""
+    # Row -> the integer column and its value at which the row applies.
+    indicators: dict[str, tuple[str, float]] = field(default_factory=dict)
     bounded: set[str] = field(default_factory=set)  # the columns BOUNDS names
 
     def sides(self, row: str) -> tuple[float, float]:
@@ -130,6 +132,13 @@ def add_ranges(model: Model, tokens: list[str]) -> None:
     model.ranges.update(pairs(tokens))
 
 
+def add_indicator(model: Model, tokens: list[str]) -> None:
+    kind, row, col, value = tokens
+    if kind != "IF" or row not in model.sense or col not in model.integers:
+        raise ValueError(f"an INDICATORS line these checks cannot read: {' '.join(tokens)}")
+    model.indicators[row] = (col, float(value))
+
+
 def refuse_maximization(_: Model, tokens: list[str]) -> None:
     if tokens[-1].upper().startswith("MAX"):
         raise ValueError("a maximization, which these checks do not handle")
@@ -142,6 +151,7 @@ SECTIONS = {
     "RHS": add_rhs,
     "RANGES": add_ranges,
     "BOUNDS": add_bound,
+    "INDICATORS": add_indicator,
 }
 
 
@@ -179,7 +189,10 @@ def outside(value: float, lower: float, upper: float) -> float:
 
 
 def check_point(model: Model, point: dict[str, float]) -> tuple[float, float]:
-    """The point's objective in the model, and its largest violation."""
+    """The point's objective in the model, and its largest violation.
+
+    A row with an indicator counts only where the point switches it on.
+    """
     unknown = point.keys() - model.entries.keys()
     if unknown:
         raise ValueError(f"the solution has a column the model lacks: {min(unknown)}")
@@ -194,7 +207,9 @@ def check_point(model: Model, point: dict[str, float]) -> tuple[float, float]:
         for row, value in entries:
             activity[row] += value * x
     for row, value in activity.items():
-        worst = max(worst, outside(value, *model.sides(row)))
+        col, active = model.indicators.get(row, ("", 0.0))
+        if not col or round(point.get(col, 0.0)) == active:
+            worst = max(worst, outside(value, *model.sides(row)))
     return objective, worst
 
 
