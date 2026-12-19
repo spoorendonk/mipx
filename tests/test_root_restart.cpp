@@ -354,6 +354,9 @@ TEST_CASE("Early root restart: too few fixings leave the run as it was", "[rootr
             MipResult results[2];
             MipRootRestartStats stats;
             Int cuts[2] = {0, 0};
+            // The early pass may end the run, with nothing undone. A later
+            // probing pass that ends it sets the same flag and is skipped too.
+            bool probing_ended = false;
             for (const bool early : {false, true}) {
                 MipSolver solver;
                 solver.setVerbose(false);
@@ -364,8 +367,9 @@ TEST_CASE("Early root restart: too few fixings leave the run as it was", "[rootr
                 results[early] = solver.solve();
                 cuts[early] = solver.getCutStats().root_cuts_added;
                 stats = solver.getRootRestartStats();
+                probing_ended = solver.getCutoffProbingStats().incumbent_optimal;
             }
-            if (stats.before_cuts > 0 || stats.restarts > 0 ||
+            if (probing_ended || stats.before_cuts > 0 || stats.restarts > 0 ||
                 stats.columns_fixed_before_cuts == 0) {
                 continue;
             }
