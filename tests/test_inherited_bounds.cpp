@@ -10,6 +10,7 @@
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <random>
 #include <tuple>
 #include <utility>
@@ -143,7 +144,7 @@ TEST_CASE("Siblings share one list of their parent's integer bounds", "[branchin
     const std::vector<Real> upper{0.0, 9.0, 5.0, 5.0};
     BnbNode parent;
     parent.inherited_bounds =
-        boundsForChildren(lp, entry_lower, entry_upper, lower, upper, /*cutoff=*/7.0);
+        boundsForChildren(lp, nullptr, entry_lower, entry_upper, lower, upper, /*cutoff=*/7.0);
     REQUIRE(parent.inherited_bounds);
     CHECK(parent.inherited_bounds->cutoff == 7.0);
     const auto& columns = parent.inherited_bounds->columns;
@@ -163,10 +164,115 @@ TEST_CASE("Siblings share one list of their parent's integer bounds", "[branchin
     }
 
     // Nothing but a continuous column is tighter: there is no list.
-    CHECK_FALSE(boundsForChildren(lp, lower, upper, lower, upper, 7.0));
+    CHECK_FALSE(boundsForChildren(lp, nullptr, lower, upper, lower, upper, 7.0));
     std::vector<Real> continuous_only = entry_lower;
     continuous_only[2] = 4.0;
-    CHECK_FALSE(boundsForChildren(lp, entry_lower, entry_upper, continuous_only, entry_upper, 7.0));
+    CHECK_FALSE(boundsForChildren(lp, nullptr, entry_lower, entry_upper, continuous_only,
+                                  entry_upper, 7.0));
+}
+
+TEST_CASE("A list of inherited bounds holds only what its node added", "[branching][inherit]") {
+    constexpr Index kCols = 3;
+    constexpr Int kDepth = 3 * InheritedBounds::kMaxLinks;
+    LpProblem lp;
+    lp.num_cols = kCols;
+    lp.col_type.assign(kCols, VarType::Integer);
+    const std::vector<Real> root_lower(kCols, 0.0);
+    const std::vector<Real> root_upper(kCols, 10000.0);
+    auto lower = root_lower;
+    auto upper = root_upper;
+    std::shared_ptr<const InheritedBounds> list;
+    Int full_lists = 0;
+    for (Int depth = 1; depth <= kDepth; ++depth) {
+        CAPTURE(depth);
+        const auto entry_lower = lower;
+        const auto entry_upper = upper;
+        // A node that finds nothing passes its own list on.
+        CHECK(boundsForChildren(lp, list, entry_lower, entry_upper, lower, upper, 5.0) == list);
+
+        const Index col = depth % 2;  // Column 2 is never tightened.
+        (depth % 3 == 0 ? upper[col] -= 1.0 : lower[col] += 1.0);
+        const auto parent = list;
+        const Real cutoff = depth == 1 ? 3.0 : 4.0;
+        list = boundsForChildren(lp, parent, entry_lower, entry_upper, lower, upper, cutoff);
+        REQUIRE(list);
+        CHECK(list->cutoff == 3.0);  // The lowest one behind any of the bounds.
+        REQUIRE(list->links <= InheritedBounds::kMaxLinks);
+        if (list->parent != nullptr) {
+            CHECK(list->parent == parent);
+            REQUIRE(list->columns.size() == 1);
+            CHECK(list->columns[0].col == col);
+        } else {
+            ++full_lists;
+            CHECK(list->columns.size() == (depth == 1 ? 1 : 2));
+        }
+
+        auto read_lower = root_lower;
+        auto read_upper = root_upper;
+        list->tighten(read_lower, read_upper);
+        CHECK(read_lower == lower);
+        CHECK(read_upper == upper);
+    }
+    CHECK(full_lists == 3);
+
+    // Bounds tighter than the list's stay.
+    auto tighter = lower;
+    tighter[0] += 1.0;
+    const auto expected = tighter;
+    list->tighten(tighter, upper);
+    CHECK(tighter == expected);
+}
+
+TEST_CASE("A node where SOS2 fixed a weight gives its children no reference objective",
+          "[mip][inherit]") {
+    // Each binary y of cost c earns c * min(2y, 2 - 2y): 1/2 is best in the LP
+    // and worth nothing at 0 or 1. The set {y0, middle, z} fixes z once y0 = 1.
+    constexpr Index kBinaries = 4;
+    constexpr Index kMiddle = 2 * kBinaries;
+    constexpr Index kZ = kMiddle + 1;
+    LpProblem lp;
+    lp.num_cols = kZ + 1;
+    lp.col_lower.assign(lp.num_cols, 0.0);
+    lp.col_upper.assign(lp.num_cols, 1.0);
+    lp.col_upper[kMiddle] = 0.0;
+    lp.col_type.assign(lp.num_cols, VarType::Continuous);
+    lp.obj.assign(lp.num_cols, 0.0);
+    std::vector<Triplet> entries;
+    Real gain = 1000.0;
+    for (Index j = 0; j < kBinaries; ++j) {
+        lp.col_type[j] = VarType::Binary;
+        const Index earned = kBinaries + j;
+        lp.obj[earned] = -gain;
+        gain /= 10.0;
+        entries.insert(entries.end(), {{2 * j, earned, 1.0}, {2 * j, j, -2.0}});
+        entries.insert(entries.end(), {{2 * j + 1, earned, 1.0}, {2 * j + 1, j, 2.0}});
+        lp.row_upper.insert(lp.row_upper.end(), {0.0, 2.0});
+    }
+    lp.num_rows = 2 * kBinaries;
+    lp.row_lower.assign(lp.num_rows, -kInf);
+    lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, std::move(entries));
+    lp.sos_constraints = {{LpProblem::SosConstraint::Type::Sos2, {0, kMiddle, kZ}, {}, "set"}};
+
+    const auto samples = [&](bool propagate_sos2, bool inherit) {
+        MipSolver solver;
+        configure(solver, kTreeModes[0], Learning::Off, inherit);
+        solver.setTreePresolveControls(0, 0, 0);
+        solver.setStrongBranchingEnabled(false);
+        solver.setRootHeuristicThresholds(0, 0);
+        solver.setCutoffProbing(false);
+        solver.setSos2NativeBranching(true);
+        solver.setSos2Propagation(propagate_sos2);
+        solver.load(lp);
+        const auto result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        CHECK_THAT(result.objective, WithinAbs(0.0, 1e-7));
+        CHECK((solver.getLpStats().tree_sos2_propagation.fixings > 0) == propagate_sos2);
+        return solver.getBranchingStats().pseudocost_updates_tree;
+    };
+    const Int without_fixings = samples(false, true);
+    CHECK(without_fixings > 0);
+    CHECK(without_fixings == samples(false, false));
+    CHECK(samples(true, true) < samples(true, false));
 }
 
 TEST_CASE("No clause learned below inherited bounds cuts off a point it should keep",

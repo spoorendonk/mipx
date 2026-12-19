@@ -3809,8 +3809,8 @@ bool MipSolver::processNodeRound(
     const bool reads_scoped_clauses =
         use_bound_conflicts || use_lp_proofs || use_ray_clauses || use_root_learning;
     if (inherit_bounds_) {
-        // The bounds any node on this path gets. Those found beyond them are
-        // what the children inherit.
+        // The bounds any node on this path gets, and the inherited ones. Those
+        // found beyond them are what the children inherit in addition.
         node_scratch.entry_lower = current_lower;
         node_scratch.entry_upper = current_upper;
     }
@@ -3819,9 +3819,10 @@ bool MipSolver::processNodeRound(
             fallback_scope = BoundReasonScope{.cutoff = fallback_cutoff};
         }
         std::int64_t columns = 0;
-        for (const auto& [col, lower, upper] : node.inherited_bounds->columns) {
-            Real lb = std::max(current_lower[col], lower);
-            Real ub = std::min(current_upper[col], upper);
+        node.inherited_bounds->tighten(node_scratch.entry_lower, node_scratch.entry_upper);
+        for (Index col = 0; col < problem_.num_cols; ++col) {
+            Real lb = node_scratch.entry_lower[col];
+            Real ub = node_scratch.entry_upper[col];
             if (lb == current_lower[col] && ub == current_upper[col]) {
                 continue;
             }
@@ -5005,9 +5006,9 @@ bool MipSolver::processNodeRound(
         }
         solved_node.local_cuts = std::move(node_local_cuts);
         if (inherit_bounds_) {
-            solved_node.inherited_bounds =
-                boundsForChildren(problem_, node_scratch.entry_lower, node_scratch.entry_upper,
-                                  current_lower, current_upper, fallback_cutoff);
+            solved_node.inherited_bounds = boundsForChildren(
+                problem_, std::move(solved_node.inherited_bounds), node_scratch.entry_lower,
+                node_scratch.entry_upper, current_lower, current_upper, fallback_cutoff);
         }
         return solved_node;
     };

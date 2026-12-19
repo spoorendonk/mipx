@@ -1669,12 +1669,20 @@ Real pseudocostNodeEstimate(const ReliabilityBranching& rule, const LpProblem& p
     return lp_bound + penalty;
 }
 
-std::shared_ptr<const InheritedBounds> boundsForChildren(const LpProblem& problem,
-                                                         std::span<const Real> entry_lower,
-                                                         std::span<const Real> entry_upper,
-                                                         std::span<const Real> lower,
-                                                         std::span<const Real> upper, Real cutoff) {
-    InheritedBounds found{.columns = {}, .cutoff = cutoff};
+void InheritedBounds::tighten(std::span<Real> lower, std::span<Real> upper) const {
+    for (const auto* list = this; list != nullptr; list = list->parent.get()) {
+        for (const auto& column : list->columns) {
+            lower[column.col] = std::max(lower[column.col], column.lower);
+            upper[column.col] = std::min(upper[column.col], column.upper);
+        }
+    }
+}
+
+std::shared_ptr<const InheritedBounds> boundsForChildren(
+    const LpProblem& problem, std::shared_ptr<const InheritedBounds> parent,
+    std::span<const Real> entry_lower, std::span<const Real> entry_upper,
+    std::span<const Real> lower, std::span<const Real> upper, Real cutoff) {
+    InheritedBounds found;
     for (Index j = 0; j < problem.num_cols; ++j) {
         if (problem.col_type[j] != VarType::Integer && problem.col_type[j] != VarType::Binary) {
             continue;
@@ -1684,7 +1692,26 @@ std::shared_ptr<const InheritedBounds> boundsForChildren(const LpProblem& proble
         }
     }
     if (found.columns.empty()) {
-        return nullptr;
+        return parent;
+    }
+    found.cutoff = cutoff;
+    if (parent != nullptr) {
+        found.cutoff = std::min(cutoff, parent->cutoff);
+        if (parent->links < InheritedBounds::kMaxLinks) {
+            found.links = parent->links + 1;
+            found.parent = std::move(parent);
+        } else {
+            // Start a new chain: one list with every column of the old one.
+            for (const auto* list = parent.get(); list != nullptr; list = list->parent.get()) {
+                for (const auto& column : list->columns) {
+                    found.columns.push_back({column.col, lower[column.col], upper[column.col]});
+                }
+            }
+            std::ranges::sort(found.columns, {}, &InheritedBounds::Column::col);
+            const auto repeated =
+                std::ranges::unique(found.columns, {}, &InheritedBounds::Column::col);
+            found.columns.erase(repeated.begin(), repeated.end());
+        }
     }
     found.columns.shrink_to_fit();
     return std::make_shared<const InheritedBounds>(std::move(found));

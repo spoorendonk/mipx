@@ -1529,8 +1529,8 @@ private:
         std::vector<Real> row_upper;
         std::vector<Cut> kept_cuts;
         std::vector<Index> rc_tightened;
-        /// The node's bounds from the branchings and the global records alone,
-        /// kept only when children inherit what is found beyond them.
+        /// The node's bounds from the branchings, the global records and what it
+        /// inherited, kept only when children inherit what is found beyond them.
         std::vector<Real> entry_lower;
         std::vector<Real> entry_upper;
         /// The bounds learned clauses set at this node, for ray shortening.
