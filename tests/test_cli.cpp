@@ -1987,18 +1987,20 @@ TEST_CASE("CLI: --submip-rins reaches the tree search", "[cli]") {
     const std::string base = "'" + testDataDir() +
                              "/root_cuts_mip.lp' --threads 1 --no-cuts --no-root-restart "
                              "--no-cutoff-probing --verbose ";
-    const auto off = runSolver(base);
-    const auto on = runSolver(base + "--submip-rins");
-    const auto toggled = runSolver(base + "--submip-rins --no-submip-rins");
+    const auto by_default = runSolver(base);
+    const auto off = runSolver(base + "--no-submip-rins");
+    const auto toggled = runSolver(base + "--no-submip-rins --submip-rins");
     // It shares the root sub-MIPs' budget and is off without them.
     const auto no_root = runSolver(base + "--submip-rins --no-root-submip");
 
     // Logged only for a run whose dive started.
-    CHECK(on.mentions("Sub-MIP RINS: node="));
-    for (const auto* run : {&off, &toggled, &no_root}) {
+    for (const auto* run : {&by_default, &toggled}) {
+        CHECK(run->mentions("Sub-MIP RINS: node="));
+    }
+    for (const auto* run : {&off, &no_root}) {
         CHECK_FALSE(run->mentions("Sub-MIP RINS:"));
     }
-    for (const auto* run : {&off, &on, &toggled, &no_root}) {
+    for (const auto* run : {&by_default, &off, &toggled, &no_root}) {
         CHECK(run->exit_code == 0);
         CHECK(run->mentions("Objective: 2.5800000000e+02"));
     }

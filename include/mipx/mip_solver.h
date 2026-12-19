@@ -2267,7 +2267,8 @@ private:
     // On: mean gap 14 points better on the #705 panel, 12 on a fresh set (#765).
     bool root_submips_enabled_ = true;
     Int root_submip_level_ = 0;
-    bool submip_rins_enabled_ = false;
+    // On: smaller gaps on the #869 panel and 40 fresh models, in the same time (#940).
+    bool submip_rins_enabled_ = true;
     Int stall_node_limit_ = 0;
     // On: saves nodes where it acts (turia, nw04), with the same incumbents (#881).
     Int submip_stall_nodes_ = 12;

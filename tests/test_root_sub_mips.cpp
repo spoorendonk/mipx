@@ -558,6 +558,7 @@ TEST_CASE("Root sub-MIPs: they improve an incumbent and keep the optimum", "[roo
         MipSolver solver;
         useWeakRoot(solver);
         solver.setRootSubMipsEnabled(true);
+        solver.setSubMipRinsEnabled(false);  // Its LP iterations come on top of the tree's.
         solver.load(lp);
         const MipResult result = solver.solve();
         if (!optimum) {
