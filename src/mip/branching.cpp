@@ -105,29 +105,32 @@ void ReliabilityBranching::reset(Index num_cols) {
     setSpentLpIterations(0, 0);
 }
 
-Int ReliabilityBranching::probeReliability() const {
+Int ReliabilityBranching::probeReliability(std::int64_t pending_iterations) const {
     if (!strong_branch_lp_budget_) {
         return reliability_threshold_;
     }
     const std::int64_t budget = strongBranchLpBudget();
     const std::int64_t half = budget / 2;
-    if (spent_probe_iterations_ > budget) {
+    const std::int64_t spent = spent_probe_iterations_ + pending_iterations;
+    if (spent > budget) {
         return 0;
     }
-    if (spent_probe_iterations_ <= half) {
+    if (spent <= half) {
         return reliability_threshold_;
     }
-    const Real used =
-        static_cast<Real>(spent_probe_iterations_ - half) / static_cast<Real>(budget - half);
+    const Real used = static_cast<Real>(spent - half) / static_cast<Real>(budget - half);
     return static_cast<Int>(reliability_threshold_ - used * (reliability_threshold_ - 1));
 }
 
 bool ReliabilityBranching::isReliable(Index var) const {
+    return isReliable(var, probeReliability());
+}
+
+bool ReliabilityBranching::isReliable(Index var, Int needed) const {
     if (!inRange(var))
         return false;
     const auto& pc = pseudocosts_[var];
     const auto& [down, up] = histories_[var];
-    const Int needed = probeReliability();
     return pc.up_count + up.probe_cutoffs >= needed && pc.down_count + down.probe_cutoffs >= needed;
 }
 
@@ -743,6 +746,10 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
         mode = BranchScoreMode::LargerGain;
     }
 
+    // Bound the conflict boost so LP gains remain relevant.
+    const auto conflictWeight = [&](Index variable) {
+        return 2.0 - 1.0 / (1.0 + std::max<Real>(0.0, conflict_activity[variable]));
+    };
     const auto makeShortlist = [&] {
         for (auto& c : candidates) {
             if (hybrid) {
@@ -753,9 +760,7 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
             c.objective_score = directionalScore(mode, c.down_gain, c.up_gain);
             c.pseudo_score = c.objective_score;
             if (score_conflicts) {
-                // Bound the conflict boost so LP gains remain relevant.
-                const Real activity = std::max<Real>(0.0, conflict_activity[c.var]);
-                c.pseudo_score = c.pseudo_score.weightedBy(2.0 - 1.0 / (1.0 + activity));
+                c.pseudo_score = c.pseudo_score.weightedBy(conflictWeight(c.var));
             }
             c.prefilter_score =
                 0.5 - std::abs(fractionality(c.value) - 0.5) + 0.15 * c.pseudo_score.log1p();
@@ -808,7 +813,9 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
     Int lookahead_remaining = histories.tree_lookahead_probe_cap;
     const bool lookahead = lookahead_remaining > 0 && !force_strong_branch;
     Int distinct_probed = 0;
+    std::int64_t selection_probe_iterations = 0;
     bool started_probing = false;
+    const bool until_best = probesUntilBestReliable() && !force_strong_branch;
     // The node's basis with its factors (#890), for the probes of both passes.
     std::optional<DualSimplexSolver::KeptBasis> kept_basis;
     const bool keep_weights = probe_start_ == ProbeStart::FactorsAndWeights;
@@ -817,7 +824,118 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
         telemetry.strong_branch_kept_starts += probe_lp.basisStartStats().kept_factors;
     };
     const auto strongWinner = [&]() -> std::optional<Index> {
-        if ((!force_strong_branch && best_reliable != nullptr) || probe_budget < 2) {
+        // One stopped at the LP's objective cutoff closes its side as well.
+        const auto closesSide = [](const LpResult& probe) {
+            return probe.status == Status::Infeasible || probe.status == Status::ObjectiveCutoff;
+        };
+        struct ProbedPair {
+            Index variable;
+            Real value;
+            Real down_gain;
+            Real up_gain;
+            ProbeOutcome down;
+            ProbeOutcome up;
+        };
+        std::vector<ProbedPair> pairs;
+        Real average_cost = averagePseudoCost();
+        const auto pairRank = [&](Index variable, Real down_gain, Real up_gain, Int closed_sides) {
+            if (!hybrid) {
+                const auto score = directionalScore(mode, down_gain, up_gain);
+                // Against predictions, which carry the conflict weight.
+                return until_best && score_conflicts ? score.weightedBy(conflictWeight(variable))
+                                                     : score;
+            }
+            // HiGHS branches at once on a column with a closed side. The score
+            // stays below 1.02, so 2 per closed side ranks those columns first.
+            return RankScore{hybridScore(variable, down_gain, up_gain, average_cost) +
+                             2.0 * static_cast<Real>(closed_sides)};
+        };
+        const auto pairScoreOf = [&](const ProbedPair& pair) {
+            return pairRank(pair.variable, pair.down_gain, pair.up_gain,
+                            closesSide(pair.down.result) + closesSide(pair.up.result));
+        };
+        // Hybrid ranks every pair under one average cost, which counts this
+        // pass's own samples: the first pass at the root has no others.
+        const auto updateAverageCost = [&] {
+            RunningMean average = average_cost_;
+            for (const auto& sample : pending_samples) {
+                if (!sample.cutoff) {
+                    average.add(sample.gain_per_unit);
+                }
+            }
+            average_cost = average.meanOr(pseudocost_fallback_);
+        };
+
+        // Probing until the best-scored column is settled (#920). A column is
+        // settled by its samples, whose count the LP budget lowers as this
+        // selection spends it, or by a probe here, whatever the probe's status:
+        // one stopped at its iteration limit may leave no sample.
+        std::vector<Index> skipped;
+        const auto rescore = [&] {
+            const Int needed = probeReliability(selection_probe_iterations);
+            if (hybrid) {
+                updateAverageCost();
+            }
+            for (auto& c : std::span(candidates).first(shortlist.size())) {
+                if (std::ranges::contains(pairs, c.var, &ProbedPair::variable)) {
+                    continue;
+                }
+                c.reliable = isReliable(c.var, needed);
+                if (hybrid) {
+                    // A side without a sample takes the average cost as it is now.
+                    const Real down =
+                        downReliability(c.var) > 0 ? c.down_gain : c.down_dist * average_cost;
+                    const Real up = upReliability(c.var) > 0 ? c.up_gain : c.up_dist * average_cost;
+                    c.objective_score =
+                        c.pseudo_score = {hybridScore(c.var, down, up, average_cost)};
+                }
+            }
+        };
+        const auto nextUnsettled = [&]() -> const Candidate* {
+            rescore();
+            std::optional<RankScore> settled;
+            const auto settle = [&](RankScore score) {
+                if (!settled || score > *settled) {
+                    settled = score;
+                }
+            };
+            for (const auto& pair : pairs) {
+                settle(pairScoreOf(pair));
+            }
+            const Candidate* next = nullptr;
+            for (const auto& c : shortlist) {
+                if (std::ranges::contains(pairs, c.var, &ProbedPair::variable)) {
+                    continue;
+                }
+                if (c.reliable) {
+                    settle(c.pseudo_score);
+                } else if (!std::ranges::contains(skipped, c.var) &&
+                           (next == nullptr || c.pseudo_score > next->pseudo_score)) {
+                    next = &c;
+                }
+            }
+            return next != nullptr && (!settled || next->pseudo_score > *settled) ? next : nullptr;
+        };
+        auto in_order = shortlist.begin();
+        const auto nextCandidate = [&]() -> const Candidate* {
+            if (until_best) {
+                return nextUnsettled();
+            }
+            while (in_order != shortlist.end()) {
+                const Candidate& c = *in_order++;
+                if (force_strong_branch || !c.reliable) {
+                    return &c;
+                }
+            }
+            return nullptr;
+        };
+
+        if (probe_budget < 2 || (!until_best && !force_strong_branch && best_reliable != nullptr)) {
+            return -1;
+        }
+        const Candidate* next = nextCandidate();
+        if (until_best && next == nullptr) {
+            best_reliable = bestReliable();
             return -1;
         }
         telemetry.strong_branch_calls += !started_probing;
@@ -874,6 +992,7 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
             --fresh_probes_remaining;
             if (const ProbeOutcome* outcome =
                     planned_probing ? plannedResult(c.var, up) : nullptr) {
+                selection_probe_iterations += outcome->result.iterations;
                 if (mode == BranchScoreMode::Product) {
                     cached_probes.push_back({c.var, up, *outcome});
                 }
@@ -888,6 +1007,7 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
             countProbeStart(lp);
             ++telemetry.strong_branch_probes;
             telemetry.strong_branch_probe_iters += probe.iterations;
+            selection_probe_iterations += probe.iterations;
             telemetry.strong_branch_probe_work_units += probe.work_units;
             telemetry.strong_branch_cutoffs += probe.status == Status::ObjectiveCutoff;
             ProbeOutcome outcome{probe};
@@ -901,10 +1021,6 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
                 cached_probes.push_back({c.var, up, outcome});
             }
             return outcome;
-        };
-        // One stopped at the LP's objective cutoff closes its side as well.
-        const auto closesSide = [](const LpResult& probe) {
-            return probe.status == Status::Infeasible || probe.status == Status::ObjectiveCutoff;
         };
         const auto probeGain = [&](const LpResult& probe, Real predicted) {
             if (hybrid) {
@@ -987,29 +1103,10 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
                 competing_score = score;
             }
         };
-        struct ProbedPair {
-            Index variable;
-            Real value;
-            Real down_gain;
-            Real up_gain;
-            ProbeOutcome down;
-            ProbeOutcome up;
-        };
-        Real average_cost = averagePseudoCost();
-        const auto pairRank = [&](Index variable, Real down_gain, Real up_gain, Int closed_sides) {
-            if (!hybrid) {
-                return directionalScore(mode, down_gain, up_gain);
-            }
-            // HiGHS branches at once on a column with a closed side. The score
-            // stays below 1.02, so 2 per closed side ranks those columns first.
-            return RankScore{hybridScore(variable, down_gain, up_gain, average_cost) +
-                             2.0 * static_cast<Real>(closed_sides)};
-        };
         const auto rankPair = [&](ProbedPair& pair) {
             const auto& down = pair.down.result;
             const auto& up = pair.up.result;
-            const auto score = pairRank(pair.variable, pair.down_gain, pair.up_gain,
-                                        closesSide(down) + closesSide(up));
+            const auto score = pairScoreOf(pair);
             consider(pair.variable, score);
             if (!lookahead || down.status != Status::Optimal || up.status != Status::Optimal ||
                 !std::isfinite(down.objective) || !std::isfinite(up.objective) ||
@@ -1027,7 +1124,6 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
                 lookahead_pairs[1] = entry();
             }
         };
-        std::vector<ProbedPair> hybrid_pairs;
         // One candidate's directions, as the ranking loop and the probe plan
         // both read them, so the plan holds exactly the fresh probes the
         // loop asks for until it stops.
@@ -1062,30 +1158,17 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
                                 (p.new_candidate && distinct >= strong_branch_max_candidates_));
             return p;
         };
-        if (planned_probing) {
-            Int plan_remaining = probe_budget;
-            Int plan_fresh = fresh_probes_remaining;
-            Int plan_distinct = distinct_probed;
-            for (const auto& c : shortlist) {
-                if (plan_remaining < 2)
-                    break;
-                if (!force_strong_branch && c.reliable)
-                    continue;
-                const auto p = candidateProbes(c, plan_fresh, plan_distinct);
-                if (p.skip) {
-                    continue;
-                }
-                plan_distinct += p.new_candidate;
-                if (p.solve_down && p.cached_down == nullptr) {
-                    planned.push_back({c.var, false, p.orig_lb, p.down_ub});
-                    --plan_fresh;
-                }
-                if (p.solve_up && p.cached_up == nullptr) {
-                    planned.push_back({c.var, true, p.up_lb, p.orig_ub});
-                    --plan_fresh;
-                }
-                plan_remaining -= 2;
+        const auto planProbes = [&](const Candidate& c, const CandidateProbes& p) -> Int {
+            const auto before = planned.size();
+            if (p.solve_down && p.cached_down == nullptr) {
+                planned.push_back({c.var, false, p.orig_lb, p.down_ub});
             }
+            if (p.solve_up && p.cached_up == nullptr) {
+                planned.push_back({c.var, true, p.up_lb, p.orig_ub});
+            }
+            return static_cast<Int>(planned.size() - before);
+        };
+        const auto runPlan = [&] {
             // Each probe starts from a copy of the node's LP as it stands
             // now, so its outcome depends on its bounds alone, not on the
             // thread that ran it or the probes that ran before it.
@@ -1140,22 +1223,43 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
                 telemetry.strong_branch_probe_work_units += outcome.result.work_units;
                 telemetry.strong_branch_cutoffs += outcome.result.status == Status::ObjectiveCutoff;
             }
+        };
+        if (planned_probing && !until_best) {
+            Int plan_remaining = probe_budget;
+            Int plan_fresh = fresh_probes_remaining;
+            Int plan_distinct = distinct_probed;
+            for (const auto& c : shortlist) {
+                if (plan_remaining < 2)
+                    break;
+                if (!force_strong_branch && c.reliable)
+                    continue;
+                const auto p = candidateProbes(c, plan_fresh, plan_distinct);
+                if (p.skip) {
+                    continue;
+                }
+                plan_distinct += p.new_candidate;
+                plan_fresh -= planProbes(c, p);
+                plan_remaining -= 2;
+            }
+            runPlan();
         }
 
         Int remaining = probe_budget;
-        for (const auto& c : shortlist) {
-            if (remaining < 2)
-                break;
-            if (!force_strong_branch && c.reliable)
-                continue;
-
-            const auto [orig_lb, orig_ub, down_ub, up_lb, solve_down, solve_up, cached_down,
-                        cached_up, new_candidate, skip] =
-                candidateProbes(c, fresh_probes_remaining, distinct_probed);
+        for (; next != nullptr && remaining >= 2; next = nextCandidate()) {
+            const Candidate& c = *next;
+            const auto probes = candidateProbes(c, fresh_probes_remaining, distinct_probed);
+            const auto& [orig_lb, orig_ub, down_ub, up_lb, solve_down, solve_up, cached_down,
+                         cached_up, new_candidate, skip] = probes;
             if (skip) {
+                skipped.push_back(c.var);
                 continue;
             }
             distinct_probed += new_candidate;
+            if (planned_probing && until_best) {
+                planned.clear();
+                planProbes(c, probes);
+                runPlan();
+            }
 
             auto down_outcome = solve_down ? probeDirection(c, false, orig_lb, down_ub, cached_down)
                                            : ProbeOutcome{{Status::Infeasible}};
@@ -1179,13 +1283,8 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
                 // when an already strong down gain makes this pair eligible.
                 // In product mode this competes as a zero product.
                 if (hybrid ? closesSide(down) : down_gain >= kStrongInfeasibleGain) {
-                    ProbedPair pair{c.var, c.value,      down_gain,
-                                    0.0,   down_outcome, ProbeOutcome{{Status::TimeLimit}}};
-                    if (hybrid) {
-                        hybrid_pairs.push_back(std::move(pair));
-                    } else {
-                        rankPair(pair);
-                    }
+                    pairs.push_back({c.var, c.value, down_gain, 0.0, down_outcome,
+                                     ProbeOutcome{{Status::TimeLimit}}});
                 }
                 break;
             }
@@ -1196,26 +1295,28 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
             }
             record(c, true, up, up_gain);
             --remaining;
-            ProbedPair pair{
-                c.var, c.value, down_gain, up_gain, std::move(down_outcome), std::move(up_outcome)};
-            if (hybrid) {
-                hybrid_pairs.push_back(std::move(pair));
-            } else {
+            pairs.push_back({c.var, c.value, down_gain, up_gain, std::move(down_outcome),
+                             std::move(up_outcome)});
+        }
+        if (until_best) {
+            rescore();
+        } else if (hybrid) {
+            updateAverageCost();
+        }
+        if (winner) {
+            for (auto& pair : pairs) {
                 rankPair(pair);
             }
         }
-        if (hybrid) {
-            // Every pair is ranked under one average cost, which counts this
-            // pass's own samples: the first pass at the root has no others.
-            RunningMean average = average_cost_;
-            for (const auto& sample : pending_samples) {
-                if (!sample.cutoff) {
-                    average.add(sample.gain_per_unit);
+        if (until_best && winner) {
+            best_reliable = bestReliable();
+            if (best_reliable != nullptr) {
+                const auto score = best_reliable->pseudo_score;
+                if (!best_score || score > *best_score) {
+                    winner = -1;
+                } else if (trace && (!competing_score || score > *competing_score)) {
+                    competing_score = score;
                 }
-            }
-            average_cost = average.meanOr(pseudocost_fallback_);
-            for (auto& pair : hybrid_pairs) {
-                rankPair(pair);
             }
         }
 

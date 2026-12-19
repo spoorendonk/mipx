@@ -151,6 +151,31 @@ TEST_CASE("CLI: --strong-branch-lp-budget counts the search's and the probes' it
     CHECK_FALSE(off.mentions("Strong branching budget:"));
 }
 
+TEST_CASE("CLI: --probe-until-best-reliable probes more, under the LP budget alone", "[cli][mip]") {
+    const std::string solve = "'" + testDataDir() +
+                              "/root_cuts_mip.lp' --no-presolve --no-cuts --verbose "
+                              "--branch-score hybrid --strong-branch-lp-budget ";
+    const auto probes = [](const CliRun& run) {
+        CHECK(run.exit_code == 0);
+        CHECK(run.mentions("Objective: 2.5800000000e+02"));
+        const std::string key = "Strong branching: probe_lp_it=";
+        const auto at = run.output.find(key);
+        REQUIRE(at != std::string::npos);
+        return std::atoll(run.output.c_str() + at + key.size());
+    };
+    CHECK(probes(runSolver(solve + "--threads 1 --probe-until-best-reliable")) !=
+          probes(runSolver(solve + "--threads 1")));
+    for (const auto* threads : {"--threads 2 ", "--threads 2 --parallel-mode opportunistic "}) {
+        CAPTURE(threads);
+        CHECK(probes(runSolver(solve + threads + "--probe-until-best-reliable")) > 0);
+    }
+    const auto refused = runSolver(solve +
+                                   "--no-strong-branch-lp-budget "
+                                   "--probe-until-best-reliable");
+    CHECK(refused.exit_code == 1);
+    CHECK(refused.mentions("--probe-until-best-reliable needs --strong-branch-lp-budget"));
+}
+
 TEST_CASE("CLI: an LP-format file forced to MPS is rejected", "[cli][io]") {
     const auto run = runSolver("'" + testDataDir() + "/lp_format.lp' --format mps");
 

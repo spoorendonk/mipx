@@ -1012,6 +1012,12 @@ public:
     void setStrongBranchLpBudgetEnabled(bool enabled) {
         branching_rule_.setStrongBranchLpBudgetEnabled(enabled);
     }
+    /// Below the root, probe until the best-scored column is reliable (#920).
+    /// Off by default, and without effect unless the LP budget above is on; a
+    /// sub-MIP runs without it.
+    void setProbeUntilBestReliable(bool enabled) {
+        branching_rule_.setProbeUntilBestReliable(enabled);
+    }
     /// Choose the directional gain score used by reliability branching.
     /// Sub-MIPs keep the default.
     void setBranchScoreMode(BranchScoreMode mode) { branching_rule_.setScoreMode(mode); }

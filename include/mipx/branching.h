@@ -410,8 +410,21 @@ public:
     [[nodiscard]] std::int64_t strongBranchLpBudget() const {
         return (100'000 + spent_search_iterations_ / 2) / 4;
     }
-    /// The samples per side that now make a column reliable.
-    [[nodiscard]] Int probeReliability() const;
+    /// The samples per side that make a column reliable, once the probes of a
+    /// selection under way have added these iterations to the spent ones.
+    [[nodiscard]] Int probeReliability(std::int64_t pending_iterations = 0) const;
+    /// Probe until the best-scored column is reliable, not only where none is
+    /// (#920). Off by default, and without effect unless the LP budget above is
+    /// on, as it adds probes. The best-scored column that is neither reliable
+    /// nor probed at this node is probed next, until a reliable or probed one
+    /// scores at least as high, or the probe budget of the call is spent; the
+    /// best of those is the choice. Spending the LP budget on the way makes
+    /// every column reliable. Unlike HiGHS, an unprobed column keeps its
+    /// predicted score. A forced selection probes as without it.
+    void setProbeUntilBestReliable(bool enabled) { probe_until_best_reliable_ = enabled; }
+    [[nodiscard]] bool probesUntilBestReliable() const {
+        return probe_until_best_reliable_ && strong_branch_lp_budget_;
+    }
     void setStrongBranchIterLimit(Int iters) {
         strong_branch_iter_limit_ = std::max<Int>(1, iters);
     }
@@ -563,6 +576,7 @@ private:
         SideHistory up;
     };
 
+    [[nodiscard]] bool isReliable(Index var, Int needed) const;
     [[nodiscard]] SideHistory& side(Index var, bool up_direction) {
         auto& history = histories_[var];
         return up_direction ? history.up : history.down;
@@ -648,6 +662,7 @@ private:
     Int strong_branch_iter_limit_ = 60;
     ProbeStart probe_start_ = ProbeStart::Factors;
     bool strong_branch_lp_budget_ = false;
+    bool probe_until_best_reliable_ = false;
     std::int64_t spent_search_iterations_ = 0;
     std::int64_t spent_probe_iterations_ = 0;
     Real pseudocost_fallback_ = 1.0;

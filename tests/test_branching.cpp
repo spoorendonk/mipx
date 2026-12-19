@@ -1512,6 +1512,120 @@ TEST_CASE("A spent strong-branch LP budget stops all but forced probing", "[bran
     CHECK(telemetry.strong_branch_probes == 4);
 }
 
+namespace {
+
+// Column 0 is reliable at a cost of 10 a side. Column 1 has one sample a side,
+// of other_cost.
+ReliabilityBranching untilBestRule(BranchScoreMode mode, Real other_cost) {
+    ReliabilityBranching branching;
+    branching.reset(2);
+    branching.setScoreMode(mode);
+    branching.setReliabilityThreshold(2);
+    branching.setStrongBranchLpBudgetEnabled(true);
+    branching.setProbeUntilBestReliable(true);
+    for (const bool up : {false, true}) {
+        branching.updatePseudoCost(0, up, 10.0);
+        branching.updatePseudoCost(0, up, 10.0);
+        branching.updatePseudoCost(1, up, other_cost);
+    }
+    return branching;
+}
+
+}  // namespace
+
+TEST_CASE("Probing until the best is reliable probes past a reliable column", "[branching]") {
+    auto lp = twoBinaryProbeProblem();
+    const auto mode = GENERATE(BranchScoreMode::LargerGain, BranchScoreMode::Balanced,
+                               BranchScoreMode::Product, BranchScoreMode::Hybrid);
+    const bool deferred = GENERATE(false, true);
+    // What the probes find: more than the reliable column's 5 a side, or less.
+    const Real gain = GENERATE(8.0, 1.0);
+    CAPTURE(static_cast<int>(mode), deferred, gain);
+    const std::vector<Real> primals = {0.5, 0.5};
+    const auto select = [&](ReliabilityBranching& branching, BranchingTelemetry& telemetry) {
+        ScriptedBranchProbes solver({{Status::Optimal, gain}, {Status::Optimal, gain}});
+        solver.load(lp);
+        std::vector<StrongBranchPseudocostSample> samples;
+        return deferred ? branching.selectDeferred(solver, lp, primals, lp.col_lower, lp.col_upper,
+                                                   0.0, 8, telemetry, samples)
+                        : branching.select(solver, lp, primals, lp.col_lower, lp.col_upper, 0.0,
+                                           false, telemetry);
+    };
+
+    auto branching = untilBestRule(mode, 20.0);
+    BranchingTelemetry telemetry;
+    const auto selection = select(branching, telemetry);
+    CHECK(telemetry.strong_branch_probes == 2);
+    CHECK(selection.variable == (gain > 5.0 ? 1 : 0));
+    CHECK(selection.used_reliable_pseudocost == (gain < 5.0));
+    CHECK(telemetry.pseudocost_hits == (gain < 5.0 ? 1 : 0));
+
+    // Without the setting, or without the LP budget it needs, the one
+    // reliable column ends the probing.
+    for (const bool budget : {false, true}) {
+        auto off = untilBestRule(mode, 20.0);
+        off.setStrongBranchLpBudgetEnabled(budget);
+        off.setProbeUntilBestReliable(!budget);
+        BranchingTelemetry none;
+        CHECK(select(off, none).variable == 0);
+        CHECK(none.strong_branch_probes == 0);
+    }
+    // Nor is there anything to probe when the reliable column scores best.
+    auto best = untilBestRule(mode, 5.0);
+    BranchingTelemetry none;
+    CHECK(select(best, none).variable == 0);
+    CHECK(none.strong_branch_probes == 0);
+    CHECK(none.strong_branch_calls == 0);
+}
+
+TEST_CASE("Probing until the best is reliable settles a column by its probes", "[branching]") {
+    auto lp = twoBinaryProbeProblem();
+    // Stopped at the iteration limit, the probes leave Hybrid mode no sample.
+    ScriptedBranchProbes solver({{Status::IterLimit, 8.0}, {Status::IterLimit, 8.0}});
+    solver.load(lp);
+    auto branching = untilBestRule(BranchScoreMode::Hybrid, 20.0);
+    BranchingTelemetry telemetry;
+    const std::vector<Real> primals = {0.5, 0.5};
+    CHECK(branching.select(solver, lp, primals, lp.col_lower, lp.col_upper, 0.0, false, telemetry)
+              .variable == 1);
+    CHECK(telemetry.strong_branch_probes == 2);
+    CHECK(branching.upReliability(1) == 1);
+}
+
+TEST_CASE("Probing until the best is reliable stops once a probed column leads", "[branching]") {
+    auto lp = twoBinaryProbeProblem();
+    const auto mode = GENERATE(BranchScoreMode::LargerGain, BranchScoreMode::Hybrid);
+    const std::vector<Real> primals = {0.5, 0.5};
+    const auto probes = [&](std::vector<LpResult> results) {
+        ScriptedBranchProbes solver(std::move(results));
+        solver.load(lp);
+        ReliabilityBranching branching;
+        branching.reset(lp.num_cols);
+        branching.setScoreMode(mode);
+        branching.setStrongBranchLpBudgetEnabled(true);
+        branching.setProbeUntilBestReliable(true);
+        // Column 0 is predicted at 10 a side and column 1 at 5, both unreliable.
+        for (const bool up : {false, true}) {
+            branching.updatePseudoCost(0, up, 20.0);
+            branching.updatePseudoCost(1, up, 10.0);
+        }
+        BranchingTelemetry telemetry;
+        const auto selection = branching.select(solver, lp, primals, lp.col_lower, lp.col_upper,
+                                                0.0, false, telemetry);
+        return std::pair{selection.variable, telemetry.strong_branch_probes};
+    };
+    CHECK(probes({{Status::Optimal, 8.0}, {Status::Optimal, 8.0}}) == std::pair{0, 2});
+    CHECK(probes({{Status::Optimal, 1.0},
+                  {Status::Optimal, 1.0},
+                  {Status::Optimal, 4.0},
+                  {Status::Optimal, 4.0}}) == std::pair{1, 4});
+    // The first pair spends the LP budget, so column 1 goes by its prediction.
+    CHECK(probes({{Status::Optimal, 1.0, 20'000}, {Status::Optimal, 1.0, 5'001}}) ==
+          std::pair{1, 2});
+    // A closed side leads in both modes.
+    CHECK(probes({{Status::Infeasible}, {Status::Optimal, 0.0}}) == std::pair{0, 2});
+}
+
 TEST_CASE("Hybrid keeps a closed down side when the up probe runs out of time", "[branching]") {
     auto lp = twoBinaryProbeProblem();
     ScriptedBranchProbes solver({{Status::Optimal, 5.0},
@@ -1653,7 +1767,7 @@ struct PlannedProbeRun {
 // stops at its first probe and the larger-gain replay pass reads its cache.
 PlannedProbeRun runPlannedProbes(BranchScoreMode mode, Int lookahead_cap, Int threads,
                                  bool replay_pass = false, ProbeStart start = ProbeStart::Basis,
-                                 bool drop_factors = false) {
+                                 bool drop_factors = false, bool until_best = false) {
     const LpProblem lp = plannedProbeKnapsack();
     DualSimplexSolver solver;
     solver.setVerbose(false);
@@ -1674,6 +1788,13 @@ PlannedProbeRun runPlannedProbes(BranchScoreMode mode, Int lookahead_cap, Int th
     branching.setStrongBranchProbeBudget(16);
     branching.setStrongBranchProbeThreads(threads);
     branching.setProbeStart(start);
+    branching.setStrongBranchLpBudgetEnabled(until_best);
+    branching.setProbeUntilBestReliable(until_best);
+    if (until_best) {
+        // Unprobed columns are predicted above what a probe finds, so that one
+        // probed pair does not end the selection.
+        branching.setPseudocostFallback(1e3);
+    }
 
     const Real node_objective = replay_pass ? -kInf : result.objective;
     run.deferred_variable =
@@ -1712,8 +1833,23 @@ TEST_CASE("Planned strong-branch probes select and record the same at 1 and 4 th
     const auto mode = GENERATE(BranchScoreMode::LargerGain, BranchScoreMode::Balanced,
                                BranchScoreMode::Product, BranchScoreMode::Hybrid);
     const Int lookahead_cap = GENERATE(0, 6);
-    const auto one = runPlannedProbes(mode, lookahead_cap, 1);
-    const auto four = runPlannedProbes(mode, lookahead_cap, 4);
+    const bool until_best = GENERATE(false, true);
+    CAPTURE(static_cast<int>(mode), lookahead_cap, until_best);
+    const auto run = [&](Int threads) {
+        return runPlannedProbes(mode, lookahead_cap, threads, false, ProbeStart::Basis, false,
+                                until_best);
+    };
+    const auto one = run(1);
+    const auto four = run(4);
+    if (until_best) {
+        // A plan holds what the loop asks for next, so nothing is probed twice
+        // or in vain, and the serial probes are the same ones.
+        const auto serial = run(0);
+        CHECK(serial.variable == one.variable);
+        CHECK(serial.deferred_variable == one.deferred_variable);
+        CHECK(serial.telemetry.strong_branch_probes == one.telemetry.strong_branch_probes);
+        CHECK(serial.deferred_samples.size() == one.deferred_samples.size());
+    }
 
     CHECK(one.variable >= 0);
     CHECK(one.telemetry.strong_branch_probes > 2);

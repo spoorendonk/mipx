@@ -210,6 +210,7 @@ void printUsage(FILE* out) {
                  "(last score option wins, default max)] "
                  "[--probe-start basis|factors|factors-and-weights (default factors)] "
                  "[--strong-branch-lp-budget|--no-strong-branch-lp-budget] "
+                 "[--probe-until-best-reliable|--no-probe-until-best-reliable] "
                  "[--directional-inference (serial tree)] "
                  "[--branch-subtree-history (serial tree without restarts)] "
                  "[--inference-branch-coverage (serial tree)] "
@@ -538,6 +539,7 @@ int main(int argc, char* argv[]) {
     bool lp_objective_cutoff = true;
     mipx::ProbeStart probe_start = mipx::ProbeStart::Factors;
     bool strong_branch_lp_budget = false;
+    bool probe_until_best_reliable = false;
     bool print_conflict_bench_stats = false;
     bool print_rapid_learning_bench_stats = false;
     bool log_incumbents = false;
@@ -1039,6 +1041,10 @@ int main(int argc, char* argv[]) {
             strong_branch_lp_budget = true;
         } else if (arg == "--no-strong-branch-lp-budget") {
             strong_branch_lp_budget = false;
+        } else if (arg == "--probe-until-best-reliable") {
+            probe_until_best_reliable = true;
+        } else if (arg == "--no-probe-until-best-reliable") {
+            probe_until_best_reliable = false;
         } else if (arg == "--probe-start" && i + 1 < argc) {
             const std::string_view start = argv[++i];
             if (start == "basis") {
@@ -1789,6 +1795,11 @@ int main(int argc, char* argv[]) {
         }
     }
 
+    if (probe_until_best_reliable && !strong_branch_lp_budget) {
+        std::fprintf(stderr,
+                     "Error: --probe-until-best-reliable needs --strong-branch-lp-budget\n");
+        return 1;
+    }
     if (lazy_rows && sifting) {
         std::fprintf(stderr, "Error: --lazy-rows and --sifting cannot be combined\n");
         return 1;
@@ -2042,6 +2053,7 @@ int main(int argc, char* argv[]) {
             solver.setBranchScoreMode(branch_score_mode);
             solver.setProbeStart(probe_start);
             solver.setStrongBranchLpBudgetEnabled(strong_branch_lp_budget);
+            solver.setProbeUntilBestReliable(probe_until_best_reliable);
             solver.setDirectionalInferenceEnabled(directional_inference);
             solver.setBranchSubtreeHistoryEnabled(branch_subtree_history);
             solver.setInferenceBranchCoverageEnabled(inference_branch_coverage);
