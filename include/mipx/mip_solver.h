@@ -944,6 +944,12 @@ public:
     /// itself (#881). Zero is no limit. The default is HiGHS's 12. HiGHS also has
     /// it for the sub-MIPs nested in those, where it cost turia its incumbent.
     void setSubMipStallNodes(Int nodes) { submip_stall_nodes_ = std::max<Int>(0, nodes); }
+    /// setPlungeControls of the root sub-MIPs and RINS's, and of the sub-MIPs
+    /// nested in them: at most `depth` dives in a row, with a bound quotient of
+    /// 0.05 (#947). Zero is no plunging. The default is HiGHS's 100 nodes; the
+    /// solve's own tree does not plunge by default.
+    void setSubMipPlungeDepth(Int depth) { submip_plunge_depth_ = std::max<Int>(0, depth); }
+    [[nodiscard]] Int getSubMipPlungeDepth() const { return submip_plunge_depth_; }
     void setSymmetryEnabled(bool enabled) { symmetry_enabled_ = enabled; }
     void setExactRefinementMode(ExactRefinementMode mode) { exact_refinement_mode_ = mode; }
     void setExactRefinementRationalCheck(bool enabled) {
@@ -2272,6 +2278,7 @@ private:
     Int stall_node_limit_ = 0;
     // On: saves nodes where it acts (turia, nw04), with the same incumbents (#881).
     Int submip_stall_nodes_ = 12;
+    Int submip_plunge_depth_ = 100;
     bool conflicts_enabled_ = true;
     bool conflict_activity_branching_enabled_ = false;
     bool conflict_branch_override_enabled_ = true;

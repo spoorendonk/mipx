@@ -43,6 +43,8 @@ void loadSubMip(MipSolver& sub_solver, const LpProblem& sub, const SubMipSetting
     sub_solver.setStallNodeLimit(settings.stall_nodes);
     // The limit ends there: in nested sub-MIPs it cost turia its incumbent (#881).
     sub_solver.setSubMipStallNodes(0);
+    sub_solver.setPlungeControls(settings.plunge_depth, kSubMipPlungeBoundQuotient);
+    sub_solver.setSubMipPlungeDepth(settings.plunge_depth);
     if (settings.cutoff < kInf) {
         sub_solver.setObjectiveCutoff(settings.cutoff);
     }
@@ -490,7 +492,8 @@ MipResult MipSolver::solveRootSubMip(const DomainPropagator& domain, Real fixing
                                     .cutoff = incumbent,
                                     .root_submip_level = level,
                                     .submip_rins = submip_rins_enabled_,
-                                    .stall_nodes = submip_stall_nodes_},
+                                    .stall_nodes = submip_stall_nodes_,
+                                    .plunge_depth = submip_plunge_depth_},
                                    Deadline::after(timeLeft()), &nested);
     // As in HiGHS, the nodes of the sub-MIPs nested in a sub-MIP are its own
     // too, scaled by what their fixings left open, at least one each.

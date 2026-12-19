@@ -509,6 +509,67 @@ TEST_CASE("Root sub-MIPs: a sub-MIP leaves out the whole solve's defaults", "[ro
     CHECK(loaded() == PresolveOptions::dualSimplex());
 }
 
+TEST_CASE("Sub-MIP plunging: a sub-MIP takes the depth and passes it on", "[rootsubmip]") {
+    std::mt19937 rng(9470);
+    const LpProblem lp = randomModel(rng, 5);
+    const DualSimplexOptions options = DualSimplexOptions::legacy();
+    for (const Int depth : {0, 7}) {
+        CAPTURE(depth);
+        MipSolver sub;
+        loadSubMip(sub, lp, {.lp_options = options, .plunge_depth = depth});
+        CHECK(sub.getPlungeMaxDepth() == depth);
+        CHECK(sub.getPlungeBoundQuotient() == kSubMipPlungeBoundQuotient);
+        CHECK(sub.getSubMipPlungeDepth() == depth);
+    }
+    MipSolver solver;
+    CHECK(solver.getSubMipPlungeDepth() == 100);
+    CHECK(solver.getPlungeMaxDepth() == 0);
+    solver.setSubMipPlungeDepth(-1);
+    CHECK(solver.getSubMipPlungeDepth() == 0);
+}
+
+TEST_CASE("Sub-MIP plunging: the sub-MIPs plunge and the solve's tree does not", "[rootsubmip]") {
+    std::mt19937 rng(9471);
+    Int root_changed = 0;
+    Int rins_changed = 0;
+    for (Int k = 0; k < 10; ++k) {
+        const LpProblem lp = randomKnapsacks(rng, 40, 5);
+        const auto solveWith = [&](MipSolver& solver, bool sub_mips, Int depth) {
+            useWeakRoot(solver);
+            solver.setRootSubMipsEnabled(sub_mips);
+            solver.setSubMipRinsEnabled(sub_mips);
+            solver.setSubMipPlungeDepth(depth);
+            solver.load(lp);
+            return solver.solve();
+        };
+        CAPTURE(k);
+        MipSolver none;
+        const MipResult reference = solveWith(none, false, 0);
+        REQUIRE(reference.status == Status::Optimal);
+        MipSolver off;
+        MipSolver on;
+        for (const auto& [solver, depth] : {std::pair{&off, 0}, std::pair{&on, 100}}) {
+            CAPTURE(depth);
+            const MipResult result = solveWith(*solver, true, depth);
+            CHECK(solver->getSearchStats().plunge_nodes == 0);
+            REQUIRE(result.status == Status::Optimal);
+            CHECK_THAT(result.objective, WithinAbs(reference.objective, kObjTol));
+            REQUIRE(holds(lp, result.solution, 1e-6));
+        }
+        const auto rootIterations = [](const MipSolver& solver) {
+            return solver.getRootReducedCostStats().lp_iterations +
+                   solver.getSubMipRensStats().lp_iterations;
+        };
+        // The root is the same up to its sub-MIPs, so only plunging can tell them apart.
+        root_changed += rootIterations(on) != rootIterations(off) ? 1 : 0;
+        rins_changed +=
+            on.getSubMipRinsStats().lp_iterations != off.getSubMipRinsStats().lp_iterations ? 1 : 0;
+    }
+    CAPTURE(root_changed, rins_changed);
+    CHECK(root_changed > 0);
+    CHECK(rins_changed > 0);
+}
+
 TEST_CASE("Root sub-MIPs: the cutoff reaches the sub-MIP", "[rootsubmip]") {
     std::mt19937 rng(7651);
     Int solved = 0;

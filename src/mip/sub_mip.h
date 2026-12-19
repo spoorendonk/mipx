@@ -30,6 +30,8 @@ struct SubMipSettings {
     bool submip_rins = false;
     /// MipSolver::setStallNodeLimit.
     Int stall_nodes = 0;
+    /// The depth of MipSolver::setPlungeControls, for the sub-MIPs nested in it too.
+    Int plunge_depth = 0;
 };
 
 /// What a sub-MIP's own root sub-MIPs did: its MipSolver getters after the solve.
@@ -59,10 +61,15 @@ void loadSubMip(MipSolver& sub_solver, const LpProblem& sub, const SubMipSetting
 [[nodiscard]] MipResult solveSubMip(const LpProblem& sub, const SubMipSettings& settings,
                                     const Deadline& deadline, NestedSubMips* nested = nullptr);
 
+/// How far a plunge in a sub-MIP may go above the best open bound, relative to
+/// it (MipSolver::setPlungeControls).
+inline constexpr Real kSubMipPlungeBoundQuotient = 0.05;
+
 /// The fewest nodes from one RINS of a tree to its next (#936). HiGHS considers
-/// its heuristics once before it plunges, for up to 100 nodes; here, without
-/// plunging (the default), every node under an incumbent is taken from the
-/// queue, and the effort rule alone let RINS run at several in a row.
+/// its heuristics once before it plunges, for up to 100 nodes; here the solve's
+/// own tree does not plunge by default, so every node under an incumbent is
+/// taken from the queue, and the effort rule alone let RINS run at several in a
+/// row. Sub-MIPs plunge (#947) and keep the spacing.
 inline constexpr Int kSubMipRinsNodeSpacing = 100;
 
 /// The fewest nodes to a tree's next RINS after `failures` calls in a row that

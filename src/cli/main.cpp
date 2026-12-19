@@ -312,6 +312,7 @@ void printUsage(FILE* out) {
                  "[--root-submip|--no-root-submip] "
                  "[--submip-rins|--no-submip-rins (serial tree)] "
                  "[--submip-stall-nodes N] "
+                 "[--submip-plunge-depth N] "
                  "[--pre-root-lpfree|--no-pre-root-lpfree] [--pre-root-work W] "
                  "[--pre-root-rounds N] [--pre-root-no-early-stop] "
                  "[--pre-root-lplight|--no-pre-root-lplight] "
@@ -516,6 +517,7 @@ int main(int argc, char* argv[]) {
     std::optional<bool> root_submip;
     std::optional<bool> submip_rins;
     std::optional<mipx::Int> submip_stall_nodes;
+    std::optional<mipx::Int> submip_plunge_depth;
     bool pre_root_lpfree = false;
     double pre_root_work = 5.0e4;
     mipx::Int pre_root_rounds = 24;
@@ -1347,6 +1349,16 @@ int main(int argc, char* argv[]) {
                 return 1;
             }
             submip_stall_nodes = nodes;
+        } else if (arg == "--submip-plunge-depth" && i + 1 < argc) {
+            const std::string_view value = argv[++i];
+            mipx::Int depth = 0;
+            const auto end = value.data() + value.size();
+            const auto [parsed, ec] = std::from_chars(value.data(), end, depth);
+            if (ec != std::errc{} || parsed != end || depth < 0) {
+                std::fprintf(stderr, "--submip-plunge-depth requires a non-negative integer\n");
+                return 1;
+            }
+            submip_plunge_depth = depth;
         } else if (arg == "--submip-rens") {
             submip_rens = true;
         } else if (arg == "--no-submip-rens") {
@@ -2025,6 +2037,9 @@ int main(int argc, char* argv[]) {
             }
             if (submip_stall_nodes) {
                 solver.setSubMipStallNodes(*submip_stall_nodes);
+            }
+            if (submip_plunge_depth) {
+                solver.setSubMipPlungeDepth(*submip_plunge_depth);
             }
             if (submip_rens) {
                 solver.setSubMipRensEnabled(*submip_rens);

@@ -2027,4 +2027,20 @@ TEST_CASE("CLI: --submip-stall-nodes reaches the sub-MIPs", "[cli]") {
     }
 }
 
+TEST_CASE("CLI: --submip-plunge-depth takes a depth", "[cli]") {
+    const std::string base = "'" + testDataDir() + "/root_cuts_mip.lp' --threads 1 ";
+    for (const char* depth : {"0", "100"}) {
+        CAPTURE(depth);
+        const auto run = runSolver(base + "--submip-plunge-depth " + depth);
+        CHECK(run.exit_code == 0);
+        CHECK(run.mentions("Objective: 2.5800000000e+02"));
+    }
+    for (const char* bad : {"off", "-1", "3x"}) {
+        CAPTURE(bad);
+        const auto refused = runSolver(base + "--submip-plunge-depth " + bad);
+        CHECK(refused.exit_code == 1);
+        CHECK(refused.mentions("--submip-plunge-depth requires a non-negative integer"));
+    }
+}
+
 #endif  // MIPX_HAS_SOLVE_BINARY && !_WIN32
