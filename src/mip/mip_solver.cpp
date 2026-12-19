@@ -10380,26 +10380,6 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
                (incumbent == kInf ||
                 root_submip_history_.lp_iterations < rootSubMipLpAllowance(total_lp_iters));
     };
-    if (root_submips && root_int_inf > 0 && rootSubMipAllowed()) {
-        runRootReducedCostSubMip(lp, root_bound, solution_pool, incumbent, best_solution);
-        finishRootSubMip("Root reduced-cost sub-MIP", root_reduced_cost_stats_);
-    }
-    if (root_int_inf > 0 &&
-        (root_submips_enabled_ ? root_submips && rootSubMipAllowed()
-                               : submip_rens_enabled_ && incumbent == kInf && timeLeft() > 0.0)) {
-        runRootSubMipRens(lp, root_primals, root_lp_iters, total_lp_iters, solution_pool, incumbent,
-                          best_solution);
-        finishRootSubMip("Sub-MIP RENS", submip_rens_stats_);
-    }
-
-    const bool root_basis_dirty = root_heur_outcome.basis_dirty || submip_rens_stats_.ran;
-    if (root_basis_dirty && !root_basis.empty()) {
-        lp.setBasis(root_basis);
-    }
-
-    // Suppress LP iteration logs during tree search.
-    lp.setVerbose(false);
-
     // Reduced-cost fixing: load engine and apply global fixings at root. These
     // and cutoff probing's hold for every solution better than the incumbent,
     // so a domain they empty proves the incumbent optimal.
@@ -10425,12 +10405,17 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     };
     bool incumbent_optimal = false;
     bool root_resolved = false;
-    if (incumbent < kInf && root_reduced_costs_valid) {
+    const auto fixUnderIncumbent = [&] {
+        if (incumbent == kInf || !root_reduced_costs_valid) {
+            return;
+        }
         if (saved_root_lower.empty()) {
             saved_root_lower = problem_.col_lower;
             saved_root_upper = problem_.col_upper;
         }
-        if (bound_reasons_enabled_ || tree_lp_proofs || reconvergenceCutsActive()) {
+        // From before the first pass, which the reasons must not rest on.
+        if (root_fixings_.lower.empty() &&
+            (bound_reasons_enabled_ || tree_lp_proofs || reconvergenceCutsActive())) {
             root_fixings_.lower = problem_.col_lower;
             root_fixings_.upper = problem_.col_upper;
         }
@@ -10465,13 +10450,52 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
                 s.probing.stopped_at_work_limit ? " (limit)" : "",
                 s.incumbent_optimal ? " incumbent optimal" : "");
         }
-    }
-    if (incumbent_optimal) {
+    };
+    const auto fixingsOptimalResult = [&] {
         if (verbose_) {
             log_.log("Root fixings leave nothing better than the incumbent.\n");
         }
         root_runtime.finish();
         return incumbentOptimalResult();
+    };
+    // Before the sub-MIPs (#956): what the incumbent fixes here they need not
+    // search, and it can end the solve without them.
+    bool basis_dirty = root_heur_outcome.basis_dirty;
+    const auto restoreRootBasis = [&] {
+        if (basis_dirty && !root_basis.empty()) {
+            lp.setBasis(root_basis);
+        }
+        basis_dirty = false;
+    };
+    if (root_fixing_after_heuristics_ && root_int_inf > 0 && incumbent < kInf) {
+        restoreRootBasis();
+        lp.setVerbose(false);
+        fixUnderIncumbent();
+        if (incumbent_optimal) {
+            return fixingsOptimalResult();
+        }
+    }
+
+    if (root_submips && root_int_inf > 0 && rootSubMipAllowed()) {
+        runRootReducedCostSubMip(lp, root_bound, solution_pool, incumbent, best_solution);
+        finishRootSubMip("Root reduced-cost sub-MIP", root_reduced_cost_stats_);
+    }
+    if (root_int_inf > 0 &&
+        (root_submips_enabled_ ? root_submips && rootSubMipAllowed()
+                               : submip_rens_enabled_ && incumbent == kInf && timeLeft() > 0.0)) {
+        runRootSubMipRens(lp, root_primals, root_lp_iters, total_lp_iters, solution_pool, incumbent,
+                          best_solution);
+        finishRootSubMip("Sub-MIP RENS", submip_rens_stats_);
+    }
+    basis_dirty = basis_dirty || submip_rens_stats_.ran;
+    restoreRootBasis();
+
+    // Suppress LP iteration logs during tree search.
+    lp.setVerbose(false);
+
+    fixUnderIncumbent();
+    if (incumbent_optimal) {
+        return fixingsOptimalResult();
     }
 
     // Root restart (#764): presolve finds more on the model the fixings left.

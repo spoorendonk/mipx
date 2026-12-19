@@ -1435,6 +1435,10 @@ public:
     /// run, but for the probing's work, which counts towards its limit. Needs
     /// what setRootRestart() needs, and no exact refinement. Off by default.
     void setEarlyRootRestart(bool enabled) { early_root_restart_enabled_ = enabled; }
+    /// Once the root heuristics are done and there is an incumbent, fix by
+    /// reduced costs and cutoff probing (where that is on) before the root
+    /// sub-MIPs too, not only after them (#956). Off by default.
+    void setRootFixingAfterHeuristics(bool enabled) { root_fixing_after_heuristics_ = enabled; }
     /// Take root cuts that went slack out of the LP, during the cut loop and
     /// after it, and add them again at the tree nodes that violate them
     /// (#766). One thread only: parallel workers share node bases.
@@ -2512,6 +2516,7 @@ private:
     // On: it acted on 3 of the 208 instances tried and was better on each (#764).
     bool root_restart_enabled_ = true;
     bool early_root_restart_enabled_ = false;
+    bool root_fixing_after_heuristics_ = false;
     // On: time ratio 0.90 on the runs it changes on #869's panel (#958) and 0.85
     // on a held-out set, there over nine solved runs of five models, 0.94 without
     // its best model (#960). Gaps tie.

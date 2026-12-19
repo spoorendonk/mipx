@@ -428,6 +428,51 @@ TEST_CASE("Cutoff probing: the solver still finds the optimum", "[cutoffprobe][m
     }
 }
 
+TEST_CASE("Root fixing before the sub-MIPs keeps the optimum (#956)", "[cutoffprobe][mip]") {
+    std::mt19937 rng(956);
+    Int skipped = 0;
+    Int ran_after = 0;
+    for (int trial = 0; trial < 600; ++trial) {
+        const LpProblem lp = randomModel(rng, 11, 8, trial % 2 == 0);
+        const auto points = enumerate(lp);
+        std::array<bool, 2> sub_mips{};
+        for (const bool before : {false, true}) {
+            INFO("trial " << trial << ", before " << before);
+            MipSolver solver;
+            solver.setVerbose(false);
+            solver.setPresolve(trial % 4 >= 2);
+            // So that the root is left fractional.
+            solver.setCutsEnabled(false);
+            solver.setRootRestart(trial % 3 == 0);
+            solver.setRootFixingAfterHeuristics(before);
+            solver.load(lp);
+            const auto result = solver.solve();
+            sub_mips[before] =
+                solver.getRootReducedCostStats().ran || solver.getSubMipRensStats().ran;
+            ran_after += before && sub_mips[1] && solver.getCutoffProbingStats().passes > 0;
+            if (points.empty()) {
+                CHECK(result.status == Status::Infeasible);
+                continue;
+            }
+            const Real best = std::ranges::min(points, {}, &Point::objective).objective;
+            REQUIRE(result.status == Status::Optimal);
+            CHECK_THAT(result.objective, WithinAbs(best, 1e-5));
+            CHECK(result.best_bound <= best + 1e-5);
+            std::vector<Real> x = result.solution;
+            for (Real& value : x) {
+                value = std::round(value);
+            }
+            const auto match = std::ranges::find(points, x, &Point::x);
+            REQUIRE(match != points.end());
+            CHECK_THAT(match->objective, WithinAbs(best, 1e-5));
+        }
+        skipped += sub_mips[0] && !sub_mips[1];
+    }
+    INFO("skipped " << skipped << ", ran after " << ran_after);
+    CHECK(skipped > 0);
+    CHECK(ran_after > 0);
+}
+
 TEST_CASE("Cutoff probing: the work limit stops it at the same point each time", "[cutoffprobe]") {
     std::mt19937 rng(1);
     const LpProblem lp = randomModel(rng, 40, 20, true);

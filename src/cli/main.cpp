@@ -230,6 +230,7 @@ void printUsage(FILE* out) {
                  "[--root-cut-time-share F] [--root-cut-recheck|--no-root-cut-recheck] "
                  "[--root-cut-orthogonal-selection|--no-root-cut-orthogonal-selection] "
                  "[--root-cut-retry-backoff|--no-root-cut-retry-backoff] "
+                 "[--root-fixing-after-heuristics] "
                  "[--root-cut-propagation] "
                  "[--root-cut-inference] "
                  "[--root-inactive-cut-propagation] "
@@ -624,6 +625,7 @@ int main(int argc, char* argv[]) {
     std::optional<std::uint64_t> cutoff_probing_work;
     std::optional<bool> root_restart;
     bool early_root_restart = false;
+    bool root_fixing_after_heuristics = false;
     std::optional<bool> restart_cuts;
     std::optional<bool> root_cut_removal;
     bool node_cuts = false;
@@ -932,6 +934,8 @@ int main(int argc, char* argv[]) {
             root_restart = false;
         } else if (arg == "--early-root-restart") {
             early_root_restart = true;
+        } else if (arg == "--root-fixing-after-heuristics") {
+            root_fixing_after_heuristics = true;
         } else if (arg == "--restart-cuts") {
             restart_cuts = true;
         } else if (arg == "--no-restart-cuts") {
@@ -2207,6 +2211,7 @@ int main(int argc, char* argv[]) {
                 solver.setRootRestart(*root_restart);
             }
             solver.setEarlyRootRestart(early_root_restart);
+            solver.setRootFixingAfterHeuristics(root_fixing_after_heuristics);
             if (restart_cuts) {
                 solver.setRestartCuts(*restart_cuts);
             }
