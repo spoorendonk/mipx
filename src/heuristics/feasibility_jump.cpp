@@ -1,7 +1,9 @@
 #include "mipx/dual_simplex.h"
 #include "mipx/heuristics.h"
 
+#include <bit>
 #include <cmath>
+#include <cstdint>
 #include <vector>
 
 namespace mipx {
@@ -37,6 +39,37 @@ Real rowViolation(Real act, Real lb, Real ub) {
     }
     return 0.0;
 }
+
+/// All bits set if `on`, else none.
+std::uint64_t maskOf(bool on) {
+    return -static_cast<std::uint64_t>(on);
+}
+
+/// What scoring a move reads of a row, together: an entry's row is a random
+/// access. The violation is the activity's, kept so that scoring computes only
+/// the move's (#932).
+struct RowState {
+    Real activity = 0.0;
+    Real lower;
+    Real upper;
+    Real weight = 1.0;  // Berthold-Salvagnin weight escalation
+    Real violation = 0.0;
+
+    void refresh() { violation = rowViolation(activity, lower, upper); }
+
+    /// The weighted change in violation when the activity moves by `by`, added
+    /// to `sum`.
+    [[nodiscard]] Real addChange(Real sum, Real coeff, Real by) const {
+        // rowViolation(), without its branches: which rows a move violates
+        // does not predict, and GCC turns a conditional back into a jump.
+        const Real act = activity + coeff * by;
+        const std::uint64_t below = maskOf(act < lower - kFeasTol);
+        const std::uint64_t above = maskOf(act > upper + kFeasTol) & ~below;
+        const Real moved = std::bit_cast<Real>((std::bit_cast<std::uint64_t>(lower - act) & below) |
+                                               (std::bit_cast<std::uint64_t>(act - upper) & above));
+        return sum + weight * (moved - violation);
+    }
+};
 
 }  // namespace
 
@@ -79,27 +112,25 @@ std::optional<HeuristicSolution> FeasibilityJumpHeuristic::run(
 
     for (Int restart = 0; restart < max_restarts_; ++restart) {
         ++last_pass_count_;
-        // Constraint weights (Berthold-Salvagnin weight escalation).
-        std::vector<Real> weight(m, 1.0);
-
         // Taboo: iteration at which each variable's taboo expires.
         std::vector<Int> taboo_until(n, -1);
 
-        // Compute row activities.
-        std::vector<Real> activity(m, 0.0);
+        std::vector<RowState> rows(m);
         for (Index i = 0; i < m; ++i) {
-            auto row = problem.matrix.row(i);
+            rows[i].lower = problem.row_lower[i];
+            rows[i].upper = problem.row_upper[i];
+            const auto row = problem.matrix.row(i);
             for (Index k = 0; k < row.size(); ++k) {
-                activity[i] += row.values[k] * x[row.indices[k]];
+                rows[i].activity += row.values[k] * x[row.indices[k]];
             }
+            rows[i].refresh();
         }
 
         for (Int iter = 0; iter < max_iterations_; ++iter) {
             // Check total (unweighted) violation for feasibility.
             Real total_violation = 0.0;
-            for (Index i = 0; i < m; ++i) {
-                total_violation +=
-                    rowViolation(activity[i], problem.row_lower[i], problem.row_upper[i]);
+            for (const RowState& row : rows) {
+                total_violation += row.violation;
             }
 
             if (total_violation <= kFeasTol) {
@@ -129,20 +160,14 @@ std::optional<HeuristicSolution> FeasibilityJumpHeuristic::run(
             Real jump_new_val = 0.0;
 
             for (Index j : int_vars) {
-                Real current = x[j];
-                auto col = problem.matrix.col(j);
+                const Real current = x[j];
+                const auto col = problem.matrix.col(j);
 
                 // Weighted score of this variable: sum of weights of the
                 // violated constraints it participates in. Independent of the
-                // move direction, so computed once per variable.
+                // move direction, so computed with the first move only.
                 Real var_score = 0.0;
-                for (Index k = 0; k < col.size(); ++k) {
-                    Index row_idx = col.indices[k];
-                    if (rowViolation(activity[row_idx], problem.row_lower[row_idx],
-                                     problem.row_upper[row_idx]) > 0.0) {
-                        var_score += weight[row_idx];
-                    }
-                }
+                bool scored = false;
 
                 for (Real delta_val : {-1.0, 1.0}) {
                     Real new_val = current + delta_val;
@@ -156,18 +181,19 @@ std::optional<HeuristicSolution> FeasibilityJumpHeuristic::run(
 
                     // Compute change in weighted violation incrementally.
                     Real delta_weighted = 0.0;
-                    Real change = new_val - current;
-                    for (Index k = 0; k < col.size(); ++k) {
-                        Index row_idx = col.indices[k];
-                        Real old_act = activity[row_idx];
-                        Real new_act = old_act + col.values[k] * change;
-
-                        Real old_viol = rowViolation(old_act, problem.row_lower[row_idx],
-                                                     problem.row_upper[row_idx]);
-                        Real new_viol = rowViolation(new_act, problem.row_lower[row_idx],
-                                                     problem.row_upper[row_idx]);
-
-                        delta_weighted += weight[row_idx] * (new_viol - old_viol);
+                    const Real change = new_val - current;
+                    if (!scored) {
+                        for (Index k = 0; k < col.size(); ++k) {
+                            const RowState& row = rows[col.indices[k]];
+                            var_score += row.violation > 0.0 ? row.weight : 0.0;
+                            delta_weighted = row.addChange(delta_weighted, col.values[k], change);
+                        }
+                        scored = true;
+                    } else {
+                        for (Index k = 0; k < col.size(); ++k) {
+                            delta_weighted = rows[col.indices[k]].addChange(delta_weighted,
+                                                                            col.values[k], change);
+                        }
                     }
 
                     // Objective change for tiebreaking.
@@ -228,7 +254,9 @@ std::optional<HeuristicSolution> FeasibilityJumpHeuristic::run(
             Real change = move_new_val - x[move_var];
             auto col = problem.matrix.col(move_var);
             for (Index k = 0; k < col.size(); ++k) {
-                activity[col.indices[k]] += col.values[k] * change;
+                RowState& row = rows[col.indices[k]];
+                row.activity += col.values[k] * change;
+                row.refresh();
             }
             x[move_var] = move_new_val;
 
@@ -237,10 +265,8 @@ std::optional<HeuristicSolution> FeasibilityJumpHeuristic::run(
 
             // Weight escalation: increment weights of all still-violated
             // constraints.
-            for (Index i = 0; i < m; ++i) {
-                if (rowViolation(activity[i], problem.row_lower[i], problem.row_upper[i]) > 0.0) {
-                    weight[i] += 1.0;
-                }
+            for (RowState& row : rows) {
+                row.weight += row.violation > 0.0 ? 1.0 : 0.0;
             }
         }
 

@@ -11,8 +11,12 @@
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <optional>
+#include <random>
 #include <string>
 #include <thread>
+#include <utility>
+#include <vector>
 
 using namespace mipx;
 using Catch::Matchers::WithinAbs;
@@ -1031,6 +1035,162 @@ TEST_CASE("FeasibilityJumpHeuristic: finds feasible on knapsack", "[heuristics]"
     if (result.has_value()) {
         CHECK(isFeasible(problem, result->values));
     }
+}
+
+// FeasibilityJumpHeuristic written plainly, as a reference: activities and
+// violations recomputed in every iteration. One restart, no incumbent.
+std::optional<std::vector<Real>> plainFeasibilityJump(const LpProblem& p, std::vector<Real> x,
+                                                      Int iterations) {
+    const auto violation = [&](Index i, Real act) {
+        if (act < p.row_lower[i] - 1e-6) {
+            return p.row_lower[i] - act;
+        }
+        return act > p.row_upper[i] + 1e-6 ? act - p.row_upper[i] : 0.0;
+    };
+    std::vector<Real> weight(static_cast<std::size_t>(p.num_rows), 1.0);
+    std::vector<Int> taboo(static_cast<std::size_t>(p.num_cols), -1);
+    for (Index j = 0; j < p.num_cols; ++j) {
+        if (p.col_type[j] != VarType::Continuous) {
+            x[j] = std::clamp(std::round(x[j]), p.col_lower[j], p.col_upper[j]);
+        }
+    }
+    for (Int iter = 0; iter < iterations; ++iter) {
+        std::vector<Real> act(static_cast<std::size_t>(p.num_rows), 0.0);
+        Real total = 0.0;
+        for (Index i = 0; i < p.num_rows; ++i) {
+            const auto row = p.matrix.row(i);
+            for (Index k = 0; k < row.size(); ++k) {
+                act[i] += row.values[k] * x[row.indices[k]];
+            }
+            total += violation(i, act[i]);
+        }
+        if (total <= 1e-6) {
+            return x;
+        }
+        Index best = -1;
+        Index jump = -1;
+        Real best_delta = 0.0;
+        Real best_obj = 0.0;
+        Real best_val = 0.0;
+        Real jump_score = -1.0;
+        Real jump_val = 0.0;
+        for (Index j = 0; j < p.num_cols; ++j) {
+            if (p.col_type[j] == VarType::Continuous) {
+                continue;
+            }
+            for (const Real step : {-1.0, 1.0}) {
+                Real to = x[j] + step;
+                if (isBinaryColumn(p, j)) {
+                    to = to >= 0.5 ? 1.0 : 0.0;
+                }
+                to = std::clamp(to, p.col_lower[j], p.col_upper[j]);
+                if (to == x[j]) {
+                    continue;
+                }
+                const auto col = p.matrix.col(j);
+                Real score = 0.0;
+                Real delta = 0.0;
+                for (Index k = 0; k < col.size(); ++k) {
+                    const Index i = col.indices[k];
+                    const Real before = violation(i, act[i]);
+                    score += before > 0.0 ? weight[i] : 0.0;
+                    delta +=
+                        weight[i] * (violation(i, act[i] + col.values[k] * (to - x[j])) - before);
+                }
+                if (score > jump_score) {
+                    jump_score = score;
+                    jump = j;
+                    jump_val = to;
+                }
+                const Real obj = p.obj[j] * (to - x[j]);
+                if (taboo[j] <= iter && (delta < best_delta ||
+                                         (delta == best_delta && delta < 0.0 && obj < best_obj))) {
+                    best = j;
+                    best_delta = delta;
+                    best_obj = obj;
+                    best_val = to;
+                }
+            }
+        }
+        if (best < 0 && jump < 0) {
+            return std::nullopt;
+        }
+        const Index moved = best >= 0 ? best : jump;
+        const Real to = best >= 0 ? best_val : jump_val;
+        for (Index i = 0; i < p.num_rows; ++i) {
+            const auto row = p.matrix.row(i);
+            for (Index k = 0; k < row.size(); ++k) {
+                act[i] += row.indices[k] == moved ? row.values[k] * (to - x[moved]) : 0.0;
+            }
+            weight[i] += violation(i, act[i]) > 0.0 ? 1.0 : 0.0;
+        }
+        x[moved] = to;
+        taboo[moved] = iter + 5;
+    }
+    return std::nullopt;
+}
+
+TEST_CASE("FeasibilityJumpHeuristic: makes the plain version's moves", "[heuristics]") {
+    std::mt19937 rng(932);
+    // Whole numbers throughout, so every sum is exact in any build.
+    std::uniform_int_distribution<int> coef(-4, 4);
+    std::uniform_int_distribution<int> percent(0, 99);
+    int found = 0;
+    int found_late = 0;
+    for (int round = 0; round < 300; ++round) {
+        const Index n = 12;
+        const Index m = 8;
+        LpProblem p;
+        p.num_cols = n;
+        p.num_rows = m;
+        std::vector<Real> planted;
+        for (Index j = 0; j < n; ++j) {
+            const bool binary = percent(rng) < 50;
+            p.obj.push_back(coef(rng));
+            p.col_lower.push_back(binary ? 0.0 : -3.0);
+            p.col_upper.push_back(binary ? 1.0 : 4.0);
+            p.col_type.push_back(binary              ? VarType::Binary
+                                 : percent(rng) < 80 ? VarType::Integer
+                                                     : VarType::Continuous);
+            planted.push_back(
+                std::uniform_int_distribution<int>(binary ? 0 : -3, binary ? 1 : 4)(rng));
+        }
+        std::vector<Triplet> entries;
+        for (Index i = 0; i < m; ++i) {
+            Real act = 0.0;
+            for (Index j = 0; j < n; ++j) {
+                const int a = coef(rng);
+                if (a != 0 && percent(rng) < 40) {
+                    entries.push_back({i, j, static_cast<Real>(a)});
+                    act += a * planted[static_cast<std::size_t>(j)];
+                }
+            }
+            const int kind = percent(rng);
+            p.row_lower.push_back(kind < 40 ? -kInf : act);
+            p.row_upper.push_back(kind < 40 || kind >= 80 ? act : kInf);
+        }
+        p.matrix = SparseMatrix(m, n, std::move(entries));
+        const std::vector<Real> start(static_cast<std::size_t>(n), 0.0);
+
+        DualSimplexSolver lp;
+        FeasibilityJumpHeuristic fj;
+        fj.setMaxRestarts(1);
+        for (const Int iterations : {5, 60}) {
+            CAPTURE(round, iterations);
+            fj.setMaxIterations(iterations);
+            const auto got = fj.run(p, lp, start, kInf);
+            const auto want = plainFeasibilityJump(p, start, iterations);
+            REQUIRE(got.has_value() == want.has_value());
+            if (want) {
+                CHECK(got->values == *want);
+                ++found;
+                found_late += iterations == 60 ? 1 : 0;
+            }
+        }
+    }
+    // Both short and long searches were compared, not only failures.
+    CHECK(found > found_late);
+    CHECK(found_late > 50);
 }
 
 TEST_CASE("FeasibilityJumpHeuristic: respects incumbent cutoff", "[heuristics]") {
