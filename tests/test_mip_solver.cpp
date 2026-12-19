@@ -4772,8 +4772,9 @@ TEST_CASE("A Farkas conflict resolves continuous bounds to discrete ones", "[mip
 
 TEST_CASE("MipSolver learns combined LP proofs on a model with a continuous column",
           "[mip][conflicts]") {
-    // min z, z >= the value a two-row knapsack leaves out.
-    constexpr Index n = 14;
+    // min z, z >= the value a two-row knapsack leaves out. Most of its closed
+    // LPs give a plain cutoff proof, and a few need the combined one.
+    constexpr Index n = 16;
     constexpr Index z = n;
     LpProblem lp;
     lp.num_cols = n + 1;
@@ -4789,8 +4790,8 @@ TEST_CASE("MipSolver learns combined LP proofs on a model with a continuous colu
     Real weight1 = 0.0;
     Real value = 0.0;
     for (Index j = 0; j < n; ++j) {
-        const Real a = 5.0 + (j * 7) % 11;
-        const Real b = 4.0 + (j * 5) % 13;
+        const Real a = 5.0 + (j * 4) % 11;
+        const Real b = 4.0 + (j * 9) % 13;
         const Real c = a + b + (j * 3) % 7;
         entries.push_back({0, j, a});
         entries.push_back({1, j, b});

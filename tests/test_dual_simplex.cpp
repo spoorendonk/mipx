@@ -5471,6 +5471,83 @@ TEST_CASE("DualSimplex: warm basis with stale Fixed statuses still reaches the o
     CHECK_THAT(warm_result.objective, WithinAbs(fresh_result.objective, 1e-9));
 }
 
+TEST_CASE("DualSimplex: a warm start flips a column that was fixed at its upper bound (#927)",
+          "[dual_simplex][warm_start]") {
+    // min -4x - y + 3z, x + y - z <= 1.5, all in [0, 1]. The basis is saved
+    // with x fixed at 1, where y = 0.5 is basic and x's reduced cost is -3.
+    LpProblem lp;
+    lp.name = "fixed_at_upper";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = 3;
+    lp.obj = {-4.0, -1.0, 3.0};
+    lp.col_lower = {0.0, 0.0, 0.0};
+    lp.col_upper = {1.0, 1.0, 1.0};
+    lp.col_type.assign(3, VarType::Continuous);
+    lp.num_rows = 1;
+    lp.row_lower = {-kInf};
+    lp.row_upper = {1.5};
+    Real x_fixed = 1.0;
+    Real x_upper = 1.0;
+    Real y_upper = 1.0;
+    std::vector<Real> expected = {1.0, 0.5, 0.0};
+    Int iterations = 0;
+    Int shifted = 0;
+    std::vector<Real> row = {1.0, 1.0, -1.0};
+
+    SECTION("the flipped start is optimal, with y recomputed") {}
+    SECTION("one pivot after a branch on y") {
+        y_upper = 0.0;
+        expected = {1.0, 0.0, 0.0};
+        iterations = 1;
+    }
+    SECTION("fixed at its lower bound, x stays there") {
+        // The model in 1 - x.
+        lp.obj[0] = 4.0;
+        row[0] = -1.0;
+        lp.row_upper = {0.5};
+        x_fixed = 0.0;
+        y_upper = 0.0;
+        expected = {0.0, 0.0, 0.0};
+        iterations = 1;
+    }
+    SECTION("without an upper bound the cost still shifts") {
+        x_upper = kInf;
+        y_upper = 0.0;
+        expected = {2.5, 0.0, 1.0};
+        iterations = -1;  // not checked
+        shifted = 1;
+    }
+    lp.matrix = SparseMatrix(1, 3, std::move(row), {0, 1, 2}, {0, 3});
+
+    DualSimplexSolver solver;
+    solver.setOptions(DualSimplexOptions::legacy());
+    solver.setVerbose(false);
+    solver.load(lp);
+    solver.setColBounds(0, x_fixed, x_fixed);
+    REQUIRE(solver.solve().status == Status::Optimal);
+    const auto basis = solver.getBasis();
+    REQUIRE(basis[0] == BasisStatus::Fixed);
+    REQUIRE(basis[1] == BasisStatus::Basic);
+
+    solver.setColBounds(0, 0.0, x_upper);
+    solver.setColBounds(1, 0.0, y_upper);
+    solver.setBasis(basis);
+    const auto result = solver.solve();
+    REQUIRE(result.status == Status::Optimal);
+    CHECK(solver.getDegeneracyStats().cost_shifted_columns == shifted);
+    if (iterations >= 0) {
+        CHECK(result.iterations == iterations);
+    }
+    const auto x = solver.getPrimalValues();
+    Real objective = 0.0;
+    for (Index j = 0; j < lp.num_cols; ++j) {
+        CAPTURE(j);
+        CHECK_THAT(x[j], WithinAbs(expected[j], 1e-9));
+        objective += lp.obj[j] * expected[j];
+    }
+    CHECK_THAT(result.objective, WithinAbs(objective, 1e-9));
+}
+
 // ---------------------------------------------------------------------------
 // Farkas certificate (getDualRay, issue #202)
 // ---------------------------------------------------------------------------

@@ -4234,6 +4234,37 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             computeDuals();
         }
     };
+    // Puts each nonbasic whose reduced cost has the wrong sign on its other
+    // bound, if it has one. Returns whether any moved: the basics' values are
+    // then stale.
+    auto flipWrongSignedNonbasics = [&]() -> bool {
+        bool flipped = false;
+        for (const Index k : nonbasic_) {
+            const Real rc = reduced_cost_[k];
+            const BasisStatus st = var_status_[k];
+            if (st == BasisStatus::AtLower && rc < -kDualTol && varUpper(k) != kInf) {
+                primal_[k] = varUpper(k);
+                var_status_[k] = BasisStatus::AtUpper;
+                flipped = true;
+            } else if (st == BasisStatus::AtUpper && rc > kDualTol && varLower(k) != -kInf) {
+                primal_[k] = varLower(k);
+                var_status_[k] = BasisStatus::AtLower;
+                flipped = true;
+            }
+        }
+        return flipped;
+    };
+    // A warm start flips before it shifts, as HiGHS's correctDual does (#927).
+    // A column fixed at its upper bound when the basis was saved and loose now
+    // sits at its lower bound (reconcileNonbasicStatus), with the reduced cost
+    // of the upper one. A shift would solve an LP of other costs first. The
+    // box phase 1 places its own nonbasics.
+    if (!cold_start && !box_phase1_pass_ && !box_phase1_main_pass_) {
+        chargeWork(ActualWorkStats::Other, nonbasic_.size());
+        if (flipWrongSignedNonbasics()) {
+            computePrimals();
+        }
+    }
     applyCostShifts();
 
     // Work vectors for the iteration.
@@ -5984,23 +6015,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 computeDuals();
                 resetPrimalFeasibleProgress();
 
-                // Flip dual-infeasible nonbasic variables to their other bound.
-                bool flipped = false;
-                for (Index k : nonbasic_) {
-                    Real rc = reduced_cost_[k];
-                    BasisStatus st = var_status_[k];
-                    if (st == BasisStatus::AtLower && rc < -kDualTol && varUpper(k) != kInf) {
-                        primal_[k] = varUpper(k);
-                        var_status_[k] = BasisStatus::AtUpper;
-                        flipped = true;
-                    } else if (st == BasisStatus::AtUpper && rc > kDualTol &&
-                               varLower(k) != -kInf) {
-                        primal_[k] = varLower(k);
-                        var_status_[k] = BasisStatus::AtLower;
-                        flipped = true;
-                    }
-                }
-                if (flipped) {
+                if (flipWrongSignedNonbasics()) {
                     computePrimals();
                     rebuildInfeasibleSet();
                 }
