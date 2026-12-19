@@ -3,12 +3,19 @@
 #include "mipx/mip_solver.h"
 
 #include <algorithm>
+#include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <numeric>
 #include <optional>
 #include <random>
+#include <string>
+#include <thread>
+#include <unistd.h>
 
 using namespace mipx;
 using Catch::Matchers::WithinAbs;
@@ -96,6 +103,28 @@ Real referenceOptimum(const LpProblem& lp) {
     const MipResult result = solver.solve();
     REQUIRE(result.status == Status::Optimal);
     return result.objective;
+}
+
+/// What `run` writes to stdout, where the solver logs.
+template <typename Run>
+std::string loggedBy(Run&& run) {
+    std::FILE* file = std::tmpfile();
+    REQUIRE(file != nullptr);
+    std::fflush(stdout);
+    const int console = dup(STDOUT_FILENO);
+    dup2(fileno(file), STDOUT_FILENO);
+    run();
+    std::fflush(stdout);
+    dup2(console, STDOUT_FILENO);
+    close(console);
+    std::rewind(file);
+    std::string text;
+    std::array<char, 4096> buffer{};
+    while (const std::size_t n = std::fread(buffer.data(), 1, buffer.size(), file)) {
+        text.append(buffer.data(), n);
+    }
+    std::fclose(file);
+    return text;
 }
 
 }  // namespace
@@ -189,6 +218,48 @@ TEST_CASE("Root restart: a node limit counts the first root", "[rootrestart]") {
         CHECK(result.objective >= *optimum - kObjTol);
     }
     CHECK(restarted > 0);
+    CHECK(stopped > 0);
+}
+
+TEST_CASE("Root restart: a limit in the second root LP leaves the first root's gap in the log",
+          "[rootrestart]") {
+    // The observer sleeps past the limit on a point found between the restart
+    // and its root LP, so that the run ends there, with no bound of its own.
+    std::mt19937 rng(929);
+    Int stopped = 0;
+    for (Int k = 0; k < 400 && stopped < 2; ++k) {
+        const LpProblem lp = randomModel(rng, 6 + k % 6);
+        CAPTURE(k);
+        MipSolver solver;
+        solver.setVerbose(true);
+        solver.setGapTolerance(0.0);
+        solver.setRootHeuristicThresholds(0, 0);
+        solver.setCutsEnabled(false);
+        solver.setRootRestart(true);
+        solver.setPreRootLpFreeEnabled(true);  // Reports points before the root LP.
+        constexpr double kLimit = 0.5;
+        solver.setTimeLimit(kLimit);
+        solver.setIncumbentObserver([&](const std::vector<Real>&, const std::string&) {
+            if (solver.getRootRestartStats().restarts > 0) {
+                std::this_thread::sleep_for(std::chrono::duration<double>(1.1 * kLimit));
+            }
+        });
+        solver.load(lp);
+        MipResult result;
+        const std::string log = loggedBy([&] { result = solver.solve(); });
+        if (!log.contains("Time limit reached in the root LP.")) {
+            continue;
+        }
+        ++stopped;
+        INFO(log);
+        REQUIRE(solver.getRootRestartStats().restarts > 0);
+        REQUIRE(result.status == Status::TimeLimit);
+        REQUIRE(std::isfinite(result.gap));
+        const std::size_t at = log.rfind("(gap ");
+        REQUIRE(at != std::string::npos);
+        CHECK_THAT(std::strtod(log.c_str() + at + 5, nullptr),
+                   WithinAbs(100.0 * result.gap, 0.005 + 1e-9));
+    }
     CHECK(stopped > 0);
 }
 

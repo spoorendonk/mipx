@@ -7869,6 +7869,7 @@ MipResult MipSolver::runRootRestart(Real incumbent, std::vector<Real> best_solut
         result.status = Status::Error;
         result.best_bound = root_bound;
     }
+    const bool root_bound_is_better = root_bound > result.best_bound;
     result.best_bound = std::min(std::max(result.best_bound, root_bound), result.objective);
     result.gap = computeGap(result.objective, result.best_bound);
     // The first root's bound can close the gap of a run its own left open.
@@ -7878,6 +7879,13 @@ MipResult MipSolver::runRootRestart(Real incumbent, std::vector<Real> best_solut
         result.gap_limit_reached = true;
     }
     result.gap_limit_reached = result.gap_limit_reached && result.gap > 0.0;
+    if (verbose_ && at_limit && root_bound_is_better) {
+        // The run logged its gap without that bound, or none where the limit
+        // came in its root LP (#929).
+        log_.log("%s: %.10e (gap %.2f%%)\n",
+                 result.status == Status::Optimal ? "Gap-limited" : "Best solution",
+                 log_obj_sign_ * result.objective, result.gap * 100.0);
+    }
     return result;
 }
 
