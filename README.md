@@ -136,10 +136,10 @@ Key options:
 | `--row-variable-bounds` / `--no-row-variable-bounds` | on | Give the root's cut separators the variable bounds that single rows hold, such as `x <= 384 y` |
 | `--sos1-native-branching` | off | Branch on which members may be nonzero in eligible SOS1 sets |
 | `--sos2-adjacent-intervals` | off | Linearize SOS2 with one binary per adjacent interval and a linear number of rows |
-| `--pre-root-fj` / `--no-pre-root-fj` | on | Seek a first feasible MIP point before the root LP with an nnz-scaled work cap. An explicitly enabled pre-root LP-free or LP-light portfolio takes precedence |
+| `--pre-root-fj` / `--no-pre-root-fj` | on | Seek a feasible MIP point before the root LP with an nnz-scaled work cap, then better ones (`--pre-root-fj-objective-work`). An explicitly enabled pre-root LP-free or LP-light portfolio takes precedence |
 | `--pre-root-fj-fresh-retries <n>` | 7 | While that search finds no point, add up to n searches under the same deadline, each with its own work cap, which recompute the jump target of a non-binary column when one of its rows changes, not only when it moves itself |
 | `--pre-root-fj-fresh-work <n>` | 1024 | Work cap of each of those added searches, as a multiple of the matrix nonzeros |
-| `--pre-root-fj-objective-work <n>` | 256 | Go on from the first point for better ones, with a growing weight on the objective, until n times the matrix nonzeros of work bring none, or four times as much in all. 0 stops at the first point, as the search of `--loaded-fj` always does |
+| `--pre-root-fj-objective-work <n>` | 256 | Go on from the first point for better ones, with a growing weight on the objective, until n times the matrix nonzeros of work bring none, or four times as much in all, at most 2^28. 0 stops at the first point, as the search of `--loaded-fj` always does |
 | `--loaded-fj` / `--no-loaded-fj` | off | Run one such search on the loaded model too, before presolve. Presolve then keeps only points as good as the one it found, and the search on the presolved model starts from that point. Needs presolve and `--pre-root-fj` |
 | `--root-feasjump-restarts <n>` | 4 | Cap post-LP root feasibility-jump passes at 0 through 4, including the initial pass. Use 0 to skip these passes |
 | `--root-lp-rounding-iterations <n>` | 10000 | Iteration limit of each LP that completes a rounding of the integer columns at the root. Use 0 to skip the heuristic |

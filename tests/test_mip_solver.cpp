@@ -2856,6 +2856,11 @@ TEST_CASE("Pre-root Feasibility Jump goes on from its first point for the object
         // With a weight of 1 it adds binaries until each one left out has a neighbor in.
         CHECK(better.solution->objective <= -kBinaries / 3.0);
         CHECK(run(seed, 256).work == better.work);
+        // The first point comes back too, for a caller that refuses the better one (#965).
+        CHECK_FALSE(first.first);
+        REQUIRE(better.first);
+        CHECK(better.first->values == first.solution->values);
+        CHECK(better.first->objective == first.solution->objective);
         // At most four times the cap after the first point, and the set-up of the scores.
         CHECK(better.work <= first.work + (4 * 256 + 20) * 2ULL * kBinaries);
         // It never returns a worse point than the one it starts from.
@@ -2866,8 +2871,16 @@ TEST_CASE("Pre-root Feasibility Jump goes on from its first point for the object
         const auto kept = run(seed, 256, best);
         REQUIRE(kept.solution);
         CHECK(kept.solution->values == best);
+        CHECK_FALSE(kept.first);
     }
 
+    SECTION("the work has a ceiling whatever the option asks for") {
+        // So that the clock does not end the search on a large model (#965).
+        const auto result = run(1, 100'000'000);
+        CHECK_FALSE(result.timed_out);
+        CHECK(result.work > 1ULL << 27);
+        CHECK(result.work <= run(1, 0).work + (1ULL << 28) + 20 * 2ULL * kBinaries);
+    }
     SECTION("a model without an objective ends at its first point") {
         model.obj.assign(kBinaries, 0.0);
         CHECK(run(1, 256).work == run(1, 0).work);

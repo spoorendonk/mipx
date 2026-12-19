@@ -21,6 +21,9 @@ constexpr Real kScoreTol = 1e-10;
 // a multiple of its work since the last one. Both are those of HiGHS's jump.
 constexpr Real kMinObjectiveGain = 1e-4;
 constexpr std::uint64_t kObjectiveWorkRounds = 4;
+// Most work of the objective phase, about half a second. Without it the caller's deadline
+// would pick the point on a model of some million nonzeros, and repeats would differ.
+constexpr std::uint64_t kMaxObjectiveWork = 1ULL << 28;
 
 class DenseSet {
 public:
@@ -122,7 +125,7 @@ public:
             search();
             keepLastClimb();
         }
-        return {std::move(best_), work_};
+        return {std::move(best_), std::move(first_), work_, timed_out_};
     }
 
 private:
@@ -219,6 +222,9 @@ private:
             return true;  // Only drift in the running objective made it look better.
         }
         const bool first = !best_;
+        if (!first && !first_) {
+            first_ = std::move(best_);
+        }
         best_ = HeuristicSolution{values_, objective_};
         if (objective_work_ == 0) {
             return false;
@@ -228,7 +234,8 @@ private:
             if (!jumps_ready_ && !prepareJumps()) {
                 return false;
             }
-            objective_limit_ = work_ + kObjectiveWorkRounds * objective_work_;
+            objective_limit_ =
+                work_ + std::min(kMaxObjectiveWork, kObjectiveWorkRounds * objective_work_);
         }
         renewLimit();
         return true;
@@ -241,7 +248,8 @@ private:
         work_ += visits;
         if (work_ >= next_clock_check_) {
             next_clock_check_ = work_ + 1024;
-            return !deadline_.passed();
+            timed_out_ = deadline_.passed();
+            return !timed_out_;
         }
         return true;
     }
@@ -653,10 +661,12 @@ private:
     DenseSet stale_;
     std::vector<Breakpoint> points_;
     std::optional<HeuristicSolution> best_;
+    std::optional<HeuristicSolution> first_;  // Set once best_ is a later point.
     Real objective_ = 0.0;  // Of values_, kept up to date from the first point on.
     Real climbed_ = kInf;   // The objective of the last better point, checked or not.
     Real objective_weight_ = 0.0;
     bool jumps_ready_ = false;
+    bool timed_out_ = false;
 };
 
 }  // namespace

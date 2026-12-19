@@ -8703,8 +8703,13 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
                    model.num_cols;
         };
         bool accepted = false;
-        if (jump.solution) {
-            auto& candidate = *jump.solution;
+        // The better points sit closer to the rows' tolerances, which postsolve can
+        // magnify, so the first one is the fallback when the best is refused (#965).
+        for (auto* point : {&jump.solution, &jump.first}) {
+            if (accepted || !*point) {
+                continue;
+            }
+            auto& candidate = **point;
             jump.work += validationWork(problem_);
             bool valid = isAcceptableIncumbent(candidate.values);
             if (valid && using_transformed_problem) {
@@ -8735,12 +8740,13 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         }
         total_work += static_cast<double>(jump.work) * 1e-6;
         if (verbose_) {
-            log_.log("Pre-root feasibility jump: work=%llu stop=%s objective=%.10e%s\n",
+            log_.log("Pre-root feasibility jump: work=%llu stop=%s objective=%.10e%s%s\n",
                      static_cast<unsigned long long>(jump.work),
                      accepted
                          ? "feasible"
                          : (jump.solution ? "rejected" : (deadline.passed() ? "guard" : "search")),
-                     log_obj_sign_ * incumbent, start.empty() ? "" : " start=loaded");
+                     log_obj_sign_ * incumbent, start.empty() ? "" : " start=loaded",
+                     accepted && jump.timed_out ? " cut_short=guard" : "");
         }
     }
     if (pre_root_stage_enabled) {
