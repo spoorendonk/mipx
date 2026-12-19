@@ -9,12 +9,26 @@
 #include <array>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <span>
 #include <vector>
 
 namespace mipx {
+
+/// Bounds that an ancestor's propagation and reduced-cost fixing found (#928).
+/// They hold for every point below it that is better than `cutoff`, but no
+/// conflict can name a reason for them.
+struct InheritedBounds {
+    struct Column {
+        Index col;
+        Real lower;
+        Real upper;
+    };
+    std::vector<Column> columns;
+    Real cutoff = kInf;
+};
 
 /// A node in the branch-and-bound tree.
 struct BnbNode {
@@ -43,6 +57,10 @@ struct BnbNode {
 
     /// Bound changes accumulated from root to this node.
     std::vector<BranchDecision> bound_changes;
+
+    /// Tighter bounds than bound_changes and the global ones give, shared by
+    /// siblings. Null for none.
+    std::shared_ptr<const InheritedBounds> inherited_bounds;
 
     /// Local cuts inherited along this subtree branch.
     std::vector<Cut> local_cuts;

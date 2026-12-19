@@ -1,0 +1,273 @@
+// Children start from the bounds their parent's propagation and reduced-cost
+// fixing found (#928, MipSolver::setInheritBoundsEnabled).
+
+#include "mipx/branching.h"
+#include "mipx/mip_solver.h"
+
+#include <algorithm>
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
+#include <cmath>
+#include <cstdint>
+#include <random>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+using namespace mipx;
+using Catch::Matchers::WithinAbs;
+
+namespace mipx::test {
+struct MipSolverConflictAccess {
+    static const auto& clauses(const MipSolver& solver) { return solver.conflict_pool_; }
+};
+}  // namespace mipx::test
+
+namespace {
+
+struct TreeMode {
+    Int threads;
+    ParallelMode parallel;
+    bool batch_branching;
+};
+
+const std::vector<TreeMode> kTreeModes{{1, ParallelMode::Deterministic, false},
+                                       {2, ParallelMode::Deterministic, false},
+                                       {2, ParallelMode::Deterministic, true},
+                                       {2, ParallelMode::Opportunistic, false}};
+
+enum class Learning { Off, Path, Propagation, Rays, LpProofs, All };
+
+void configure(MipSolver& solver, const TreeMode& mode, Learning learning, bool inherit) {
+    solver.setVerbose(false);
+    solver.setPresolve(false);
+    solver.setCutsEnabled(false);
+    solver.setGapTolerance(0.0);
+    solver.setNumThreads(mode.threads);
+    solver.setParallelMode(mode.parallel);
+    solver.setParallelConflicts(mode.threads > 1);
+    solver.setDeterministicBatchBranching(mode.batch_branching);
+    solver.setInheritBoundsEnabled(inherit);
+    // Propagate at every node, so that there is something to inherit.
+    solver.setTreePresolveAutoTuning(false);
+    solver.setTreePresolveControls(100, 0, 1);
+    solver.setConflictsEnabled(learning != Learning::Off);
+    const bool all = learning == Learning::All;
+    solver.setBoundConflictLearningEnabled(all || learning == Learning::Propagation);
+    solver.setConflictRayShorteningEnabled(all || learning == Learning::Rays);
+    solver.setConflictLpProofsEnabled(all || learning == Learning::LpProofs);
+}
+
+struct Point {
+    std::uint32_t x;
+    Real objective;
+};
+
+/// Binary models of set-partitioning and narrow knapsack rows: propagation
+/// fixes columns at most nodes, and many subtrees are infeasible.
+struct Model {
+    LpProblem lp;
+    std::vector<Point> feasible;
+    Real best = kInf;
+
+    explicit Model(std::uint32_t seed) {
+        constexpr Index kCols = 14;
+        constexpr Index kPartitions = 3;
+        constexpr Index kKnapsacks = 4;
+        std::mt19937 rng(seed);
+        lp.num_cols = kCols;
+        lp.num_rows = kPartitions + kKnapsacks;
+        lp.col_type.assign(kCols, VarType::Binary);
+        lp.col_lower.assign(kCols, 0.0);
+        lp.col_upper.assign(kCols, 1.0);
+        for (Index j = 0; j < kCols; ++j) {
+            lp.obj.push_back(-static_cast<Real>(5 + rng() % 30));
+        }
+        std::vector<std::vector<Real>> rows(lp.num_rows, std::vector<Real>(kCols, 0.0));
+        for (Index i = 0; i < kPartitions; ++i) {
+            for (Index k = 0; k < 4; ++k) {
+                rows[i][rng() % kCols] = 1.0;
+            }
+            lp.row_lower.push_back(1.0);
+            lp.row_upper.push_back(1.0);
+        }
+        for (Index i = kPartitions; i < lp.num_rows; ++i) {
+            Real total = 0.0;
+            for (auto& weight : rows[i]) {
+                weight = static_cast<Real>(3 + rng() % 25);
+                total += weight;
+            }
+            lp.row_upper.push_back(std::floor(total / 2.2));
+            lp.row_lower.push_back(lp.row_upper.back() - 25.0);
+        }
+        std::vector<Triplet> entries;
+        for (Index i = 0; i < lp.num_rows; ++i) {
+            for (Index j = 0; j < kCols; ++j) {
+                if (rows[i][j] != 0.0) {
+                    entries.push_back({i, j, rows[i][j]});
+                }
+            }
+        }
+        lp.matrix = SparseMatrix(lp.num_rows, kCols, std::move(entries));
+        for (std::uint32_t x = 0; x < (1U << kCols); ++x) {
+            const auto dot = [&](const std::vector<Real>& weight) {
+                Real sum = 0.0;
+                for (Index j = 0; j < kCols; ++j) {
+                    sum += (x >> j & 1U) != 0 ? weight[j] : 0.0;
+                }
+                return sum;
+            };
+            bool ok = true;
+            for (Index i = 0; i < lp.num_rows && ok; ++i) {
+                const Real activity = dot(rows[i]);
+                ok = activity >= lp.row_lower[i] && activity <= lp.row_upper[i];
+            }
+            if (ok) {
+                feasible.push_back({x, dot(lp.obj)});
+                best = std::min(best, feasible.back().objective);
+            }
+        }
+    }
+};
+
+}  // namespace
+
+TEST_CASE("Siblings share one list of their parent's integer bounds", "[branching][inherit]") {
+    LpProblem lp;
+    lp.num_cols = 4;
+    lp.col_type = {VarType::Binary, VarType::Integer, VarType::Continuous, VarType::Integer};
+    const std::vector<Real> entry_lower{0.0, 0.0, 0.0, 2.0};
+    const std::vector<Real> entry_upper{1.0, 9.0, 9.0, 5.0};
+    const std::vector<Real> lower{0.0, 3.0, 4.0, 2.0};
+    const std::vector<Real> upper{0.0, 9.0, 5.0, 5.0};
+    BnbNode parent;
+    parent.inherited_bounds =
+        boundsForChildren(lp, entry_lower, entry_upper, lower, upper, /*cutoff=*/7.0);
+    REQUIRE(parent.inherited_bounds);
+    CHECK(parent.inherited_bounds->cutoff == 7.0);
+    const auto& columns = parent.inherited_bounds->columns;
+    REQUIRE(columns.size() == 2);
+    CHECK((columns[0].col == 0 && columns[0].lower == 0.0 && columns[0].upper == 0.0));
+    CHECK((columns[1].col == 1 && columns[1].lower == 3.0 && columns[1].upper == 9.0));
+
+    const auto* list = parent.inherited_bounds.get();
+    const auto [left, right] = createChildren(parent, 1, 4.5);
+    CHECK(left.inherited_bounds.get() == list);
+    CHECK(right.inherited_bounds.get() == list);
+    const std::vector<Index> left_excluded{0};
+    const std::vector<Index> right_excluded{1};
+    for (const auto& child :
+         createSosChildren(parent, left_excluded, right_excluded, lower, upper)) {
+        CHECK(child.inherited_bounds.get() == list);
+    }
+
+    // Nothing but a continuous column is tighter: there is no list.
+    CHECK_FALSE(boundsForChildren(lp, lower, upper, lower, upper, 7.0));
+    std::vector<Real> continuous_only = entry_lower;
+    continuous_only[2] = 4.0;
+    CHECK_FALSE(boundsForChildren(lp, entry_lower, entry_upper, continuous_only, entry_upper, 7.0));
+}
+
+TEST_CASE("No clause learned below inherited bounds cuts off a point it should keep",
+          "[mip][conflicts][inherit]") {
+    const auto learning = GENERATE(Learning::Off, Learning::Path, Learning::Propagation,
+                                   Learning::Rays, Learning::LpProofs, Learning::All);
+    const auto mode = kTreeModes[GENERATE(0, 1, 2, 3)];
+    CAPTURE(static_cast<int>(learning), mode.threads, static_cast<int>(mode.parallel),
+            mode.batch_branching);
+    std::int64_t inherited = 0;
+    Int fallbacks = 0;
+    Int loose = 0;
+    std::size_t learned = 0;
+    for (std::uint32_t seed = 1; seed <= 40; ++seed) {
+        const Model model(seed);
+        for (const bool inherit : {false, true}) {
+            // Without the LP cutoff more LPs end infeasible, with a ray.
+            for (const bool lp_cutoff : {true, false}) {
+                CAPTURE(seed, inherit, lp_cutoff);
+                MipSolver solver;
+                configure(solver, mode, learning, inherit);
+                solver.setLpObjectiveCutoffEnabled(lp_cutoff);
+                solver.load(model.lp);
+                const auto result = solver.solve();
+                if (model.best == kInf) {
+                    CHECK(result.status == Status::Infeasible);
+                } else {
+                    REQUIRE(result.status == Status::Optimal);
+                    CHECK_THAT(result.objective, WithinAbs(model.best, 1e-5));
+                }
+                const auto& stats = solver.getLpStats();
+                if (!inherit) {
+                    CHECK(stats.inherited_bound_nodes == 0);
+                    continue;
+                }
+                inherited += stats.inherited_bound_columns;
+                fallbacks += solver.getConflictStats().bound_conflict_fallbacks;
+                for (const auto& clause : test::MipSolverConflictAccess::clauses(solver)) {
+                    ++learned;
+                    // A clause under a cutoff holds for the points better than it,
+                    // any other one for those better than the final incumbent.
+                    const bool has_cutoff =
+                        clause.bound_scope && std::isfinite(clause.bound_scope->cutoff);
+                    const Real cutoff = has_cutoff ? clause.bound_scope->cutoff : model.best;
+                    loose += cutoff > model.best + 1e-6;
+                    const auto cut_off = std::ranges::count_if(model.feasible, [&](const Point& p) {
+                        return p.objective < cutoff - 1e-6 &&
+                               std::ranges::all_of(
+                                   clause.literals,
+                                   [&](const auto& literal) {
+                                       const Real value = p.x >> literal.variable & 1U;
+                                       return literal.is_upper ? value <= literal.bound
+                                                               : value >= literal.bound;
+                                   });
+                    });
+                    CHECK(cut_off == 0);
+                }
+            }
+        }
+    }
+    INFO("inherited " << inherited << " learned " << learned << " loose " << loose << " fallbacks "
+                      << fallbacks);
+    CHECK(inherited > 0);
+#ifndef MIPX_HAS_TBB
+    if (mode.threads > 1) {
+        return;  // Conflicts are off on several threads without the parallel tree.
+    }
+#endif
+    CHECK((learned > 0) == (learning != Learning::Off));
+    if (learning == Learning::Propagation || learning == Learning::All) {
+        // A conflict that rests on an inherited bound has no reason for it: it
+        // takes the whole path, under the cutoff behind the bound.
+        CHECK(fallbacks > 0);
+        CHECK(loose > 0);  // Else the points above could not have been cut off.
+    }
+}
+
+TEST_CASE("The deterministic tree repeats its search with inherited bounds", "[mip][inherit]") {
+    const auto run = [](const LpProblem& lp) {
+        MipSolver solver;
+        configure(solver, {4, ParallelMode::Deterministic, true}, Learning::Path, true);
+        solver.load(lp);
+        const auto result = solver.solve();
+        const auto& stats = solver.getLpStats();
+        return std::tuple{result.status,
+                          result.objective,
+                          result.nodes,
+                          result.lp_iterations,
+                          result.work_units,
+                          stats.inherited_bound_nodes,
+                          stats.inherited_bound_columns};
+    };
+    std::int64_t inherited = 0;
+    for (std::uint32_t seed = 1; seed <= 6; ++seed) {
+        CAPTURE(seed);
+        const Model model(seed);
+        const auto expected = run(model.lp);
+        inherited += std::get<6>(expected);
+        for (Int repeat = 0; repeat < 3; ++repeat) {
+            CHECK((run(model.lp) == expected));
+        }
+    }
+    CHECK(inherited > 0);
+}

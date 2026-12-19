@@ -46,6 +46,7 @@ namespace mipx {
 namespace test {
 struct MipSolverRestartAccess;
 struct MipSolverCutoffProbingAccess;
+struct MipSolverConflictAccess;
 }  // namespace test
 
 enum class RootLpPolicy {
@@ -121,6 +122,10 @@ struct MipLpStats {
     Int sides_refuted_by_propagation = 0;
     Int sides_refuted_by_lp = 0;
     Int sides_refuted_by_cutoff = 0;
+    /// Nodes that started from bounds an ancestor found, and the columns those
+    /// tightened, summed over the nodes (setInheritBoundsEnabled).
+    Int inherited_bound_nodes = 0;
+    std::int64_t inherited_bound_columns = 0;
     /// Nodes left unexplored because no re-solve gave a verdict (#283).
     Int nodes_dropped_no_verdict = 0;
     /// Nodes left unexplored because the time limit stopped their LP
@@ -1043,6 +1048,10 @@ public:
     /// bounds branches as usual. Off by default; a sub-MIP runs
     /// without it. No conflict is learned from a refuted side.
     void setTightenRefutedSidesEnabled(bool enabled) { tighten_refuted_sides_ = enabled; }
+    /// Start a node from the integer column bounds that its parent's
+    /// propagation and reduced-cost fixing found, not only from the branchings
+    /// (#928). Off by default; a sub-MIP runs without it.
+    void setInheritBoundsEnabled(bool enabled) { inherit_bounds_ = enabled; }
     /// Choose the directional gain score used by reliability branching. Hybrid
     /// by default (#915); a sub-MIP always runs with LargerGain.
     void setBranchScoreMode(BranchScoreMode mode) { branching_rule_.setScoreMode(mode); }
@@ -1459,6 +1468,7 @@ public:
 private:
     friend struct test::MipSolverRestartAccess;
     friend struct test::MipSolverCutoffProbingAccess;
+    friend struct test::MipSolverConflictAccess;
 
     void refreshTreePresolveProfile();
     [[nodiscard]] MipTreePresolveStats treePresolveStatsSnapshot() const;
@@ -1484,6 +1494,8 @@ private:
         Int sides_refuted_by_propagation = 0;
         Int sides_refuted_by_lp = 0;
         Int sides_refuted_by_cutoff = 0;
+        Int inherited_bound_nodes = 0;
+        std::int64_t inherited_bound_columns = 0;
         std::uint64_t probing_implication_fixings = 0;
         std::uint64_t probing_implication_cutoffs = 0;
         Sos2PropagationStats sos2_propagation;
@@ -1517,6 +1529,10 @@ private:
         std::vector<Real> row_upper;
         std::vector<Cut> kept_cuts;
         std::vector<Index> rc_tightened;
+        /// The node's bounds from the branchings and the global records alone,
+        /// kept only when children inherit what is found beyond them.
+        std::vector<Real> entry_lower;
+        std::vector<Real> entry_upper;
         /// The bounds learned clauses set at this node, for ray shortening.
         ClauseBoundTrail clause_trail;
         std::unique_ptr<DomainPropagator> pre_lp_propagator;
@@ -2243,6 +2259,7 @@ private:
     bool conflict_lp_proofs_enabled_ = false;
     bool lp_objective_cutoff_enabled_ = true;
     bool tighten_refuted_sides_ = false;
+    bool inherit_bounds_ = false;
     bool strong_branching_enabled_ = true;
     Int tree_branch_lookahead_probe_cap_ = 0;
     bool tree_pseudocosts_enabled_ = true;

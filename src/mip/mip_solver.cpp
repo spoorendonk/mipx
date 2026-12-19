@@ -2141,6 +2141,8 @@ void MipSolver::mergeNodeWorkStats(const NodeWorkStats& stats) {
     lp_stats_.sides_refuted_by_propagation += stats.sides_refuted_by_propagation;
     lp_stats_.sides_refuted_by_lp += stats.sides_refuted_by_lp;
     lp_stats_.sides_refuted_by_cutoff += stats.sides_refuted_by_cutoff;
+    lp_stats_.inherited_bound_nodes += stats.inherited_bound_nodes;
+    lp_stats_.inherited_bound_columns += stats.inherited_bound_columns;
     probing_stats_.tree_implication_fixings += stats.probing_implication_fixings;
     probing_stats_.tree_implication_cutoffs += stats.probing_implication_cutoffs;
     addSos2PropagationStats(lp_stats_.tree_sos2_propagation, stats.sos2_propagation);
@@ -3486,6 +3488,11 @@ bool MipSolver::processNodeRound(
     const LpProblem* proof_rows = node_scratch.conflict_proof_rows;
     const bool use_lp_proofs = use_conflicts && lpConflictProofsActive() && proof_rows != nullptr;
     const Real conflict_cutoff = objectivePropagationCutoff(incumbent_snapshot);
+    // What the path alone proves may also rest on bounds inherited from an
+    // ancestor, which hold under the cutoff of their time.
+    const Real fallback_cutoff = node.inherited_bounds
+                                     ? std::min(conflict_cutoff, node.inherited_bounds->cutoff)
+                                     : conflict_cutoff;
     std::optional<BoundReasonScope> fallback_scope;
     const bool record_reasons =
         bound_reasons_enabled_ || use_bound_conflicts || use_reconvergence_cuts;
@@ -3795,6 +3802,47 @@ bool MipSolver::processNodeRound(
         }
     }
 
+    const bool use_root_learning = use_conflicts && root_learning_clauses_active_;
+    // A clause from a ray rechecked under the cutoff bounds is scoped (#809).
+    const bool use_ray_clauses =
+        use_conflicts && conflictRayShorteningActive() && proof_rows != nullptr;
+    const bool reads_scoped_clauses =
+        use_bound_conflicts || use_lp_proofs || use_ray_clauses || use_root_learning;
+    if (inherit_bounds_) {
+        // The bounds any node on this path gets. Those found beyond them are
+        // what the children inherit.
+        node_scratch.entry_lower = current_lower;
+        node_scratch.entry_upper = current_upper;
+    }
+    if (node.inherited_bounds) {
+        if (reads_scoped_clauses && std::isfinite(fallback_cutoff)) {
+            fallback_scope = BoundReasonScope{.cutoff = fallback_cutoff};
+        }
+        std::int64_t columns = 0;
+        for (const auto& [col, lower, upper] : node.inherited_bounds->columns) {
+            Real lb = std::max(current_lower[col], lower);
+            Real ub = std::min(current_upper[col], upper);
+            if (lb == current_lower[col] && ub == current_upper[col]) {
+                continue;
+            }
+            if (!keepCrossingWithinTolerance(lb, ub)) {
+                if (use_conflicts) {
+                    learnPathConflict();
+                }
+                node_stats.bound_apply_seconds +=
+                    std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                return false;
+            }
+            lp.setColBounds(col, lb, ub);
+            current_lower[col] = lb;
+            current_upper[col] = ub;
+            touched_vars.push_back(col);
+            ++columns;
+        }
+        node_stats.inherited_bound_nodes += columns > 0;
+        node_stats.inherited_bound_columns += columns;
+    }
+
     const auto applySos2Bounds = [&]() {
         if (!sos2_propagation_enabled_ || problem_.native_sos2.empty()) {
             return true;
@@ -3830,11 +3878,7 @@ bool MipSolver::processNodeRound(
     bool bound_conflict_tightened = false;
     bool clause_sos2_tightened = false;
     std::uint64_t clause_bounds = 0;
-    const bool use_root_learning = use_conflicts && root_learning_clauses_active_;
-    // A clause from a ray rechecked under the cutoff bounds is scoped (#809).
-    const bool use_ray_clauses =
-        use_conflicts && conflictRayShorteningActive() && proof_rows != nullptr;
-    if (use_bound_conflicts || use_lp_proofs || use_ray_clauses || use_root_learning) {
+    if (reads_scoped_clauses) {
         const auto before = touched_vars.size();
         if (!propagateBoundConflicts(lp, conflict_cutoff, current_lower, current_upper,
                                      touched_vars, clause_bounds, deferred_conflicts,
@@ -3846,7 +3890,7 @@ bool MipSolver::processNodeRound(
         if ((use_lp_proofs || use_ray_clauses || use_root_learning) && bound_conflict_tightened &&
             std::isfinite(conflict_cutoff)) {
             // A later path fallback may depend on a cutoff-scoped clause or antecedent.
-            fallback_scope = BoundReasonScope{.cutoff = conflict_cutoff};
+            fallback_scope = BoundReasonScope{.cutoff = fallback_cutoff};
         }
         if (bound_conflict_tightened && !applySos2Bounds()) {
             return false;
@@ -3946,7 +3990,7 @@ bool MipSolver::processNodeRound(
         probing_implication_tightened = touched_vars.size() > before;
         if (probing_implication_tightened) {
             if (std::isfinite(conflict_cutoff)) {
-                fallback_scope = BoundReasonScope{.cutoff = conflict_cutoff};
+                fallback_scope = BoundReasonScope{.cutoff = fallback_cutoff};
             }
             if (!applySos2Bounds()) {
                 return false;
@@ -4099,8 +4143,9 @@ bool MipSolver::processNodeRound(
     // can raise the objective with cuts the children do inherit, so a sample
     // after such rounds overstates the gain a little; that is preferred to
     // understating it as zero, which would still count toward reliability.
-    const Real children_reference_objective =
-        local_pre_lp_tightened ? -kInf : node_result.objective;
+    // Children that inherit the bounds start from the last LP before the cut
+    // rounds instead, which replaces this one below.
+    Real children_reference_objective = local_pre_lp_tightened ? -kInf : node_result.objective;
     node_primals_out = lp.getPrimalValues();
 
     // Count integer infeasibilities (fractional integer variables).
@@ -4128,6 +4173,8 @@ bool MipSolver::processNodeRound(
     // does not repeat it (which would both double-count the tightenings and
     // trigger a second LP resolve for the same information).
     bool node_rc_pass_ran = false;
+    // Cleared when the LP gave no optimum for the bounds fixed last.
+    bool last_lp_has_bounds = true;
     // Flushing zeroes the delta, so calling it more than once (or out of order
     // with the tree-presolve flush) can never double-count.
     auto flushRcStats = [&]() {
@@ -4500,10 +4547,15 @@ bool MipSolver::processNodeRound(
                     }
                 }
                 int_inf_out = frac_count;
+            } else {
+                last_lp_has_bounds = false;
             }
         }
     }
     flushRcStats();
+    if (inherit_bounds_) {
+        children_reference_objective = last_lp_has_bounds ? node_obj_out : -kInf;
+    }
 
     auto& tree_cut_stats = node_stats.cuts;
     std::vector<Cut> node_local_cuts = std::move(node.local_cuts);
@@ -4942,6 +4994,11 @@ bool MipSolver::processNodeRound(
             solved_node.basis.clear();
         }
         solved_node.local_cuts = std::move(node_local_cuts);
+        if (inherit_bounds_) {
+            solved_node.inherited_bounds =
+                boundsForChildren(problem_, node_scratch.entry_lower, node_scratch.entry_upper,
+                                  current_lower, current_upper, fallback_cutoff);
+        }
         return solved_node;
     };
     if (const auto split = selectNativeSosSplit(problem_, node_primals_out)) {
@@ -5269,7 +5326,9 @@ bool MipSolver::processNodeRound(
     }
     left.parent_objective = children_reference_objective;
     right.parent_objective = children_reference_objective;
-    left.parent_clause_bounds = right.parent_clause_bounds = clause_bounds;
+    // Children that inherit the clauses' bounds do not get them from the clauses
+    // again, so any fingerprint at the child is of a new bound.
+    left.parent_clause_bounds = right.parent_clause_bounds = inherit_bounds_ ? 0 : clause_bounds;
     left.estimate = right.estimate = estimate;
 
     children_out.push_back(std::move(left));
@@ -10509,6 +10568,10 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         log_.log("Refuted sides: propagation=%d infeasible_lp=%d cutoff=%d\n",
                  lp_stats_.sides_refuted_by_propagation, lp_stats_.sides_refuted_by_lp,
                  lp_stats_.sides_refuted_by_cutoff);
+    }
+    if (verbose_ && inherit_bounds_) {
+        log_.log("Inherited bounds: nodes=%d columns=%lld\n", lp_stats_.inherited_bound_nodes,
+                 static_cast<long long>(lp_stats_.inherited_bound_columns));
     }
     if (verbose_ && propagate_native_sos2) {
         const auto& stats = lp_stats_.tree_sos2_propagation;

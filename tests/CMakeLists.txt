@@ -12,6 +12,7 @@ add_executable(mipx-tests
     test_dual_simplex.cpp
     test_objective_cutoff.cpp
     test_refuted_sides.cpp
+    test_inherited_bounds.cpp
     test_dual_simplex_option_names.cpp
     test_basis_store.cpp
     test_dual_warm_start.cpp

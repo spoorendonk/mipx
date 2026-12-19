@@ -1669,6 +1669,27 @@ Real pseudocostNodeEstimate(const ReliabilityBranching& rule, const LpProblem& p
     return lp_bound + penalty;
 }
 
+std::shared_ptr<const InheritedBounds> boundsForChildren(const LpProblem& problem,
+                                                         std::span<const Real> entry_lower,
+                                                         std::span<const Real> entry_upper,
+                                                         std::span<const Real> lower,
+                                                         std::span<const Real> upper, Real cutoff) {
+    InheritedBounds found{.columns = {}, .cutoff = cutoff};
+    for (Index j = 0; j < problem.num_cols; ++j) {
+        if (problem.col_type[j] != VarType::Integer && problem.col_type[j] != VarType::Binary) {
+            continue;
+        }
+        if (lower[j] > entry_lower[j] || upper[j] < entry_upper[j]) {
+            found.columns.push_back({j, lower[j], upper[j]});
+        }
+    }
+    if (found.columns.empty()) {
+        return nullptr;
+    }
+    found.columns.shrink_to_fit();
+    return std::make_shared<const InheritedBounds>(std::move(found));
+}
+
 namespace {
 
 std::pair<BnbNode, BnbNode> initializeChildren(BnbNode parent) {
@@ -1680,6 +1701,7 @@ std::pair<BnbNode, BnbNode> initializeChildren(BnbNode parent) {
     left.basis_rows = parent.basis_rows;
     left.parent_objective = parent.lp_bound;
     left.bound_changes = parent.bound_changes;
+    left.inherited_bounds = parent.inherited_bounds;
     left.local_cuts = parent.local_cuts;
 
     BnbNode right;
@@ -1690,6 +1712,7 @@ std::pair<BnbNode, BnbNode> initializeChildren(BnbNode parent) {
     right.basis_rows = parent.basis_rows;
     right.parent_objective = parent.lp_bound;
     right.bound_changes = std::move(parent.bound_changes);
+    right.inherited_bounds = std::move(parent.inherited_bounds);
     right.local_cuts = std::move(parent.local_cuts);
 
     return {std::move(left), std::move(right)};

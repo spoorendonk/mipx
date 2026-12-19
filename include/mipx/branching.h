@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <span>
 #include <utility>
@@ -712,6 +713,15 @@ private:
 [[nodiscard]] Real pseudocostNodeEstimate(const ReliabilityBranching& rule,
                                           const LpProblem& problem,
                                           std::span<const Real> primal_values, Real lp_bound);
+
+/// The integer columns that lower/upper hold tighter than entry_lower/entry_upper, for the children
+/// to start from (BnbNode::inherited_bounds). Null for none. Integer bounds are rounded, so they
+/// pass no error down the tree; continuous ones are left out.
+std::shared_ptr<const InheritedBounds> boundsForChildren(const LpProblem& problem,
+                                                         std::span<const Real> entry_lower,
+                                                         std::span<const Real> entry_upper,
+                                                         std::span<const Real> lower,
+                                                         std::span<const Real> upper, Real cutoff);
 
 /// Create two child nodes by branching on variable branch_var with value branch_val.
 /// Left child: x_j <= floor(branch_val), right child: x_j >= ceil(branch_val).

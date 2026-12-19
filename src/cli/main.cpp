@@ -212,6 +212,7 @@ void printUsage(FILE* out) {
                  "[--strong-branch-lp-budget|--no-strong-branch-lp-budget] "
                  "[--probe-until-best-reliable|--no-probe-until-best-reliable] "
                  "[--tighten-refuted-sides|--no-tighten-refuted-sides] "
+                 "[--inherit-bounds|--no-inherit-bounds] "
                  "[--directional-inference (serial tree)] "
                  "[--branch-subtree-history (serial tree without restarts)] "
                  "[--inference-branch-coverage (serial tree)] "
@@ -543,6 +544,7 @@ int main(int argc, char* argv[]) {
     mipx::ProbeStart probe_start = mipx::ProbeStart::Factors;
     bool probe_until_best_reliable = false;
     bool tighten_refuted_sides = false;
+    bool inherit_bounds = false;
     bool print_conflict_bench_stats = false;
     bool print_rapid_learning_bench_stats = false;
     bool log_incumbents = false;
@@ -1062,6 +1064,10 @@ int main(int argc, char* argv[]) {
             tighten_refuted_sides = true;
         } else if (arg == "--no-tighten-refuted-sides") {
             tighten_refuted_sides = false;
+        } else if (arg == "--inherit-bounds") {
+            inherit_bounds = true;
+        } else if (arg == "--no-inherit-bounds") {
+            inherit_bounds = false;
         } else if (arg == "--probe-start" && i + 1 < argc) {
             const std::string_view start = argv[++i];
             if (start == "basis") {
@@ -2074,6 +2080,7 @@ int main(int argc, char* argv[]) {
             solver.setStrongBranchLpBudgetEnabled(strong_branch_lp_budget);
             solver.setProbeUntilBestReliable(probe_until_best_reliable);
             solver.setTightenRefutedSidesEnabled(tighten_refuted_sides);
+            solver.setInheritBoundsEnabled(inherit_bounds);
             solver.setDirectionalInferenceEnabled(directional_inference);
             solver.setBranchSubtreeHistoryEnabled(branch_subtree_history);
             solver.setInferenceBranchCoverageEnabled(inference_branch_coverage);
