@@ -79,6 +79,22 @@ public:
     /// Remove row i preserving order (O(nnz)). Invalidates CSC cache.
     void removeRowStable(Index i);
 
+    /// Append a batch of rows in CSR form (`starts` has one entry more than
+    /// there are rows) and `new_cols` empty columns before them. The new rows
+    /// are what building from triplets gives: entries in any order, duplicates
+    /// summed, sums of zero dropped. The old ones stay as they are, with any
+    /// zero they store. A CSC cache at hand is extended, not
+    /// dropped, so the cost beyond the new rows is moving memory (#961).
+    void appendRows(std::span<const Index> starts, std::span<const Index> indices,
+                    std::span<const Real> values, Index new_cols = 0);
+
+    /// Remove the rows that `row_map` sends to -1; it sends the others to
+    /// their new indices, in order. A CSC cache at hand is kept up to date.
+    /// With `first_row_col` >= 0 the columns from there on are one per row, in
+    /// order, each with no entry outside its row (the logicals of [A | -I]),
+    /// and go with their rows.
+    void removeRows(std::span<const Index> row_map, Index first_row_col = -1);
+
     /// Raw CSR access.
     [[nodiscard]] std::span<const Real> csr_values() const { return values_; }
     [[nodiscard]] std::span<const Index> csr_col_indices() const { return col_indices_; }
@@ -100,6 +116,9 @@ private:
                                       static_cast<std::size_t>(end - start))};
     }
     void invalidateCSC() const;
+    void appendRowsToCSC(Index old_rows);
+    void removeRowsFromCSC(std::span<const Index> row_map, Index first_removed,
+                           Index first_row_col);
 
     Index rows_;
     Index cols_;

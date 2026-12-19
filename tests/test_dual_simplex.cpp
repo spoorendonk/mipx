@@ -3901,6 +3901,76 @@ TEST_CASE("DualSimplex: the exact pivot weight keeps retained DSE weights exact"
     }
 }
 
+TEST_CASE("DualSimplex: row edits leave the basis matrix a fresh load would build",
+          "[dual_simplex][warm]") {
+    const auto lp = buildBoxedRangedLP(40, 120);
+    DualSimplexOptions opts;
+    opts.enable_scaling = false;  // so that the two solvers hold the same entries
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    solver.setOptions(opts);
+    solver.load(lp);
+    REQUIRE(solver.solve().status == Status::Optimal);
+
+    // Unsorted, and with a duplicate that the matrix sums.
+    const std::vector<Index> starts = {0, 3, 5};
+    const std::vector<Index> indices = {7, 2, 7, 30, 4};
+    const std::vector<Real> values = {1.0, 2.0, 0.5, 1.0, -1.0};
+    const std::vector<Real> lower = {-1e4, -1e4};
+    const std::vector<Real> upper = {1e4, 1e4};
+    solver.addRows(starts, indices, values, lower, upper);
+    const std::vector<Index> removed = {3, lp.num_rows + 1, 17};
+    solver.removeRows(removed);
+
+    LpProblem edited = lp;
+    std::vector<Triplet> triplets;
+    edited.row_lower.clear();
+    edited.row_upper.clear();
+    edited.row_names.clear();
+    Index rows = 0;
+    for (Index i = 0; i < lp.num_rows; ++i) {
+        if (i == 3 || i == 17) {
+            continue;
+        }
+        const auto row = lp.matrix.row(i);
+        for (Index k = 0; k < row.size(); ++k) {
+            triplets.push_back({rows, row.indices[k], row.values[k]});
+        }
+        edited.row_lower.push_back(lp.row_lower[i]);
+        edited.row_upper.push_back(lp.row_upper[i]);
+        ++rows;
+    }
+    triplets.push_back({rows, 2, 2.0});
+    triplets.push_back({rows, 7, 1.5});
+    edited.row_lower.push_back(-1e4);
+    edited.row_upper.push_back(1e4);
+    edited.num_rows = ++rows;
+    edited.matrix = SparseMatrix(rows, lp.num_cols, std::move(triplets));
+    DualSimplexSolver fresh;
+    fresh.setVerbose(false);
+    fresh.setOptions(opts);
+    fresh.load(edited);
+    const auto expected = fresh.solve();
+    REQUIRE(expected.status == Status::Optimal);
+
+    // Before the next solve(), which would build the matrix if it were stale.
+    const SparseMatrix& a = solver.basisMatrixForBench();
+    const SparseMatrix& b = fresh.basisMatrixForBench();
+    REQUIRE(a.numRows() == b.numRows());
+    REQUIRE(a.numCols() == b.numCols());
+    CHECK(std::ranges::equal(a.csr_row_starts(), b.csr_row_starts()));
+    CHECK(std::ranges::equal(a.csr_col_indices(), b.csr_col_indices()));
+    CHECK(std::ranges::equal(a.csr_values(), b.csr_values()));
+    for (Index j = 0; j < a.numCols(); ++j) {
+        CAPTURE(j);
+        CHECK(std::ranges::equal(a.col(j).indices, b.col(j).indices));
+        CHECK(std::ranges::equal(a.col(j).values, b.col(j).values));
+    }
+    const auto result = solver.solve();
+    REQUIRE(result.status == Status::Optimal);
+    CHECK_THAT(result.objective, WithinRel(expected.objective, 1e-9));
+}
+
 TEST_CASE("DualSimplex: warm_exact_dse_init starts a re-solve after addRows on exact weights",
           "[dual_simplex][dse][warm]") {
     using Access = mipx::test::DualSimplexPricingAccess;

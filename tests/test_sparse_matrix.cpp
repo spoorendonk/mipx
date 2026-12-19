@@ -1,9 +1,13 @@
 #include "mipx/sparse_matrix.h"
 
+#include <algorithm>
 #include <atomic>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
+#include <random>
 #include <thread>
+#include <utility>
 #include <vector>
 
 using namespace mipx;
@@ -439,5 +443,109 @@ TEST_CASE("SparseMatrix: concurrent read-only column access is stable",
     for (int t = 1; t < kThreads; ++t) {
         CHECK(fingerprints[static_cast<std::size_t>(t)] ==
               fingerprints[static_cast<std::size_t>(0)]);
+    }
+}
+
+namespace {
+
+// Same entries in the same order by rows and by columns.
+void checkSameMatrix(const SparseMatrix& a, const SparseMatrix& b) {
+    REQUIRE(a.numRows() == b.numRows());
+    REQUIRE(a.numCols() == b.numCols());
+    CHECK(std::ranges::equal(a.csr_row_starts(), b.csr_row_starts()));
+    CHECK(std::ranges::equal(a.csr_col_indices(), b.csr_col_indices()));
+    CHECK(std::ranges::equal(a.csr_values(), b.csr_values()));
+    bool same_cols = true;
+    for (Index j = 0; j < a.numCols(); ++j) {
+        same_cols = same_cols && std::ranges::equal(a.col(j).indices, b.col(j).indices) &&
+                    std::ranges::equal(a.col(j).values, b.col(j).values);
+    }
+    CHECK(same_cols);
+}
+
+SparseMatrix fromRows(const std::vector<std::vector<std::pair<Index, Real>>>& rows, Index cols,
+                      bool logicals) {
+    const auto m = static_cast<Index>(rows.size());
+    std::vector<Triplet> triplets;
+    for (Index i = 0; i < m; ++i) {
+        for (const auto& [j, v] : rows[static_cast<std::size_t>(i)]) {
+            triplets.push_back({i, j, v});
+        }
+        if (logicals) {
+            triplets.push_back({i, cols + i, -1.0});
+        }
+    }
+    return {m, cols + (logicals ? m : 0), std::move(triplets)};
+}
+
+}  // namespace
+
+TEST_CASE("SparseMatrix: row batches edit it as a rebuild would", "[sparse_matrix]") {
+    const bool logicals = GENERATE(false, true);
+    const bool with_csc = GENERATE(false, true);
+    CAPTURE(logicals, with_csc);
+    constexpr Index kCols = 12;
+    std::mt19937 rng(959);
+    const auto below = [&](Index n) {
+        return static_cast<Index>(rng() % static_cast<unsigned>(n));
+    };
+    std::vector<std::vector<std::pair<Index, Real>>> rows;
+    // Unsorted, with duplicates and, as 1 and -1 meet, sums of zero.
+    const auto randomRow = [&] {
+        std::vector<std::pair<Index, Real>> row;
+        for (Index k = below(8); k > 0; --k) {
+            row.emplace_back(below(kCols), static_cast<Real>(below(2) == 0 ? 1 : -1) *
+                                               (below(2) == 0 ? 1.0 : 0.1 * (1 + below(9))));
+        }
+        return row;
+    };
+    for (Index i = 0; i < 6; ++i) {
+        rows.push_back(randomRow());
+    }
+    SparseMatrix edited = fromRows(rows, kCols, logicals);
+
+    for (int round = 0; round < 200; ++round) {
+        if (with_csc) {
+            static_cast<void>(edited.col(0));
+        }
+        if (below(2) == 0) {
+            const Index num_new = below(4);
+            const auto old_rows = static_cast<Index>(rows.size());
+            std::vector<Index> starts{0};
+            std::vector<Index> indices;
+            std::vector<Real> values;
+            for (Index t = 0; t < num_new; ++t) {
+                rows.push_back(randomRow());
+                for (const auto& [j, v] : rows.back()) {
+                    indices.push_back(j);
+                    values.push_back(v);
+                }
+                if (logicals) {
+                    indices.push_back(kCols + old_rows + t);
+                    values.push_back(-1.0);
+                }
+                starts.push_back(static_cast<Index>(values.size()));
+            }
+            edited.appendRows(starts, indices, values, logicals ? num_new : 0);
+        } else {
+            // Every row at times, so that empty matrices are edited too.
+            const Index keep_one_in = 1 + below(4);
+            std::vector<Index> row_map;
+            std::vector<std::vector<std::pair<Index, Real>>> kept;
+            for (const auto& row : rows) {
+                const bool keep = keep_one_in == 1 ? false : below(keep_one_in) != 0;
+                row_map.push_back(keep ? static_cast<Index>(kept.size()) : -1);
+                if (keep) {
+                    kept.push_back(row);
+                }
+            }
+            rows = std::move(kept);
+            edited.removeRows(row_map, logicals ? kCols : -1);
+        }
+        // A copy has no CSC, and reading its columns leaves `edited` without one.
+        checkSameMatrix(SparseMatrix(edited), fromRows(rows, kCols, logicals));
+        if (with_csc) {
+            checkSameMatrix(edited, fromRows(rows, kCols, logicals));
+        }
     }
 }

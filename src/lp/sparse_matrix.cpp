@@ -306,6 +306,176 @@ void SparseMatrix::removeRowStable(Index i) {
     --rows_;
 }
 
+void SparseMatrix::appendRows(std::span<const Index> starts, std::span<const Index> indices,
+                              std::span<const Real> values, Index new_cols) {
+    assert(!starts.empty() && indices.size() == values.size());
+    const Index old_rows = rows_;
+    const auto num_new = static_cast<Index>(starts.size()) - 1;
+    cols_ += new_cols;
+    row_starts_.reserve(row_starts_.size() + static_cast<std::size_t>(num_new));
+    std::vector<Triplet> entries;
+    for (Index i = 0; i < num_new; ++i) {
+        entries.clear();
+        bool sorted = true;
+        for (Index p = starts[i]; p < starts[i + 1]; ++p) {
+            assert(indices[p] >= 0 && indices[p] < cols_);
+            sorted = sorted && (entries.empty() || entries.back().col < indices[p]);
+            entries.push_back({i, indices[p], values[p]});
+        }
+        // The triplet constructor's sort, so that duplicates are summed in the
+        // same order.
+        if (!sorted) {
+            std::sort(entries.begin(), entries.end(),
+                      [](const Triplet& a, const Triplet& b) { return a.col < b.col; });
+        }
+        for (std::size_t k = 0; k < entries.size();) {
+            const Index col = entries[k].col;
+            Real sum = 0.0;
+            for (; k < entries.size() && entries[k].col == col; ++k) {
+                sum += entries[k].val;
+            }
+            if (sum != 0.0) {
+                col_indices_.push_back(col);
+                values_.push_back(sum);
+            }
+        }
+        row_starts_.push_back(static_cast<Index>(values_.size()));
+    }
+    rows_ += num_new;
+    if (csc_valid_.load(std::memory_order_acquire)) {
+        appendRowsToCSC(old_rows);
+    }
+}
+
+void SparseMatrix::appendRowsToCSC(Index old_rows) {
+    const Index first = row_starts_[old_rows];
+    const Index nnz = numNonzeros();
+    csc_row_indices_.resize(static_cast<std::size_t>(nnz));
+    csc_values_.resize(static_cast<std::size_t>(nnz));
+    csc_col_starts_.resize(static_cast<std::size_t>(cols_) + 1, first);
+
+    // The new entries of each column, which go after its old ones.
+    std::vector<Index> pos(static_cast<std::size_t>(cols_), 0);
+    for (Index k = first; k < nnz; ++k) {
+        ++pos[col_indices_[k]];
+    }
+    // From the back, open a gap of that size after each column: what lies
+    // between two gaps moves as one block.
+    Index shift = nnz - first;
+    csc_col_starts_[cols_] = nnz;
+    Index block_end = first;
+    for (Index j = cols_ - 1; j >= 0 && shift > 0; --j) {
+        const Index added = pos[j];
+        if (added > 0) {
+            // The old end of column j: later columns' starts have moved.
+            const Index end = csc_col_starts_[j + 1] - shift;
+            if (block_end > end) {
+                const auto size = static_cast<std::size_t>(block_end - end);
+                std::memmove(csc_row_indices_.data() + end + shift, csc_row_indices_.data() + end,
+                             size * sizeof(Index));
+                std::memmove(csc_values_.data() + end + shift, csc_values_.data() + end,
+                             size * sizeof(Real));
+            }
+            block_end = end;
+            shift -= added;
+            pos[j] = end + shift;
+        }
+        csc_col_starts_[j] += shift;
+    }
+    for (Index i = old_rows; i < rows_; ++i) {
+        for (Index k = row_starts_[i]; k < row_starts_[i + 1]; ++k) {
+            const Index p = pos[col_indices_[k]]++;
+            csc_row_indices_[p] = i;
+            csc_values_[p] = values_[k];
+        }
+    }
+}
+
+void SparseMatrix::removeRows(std::span<const Index> row_map, Index first_row_col) {
+    assert(static_cast<Index>(row_map.size()) == rows_);
+    assert(first_row_col < 0 || cols_ - first_row_col == rows_);
+    const auto found = std::find(row_map.begin(), row_map.end(), -1);
+    if (found == row_map.end()) {
+        return;
+    }
+    const auto first_removed = static_cast<Index>(found - row_map.begin());
+    if (csc_valid_.load(std::memory_order_acquire)) {
+        removeRowsFromCSC(row_map, first_removed, first_row_col);
+    }
+
+    Index rows = first_removed;
+    Index out = row_starts_[first_removed];
+    for (Index i = first_removed; i < rows_; ++i) {
+        if (row_map[i] < 0) {
+            continue;
+        }
+        assert(row_map[i] == rows);
+        const Index end = row_starts_[i + 1];
+        for (Index k = row_starts_[i]; k < end; ++k, ++out) {
+            const Index j = col_indices_[k];
+            const bool row_col = first_row_col >= 0 && j >= first_row_col;
+            assert(!row_col || j == first_row_col + i);
+            col_indices_[out] = row_col ? first_row_col + rows : j;
+            values_[out] = values_[k];
+        }
+        row_starts_[++rows] = out;
+    }
+    if (first_row_col >= 0) {
+        cols_ -= rows_ - rows;
+    }
+    rows_ = rows;
+    row_starts_.resize(static_cast<std::size_t>(rows) + 1);
+    col_indices_.resize(static_cast<std::size_t>(out));
+    values_.resize(static_cast<std::size_t>(out));
+}
+
+void SparseMatrix::removeRowsFromCSC(std::span<const Index> row_map, Index first_removed,
+                                     Index first_row_col) {
+    const auto nnz = static_cast<Index>(csc_values_.size());
+    // Entries [block, p) are kept and move as one block to `out`.
+    Index out = 0;
+    Index block = 0;
+    const auto flush = [&](Index end) {
+        if (end > block) {
+            if (out != block) {
+                const auto size = static_cast<std::size_t>(end - block);
+                std::memmove(csc_row_indices_.data() + out, csc_row_indices_.data() + block,
+                             size * sizeof(Index));
+                std::memmove(csc_values_.data() + out, csc_values_.data() + block,
+                             size * sizeof(Real));
+            }
+            out += end - block;
+        }
+    };
+    Index col = 0;
+    Index start = 0;
+    for (Index j = 0; j < cols_; ++j) {
+        const Index end = csc_col_starts_[j + 1];
+        // Rows ascend in a column, so only its tail can change.
+        Index p = end;
+        while (p > start && csc_row_indices_[p - 1] >= first_removed) {
+            --p;
+        }
+        for (; p < end; ++p) {
+            const Index row = row_map[csc_row_indices_[p]];
+            if (row < 0) {
+                flush(p);
+                block = p + 1;
+            } else {
+                csc_row_indices_[p] = row;
+            }
+        }
+        start = end;
+        if (first_row_col < 0 || j < first_row_col || row_map[j - first_row_col] >= 0) {
+            csc_col_starts_[++col] = out + (end - block);
+        }
+    }
+    flush(nnz);
+    csc_col_starts_.resize(static_cast<std::size_t>(col) + 1);
+    csc_row_indices_.resize(static_cast<std::size_t>(out));
+    csc_values_.resize(static_cast<std::size_t>(out));
+}
+
 bool SparseMatrix::buildCSC(const Deadline& deadline) const {
     if (deadline.passed()) {
         return false;

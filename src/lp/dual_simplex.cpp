@@ -1055,6 +1055,40 @@ void DualSimplexSolver::setMatrix(SparseMatrix matrix) {
     augmented_current_ = false;
 }
 
+void DualSimplexSolver::appendMatrixRows(std::span<const Index> starts,
+                                         std::span<const Index> indices,
+                                         std::span<const Real> values) {
+    const Index old_rows = matrix_.numRows();
+    matrix_.appendRows(starts, indices, values);
+    if (!augmented_current_) {
+        return;
+    }
+    const Index num_new = matrix_.numRows() - old_rows;
+    std::vector<Index> logical_starts;
+    std::vector<Index> logical_indices;
+    std::vector<Real> logical_values;
+    logical_starts.reserve(static_cast<std::size_t>(num_new) + 1);
+    logical_indices.reserve(indices.size() + static_cast<std::size_t>(num_new));
+    logical_values.reserve(values.size() + static_cast<std::size_t>(num_new));
+    logical_starts.push_back(0);
+    for (Index i = old_rows; i < matrix_.numRows(); ++i) {
+        const auto row = matrix_.row(i);
+        logical_indices.insert(logical_indices.end(), row.indices.begin(), row.indices.end());
+        logical_values.insert(logical_values.end(), row.values.begin(), row.values.end());
+        logical_indices.push_back(matrix_.numCols() + i);
+        logical_values.push_back(-1.0);
+        logical_starts.push_back(static_cast<Index>(logical_values.size()));
+    }
+    augmented_.appendRows(logical_starts, logical_indices, logical_values, num_new);
+}
+
+void DualSimplexSolver::removeMatrixRows(std::span<const Index> row_map) {
+    matrix_.removeRows(row_map);
+    if (augmented_current_) {
+        augmented_.removeRows(row_map, matrix_.numCols());
+    }
+}
+
 bool DualSimplexSolver::buildBasisMatrixSource(const Deadline& deadline) {
     // A tree's node LPs differ in their bounds alone, so most solves find the
     // last one's copy, with the CSC its factorization built (#892).
@@ -9385,19 +9419,14 @@ void DualSimplexSolver::addRows(std::span<const Index> starts, std::span<const I
         }
     }
 
-    // Build new constraint matrix with added rows.
-    std::vector<Triplet> triplets;
-    triplets.reserve(matrix_.numNonzeros() + static_cast<Index>(values.size()));
-
-    for (Index i = 0; i < old_rows; ++i) {
-        auto rv = matrix_.row(i);
-        for (Index k = 0; k < rv.size(); ++k) {
-            triplets.push_back({i, rv.indices[k], rv.values[k]});
-        }
-    }
-
+    std::vector<Index> new_starts;
+    std::vector<Index> new_indices;
+    std::vector<Real> new_values;
+    new_starts.reserve(static_cast<std::size_t>(num_new) + 1);
+    new_indices.reserve(values.size());
+    new_values.reserve(values.size());
+    new_starts.push_back(0);
     for (Index i = 0; i < num_new; ++i) {
-        Index row = old_rows + i;
         Index start = starts[i];
         Index end = (i + 1 < num_new) ? starts[i + 1] : static_cast<Index>(values.size());
         for (Index p = start; p < end; ++p) {
@@ -9409,14 +9438,16 @@ void DualSimplexSolver::addRows(std::span<const Index> starts, std::span<const I
                 val *= col_scale_[indices[p]];
             }
             if (std::abs(val) > kZeroTol) {
-                triplets.push_back({row, indices[p], val});
+                new_indices.push_back(indices[p]);
+                new_values.push_back(val);
             } else {
                 scaling_dropped_ |= values[p] != 0.0;
             }
         }
+        new_starts.push_back(static_cast<Index>(new_values.size()));
     }
-    const auto entries = static_cast<Index>(triplets.size());
-    setMatrix(SparseMatrix(num_rows_, num_cols_, std::move(triplets)));
+    const Index entries = matrix_.numNonzeros() + static_cast<Index>(new_values.size());
+    appendMatrixRows(new_starts, new_indices, new_values);
     // Duplicates are summed in scaled units: no rounding of the model's sum.
     scaling_dropped_ |= matrix_.numNonzeros() < entries;
 
@@ -9600,19 +9631,6 @@ void DualSimplexSolver::removeRows(std::span<const Index> rows) {
         repack_failed = !repack;
     }
 
-    // Rebuild matrix without removed rows.
-    std::vector<Triplet> triplets;
-    triplets.reserve(matrix_.numNonzeros());
-    for (Index i = 0; i < num_rows_; ++i) {
-        if (row_map[i] < 0) {
-            continue;
-        }
-        auto rv = matrix_.row(i);
-        for (Index k = 0; k < rv.size(); ++k) {
-            triplets.push_back({row_map[i], rv.indices[k], rv.values[k]});
-        }
-    }
-
     // Compact row bounds and scaling.
     std::vector<Real> new_row_lower, new_row_upper;
     std::vector<Real> new_row_scale;
@@ -9640,7 +9658,7 @@ void DualSimplexSolver::removeRows(std::span<const Index> rows) {
     if (scaled_) {
         row_scale_ = std::move(new_row_scale);
     }
-    setMatrix(SparseMatrix(num_rows_, num_cols_, std::move(triplets)));
+    removeMatrixRows(row_map);
 
     // Try to preserve basis via slack index remapping.
     if (has_basis_) {

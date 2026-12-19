@@ -1527,8 +1527,13 @@ private:
                degeneracy_stats_.retry_iterations;
     }
 
-    /// The only way to change matrix_: it marks augmented_ out of date.
+    /// The only ways to change matrix_: setMatrix marks augmented_ out of date,
+    /// the row edits edit it too (#961).
     void setMatrix(SparseMatrix matrix);
+    void appendMatrixRows(std::span<const Index> starts, std::span<const Index> indices,
+                          std::span<const Real> values);
+    /// Drops the rows that `row_map` sends to -1 (SparseMatrix::removeRows).
+    void removeMatrixRows(std::span<const Index> row_map);
     /// Build [A | -I], the matrix the basis is factorized from.
     [[nodiscard]] static std::optional<SparseMatrix> makeBasisMatrix(const SparseMatrix& matrix,
                                                                      const Deadline& deadline);
