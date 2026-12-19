@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <array>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -1348,6 +1349,44 @@ TEST_CASE("CLI: --root-cut-removal warns that more threads ignore it", "[cli]") 
         CHECK(run.exit_code == 0);
         CHECK_FALSE(run.mentions("Warning: --root-cut-removal"));
     }
+}
+
+TEST_CASE("CLI: a progress row counts every open node", "[cli][mip]") {
+    // Rows written before a node's children were queued, or before the rest of
+    // a batch was committed, read as a closed gap, and the bound fell back in
+    // the next row (#887).
+    const int threads = GENERATE(1, 2);
+    const auto run =
+        runSolver("'" + testDataDir() + "/cli_features.mps' --threads " + std::to_string(threads) +
+                  " --no-cuts --no-root-restart --no-cutoff-probing"
+                  " --branch-score max");
+    INFO(run.output);
+    REQUIRE(run.exit_code == 0);
+    const auto header = run.output.find("BestSolution");
+    REQUIRE(header != std::string::npos);
+    std::istringstream table(run.output.substr(run.output.find('\n', header) + 1));
+    int rows = 0;
+    double last_bound = -std::numeric_limits<double>::infinity();
+    std::string line;
+    while (std::getline(table, line) && !line.starts_with("LP cutoff:")) {
+        std::ranges::replace(line, '*', ' ');
+        std::istringstream fields(line);
+        int nodes = 0;
+        int open = 0;
+        std::string iters_per_node;
+        std::string int_inf;
+        double bound = 0.0;
+        double solution = 0.0;
+        if (!(fields >> nodes >> open >> iters_per_node >> int_inf >> bound >> solution)) {
+            continue;
+        }
+        ++rows;
+        CHECK(bound >= last_bound);
+        CHECK(bound <= solution);
+        CHECK((open > 0 || bound == solution));
+        last_bound = bound;
+    }
+    CHECK(rows >= 2);
 }
 
 TEST_CASE("CLI: --plunge-depth reaches the tree search", "[cli]") {

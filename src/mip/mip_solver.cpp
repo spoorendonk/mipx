@@ -3149,6 +3149,8 @@ void MipSolver::logProgress(Int nodes, Int open, Int lp_iters, Real incumbent, R
     if (!verbose_) {
         return;
     }
+    // Nodes the incumbent prunes may still be queued, or be all that is.
+    best_bound = std::min(best_bound, incumbent);
 
     const char* prefix = new_incumbent ? " *" : "  ";
     Int lpit_per_node = (nodes > 0) ? lp_iters / nodes : 0;
@@ -5839,6 +5841,26 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
         countProbeBudgetIterations(node_iters);
         total_work += node_work;
         bool improved_this_node = false;
+        // Until the node's children are in the queue, what is open is the queue
+        // and them, or the node itself while its integral point is yet to be
+        // taken: the queue alone can read as a closed gap (#887).
+        const auto log_unqueued = [&](bool new_incumbent, double log_elapsed, Int int_inf) {
+            Int open = queue.size() + static_cast<Int>(children.size());
+            Real bound =
+                std::min(queue.empty() ? kInf : queue.bestBound(), lp_stats_.dropped_node_bound);
+            for (const auto& child : children) {
+                bound = std::min(bound, child.lp_bound);
+            }
+            if (!branched && node_int_inf == 0 && !node_primals.empty() && node_obj < incumbent) {
+                ++open;
+                bound = std::min(bound, node_obj);
+            }
+            if (bound == kInf) {
+                bound = incumbent < kInf ? incumbent : root_bound;
+            }
+            logProgress(nodes_explored, open, reportedIterations(), incumbent, bound, log_elapsed,
+                        new_incumbent, int_inf);
+        };
 
         WorkerHeuristicContext heur_ctx{
             .problem = problem_,
@@ -5880,9 +5902,7 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
                 (parallel_mode_ == ParallelMode::Deterministic)
                     ? static_cast<double>(workUnitTicks(reportedWork())) * 1e-6
                     : elapsed();
-            logProgress(nodes_explored, queue.size(), reportedIterations(), incumbent,
-                        queue.empty() ? incumbent : queue.bestBound(), log_elapsed, true,
-                        node_int_inf);
+            log_unqueued(true, log_elapsed, node_int_inf);
             recordIncumbent();
             nodes_since_incumbent = 0;
             improved_this_node = true;
@@ -5945,19 +5965,13 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
                     while (cur_ticks >= det_log_next_tick) {
                         det_log_next_tick += 1000000;
                     }
-                    logProgress(nodes_explored, queue.size(), reportedIterations(), incumbent,
-                                queue.empty() ? (incumbent < kInf ? incumbent : root_bound)
-                                              : queue.bestBound(),
-                                static_cast<double>(cur_ticks) * 1e-6, false, node_int_inf);
+                    log_unqueued(false, static_cast<double>(cur_ticks) * 1e-6, node_int_inf);
                 }
             } else {
                 // Log progress periodically (time-based).
                 double now = elapsed();
                 if (now - last_log_time >= kLogInterval || nodes_explored <= 1) {
-                    logProgress(nodes_explored, queue.size(), reportedIterations(), incumbent,
-                                queue.empty() ? (incumbent < kInf ? incumbent : root_bound)
-                                              : queue.bestBound(),
-                                now, false, node_int_inf);
+                    log_unqueued(false, now, node_int_inf);
                     last_log_time = now;
                 }
             }
@@ -5972,8 +5986,7 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
                     (parallel_mode_ == ParallelMode::Deterministic)
                         ? static_cast<double>(workUnitTicks(reportedWork())) * 1e-6
                         : elapsed();
-                logProgress(nodes_explored, queue.size(), reportedIterations(), incumbent,
-                            queue.empty() ? incumbent : queue.bestBound(), log_elapsed, true, 0);
+                log_unqueued(true, log_elapsed, 0);
                 recordIncumbent();
                 nodes_since_incumbent = 0;
                 improved_this_node = true;
@@ -6066,8 +6079,9 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
                         ? static_cast<double>(workUnitTicks(reportedWork())) * 1e-6
                         : elapsed();
                 logProgress(nodes_explored, queue.size(), reportedIterations(), incumbent,
-                            queue.empty() ? incumbent : queue.bestBound(), log_elapsed, true,
-                            node_int_inf);
+                            std::min(queue.empty() ? incumbent : queue.bestBound(),
+                                     lp_stats_.dropped_node_bound),
+                            log_elapsed, true, node_int_inf);
                 recordIncumbent();
                 nodes_since_incumbent = 0;
                 improved_this_node = true;
@@ -6619,8 +6633,15 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
                                 }
                             }
                         } else {
-                            log_best_bound = queue.bestBound();
-                            log_open = queue.size();
+                            // The same for the one tree (#887).
+                            log_best_bound =
+                                std::min(queue.bestBound(), arm_dropped_bound(arms.front()));
+                            log_open = queue.size() + batch_size - 1 - i;
+                            for (Int j = i + 1; j < batch_size; ++j) {
+                                log_best_bound =
+                                    std::min(log_best_bound,
+                                             tasks[static_cast<std::size_t>(j)].node.lp_bound);
+                            }
                         }
                         if (log_best_bound >= kInf) {
                             log_best_bound = incumbent < kInf ? incumbent : root_bound;
@@ -7186,7 +7207,6 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
                     continue;
                 }
                 last_log_time = now;
-                const Real log_incumbent = read_incumbent();
                 // Every arm searches the whole tree, so the best arm's bound
                 // holds; the open count is all arms'.
                 Int open_nodes = 0;
@@ -7194,8 +7214,13 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
                 for (auto& log_arm : arms) {
                     std::lock_guard<std::mutex> lock(log_arm.mutex);
                     open_nodes += log_arm.queue->size() + log_arm.active_nodes;
-                    best_bound = std::max(best_bound, frontier_bound(log_arm));
+                    // Off a portfolio, frontier_bound leaves the drops out.
+                    best_bound = std::max(best_bound,
+                                          std::min(frontier_bound(log_arm), log_arm.dropped_bound));
                 }
+                // Read after the frontier: a worker stores its incumbent before it
+                // releases the node, so one or the other holds the node's value.
+                const Real log_incumbent = read_incumbent();
                 if (best_bound == -kInf) {
                     best_bound = root_bound;
                 } else if (best_bound == kInf) {
