@@ -20,4 +20,12 @@ Real dotPortable(const Real* a, const Real* x, std::size_t n) {
     return dot<PortableReal4>(a, x, n);
 }
 
+void copyAt8Native(Real* to, const Real* base, const Index* i) {
+    NativeReal4::copyAt8(to, base, i);
+}
+
+void copyAt16Native(Index* to, const Index* base, const Index* i) {
+    NativeReal4::copyAt16(to, base, i);
+}
+
 }  // namespace mipx::simd

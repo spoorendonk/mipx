@@ -3,6 +3,7 @@
 #include "mipx/core.h"
 
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <type_traits>
 
@@ -59,6 +60,20 @@ struct PortableReal4 {
     void storeAt(Real* base, const Index* i) const {
         for (std::size_t l = 0; l < 4; ++l) {
             base[i[l]] = v[l];
+        }
+    }
+    /// to[l] = base[i[l]] for l < 8.
+    static void copyAt8(Real* to, const Real* base, const Index* i) {
+        for (std::size_t l = 0; l < 8; ++l) {
+            to[l] = base[i[l]];
+        }
+    }
+    /// The same for l < 16 over a type of four bytes.
+    template <class T>
+        requires(sizeof(T) == 4)
+    static void copyAt16(T* to, const T* base, const Index* i) {
+        for (std::size_t l = 0; l < 16; ++l) {
+            to[l] = base[i[l]];
         }
     }
     friend PortableReal4 operator+(PortableReal4 a, PortableReal4 b) {
@@ -118,6 +133,38 @@ struct Avx2Real4 {
         _mm_storeh_pd(base + i[1], lo);
         _mm_store_sd(base + i[2], hi);
         _mm_storeh_pd(base + i[3], hi);
+    }
+    // Both copies store the widest vectors there are: a reader as wide would
+    // stall on narrower stores that have not left the store queue, which cost
+    // the ratio test's gather and scan 16 to 24 % of their time (#932).
+    static void copyAt8(Real* to, const Real* base, const Index* i) {
+        const __m256d lo = loadAt(base, i).v;
+        const __m256d hi = loadAt(base, i + 4).v;
+#if defined(__AVX512F__)
+        _mm512_storeu_pd(to, _mm512_insertf64x4(_mm512_castpd256_pd512(lo), hi, 1));
+#else
+        _mm256_storeu_pd(to, lo);
+        _mm256_storeu_pd(to + 4, hi);
+#endif
+    }
+    template <class T>
+        requires(sizeof(T) == 4)
+    static void copyAt16(T* to, const T* base, const Index* i) {
+        const auto four = [base](const Index* at) {
+            const auto bits = [base, at](int l) { return std::bit_cast<int>(base[at[l]]); };
+            return _mm_insert_epi32(
+                _mm_insert_epi32(_mm_insert_epi32(_mm_cvtsi32_si128(bits(0)), bits(1), 1), bits(2),
+                                 2),
+                bits(3), 3);
+        };
+        const __m256i lo = _mm256_set_m128i(four(i + 4), four(i));
+        const __m256i hi = _mm256_set_m128i(four(i + 12), four(i + 8));
+#if defined(__AVX512F__)
+        _mm512_storeu_si512(to, _mm512_inserti64x4(_mm512_castsi256_si512(lo), hi, 1));
+#else
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(to), lo);
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(to + 8), hi);
+#endif
     }
     friend Avx2Real4 operator+(Avx2Real4 a, Avx2Real4 b) { return {_mm256_add_pd(a.v, b.v)}; }
     friend Avx2Real4 operator*(Avx2Real4 a, Avx2Real4 b) {

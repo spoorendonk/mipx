@@ -9,6 +9,7 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <numeric>
 #include <random>
 #include <span>
@@ -166,6 +167,38 @@ TEST_CASE("addScaledSimd matches addScaled bit for bit", "[core][row_price][simd
             simd.clear();
             scalar.clear();
         }
+    }
+}
+
+TEST_CASE("simd: the indexed copies give each entry's bits", "[core][simd]") {
+    std::mt19937 rng(932);
+    std::uniform_real_distribution<Real> real(-3.0, 3.0);
+    std::uniform_int_distribution<Index> index(0, 99);
+    std::vector<Real> values(100);
+    std::ranges::generate(values, [&] { return real(rng); });
+    values[7] = -0.0;
+    values[8] = std::numeric_limits<Real>::infinity();
+    std::vector<Index> ints(100);
+    std::ranges::generate(ints, [&] { return index(rng) - 50; });
+    for (int round = 0; round < 50; ++round) {
+        std::vector<Index> at(16);  // repeats allowed
+        std::ranges::generate(at, [&] { return index(rng); });
+        at[3] = 7;
+        at[11] = 8;
+        // One more slot than is written.
+        std::vector<Real> reals_to(9, 42.0);
+        std::vector<Index> ints_to(17, 42);
+        simd::copyAt8Native(reals_to.data(), values.data(), at.data());
+        simd::copyAt16Native(ints_to.data(), ints.data(), at.data());
+        for (std::size_t l = 0; l < 8; ++l) {
+            CHECK(std::bit_cast<std::uint64_t>(reals_to[l]) ==
+                  std::bit_cast<std::uint64_t>(values[static_cast<std::size_t>(at[l])]));
+        }
+        for (std::size_t l = 0; l < 16; ++l) {
+            CHECK(ints_to[l] == ints[static_cast<std::size_t>(at[l])]);
+        }
+        CHECK(reals_to[8] == 42.0);
+        CHECK(ints_to[16] == 42);
     }
 }
 

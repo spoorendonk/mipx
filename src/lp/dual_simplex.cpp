@@ -260,6 +260,30 @@ void scanRatioBlock(const RatioScanRule& rule, const Index* var, const Real* alp
     }
 }
 
+// rc[k] -= step * row[k] for the entries of row[0..n) above tol. A row with
+// entries on basic columns, whose reduced costs stay 0, comes with the variables'
+// nonbasic positions, negative for those; null says it has none.
+// GCC vectorizes both loops, but only with rc[k] read once: a read in each arm
+// of the condition it takes for an alias of the store (#932).
+void subtractRowStep(Real* rc, const Real* row, const Index* nonbasic_pos, Real step, Real tol,
+                     Index n) {
+    if (nonbasic_pos == nullptr) {
+        for (Index k = 0; k < n; ++k) {
+            const Real d = rc[k];
+            const Real alpha = row[k];
+            rc[k] = std::abs(alpha) > tol ? d - step * alpha : d;
+        }
+        return;
+    }
+    for (Index k = 0; k < n; ++k) {
+        const Real d = rc[k];
+        const Real alpha = row[k];
+        const bool moves =
+            (static_cast<int>(std::abs(alpha) > tol) & static_cast<int>(nonbasic_pos[k] >= 0)) != 0;
+        rc[k] = moves ? d - step * alpha : d;
+    }
+}
+
 inline void axpyInPlace(std::span<Real> dst, std::span<const Real> src, Real alpha,
                         const DualSimplexOptions& options) {
     assert(dst.size() == src.size());
@@ -7207,6 +7231,17 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         };
         // A slot past the end is Basic, which is never eligible.
         const auto gatherBlock = [&](const Index* vars, Index n, BlockCopy& b) -> BlockView {
+            if (n == kRatioScanBlock) {
+                using simd::NativeReal4;
+                for (std::size_t j = 0; j < kRatioScanBlock; j += 8) {
+                    NativeReal4::copyAt8(b.alpha.data() + j, pivot_row_alpha.data(), vars + j);
+                    NativeReal4::copyAt8(b.rc.data() + j, fused_rc, vars + j);
+                }
+                for (std::size_t j = 0; j < kRatioScanBlock; j += 16) {
+                    NativeReal4::copyAt16(b.status.data() + j, fused_status, vars + j);
+                }
+                return {b.alpha.data(), b.rc.data(), b.status.data()};
+            }
             for (Index j = 0; j < n; ++j) {
                 putEntry(vars[j], j, b);
             }
@@ -7219,10 +7254,10 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         // are put over it.
         const Index num_vars = numVars();
         const auto viewNonbasicBlock = [&](const Index* vars, Index n, BlockCopy& b) -> BlockView {
-            constexpr Index kMaxMisfits = kRatioScanBlock / 4;
+            constexpr int kMaxMisfits = kRatioScanBlock / 4;
             const Real* row = pivot_row_alpha.data();
             Index first = vars[0];
-            Index misfits = kRatioScanBlock;
+            std::uint32_t misfits = ~0U;  // bit j: vars[j] is one
             if (n == kRatioScanBlock) {
                 if (vars[1] - 1 == vars[2] - 2) {
                     first = vars[1] - 1;  // vars[0] may be a misfit itself
@@ -7230,23 +7265,22 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 if (first >= 0 && first <= num_vars - kRatioScanBlock) {
                     misfits = 0;
                     for (Index j = 0; j < kRatioScanBlock; ++j) {
-                        misfits += static_cast<Index>(vars[j] != first + j);
+                        misfits |= static_cast<std::uint32_t>(vars[j] != first + j) << j;
                     }
                 }
             }
             if (misfits == 0) {
                 return {row + first, fused_rc + first, fused_status + first};
             }
-            if (misfits > kMaxMisfits) {
+            if (std::popcount(misfits) > kMaxMisfits) {
                 return gatherBlock(vars, n, b);
             }
             std::copy_n(row + first, kRatioScanBlock, b.alpha.begin());
             std::copy_n(fused_rc + first, kRatioScanBlock, b.rc.begin());
             std::copy_n(fused_status + first, kRatioScanBlock, b.status.begin());
-            for (Index j = 0; j < kRatioScanBlock; ++j) {
-                if (vars[j] != first + j) {
-                    putEntry(vars[j], j, b);
-                }
+            for (; misfits != 0; misfits &= misfits - 1) {
+                const Index j = std::countr_zero(misfits);
+                putEntry(vars[j], j, b);
             }
             return {b.alpha.data(), b.rc.data(), b.status.data()};
         };
@@ -8030,16 +8064,14 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 reduced_cost_[rc_upd_var[static_cast<std::size_t>(i)]] -=
                     theta_d * rc_upd_alpha[static_cast<std::size_t>(i)];
             }
-        } else if (options_.row_price_nonbasic_only && !use_sparse_candidate_scan) {
-            // A dense row with no entry on a basic column: every variable in
-            // order, which vectorizes, instead of the support in the row
-            // price's.
-            Real* rc = reduced_cost_.data();
-            const Real* row = pivot_row_alpha.data();
-            const Index n = numVars();
-            for (Index k = 0; k < n; ++k) {
-                rc[k] = std::abs(row[k]) > kZeroTol ? rc[k] - theta_d * row[k] : rc[k];
-            }
+        } else if (!use_sparse_candidate_scan &&
+                   static_cast<Index>(pivot_row_alpha.touched().size()) >= numVars() / 8) {
+            // A dense row: every variable in order, which vectorizes, instead
+            // of the support in the row price's. Dense for the nonbasics alone
+            // is not enough where the basics are many times more.
+            subtractRowStep(reduced_cost_.data(), pivot_row_alpha.data(),
+                            options_.row_price_nonbasic_only ? nullptr : nonbasic_pos_.data(),
+                            theta_d, kZeroTol, numVars());
         } else {
             for (Index k : pivot_row_alpha.touched()) {
                 if (k == entering_var || nonbasic_pos_[k] < 0) {
