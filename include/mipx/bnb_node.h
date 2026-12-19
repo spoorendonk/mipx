@@ -58,6 +58,12 @@ struct InheritedBounds {
     void tighten(std::span<Real> lower, std::span<Real> upper) const;
 };
 
+/// A cut that the serial tree added to the LP, nonbasic in a node's basis (#952).
+struct TreeRowStatus {
+    std::shared_ptr<const Cut> cut;
+    BasisStatus status;
+};
+
 /// A node in the branch-and-bound tree.
 struct BnbNode {
     Int id = -1;
@@ -82,6 +88,9 @@ struct BnbNode {
     /// Basis snapshot for warm-starting LP.
     std::vector<BasisStatus> basis;
     Index basis_rows = 0;
+    /// Of the serial tree's own rows, past basis_rows, the ones that are not
+    /// basic in the basis (#952).
+    std::vector<TreeRowStatus> tree_rows;
 
     /// Bound changes accumulated from root to this node.
     std::vector<BranchDecision> bound_changes;

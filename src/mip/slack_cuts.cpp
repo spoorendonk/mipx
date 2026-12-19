@@ -17,7 +17,30 @@ constexpr Real kFeasTol = 1e-6;        // HiGHS's mip_feasibility_tolerance.
 constexpr Real kMaxParallelism = 0.1;  // Between cuts added together.
 constexpr Real kParallelTol = 1e-6;    // Between two forms of one cut, as CutPool's.
 
-/// Drop these ascending rows from a problem in one pass.
+Real squaredNorm(const Cut& cut) {
+    return std::inner_product(cut.values.begin(), cut.values.end(), cut.values.begin(), 0.0);
+}
+
+/// The cosine between two cuts with sorted indices, as rows a^T x <= b: a
+/// `sign` of -1 says that the cut's lower side is the violated one.
+Real cosine(const Cut& a, Real sign_a, const Cut& b, Real sign_b) {
+    Real dot = 0.0;
+    std::size_t i = 0;
+    std::size_t j = 0;
+    while (i < a.indices.size() && j < b.indices.size()) {
+        if (a.indices[i] == b.indices[j]) {
+            dot += a.values[i++] * b.values[j++];
+        } else if (a.indices[i] < b.indices[j]) {
+            ++i;
+        } else {
+            ++j;
+        }
+    }
+    return sign_a * sign_b * dot / std::sqrt(squaredNorm(a) * squaredNorm(b));
+}
+
+}  // namespace
+
 void dropRows(LpProblem& problem, std::span<const Index> rows) {
     // A model built without row names has fewer names than rows.
     problem.row_names.resize(static_cast<std::size_t>(problem.num_rows));
@@ -55,30 +78,6 @@ void dropRows(LpProblem& problem, std::span<const Index> rows) {
     problem.row_names.resize(static_cast<std::size_t>(kept));
     problem.num_rows = kept;
 }
-
-Real squaredNorm(const Cut& cut) {
-    return std::inner_product(cut.values.begin(), cut.values.end(), cut.values.begin(), 0.0);
-}
-
-/// The cosine between two cuts with sorted indices, as rows a^T x <= b: a
-/// `sign` of -1 says that the cut's lower side is the violated one.
-Real cosine(const Cut& a, Real sign_a, const Cut& b, Real sign_b) {
-    Real dot = 0.0;
-    std::size_t i = 0;
-    std::size_t j = 0;
-    while (i < a.indices.size() && j < b.indices.size()) {
-        if (a.indices[i] == b.indices[j]) {
-            dot += a.values[i++] * b.values[j++];
-        } else if (a.indices[i] < b.indices[j]) {
-            ++i;
-        } else {
-            ++j;
-        }
-    }
-    return sign_a * sign_b * dot / std::sqrt(squaredNorm(a) * squaredNorm(b));
-}
-
-}  // namespace
 
 void RootCutRows::append(const CutPool& pool, std::span<const Index> indices) {
     for (const Index index : indices) {
@@ -197,39 +196,49 @@ LpResult RootCutRows::remove(DualSimplexSolver& lp, LpProblem* certificate,
 SlackCutPool::SlackCutPool(std::vector<Cut> cuts) {
     cuts_.reserve(cuts.size());
     for (auto& cut : cuts) {
-        cuts_.push_back({std::move(cut)});
+        cuts_.push_back({std::make_shared<const Cut>(std::move(cut))});
     }
 }
 
 bool SlackCutPool::addNodeCut(const Cut& cut) {
     const Real cut_norm_sq = squaredNorm(cut);
     for (auto& entry : cuts_) {
-        if (entry.cut.indices != cut.indices ||
-            cosine(entry.cut, 1.0, cut, 1.0) < 1.0 - kParallelTol) {
+        if (entry.cut->indices != cut.indices ||
+            cosine(*entry.cut, 1.0, cut, 1.0) < 1.0 - kParallelTol) {
             continue;
         }
-        const Real scale = std::sqrt(cut_norm_sq / squaredNorm(entry.cut));
-        const Real lower = entry.cut.lower * scale;
-        const Real upper = entry.cut.upper * scale;
+        const Real scale = std::sqrt(cut_norm_sq / squaredNorm(*entry.cut));
+        const Real lower = entry.cut->lower * scale;
+        const Real upper = entry.cut->upper * scale;
         if (lower >= cut.lower && upper <= cut.upper) {
             return false;
         }
         if (lower <= cut.lower && upper >= cut.upper) {
-            // In place of a removed root cut, it stays when the node cuts go.
-            entry = {.cut = cut, .from_node = entry.from_node};
+            // In place of a former row it is a new cut, as it was no row itself.
+            entry = {.cut = std::make_shared<const Cut>(cut),
+                     .origin = entry.origin == Origin::Root ? Origin::Root : Origin::Node};
             return true;
         }
     }
-    cuts_.push_back({.cut = cut, .from_node = true});
+    cuts_.push_back({.cut = std::make_shared<const Cut>(cut), .origin = Origin::Node});
     return true;
 }
 
-void SlackCutPool::dropNodeCuts() {
-    std::erase_if(cuts_, [](const Entry& entry) { return entry.from_node; });
+void SlackCutPool::takeBack(std::shared_ptr<const Cut> cut) {
+    cuts_.push_back({.cut = std::move(cut), .origin = Origin::TreeRow});
 }
 
-std::vector<Cut> SlackCutPool::separate(std::span<const Real> primals, std::span<const Real> lower,
-                                        std::span<const Real> upper) {
+void SlackCutPool::dropNodeCuts() {
+    std::erase_if(cuts_, [](const Entry& entry) { return entry.origin == Origin::Node; });
+}
+
+void SlackCutPool::remove(const Cut* cut) {
+    std::erase_if(cuts_, [cut](const Entry& entry) { return entry.cut.get() == cut; });
+}
+
+std::vector<std::shared_ptr<const Cut>> SlackCutPool::separate(std::span<const Real> primals,
+                                                               std::span<const Real> lower,
+                                                               std::span<const Real> upper) {
     struct Candidate {
         Real score;
         Index index;
@@ -237,7 +246,8 @@ std::vector<Cut> SlackCutPool::separate(std::span<const Real> primals, std::span
     };
     std::vector<Candidate> violated;
     for (Index i = 0; i < size(); ++i) {
-        auto& [cut, age, from_node] = cuts_[i];
+        const Cut& cut = *cuts_[i].cut;
+        Int& age = cuts_[i].age;
         Real activity = 0.0;
         for (std::size_t k = 0; k < cut.indices.size(); ++k) {
             activity += cut.values[k] * primals[cut.indices[k]];
@@ -290,7 +300,7 @@ std::vector<Cut> SlackCutPool::separate(std::span<const Real> primals, std::span
         }
         for (const auto& candidate : std::span(violated).first(good)) {
             const bool parallel = std::ranges::any_of(chosen, [&](const Candidate* other) {
-                return cosine(cuts_[other->index].cut, other->sign, cuts_[candidate.index].cut,
+                return cosine(*cuts_[other->index].cut, other->sign, *cuts_[candidate.index].cut,
                               candidate.sign) > kMaxParallelism;
             });
             if (!parallel) {
@@ -299,12 +309,14 @@ std::vector<Cut> SlackCutPool::separate(std::span<const Real> primals, std::span
         }
     }
 
-    std::vector<Cut> cuts;
+    std::vector<std::shared_ptr<const Cut>> cuts;
     cuts.reserve(chosen.size());
     num_node_cuts_taken_ = 0;
+    num_taken_again_ = 0;
     for (const Candidate* candidate : chosen) {
         auto& entry = cuts_[candidate->index];
-        num_node_cuts_taken_ += entry.from_node ? 1 : 0;
+        num_node_cuts_taken_ += entry.origin == Origin::Node ? 1 : 0;
+        num_taken_again_ += entry.origin == Origin::TreeRow ? 1 : 0;
         cuts.push_back(std::move(entry.cut));
         entry.age = kPoolAgeLimit;
     }

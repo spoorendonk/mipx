@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
+#include <memory>
 #include <optional>
 #include <random>
 #include <vector>
@@ -207,8 +208,8 @@ TEST_CASE("Node cuts: the pool keeps the tighter of two parallel cuts", "[nodecu
     const std::vector<Real> x{0.0, 0.9};
     const auto cuts = pool.separate(x, lower, upper);
     REQUIRE(cuts.size() == 1);
-    CHECK(cuts[0].upper == 1.0);
-    CHECK(cuts[0].values[0] == 2.0);
+    CHECK(cuts[0]->upper == 1.0);
+    CHECK(cuts[0]->values[0] == 2.0);
     CHECK(pool.numNodeCutsTaken() == 0);  // It stands for the root cut.
 
     CHECK(pool.addNodeCut(upperCut({1}, {1.0}, 0.5)));
@@ -216,11 +217,47 @@ TEST_CASE("Node cuts: the pool keeps the tighter of two parallel cuts", "[nodecu
     CHECK(pool.numNodeCutsTaken() == 1);
 }
 
-TEST_CASE("Node cuts: a root cut that one replaced outlives the node cuts", "[nodecuts]") {
-    SlackCutPool pool({upperCut({0, 1}, {1.0, 1.0}, 1.0)});
-    CHECK(pool.addNodeCut(upperCut({0, 1}, {2.0, 2.0}, 1.0)));
-    CHECK(pool.addNodeCut(upperCut({0}, {1.0}, 0.5)));
-    CHECK(pool.size() == 2);
-    pool.dropNodeCuts();
+TEST_CASE("Node cuts: a tighter cut in place of a former row counts as new", "[nodecuts]") {
+    const std::vector<Real> lower(1, 0.0);
+    const std::vector<Real> upper(1, 1.0);
+    const std::vector<Real> x{0.9};
+    SlackCutPool pool;
+    pool.takeBack(std::make_shared<const Cut>(upperCut({0}, {1.0}, 0.5)));
+    CHECK(pool.addNodeCut(upperCut({0}, {1.0}, 0.4)));
     CHECK(pool.size() == 1);
+    const auto cuts = pool.separate(x, lower, upper);
+    REQUIRE(cuts.size() == 1);
+    CHECK(cuts[0]->upper == 0.4);
+    CHECK(pool.numNodeCutsTaken() == 1);
+    CHECK(pool.numTakenAgain() == 0);
+}
+
+TEST_CASE("Node cuts: root cuts and former rows outlive the dropped node cuts", "[nodecuts]") {
+    SlackCutPool pool({upperCut({0, 1}, {1.0, 1.0}, 1.0)});
+    CHECK(pool.addNodeCut(upperCut({0, 1}, {2.0, 2.0}, 1.0)));  // Replaces the root cut.
+    CHECK(pool.addNodeCut(upperCut({0}, {1.0}, 0.5)));
+    pool.takeBack(std::make_shared<const Cut>(upperCut({1}, {1.0}, 0.5)));
+    CHECK(pool.size() == 3);
+    pool.dropNodeCuts();
+    CHECK(pool.size() == 2);
+}
+
+TEST_CASE("Node cuts: a row taken back into the pool is the same cut again", "[nodecuts]") {
+    const std::vector<Real> lower(1, 0.0);
+    const std::vector<Real> upper(1, 1.0);
+    const std::vector<Real> x{0.9};
+    SlackCutPool pool;
+    CHECK(pool.addNodeCut(upperCut({0}, {1.0}, 0.5)));
+    const auto cuts = pool.separate(x, lower, upper);
+    REQUIRE(cuts.size() == 1);
+    CHECK(pool.empty());
+    pool.takeBack(cuts[0]);
+    const auto again = pool.separate(x, lower, upper);
+    REQUIRE(again.size() == 1);
+    CHECK(again[0] == cuts[0]);
+    CHECK(pool.numNodeCutsTaken() == 0);
+    CHECK(pool.numTakenAgain() == 1);
+    pool.takeBack(cuts[0]);
+    pool.remove(cuts[0].get());
+    CHECK(pool.empty());
 }

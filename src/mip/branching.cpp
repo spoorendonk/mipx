@@ -1762,6 +1762,7 @@ std::pair<BnbNode, BnbNode> initializeChildren(BnbNode parent) {
     left.basis = parent.basis;
     left.estimate = parent.estimate;
     left.basis_rows = parent.basis_rows;
+    left.tree_rows = parent.tree_rows;
     left.parent_objective = parent.lp_bound;
     left.bound_changes = parent.bound_changes;
     left.inherited_bounds = parent.inherited_bounds;
@@ -1773,6 +1774,7 @@ std::pair<BnbNode, BnbNode> initializeChildren(BnbNode parent) {
     right.basis = std::move(parent.basis);
     right.estimate = parent.estimate;
     right.basis_rows = parent.basis_rows;
+    right.tree_rows = std::move(parent.tree_rows);
     right.parent_objective = parent.lp_bound;
     right.bound_changes = std::move(parent.bound_changes);
     right.inherited_bounds = std::move(parent.inherited_bounds);

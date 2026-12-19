@@ -40,6 +40,7 @@
 #include "slack_cuts.h"
 #include "sub_mip.h"
 #include "subtree_history.h"
+#include "tree_rows.h"
 
 #ifdef MIPX_HAS_TBB
 #include <tbb/parallel_for.h>
@@ -2153,6 +2154,9 @@ void MipSolver::mergeNodeWorkStats(const NodeWorkStats& stats) {
     cut_stats_.node_cuts_pooled += cuts.node_cuts_pooled;
     cut_stats_.node_cuts_added += cuts.node_cuts_added;
     cut_stats_.node_cut_row_limit_reached |= cuts.node_cut_row_limit_reached;
+    cut_stats_.tree_rows_removed += cuts.tree_rows_removed;
+    cut_stats_.tree_rows_restored += cuts.tree_rows_restored;
+    cut_stats_.tree_rows_violated_again += cuts.tree_rows_violated_again;
     cut_stats_.tree_nodes_with_cuts += cuts.tree_nodes_with_cuts;
     cut_stats_.tree_nodes_skipped += cuts.tree_nodes_skipped;
     cut_stats_.tree_rounds += cuts.tree_rounds;
@@ -3325,13 +3329,13 @@ LpResult MipSolver::separateSlackCuts(DualSimplexSolver& lp, NodeScratch& scratc
         row_upper.clear();
         for (const auto& cut : cuts) {
             starts.push_back(static_cast<Index>(col_indices.size()));
-            col_indices.insert(col_indices.end(), cut.indices.begin(), cut.indices.end());
-            values.insert(values.end(), cut.values.begin(), cut.values.end());
-            row_lower.push_back(cut.lower);
-            row_upper.push_back(cut.upper);
+            col_indices.insert(col_indices.end(), cut->indices.begin(), cut->indices.end());
+            values.insert(values.end(), cut->values.begin(), cut->values.end());
+            row_lower.push_back(cut->lower);
+            row_upper.push_back(cut->upper);
             if (scratch.conflict_global_rows != nullptr) {
-                appendCertificateRow(*scratch.conflict_global_rows, cut.indices, cut.values,
-                                     cut.lower, cut.upper);
+                appendCertificateRow(*scratch.conflict_global_rows, cut->indices, cut->values,
+                                     cut->lower, cut->upper);
             }
         }
         const Index keep_rows = lp.numRows();
@@ -3351,14 +3355,18 @@ LpResult MipSolver::separateSlackCuts(DualSimplexSolver& lp, NodeScratch& scratc
             break;
         }
         const Int new_cuts = pool.numNodeCutsTaken();
-        stats.tree_cuts_put_back += static_cast<Int>(cuts.size()) - new_cuts;
+        stats.tree_cuts_put_back += static_cast<Int>(cuts.size()) - new_cuts - pool.numTakenAgain();
         stats.node_cuts_added += new_cuts;
+        stats.tree_rows_violated_again += pool.numTakenAgain();
         if (new_cuts > 0) {
             scratch.node_cuts->countRows(new_cuts);
             if (scratch.node_cuts->atRowLimit()) {
                 stats.node_cut_row_limit_reached = true;
                 pool.dropNodeCuts();
             }
+        }
+        if (scratch.tree_rows != nullptr) {
+            scratch.tree_rows->append(cuts);
         }
         // HiGHS goes on while the gain over the root bound grows by over 1%.
         if (node_result.objective - scratch.root_bound <=
@@ -4047,7 +4055,19 @@ bool MipSolver::processNodeRound(
     // any worker's basis covers a prefix of them (#796). So does the root's,
     // which the queue holds only if it fits the workers' first rows (#807).
     const bool pool_worker = node_scratch.tree_cut_proposals != nullptr;
-    if (!node.basis.empty() && node.basis_rows == lp.numRows()) {
+    if (node_scratch.tree_rows != nullptr && !node.basis.empty()) {
+        ++node_stats.warm_starts;
+        const auto installed = node_scratch.tree_rows->install(lp, node, *node_scratch.slack_cuts,
+                                                               node_scratch.conflict_global_rows);
+        node_stats.cuts.tree_rows_removed += installed.removed;
+        node_stats.cuts.tree_rows_restored += static_cast<Int>(installed.added.size());
+        if (node_scratch.conflict_global_rows != nullptr) {
+            for (const auto& cut : installed.added) {
+                appendCertificateRow(*node_scratch.conflict_global_rows, cut->indices, cut->values,
+                                     cut->lower, cut->upper);
+            }
+        }
+    } else if (!node.basis.empty() && node.basis_rows == lp.numRows()) {
         ++node_stats.warm_starts;
         lp.setBasis(node.basis);
     } else if ((node_scratch.slack_cuts != nullptr || pool_worker) && !node.basis.empty() &&
@@ -4155,6 +4175,10 @@ bool MipSolver::processNodeRound(
                               current_upper, node_stats.cuts, node_iters_out, node_work_out);
         node_stats.lp_solve_seconds +=
             std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    }
+
+    if (node_scratch.tree_rows != nullptr && node_result.status == Status::Optimal) {
+        node_scratch.tree_rows->age(lp);
     }
 
     if (node_result.status == Status::Infeasible) {
@@ -5034,7 +5058,9 @@ bool MipSolver::processNodeRound(
         };
         solved_node.estimate = estimate();
         solved_node.basis_rows = lp.numRows() - static_cast<Index>(temp_local_rows.size());
-        if (temp_local_rows.empty()) {
+        if (node_scratch.tree_rows != nullptr) {
+            node_scratch.tree_rows->store(lp, solved_node);
+        } else if (temp_local_rows.empty()) {
             solved_node.basis = lp.getBasis();
         } else {
             solved_node.basis.clear();
@@ -5498,7 +5524,14 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
     node_scratch.conflict_proof_rows = conflict_global_rows;
     node_scratch.reconvergence_model = reconvergence_model;
     node_scratch.slack_cuts = slack_cuts;
+    if (reconvergence_model != nullptr) {
+        node_cuts = nullptr;  // Its rows are not among the TreeRows.
+    }
     node_scratch.node_cuts = node_cuts;
+    std::optional<TreeRows> tree_rows;
+    if (node_cuts != nullptr) {
+        node_scratch.tree_rows = &tree_rows.emplace(lp.numRows());
+    }
     node_scratch.root_bound = root_bound;
     auto& reconvergence_pool = node_scratch.reconvergence_pool;
     if (reconvergence_model != nullptr) {
@@ -10783,10 +10816,13 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         }
         if (node_cuts && cut_stats_.node_cut_calls > 0) {
             log_.log(
-                "Node cuts: %d separations, %d pooled, %d added, work %.0f against %.0f of LPs%s\n",
+                "Node cuts: %d separations, %d pooled, %d added, work %.0f against %.0f of LPs%s; "
+                "rows: %d removed, %d added again for a basis, %d as violated\n",
                 cut_stats_.node_cut_calls, cut_stats_.node_cuts_pooled, cut_stats_.node_cuts_added,
                 node_cuts->separationWork(), node_cuts->lpWork(),
-                cut_stats_.node_cut_row_limit_reached ? " (row limit reached)" : "");
+                cut_stats_.node_cut_row_limit_reached ? " (row limit reached)" : "",
+                cut_stats_.tree_rows_removed, cut_stats_.tree_rows_restored,
+                cut_stats_.tree_rows_violated_again);
         }
         if (propagation_scheduler_enabled_) {
             logPropagationSchedule(log_, "root", cut_stats_.root_propagation_schedule);

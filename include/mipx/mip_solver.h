@@ -168,11 +168,16 @@ struct MipCutStats {
     Int tree_cuts_put_back = 0;
     /// Cuts made at tree nodes that hold in the whole tree (#946): the calls
     /// of the separator, the cuts pooled, the ones added to the LP, and whether
-    /// the limit on those rows ended the separation.
+    /// the limit on that number ended the separation.
     Int node_cut_calls = 0;
     Int node_cuts_pooled = 0;
     Int node_cuts_added = 0;
     bool node_cut_row_limit_reached = false;
+    /// With them, the rows that the tree took out of the LP as unused (#952),
+    /// and those added again: for the basis of a node, or as it violated them.
+    Int tree_rows_removed = 0;
+    Int tree_rows_restored = 0;
+    Int tree_rows_violated_again = 0;
     Int tree_nodes_with_cuts = 0;
     Int tree_nodes_skipped = 0;
     Int tree_rounds = 0;
@@ -613,6 +618,7 @@ struct MipResult {
 class ConflictWatchIndex;
 class SlackCutPool;
 class NodeCutSeparator;
+class TreeRows;
 class LurkingBounds;
 
 class MipSolver {
@@ -1423,11 +1429,12 @@ public:
     void setRootCutRemoval(bool enabled) { root_cut_removal_enabled_ = enabled; }
     /// At tree nodes taken from the queue, separate path cuts from the global
     /// column bounds, which hold in the whole tree, and add the violated ones
-    /// to the LP for the rest of the solve (#946). Stops at as many rows as the
-    /// model has, and pauses while its work is over a budget held against the
-    /// node LPs'. One thread only, with cuts on and without
-    /// setTreeCutsEnabled(), whose local rows would stand in the way. Off by
-    /// default.
+    /// to the LP (#946). One that goes unused in 10 node LPs in a row leaves it
+    /// again, unless the next node's basis needs it (#952). Stops after adding
+    /// as many cuts as the model has rows, and pauses while its work is over a
+    /// budget held against the node LPs'. One thread only, with cuts on and without
+    /// setTreeCutsEnabled() and setReconvergenceCutsEnabled(), whose rows would
+    /// stand in the way. Off by default.
     void setNodeCuts(bool enabled) { node_cuts_enabled_ = enabled; }
     /// Called with each cut that setNodeCuts() pools, over the columns of the
     /// model the tree works on: presolved, and after any root restart.
@@ -1623,6 +1630,9 @@ private:
         SlackCutPool* slack_cuts = nullptr;
         /// Makes new cuts for slack_cuts, or null with setNodeCuts() off.
         NodeCutSeparator* node_cuts = nullptr;
+        /// The rows that the cuts of slack_cuts are in the LP, with node_cuts
+        /// alone: else they stay, and a node's basis covers the first rows.
+        TreeRows* tree_rows = nullptr;
         /// This node came from the queue, not from a dive.
         bool from_queue = false;
         Real root_bound = -kInf;

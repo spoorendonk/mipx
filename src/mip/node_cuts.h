@@ -34,9 +34,9 @@ public:
     [[nodiscard]] std::vector<Cut> separate(DualSimplexSolver& lp, std::span<const Real> primals,
                                             double& work);
 
-    /// Count rows added to the LP. They stay there until the solve ends, as the
-    /// bases of open nodes cover a prefix of the rows, so there is a limit:
-    /// the model's own number of rows.
+    /// Count cuts added to the LP. Their number is limited to the model's number
+    /// of rows, also when some have left the LP since: without it, a long
+    /// search makes many times as many cuts, and the nodes cost more (#952).
     void countRows(Int rows) { rows_ += rows; }
     [[nodiscard]] bool atRowLimit() const { return rows_ >= row_limit_; }
 

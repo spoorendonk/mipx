@@ -326,13 +326,13 @@ TEST_CASE("Slack cuts: separation takes violated cuts that are not parallel", "[
     // those two stay in the pool.
     const auto cuts = pool.separate(x, lower, upper);
     REQUIRE(cuts.size() == 2);
-    CHECK(cuts[0].upper == 1.0);
-    CHECK(cuts[1].lower == 0.28);
+    CHECK(cuts[0]->upper == 1.0);
+    CHECK(cuts[1]->lower == 0.28);
     CHECK(pool.size() == 2);
 
     const auto rest = pool.separate(x, lower, upper);
     REQUIRE(rest.size() == 1);
-    CHECK(rest[0].upper == 1.1);
+    CHECK(rest[0]->upper == 1.1);
     CHECK(pool.size() == 1);
 }
 
@@ -343,11 +343,11 @@ TEST_CASE("Slack cuts: separation takes weak cuts once the stronger ones are gon
     const std::vector<Real> x{0.9, 0.9, 0.0};
     const auto strong = pool.separate(x, lower, upper);  // Scores 0.5 and 0.2.
     REQUIRE(strong.size() == 1);
-    CHECK(strong[0].upper == 0.4);
+    CHECK(strong[0]->upper == 0.4);
     // Below 90% of the best score seen, but the only one left.
     const auto weak = pool.separate(x, lower, upper);
     REQUIRE(weak.size() == 1);
-    CHECK(weak[0].upper == 0.7);
+    CHECK(weak[0]->upper == 0.7);
     CHECK(pool.empty());
 }
 
