@@ -6471,6 +6471,129 @@ TEST_CASE("DualSimplex: a kept basis outlives another basis but no edit of the m
     CHECK_THAT(last.objective, WithinAbs(root.objective, 1e-6));
 }
 
+TEST_CASE("DualSimplex: keep_start_factors starts a solve from the factors in memory",
+          "[dual_simplex][kept_basis]") {
+    auto options = DualSimplexOptions::legacy();
+    options.lu_forrest_tomlin = GENERATE(false, true);
+    // A pivot that reaches the limit factorizes at once, so no solve ends on it.
+    options.lu_update_limit = GENERATE(0, 2);
+    options.pricing = GENERATE(PricingStrategy::Auto, PricingStrategy::Devex);
+    CAPTURE(options.lu_forrest_tomlin, options.lu_update_limit, static_cast<int>(options.pricing));
+    const LpProblem lp = keptBasisPacking();
+    DualSimplexSolver plain;
+    plain.setVerbose(false);
+    plain.setOptions(options);
+    plain.load(lp);
+    DualSimplexSolver solver = plain;
+    options.keep_start_factors = true;
+    solver.setOptions(options);
+    REQUIRE(plain.solve().status == Status::Optimal);
+    REQUIRE(solver.solve().status == Status::Optimal);
+    CHECK(solver.getRefactorStats().start == 1);  // the first has none to keep
+    CHECK_FALSE(solver.basisStartStats().factors_in_memory);
+
+    const auto columns = basicColumns(solver, lp.num_cols);
+    REQUIRE(columns.size() > 10);
+    Int plain_refactors = 0;
+    Int refactors = 0;
+    for (const Index j : columns) {
+        for (const auto& [lower, upper] :
+             {std::pair{0.0, 0.0}, std::pair{1.0, 1.0}, std::pair{0.0, 1.0}}) {
+            CAPTURE(j, lower, upper);
+            plain.setColBounds(j, lower, upper);
+            const auto want = plain.solve();
+            CHECK(plain.getRefactorStats().start >= 1);
+            CHECK_FALSE(plain.basisStartStats().factors_in_memory);
+            plain_refactors += plain.getRefactorStats().total();
+
+            solver.setColBounds(j, lower, upper);
+            const auto got = solver.solve();
+            CHECK(solver.basisStartStats().factors_in_memory);
+            CHECK_FALSE(solver.basisStartStats().kept_factors);  // returnToBasis()'s alone
+            CHECK(solver.getRefactorStats().start == 0);
+            refactors += solver.getRefactorStats().total();
+
+            REQUIRE(got.status == want.status);
+            CHECK_THAT(got.objective, WithinAbs(want.objective, 1e-6));
+        }
+    }
+    CHECK(refactors < plain_refactors);
+}
+
+TEST_CASE("DualSimplex: keep_start_factors factorizes another basis or an edited matrix",
+          "[dual_simplex][kept_basis]") {
+    auto options = DualSimplexOptions::legacy();
+    options.keep_start_factors = true;
+    options.lu_forrest_tomlin = GENERATE(false, true);
+    CAPTURE(options.lu_forrest_tomlin);
+    const LpProblem lp = keptBasisPacking();
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    solver.setOptions(options);
+    solver.load(lp);
+    const auto root = solver.solve();
+    REQUIRE(root.status == Status::Optimal);
+    const auto solveAgain = [&](bool in_memory) {
+        CAPTURE(in_memory);
+        const auto res = solver.solve();
+        REQUIRE(res.status == Status::Optimal);
+        CHECK_THAT(res.objective, WithinAbs(root.objective, 1e-6));
+        CHECK(solver.basisStartStats().factors_in_memory == in_memory);
+        CHECK((solver.getRefactorStats().start == 0) == in_memory);
+    };
+    // Fresh factors, so that no trigger of the LU is near.
+    const auto basis = solver.getBasis();
+    std::vector<BasisStatus> slack(basis.size(), BasisStatus::AtLower);
+    std::fill(slack.begin() + lp.num_cols, slack.end(), BasisStatus::Basic);
+    const auto refresh = [&] {
+        solver.setBasis(slack);
+        solver.setBasis(basis);
+        solveAgain(false);
+    };
+    refresh();
+    solveAgain(true);
+    solver.setBasis(basis);
+    solveAgain(true);
+
+    // The same basic variables, a nonbasic column at its other bound.
+    auto flipped = basis;
+    const auto at_upper = std::find(flipped.begin(), flipped.end(), BasisStatus::AtUpper);
+    REQUIRE(at_upper != flipped.end());
+    REQUIRE(at_upper - flipped.begin() < lp.num_cols);
+    *at_upper = BasisStatus::AtLower;
+    solver.setBasis(flipped);
+    CHECK(solver.getBasis() == flipped);
+    solveAgain(true);
+
+    // A solve on the basis of other factors.
+    refresh();
+    solver.setBasis(slack);
+    solveAgain(false);
+
+    // The rows or the columns change and change back.
+    refresh();
+    const std::vector<Index> starts = {0};
+    const std::vector<Index> indices = {0, 1};
+    const std::vector<Real> values = {1.0, 1.0};
+    const std::vector<Real> lower = {-kInf};
+    const std::vector<Real> upper = {100.0};
+    solver.addRows(starts, indices, values, lower, upper);
+    solveAgain(false);
+    const std::vector<Index> added = {lp.num_rows};
+    solver.removeRows(added);
+    solveAgain(false);
+    refresh();
+    solver.addRows(starts, indices, values, lower, upper);
+    solver.removeRows(added);
+    solveAgain(false);
+
+    // The option off again.
+    refresh();
+    options.keep_start_factors = false;
+    solver.setOptions(options);
+    solveAgain(false);
+}
+
 TEST_CASE("DualSimplex: solves share the basis matrix until the model's matrix changes",
           "[dual_simplex][kept_basis]") {
     const LpProblem lp = keptBasisPacking();

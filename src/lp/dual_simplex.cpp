@@ -1458,6 +1458,7 @@ void DualSimplexSolver::refactorize() {
     ++factorization_serial_;
     factors_available_ = false;
     factors_available_ = lu_.factorizeUntil(augmented_, basis_, {});
+    factors_structure_serial_ = structure_serial_;
 }
 
 bool DualSimplexSolver::refactorize(const Deadline& deadline, Int RefactorStats::* trigger) {
@@ -1485,6 +1486,7 @@ bool DualSimplexSolver::refactorize(const Deadline& deadline, Int RefactorStats:
     ++factorization_serial_;
     factors_available_ = false;
     factors_available_ = lu_.factorizeUntil(augmented_, basis_, deadline);
+    factors_structure_serial_ = structure_serial_;
     return factors_available_;
 }
 
@@ -1585,6 +1587,7 @@ LpResult DualSimplexSolver::solve() {
     } stall_switch_scope{*this};
     repair_overshot_ = false;
     box_phase1_ran_ = false;
+    may_keep_factors_ = options_.keep_start_factors;
     LpResult res = solveWithColdFallback(deadline);
     // Overshooting a primal repair row (#539) trusts the dual phase to find
     // an entry that repairs it, which the row check before the pivot only
@@ -3058,8 +3061,12 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     }
     iterations_ = 0;
     // returnToBasis()'s factors (#890) are those of [A | -I] as it is.
-    const bool kept_start = std::exchange(kept_start_, false) && has_basis_ && factors_available_ &&
-                            lu_.dimension() == num_rows_;
+    const bool returned_start = std::exchange(kept_start_, false) && has_basis_ &&
+                                factors_available_ && lu_.dimension() == num_rows_;
+    // The last solve's factors are too, if nothing changed the basis (#935).
+    const bool in_memory_start =
+        std::exchange(may_keep_factors_, false) && !returned_start && factorsFitModel();
+    const bool kept_start = returned_start || in_memory_start;
     // Rebuild augmented matrix as [A | -I] for correct basis representation.
     if (kept_start ? deadline.passed() : !buildBasisMatrixSource(deadline)) {
         if (!has_basis_) {
@@ -3653,7 +3660,8 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
 
     // Barrier crossover can request lower fill for its warm start. Later
     // simplex refactorizations use the usual pivot search.
-    basis_start_stats_.kept_factors |= kept_start;
+    basis_start_stats_.kept_factors |= returned_start;
+    basis_start_stats_.factors_in_memory |= in_memory_start;
     const bool start_factored = kept_start || factorBasis(&RefactorStats::start);
     if (kept_start) {
         putBacktrackingBasis();
@@ -3679,9 +3687,9 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                            options_.pricing == PricingStrategy::Auto) &&
                           !dse_fell_back_;
     // The kept weights (#890) start this pass if its pricing is their kind.
-    const bool kept_weights =
-        kept_start && kept_start_weights_ && !dse_exact_init_pending_ && dse_active_ == want_dse;
-    if (kept_start && !kept_weights) {
+    const bool kept_weights = returned_start && kept_start_weights_ && !dse_exact_init_pending_ &&
+                              dse_active_ == want_dse;
+    if (returned_start && !kept_weights) {
         std::fill(devex_weights_.begin(), devex_weights_.end(), 1.0);
         dse_row_exact_.clear();
         devex_reset_count_ = 0;
@@ -9148,7 +9156,8 @@ void DualSimplexSolver::setBasis(std::span<const BasisStatus> basis) {
         return;
     }
 
-    // From here the next solve factorizes, also on the fast path.
+    // From here the next solve factorizes, also on the fast path, unless
+    // keep_start_factors finds its factors in memory.
     kept_start_ = false;
 
     // Fast path: identical basis status vector already installed.
@@ -9157,9 +9166,15 @@ void DualSimplexSolver::setBasis(std::span<const BasisStatus> basis) {
         return;
     }
 
+    // The same basic variables: the factors stay good for basis_ in its
+    // order, which the LU's positions follow.
+    const bool keep_factors =
+        options_.keep_start_factors && factorsFitModel() &&
+        std::ranges::all_of(basis_, [&](Index k) { return basis[k] == BasisStatus::Basic; });
+
     // Ensure solution vectors are allocated.
     optimal_basis_current_ = false;
-    factors_available_ = false;
+    factors_available_ = keep_factors;
     var_status_.resize(n);
     primal_.resize(n, 0.0);
     dual_.resize(num_rows_, 0.0);
@@ -9174,13 +9189,18 @@ void DualSimplexSolver::setBasis(std::span<const BasisStatus> basis) {
     dse_total_work_ = 0.0;
     dse_window_pivots_ = 0;
 
-    basis_.clear();
+    if (!keep_factors) {
+        basis_.clear();
+        basis_pos_.assign(n, -1);
+    }
     nonbasic_.clear();
     nonbasic_pos_.assign(n, -1);
-    basis_pos_.assign(n, -1);
 
     for (Index k = 0; k < n; ++k) {
         if (basis[k] == BasisStatus::Basic) {
+            if (keep_factors) {
+                continue;  // in place already
+            }
             var_status_[k] = BasisStatus::Basic;
             basis_pos_[k] = static_cast<Index>(basis_.size());
             basis_.push_back(k);
@@ -9270,6 +9290,7 @@ bool DualSimplexSolver::factorizeCurrentBasis(bool source_current) {
     try {
         factors_available_ = (source_current || buildBasisMatrixSource(deadline)) &&
                              lu_.factorizeUntil(augmented_, basis_, deadline);
+        factors_structure_serial_ = structure_serial_;
     } catch (const std::runtime_error&) {
         // Singular: the next solve's own start repairs it.
     }
