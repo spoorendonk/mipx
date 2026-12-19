@@ -1186,6 +1186,12 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
             }
             return static_cast<Int>(planned.size() - before);
         };
+        // Whether the bound left by refuting a side is news to the node. An LP
+        // value just outside the column's bounds leaves the bound it has, and
+        // a node tightened by that would meet the same point again, forever.
+        const auto refutingTightens = [](const CandidateProbes& p, bool up) {
+            return up ? p.down_ub < p.orig_ub : p.up_lb > p.orig_lb;
+        };
         // Stop at a side that needs no LP to be refuted (#921). It leaves the
         // sample of an infeasible one.
         const auto refuteUnsolved = [&](const Candidate& c, const CandidateProbes& p) {
@@ -1193,7 +1199,7 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
                 return false;
             }
             for (const bool up : {false, true}) {
-                if ((up ? p.cached_up : p.cached_down) != nullptr) {
+                if ((up ? p.cached_up : p.cached_down) != nullptr || !refutingTightens(p, up)) {
                     continue;
                 }
                 const bool empty = !(up ? p.solve_up : p.solve_down);
@@ -1206,8 +1212,9 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
             }
             return false;
         };
-        const auto refutedByProbe = [&](const Candidate& c, bool up, const LpResult& probe) {
-            if (refutes == nullptr || !closesSide(probe)) {
+        const auto refutedByProbe = [&](const Candidate& c, const CandidateProbes& p, bool up,
+                                        const LpResult& probe) {
+            if (refutes == nullptr || !closesSide(probe) || !refutingTightens(p, up)) {
                 return false;
             }
             selection.refuted = {
@@ -1336,7 +1343,7 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
                 break;
             }
             record(c, false, down, down_gain);
-            if (refutedByProbe(c, false, down)) {
+            if (refutedByProbe(c, probes, false, down)) {
                 break;
             }
             --remaining;
@@ -1360,7 +1367,7 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
                 break;
             }
             record(c, true, up, up_gain);
-            if (refutedByProbe(c, true, up)) {
+            if (refutedByProbe(c, probes, true, up)) {
                 break;
             }
             --remaining;

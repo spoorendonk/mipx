@@ -3345,7 +3345,8 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
                                 tighten_refuted_sides_ ? &tightened : nullptr);
     };
     bool branched = round(true);
-    // Each round shrinks an integer column's domain, so they end.
+    // Each round adds a bound strictly inside an integer column's domain, so
+    // they end.
     while (tightened) {
         node = std::move(*tightened);
         tightened.reset();
@@ -5157,11 +5158,13 @@ bool MipSolver::processNodeRound(
             }
             const Int id = node.id;
             const Int parent_id = node.parent_id;
+            const Real inherited_bound = node.lp_bound;
             auto [left, right] = createChildren(solvedNode(), column, node_primals_out[column]);
             BnbNode& live = up ? left : right;
             live.id = id;
             live.parent_id = parent_id;
-            live.lp_bound = node_obj_out;
+            // This LP may lack rows behind the inherited bound (#827).
+            live.lp_bound = std::max(node_obj_out, inherited_bound);
             // Its LP is no sample of a branching on this column.
             live.branch = {};
             live.parent_objective = -kInf;

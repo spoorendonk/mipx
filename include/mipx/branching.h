@@ -542,7 +542,9 @@ public:
     /// With `refutes`, the selection stops at the first side that this check or
     /// a probe's LP refutes, and names it in the result (#921). Both sides of a
     /// column are checked before either is solved; planned probes are all
-    /// checked before any is, so the result does not depend on the threads.
+    /// checked before any is, so the result does not depend on the threads. A
+    /// side whose refutation leaves the column's bounds as they are does not
+    /// count.
     BranchingSelection selectWithBranchTrace(
         DualSimplexSolver& lp, const LpProblem& problem, std::span<const Real> primal_values,
         std::span<const Real> col_lower, std::span<const Real> col_upper, Real node_objective,

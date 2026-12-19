@@ -78,6 +78,30 @@ const std::vector<TreeMode> kTreeModes{{1, ParallelMode::Deterministic, false},
                                        {2, ParallelMode::Deterministic, true},
                                        {2, ParallelMode::Opportunistic, false}};
 
+/// Random narrow knapsack rows over binaries, so that a side can be infeasible.
+LpProblem narrowKnapsacks(std::uint32_t seed, Index cols, Index rows) {
+    std::mt19937 rng(seed);
+    auto lp = binaries(cols);
+    for (auto& c : lp.obj) {
+        c = -static_cast<Real>(5 + rng() % 30);
+    }
+    std::vector<Triplet> entries;
+    std::vector<Real> lower;
+    std::vector<Real> upper;
+    for (Index i = 0; i < rows; ++i) {
+        Real total = 0.0;
+        for (Index j = 0; j < cols; ++j) {
+            const auto weight = static_cast<Real>(3 + rng() % 25);
+            total += weight;
+            entries.push_back({i, j, weight});
+        }
+        upper.push_back(std::floor(total / 2.2));
+        lower.push_back(upper.back() - 40.0);
+    }
+    setRows(lp, entries, lower, upper);
+    return lp;
+}
+
 }  // namespace
 
 TEST_CASE("A selection asked to stops at the first side a probe's LP refutes",
@@ -126,6 +150,38 @@ TEST_CASE("A selection asked to stops at the first side a probe's LP refutes",
     // The samples taken on the way stand.
     CHECK(branching.downReliability(0) + branching.cutoffs(0, false) == 1);
     CHECK(branching.upReliability(0) + branching.cutoffs(0, true) == (up ? 1 : 0));
+}
+
+TEST_CASE("A refuted side that leaves the column's bounds as they are does not count",
+          "[branching][refuted]") {
+    // The LP value is outside the column's bounds by a tolerance, so the side
+    // beyond them is empty and the other one is the whole domain. A node
+    // tightened by that would be solved to the same point forever.
+    auto lp = binaries(1);
+    lp.col_type = {VarType::Integer};
+    lp.col_lower = {1.0};
+    lp.col_upper = {3.0};
+    setRows(lp, {{0, 0, 1.0}}, {-kInf}, {10.0});
+    const bool above = GENERATE(false, true);
+    const bool propagation = GENERATE(false, true);
+    const Int threads = GENERATE(0, 1);
+    CAPTURE(above, propagation, threads);
+    const std::vector<Real> primals{above ? 3.0 + 5e-6 : 1.0 - 5e-6};
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    solver.load(lp);
+    REQUIRE(solver.solve().status == Status::Optimal);
+    ReliabilityBranching branching;
+    branching.reset(lp.num_cols);
+    BranchingTelemetry telemetry;
+    std::vector<StrongBranchPseudocostSample> samples;
+    const BranchSideCheck refutes = [&](Index, bool up, Real) {
+        return propagation && up == above;
+    };
+    const auto selection = branching.selectDeferred(solver, lp, primals, lp.col_lower, lp.col_upper,
+                                                    0.0, 8, telemetry, samples, threads, &refutes);
+    CHECK_FALSE(selection.refuted);
+    CHECK(selection.variable == 0);
 }
 
 TEST_CASE("Both sides of a column are propagated before either is solved", "[branching][refuted]") {
@@ -291,27 +347,13 @@ TEST_CASE("Tightening refuted sides keeps the optimum", "[mip][refuted]") {
     constexpr Index kRows = 5;
     Int refuted = 0;
     for (std::uint32_t seed = 1; seed <= 8; ++seed) {
-        std::mt19937 rng(seed);
-        auto lp = binaries(kCols);
+        const auto lp = narrowKnapsacks(seed, kCols, kRows);
         std::vector<std::vector<Real>> weight(kRows, std::vector<Real>(kCols));
-        std::vector<Triplet> entries;
-        std::vector<Real> lower;
-        std::vector<Real> upper;
-        for (auto& c : lp.obj) {
-            c = -static_cast<Real>(5 + rng() % 30);
-        }
         for (Index i = 0; i < kRows; ++i) {
-            Real total = 0.0;
             for (Index j = 0; j < kCols; ++j) {
-                weight[i][j] = static_cast<Real>(3 + rng() % 25);
-                total += weight[i][j];
-                entries.push_back({i, j, weight[i][j]});
+                weight[i][j] = lp.matrix.coeff(i, j);
             }
-            // Narrow rows, so that a side can be infeasible.
-            upper.push_back(std::floor(total / 2.2));
-            lower.push_back(upper.back() - 40.0);
         }
-        setRows(lp, entries, lower, upper);
         Real best = kInf;
         for (std::uint32_t x = 0; x < (1U << kCols); ++x) {
             bool feasible = true;
@@ -320,7 +362,7 @@ TEST_CASE("Tightening refuted sides keeps the optimum", "[mip][refuted]") {
                 for (Index j = 0; j < kCols; ++j) {
                     activity += (x >> j & 1U) != 0 ? weight[i][j] : 0.0;
                 }
-                feasible = activity >= lower[i] && activity <= upper[i];
+                feasible = activity >= lp.row_lower[i] && activity <= lp.row_upper[i];
             }
             if (feasible) {
                 Real cost = 0.0;
@@ -351,6 +393,41 @@ TEST_CASE("Tightening refuted sides keeps the optimum", "[mip][refuted]") {
                 refuted += refutedSides(solver);
                 CHECK((tighten || refutedSides(solver) == 0));
             }
+        }
+    }
+    CHECK(refuted > 0);
+}
+
+TEST_CASE("The deterministic tree repeats its search with tightened nodes", "[mip][refuted]") {
+    // Batches depend on the thread count, so only runs at one count compare.
+    const bool parallel_strong_branching = GENERATE(false, true);
+    CAPTURE(parallel_strong_branching);
+    const auto run = [&](const LpProblem& lp) {
+        MipSolver solver;
+        configure(solver, {4, ParallelMode::Deterministic, true}, true);
+        solver.setParallelStrongBranching(parallel_strong_branching);
+        solver.load(lp);
+        const auto result = solver.solve();
+        const auto& stats = solver.getLpStats();
+        return std::tuple{result.status,
+                          result.objective,
+                          result.best_bound,
+                          result.nodes,
+                          result.lp_iterations,
+                          result.work_units,
+                          solver.getBranchingStats().strong_branch_probes,
+                          stats.sides_refuted_by_propagation,
+                          stats.sides_refuted_by_lp,
+                          stats.sides_refuted_by_cutoff};
+    };
+    Int refuted = 0;
+    for (std::uint32_t seed = 1; seed <= 6; ++seed) {
+        CAPTURE(seed);
+        const auto lp = narrowKnapsacks(seed, 16, 5);
+        const auto expected = run(lp);
+        refuted += std::get<7>(expected) + std::get<8>(expected) + std::get<9>(expected);
+        for (Int repeat = 0; repeat < 3; ++repeat) {
+            CHECK((run(lp) == expected));
         }
     }
     CHECK(refuted > 0);
