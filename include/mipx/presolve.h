@@ -1182,11 +1182,12 @@ private:
     /// can, or follows a bound rounded by a hair, so it needs a proof (#942).
     bool doubtful_verdict_ = false;
     /// An integer column took a bound rounded a whole unit on from a value
-    /// less than kDoubtfulMiss past its rounding tolerance, or one that
-    /// integer logic took from displaced rows.
+    /// less than kDoubtfulMiss past its rounding tolerance, or the clique
+    /// table's reductions came from displaced rows.
     bool rounded_by_a_hair_ = false;
-    /// Fixings moved a row by more than the propagator's tolerance, so what
-    /// integer logic concludes from the rows may be wrong.
+    /// Fixings moved a row by enough that, grown through a small coefficient,
+    /// it can pass the propagator's tolerance (chargeFixing), so what integer
+    /// logic concludes from the rows may be wrong.
     bool row_displaced_ = false;
     /// HiGHS's trySparsify: sparsify runs at the next fixpoint, once, and
     /// again after probing.

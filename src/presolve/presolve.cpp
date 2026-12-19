@@ -3415,7 +3415,11 @@ void Presolver::addSideRounding(Index row, Real shift, Real lo, Real up) {
 void Presolver::chargeFixing(Index row, Real displacement) {
     row_coef_rounding_[row] += std::abs(displacement);
     row_coef_rel_abs_[row] += std::abs(displacement);
-    row_displaced_ = row_displaced_ || row_coef_rounding_[row] > DomainPropagator::kTol;
+    // Dividing the row by a small coefficient, as normaliseCliqueRows and a
+    // merge of parallel rows do, grows the displacement with no charge here.
+    constexpr Real kLargestGrowth = 1e3;
+    row_displaced_ =
+        row_displaced_ || row_coef_rounding_[row] > DomainPropagator::kTol / kLargestGrowth;
 }
 
 Real Presolver::sideRounding(Index row) const {
@@ -6495,6 +6499,9 @@ Index Presolver::applyTableReductions(LpProblem& lp, const TableReductions& foun
                                       std::vector<uint8_t>& next_dirty_rows,
                                       std::vector<uint8_t>& next_dirty_cols, TableCounts& counts) {
     Index changes = 0;
+    // What the tables took from displaced rows, bounds and substitutions, may
+    // be a whole unit off.
+    rounded_by_a_hair_ = rounded_by_a_hair_ || row_displaced_;
     // The integer columns take the bounds, and the continuous ones only
     // found.continuous_hulls (probing's hulls, on the sides they set): a
     // continuous column's propagated bound is implied by the rows, and
@@ -6530,9 +6537,6 @@ Index Presolver::applyTableReductions(LpProblem& lp, const TableReductions& foun
             return changes;
         }
         const bool was_fixed = lp.col_upper[j] - lp.col_lower[j] <= kTol;
-        // What a displaced row cut off may be a whole unit too much.
-        rounded_by_a_hair_ =
-            rounded_by_a_hair_ || (row_displaced_ && lp.col_type[j] != VarType::Continuous);
         lp.col_lower[j] = new_lo;
         lp.col_upper[j] = std::max(new_up, new_lo);
         next_dirty_cols[j] = 1;

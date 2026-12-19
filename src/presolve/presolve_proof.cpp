@@ -292,6 +292,7 @@ bool PresolveProof::missesLattice(Index row) const {
     std::vector<Real> coefficients;
     bool fractional = false;
     Real terms = 0.0;  // The size of the candidates' terms.
+    Real off = 0.0;    // How far off_integer_ lets them leave the lattice.
     for (const auto& [col, coefficient] : rows_[row].coefficients) {
         const Real a = coefficient.lower;
         // Free: room for two integers, not one and what off_integer_ adds.
@@ -299,6 +300,7 @@ bool PresolveProof::missesLattice(Index row) const {
                                a == coefficient.upper && std::abs(a) < kExactInteger;
         if (candidate) {
             coefficients.push_back(a);
+            off += std::abs(a) * off_integer_[col];
             const Real largest = std::max(std::abs(bounds_[col].lower), bounds_[col].upper);
             terms += std::min(std::abs(a) * largest, kLargestTerm);
         } else {
@@ -316,7 +318,7 @@ bool PresolveProof::missesLattice(Index row) const {
     };
     if (divisor != 0 && finite(sides)) {
         const Real unit = static_cast<Real>(divisor);
-        if (noInteger(sides.lower / unit, sides.upper / unit)) {
+        if (noInteger((sides.lower - off) / unit, (sides.upper + off) / unit)) {
             return true;
         }
     }
@@ -334,7 +336,7 @@ bool PresolveProof::missesLattice(Index row) const {
         })) {
         return false;
     }
-    const Real room = kScaledRounding * terms;
+    const Real room = off + kScaledRounding * terms;
     return noInteger((scaled_sides.lower - room) * scale, (scaled_sides.upper + room) * scale);
 }
 

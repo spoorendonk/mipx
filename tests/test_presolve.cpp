@@ -9006,15 +9006,70 @@ TEST_CASE("Regression #942: presolve's own displacements do not make a model inf
                                    {3, 0, 1.0},
                                    {3, 2, 1.0}});
 
-    for (const LpProblem* lp :
-         {&tie, &tie_and_fixed, &tie_and_side, &small_coefficient, &enumerated, &covered}) {
+    // The same with one such column. Its 5e-9 is below the propagator's
+    // tolerance, but the clique normalisation divides the row by 1e-3 and then
+    // rounds its side down to x0 + x1 + x2 <= 1.
+    LpProblem scaled;
+    scaled.num_cols = 4;
+    scaled.obj = {0.0, 0.0, 0.0, 1.0};
+    scaled.col_lower.assign(4, 0.0);
+    scaled.col_upper = {1.0, 1.0, 1.0, 5e-9};
+    scaled.col_type.assign(3, VarType::Integer);
+    scaled.col_type.push_back(VarType::Continuous);
+    scaled.num_rows = 4;
+    scaled.row_lower = {-kInf, 1.0, 1.0, 1.0};
+    scaled.row_upper = {2e-3 - 4e-9, kInf, kInf, kInf};
+    scaled.matrix = SparseMatrix(4, 4,
+                                 {{0, 0, 1e-3},
+                                  {0, 1, 1e-3},
+                                  {0, 2, 1e-3},
+                                  {0, 3, -1.0},
+                                  {1, 0, 1.0},
+                                  {1, 1, 1.0},
+                                  {2, 1, 1.0},
+                                  {2, 2, 1.0},
+                                  {3, 0, 1.0},
+                                  {3, 2, 1.0}});
+
+    // Feasible at x = (1, 1) with the ten continuous columns at 5e-9. Fixed at
+    // 0, they exclude that point and the tables substitute x1 = 1 - x0. The
+    // third and fourth rows are then z + w >= 1 and z + w <= -1, which the
+    // intersection of parallel rows finds 2 apart.
+    LpProblem substituted;
+    substituted.num_cols = 14;
+    substituted.obj = {1.0, 2.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0};
+    substituted.col_lower.assign(14, 0.0);
+    substituted.col_lower[12] = substituted.col_lower[13] = -kInf;
+    substituted.col_upper.assign(14, 5e-9);
+    substituted.col_upper[0] = substituted.col_upper[1] = 1.0;
+    substituted.col_upper[12] = substituted.col_upper[13] = kInf;
+    substituted.col_type.assign(2, VarType::Integer);
+    substituted.col_type.resize(14, VarType::Continuous);
+    substituted.num_rows = 5;
+    substituted.row_lower = {-kInf, 1.0, 2.0, -kInf, -100.0};
+    substituted.row_upper = {2e-3 - 9.9e-8, kInf, kInf, -2.0, 100.0};
+    std::vector<Triplet> entries = {{0, 0, 1e-3}, {0, 1, 1e-3}, {1, 0, 1.0},  {1, 1, 1.0},
+                                    {2, 0, 1.0},  {2, 1, 1.0},  {2, 12, 1.0}, {2, 13, 1.0},
+                                    {3, 0, -1.0}, {3, 1, -1.0}, {3, 12, 1.0}, {3, 13, 1.0},
+                                    {4, 12, 1.0}, {4, 13, -1.0}};
+    for (Index j = 2; j < 12; ++j) {
+        entries.push_back({0, j, -2.0});
+    }
+    substituted.matrix = SparseMatrix(5, 14, entries);
+
+    for (const LpProblem* lp : {&tie, &tie_and_fixed, &tie_and_side, &small_coefficient,
+                                &enumerated, &covered, &scaled, &substituted}) {
         for (const auto& options : {PresolveOptions{}, PresolveOptions::legacy(),
                                     PresolveOptions::dualSimplex(), PresolveOptions::mip()}) {
-            CAPTURE(lp->num_rows, lp->num_cols);
-            Presolver presolver;
-            presolver.setOptions(options);
-            (void)presolver.presolve(*lp);
-            CHECK_FALSE(presolver.isInfeasible());
+            for (const bool intersect : {false, true}) {
+                CAPTURE(lp->num_rows, lp->num_cols, intersect);
+                PresolveOptions with = options;
+                with.enable_parallel_row_intersection = intersect;
+                Presolver presolver;
+                presolver.setOptions(with);
+                (void)presolver.presolve(*lp);
+                CHECK_FALSE(presolver.isInfeasible());
+            }
         }
     }
 }
@@ -9056,6 +9111,13 @@ TEST_CASE("Presolve: a small miss that the replay proves stays infeasible (#942)
     lattice.matrix = SparseMatrix(1, 2, {{0, 0, 0.1}, {0, 1, -0.3}});
     lattice.row_lower = {0x1p-25};
     lattice.row_upper = {0x1p-25};
+    CHECK_FALSE(proves(lattice));
+    // At its loaded upper bound, 1e-12 short of 1, x0 meets the row.
+    lattice.col_lower = {0.0, 0.0};
+    lattice.col_upper = {1.0 - 1e-12, 1.0};
+    lattice.matrix = SparseMatrix(1, 2, {{0, 0, 1e5}, {0, 1, 1e5}});
+    lattice.row_lower = {1e5 - 1e-7};
+    lattice.row_upper = {1e5 - 1e-7};
     CHECK_FALSE(proves(lattice));
 
     // x0 + x1 >= 2 + 1e-4 with both at most 1, in continuous columns.
