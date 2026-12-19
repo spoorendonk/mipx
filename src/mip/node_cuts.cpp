@@ -13,8 +13,9 @@ constexpr double kWorkUnitsPerTick = 1e-6;
 constexpr double kFreeWork = 1000.0;
 constexpr double kLpWorkShare = 0.2;
 
-/// The path family alone, with the root's choice of cut generation.
-CutFamilyConfig pathOnly(const CutFamilyConfig& root) {
+/// The path family, and the tableau family if asked for, with the root's
+/// choice of cut generation.
+CutFamilyConfig nodeFamilies(const CutFamilyConfig& root, bool tableau) {
     CutFamilyConfig config;
     config.gomory = false;
     config.mir = false;
@@ -31,7 +32,7 @@ CutFamilyConfig pathOnly(const CutFamilyConfig& root) {
     config.multi_row = false;
     config.flow_cover = false;
     config.aggregate = false;
-    config.tableau = false;
+    config.tableau = tableau;
     config.path = true;
     config.cut_generation_covers = root.cut_generation_covers;
     return config;
@@ -40,8 +41,8 @@ CutFamilyConfig pathOnly(const CutFamilyConfig& root) {
 }  // namespace
 
 NodeCutSeparator::NodeCutSeparator(const LpProblem& model, const VariableBoundStore& bounds,
-                                   bool row_bounds, const CutFamilyConfig& config, bool strengthen,
-                                   const Deadline& deadline)
+                                   bool row_bounds, const CutFamilyConfig& config, bool tableau,
+                                   bool strengthen, const Deadline& deadline)
     : model_(model), bounds_(bounds), row_limit_(model.num_rows) {
     if (row_bounds) {
         if (bounds_.numVUBs() == 0 && bounds_.numVLBs() == 0) {
@@ -53,7 +54,7 @@ NodeCutSeparator::NodeCutSeparator(const LpProblem& model, const VariableBoundSt
     if (bounds_.numVUBs() > 0 || bounds_.numVLBs() > 0) {
         separators_.setVariableBoundStore(&bounds_);
     }
-    separators_.setConfig(pathOnly(config));
+    separators_.setConfig(nodeFamilies(config, tableau));
     separators_.setMaxCutsPerFamily(kMaxCutsPerRound);
     separators_.setStrengthenCuts(strengthen);
     separators_.setDeadline(deadline);
@@ -62,6 +63,7 @@ NodeCutSeparator::NodeCutSeparator(const LpProblem& model, const VariableBoundSt
 std::vector<Cut> NodeCutSeparator::separate(DualSimplexSolver& lp, std::span<const Real> primals,
                                             double& work) {
     separators_.setGlobalRowCount(lp.numRows());
+    separators_.setTableauLpIterations(lp_iterations_);
     CutPool pool;
     pool.rejectDuplicatesOnly();
     CutSeparationStats stats;

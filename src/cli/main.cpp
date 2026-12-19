@@ -240,6 +240,7 @@ void printUsage(FILE* out) {
                  "[--restart-cuts|--no-restart-cuts] "
                  "[--root-cut-removal|--no-root-cut-removal (one thread only)] "
                  "[--node-cuts|--no-node-cuts (one thread only)] "
+                 "[--node-tableau-cuts|--no-node-tableau-cuts (with --node-cuts)] "
                  "[--tableau-cuts|--no-tableau-cuts] "
                  "[--clique-search|--no-clique-search] "
                  "[--row-variable-bounds|--no-row-variable-bounds] "
@@ -626,6 +627,7 @@ int main(int argc, char* argv[]) {
     std::optional<bool> restart_cuts;
     std::optional<bool> root_cut_removal;
     bool node_cuts = false;
+    bool node_tableau_cuts = false;
     bool probing_enabled = false;
     std::optional<mipx::Int> probing_rounds;
     std::optional<mipx::Int> probing_probes;
@@ -942,6 +944,10 @@ int main(int argc, char* argv[]) {
             node_cuts = true;
         } else if (arg == "--no-node-cuts") {
             node_cuts = false;
+        } else if (arg == "--node-tableau-cuts") {
+            node_tableau_cuts = true;
+        } else if (arg == "--no-node-tableau-cuts") {
+            node_tableau_cuts = false;
         } else if (arg == "--probing") {
             probing_enabled = true;
         } else if (arg == "--no-probing") {
@@ -1891,6 +1897,9 @@ int main(int argc, char* argv[]) {
                      "ignored with --threads %d\n",
                      num_threads);
     }
+    if (node_tableau_cuts && !node_cuts) {
+        std::fprintf(stderr, "Warning: --node-tableau-cuts is ignored without --node-cuts\n");
+    }
     if (node_cuts && num_threads > 1) {
         std::fprintf(stderr,
                      "Warning: --node-cuts applies to one thread only; "
@@ -2205,6 +2214,7 @@ int main(int argc, char* argv[]) {
                 solver.setRootCutRemoval(*root_cut_removal);
             }
             solver.setNodeCuts(node_cuts);
+            solver.setNodeTableauCuts(node_tableau_cuts);
             solver.setProbingEnabled(probing_enabled);
             if (probing_rounds) {
                 solver.setProbingMaxRounds(*probing_rounds);

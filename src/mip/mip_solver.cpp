@@ -3341,11 +3341,15 @@ LpResult MipSolver::separateSlackCuts(DualSimplexSolver& lp, NodeScratch& scratc
         const Index keep_rows = lp.numRows();
         const auto basis = lp.getBasis();
         const Real before = node_result.objective;
+        const Int iterations_before = iterations;
         lp.addRows(starts, col_indices, values, row_lower, row_upper);
         node_result = lp.solve();
         iterations += node_result.iterations;
         work += node_result.work_units;
         node_result = resolveNodeLpWithoutVerdict(lp, node_result, iterations, work);
+        if (scratch.node_cuts != nullptr) {
+            scratch.node_cuts->countLpIterations(iterations - iterations_before);
+        }
         if (node_result.status != Status::Optimal && node_result.status != Status::Infeasible) {
             // Without them the node had an optimum. They stay out for good.
             node_result =
@@ -4121,6 +4125,7 @@ bool MipSolver::processNodeRound(
     auto node_result = solveNodeLp(true);
     if (node_scratch.node_cuts != nullptr) {
         node_scratch.node_cuts->countLpWork(node_result.work_units);
+        node_scratch.node_cuts->countLpIterations(node_result.iterations);
     }
     node_stats.lp_solve_seconds +=
         std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -9982,7 +9987,8 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     std::optional<NodeCutSeparator> node_cuts;
     if (nodeCutsActive() && problem_.hasIntegers()) {
         node_cuts.emplace(problem_, vb_store_, row_variable_bounds_, cut_family_config_,
-                          cut_strengthening_, Deadline::after(timeLeft()));
+                          node_tableau_cuts_enabled_, cut_strengthening_,
+                          Deadline::after(timeLeft()));
         total_work += node_cuts->setupWork();
     }
     LpProblem root_certificate_problem;

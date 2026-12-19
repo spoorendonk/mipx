@@ -1448,6 +1448,9 @@ public:
     /// setTreeCutsEnabled() and setReconvergenceCutsEnabled(), whose rows would
     /// stand in the way. Off by default.
     void setNodeCuts(bool enabled) { node_cuts_enabled_ = enabled; }
+    /// With setNodeCuts(), separate tableau cuts too, as HiGHS does at nodes
+    /// (#953), under the same limits. Off by default.
+    void setNodeTableauCuts(bool enabled) { node_tableau_cuts_enabled_ = enabled; }
     /// Called with each cut that setNodeCuts() pools, over the columns of the
     /// model the tree works on: presolved, and after any root restart.
     void setNodeCutObserver(std::function<void(const Cut&)> observer) {
@@ -2517,6 +2520,7 @@ private:
     // gaps better, 2 worse), though worse on three instances of the #705 panel.
     bool root_cut_removal_enabled_ = true;
     bool node_cuts_enabled_ = false;
+    bool node_tableau_cuts_enabled_ = false;
     std::function<void(const Cut&)> node_cut_observer_;
     // Set for the run a root restart starts: the incumbent's objective, whose
     // point the caller holds. solve() sets it from objective_cutoff_.

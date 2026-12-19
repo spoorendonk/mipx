@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <memory>
 #include <optional>
@@ -109,7 +110,8 @@ struct Run {
     std::vector<Cut> cuts;
 };
 
-Run solveWithNodeCuts(const LpProblem& model, Int threads = 1, bool old_tree_cuts = false) {
+Run solveWithNodeCuts(const LpProblem& model, Int threads = 1, bool old_tree_cuts = false,
+                      bool tableau = false) {
     Run run;
     MipSolver solver;
     solver.setVerbose(false);
@@ -123,6 +125,7 @@ Run solveWithNodeCuts(const LpProblem& model, Int threads = 1, bool old_tree_cut
     solver.setRootHeuristicThresholds(0, 0);
     solver.setTreeCutsEnabled(old_tree_cuts);
     solver.setNodeCuts(true);
+    solver.setNodeTableauCuts(tableau);
     solver.setNodeCutObserver([&](const Cut& cut) { run.cuts.push_back(cut); });
     solver.load(model);
     run.result = solver.solve();
@@ -141,14 +144,17 @@ Cut upperCut(std::vector<Index> indices, std::vector<Real> values, Real upper) {
 }  // namespace
 
 TEST_CASE("Node cuts: no integer point violates one, and the optimum is kept", "[nodecuts]") {
+    const bool tableau = GENERATE(false, true);
+    CAPTURE(tableau);
     std::mt19937 rng(946);
     Int pooled = 0;
     Int added = 0;
+    Int from_tableau = 0;
     for (Int k = 0; k < 20; ++k) {
         CAPTURE(k);
         const LpProblem model = lotSizing(rng);
         const std::optional<Real> optimum = minimumOver(model, model.obj);
-        const Run run = solveWithNodeCuts(model);
+        const Run run = solveWithNodeCuts(model, 1, false, tableau);
         if (!optimum) {
             CHECK(run.result.status == Status::Infeasible);
             continue;
@@ -160,12 +166,14 @@ TEST_CASE("Node cuts: no integer point violates one, and the optimum is kept", "
         for (const Cut& cut : run.cuts) {
             CHECK(cut.isUnconditionalGlobal());
             checkValid(model, cut);
+            from_tableau += cut.family == CutFamily::Tableau ? 1 : 0;
         }
         pooled += run.stats.node_cuts_pooled;
         added += run.stats.node_cuts_added;
     }
     CHECK(pooled > 20);
     CHECK(added > 10);
+    CHECK((from_tableau > 10) == tableau);
 }
 
 TEST_CASE("Node cuts: none with more threads or with the old tree cuts", "[nodecuts]") {
@@ -184,7 +192,7 @@ TEST_CASE("Node cuts: none with more threads or with the old tree cuts", "[nodec
 TEST_CASE("Node cuts: the rows added are at most the model's own", "[nodecuts]") {
     std::mt19937 rng(946);
     const LpProblem model = lotSizing(rng);
-    NodeCutSeparator separator(model, VariableBoundStore{}, true, CutFamilyConfig{}, false,
+    NodeCutSeparator separator(model, VariableBoundStore{}, true, CutFamilyConfig{}, false, false,
                                Deadline{});
     CHECK(separator.withinWorkBudget());
     separator.countRows(model.num_rows - 1);

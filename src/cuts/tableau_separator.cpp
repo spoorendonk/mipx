@@ -16,7 +16,8 @@
 // - aggregate() relaxes every coefficient up to 1e-9 into a finite bound. HiGHS
 //   drops one only where its bound makes it negligible. Both keep a residue on
 //   a column without the bound, which fails the size test in isTractable().
-// - The LP iterations do not add to the total number of tries.
+// - The LP iterations add to the total number of tries at tree nodes only
+//   (setTableauLpIterations(), #953).
 // - A sum that needs a row valid only in a subtree is skipped: HiGHS's LP
 //   rows are all global.
 // - A family may offer far fewer cuts here than HiGHS puts in its pool. The
@@ -161,7 +162,8 @@ Int SeparatorManager::separateTableau(DualSimplexSolver& lp, const LpProblem& pr
         tableau_detail::makeRowProvenance(lp, problem, global_row_count_, local_rows_));
 
     std::vector<FractionalBasic> basics = fractionalBasics(lp, trans_lp, primals);
-    const std::int64_t tries_left = 5000 + 50 * tableau_calls_ - tableau_tries_;
+    const std::int64_t tries_left =
+        5000 + 50 * tableau_calls_ + tableau_lp_iterations_ / 10 - tableau_tries_;
     if (basics.empty() || tries_left <= 0) {
         work_ += trans_lp.work();
         return 0;

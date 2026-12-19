@@ -119,10 +119,12 @@ struct CutFamilyConfig {
     bool flow_cover = false;
     bool aggregate = false;
     // CMIR and path mixing cuts of rows aggregated along paths of continuous
-    // columns (HiGHS's HighsPathSeparator, #761). Root only.
+    // columns (HiGHS's HighsPathSeparator, #761). At the root, and at tree
+    // nodes with MipSolver::setNodeCuts() (#946).
     bool path = false;
     // Lifted covers and CMIR cuts of the LP rows summed by rows of the basis
-    // inverse (HiGHS's HighsTableauSeparator, #882). Root only.
+    // inverse (HiGHS's HighsTableauSeparator, #882). At the root, and at tree
+    // nodes with MipSolver::setNodeTableauCuts() (#953).
     bool tableau = false;
 };
 
@@ -150,6 +152,10 @@ public:
     /// The solve's LP iterations so far, which the clique search's work limit
     /// grows with (HiGHS's total_lp_iterations).
     void setLpIterations(std::int64_t n) { lp_iterations_ = n; }
+    /// The LP iterations whose tenth the tableau separator may try rows for on
+    /// top of its limit, as HiGHS's total_lp_iterations there. 0, the default,
+    /// at the root, where the rest of the limit is seldom reached.
+    void setTableauLpIterations(std::int64_t n) { tableau_lp_iterations_ = n; }
     /// Attach a persistent clique table. When set, the clique family also
     /// separates maximal-clique inequalities from the table in addition to the
     /// pairwise row scan. The table must outlive the manager.
@@ -332,6 +338,7 @@ private:
     // one manager makes: HiGHS's getNumCalls() and numTries.
     std::int64_t tableau_calls_ = 0;
     std::int64_t tableau_tries_ = 0;
+    std::int64_t tableau_lp_iterations_ = 0;
 };
 
 }  // namespace mipx
