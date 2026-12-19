@@ -878,6 +878,9 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
             }
             for (auto& c : std::span(candidates).first(shortlist.size())) {
                 if (std::ranges::contains(pairs, c.var, &ProbedPair::variable)) {
+                    // It goes by its probes, also where an earlier rescoring,
+                    // before they were complete, found it reliable.
+                    c.reliable = false;
                     continue;
                 }
                 c.reliable = isReliable(c.var, needed);
@@ -974,8 +977,9 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
             });
             return cached == cached_probes.end() ? nullptr : &cached->outcome;
         };
-        // Planned probes (#798): this pass's fresh probes, run before the
-        // ranking loop on copies of the node's LP, and their outcomes.
+        // Planned probes (#798), run on copies of the node's LP, and their
+        // outcomes: all of this pass's fresh probes, before the loop below, or
+        // with until_best one candidate's at a time, inside it.
         struct PlannedProbe {
             Index variable;
             bool up;

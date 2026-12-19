@@ -1666,12 +1666,17 @@ TEST_CASE("Look-ahead leaves a pair alone that a reliable column outscores", "[b
 
 TEST_CASE("Probing until the best is reliable keeps a product pass's probes", "[branching]") {
     auto lp = twoBinaryProbeProblem();
+    // What column 1's probes find: more than column 0's 1 a side, or less, where
+    // its prediction of 5, reliable once the budget is spent, must not count.
+    const auto [down, up_gain, expected] =
+        GENERATE(std::tuple{kInf, 4.0, 1}, std::tuple{-kInf, 0.5, 0});
+    CAPTURE(down);
     // Column 0 is predicted best, and probed first. The non-finite gain of
     // column 1 ends the product pass, with the LP budget spent by then.
     ScriptedBranchProbes solver({{Status::Optimal, 1.0, 5'000},
                                  {Status::Optimal, 1.0, 5'000},
-                                 {Status::Optimal, kInf, 20'000},
-                                 {Status::Optimal, 4.0}});
+                                 {Status::Optimal, down, 20'000},
+                                 {Status::Optimal, up_gain}});
     solver.load(lp);
     ReliabilityBranching branching;
     branching.reset(lp.num_cols);
@@ -1684,8 +1689,10 @@ TEST_CASE("Probing until the best is reliable keeps a product pass's probes", "[
     }
     BranchingTelemetry telemetry;
     const std::vector<Real> primals = {0.5, 0.5};
-    CHECK(branching.select(solver, lp, primals, lp.col_lower, lp.col_upper, 0.0, false, telemetry)
-              .variable == 1);
+    const auto selection =
+        branching.select(solver, lp, primals, lp.col_lower, lp.col_upper, 0.0, false, telemetry);
+    CHECK(selection.variable == expected);
+    CHECK_FALSE(selection.used_reliable_pseudocost);
     CHECK(telemetry.strong_branch_probes == 4);
 }
 
