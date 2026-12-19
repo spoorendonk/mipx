@@ -22,20 +22,38 @@ namespace mipx {
 /// conflict can name a reason for them. A list holds only what its node found
 /// beyond the list that the node itself started from, its `parent` (#929).
 struct InheritedBounds {
-    struct Column {
-        Index col;
-        Real lower;
-        Real upper;
+    /// One side of a column, the lower one at code 2 * col, the upper one at
+    /// 2 * col + 1. On large trees these are most of the memory, so a value
+    /// takes 4 bytes; `wide` has those that do not fit.
+    struct Bound {
+        std::uint32_t code;
+        std::int32_t value;
     };
-    /// Longest chain of lists. The next one holds all columns again, so that
+    struct WideBound {
+        std::uint32_t code;
+        Real value;
+    };
+    /// Longest chain of lists. The next one holds all bounds again, so that
     /// reading and freeing a chain stay bounded in a deep tree.
     static constexpr Int kMaxLinks = 256;
 
-    std::vector<Column> columns;
+    std::vector<Bound> bounds;
+    std::vector<WideBound> wide;
     Real cutoff = kInf;
     std::shared_ptr<const InheritedBounds> parent;
     Int links = 1;
 
+    void add(std::uint32_t code, Real value);
+    /// Calls visit(code, value) for each bound of this list alone.
+    template <typename Visit>
+    void visitOwn(Visit visit) const {
+        for (const auto& [code, value] : bounds) {
+            visit(code, static_cast<Real>(value));
+        }
+        for (const auto& [code, value] : wide) {
+            visit(code, value);
+        }
+    }
     /// Tighten lower/upper to the bounds of this list and of those it builds on.
     void tighten(std::span<Real> lower, std::span<Real> upper) const;
 };

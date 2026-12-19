@@ -1671,10 +1671,23 @@ Real pseudocostNodeEstimate(const ReliabilityBranching& rule, const LpProblem& p
 
 void InheritedBounds::tighten(std::span<Real> lower, std::span<Real> upper) const {
     for (const auto* list = this; list != nullptr; list = list->parent.get()) {
-        for (const auto& column : list->columns) {
-            lower[column.col] = std::max(lower[column.col], column.lower);
-            upper[column.col] = std::min(upper[column.col], column.upper);
-        }
+        list->visitOwn([&](std::uint32_t code, Real value) {
+            const auto col = code / 2;
+            if (code % 2 == 0) {
+                lower[col] = std::max(lower[col], value);
+            } else {
+                upper[col] = std::min(upper[col], value);
+            }
+        });
+    }
+}
+
+void InheritedBounds::add(std::uint32_t code, Real value) {
+    using Limits = std::numeric_limits<std::int32_t>;
+    if (value >= Limits::min() && value <= Limits::max() && value == std::trunc(value)) {
+        bounds.push_back({code, static_cast<std::int32_t>(value)});
+    } else {
+        wide.push_back({code, value});
     }
 }
 
@@ -1682,18 +1695,23 @@ std::shared_ptr<const InheritedBounds> boundsForChildren(
     const LpProblem& problem, std::shared_ptr<const InheritedBounds> parent,
     std::span<const Real> entry_lower, std::span<const Real> entry_upper,
     std::span<const Real> lower, std::span<const Real> upper, Real cutoff) {
-    InheritedBounds found;
+    std::vector<std::uint32_t> tightened;  // InheritedBounds::Bound's codes.
     for (Index j = 0; j < problem.num_cols; ++j) {
         if (problem.col_type[j] != VarType::Integer && problem.col_type[j] != VarType::Binary) {
             continue;
         }
-        if (lower[j] > entry_lower[j] || upper[j] < entry_upper[j]) {
-            found.columns.push_back({j, lower[j], upper[j]});
+        const auto code = 2 * static_cast<std::uint32_t>(j);
+        if (lower[j] > entry_lower[j]) {
+            tightened.push_back(code);
+        }
+        if (upper[j] < entry_upper[j]) {
+            tightened.push_back(code + 1);
         }
     }
-    if (found.columns.empty()) {
+    if (tightened.empty()) {
         return parent;
     }
+    InheritedBounds found;
     found.cutoff = cutoff;
     if (parent != nullptr) {
         found.cutoff = std::min(cutoff, parent->cutoff);
@@ -1701,19 +1719,20 @@ std::shared_ptr<const InheritedBounds> boundsForChildren(
             found.links = parent->links + 1;
             found.parent = std::move(parent);
         } else {
-            // Start a new chain: one list with every column of the old one.
+            // Start a new chain: one list with every bound of the old one.
             for (const auto* list = parent.get(); list != nullptr; list = list->parent.get()) {
-                for (const auto& column : list->columns) {
-                    found.columns.push_back({column.col, lower[column.col], upper[column.col]});
-                }
+                list->visitOwn([&](std::uint32_t code, Real) { tightened.push_back(code); });
             }
-            std::ranges::sort(found.columns, {}, &InheritedBounds::Column::col);
-            const auto repeated =
-                std::ranges::unique(found.columns, {}, &InheritedBounds::Column::col);
-            found.columns.erase(repeated.begin(), repeated.end());
+            std::ranges::sort(tightened);
+            const auto repeated = std::ranges::unique(tightened);
+            tightened.erase(repeated.begin(), repeated.end());
         }
     }
-    found.columns.shrink_to_fit();
+    for (const auto code : tightened) {
+        found.add(code, code % 2 == 0 ? lower[code / 2] : upper[code / 2]);
+    }
+    found.bounds.shrink_to_fit();
+    found.wide.shrink_to_fit();
     return std::make_shared<const InheritedBounds>(std::move(found));
 }
 

@@ -715,7 +715,7 @@ private:
                                           std::span<const Real> primal_values, Real lp_bound);
 
 /// The list for a node's children to start from (BnbNode::inherited_bounds): the node's own list
-/// `parent` and, linked to it, the integer columns that lower/upper hold tighter than
+/// `parent` and, linked to it, the bounds of integer columns that lower/upper hold tighter than
 /// entry_lower/entry_upper, the bounds the node had with `parent` applied. `parent` itself if there
 /// are none, so null without one. Integer bounds are rounded, so they pass no error down the tree;
 /// continuous ones are left out.

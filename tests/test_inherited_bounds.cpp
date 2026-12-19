@@ -147,10 +147,27 @@ TEST_CASE("Siblings share one list of their parent's integer bounds", "[branchin
         boundsForChildren(lp, nullptr, entry_lower, entry_upper, lower, upper, /*cutoff=*/7.0);
     REQUIRE(parent.inherited_bounds);
     CHECK(parent.inherited_bounds->cutoff == 7.0);
-    const auto& columns = parent.inherited_bounds->columns;
-    REQUIRE(columns.size() == 2);
-    CHECK((columns[0].col == 0 && columns[0].lower == 0.0 && columns[0].upper == 0.0));
-    CHECK((columns[1].col == 1 && columns[1].lower == 3.0 && columns[1].upper == 9.0));
+    using Bounds = std::vector<std::pair<std::uint32_t, Real>>;
+    const auto own = [](const InheritedBounds& list) {
+        Bounds found;
+        list.visitOwn([&](std::uint32_t code, Real value) { found.emplace_back(code, value); });
+        return found;
+    };
+    // Only the sides that got tighter: column 0's upper one, column 1's lower one.
+    CHECK(own(*parent.inherited_bounds) == Bounds{{1, 0.0}, {2, 3.0}});
+    // Values that 32 bits cannot hold are kept in full.
+    InheritedBounds mixed;
+    mixed.add(4, -2147483648.0);
+    mixed.add(5, 2147483647.0);
+    mixed.add(6, -2147483649.0);
+    mixed.add(7, 2147483648.0);
+    mixed.add(8, 0.5);
+    CHECK(mixed.bounds.size() == 2);
+    CHECK(own(mixed) == Bounds{{4, -2147483648.0},
+                               {5, 2147483647.0},
+                               {6, -2147483649.0},
+                               {7, 2147483648.0},
+                               {8, 0.5}});
 
     const auto* list = parent.inherited_bounds.get();
     const auto [left, right] = createChildren(parent, 1, 4.5);
@@ -191,7 +208,8 @@ TEST_CASE("A list of inherited bounds holds only what its node added", "[branchi
         CHECK(boundsForChildren(lp, list, entry_lower, entry_upper, lower, upper, 5.0) == list);
 
         const Index col = depth % 2;  // Column 2 is never tightened.
-        (depth % 3 == 0 ? upper[col] -= 1.0 : lower[col] += 1.0);
+        const bool is_upper = depth % 3 == 0;
+        (is_upper ? upper[col] -= 1.0 : lower[col] += 1.0);
         const auto parent = list;
         const Real cutoff = depth == 1 ? 3.0 : 4.0;
         list = boundsForChildren(lp, parent, entry_lower, entry_upper, lower, upper, cutoff);
@@ -200,11 +218,11 @@ TEST_CASE("A list of inherited bounds holds only what its node added", "[branchi
         REQUIRE(list->links <= InheritedBounds::kMaxLinks);
         if (list->parent != nullptr) {
             CHECK(list->parent == parent);
-            REQUIRE(list->columns.size() == 1);
-            CHECK(list->columns[0].col == col);
+            REQUIRE(list->bounds.size() == 1);
+            CHECK(list->bounds[0].code == 2 * static_cast<std::uint32_t>(col) + is_upper);
         } else {
             ++full_lists;
-            CHECK(list->columns.size() == (depth == 1 ? 1 : 2));
+            CHECK(list->bounds.size() == (depth == 1 ? 1 : 4));
         }
 
         auto read_lower = root_lower;
