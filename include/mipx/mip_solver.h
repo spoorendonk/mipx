@@ -510,6 +510,7 @@ struct MipCutoffProbingStats {
 struct MipRootRestartStats {
     Int restarts = 0;
     Int columns_fixed = 0;  // Integer columns fixed at a restart, summed over them.
+    Int before_cuts = 0;    // Restarts ahead of the cut loop (#918).
 };
 
 /// A root heuristic that fixes a share of the integer columns and solves a
@@ -1345,6 +1346,13 @@ public:
     /// and the other statistics are those of the last run.
     void setRootRestart(bool enabled) { root_restart_enabled_ = enabled; }
     const MipRootRestartStats& getRootRestartStats() const { return root_restart_stats_; }
+    /// With an incumbent or a cutoff at hand after the root LP, fix by reduced
+    /// costs and by one pass of cutoff probing (where that is on) before the
+    /// root cut loop, and restart at once if 10% of the integer columns are
+    /// fixed, as HiGHS does (#918). With fewer the root goes on as if it had not
+    /// run, but for the probing's work, which counts towards its limit. Needs
+    /// what setRootRestart() needs, and no exact refinement. Off by default.
+    void setEarlyRootRestart(bool enabled) { early_root_restart_enabled_ = enabled; }
     /// Take root cuts that went slack out of the LP, during the cut loop and
     /// after it, and add them again at the tree nodes that violate them
     /// (#766). One thread only: parallel workers share node bases.
@@ -1973,8 +1981,28 @@ private:
     [[nodiscard]] CutoffProbingOutcome runRootCutoffProbing(DualSimplexSolver& lp, Real incumbent,
                                                             RootRelaxation root,
                                                             double& total_work);
+    /// One probeUnderCutoff() over the binaries fractional at `primals`, within
+    /// what is left of its work limit and added to cutoff_probing_stats_.
+    /// problem_ is only read. Empty if there was nothing to probe.
+    [[nodiscard]] std::optional<CutoffProbingStats> probeRootUnderCutoff(
+        std::span<const Real> primals, Real cutoff, std::vector<Real>& lower,
+        std::vector<Real>& upper, double& total_work);
+    /// The root LP's optimum as fixBeforeCuts() reads it, all of one basis.
+    struct RootPoint {
+        Real bound;
+        std::span<const Real> primals;
+        std::span<const Real> reduced_costs;
+    };
+    enum class EarlyFixingOutcome { TooFew, Restart, IncumbentOptimal };
+    /// The fixings of setEarlyRootRestart(). TooFew: problem_'s bounds are as
+    /// they were. Restart: they hold the fixings. IncumbentOptimal: nothing
+    /// better than `incumbent` is left, and the bounds are of no use.
+    [[nodiscard]] EarlyFixingOutcome fixBeforeCuts(Real incumbent, const RootPoint& root,
+                                                   double& total_work);
+    /// Whether a root restart is possible, however much is fixed. `presolved`:
+    /// this run's presolve reduced its model.
+    [[nodiscard]] bool rootRestartAllowed(Real incumbent, Real root_bound, bool presolved) const;
     /// Whether the root's fixings in problem_'s bounds call for a restart.
-    /// `presolved`: this run's presolve reduced its model.
     [[nodiscard]] bool wantRootRestart(Real incumbent, Real root_bound, bool presolved) const;
     /// Solves problem_, whose bounds hold the root's global fixings, as a new
     /// model in the time and nodes left. The fixings hold only for solutions
@@ -2328,6 +2356,7 @@ private:
     std::uint64_t cutoff_probing_work_limit_ = 200'000'000;
     // On: it acted on 3 of the 208 instances tried and was better on each (#764).
     bool root_restart_enabled_ = true;
+    bool early_root_restart_enabled_ = false;
     // On: marginally better on the held-out set #766 named as the judge (5 of 32
     // gaps better, 2 worse), though worse on three instances of the #705 panel.
     bool root_cut_removal_enabled_ = true;

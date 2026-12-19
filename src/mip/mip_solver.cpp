@@ -1806,6 +1806,52 @@ static constexpr double kProbingWorkUnit = 1e-8;
 // from 2131 (one pass) to 2214 in 0.7 s (#763).
 static constexpr Int kMaxCutoffProbingPasses = 3;
 
+// HiGHS 1.16.1 restarts before its root separation at this share of inactive
+// integer columns (HighsMipSolverData::evaluateRootNode).
+static constexpr Real kEarlyRestartShare = 0.1;
+
+std::optional<CutoffProbingStats> MipSolver::probeRootUnderCutoff(std::span<const Real> primals,
+                                                                  Real cutoff,
+                                                                  std::vector<Real>& lower,
+                                                                  std::vector<Real>& upper,
+                                                                  double& total_work) {
+    std::vector<Index> candidates;
+    for (Index j = 0; j < problem_.num_cols; ++j) {
+        if (isBinaryColumn(problem_, j) && !isIntegral(primals[j], kIntTol)) {
+            candidates.push_back(j);
+        }
+    }
+    auto& sum = cutoff_probing_stats_.probing;
+    const std::uint64_t spent = sum.work;
+    if (candidates.empty() ||
+        (cutoff_probing_work_limit_ > 0 && spent >= cutoff_probing_work_limit_)) {
+        return std::nullopt;
+    }
+    const auto stats = probeUnderCutoff(
+        problem_, candidates, cutoff, lower, upper,
+        {.work_limit = cutoff_probing_work_limit_ > 0 ? cutoff_probing_work_limit_ - spent : 0,
+         .deadline = Deadline::after(timeLeft())});
+    ++cutoff_probing_stats_.passes;
+    sum.variables_probed += stats.variables_probed;
+    sum.infeasible_up += stats.infeasible_up;
+    sum.infeasible_down += stats.infeasible_down;
+    sum.columns_fixed += stats.columns_fixed;
+    sum.implications += stats.implications;
+    sum.work += stats.work;
+    sum.stopped_at_work_limit = stats.stopped_at_work_limit;
+    sum.stopped_at_deadline = stats.stopped_at_deadline;
+    sum.infeasible = stats.infeasible;
+    total_work += static_cast<double>(stats.work) * kProbingWorkUnit;
+    return stats;
+}
+
+// The cutoff ObjectivePropagator takes, on a lattice of its own, as
+// objective_lattice_ also changes how the tree prunes and stays an option.
+static Real probingCutoff(const ObjectiveLattice& lattice, Real incumbent) {
+    return lattice.detected() ? lattice.pruneBound(incumbent) + ObjectivePropagator::kPruneTol
+                              : incumbent;
+}
+
 MipSolver::CutoffProbingOutcome MipSolver::runRootCutoffProbing(DualSimplexSolver& lp,
                                                                 Real incumbent, RootRelaxation root,
                                                                 double& total_work) {
@@ -1818,46 +1864,19 @@ MipSolver::CutoffProbingOutcome MipSolver::runRootCutoffProbing(DualSimplexSolve
         total.incumbent_optimal = outcome == CutoffProbingOutcome::IncumbentOptimal;
         return outcome;
     };
-    if (total.passes == 0) {
+    if (total.bound_before == -kInf) {  // A pass before the cuts sets no bound.
         total.bound_before = root.bound;
     }
 
-    std::vector<Index> candidates;
-    for (Index j = 0; j < problem_.num_cols; ++j) {
-        if (isBinaryColumn(problem_, j) && !isIntegral(root.primals[j], kIntTol)) {
-            candidates.push_back(j);
-        }
-    }
-    const std::uint64_t spent = total.probing.work;
-    if (candidates.empty() ||
-        (cutoff_probing_work_limit_ > 0 && spent >= cutoff_probing_work_limit_)) {
-        return finish(CutoffProbingOutcome::Unchanged);
-    }
-
-    // A lattice of its own, as objective_lattice_ also changes how the tree
-    // prunes and stays an option.
     const auto lattice = detectObjectiveLattice(problem_);
-    const Real cutoff = lattice.detected()
-                            ? lattice.pruneBound(incumbent) + ObjectivePropagator::kPruneTol
-                            : incumbent;
     std::vector<Real> lower;
     std::vector<Real> upper;
-    const auto stats = probeUnderCutoff(
-        problem_, candidates, cutoff, lower, upper,
-        {.work_limit = cutoff_probing_work_limit_ > 0 ? cutoff_probing_work_limit_ - spent : 0,
-         .deadline = Deadline::after(timeLeft())});
-    ++total.passes;
-    auto& sum = total.probing;
-    sum.variables_probed += stats.variables_probed;
-    sum.infeasible_up += stats.infeasible_up;
-    sum.infeasible_down += stats.infeasible_down;
-    sum.columns_fixed += stats.columns_fixed;
-    sum.implications += stats.implications;
-    sum.work += stats.work;
-    sum.stopped_at_work_limit = stats.stopped_at_work_limit;
-    sum.stopped_at_deadline = stats.stopped_at_deadline;
-    sum.infeasible = stats.infeasible;
-    total_work += static_cast<double>(stats.work) * kProbingWorkUnit;
+    const auto pass = probeRootUnderCutoff(root.primals, probingCutoff(lattice, incumbent), lower,
+                                           upper, total_work);
+    if (!pass) {
+        return finish(CutoffProbingOutcome::Unchanged);
+    }
+    const CutoffProbingStats& stats = *pass;
     if (stats.infeasible) {
         return finish(CutoffProbingOutcome::IncumbentOptimal);
     }
@@ -7618,7 +7637,56 @@ MipResult MipSolver::confirmNativeSosUnbounded(MipResult relaxation) {
     return relaxation;
 }
 
-bool MipSolver::wantRootRestart(Real incumbent, Real root_bound, bool presolved) const {
+MipSolver::EarlyFixingOutcome MipSolver::fixBeforeCuts(Real incumbent, const RootPoint& root,
+                                                       double& total_work) {
+    const auto start = std::chrono::steady_clock::now();
+    const Int fixed_before = countFixedIntegers(problem_).fixed;
+    std::vector<Real> lower = problem_.col_lower;
+    std::vector<Real> upper = problem_.col_upper;
+    ReducedCostFixer fixer;
+    fixer.load(problem_);
+    std::vector<Index> tightened;
+    // Into problem_'s own bounds, which the probing reads.
+    bool feasible = fixer.applyGlobalFixing(root.reduced_costs, root.primals, root.bound, incumbent,
+                                            problem_.col_lower, problem_.col_upper, tightened);
+    const Int fixed_by_costs = countFixedIntegers(problem_).fixed;
+    if (feasible && cutoff_probing_enabled_) {
+        std::vector<Real> probed_lower;
+        std::vector<Real> probed_upper;
+        const Real cutoff = probingCutoff(detectObjectiveLattice(problem_), incumbent);
+        const auto stats =
+            probeRootUnderCutoff(root.primals, cutoff, probed_lower, probed_upper, total_work);
+        if (stats) {
+            feasible = !stats->infeasible;
+            if (feasible && stats->columns_fixed > 0) {
+                problem_.col_lower = std::move(probed_lower);
+                problem_.col_upper = std::move(probed_upper);
+            }
+        }
+    }
+    const double seconds =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    const auto [fixed, integers] = countFixedIntegers(problem_);
+    if (verbose_) {
+        log_.log(
+            "Fixing before the cuts: %d of %d integer columns by reduced costs, %d with probing, "
+            "%.3fs%s\n",
+            fixed_by_costs - fixed_before, integers, fixed - fixed_before, seconds,
+            feasible ? "" : ", nothing better left");
+    }
+    if (!feasible) {
+        return EarlyFixingOutcome::IncumbentOptimal;
+    }
+    if (fixed > fixed_before &&
+        static_cast<Real>(fixed) >= kEarlyRestartShare * static_cast<Real>(integers)) {
+        return EarlyFixingOutcome::Restart;
+    }
+    problem_.col_lower = std::move(lower);
+    problem_.col_upper = std::move(upper);
+    return EarlyFixingOutcome::TooFew;
+}
+
+bool MipSolver::rootRestartAllowed(Real incumbent, Real root_bound, bool presolved) const {
     // The per-column branch data and events are in the loaded model's
     // columns, which a restarted run cannot name.
     const bool per_column_data = serial_branch_observer_ || directional_inference_enabled_ ||
@@ -7632,7 +7700,11 @@ bool MipSolver::wantRootRestart(Real incumbent, Real root_bound, bool presolved)
         return false;
     }
     // A presolve that gave up leaves the fixed columns in, to count again.
-    if (root_restart_stats_.restarts > 0 && !presolved) {
+    return root_restart_stats_.restarts == 0 || presolved;
+}
+
+bool MipSolver::wantRootRestart(Real incumbent, Real root_bound, bool presolved) const {
+    if (!rootRestartAllowed(incumbent, root_bound, presolved)) {
         return false;
     }
     const auto [fixed, integers] = countFixedIntegers(problem_);
@@ -9555,6 +9627,102 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
 
     recordLurkingBounds(lp, root_bound);
 
+    // The result when nothing better than the incumbent is left.
+    const auto incumbentOptimalResult = [&]() -> MipResult {
+        MipResult result;
+        result.status = Status::Optimal;
+        result.objective = incumbent;
+        result.best_bound = incumbent;
+        result.gap = 0.0;
+        result.nodes = 1;
+        result.lp_iterations = total_lp_iters;
+        result.work_units = canonicalReportedWork(total_work);
+        result.time_seconds = elapsed();
+        result.solution = std::move(best_solution);
+        applyPostsolve(result);
+        restoreProblem();
+        return result;
+    };
+    // The answer of a run on problem_, whose bounds hold the root's fixings.
+    const auto restartOnFixings = [&](Int root_lp_iters) -> MipResult {
+        IncumbentObserver observer;
+        if (incumbent_observer_) {
+            // The restarted run checks its points against problem_ as it is
+            // here. They still go through this run's postsolve.
+            observer = [&, outer = incumbent_observer_](const std::vector<Real>& x,
+                                                        const std::string& source) {
+                if (!did_presolve) {
+                    outer(x, source);
+                    return;
+                }
+                const std::vector<Real> loaded_x = presolver.postsolve(x);
+                double observer_work = 0.0;
+                const auto checked = completeIncumbent(
+                    original_problem, loaded_x,
+                    heuristic_detail::computeObjective(original_problem, loaded_x), observer_work);
+                if (checked.has_value()) {
+                    outer(checked->values, source);
+                }
+            };
+        }
+        root_submip_history_.earlier_lp_iterations += static_cast<Real>(total_lp_iters);
+        root_submip_history_.earlier_root_lp_iterations += static_cast<Real>(root_lp_iters);
+        MipResult result =
+            runRootRestart(incumbent, std::move(best_solution),
+                           total_work + static_cast<double>(root_cut_family_stats_.work()) * 1e-6,
+                           root_bound, std::move(observer));
+        result.lp_iterations += total_lp_iters;
+        result.work_units = canonicalReportedWork(result.work_units + total_work);
+        result.time_seconds = elapsed();
+        applyPostsolve(result);
+        restoreProblem();
+        return result;
+    };
+    // From here on the run looks only for what beats the restart's incumbent.
+    // Its point can violate the fixings, so there is none here, unless the jump
+    // held on to the loaded model's point: its image has the same objective up
+    // to rounding.
+    const auto takeRestartCutoff = [&]() {
+        if (restart_cutoff_ >= incumbent) {
+            return false;
+        }
+        const bool same_point =
+            loaded_jump_point != nullptr && !best_solution.empty() &&
+            incumbent - restart_cutoff_ <= 1e-9 * std::max(1.0, std::abs(restart_cutoff_));
+        incumbent = restart_cutoff_;
+        if (!same_point) {
+            best_solution.clear();
+        }
+        return true;
+    };
+
+    // Early root restart (#918): what the incumbent fixes here, the cut loop
+    // need not separate on. Nothing is kept unless the run ends here, as the
+    // cuts and the certificates below must hold without an incumbent.
+    if (early_root_restart_enabled_ && exact_refinement_mode_ == ExactRefinementMode::Off &&
+        lp.getStatus() == Status::Optimal &&
+        rootRestartAllowed(std::min(incumbent, restart_cutoff_), root_bound, did_presolve)) {
+        if (saved_root_lower.empty()) {
+            saved_root_lower = problem_.col_lower;
+            saved_root_upper = problem_.col_upper;
+        }
+        const std::vector<Real> reduced_costs = lp.getReducedCosts();
+        const auto outcome = fixBeforeCuts(std::min(incumbent, restart_cutoff_),
+                                           {root_bound, root_primals, reduced_costs}, total_work);
+        if (outcome != EarlyFixingOutcome::TooFew) {
+            takeRestartCutoff();
+            total_work += root_lurking_work_;
+            if (outcome == EarlyFixingOutcome::IncumbentOptimal) {
+                if (verbose_) {
+                    log_.log("Root fixings leave nothing better than the incumbent.\n");
+                }
+                return incumbentOptimalResult();
+            }
+            ++root_restart_stats_.before_cuts;
+            return restartOnFixings(total_lp_iters);
+        }
+    }
+
     // The cut loop, the back-outs and the tree reuse this solver: each solve
     // that runs against the deadline sets its own limit.
     setLpTimeLimit(lp, -1.0);
@@ -9797,37 +9965,10 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     if (incumbent < solution_pool.bestObjective() && !best_solution.empty()) {
         solution_pool.submit({best_solution, incumbent}, "pre_root_stage", 0);
     }
-    // The result when nothing better than the incumbent is left.
-    const auto incumbentOptimalResult = [&]() -> MipResult {
-        root_runtime.finish();
-        MipResult result;
-        result.status = Status::Optimal;
-        result.objective = incumbent;
-        result.best_bound = incumbent;
-        result.gap = 0.0;
-        result.nodes = 1;
-        result.lp_iterations = total_lp_iters;
-        result.work_units = canonicalReportedWork(total_work);
-        result.time_seconds = elapsed();
-        result.solution = std::move(best_solution);
-        applyPostsolve(result);
-        restoreProblem();
-        return result;
-    };
-    if (restart_cutoff_ < incumbent) {
-        // From here on the run looks only for what beats the restart's
-        // incumbent. Its point can violate the fixings, so there is none here,
-        // unless the jump held on to the loaded model's point: its image has
-        // the same objective up to rounding.
-        const bool same_point =
-            loaded_jump_point != nullptr && !best_solution.empty() &&
-            incumbent - restart_cutoff_ <= 1e-9 * std::max(1.0, std::abs(restart_cutoff_));
-        incumbent = restart_cutoff_;
-        if (!same_point) {
-            best_solution.clear();
-        }
+    if (takeRestartCutoff()) {
         if ((objective_cutoff_ || loaded_jump_point != nullptr) &&
             root_bound >= pruneBound(incumbent)) {
+            root_runtime.finish();
             return incumbentOptimalResult();
         }
     }
@@ -10063,44 +10204,14 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         if (verbose_) {
             log_.log("Root fixings leave nothing better than the incumbent.\n");
         }
+        root_runtime.finish();
         return incumbentOptimalResult();
     }
 
     // Root restart (#764): presolve finds more on the model the fixings left.
     if (wantRootRestart(incumbent, root_bound, did_presolve)) {
         root_runtime.finish();
-        IncumbentObserver observer;
-        if (incumbent_observer_) {
-            // The restarted run checks its points against problem_ as it is
-            // here. They still go through this run's postsolve.
-            observer = [&, outer = incumbent_observer_](const std::vector<Real>& x,
-                                                        const std::string& source) {
-                if (!did_presolve) {
-                    outer(x, source);
-                    return;
-                }
-                const std::vector<Real> loaded_x = presolver.postsolve(x);
-                double observer_work = 0.0;
-                const auto checked = completeIncumbent(
-                    original_problem, loaded_x,
-                    heuristic_detail::computeObjective(original_problem, loaded_x), observer_work);
-                if (checked.has_value()) {
-                    outer(checked->values, source);
-                }
-            };
-        }
-        root_submip_history_.earlier_lp_iterations += static_cast<Real>(total_lp_iters);
-        root_submip_history_.earlier_root_lp_iterations += static_cast<Real>(root_lp_iters);
-        MipResult result =
-            runRootRestart(incumbent, std::move(best_solution),
-                           total_work + static_cast<double>(root_cut_family_stats_.work()) * 1e-6,
-                           root_bound, std::move(observer));
-        result.lp_iterations += total_lp_iters;
-        result.work_units = canonicalReportedWork(result.work_units + total_work);
-        result.time_seconds = elapsed();
-        applyPostsolve(result);
-        restoreProblem();
-        return result;
+        return restartOnFixings(root_lp_iters);
     }
 
     // Objective integrality (#261) on the problem the tree searches: after

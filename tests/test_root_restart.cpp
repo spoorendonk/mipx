@@ -257,3 +257,102 @@ TEST_CASE("Root restart: mixed-integer models, and an LP left after it", "[rootr
     CHECK(restarted > 0);
     CHECK(lp_points > 0);
 }
+
+TEST_CASE("Early root restart: answers below a cutoff match enumeration", "[rootrestart]") {
+    Int before_cuts = 0;
+    Int proved_none = 0;
+    for (const Sense sense : {Sense::Minimize, Sense::Maximize}) {
+        std::mt19937 rng(918);
+        for (Int k = 0; k < 150; ++k) {
+            LpProblem lp = randomModel(rng, 4 + k % 5);
+            const Real sign = sense == Sense::Minimize ? 1.0 : -1.0;
+            if (sense == Sense::Maximize) {
+                lp.sense = sense;
+                for (Real& c : lp.obj) {
+                    c = -c;
+                }
+            }
+            const std::optional<Real> optimum = enumerateOptimum(lp);
+            if (!optimum) {
+                continue;
+            }
+            // The optimum beats the first two cutoffs and not the third.
+            for (const Real margin : {3.0, 0.5, 0.0}) {
+                CAPTURE(k, sign, *optimum, margin);
+                MipSolver solver;
+                solver.setVerbose(false);
+                solver.setGapTolerance(0.0);
+                solver.setEarlyRootRestart(true);
+                solver.setObjectiveCutoff(*optimum + sign * margin);
+                solver.load(lp);
+                // Twice: the fixings must not stay in the loaded model.
+                for (Int repeat = 0; repeat < 2; ++repeat) {
+                    const MipResult result = solver.solve();
+                    before_cuts += solver.getRootRestartStats().before_cuts;
+                    if (margin == 0.0) {
+                        CHECK(result.status == Status::Infeasible);
+                        CHECK(result.solution.empty());
+                        ++proved_none;
+                        continue;
+                    }
+                    REQUIRE(result.status == Status::Optimal);
+                    CHECK_THAT(result.objective, WithinAbs(*optimum, kObjTol));
+                    REQUIRE(holds(lp, result.solution, 1e-6));
+                    CHECK_THAT(objectiveOf(lp, result.solution), WithinAbs(*optimum, kObjTol));
+                }
+            }
+        }
+    }
+    CHECK(before_cuts > 0);
+    CHECK(proved_none > 0);
+}
+
+TEST_CASE("Early root restart: an incumbent of the run's own", "[rootrestart]") {
+    std::mt19937 rng(919);
+    Int before_cuts = 0;
+    for (Int k = 0; k < 300; ++k) {
+        const LpProblem lp = randomModel(rng, 4 + k % 5);
+        const std::optional<Real> optimum = enumerateOptimum(lp);
+        CAPTURE(k, optimum.value_or(kInf));
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.setGapTolerance(0.0);
+        solver.setEarlyRootRestart(true);
+        solver.load(lp);
+        const MipResult result = solver.solve();
+        before_cuts += solver.getRootRestartStats().before_cuts;
+        if (!optimum) {
+            CHECK(result.status == Status::Infeasible);
+            continue;
+        }
+        REQUIRE(result.status == Status::Optimal);
+        CHECK_THAT(result.objective, WithinAbs(*optimum, kObjTol));
+        CHECK_THAT(result.best_bound, WithinAbs(*optimum, kObjTol));
+        REQUIRE(holds(lp, result.solution, 1e-6));
+        CHECK_THAT(objectiveOf(lp, result.solution), WithinAbs(*optimum, kObjTol));
+    }
+    CHECK(before_cuts > 0);
+}
+
+TEST_CASE("Early root restart: off by default and with the root restart off", "[rootrestart]") {
+    std::mt19937 rng(918);
+    for (Int k = 0; k < 60; ++k) {
+        const LpProblem lp = randomModel(rng, 4 + k % 5);
+        const std::optional<Real> optimum = enumerateOptimum(lp);
+        if (!optimum) {
+            continue;
+        }
+        for (const bool by_default : {true, false}) {
+            MipSolver solver;
+            solver.setVerbose(false);
+            solver.setObjectiveCutoff(*optimum + 0.5);
+            if (!by_default) {
+                solver.setEarlyRootRestart(true);
+                solver.setRootRestart(false);
+            }
+            solver.load(lp);
+            solver.solve();
+            CHECK(solver.getRootRestartStats().before_cuts == 0);
+        }
+    }
+}

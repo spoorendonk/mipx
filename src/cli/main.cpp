@@ -232,7 +232,7 @@ void printUsage(FILE* out) {
                  "[--root-cut-propagation-row-budget N] [--root-flow-cover] "
                  "[--root-aggregate-cuts] [--cmir-delta-search] [--implbd-probing] "
                  "[--cutoff-probing|--no-cutoff-probing] [--cutoff-probing-work N] "
-                 "[--root-restart|--no-root-restart] "
+                 "[--root-restart|--no-root-restart] [--early-root-restart] "
                  "[--root-cut-removal|--no-root-cut-removal (one thread only)] "
                  "[--tableau-cuts|--no-tableau-cuts] "
                  "[--clique-search|--no-clique-search] "
@@ -612,6 +612,7 @@ int main(int argc, char* argv[]) {
     std::optional<bool> cutoff_probing;
     std::optional<std::uint64_t> cutoff_probing_work;
     std::optional<bool> root_restart;
+    bool early_root_restart = false;
     std::optional<bool> root_cut_removal;
     bool probing_enabled = false;
     std::optional<mipx::Int> probing_rounds;
@@ -913,6 +914,8 @@ int main(int argc, char* argv[]) {
             root_restart = true;
         } else if (arg == "--no-root-restart") {
             root_restart = false;
+        } else if (arg == "--early-root-restart") {
+            early_root_restart = true;
         } else if (arg == "--root-cut-removal") {
             root_cut_removal = true;
         } else if (arg == "--no-root-cut-removal") {
@@ -2110,6 +2113,7 @@ int main(int argc, char* argv[]) {
             if (root_restart) {
                 solver.setRootRestart(*root_restart);
             }
+            solver.setEarlyRootRestart(early_root_restart);
             if (root_cut_removal) {
                 solver.setRootCutRemoval(*root_cut_removal);
             }
