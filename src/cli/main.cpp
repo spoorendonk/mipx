@@ -219,7 +219,8 @@ void printUsage(FILE* out) {
                  "[--branch-cutoff-stats (serial tree)] "
                  "[--branch-dual-degeneracy (serial tree)] "
                  "[--branch-cutoff-score off|record|on (serial tree)] "
-                 "[--serial-node-policy best-first|best-estimate|depth-biased] "
+                 "[--serial-node-policy best-first|best-estimate|depth-biased|hybrid-estimate] "
+                 "[--best-bound-interval N (serial tree)] "
                  "[--cut-strengthening|--no-cut-strengthening] "
                  "[--cut-effort conservative|auto|aggressive] [--root-cut-rounds N] "
                  "[--root-cuts-per-round N] [--root-cuts-per-family N] "
@@ -257,6 +258,7 @@ void printUsage(FILE* out) {
                  "[--presolve-probing-time S] "
                  "[--clique-table|--no-clique-table] [--clique-max-binaries N] "
                  "[--plunge-depth N|--no-plunge] [--plunge-bound-quotient Q] "
+                 "[--plunge-gap-quotient Q] "
                  "[--incumbent-dive NODES|--no-incumbent-dive] "
                  "[--presolve-forcing-rows|--no-presolve-forcing-rows] "
                  "[--presolve-dual-fixing|--no-presolve-dual-fixing] "
@@ -636,6 +638,8 @@ int main(int argc, char* argv[]) {
     std::optional<mipx::Int> clique_max_binaries;
     std::optional<mipx::Int> plunge_depth;
     std::optional<double> plunge_bound_quotient;
+    std::optional<double> plunge_gap_quotient;
+    std::optional<mipx::Int> best_bound_interval;
     std::optional<mipx::Int> incumbent_dive;
     mipx::SearchProfile search_profile = mipx::SearchProfile::Default;
     bool search_profile_explicit = false;
@@ -1010,6 +1014,10 @@ int main(int argc, char* argv[]) {
             incumbent_dive = 0;
         } else if (arg == "--plunge-bound-quotient" && i + 1 < argc) {
             plunge_bound_quotient = std::atof(argv[++i]);
+        } else if (arg == "--plunge-gap-quotient" && i + 1 < argc) {
+            plunge_gap_quotient = std::atof(argv[++i]);
+        } else if (arg == "--best-bound-interval" && i + 1 < argc) {
+            best_bound_interval = static_cast<mipx::Int>(std::atoll(argv[++i]));
         } else if (arg == "--no-tree-cuts") {
             tree_cuts_enabled = false;
         } else if (arg == "--objective-propagation") {
@@ -1100,6 +1108,8 @@ int main(int argc, char* argv[]) {
                 serial_node_policy = mipx::NodePolicy::BestEstimate;
             } else if (policy == "depth-biased") {
                 serial_node_policy = mipx::NodePolicy::DepthBiased;
+            } else if (policy == "hybrid-estimate") {
+                serial_node_policy = mipx::NodePolicy::HybridEstimate;
             } else {
                 std::fprintf(stderr, "Invalid serial node policy: %s\n", serial_node_policy_name);
                 return 2;
@@ -2172,6 +2182,12 @@ int main(int argc, char* argv[]) {
                 solver.setPlungeControls(
                     plunge_depth.value_or(solver.getPlungeMaxDepth()),
                     plunge_bound_quotient.value_or(solver.getPlungeBoundQuotient()));
+            }
+            if (plunge_gap_quotient) {
+                solver.setPlungeGapQuotient(*plunge_gap_quotient);
+            }
+            if (best_bound_interval) {
+                solver.setBestBoundInterval(*best_bound_interval);
             }
             if (incumbent_dive) {
                 solver.setIncumbentDive(*incumbent_dive);

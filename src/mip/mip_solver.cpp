@@ -338,6 +338,8 @@ const char* nodePolicyName(NodePolicy policy) {
             return "best-estimate";
         case NodePolicy::DepthBiased:
             return "depth-biased";
+        case NodePolicy::HybridEstimate:
+            return "hybrid-estimate";
     }
     return "unknown";
 }
@@ -5276,7 +5278,8 @@ bool MipSolver::processNodeRound(
     return true;
 }
 
-bool MipSolver::plungeBoundDegraded(Real child_bound, const NodeQueue& queue) const {
+bool MipSolver::plungeBoundDegraded(Real child_bound, Real incumbent,
+                                    const NodeQueue& queue) const {
     if (queue.empty()) {
         return false;
     }
@@ -5284,7 +5287,10 @@ bool MipSolver::plungeBoundDegraded(Real child_bound, const NodeQueue& queue) co
     if (!std::isfinite(best_bound) || !std::isfinite(child_bound)) {
         return false;
     }
-    const Real tolerance = plunge_bound_quotient_ * std::max<Real>(1.0, std::abs(best_bound));
+    const Real tolerance =
+        plunge_gap_quotient_ && incumbent < kInf
+            ? *plunge_gap_quotient_ * std::max<Real>(0.0, pruneBound(incumbent) - best_bound)
+            : plunge_bound_quotient_ * std::max<Real>(1.0, std::abs(best_bound));
     return child_bound > best_bound + tolerance;
 }
 
@@ -5304,7 +5310,7 @@ NodePolicy MipSolver::portfolioArmPolicy(Int arm, NodePolicy base) {
 
 void MipSolver::setSerialNodePolicyOverride(std::optional<NodePolicy> policy) {
     if (policy && *policy != NodePolicy::BestFirst && *policy != NodePolicy::BestEstimate &&
-        *policy != NodePolicy::DepthBiased) {
+        *policy != NodePolicy::DepthBiased && *policy != NodePolicy::HybridEstimate) {
         throw std::invalid_argument("Unsupported serial node policy override");
     }
     serial_node_policy_override_ = policy;
@@ -5452,6 +5458,8 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
     const bool plunge_enabled = (plunge_max_depth_ > 0 && num_threads_ <= 1);
     Int plunge_target_id = -1;
     Int plunge_depth = 0;
+    // Picks from the queue since the last best-bound node (setBestBoundInterval).
+    Int picks_since_best_bound = 0;
     // Dive for a first incumbent (setIncumbentDive): the dive's open nodes, the
     // next one last, and the nodes it has processed.
     const bool incumbent_dive_enabled = incumbent_dive_nodes_ > 0 && num_threads_ <= 1;
@@ -5663,6 +5671,13 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
             }
         }
         if (!plunged_into_node && !continued_dive) {
+            // As HiGHS's prepareNodes: a pick as good as the best-bound node, in bound
+            // and depth, counts as one.
+            const BnbNode* const best = best_bound_interval_ > 0
+                                            ? queue.find(queue.nextId(NodePolicy::BestFirst))
+                                            : nullptr;
+            const Int best_id = best != nullptr ? best->id : -1;
+            const Int best_depth = best != nullptr ? best->depth : -1;
             if (incumbent_restart_id >= 0) {
                 const Int policy_id = queue.nextId();
                 node = std::move(queue.popById(incumbent_restart_id).value());
@@ -5673,9 +5688,16 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
                     search_stats_.first_incumbent_restart_pool_objective =
                         solution_pool.bestObjective();
                 }
+            } else if (best != nullptr && picks_since_best_bound >= best_bound_interval_) {
+                node = std::move(queue.popById(best_id).value());
+                ++search_stats_.best_bound_picks;
             } else {
                 node = queue.pop();
             }
+            if (node.id == best_id || (node.lp_bound == best_bound && node.depth == best_depth)) {
+                picks_since_best_bound = 0;
+            }
+            ++picks_since_best_bound;
         }
         if (dive_for_incumbent) {
             if (!continued_dive) {
@@ -5899,7 +5921,7 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
                 if (plunge_depth >= plunge_max_depth_) {
                     ++search_stats_.plunge_backtracks_depth;
                     plunge_leaf = true;
-                } else if (plungeBoundDegraded(candidate_bound, queue)) {
+                } else if (plungeBoundDegraded(candidate_bound, incumbent, queue)) {
                     ++search_stats_.plunge_backtracks_bound;
                     plunge_leaf = true;
                 } else {
@@ -10642,6 +10664,9 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             log_.log("Incumbent dive: dives=%d nodes=%d backtracks=%d\n",
                      search_stats_.incumbent_dives, search_stats_.incumbent_dive_nodes,
                      search_stats_.incumbent_dive_backtracks);
+        }
+        if (search_stats_.best_bound_picks > 0) {
+            log_.log("Best-bound picks: %d\n", search_stats_.best_bound_picks);
         }
         if (search_stats_.plunge_nodes > 0 || search_stats_.plunge_backtracks_bound > 0) {
             log_.log(

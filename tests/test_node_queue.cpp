@@ -367,7 +367,8 @@ TEST_CASE("Compact NodeQueue matches existing policies through mixed removals an
     NodeQueue legacy;
     NodeQueue compact(NodePolicy::BestFirst, true);
     constexpr std::array policies{NodePolicy::BestFirst, NodePolicy::DepthFirst,
-                                  NodePolicy::BestEstimate, NodePolicy::DepthBiased};
+                                  NodePolicy::BestEstimate, NodePolicy::DepthBiased,
+                                  NodePolicy::HybridEstimate};
     const auto compare = [&] {
         REQUIRE(compact.size() == legacy.size());
         const Real bound = legacy.bestBound();
@@ -382,6 +383,7 @@ TEST_CASE("Compact NodeQueue matches existing policies through mixed removals an
             legacy.setPolicy(policy);
             compact.setPolicy(policy);
             REQUIRE(compact.nextId() == legacy.nextId());
+            REQUIRE(compact.nextId(NodePolicy::BestFirst) == legacy.nextId(NodePolicy::BestFirst));
         }
     };
 
@@ -416,6 +418,30 @@ TEST_CASE("Compact NodeQueue matches existing policies through mixed removals an
         REQUIRE(compact.pop().id == legacy.pop().id);
     }
     compare();
+}
+
+TEST_CASE("NodeQueue hybrid-estimate policy weighs bound and estimate alike", "[node_queue]") {
+    const bool compact = GENERATE(false, true);
+    NodeQueue queue(NodePolicy::HybridEstimate, compact);
+    const auto push = [&](Real bound, Real estimate, Int depth) {
+        BnbNode node;
+        node.lp_bound = bound;
+        node.estimate = estimate;
+        node.depth = depth;
+        return queue.push(node);
+    };
+    // Scores 1e6 + 6, + 5, + 5 and + 4, the last from the bound alone.
+    const Int low_bound = push(1e6, 1e6 + 12.0, 9);
+    const Int shallow = push(1e6 + 2.0, 1e6 + 8.0, 1);
+    const Int deep = push(1e6 + 4.0, 1e6 + 6.0, 3);
+    const Int no_estimate = push(1e6 + 4.0, -kInf, 1);
+    CHECK(queue.nextId(NodePolicy::BestFirst) == low_bound);
+    REQUIRE(queue.find(low_bound) != nullptr);
+    CHECK(queue.find(low_bound)->depth == 9);
+    for (const Int id : {no_estimate, deep, shallow, low_bound}) {
+        CHECK(queue.pop().id == id);
+    }
+    CHECK(queue.find(low_bound) == nullptr);
 }
 
 TEST_CASE("NodeQueue keeps the open weight through every insertion and removal", "[node_queue]") {

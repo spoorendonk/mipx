@@ -321,6 +321,8 @@ struct MipSearchStats {
     /// Dives declined because the child LP bound degrades the queue best bound
     /// by more than the configured quotient.
     Int plunge_backtracks_bound = 0;
+    /// Queue picks that setBestBoundInterval gave to the best-bound node.
+    Int best_bound_picks = 0;
     /// Rounding heuristic calls made at a plunge leaf before backtracking.
     Int plunge_rounding_calls = 0;
     /// Plunge-leaf rounding calls that improved the incumbent.
@@ -1124,6 +1126,19 @@ public:
     }
     [[nodiscard]] Int getPlungeMaxDepth() const { return plunge_max_depth_; }
     [[nodiscard]] Real getPlungeBoundQuotient() const { return plunge_bound_quotient_; }
+    /// Measure a dive's loss of bound against the gap instead of the objective's
+    /// size: once there is an incumbent, a dive is declined when the child LP
+    /// bound lies further above the queue's best bound than quotient times the
+    /// way from there to the bound that prunes a node. Without an incumbent, or
+    /// with nullopt (the default), setPlungeControls' quotient applies.
+    void setPlungeGapQuotient(std::optional<Real> quotient) { plunge_gap_quotient_ = quotient; }
+    /// Serial search only: after a best-bound node, at least one of the next
+    /// `picks` picks from the queue takes the best-bound node again, whatever the
+    /// policy, so that the bound keeps moving. Nodes dived into are not picks.
+    /// The node an incumbent-guided restart picks goes first, and a best-bound
+    /// pick that is due then follows it. 0 (the default) disables it. HiGHS uses
+    /// 10 (HighsMipSolver.cpp, prepareNodes).
+    void setBestBoundInterval(Int picks) { best_bound_interval_ = std::max<Int>(0, picks); }
     /// Search the serial tree depth first while there is no incumbent. A dive
     /// starts at the node the queue's policy picks and follows one child after
     /// every branch, with no depth or bound limit. At a dead end it goes on with
@@ -1631,7 +1646,8 @@ private:
     // Log a progress line.
     /// True when diving into a child whose LP bound is child_bound would degrade
     /// the queue's best bound by more than the configured plunge quotient.
-    [[nodiscard]] bool plungeBoundDegraded(Real child_bound, const NodeQueue& queue) const;
+    [[nodiscard]] bool plungeBoundDegraded(Real child_bound, Real incumbent,
+                                           const NodeQueue& queue) const;
 
     void logProgress(Int nodes, Int open, Int lp_iters, Real incumbent, Real best_bound,
                      double elapsed, bool new_incumbent = false, Int int_inf = -1) const;
@@ -2253,6 +2269,8 @@ private:
     // Plunging is off by default: enabling it changes the serial node order.
     Int plunge_max_depth_ = 0;
     Real plunge_bound_quotient_ = 0.05;
+    std::optional<Real> plunge_gap_quotient_;
+    Int best_bound_interval_ = 0;
     Int incumbent_dive_nodes_ = 100;
     bool pre_lp_propagation_enabled_ = false;
     bool pre_lp_propagation_bounds_enabled_ = false;

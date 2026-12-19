@@ -6825,6 +6825,58 @@ TEST_CASE("MipSolver: plunge bound-degradation trigger is configurable", "[mip][
     CHECK(lenient.getSearchStats().plunge_backtracks_bound == 0);
 }
 
+TEST_CASE(
+    "MipSolver: the plunge gap quotient replaces the bound quotient once there is an incumbent",
+    "[mip][search]") {
+    auto lp = buildRcFixingKnapsackMip();
+    const auto solve = [&](Real bound_quotient, std::optional<Real> gap_quotient) {
+        MipSolver solver;
+        configurePlungeSolver(solver);
+        solver.setPlungeControls(8, bound_quotient);
+        solver.setPlungeGapQuotient(gap_quotient);
+        solver.load(lp);
+        const auto result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        return std::pair{result.objective, solver.getSearchStats().plunge_backtracks_bound};
+    };
+    const auto [objective, lenient] = solve(1e9, std::nullopt);
+    const auto [strict_objective, strict] = solve(1e9, 0.0);
+    const auto [whole_gap_objective, whole_gap] = solve(1e9, 1.0);
+
+    CHECK(lenient == 0);
+    CHECK(strict > 0);
+    // A child past the whole gap is pruned, not declined.
+    CHECK(whole_gap == 0);
+    CHECK_THAT(strict_objective, WithinAbs(objective, 1e-9));
+    CHECK_THAT(whole_gap_objective, WithinAbs(objective, 1e-9));
+}
+
+TEST_CASE("MipSolver: the best-bound interval takes best-bound nodes from the queue",
+          "[mip][search]") {
+    auto lp = buildRcFixingKnapsackMip();
+    const auto solve = [&](Int interval, NodePolicy policy) {
+        MipSolver solver;
+        configurePlungeSolver(solver);
+        solver.setPlungeControls(8, 1e9);
+        solver.setSerialNodePolicyOverride(policy);
+        solver.setBestBoundInterval(interval);
+        solver.load(lp);
+        const auto result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        return std::pair{result.objective, solver.getSearchStats().best_bound_picks};
+    };
+    const auto [objective, off] = solve(0, NodePolicy::HybridEstimate);
+    const auto [on_objective, on] = solve(1, NodePolicy::HybridEstimate);
+    const auto [best_first_objective, best_first] = solve(2, NodePolicy::BestFirst);
+
+    CHECK(off == 0);
+    CHECK(on > 0);
+    // Every best-first pick is one already.
+    CHECK(best_first == 0);
+    CHECK_THAT(on_objective, WithinAbs(objective, 1e-9));
+    CHECK_THAT(best_first_objective, WithinAbs(objective, 1e-9));
+}
+
 TEST_CASE("MipSolver: plunge leaves run the rounding heuristic", "[mip][search]") {
     auto lp = buildRcFixingKnapsackMip();
 

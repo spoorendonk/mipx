@@ -58,6 +58,9 @@ enum class NodePolicy {
     DepthFirst,
     BestEstimate,
     DepthBiased,
+    /// Half LP bound, half estimate (the bound alone without an estimate), ties
+    /// to the deeper node: the key of HiGHS's HighsNodeQueue::popBestNode.
+    HybridEstimate,
 };
 
 /// Priority queue for branch-and-bound nodes.
@@ -72,7 +75,12 @@ public:
     BnbNode pop();
 
     /// ID selected by the current policy. Requires a nonempty queue.
-    Int nextId() const;
+    Int nextId() const { return nextId(policy_); }
+    /// The same for another policy than the queue's own.
+    Int nextId(NodePolicy policy) const;
+
+    /// The queued node with this id, or nullptr. Valid until it is removed.
+    const BnbNode* find(Int id) const;
 
     /// Optional cap for queued node and branch bound visits.
     struct IncumbentScanBudget {
@@ -147,9 +155,12 @@ private:
     struct DepthBiasedLess {
         bool operator()(const NodeKey& a, const NodeKey& b) const;
     };
+    struct HybridEstimateLess {
+        bool operator()(const NodeKey& a, const NodeKey& b) const;
+    };
 
     struct CompactIndexes {
-        static constexpr std::size_t kOrders = 5;
+        static constexpr std::size_t kOrders = 6;
 
         struct Entry {
             NodeKey key;
@@ -171,6 +182,7 @@ private:
         Heap<2, DepthFirstLess> depth_first;
         Heap<3, BestEstimateLess> best_estimate;
         Heap<4, DepthBiasedLess> depth_biased;
+        Heap<5, HybridEstimateLess> hybrid_estimate;
 
         // A vacant entry links to the next vacant slot through positions[0].
         static constexpr Int kNoSlot = -1;
@@ -202,6 +214,7 @@ private:
     std::set<NodeKey, DepthFirstLess> depth_first_;
     std::set<NodeKey, BestEstimateLess> best_estimate_;
     std::set<NodeKey, DepthBiasedLess> depth_biased_;
+    std::set<NodeKey, HybridEstimateLess> hybrid_estimate_;
     std::optional<CompactIndexes> compact_;
     Int next_id_ = 0;
     Real open_weight_ = 0.0;  // openWeight(), kept by every insertion and removal.

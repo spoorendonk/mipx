@@ -930,6 +930,8 @@ TEST_CASE("CLI: --help lists the feature flags", "[cli]") {
                              "--plunge-depth",
                              "--no-plunge",
                              "--plunge-bound-quotient",
+                             "--plunge-gap-quotient",
+                             "--best-bound-interval",
                              "--dual-primal-devex",
                              "--dual-no-primal-devex",
                              "--dual-dense-row-price",

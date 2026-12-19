@@ -88,6 +88,21 @@ bool NodeQueue::DepthBiasedLess::operator()(const NodeKey& a, const NodeKey& b) 
     return a.id < b.id;
 }
 
+bool NodeQueue::HybridEstimateLess::operator()(const NodeKey& a, const NodeKey& b) const {
+    const auto score = [](const NodeKey& key) {
+        return std::isfinite(key.estimate) ? 0.5 * key.lp_bound + 0.5 * key.estimate : key.lp_bound;
+    };
+    const Real a_score = score(a);
+    const Real b_score = score(b);
+    if (orderedRealLess(a_score, b_score))
+        return true;
+    if (orderedRealLess(b_score, a_score))
+        return false;
+    if (a.depth != b.depth)
+        return a.depth > b.depth;
+    return a.id < b.id;
+}
+
 NodeQueue::NodeKey NodeQueue::makeKey(const BnbNode& node) {
     return NodeKey{
         .id = node.id,
@@ -160,6 +175,7 @@ void NodeQueue::CompactIndexes::prepareInsert() {
     reserve_one(depth_first.slots);
     reserve_one(best_estimate.slots);
     reserve_one(depth_biased.slots);
+    reserve_one(hybrid_estimate.slots);
 }
 
 Int NodeQueue::CompactIndexes::insert(const NodeKey& key) {
@@ -176,6 +192,7 @@ Int NodeQueue::CompactIndexes::insert(const NodeKey& key) {
     depth_first.insert(entries, slot);
     best_estimate.insert(entries, slot);
     depth_biased.insert(entries, slot);
+    hybrid_estimate.insert(entries, slot);
     return slot;
 }
 
@@ -185,6 +202,7 @@ void NodeQueue::CompactIndexes::erase(Int slot) {
     depth_first.erase(entries, slot);
     best_estimate.erase(entries, slot);
     depth_biased.erase(entries, slot);
+    hybrid_estimate.erase(entries, slot);
     entries[slot].positions[0] = free_slot;
     free_slot = slot;
 }
@@ -196,6 +214,7 @@ void NodeQueue::CompactIndexes::clear() {
     depth_first.slots.clear();
     best_estimate.slots.clear();
     depth_biased.slots.clear();
+    hybrid_estimate.slots.clear();
     free_slot = kNoSlot;
 }
 
@@ -209,6 +228,8 @@ Int NodeQueue::CompactIndexes::nextId(NodePolicy policy) const {
             return entries[best_estimate.slots.front()].key.id;
         case NodePolicy::DepthBiased:
             return entries[depth_biased.slots.front()].key.id;
+        case NodePolicy::HybridEstimate:
+            return entries[hybrid_estimate.slots.front()].key.id;
     }
     throw std::runtime_error("NodeQueue policy selection failed");
 }
@@ -240,6 +261,7 @@ void NodeQueue::insertNode(BnbNode node) {
     depth_first_.insert(key);
     best_estimate_.insert(key);
     depth_biased_.insert(key);
+    hybrid_estimate_.insert(key);
 }
 
 void NodeQueue::eraseNode(std::map<Int, StoredNode>::iterator it) {
@@ -253,6 +275,7 @@ void NodeQueue::eraseNode(std::map<Int, StoredNode>::iterator it) {
         depth_first_.erase(key);
         best_estimate_.erase(key);
         depth_biased_.erase(key);
+        hybrid_estimate_.erase(key);
     }
     nodes_.erase(it);
 }
@@ -264,13 +287,13 @@ Int NodeQueue::push(BnbNode node) {
     return id;
 }
 
-Int NodeQueue::nextId() const {
+Int NodeQueue::nextId(NodePolicy policy) const {
     if (nodes_.empty()) {
         throw std::runtime_error("NodeQueue policy selection on empty queue");
     }
     if (compact_)
-        return compact_->nextId(policy_);
-    switch (policy_) {
+        return compact_->nextId(policy);
+    switch (policy) {
         case NodePolicy::BestFirst:
             return best_first_.begin()->id;
         case NodePolicy::DepthFirst:
@@ -279,6 +302,8 @@ Int NodeQueue::nextId() const {
             return best_estimate_.begin()->id;
         case NodePolicy::DepthBiased:
             return depth_biased_.begin()->id;
+        case NodePolicy::HybridEstimate:
+            return hybrid_estimate_.begin()->id;
     }
     throw std::runtime_error("NodeQueue policy selection failed");
 }
@@ -335,6 +360,11 @@ std::optional<Int> NodeQueue::incumbentCompatibleId(std::span<const Real> incumb
         }
     }
     return std::nullopt;
+}
+
+const BnbNode* NodeQueue::find(Int id) const {
+    const auto it = nodes_.find(id);
+    return it == nodes_.end() ? nullptr : &it->second.node;
 }
 
 std::optional<BnbNode> NodeQueue::popById(Int id) {
@@ -400,6 +430,7 @@ void NodeQueue::clear() {
     depth_first_.clear();
     best_estimate_.clear();
     depth_biased_.clear();
+    hybrid_estimate_.clear();
 }
 
 void NodeQueue::replaceAll(std::vector<BnbNode> nodes) {
