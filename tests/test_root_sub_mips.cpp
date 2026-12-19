@@ -1135,11 +1135,20 @@ TEST_CASE("Sub-MIP RINS: with its own allowance the root sub-MIPs do not count i
                 nested += effort.heuristic > static_cast<Real>(rins) ? 1 : 0;
                 continue;
             }
-            CHECK(effort.heuristic <= static_cast<Real>(rins));
+            CHECK(effort.heuristic <= static_cast<Real>(rins) + 1e-6);
             CHECK((effort.heuristic > 0.0) == (rins > 0));
-            // What is no heuristic's is in the total either way.
-            CHECK(effort.total - effort.heuristic >= effort.tree);
+            // The rest of the total is what no heuristic took, with the option
+            // or without: the trees are the same, as neither limit is reached.
             const auto& other = shared.getSubMipRinsEffort();
+            const Real rest = effort.total - effort.heuristic;
+            CHECK_THAT(rest, WithinAbs(other.total - other.heuristic, 1e-6));
+            if (own.getRootRestartStats().restarts == 0) {
+                // The stats are the last run's, the result's iterations all runs'.
+                const Int heuristics = rins + own.getSubMipRensStats().lp_iterations +
+                                       own.getRootReducedCostStats().lp_iterations;
+                CHECK_THAT(rest,
+                           WithinAbs(static_cast<Real>(result.lp_iterations - heuristics), 1e-6));
+            }
             if (other.heuristic > static_cast<Real>(shared.getSubMipRinsStats().lp_iterations)) {
                 ++charged;
                 restarted += own.getRootRestartStats().restarts > 0 ? 1 : 0;
