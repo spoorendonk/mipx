@@ -24,6 +24,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <regex>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -2027,13 +2028,18 @@ TEST_CASE("CLI: --submip-stall-nodes reaches the sub-MIPs", "[cli]") {
     }
 }
 
-TEST_CASE("CLI: --submip-plunge-depth takes a depth", "[cli]") {
-    const std::string base = "'" + testDataDir() + "/root_cuts_mip.lp' --threads 1 ";
-    for (const char* depth : {"0", "100"}) {
-        CAPTURE(depth);
-        const auto run = runSolver(base + "--submip-plunge-depth " + depth);
+TEST_CASE("CLI: --submip-plunge-depth reaches the sub-MIPs", "[cli]") {
+    const std::string base = "'" + testDataDir() +
+                             "/root_cuts_mip.lp' --threads 1 --no-cuts --no-root-restart "
+                             "--no-cutoff-probing --verbose --submip-rins ";
+    const std::regex plunged(" plunge_nodes=[1-9]");
+    for (const char* option : {"", "--submip-plunge-depth 100", "--submip-plunge-depth 0"}) {
+        CAPTURE(option);
+        const auto run = runSolver(base + option);
         CHECK(run.exit_code == 0);
         CHECK(run.mentions("Objective: 2.5800000000e+02"));
+        CHECK(run.mentions(" plunge_nodes="));
+        CHECK(std::regex_search(run.output, plunged) == !std::string_view(option).ends_with(" 0"));
     }
     for (const char* bad : {"off", "-1", "3x"}) {
         CAPTURE(bad);

@@ -87,13 +87,18 @@ MipResult solveSubMip(const LpProblem& sub, const SubMipSettings& settings,
     }
     MipResult result = sub_solver.solve();
     if (nested != nullptr) {
-        *nested = {.deepest_level = sub_solver.getDeepestRootSubMipLevel(),
-                   .rins_ran = sub_solver.getSubMipRinsStats().ran,
-                   .stalled = sub_solver.getSearchStats().stall_limit_reached,
-                   .nested_stalled = sub_solver.getRootReducedCostStats().sub_mips_stalled +
-                                     sub_solver.getSubMipRensStats().sub_mips_stalled +
-                                     sub_solver.getSubMipRinsStats().sub_mips_stalled,
-                   .nodes = sub_solver.getNestedSubMipNodes()};
+        *nested = {
+            .deepest_level = sub_solver.getDeepestRootSubMipLevel(),
+            .rins_ran = sub_solver.getSubMipRinsStats().ran,
+            .stalled = sub_solver.getSearchStats().stall_limit_reached,
+            .nested_stalled = sub_solver.getRootReducedCostStats().sub_mips_stalled +
+                              sub_solver.getSubMipRensStats().sub_mips_stalled +
+                              sub_solver.getSubMipRinsStats().sub_mips_stalled,
+            .nodes = sub_solver.getNestedSubMipNodes(),
+            .plunge_nodes = sub_solver.getSearchStats().plunge_nodes,
+            .nested_plunge_nodes = sub_solver.getRootReducedCostStats().sub_mip_plunge_nodes +
+                                   sub_solver.getSubMipRensStats().sub_mip_plunge_nodes +
+                                   sub_solver.getSubMipRinsStats().sub_mip_plunge_nodes};
     }
     return result;
 }
@@ -505,6 +510,7 @@ MipResult MipSolver::solveRootSubMip(const DomainPropagator& domain, Real fixing
     ++stats.sub_mips;
     stats.cut_rows = sub.num_rows - problem_.num_rows;
     stats.sub_mip_nodes += result.nodes;
+    stats.sub_mip_plunge_nodes += nested.plunge_nodes;
     stats.sub_mips_stalled += nested.stalled ? 1 : 0;
     stats.lp_iterations += result.lp_iterations;
     stats.work_units += std::max(0.0, result.work_units);

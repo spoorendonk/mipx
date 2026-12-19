@@ -5395,6 +5395,7 @@ static void addSubMipStats(MipRootSubMipStats& total, const MipRootSubMipStats& 
     total.sub_mips += run.sub_mips;
     total.sub_mip_nodes += run.sub_mip_nodes;
     total.sub_mips_infeasible += run.sub_mips_infeasible;
+    total.sub_mip_plunge_nodes += run.sub_mip_plunge_nodes;
     total.sub_mips_stalled += run.sub_mips_stalled;
     total.fixing_rate = run.fixing_rate;
     total.incumbents += run.incumbents;
@@ -5915,12 +5916,14 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
                 if (verbose_ && s.ran) {
                     log_.log(
                         "Sub-MIP RINS: node=%d dive_nodes=%d backtracks=%d sub_mips=%d "
-                        "stalled=%d sub_mip_nodes=%d fixing_rate=%.3f incumbents=%d lp_iters=%d "
+                        "stalled=%d sub_mip_nodes=%d plunge_nodes=%d fixing_rate=%.3f "
+                        "incumbents=%d "
+                        "lp_iters=%d "
                         "work=%.3f "
                         "incumbent=%.10g time=%.2f%s\n",
                         nodes_explored, s.dive_nodes, s.backtracks, s.sub_mips, s.sub_mips_stalled,
-                        s.sub_mip_nodes, s.fixing_rate, s.incumbents, s.lp_iterations, s.work_units,
-                        log_obj_sign_ * incumbent, elapsed(),
+                        s.sub_mip_nodes, s.sub_mip_plunge_nodes, s.fixing_rate, s.incumbents,
+                        s.lp_iterations, s.work_units, log_obj_sign_ * incumbent, elapsed(),
                         s.stopped_at_lp_allowance ? " (LP allowance)" : "");
                 }
                 if (incumbent < before) {
@@ -10214,12 +10217,13 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         if (verbose_) {
             log_.log(
                 "%s: ran=%d dive_nodes=%d backtracks=%d sub_mips=%d "
-                "stalled=%d sub_mip_nodes=%d cut_rows=%d fixing_rate=%.3f incumbents=%d "
+                "stalled=%d sub_mip_nodes=%d plunge_nodes=%d cut_rows=%d fixing_rate=%.3f "
+                "incumbents=%d "
                 "lp_iters=%d work=%.3f "
                 "incumbent=%.10g time=%.2f%s\n",
                 name, s.ran ? 1 : 0, s.dive_nodes, s.backtracks, s.sub_mips, s.sub_mips_stalled,
-                s.sub_mip_nodes, s.cut_rows, s.fixing_rate, s.incumbents, s.lp_iterations,
-                s.work_units, log_obj_sign_ * incumbent, elapsed(),
+                s.sub_mip_nodes, s.sub_mip_plunge_nodes, s.cut_rows, s.fixing_rate, s.incumbents,
+                s.lp_iterations, s.work_units, log_obj_sign_ * incumbent, elapsed(),
                 s.stopped_at_lp_allowance ? " (LP allowance)" : "");
         }
     };

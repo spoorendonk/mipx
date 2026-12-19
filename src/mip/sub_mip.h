@@ -37,10 +37,12 @@ struct SubMipSettings {
 /// What a sub-MIP's own root sub-MIPs did: its MipSolver getters after the solve.
 struct NestedSubMips {
     Int deepest_level = 0;
-    bool rins_ran = false;   // RINS in the sub-MIP's own tree.
-    bool stalled = false;    // The sub-MIP's own tree ended at its stall limit.
-    Int nested_stalled = 0;  // The sub-MIPs in it that did.
-    Int nodes = 0;           // Theirs, as its node limit counts them.
+    bool rins_ran = false;        // RINS in the sub-MIP's own tree.
+    bool stalled = false;         // The sub-MIP's own tree ended at its stall limit.
+    Int nested_stalled = 0;       // The sub-MIPs in it that did.
+    Int nodes = 0;                // Theirs, as its node limit counts them.
+    Int plunge_nodes = 0;         // Those the sub-MIP's own tree dived into.
+    Int nested_plunge_nodes = 0;  // Those the trees of the sub-MIPs in it did.
 };
 
 /// `problem` with its integer columns at `domain`'s bounds. Continuous columns

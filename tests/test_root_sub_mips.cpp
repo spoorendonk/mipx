@@ -530,8 +530,9 @@ TEST_CASE("Sub-MIP plunging: a sub-MIP takes the depth and passes it on", "[root
 
 TEST_CASE("Sub-MIP plunging: the sub-MIPs plunge and the solve's tree does not", "[rootsubmip]") {
     std::mt19937 rng(9471);
-    Int root_changed = 0;
-    Int rins_changed = 0;
+    Int root_plunged = 0;
+    Int rins_plunged = 0;
+    Int nested_plunged = 0;
     for (Int k = 0; k < 10; ++k) {
         const LpProblem lp = randomKnapsacks(rng, 40, 5);
         const auto solveWith = [&](MipSolver& solver, bool sub_mips, Int depth) {
@@ -556,18 +557,36 @@ TEST_CASE("Sub-MIP plunging: the sub-MIPs plunge and the solve's tree does not",
             CHECK_THAT(result.objective, WithinAbs(reference.objective, kObjTol));
             REQUIRE(holds(lp, result.solution, 1e-6));
         }
-        const auto rootIterations = [](const MipSolver& solver) {
-            return solver.getRootReducedCostStats().lp_iterations +
-                   solver.getSubMipRensStats().lp_iterations;
+        const auto rootPlungeNodes = [](const MipSolver& solver) {
+            return solver.getRootReducedCostStats().sub_mip_plunge_nodes +
+                   solver.getSubMipRensStats().sub_mip_plunge_nodes;
         };
-        // The root is the same up to its sub-MIPs, so only plunging can tell them apart.
-        root_changed += rootIterations(on) != rootIterations(off) ? 1 : 0;
-        rins_changed +=
-            on.getSubMipRinsStats().lp_iterations != off.getSubMipRinsStats().lp_iterations ? 1 : 0;
+        CHECK(rootPlungeNodes(off) == 0);
+        CHECK(off.getSubMipRinsStats().sub_mip_plunge_nodes == 0);
+        root_plunged += rootPlungeNodes(on);
+        rins_plunged += on.getSubMipRinsStats().sub_mip_plunge_nodes;
+
+        const DualSimplexOptions options = DualSimplexOptions::legacy();
+        for (const Int depth : {0, 100}) {
+            CAPTURE(depth);
+            NestedSubMips nested;
+            (void)solveSubMip(lp,
+                              {.lp_options = options,
+                               .node_limit = 200,
+                               .root_submip_level = 1,
+                               .submip_rins = true,
+                               .plunge_depth = depth},
+                              Deadline{}, &nested);
+            if (depth == 0) {
+                CHECK(nested.plunge_nodes + nested.nested_plunge_nodes == 0);
+            }
+            nested_plunged += nested.nested_plunge_nodes;
+        }
     }
-    CAPTURE(root_changed, rins_changed);
-    CHECK(root_changed > 0);
-    CHECK(rins_changed > 0);
+    CAPTURE(root_plunged, rins_plunged, nested_plunged);
+    CHECK(root_plunged > 0);
+    CHECK(rins_plunged > 0);
+    CHECK(nested_plunged > 0);
 }
 
 TEST_CASE("Root sub-MIPs: the cutoff reaches the sub-MIP", "[rootsubmip]") {

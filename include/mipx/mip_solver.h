@@ -528,19 +528,20 @@ struct MipRootRestartStats {
 /// restricting them to the LP point's floor and ceiling; its root reduced-cost
 /// heuristic (#765) fixes what reduced costs would at a lower cutoff.
 struct MipRootSubMipStats {
-    bool ran = false;             // The heuristic started.
-    Int tree_calls = 0;           // RINS's in the solve's own tree.
-    Int dive_nodes = 0;           // LP relaxations the dive evaluated.
-    Int backtracks = 0;           // Pruned dive nodes, flipped or popped.
-    Int sub_mips = 0;             // Sub-MIPs solved (a retry adds one).
-    Int sub_mip_nodes = 0;        // Their nodes, nested ones scaled (#938).
-    Int cut_rows = 0;             // The cuts of this LP the last sub-MIP took.
-    Int sub_mips_infeasible = 0;  // Those with nothing better than the incumbent.
-    Int sub_mips_stalled = 0;     // Those ended by setSubMipStallNodes.
-    Real fixing_rate = 0.0;       // The last sub-MIP's, or the dive's at its end.
-    Int incumbents = 0;           // Improving solutions found (dive LP or sub-MIP).
-    Int lp_iterations = 0;        // Dive LPs and sub-MIPs.
-    double work_units = 0.0;      // Dive LPs and sub-MIPs.
+    bool ran = false;              // The heuristic started.
+    Int tree_calls = 0;            // RINS's in the solve's own tree.
+    Int dive_nodes = 0;            // LP relaxations the dive evaluated.
+    Int backtracks = 0;            // Pruned dive nodes, flipped or popped.
+    Int sub_mips = 0;              // Sub-MIPs solved (a retry adds one).
+    Int sub_mip_nodes = 0;         // Their nodes, nested ones scaled (#938).
+    Int sub_mip_plunge_nodes = 0;  // Those their own trees dived into (#947).
+    Int cut_rows = 0;              // The cuts of this LP the last sub-MIP took.
+    Int sub_mips_infeasible = 0;   // Those with nothing better than the incumbent.
+    Int sub_mips_stalled = 0;      // Those ended by setSubMipStallNodes.
+    Real fixing_rate = 0.0;        // The last sub-MIP's, or the dive's at its end.
+    Int incumbents = 0;            // Improving solutions found (dive LP or sub-MIP).
+    Int lp_iterations = 0;         // Dive LPs and sub-MIPs.
+    double work_units = 0.0;       // Dive LPs and sub-MIPs.
     // The dive ended at a pruned node, past the sub-MIPs' LP iteration limit.
     bool stopped_at_lp_allowance = false;
 };
