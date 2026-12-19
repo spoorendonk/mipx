@@ -8472,6 +8472,136 @@ std::vector<Real> PostsolveStack::mapForward(std::span<const Real> x,
     return reduced;
 }
 
+std::vector<SparseRow> PostsolveStack::mapRowsForward(std::span<const SparseRow> rows,
+                                                      std::span<const Index> col_mapping,
+                                                      Index orig_num_cols, const LpProblem& reduced,
+                                                      std::uint64_t& work) const {
+    // CutPool takes no row whose coefficients span more than 1e8.
+    constexpr Real kSmallestRatio = 1e-8;
+    std::vector<Index> reduced_col(static_cast<std::size_t>(orig_num_cols), -1);
+    for (Index j = 0; j < static_cast<Index>(col_mapping.size()); ++j) {
+        reduced_col[col_mapping[j]] = j;
+    }
+    std::vector<Real> coeff(static_cast<std::size_t>(orig_num_cols), 0.0);
+    std::vector<bool> seen(static_cast<std::size_t>(orig_num_cols), false);
+    std::vector<Index> touched;
+    Real lower = -kInf;
+    Real upper = kInf;
+
+    const auto add = [&](Index j, Real value) {
+        if (!seen[j]) {
+            seen[j] = true;
+            touched.push_back(j);
+        }
+        coeff[j] += value;
+    };
+    // The row's term in column j, taken out of it.
+    const auto take = [&](Index j) { return std::exchange(coeff[j], 0.0); };
+    const auto moveConstant = [&](Real value) {
+        lower -= value;
+        upper -= value;
+    };
+    // Drop the term a * x for any x in [lo, hi].
+    const auto relax = [&](Real a, Real lo, Real hi) {
+        if (a == 0.0) {
+            return;
+        }
+        const Real at_min = a > 0.0 ? lo : hi;
+        const Real at_max = a > 0.0 ? hi : lo;
+        upper = std::abs(at_min) < kHugeBound ? upper - a * at_min : kInf;
+        lower = std::abs(at_max) < kHugeBound ? lower - a * at_max : -kInf;
+    };
+
+    std::vector<SparseRow> mapped;
+    for (const SparseRow& row : rows) {
+        lower = row.lower;
+        upper = row.upper;
+        for (std::size_t k = 0; k < row.indices.size(); ++k) {
+            add(row.indices[k], row.values[k]);
+        }
+        for (const PostsolveOp& any : ops_) {
+            std::visit(
+                [&](const auto& op) {
+                    using T = std::decay_t<decltype(op)>;
+                    if constexpr (std::is_same_v<T, PostsolveFixVariable>) {
+                        moveConstant(take(op.orig_col) * op.value);
+                    } else if constexpr (std::is_same_v<T, PostsolveForcingRow>) {
+                        for (const auto& fixed : op.fixed_vars) {
+                            moveConstant(take(fixed.orig_col) * fixed.value);
+                        }
+                    } else if constexpr (std::is_same_v<T, PostsolveDoubletonEquality>) {
+                        const Real ratio = take(op.eliminated_col) / op.a_eliminated;
+                        if (ratio != 0.0) {
+                            moveConstant(ratio * op.rhs);
+                            add(op.kept_col, -ratio * op.a_kept);
+                        }
+                    } else if constexpr (std::is_same_v<T, PostsolveFreeColSubstitution>) {
+                        const Real ratio = take(op.orig_col) / op.coeff;
+                        if (ratio != 0.0) {
+                            moveConstant(ratio * op.rhs);
+                            for (std::size_t k = 0; k < op.row_cols.size(); ++k) {
+                                add(op.row_cols[k], -ratio * op.row_coeffs[k]);
+                            }
+                            work += op.row_cols.size();
+                        }
+                    } else if constexpr (std::is_same_v<T, PostsolveParallelCol>) {
+                        // a x_kept + b x_removed = a y + (b - scale a) x_removed.
+                        const Real b = take(op.removed_col);
+                        relax(b - op.scale * coeff[op.kept_col], op.removed_lower,
+                              op.removed_upper);
+                    } else if constexpr (std::is_same_v<T, PostsolveZeroCostSingleton>) {
+                        relax(take(op.orig_col), op.col_lower, op.col_upper);
+                    } else if constexpr (std::is_same_v<T, PostsolveForcingCol>) {
+                        const bool up = op.at_infinite_upper;
+                        relax(take(op.orig_col), up ? op.other_bound : -kInf,
+                              up ? kInf : op.other_bound);
+                    }
+                    // The others move no column: PostsolveSingletonCol's value
+                    // is that of the PostsolveFixVariable pushed after it.
+                },
+                any);
+        }
+        work += static_cast<std::uint64_t>(ops_.size()) + row.indices.size();
+
+        Real largest = 0.0;
+        bool usable = true;
+        for (const Index j : touched) {
+            largest = std::max(largest, std::abs(coeff[j]));
+            usable = usable && (coeff[j] == 0.0 || reduced_col[j] >= 0);
+        }
+        std::ranges::sort(touched);
+        SparseRow result;
+        for (const Index j : touched) {
+            const Real a = coeff[j];
+            const Index to = reduced_col[j];
+            if (usable && std::abs(a) > kSmallestRatio * largest) {
+                result.indices.push_back(to);
+                result.values.push_back(a);
+            } else if (usable && a != 0.0) {
+                // What a substitution left of a term that cancelled.
+                relax(a, reduced.col_lower[to], reduced.col_upper[to]);
+            }
+            coeff[j] = 0.0;
+            seen[j] = false;
+        }
+        work += touched.size();
+        touched.clear();
+        if (usable && !result.indices.empty() &&
+            (std::abs(lower) < kHugeBound || std::abs(upper) < kHugeBound)) {
+            result.lower = std::abs(lower) < kHugeBound ? lower : -kInf;
+            result.upper = std::abs(upper) < kHugeBound ? upper : kInf;
+            mapped.push_back(std::move(result));
+        }
+    }
+    return mapped;
+}
+
+std::vector<SparseRow> Presolver::mapRowsForward(std::span<const SparseRow> rows,
+                                                 const LpProblem& reduced,
+                                                 std::uint64_t& work) const {
+    return postsolve_stack_.mapRowsForward(rows, col_mapping_, orig_num_cols_, reduced, work);
+}
+
 std::vector<Real> Presolver::mapForward(std::span<const Real> x) const {
     if (x.size() != static_cast<std::size_t>(orig_num_cols_)) {
         throw std::invalid_argument(

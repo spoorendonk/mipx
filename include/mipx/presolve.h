@@ -158,6 +158,14 @@ using PostsolveOp =
                  PostsolveDoubletonEquality, PostsolveParallelCol, PostsolveFreeColSubstitution,
                  PostsolveZeroCostSingleton, PostsolveForcingCol>;
 
+/// A row lower <= a'x <= upper, its columns ascending.
+struct SparseRow {
+    std::vector<Index> indices;
+    std::vector<Real> values;
+    Real lower = -kInf;
+    Real upper = kInf;
+};
+
 // ---- PostsolveStack ---------------------------------------------------------
 
 class PostsolveStack {
@@ -178,6 +186,14 @@ public:
     /// columns (#896; see Presolver::mapForward).
     [[nodiscard]] std::vector<Real> mapForward(std::span<const Real> x,
                                                std::span<const Index> col_mapping) const;
+
+    /// Rows over the loaded columns as rows over the reduced ones (#958; see
+    /// Presolver::mapRowsForward).
+    [[nodiscard]] std::vector<SparseRow> mapRowsForward(std::span<const SparseRow> rows,
+                                                        std::span<const Index> col_mapping,
+                                                        Index orig_num_cols,
+                                                        const LpProblem& reduced,
+                                                        std::uint64_t& work) const;
 
     [[nodiscard]] Index size() const { return static_cast<Index>(ops_.size()); }
 
@@ -829,6 +845,18 @@ public:
     /// leave it outside the reduced problem's rows and bounds, even when `x` is
     /// feasible. Throws std::invalid_argument when `x` has another size.
     [[nodiscard]] std::vector<Real> mapForward(std::span<const Real> x) const;
+
+    /// Carry rows over the loaded columns that every feasible point of the
+    /// loaded problem satisfies, such as cuts, through the last presolve() into
+    /// `reduced`, the problem it returned (#958). Every point of `reduced` whose
+    /// postsolved point satisfies a row satisfies the mapped one. A removed
+    /// column that is no affine function of the others is relaxed to its
+    /// bounds, which can leave a side open; a row with no finite side or no
+    /// column left is not returned. Adds the operations and entries visited to
+    /// `work`.
+    [[nodiscard]] std::vector<SparseRow> mapRowsForward(std::span<const SparseRow> rows,
+                                                        const LpProblem& reduced,
+                                                        std::uint64_t& work) const;
 
     /// Returns true if presolve detected infeasibility. With cutoffTightened()
     /// also true this means only that no point is better than the cutoff.

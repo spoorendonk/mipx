@@ -1,6 +1,7 @@
 #include "enumerated_models.h"
 #include "mipx/lp_problem.h"
 #include "mipx/mip_solver.h"
+#include "mipx/presolve.h"
 
 #include <algorithm>
 #include <array>
@@ -91,6 +92,46 @@ Counts checkRandomModels(unsigned seed, Int models, Sense sense, Int threads, bo
         }
     }
     return counts;
+}
+
+/// randomModel() with continuous columns that help to cover its rows, under
+/// packing rows of their own.
+LpProblem mixedModel(std::mt19937& rng, Index rows) {
+    std::uniform_int_distribution<int> cost(1, 40);
+    std::uniform_int_distribution<int> coefficient(1, 9);
+    std::uniform_real_distribution<Real> unit(0.0, 1.0);
+    constexpr Index kContinuous = 5;
+    LpProblem lp = randomModel(rng, rows);
+    const Index first = lp.num_cols;
+    std::vector<Triplet> entries;
+    for (Index i = 0; i < lp.num_rows; ++i) {
+        const auto row = lp.matrix.row(i);
+        for (Index p = 0; p < row.size(); ++p) {
+            entries.push_back({i, row.indices[p], row.values[p]});
+        }
+        for (Index j = 0; i + 1 < lp.num_rows && j < kContinuous; ++j) {
+            if (lp.row_lower[i] > -kInf && unit(rng) < 0.6) {
+                entries.push_back({i, first + j, static_cast<Real>(coefficient(rng))});
+            }
+        }
+    }
+    for (Index i = 0; i < 3; ++i) {
+        for (Index j = 0; j < kContinuous; ++j) {
+            entries.push_back({lp.num_rows, first + j, static_cast<Real>(coefficient(rng))});
+        }
+        lp.row_lower.push_back(-kInf);
+        lp.row_upper.push_back(9.0);
+        ++lp.num_rows;
+    }
+    for (Index j = 0; j < kContinuous; ++j) {
+        lp.obj.push_back(cost(rng));
+        lp.col_lower.push_back(0.0);
+        lp.col_upper.push_back(2.0);
+        lp.col_type.push_back(VarType::Continuous);
+    }
+    lp.num_cols += kContinuous;
+    lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, std::move(entries));
+    return lp;
 }
 
 /// The optimum of a wideModel(), without any root restart.
@@ -329,45 +370,10 @@ TEST_CASE("Root restart: the last gap in the log is the one returned", "[rootres
 
 TEST_CASE("Root restart: mixed-integer models, and an LP left after it", "[rootrestart]") {
     std::mt19937 rng(768);
-    std::uniform_int_distribution<int> cost(1, 40);
-    std::uniform_int_distribution<int> coefficient(1, 9);
-    std::uniform_real_distribution<Real> unit(0.0, 1.0);
-    constexpr Index kContinuous = 5;
     Int restarted = 0;
     Int lp_points = 0;
     for (Int k = 0; k < 400; ++k) {
-        // randomModel() with continuous columns that help to cover its rows,
-        // under packing rows of their own.
-        LpProblem lp = randomModel(rng, 4 + k % 5);
-        const Index first = lp.num_cols;
-        std::vector<Triplet> entries;
-        for (Index i = 0; i < lp.num_rows; ++i) {
-            const auto row = lp.matrix.row(i);
-            for (Index p = 0; p < row.size(); ++p) {
-                entries.push_back({i, row.indices[p], row.values[p]});
-            }
-            for (Index j = 0; i + 1 < lp.num_rows && j < kContinuous; ++j) {
-                if (lp.row_lower[i] > -kInf && unit(rng) < 0.6) {
-                    entries.push_back({i, first + j, static_cast<Real>(coefficient(rng))});
-                }
-            }
-        }
-        for (Index i = 0; i < 3; ++i) {
-            for (Index j = 0; j < kContinuous; ++j) {
-                entries.push_back({lp.num_rows, first + j, static_cast<Real>(coefficient(rng))});
-            }
-            lp.row_lower.push_back(-kInf);
-            lp.row_upper.push_back(9.0);
-            ++lp.num_rows;
-        }
-        for (Index j = 0; j < kContinuous; ++j) {
-            lp.obj.push_back(cost(rng));
-            lp.col_lower.push_back(0.0);
-            lp.col_upper.push_back(2.0);
-            lp.col_type.push_back(VarType::Continuous);
-        }
-        lp.num_cols += kContinuous;
-        lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, std::move(entries));
+        const LpProblem lp = mixedModel(rng, 4 + k % 5);
         CAPTURE(k);
 
         MipResult results[2];
@@ -403,6 +409,44 @@ TEST_CASE("Root restart: mixed-integer models, and an LP left after it", "[rootr
     }
     CHECK(restarted > 0);
     CHECK(lp_points > 0);
+}
+
+TEST_CASE("Root restart: the first root's cuts carry over", "[rootrestart]") {
+    std::mt19937 rng(958);
+    Int offered = 0;
+    Int carried = 0;
+    for (Int k = 0; k < 400; ++k) {
+        const bool mixed = k % 2 == 0;
+        LpProblem lp = mixed ? mixedModel(rng, 4 + k % 5) : randomModel(rng, 6 + k % 6);
+        const Int threads = k % 10 == 9 ? 3 : 1;
+        CAPTURE(k, threads);
+        MipResult results[2];
+        for (const bool keep : {false, true}) {
+            MipSolver solver;
+            solver.setVerbose(false);
+            solver.setNumThreads(threads);
+            solver.setGapTolerance(0.0);
+            solver.setRootRestart(keep);
+            solver.setRestartCuts(keep);
+            solver.setEarlyRootRestart(k % 4 == 0);
+            solver.load(lp);
+            results[keep] = solver.solve();
+            const auto& stats = solver.getRootRestartStats();
+            CHECK(stats.cuts_carried <= stats.cuts_offered);
+            offered += stats.cuts_offered;
+            carried += stats.cuts_carried;
+        }
+        REQUIRE(results[1].status == results[0].status);
+        if (results[0].status != Status::Optimal) {
+            continue;
+        }
+        CHECK_THAT(results[1].objective, WithinAbs(results[0].objective, kObjTol));
+        CHECK_THAT(results[1].best_bound, WithinAbs(results[0].objective, kObjTol));
+        CHECK_THAT(objectiveOf(lp, results[1].solution), WithinAbs(results[0].objective, kObjTol));
+        CHECK(pointHoldsModel(lp, results[1].solution));
+    }
+    CHECK(offered > 0);
+    CHECK(carried > 0);
 }
 
 TEST_CASE("Early root restart: answers below a cutoff match enumeration", "[rootrestart]") {

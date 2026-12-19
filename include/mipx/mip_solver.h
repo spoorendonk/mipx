@@ -533,6 +533,10 @@ struct MipRootRestartStats {
     // Integer columns fixed ahead of the cut loop, those undone for being too
     // few included, summed over the runs.
     Int columns_fixed_before_cuts = 0;
+    // Cuts taken out of a root LP for the next run, and those that went into
+    // its LP, with setRestartCuts() (#958).
+    Int cuts_offered = 0;
+    Int cuts_carried = 0;
 };
 
 /// A root heuristic that fixes a share of the integer columns and solves a
@@ -1419,6 +1423,11 @@ public:
     /// and the other statistics are those of the last run.
     void setRootRestart(bool enabled) { root_restart_enabled_ = enabled; }
     const MipRootRestartStats& getRootRestartStats() const { return root_restart_stats_; }
+    /// After a restarted root's own cut loop, add the cuts that were in the LP of
+    /// the root before it and that the new LP's point violates, carried through
+    /// the presolve in between (#958). They stay cuts: presolve does not see
+    /// them, and they can leave the LP again. Off by default.
+    void setRestartCuts(bool enabled) { restart_cuts_enabled_ = enabled; }
     /// With an incumbent or a cutoff at hand after the root LP, fix by reduced
     /// costs and by one pass of cutoff probing (where that is on) before the
     /// root cut loop, and restart at once if 10% of the integer columns are
@@ -1659,7 +1668,7 @@ private:
     bool runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, double& total_work,
                           LpProblem* certificate_problem, Real cutoff, Real& incumbent,
                           std::vector<Real>& best_solution, SolutionPool& solution_pool,
-                          SlackCutPool& slack_cuts);
+                          SlackCutPool& slack_cuts, std::span<const SparseRow> restart_cuts);
 
     [[nodiscard]] bool rootCutRemovalActive() const {
         return root_cut_removal_enabled_ && num_threads_ <= 1;
@@ -2500,6 +2509,7 @@ private:
     // On: it acted on 3 of the 208 instances tried and was better on each (#764).
     bool root_restart_enabled_ = true;
     bool early_root_restart_enabled_ = false;
+    bool restart_cuts_enabled_ = false;
     // On: marginally better on the held-out set #766 named as the judge (5 of 32
     // gaps better, 2 worse), though worse on three instances of the #705 panel.
     bool root_cut_removal_enabled_ = true;
@@ -2508,6 +2518,9 @@ private:
     // Set for the run a root restart starts: the incumbent's objective, whose
     // point the caller holds. solve() sets it from objective_cutoff_.
     Real restart_cutoff_ = kInf;
+    // With restart_cuts_enabled_, for that run's solveMinimizationOnce(), which
+    // takes them: cuts over the columns of problem_ as it is at the restart.
+    std::vector<SparseRow> restart_cuts_;
     // Set for the first solveMinimizationOnce() after a jump on the loaded
     // model, which takes it: the jump's point, with its objective in
     // restart_cutoff_ (#897).

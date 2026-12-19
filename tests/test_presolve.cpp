@@ -12230,6 +12230,90 @@ TEST_CASE("Presolve: a cutoff keeps the optimum of an LP", "[presolve][cutoff]")
     CHECK(tightened > 100);
 }
 
+TEST_CASE("Presolve: maps a valid row of the loaded model forward", "[presolve]") {
+    // Of x0..x7 the reduced model keeps x0, x4 and x7, all in [0, 4].
+    LpProblem reduced;
+    reduced.num_cols = 3;
+    reduced.col_lower.assign(3, 0.0);
+    reduced.col_upper.assign(3, 4.0);
+    const std::vector<Index> kept{0, 4, 7};
+    constexpr Index kCols = 8;
+    std::uint64_t work = 0;
+
+    SECTION("substitutions and fixings are exact") {
+        PostsolveStack stack;
+        stack.push(PostsolveFixVariable{1, 2.0});
+        // 2 x2 + 3 x3 = 12, then x3 = 4 - x0 + x4 from its row.
+        stack.push(PostsolveDoubletonEquality{2, 3, 2.0, 3.0, 12.0, -kInf, kInf});
+        stack.push(PostsolveFreeColSubstitution{3, 0, 1.0, 4.0, {0, 4}, {1.0, -1.0}});
+        stack.push(PostsolveForcingRow{1, {{5, 0.0}, {6, 1.0}}});
+        const SparseRow row{{0, 1, 2, 3, 5, 6}, {1.0, 1.0, 2.0, 1.0, 9.0, 4.0}, -kInf, 20.0};
+        const auto mapped = stack.mapRowsForward({&row, 1}, kept, kCols, reduced, work);
+        REQUIRE(mapped.size() == 1);
+        // x0 + 2 + (12 - 3 x3) + x3 + 4 = 18 + x0 - 2 (4 - x0 + x4) <= 20
+        CHECK(mapped[0].indices == std::vector<Index>{0, 1});
+        CHECK(mapped[0].values == std::vector<Real>{3.0, -2.0});
+        CHECK(mapped[0].lower == -kInf);
+        CHECK(mapped[0].upper == 10.0);
+        CHECK(work > 0);
+    }
+    SECTION("a relaxed column can leave a side open, or the row with none") {
+        PostsolveStack stack;
+        stack.push(PostsolveForcingCol{2, 1.0, true, {}});
+        const std::vector<SparseRow> rows{{{0, 2}, {1.0, 3.0}, 2.0, 9.0},
+                                          {{0, 2}, {1.0, 3.0}, 2.0, kInf},
+                                          {{0, 4}, {1.0, 1.0}, 2.0, kInf}};
+        const auto mapped = stack.mapRowsForward(rows, kept, kCols, reduced, work);
+        REQUIRE(mapped.size() == 2);
+        CHECK(mapped[0].lower == -kInf);
+        CHECK(mapped[0].upper == 6.0);
+        CHECK(mapped[1].indices == std::vector<Index>{0, 1});
+        CHECK(mapped[1].lower == 2.0);
+    }
+    SECTION("a row that holds at the postsolved point holds at the reduced one") {
+        std::mt19937 rng(958);
+        std::uniform_int_distribution<int> coefficient(-5, 5);
+        std::uniform_real_distribution<Real> value(0.0, 4.0);
+        PostsolveStack stack;
+        // x7 = x7 + 2 x1, of x1 in [0, 1].
+        stack.push(PostsolveParallelCol{7, 1, 2.0, 0.0, 2.0, 0.0, 1.0});
+        // x2 in [0, 2] was the slack of 1 <= 1.5 x2 + x0 + x7 <= 11.
+        stack.push(
+            PostsolveZeroCostSingleton{2, 0, 1.5, 1.0, 11.0, -2.0, 11.0, 0.0, 2.0, {0, 7}, {1, 1}});
+        stack.push(PostsolveDoubletonEquality{3, 4, -1.0, 2.0, 1.0, -kInf, kInf});
+        stack.push(PostsolveFixVariable{5, -1.5});
+        stack.push(PostsolveFixVariable{6, 3.0});
+        Int tight = 0;
+        for (Int k = 0; k < 2000; ++k) {
+            SparseRow row;
+            for (Index j = 0; j < kCols; ++j) {
+                if (const int a = coefficient(rng); a != 0) {
+                    row.indices.push_back(j);
+                    row.values.push_back(a);
+                }
+            }
+            const std::vector<Real> y{value(rng), value(rng), value(rng)};
+            const auto x = stack.postsolve(y, kept, kCols);
+            const auto activity = [](const SparseRow& r, const std::vector<Real>& at) {
+                Real sum = 0.0;
+                for (std::size_t p = 0; p < r.indices.size(); ++p) {
+                    sum += r.values[p] * at[r.indices[p]];
+                }
+                return sum;
+            };
+            row.lower = activity(row, x);
+            row.upper = row.lower;
+            for (const auto& mapped : stack.mapRowsForward({&row, 1}, kept, kCols, reduced, work)) {
+                const Real reduced_activity = activity(mapped, y);
+                CHECK(reduced_activity >= mapped.lower - 1e-9);
+                CHECK(reduced_activity <= mapped.upper + 1e-9);
+                tight += mapped.upper - mapped.lower < 1e-9 ? 1 : 0;
+            }
+        }
+        CHECK(tight > 0);
+    }
+}
+
 TEST_CASE("Presolve: maps a point of the loaded model forward", "[presolve]") {
     SECTION("a merged parallel column carries both values") {
         // y = x0 + 2 x1, in order, then y itself merged: z = y - x2.

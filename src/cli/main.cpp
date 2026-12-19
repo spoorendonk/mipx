@@ -237,6 +237,7 @@ void printUsage(FILE* out) {
                  "[--root-aggregate-cuts] [--cmir-delta-search] [--implbd-probing] "
                  "[--cutoff-probing|--no-cutoff-probing] [--cutoff-probing-work N] "
                  "[--root-restart|--no-root-restart] [--early-root-restart] "
+                 "[--restart-cuts] "
                  "[--root-cut-removal|--no-root-cut-removal (one thread only)] "
                  "[--node-cuts|--no-node-cuts (one thread only)] "
                  "[--tableau-cuts|--no-tableau-cuts] "
@@ -622,6 +623,7 @@ int main(int argc, char* argv[]) {
     std::optional<std::uint64_t> cutoff_probing_work;
     std::optional<bool> root_restart;
     bool early_root_restart = false;
+    bool restart_cuts = false;
     std::optional<bool> root_cut_removal;
     bool node_cuts = false;
     bool probing_enabled = false;
@@ -928,6 +930,8 @@ int main(int argc, char* argv[]) {
             root_restart = false;
         } else if (arg == "--early-root-restart") {
             early_root_restart = true;
+        } else if (arg == "--restart-cuts") {
+            restart_cuts = true;
         } else if (arg == "--root-cut-removal") {
             root_cut_removal = true;
         } else if (arg == "--no-root-cut-removal") {
@@ -2192,6 +2196,7 @@ int main(int argc, char* argv[]) {
                 solver.setRootRestart(*root_restart);
             }
             solver.setEarlyRootRestart(early_root_restart);
+            solver.setRestartCuts(restart_cuts);
             if (root_cut_removal) {
                 solver.setRootCutRemoval(*root_cut_removal);
             }

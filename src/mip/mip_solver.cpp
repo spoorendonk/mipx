@@ -7493,6 +7493,7 @@ MipResult MipSolver::solve() {
     root_lp_lookahead_stats_ = {};
     branching_stats_ = {};
     root_restart_stats_ = {};
+    restart_cuts_.clear();
     root_submip_history_ = {};
     if (!loaded_) {
         return {};
@@ -8068,6 +8069,8 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     exact_refinement_stats_.mode = exact_refinement_mode_;
     exact_refinement_stats_.rational_verification_enabled = exact_refinement_rational_check_;
 
+    std::vector<SparseRow> restart_cuts = std::exchange(restart_cuts_, {});
+
     auto start_time = std::chrono::steady_clock::now();
     solve_start_ = start_time;
     auto elapsed = [&]() -> double {
@@ -8272,6 +8275,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     bool did_presolve = false;
     presolved_infeasible_unsure_ = false;
     double symmetry_pre_work = 0.0;
+    double restart_cut_work = 0.0;
     Index symmetry_cuts_added = 0;
 
     if (presolve_) {
@@ -8296,6 +8300,11 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
                     stats.rounds_with_changes, stats.time_seconds,
                     formatPresolveRuleChanges(stats).c_str(), stats.rows_examined,
                     stats.cols_examined);
+            }
+            if (!restart_cuts.empty() && !presolver.isInfeasible()) {
+                std::uint64_t visits = 0;
+                restart_cuts = presolver.mapRowsForward(restart_cuts, working_problem, visits);
+                restart_cut_work = static_cast<double>(visits) * 1e-6;
             }
         } else {
             if (verbose_ && stats.gave_up_emptied_row) {
@@ -8540,7 +8549,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     Real incumbent = kInf;
     std::vector<Real> best_solution;
     Int total_lp_iters = 0;
-    double total_work = symmetry_pre_work;
+    double total_work = symmetry_pre_work + restart_cut_work;
 
     std::vector<Index> discrete_vars;
     discrete_vars.reserve(problem_.num_cols);
@@ -9889,6 +9898,18 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
                 }
             };
         }
+        if (restart_cuts_enabled_) {
+            // The LP's rows past the model's own are the root's cuts. Without a
+            // cut loop yet, the ones from the restart before are still to go in.
+            for (Index i = problem_.num_rows; i < lp.numRows(); ++i) {
+                SparseRow& cut = restart_cuts_.emplace_back();
+                lp.getRowExternal(i, cut.indices, cut.values, cut.lower, cut.upper);
+            }
+            if (restart_cuts_.empty()) {
+                restart_cuts_ = std::move(restart_cuts);
+            }
+            root_restart_stats_.cuts_offered += static_cast<Int>(restart_cuts_.size());
+        }
         root_submip_history_.earlier_lp_iterations += static_cast<Real>(total_lp_iters);
         root_submip_history_.earlier_root_lp_iterations += static_cast<Real>(root_lp_iters);
         MipResult result =
@@ -10012,9 +10033,10 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
                 }
             }
             t0 = std::chrono::steady_clock::now();
-            const bool root_lp_changed =
-                runCuttingPlanes(lp, total_lp_iters, total_work, root_certificate_problem_ptr,
-                                 cutoff, incumbent, best_solution, solution_pool, slack_cuts);
+            const bool root_lp_changed = runCuttingPlanes(
+                lp, total_lp_iters, total_work, root_certificate_problem_ptr, cutoff, incumbent,
+                best_solution, solution_pool, slack_cuts, restart_cuts);
+            restart_cuts.clear();
             lp_stats_.root_cut_lp_seconds =
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
             // A failed round is backed out (to the LP the cuts started
@@ -10991,7 +11013,8 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
 bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, double& total_work,
                                  LpProblem* certificate_problem, Real cutoff, Real& incumbent,
                                  std::vector<Real>& best_solution, SolutionPool& solution_pool,
-                                 SlackCutPool& slack_cuts) {
+                                 SlackCutPool& slack_cuts,
+                                 std::span<const SparseRow> restart_cuts) {
     if (cut_effort_mode_ == CutEffortMode::Off) {
         return false;
     }
@@ -11202,6 +11225,35 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
         const double separation_work = static_cast<double>(total_family_stats.work()) * 1e-6;
         return cut_node_work + separation_work >=
                root_limits.time_share * cut_share_seconds_ * kWorkUnitsPerSecond;
+    };
+    // Should the LP before a failed solve not re-solve either, go back to the LP
+    // the cuts started from, whose point the caller still has.
+    const auto backOutToStart = [&] {
+        if (total_cuts == 0 && retained_bound_undo.empty()) {
+            return;
+        }
+        for (auto it = retained_bound_undo.rbegin(); it != retained_bound_undo.rend(); ++it) {
+            lp.setColBounds(it->col, it->lower, it->upper);
+            setRootBounds(*it);
+        }
+        cut_stats_.root_cut_bound_tightenings_backed_out +=
+            static_cast<Int>(retained_bound_undo.size());
+        retained_bound_undo.clear();
+        if (initial_cliques) {
+            clique_table_ = std::move(*initial_cliques);
+            clique_stats_ = initial_clique_stats;
+        }
+        cut_stats_.root_cut_inference.rows.tightenings = 0;
+        cut_stats_.root_cut_inference.cliques.tightenings = 0;
+        cut_stats_.root_cut_inference.implications.tightenings = 0;
+        cut_stats_.root_cut_inference.inactive_cuts.tightenings = 0;
+        backOutRound(initial_rows, initial_basis, {});
+        cut_rows.clear();
+        total_cuts = 0;
+        rounds_done = 0;
+        for (auto& family : total_family_stats.families) {
+            family.installed = 0;
+        }
     };
     for (Int round = 0; round < round_limit; ++round) {
         const auto policy = cut_manager.beginRound(round, true, 0, cut_node_work, total_work);
@@ -11528,36 +11580,12 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
             // bounds). The cuts are valid, so a failed solve is numerical,
             // not a proof of infeasibility; the LP of the previous round is
             // the safe one to continue from.
-            // Should the previous round's LP not re-solve either, go back to
-            // the LP the cuts started from, whose point the caller still has.
             cut_stats_.root_cut_bound_tightenings_backed_out +=
                 static_cast<Int>(proposed_bounds.size());
             const Status restored =
                 backOutRound(lp.numRows() - cuts_this_round, pre_round_basis, proposed_bounds);
-            if (restored != Status::Optimal && (total_cuts > 0 || !retained_bound_undo.empty())) {
-                for (auto it = retained_bound_undo.rbegin(); it != retained_bound_undo.rend();
-                     ++it) {
-                    lp.setColBounds(it->col, it->lower, it->upper);
-                    setRootBounds(*it);
-                }
-                cut_stats_.root_cut_bound_tightenings_backed_out +=
-                    static_cast<Int>(retained_bound_undo.size());
-                retained_bound_undo.clear();
-                if (initial_cliques) {
-                    clique_table_ = std::move(*initial_cliques);
-                    clique_stats_ = initial_clique_stats;
-                }
-                inference.rows.tightenings = 0;
-                inference.cliques.tightenings = 0;
-                inference.implications.tightenings = 0;
-                inference.inactive_cuts.tightenings = 0;
-                backOutRound(initial_rows, initial_basis, {});
-                cut_rows.clear();
-                total_cuts = 0;
-                rounds_done = 0;
-                for (auto& family : total_family_stats.families) {
-                    family.installed = 0;
-                }
+            if (restored != Status::Optimal) {
+                backOutToStart();
             }
             ++cut_stats_.root_rounds_backed_out;
             if (verbose_) {
@@ -11680,6 +11708,80 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
         }
         if (total_work >= cut_global_work_budget_) {
             break;
+        }
+    }
+
+    // The last root's cuts that this one's LP point violates go in now, in one
+    // re-solve (#958). Before the loop they kept it from the stronger cuts of the
+    // smaller model: it ended at a weaker bound on mik-250-20-75-4. They go
+    // through the pool like a round's, so that the slack ones can leave.
+    if (!restart_cuts.empty() && round_limit > 0 && timeLeft() > 0.0 &&
+        lp.getStatus() == Status::Optimal) {
+        const Index rows_before = lp.numRows();
+        const auto basis_before = lp.getBasis();
+        const Real obj_before = lp.getObjective();
+        const auto primals = lp.getPrimalValues();
+        const std::uint64_t scan_before = pool.scanWork();
+        std::vector<Index> carried;
+        std::vector<Index> starts;
+        std::vector<Index> col_indices;
+        std::vector<Real> values;
+        std::vector<Real> lower;
+        std::vector<Real> upper;
+        for (const SparseRow& row : restart_cuts) {
+            Cut cut{.indices = row.indices,
+                    .values = row.values,
+                    .lower = row.lower,
+                    .upper = row.upper};
+            const Real norm = std::sqrt(
+                std::inner_product(cut.values.begin(), cut.values.end(), cut.values.begin(), 0.0));
+            cut.efficacy = std::max(0.0, cutViolation(cut, primals)) / norm;
+            if (!pool.addCut(std::move(cut))) {
+                continue;
+            }
+            carried.push_back(pool.size() - 1);
+            starts.push_back(static_cast<Index>(col_indices.size()));
+            col_indices.insert(col_indices.end(), row.indices.begin(), row.indices.end());
+            values.insert(values.end(), row.values.begin(), row.values.end());
+            lower.push_back(row.lower);
+            upper.push_back(row.upper);
+            if (certificate_problem != nullptr) {
+                appendCertificateRow(*certificate_problem, row.indices, row.values, row.lower,
+                                     row.upper);
+            }
+        }
+        total_work += static_cast<double>(pool.scanWork() - scan_before) * 1e-6;
+        Status status = Status::Optimal;
+        if (!carried.empty()) {
+            lp.addRows(starts, col_indices, values, lower, upper);
+            setLpTimeLimit(lp, timeLeft());
+            const LpResult result = lp.solve();
+            setLpTimeLimit(lp, -1.0);
+            total_lp_iters += result.iterations;
+            total_work += result.work_units;
+            status = result.status;
+        }
+        if (status != Status::Optimal) {
+            // As for a round: the cuts are valid, so this is the LP's failure.
+            if (backOutRound(rows_before, basis_before, {}) != Status::Optimal) {
+                backOutToStart();
+            }
+            carried.clear();
+            ++cut_stats_.root_rounds_backed_out;
+        } else if (!carried.empty()) {
+            pool.markInstalled(carried);
+            if (remove_slack_cuts) {
+                cut_rows.append(pool, carried);
+            }
+            total_cuts += static_cast<Int>(carried.size());
+            recordLurkingBounds(lp, lp.getObjective());
+        }
+        root_restart_stats_.cuts_carried += static_cast<Int>(carried.size());
+        if (verbose_) {
+            log_.log("Root cuts carried over: %d of %d, obj %.10e -> %.10e%s\n",
+                     static_cast<Int>(carried.size()), static_cast<Int>(restart_cuts.size()),
+                     log_obj_sign_ * obj_before, log_obj_sign_ * lp.getObjective(),
+                     status != Status::Optimal ? " (backed out)" : "");
         }
     }
 
