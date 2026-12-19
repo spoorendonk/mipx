@@ -45,8 +45,8 @@ public:
 
     /// Count the work of a node's first LP, which separate()'s is held against.
     void countLpWork(double work) { lp_work_ += work; }
-    /// Count the iterations of a node's LPs, a round's included, which the
-    /// tableau separator's tries are held against.
+    /// Count all of a node's LP iterations, the branching probes' included: the
+    /// tableau separator's tries are held against them.
     void countLpIterations(Int iterations) { lp_iterations_ += iterations; }
     /// Whether separate() may spend more: a fixed amount and a share of the LPs'.
     [[nodiscard]] bool withinWorkBudget() const;

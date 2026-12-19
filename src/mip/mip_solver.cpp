@@ -3341,15 +3341,11 @@ LpResult MipSolver::separateSlackCuts(DualSimplexSolver& lp, NodeScratch& scratc
         const Index keep_rows = lp.numRows();
         const auto basis = lp.getBasis();
         const Real before = node_result.objective;
-        const Int iterations_before = iterations;
         lp.addRows(starts, col_indices, values, row_lower, row_upper);
         node_result = lp.solve();
         iterations += node_result.iterations;
         work += node_result.work_units;
         node_result = resolveNodeLpWithoutVerdict(lp, node_result, iterations, work);
-        if (scratch.node_cuts != nullptr) {
-            scratch.node_cuts->countLpIterations(iterations - iterations_before);
-        }
         if (node_result.status != Status::Optimal && node_result.status != Status::Infeasible) {
             // Without them the node had an optimum. They stay out for good.
             node_result =
@@ -4125,7 +4121,6 @@ bool MipSolver::processNodeRound(
     auto node_result = solveNodeLp(true);
     if (node_scratch.node_cuts != nullptr) {
         node_scratch.node_cuts->countLpWork(node_result.work_units);
-        node_scratch.node_cuts->countLpIterations(node_result.iterations);
     }
     node_stats.lp_solve_seconds +=
         std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -5911,6 +5906,9 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
         }
         total_lp_iters += node_iters;
         tree_node_lp_iters += node_iters;
+        if (node_cuts != nullptr) {
+            node_cuts->countLpIterations(node_iters);
+        }
         countProbeBudgetIterations(node_iters);
         total_work += node_work;
         bool improved_this_node = false;

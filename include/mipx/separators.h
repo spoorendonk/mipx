@@ -152,9 +152,8 @@ public:
     /// The solve's LP iterations so far, which the clique search's work limit
     /// grows with (HiGHS's total_lp_iterations).
     void setLpIterations(std::int64_t n) { lp_iterations_ = n; }
-    /// The LP iterations whose tenth the tableau separator may try rows for on
-    /// top of its limit, as HiGHS's total_lp_iterations there. 0, the default,
-    /// at the root, where the rest of the limit is seldom reached.
+    /// LP iterations, a tenth of which adds to the tableau separator's limit on
+    /// tries, as in HiGHS. Left at 0 at the root; see tableau_separator.cpp.
     void setTableauLpIterations(std::int64_t n) { tableau_lp_iterations_ = n; }
     /// Attach a persistent clique table. When set, the clique family also
     /// separates maximal-clique inequalities from the table in addition to the

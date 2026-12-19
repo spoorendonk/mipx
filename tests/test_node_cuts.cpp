@@ -173,7 +173,11 @@ TEST_CASE("Node cuts: no integer point violates one, and the optimum is kept", "
     }
     CHECK(pooled > 20);
     CHECK(added > 10);
-    CHECK((from_tableau > 10) == tableau);
+    if (tableau) {
+        CHECK(from_tableau > 10);
+    } else {
+        CHECK(from_tableau == 0);
+    }
 }
 
 TEST_CASE("Node cuts: none with more threads or with the old tree cuts", "[nodecuts]") {

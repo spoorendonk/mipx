@@ -17,7 +17,8 @@
 //   drops one only where its bound makes it negligible. Both keep a residue on
 //   a column without the bound, which fails the size test in isTractable().
 // - The LP iterations add to the total number of tries at tree nodes only
-//   (setTableauLpIterations(), #953).
+//   (#953), and there only the tree's own, as the calls and tries count from
+//   zero there too.
 // - A sum that needs a row valid only in a subtree is skipped: HiGHS's LP
 //   rows are all global.
 // - A family may offer far fewer cuts here than HiGHS puts in its pool. The
