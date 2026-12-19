@@ -10405,6 +10405,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     };
     bool incumbent_optimal = false;
     bool root_resolved = false;
+    Int probing_passes_logged = 0;
     const auto fixUnderIncumbent = [&] {
         if (incumbent == kInf || !root_reduced_costs_valid) {
             return;
@@ -10437,18 +10438,20 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             incumbent_optimal = !fixByReducedCosts();
             cutoff_probing_stats_.incumbent_optimal = incumbent_optimal;
         }
-        if (verbose_ && cutoff_probing_stats_.passes > 0) {
+        if (verbose_ && cutoff_probing_stats_.passes > probing_passes_logged) {
             const auto& s = cutoff_probing_stats_;
             log_.log(
                 "Cutoff probing: passes=%d probed=%d infeasible=%d/%d tightened=%d fixed=%d "
-                "implications=%d bound=%.6f->%.6f lp_iters=%d %.3fs work=%llu%s%s\n",
+                "implications=%d bound=%.6f->%.6f lp_iters=%d %.3fs work=%llu%s%s%s\n",
                 s.passes, s.probing.variables_probed, s.probing.infeasible_up,
                 s.probing.infeasible_down, s.columns_tightened, s.probing.columns_fixed,
                 s.probing.implications, log_obj_sign_ * s.bound_before,
                 log_obj_sign_ * s.bound_after, s.lp_iterations, s.time_seconds,
                 static_cast<unsigned long long>(s.probing.work),
                 s.probing.stopped_at_work_limit ? " (limit)" : "",
-                s.incumbent_optimal ? " incumbent optimal" : "");
+                s.incumbent_optimal ? " incumbent optimal" : "",
+                probing_passes_logged > 0 ? " (with the passes before the sub-MIPs)" : "");
+            probing_passes_logged = s.passes;
         }
     };
     const auto fixingsOptimalResult = [&] {
@@ -10470,7 +10473,9 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     if (root_fixing_after_heuristics_ && root_int_inf > 0 && incumbent < kInf) {
         restoreRootBasis();
         lp.setVerbose(false);
+        const Int passes_before = cutoff_probing_stats_.passes;
         fixUnderIncumbent();
+        cutoff_probing_stats_.passes_before_sub_mips = cutoff_probing_stats_.passes - passes_before;
         if (incumbent_optimal) {
             return fixingsOptimalResult();
         }

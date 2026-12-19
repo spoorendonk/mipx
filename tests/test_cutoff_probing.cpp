@@ -431,7 +431,7 @@ TEST_CASE("Cutoff probing: the solver still finds the optimum", "[cutoffprobe][m
 TEST_CASE("Root fixing before the sub-MIPs keeps the optimum (#956)", "[cutoffprobe][mip]") {
     std::mt19937 rng(956);
     Int skipped = 0;
-    Int ran_after = 0;
+    Int ran_twice = 0;  // Before the sub-MIPs and after them.
     for (int trial = 0; trial < 600; ++trial) {
         const LpProblem lp = randomModel(rng, 11, 8, trial % 2 == 0);
         const auto points = enumerate(lp);
@@ -449,7 +449,13 @@ TEST_CASE("Root fixing before the sub-MIPs keeps the optimum (#956)", "[cutoffpr
             const auto result = solver.solve();
             sub_mips[before] =
                 solver.getRootReducedCostStats().ran || solver.getSubMipRensStats().ran;
-            ran_after += before && sub_mips[1] && solver.getCutoffProbingStats().passes > 0;
+            const auto& probing = solver.getCutoffProbingStats();
+            if (before) {
+                ran_twice += sub_mips[1] && probing.passes_before_sub_mips > 0 &&
+                             probing.passes > probing.passes_before_sub_mips;
+            } else {
+                CHECK(probing.passes_before_sub_mips == 0);
+            }
             if (points.empty()) {
                 CHECK(result.status == Status::Infeasible);
                 continue;
@@ -468,9 +474,9 @@ TEST_CASE("Root fixing before the sub-MIPs keeps the optimum (#956)", "[cutoffpr
         }
         skipped += sub_mips[0] && !sub_mips[1];
     }
-    INFO("skipped " << skipped << ", ran after " << ran_after);
+    INFO("skipped " << skipped << ", ran twice " << ran_twice);
     CHECK(skipped > 0);
-    CHECK(ran_after > 0);
+    CHECK(ran_twice > 0);
 }
 
 TEST_CASE("Cutoff probing: the work limit stops it at the same point each time", "[cutoffprobe]") {
