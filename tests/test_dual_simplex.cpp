@@ -3620,7 +3620,7 @@ TEST_CASE("DualSimplex: power-of-two scale factors read bounds back exactly",
 }
 
 TEST_CASE("MipSolver: only a pure LP takes the new dual defaults", "[mip][lp]") {
-    // #609: the tree keeps the old defaults (gt2), a plain LP solved through
+    // #609, #887: the tree keeps the old defaults, a plain LP solved through
     // MipSolver does not, and setLpOptions wins over both.
     CHECK_FALSE(MipSolver().getLpOptions().lu_forrest_tomlin);
     // It does take the passes that leave the path as it is (#894).

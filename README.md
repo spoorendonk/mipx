@@ -226,7 +226,7 @@ implied-equation test of #677 stays on, as the kTol rule it replaced gets
 well-posed LPs wrong), and flags beside it
 override it wherever they stand. On a MIP it only turns off the faster passes of
 `DualSimplexOptions::mip()`: a MIP's dual simplex keeps the old defaults' path
-either way (the MIP gate's gt2 is much slower on the new ones), a MIP's
+either way (the new ones solved fewer held-out models, #887), a MIP's
 aggregator stays on, and dependent equations runs on LPs only. The C++ forms are
 `DualSimplexOptions::legacy()`, `PresolveOptions::legacy()` and
 `MipSolver::setLpOptions()`.

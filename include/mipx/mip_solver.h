@@ -829,11 +829,11 @@ public:
     /// Options of every dual simplex the search creates (root, racing root,
     /// node and heuristic LPs), under the two settings below, which are set on
     /// each, and its own deadlines. The search keeps the path of the defaults
-    /// before #609, DualSimplexOptions::mip(): the MIP gate's gt2 goes from
-    /// optimal at 1350 nodes to unsolved after 60657 and 100 s on the new ones,
-    /// and the LU update or the LU prepass alone is enough for that.
+    /// before #609, DualSimplexOptions::mip(): the new ones solved 52 against
+    /// 50 of #869's 60 panel runs, but 36 against 41 of 80 on held-out models,
+    /// at 1.15 times the node LP time per iteration (#887).
     /// A model loaded with no integers and no native SOS sets is solved on
-    /// DualSimplexOptions{} unless this is called: gt2 is the tree's reason.
+    /// DualSimplexOptions{} unless this is called.
     /// They reach the sub-MIPs' LPs too, but not the simplex that cleans up
     /// after a barrier or PDLP root (setLegacyCrossoverSimplex).
     /// final_primal_tolerance (#695) applies to a model without integers or SOS
