@@ -6570,7 +6570,7 @@ TEST_CASE("DualSimplex: keep_start_factors factorizes another basis or an edited
     solver.setBasis(slack);
     solveAgain(false);
 
-    // The rows or the columns change and change back.
+    // The rows change and change back.
     refresh();
     const std::vector<Index> starts = {0};
     const std::vector<Index> indices = {0, 1};
@@ -6585,6 +6585,23 @@ TEST_CASE("DualSimplex: keep_start_factors factorizes another basis or an edited
     refresh();
     solver.addRows(starts, indices, values, lower, upper);
     solver.removeRows(added);
+    solveAgain(false);
+
+    // So do the columns, by one that stays nonbasic: the dimension and the
+    // basic variables are then those of the factors throughout.
+    const auto addColumn = [&] {
+        solver.addCols(starts, indices, values, std::vector<Real>{1.0}, std::vector<Real>{0.0},
+                       std::vector<Real>{1.0});
+    };
+    const std::vector<Index> added_col = {lp.num_cols};
+    refresh();
+    addColumn();
+    solveAgain(false);
+    solver.removeCols(added_col);
+    solveAgain(false);
+    refresh();
+    addColumn();
+    solver.removeCols(added_col);
     solveAgain(false);
 
     // The option off again.
