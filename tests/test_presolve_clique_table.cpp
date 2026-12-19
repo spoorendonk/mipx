@@ -7,7 +7,6 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
-#include <catch2/generators/catch_generators_range.hpp>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -618,76 +617,102 @@ TEST_CASE("PresolveCliqueTable: each literal's list holds the cliques it is in",
     // Issue #901. Random changes to a table, each followed by a recount of
     // every unfixed literal's cliques from the cliques' own entries. The
     // cliques all hold at a random point, so the domain stays feasible.
-    const auto seed = GENERATE(range(1U, 41U));
-    CAPTURE(seed);
-    constexpr Index kCols = 24;
-    std::mt19937 rng(seed);
-    const auto draw = [&](Index n) {
-        return static_cast<Index>(rng() % static_cast<std::uint32_t>(n));
-    };
-    std::vector<Index> point(static_cast<std::size_t>(kCols));
-    std::ranges::generate(point, [&] { return draw(2); });
+    Index lifted = 0;    // Literals that merging added to rows' cliques.
+    Index compared = 0;  // Lists that held a clique when compared.
+    for (std::uint32_t seed = 1; seed <= 40; ++seed) {
+        CAPTURE(seed);
+        constexpr Index kCols = 24;
+        std::mt19937 rng(seed);
+        const auto draw = [&](Index n) {
+            return static_cast<Index>(rng() % static_cast<std::uint32_t>(n));
+        };
+        std::vector<Index> point(static_cast<std::size_t>(kCols));
+        std::ranges::generate(point, [&] { return draw(2); });
 
-    PresolveCliqueTable table(kCols);
-    TestDomain dom(kCols, table);
-    const auto check_lists = [&] {
-        std::vector<std::vector<std::pair<Index, Index>>> want(2 * static_cast<std::size_t>(kCols));
-        for (Index id = 0; id < table.numCliqueSlots(); ++id) {
-            for (Index pos = table.clique(id).start; pos < table.clique(id).end; ++pos) {
-                want[static_cast<std::size_t>(table.entry(pos).index())].emplace_back(id, pos);
+        PresolveCliqueTable table(kCols);
+        TestDomain dom(kCols, table);
+        const auto check_lists = [&] {
+            std::vector<std::vector<std::pair<Index, Index>>> want(2 *
+                                                                   static_cast<std::size_t>(kCols));
+            // The cliques of two come last, and each list is by clique id.
+            for (const bool two : {false, true}) {
+                for (Index id = 0; id < table.numCliqueSlots(); ++id) {
+                    if ((table.clique(id).end - table.clique(id).start == 2) != two) {
+                        continue;
+                    }
+                    for (Index pos = table.clique(id).start; pos < table.clique(id).end; ++pos) {
+                        want[static_cast<std::size_t>(table.entry(pos).index())].emplace_back(id,
+                                                                                              pos);
+                    }
+                }
             }
-        }
-        for (Index j = 0; j < kCols; ++j) {
-            if (dom.isFixed(j)) {
-                continue;  // Its lists go when it is fixed, before its entries.
-            }
-            for (const Index val : {0, 1}) {
-                const CV v{j, val};
-                CAPTURE(j, val);
-                CHECK(table.literalCliques(v) == want[static_cast<std::size_t>(v.index())]);
-                CHECK(table.numCliques(v) == static_cast<Index>(table.literalCliques(v).size()));
-            }
-        }
-    };
-
-    Index merges = 0;
-    for (Index step = 0; step < 120; ++step) {
-        const Index op = draw(20);
-        CAPTURE(step, op);
-        if (op < 14) {
-            // At most one literal that holds at the point, the rest do not.
-            std::vector<Index> cols(static_cast<std::size_t>(kCols));
-            std::iota(cols.begin(), cols.end(), 0);
-            std::ranges::shuffle(cols, rng);
-            cols.resize(2 + static_cast<std::size_t>(draw(5)));
-            const bool holds = draw(2) == 0;
-            std::vector<CV> clique;
-            for (const Index j : cols) {
-                const Index at_point = point[static_cast<std::size_t>(j)];
-                clique.push_back({j, clique.empty() && holds ? at_point : 1 - at_point});
-            }
-            table.addClique(dom, clique, holds && draw(4) == 0, draw(2) == 0 ? step : -1);
-        } else if (op < 18) {
-            const Index id = table.numCliqueSlots() == 0 ? 0 : draw(table.numCliqueSlots());
-            if (id < table.numCliqueSlots() && table.clique(id).start != -1) {
-                table.removeClique(id);
-            }
-        } else if (op == 18) {
-            table.runCliqueMerging(dom, 100);
-            ++merges;
-        } else {
-            std::vector<std::uint8_t> keep(static_cast<std::size_t>(kCols));
             for (Index j = 0; j < kCols; ++j) {
-                keep[static_cast<std::size_t>(j)] =
-                    !dom.isFixed(j) && table.getSubstitution(j) == nullptr ? 1 : 0;
+                if (dom.isFixed(j)) {
+                    continue;  // Its lists go when it is fixed, before its entries.
+                }
+                for (const Index val : {0, 1}) {
+                    const CV v{j, val};
+                    CAPTURE(j, val);
+                    CHECK(table.literalCliques(v) == want[static_cast<std::size_t>(v.index())]);
+                    compared += table.literalCliques(v).empty() ? 0 : 1;
+                    CHECK(table.numCliques(v) ==
+                          static_cast<Index>(table.literalCliques(v).size()));
+                }
             }
-            table.rebuild(keep);
+        };
+
+        for (Index step = 0; step < 120; ++step) {
+            const Index op = draw(20);
+            CAPTURE(step, op);
+            if (op < 14) {
+                // At most one literal that holds at the point, the rest do not.
+                std::vector<Index> cols(static_cast<std::size_t>(kCols));
+                std::iota(cols.begin(), cols.end(), 0);
+                std::ranges::shuffle(cols, rng);
+                cols.resize(2 + static_cast<std::size_t>(draw(5)));
+                const bool holds = draw(2) == 0;
+                std::vector<CV> clique;
+                for (const Index j : cols) {
+                    const Index at_point = point[static_cast<std::size_t>(j)];
+                    clique.push_back({j, clique.empty() && holds ? at_point : 1 - at_point});
+                }
+                table.addClique(dom, clique, holds && draw(4) == 0, draw(2) == 0 ? step : -1);
+            } else if (op < 18) {
+                const Index id = table.numCliqueSlots() == 0 ? 0 : draw(table.numCliqueSlots());
+                if (id < table.numCliqueSlots() && table.clique(id).start != -1) {
+                    table.removeClique(id);
+                }
+            } else if (op == 18) {
+                // Three pairs that merging makes one clique of.
+                std::vector<CV> free;
+                for (Index j = 0; j < kCols && free.size() < 3; ++j) {
+                    if (!dom.isFixed(j) && table.getSubstitution(j) == nullptr) {
+                        free.push_back({j, 1 - point[static_cast<std::size_t>(j)]});
+                    }
+                }
+                if (free.size() == 3) {
+                    table.addClique(dom, {free[0], free[1]}, false, step);
+                    table.addClique(dom, {free[0], free[2]}, false, step);
+                    table.addClique(dom, {free[1], free[2]}, false, step);
+                }
+                const std::size_t before = table.getCliqueExtensions().size();
+                table.runCliqueMerging(dom, 100);
+                lifted += static_cast<Index>(table.getCliqueExtensions().size() - before);
+            } else {
+                std::vector<std::uint8_t> keep(static_cast<std::size_t>(kCols));
+                for (Index j = 0; j < kCols; ++j) {
+                    keep[static_cast<std::size_t>(j)] =
+                        !dom.isFixed(j) && table.getSubstitution(j) == nullptr ? 1 : 0;
+                }
+                table.rebuild(keep);
+            }
+            table.cleanupFixed(dom);
+            REQUIRE_FALSE(dom.infeasible());
+            check_lists();
         }
-        table.cleanupFixed(dom);
-        REQUIRE_FALSE(dom.infeasible());
-        check_lists();
     }
-    CHECK(merges > 0);
+    CHECK(lifted > 20);
+    CHECK(compared > 10000);
 }
 
 TEST_CASE("PresolveCliqueTable: separateCliques finds a random graph's largest cliques",

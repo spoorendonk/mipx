@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <numeric>
 #include <unordered_map>
 #include <utility>
@@ -44,6 +45,14 @@ void PresolveCliqueTable::LiteralCliques::erase(Index clique) {
     }
 }
 
+void PresolveCliqueTable::LiteralCliques::merge(const LiteralCliques& other) {
+    std::vector<Entry> merged;
+    merged.reserve(entries_.size() + other.entries_.size());
+    std::ranges::set_union(entries_, other.entries_, std::back_inserter(merged), {}, &Entry::clique,
+                           &Entry::clique);
+    entries_ = std::move(merged);
+}
+
 bool PresolveCliqueTable::LiteralCliques::contains(Index clique) const {
     const auto it = std::ranges::lower_bound(entries_, clique, {}, &Entry::clique);
     return it != entries_.end() && it->clique == clique;
@@ -56,7 +65,6 @@ std::vector<std::pair<Index, Index>> PresolveCliqueTable::literalCliques(CliqueV
             cliques.emplace_back(cliqueid, pos);
         }
     }
-    std::ranges::sort(cliques);
     return cliques;
 }
 
@@ -416,24 +424,19 @@ void PresolveCliqueTable::replaceLiteral(CliqueVar substituted_var, CliqueVar re
     numcliquesvar_[at(substituted_var.index())] = 0;
 
     for (const auto& [cliqueid, location] : subst_list) {
-        replace_list.insert(cliqueid, location);
         cliqueentries_[at(location)] = replacement_var;
     }
+    replace_list.merge(subst_list);
     subst_list.clear();
 
     auto& subst_list_two = inverted_two_[at(substituted_var.index())];
     auto& replace_list_two = inverted_two_[at(replacement_var.index())];
     for (const auto& [cliqueid, location] : subst_list_two) {
-        Index pos = cliques_[at(cliqueid)].start;
-        Index other_pos = pos + 1;
-        if (cliqueentries_[at(other_pos)] == substituted_var) {
-            std::swap(pos, other_pos);
-        }
-        replace_list_two.insert(cliqueid, pos);
         removeSizeTwoClique(cliqueid);
-        cliqueentries_[at(pos)] = replacement_var;
+        cliqueentries_[at(location)] = replacement_var;
         addSizeTwoClique(cliqueid);
     }
+    replace_list_two.merge(subst_list_two);
     subst_list_two.clear();
 }
 

@@ -324,8 +324,8 @@ public:
         return numCliques(CliqueVar{col, val ? 1 : 0});
     }
 
-    /// The literal's cliques, each with the literal's position in its entries,
-    /// by clique id, for tests.
+    /// The literal's lists as stored, its cliques of two last, each clique
+    /// with the literal's position (see entry()), for tests.
     [[nodiscard]] std::vector<std::pair<Index, Index>> literalCliques(CliqueVar v) const;
 
     /// The clique slots, removed ones (start == -1) included, for tests.
@@ -395,6 +395,8 @@ private:
         /// False, changing nothing, if the clique is there already.
         bool insert(Index clique, Index pos);
         void erase(Index clique);
+        /// Add `other`'s cliques; one that both hold keeps its position here.
+        void merge(const LiteralCliques& other);
         [[nodiscard]] bool contains(Index clique) const;
         void clear() { entries_.clear(); }
         [[nodiscard]] bool empty() const { return entries_.empty(); }
