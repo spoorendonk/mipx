@@ -107,6 +107,10 @@ public:
     void setBranchBound(Index col, bool is_upper, Real value, Int level);
     /// Set bounds that hold at every node under this objective cutoff.
     void setCutoffBound(Index col, Real lower, Real upper, Real cutoff);
+    /// Right after load() with reasons: the model's own bounds are these, and
+    /// the tighter ones that were loaded hold only under `cutoff`. This changes
+    /// how the loaded bounds are explained, not the bounds.
+    void explainLoadedBounds(std::span<const Real> lower, std::span<const Real> upper, Real cutoff);
     /// Set a bound that follows from the given recorded bounds within scope.
     void setExplainedBound(BoundEndpoint endpoint, BoundReasonSource source,
                            BoundReasonSupports supports, BoundReasonScope scope);

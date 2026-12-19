@@ -65,13 +65,16 @@ struct Point {
     Real objective;
 };
 
-/// Binary models of set-partitioning and narrow knapsack rows: propagation
-/// fixes columns at most nodes, and many subtrees are infeasible.
+/// A binary model and all its feasible points.
 struct Model {
     LpProblem lp;
     std::vector<Point> feasible;
     Real best = kInf;
 
+    explicit Model(LpProblem problem) : lp(std::move(problem)) { enumerate(); }
+
+    /// Set-partitioning and narrow knapsack rows: propagation fixes columns at
+    /// most nodes, and many subtrees are infeasible.
     explicit Model(std::uint32_t seed) {
         constexpr Index kCols = 14;
         constexpr Index kPartitions = 3;
@@ -111,26 +114,45 @@ struct Model {
             }
         }
         lp.matrix = SparseMatrix(lp.num_rows, kCols, std::move(entries));
-        for (std::uint32_t x = 0; x < (1U << kCols); ++x) {
-            const auto dot = [&](const std::vector<Real>& weight) {
-                Real sum = 0.0;
-                for (Index j = 0; j < kCols; ++j) {
-                    sum += (x >> j & 1U) != 0 ? weight[j] : 0.0;
-                }
-                return sum;
-            };
+        enumerate();
+    }
+
+private:
+    void enumerate() {
+        for (std::uint32_t x = 0; x < (1U << lp.num_cols); ++x) {
             bool ok = true;
             for (Index i = 0; i < lp.num_rows && ok; ++i) {
-                const Real activity = dot(rows[i]);
+                const auto row = lp.matrix.row(i);
+                Real activity = 0.0;
+                for (Index k = 0; k < row.size(); ++k) {
+                    activity += (x >> row.indices[k] & 1U) != 0 ? row.values[k] : 0.0;
+                }
                 ok = activity >= lp.row_lower[i] && activity <= lp.row_upper[i];
             }
             if (ok) {
-                feasible.push_back({x, dot(lp.obj)});
-                best = std::min(best, feasible.back().objective);
+                Real objective = 0.0;
+                for (Index j = 0; j < lp.num_cols; ++j) {
+                    objective += (x >> j & 1U) != 0 ? lp.obj[j] : 0.0;
+                }
+                feasible.push_back({x, objective});
+                best = std::min(best, objective);
             }
         }
     }
 };
+
+/// How many of the model's points better than `cutoff` the clause cuts off.
+std::ptrdiff_t pointsCutOff(const Model& model, const auto& clause, Real cutoff) {
+    return std::ranges::count_if(model.feasible, [&](const Point& p) {
+        return p.objective < cutoff - 1e-6 &&
+               std::ranges::all_of(
+                   clause.literals,
+                   [&](const auto& literal) {
+                       const Real value = p.x >> literal.variable & 1U;
+                       return literal.is_upper ? value <= literal.bound : value >= literal.bound;
+                   });
+    });
+}
 
 }  // namespace
 
@@ -293,8 +315,7 @@ TEST_CASE("A node where SOS2 fixed a weight gives its children no reference obje
     CHECK(samples(true, true) < samples(true, false));
 }
 
-TEST_CASE("No clause learned below inherited bounds cuts off a point it should keep",
-          "[mip][conflicts][inherit]") {
+TEST_CASE("No learned clause cuts off a point it should keep", "[mip][conflicts][inherit]") {
     const auto learning = GENERATE(Learning::Off, Learning::Path, Learning::Propagation,
                                    Learning::Rays, Learning::LpProofs, Learning::All);
     const auto mode = kTreeModes[GENERATE(0, 1, 2, 3)];
@@ -322,31 +343,21 @@ TEST_CASE("No clause learned below inherited bounds cuts off a point it should k
                     CHECK_THAT(result.objective, WithinAbs(model.best, 1e-5));
                 }
                 const auto& stats = solver.getLpStats();
-                if (!inherit) {
+                if (inherit) {
+                    inherited += stats.inherited_bound_columns;
+                    fallbacks += solver.getConflictStats().bound_conflict_fallbacks;
+                } else {
                     CHECK(stats.inherited_bound_nodes == 0);
-                    continue;
                 }
-                inherited += stats.inherited_bound_columns;
-                fallbacks += solver.getConflictStats().bound_conflict_fallbacks;
                 for (const auto& clause : test::MipSolverConflictAccess::clauses(solver)) {
                     ++learned;
-                    // A clause under a cutoff holds for the points better than it,
-                    // any other one for those better than the final incumbent.
-                    const bool has_cutoff =
-                        clause.bound_scope && std::isfinite(clause.bound_scope->cutoff);
-                    const Real cutoff = has_cutoff ? clause.bound_scope->cutoff : model.best;
-                    loose += cutoff > model.best + 1e-6;
-                    const auto cut_off = std::ranges::count_if(model.feasible, [&](const Point& p) {
-                        return p.objective < cutoff - 1e-6 &&
-                               std::ranges::all_of(
-                                   clause.literals,
-                                   [&](const auto& literal) {
-                                       const Real value = p.x >> literal.variable & 1U;
-                                       return literal.is_upper ? value <= literal.bound
-                                                               : value >= literal.bound;
-                                   });
-                    });
-                    CHECK(cut_off == 0);
+                    // A scoped clause holds for the points better than its cutoff,
+                    // which is all of them without one (#930), and any other
+                    // clause for those better than the final incumbent.
+                    const Real cutoff =
+                        clause.bound_scope ? clause.bound_scope->cutoff : model.best;
+                    loose += std::isfinite(cutoff) && cutoff > model.best + 1e-6;
+                    CHECK(pointsCutOff(model, clause, cutoff) == 0);
                 }
             }
         }
@@ -366,6 +377,37 @@ TEST_CASE("No clause learned below inherited bounds cuts off a point it should k
         CHECK(fallbacks > 0);
         CHECK(loose > 0);  // Else the points above could not have been cut off.
     }
+}
+
+TEST_CASE("A clause that rests on a root fixing holds under the incumbent's cutoff only",
+          "[mip][conflicts]") {
+    // The root's reduced costs fix columns against its incumbent. A conflict
+    // resolved through such a fixing cuts off feasible points no better than it.
+    LpProblem lp;
+    lp.num_cols = 6;
+    lp.num_rows = 1;
+    lp.col_type.assign(lp.num_cols, VarType::Binary);
+    lp.col_lower.assign(lp.num_cols, 0.0);
+    lp.col_upper.assign(lp.num_cols, 1.0);
+    lp.obj = {-14.0, -4.0, -17.0, -9.0, -17.0, -5.0};
+    lp.row_lower = lp.row_upper = {19.0};
+    lp.matrix = SparseMatrix(
+        1, 6, {{0, 0, 9.0}, {0, 1, 8.0}, {0, 2, 1.0}, {0, 3, 3.0}, {0, 4, 8.0}, {0, 5, 10.0}});
+    const Model model(lp);
+    MipSolver solver;
+    configure(solver, kTreeModes[0], Learning::Propagation, false);
+    solver.load(model.lp);
+    const auto result = solver.solve();
+    REQUIRE(result.status == Status::Optimal);
+    CHECK_THAT(result.objective, WithinAbs(model.best, 1e-6));
+    Int need_cutoff = 0;
+    for (const auto& clause : test::MipSolverConflictAccess::clauses(solver)) {
+        if (clause.bound_scope) {
+            CHECK(pointsCutOff(model, clause, clause.bound_scope->cutoff) == 0);
+            need_cutoff += pointsCutOff(model, clause, kInf) > 0;
+        }
+    }
+    CHECK(need_cutoff > 0);
 }
 
 TEST_CASE("A node solved again after a refuted side counts its inherited bounds once",

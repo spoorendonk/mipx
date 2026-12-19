@@ -3932,7 +3932,7 @@ bool MipSolver::processNodeRound(
         auto& propagator = node_scratch.pre_lp_propagator;
         if (!propagator) {
             propagator = std::make_unique<DomainPropagator>();
-            propagator->load(problem_, record_reasons);
+            loadTreeDomain(*propagator, record_reasons);
         }
         propagator->pushCheckpoint();
         propagator->setReasonLevel(node.depth);
@@ -4227,7 +4227,7 @@ bool MipSolver::processNodeRound(
 
         if ((depth_gate || frac_gate) && !benefit_skip) {
             DomainPropagator dp;
-            dp.load(problem_, record_post_lp_reasons);
+            loadTreeDomain(dp, record_post_lp_reasons);
             if (implication_graph_.numImplications() > 0) {
                 dp.setImplicationGraph(&implication_graph_);
             }
@@ -4479,7 +4479,7 @@ bool MipSolver::processNodeRound(
             // propagation for this node before the LP is re-solved.
             ++rc_delta.propagation_triggers;
             DomainPropagator rc_dp;
-            rc_dp.load(problem_, record_post_lp_reasons);
+            loadTreeDomain(rc_dp, record_post_lp_reasons);
             if (implication_graph_.numImplications() > 0) {
                 rc_dp.setImplicationGraph(&implication_graph_);
             }
@@ -7929,6 +7929,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     rc_fixing_stats_ = {};
     rc_fixer_.reset();
     objective_cutoff_bounds_.reset();
+    root_fixings_ = {};
     objective_propagator_.reset();
     // A lattice is detected per solve, and only with the option on: one left
     // from an earlier solve or model would prune on this one.
@@ -10281,6 +10282,10 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             saved_root_lower = problem_.col_lower;
             saved_root_upper = problem_.col_upper;
         }
+        if (bound_reasons_enabled_ || tree_lp_proofs || reconvergenceCutsActive()) {
+            root_fixings_.lower = problem_.col_lower;
+            root_fixings_.upper = problem_.col_upper;
+        }
         incumbent_optimal = !fixByReducedCosts();
         // Cutoff probing (#763), while a pass tightens the root LP.
         for (Int pass = 0; cutoff_probing_enabled_ && !incumbent_optimal && timeLeft() > 0.0 &&
@@ -10341,6 +10346,13 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             }
         }
     }
+
+    // The tree's reasons must not take a fixing above for a bound of the model:
+    // a clause that rests on one holds under this cutoff only (#930).
+    if (root_fixings_.lower == problem_.col_lower && root_fixings_.upper == problem_.col_upper) {
+        root_fixings_ = {};
+    }
+    root_fixings_.cutoff = objectivePropagationCutoff(incumbent);
 
     // Objective propagation works on the root domain as the tree sees it,
     // global reduced-cost fixings included. The global cutoff bounds are

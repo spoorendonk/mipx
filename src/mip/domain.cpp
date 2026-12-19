@@ -76,6 +76,21 @@ void DomainPropagator::load(const LpProblem& problem, bool record_reasons, Index
     resetActivities();
 }
 
+void DomainPropagator::explainLoadedBounds(std::span<const Real> lower, std::span<const Real> upper,
+                                           Real cutoff) {
+    reasons_->load(lower, upper, col_type_);
+    for (Index col = 0; col < num_cols_; ++col) {
+        if (lower_[col] > lower[col]) {
+            reasons_->record({col, false, lower_[col]}, BoundReasonSource::Objective, {}, -1,
+                             {.cutoff = cutoff});
+        }
+        if (upper_[col] < upper[col]) {
+            reasons_->record({col, true, upper_[col]}, BoundReasonSource::Objective, {}, -1,
+                             {.cutoff = cutoff});
+        }
+    }
+}
+
 void DomainPropagator::setActivityFilter(bool enabled) {
     activity_filter_ = enabled;
     resetActivities();

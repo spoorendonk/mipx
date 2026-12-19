@@ -1884,6 +1884,15 @@ private:
         return isCliqueTableEnabled() && clique_table_.numCliques() > 0;
     }
 
+    /// Load problem_ into a tree node's propagator. Its recorded reasons keep
+    /// the bounds that the root fixed against its incumbent under that cutoff.
+    void loadTreeDomain(DomainPropagator& dp, bool record_reasons) const {
+        dp.load(problem_, record_reasons);
+        if (record_reasons && !root_fixings_.lower.empty()) {
+            dp.explainLoadedBounds(root_fixings_.lower, root_fixings_.upper, root_fixings_.cutoff);
+        }
+    }
+
     /// Hand a node's DomainPropagator the objective cutoff row, when objective
     /// propagation is on and there is an incumbent to cut off against.
     void attachObjectiveCutoff(DomainPropagator& dp, Real incumbent) const {
@@ -2352,6 +2361,15 @@ private:
     Index loaded_input_columns_ = 0;
     ObjectivePropagator objective_propagator_;
     ObjectiveCutoffBounds objective_cutoff_bounds_;
+    /// problem_'s bounds from before reduced-cost fixing and cutoff probing
+    /// tightened them at the root, and the cutoff those fixings hold under.
+    /// Empty when there were none.
+    struct RootFixings {
+        std::vector<Real> lower;
+        std::vector<Real> upper;
+        Real cutoff = kInf;
+    };
+    RootFixings root_fixings_;
     // Node workers bump these concurrently.
     std::atomic<Int> obj_prop_node_tightenings_{0};
     std::atomic<Int> obj_prop_node_infeasible_{0};

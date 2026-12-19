@@ -411,7 +411,9 @@ std::optional<LearnedBoundConflict> analyzeConflict(const BoundReasonTrail& trai
 
     LearnedBoundConflict result;
     result.scope = scope;
-    if (find_reconvergence && result.scope.cutoff == kInf) {
+    if (find_reconvergence) {
+        // Whatever cutoff the conflict rests on, checkedReconvergenceCut proves
+        // these again without one.
         result.reconvergence = reconvergenceConditions(trail, uip);
     }
     // This also discharges deductions from model bounds alone at level zero.
