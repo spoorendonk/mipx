@@ -145,14 +145,20 @@ bool DeviationCache::apply(Index k, Real coeff, CutBuilder& builder) const {
     // Substituting spreads the term over the row's structural columns, which
     // is what makes the cut expressible in x.
     const ExternalRow& row = rows_[k - num_cols];
-    for (std::size_t p = 0; p < row.indices.size(); ++p) {
-        const Index j = row.indices[p];
+    // Read once: the compiler takes the stores below for aliases of these.
+    const Real scale = dev.sign * coeff;
+    const Index* const indices = row.indices.data();
+    const Real* const values = row.values.data();
+    CutBuilder::Sum* const sums = builder.sums.data();
+    const std::size_t n = row.indices.size();
+    for (std::size_t p = 0; p < n; ++p) {
+        const Index j = indices[p];
         if (j < 0 || j >= num_cols) {
             return false;
         }
-        builder.add(j, dev.sign * coeff * row.values[p]);
+        sums[j].add(scale * values[p]);
     }
-    builder.rhs += dev.sign * coeff * dev.bound;
+    builder.rhs += scale * dev.bound;
     return true;
 }
 
@@ -175,6 +181,7 @@ ColumnBox makeColumnBox(const DualSimplexSolver& lp, const LpProblem& problem) {
 
 bool finalizeCut(CutBuilder& builder, const ColumnBox& box, Real coeff_tol, Cut& cut, Real& norm_sq,
                  Int& relaxed_terms) {
+    builder.splitSums();
     const auto num_cols = static_cast<Index>(builder.coeff.size());
     const auto lower = builder.local ? std::span<const Real>(box.lp_lower) : box.global_lower;
     const auto upper = builder.local ? std::span<const Real>(box.lp_upper) : box.global_upper;

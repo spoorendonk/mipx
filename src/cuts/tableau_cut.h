@@ -83,21 +83,41 @@ ColumnBox makeColumnBox(const DualSimplexSolver& lp, const LpProblem& problem);
 /// One cut under construction: sum_j coeff[j] * x_j >= rhs, plus whether it
 /// stayed global.
 struct CutBuilder {
-    std::vector<Real> coeff;
-    std::vector<Real> magnitude;  // sum of |term| that went into each coeff
+    /// A column's terms, summed: side by side, as each term is a random access
+    /// that adds to both (#932).
+    struct Sum {
+        Real coeff = 0.0;
+        Real magnitude = 0.0;  // sum of |term|
+
+        void add(Real term) {
+            coeff += term;
+            magnitude += std::abs(term);
+        }
+    };
+
+    std::vector<Sum> sums;
+    std::vector<Real> coeff;      // the sums' two halves, as finalizeCut
+    std::vector<Real> magnitude;  // reads them
     Real rhs = 1.0;
     bool local = false;
 
     void reset(Index num_cols) {
-        coeff.assign(static_cast<std::size_t>(num_cols), 0.0);
-        magnitude.assign(static_cast<std::size_t>(num_cols), 0.0);
+        sums.assign(static_cast<std::size_t>(num_cols), Sum{});
         rhs = 1.0;
         local = false;
     }
 
-    void add(Index j, Real term) {
-        coeff[static_cast<std::size_t>(j)] += term;
-        magnitude[static_cast<std::size_t>(j)] += std::abs(term);
+    void add(Index j, Real term) { sums[static_cast<std::size_t>(j)].add(term); }
+
+    /// Fill coeff and magnitude from the sums.
+    void splitSums() {
+        const std::size_t n = sums.size();
+        coeff.resize(n);
+        magnitude.resize(n);
+        for (std::size_t j = 0; j < n; ++j) {
+            coeff[j] = sums[j].coeff;
+            magnitude[j] = sums[j].magnitude;
+        }
     }
 };
 
