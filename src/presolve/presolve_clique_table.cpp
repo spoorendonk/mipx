@@ -831,6 +831,7 @@ void PresolveCliqueTable::addImplications(CliqueDomain& domain, Index col, Index
     const auto do_fixings = [&](Index cliqueid) {
         const Index start = cliques_[at(cliqueid)].start;
         const Index end = cliques_[at(cliqueid)].end;
+        num_implication_entries_ += end - start;
         for (Index i = start; i != end; ++i) {
             const CliqueVar w = cliqueentries_[at(i)];
             if (w.col == v.col || col_deleted_[at(w.col)] != 0) {

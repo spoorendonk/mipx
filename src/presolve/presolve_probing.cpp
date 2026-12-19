@@ -26,6 +26,11 @@ namespace {
 constexpr std::int64_t kMaxImplicationProduct = 5000;
 constexpr std::int64_t kMaxImplicationSum = 100;
 
+// ProbingState::work's units, in entries read.
+constexpr std::int64_t kRowVisitWork = 2;
+constexpr std::int64_t kCliqueEntryWork = 4;
+constexpr std::int64_t kCliqueLookupWork = 32;
+
 std::uint64_t mix64(std::uint64_t x) {
     // splitmix64's finalizer.
     x += 0x9e3779b97f4a7c15ULL;
@@ -112,6 +117,13 @@ BinaryProbing probeBinaries(const LpProblem& problem, const Deadline& deadline,
         const Index old_num_probed = state.num_probed;
         const Index size = problem.num_rows + problem.num_cols;
         const std::int64_t max_new = std::max<std::int64_t>(1000000, 2 * nnz);
+        const auto counted_work = [&] {
+            return static_cast<std::int64_t>(dp.entriesVisited()) +
+                   kRowVisitWork * static_cast<std::int64_t>(domain.rowVisits()) +
+                   kCliqueEntryWork * table.numImplicationEntries() +
+                   kCliqueLookupWork * table.numNeighbourhoodQueries();
+        };
+        const std::int64_t work_offset = state.work - counted_work();
 
         for (const auto& binary : binaries) {
             const Index i = std::get<3>(binary);
@@ -120,6 +132,9 @@ BinaryProbing probeBinaries(const LpProblem& problem, const Deadline& deadline,
             }
             if (deadline.passed()) {
                 result.stopped_at_deadline = true;
+                break;
+            }
+            if (static_cast<double>(state.work) >= state.work_limit) {
                 break;
             }
             const bool tighten_limits = state.num_probed - old_num_probed >= 2500;
@@ -142,7 +157,9 @@ BinaryProbing probeBinaries(const LpProblem& problem, const Deadline& deadline,
 
             Index num_bound_changes = 0;
             Index num_new_cliques = -table.numCliques();
-            if (!prober.runProbing(i, num_bound_changes)) {
+            const bool probed = prober.runProbing(i, num_bound_changes);
+            state.work = work_offset + counted_work();
+            if (!probed) {
                 continue;
             }
             state.probing_contingent += num_bound_changes;

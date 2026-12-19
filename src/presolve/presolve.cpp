@@ -6656,7 +6656,8 @@ Index Presolver::probingPass(LpProblem& lp, std::vector<bool>& col_removed,
                                   .limitBy(Deadline::after(std::max(
                                       0.0, options_.probing_time_limit - stats_.probing_seconds)));
     ProbingState& state = work_->probing_state;
-    if (deadline.passed()) {
+    state.work_limit = options_.probing_work_limit;
+    if (deadline.passed() || static_cast<double>(state.work) >= state.work_limit) {
         return 0;
     }
     Index changes = 0;
@@ -6670,6 +6671,7 @@ Index Presolver::probingPass(LpProblem& lp, std::vector<bool>& col_removed,
         probeBinaries(view, deadline, table,
                       first_call ? CliqueExtraction::kAllRows : CliqueExtraction::kSetPacking,
                       options_.enumeration_clique_merging && work_->proof == nullptr, state);
+    stats_.probing_work = state.work;
     stats_.probing_probed += found.probed;
     stats_.probing_failed += found.failed_literals;
     stats_.probing_cliques += found.cliques_added;

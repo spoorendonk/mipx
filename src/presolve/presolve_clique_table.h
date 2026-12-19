@@ -180,6 +180,8 @@ public:
     [[nodiscard]] std::int64_t numNeighbourhoodQueries() const {
         return num_neighbourhood_queries_;
     }
+    /// The clique entries addImplications has walked so far, likewise.
+    [[nodiscard]] std::int64_t numImplicationEntries() const { return num_implication_entries_; }
     /// The (literal, clique) pairs subsumption has counted so far, which the
     /// lookups above leave out.
     [[nodiscard]] std::int64_t numSubsumptionHits() const { return num_subsumption_hits_; }
@@ -471,6 +473,7 @@ private:
     Index nfixings_ = 0;
     Index num_entries_ = 0;
     mutable std::int64_t num_neighbourhood_queries_ = 0;
+    mutable std::int64_t num_implication_entries_ = 0;
     std::int64_t num_subsumption_hits_ = 0;
     Index max_entries_ = std::numeric_limits<Index>::max();
     bool in_presolve_probing_ = false;

@@ -303,6 +303,9 @@ struct PresolveStats {
     Index probing_substitutions = 0;
     Index probing_rows_deleted = 0;
     Index probing_lifted_nonzeros = 0;
+    /// Its counted work, which probing_work_limit bounds (#926; weighted as
+    /// ProbingState::work in src/presolve/presolve_probing.h).
+    std::int64_t probing_work = 0;
     Index probing_implied_substitutions = 0;
     /// Bounds of an LP's columns that presolve tightened and then put back
     /// to their original value, as the remaining rows still imply the
@@ -587,8 +590,17 @@ struct PresolveOptions {
     /// without its probing gets 46622. Its cost is time: piperout-08's
     /// presolve goes from 0.2 s to about 2.5 s (#901).
     bool enable_probing = false;
-    /// Seconds for all of the probing calls of one presolve call.
-    double probing_time_limit = 5.0;
+    /// Seconds for all of the probing calls of one presolve call. None by
+    /// default since #926, where it was 5: what presolve removed then
+    /// depended on the machine's load. The solve's time limit still holds.
+    double probing_time_limit = std::numeric_limits<double>::infinity();
+    /// Counted work for all of the probing calls of one presolve call
+    /// (PresolveStats::probing_work), past which no binary is probed. HiGHS
+    /// has no such limit, and at three times this one MIPLIB s100 probes for
+    /// 22 s. Every model of the panel stays below it (at most 420 million, on
+    /// piperout-08 in 3 to 5 s). Of eight large MIPLIB models four reach it,
+    /// after 5 to 8 s, s100 up to 16 s on a busy machine (#926).
+    double probing_work_limit = 5e8;
     /// Derive column bounds from row activities inside the reduction loop.
     bool enable_activity_bound_tightening = true;
     /// On an LP, a bound moved by activity bound tightening does not send

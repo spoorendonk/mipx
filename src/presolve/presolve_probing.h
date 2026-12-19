@@ -9,6 +9,7 @@
 #include "table_reductions.h"
 
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 namespace mipx {
@@ -20,12 +21,18 @@ struct LpProblem;
 /// HiGHS's probing members of HPresolve, kept over the calls of one presolve:
 /// the probe budget, the probes so far, the columns probing deleted, and
 /// each column's probes (indexed by the problem's columns, which must stay
-/// the same over the calls).
+/// the same over the calls). Also mipx's own work limit (#926).
 struct ProbingState {
     std::int64_t probing_contingent = 1000;
     Index num_probed = 0;
     Index num_del_col = 0;
     std::vector<Index> num_probes;
+    /// The probe loops' work so far, and where they stop: entries the
+    /// propagator read + 2 x its row visits + 4 x clique entries walked + 32 x
+    /// common-clique lookups. The weights are fitted to the time of the models
+    /// that probe for over 0.3 s, which it follows roughly (#926).
+    std::int64_t work = 0;
+    double work_limit = std::numeric_limits<double>::infinity();
 };
 
 /// What probeBinaries found: the table's reductions and the call's counts.
@@ -67,8 +74,9 @@ struct BinaryProbing : TableReductions {
 /// max(1000, (rows + cols) / 20), or
 /// min of those after 2500 probes in the call), a full table or more than
 /// max(1e6, 2 nnz) new cliques or implications, the neighbourhood queries
-/// past their contingent, the probes past `state.probing_contingent`, or the
-/// deadline. Then HiGHS's finaliseProbing (see finaliseCliqueTable).
+/// past their contingent, or the probes past `state.probing_contingent`. So
+/// do `state.work_limit`, checked between probes, and the deadline. Then
+/// HiGHS's finaliseProbing (see finaliseCliqueTable).
 ///
 /// Deviations from HiGHS:
 /// - the table's implications of a binary a row fixes wait for the rows'

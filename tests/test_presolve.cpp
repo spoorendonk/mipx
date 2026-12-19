@@ -7262,6 +7262,52 @@ TEST_CASE("Probing: the probe budget carries over calls", "[presolve]") {
     CHECK(state.probing_contingent == 1001);
 }
 
+TEST_CASE("Probing: the work limit stops it between probes, over calls", "[presolve]") {
+    const LpProblem lp = buildProbingFixingMip();
+    const auto probe = [&](ProbingState& state) {
+        PresolveCliqueTable table(lp.num_cols);
+        return probeBinaries(lp, Deadline{}, table, CliqueExtraction::kAllRows, false, state)
+            .probed;
+    };
+    ProbingState free;
+    const Index all = probe(free);
+    REQUIRE(all > 1);
+    REQUIRE(free.work > 1);
+
+    ProbingState again;
+    CHECK(probe(again) == all);
+    CHECK(again.work == free.work);
+
+    // Any work reaches a limit of 1, and a later call starts past it.
+    ProbingState limited;
+    limited.work_limit = 1.0;
+    CHECK(probe(limited) == 1);
+    const std::int64_t used = limited.work;
+    CHECK(used >= 1);
+    CHECK(probe(limited) == 0);
+    CHECK(limited.work == used);
+}
+
+TEST_CASE("Presolve: probing stops on its work limit, by default not on a clock", "[presolve]") {
+    CHECK(std::isinf(PresolveOptions::mip().probing_time_limit));
+    const auto run = [](double work_limit) {
+        PresolveOptions options = cliqueProbingOptions();
+        options.probing_work_limit = work_limit;
+        Presolver presolver;
+        presolver.setOptions(options);
+        presolver.presolve(buildProbingHullMip());
+        REQUIRE_FALSE(presolver.isInfeasible());
+        return presolver.stats();
+    };
+    const PresolveStats full = run(PresolveOptions{}.probing_work_limit);
+    CHECK(full.probing_probed >= 1);
+    CHECK(full.probing_work > 0);
+    const PresolveStats none = run(0.0);
+    CHECK(none.probing_probed == 0);
+    CHECK(none.probing_changes == 0);
+    CHECK(none.probing_work == 0);
+}
+
 TEST_CASE("Presolve: clique probing fixes and tightens what other reductions miss", "[presolve]") {
     Presolver baseline;
     baseline.setOptions(withoutEnumeration());
