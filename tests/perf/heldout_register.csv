@@ -84,7 +84,7 @@ comp07-2idx,benchmark,coursetimetabling,optimal,6,6b26d9f4ab272364cc13c2a36fa3a3
 comp08-2idx,collection,coursetimetabling,optimal,37,,,,,,,,,770,,233 770 772,
 comp21-2idx,benchmark,coursetimetabling,optimal,74,aa4107222c0bd6f4f90c52f37764e92bf7128aef3503754700add483d8ae5296,,,,,,915,759 870,,764,772,
 control30-3-2-3,collection,control,optimal,-17.25658927192,f222d4d79908bc0677826ea4885703a168f6216395fa5e856f2047e0ead555d4,reserve,unsolved,60.0,110099,1224974.02,,,716 758 761,762 764,763,
-control30-5-10-4,collection,control,infeasible,,57d1700b5125fb117f546f4ba7918f07eb25d59217891514290132dd72e63d92,,none,0.2,1,,,,,,,
+control30-5-10-4,collection,control,infeasible,,57d1700b5125fb117f546f4ba7918f07eb25d59217891514290132dd72e63d92,,error,0.2,1,,,,,,,
 core2536-691,collection,core,optimal,689,d1c66a022055fa27ae71bc4c3d52a246fafdcb1a25b45060b7950105b46439dd,,none,60.0,1,,,,,,,
 cost266-UUE,benchmark,network_design,optimal,25148940.55999998,a6048c81daa7c992ff5c3f6b954e2fd4d77048c9b9c3e49b76380a3c3e73fa7d,,,,,,912 945,759 938,,764,772,
 cryptanalysiskb128n5obj14,benchmark,cryptanalysis,infeasible,,66ebe0bf09d292764d174b2511185827401c6c2e70899040bb1a9ad47b110879,,,,,,,,,,,

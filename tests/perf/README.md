@@ -190,7 +190,13 @@ rows by hand.
 There are two fresh sets, of 41 and 40 models, and main solved only 5 of each
 within 60 s: the collection has few easy models left that it solves with a tree.
 They judge gaps. For the solved count and the time ratio, add a draw from the
-reserve, where it solved 33 of 59.
+reserve with `--reserve COUNT`. How many of its 59 models are unread depends on
+the kind; at the start:
+
+| | branching | heuristics | cuts | presolve | conflicts | node_lp |
+|---|---:|---:|---:|---:|---:|---:|
+| Unread in the reserve | 34 | 31 | 14 | 20 | 4 | 59 |
+| Of these, solved | 9 | 9 | 14 | 20 | 4 | 33 |
 
 The other columns:
 
@@ -206,8 +212,9 @@ The other columns:
   these the ones unread for the kind, seeded with the issue's number.
 - `screen`, `seconds`, `nodes`, `gap` (%): main at eecebed on the original
   model, defaults, one thread, 60 s. `solved` took at least 1 s and more than
-  one node, `trivial` less, `unsolved` ended with an incumbent and a tree, and
-  `none` is the rest. Only solved and unsolved models are in a set.
+  one node, `trivial` less, `unsolved` ended with an incumbent and a tree,
+  `error` is a failed root LP (#699), and `none` is the rest. Only solved and
+  unsolved models are in a set, split at random with seed 949.
 
 The models are not in git. Download them from
 `https://miplib.zib.de/WebData/instances/<name>.mps.gz` and check the SHA-256.

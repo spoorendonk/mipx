@@ -77,6 +77,20 @@ def test_reserve_draw_is_unread_balanced_and_repeatable(register: Path) -> None:
     assert len(draw.from_reserve(rows, "branching", 9, 20)) == 9
 
 
+def test_status_counts_unread_and_solved_models_per_kind(register: Path) -> None:
+    lines = draw.status(draw.read_register(register)).splitlines()
+    cuts = 2 + draw.KINDS.index("cuts")
+    cells = {line.split()[0]: line.replace(" (", "(").split() for line in lines[1:-1]}
+    assert {name: cell[1] for name, cell in cells.items()} == {
+        "1": "2",
+        "2": "2",
+        "10": "1",
+        "reserve": "9",
+    }
+    assert [cells[n][cuts] for n in ("1", "2", "reserve")] == ["1(0)", "2(0)", "8(4)"]
+    assert cells["reserve"][2] == "9(5)"
+
+
 def test_a_draw_needs_an_issue(register: Path) -> None:
     with pytest.raises(SystemExit):
         draw.main(["cuts", "--register", str(register)])

@@ -9,7 +9,7 @@ issues that read the model for that kind.
 Usage:
   draw_heldout_set.py                          # what is left, per set and kind
   draw_heldout_set.py KIND --issue N           # draw the next unread set, mark it
-  draw_heldout_set.py KIND --issue N --reserve 40   # or 40 models of the reserve
+  draw_heldout_set.py KIND --issue N --reserve 20   # or 20 models of the reserve
   draw_heldout_set.py KIND --issue N --dry-run      # show the draw, mark nothing
 
 Prints the drawn models as CSV (name, known, optimum, sha256). Commit the changed
@@ -91,16 +91,16 @@ def mark(drawn: list[Row], kind: str, issue: int) -> None:
 
 
 def status(rows: list[Row]) -> str:
-    """Per set: its models, how many main solved, and how many are unread, per kind."""
-    lines = [f"{'set':8} {'models':>6} {'solved':>6}  " + "  ".join(f"{k:>10}" for k in KINDS)]
+    """Per set and kind: how many models are unread, and how many of these main solved."""
+    lines = [f"{'set':8} {'models':>6}  " + "  ".join(f"{k:>10}" for k in KINDS)]
     for name in [*set_names(rows), RESERVE]:
         models = [r for r in rows if r["set"] == name]
-        unread = [sum(not issues(r, k) for r in models) for k in KINDS]
-        lines.append(
-            f"{name:8} {len(models):6} {sum(map(solved, models)):6}  "
-            + "  ".join(f"{n:10}" for n in unread)
-        )
-    return "\n".join([*lines, "Per kind: the models not read for it yet."])
+        cells = []
+        for kind in KINDS:
+            unread = [r for r in models if not issues(r, kind)]
+            cells.append(f"{len(unread)} ({sum(map(solved, unread))})")
+        lines.append(f"{name:8} {len(models):6}  " + "  ".join(f"{c:>10}" for c in cells))
+    return "\n".join([*lines, "Per kind: the models not read for it yet (of these, solved)."])
 
 
 def as_csv(drawn: list[Row]) -> str:
