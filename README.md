@@ -47,8 +47,11 @@ cmake -B build -DMIPX_USE_GPU=ON && cmake --build build --parallel
 Use `-DMIPX_RELEASE_LTO=ON -DMIPX_USE_GPU=OFF` to enable link-time optimization
 and `-fno-math-errno` for `-DCMAKE_BUILD_TYPE=Release` (or `--config Release`
 with a multi-config generator). Configuration fails if CUDA is enabled or the
-toolchain lacks CMake IPO or `-fno-math-errno` support. Linking the resulting
-static library requires a compatible LTO toolchain.
+toolchain lacks CMake IPO or `-fno-math-errno` support. The static library then
+holds the compiler's intermediate code, so link it with the same compiler: GCC
+needs no flag for that, Clang on Linux needs `-fuse-ld=lld`. It is off by
+default because it did not make mipx faster on Linux (#893). Nor did a
+profile-guided build; `tests/perf/README.md` has its recipe and the numbers.
 
 On macOS, the default Apple Clang build works with the Command Line Tools.
 CUDA and cuDSS tests require those backends and are unavailable on Apple Silicon.

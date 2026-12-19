@@ -312,6 +312,46 @@ stdout and `results/profile.md`. Reading it:
 Its tests:
 `uv run --no-project --with pytest pytest tests/perf/test_run_mip_profile.py`.
 
+## Link-time optimization and a profile-guided build (#893)
+
+Both are opt-in, as neither made mipx faster. `pgo_build.sh` makes the
+profile-guided build, with GCC: it builds `mipx-solve` instrumented, solves 7
+MIPs and 6 Netlib LPs that are not in the panel above (one thread, 500 nodes,
+60 s each; seconds in all), and rebuilds the same directory with the profile.
+
+```bash
+tests/data/download_miplib.sh --small && tests/data/download_netlib.sh
+tests/perf/pgo_build.sh build-pgo -DMIPX_USE_GPU=OFF
+tests/perf/pgo_build.sh build-pgo-lto -DMIPX_USE_GPU=OFF -DMIPX_RELEASE_LTO=ON
+```
+
+`cmake --build build-pgo` builds the other targets with the same profile. Run
+the script again after a source change: GCC refuses a profile of other code.
+
+CPU time against the default build, below 1 being faster, on a Ryzen 9 7950X3D
+shared with other work (2026-12-19, GCC 15.2, one thread, no GPU):
+
+| | LTO | Profile | Profile and LTO |
+|---|---|---|---|
+| 15 LP sequences, total time, median of 5 repeats | 1.020 | 1.001 | 0.993 |
+| 15 LP sequences, geomean of the recordings | 0.996 | 1.001 | 0.992 |
+| Panel, 200 nodes: instances with the same search | 19 of 20 | 2 of 20 | 2 of 20 |
+| Panel, geomean over those | 0.995 | - | - |
+| Panel, geomean over all 20, unequal searches | - | 1.018 | 0.992 |
+| Full build, 8 jobs (default: 34 s) | 33 s | 34 s | 33 s |
+| One-file rebuild, `dual_simplex.cpp` (default: 10 s) | 13 s | 9 s | 12 s |
+| `mipx-solve` (default: 5.3 MB) | 4.5 MB | 5.0 MB | 4.5 MB |
+
+The full build is the optimized one alone; the whole recipe took 79 s. Clang
+21's LTO gave 1.026 on the panel and 1.013 on the LP sequences. No run had a
+wrong answer. Not measured on macOS.
+
+A profile changes where GCC fuses multiplications and additions, so a MIP takes
+another path and its time compares other work. Configure both builds with
+`-DMIPX_FP_CONTRACT_OFF=ON` to compare equal searches: six short panel
+instances then matched in nodes and iterations, at 1.02 in CPU time (one run
+each).
+
 # Performance Regression Gate
 
 Use the benchmark scripts + `check_regression.py` to enforce no-regression policy.
