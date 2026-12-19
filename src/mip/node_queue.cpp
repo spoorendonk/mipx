@@ -398,12 +398,26 @@ void NodeQueue::prune(Real cutoff) {
 }
 
 std::vector<Int> NodeQueue::pruneWithIds(Real cutoff) {
+    // Called at every node, so it reads the bound index, not the nodes: walking
+    // them took 62 % of the cycles on mik-250-20-75-4 (#892).
     std::vector<Int> to_erase;
-    to_erase.reserve(nodes_.size() / 4 + 1);
-    for (const auto& [id, entry] : nodes_) {
-        if (entry.node.lp_bound >= cutoff)
-            to_erase.push_back(id);
+    if (compact_) {
+        for (const Int slot : compact_->best_bound.slots) {
+            const NodeKey& key = compact_->entries[slot].key;
+            if (key.lp_bound >= cutoff)
+                to_erase.push_back(key.id);
+        }
+    } else {
+        // The highest bounds come last, behind them only NaN, which stays.
+        for (auto it = best_bound_.rbegin(); it != best_bound_.rend(); ++it) {
+            if (it->lp_bound >= cutoff)
+                to_erase.push_back(it->id);
+            else if (!std::isnan(it->lp_bound))
+                break;
+        }
     }
+    // By id, the order the callers see and the one open_weight_ is rounded in.
+    std::ranges::sort(to_erase);
     for (Int id : to_erase)
         eraseNode(nodes_.find(id));
     return to_erase;

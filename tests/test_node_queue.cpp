@@ -362,6 +362,39 @@ TEST_CASE("NodeQueue preserves ascending-ID scans and bulk operations with spars
     CHECK(queue.pop().id == far_id + 2);
 }
 
+TEST_CASE("NodeQueue prunes the nodes a walk over all of them finds, by ascending ID",
+          "[node_queue]") {
+    const bool compact = GENERATE(false, true);
+    const Real nan = std::numeric_limits<Real>::quiet_NaN();
+    const Real cutoff = GENERATE_COPY(-kInf, 0.5, 4.0, 4.5, 9.0, 20.0, kInf, nan);
+    NodeQueue queue(NodePolicy::BestFirst, compact);
+    // Bounds that fall and rise with the ID, with ties, infinities and NaN.
+    for (Int i = 0; i < 90; ++i) {
+        BnbNode node;
+        node.depth = i % 8;
+        node.lp_bound = 1.0 + (i * 7) % 9;
+        if (i % 11 == 0)
+            node.lp_bound = nan;
+        if (i % 13 == 0)
+            node.lp_bound = kInf;
+        if (i % 17 == 0)
+            node.lp_bound = -kInf;
+        queue.push(node);
+        if (i % 5 == 4)
+            queue.popById(i - 2);
+    }
+    std::vector<Int> expected;
+    std::vector<Int> kept;
+    queue.visitQueuedNodes([&](const BnbNode& node) {
+        (node.lp_bound >= cutoff ? expected : kept).push_back(node.id);
+    });
+    CHECK(queue.pruneWithIds(cutoff) == expected);
+    std::vector<Int> left;
+    queue.visitQueuedNodes([&](const BnbNode& node) { left.push_back(node.id); });
+    CHECK(left == kept);
+    CHECK(queue.pruneWithIds(cutoff).empty());
+}
+
 TEST_CASE("Compact NodeQueue matches existing policies through mixed removals and slot reuse",
           "[node_queue]") {
     NodeQueue legacy;
