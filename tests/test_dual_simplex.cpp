@@ -5847,6 +5847,26 @@ void requirePow2Factors(std::span<const Real> factors, Int max_pow2) {
     }
 }
 
+// The matrix the basis is factorized from is [A | -I] of lp, as scaled now.
+void requireBasisMatrixOf(const DualSimplexSolver& solver, const LpProblem& lp) {
+    const SparseMatrix& matrix = solver.basisMatrixForBench();
+    const auto row_scale = solver.rowScaleFactors();
+    const auto col_scale = solver.colScaleFactors();
+    REQUIRE(matrix.numRows() == lp.num_rows);
+    REQUIRE(matrix.numCols() == lp.num_cols + lp.num_rows);
+    CHECK(matrix.numNonzeros() == lp.matrix.numNonzeros() + lp.num_rows);
+    for (Index i = 0; i < lp.num_rows; ++i) {
+        CHECK(matrix.coeff(i, lp.num_cols + i) == -1.0);
+        const auto row = lp.matrix.row(i);
+        for (Index k = 0; k < row.size(); ++k) {
+            const Index j = row.indices[k];
+            CAPTURE(i, j);
+            CHECK_THAT(matrix.coeff(i, j),
+                       WithinRel(row.values[k] * row_scale[i] * col_scale[j], 1e-12));
+        }
+    }
+}
+
 // min x + 0.01 y + 50 z, entries spread over seven orders of magnitude.
 LpProblem badlyScaledLp() {
     return buildLp(Sense::Minimize, {1.0, 0.01, 50.0}, {0.0, 0.0, 0.0}, {kInf, kInf, kInf},
@@ -6105,6 +6125,7 @@ TEST_CASE("DualSimplex: an unverified warm reach cleanup retries cold (#711)",
               res.iterations - direct.iterations);
         CHECK(solver.basisStartStats().fallback_warm_iterations == 1);
         CHECK(solver.getRefactorStats().unscaled_cleanup == 1);
+        requireBasisMatrixOf(solver, lp);
         // The counters are the last solve's: a re-solve from the cold
         // retry's verified optimum clears all three.
         const LpResult again = solver.solve();
@@ -6384,12 +6405,19 @@ TEST_CASE("DualSimplex: solves share the basis matrix until the model's matrix c
     REQUIRE(solver.solve().status == Status::Optimal);
     CHECK(entries() == first);
     solver.setColBounds(0, lp.col_lower[0], lp.col_upper[0]);
-    solver.setObjective(lp.obj);
+    solver.setRowBounds(0, lp.row_lower[0], lp.row_upper[0] - 1.0);
     REQUIRE(solver.solve().status == Status::Optimal);
     CHECK(entries() == first);
+    solver.setRowBounds(0, lp.row_lower[0], lp.row_upper[0]);
+    std::vector<Real> obj = lp.obj;
+    obj[0] -= 1.0;
+    solver.setObjective(obj);
+    REQUIRE(solver.solve().status == Status::Optimal);
+    CHECK(entries() == first);
+    solver.setObjective(lp.obj);
 
-    // Each edit of the matrix reaches the next solve: [A | -I] has its rows
-    // and columns, and the optimum is a fresh solver's.
+    // Each edit of the matrix reaches the next solve, whose optimum is a fresh
+    // solver's.
     const auto check = [&](const LpProblem& model) {
         const auto got = solver.solve();
         DualSimplexSolver fresh;
@@ -6400,10 +6428,7 @@ TEST_CASE("DualSimplex: solves share the basis matrix until the model's matrix c
         REQUIRE(want.status == Status::Optimal);
         REQUIRE(got.status == Status::Optimal);
         CHECK_THAT(got.objective, WithinAbs(want.objective, 1e-6));
-        const SparseMatrix& matrix = solver.basisMatrixForBench();
-        CHECK(matrix.numRows() == model.num_rows);
-        CHECK(matrix.numCols() == model.num_cols + model.num_rows);
-        CHECK(matrix.numNonzeros() == model.matrix.numNonzeros() + model.num_rows);
+        requireBasisMatrixOf(solver, model);
     };
     const std::vector<Index> starts = {0};
     const std::vector<Index> indices = {0, 1};
@@ -6422,6 +6447,26 @@ TEST_CASE("DualSimplex: solves share the basis matrix until the model's matrix c
     check(cut);
     const std::vector<Index> added = {lp.num_rows};
     solver.removeRows(added);
+    check(lp);
+
+    LpProblem wide = lp;
+    wide.obj.push_back(-20.0);
+    wide.col_lower.push_back(0.0);
+    wide.col_upper.push_back(1.0);
+    wide.col_type.push_back(VarType::Continuous);
+    std::vector<Triplet> entries_wide{{0, lp.num_cols, 2.0}, {1, lp.num_cols, 3.0}};
+    for (Index i = 0; i < lp.num_rows; ++i) {
+        const auto row = lp.matrix.row(i);
+        for (Index k = 0; k < row.size(); ++k) {
+            entries_wide.push_back({i, row.indices[k], row.values[k]});
+        }
+    }
+    ++wide.num_cols;
+    wide.matrix = SparseMatrix(wide.num_rows, wide.num_cols, entries_wide);
+    solver.addCols(starts, indices, std::vector<Real>{2.0, 3.0}, std::vector<Real>{-20.0},
+                   std::vector<Real>{0.0}, std::vector<Real>{1.0});
+    check(wide);
+    solver.removeCols(std::vector<Index>{lp.num_cols});
     check(lp);
 
     // Another model of the same shape.
