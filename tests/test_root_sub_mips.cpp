@@ -530,6 +530,34 @@ TEST_CASE("Root sub-MIPs: the RENS dive's point lies on the rows", "[rootsubmip]
     CHECK_THAT(result.objective, WithinAbs(1.0, 1e-9));
 }
 
+TEST_CASE("Root sub-MIPs: a sub-MIP takes propagated bounds on integer columns only",
+          "[rootsubmip]") {
+    // y + x1 + x2 >= 1 and x1 + x2 + x3 <= 1. With x3 = 1 propagation fixes x1
+    // and x2 to 0 and gives y a lower bound just below 1, not 1 (#937).
+    LpProblem lp;
+    lp.num_cols = 4;
+    lp.obj = {1.0, 1.0, 1.0, 0.0};
+    lp.col_lower = {0.0, 0.0, 0.0, 0.0};
+    lp.col_upper = {2.0, 1.0, 1.0, 1.0};
+    lp.col_type = {VarType::Continuous, VarType::Binary, VarType::Binary, VarType::Binary};
+    lp.num_rows = 2;
+    lp.row_lower = {1.0, -kInf};
+    lp.row_upper = {kInf, 1.0};
+    lp.matrix = SparseMatrix(
+        2, 4, {{0, 0, 1.0}, {0, 1, 1.0}, {0, 2, 1.0}, {1, 1, 1.0}, {1, 2, 1.0}, {1, 3, 1.0}});
+
+    DomainPropagator domain;
+    domain.load(lp);
+    domain.setBound(3, 1.0, 1.0);
+    REQUIRE(domain.propagate());
+    REQUIRE(domain.getLower(0) > 0.9);
+    REQUIRE(domain.getLower(0) < 1.0);
+
+    const LpProblem sub = fixedSubMip(lp, domain);
+    CHECK(sub.col_lower == std::vector<Real>{0.0, 0.0, 0.0, 1.0});
+    CHECK(sub.col_upper == std::vector<Real>{2.0, 0.0, 0.0, 1.0});
+}
+
 TEST_CASE("Sub-MIP RINS: in a sub-MIP it only dives and keeps the optimum", "[rootsubmip]") {
     std::mt19937 rng(8701);
     Int ran = 0;

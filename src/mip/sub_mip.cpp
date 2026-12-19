@@ -389,6 +389,17 @@ private:
 
 }  // namespace
 
+LpProblem fixedSubMip(const LpProblem& problem, const DomainPropagator& domain) {
+    LpProblem sub = problem;
+    for (Index j = 0; j < sub.num_cols; ++j) {
+        if (isIntegerColumn(sub.col_type[j])) {
+            sub.col_lower[j] = domain.getLower(j);
+            sub.col_upper[j] = domain.getUpper(j);
+        }
+    }
+    return sub;
+}
+
 bool MipSolver::subMipHeuristicsHandleModel() const {
     return !problem_.hasNativeSos() && std::ranges::none_of(problem_.col_type, [](VarType t) {
         return t == VarType::SemiContinuous || t == VarType::SemiInteger;
@@ -440,11 +451,7 @@ MipResult MipSolver::solveRootSubMip(const DomainPropagator& domain, Real fixing
     // and neither the parent's pseudocosts nor its cliques. It has no limit of
     // 500 leaves beside its node limit, and the sub-MIPs nested in it have none
     // of HiGHS's 12 stalled nodes (setSubMipStallNodes).
-    LpProblem sub = problem_;
-    for (Index j = 0; j < sub.num_cols; ++j) {
-        sub.col_lower[j] = domain.getLower(j);
-        sub.col_upper[j] = domain.getUpper(j);
-    }
+    const LpProblem sub = fixedSubMip(problem_, domain);
     const Int level = root_submips_enabled_ ? root_submip_level_ + 1 : 0;
     NestedSubMips nested;
     MipResult result = solveSubMip(sub,

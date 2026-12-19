@@ -1,6 +1,7 @@
 #pragma once
 
 #include "mipx/core.h"
+#include "mipx/domain.h"
 #include "mipx/mip_solver.h"
 
 #include <cstdint>
@@ -37,6 +38,12 @@ struct NestedSubMips {
     bool stalled = false;    // The sub-MIP's own tree ended at its stall limit.
     Int nested_stalled = 0;  // The sub-MIPs in it that did.
 };
+
+/// `problem` with its integer columns at `domain`'s bounds. Continuous columns
+/// keep the model's: propagation relaxes theirs by a margin, so a point resting
+/// on one is just outside the rows, where presolve may prove the sub-MIP
+/// infeasible (#937).
+[[nodiscard]] LpProblem fixedSubMip(const LpProblem& problem, const DomainPropagator& domain);
 
 /// Load `sub` into `sub_solver`, a new MipSolver, with `settings` and without
 /// the MipSolver defaults that were measured on whole solves only.
