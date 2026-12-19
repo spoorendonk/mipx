@@ -352,6 +352,131 @@ TEST_CASE("Root sub-MIPs: the budget scales a sub-MIP's iterations in full", "[r
     CHECK_THAT(budgetedSubMipIterations(100, 0.5), WithinAbs(50.0, 1e-12));
     CHECK_THAT(budgetedSubMipIterations(100, 1.0), WithinAbs(100.0, 1e-12));
     CHECK(budgetedSubMipIterations(0, 0.5) == 0.0);
+    // Those 50 left out do not raise the budget of a sub-MIP (#938), only that
+    // of a solve of its own.
+    CHECK_THAT(rootSubMipAllowance(150.0, 50.0, true), WithinAbs(80.0, 1e-12));
+    CHECK_THAT(rootSubMipAllowance(150.0, 50.0, false), WithinAbs(10007.5, 1e-9));
+}
+
+TEST_CASE("Root sub-MIPs: the cut rows are the LP's rows after the model's", "[rootsubmip]") {
+    LpProblem lp;
+    lp.num_cols = 3;
+    lp.obj = {-1.0, -2.0, -3.0};
+    lp.col_lower = {0.0, 0.0, 0.0};
+    lp.col_upper = {4.0, 4.0, 4.0};
+    lp.col_type.assign(3, VarType::Integer);
+    lp.num_rows = 1;
+    lp.row_lower = {-kInf};
+    lp.row_upper = {9.0};
+    lp.row_names = {"r"};
+    lp.matrix = SparseMatrix(1, 3, {{0, 0, 1.0}, {0, 1, 2.0}, {0, 2, 400.0}});
+    DualSimplexSolver solver;
+    solver.load(lp);
+    const std::vector<Index> starts{0, 2};
+    const std::vector<Index> cols{0, 2, 1};
+    const std::vector<Real> values{1.0, 3.0, 5.0};
+    const std::vector<Real> lower{-kInf, 1.0};
+    const std::vector<Real> upper{6.0, kInf};
+    solver.addRows(starts, cols, values, lower, upper);
+
+    LpProblem sub = lp;
+    addCutRows(sub, solver);
+    REQUIRE(sub.num_rows == 3);
+    REQUIRE(sub.matrix.numRows() == 3);
+    CHECK(sub.row_names.size() == 3);
+    CHECK(sub.row_lower == std::vector<Real>{-kInf, -kInf, 1.0});
+    REQUIRE(sub.row_upper.size() == 3);
+    CHECK(sub.row_upper[2] == kInf);
+    CHECK_THAT(sub.row_upper[1], WithinAbs(6.0, 1e-12));
+    const std::array<std::array<Real, 3>, 3> rows{
+        {{1.0, 2.0, 400.0}, {1.0, 0.0, 3.0}, {0.0, 5.0, 0.0}}};
+    for (Index i = 0; i < 3; ++i) {
+        for (Index j = 0; j < 3; ++j) {
+            CHECK_THAT(sub.matrix.coeff(i, j), WithinAbs(rows[i][j], 1e-12));
+        }
+    }
+    addCutRows(sub, solver);  // It has them all now.
+    CHECK(sub.num_rows == 3);
+}
+
+TEST_CASE("Root sub-MIPs: they take the root's cuts and keep the optimum", "[rootsubmip]") {
+    std::mt19937 rng(938);
+    Int with_cuts = 0;
+    for (Int k = 0; k < 100; ++k) {
+        const LpProblem lp = randomModel(rng, 5 + k % 5);
+        const std::optional<Real> optimum = enumerateOptimum(lp);
+        if (!optimum) {
+            continue;
+        }
+        for (const Int level : {0, 1}) {
+            CAPTURE(k, level, *optimum);
+            MipSolver solver;
+            useWeakRoot(solver);
+            solver.setCutsEnabled(true);
+            solver.setRootSubMipsEnabled(true);
+            solver.setRootSubMipLevel(level);
+            solver.load(lp);
+            const MipResult result = solver.solve();
+            REQUIRE(result.status == Status::Optimal);
+            CHECK_THAT(result.objective, WithinAbs(*optimum, kObjTol));
+            REQUIRE(holds(lp, result.solution, 1e-6));
+            const Int cut_rows = std::max(solver.getRootReducedCostStats().cut_rows,
+                                          solver.getSubMipRensStats().cut_rows);
+            if (level == 0) {
+                with_cuts += cut_rows > 0 ? 1 : 0;
+            } else {
+                CHECK(cut_rows == 0);
+            }
+        }
+    }
+    CAPTURE(with_cuts);
+    CHECK(with_cuts > 0);
+}
+
+TEST_CASE("Root sub-MIPs: a sub-MIP's node limit counts its own sub-MIPs'", "[rootsubmip]") {
+    std::mt19937 rng(9380);
+    Int ended_by_nested = 0;
+    Int limit_gone_at_root = 0;
+    for (Int k = 0; k < 20; ++k) {
+        const LpProblem lp = randomKnapsacks(rng, 30, 5);
+        // At 30 the LP allowance can stop RENS first, at 3 only the nodes do.
+        const Int limit = k % 2 == 0 ? 30 : 3;
+        for (const Int level : {0, 1}) {
+            CAPTURE(k, level, limit);
+            MipSolver solver;
+            useWeakRoot(solver);
+            solver.setPresolve(false);
+            solver.setSubMipStallNodes(0);
+            solver.setRootSubMipsEnabled(true);
+            solver.setRootSubMipLevel(level);
+            solver.setNodeLimit(limit);
+            solver.load(lp);
+            const MipResult result = solver.solve();
+            const Int nested = solver.getNestedSubMipNodes();
+            CAPTURE(result.nodes, nested);
+            if (level == 0) {
+                CHECK(nested == 0);
+                continue;
+            }
+            if (result.status == Status::NodeLimit) {
+                CHECK(result.nodes + nested >= limit);
+                // The root counts even when its sub-MIPs used the limit up.
+                CHECK((result.nodes + nested == limit || result.nodes == 1));
+                ended_by_nested += nested > 0 ? 1 : 0;
+            }
+            // Every column is binary, so what the first sub-MIP's fixings left
+            // open is one minus its fixing rate. RENS does not start after it.
+            const MipRootSubMipStats& first = solver.getRootReducedCostStats();
+            if (first.sub_mips > 0 &&
+                (1.0 - first.fixing_rate) * static_cast<Real>(first.sub_mip_nodes) >= limit + 1) {
+                ++limit_gone_at_root;
+                CHECK_FALSE(solver.getSubMipRensStats().ran);
+            }
+        }
+    }
+    CAPTURE(ended_by_nested, limit_gone_at_root);
+    CHECK(ended_by_nested > 0);
+    CHECK(limit_gone_at_root > 0);
 }
 
 // #874's, #915's and #929's defaults were measured with sub-MIPs that run without them.

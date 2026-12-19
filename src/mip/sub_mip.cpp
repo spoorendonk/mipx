@@ -90,7 +90,8 @@ MipResult solveSubMip(const LpProblem& sub, const SubMipSettings& settings,
                    .stalled = sub_solver.getSearchStats().stall_limit_reached,
                    .nested_stalled = sub_solver.getRootReducedCostStats().sub_mips_stalled +
                                      sub_solver.getSubMipRensStats().sub_mips_stalled +
-                                     sub_solver.getSubMipRinsStats().sub_mips_stalled};
+                                     sub_solver.getSubMipRinsStats().sub_mips_stalled,
+                   .nodes = sub_solver.getNestedSubMipNodes()};
     }
     return result;
 }
@@ -400,6 +401,23 @@ LpProblem fixedSubMip(const LpProblem& problem, const DomainPropagator& domain) 
     return sub;
 }
 
+void addCutRows(LpProblem& sub, const DualSimplexSolver& lp) {
+    std::vector<Index> indices;
+    std::vector<Real> values;
+    for (Index i = sub.num_rows; i < lp.numRows(); ++i) {
+        Real lower = -kInf;
+        Real upper = kInf;
+        lp.getRowExternal(i, indices, values, lower, upper);
+        sub.matrix.addRow(indices, values);
+        sub.row_lower.push_back(lower);
+        sub.row_upper.push_back(upper);
+        if (!sub.row_names.empty()) {
+            sub.row_names.emplace_back();
+        }
+    }
+    sub.num_rows = sub.matrix.numRows();
+}
+
 bool MipSolver::subMipHeuristicsHandleModel() const {
     return !problem_.hasNativeSos() && std::ranges::none_of(problem_.col_type, [](VarType t) {
         return t == VarType::SemiContinuous || t == VarType::SemiInteger;
@@ -446,12 +464,19 @@ MipResult MipSolver::solveRootSubMip(const DomainPropagator& domain, Real fixing
                                      Real unfixed_share, const char* source, std::uint64_t salt,
                                      MipRootSubMipStats& stats, SolutionPool& solutions,
                                      Real& incumbent, std::vector<Real>& best_solution,
-                                     Int node_limit) {
-    // Deviations: the sub-MIP takes the model's rows, not the root LP's cuts,
-    // and neither the parent's pseudocosts nor its cliques. It has no limit of
-    // 500 leaves beside its node limit, and the sub-MIPs nested in it have none
-    // of HiGHS's 12 stalled nodes (setSubMipStallNodes).
-    const LpProblem sub = fixedSubMip(problem_, domain);
+                                     Int node_limit, const DualSimplexSolver* cut_lp) {
+    // Deviations: the sub-MIP takes neither the parent's pseudocosts nor its
+    // cliques. It has no limit of 500 leaves beside its node limit, and the
+    // sub-MIPs nested in it have none of HiGHS's 12 stalled nodes
+    // (setSubMipStallNodes).
+    LpProblem sub = fixedSubMip(problem_, domain);
+    // The cuts took the root sub-MIPs of beasleyC3, h80x6320d and
+    // neos-4413714-turia from 4-8% above the optimum to below 0.7% (#938).
+    // Deviations: in HiGHS the reduced-cost sub-MIP does without them, which
+    // left the last two where they were, and nested sub-MIPs take them too.
+    if (cut_lp != nullptr && root_submip_level_ == 0) {
+        addCutRows(sub, *cut_lp);
+    }
     const Int level = root_submips_enabled_ ? root_submip_level_ + 1 : 0;
     NestedSubMips nested;
     MipResult result = solveSubMip(sub,
@@ -467,7 +492,15 @@ MipResult MipSolver::solveRootSubMip(const DomainPropagator& domain, Real fixing
                                     .submip_rins = submip_rins_enabled_,
                                     .stall_nodes = submip_stall_nodes_},
                                    Deadline::after(timeLeft()), &nested);
+    // As in HiGHS, the nodes of the sub-MIPs nested in a sub-MIP are its own
+    // too, scaled by what their fixings left open, at least one each.
+    result.nodes += nested.nodes;
+    if (root_submip_level_ > 0) {
+        root_submip_history_.nodes +=
+            std::max<Int>(1, static_cast<Int>(unfixed_share * static_cast<Real>(result.nodes)));
+    }
     ++stats.sub_mips;
+    stats.cut_rows = sub.num_rows - problem_.num_rows;
     stats.sub_mip_nodes += result.nodes;
     stats.sub_mips_stalled += nested.stalled ? 1 : 0;
     stats.lp_iterations += result.lp_iterations;
@@ -629,7 +662,7 @@ void MipSolver::runRootReducedCostSubMip(const DualSimplexSolver& lp, Real root_
     if (stats.fixing_rate >= kMinReducedCostRate && timeLeft() > 0.0) {
         (void)solveRootSubMip(domain, stats.fixing_rate, fixing_rate.unfixedShare(),
                               "root_reduced_cost", 0, stats, solutions, incumbent, best_solution,
-                              kSubMipNodeLimit);
+                              kSubMipNodeLimit, &lp);
     }
 }
 
@@ -657,6 +690,8 @@ struct MipSolver::SubMipDive {
     /// The dive solves no sub-MIP (HiGHS: in a sub-MIP with an improving
     /// solution, numImprovingSols != 0).
     bool dive_only = false;
+    /// The LP whose cuts the sub-MIP takes, if any.
+    const DualSimplexSolver* cut_lp = nullptr;
 
     DomainPropagator domain{};
     std::vector<Real> global_lower{};
@@ -893,9 +928,10 @@ struct MipSolver::SubMipDive {
             const MipResult sub_result =
                 solver.solveRootSubMip(domain, fixingrate, fixing_rate->unfixedShare(), source,
                                        salt + static_cast<std::uint64_t>(stats.sub_mips + 1), stats,
-                                       solutions, incumbent, best_solution, node_limit);
+                                       solutions, incumbent, best_solution, node_limit, cut_lp);
             // One proved infeasible at its root retries with half the fixings;
-            // any other result is final.
+            // any other result is final. As in HiGHS, so is one that solved
+            // sub-MIPs of its own first: `nodes` counts theirs too (#938).
             if (sub_result.status != Status::Infeasible || sub_result.nodes > 1) {
                 break;
             }
@@ -914,9 +950,9 @@ struct MipSolver::SubMipDive {
 };
 
 Real MipSolver::rootSubMipLpAllowance(Int lp_iterations) const {
-    const Real iterations =
-        root_submip_history_.earlier_lp_iterations + static_cast<Real>(lp_iterations);
-    return root_submip_level_ > 0 ? 0.8 * iterations : 0.05 * iterations + 10000.0;
+    return rootSubMipAllowance(
+        root_submip_history_.earlier_lp_iterations + static_cast<Real>(lp_iterations),
+        root_submip_history_.unscaled_excess, root_submip_level_ > 0);
 }
 
 void MipSolver::runRootSubMipRens(DualSimplexSolver& lp, std::span<const Real> root_primals,
@@ -937,7 +973,8 @@ void MipSolver::runRootSubMipRens(DualSimplexSolver& lp, std::span<const Real> r
                     .salt = 0,
                     .node_limit = kSubMipNodeLimit,
                     .other_iterations = root_submip_history_.earlier_root_lp_iterations +
-                                        static_cast<Real>(root_lp_iterations)};
+                                        static_cast<Real>(root_lp_iterations),
+                    .cut_lp = &lp};
     if (!dive.load()) {
         return;
     }

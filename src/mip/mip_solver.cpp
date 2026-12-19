@@ -5540,7 +5540,7 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
     Int stalled_nodes = 0;  // In a row (setStallNodeLimit).
 
     while (!queue.empty()) {
-        if (nodes_explored >= node_limit_) {
+        if (nodes_explored + root_submip_history_.nodes >= node_limit_) {
             if (subtree_history) {
                 // The cap stops search before its next prune pass. Account
                 // for the actual pending branches without changing the queue.
@@ -10212,11 +10212,12 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         if (verbose_) {
             log_.log(
                 "%s: ran=%d dive_nodes=%d backtracks=%d sub_mips=%d "
-                "stalled=%d sub_mip_nodes=%d fixing_rate=%.3f incumbents=%d lp_iters=%d work=%.3f "
+                "stalled=%d sub_mip_nodes=%d cut_rows=%d fixing_rate=%.3f incumbents=%d "
+                "lp_iters=%d work=%.3f "
                 "incumbent=%.10g time=%.2f%s\n",
                 name, s.ran ? 1 : 0, s.dive_nodes, s.backtracks, s.sub_mips, s.sub_mips_stalled,
-                s.sub_mip_nodes, s.fixing_rate, s.incumbents, s.lp_iterations, s.work_units,
-                log_obj_sign_ * incumbent, elapsed(),
+                s.sub_mip_nodes, s.cut_rows, s.fixing_rate, s.incumbents, s.lp_iterations,
+                s.work_units, log_obj_sign_ * incumbent, elapsed(),
                 s.stopped_at_lp_allowance ? " (LP allowance)" : "");
         }
     };
@@ -10224,10 +10225,11 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     //
     // Deviation (#765, the maintainer's choice of 2026-12-14): HiGHS scales a
     // sub-MIP's LP iterations by its unfixed share both in the heuristics'
-    // count and in the total that count is held to. Here only the count is
-    // scaled (budgetedSubMipIterations); the total holds every sub-MIP's
-    // iterations in full, at every level, so nested sub-MIPs, held to 80% of
-    // it, run longer. HiGHS's rule stopped them too early for mipx. On 24
+    // count and in the total that count is held to. Here a solve of its own
+    // scales only the count (budgetedSubMipIterations); its total holds every
+    // sub-MIP's iterations in full. In a sub-MIP both are scaled since #938.
+    // HiGHS's rule stopped them too early for mipx when #765 measured it at
+    // every level, before the sub-MIPs took the root's cuts. On 24
     // permuted models each (30 s, one thread, defaults), the mean final gap
     // with this rule against HiGHS's was 7.2% / 27.4% on air05, 11.6% / 66.5%
     // on neos-1112782, 12.8% / 62.9% on neos-1112787, 17.6% / 18.2% on
@@ -10236,8 +10238,11 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     // 3 paths each, the gap was 0.6 points better on average and no incumbent
     // was worse (#765 issuecomment-7666628603).
     const auto rootSubMipAllowed = [&]() {
-        return timeLeft() > 0.0 && (incumbent == kInf || root_submip_history_.lp_iterations <
-                                                             rootSubMipLpAllowance(total_lp_iters));
+        // The nodes of its sub-MIPs can use up a sub-MIP's limit at its root.
+        return timeLeft() > 0.0 &&
+               (root_submip_level_ == 0 || root_submip_history_.nodes < node_limit_) &&
+               (incumbent == kInf ||
+                root_submip_history_.lp_iterations < rootSubMipLpAllowance(total_lp_iters));
     };
     if (root_submips && root_int_inf > 0 && rootSubMipAllowed()) {
         runRootReducedCostSubMip(lp, root_bound, solution_pool, incumbent, best_solution);
@@ -10545,7 +10550,8 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     // can leave out dropped nodes: with some dropped, the gap may still be open
     // and no limit reached, which is no limit's status. A node the deadline
     // stopped is the time limit's, even when it was the last (#351).
-    const bool node_limit_hit = nodes_explored >= node_limit_ || search_stats_.stall_limit_reached;
+    const bool node_limit_hit = nodes_explored + root_submip_history_.nodes >= node_limit_ ||
+                                search_stats_.stall_limit_reached;
     const bool limit_hit = (!queue.empty() && (!dropped_open || node_limit_hit ||
                                                result.time_seconds >= time_limit_)) ||
                            (dropped_open && lp_stats_.nodes_dropped_time_limit > 0);

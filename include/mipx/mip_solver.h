@@ -533,7 +533,8 @@ struct MipRootSubMipStats {
     Int dive_nodes = 0;           // LP relaxations the dive evaluated.
     Int backtracks = 0;           // Pruned dive nodes, flipped or popped.
     Int sub_mips = 0;             // Sub-MIPs solved (a retry adds one).
-    Int sub_mip_nodes = 0;        // Their nodes.
+    Int sub_mip_nodes = 0;        // Their nodes, nested ones scaled (#938).
+    Int cut_rows = 0;             // The cuts of this LP the last sub-MIP took.
     Int sub_mips_infeasible = 0;  // Those with nothing better than the incumbent.
     Int sub_mips_stalled = 0;     // Those ended by setSubMipStallNodes.
     Real fixing_rate = 0.0;       // The last sub-MIP's, or the dive's at its end.
@@ -928,8 +929,9 @@ public:
     /// How deep this solve is nested in root sub-MIPs, 0 for a solve of its
     /// own. A nested one may spend 80% of its LP iterations on its own root
     /// sub-MIPs, as HiGHS's do, where a solve of its own has 5% and 10000.
-    /// Unlike HiGHS, the total holds the sub-MIPs' iterations unscaled (#765),
-    /// except in the limit of setSubMipRinsEnabled.
+    /// Unlike HiGHS, the total of a solve of its own holds the sub-MIPs'
+    /// iterations unscaled (#765), except in the limit of setSubMipRinsEnabled.
+    /// The node limit of a nested one counts its sub-MIPs' nodes too (#938).
     /// At kMaxRootSubMipLevel there are none.
     void setRootSubMipLevel(Int level) { root_submip_level_ = level; }
     /// Run HiGHS's RINS sub-MIP (#870) at the nodes of the serial tree, under an
@@ -1432,6 +1434,10 @@ public:
     const TreeHeuristicEffort& getSubMipRinsEffort() const { return submip_rins_effort_; }
     /// The setRootSubMipLevel of the deepest root sub-MIP solved, 0 for none.
     Int getDeepestRootSubMipLevel() const { return root_submip_history_.deepest_level; }
+    /// In a solve nested in a root sub-MIP (setRootSubMipLevel), the nodes of
+    /// its own sub-MIPs that its node limit counts: each one's, with those
+    /// nested in it, scaled by its unfixed share, at least 1. Else 0.
+    Int getNestedSubMipNodes() const { return root_submip_history_.nodes; }
     /// Share an allowance across systematic probing, rapid learning and LP look-ahead.
     /// Empty disables the allowance.
     /// Throws std::invalid_argument unless the supplied fraction is in [0, 1].
@@ -1990,11 +1996,14 @@ private:
     /// Solve the model on the domain's bounds for a point better than the
     /// incumbent, after HiGHS's solveSubMip, and take what it finds.
     /// `unfixed_share` is the share of the columns its fixings left open,
-    /// and `salt` varies its seed.
+    /// and `salt` varies its seed. In a solve of its own the sub-MIP takes
+    /// the cut rows of `cut_lp`, null for none. The nodes returned count those
+    /// of its own sub-MIPs, as its node limit does.
     MipResult solveRootSubMip(const DomainPropagator& domain, Real fixing_rate, Real unfixed_share,
                               const char* source, std::uint64_t salt, MipRootSubMipStats& stats,
                               SolutionPool& solutions, Real& incumbent,
-                              std::vector<Real>& best_solution, Int node_limit);
+                              std::vector<Real>& best_solution, Int node_limit,
+                              const DualSimplexSolver* cut_lp);
     /// Take a root sub-MIP heuristic's point if it is feasible and better.
     bool acceptRootSubMipPoint(std::vector<Real> point, const char* source,
                                MipRootSubMipStats& stats, SolutionPool& solutions, Real& incumbent,
@@ -2464,6 +2473,7 @@ private:
         // What scaling the sub-MIPs' iterations left out of lp_iterations.
         Real unscaled_excess = 0.0;
         Int deepest_level = 0;
+        Int nodes = 0;  // getNestedSubMipNodes().
         // All LP iterations of the roots before a restart, and those of them
         // before the root heuristics.
         Real earlier_lp_iterations = 0.0;

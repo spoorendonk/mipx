@@ -37,6 +37,7 @@ struct NestedSubMips {
     bool rins_ran = false;   // RINS in the sub-MIP's own tree.
     bool stalled = false;    // The sub-MIP's own tree ended at its stall limit.
     Int nested_stalled = 0;  // The sub-MIPs in it that did.
+    Int nodes = 0;           // Theirs, as its node limit counts them.
 };
 
 /// `problem` with its integer columns at `domain`'s bounds. Continuous columns
@@ -44,6 +45,10 @@ struct NestedSubMips {
 /// on one is just outside the rows, where presolve may prove the sub-MIP
 /// infeasible (#937).
 [[nodiscard]] LpProblem fixedSubMip(const LpProblem& problem, const DomainPropagator& domain);
+
+/// Add the rows of `lp` that `sub` does not have, the cuts, to it: `lp` is on
+/// the columns of `sub` and starts with its rows.
+void addCutRows(LpProblem& sub, const DualSimplexSolver& lp);
 
 /// Load `sub` into `sub_solver`, a new MipSolver, with `settings` and without
 /// the MipSolver defaults that were measured on whole solves only.
@@ -69,12 +74,24 @@ inline constexpr Int kSubMipRinsNodeSpacing = 100;
 /// and outside the half of the total that bounds the heuristics.
 [[nodiscard]] bool treeHeuristicAllowed(const TreeHeuristicEffort& effort);
 
+/// What the root sub-MIPs may use of a solve's `lp_iterations` once there is an
+/// incumbent: 5% and 10000, or in a sub-MIP 80%, there without `unscaled`, what
+/// budgetedSubMipIterations leaves out of them.
+///
+/// Held to 80% of a total with the nested sub-MIPs in full, each level could go
+/// on for as long as those below it did: on neos-4413714-turia hundreds of
+/// one-node sub-MIPs took 350000 to 580000 iterations (#938).
+[[nodiscard]] inline Real rootSubMipAllowance(Real lp_iterations, Real unscaled, bool sub_mip) {
+    return sub_mip ? 0.8 * (lp_iterations - unscaled) : 0.05 * lp_iterations + 10000.0;
+}
+
 /// The LP iterations of a sub-MIP that count in its parent's heuristic budget:
 /// as in HiGHS, its total scaled by the share of the columns left unfixed.
-/// Unlike HiGHS, `lp_iterations` holds the sub-MIP's own sub-MIPs in full, and
-/// the parent's total, which the budget is a share of, holds them all in full
-/// too (#765; see rootSubMipAllowed in mip_solver.cpp). RINS's limit counts
-/// them scaled in the total too (MipSolver::subMipRinsEffort).
+/// Unlike HiGHS, `lp_iterations` holds the sub-MIP's own sub-MIPs in full. The
+/// parent's total, which the budget is a share of, holds them scaled too in a
+/// sub-MIP (#938) and for RINS (MipSolver::subMipRinsEffort), but in full for
+/// the root sub-MIPs of the solve itself, where HiGHS scales them (#765; see
+/// rootSubMipAllowed in mip_solver.cpp).
 [[nodiscard]] inline Real budgetedSubMipIterations(Int lp_iterations, Real unfixed_share) {
     return unfixed_share * static_cast<Real>(lp_iterations);
 }
