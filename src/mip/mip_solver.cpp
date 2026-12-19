@@ -5545,6 +5545,7 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
     const bool submip_rins = submip_rins_enabled_ && root_submips_enabled_ &&
                              root_submip_level_ < kMaxRootSubMipLevel &&
                              subMipHeuristicsHandleModel();
+    root_submip_history_.root_lp_iterations = root_submip_history_.lp_iterations;
     Int tree_node_lp_iters = 0;
     Int tree_leaves = 0;
     std::optional<Int> last_submip_rins_node;

@@ -1065,9 +1065,16 @@ TreeHeuristicEffort MipSolver::subMipRinsEffort(Int total_lp_iterations, Int nod
     // heuristics' count. rootSubMipAllowed keeps them in full; a sub-MIP's
     // RINS would then never reach its 80%, as a sub-MIP with more than a fifth
     // of the columns fixed raises the limit by more than it uses.
-    return {.heuristic = root_submip_history_.lp_iterations,
+    //
+    // With an allowance of its own (#967) RINS is not charged for the root
+    // sub-MIPs. A sub-MIP's RINS is: its 80% is for all it nests.
+    const Real apart = submip_rins_own_allowance_ && root_submip_level_ == 0
+                           ? root_submip_history_.root_lp_iterations
+                           : 0.0;
+    return {.heuristic = root_submip_history_.lp_iterations - apart,
             .total = root_submip_history_.earlier_lp_iterations +
-                     static_cast<Real>(total_lp_iterations) - root_submip_history_.unscaled_excess,
+                     static_cast<Real>(total_lp_iterations) - root_submip_history_.unscaled_excess -
+                     apart,
             .tree = static_cast<Real>(node_lp_iterations),
             .open_weight = open_weight,
             .leaves = leaves,

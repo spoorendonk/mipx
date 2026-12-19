@@ -969,8 +969,13 @@ public:
     /// incumbent and an LP iteration budget and at least 100 nodes apart (#936),
     /// twice as many after each call in a row without an incumbent (#940), and in
     /// the trees of the root sub-MIPs, which are always serial. Off with
-    /// setRootSubMipsEnabled(false), as it shares their budget.
+    /// setRootSubMipsEnabled(false).
     void setSubMipRinsEnabled(bool enabled) { submip_rins_enabled_ = enabled; }
+    /// Hold RINS in the solve's own tree to its LP iteration budget without the
+    /// root sub-MIPs' iterations, in what it used and in the total (#967). They
+    /// keep their own limit. Off by default. Deviation: HiGHS has one account for
+    /// them all, where the root sub-MIPs alone can keep RINS out of the tree.
+    void setSubMipRinsOwnAllowance(bool enabled) { submip_rins_own_allowance_ = enabled; }
     /// setStallNodeLimit of the root sub-MIPs and RINS's that this solve starts
     /// itself (#881). Zero is no limit. The default is HiGHS's 12. HiGHS also has
     /// it for the sub-MIPs nested in those, where it cost turia its incumbent.
@@ -2359,6 +2364,7 @@ private:
     Int root_submip_level_ = 0;
     // On: smaller gaps on the #869 panel and 40 fresh models, in the same time (#940).
     bool submip_rins_enabled_ = true;
+    bool submip_rins_own_allowance_ = false;
     Int stall_node_limit_ = 0;
     // On: saves nodes where it acts (turia, nw04), with the same incumbents (#881).
     Int submip_stall_nodes_ = 12;
@@ -2582,6 +2588,8 @@ private:
     /// iterations and the fixing rates of its sub-MIPs, by outcome.
     struct RootSubMipHistory {
         Real lp_iterations = 0.0;
+        // Those of them from before the tree: the root sub-MIPs'.
+        Real root_lp_iterations = 0.0;
         // What scaling the sub-MIPs' iterations left out of lp_iterations.
         Real unscaled_excess = 0.0;
         Int deepest_level = 0;

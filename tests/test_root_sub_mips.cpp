@@ -1063,6 +1063,7 @@ TEST_CASE("Sub-MIP RINS: its limit tells the tree's LP iterations from the heuri
         const auto solveWith = [&](MipSolver& solver, Int node_limit) {
             useWeakRoot(solver);
             solver.setSubMipRinsEnabled(true);
+            solver.setSubMipRinsOwnAllowance(false);  // All the sub-MIPs in both counts.
             solver.setNodeLimit(node_limit);
             solver.load(lp);
             return solver.solve();
@@ -1093,6 +1094,62 @@ TEST_CASE("Sub-MIP RINS: its limit tells the tree's LP iterations from the heuri
     CAPTURE(trees, scaled);
     CHECK(trees > 0);
     CHECK(scaled > 0);
+}
+
+TEST_CASE("Sub-MIP RINS: with its own allowance the root sub-MIPs do not count in it",
+          "[rootsubmip][rootrestart]") {
+    std::mt19937 rng(9670);
+    Int charged = 0;    // Trees where the root sub-MIPs count without the option.
+    Int restarted = 0;  // Those after a root restart.
+    Int nested = 0;     // Sub-MIPs' trees where they count with it too.
+    for (Int k = 0; k < 150; ++k) {
+        const LpProblem lp = randomModel(rng, 8 + k % 5);
+        const std::optional<Real> optimum = enumerateOptimum(lp);
+        for (const Int level : {0, 1}) {
+            CAPTURE(k, level);
+            const auto solveWith = [&](MipSolver& solver, bool own) {
+                useWeakRoot(solver);
+                solver.setRootRestart(level == 0);
+                solver.setRootSubMipLevel(level);
+                solver.setSubMipRinsEnabled(true);
+                solver.setSubMipRinsOwnAllowance(own);
+                solver.load(lp);
+                return solver.solve();
+            };
+            MipSolver shared;
+            (void)solveWith(shared, false);
+            MipSolver own;
+            const MipResult result = solveWith(own, true);
+            if (optimum) {
+                REQUIRE(result.status == Status::Optimal);
+                CHECK_THAT(result.objective, WithinAbs(*optimum, kObjTol));
+            }
+            const auto& effort = own.getSubMipRinsEffort();
+            if (effort.nodes == 0) {
+                continue;  // Closed at the root.
+            }
+            const Int rins = own.getSubMipRinsStats().lp_iterations;
+            if (level > 0) {
+                CHECK(effort.heuristic == shared.getSubMipRinsEffort().heuristic);
+                CHECK(effort.total == shared.getSubMipRinsEffort().total);
+                nested += effort.heuristic > static_cast<Real>(rins) ? 1 : 0;
+                continue;
+            }
+            CHECK(effort.heuristic <= static_cast<Real>(rins));
+            CHECK((effort.heuristic > 0.0) == (rins > 0));
+            // What is no heuristic's is in the total either way.
+            CHECK(effort.total - effort.heuristic >= effort.tree);
+            const auto& other = shared.getSubMipRinsEffort();
+            if (other.heuristic > static_cast<Real>(shared.getSubMipRinsStats().lp_iterations)) {
+                ++charged;
+                restarted += own.getRootRestartStats().restarts > 0 ? 1 : 0;
+            }
+        }
+    }
+    CAPTURE(charged, restarted, nested);
+    CHECK(charged > 0);
+    CHECK(restarted > 0);
+    CHECK(nested > 0);
 }
 
 TEST_CASE("Sub-MIP RINS: it stays off on a model it cannot fix", "[rootsubmip]") {

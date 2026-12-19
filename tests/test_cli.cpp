@@ -2123,7 +2123,7 @@ TEST_CASE("CLI: --submip-rins reaches the tree search", "[cli]") {
     const auto by_default = runSolver(base);
     const auto off = runSolver(base + "--no-submip-rins");
     const auto toggled = runSolver(base + "--no-submip-rins --submip-rins");
-    // It shares the root sub-MIPs' budget and is off without them.
+    // It is off without the root sub-MIPs.
     const auto no_root = runSolver(base + "--submip-rins --no-root-submip");
 
     // Logged only for a run whose dive started.
