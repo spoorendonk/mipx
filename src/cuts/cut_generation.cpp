@@ -123,7 +123,7 @@ bool preprocessBase(BaseInequality& base, Index num_cols, Real& initial_scale) {
         }
     }
 
-    const auto max_len = static_cast<std::size_t>(100 + 0.15 * num_cols);
+    const std::size_t max_len = maxCutLength(num_cols);
     if (base.size() - num_zeros > max_len) {
         const std::size_t num_cancel = base.size() - num_zeros - max_len;
         std::vector<std::size_t> cancel;

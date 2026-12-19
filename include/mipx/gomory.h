@@ -14,16 +14,17 @@ namespace mipx {
 /// Per-call accounting for one GomorySeparator::separate round.
 ///
 /// Every candidate row ends in exactly one of the counters below, so
-/// `candidate_rows == rows_skipped + rejected_empty + rejected_screen +
-/// rejected_violation + rejected_pool + accepted` and
-/// `cuts_built == rejected_screen + rejected_violation + rejected_pool +
-/// accepted`. The split matters because the shared numerical screen and the
+/// `candidate_rows == rows_skipped + rejected_empty + rejected_length +
+/// rejected_screen + rejected_violation + rejected_pool + accepted` and
+/// `cuts_built == rejected_length + rejected_screen + rejected_violation +
+/// rejected_pool + accepted`. The split matters because the shared numerical screen and the
 /// minimum-violation threshold reject for very different reasons, and issue
 /// #211 asks for accepted-versus-rejected numbers rather than a raw count.
 struct GomoryStats {
     Int candidate_rows = 0;      // fractional basic integer variables examined
     Int rows_skipped = 0;        // row abandoned: nonbasic status/bound unusable
     Int rejected_empty = 0;      // cut had no support left after sparsification
+    Int rejected_length = 0;     // longer than 100 + 15% of the columns (#923)
     Int rejected_screen = 0;     // isNumericallySafeCut rejected the cut
     Int rejected_violation = 0;  // violation below min_violation_
     Int rejected_pool = 0;       // CutPool rejected (parallel or low efficacy)
@@ -64,7 +65,8 @@ class GomorySeparator {
 public:
     GomorySeparator() = default;
 
-    /// Generate Gomory MIR cuts and add them to the cut pool.
+    /// Generate Gomory MIR cuts and add them to the cut pool. A cut with more
+    /// than 100 entries plus 15% of the columns is not added (#923).
     /// Returns the number of cuts generated.
     Int separate(DualSimplexSolver& lp, const LpProblem& problem, std::span<const Real> primals,
                  CutPool& pool);

@@ -27,6 +27,12 @@ inline constexpr Real kHighsTiny = 1e-14;
 // HiGHS tries its cuts with a minimum efficacy of 10 * feastol.
 inline constexpr Real kMinEfficacy = 10.0 * kFeasTol;
 
+/// The most entries HiGHS lets a base inequality have (maxLen in
+/// preprocessBaseInequality).
+inline std::size_t maxCutLength(Index num_cols) {
+    return static_cast<std::size_t>(100 + 0.15 * num_cols);
+}
+
 /// One base inequality sum_i vals[i] * x'_i <= rhs over transformed columns
 /// x'_i = sign[i] * x_{cols[i]} + offset[i], each in [0, upper[i]], with the
 /// point's value solval[i]. Complementing x'_i (flip) keeps that form.

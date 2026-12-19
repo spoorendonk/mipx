@@ -1,5 +1,6 @@
 #include "mipx/gomory.h"
 
+#include "cut_generation.h"
 #include "mipx/lp_problem.h"
 #include "tableau_cut.h"
 
@@ -181,6 +182,17 @@ Int GomorySeparator::separate(DualSimplexSolver& lp, const LpProblem& problem,
             continue;
         }
         ++stats_.cuts_built;
+
+        // A long cut that stays in the LP costs every node LP more than its
+        // bound is worth: on eil33-2, 10 to 19 of them over all 4516 columns
+        // took an LP iteration's work to 1.6 to 2.2 times (#923). HiGHS
+        // shortens the base row to this length, at no loss for entries at
+        // their bound. All of a GMI cut's entries count against it, so one
+        // that is too long is dropped.
+        if (cut.indices.size() > cut_generation::maxCutLength(num_cols)) {
+            ++stats_.rejected_length;
+            continue;
+        }
 
         cut.lower = builder.rhs;
         cut.upper = kInf;

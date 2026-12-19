@@ -890,6 +890,47 @@ TEST_CASE("Gomory: capped separation breaks fractionality ties by column", "[cut
 }
 #endif
 
+TEST_CASE("Gomory: a cut longer than HiGHS's limit is not added", "[cuts][gomory]") {
+    // One row over n binaries, 2 sum x_j <= 1: the cut off it has n entries,
+    // against a limit of 100 + 0.15 n.
+    const auto separate = [](Index n) {
+        LpProblem problem;
+        problem.num_cols = n;
+        problem.num_rows = 1;
+        for (Index j = 0; j < n; ++j) {
+            problem.obj.push_back(-1.0 - 1e-3 * j);
+        }
+        problem.col_lower.assign(n, 0.0);
+        problem.col_upper.assign(n, 1.0);
+        problem.col_type.assign(n, VarType::Binary);
+        problem.row_lower.assign(1, -kInf);
+        problem.row_upper.assign(1, 1.0);
+        std::vector<Triplet> entries;
+        for (Index j = 0; j < n; ++j) {
+            entries.push_back({0, j, 2.0});
+        }
+        problem.matrix = SparseMatrix(1, n, std::move(entries));
+
+        DualSimplexSolver lp;
+        lp.load(problem);
+        REQUIRE(lp.solve().status == Status::Optimal);
+        GomorySeparator gomory;
+        CutPool pool;
+        const Int added = gomory.separate(lp, problem, lp.getPrimalValues(), pool);
+        CHECK(added == pool.size());
+        const auto& stats = gomory.stats();
+        CHECK(stats.candidate_rows == 1);
+        CHECK(stats.cuts_built == 1);
+        CHECK(stats.accepted + stats.rejected_length == 1);
+        if (stats.accepted == 1) {
+            CHECK(static_cast<Index>(pool[0].indices.size()) == n);
+        }
+        return stats.accepted;
+    };
+    CHECK(separate(117) == 1);  // the limit is 117
+    CHECK(separate(118) == 0);  // and 117 here
+}
+
 TEST_CASE("Gomory: safety screen rejects a GMI coefficient blow-up", "[cuts][gomory]") {
     // The cut buildGomoryBlowupMip's tableau row produces: y is nonbasic at its
     // upper bound with t = 20, f0 = 2e-6, so gmi_coeff = t / f0 = 1e7, giving
