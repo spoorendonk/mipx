@@ -856,6 +856,109 @@ TEST_CASE("Sub-MIP RINS: outside a sub-MIP it solves sub-MIPs and keeps the opti
     CHECK(improved > 0);
 }
 
+TEST_CASE("Sub-MIP RINS: after a root restart it runs on the point from before it",
+          "[rootsubmip][rootrestart]") {
+    std::mt19937 rng(9640);
+    Int guided = 0;    // Restarted solves with RINS and no point of the last run's own.
+    Int repeated = 0;  // Those with more than one restart.
+    for (Int k = 0; k < 300; ++k) {
+        LpProblem lp = randomModel(rng, 8 + k % 5);
+        if (k % 4 == 3) {
+            maximize(lp);
+        }
+        const std::optional<Real> optimum = enumerateOptimum(lp);
+        if (!optimum) {
+            continue;
+        }
+        CAPTURE(k, *optimum);
+        MipSolver solver;
+        useWeakRoot(solver);
+        solver.setRootRestart(true);
+        solver.setSubMipRinsEnabled(true);
+        Int found_at = -1;  // The restarts before the last point.
+        solver.setIncumbentObserver([&](const std::vector<Real>& x, const std::string&) {
+            CHECK(holds(lp, x, 1e-6));
+            found_at = solver.getRootRestartStats().restarts;
+        });
+        solver.load(lp);
+        const MipResult result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        CHECK_THAT(result.objective, WithinAbs(*optimum, kObjTol));
+        CHECK_THAT(result.best_bound, WithinAbs(*optimum, kObjTol));
+        REQUIRE(holds(lp, result.solution, 1e-6));
+        CHECK_THAT(objectiveOf(lp, result.solution), WithinAbs(*optimum, kObjTol));
+        const Int restarts = solver.getRootRestartStats().restarts;
+        const auto& rins = solver.getSubMipRinsStats();
+        CHECK(rins.skipped_no_point == 0);
+        if (restarts > 0 && rins.tree_calls > 0) {
+            guided += found_at < restarts ? 1 : 0;
+            repeated += found_at < restarts && restarts > 1 ? 1 : 0;
+        }
+    }
+    CAPTURE(guided, repeated);
+    CHECK(guided > 0);
+    CHECK(repeated > 0);
+}
+
+TEST_CASE("Sub-MIP RINS: the first point after a root restart can be its own",
+          "[rootsubmip][rootrestart]") {
+    std::mt19937 rng(9642);
+    Int first = 0;  // Solves whose last run got its first point from RINS.
+    for (Int k = 0; k < 40; ++k) {
+        LpProblem lp = randomKnapsacks(rng, 60, 10);
+        if (k % 4 == 3) {
+            maximize(lp);
+        }
+        CAPTURE(k);
+        MipSolver plain;
+        useWeakRoot(plain);
+        plain.load(lp);
+        const MipResult reference = plain.solve();
+        REQUIRE(reference.status == Status::Optimal);
+
+        MipSolver solver;
+        useWeakRoot(solver);
+        solver.setRootRestart(true);
+        solver.setSubMipRinsEnabled(true);
+        Int last_restarts = 0;
+        solver.setIncumbentObserver([&](const std::vector<Real>& x, const std::string& source) {
+            CHECK(holds(lp, x, 1e-6));
+            const Int restarts = solver.getRootRestartStats().restarts;
+            first += restarts > last_restarts && source == "submip_rins" ? 1 : 0;
+            last_restarts = restarts;
+        });
+        solver.load(lp);
+        const MipResult result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        CHECK_THAT(result.objective, WithinAbs(reference.objective, kObjTol));
+        REQUIRE(holds(lp, result.solution, 1e-6));
+    }
+    CHECK(first > 0);
+}
+
+TEST_CASE("Sub-MIP RINS: without a point it says so and stays off", "[rootsubmip]") {
+    std::mt19937 rng(9641);
+    Int skipped = 0;
+    for (Int k = 0; k < 60; ++k) {
+        const LpProblem lp = randomModel(rng, 4 + k % 5);
+        const std::optional<Real> optimum = enumerateOptimum(lp);
+        if (!optimum) {
+            continue;
+        }
+        CAPTURE(k, *optimum);
+        MipSolver solver;
+        useWeakRoot(solver);
+        solver.setSubMipRinsEnabled(true);
+        solver.setObjectiveCutoff(*optimum);  // Nothing is below it.
+        solver.load(lp);
+        const MipResult result = solver.solve();
+        CHECK(result.solution.empty());
+        CHECK_FALSE(solver.getSubMipRinsStats().ran);
+        skipped += solver.getSubMipRinsStats().skipped_no_point > 0 ? 1 : 0;
+    }
+    CHECK(skipped > 0);
+}
+
 TEST_CASE("Sub-MIP RINS: its calls in a tree are a number of nodes apart", "[rootsubmip]") {
     std::mt19937 rng(8705);
     Int repeated = 0;  // Solves with RINS at least twice.

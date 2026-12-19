@@ -1082,8 +1082,12 @@ void MipSolver::runSubMipRins(const DualSimplexSolver& node_lp, std::span<const 
                               std::vector<Real>& best_solution) {
     last_submip_rins_stats_ = {};
     const Index n = problem_.num_cols;
+    // Looked up anew: the dive can find the run's first point.
+    const auto guide = [&]() -> const std::vector<Real>& {
+        return best_solution.empty() ? restart_guide_ : best_solution;
+    };
     if (std::cmp_less(node_primals.size(), n) || std::cmp_less(root_primals.size(), n) ||
-        best_solution.empty()) {
+        std::cmp_less(guide().size(), n)) {
         return;
     }
     // The tree goes on from the node LP, so the dive has its own.
@@ -1115,11 +1119,12 @@ void MipSolver::runSubMipRins(const DualSimplexSolver& node_lp, std::span<const 
     const DomainPropagator& domain = dive.domain;
 
     const auto fixColumns = [&](Real fixingrate, Real maxfixingrate) {
+        const std::vector<Real>& point = guide();
         // First the fractional columns on which the node's LP point and the
         // incumbent agree.
         std::vector<SubMipDive::Fractional> agreed;
         std::ranges::copy_if(dive.fractional, std::back_inserter(agreed), [&](const auto& f) {
-            return std::abs(node_primals[f.col] - best_solution[f.col]) <= kFeasTol;
+            return std::abs(node_primals[f.col] - point[f.col]) <= kFeasTol;
         });
         if (!agreed.empty()) {
             return dive.fixCheapest(
@@ -1134,7 +1139,7 @@ void MipSolver::runSubMipRins(const DualSimplexSolver& node_lp, std::span<const 
         const Real stop_fixing_rate = std::min(maxfixingrate, 1.0 - (1.0 - fixingrate) * 0.9);
         for (const Index i : dive.intcols) {
             if (domain.getLower(i) == domain.getUpper(i) ||
-                std::abs(dive.relaxation[i] - best_solution[i]) > kFeasTol) {
+                std::abs(dive.relaxation[i] - point[i]) > kFeasTol) {
                 continue;
             }
             if (!dive.fix(i, std::round(dive.relaxation[i]), num_branched, true) ||

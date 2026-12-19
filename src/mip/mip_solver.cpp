@@ -5455,6 +5455,7 @@ void MipSolver::setSerialNodePolicyOverride(std::optional<NodePolicy> policy) {
 static void addSubMipStats(MipRootSubMipStats& total, const MipRootSubMipStats& run) {
     total.ran = total.ran || run.ran;
     total.tree_calls += run.tree_calls;
+    total.skipped_no_point += run.skipped_no_point;
     total.dive_nodes += run.dive_nodes;
     total.backtracks += run.backtracks;
     total.sub_mips += run.sub_mips;
@@ -5995,7 +5996,15 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
                                                              tree_node_lp_iters, tree_leaves,
                                                              nodes_explored, open_weight));
             };
-            if (allowed(0)) {
+            const bool has_room = allowed(0);
+            if (has_room && best_solution.empty() && restart_guide_.empty()) {
+                // A caller's cutoff has no point. Logged once, or it would be
+                // at nearly every node.
+                if (submip_rins_stats_.skipped_no_point++ == 0 && verbose_) {
+                    log_.log("Sub-MIP RINS: skipped from node=%d, the incumbent has no point\n",
+                             nodes_explored);
+                }
+            } else if (has_room) {
                 const Real before = incumbent;
                 runSubMipRins(lp, node_primals, root_primals, nodes_explored, total_lp_iters,
                               allowed, solution_pool, incumbent, best_solution);
@@ -7497,6 +7506,7 @@ MipResult MipSolver::solve() {
     branching_stats_ = {};
     root_restart_stats_ = {};
     restart_cuts_.clear();
+    restart_point_.clear();
     root_submip_history_ = {};
     if (!loaded_) {
         return {};
@@ -8073,6 +8083,8 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     exact_refinement_stats_.rational_verification_enabled = exact_refinement_rational_check_;
 
     std::vector<SparseRow> restart_cuts = std::exchange(restart_cuts_, {});
+    const std::vector<Real> restart_point = std::exchange(restart_point_, {});
+    restart_guide_.clear();
 
     auto start_time = std::chrono::steady_clock::now();
     solve_start_ = start_time;
@@ -8319,6 +8331,12 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         }
     } else {
         working_problem = problem_;
+    }
+
+    // As HiGHS's getReducedPrimalSolution. Symmetry cuts below add rows only.
+    if (const auto& point = loaded_jump_point != nullptr ? *loaded_jump_point : restart_point;
+        !point.empty() && !presolver.isInfeasible()) {
+        restart_guide_ = did_presolve ? presolver.mapForward(point) : point;
     }
 
     // The linear automorphism detector does not include native SOS support.
@@ -9913,6 +9931,8 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             }
             root_restart_stats_.cuts_offered += static_cast<Int>(restart_cuts_.size());
         }
+        // Without a point of its own this run hands on the one it was given.
+        restart_point_ = best_solution.empty() ? restart_guide_ : best_solution;
         root_submip_history_.earlier_lp_iterations += static_cast<Real>(total_lp_iters);
         root_submip_history_.earlier_root_lp_iterations += static_cast<Real>(root_lp_iters);
         MipResult result =
@@ -9927,9 +9947,9 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         return result;
     };
     // From here on the run looks only for what beats the restart's incumbent.
-    // Its point can violate the fixings, so there is none here, unless the jump
-    // held on to the loaded model's point: its image has the same objective up
-    // to rounding.
+    // Its point can violate the fixings, so there is none here (RINS takes it
+    // from restart_guide_), unless the jump held on to the loaded model's
+    // point: its image has the same objective up to rounding.
     const auto takeRestartCutoff = [&]() {
         if (restart_cutoff_ >= incumbent) {
             return false;

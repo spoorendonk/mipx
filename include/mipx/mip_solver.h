@@ -547,6 +547,7 @@ struct MipRootRestartStats {
 struct MipRootSubMipStats {
     bool ran = false;              // The heuristic started.
     Int tree_calls = 0;            // RINS's in the solve's own tree.
+    Int skipped_no_point = 0;      // Nodes where RINS was due but had no point.
     Int dive_nodes = 0;            // LP relaxations the dive evaluated.
     Int backtracks = 0;            // Pruned dive nodes, flipped or popped.
     Int sub_mips = 0;              // Sub-MIPs solved (a retry adds one).
@@ -2056,6 +2057,9 @@ private:
     struct SubMipDive;  // RENS's and RINS's shared dive, in sub_mip.cpp.
     /// HiGHS's RINS at a tree node (#870): dive from the global bounds towards
     /// what `node_primals` and the incumbent agree on, then solve a sub-MIP.
+    /// Until a restarted run has a point of its own, restart_guide_ stands in
+    /// for the incumbent. Columns the restart fixed are left as they are, and
+    /// where the guide is outside a column's bounds no LP point agrees with it.
     /// Works on a copy of `node_lp` and fills last_submip_rins_stats_.
     /// `allowed(n)`: its limit has room once RINS has used n LP iterations.
     void runSubMipRins(const DualSimplexSolver& node_lp, std::span<const Real> node_primals,
@@ -2536,6 +2540,12 @@ private:
     // With restart_cuts_enabled_, for that run's solveMinimizationOnce(), which
     // takes them: cuts over the columns of problem_ as it is at the restart.
     std::vector<SparseRow> restart_cuts_;
+    // The incumbent's point, set for that run like the cuts and taken by it.
+    std::vector<Real> restart_point_;
+    // That point, or loaded_jump_point_, in the columns of the presolved
+    // model. The restart's fixings can cut it off, so it only says where RINS
+    // looks: it is no solution of the run and gives no bound (#964).
+    std::vector<Real> restart_guide_;
     // Set for the first solveMinimizationOnce() after a jump on the loaded
     // model, which takes it: the jump's point, with its objective in
     // restart_cutoff_ (#897).
