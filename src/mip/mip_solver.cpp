@@ -3335,9 +3335,10 @@ bool MipSolver::processNode(DualSimplexSolver& lp, BnbNode& node, Real incumbent
                             DeferredBranching* deferred_branching,
                             const DeferredTreePresolve* deferred_tree_presolve,
                             DeferredConflicts* deferred_conflicts) {
-    // Each round adds a bound strictly inside an integer column's domain, so
-    // they end, but a wide domain can take as many rounds as it has values, and
-    // no node limit counts them. A node past this many branches as usual.
+    // Each round adds a bound strictly inside an integer column's domain. A
+    // wide domain can take as many rounds as it has values, an unbounded one
+    // has no end, and no node limit counts them. A node past this many
+    // branches as usual.
     constexpr Int kMaxTightenings = 100;
     Int tightenings = 0;
     std::optional<BnbNode> tightened;

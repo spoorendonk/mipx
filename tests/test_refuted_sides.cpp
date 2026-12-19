@@ -310,9 +310,9 @@ TEST_CASE("A chain of refuted sides tightens one node", "[mip][refuted]") {
 }
 
 TEST_CASE("A node with both sides of a column refuted is pruned", "[mip][refuted]") {
-    // An even left side is never 7. Propagation sees it once a single column is
-    // free: from two free columns on, it refutes both sides of either, and with
-    // one it finds the node itself empty. No side is left for a probe's LP.
+    // An even left side is never 7. With three columns free and 1.5 of them
+    // left to set, propagation refutes both sides of each. With two or fewer
+    // free it finds the node itself empty. No side is left for a probe's LP.
     constexpr Index kCols = 7;
     auto lp = binaries(kCols);
     std::vector<Triplet> entries;
