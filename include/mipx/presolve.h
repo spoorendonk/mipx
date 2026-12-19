@@ -599,7 +599,9 @@ struct PresolveOptions {
     /// has no such limit, and at three times this one MIPLIB s100 probes for
     /// 22 s. Every model of the panel stays below it (at most 420 million, on
     /// piperout-08 in 3 to 5 s). Of eight large MIPLIB models four reach it,
-    /// after 5 to 8 s, s100 up to 16 s on a busy machine (#926).
+    /// after 5 to 8 s, s100 up to 16 s on a busy machine. So the value is
+    /// fitted to those 37 models, 1.2 times the panel's most, not derived;
+    /// the margin can be small as the count repeats exactly (#926).
     double probing_work_limit = 5e8;
     /// Derive column bounds from row activities inside the reduction loop.
     bool enable_activity_bound_tightening = true;
