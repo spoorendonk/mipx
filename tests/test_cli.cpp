@@ -180,6 +180,23 @@ TEST_CASE("CLI: --probe-until-best-reliable changes the probing, under the LP bu
     CHECK(refused.mentions("--probe-until-best-reliable needs --strong-branch-lp-budget"));
 }
 
+TEST_CASE("CLI: --tighten-refuted-sides reports the sides", "[cli][mip]") {
+    const std::string solve =
+        "'" + testDataDir() + "/root_cuts_mip.lp' --no-presolve --no-cuts --verbose ";
+    for (const auto* threads :
+         {"--threads 1 ", "--threads 2 ", "--threads 2 --parallel-mode opportunistic "}) {
+        CAPTURE(threads);
+        const auto on = runSolver(solve + threads + "--tighten-refuted-sides");
+        CHECK(on.exit_code == 0);
+        CHECK(on.mentions("Objective: 2.5800000000e+02"));
+        CHECK(on.mentions("Refuted sides: propagation="));
+        CHECK_FALSE(on.mentions("Refuted sides: propagation=0 infeasible_lp=0 cutoff=0\n"));
+        const auto off = runSolver(solve + threads);
+        CHECK(off.exit_code == 0);
+        CHECK_FALSE(off.mentions("Refuted sides:"));
+    }
+}
+
 TEST_CASE("CLI: an LP-format file forced to MPS is rejected", "[cli][io]") {
     const auto run = runSolver("'" + testDataDir() + "/lp_format.lp' --format mps");
 

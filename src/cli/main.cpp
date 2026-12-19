@@ -211,6 +211,7 @@ void printUsage(FILE* out) {
                  "[--probe-start basis|factors|factors-and-weights (default factors)] "
                  "[--strong-branch-lp-budget|--no-strong-branch-lp-budget] "
                  "[--probe-until-best-reliable|--no-probe-until-best-reliable] "
+                 "[--tighten-refuted-sides|--no-tighten-refuted-sides] "
                  "[--directional-inference (serial tree)] "
                  "[--branch-subtree-history (serial tree without restarts)] "
                  "[--inference-branch-coverage (serial tree)] "
@@ -540,6 +541,7 @@ int main(int argc, char* argv[]) {
     mipx::ProbeStart probe_start = mipx::ProbeStart::Factors;
     bool strong_branch_lp_budget = false;
     bool probe_until_best_reliable = false;
+    bool tighten_refuted_sides = false;
     bool print_conflict_bench_stats = false;
     bool print_rapid_learning_bench_stats = false;
     bool log_incumbents = false;
@@ -1045,6 +1047,10 @@ int main(int argc, char* argv[]) {
             probe_until_best_reliable = true;
         } else if (arg == "--no-probe-until-best-reliable") {
             probe_until_best_reliable = false;
+        } else if (arg == "--tighten-refuted-sides") {
+            tighten_refuted_sides = true;
+        } else if (arg == "--no-tighten-refuted-sides") {
+            tighten_refuted_sides = false;
         } else if (arg == "--probe-start" && i + 1 < argc) {
             const std::string_view start = argv[++i];
             if (start == "basis") {
@@ -2054,6 +2060,7 @@ int main(int argc, char* argv[]) {
             solver.setProbeStart(probe_start);
             solver.setStrongBranchLpBudgetEnabled(strong_branch_lp_budget);
             solver.setProbeUntilBestReliable(probe_until_best_reliable);
+            solver.setTightenRefutedSidesEnabled(tighten_refuted_sides);
             solver.setDirectionalInferenceEnabled(directional_inference);
             solver.setBranchSubtreeHistoryEnabled(branch_subtree_history);
             solver.setInferenceBranchCoverageEnabled(inference_branch_coverage);

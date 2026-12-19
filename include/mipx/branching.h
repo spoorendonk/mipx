@@ -11,6 +11,7 @@
 #include <cmath>
 #include <compare>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <span>
@@ -84,8 +85,30 @@ struct ClosedBranchSide {
     Real bound = -kInf;  // the child's proven bound, at least the cutoff
 };
 
+/// What showed that a side of a branching holds nothing the search needs.
+enum class RefutedBy {
+    Propagation,  // before the probe's LP, which is then not solved
+    Lp,           // the probe's LP is infeasible
+    Cutoff,       // the probe's LP stopped at the objective cutoff
+};
+
+/// A side a strong-branch probe refuted (#921): below the node, only the other
+/// side of the column is left to search.
+struct RefutedBranchSide {
+    Index variable = -1;
+    bool up = false;
+    RefutedBy by = RefutedBy::Lp;
+};
+
+/// Whether propagation refutes the side of @p variable with this new bound, a
+/// lower one if @p up.
+using BranchSideCheck = std::function<bool(Index variable, bool up, Real bound)>;
+
 struct BranchingSelection {
     Index variable = -1;
+    /// Set only for a caller that asked to stop at the first refuted side. It
+    /// is a side of `variable`, which was then not chosen by score.
+    std::optional<RefutedBranchSide> refuted{};
     bool used_pseudocost = false;
     bool used_reliable_pseudocost = false;
     Index inference_baseline = -1;
@@ -516,12 +539,16 @@ public:
                                            std::span<const Real> conflict_activity,
                                            BranchSelectionHistories histories);
 
+    /// With `refutes`, the selection stops at the first side that this check or
+    /// a probe's LP refutes, and names it in the result (#921). Both sides of a
+    /// column are checked before either is solved; planned probes are all
+    /// checked before any is, so the result does not depend on the threads.
     BranchingSelection selectWithBranchTrace(
         DualSimplexSolver& lp, const LpProblem& problem, std::span<const Real> primal_values,
         std::span<const Real> col_lower, std::span<const Real> col_upper, Real node_objective,
         bool force_strong_branch, BranchingTelemetry& telemetry,
         std::span<const Real> conflict_activity, BranchSelectionHistories histories,
-        BranchSelectionTrace* trace);
+        BranchSelectionTrace* trace, const BranchSideCheck* refutes = nullptr);
 
     /// Read the batch's pseudocosts and collect this node's probe observations
     /// for ordered application after every node in the batch has finished.
@@ -534,7 +561,8 @@ public:
                                       std::span<const Real> col_upper, Real node_objective,
                                       Int probe_budget, BranchingTelemetry& telemetry,
                                       std::vector<StrongBranchPseudocostSample>& samples,
-                                      Int probe_threads = -1) const;
+                                      Int probe_threads = -1,
+                                      const BranchSideCheck* refutes = nullptr) const;
 
 private:
     template <typename RecordProbe>
@@ -544,7 +572,7 @@ private:
         bool force_strong_branch, Int probe_budget, Int probe_threads,
         BranchingTelemetry& telemetry, std::span<const Real> conflict_activity,
         BranchSelectionHistories histories, BranchSelectionTrace* trace,
-        RecordProbe record_probe) const;
+        const BranchSideCheck* refutes, RecordProbe record_probe) const;
 
     struct PseudoCost {
         Real up = 0.0;

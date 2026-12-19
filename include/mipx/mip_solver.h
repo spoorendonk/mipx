@@ -113,6 +113,14 @@ struct MipLpStats {
     /// children pruned because a strong-branch probe was (#889).
     Int node_lp_cutoffs = 0;
     Int probe_closed_children = 0;
+    /// Sides that strong-branch probes refuted and that tightened their node
+    /// in place of a branching (setTightenRefutedSidesEnabled), by what
+    /// refuted them: propagation before the probe's LP, an infeasible LP, or
+    /// one stopped at the objective cutoff. A tree that branched there would
+    /// have counted two nodes for each.
+    Int sides_refuted_by_propagation = 0;
+    Int sides_refuted_by_lp = 0;
+    Int sides_refuted_by_cutoff = 0;
     /// Nodes left unexplored because no re-solve gave a verdict (#283).
     Int nodes_dropped_no_verdict = 0;
     /// Nodes left unexplored because the time limit stopped their LP
@@ -1018,6 +1026,12 @@ public:
     void setProbeUntilBestReliable(bool enabled) {
         branching_rule_.setProbeUntilBestReliable(enabled);
     }
+    /// Below the root, a side that a strong-branch probe refutes tightens the
+    /// node by the other side's bound, and the node is solved again without
+    /// being counted again, instead of branching on the column (#921). Each
+    /// side is propagated before its probe's LP. Off by default; a sub-MIP runs
+    /// without it. No conflict is learned from a refuted side.
+    void setTightenRefutedSidesEnabled(bool enabled) { tighten_refuted_sides_ = enabled; }
     /// Choose the directional gain score used by reliability branching.
     /// Sub-MIPs keep the default.
     void setBranchScoreMode(BranchScoreMode mode) { branching_rule_.setScoreMode(mode); }
@@ -1435,6 +1449,9 @@ private:
         Int node_lp_iterations = 0;
         Int node_lp_cutoffs = 0;
         Int probe_closed_children = 0;
+        Int sides_refuted_by_propagation = 0;
+        Int sides_refuted_by_lp = 0;
+        Int sides_refuted_by_cutoff = 0;
         std::uint64_t probing_implication_fixings = 0;
         std::uint64_t probing_implication_cutoffs = 0;
         Sos2PropagationStats sos2_propagation;
@@ -1471,6 +1488,8 @@ private:
         /// The bounds learned clauses set at this node, for ray shortening.
         ClauseBoundTrail clause_trail;
         std::unique_ptr<DomainPropagator> pre_lp_propagator;
+        /// Propagates the sides of strong-branch probes (#921), without reasons.
+        std::unique_ptr<DomainPropagator> probe_propagator;
         std::vector<MipBranchInferenceStats>* branch_inference = nullptr;
         std::span<MipBranchInferenceStats> branch_inference_history;
         std::span<MipBranchCutoffStats> branch_cutoff_history;
@@ -1620,6 +1639,9 @@ private:
 
     /// Process a single node. Returns true if children were created.
     ///
+    /// With setTightenRefutedSidesEnabled this takes as many rounds as probes
+    /// refute sides; `node` is then the last round's.
+    ///
     /// The node's LP outcome is a pseudocost sample for the branching that
     /// created it. Deterministic batch tasks store the sample in
     /// deferred_branching for ordered application after the batch. With batch
@@ -1640,6 +1662,22 @@ private:
                      DeferredBranching* deferred_branching = nullptr,
                      const DeferredTreePresolve* deferred_tree_presolve = nullptr,
                      DeferredConflicts* deferred_conflicts = nullptr);
+    /// One evaluation of processNode's node, counted as a node only in the
+    /// first round. With `tightened`, the first side a probe refutes ends the
+    /// round: it returns false without children, and `tightened` is the node of
+    /// the next round, the child that would have stayed alive. The bound it adds
+    /// is a branching literal with a level of its own, so conflicts, LP proofs
+    /// and cuts read it as a decision, never as valid for the whole tree.
+    bool processNodeRound(DualSimplexSolver& lp, BnbNode& node, Real incumbent_snapshot,
+                          std::vector<BnbNode>& children_out, Real& node_obj_out,
+                          std::vector<Real>& node_primals_out, Int& node_iters_out,
+                          double& node_work_out, std::vector<Real>& current_lower,
+                          std::vector<Real>& current_upper, std::vector<Index>& touched_vars,
+                          NodeScratch& node_scratch, NodeWorkStats& node_stats, Int& int_inf_out,
+                          Int strong_branch_budget_override, DeferredBranching* deferred_branching,
+                          const DeferredTreePresolve* deferred_tree_presolve,
+                          DeferredConflicts* deferred_conflicts, bool first_round,
+                          std::optional<BnbNode>* tightened);
     /// Re-solve from a cold basis a node LP that ended without a verdict;
     /// returns `first` unchanged when it has one (#283), or when the time
     /// limit stopped it: no time is left to retry in (#351).
@@ -2151,6 +2189,7 @@ private:
     bool conflict_ray_shortening_enabled_ = false;
     bool conflict_lp_proofs_enabled_ = false;
     bool lp_objective_cutoff_enabled_ = true;
+    bool tighten_refuted_sides_ = false;
     bool strong_branching_enabled_ = true;
     Int tree_branch_lookahead_probe_cap_ = 0;
     bool tree_pseudocosts_enabled_ = true;

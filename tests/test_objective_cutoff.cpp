@@ -369,7 +369,9 @@ TEST_CASE("MipSolver finds the same optimum with the LP objective cutoff", "[mip
     const Int threads = GENERATE(1, 2);
     const bool lp_proofs = GENERATE(false, true);
     const bool strong_branching = GENERATE(true, false);
-    CAPTURE(threads, lp_proofs, strong_branching);
+    const bool tighten = GENERATE(false, true);
+    CAPTURE(threads, lp_proofs, strong_branching, tighten);
+    Int refuted = 0;
     Int node_cutoffs = 0;
     Int probe_cutoffs = 0;
     Int closed = 0;
@@ -387,6 +389,7 @@ TEST_CASE("MipSolver finds the same optimum with the LP objective cutoff", "[mip
             solver.setStrongBranchingEnabled(strong_branching);
             solver.setConflictLpProofsEnabled(lp_proofs);
             solver.setLpObjectiveCutoffEnabled(cutoff);
+            solver.setTightenRefutedSidesEnabled(tighten);
             solver.load(facility.model);
             const auto result = solver.solve();
             REQUIRE(result.status == Status::Optimal);
@@ -394,6 +397,7 @@ TEST_CASE("MipSolver finds the same optimum with the LP objective cutoff", "[mip
             const auto& stats = solver.getLpStats();
             const auto& branching = solver.getBranchingStats();
             if (cutoff) {
+                refuted += stats.sides_refuted_by_cutoff;
                 node_cutoffs += stats.node_lp_cutoffs;
                 probe_cutoffs += branching.strong_branch_cutoffs;
                 closed += stats.probe_closed_children;
@@ -402,14 +406,19 @@ TEST_CASE("MipSolver finds the same optimum with the LP objective cutoff", "[mip
                 CHECK(stats.node_lp_cutoffs == 0);
                 CHECK(branching.strong_branch_cutoffs == 0);
                 CHECK(stats.probe_closed_children == 0);
+                CHECK(stats.sides_refuted_by_cutoff == 0);
             }
         }
     }
     CHECK(node_cutoffs > 0);
+    CHECK((refuted > 0) == (strong_branching && tighten));
     if (strong_branching) {
         CHECK(probe_cutoffs > 0);
-        // With LP proofs a closed side is solved, to learn from it.
-        CHECK((closed > 0) == !(lp_proofs && threads == 1));
+        // With LP proofs a closed side is solved, to learn from it. Where it
+        // tightens the node, only the root, which branches, closes a child.
+        if (!tighten) {
+            CHECK((closed > 0) == !(lp_proofs && threads == 1));
+        }
     } else {
         CHECK(probe_cutoffs == 0);
     }

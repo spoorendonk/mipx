@@ -641,22 +641,25 @@ BranchingSelection ReliabilityBranching::selectWithBranchTrace(
     std::span<const Real> col_lower, std::span<const Real> col_upper, Real node_objective,
     bool force_strong_branch, BranchingTelemetry& telemetry,
     std::span<const Real> conflict_activity, BranchSelectionHistories histories,
-    BranchSelectionTrace* trace) {
+    BranchSelectionTrace* trace, const BranchSideCheck* refutes) {
     return selectWithProbeSink(
         lp, problem, primal_values, col_lower, col_upper, node_objective, force_strong_branch,
         strong_branch_probe_budget_, strong_branch_probe_threads_, telemetry, conflict_activity,
-        histories, trace, [&](const StrongBranchPseudocostSample& sample) { recordProbe(sample); });
+        histories, trace, refutes,
+        [&](const StrongBranchPseudocostSample& sample) { recordProbe(sample); });
 }
 
 BranchingSelection ReliabilityBranching::selectDeferred(
     DualSimplexSolver& lp, const LpProblem& problem, std::span<const Real> primal_values,
     std::span<const Real> col_lower, std::span<const Real> col_upper, Real node_objective,
     Int probe_budget, BranchingTelemetry& telemetry,
-    std::vector<StrongBranchPseudocostSample>& samples, Int probe_threads) const {
+    std::vector<StrongBranchPseudocostSample>& samples, Int probe_threads,
+    const BranchSideCheck* refutes) const {
     return selectWithProbeSink(
         lp, problem, primal_values, col_lower, col_upper, node_objective, false, probe_budget,
         probe_threads < 0 ? strong_branch_probe_threads_ : probe_threads, telemetry, {}, {},
-        nullptr, [&](const StrongBranchPseudocostSample& sample) { samples.push_back(sample); });
+        nullptr, refutes,
+        [&](const StrongBranchPseudocostSample& sample) { samples.push_back(sample); });
 }
 
 void BranchDualDegeneracyStats::record(std::optional<LpDualDegeneracy> measurement) {
@@ -677,7 +680,7 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
     std::span<const Real> col_lower, std::span<const Real> col_upper, Real node_objective,
     bool force_strong_branch, Int probe_budget, Int probe_threads, BranchingTelemetry& telemetry,
     std::span<const Real> conflict_activity, BranchSelectionHistories histories,
-    BranchSelectionTrace* trace, RecordProbe record_probe) const {
+    BranchSelectionTrace* trace, const BranchSideCheck* refutes, RecordProbe record_probe) const {
     BranchingSelection selection;
     if (trace != nullptr) {
         *trace = {};
@@ -1183,6 +1186,35 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
             }
             return static_cast<Int>(planned.size() - before);
         };
+        // Stop at a side that needs no LP to be refuted (#921). It leaves the
+        // sample of an infeasible one.
+        const auto refuteUnsolved = [&](const Candidate& c, const CandidateProbes& p) {
+            if (refutes == nullptr) {
+                return false;
+            }
+            for (const bool up : {false, true}) {
+                if ((up ? p.cached_up : p.cached_down) != nullptr) {
+                    continue;
+                }
+                const bool empty = !(up ? p.solve_up : p.solve_down);
+                if (empty || (*refutes)(c.var, up, up ? p.up_lb : p.down_ub)) {
+                    const LpResult closed{Status::Infeasible};
+                    record(c, up, closed, probeGain(closed, up ? c.up_gain : c.down_gain));
+                    selection.refuted = {c.var, up, RefutedBy::Propagation};
+                    return true;
+                }
+            }
+            return false;
+        };
+        const auto refutedByProbe = [&](const Candidate& c, bool up, const LpResult& probe) {
+            if (refutes == nullptr || !closesSide(probe)) {
+                return false;
+            }
+            selection.refuted = {
+                c.var, up,
+                probe.status == Status::ObjectiveCutoff ? RefutedBy::Cutoff : RefutedBy::Lp};
+            return true;
+        };
         const auto runPlan = [&] {
             // Each probe starts from a copy of the node's LP as it stands
             // now, so its outcome depends on its bounds alone, not on the
@@ -1259,15 +1291,20 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
                 if (p.skip) {
                     continue;
                 }
+                if (refuteUnsolved(c, p)) {
+                    break;
+                }
                 plan_distinct += p.new_candidate;
                 plan_fresh -= planProbes(c, p);
                 plan_remaining -= 2;
             }
-            runPlan();
+            if (!selection.refuted) {
+                runPlan();
+            }
         }
 
         Int remaining = probe_budget;
-        for (; next != nullptr && remaining >= 2; next = nextCandidate()) {
+        for (; next != nullptr && remaining >= 2 && !selection.refuted; next = nextCandidate()) {
             const Candidate& c = *next;
             const auto probes = candidateProbes(c, fresh_probes_remaining, distinct_probed);
             const auto& [orig_lb, orig_ub, down_ub, up_lb, solve_down, solve_up, cached_down,
@@ -1275,6 +1312,10 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
             if (skip) {
                 skipped.push_back(c.var);
                 continue;
+            }
+            // A plan made above has checked its columns already.
+            if ((!planned_probing || until_best) && refuteUnsolved(c, probes)) {
+                break;
             }
             distinct_probed += new_candidate;
             if (planned_probing && until_best) {
@@ -1295,6 +1336,9 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
                 break;
             }
             record(c, false, down, down_gain);
+            if (refutedByProbe(c, false, down)) {
+                break;
+            }
             --remaining;
 
             auto up_outcome = solve_up ? probeDirection(c, true, up_lb, orig_ub, cached_up)
@@ -1316,9 +1360,17 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
                 break;
             }
             record(c, true, up, up_gain);
+            if (refutedByProbe(c, true, up)) {
+                break;
+            }
             --remaining;
             pairs.push_back({c.var, c.value, down_gain, up_gain, std::move(down_outcome),
                              std::move(up_outcome)});
+        }
+        if (selection.refuted) {
+            lp.setIterationLimit(old_limit);
+            lp.setBasis(saved_basis);
+            return selection.refuted->variable;
         }
         if (until_best) {
             rescore();
