@@ -238,6 +238,7 @@ void printUsage(FILE* out) {
                  "[--cutoff-probing|--no-cutoff-probing] [--cutoff-probing-work N] "
                  "[--root-restart|--no-root-restart] [--early-root-restart] "
                  "[--root-cut-removal|--no-root-cut-removal (one thread only)] "
+                 "[--node-cuts|--no-node-cuts (one thread only)] "
                  "[--tableau-cuts|--no-tableau-cuts] "
                  "[--clique-search|--no-clique-search] "
                  "[--row-variable-bounds|--no-row-variable-bounds] "
@@ -622,6 +623,7 @@ int main(int argc, char* argv[]) {
     std::optional<bool> root_restart;
     bool early_root_restart = false;
     std::optional<bool> root_cut_removal;
+    bool node_cuts = false;
     bool probing_enabled = false;
     std::optional<mipx::Int> probing_rounds;
     std::optional<mipx::Int> probing_probes;
@@ -930,6 +932,10 @@ int main(int argc, char* argv[]) {
             root_cut_removal = true;
         } else if (arg == "--no-root-cut-removal") {
             root_cut_removal = false;
+        } else if (arg == "--node-cuts") {
+            node_cuts = true;
+        } else if (arg == "--no-node-cuts") {
+            node_cuts = false;
         } else if (arg == "--probing") {
             probing_enabled = true;
         } else if (arg == "--no-probing") {
@@ -1879,6 +1885,12 @@ int main(int argc, char* argv[]) {
                      "ignored with --threads %d\n",
                      num_threads);
     }
+    if (node_cuts && num_threads > 1) {
+        std::fprintf(stderr,
+                     "Warning: --node-cuts applies to one thread only; "
+                     "ignored with --threads %d\n",
+                     num_threads);
+    }
 
     // Emptied before the solve, so a run that stops early (an exception, a
     // caller's timeout) leaves no earlier run's point behind, and a path that
@@ -2183,6 +2195,7 @@ int main(int argc, char* argv[]) {
             if (root_cut_removal) {
                 solver.setRootCutRemoval(*root_cut_removal);
             }
+            solver.setNodeCuts(node_cuts);
             solver.setProbingEnabled(probing_enabled);
             if (probing_rounds) {
                 solver.setProbingMaxRounds(*probing_rounds);

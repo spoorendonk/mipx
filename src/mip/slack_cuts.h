@@ -59,8 +59,8 @@ private:
 };
 
 /// The removed root cuts, separated again in the tree when an LP point
-/// violates them (#766). Follows HiGHS 1.16.1's HighsCutPool::separate(),
-/// without its soft limit on the pool's size.
+/// violates them (#766), and the cuts made at tree nodes (#946). Follows HiGHS
+/// 1.16.1's HighsCutPool::separate(), without its soft limit on the pool's size.
 class SlackCutPool {
 public:
     SlackCutPool() = default;
@@ -73,6 +73,15 @@ public:
                                             std::span<const Real> lower,
                                             std::span<const Real> upper);
 
+    /// Pool a cut made at a tree node, which must hold in the whole tree. Of it
+    /// and a parallel cut on the same columns only the tighter one stays.
+    /// Returns whether the pool changed.
+    bool addNodeCut(const Cut& cut);
+    /// Drop the cuts made at tree nodes that are still in the pool.
+    void dropNodeCuts();
+    /// Of the cuts the last separate() returned, the ones made at tree nodes.
+    [[nodiscard]] Int numNodeCutsTaken() const { return num_node_cuts_taken_; }
+
     [[nodiscard]] bool empty() const { return cuts_.empty(); }
     [[nodiscard]] Index size() const { return static_cast<Index>(cuts_.size()); }
 
@@ -80,9 +89,11 @@ private:
     struct Entry {
         Cut cut;
         Int age = 1;
+        bool from_node = false;
     };
 
     std::vector<Entry> cuts_;
+    Int num_node_cuts_taken_ = 0;
     Real best_score_ = 0.0;
     Real min_score_factor_ = 0.9;
 };

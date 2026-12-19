@@ -15,6 +15,7 @@ constexpr Int kPoolAgeLimit = 30;      // HiGHS's mip_pool_age_limit.
 constexpr Real kDualTol = 1e-7;        // HiGHS's dual_feasibility_tolerance.
 constexpr Real kFeasTol = 1e-6;        // HiGHS's mip_feasibility_tolerance.
 constexpr Real kMaxParallelism = 0.1;  // Between cuts added together.
+constexpr Real kParallelTol = 1e-6;    // Between two forms of one cut, as CutPool's.
 
 /// Drop these ascending rows from a problem in one pass.
 void dropRows(LpProblem& problem, std::span<const Index> rows) {
@@ -55,6 +56,10 @@ void dropRows(LpProblem& problem, std::span<const Index> rows) {
     problem.num_rows = kept;
 }
 
+Real squaredNorm(const Cut& cut) {
+    return std::inner_product(cut.values.begin(), cut.values.end(), cut.values.begin(), 0.0);
+}
+
 /// The cosine between two cuts with sorted indices, as rows a^T x <= b: a
 /// `sign` of -1 says that the cut's lower side is the violated one.
 Real cosine(const Cut& a, Real sign_a, const Cut& b, Real sign_b) {
@@ -70,10 +75,7 @@ Real cosine(const Cut& a, Real sign_a, const Cut& b, Real sign_b) {
             ++j;
         }
     }
-    const auto norm_sq = [](const Cut& cut) {
-        return std::inner_product(cut.values.begin(), cut.values.end(), cut.values.begin(), 0.0);
-    };
-    return sign_a * sign_b * dot / std::sqrt(norm_sq(a) * norm_sq(b));
+    return sign_a * sign_b * dot / std::sqrt(squaredNorm(a) * squaredNorm(b));
 }
 
 }  // namespace
@@ -199,6 +201,32 @@ SlackCutPool::SlackCutPool(std::vector<Cut> cuts) {
     }
 }
 
+bool SlackCutPool::addNodeCut(const Cut& cut) {
+    const Real cut_norm_sq = squaredNorm(cut);
+    for (auto& entry : cuts_) {
+        if (entry.cut.indices != cut.indices ||
+            cosine(entry.cut, 1.0, cut, 1.0) < 1.0 - kParallelTol) {
+            continue;
+        }
+        const Real scale = std::sqrt(cut_norm_sq / squaredNorm(entry.cut));
+        const Real lower = entry.cut.lower * scale;
+        const Real upper = entry.cut.upper * scale;
+        if (lower >= cut.lower && upper <= cut.upper) {
+            return false;
+        }
+        if (lower <= cut.lower && upper >= cut.upper) {
+            entry = {.cut = cut, .from_node = true};
+            return true;
+        }
+    }
+    cuts_.push_back({.cut = cut, .from_node = true});
+    return true;
+}
+
+void SlackCutPool::dropNodeCuts() {
+    std::erase_if(cuts_, [](const Entry& entry) { return entry.from_node; });
+}
+
 std::vector<Cut> SlackCutPool::separate(std::span<const Real> primals, std::span<const Real> lower,
                                         std::span<const Real> upper) {
     struct Candidate {
@@ -208,7 +236,7 @@ std::vector<Cut> SlackCutPool::separate(std::span<const Real> primals, std::span
     };
     std::vector<Candidate> violated;
     for (Index i = 0; i < size(); ++i) {
-        auto& [cut, age] = cuts_[i];
+        auto& [cut, age, from_node] = cuts_[i];
         Real activity = 0.0;
         for (std::size_t k = 0; k < cut.indices.size(); ++k) {
             activity += cut.values[k] * primals[cut.indices[k]];
@@ -237,8 +265,7 @@ std::vector<Cut> SlackCutPool::separate(std::span<const Real> primals, std::span
         if (active == 0) {
             // Violated at its minimal activity: the node is infeasible. An
             // infinite score would shut every later cut out, so use all entries.
-            norm_sq =
-                std::inner_product(cut.values.begin(), cut.values.end(), cut.values.begin(), 0.0);
+            norm_sq = squaredNorm(cut);
             active = static_cast<Int>(cut.indices.size());
         }
         violated.push_back({violation / (static_cast<Real>(active) * std::sqrt(norm_sq)), i, sign});
@@ -273,8 +300,10 @@ std::vector<Cut> SlackCutPool::separate(std::span<const Real> primals, std::span
 
     std::vector<Cut> cuts;
     cuts.reserve(chosen.size());
+    num_node_cuts_taken_ = 0;
     for (const Candidate* candidate : chosen) {
         auto& entry = cuts_[candidate->index];
+        num_node_cuts_taken_ += entry.from_node ? 1 : 0;
         cuts.push_back(std::move(entry.cut));
         entry.age = kPoolAgeLimit;
     }

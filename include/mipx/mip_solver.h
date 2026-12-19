@@ -166,6 +166,13 @@ struct MipCutStats {
     Int root_cuts_removed = 0;
     /// Of those, the ones a tree node violated and put back.
     Int tree_cuts_put_back = 0;
+    /// Cuts made at tree nodes that hold in the whole tree (#946): the calls
+    /// of the separator, the cuts pooled, the ones added to the LP, and whether
+    /// the limit on those rows ended the separation.
+    Int node_cut_calls = 0;
+    Int node_cuts_pooled = 0;
+    Int node_cuts_added = 0;
+    bool node_cut_row_limit_reached = false;
     Int tree_nodes_with_cuts = 0;
     Int tree_nodes_skipped = 0;
     Int tree_rounds = 0;
@@ -605,6 +612,7 @@ struct MipResult {
 
 class ConflictWatchIndex;
 class SlackCutPool;
+class NodeCutSeparator;
 class LurkingBounds;
 
 class MipSolver {
@@ -1413,6 +1421,19 @@ public:
     /// after it, and add them again at the tree nodes that violate them
     /// (#766). One thread only: parallel workers share node bases.
     void setRootCutRemoval(bool enabled) { root_cut_removal_enabled_ = enabled; }
+    /// At tree nodes taken from the queue, separate path cuts from the global
+    /// column bounds, which hold in the whole tree, and add the violated ones
+    /// to the LP for the rest of the solve (#946). Stops at as many rows as the
+    /// model has, and pauses while its work is over a budget held against the
+    /// node LPs'. One thread only, with cuts on and without
+    /// setTreeCutsEnabled(), whose local rows would stand in the way. Off by
+    /// default.
+    void setNodeCuts(bool enabled) { node_cuts_enabled_ = enabled; }
+    /// Called with each cut that setNodeCuts() pools, over the columns of the
+    /// model the tree works on: presolved, and after any root restart.
+    void setNodeCutObserver(std::function<void(const Cut&)> observer) {
+        node_cut_observer_ = std::move(observer);
+    }
     void setProbingEnabled(bool enabled) { probing_enabled_ = enabled; }
     void setProbingMaxRounds(Int rounds) { probing_max_rounds_ = std::max<Int>(1, rounds); }
     void setProbingTimeLimit(double seconds) { probing_time_limit_ = std::max(0.1, seconds); }
@@ -1597,8 +1618,11 @@ private:
         std::vector<Cut>* tree_cut_proposals = nullptr;
         const LpProblem* reconvergence_model = nullptr;
         CutPool reconvergence_pool;
-        /// The root's removed cuts, or null when none are to be separated.
+        /// The root's removed cuts and the cuts made at nodes, or null when
+        /// none are to be separated.
         SlackCutPool* slack_cuts = nullptr;
+        /// Makes new cuts for slack_cuts, or null with setNodeCuts() off.
+        NodeCutSeparator* node_cuts = nullptr;
         /// This node came from the queue, not from a dive.
         bool from_queue = false;
         Real root_bound = -kInf;
@@ -1628,10 +1652,16 @@ private:
         return root_cut_removal_enabled_ && num_threads_ <= 1;
     }
 
+    [[nodiscard]] bool nodeCutsActive() const {
+        return node_cuts_enabled_ && num_threads_ <= 1 && cuts_enabled_ && !tree_cuts_enabled_ &&
+               cut_effort_mode_ != CutEffortMode::Off;
+    }
+
     [[nodiscard]] bool objectivePropagationActive() const { return objective_propagation_enabled_; }
 
     /// Add the removed root cuts that a solved node's LP point violates to the
-    /// LP as global rows, and re-solve, for as long as that pays (#766).
+    /// LP as global rows, and re-solve, for as long as that pays (#766). With
+    /// setNodeCuts() each round first makes new cuts for the same pool (#946).
     LpResult separateSlackCuts(DualSimplexSolver& lp, NodeScratch& scratch, LpResult node_result,
                                Real incumbent, std::span<const Real> lower,
                                std::span<const Real> upper, MipCutStats& stats, Int& iterations,
@@ -1646,7 +1676,8 @@ private:
                      std::span<MipBranchInferenceStats> branch_inference_history = {},
                      LpProblem* conflict_global_rows = nullptr,
                      const LpProblem* reconvergence_model = nullptr,
-                     std::span<const Real> root_primals = {}, SlackCutPool* slack_cuts = nullptr);
+                     std::span<const Real> root_primals = {}, SlackCutPool* slack_cuts = nullptr,
+                     NodeCutSeparator* node_cuts = nullptr);
 
     /// Parallel branch-and-bound loop using TBB.
     void solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue, Int& nodes_explored,
@@ -2459,6 +2490,8 @@ private:
     // On: marginally better on the held-out set #766 named as the judge (5 of 32
     // gaps better, 2 worse), though worse on three instances of the #705 panel.
     bool root_cut_removal_enabled_ = true;
+    bool node_cuts_enabled_ = false;
+    std::function<void(const Cut&)> node_cut_observer_;
     // Set for the run a root restart starts: the incumbent's objective, whose
     // point the caller holds. solve() sets it from objective_cutoff_.
     Real restart_cutoff_ = kInf;

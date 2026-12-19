@@ -46,6 +46,7 @@ add_library(mipx STATIC
     mip/reduced_cost_fixer.cpp
     mip/root_cutoff_feedback.cpp
     mip/slack_cuts.cpp
+    mip/node_cuts.cpp
     mip/objective_integrality.cpp
     mip/objective_propagator.cpp
     mip/mip_solver.cpp

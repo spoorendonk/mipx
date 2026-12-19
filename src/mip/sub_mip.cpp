@@ -52,6 +52,7 @@ void loadSubMip(MipSolver& sub_solver, const LpProblem& sub, const SubMipSetting
     // Measured on whole solves only (#764, #766, #233, #182).
     sub_solver.setRootRestart(false);
     sub_solver.setRootCutRemoval(false);
+    sub_solver.setNodeCuts(false);
     sub_solver.setObjectivePropagationEnabled(false);
     sub_solver.setCliqueTableEnabled(false);
     // The root cut defaults of #778 were measured on whole solves only too.
