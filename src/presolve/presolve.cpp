@@ -8487,6 +8487,9 @@ std::vector<SparseRow> PostsolveStack::mapRowsForward(std::span<const SparseRow>
     std::vector<Index> touched;
     Real lower = -kInf;
     Real upper = kInf;
+    // The largest term the row ever had. What is tiny next to it may be the
+    // rounding of terms that cancelled, even where nothing larger is left.
+    Real largest = 0.0;
 
     const auto add = [&](Index j, Real value) {
         if (!seen[j]) {
@@ -8494,6 +8497,7 @@ std::vector<SparseRow> PostsolveStack::mapRowsForward(std::span<const SparseRow>
             touched.push_back(j);
         }
         coeff[j] += value;
+        largest = std::max({largest, std::abs(value), std::abs(coeff[j])});
     };
     // The row's term in column j, taken out of it.
     const auto take = [&](Index j) { return std::exchange(coeff[j], 0.0); };
@@ -8516,6 +8520,7 @@ std::vector<SparseRow> PostsolveStack::mapRowsForward(std::span<const SparseRow>
     for (const SparseRow& row : rows) {
         lower = row.lower;
         upper = row.upper;
+        largest = 0.0;
         for (std::size_t k = 0; k < row.indices.size(); ++k) {
             add(row.indices[k], row.values[k]);
         }
@@ -8563,10 +8568,8 @@ std::vector<SparseRow> PostsolveStack::mapRowsForward(std::span<const SparseRow>
         }
         work += static_cast<std::uint64_t>(ops_.size()) + row.indices.size();
 
-        Real largest = 0.0;
         bool usable = true;
         for (const Index j : touched) {
-            largest = std::max(largest, std::abs(coeff[j]));
             usable = usable && (coeff[j] == 0.0 || reduced_col[j] >= 0);
         }
         std::ranges::sort(touched);

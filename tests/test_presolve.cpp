@@ -12270,6 +12270,18 @@ TEST_CASE("Presolve: maps a valid row of the loaded model forward", "[presolve]"
         CHECK(mapped[1].indices == std::vector<Index>{0, 1});
         CHECK(mapped[1].lower == 2.0);
     }
+    SECTION("a row whose terms cancel is not returned as their rounding") {
+        // 0.3 x0 + 0.1 x1 <= 0.3 under 3 x0 + x1 = 3, which is 0 <= 0.
+        PostsolveStack stack;
+        stack.push(PostsolveDoubletonEquality{1, 0, 1.0, 3.0, 3.0, -kInf, kInf});
+        const std::vector<SparseRow> rows{{{0, 1}, {0.3, 0.1}, -kInf, 0.3},
+                                          {{0, 1, 4}, {0.3, 0.1, 1.0}, -kInf, 0.3}};
+        REQUIRE(0.3 - 0.1 * 3.0 != 0.0);
+        const auto mapped = stack.mapRowsForward(rows, kept, kCols, reduced, work);
+        REQUIRE(mapped.size() == 1);
+        CHECK(mapped[0].indices == std::vector<Index>{1});
+        CHECK_THAT(mapped[0].upper, Catch::Matchers::WithinAbs(0.0, 1e-12));
+    }
     SECTION("a row that holds at the postsolved point holds at the reduced one") {
         std::mt19937 rng(958);
         std::uniform_int_distribution<int> coefficient(-5, 5);
