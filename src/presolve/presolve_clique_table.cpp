@@ -24,6 +24,42 @@ std::size_t at(Index i) {
 
 }  // namespace
 
+bool PresolveCliqueTable::LiteralCliques::insert(Index clique, Index pos) {
+    if (entries_.empty() || entries_.back().clique < clique) {
+        entries_.push_back({clique, pos});
+        return true;
+    }
+    const auto it = std::ranges::lower_bound(entries_, clique, {}, &Entry::clique);
+    if (it->clique == clique) {
+        return false;
+    }
+    entries_.insert(it, {clique, pos});
+    return true;
+}
+
+void PresolveCliqueTable::LiteralCliques::erase(Index clique) {
+    const auto it = std::ranges::lower_bound(entries_, clique, {}, &Entry::clique);
+    if (it != entries_.end() && it->clique == clique) {
+        entries_.erase(it);
+    }
+}
+
+bool PresolveCliqueTable::LiteralCliques::contains(Index clique) const {
+    const auto it = std::ranges::lower_bound(entries_, clique, {}, &Entry::clique);
+    return it != entries_.end() && it->clique == clique;
+}
+
+std::vector<std::pair<Index, Index>> PresolveCliqueTable::literalCliques(CliqueVar v) const {
+    std::vector<std::pair<Index, Index>> cliques;
+    for (const auto* list : {&inverted_[at(v.index())], &inverted_two_[at(v.index())]}) {
+        for (const auto& [cliqueid, pos] : *list) {
+            cliques.emplace_back(cliqueid, pos);
+        }
+    }
+    std::ranges::sort(cliques);
+    return cliques;
+}
+
 void PresolveCliqueTable::resize(Index ncols) {
     const auto n = at(ncols);
     inverted_.resize(2 * n);
@@ -137,9 +173,9 @@ void PresolveCliqueTable::link(Index pos, Index cliqueid) {
     ++numcliquesvar_[at(idx)];
     const Index cliquelen = cliques_[at(cliqueid)].end - cliques_[at(cliqueid)].start;
     if (cliquelen == 2) {
-        inverted_two_[at(idx)].insert(cliqueid);
+        inverted_two_[at(idx)].insert(cliqueid, pos);
     } else {
-        inverted_[at(idx)].emplace(cliqueid, pos);
+        inverted_[at(idx)].insert(cliqueid, pos);
     }
 }
 
@@ -247,9 +283,8 @@ void PresolveCliqueTable::doAddClique(const CliqueVar* cliquevars, Index numcliq
 
         // Due to substitutions the variable may occur twice in this clique,
         // and then it is 0: x + x + ... <= 1 <=> x = 0.
-        const bool inserted = numcliquevars == 2
-                                  ? inverted_two_[at(v.index())].insert(cliqueid).second
-                                  : inverted_[at(v.index())].emplace(cliqueid, k).second;
+        const bool inserted = numcliquevars == 2 ? inverted_two_[at(v.index())].insert(cliqueid, k)
+                                                 : inverted_[at(v.index())].insert(cliqueid, k);
         if (!inserted) {
             infeasvertexstack_.push_back(v);
             continue;
@@ -381,20 +416,20 @@ void PresolveCliqueTable::replaceLiteral(CliqueVar substituted_var, CliqueVar re
     numcliquesvar_[at(substituted_var.index())] = 0;
 
     for (const auto& [cliqueid, location] : subst_list) {
-        replace_list.emplace(cliqueid, location);
+        replace_list.insert(cliqueid, location);
         cliqueentries_[at(location)] = replacement_var;
     }
     subst_list.clear();
 
     auto& subst_list_two = inverted_two_[at(substituted_var.index())];
     auto& replace_list_two = inverted_two_[at(replacement_var.index())];
-    for (const Index cliqueid : subst_list_two) {
+    for (const auto& [cliqueid, location] : subst_list_two) {
         Index pos = cliques_[at(cliqueid)].start;
         Index other_pos = pos + 1;
         if (cliqueentries_[at(other_pos)] == substituted_var) {
             std::swap(pos, other_pos);
         }
-        replace_list_two.insert(cliqueid);
+        replace_list_two.insert(cliqueid, pos);
         removeSizeTwoClique(cliqueid);
         cliqueentries_[at(pos)] = replacement_var;
         addSizeTwoClique(cliqueid);
@@ -667,7 +702,7 @@ void PresolveCliqueTable::processInfeasibleVertices(CliqueDomain& globaldom) {
         if (infeas) {
             return;
         }
-        for (const Index cliqueid : v_lists_two) {
+        for (const auto& [cliqueid, pos] : v_lists_two) {
             if (fix_others_and_remove(cliqueid)) {
                 infeas = true;
                 break;
@@ -681,7 +716,7 @@ void PresolveCliqueTable::processInfeasibleVertices(CliqueDomain& globaldom) {
         const auto c_lists = std::exchange(inverted_[at(v.complement().index())], {});
         const auto c_lists_two = std::exchange(inverted_two_[at(v.complement().index())], {});
 
-        for (const Index cliqueid : c_lists_two) {
+        for (const auto& [cliqueid, pos] : c_lists_two) {
             ++cliques_[at(cliqueid)].num_zero_fixed;
             fixLastActiveAndRemove(globaldom, cliqueid);
         }
@@ -824,7 +859,7 @@ void PresolveCliqueTable::addImplications(CliqueDomain& domain, Index col, Index
             return;
         }
     }
-    for (const Index cliqueid : inverted_two_[at(v.index())]) {
+    for (const auto& [cliqueid, pos] : inverted_two_[at(v.index())]) {
         if (do_fixings(cliqueid)) {
             return;
         }
@@ -1232,7 +1267,7 @@ bool PresolveCliqueTable::markNeighbours(CliqueVar v, Index max_marks) const {
     }
     Index marks = 2 * static_cast<Index>(two.size());
     for (const auto& entry : large) {
-        marks += length(entry.first);
+        marks += length(entry.clique);
         if (marks > max_marks) {
             return false;
         }
@@ -1251,9 +1286,9 @@ bool PresolveCliqueTable::markNeighbours(CliqueVar v, Index max_marks) const {
         }
     };
     for (const auto& entry : large) {
-        mark(entry.first);
+        mark(entry.clique);
     }
-    for (const Index cliqueid : two) {
+    for (const auto& [cliqueid, pos] : two) {
         mark(cliqueid);
     }
     return true;
@@ -1281,9 +1316,9 @@ void PresolveCliqueTable::collectCliques(const std::vector<CliqueVar>& clique) {
     };
     for (const CliqueVar v : clique) {
         for (const auto& entry : inverted_[at(v.index())]) {
-            hit(entry.first);
+            hit(entry.clique);
         }
-        for (const Index cliqueid : inverted_two_[at(v.index())]) {
+        for (const auto& [cliqueid, pos] : inverted_two_[at(v.index())]) {
             hit(cliqueid);
         }
     }
@@ -1413,9 +1448,9 @@ void PresolveCliqueTable::runCliqueMerging(CliqueDomain& globaldomain,
         }
     };
     for (const auto& entry : inverted_[at(extensionstart.index())]) {
-        add_cands(entry.first);
+        add_cands(entry.clique);
     }
-    for (const Index cliqueid : inverted_two_[at(extensionstart.index())]) {
+    for (const auto& [cliqueid, pos] : inverted_two_[at(extensionstart.index())]) {
         add_cands(cliqueid);
     }
     for (const CliqueVar v : clique) {
@@ -1524,9 +1559,9 @@ void PresolveCliqueTable::runCliqueMerging(CliqueDomain& globaldomain, Index num
             }
         };
         for (const auto& entry : inverted_[at(extensionstart.index())]) {
-            add_cands(entry.first);
+            add_cands(entry.clique);
         }
-        for (const Index cliqueid : inverted_two_[at(extensionstart.index())]) {
+        for (const auto& [cliqueid, pos] : inverted_two_[at(extensionstart.index())]) {
             add_cands(cliqueid);
         }
         for (Index i = 0; i != numclqvars; ++i) {

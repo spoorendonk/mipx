@@ -585,7 +585,7 @@ struct PresolveOptions {
     /// mip() (#874). It lifts physiciansched6-2's root LP from 46620 to
     /// 48566, and to HiGHS's 48774 with enable_aggregator off too; HiGHS
     /// without its probing gets 46622. Its cost is time: piperout-08's
-    /// presolve goes from 0.2 s to over 9 s (#901).
+    /// presolve goes from 0.2 s to about 2.5 s (#901).
     bool enable_probing = false;
     /// Seconds for all of the probing calls of one presolve call.
     double probing_time_limit = 5.0;

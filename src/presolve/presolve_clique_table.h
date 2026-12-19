@@ -34,7 +34,6 @@
 #include <set>
 #include <span>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -325,6 +324,10 @@ public:
         return numCliques(CliqueVar{col, val ? 1 : 0});
     }
 
+    /// The literal's cliques, each with the literal's position in its entries,
+    /// by clique id, for tests.
+    [[nodiscard]] std::vector<std::pair<Index, Index>> literalCliques(CliqueVar v) const;
+
     /// The clique slots, removed ones (start == -1) included, for tests.
     [[nodiscard]] Index numCliqueSlots() const { return static_cast<Index>(cliques_.size()); }
     /// The clique's literals, for tests and later parts.
@@ -379,6 +382,30 @@ private:
     /// common clique with v to the front, in order; returns how many.
     Index partitionNeighbourhood(std::vector<Index>& neighbourhood_inds, CliqueVar v, CliqueVar* q,
                                  Index n) const;
+    /// A literal's cliques, each with the literal's position in
+    /// cliqueentries_, by ascending clique id in one array: probing and
+    /// subsumption walk these lists far more often than they change (#901).
+    class LiteralCliques {
+    public:
+        struct Entry {
+            Index clique;
+            Index pos;
+        };
+
+        /// False, changing nothing, if the clique is there already.
+        bool insert(Index clique, Index pos);
+        void erase(Index clique);
+        [[nodiscard]] bool contains(Index clique) const;
+        void clear() { entries_.clear(); }
+        [[nodiscard]] bool empty() const { return entries_.empty(); }
+        [[nodiscard]] std::size_t size() const { return entries_.size(); }
+        [[nodiscard]] auto begin() const { return entries_.begin(); }
+        [[nodiscard]] auto end() const { return entries_.end(); }
+
+    private:
+        std::vector<Entry> entries_;
+    };
+
     struct BronKerboschData;
     /// HiGHS's bronKerboschRecurse: the literals data.p[0, p_len) extend the
     /// clique data.r, and so do x[0, x_len), whose cliques were tried before.
@@ -406,10 +433,9 @@ private:
 
     std::vector<CliqueVar> cliqueentries_;
     // Per literal (CliqueVar::index()): its cliques of more than two
-    // literals, each with the literal's position in cliqueentries_, and its
-    // cliques of two.
-    std::vector<std::unordered_map<Index, Index>> inverted_;
-    std::vector<std::unordered_set<Index>> inverted_two_;
+    // literals, and its cliques of two.
+    std::vector<LiteralCliques> inverted_;
+    std::vector<LiteralCliques> inverted_two_;
     // One size-two clique per edge; all of them on the edge in a doubly
     // linked list by clique id (-1 ends it).
     std::unordered_map<std::uint64_t, Index> size_two_cliques_;
@@ -427,7 +453,7 @@ private:
     std::vector<std::uint8_t> col_deleted_;
 
     // Clique entries queryNeighbourhood marks rather than look one literal up:
-    // a lookup is a few hash probes, a mark one write (#917).
+    // a lookup is a few searches, a mark one write (#917).
     static constexpr Index kMarksPerLookup = 16;
     // Per literal, the last markNeighbours call that stamped it.
     mutable std::vector<std::uint32_t> neighbour_mark_;
