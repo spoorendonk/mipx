@@ -2364,6 +2364,7 @@ private:
     Int root_submip_level_ = 0;
     // On: smaller gaps on the #869 panel and 40 fresh models, in the same time (#940).
     bool submip_rins_enabled_ = true;
+    // Off: better points on the 25 models it is for, but larger gaps on fresh ones (#967).
     bool submip_rins_own_allowance_ = false;
     Int stall_node_limit_ = 0;
     // On: saves nodes where it acts (turia, nw04), with the same incumbents (#881).
