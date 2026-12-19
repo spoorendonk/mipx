@@ -870,8 +870,9 @@ TEST_CASE("CLI: --pre-root-fj-objective-work keeps the jump going", "[cli][heuri
     const auto first_point = work("--pre-root-fj-objective-work 0");
     const auto some = work("--pre-root-fj-objective-work 16");
     CHECK(some > first_point);
-    CHECK(work("--pre-root-fj-objective-work 256") > some);
-    CHECK(work("") == first_point);
+    const auto most = work("--pre-root-fj-objective-work 256");
+    CHECK(most > some);
+    CHECK(work("") == most);  // On by default (#965).
     for (const char* bad : {"off", "-1", "3x"}) {
         CAPTURE(bad);
         const auto refused = runSolver(base + "--pre-root-fj-objective-work " + bad);
@@ -1028,10 +1029,11 @@ TEST_CASE("CLI: --help lists the feature flags", "[cli]") {
 }
 
 TEST_CASE("CLI: pre-LP propagation is opt-in", "[cli]") {
-    const auto off = runFeatures("--no-cuts --no-presolve");
-    const auto on = runFeatures("--no-cuts --no-presolve --pre-lp-propagation");
-    const auto toggled =
-        runFeatures("--no-cuts --no-presolve --pre-lp-propagation --no-pre-lp-propagation");
+    // With its objective phase the jump finds the optimum, and no node is left to propagate.
+    const std::string flags = "--no-cuts --no-presolve --pre-root-fj-objective-work 0";
+    const auto off = runFeatures(flags);
+    const auto on = runFeatures(flags + " --pre-lp-propagation");
+    const auto toggled = runFeatures(flags + " --pre-lp-propagation --no-pre-lp-propagation");
 
     for (const auto* result : {&off, &on, &toggled}) {
         CHECK(result->exit_code == 0);

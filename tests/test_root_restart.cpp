@@ -338,6 +338,8 @@ TEST_CASE("Root restart: the last gap in the log is the one returned", "[rootres
                 MipSolver solver;
                 solver.setVerbose(true);
                 solver.setRootHeuristicThresholds(0, 0);
+                // A jump that goes on for the objective leaves no gap to log twice.
+                solver.setPreRootFeasibilityJumpObjectiveWork(0);
                 solver.setRootRestart(true);
                 if (node_limit) {
                     solver.setGapTolerance(0.0);

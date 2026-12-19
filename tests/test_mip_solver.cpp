@@ -2872,14 +2872,16 @@ TEST_CASE("Pre-root Feasibility Jump goes on from its first point for the object
         model.obj.assign(kBinaries, 0.0);
         CHECK(run(1, 256).work == run(1, 0).work);
     }
-    SECTION("the solver takes the better point when it is asked to") {
-        const auto first_objective = [&](Int objective_work) {
+    SECTION("the solver takes the better point unless it is told to stop at the first") {
+        const auto first_objective = [&](std::optional<Int> objective_work) {
             MipSolver solver;
             solver.setVerbose(false);
             solver.setPresolve(false);
             solver.setSymmetryEnabled(false);
             solver.setNumThreads(1);
-            solver.setPreRootFeasibilityJumpObjectiveWork(objective_work);
+            if (objective_work) {
+                solver.setPreRootFeasibilityJumpObjectiveWork(*objective_work);
+            }
             std::optional<Real> objective;
             solver.setIncumbentObserver([&](const std::vector<Real>& x, const std::string& source) {
                 if (!objective) {
@@ -2894,6 +2896,7 @@ TEST_CASE("Pre-root Feasibility Jump goes on from its first point for the object
         CHECK(first_objective(0) == 0.0);
         CHECK(first_objective(-1) == 0.0);
         CHECK(first_objective(256) <= -kBinaries / 3.0);
+        CHECK(first_objective(std::nullopt) == first_objective(256));
     }
 }
 
@@ -4460,6 +4463,10 @@ TEST_CASE("MipSolver reuses ray conflicts that need the incumbent's bounds", "[m
             solver.setPresolve(false);
             solver.setCutsEnabled(false);
             solver.setGapTolerance(0.0);
+            // With its objective phase the jump returns the optimum of the second
+            // instance. The proximity heuristic, whose cutoff is 1e-6 below the
+            // incumbent, then "improves" it by the tolerance of the rows.
+            solver.setPreRootFeasibilityJumpObjectiveWork(0);
             solver.setNumThreads(config.threads);
             solver.setParallelMode(config.mode);
             solver.setParallelConflicts(config.threads > 1);

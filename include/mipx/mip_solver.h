@@ -926,8 +926,8 @@ public:
     }
     /// Work, as a multiple of the matrix nonzeros, that a search with a point may spend
     /// without finding a better one, with four times as much in all. It puts a growing
-    /// weight on the objective (#941). Zero stops a search at its first point, as the
-    /// jump on the loaded model always does.
+    /// weight on the objective (#941). 256 by default (#965). Zero stops a search at its
+    /// first point, as the jump on the loaded model always does.
     void setPreRootFeasibilityJumpObjectiveWork(Int per_nonzero) {
         pre_root_feasibility_jump_objective_work_ = std::max<Int>(0, per_nonzero);
     }
@@ -2345,7 +2345,7 @@ private:
     bool pre_root_feasibility_jump_enabled_ = true;
     Int pre_root_feasibility_jump_fresh_retries_ = 7;
     Int pre_root_feasibility_jump_fresh_work_ = 1024;
-    Int pre_root_feasibility_jump_objective_work_ = 0;
+    Int pre_root_feasibility_jump_objective_work_ = 256;
     bool feasibility_jump_before_presolve_ = false;
     bool pre_root_lp_free_enabled_ = false;
     bool pre_root_lp_free_early_stop_ = true;

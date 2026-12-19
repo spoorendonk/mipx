@@ -944,6 +944,8 @@ TreeCutRun solveWithTreeCuts(const LpProblem& lp, Int threads, bool pool, bool l
         solver.setObjectivePropagationEnabled(false);
         solver.setCutoffProbing(false);
         solver.setLpObjectiveCutoffEnabled(false);  // It stops an LP short of its ray.
+        // With the jump's objective phase the tree has no LP proofs left to count.
+        solver.setPreRootFeasibilityJumpObjectiveWork(0);
     }
     solver.setNodeLimit(node_limit);
     solver.setHeuristicSeed(1);
