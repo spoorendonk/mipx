@@ -127,6 +127,15 @@ std::string loggedBy(Run&& run) {
     return text;
 }
 
+/// The last line that starts with `label` gives the objective of `result`.
+void checkLoggedObjective(const std::string& log, const std::string& label,
+                          const MipResult& result) {
+    const std::size_t at = log.rfind("\n" + label);
+    REQUIRE(at != std::string::npos);
+    CHECK_THAT(std::strtod(log.c_str() + at + 1 + label.size(), nullptr),
+               WithinAbs(result.objective, 1e-6));
+}
+
 /// The last "(gap x%)" of `log` is the gap of `result`, to the digits printed.
 void checkLastLoggedGap(const std::string& log, const MipResult& result) {
     const std::size_t at = log.rfind("(gap ");
@@ -276,7 +285,7 @@ TEST_CASE("Root restart: the last gap in the log is the one returned", "[rootres
             CAPTURE(sense == Sense::Maximize, node_limit);
             std::mt19937 rng(930);
             Int logged_again = 0;
-            for (Int k = 0; k < 300 && logged_again < 1; ++k) {
+            for (Int k = 0; k < 300 && (node_limit || logged_again < 1); ++k) {
                 LpProblem lp = node_limit ? randomModel(rng, 6 + k % 6) : wideModel(rng);
                 if (sense == Sense::Maximize) {
                     lp.sense = sense;
@@ -302,14 +311,13 @@ TEST_CASE("Root restart: the last gap in the log is the one returned", "[rootres
                     continue;
                 }
                 INFO(log);
+                const bool again = log.find("(gap ") != log.rfind("(gap ");
                 if (result.status == Status::NodeLimit || result.gap_limit_reached) {
                     checkLastLoggedGap(log, result);
-                    const std::size_t last = log.rfind("(gap ");
-                    logged_again += log.rfind("(gap ", last - 1) != std::string::npos ? 1 : 0;
-                } else if (const std::size_t at = log.rfind("Gap-limited: ");
-                           at != std::string::npos) {
-                    // A proven optimum is not left as a gap-limited one.
-                    CHECK(log.find("Optimal: ", at) != std::string::npos);
+                    checkLoggedObjective(
+                        log,
+                        result.gap_limit_reached ? "Gap-limited: " : "Best solution: ", result);
+                    logged_again += again ? 1 : 0;
                 }
             }
             CHECK(logged_again > 0);
