@@ -57,6 +57,40 @@ inline LpProblem randomModel(std::mt19937& rng, Index rows) {
     return lp;
 }
 
+/// Covering rows over 40 binaries, which presolve leaves as they are, so that
+/// one fixed column is well below an early restart's 10%.
+inline LpProblem wideModel(std::mt19937& rng) {
+    constexpr Index kCols = 40;
+    constexpr Index kRows = 12;
+    std::uniform_int_distribution<int> cost(5, 40);
+    std::uniform_int_distribution<int> coefficient(2, 9);
+    std::uniform_real_distribution<Real> unit(0.0, 1.0);
+    LpProblem lp;
+    lp.num_cols = kCols;
+    lp.num_rows = kRows;
+    for (Index j = 0; j < kCols; ++j) {
+        lp.obj.push_back(cost(rng));
+    }
+    lp.col_lower.assign(kCols, 0.0);
+    lp.col_upper.assign(kCols, 1.0);
+    lp.col_type.assign(kCols, VarType::Binary);
+    std::vector<Triplet> entries;
+    for (Index i = 0; i < kRows; ++i) {
+        Real sum = 0.0;
+        for (Index j = 0; j < kCols; ++j) {
+            if (unit(rng) < 0.4) {
+                const Real a = coefficient(rng);
+                entries.push_back({i, j, a});
+                sum += a;
+            }
+        }
+        lp.row_lower.push_back(std::floor(0.4 * sum));
+        lp.row_upper.push_back(kInf);
+    }
+    lp.matrix = SparseMatrix(kRows, kCols, std::move(entries));
+    return lp;
+}
+
 inline Real objectiveOf(const LpProblem& lp, const std::vector<Real>& x) {
     return std::inner_product(x.begin(), x.end(), lp.obj.begin(), lp.obj_offset);
 }

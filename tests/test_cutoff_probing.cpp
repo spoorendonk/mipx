@@ -1,3 +1,4 @@
+#include "enumerated_models.h"
 #include "mipx/cutoff_probing.h"
 #include "mipx/dual_simplex.h"
 #include "mipx/lp_problem.h"
@@ -29,6 +30,16 @@ struct MipSolverCutoffProbingAccess {
         double work = 0.0;
         return solver.runRootCutoffProbing(lp, incumbent, {bound, primals, basis, reduced_costs},
                                            work) == MipSolver::CutoffProbingOutcome::Unchanged;
+    }
+    /// The fixings ahead of the root cuts (#918) on `lp`, which holds the root
+    /// LP's optimum; true if they were too few for a restart.
+    static bool tooFewFixedBeforeCuts(MipSolver& solver, const DualSimplexSolver& lp,
+                                      Real incumbent) {
+        double work = 0.0;
+        const auto primals = lp.getPrimalValues();
+        const auto reduced_costs = lp.getReducedCosts();
+        return solver.fixBeforeCuts(incumbent, {lp.getObjective(), primals, reduced_costs}, work) ==
+               MipSolver::EarlyFixingOutcome::TooFew;
     }
 };
 }  // namespace mipx::test
@@ -211,6 +222,69 @@ TEST_CASE("Cutoff probing: a pass that fixes no column leaves the root alone", "
     CHECK(reduced_costs == reduced_costs_before);
     CHECK(root_lp.getBasis() == basis_before);
     CHECK(root_lp.getPrimalValues() == primals_before);
+}
+
+TEST_CASE("Early root restart: too few fixings are undone", "[cutoffprobe][rootrestart]") {
+    std::mt19937 rng(922);
+    Int undone = 0;
+    Int kept = 0;
+    for (Int k = 0; k < 40; ++k) {
+        const LpProblem lp = wideModel(rng);
+        for (Real margin = 1.0; margin < 40.0; margin *= 1.5) {
+            CAPTURE(k, margin);
+            MipSolver solver;
+            solver.setVerbose(false);
+            solver.load(lp);
+            const LpProblem& problem = test::MipSolverCutoffProbingAccess::problem(solver);
+            const auto lower = problem.col_lower;
+            const auto upper = problem.col_upper;
+            DualSimplexSolver root_lp;
+            root_lp.setVerbose(false);
+            root_lp.load(problem);
+            REQUIRE(root_lp.solve().status == Status::Optimal);
+            const bool too_few = test::MipSolverCutoffProbingAccess::tooFewFixedBeforeCuts(
+                solver, root_lp, root_lp.getObjective() + margin);
+            const Int fixed = solver.getRootRestartStats().columns_fixed_before_cuts;
+            if (!too_few) {
+                kept += fixed >= 4 ? 1 : 0;
+                continue;
+            }
+            CHECK(fixed < 4);  // 10% of 40.
+            undone += fixed > 0 ? 1 : 0;
+            CHECK(problem.col_lower == lower);
+            CHECK(problem.col_upper == upper);
+        }
+    }
+    CHECK(undone > 0);
+    CHECK(kept > 0);
+}
+
+TEST_CASE("Early root restart: no fixing stays in the loaded model", "[cutoffprobe][rootrestart]") {
+    std::mt19937 rng(923);
+    Int restarted = 0;
+    for (Int k = 0; k < 40; ++k) {
+        const LpProblem lp = wideModel(rng);
+        DualSimplexSolver root_lp;
+        root_lp.setVerbose(false);
+        root_lp.load(lp);
+        REQUIRE(root_lp.solve().status == Status::Optimal);
+        for (const Real margin : {5.0, 15.0}) {
+            CAPTURE(k, margin);
+            MipSolver solver;
+            solver.setVerbose(false);
+            solver.setEarlyRootRestart(true);
+            solver.setObjectiveCutoff(root_lp.getObjective() + margin);
+            solver.load(lp);
+            const LpProblem& problem = test::MipSolverCutoffProbingAccess::problem(solver);
+            const auto lower = problem.col_lower;
+            const auto upper = problem.col_upper;
+            solver.solve();
+            restarted += solver.getRootRestartStats().before_cuts;
+            CHECK(problem.col_lower == lower);
+            CHECK(problem.col_upper == upper);
+        }
+    }
+    CHECK(restarted > 0);
 }
 
 TEST_CASE("Cutoff probing: later probes use the implications of earlier ones", "[cutoffprobe]") {

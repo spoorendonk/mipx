@@ -511,6 +511,9 @@ struct MipRootRestartStats {
     Int restarts = 0;
     Int columns_fixed = 0;  // Integer columns fixed at a restart, summed over them.
     Int before_cuts = 0;    // Restarts ahead of the cut loop (#918).
+    // Integer columns fixed ahead of the cut loop, those undone for being too
+    // few included, summed over the runs.
+    Int columns_fixed_before_cuts = 0;
 };
 
 /// A root heuristic that fixes a share of the integer columns and solves a

@@ -7666,7 +7666,10 @@ MipSolver::EarlyFixingOutcome MipSolver::fixBeforeCuts(Real incumbent, const Roo
     }
     const double seconds =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    cutoff_probing_stats_.time_seconds += seconds;
+    cutoff_probing_stats_.incumbent_optimal = !feasible;
     const auto [fixed, integers] = countFixedIntegers(problem_);
+    root_restart_stats_.columns_fixed_before_cuts += fixed - fixed_before;
     if (verbose_) {
         log_.log(
             "Fixing before the cuts: %d of %d integer columns by reduced costs, %d with probing, "
