@@ -95,7 +95,15 @@ public:
         }
     }
     void clearInfeasible() { infeasible_ = false; }
-    /// A propagate() so far left rows queued because the deadline had passed.
+    /// Whether the deadline has passed, for work that stops short at it, which
+    /// stoppedAtDeadline() then reports.
+    bool pastDeadline() {
+        const bool passed = deadline_.passed();
+        stopped_at_deadline_ = stopped_at_deadline_ || passed;
+        return passed;
+    }
+    /// pastDeadline() has been true: a propagate() so far left rows queued or
+    /// the merging left cliques.
     [[nodiscard]] bool stoppedAtDeadline() const { return stopped_at_deadline_; }
     /// Row visits of every propagate() so far.
     [[nodiscard]] std::uint64_t rowVisits() const { return row_visits_; }
@@ -146,7 +154,8 @@ bool prepareCliqueTable(PropagatorDomain& domain, PresolveCliqueTable& table,
 /// HiGHS's finaliseProbing and the start of applyConflictGraphSubstitutions:
 /// cleanupFixed; on a later call (kSetPacking) the set packing rows read in;
 /// with `merge_cliques` (#741) the cliques merged, the deleted rows and lifted
-/// entries moved to `out` and cleared from the table; a fixing of one column
+/// entries moved to `out` and cleared from the table, up to the domain's
+/// deadline (#878), which leaves the other cliques and their rows; a fixing of one column
 /// of a substitution fixes the other; propagate. Then `out` takes the
 /// domain's bounds and the substitutions of unfixed columns, which leave the
 /// table. Sets `out.infeasible` instead when a step proves infeasibility.

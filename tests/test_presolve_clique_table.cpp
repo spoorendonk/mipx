@@ -715,6 +715,50 @@ TEST_CASE("PresolveCliqueTable: each literal's list holds the cliques it is in",
     CHECK(compared > 10000);
 }
 
+TEST_CASE("PresolveCliqueTable: merging lifts a neighbour however many cliques it is in",
+          "[presolve][clique_table]") {
+    // Issue #878. The row x0 + x1 <= 1 and a clique of x0 and x2, with x1 and
+    // x2 in wide cliques of their own besides. Whether x2 joins the row turns
+    // on one lookup of x1 and x2: with few wide cliques x1's are marked, and
+    // x2's read for a mark; with many for x2 they are searched instead, and
+    // with many for x1 none is marked.
+    const auto [own1, own2] =
+        GENERATE(std::pair<Index, Index>{2, 2}, std::pair<Index, Index>{2, 60},
+                 std::pair<Index, Index>{40, 2}, std::pair<Index, Index>{40, 60});
+    const Index joint = GENERATE(0, 2, 3);  // The size of x1 and x2's clique, 0 for none.
+    CAPTURE(own1, own2, joint);
+    constexpr Index kWidth = 20;
+    const Index n = 4 + kWidth * (own1 + own2);
+    PresolveCliqueTable table(n);
+    TestDomain dom(n, table);
+    Index next = 4;
+    for (const auto& [col, own] : {std::pair{Index{1}, own1}, std::pair{Index{2}, own2}}) {
+        for (Index c = 0; c < own; ++c) {
+            std::vector<CV> clique{CV{col, 1}};
+            for (Index k = 0; k < kWidth; ++k) {
+                clique.push_back(CV{next++, 1});
+            }
+            table.addClique(dom, clique);
+        }
+    }
+    table.addClique(dom, {CV{0, 1}, CV{1, 1}}, false, 0);
+    table.addClique(dom, {CV{0, 1}, CV{2, 1}});
+    if (joint == 2) {
+        table.addClique(dom, {CV{1, 1}, CV{2, 1}});
+    } else if (joint == 3) {
+        table.addClique(dom, {CV{1, 1}, CV{2, 1}, CV{3, 1}});
+    }
+    table.runCliqueMerging(dom, 100);
+    REQUIRE_FALSE(dom.infeasible());
+
+    const auto& extensions = table.getCliqueExtensions();
+    REQUIRE(extensions.size() == (joint == 0 ? 0 : 1));
+    if (joint != 0) {
+        CHECK(extensions[0].first == 0);
+        CHECK(extensions[0].second == CV{2, 1});
+    }
+}
+
 TEST_CASE("PresolveCliqueTable: separateCliques finds a random graph's largest cliques",
           "[presolve][clique_table]") {
     // Issue #917. Columns 0-19 have the value 0.4 and 20-39 zero. With `wide`,

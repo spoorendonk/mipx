@@ -48,8 +48,7 @@ bool PropagatorDomain::sweepRows() {
     constexpr Int kVisitsPerPoll = 1000;
     Int left = row_budget_;
     while (left > 0) {
-        if (deadline_.passed()) {
-            stopped_at_deadline_ = true;
+        if (pastDeadline()) {
             return true;
         }
         const Int chunk = std::min(left, kVisitsPerPoll);
@@ -119,7 +118,8 @@ void finaliseCliqueTable(PropagatorDomain& domain, const DomainPropagator& dp,
         table.extractCliques(domain, problem, false);
     }
     if (!domain.infeasible() && merge_cliques) {
-        table.runCliqueMerging(domain, problem.matrix.numNonzeros());
+        table.runCliqueMerging(domain, problem.matrix.numNonzeros(),
+                               [&domain] { return domain.pastDeadline(); });
         out.deleted_rows = std::move(table.getDeletedRows());
         table.getDeletedRows().clear();
         for (const auto& [row, v] : table.getCliqueExtensions()) {

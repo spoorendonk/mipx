@@ -1242,8 +1242,9 @@ void PresolveCliqueTable::queryNeighbourhood(std::vector<Index>& neighbourhood_i
         return;
     }
     if (!markNeighbours(v, kMarksPerLookup * n)) {
+        const bool marked = markCliques(v, kMarksPerLookup * n);
         for (Index i = 0; i < n; ++i) {
-            if (haveCommonClique(v, q[i])) {
+            if (marked ? inMarkedClique(v, q[i]) : haveCommonClique(v, q[i])) {
                 neighbourhood_inds.push_back(i);
             }
         }
@@ -1296,6 +1297,36 @@ bool PresolveCliqueTable::markNeighbours(CliqueVar v, Index max_marks) const {
         mark(cliqueid);
     }
     return true;
+}
+
+bool PresolveCliqueTable::markCliques(CliqueVar v, Index max_marks) const {
+    const auto& large = inverted_[at(v.index())];
+    if (std::ssize(large) > max_marks) {
+        return false;
+    }
+    if (++clique_stamp_ == 0) {
+        clique_mark_.clear();  // The stamps have wrapped round.
+        clique_stamp_ = 1;
+    }
+    clique_mark_.resize(cliques_.size(), 0);
+    for (const auto& entry : large) {
+        clique_mark_[at(entry.clique)] = clique_stamp_;
+    }
+    return true;
+}
+
+bool PresolveCliqueTable::inMarkedClique(CliqueVar v, CliqueVar u) const {
+    const auto& large = inverted_[at(u.index())];
+    if (v.col == u.col || large.size() > kReadsPerSearch * inverted_[at(v.index())].size()) {
+        return haveCommonClique(v, u);
+    }
+    ++num_neighbourhood_queries_;  // As findCommonCliqueId would.
+    if (!inverted_two_[at(v.index())].empty() && !inverted_two_[at(u.index())].empty() &&
+        size_two_cliques_.contains(edgeKey(v, u))) {
+        return true;
+    }
+    return std::ranges::any_of(
+        large, [&](const auto& entry) { return clique_mark_[at(entry.clique)] == clique_stamp_; });
 }
 
 Index PresolveCliqueTable::shrinkToNeighbourhood(std::vector<Index>& neighbourhood_inds,

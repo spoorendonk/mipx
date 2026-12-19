@@ -376,6 +376,11 @@ private:
     /// neighbour_mark_. False, with none stamped, when v's cliques hold more
     /// than `max_marks` literals.
     bool markNeighbours(CliqueVar v, Index max_marks) const;
+    /// Stamp v's cliques of three or more in clique_mark_. False, with none
+    /// stamped, when there are more than `max_marks`.
+    bool markCliques(CliqueVar v, Index max_marks) const;
+    /// haveCommonClique(v, u), for a v whose cliques markCliques stamped last.
+    [[nodiscard]] bool inMarkedClique(CliqueVar v, CliqueVar u) const;
     /// Keep in q[0, n) only the literals in a common clique with v, in
     /// order; returns how many.
     Index shrinkToNeighbourhood(std::vector<Index>& neighbourhood_inds, CliqueVar v, CliqueVar* q,
@@ -456,12 +461,20 @@ private:
     std::vector<Index> deletedrows_;
     std::vector<std::uint8_t> col_deleted_;
 
-    // Clique entries queryNeighbourhood marks rather than look one literal up:
-    // a lookup is a few searches, a mark one write (#917).
+    // Clique entries, or else cliques, queryNeighbourhood marks rather than
+    // look one literal up: a lookup is a few searches, a mark one write (#917).
     static constexpr Index kMarksPerLookup = 16;
+    // Cliques of a literal inMarkedClique reads the marks of rather than
+    // search them for one of the marked cliques.
+    static constexpr std::size_t kReadsPerSearch = 16;
     // Per literal, the last markNeighbours call that stamped it.
     mutable std::vector<std::uint32_t> neighbour_mark_;
     mutable std::uint32_t neighbour_stamp_ = 0;
+    // Per clique, the last markCliques call that stamped it: on ns1760995 a
+    // literal's cliques hold too many literals to mark, and searching one
+    // literal's cliques for another's took half of presolve (#878).
+    mutable std::vector<std::uint32_t> clique_mark_;
+    mutable std::uint32_t clique_stamp_ = 0;
 
     // Merging's scratch and its record of lifted entries.
     std::vector<std::uint8_t> iscandidate_;

@@ -6911,6 +6911,31 @@ TEST_CASE("Presolve: a passed pass deadline stops only the enumeration", "[preso
     CHECK(stopped_kept);
 }
 
+TEST_CASE("finaliseCliqueTable: the domain's deadline stops the merging", "[presolve]") {
+    // Issue #878. Unstopped, merging lifts x2 into the first row and deletes
+    // the other two; past the deadline it leaves every row as it was.
+    const LpProblem lp = buildCliqueMergingMip(false);
+    for (const bool stop : {false, true}) {
+        INFO("stop " << stop);
+        std::atomic<bool> flag{false};
+        PresolveCliqueTable table(lp.num_cols);
+        DomainPropagator dp;
+        dp.load(lp);
+        PropagatorDomain domain(dp, &table, lp.num_rows, Deadline{}.orStop(&flag));
+        REQUIRE(prepareCliqueTable(domain, table, lp, CliqueExtraction::kAllRows));
+        REQUIRE_FALSE(domain.stoppedAtDeadline());
+        flag = stop;
+        TableReductions out;
+        out.lower = lp.col_lower;
+        out.upper = lp.col_upper;
+        finaliseCliqueTable(domain, dp, table, lp, CliqueExtraction::kAllRows, true, out);
+        CHECK_FALSE(out.infeasible);
+        CHECK(domain.stoppedAtDeadline() == stop);
+        CHECK(out.lifted.size() == (stop ? 0 : 1));
+        CHECK(out.deleted_rows.size() == (stop ? 0 : 2));
+    }
+}
+
 TEST_CASE("Presolve: enumeration reports infeasibility", "[presolve]") {
     Presolver presolver;
     presolver.setOptions(enumerationOptions());
