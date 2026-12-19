@@ -529,6 +529,7 @@ struct MipRootRestartStats {
 /// heuristic (#765) fixes what reduced costs would at a lower cutoff.
 struct MipRootSubMipStats {
     bool ran = false;             // The heuristic started.
+    Int tree_calls = 0;           // RINS's in the solve's own tree.
     Int dive_nodes = 0;           // LP relaxations the dive evaluated.
     Int backtracks = 0;           // Pruned dive nodes, flipped or popped.
     Int sub_mips = 0;             // Sub-MIPs solved (a retry adds one).
@@ -932,9 +933,9 @@ public:
     /// At kMaxRootSubMipLevel there are none.
     void setRootSubMipLevel(Int level) { root_submip_level_ = level; }
     /// Run HiGHS's RINS sub-MIP (#870) at the nodes of the serial tree, under an
-    /// incumbent and an LP iteration budget, and in the trees of the root
-    /// sub-MIPs, which are always serial. Off with setRootSubMipsEnabled(false),
-    /// as it shares their budget.
+    /// incumbent and an LP iteration budget and at least 100 nodes apart (#936),
+    /// and in the trees of the root sub-MIPs, which are always serial. Off with
+    /// setRootSubMipsEnabled(false), as it shares their budget.
     void setSubMipRinsEnabled(bool enabled) { submip_rins_enabled_ = enabled; }
     /// setStallNodeLimit of the root sub-MIPs and RINS's that this solve starts
     /// itself (#881). Zero is no limit. The default is HiGHS's 12. HiGHS also has

@@ -622,6 +622,30 @@ TEST_CASE("Sub-MIP RINS: outside a sub-MIP it solves sub-MIPs and keeps the opti
     CHECK(improved > 0);
 }
 
+TEST_CASE("Sub-MIP RINS: its calls in a tree are a number of nodes apart", "[rootsubmip]") {
+    std::mt19937 rng(8705);
+    Int repeated = 0;  // Solves with RINS at least twice.
+    // In a sub-MIP the effort rule alone allows RINS at nearly every node.
+    for (const Int level : {0, MipSolver::kMaxRootSubMipLevel - 1}) {
+        for (Int k = 0; k < 5; ++k) {
+            const LpProblem lp = randomKnapsacks(rng, 60, 10);
+            MipSolver solver;
+            useWeakRoot(solver);
+            solver.setRootSubMipLevel(level);
+            solver.setSubMipRinsEnabled(true);
+            solver.setNodeLimit(1000);
+            solver.load(lp);
+            const MipResult result = solver.solve();
+            const auto& rins = solver.getSubMipRinsStats();
+            CAPTURE(level, k, result.nodes, rins.tree_calls);
+            CHECK(rins.tree_calls <= 1 + result.nodes / kSubMipRinsNodeSpacing);
+            CHECK((rins.tree_calls > 0) == rins.ran);
+            repeated += rins.tree_calls > 1 ? 1 : 0;
+        }
+    }
+    CHECK(repeated > 0);
+}
+
 TEST_CASE("Sub-MIP RINS: it needs the root sub-MIPs and a level below the last", "[rootsubmip]") {
     std::mt19937 rng(8702);
     Int ran = 0;
@@ -858,6 +882,34 @@ TEST_CASE("Stall limit: the root sub-MIPs take it and the solve's tree does not"
             }
             rins_stalled += rins;
             stalled += stopped;
+        }
+    }
+    // RINS is called too seldom in those small trees for one of its own to stall.
+    for (Int k = 0; k < 10; ++k) {
+        const LpProblem lp = randomKnapsacks(rng, 40, 5);
+        const auto solveWith = [&](MipSolver& solver, bool rins, Int nodes) {
+            useWeakRoot(solver);
+            solver.setSubMipStallNodes(nodes);
+            solver.setSubMipRinsEnabled(rins);
+            solver.load(lp);
+            return solver.solve();
+        };
+        MipSolver plain;
+        const MipResult reference = solveWith(plain, false, 0);
+        REQUIRE(reference.status == Status::Optimal);
+        for (const Int nodes : {0, 1}) {
+            CAPTURE(k, nodes);
+            MipSolver solver;
+            const MipResult result = solveWith(solver, true, nodes);
+            CHECK_FALSE(solver.getSearchStats().stall_limit_reached);
+            REQUIRE(result.status == Status::Optimal);
+            CHECK_THAT(result.objective, WithinAbs(reference.objective, kObjTol));
+            REQUIRE(holds(lp, result.solution, 1e-6));
+            const Int rins = solver.getSubMipRinsStats().sub_mips_stalled;
+            if (nodes == 0) {
+                CHECK(rins == 0);
+            }
+            rins_stalled += rins;
         }
     }
     CAPTURE(stalled, rins_stalled);

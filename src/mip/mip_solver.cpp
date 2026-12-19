@@ -5389,6 +5389,7 @@ void MipSolver::setSerialNodePolicyOverride(std::optional<NodePolicy> policy) {
 /// Add one run's counts to the total; the fixing rate is the last run's.
 static void addSubMipStats(MipRootSubMipStats& total, const MipRootSubMipStats& run) {
     total.ran = total.ran || run.ran;
+    total.tree_calls += run.tree_calls;
     total.dive_nodes += run.dive_nodes;
     total.backtracks += run.backtracks;
     total.sub_mips += run.sub_mips;
@@ -5470,6 +5471,7 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
                              subMipHeuristicsHandleModel();
     Int tree_node_lp_iters = 0;
     Int tree_leaves = 0;
+    std::optional<Int> last_submip_rins_node;
     Int rins_calls = 0;
     Int rins_solves = 0;
     Int rins_found = 0;
@@ -5882,8 +5884,11 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
 
         // HiGHS's RINS (#870), at nodes taken from the queue, not in a plunge.
         tree_leaves += children.empty() ? 1 : 0;
-        if (submip_rins && branched && node_scratch.from_queue && incumbent < kInf &&
-            timeLeft() > 0.0) {
+        const bool submip_rins_due =
+            !last_submip_rins_node ||
+            nodes_explored - *last_submip_rins_node >= kSubMipRinsNodeSpacing;
+        if (submip_rins && submip_rins_due && branched && node_scratch.from_queue &&
+            incumbent < kInf && timeLeft() > 0.0) {
             Real open_weight = queue.openWeight();
             for (const auto& child : children) {
                 open_weight += std::ldexp(1.0, -child.depth);
@@ -5897,8 +5902,10 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
                 const Real before = incumbent;
                 runSubMipRins(lp, node_primals, root_primals, nodes_explored, total_lp_iters,
                               allowed, solution_pool, incumbent, best_solution);
-                const auto& s = last_submip_rins_stats_;
+                auto& s = last_submip_rins_stats_;
                 if (s.ran) {
+                    last_submip_rins_node = nodes_explored;
+                    s.tree_calls = 1;
                     addSubMipStats(submip_rins_stats_, s);
                 }
                 total_lp_iters += s.lp_iterations;

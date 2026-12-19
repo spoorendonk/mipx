@@ -46,6 +46,12 @@ void loadSubMip(MipSolver& sub_solver, const LpProblem& sub, const SubMipSetting
 [[nodiscard]] MipResult solveSubMip(const LpProblem& sub, const SubMipSettings& settings,
                                     const Deadline& deadline, NestedSubMips* nested = nullptr);
 
+/// The fewest nodes from one RINS of a tree to its next (#936). HiGHS considers
+/// its heuristics once before it plunges, for up to 100 nodes; here, without
+/// plunging (the default), every node under an incumbent is taken from the
+/// queue, and the effort rule alone let RINS run at several in a row.
+inline constexpr Int kSubMipRinsNodeSpacing = 100;
+
 /// Whether another heuristic may start: below 80% of the iterations in a
 /// sub-MIP; else below 5% and 10000 as the tree starts. Later on, below 5% of
 /// what the whole solve is estimated to take, times a factor that rises from
