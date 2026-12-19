@@ -1,20 +1,21 @@
 #include "row_price_kernel.h"
 
+#include "../simd.h"
+
 #include <algorithm>
+#include <bit>
 #include <cassert>
 #include <cstddef>
 #include <vector>
 
-// Also under MIPX_FP_CONTRACT_OFF: the products and sums are the scalar loop's.
-#if defined(__AVX2__)
-#include <immintrin.h>
-#endif
-
 namespace mipx {
 
-void addScaledSimd(SparseWorkVector& y, Real scale, std::span<const Index> indices,
-                   std::span<const Real> values) {
-#if defined(__AVX2__)
+namespace {
+
+// Under MIPX_FP_CONTRACT_OFF too: the products and sums are addScaled()'s.
+template <class Real4>
+void addScaledBlocks(SparseWorkVector& y, Real scale, std::span<const Index> indices,
+                     std::span<const Real> values) {
     assert(indices.size() == values.size());
     const std::size_t n = indices.size();
     if (n < 4) {
@@ -44,58 +45,87 @@ void addScaledSimd(SparseWorkVector& y, Real scale, std::span<const Index> indic
         dense[i] = sum == 0.0 ? SparseWorkVector::kCancelled : sum;
     };
 
-    const __m256d scale4 = _mm256_set1_pd(scale);
-    const __m256d cancelled = _mm256_set1_pd(SparseWorkVector::kCancelled);
-    const __m256d zero = _mm256_setzero_pd();
+    const Real4 scale4 = Real4::broadcast(scale);
+    const Real4 cancelled = Real4::broadcast(SparseWorkVector::kCancelled);
     std::size_t p = 0;
     for (; p + 4 <= n; p += 4) {
-        const __m256d delta = _mm256_mul_pd(scale4, _mm256_loadu_pd(val + p));
-        const Index i0 = idx[p];
-        const Index i1 = idx[p + 1];
-        const Index i2 = idx[p + 2];
-        const Index i3 = idx[p + 3];
+        const Real4 delta = scale4 * Real4::load(val + p);
+        const Index* const i = idx + p;
         // A zero product, or a column repeated next to itself, as a caller's
         // CSR with sorted rows may hold, takes the scalar loop.
-        if (_mm256_movemask_pd(_mm256_cmp_pd(delta, zero, _CMP_EQ_OQ)) != 0 || i0 == i1 ||
-            i1 == i2 || i2 == i3) [[unlikely]] {
+        if (delta.zeroBits() != 0 || i[0] == i[1] || i[1] == i[2] || i[2] == i[3]) [[unlikely]] {
             for (std::size_t q = p; q < p + 4; ++q) {
                 addOne(q);
             }
             continue;
         }
-        assert(std::min({i0, i1, i2, i3}) >= 0 && std::max({i0, i1, i2, i3}) < y.size());
-        assert(i0 != i2 && i0 != i3 && i1 != i3);
-        const __m128d lo = _mm_loadh_pd(_mm_load_sd(dense + i0), dense + i1);
-        const __m128d hi = _mm_loadh_pd(_mm_load_sd(dense + i2), dense + i3);
-        const __m256d before = _mm256_set_m128d(hi, lo);
-        __m256d sum = _mm256_add_pd(before, delta);
-        sum = _mm256_blendv_pd(sum, cancelled, _mm256_cmp_pd(sum, zero, _CMP_EQ_OQ));
-        const auto first =
-            static_cast<unsigned>(_mm256_movemask_pd(_mm256_cmp_pd(before, zero, _CMP_EQ_OQ)));
+        assert(std::min({i[0], i[1], i[2], i[3]}) >= 0 &&
+               std::max({i[0], i[1], i[2], i[3]}) < y.size());
+        assert(i[0] != i[2] && i[0] != i[3] && i[1] != i[3]);
+        const Real4 before = Real4::loadAt(dense, i);
+        const unsigned first = before.zeroBits();
         if (first != 0) {
-            touched[count] = i0;
-            count += first & 1U;
-            touched[count] = i1;
-            count += (first >> 1) & 1U;
-            touched[count] = i2;
-            count += (first >> 2) & 1U;
-            touched[count] = i3;
-            count += first >> 3;
+            for (unsigned l = 0; l < 4; ++l) {
+                touched[count] = i[l];
+                count += (first >> l) & 1U;
+            }
         }
-        const __m128d sum_lo = _mm256_castpd256_pd128(sum);
-        const __m128d sum_hi = _mm256_extractf128_pd(sum, 1);
-        _mm_store_sd(dense + i0, sum_lo);
-        _mm_storeh_pd(dense + i1, sum_lo);
-        _mm_store_sd(dense + i2, sum_hi);
-        _mm_storeh_pd(dense + i3, sum_hi);
+        (before + delta).orWhereZero(cancelled).storeAt(dense, i);
     }
     for (; p < n; ++p) {
         addOne(p);
     }
     list.resize(count);
-#else
-    y.addScaled(scale, indices, values);
+}
+
+}  // namespace
+
+void addScaledSimd(SparseWorkVector& y, Real scale, std::span<const Index> indices,
+                   std::span<const Real> values) {
+    if constexpr (simd::kHasNativeReal4) {
+        addScaledBlocks<simd::NativeReal4>(y, scale, indices, values);
+    } else {
+        y.addScaled(scale, indices, values);
+    }
+}
+
+void addScaledUntracked(Real* y, Real scale, std::span<const Index> indices,
+                        std::span<const Real> values) {
+    assert(indices.size() == values.size());
+    const Index* const idx = indices.data();
+    const Real* const val = values.data();
+    const std::size_t n = indices.size();
+    for (std::size_t p = 0; p < n; ++p) {
+        y[idx[p]] += simd::noContract(scale * val[p]);
+    }
+}
+
+Index nonzeroIndices(const Real* x, Index n, Index* out) {
+    Index count = 0;
+    Index k = 0;
+#if defined(__AVX512F__) && defined(__AVX512VL__)
+    __m256i index = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+    const __m256i step = _mm256_set1_epi32(8);
+    for (; k + 8 <= n; k += 8) {
+        const __mmask8 nonzero =
+            _mm512_cmp_pd_mask(_mm512_loadu_pd(x + k), _mm512_setzero_pd(), _CMP_NEQ_UQ);
+        // Compressed in a register: the store form is microcoded on Zen 4.
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + count),
+                            _mm256_maskz_compress_epi32(nonzero, index));
+        count += std::popcount(static_cast<unsigned>(nonzero));
+        index = _mm256_add_epi32(index, step);
+    }
 #endif
+    for (; k < n; ++k) {
+        out[count] = k;
+        count += static_cast<Index>(x[k] != 0.0);
+    }
+    return count;
+}
+
+void addScaledPortable(SparseWorkVector& y, Real scale, std::span<const Index> indices,
+                       std::span<const Real> values) {
+    addScaledBlocks<simd::PortableReal4>(y, scale, indices, values);
 }
 
 }  // namespace mipx

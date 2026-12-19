@@ -106,8 +106,9 @@ set_property(SOURCE test_barrier.cpp test_barrier_dense_cols.cpp test_barrier_ti
 # Likewise presolve's working matrix (src/presolve/presolve_matrix.h, #326),
 # and the rank-revealing LU presolve will use (src/lp/rank_revealing_lu.h, #392),
 # PDLP's restart policy and fixed-point residual, and the row price's nonbasic
-# row copy (src/lp/nonbasic_row_matrix.h, #549) and its SIMD loop
-# (src/lp/row_price_kernel.h, #857), the triangular crash
+# row copy (src/lp/nonbasic_row_matrix.h, #549) and its loops
+# (src/lp/row_price_kernel.h, #857), the SIMD layer's dense kernels
+# (src/simd_dense.h, #894), the triangular crash
 # (src/lp/triangular_crash.h, #614), nested dissection
 # (src/lp/nd_ordering.h, #629), presolve's dependent equations
 # (src/presolve/dependent_equations.h, #679), activity tightening's

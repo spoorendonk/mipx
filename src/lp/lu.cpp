@@ -1,5 +1,6 @@
 #include "mipx/lu.h"
 
+#include "../simd.h"
 #include "mipx/deadline.h"
 #include "mipx/sparse_matrix.h"
 
@@ -17,10 +18,6 @@
 #include <tuple>
 #include <utility>
 #include <vector>
-
-#if defined(__AVX2__) && !defined(MIPX_FP_CONTRACT_OFF)
-#include <immintrin.h>
-#endif
 
 namespace mipx {
 
@@ -157,75 +154,28 @@ inline void prefetchRead([[maybe_unused]] const void* p) {
 }
 
 inline void denseAxpySubtract(std::span<Real> x, const Real* d, Real alpha) {
-    const Index n = static_cast<Index>(x.size());
-#if defined(__AVX2__) && !defined(MIPX_FP_CONTRACT_OFF)
-    const __m256d a = _mm256_set1_pd(alpha);
-    Index i = 0;
-    for (; i + 4 <= n; i += 4) {
-        __m256d xv = _mm256_loadu_pd(x.data() + i);
-        __m256d dv = _mm256_loadu_pd(d + i);
-#if defined(__FMA__)
-        xv = _mm256_fnmadd_pd(dv, a, xv);
-#else
-        xv = _mm256_sub_pd(xv, _mm256_mul_pd(dv, a));
-#endif
-        _mm256_storeu_pd(x.data() + i, xv);
+    if constexpr (simd::kDenseReal4) {
+        simd::axpy<simd::NativeReal4>(x.data(), d, -alpha, x.size());
+    } else {
+        for (std::size_t i = 0; i < x.size(); ++i) {
+            x[i] -= d[i] * alpha;
+        }
     }
-    for (; i < n; ++i) {
-        x[static_cast<std::size_t>(i)] -= d[i] * alpha;
-    }
-#else
-    for (Index i = 0; i < n; ++i) {
-        x[static_cast<std::size_t>(i)] -= d[i] * alpha;
-    }
-#endif
 }
 
 inline Real denseDot(const Real* a, std::span<const Real> x) {
-    const Index n = static_cast<Index>(x.size());
-    // The four-lane reduction changes summation order even without FMA.
-#if defined(__AVX2__) && !defined(MIPX_FP_CONTRACT_OFF)
-    __m256d acc = _mm256_setzero_pd();
-    Index i = 0;
-    for (; i + 4 <= n; i += 4) {
-        __m256d av = _mm256_loadu_pd(a + i);
-        __m256d xv = _mm256_loadu_pd(x.data() + i);
-#if defined(__FMA__)
-        acc = _mm256_fmadd_pd(av, xv, acc);
-#else
-        acc = _mm256_add_pd(acc, _mm256_mul_pd(av, xv));
-#endif
+    if constexpr (simd::kDenseReal4) {
+        return simd::dot<simd::NativeReal4>(a, x.data(), x.size());
+    } else {
+        Real sum = 0.0;
+        for (std::size_t i = 0; i < x.size(); ++i) {
+            sum += a[i] * x[i];
+        }
+        return sum;
     }
-    alignas(32) Real lanes[4];
-    _mm256_store_pd(lanes, acc);
-    Real sum = lanes[0] + lanes[1] + lanes[2] + lanes[3];
-    for (; i < n; ++i) {
-        sum += a[i] * x[static_cast<std::size_t>(i)];
-    }
-    return sum;
-#else
-    Real sum = 0.0;
-    for (Index i = 0; i < n; ++i) {
-        sum += a[i] * x[static_cast<std::size_t>(i)];
-    }
-    return sum;
-#endif
 }
 
-// Returns x unchanged, but as a rounded value the compiler cannot contract
-// into a following add/sub. Emits no instructions. Keeps the update's
-// rounding as it was before #532 (GCC would otherwise fuse it into an FMA,
-// and the changed rounding changes the pivots). Do not remove.
-[[gnu::always_inline]] inline Real noContract(Real x) {
-#if defined(__GNUC__) && defined(__x86_64__)
-    asm("" : "+x"(x));
-#elif defined(__GNUC__) && defined(__aarch64__)
-    asm("" : "+w"(x));
-#elif defined(__GNUC__)
-    asm("" : "+m"(x));  // other targets: a store/reload, still exact
-#endif
-    return x;
-}
+using simd::noContract;
 
 }  // namespace
 

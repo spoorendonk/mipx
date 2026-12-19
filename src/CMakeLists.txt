@@ -1,5 +1,6 @@
 add_library(mipx STATIC
     core.cpp
+    simd_dense.cpp
     lp/sparse_matrix.cpp
     lp/lp_problem.cpp
     lp/lp_solver.cpp

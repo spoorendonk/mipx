@@ -1,10 +1,13 @@
 #include "lp/row_price_kernel.h"
 #include "mipx/sparse_work_vector.h"
+#include "simd_dense.h"
 
 #include <algorithm>
 #include <bit>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <cmath>
 #include <cstdint>
 #include <numeric>
 #include <random>
@@ -119,7 +122,8 @@ TEST_CASE("SparseWorkVector addScaled matches add entry for entry", "[core]") {
     }
 }
 
-TEST_CASE("addScaledSimd matches addScaled bit for bit", "[core][row_price]") {
+TEST_CASE("addScaledSimd matches addScaled bit for bit", "[core][row_price][simd]") {
+    const auto kernel = GENERATE(&addScaledSimd, &addScaledPortable);
     std::mt19937 rng(857);
     std::uniform_real_distribution<Real> real(-3.0, 3.0);  // rounds, so a fused multiply-add shows
     std::uniform_int_distribution<int> small(-2, 2);       // zeros and exact cancellation
@@ -152,7 +156,7 @@ TEST_CASE("addScaledSimd matches addScaled bit for bit", "[core][row_price]") {
                     values.push_back(rounding ? real(rng) : small(rng));
                 }
                 const Real scale = rounding ? real(rng) : 0.5 * small(rng);
-                addScaledSimd(simd, scale, indices, values);
+                kernel(simd, scale, indices, values);
                 scalar.addScaled(scale, indices, values);
             }
             CHECK(std::ranges::equal(simd.touched(), scalar.touched()));
@@ -162,6 +166,72 @@ TEST_CASE("addScaledSimd matches addScaled bit for bit", "[core][row_price]") {
             simd.clear();
             scalar.clear();
         }
+    }
+}
+
+TEST_CASE("addScaledUntracked and nonzeroIndices give addScaled's row", "[core][row_price][simd]") {
+    std::mt19937 rng(894);
+    std::uniform_real_distribution<Real> real(-3.0, 3.0);
+    std::uniform_int_distribution<int> small(-2, 2);  // zeros and exact cancellation
+    for (const Index size : {1, 7, 8, 9, 200}) {
+        std::uniform_int_distribution<Index> index(0, size - 1);  // repeats
+        std::uniform_int_distribution<Index> length(0, size);
+        for (int round = 0; round < 60; ++round) {
+            const bool rounding = round % 2 == 0;
+            std::vector<Real> untracked(static_cast<std::size_t>(size), 0.0);
+            SparseWorkVector scalar(size);
+            for (int row = 0; row < 6; ++row) {
+                std::vector<Index> indices;
+                std::vector<Real> values;
+                for (Index p = length(rng); p > 0; --p) {
+                    indices.push_back(index(rng));
+                    values.push_back(rounding ? real(rng) : small(rng));
+                }
+                const Real scale = rounding ? real(rng) : 0.5 * small(rng);
+                addScaledUntracked(untracked.data(), scale, indices, values);
+                scalar.addScaled(scale, indices, values);
+            }
+            std::vector<Index> expected;
+            for (Index i = 0; i < size; ++i) {
+                // An entry that cancelled is kCancelled there and zero here.
+                const Real want = scalar[i] == SparseWorkVector::kCancelled ? 0.0 : scalar[i];
+                CHECK(untracked[static_cast<std::size_t>(i)] == want);
+                if (want != 0.0) {
+                    expected.push_back(i);
+                }
+            }
+            std::vector<Index> listed(static_cast<std::size_t>(size) + 8, -1);
+            const Index count = nonzeroIndices(untracked.data(), size, listed.data());
+            listed.resize(static_cast<std::size_t>(count));
+            CHECK(listed == expected);
+        }
+    }
+}
+
+TEST_CASE("The SIMD layer's axpy and dot match the portable ones", "[core][simd]") {
+    std::mt19937 rng(894);
+    std::uniform_real_distribution<Real> real(-3.0, 3.0);
+    for (std::size_t n = 0; n < 40; ++n) {
+        std::vector<Real> x(n);
+        std::vector<Real> y(n);
+        for (std::size_t k = 0; k < n; ++k) {
+            x[k] = real(rng);
+            y[k] = real(rng);
+        }
+        const Real a = real(rng);
+        std::vector<Real> native = y;
+        std::vector<Real> portable = y;
+        simd::axpyNative(native.data(), x.data(), a, n);
+        simd::axpyPortable(portable.data(), x.data(), a, n);
+        Real sum = 0.0;
+        for (std::size_t k = 0; k < n; ++k) {
+            const Real want = y[k] + a * x[k];
+            CHECK(std::abs(native[k] - want) <= 1e-14);
+            CHECK(std::abs(portable[k] - want) <= 1e-14);
+            sum += x[k] * y[k];
+        }
+        CHECK(std::abs(simd::dotNative(x.data(), y.data(), n) - sum) <= 1e-12);
+        CHECK(std::abs(simd::dotPortable(x.data(), y.data(), n) - sum) <= 1e-12);
     }
 }
 
