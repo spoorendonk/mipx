@@ -211,6 +211,8 @@ void printUsage(FILE* out) {
                  "[--probe-start basis|factors|factors-and-weights (default factors)] "
                  "[--strong-branch-lp-budget|--no-strong-branch-lp-budget] "
                  "[--probe-until-best-reliable|--no-probe-until-best-reliable] "
+                 "[--probe-every-unreliable|--no-probe-every-unreliable] "
+                 "[--strong-branch-reliability <n>] "
                  "[--tighten-refuted-sides|--no-tighten-refuted-sides] "
                  "[--inherit-bounds|--no-inherit-bounds] "
                  "[--directional-inference (serial tree)] "
@@ -541,6 +543,8 @@ int main(int argc, char* argv[]) {
     bool lp_objective_cutoff = true;
     mipx::ProbeStart probe_start = mipx::ProbeStart::Factors;
     bool probe_until_best_reliable = false;
+    bool probe_every_unreliable = false;
+    std::optional<int> strong_branch_reliability;
     bool tighten_refuted_sides = false;
     bool print_conflict_bench_stats = false;
     bool print_rapid_learning_bench_stats = false;
@@ -1058,6 +1062,16 @@ int main(int argc, char* argv[]) {
             probe_until_best_reliable = true;
         } else if (arg == "--no-probe-until-best-reliable") {
             probe_until_best_reliable = false;
+        } else if (arg == "--probe-every-unreliable") {
+            probe_every_unreliable = true;
+        } else if (arg == "--no-probe-every-unreliable") {
+            probe_every_unreliable = false;
+        } else if (arg == "--strong-branch-reliability" && i + 1 < argc) {
+            strong_branch_reliability = std::atoi(argv[++i]);
+            if (*strong_branch_reliability < 1) {
+                std::fprintf(stderr, "Error: --strong-branch-reliability must be at least 1\n");
+                return 1;
+            }
         } else if (arg == "--tighten-refuted-sides") {
             tighten_refuted_sides = true;
         } else if (arg == "--no-tighten-refuted-sides") {
@@ -1833,6 +1847,10 @@ int main(int argc, char* argv[]) {
                      "Error: --probe-until-best-reliable needs --strong-branch-lp-budget\n");
         return 1;
     }
+    if (probe_every_unreliable && !strong_branch_lp_budget) {
+        std::fprintf(stderr, "Error: --probe-every-unreliable needs --strong-branch-lp-budget\n");
+        return 1;
+    }
     if (lazy_rows && sifting) {
         std::fprintf(stderr, "Error: --lazy-rows and --sifting cannot be combined\n");
         return 1;
@@ -2090,6 +2108,10 @@ int main(int argc, char* argv[]) {
             solver.setProbeStart(probe_start);
             solver.setStrongBranchLpBudgetEnabled(strong_branch_lp_budget);
             solver.setProbeUntilBestReliable(probe_until_best_reliable);
+            solver.setProbeEveryUnreliable(probe_every_unreliable);
+            if (strong_branch_reliability) {
+                solver.setStrongBranchReliability(*strong_branch_reliability);
+            }
             solver.setTightenRefutedSidesEnabled(tighten_refuted_sides);
             solver.setInheritBoundsEnabled(inherit_bounds);
             solver.setDirectionalInferenceEnabled(directional_inference);

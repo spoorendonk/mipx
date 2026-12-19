@@ -188,6 +188,40 @@ TEST_CASE("CLI: --probe-until-best-reliable changes the probing, under the LP bu
     CHECK(refused.mentions("--probe-until-best-reliable needs --strong-branch-lp-budget"));
 }
 
+TEST_CASE("CLI: --probe-every-unreliable and --strong-branch-reliability add probes",
+          "[cli][mip]") {
+    const std::string solve =
+        "'" + testDataDir() + "/root_cuts_mip.lp' --no-presolve --no-cuts --verbose ";
+    const auto probes = [](const CliRun& run) {
+        CHECK(run.exit_code == 0);
+        CHECK(run.mentions("Objective: 2.5800000000e+02"));
+        const std::string key = " probes=";
+        const auto line = run.output.find("\nBranching: ");
+        REQUIRE(line != std::string::npos);
+        const auto at = run.output.find(key, line);
+        REQUIRE(at != std::string::npos);
+        return std::atoll(run.output.c_str() + at + key.size());
+    };
+    for (const auto* threads : {"--threads 1 ", "--threads 2 "}) {
+        CAPTURE(threads);
+        const auto off = probes(runSolver(solve + threads));
+        const auto every = probes(runSolver(solve + threads + "--probe-every-unreliable"));
+        CHECK(every > off);
+        CHECK(probes(runSolver(solve + threads +
+                               "--probe-every-unreliable --strong-branch-reliability 8")) > every);
+        CHECK(probes(runSolver(solve + threads +
+                               "--probe-every-unreliable --no-probe-every-unreliable")) == off);
+    }
+    CHECK(probes(runSolver(
+              solve + "--threads 2 --parallel-mode opportunistic --probe-every-unreliable")) > 0);
+    const auto refused = runSolver(solve + "--no-strong-branch-lp-budget --probe-every-unreliable");
+    CHECK(refused.exit_code == 1);
+    CHECK(refused.mentions("--probe-every-unreliable needs --strong-branch-lp-budget"));
+    const auto zero = runSolver(solve + "--strong-branch-reliability 0");
+    CHECK(zero.exit_code == 1);
+    CHECK(zero.mentions("--strong-branch-reliability must be at least 1"));
+}
+
 TEST_CASE("CLI: --tighten-refuted-sides reports the sides", "[cli][mip]") {
     const std::string solve =
         "'" + testDataDir() + "/root_cuts_mip.lp' --no-presolve --no-cuts --verbose ";

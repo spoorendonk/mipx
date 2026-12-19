@@ -1521,6 +1521,30 @@ TEST_CASE("A spent strong-branch LP budget stops all but forced probing", "[bran
     CHECK(telemetry.strong_branch_probes == 4);
 }
 
+TEST_CASE("A deferred selection counts the node's earlier probes as spent", "[branching]") {
+    auto lp = twoBinaryProbeProblem();
+    const bool every = GENERATE(false, true);
+    const std::int64_t earlier = GENERATE(0, 25'001);
+    CAPTURE(every, earlier);
+    ScriptedBranchProbes solver(std::vector<LpResult>(4, {Status::Optimal, 1.0}));
+    solver.load(lp);
+    ReliabilityBranching branching;
+    branching.reset(lp.num_cols);
+    branching.setScoreMode(BranchScoreMode::Hybrid);
+    branching.setStrongBranchLpBudgetEnabled(true);
+    branching.setProbeEveryUnreliable(every);
+    BranchingTelemetry telemetry;
+    telemetry.strong_branch_probe_iters = earlier;
+    std::vector<StrongBranchPseudocostSample> samples;
+    const std::vector<Real> primals = {0.5, 0.5};
+    CHECK(branching
+              .selectDeferred(solver, lp, primals, lp.col_lower, lp.col_upper, 0.0, 8, telemetry,
+                              samples)
+              .variable >= 0);
+    CHECK(telemetry.strong_branch_probes == (earlier == 0 ? 4 : 0));
+    CHECK(telemetry.strong_branch_over_budget == (earlier == 0 ? 0 : 1));
+}
+
 namespace {
 
 // Column 0 is reliable at a cost of 10 a side. Column 1 has one sample a side,
@@ -1633,6 +1657,103 @@ TEST_CASE("Probing until the best is reliable stops once a probed column leads",
           std::pair{1, 2});
     // A closed side leads in both modes.
     CHECK(probes({{Status::Infeasible}, {Status::Optimal, 0.0}}) == std::pair{0, 2});
+}
+
+TEST_CASE("Probing every unreliable column goes below a reliable one", "[branching]") {
+    auto lp = twoBinaryProbeProblem();
+    const auto mode = GENERATE(BranchScoreMode::LargerGain, BranchScoreMode::Balanced,
+                               BranchScoreMode::Product, BranchScoreMode::Hybrid);
+    const bool deferred = GENERATE(false, true);
+    // What the probes of column 1 find: more than the reliable column's 5 a
+    // side, or less.
+    const Real gain = GENERATE(8.0, 1.0);
+    CAPTURE(static_cast<int>(mode), deferred, gain);
+    const std::vector<Real> primals = {0.5, 0.5};
+    const auto select = [&](const ReliabilityBranching& rule, BranchingTelemetry& telemetry) {
+        auto branching = rule;
+        ScriptedBranchProbes solver({{Status::Optimal, gain}, {Status::Optimal, gain}});
+        solver.load(lp);
+        std::vector<StrongBranchPseudocostSample> samples;
+        return deferred ? branching.selectDeferred(solver, lp, primals, lp.col_lower, lp.col_upper,
+                                                   0.0, 8, telemetry, samples)
+                        : branching.select(solver, lp, primals, lp.col_lower, lp.col_upper, 0.0,
+                                           false, telemetry);
+    };
+    // Column 1 is predicted below column 0, so probing until the best is
+    // reliable leaves it alone.
+    auto branching = untilBestRule(mode, 5.0);
+    BranchingTelemetry best;
+    CHECK(select(branching, best).variable == 0);
+    CHECK(best.strong_branch_probes == 0);
+
+    branching.setProbeUntilBestReliable(false);
+    branching.setProbeEveryUnreliable(true);
+    BranchingTelemetry every;
+    CHECK(select(branching, every).variable == (gain > 5.0 ? 1 : 0));
+    CHECK(every.strong_branch_probes == 2);
+
+    // Not without the LP budget, nor once it is spent.
+    auto no_budget = branching;
+    no_budget.setStrongBranchLpBudgetEnabled(false);
+    branching.setSpentLpIterations(0, 25'001);
+    for (const auto& rule : {no_budget, branching}) {
+        BranchingTelemetry none;
+        select(rule, none);
+        CHECK(none.strong_branch_probes == 0);
+    }
+}
+
+TEST_CASE("Probing every unreliable column counts probes at the iteration limit", "[branching]") {
+    auto lp = twoBinaryProbeProblem();
+    const std::vector<Real> primals = {0.5, 0.5};
+    const bool every = GENERATE(false, true);
+    CAPTURE(every);
+    auto branching = untilBestRule(BranchScoreMode::Hybrid, 20.0);
+    branching.setProbeEveryUnreliable(every);
+    const Real average = branching.averagePseudoCost();
+    const auto probes = [&] {
+        ScriptedBranchProbes solver({{Status::IterLimit, 8.0}, {Status::IterLimit, 8.0}});
+        solver.load(lp);
+        BranchingTelemetry telemetry;
+        branching.select(solver, lp, primals, lp.col_lower, lp.col_upper, 0.0, false, telemetry);
+        CHECK(telemetry.pseudocost_updates_strong == 0);
+        return telemetry.strong_branch_probes;
+    };
+    CHECK(probes() == 2);
+    // Counted, the two probes complete column 1's two samples a side, without
+    // a cost of their own.
+    CHECK(branching.isReliable(1) == every);
+    CHECK(branching.upReliability(1) == 1);
+    CHECK(branching.averagePseudoCost() == average);
+    CHECK(probes() == (every ? 0 : 2));
+    branching.reset(2);
+    CHECK_FALSE(branching.isReliable(1));
+}
+
+TEST_CASE("Probing every unreliable column goes past the default budget and shortlist",
+          "[branching]") {
+    constexpr Index kCols = 120;
+    LpProblem lp;
+    lp.num_cols = kCols;
+    lp.obj.assign(kCols, 0.0);
+    lp.col_lower.assign(kCols, 0.0);
+    lp.col_upper.assign(kCols, 1.0);
+    lp.col_type.assign(kCols, VarType::Binary);
+    lp.num_rows = 1;
+    lp.row_lower = {-kInf};
+    lp.row_upper = {1.0};
+    lp.matrix = SparseMatrix(1, kCols, std::vector<Triplet>{{0, 0, 1.0}});
+    const std::vector<Real> primals(kCols, 0.5);
+    ScriptedBranchProbes solver(std::vector<LpResult>(2 * kCols, {Status::Optimal, 1.0}));
+    solver.load(lp);
+    ReliabilityBranching branching;
+    branching.reset(kCols);
+    branching.setScoreMode(BranchScoreMode::Hybrid);
+    branching.setStrongBranchLpBudgetEnabled(true);
+    branching.setProbeEveryUnreliable(true);
+    BranchingTelemetry telemetry;
+    branching.select(solver, lp, primals, lp.col_lower, lp.col_upper, 0.0, false, telemetry);
+    CHECK(telemetry.strong_branch_probes == ReliabilityBranching::kEveryProbeBudget);
 }
 
 TEST_CASE("Look-ahead leaves a pair alone that a reliable column outscores", "[branching]") {

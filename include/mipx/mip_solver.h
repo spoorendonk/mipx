@@ -1052,6 +1052,16 @@ public:
     void setProbeUntilBestReliable(bool enabled) {
         branching_rule_.setProbeUntilBestReliable(enabled);
     }
+    /// Below the root, probe every column that is not reliable, within the LP
+    /// budget above (#945). It includes setProbeUntilBestReliable(). Off by
+    /// default, and without effect unless the LP budget is on; a sub-MIP runs
+    /// without it.
+    void setProbeEveryUnreliable(bool enabled) { branching_rule_.setProbeEveryUnreliable(enabled); }
+    /// The samples per side that make a column reliable: 4 by default. A
+    /// sub-MIP keeps the default.
+    void setStrongBranchReliability(Int samples) {
+        branching_rule_.setReliabilityThreshold(samples);
+    }
     /// Below the root, a side that a strong-branch probe refutes tightens the
     /// node by the other side's bound, and the node is solved again without
     /// being counted again, instead of branching on the column (#921). Each

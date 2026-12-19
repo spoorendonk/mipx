@@ -5230,6 +5230,10 @@ bool MipSolver::processNodeRound(
                 branching_rule_.setStrongBranchProbeThreads(
                     node_scratch.strong_branch_probe_threads);
             }
+            // An earlier round of this node (#921) has spent probe iterations
+            // that countProbeBudgetIterations() counts only after the node.
+            branching_rule_.setSpentLpIterations(probe_budget_iterations_,
+                                                 branching_stats_.strong_branch_probe_iters);
             selection = branching_rule_.selectWithBranchTrace(
                 lp, problem_, node_primals_out, current_lower, current_upper, probe_reference,
                 false, branching_stats_, activity, branch_histories,

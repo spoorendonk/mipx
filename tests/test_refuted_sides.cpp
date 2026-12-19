@@ -344,7 +344,8 @@ TEST_CASE("Tightening refuted sides keeps the optimum", "[mip][refuted]") {
     const auto score = GENERATE(BranchScoreMode::LargerGain, BranchScoreMode::Hybrid);
     const bool lp_proofs = GENERATE(false, true);
     const bool until_best = GENERATE(false, true);
-    CAPTURE(static_cast<int>(score), lp_proofs, until_best);
+    const bool every = until_best && GENERATE(false, true);
+    CAPTURE(static_cast<int>(score), lp_proofs, until_best, every);
     constexpr Index kCols = 14;
     constexpr Index kRows = 5;
     Int refuted = 0;
@@ -384,6 +385,7 @@ TEST_CASE("Tightening refuted sides keeps the optimum", "[mip][refuted]") {
                 solver.setConflictLpProofsEnabled(lp_proofs);
                 solver.setStrongBranchLpBudgetEnabled(until_best);
                 solver.setProbeUntilBestReliable(until_best);
+                solver.setProbeEveryUnreliable(every);
                 solver.load(lp);
                 const auto result = solver.solve();
                 if (best == kInf) {

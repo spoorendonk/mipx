@@ -332,6 +332,10 @@ struct StrongBranchPseudocostSample {
     /// BranchScoreMode::Hybrid: the probe closed its side, which counts as a
     /// cutoff and has no gain.
     bool cutoff = false;
+    /// BranchScoreMode::Hybrid with setProbeEveryUnreliable(): the probe
+    /// stopped at its iteration limit, which counts toward reliability and has
+    /// no gain.
+    bool limited = false;
 };
 
 /// What a child node showed about its branching besides its LP's gain, for
@@ -447,8 +451,24 @@ public:
     /// predicted score. A forced selection probes as without it.
     void setProbeUntilBestReliable(bool enabled) { probe_until_best_reliable_ = enabled; }
     [[nodiscard]] bool probesUntilBestReliable() const {
-        return probe_until_best_reliable_ && strong_branch_lp_budget_;
+        return (probe_until_best_reliable_ || probe_every_unreliable_) && strong_branch_lp_budget_;
     }
+    /// Probe every column that is not reliable, the best-scored one first, also
+    /// those that score below a reliable or probed one (#945). It includes
+    /// setProbeUntilBestReliable(), and like it needs the LP budget, which then
+    /// caps the probing together with kEveryProbeBudget and
+    /// kEveryMaxCandidates. In Hybrid mode a probe that stops at its iteration
+    /// limit then counts toward its column's reliability, without a cost
+    /// sample: otherwise a column whose probes all stop there would be probed
+    /// at every node.
+    void setProbeEveryUnreliable(bool enabled) { probe_every_unreliable_ = enabled; }
+    [[nodiscard]] bool probesEveryUnreliable() const {
+        return probe_every_unreliable_ && strong_branch_lp_budget_;
+    }
+    /// The least probe budget of a call, unless it is below 2, and the most
+    /// candidates of a call when every unreliable column is probed.
+    static constexpr Int kEveryProbeBudget = 200;
+    static constexpr Int kEveryMaxCandidates = 1000;
     void setStrongBranchIterLimit(Int iters) {
         strong_branch_iter_limit_ = std::max<Int>(1, iters);
     }
@@ -459,8 +479,9 @@ public:
 
     /// Whether both sides have enough observations to go without a probe: cost
     /// samples, and in Hybrid mode the probes that closed the side, which the
-    /// other modes sample as a cost. HiGHS counts cost samples alone, but also
-    /// ends strong branching by its share of the LP iterations.
+    /// other modes sample as a cost, and those setProbeEveryUnreliable()
+    /// counts. HiGHS counts cost samples alone, but also ends strong branching
+    /// by its share of the LP iterations.
     [[nodiscard]] bool isReliable(Index var) const;
     [[nodiscard]] Real upPseudoCost(Index var) const;
     [[nodiscard]] Real downPseudoCost(Index var) const;
@@ -558,6 +579,8 @@ public:
     /// A negative probe_threads takes the rule's own count
     /// (setStrongBranchProbeThreads); from 0 up it applies to this call only,
     /// so batch tasks sharing one rule can probe with different counts (#799).
+    /// The probe iterations in `telemetry`, which an earlier round of the node
+    /// spent (#921), count against the LP budget as the rule's own do.
     BranchingSelection selectDeferred(DualSimplexSolver& lp, const LpProblem& problem,
                                       std::span<const Real> primal_values,
                                       std::span<const Real> col_lower,
@@ -573,9 +596,10 @@ private:
         DualSimplexSolver& lp, const LpProblem& problem, std::span<const Real> primal_values,
         std::span<const Real> col_lower, std::span<const Real> col_upper, Real node_objective,
         bool force_strong_branch, Int probe_budget, Int probe_threads,
-        BranchingTelemetry& telemetry, std::span<const Real> conflict_activity,
-        BranchSelectionHistories histories, BranchSelectionTrace* trace,
-        const BranchSideCheck* refutes, RecordProbe record_probe) const;
+        std::int64_t uncounted_probe_iterations, BranchingTelemetry& telemetry,
+        std::span<const Real> conflict_activity, BranchSelectionHistories histories,
+        BranchSelectionTrace* trace, const BranchSideCheck* refutes,
+        RecordProbe record_probe) const;
 
     struct PseudoCost {
         Real up = 0.0;
@@ -599,6 +623,7 @@ private:
     struct SideHistory {
         Int cutoffs = 0;
         Int probe_cutoffs = 0;  // Those of cutoffs that a probe found.
+        Int limited_probes = 0;
         RunningMean inferences;
         Real conflict = 0.0;  // In units of conflict_weight_.
     };
@@ -694,6 +719,7 @@ private:
     ProbeStart probe_start_ = ProbeStart::Factors;
     bool strong_branch_lp_budget_ = false;
     bool probe_until_best_reliable_ = false;
+    bool probe_every_unreliable_ = false;
     std::int64_t spent_search_iterations_ = 0;
     std::int64_t spent_probe_iterations_ = 0;
     Real pseudocost_fallback_ = 1.0;

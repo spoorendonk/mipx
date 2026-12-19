@@ -131,7 +131,8 @@ bool ReliabilityBranching::isReliable(Index var, Int needed) const {
         return false;
     const auto& pc = pseudocosts_[var];
     const auto& [down, up] = histories_[var];
-    return pc.up_count + up.probe_cutoffs >= needed && pc.down_count + down.probe_cutoffs >= needed;
+    return pc.up_count + up.probe_cutoffs + up.limited_probes >= needed &&
+           pc.down_count + down.probe_cutoffs + down.limited_probes >= needed;
 }
 
 Real ReliabilityBranching::upPseudoCost(Index var) const {
@@ -294,6 +295,12 @@ Real ReliabilityBranching::hybridScore(Index var, Real down_gain, Real up_gain,
 }
 
 void ReliabilityBranching::recordProbe(const StrongBranchPseudocostSample& sample) {
+    if (sample.limited) {
+        if (inRange(sample.variable)) {
+            ++side(sample.variable, sample.up_direction).limited_probes;
+        }
+        return;
+    }
     if (sample.cutoff) {
         addCutoff(sample.variable, sample.up_direction);
         if (inRange(sample.variable)) {
@@ -644,7 +651,7 @@ BranchingSelection ReliabilityBranching::selectWithBranchTrace(
     BranchSelectionTrace* trace, const BranchSideCheck* refutes) {
     return selectWithProbeSink(
         lp, problem, primal_values, col_lower, col_upper, node_objective, force_strong_branch,
-        strong_branch_probe_budget_, strong_branch_probe_threads_, telemetry, conflict_activity,
+        strong_branch_probe_budget_, strong_branch_probe_threads_, 0, telemetry, conflict_activity,
         histories, trace, refutes,
         [&](const StrongBranchPseudocostSample& sample) { recordProbe(sample); });
 }
@@ -657,8 +664,8 @@ BranchingSelection ReliabilityBranching::selectDeferred(
     const BranchSideCheck* refutes) const {
     return selectWithProbeSink(
         lp, problem, primal_values, col_lower, col_upper, node_objective, false, probe_budget,
-        probe_threads < 0 ? strong_branch_probe_threads_ : probe_threads, telemetry, {}, {},
-        nullptr, refutes,
+        probe_threads < 0 ? strong_branch_probe_threads_ : probe_threads,
+        telemetry.strong_branch_probe_iters, telemetry, {}, {}, nullptr, refutes,
         [&](const StrongBranchPseudocostSample& sample) { samples.push_back(sample); });
 }
 
@@ -678,15 +685,22 @@ template <typename RecordProbe>
 BranchingSelection ReliabilityBranching::selectWithProbeSink(
     DualSimplexSolver& lp, const LpProblem& problem, std::span<const Real> primal_values,
     std::span<const Real> col_lower, std::span<const Real> col_upper, Real node_objective,
-    bool force_strong_branch, Int probe_budget, Int probe_threads, BranchingTelemetry& telemetry,
+    bool force_strong_branch, Int probe_budget, Int probe_threads,
+    std::int64_t uncounted_probe_iterations, BranchingTelemetry& telemetry,
     std::span<const Real> conflict_activity, BranchSelectionHistories histories,
     BranchSelectionTrace* trace, const BranchSideCheck* refutes, RecordProbe record_probe) const {
     BranchingSelection selection;
     if (trace != nullptr) {
         *trace = {};
     }
+    const bool every = probesEveryUnreliable() && !force_strong_branch;
+    if (every && probe_budget >= 2) {
+        probe_budget = std::max(probe_budget, kEveryProbeBudget);
+    }
+    const Int max_candidates = every ? kEveryMaxCandidates : strong_branch_max_candidates_;
     ++telemetry.selections;
-    telemetry.strong_branch_over_budget += probeReliability() == 0;
+    const Int needed_at_start = probeReliability(uncounted_probe_iterations);
+    telemetry.strong_branch_over_budget += needed_at_start == 0;
 
     std::vector<Candidate> candidates;
     candidates.reserve(static_cast<std::size_t>(problem.num_cols));
@@ -716,7 +730,7 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
         c.value = value;
         c.down_dist = down_dist;
         c.up_dist = up_dist;
-        c.reliable = isReliable(j);
+        c.reliable = isReliable(j, needed_at_start);
         c.down_gain = down_dist * safeDownCost(j);
         c.up_gain = up_dist * safeUpCost(j);
         candidates.push_back(c);
@@ -775,8 +789,7 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
             return a.var < b.var;
         });
         return std::span<const Candidate>(candidates)
-            .first(std::min(candidates.size(),
-                            static_cast<std::size_t>(strong_branch_max_candidates_)));
+            .first(std::min(candidates.size(), static_cast<std::size_t>(max_candidates)));
     };
     auto shortlist = makeShortlist();
     const auto bestReliable = [&]() -> const Candidate* {
@@ -816,7 +829,7 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
     Int lookahead_remaining = histories.tree_lookahead_probe_cap;
     const bool lookahead = lookahead_remaining > 0 && !force_strong_branch;
     Int distinct_probed = 0;
-    std::int64_t selection_probe_iterations = 0;
+    std::int64_t selection_probe_iterations = uncounted_probe_iterations;
     bool started_probing = false;
     const bool until_best = probesUntilBestReliable() && !force_strong_branch;
     // The node's basis with its factors (#890), for the probes of both passes.
@@ -862,7 +875,7 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
         const auto updateAverageCost = [&] {
             RunningMean average = average_cost_;
             for (const auto& sample : pending_samples) {
-                if (!sample.cutoff) {
+                if (!sample.cutoff && !sample.limited) {
                     average.add(sample.gain_per_unit);
                 }
             }
@@ -920,7 +933,9 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
                     next = &c;
                 }
             }
-            return next != nullptr && (!settled || next->pseudo_score > *settled) ? next : nullptr;
+            return next != nullptr && (every || !settled || next->pseudo_score > *settled)
+                       ? next
+                       : nullptr;
         };
         auto in_order = shortlist.begin();
         const auto nextCandidate = [&]() -> const Candidate* {
@@ -1084,6 +1099,8 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
                 } else if (probe.status == Status::Optimal &&
                            std::isfinite(probe.objective - node_objective)) {
                     pending_samples.push_back({c.var, up, gain / (up ? c.up_dist : c.down_dist)});
+                } else if (every && probe.status == Status::IterLimit) {
+                    pending_samples.push_back({c.var, up, 0.0, false, true});
                 }
                 return;
             }
@@ -1173,7 +1190,7 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
             p.new_candidate =
                 fresh_needed > 0 && p.cached_down == nullptr && p.cached_up == nullptr;
             p.skip = replay && (fresh_needed > fresh_remaining ||
-                                (p.new_candidate && distinct >= strong_branch_max_candidates_));
+                                (p.new_candidate && distinct >= max_candidates));
             return p;
         };
         const auto planProbes = [&](const Candidate& c, const CandidateProbes& p) -> Int {
@@ -1512,7 +1529,7 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
     // supplies one valid observation from the LP that was actually solved.
     for (const auto& sample : pending_samples) {
         record_probe(sample);
-        telemetry.pseudocost_updates_strong += !sample.cutoff;
+        telemetry.pseudocost_updates_strong += !sample.cutoff && !sample.limited;
     }
     if (best_strong.value_or(-1) >= 0) {
         selection.variable = *best_strong;
