@@ -58,16 +58,12 @@ void loadSubMip(MipSolver& sub_solver, const LpProblem& sub, const SubMipSetting
     sub_solver.setObjectivePropagationEnabled(false);
     sub_solver.setCliqueTableEnabled(false);
     // The root cut defaults of #778 were measured on whole solves only too.
-    // A nested sub-MIP can take the orthogonal selection, the path cuts and the
-    // limits, with its own number of rounds (#977).
+    // A nested sub-MIP can take the orthogonal selection and the path cuts, under
+    // a limit on the rounds (#977). It takes no share of the time: its time limit
+    // is what the clock leaves it, which would make the loop's end irreproducible.
     sub_solver.setNestedSubMipCutRounds(settings.nested_cut_rounds);
     const bool nested_cuts = settings.root_submip_level > 1 && settings.nested_cut_rounds > 0;
-    RootCutLimits cut_limits{};
-    if (nested_cuts) {
-        cut_limits = kDefaultRootCutLimits;
-        cut_limits.rounds = settings.nested_cut_rounds;
-    }
-    sub_solver.setRootCutLimits(cut_limits);
+    sub_solver.setRootCutLimits({.rounds = nested_cuts ? settings.nested_cut_rounds : 0});
     sub_solver.setRootCutRecheck(false);
     // HiGHS also ends a sub-MIP's root loop by its stall rule, after at most 5
     // rounds. Here the loop keeps the effort mode's own end (#874), but for the

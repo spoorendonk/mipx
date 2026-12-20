@@ -550,8 +550,7 @@ TEST_CASE("Nested sub-MIP cut rounds: from level 2 on, and passed on", "[rootsub
             CHECK(sub.getRootCutOrthogonalSelection() == on);
             CHECK(sub.getCutFamilyConfig().path == on);
             CHECK(sub.getRootCutLimits().rounds == (on ? rounds : 0));
-            CHECK(sub.getRootCutLimits().time_share ==
-                  (on ? kDefaultRootCutLimits.time_share : 0.0));
+            CHECK(sub.getRootCutLimits().time_share == 0.0);
             CHECK_FALSE(sub.getCutFamilyConfig().tableau);
             CHECK_FALSE(sub.getRootCutRetryBackoff());
         }
