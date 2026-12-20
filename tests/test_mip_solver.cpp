@@ -6286,7 +6286,10 @@ TEST_CASE("MipSolver: geometric serial restart spacing starts fresh on every sol
     CHECK(solver.getSearchStats().restarts == 0);
 }
 
-TEST_CASE("MipSolver: an incumbent improvement preserves spent restart work", "[mip][overhead]") {
+// Three knapsacks over 12 binaries, optimum -72. The root's heuristics stop
+// short of it without sub-MIPs and the feasibility jump, so the tree improves
+// the incumbent.
+static LpProblem buildTreeIncumbentMip() {
     LpProblem lp;
     lp.num_cols = 12;
     lp.num_rows = 3;
@@ -6306,6 +6309,11 @@ TEST_CASE("MipSolver: an incumbent improvement preserves spent restart work", "[
         }
     }
     lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, std::move(entries));
+    return lp;
+}
+
+TEST_CASE("MipSolver: an incumbent improvement preserves spent restart work", "[mip][overhead]") {
+    const LpProblem lp = buildTreeIncumbentMip();
 
     MipSolver solver;
     solver.setVerbose(false);
@@ -6793,21 +6801,49 @@ TEST_CASE("MipSolver: serial node policy attributes work and resets on solve", "
 
     solver.setNodeLimit(300);
     solver.setObjectiveIntegralityEnabled(true);
-    const auto pruned = solver.solve();
-    REQUIRE(pruned.status == Status::Optimal);
-    CHECK(pruned.nodes == 1);
-    const auto& pruned_stats = solver.getSerialNodePolicyStats();
-    CHECK(pruned_stats.policy == policy);
-    CHECK(pruned_stats.nodes_selected == 0);
-    CHECK(pruned_stats.nodes_closed == 0);
-    CHECK(pruned_stats.nodes_pruned_from_queue == 2);
-    CHECK_THAT(pruned_stats.proof_bound_improvement, WithinAbs(0.49, 1e-9));
-    CHECK(pruned_stats.proof_completed);
+    // The root's bound is within the objective's step of the incumbent, so the
+    // solve ends there (#999) and no policy runs.
+    const auto stopped = solver.solve();
+    REQUIRE(stopped.status == Status::Optimal);
+    CHECK(stopped.objective == 0.0);
+    CHECK(stopped.nodes == 1);
+    const auto& stopped_stats = solver.getSerialNodePolicyStats();
+    CHECK_FALSE(stopped_stats.policy.has_value());
+    CHECK(stopped_stats.nodes_selected == 0);
+    CHECK(stopped_stats.nodes_closed == 0);
+    CHECK(stopped_stats.nodes_pruned_from_queue == 0);
+    CHECK_FALSE(stopped_stats.proof_completed);
 
     solver.setSerialNodePolicyOverride(std::nullopt);
     solver.setObjectiveIntegralityEnabled(false);
     REQUIRE(solver.solve().status == Status::Optimal);
     CHECK_FALSE(solver.getSerialNodePolicyStats().policy.has_value());
+}
+
+TEST_CASE("MipSolver: a tree incumbent prunes the queued nodes", "[mip][search]") {
+    MipSolver solver;
+    solver.setVerbose(false);
+    solver.setNumThreads(1);
+    solver.setCutsEnabled(false);
+    solver.setPresolve(false);
+    solver.setSymmetryEnabled(false);
+    solver.setStrongBranchingEnabled(false);
+    solver.setPreRootFeasibilityJumpEnabled(false);
+    solver.setRootSubMipsEnabled(false);
+    solver.setObjectivePropagationEnabled(false);
+    solver.setGapTolerance(0.0);
+    solver.setSerialNodePolicyOverride(NodePolicy::DepthBiased);
+    // Improvements come in steps of 1, so the last incumbent closes the nodes
+    // that could only match it.
+    solver.setObjectiveIntegralityEnabled(true);
+    solver.load(buildTreeIncumbentMip());
+    const auto result = solver.solve();
+    REQUIRE(result.status == Status::Optimal);
+    CHECK(result.objective == -72);
+    const auto& stats = solver.getSerialNodePolicyStats();
+    CHECK(stats.incumbents_accepted > 0);
+    CHECK(stats.nodes_pruned_from_queue > 0);
+    CHECK(stats.proof_completed);
 }
 
 namespace {

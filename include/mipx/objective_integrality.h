@@ -13,11 +13,20 @@ struct LpProblem;
 /// objective is offset + k s for an integer k. A solution better than the
 /// incumbent is then better by at least s, and a node whose LP bound comes
 /// within s of the incumbent holds none.
+///
+/// With columns implied integer (#999) that may hold for a best solution only:
+/// its value is on the lattice, while another, an incumbent among them, can be
+/// off it. So a cutoff is always a lattice point below the incumbent, never the
+/// incumbent less s.
 struct ObjectiveLattice {
     /// The lattice spacing s, > 0 when the objective was found integral.
     Real scale = 0.0;
     /// The objective offset plus the fixed columns' contribution.
     Real offset = 0.0;
+    /// Continuous columns with a cost taken as integer: those an equation makes
+    /// integral in every solution, and those integral in a best one only.
+    Index implied_by_equation = 0;
+    Index implied_at_best = 0;
 
     [[nodiscard]] bool detected() const { return scale > 0.0; }
 
@@ -38,7 +47,15 @@ struct ObjectiveLattice {
 /// the lcm m of the q's at most 1e6, and s = gcd(m c_j) / m. The lattice is
 /// then rejected when the coefficients' rounding, summed over each column's
 /// largest bound magnitude, could move a solution off it by more than a tenth
-/// of pruneBound's margin (an infinite bound with any rounding at all).
-[[nodiscard]] ObjectiveLattice detectObjectiveLattice(const LpProblem& problem);
+/// of pruneBound's margin (with an infinite bound: when a coefficient is not
+/// the double nearest to its p/q).
+///
+/// With accept_implied a continuous column y counts as integer too when its
+/// rows make it one, after HiGHS: either in some equation, or in every row and
+/// with y's own finite bounds whole, all other columns are integer and their
+/// coefficients and the finite sides are exact multiples of y's coefficient,
+/// which is at least 1 in magnitude.
+[[nodiscard]] ObjectiveLattice detectObjectiveLattice(const LpProblem& problem,
+                                                      bool accept_implied = false);
 
 }  // namespace mipx

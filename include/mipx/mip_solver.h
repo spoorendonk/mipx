@@ -1342,11 +1342,13 @@ public:
     /// a new incumbent lowers the cutoff. On by default at every thread count
     /// (#233 with one thread, #770 with four).
     void setObjectivePropagationEnabled(bool enabled) { objective_propagation_enabled_ = enabled; }
-    /// Objective integrality (#261): before the tree search, detect whether
-    /// every solution's objective lies on a lattice offset + k s (see
-    /// ObjectiveLattice), and if so prune nodes, and cut off in objective
-    /// propagation, at incumbent - s (plus a margin) instead of incumbent -
-    /// 1e-6. Off by default until benchmarked.
+    /// Objective integrality (#261, #999): after presolve, and again before the
+    /// tree search, detect whether a best solution's objective lies on a
+    /// lattice offset + k s (see ObjectiveLattice), columns implied integer
+    /// included. If so prune nodes, cut off in objective propagation, fix by
+    /// reduced costs and stop at the root at the last lattice point below the
+    /// incumbent (plus a margin) instead of at incumbent - 1e-6. Off by default
+    /// until benchmarked.
     void setObjectiveIntegralityEnabled(bool enabled) { objective_integrality_enabled_ = enabled; }
     /// The lattice the last solve detected; undetected when the option is off
     /// or the objective is not integral. It describes the solver's
@@ -2056,9 +2058,25 @@ private:
         return objective_lattice_.pruneBound(incumbent);
     }
 
+    /// Whether bound, on the whole model, leaves no lattice point below the
+    /// incumbent, so that the incumbent is optimal (#999). False without a
+    /// lattice, as the gap decides there.
+    [[nodiscard]] bool withinObjectiveStep(Real bound, Real incumbent) const {
+        return objective_lattice_.detected() && incumbent < kInf && bound >= pruneBound(incumbent);
+    }
+
+    /// The lattice of problem_ as it is now, or else the solve's present one,
+    /// which still holds: what tightens problem_ keeps a best solution that is
+    /// better than the incumbent. Without the option, that of integer columns
+    /// only.
+    [[nodiscard]] ObjectiveLattice currentObjectiveLattice() const;
+    /// Make that the solve's lattice, with the option on.
+    void updateObjectiveLattice();
+
     /// The cutoff handed to the objective propagator, which prunes at
-    /// cutoff - ObjectivePropagator::kPruneTol: the incumbent itself without
-    /// a lattice, so that it prunes where pruneBound does.
+    /// cutoff - ObjectivePropagator::kPruneTol, and to reduced-cost fixing: the
+    /// incumbent itself without a lattice, so that both hold where pruneBound
+    /// does.
     [[nodiscard]] Real objectivePropagationCutoff(Real incumbent) const {
         if (!objective_lattice_.detected()) {
             return incumbent;

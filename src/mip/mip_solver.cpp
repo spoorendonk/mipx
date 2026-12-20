@@ -1888,6 +1888,27 @@ static Real probingCutoff(const ObjectiveLattice& lattice, Real incumbent) {
                               : incumbent;
 }
 
+ObjectiveLattice MipSolver::currentObjectiveLattice() const {
+    const ObjectiveLattice lattice =
+        detectObjectiveLattice(problem_, /*accept_implied=*/objective_integrality_enabled_);
+    return lattice.detected() ? lattice : objective_lattice_;
+}
+
+void MipSolver::updateObjectiveLattice() {
+    if (!objective_integrality_enabled_) {
+        return;
+    }
+    const ObjectiveLattice before = objective_lattice_;
+    objective_lattice_ = currentObjectiveLattice();
+    if (verbose_ && objective_lattice_.scale != before.scale) {
+        log_.log(
+            "Objective integral: improvements by multiples of %g (implied integer columns: %d by "
+            "an equation, %d at a best solution)\n",
+            objective_lattice_.scale, objective_lattice_.implied_by_equation,
+            objective_lattice_.implied_at_best);
+    }
+}
+
 MipSolver::CutoffProbingOutcome MipSolver::runRootCutoffProbing(DualSimplexSolver& lp,
                                                                 Real incumbent, RootRelaxation root,
                                                                 double& total_work) {
@@ -1904,7 +1925,7 @@ MipSolver::CutoffProbingOutcome MipSolver::runRootCutoffProbing(DualSimplexSolve
         total.bound_before = root.bound;
     }
 
-    const auto lattice = detectObjectiveLattice(problem_);
+    const auto lattice = currentObjectiveLattice();
     std::vector<Real> lower;
     std::vector<Real> upper;
     const auto pass = probeRootUnderCutoff(root.primals, probingCutoff(lattice, incumbent), lower,
@@ -4415,7 +4436,7 @@ bool MipSolver::processNodeRound(
                 node_rc_pass_ran = true;
                 auto& rc_tightened = node_scratch.rc_tightened;
                 const bool rc_feasible = rc_fixer_.applyLocalFixing(
-                    reduced, node_primals_out, node_obj_out, incumbent_snapshot, current_lower,
+                    reduced, node_primals_out, node_obj_out, conflict_cutoff, current_lower,
                     current_upper, rc_tightened, rc_delta);
                 // Register every touched column even on the infeasible path, so
                 // the next node's restore loop puts these bounds back.
@@ -4550,7 +4571,7 @@ bool MipSolver::processNodeRound(
         auto& rc_local_tightened = node_scratch.rc_tightened;
         rc_local_tightened.clear();
         const bool rc_feasible =
-            rc_fixer_.applyLocalFixing(node_rc, node_primals_out, node_obj_out, incumbent_snapshot,
+            rc_fixer_.applyLocalFixing(node_rc, node_primals_out, node_obj_out, conflict_cutoff,
                                        current_lower, current_upper, rc_local_tightened, rc_delta);
         // Register every touched column even on the infeasible path, so the
         // next node's restore loop puts these bounds back.
@@ -4923,7 +4944,7 @@ bool MipSolver::processNodeRound(
                     // initial allowance reserved work for the fresh prices.
                     auto& dp = *working_domain;
                     attachObjectiveCutoff(dp, incumbent_snapshot);
-                    const ScheduledReducedCostInput prices{lp, rc_fixer_, incumbent_snapshot};
+                    const ScheduledReducedCostInput prices{lp, rc_fixer_, conflict_cutoff};
                     const Int before_visits = visits_left;
                     cutoff_retained = dp.propagateScheduled(
                         visits_left, cutoff_work, tree_cut_stats.tree_propagation_schedule,
@@ -7915,13 +7936,15 @@ MipSolver::EarlyFixingOutcome MipSolver::fixBeforeCuts(Real incumbent, const Roo
     fixer.load(problem_);
     std::vector<Index> tightened;
     // Into problem_'s own bounds, which the probing reads.
-    bool feasible = fixer.applyGlobalFixing(root.reduced_costs, root.primals, root.bound, incumbent,
+    bool feasible = !withinObjectiveStep(root.bound, incumbent) &&
+                    fixer.applyGlobalFixing(root.reduced_costs, root.primals, root.bound,
+                                            objectivePropagationCutoff(incumbent),
                                             problem_.col_lower, problem_.col_upper, tightened);
     const Int fixed_by_costs = countFixedIntegers(problem_).fixed;
     if (feasible && cutoff_probing_enabled_) {
         std::vector<Real> probed_lower;
         std::vector<Real> probed_upper;
-        const Real cutoff = probingCutoff(detectObjectiveLattice(problem_), incumbent);
+        const Real cutoff = probingCutoff(currentObjectiveLattice(), incumbent);
         const auto stats =
             probeRootUnderCutoff(root.primals, cutoff, probed_lower, probed_upper, total_work);
         if (stats) {
@@ -8556,6 +8579,9 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             }
         });
     };
+
+    // For the root (#999); the tree looks again at what the root leaves.
+    updateObjectiveLattice();
 
     // If no integers, solve as LP directly.
     if (!problem_.hasIntegers() && !problem_.hasNativeSos()) {
@@ -10467,12 +10493,18 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     // and cutoff probing's hold for every solution better than the incumbent,
     // so a domain they empty proves the incumbent optimal.
     rc_fixer_.load(problem_);
+    Real fixing_cutoff = kInf;
     const auto fixByReducedCosts = [&]() -> bool {
+        if (withinObjectiveStep(root_bound, incumbent)) {
+            return false;
+        }
+        const Real cutoff = objectivePropagationCutoff(incumbent);
+        fixing_cutoff = std::min(fixing_cutoff, cutoff);
         std::vector<Index> rc_tightened;
         // root_reduced_costs is the snapshot taken with root_basis, not a fresh
         // lp.getReducedCosts(): the heuristic portfolio above may have left the
         // solver's cached duals belonging to one of its subproblems.
-        if (!rc_fixer_.applyGlobalFixing(root_reduced_costs, root_primals, root_bound, incumbent,
+        if (!rc_fixer_.applyGlobalFixing(root_reduced_costs, root_primals, root_bound, cutoff,
                                          problem_.col_lower, problem_.col_upper, rc_tightened)) {
             return false;
         }
@@ -10596,16 +10628,11 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     // Objective integrality (#261) on the problem the tree searches: after
     // presolve, with the root's global fixings, which hold for every solution
     // better than the incumbent and so for every one the tree can still find.
-    if (objective_integrality_enabled_) {
-        objective_lattice_ = detectObjectiveLattice(problem_);
-        if (verbose_) {
-            if (objective_lattice_.detected()) {
-                log_.log("Objective integral: improvements by multiples of %g\n",
-                         objective_lattice_.scale);
-            } else {
-                log_.log("Objective not integral\n");
-            }
-        }
+    // The one found before the root's work still holds where this finds none,
+    // e.g. because a fixing left a continuous column a fractional bound.
+    updateObjectiveLattice();
+    if (verbose_ && objective_integrality_enabled_ && !objective_lattice_.detected()) {
+        log_.log("Objective not integral\n");
     }
 
     // The tree's reasons must not take a fixing above for a bound of the model:
@@ -10613,7 +10640,8 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     if (root_fixings_.lower == problem_.col_lower && root_fixings_.upper == problem_.col_upper) {
         root_fixings_ = {};
     }
-    root_fixings_.cutoff = objectivePropagationCutoff(incumbent);
+    // The lattice can have changed since those fixings, so theirs counts too.
+    root_fixings_.cutoff = std::min(fixing_cutoff, objectivePropagationCutoff(incumbent));
 
     // Objective propagation works on the root domain as the tree sees it,
     // global reduced-cost fixings included. The global cutoff bounds are

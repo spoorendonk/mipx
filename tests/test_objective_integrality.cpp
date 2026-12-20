@@ -1,9 +1,14 @@
 #include "mipx/mip_solver.h"
 #include "mipx/objective_integrality.h"
 
+#include <algorithm>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <cmath>
+#include <limits>
+#include <random>
+#include <string>
+#include <vector>
 
 using namespace mipx;
 using Catch::Matchers::WithinAbs;
@@ -112,6 +117,66 @@ LpProblem oddCycleCoverMax(Index n) {
         c = -c;
     }
     lp.obj_offset = -0.5;
+    return lp;
+}
+
+/// min y over integer x1, x2 in [0, 5] and a continuous y in [0, 20], in one
+/// row: row_lower <= a y + c1 x1 + c2 x2 <= row_upper.
+struct ImpliedRow {
+    Real a = -1.0;
+    Real c1 = 2.0;
+    Real c2 = 3.0;
+    Real row_lower = 0.0;
+    Real row_upper = 0.0;
+};
+
+LpProblem impliedProblem(const ImpliedRow& row) {
+    LpProblem lp =
+        boxProblem({0.0, 0.0, 1.0}, {VarType::Integer, VarType::Integer, VarType::Continuous},
+                   {0.0, 0.0, 0.0}, {5.0, 5.0, 20.0});
+    lp.num_rows = 1;
+    lp.row_lower = {row.row_lower};
+    lp.row_upper = {row.row_upper};
+    std::vector<Triplet> trips = {{0, 0, row.c1}, {0, 1, row.c2}, {0, 2, row.a}};
+    lp.matrix = SparseMatrix(1, 3, std::move(trips));
+    return lp;
+}
+
+/// A makespan: min y with y >= each machine's load, whose sides are whole. So y
+/// is integral in a best solution only.
+LpProblem makespan(const std::vector<Real>& jobs, Index machines) {
+    const auto n = static_cast<Index>(jobs.size());
+    LpProblem lp;
+    lp.name = "objint_makespan";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = (n * machines) + 1;
+    const Index y = n * machines;
+    lp.obj.assign(lp.num_cols, 0.0);
+    lp.obj[y] = 1.0;
+    lp.col_lower.assign(lp.num_cols, 0.0);
+    lp.col_upper.assign(lp.num_cols, 1.0);
+    lp.col_upper[y] = kInf;
+    lp.col_type.assign(lp.num_cols, VarType::Binary);
+    lp.col_type[y] = VarType::Continuous;
+    std::vector<Triplet> trips;
+    for (Index j = 0; j < n; ++j) {
+        for (Index m = 0; m < machines; ++m) {
+            trips.push_back({lp.num_rows, (j * machines) + m, 1.0});
+        }
+        lp.row_lower.push_back(1.0);
+        lp.row_upper.push_back(1.0);
+        ++lp.num_rows;
+    }
+    for (Index m = 0; m < machines; ++m) {
+        for (Index j = 0; j < n; ++j) {
+            trips.push_back({lp.num_rows, (j * machines) + m, -jobs[j]});
+        }
+        trips.push_back({lp.num_rows, y, 1.0});
+        lp.row_lower.push_back(0.0);
+        lp.row_upper.push_back(kInf);
+        ++lp.num_rows;
+    }
+    lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, std::move(trips));
     return lp;
 }
 
@@ -289,4 +354,365 @@ TEST_CASE("MipSolver: a lattice does not outlive its solve", "[mip][objint]") {
     REQUIRE(again.status == Status::Optimal);
     CHECK_FALSE(solver.getObjectiveLattice().detected());
     CHECK_THAT(again.objective, WithinAbs(4.0, 1e-6));
+}
+
+TEST_CASE("ObjectiveLattice: a cost that is not finite means no lattice", "[objint]") {
+    for (const Real bad : {std::numeric_limits<Real>::quiet_NaN(), kInf, -kInf}) {
+        CHECK_FALSE(detectObjectiveLattice(integerBox({1.0, bad})).detected());
+        CHECK_FALSE(
+            detectObjectiveLattice(boxProblem({1.0, bad}, {VarType::Integer, VarType::Integer},
+                                              {0.0, 0.0}, {5.0, 0.0}))
+                .detected());
+    }
+}
+
+TEST_CASE("ObjectiveLattice: a coefficient's residual is exact", "[objint]") {
+    // 8e8 + 0.1 is the double nearest to its p / 10, yet up to 6e-8 off it. In
+    // doubles the difference reads 0; over [0, 1e5] it is more than the margin.
+    const Real cost = 8e8 + 0.1;
+    const auto over = [&](Real reach) {
+        return detectObjectiveLattice(boxProblem({cost, 1.0}, {VarType::Integer, VarType::Integer},
+                                                 {0.0, 0.0}, {reach, 5.0}))
+            .detected();
+    };
+    REQUIRE(std::fma(10.0, cost, -8000000001.0) != 0.0);
+    CHECK_FALSE(over(1e5));
+    // A small cost as written, over any range.
+    for (const Real reach : {5.0, kInf}) {
+        CHECK(detectObjectiveLattice(boxProblem({0.1, 0.3}, {VarType::Integer, VarType::Integer},
+                                                {0.0, 0.0}, {reach, 5.0}))
+                  .detected());
+    }
+}
+
+TEST_CASE("ObjectiveLattice: a column an equation makes integral", "[objint]") {
+    const LpProblem lp = impliedProblem({});
+    CHECK_FALSE(detectObjectiveLattice(lp).detected());
+    const ObjectiveLattice lattice = detectObjectiveLattice(lp, true);
+    REQUIRE(lattice.detected());
+    CHECK_THAT(lattice.scale, WithinAbs(1.0, 1e-12));
+    CHECK(lattice.implied_by_equation == 1);
+    CHECK(lattice.implied_at_best == 0);
+    // Multiples of a coefficient other than one, and the column's own bounds
+    // do not matter to an equation.
+    LpProblem twos =
+        impliedProblem({.a = -2.0, .c1 = 4.0, .c2 = 6.0, .row_lower = 8.0, .row_upper = 8.0});
+    twos.col_upper[2] = 17.5;
+    CHECK(detectObjectiveLattice(twos, true).implied_by_equation == 1);
+}
+
+TEST_CASE("ObjectiveLattice: a column integral in a best solution", "[objint]") {
+    const LpProblem lp = impliedProblem({.row_lower = -kInf, .row_upper = 3.0});
+    CHECK_FALSE(detectObjectiveLattice(lp).detected());
+    const ObjectiveLattice lattice = detectObjectiveLattice(lp, true);
+    REQUIRE(lattice.detected());
+    CHECK_THAT(lattice.scale, WithinAbs(1.0, 1e-12));
+    CHECK(lattice.implied_by_equation == 0);
+    CHECK(lattice.implied_at_best == 1);
+
+    // Its own bounds end its range too, so a fractional one rules it out.
+    LpProblem fractional = lp;
+    fractional.col_lower[2] = 0.5;
+    CHECK_FALSE(detectObjectiveLattice(fractional, true).detected());
+    // A best value can break a set the column is in.
+    LpProblem set = lp;
+    set.native_sos1 = {{0, 2}};
+    CHECK_FALSE(detectObjectiveLattice(set, true).detected());
+}
+
+TEST_CASE("ObjectiveLattice: columns that only look integral", "[objint]") {
+    const auto detected = [](const LpProblem& lp) {
+        return detectObjectiveLattice(lp, true).detected();
+    };
+    for (const bool equation : {true, false}) {
+        CAPTURE(equation);
+        const auto problem = [&](ImpliedRow row) {
+            if (!equation) {
+                row.row_lower = -kInf;
+            }
+            return impliedProblem(row);
+        };
+        REQUIRE(detected(problem({})));
+        // A ratio a hair from a whole number.
+        CHECK_FALSE(detected(problem({.c1 = 1.0 + 1e-10})));
+        CHECK_FALSE(detected(problem({.c1 = 1.5})));
+        // A side between two multiples, or a hair from one.
+        CHECK_FALSE(detected(problem({.row_lower = 0.5, .row_upper = 0.5})));
+        CHECK_FALSE(detected(problem({.row_lower = 1e-9, .row_upper = 1e-9})));
+        CHECK_FALSE(detected(
+            problem({.a = -2.0, .c1 = 2.0, .c2 = 4.0, .row_lower = 3.0, .row_upper = 3.0})));
+        // A small coefficient, whose row's tolerance is a wide one for y.
+        CHECK_FALSE(detected(problem({.a = -0.001, .c1 = 0.001, .c2 = 0.002})));
+        // Another continuous column in the row, unless it is fixed at a whole
+        // number. No chain through a column that is itself only implied.
+        LpProblem other = problem({});
+        other.col_type[0] = VarType::Continuous;
+        CHECK_FALSE(detected(other));
+        other.col_lower[0] = other.col_upper[0] = 0.5;
+        CHECK_FALSE(detected(other));
+        other.col_lower[0] = other.col_upper[0] = 2.0;
+        CHECK(detected(other));
+        other.col_type[0] = VarType::SemiContinuous;
+        CHECK_FALSE(detected(other));
+    }
+    // Two in one row: each could be moved only with the other held.
+    LpProblem two = impliedProblem({.row_lower = -kInf});
+    two.col_type[1] = VarType::Continuous;
+    two.obj[1] = 1.0;
+    CHECK_FALSE(detected(two));
+}
+
+TEST_CASE("ObjectiveLattice: an incumbent off the lattice keeps the point just below it",
+          "[objint]") {
+    // x1 = 2, x2 = 2 makes y = 10 the best; y = 10.4 is feasible there and off
+    // the lattice. Its cutoff must leave 10, though that is less than a step
+    // better.
+    LpProblem lp = impliedProblem({.row_lower = -kInf});
+    lp.col_lower = {2.0, 2.0, 0.0};
+    const ObjectiveLattice lattice = detectObjectiveLattice(lp, true);
+    REQUIRE(lattice.implied_at_best == 1);
+    CHECK(lattice.pruneBound(10.4) > 10.0);
+    CHECK(lattice.pruneBound(10.4) < 10.4);
+    // The offset counts.
+    lp.obj_offset = 0.7;
+    const ObjectiveLattice shifted = detectObjectiveLattice(lp, true);
+    CHECK(shifted.pruneBound(11.1) > 10.7);
+    CHECK(shifted.pruneBound(10.7) < 10.0);
+}
+
+TEST_CASE("MipSolver: a cutoff off the lattice keeps an optimum under one step better",
+          "[mip][objint]") {
+    // Total work 21 on two machines, so y = 11 is the best.
+    const LpProblem lp = makespan({5.0, 4.0, 4.0, 3.0, 3.0, 2.0}, 2);
+    for (const bool presolve : {true, false}) {
+        CAPTURE(presolve);
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.setNumThreads(1);
+        solver.setGapTolerance(0.0);
+        solver.setPresolve(presolve);
+        solver.setObjectiveIntegralityEnabled(true);
+        solver.setObjectiveCutoff(11.4);
+        solver.load(lp);
+        const MipResult result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        CHECK_THAT(result.objective, WithinAbs(11.0, 1e-6));
+        // The root bound of 10.5 leaves nothing below 11.
+        solver.setObjectiveCutoff(11.0);
+        CHECK(solver.solve().status == Status::Infeasible);
+    }
+}
+
+namespace {
+
+/// The solver without what would close these small models before their tree.
+MipResult solvePlain(const LpProblem& lp, bool integrality, MipSolver& solver) {
+    solver.setVerbose(false);
+    solver.setNumThreads(1);
+    solver.setGapTolerance(0.0);
+    solver.setCutsEnabled(false);
+    solver.setCliqueTableEnabled(false);
+    solver.setSymmetryEnabled(false);
+    solver.setPresolve(false);
+    solver.setCutoffProbing(false);
+    solver.setObjectivePropagationEnabled(false);
+    solver.setObjectiveIntegralityEnabled(integrality);
+    solver.load(lp);
+    return solver.solve();
+}
+
+}  // namespace
+
+TEST_CASE("MipSolver: the root stops within one step of the incumbent", "[mip][objint]") {
+    // LP bound 10.5, optimum 11, which the root's heuristics find.
+    MipSolver off;
+    const MipResult without = solvePlain(oddCycleCover(21), false, off);
+    MipSolver on;
+    const MipResult with = solvePlain(oddCycleCover(21), true, on);
+    REQUIRE(without.status == Status::Optimal);
+    REQUIRE(with.status == Status::Optimal);
+    CHECK_THAT(without.objective, WithinAbs(11.0, 1e-6));
+    CHECK_THAT(with.objective, WithinAbs(11.0, 1e-6));
+    CHECK(without.nodes > 1);
+    CHECK(with.nodes == 1);
+    CHECK(on.getBranchingStats().strong_branch_probes == 0);
+    CHECK(with.lp_iterations < without.lp_iterations);
+}
+
+TEST_CASE("MipSolver: reduced-cost fixing uses the objective's step", "[mip][objint]") {
+    // min c x, 10 sum x >= 25 over binaries: LP bound 10 + 11 + 12 / 2 = 27,
+    // optimum 33, and a reduced cost of 18 - 12 = 6 on the last three columns.
+    // The gap of 6 to the optimum does not fix those; 5, to 32, does.
+    LpProblem lp =
+        boxProblem({10.0, 11.0, 12.0, 18.0, 18.0, 18.0}, std::vector<VarType>(6, VarType::Binary),
+                   std::vector<Real>(6, 0.0), std::vector<Real>(6, 1.0));
+    lp.num_rows = 1;
+    lp.row_lower = {25.0};
+    lp.row_upper = {kInf};
+    std::vector<Triplet> trips;
+    for (Index j = 0; j < 6; ++j) {
+        trips.push_back({0, j, 10.0});
+    }
+    lp.matrix = SparseMatrix(1, 6, std::move(trips));
+    const auto fixings = [&](bool integrality) {
+        MipSolver solver;
+        const MipResult result = solvePlain(lp, integrality, solver);
+        REQUIRE(result.status == Status::Optimal);
+        CHECK_THAT(result.objective, WithinAbs(33.0, 1e-6));
+        return solver.getRcFixingStats().root_global_fixings;
+    };
+    CHECK(fixings(false) == 0);
+    CHECK(fixings(true) == 3);
+}
+
+TEST_CASE("MipSolver: strong-branching probes stop at the objective's step", "[mip][objint]") {
+    // Random covers of 3 columns a row at unit cost, with the optimum as the
+    // cutoff. Both runs probe the same root, and only the step stops the probe
+    // of a child within 1 of the optimum.
+    std::mt19937 rng(889);
+    Int closed[2] = {0, 0};
+    for (int trial = 0; trial < 10; ++trial) {
+        CAPTURE(trial);
+        constexpr Index n = 24;
+        LpProblem lp =
+            boxProblem(std::vector<Real>(n, 1.0), std::vector<VarType>(n, VarType::Binary),
+                       std::vector<Real>(n, 0.0), std::vector<Real>(n, 1.0));
+        lp.num_rows = 40;
+        lp.row_lower.assign(lp.num_rows, 1.0);
+        lp.row_upper.assign(lp.num_rows, kInf);
+        std::vector<Triplet> trips;
+        for (Index i = 0; i < lp.num_rows; ++i) {
+            const auto first = static_cast<Index>(rng() % n);
+            const auto step = static_cast<Index>(1 + (rng() % 7));
+            for (Index k = 0; k < 3; ++k) {
+                trips.push_back({i, (first + (k * step)) % n, 1.0});
+            }
+        }
+        lp.matrix = SparseMatrix(lp.num_rows, n, std::move(trips));
+        MipSolver reference;
+        const MipResult best = solvePlain(lp, false, reference);
+        REQUIRE(best.status == Status::Optimal);
+        for (const bool integrality : {false, true}) {
+            MipSolver solver;
+            solver.setObjectiveCutoff(best.objective);
+            solver.setNodeLimit(1);
+            solvePlain(lp, integrality, solver);
+            closed[integrality ? 1 : 0] += solver.getBranchingStats().strong_branch_cutoffs;
+        }
+    }
+    CAPTURE(closed[0], closed[1]);
+    CHECK(closed[1] > closed[0]);
+}
+
+TEST_CASE("MipSolver: the step keeps the optimum of random models with implied columns",
+          "[mip][objint]") {
+    // Four integer columns in [0, 3] and two continuous cost columns, y1 by an
+    // equation or at best and y2 at best, or neither: some rows get a half that
+    // breaks the rule. The optimum is by enumeration: with the integer columns
+    // held, each y is at an end of its range.
+    std::mt19937 rng(999);
+    const auto draw = [&](int low, int high) {
+        return static_cast<Real>(std::uniform_int_distribution<int>(low, high)(rng));
+    };
+    constexpr Index n = 4;
+    Int detected = 0;
+    for (int trial = 0; trial < 150; ++trial) {
+        CAPTURE(trial);
+        LpProblem lp;
+        lp.sense = Sense::Minimize;
+        lp.num_cols = n + 2;
+        lp.col_type.assign(lp.num_cols, VarType::Integer);
+        lp.col_lower.assign(lp.num_cols, 0.0);
+        lp.col_upper.assign(lp.num_cols, 3.0);
+        std::vector<Triplet> trips;
+        for (Index j = 0; j < n; ++j) {
+            lp.obj.push_back(draw(-6, 2));
+        }
+        // sum w x <= b keeps the integer columns apart from their bounds.
+        lp.num_rows = 1;
+        lp.row_lower = {-kInf};
+        lp.row_upper = {draw(6, 14)};
+        for (Index j = 0; j < n; ++j) {
+            trips.push_back({0, j, draw(1, 5)});
+        }
+        std::vector<std::vector<std::vector<Real>>> rows(2);  // Per y: coefficients and side.
+        const bool equation = trial % 3 == 0;
+        for (Index y = 0; y < 2; ++y) {
+            const Index col = n + y;
+            lp.col_type[col] = VarType::Continuous;
+            lp.col_upper[col] = kInf;
+            lp.obj.push_back(draw(1, 4));
+            const int count = equation && y == 0 ? 1 : 2;
+            for (int r = 0; r < count; ++r) {
+                // y >= g x + h, or an equality; sometimes with a half.
+                std::vector<Real> row;
+                for (Index j = 0; j < n; ++j) {
+                    row.push_back(equation && y == 0 ? draw(0, 4) : draw(-3, 4));
+                }
+                row.push_back(draw(0, 2) + (draw(0, 9) == 0.0 ? 0.5 : 0.0));
+                const Index i = lp.num_rows++;
+                for (Index j = 0; j < n; ++j) {
+                    if (row[j] != 0.0) {
+                        trips.push_back({i, j, -row[j]});
+                    }
+                }
+                trips.push_back({i, col, 1.0});
+                lp.row_lower.push_back(row[n]);
+                lp.row_upper.push_back(equation && y == 0 ? row[n] : kInf);
+                rows[y].push_back(std::move(row));
+            }
+        }
+        lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, trips);
+
+        Real best = kInf;
+        for (int code = 0; code < 256; ++code) {
+            Real x[n];
+            Real weight = 0.0;
+            Real value = 0.0;
+            for (Index j = 0; j < n; ++j) {
+                x[j] = static_cast<Real>((code >> (2 * j)) & 3);
+                weight += trips[j].val * x[j];
+                value += lp.obj[j] * x[j];
+            }
+            if (weight > lp.row_upper[0]) {
+                continue;
+            }
+            for (Index y = 0; y < 2; ++y) {
+                Real least = 0.0;
+                for (const auto& row : rows[y]) {
+                    Real side = row[n];
+                    for (Index j = 0; j < n; ++j) {
+                        side += row[j] * x[j];
+                    }
+                    least = std::max(least, side);
+                }
+                value += lp.obj[n + y] * least;
+            }
+            best = std::min(best, value);
+        }
+        REQUIRE(best < kInf);
+        detected += detectObjectiveLattice(lp, true).detected() ? 1 : 0;
+
+        for (const bool presolve : {true, false}) {
+            for (const Real over : {kInf, 0.3}) {
+                CAPTURE(presolve, over);
+                MipSolver solver;
+                solver.setVerbose(false);
+                solver.setNumThreads(1);
+                solver.setGapTolerance(0.0);
+                solver.setPresolve(presolve);
+                solver.setObjectiveIntegralityEnabled(true);
+                if (over < kInf) {
+                    solver.setObjectiveCutoff(best + over);
+                }
+                solver.load(lp);
+                const MipResult result = solver.solve();
+                REQUIRE(result.status == Status::Optimal);
+                CHECK_THAT(result.objective, WithinAbs(best, 1e-6));
+            }
+        }
+    }
+    // Both sides of the rule came up.
+    CHECK(detected > 50);
+    CHECK(detected < 140);
 }

@@ -7,6 +7,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <numeric>
+#include <optional>
+#include <span>
 #include <vector>
 
 namespace mipx {
@@ -59,7 +61,9 @@ std::int64_t rationalDenominator(Real x) {
         if (k_next > kMaxDenominator) {
             return 0;
         }
-        if (std::abs(x - static_cast<Real>(h_next) / static_cast<Real>(k_next)) <= tol) {
+        // k x - h, rounded once: the quotient h / k would hide up to an ulp of x.
+        const auto k_real = static_cast<Real>(k_next);
+        if (std::abs(std::fma(k_real, x, -static_cast<Real>(h_next))) <= tol * k_real) {
             return k_next;
         }
         h_prev = h;
@@ -102,14 +106,132 @@ struct CostedColumn {
     Real coef;  // |c_j|
 };
 
+// How a continuous column is known to take whole values (#999).
+enum class Implied : std::uint8_t {
+    No,
+    // By an equation, in every solution.
+    ByEquation,
+    // In some solution at least as good as any given one, so in a best one.
+    AtBest,
+};
+
+// Both rules are HiGHS's (HPresolve::isImpliedIntegral): the equation's is its
+// primal detection, the one over all rows its dual detection.
+class ImpliedIntegers {
+public:
+    explicit ImpliedIntegers(const LpProblem& problem)
+        : problem_(problem), integral_(problem.num_cols, 0), open_in_row_(problem.num_rows, 0) {
+        for (Index j = 0; j < problem.num_cols; ++j) {
+            const Real lower = problem.col_lower[j];
+            integral_[j] =
+                static_cast<char>(isIntegralType(problem.col_type[j]) ||
+                                  (problem.col_type[j] == VarType::Continuous &&
+                                   lower == problem.col_upper[j] && lower == std::round(lower)));
+        }
+        for (Index i = 0; i < problem.num_rows; ++i) {
+            const auto row = problem.matrix.row(i);
+            for (Index k = 0; k < row.size(); ++k) {
+                open_in_row_[i] += row.values[k] != 0.0 && integral_[row.indices[k]] == 0 ? 1 : 0;
+            }
+        }
+        // Moving a member to a whole number could break its set or its row.
+        const auto tie = [&](std::span<const Index> members) {
+            tied_.resize(problem.num_cols, 0);
+            for (const Index j : members) {
+                tied_[j] = 1;
+            }
+        };
+        for (const auto& members : problem.native_sos1) {
+            tie(members);
+        }
+        for (const auto& members : problem.native_sos2) {
+            tie(members);
+        }
+        for (const auto& set : problem.sos_constraints) {
+            tie(set.vars);
+        }
+        for (const auto& indicator : problem.indicator_constraints) {
+            tie(indicator.indices);
+        }
+    }
+
+    // Column j is continuous and not fixed. Columns accepted here do not count
+    // as integer for another: for AtBest that would need an argument for all
+    // of them at once, and for ByEquation it found none on #999's 89 models.
+    [[nodiscard]] Implied of(Index j) const {
+        const auto col = problem_.matrix.col(j);
+        bool all_rows = true;
+        for (Index k = 0; k < col.size(); ++k) {
+            const Real a = col.values[k];
+            if (a == 0.0) {
+                continue;
+            }
+            const Index i = col.indices[k];
+            if (!rowInMultiples(i, j, a)) {
+                all_rows = false;
+            } else if (problem_.row_lower[i] == problem_.row_upper[i]) {
+                return Implied::ByEquation;
+            }
+        }
+        // With the integer columns held, each row and bound then ends the
+        // column's range at a whole number, and a best value is at an end.
+        // No two such columns share a row, so all of them can move at once.
+        const auto whole = [](Real bound) {
+            return !std::isfinite(bound) || bound == std::round(bound);
+        };
+        const bool movable = tied_.empty() || tied_[j] == 0;
+        return all_rows && movable && whole(problem_.col_lower[j]) && whole(problem_.col_upper[j])
+                   ? Implied::AtBest
+                   : Implied::No;
+    }
+
+private:
+    // Whether row i, in which column j has coefficient a, has only integral
+    // other columns, and their coefficients and the finite sides are whole
+    // multiples of a: each side then holds x_j to a whole number. The multiples
+    // are exact (fmod does not round), as a ratio that is only nearly whole
+    // strays without limit over a wide column.
+    [[nodiscard]] bool rowInMultiples(Index i, Index j, Real a) const {
+        // A row holds to a tolerance only, which leaves x_j that over |a| from
+        // a whole number. Presolve has the same limit (#990).
+        constexpr Real kMinCoefficient = 1.0;
+        // Column j is not integral itself, so each row is read at most once.
+        if (open_in_row_[i] != 1 || !(std::abs(a) >= kMinCoefficient)) {
+            return false;
+        }
+        const auto multiple = [a](Real v) { return std::fmod(v, a) == 0.0; };
+        for (const Real side : {problem_.row_lower[i], problem_.row_upper[i]}) {
+            if (std::isfinite(side) && !multiple(side)) {
+                return false;
+            }
+        }
+        const auto row = problem_.matrix.row(i);
+        for (Index k = 0; k < row.size(); ++k) {
+            if (row.indices[k] != j && !multiple(row.values[k])) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    const LpProblem& problem_;
+    std::vector<char> integral_;
+    std::vector<Index> open_in_row_;  // Each row's columns that are not integral.
+    std::vector<char> tied_;          // In a set or an indicator row; empty without any.
+};
+
 // The unfixed columns with a cost into `costed`, the fixed ones' contribution
-// into `offset`. False when one of them rules a lattice out.
-bool collectCostedColumns(const LpProblem& problem, std::vector<CostedColumn>& costed,
-                          Real& offset) {
+// into the lattice's offset. False when one of them rules a lattice out.
+bool collectCostedColumns(const LpProblem& problem, bool accept_implied,
+                          std::vector<CostedColumn>& costed, ObjectiveLattice& lattice) {
+    std::optional<ImpliedIntegers> implied;
     for (Index j = 0; j < problem.num_cols; ++j) {
         const Real c = problem.obj[j];
         if (c == 0.0) {
             continue;
+        }
+        if (!std::isfinite(c)) {
+            return false;
         }
         const VarType type = problem.col_type[j];
         // A semi-continuous column is 0 or anywhere in [l, u], fixed or not.
@@ -117,11 +239,26 @@ bool collectCostedColumns(const LpProblem& problem, std::vector<CostedColumn>& c
             return false;
         }
         if (type != VarType::SemiInteger && problem.col_lower[j] == problem.col_upper[j]) {
-            offset += c * problem.col_lower[j];
+            lattice.offset += c * problem.col_lower[j];
             continue;
         }
         if (!isIntegralType(type)) {
-            return false;
+            if (!accept_implied) {
+                return false;
+            }
+            if (!implied) {
+                implied.emplace(problem);
+            }
+            switch (implied->of(j)) {
+                case Implied::No:
+                    return false;
+                case Implied::ByEquation:
+                    ++lattice.implied_by_equation;
+                    break;
+                case Implied::AtBest:
+                    ++lattice.implied_at_best;
+                    break;
+            }
         }
         costed.push_back({j, std::abs(c)});
     }
@@ -160,17 +297,21 @@ Real latticeScale(const LpProblem& problem, const std::vector<CostedColumn>& cos
             return 0.0;
         }
         const std::int64_t k = std::llround(mc);
-        const Real delta = std::abs(entry.coef - (static_cast<Real>(k) / scale_m));
+        // m c - k, rounded once: the quotient k / m would hide up to an ulp of c.
+        const Real delta = std::abs(std::fma(scale_m, entry.coef, -static_cast<Real>(k))) / scale_m;
         if (delta > kRationalTol) {
             return 0.0;
         }
         if (delta > 0.0) {
             const Real reach = std::max(std::abs(problem.col_lower[entry.col]),
                                         std::abs(problem.col_upper[entry.col]));
-            if (!std::isfinite(reach)) {
+            if (std::isfinite(reach)) {
+                drift += delta * reach;
+            } else if (entry.coef != static_cast<Real>(k) / scale_m) {
+                // Without a limit on the column only k / m as written will do:
+                // a cost of 0.1 is the double nearest to 1 / 10, never 1 / 10.
                 return 0.0;
             }
-            drift += delta * reach;
         }
         g = std::gcd(g, k);
     }
@@ -183,23 +324,20 @@ Real latticeScale(const LpProblem& problem, const std::vector<CostedColumn>& cos
 
 }  // namespace
 
-ObjectiveLattice detectObjectiveLattice(const LpProblem& problem) {
-    Real offset = problem.obj_offset;
+ObjectiveLattice detectObjectiveLattice(const LpProblem& problem, bool accept_implied) {
+    ObjectiveLattice lattice;
+    lattice.offset = problem.obj_offset;
     std::vector<CostedColumn> costed;
-    if (!collectCostedColumns(problem, costed, offset) || costed.empty() ||
-        !std::isfinite(offset)) {
+    if (!collectCostedColumns(problem, accept_implied, costed, lattice) || costed.empty() ||
+        !std::isfinite(lattice.offset)) {
         return {};
     }
     const std::int64_t m = commonDenominator(costed);
     if (m == 0) {
         return {};
     }
-    ObjectiveLattice lattice;
     lattice.scale = latticeScale(problem, costed, m);
-    if (lattice.detected()) {
-        lattice.offset = offset;
-    }
-    return lattice;
+    return lattice.detected() ? lattice : ObjectiveLattice{};
 }
 
 }  // namespace mipx
