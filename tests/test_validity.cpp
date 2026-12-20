@@ -1858,21 +1858,27 @@ TEST_CASE("Regression #990: an integer pivot's test keeps to its rows' sides", "
     const LpProblem large_quotient = makeModel(
         Sense::Maximize, {0, 10, 0, 1}, {0, 0, 0, 0}, {100000001, 100, 1, 1}, {I, I, B, B},
         {{0.001, -1000.0000000005, -0.001, 0}, {1, 0, 0, 1e6}}, {0, -kInf}, {0, 100000001});
-    const std::vector<Real> point = {100000000, 100, 0, 0};
-    REQUIRE(pointFeasible(large_quotient, point, kFeasTol));
-    for (const PresolveCase& pc : randomCheckCases()) {
-        INFO("large quotient, presolve case: " << pc.name);
-        Presolver presolver;
-        presolver.setOptions(pc.options);
-        const LpProblem reduced = presolver.presolve(large_quotient);
-        REQUIRE_FALSE(presolver.isInfeasible());
-        std::vector<Real> xr;
-        for (const Index j : presolver.colMapping()) {
-            xr.push_back(point[j]);
+    // 9e-10 from a multiple here, but x1 = 1e5 made it 9e-5.
+    const LpProblem wide_range = makeModel(
+        Sense::Maximize, {0, 10, 0, 1}, {0, 0, 0, 0}, {100000001, 100000, 1, 1}, {I, I, B, B},
+        {{0.001, -1.0000000000009, -0.001, 0}, {1, 0, 0, 1e6}}, {0, -kInf}, {0, 100000001});
+    for (const LpProblem& lp : {large_quotient, wide_range}) {
+        const std::vector<Real> point = {100000000, lp.col_upper[1], 0, 0};
+        REQUIRE(pointFeasible(lp, point, kFeasTol));
+        for (const PresolveCase& pc : randomCheckCases()) {
+            INFO("x1 up to " << lp.col_upper[1] << ", presolve case: " << pc.name);
+            Presolver presolver;
+            presolver.setOptions(pc.options);
+            const LpProblem reduced = presolver.presolve(lp);
+            REQUIRE_FALSE(presolver.isInfeasible());
+            std::vector<Real> xr;
+            for (const Index j : presolver.colMapping()) {
+                xr.push_back(point[j]);
+            }
+            const std::vector<Real> full = presolver.postsolve(xr);
+            INFO("reduced:\n" << describe(reduced) << "postsolved" << describe(full));
+            CHECK(pointFeasible(lp, full, kFeasTol));
         }
-        const std::vector<Real> full = presolver.postsolve(xr);
-        INFO("reduced:\n" << describe(reduced) << "postsolved" << describe(full));
-        CHECK(pointFeasible(large_quotient, full, kFeasTol));
     }
 }
 
