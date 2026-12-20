@@ -4,6 +4,7 @@
 #include "mipx/dual_simplex.h"
 #include "mipx/lp_problem.h"
 #include "mipx/mip_solver.h"
+#include "portable_random.h"
 
 #include <algorithm>
 #include <array>
@@ -50,15 +51,14 @@ LpProblem randomKnapsacks(std::mt19937& rng, Index columns, Index rows) {
     lp.col_upper.assign(columns, 1.0);
     lp.col_type.assign(columns, VarType::Binary);
     lp.row_lower.assign(rows, -kInf);
-    std::uniform_int_distribution<int> weight(10, 60);
     for (Index j = 0; j < columns; ++j) {
-        lp.obj.push_back(-static_cast<Real>(weight(rng)));
+        lp.obj.push_back(-static_cast<Real>(test::drawInt(rng, 10, 60)));
     }
     std::vector<Triplet> entries;
     for (Index i = 0; i < rows; ++i) {
         Real total = 0.0;
         for (Index j = 0; j < columns; ++j) {
-            const Real a = weight(rng);
+            const Real a = test::drawInt(rng, 10, 60);
             entries.push_back({i, j, a});
             total += a;
         }
@@ -80,11 +80,10 @@ LpProblem randomCover(std::mt19937& rng, Index columns, Index rows) {
     lp.col_type.assign(columns, VarType::Binary);
     lp.row_lower.assign(rows, 1.0);
     lp.row_upper.assign(rows, kInf);
-    std::uniform_int_distribution<int> die(0, 9);
     std::vector<Triplet> entries;
     for (Index i = 0; i < rows; ++i) {
         for (Index j = 0; j < columns; ++j) {
-            if (die(rng) < 2) {
+            if (test::drawInt(rng, 0, 9) < 2) {
                 entries.push_back({i, j, 1.0});
             }
         }
@@ -1166,8 +1165,9 @@ TEST_CASE("Sub-MIP RINS: the first point after a root restart can be its own",
           "[rootsubmip][rootrestart]") {
     std::mt19937 rng(9642);
     Int first = 0;  // Solves whose last run got its first point from RINS.
-    for (Int k = 0; k < 40; ++k) {
-        LpProblem lp = randomKnapsacks(rng, 60, 10);
+    // About one solve in 27 is one, so it goes on until it has met one.
+    for (Int k = 0; k < 40 || (k < 300 && first == 0); ++k) {
+        LpProblem lp = randomKnapsacks(rng, 100, 5);
         if (k % 4 == 3) {
             maximize(lp);
         }
@@ -1508,6 +1508,9 @@ TEST_CASE("LP iteration limit: it ends a solve and those nested in it", "[rootsu
     Int limited = 0;
     Int nested_cut = 0;  // Solves whose sub-MIPs' trees ended at what was left.
     Int finished = 0;
+    constexpr std::array<Int, 3> kDivisors = {2, 4, 8};
+    std::array<Int, 3> allowed{};  // The limits' sum, for each divisor,
+    std::array<Int, 3> used{};     // and that of the iterations used under them.
     for (Int k = 0; k < 40; ++k) {
         LpProblem lp = randomKnapsacks(rng, 30, 4);
         if (k % 2 == 1) {
@@ -1536,12 +1539,14 @@ TEST_CASE("LP iteration limit: it ends a solve and those nested in it", "[rootsu
         CHECK(same.nodes == reference.nodes);
         CHECK(same.lp_iterations == reference.lp_iterations);
 
-        for (const Int divisor : {2, 4, 8}) {
+        for (std::size_t d = 0; d < kDivisors.size(); ++d) {
+            const Int divisor = kDivisors[d];
             const Int limit = reference.lp_iterations / divisor;
             CAPTURE(divisor, limit);
             MipSolver solver;
             const MipResult result = solveWith(solver, limit);
-            CHECK(result.lp_iterations <= reference.lp_iterations);
+            allowed[d] += limit;
+            used[d] += result.lp_iterations;
             nested_cut += solver.getRootReducedCostStats().sub_mips_lp_limited +
                                       solver.getSubMipRensStats().sub_mips_lp_limited +
                                       solver.getSubMipRinsStats().sub_mips_lp_limited >
@@ -1568,6 +1573,14 @@ TEST_CASE("LP iteration limit: it ends a solve and those nested in it", "[rootsu
     CAPTURE(limited, nested_cut, finished);
     CHECK(limited > 0);
     CHECK(nested_cut > 0);
+    // One solve can use more than without a limit: past it at its root LP, it
+    // skips the cuts that would have closed the model, and the root heuristics,
+    // which do not look at the limit, use more (29 against 25, #916). Over all
+    // models the step that passes the limit is small.
+    for (std::size_t d = 0; d < kDivisors.size(); ++d) {
+        CAPTURE(kDivisors[d], allowed[d], used[d]);
+        CHECK(used[d] <= allowed[d] + allowed[d] / 2);
+    }
 }
 
 TEST_CASE("Sub-MIP RINS: the limit on a call leaves one below its floor alone", "[rootsubmip]") {

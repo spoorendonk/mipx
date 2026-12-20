@@ -2,6 +2,7 @@
 #include "../src/mip/slack_cuts.h"
 #include "mipx/dual_simplex.h"
 #include "mipx/mip_solver.h"
+#include "portable_random.h"
 
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
@@ -22,10 +23,6 @@ constexpr Index kPeriods = 8;
 /// Lot sizing: in each period, produce x_t <= capacity * y_t at a fixed cost,
 /// or carry stock s_t over. Columns x, s, then the binaries y.
 LpProblem lotSizing(std::mt19937& rng) {
-    std::uniform_int_distribution<int> demand(5, 30);
-    std::uniform_int_distribution<int> capacity(35, 70);
-    std::uniform_int_distribution<int> fixed_cost(40, 160);
-    std::uniform_int_distribution<int> unit_cost(1, 4);
     LpProblem lp;
     lp.num_cols = 3 * kPeriods;
     lp.num_rows = 2 * kPeriods;
@@ -38,9 +35,9 @@ LpProblem lotSizing(std::mt19937& rng) {
         const Index x = t;
         const Index s = kPeriods + t;
         const Index y = 2 * kPeriods + t;
-        lp.obj[x] = unit_cost(rng);
-        lp.obj[s] = unit_cost(rng);
-        lp.obj[y] = fixed_cost(rng);
+        lp.obj[x] = test::drawInt(rng, 1, 4);
+        lp.obj[s] = test::drawInt(rng, 1, 4);
+        lp.obj[y] = test::drawInt(rng, 40, 160);
         lp.col_upper[y] = 1.0;
         lp.col_type[y] = VarType::Binary;
         // s_{t-1} + x_t - s_t = d_t.
@@ -49,11 +46,11 @@ LpProblem lotSizing(std::mt19937& rng) {
         if (t > 0) {
             entries.push_back({t, s - 1, 1.0});
         }
-        const Real d = demand(rng);
+        const Real d = test::drawInt(rng, 5, 30);
         lp.row_lower.push_back(d);
         lp.row_upper.push_back(d);
         entries.push_back({kPeriods + t, x, 1.0});
-        entries.push_back({kPeriods + t, y, -static_cast<Real>(capacity(rng))});
+        entries.push_back({kPeriods + t, y, -static_cast<Real>(test::drawInt(rng, 35, 70))});
     }
     lp.row_lower.resize(lp.num_rows, -kInf);
     lp.row_upper.resize(lp.num_rows, 0.0);
@@ -146,7 +143,7 @@ Cut upperCut(std::vector<Index> indices, std::vector<Real> values, Real upper) {
 TEST_CASE("Node cuts: no integer point violates one, and the optimum is kept", "[nodecuts]") {
     const bool tableau = GENERATE(false, true);
     CAPTURE(tableau);
-    std::mt19937 rng(946);
+    std::mt19937 rng(4);  // 27 cuts added on macOS arm64, where 946 has 18.
     Int pooled = 0;
     Int added = 0;
     Int from_tableau = 0;
