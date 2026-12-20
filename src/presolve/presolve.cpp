@@ -497,16 +497,28 @@ Real integerRoundTol(Real a, bool row_dropped) {
     return std::max(row_dropped ? kRowTol : kIntRoundTol, kRowTol / std::abs(a));
 }
 
-/// Whether moving `row`'s sides by `move` moves an integer column left in it,
-/// other than `skip`, by more than the integrality tolerance: by more than 1e-6
-/// of its coefficient. A move of 1e-8 is a whole unit of an integer column with
-/// a coefficient of 1e-8, and cut off the optimum (#993).
-bool movesIntegerColumn(const PresolveMatrix& matrix, const LpProblem& lp,
-                        const std::vector<bool>& col_removed, Index row, Index skip, Real move) {
-    constexpr Real kIntegralityTol = 1e-6;
+/// Whether `row`'s sides, off by `move` in all, may cut off a value of an
+/// integer column of the model. Every column left in the row is held to it but
+/// those it `goes` with. A continuous one hands the move on to the integer
+/// columns of its other rows: y <= 0 for y <= 3e-8, with x0 - y <= 0.99999997,
+/// made x0 0 and not 1. One of two limits is passed:
+/// - 5e-8 of a column's coefficient, half of what the LP lets a row miss by
+///   once it has scaled that coefficient to 1. A move of 1e-8 is a whole unit of
+///   an integer column with a coefficient of 1e-8, and cut off the optimum
+///   (#993); one of 5e-9 next to 0.01 left an infeasible LP (#944).
+/// - Half the 1e-8 to which propagation and enumeration read a row, here and in
+///   the search. Past that they take the moved side as exact: twelve columns of
+///   width 1e-8 left x1 >= 1.00000012, which made x1 2 and not 1 (#944).
+/// Each row is looked at alone. Where two rows combine and their coefficients
+/// nearly cancel, a move within both limits can still cut the point off.
+template <typename Goes>
+bool movesRowTooFar(const PresolveMatrix& matrix, const LpProblem& lp,
+                    const std::vector<bool>& col_removed, Index row, Real move, const Goes& goes) {
+    constexpr Real kMaxRelMove = 5e-8;
+    constexpr Real kMaxRowMove = 0.5 * DomainPropagator::kTol;
     for (const auto [l, a] : matrix.row(row)) {
-        if (l != skip && !col_removed[l] && a != 0.0 && lp.col_type[l] != VarType::Continuous &&
-            lp.col_lower[l] != lp.col_upper[l] && std::abs(move) > kIntegralityTol * std::abs(a)) {
+        if (a != 0.0 && std::abs(move) > std::min(kMaxRelMove * std::abs(a), kMaxRowMove) &&
+            !col_removed[l] && lp.col_lower[l] != lp.col_upper[l] && !goes(l)) {
             return true;
         }
     }
@@ -880,11 +892,12 @@ Index Presolver::removeFixedVariables(LpProblem& lp, std::vector<bool>& col_remo
         // side's shift, which its tolerance covers, and are not held to it:
         // #621's LP B fixes y of width 2e-9 next to a coefficient of 1e-6.
         //
-        // But an integer column of an inequality moves by whole units, so no row
-        // may move by a noticeable part of one (movesIntegerColumn).
+        // But an integer column of an inequality moves by whole units, so in a
+        // MIP no row may move by a noticeable part of one (movesRowTooFar), with
+        // what it has moved by already.
         if (width > 0.0) {
             Real amplification = 1.0;
-            bool moves_integer = false;
+            bool moves_too_far = false;
             for (const auto [row, a] : work_->col(j)) {
                 if (row_removed[row] || a == 0.0) {
                     continue;
@@ -898,12 +911,14 @@ Index Presolver::removeFixedVariables(LpProblem& lp, std::vector<bool>& col_remo
                     }
                 }
                 amplification = std::max(amplification, std::abs(a) / smallest_other);
-                if (movesIntegerColumn(*work_, lp, col_removed, row, j, a * width)) {
-                    moves_integer = true;
+                if (mip_ && movesRowTooFar(*work_, lp, col_removed, row,
+                                           row_displacement_[row] + std::abs(a) * width,
+                                           [j](Index l) { return l == j; })) {
+                    moves_too_far = true;
                     break;
                 }
             }
-            if (moves_integer || width * amplification > kTol) {
+            if (moves_too_far || width * amplification > kTol) {
                 continue;
             }
         }
@@ -1810,6 +1825,7 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
             // Row i's coefficient rounding from the implied-free aggregator,
             // which the fold carries into row r's activity likewise (#692).
             Real coef_inherited = 0.0;
+            Real displaced = 0.0;  // row i's displacement, carried in likewise
             Real new_keep = 0.0;
             bool write = true;    // false: x_e's entry is an explicit zero
             bool insert = false;  // x_k is not yet an entry of this row
@@ -1878,8 +1894,9 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
             // As candidateFeasible admitted it, on the same arithmetic.
             const bool erase = options_.enable_doubleton_cancellation && has_keep &&
                                a_row_keep != 0.0 && new_keep == 0.0;
-            updates.push_back({row, shift, inherited, coef_inherited, new_keep, write && !erase,
-                               !has_keep && write, erase});
+            updates.push_back({row, shift, inherited, coef_inherited,
+                               std::abs(a_row_elim / best_a_elim) * row_displacement_[i], new_keep,
+                               write && !erase, !has_keep && write, erase});
         }
         if (!valid_updates) {
             continue;
@@ -1900,6 +1917,7 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
             shiftRowSides(lp, update.row, update.shift);
             row_rounding_[update.row] += update.inherited;
             row_coef_rounding_[update.row] += update.coef_inherited;
+            row_displacement_[update.row] += update.displaced;
             // This fold keeps no per-entry errors (#729).
             row_coef_rel_[update.row] = std::numeric_limits<Real>::infinity();
             // Exact, however small the change: on a row of small coefficients
@@ -3076,6 +3094,8 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
             }
             row_rounding_[other_rows[m]] += inherited[m];
             row_coef_rounding_[other_rows[m]] = coef_rounding_after[m];
+            row_displacement_[other_rows[m]] +=
+                std::abs(other_coeffs[m] / a) * row_displacement_[i];
             row_coef_rel_[other_rows[m]] = rel_after[m];
             row_coef_rel_abs_[other_rows[m]] = rel_abs_after[m];
             entry_coef_rel_.erase(entryKey(other_rows[m], j));
@@ -3364,6 +3384,7 @@ Index Presolver::sparsify(LpProblem& lp, std::vector<bool>& col_removed,
             }
             row_rounding_[r] += carried_side;
             row_coef_rounding_[r] += carried_coef + coef_rounding;
+            row_displacement_[r] += std::abs(scale) * row_displacement_[eqrow];
             // This fold keeps no per-entry errors (#729).
             row_coef_rel_[r] = std::numeric_limits<Real>::infinity();
             for (const auto& [k, v] : eq_entries) {
@@ -3672,6 +3693,7 @@ void Presolver::addSideRounding(Index row, Real shift, Real lo, Real up) {
 void Presolver::chargeFixing(Index row, Real displacement) {
     row_coef_rounding_[row] += std::abs(displacement);
     row_coef_rel_abs_[row] += std::abs(displacement);
+    row_displacement_[row] += std::abs(displacement);
     row_displaced_ = row_displaced_ || rowDisplaced(row);
 }
 
@@ -3718,6 +3740,12 @@ Index Presolver::removeForcingRows(LpProblem& lp, std::vector<bool>& col_removed
                                    std::vector<uint8_t>& next_dirty_rows,
                                    std::vector<uint8_t>& next_dirty_cols) {
     Index changes = 0;
+    // What a forcing row's fixings move each other row by.
+    struct RowMove {
+        Real sum = 0.0;        // each column's move on its own, added up
+        Real max_ratio = 0.0;  // the largest |a_kj / a_ij|
+        Real crossed = 0.0;    // by columns whose bounds cross, which no gap limits
+    };
 
     for (Index i : dirty_rows) {
         if (row_removed[i]) {
@@ -3929,15 +3957,14 @@ Index Presolver::removeForcingRows(LpProblem& lp, std::vector<bool>& col_removed
             continue;
         }
 
+        // The row's own sides may be off too, by what it has been charged.
         const Real gap =
-            force_to_min ? std::abs(min_up) + min_up_err : std::abs(max_lo) + max_lo_err;
-        struct Fixing {
-            Index col;
-            Real value;
-            Real displacement;
-        };
-        std::vector<Fixing> fixings;
+            (force_to_min ? std::abs(min_up) + min_up_err : std::abs(max_lo) + max_lo_err) +
+            row_displacement_[i];
+        std::vector<std::pair<Index, Real>> fixings;
         fixings.reserve(static_cast<size_t>(row_active_nnz[i]));
+        // Not kept between rows: clear() costs the largest size it has had.
+        std::unordered_map<Index, RowMove> row_moves;
         bool can_fix_all = true;
         for (const auto [j, a] : rv) {
             if (col_removed[j]) {
@@ -3955,25 +3982,42 @@ Index Presolver::removeForcingRows(LpProblem& lp, std::vector<bool>& col_removed
             }
             // How far from fix_value the model may hold x_j: the gap over its
             // coefficient, within its bounds. An integer column is held there,
-            // as the gap is less than its unit. The columns share the gap, so
-            // charging a row for each of them may charge it too much.
-            const Real moved = lp.col_type[j] == VarType::Continuous
-                                   ? std::min(gap / std::abs(a), lp.col_upper[j] - lp.col_lower[j])
-                                   : 0.0;
-            if (moved > 0.0) {
+            // as the gap is less than its unit. Not counted: the room that a
+            // column of this row with crossed bounds leaves the others (#1025).
+            const Real width =
+                lp.col_type[j] == VarType::Continuous ? lp.col_upper[j] - lp.col_lower[j] : 0.0;
+            if (width != 0.0) {
                 for (const auto [other_row, other_a] : work_->col(j)) {
-                    if (other_row != i && !row_removed[other_row] &&
-                        movesIntegerColumn(*work_, lp, col_removed, other_row, j,
-                                           other_a * moved)) {
-                        can_fix_all = false;
-                        break;
+                    if (other_row == i || row_removed[other_row]) {
+                        continue;
                     }
+                    RowMove& move = row_moves[other_row];
+                    if (width < 0.0) {
+                        move.crossed -= std::abs(other_a) * width;
+                        continue;
+                    }
+                    move.sum += std::abs(other_a) * std::min(gap / std::abs(a), width);
+                    move.max_ratio = std::max(move.max_ratio, std::abs(other_a / a));
                 }
             }
-            if (!can_fix_all) {
-                break;
-            }
-            fixings.push_back({j, fix_value, moved});
+            fixings.emplace_back(j, fix_value);
+        }
+        // The columns share the gap, so together they move a row by no more than
+        // the gap times the largest ratio.
+        const auto movedBy = [gap](const RowMove& move) {
+            return std::min(move.sum, gap * move.max_ratio) + move.crossed;
+        };
+        if (mip_ && can_fix_all) {
+            can_fix_all = std::ranges::none_of(row_moves, [&](const auto& entry) {
+                const auto& [row, move] = entry;
+                // Crossed bounds alone are fixed regardless, as in
+                // removeFixedVariables. The row may hold explicit zeros, whose
+                // columns are not fixed here.
+                return move.sum > 0.0 &&
+                       movesRowTooFar(*work_, lp, col_removed, row,
+                                      row_displacement_[row] + movedBy(move),
+                                      [&](Index l) { return std::abs(work_->coeff(i, l)) > kTol; });
+            });
         }
         if (!can_fix_all) {
             continue;
@@ -3986,7 +4030,10 @@ Index Presolver::removeForcingRows(LpProblem& lp, std::vector<bool>& col_removed
         if (proof) {
             proof->tightenAllFromRow(i);
         }
-        for (const auto& [j, fix_value, moved] : fixings) {
+        for (const auto& [row, move] : row_moves) {
+            chargeFixing(row, movedBy(move));
+        }
+        for (const auto& [j, fix_value] : fixings) {
             removeActiveColumn(*work_, j, col_removed, row_removed, row_active_nnz, col_active_nnz,
                                next_dirty_rows, next_dirty_cols);
             ++stats_.vars_removed;
@@ -4001,7 +4048,6 @@ Index Presolver::removeForcingRows(LpProblem& lp, std::vector<bool>& col_removed
                     proof->fold(other_row, j);
                 }
                 shiftRowSides(lp, other_row, a * fix_value);
-                chargeFixing(other_row, a * moved);
                 next_dirty_rows[other_row] = 1;
             }
 
@@ -5963,6 +6009,7 @@ bool Presolver::intersectParallelRow(LpProblem& lp, Index keep, Index rem, Real 
     row_scale_[keep] = std::max(row_scale_[keep], row_scale_[rem] * inv);
     row_rounding_[keep] = std::max(row_rounding_[keep], row_rounding_[rem] * inv);
     row_coef_rounding_[keep] = std::max(row_coef_rounding_[keep], row_coef_rounding_[rem] * inv);
+    row_displacement_[keep] = std::max(row_displacement_[keep], row_displacement_[rem] * inv);
     // A side divided by scale rounds once more; by +-1 it is exact.
     if (std::abs(scale) != 1.0) {
         addSideRounding(keep, 0.0, lb, ub);
@@ -6048,6 +6095,7 @@ Index Presolver::mergeMipOpposingRows(LpProblem& lp, const std::vector<bool>& co
             row_scale_[keep] = std::max(row_scale_[keep], row_scale_[row]);
             row_rounding_[keep] = std::max(row_rounding_[keep], row_rounding_[row]);
             row_coef_rounding_[keep] = std::max(row_coef_rounding_[keep], row_coef_rounding_[row]);
+            row_displacement_[keep] = std::max(row_displacement_[keep], row_displacement_[row]);
             // The per-entry errors are keep's alone; the removed row's are
             // not tracked under keep, so a rounded one leaves keep untracked.
             if (row_coef_rel_[row] != 0.0 || row_coef_rel_abs_[row] != 0.0) {
@@ -7865,6 +7913,8 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
     row_scale_.assign(lp.num_rows, 1.0);
     row_rounding_.assign(lp.num_rows, 0.0);
     row_coef_rounding_.assign(lp.num_rows, 0.0);
+    row_displacement_.assign(lp.num_rows, 0.0);
+    mip_ = lp.hasIntegers();
     row_coef_rel_.assign(lp.num_rows, 0.0);
     row_coef_rel_abs_.assign(lp.num_rows, 0.0);
     dropped_rows_.clear();

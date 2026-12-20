@@ -1360,13 +1360,15 @@ private:
     /// `shift`, and of the larger new side, each twice what rounding to
     /// nearest can lose.
     void addSideRounding(Index row, Real shift, Real lo, Real up);
-    /// Charge the row for a column fixed at a point up to `displacement` away,
-    /// in the row's activity, from where the model may hold it: at most kTol,
-    /// or more for crossed bounds, which are fixed regardless. A fold
-    /// multiplies it: 1.2e-9 reached 1.7e-6 in an emptied row, and a
-    /// feasible LP read as infeasible (#819). The budgets of the implied-free
-    /// aggregator and sparsify read it, and crossingAllowance (#846), not
-    /// sideRounding: it is a tolerance spent, not rounding.
+    /// Charge the row for a column, or a forcing row's columns together, fixed
+    /// at a point up to `displacement` away, in the row's activity, from where
+    /// the model may hold them: at most kTol, plus what the forcing row was
+    /// itself displaced by times the largest ratio, or more for crossed bounds,
+    /// which are fixed regardless. A fold multiplies it: 1.2e-9 reached 1.7e-6
+    /// in an emptied row, and a feasible LP read as infeasible (#819). The
+    /// budgets of the implied-free aggregator and sparsify read it, and
+    /// crossingAllowance (#846), not sideRounding: it is a tolerance spent, not
+    /// rounding.
     void chargeFixing(Index row, Real displacement);
     /// How far, in the row's activity, a bound the row implies may cross a
     /// column's opposite bound by the rounding of the row's sides alone: four
@@ -1444,6 +1446,12 @@ private:
     /// the implied-free aggregator has changed one of the row's coefficients.
     std::vector<Real> row_coef_rel_;
     std::vector<Real> row_coef_rel_abs_;
+    /// What chargeFixing adds alone, carried on through the folds that carry
+    /// row_coef_rounding_: how far the row's sides are from where the
+    /// model may hold them (#944).
+    std::vector<Real> row_displacement_;
+    /// Whether the model presolve was given has an integer column.
+    bool mip_ = false;
     /// The rows dropped into a column's bounds, a list per column from its
     /// last: the bounds the row implies on the column, and its |coefficient|
     /// (#863). They are singleton rows, and the doubleton equations that

@@ -2379,6 +2379,172 @@ TEST_CASE("Regression #993: no column is fixed where that moves an integer one b
     }
 }
 
+// Each fixing of a column of width up to 1e-8 moves a row's sides by a little,
+// and the integer logic that reads the row next takes them as exact.
+TEST_CASE("Regression #944: fixings that add up in a row cut off no integer point", "[validity]") {
+    constexpr auto C = VarType::Continuous;
+    constexpr auto B = VarType::Binary;
+    constexpr auto I = VarType::Integer;
+    struct Model {
+        std::string name;
+        LpProblem lp;
+        std::vector<Real> best;
+    };
+    std::vector<Model> models;
+    {
+        // c1 to c10 at 0 leave r0 9.9e-8 short of x0 = x1 = 1.
+        std::vector<Real> obj(14, 1.0);
+        std::vector<Real> lb(14, 0.0);
+        std::vector<Real> ub(14, 5e-9);
+        std::vector<VarType> types(14, C);
+        std::vector<std::vector<Real>> rows(5, std::vector<Real>(14, 0.0));
+        for (Index j = 2; j < 12; ++j) {
+            rows[0][j] = -2.0;
+        }
+        obj[1] = 2.0;
+        obj[12] = obj[13] = 0.0;
+        lb[12] = lb[13] = -kInf;
+        ub[0] = ub[1] = 1.0;
+        ub[12] = ub[13] = kInf;
+        types[0] = types[1] = B;
+        rows[0][0] = rows[0][1] = 0.001;
+        rows[1][0] = rows[1][1] = 1.0;
+        rows[2][0] = rows[2][1] = rows[2][12] = rows[2][13] = 1.0;
+        rows[3][12] = rows[3][13] = 1.0;
+        rows[4][12] = 1.0;
+        rows[4][13] = -1.0;
+        std::vector<Real> best(14, 5e-9);
+        best[0] = best[1] = 1.0;
+        best[12] = best[13] = 0.0;
+        models.push_back({"substitution",
+                          makeModel(Sense::Minimize, obj, lb, ub, types, rows,
+                                    {-kInf, 1, 2, -kInf, -100}, {0.001999901, kInf, kInf, 0, 100}),
+                          best});
+    }
+    models.push_back(
+        {"small coefficient",
+         makeModel(Sense::Minimize, {0, 0, 0, 1}, {0, 0, 0, 0}, {1, 1, 1, 9e-12}, {B, B, B, C},
+                   {{2e-6, 2e-6, 2e-6, -1}, {1, 1, 0, 0}, {0, 1, 1, 0}, {1, 0, 1, 0}},
+                   {-kInf, 1, 1, 1}, {3.999992e-6, kInf, kInf, kInf}),
+         {1, 1, 0, 9e-12}});
+    {
+        // Twelve y at 0 leave x1 >= 1.00000012.
+        std::vector<Real> obj(13, 0.0);
+        std::vector<Real> ub(13, 1e-8);
+        std::vector<VarType> types(13, C);
+        std::vector<Real> best(13, 1e-8);
+        obj[0] = best[0] = 1.0;
+        ub[0] = 3.0;
+        types[0] = I;
+        models.push_back({"fixed columns",
+                          makeModel(Sense::Minimize, obj, std::vector<Real>(13, 0.0), ub, types,
+                                    {std::vector<Real>(13, 1.0)}, {1.00000012}, {kInf}),
+                          best});
+    }
+    {
+        // As above, but each y alone is within the limit: only their sum is not.
+        std::vector<Real> obj(32, 0.0);
+        std::vector<Real> ub(32, 4e-9);
+        std::vector<VarType> types(32, C);
+        std::vector<Real> best(32, 4e-9);
+        obj[0] = best[0] = 1.0;
+        ub[0] = 3.0;
+        types[0] = I;
+        models.push_back({"sum of fixed columns",
+                          makeModel(Sense::Minimize, obj, std::vector<Real>(32, 0.0), ub, types,
+                                    {std::vector<Real>(32, 1.0)}, {1.00000012}, {kInf}),
+                          best});
+    }
+    // y at 0 moves the second row by 5e-11, next to 1e-4: the LP then reads
+    // x0 + x1 + x2 <= 3.9999995 against >= 4.
+    models.push_back(
+        {"small move next to a small coefficient",
+         makeModel(Sense::Minimize, {2, 1, 1, 1}, {0, 0, 0, 0}, {3, 3, 1, 1e-10}, {I, I, B, C},
+                   {{0.01, 0.01, 0.02, 1}, {1e-4, 1e-4, 1e-4, -0.5}, {1, 1, 1, 0}},
+                   {0.0400000001, -kInf, 4}, {kInf, 0.00039999995, kInf}),
+         {0, 3, 1, 1e-10}});
+    // A row here is already displaced when it becomes forcing, so its gap alone is
+    // not how far its columns may be from where it puts them.
+    models.push_back(
+        {"displaced forcing row",
+         makeModel(Sense::Minimize, {1, -3, -2, 0, 1, 1, 1, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 1, 0},
+                   {1, 1, 1, 1e-9, 1e-9, 1e-9, 1e-9, 1.000000001, 1e-9},
+                   {B, B, B, C, C, C, C, C, C},
+                   {{-1, 0, -1, -1, -1, -1, -1, -1, -1},
+                    {-10, -10, 10, 0, 10, 10, 10, 0, 0},
+                    {1, 1, 0, 0, 0, 0, 0, 0, 0},
+                    {-1, -1, -1, 0, 0, 0, 0, 0, 0},
+                    {0, -1, -1, 0, 0, 0, 0, 0, 0},
+                    {2, 1, 1, 0, 0, 0, 0, 0, 0}},
+                   {-kInf, -kInf, 1, -2, -2, -kInf}, {-2.000000003, 1e-8, kInf, kInf, kInf, 2}),
+         {0, 1, 1, 1e-9, 0, 1e-9, 0, 1, 1e-9}});
+    // The y row has no integer column: the y at 0 leave z <= 0, and z bounds x0.
+    models.push_back(
+        {"through a continuous column",
+         makeModel(Sense::Minimize, {-3, 1, 1, 1, 0}, {0, 0, 0, 0, -5}, {1, 1e-8, 1e-8, 1e-8, kInf},
+                   {B, C, C, C, C}, {{0, 1, 1, 1, -1}, {-1, 0, 0, 0, 1}}, {0, -0.99999997},
+                   {kInf, kInf}),
+         {1, 1e-8, 1e-8, 1e-8, 3e-8}});
+    // x0 + x1 + x2 = 2 cancels the integer columns of the second row.
+    models.push_back(
+        {"cancelled integer columns",
+         makeModel(Sense::Minimize, {-1, 0, -2, 1, 1, 0}, {0, 0, 0, 0, 0, 0},
+                   {1, 1, 1, 1e-8, 1e-8, 1e-8}, {B, B, B, C, C, C},
+                   {{-1, 0, 1, 0, -2, -2},
+                    {-1, -1, -1, -1, -1, -1},
+                    {-2, -1, 0, 0, 0, 0},
+                    {-1, -1, -1, 0, 0, 0},
+                    {-1, -1, 0, 0, 0, 0}},
+                   {-4e-8, -2.00000003, -2, -2, -1}, {kInf, -2.00000003, kInf, -2, kInf}),
+         {1, 0, 1, 1e-8, 1e-8, 1e-8}});
+    // Each row y + y' <= width forces its pair to 0, which moves the last row by
+    // the width. 14 of 9e-9, or 31 of 4e-9, leave x0 >= 1.00000012. One of 4e-9
+    // is within the limit, so there it is their sum that is not.
+    for (const auto& [pairs, width] :
+         {std::pair<Index, Real>{14, 9e-9}, std::pair<Index, Real>{31, 4e-9}}) {
+        const Index cols = 1 + 2 * pairs;
+        std::vector<Real> obj(cols, 0.0);
+        std::vector<Real> ub(cols, 1.0);
+        std::vector<VarType> types(cols, C);
+        std::vector<Real> best(cols, 0.0);
+        std::vector<std::vector<Real>> rows(pairs + 1, std::vector<Real>(cols, 0.0));
+        std::vector<Real> row_lb(pairs + 1, -kInf);
+        std::vector<Real> row_ub(pairs + 1, width);
+        obj[0] = best[0] = 1.0;
+        ub[0] = 3.0;
+        types[0] = I;
+        for (Index k = 0; k < pairs; ++k) {
+            rows[k][1 + 2 * k] = rows[k][2 + 2 * k] = 1.0;
+            best[1 + 2 * k] = width;
+        }
+        rows[pairs].assign(cols, 1.0);
+        row_lb[pairs] = 1.00000012;
+        row_ub[pairs] = kInf;
+        models.push_back({width > 5e-9 ? "forcing rows" : "sum of forcing rows",
+                          makeModel(Sense::Minimize, obj, std::vector<Real>(cols, 0.0), ub, types,
+                                    rows, row_lb, row_ub),
+                          best});
+    }
+    std::vector<PresolveCase> cases = presolveCases();
+    cases.push_back({"MIP defaults", PresolveOptions::mip()});
+    for (const Model& model : models) {
+        DYNAMIC_SECTION("model: " << model.name) {
+            REQUIRE(pointFeasible(model.lp, model.best, 1e-15));
+            for (const PresolveCase& pc : cases) {
+                CAPTURE(pc.name);
+                MipSolver solver;
+                solver.setVerbose(false);
+                solver.setNumThreads(1);
+                solver.setRootPresolveOptions(pc.options);
+                solver.load(model.lp);
+                const auto result = solver.solve();
+                REQUIRE(result.status == Status::Optimal);
+                CHECK_THAT(result.objective, WithinAbs(objective(model.lp, model.best), 1e-6));
+            }
+        }
+    }
+}
+
 // Both models end in a row with coefficients of 5e-6, left where terms of 1e3
 // cancel. A feasible point misses it by a hair, and the Chvatal-Gomory step, which
 // scaled the row by 1e6, took that hair for a side one unit up: infeasible.
