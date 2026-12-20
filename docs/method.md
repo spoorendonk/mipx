@@ -139,6 +139,7 @@ $$
 \end{algorithm}
 ```
 
+- **Small bases:** under 500 rows, the search reads only columns, at most 8 of each count, and stops at a pivot with $(r_i - 1)(c_j - 1)$ of at most 5% of the rows left, or 1.
 - **Updates:** [Forrest–Tomlin](https://doi.org/10.1007/BF01584548) stores the spike in $U$ and one row eta $R$; the product form stores the whole column $B^{-1} a_q$.
 - **When an LP refactorizes:** after at least 50 updates, once their work in the solves reaches 4 times that of a factorization; when they hold over twice the entries of the factors; or after 5000 updates.
 - **When a MIP's LP refactorizes:** after 75 updates below 2000 rows, else 150; on bases under 256 rows also when the updates hold over twice the entries of the factors.
@@ -159,7 +160,7 @@ These options act on an LP; on a MIP, `--dual-option` sets the same fields.
 
 The LP in standard form is $\min c^\top x$, $Ax = b$, $x \ge 0$: a finite
 upper bound becomes a row $x_j + t = u_j - l_j$, and a free variable the
-difference of two columns. With $y$ and $s$ the duals, $X$ and $S$ the diagonal
+difference of two columns. $A$ is then $m \times n$, and $e$ is the vector of ones. With $y$ and $s$ the duals, $X$ and $S$ the diagonal
 matrices of $x$ and $s$, $r_p = b - Ax$, $r_d = c - A^\top y - s$,
 $\Theta = X S^{-1}$ and $\delta = 10^{-8}$, a Newton step for a given $r_c$ is
 
@@ -320,6 +321,8 @@ s_j = \varphi(\Delta_j^- \Delta_j^+ / \bar\Psi^2) + 10^{-2} \varphi_{\mathrm{con
 \qquad \varphi(t) = 1 - \frac{1}{1 + t}.
 $$
 
+The other three terms are formed like the first, $\varphi$ of the product of the two sides over the squared average: of the column's conflict scores, its shares of branchings that were cut off, and its mean numbers of bounds tightened.
+
 ```{pcode}
 \begin{algorithm}
 \caption{Tree search on one thread}
@@ -327,7 +330,8 @@ $$
 \State $Q \gets \{ \mathrm{root} \}$, $z^* \gets \infty$
 \While{$Q \ne \emptyset$ and the gap is above its tolerance}
   \State without an incumbent, dive: take a child of the last node; otherwise take the best node of $Q$
-  \State propagate bounds and solve the node LP for $\bar x$ and $z$
+  \State apply the node's bounds and solve its LP for $\bar x$ and $z$
+  \State tighten bounds by propagation; if one changed, solve the LP again
   \If{the LP is feasible and $z < z^* - 10^{-6}$}
     \If{$\bar x$ is integral}
       \State $x^* \gets \bar x$, $z^* \gets z$
@@ -446,7 +450,6 @@ $$
 | Name | Default | Options |
 |---|---|---|
 | `--conflicts` | on | on, off |
-| `--parallel-conflicts` | off | on, off |
 | `--bound-conflict-learning` | off | on, off |
 | `--conflict-ray-shortening` | off | on, off |
 | `--conflict-lp-proofs` | off | on, off |
@@ -551,7 +554,7 @@ With $p$ threads, the deterministic mode takes up to $p$ nodes at a time from on
 
 ## Final checks
 
-The point returned is tested on the model as loaded, before presolve. Every row, bound and integrality condition must hold to $10^{-6}$:
+A MIP's final point is tested on the model as loaded, before presolve; for an LP, see [presolve](#presolve). Every row, bound and integrality condition must hold to $10^{-6}$:
 
 $$
 \begin{aligned}
@@ -574,7 +577,7 @@ $$
   \Return $\hat x$
 \EndIf
 \State solve the loaded model without presolve in the time and nodes left
-\Return the better of its point and $\hat x$
+\Return its point, or $\hat x$ if $\hat x$ holds and is better
 \end{algorithmic}
 \end{algorithm}
 ```
@@ -585,8 +588,6 @@ $$
 
 | Name | Default | Options |
 |---|---|---|
-| `--presolve` | on | on, off |
-| `--gap-tol` | 1e-4 | relative gap |
 | `--exact-refine-off`, `--exact-refine-auto`, `--exact-refine-on` | off | one of the three; checks the root LP's solution |
 | `--exact-warning-tol` | 1e-7 | tolerance |
 | `--exact-cert-tol` | 1e-8 | tolerance |
@@ -603,7 +604,7 @@ $$
 | Row slack in propagation | 1e-8, relative to the row's magnitude | Whether a row proves a node infeasible. It does not decide what is accepted. Fixed. |
 | MIP gap | 1e-4, relative | The search stops once the gap is below it. `--gap-tol`; in Python `gap_tolerance` and `set_gap_tolerance`. |
 | Pruning | 1e-6, absolute | A node is dropped unless it can improve the incumbent by more. Fixed; with `--objective-integrality` the next grid point counts instead. |
-| Barrier | 1e-8, relative | When the interior point method stops: primal and dual infeasibility and duality gap. The crossover then holds its basis to the dual simplex's 1e-7. `primal_dual_tol` in C++. |
+| Barrier | 1e-8, relative | When the interior point method stops: primal and dual infeasibility and duality gap. The crossover then holds bounds to 1e-7 and reduced costs to 1e-9. `primal_dual_tol` in C++. |
 | PDLP | 5e-5, relative | When PDLP stops: primal and dual residual and duality gap. `primal_tol`, `dual_tol` and `optimality_tol` in C++; `--pdlp-opt-norm` sets the norm. |
 | PDLP polishing | 1e-8, relative | Target for the two residuals in the extra iterations after PDLP stops; if missed, the first point stands. |
 

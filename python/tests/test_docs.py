@@ -37,12 +37,15 @@ def test_options_page_is_the_help_text() -> None:
 
 
 def test_method_page_names_only_options_that_exist() -> None:
-    option = re.compile(r"--[a-z][\w-]*")
+    option = re.compile(r"(?<![\w-])--[a-z][\w-]*")
     help_text = (DOCS / "options.md").read_text(encoding="utf-8")
     known = set(option.findall(help_text.replace("[no-]", "")))
-    rows = re.findall(r"^\| (`--.*?) \|", (DOCS / "method.md").read_text(encoding="utf-8"), re.M)
-    assert rows
-    assert {name for row in rows for name in option.findall(row)} - known == set()
+    known |= set(option.findall(help_text.replace("[no-]", "no-")))
+    # The page's names for a group of options and for a switch's two forms.
+    known |= {"--dual", "--barrier-", "--pdlp-", "--presolve-x", "--no-presolve-x"}
+    named = set(option.findall((DOCS / "method.md").read_text(encoding="utf-8")))
+    assert "--gap-tol" in named
+    assert named - known == set()
 
 
 @pytest.mark.parametrize("page", PAGES, ids=lambda page: page.name)
