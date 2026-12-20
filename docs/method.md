@@ -535,7 +535,7 @@ With $p$ threads, the deterministic mode takes up to $p$ nodes at a time from on
 \end{algorithm}
 ```
 
-- The default is one thread. More need a build with oneTBB, which the Python package is not, and are capped at the machine's logical processors. Without oneTBB the search is serial, so leave `--threads` at 1: a higher value still switches features off.
+- The default is one thread. More need a build with oneTBB, which the Python package is not, and are capped at the machine's logical processors. Without oneTBB a higher `--threads` gives a warning, and the search is the one of a single thread.
 - The deterministic mode repeats its search at the same number of threads, unless a time limit ends it. Another number of threads searches another tree.
 - In the opportunistic mode a thread takes its next node as soon as it is free and sees the newest incumbent and pseudocosts, so runs differ. A thread that finds $Q$ empty stops, unless `--persistent-tree-workers` is given.
 - Each thread has its own LP, with the model's rows but not the root cuts. By default, more than one thread also means no conflict learning, no dives for a first incumbent, no RINS sub-MIPs and no removal of slack root cuts, and no tree presolve in the deterministic mode.
