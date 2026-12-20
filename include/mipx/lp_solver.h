@@ -121,8 +121,9 @@ public:
     /// proof recomputes q and c^T r itself.
     virtual std::vector<Real> getPrimalRay() const { return {}; }
 
-    /// One status per column, then one per row. Empty without a basis, as after
-    /// the barrier or PDLP without crossover.
+    /// One status per column, then one per row. Empty after the barrier or PDLP
+    /// without crossover. The dual simplex's form a basis only after a solve()
+    /// or setBasis().
     virtual std::vector<BasisStatus> getBasis() const = 0;
     /// Start the next solve from this basis, in getBasis()'s order. The barrier
     /// and PDLP ignore it.
