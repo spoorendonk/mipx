@@ -769,16 +769,15 @@ std::vector<Real> PostsolveStack::postsolve(const std::vector<Real>& presolved_s
                     // and a later substitution through x_col would again: two
                     // pivots of 1e-6 left an integer column 2.8e-4 off
                     // (#984). An integral x_col that close to an integer is
-                    // that integer, as long as no row it was in moves by
-                    // more than 1.5e-7: the 1e-7 the LP may leave the row that
-                    // proved x_col integral (impliedIntegral), and a margin for
-                    // the 1e-8 between an equation's sides and for rounding.
-                    // With a larger entry x_col may keep its 1e-7.
+                    // that integer, as long as its row barely moves and no
+                    // other row it was in by more than a tenth of kFeasTol.
                     constexpr Real kIntRoundTol = 1e-6;
-                    constexpr Real kMaxRowMove = 0.15 * heuristic_detail::kFeasTol;
+                    constexpr Real kMaxRowMove = 1e-9;
+                    constexpr Real kMaxOtherMove = 0.1 * heuristic_detail::kFeasTol;
                     const Real off = std::abs(x - std::round(x));
                     if (op.integral && off <= kIntRoundTol &&
-                        std::max(std::abs(op.coeff), op.other_coeff) * off <= kMaxRowMove) {
+                        std::abs(op.coeff) * off <= kMaxRowMove &&
+                        op.other_coeff * off <= kMaxOtherMove) {
                         x = std::round(x);
                     }
                     full[op.orig_col] = x;
@@ -2371,16 +2370,18 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
         return !at_least_two || size >= 2;
     };
     // HiGHS's rowCoefficientsIntegral takes a_rk for the multiple of `a`
-    // nearest to it when they are within kSmallMatrixValue |a|. Here only
-    // rounding may part them: what is left out otherwise, 1e-9 x_k in a row of
-    // 3s, lost an optimum, and an x_j that far from integral grows with every
-    // substitution postsolved after it (#990).
+    // nearest to it when they are within kSmallMatrixValue |a|. Here they must
+    // also be within rounding: what is left out otherwise, 1e-9 x_k in a row
+    // of 3s, lost an optimum, and an x_j that far from integral grows with
+    // every substitution postsolved after it (#990).
     auto integralOver = [&](Index r, Real a) -> bool {
         constexpr Real kRoundingRel = 1e-12;
         const Real scale = 1.0 / a;
         for (const auto [k, ak] : work_->row(r)) {
             const Real quotient = ak * scale;
-            if (isActive(k, ak) && fractionality(quotient) > kRoundingRel * std::abs(quotient)) {
+            if (isActive(k, ak) &&
+                fractionality(quotient) >
+                    std::min(kSmallMatrixValue, kRoundingRel * std::abs(quotient))) {
                 return false;
             }
         }
@@ -2482,6 +2483,7 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
     // tolerance only, which leaves x_j that over |a_rj| from integral: 5e-6
     // for a miss of 5e-9 and an a_rj of 0.001 (#990). So r proves x_j integral
     // for another pivot row only with an a_rj of at least this.
+    // Substitutions postsolved after x_j's can still multiply the 1e-7 left.
     constexpr Real kMinOtherProof = 1.0;
     // HiGHS's isImpliedIntegral (HPresolveImpliedInts.cpp): an integer x_j
     // stays integral once substituted when some equation of x_j has every

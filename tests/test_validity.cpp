@@ -1852,6 +1852,28 @@ TEST_CASE("Regression #990: an integer pivot's test keeps to its rows' sides", "
             }
         }
     }
+
+    // 1000.0000000005 is 5e-7 from a multiple of 0.001, over 0.001: at x1 = 100
+    // x0 came out 5e-5 from integral. Too wide to enumerate.
+    const LpProblem large_quotient = makeModel(
+        Sense::Maximize, {0, 10, 0, 1}, {0, 0, 0, 0}, {100000001, 100, 1, 1}, {I, I, B, B},
+        {{0.001, -1000.0000000005, -0.001, 0}, {1, 0, 0, 1e6}}, {0, -kInf}, {0, 100000001});
+    const std::vector<Real> point = {100000000, 100, 0, 0};
+    REQUIRE(pointFeasible(large_quotient, point, kFeasTol));
+    for (const PresolveCase& pc : randomCheckCases()) {
+        INFO("large quotient, presolve case: " << pc.name);
+        Presolver presolver;
+        presolver.setOptions(pc.options);
+        const LpProblem reduced = presolver.presolve(large_quotient);
+        REQUIRE_FALSE(presolver.isInfeasible());
+        std::vector<Real> xr;
+        for (const Index j : presolver.colMapping()) {
+            xr.push_back(point[j]);
+        }
+        const std::vector<Real> full = presolver.postsolve(xr);
+        INFO("reduced:\n" << describe(reduced) << "postsolved" << describe(full));
+        CHECK(pointFeasible(large_quotient, full, kFeasTol));
+    }
 }
 
 // The 2-D enumeration (two continuous columns) is new with #258 and only the
