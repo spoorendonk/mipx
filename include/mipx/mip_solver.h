@@ -1821,14 +1821,15 @@ private:
     Real computeGap(Real incumbent, Real best_bound) const;
 
     /// bound, a lower bound on all the search has left, as the bound to report:
-    /// up to the objective's next step, never past the incumbent (#1008). The
-    /// lattice holds for a best solution of the whole model that is better than
-    /// the incumbent, which can be a cutoff without a point, so the cap keeps
-    /// the result true when there is none. Not for a single node, whose best
+    /// up to the objective's next step, never past the incumbent (#1008), where
+    /// nodes the incumbent prunes can be all that is queued. The lattice holds
+    /// for a best solution of the whole model that is better than the
+    /// incumbent, which can be a cutoff without a point, so the cap keeps the
+    /// result true when there is none. Not for a single node, whose best
     /// solution can be off the lattice (ObjectiveLattice::roundUpBound), so
     /// only the reports and the gap limit use it: no node, cutoff or fixing.
     [[nodiscard]] Real reportedBound(Real bound, Real incumbent) const {
-        return std::max(bound, std::min(objective_lattice_.roundUpBound(bound), incumbent));
+        return std::min(objective_lattice_.roundUpBound(bound), incumbent);
     }
     /// The gap limit's test on a bound of the search.
     [[nodiscard]] bool gapClosed(Real incumbent, Real bound) const {

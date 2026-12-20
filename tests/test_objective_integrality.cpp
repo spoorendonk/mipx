@@ -955,6 +955,28 @@ TEST_CASE("MipSolver: the step keeps the optimum of random models with implied c
                     }
                 }
             }
+            // A limit can stop the search with only nodes queued that the
+            // incumbent prunes, whose bounds are past it. That is a proof, so
+            // the result is Optimal at no gap, also at a gap tolerance of 0.
+            for (const Int nodes : {1, 2, 3, 4, 6, 8}) {
+                for (const bool integrality : {true, false}) {
+                    CAPTURE(presolve, nodes, integrality);
+                    MipSolver solver;
+                    searchOnly(solver, integrality);
+                    solver.setPresolve(presolve);
+                    solver.setNodeLimit(nodes);
+                    solver.setNumThreads(2);
+                    solver.setParallelMode(ParallelMode::Deterministic);
+                    solver.load(lp);
+                    const MipResult result = solver.solve();
+                    if (result.solution.empty()) {
+                        continue;
+                    }
+                    CHECK(result.best_bound <= result.objective + 1e-9);
+                    CHECK((result.status == Status::Optimal) == (result.gap <= 1e-9));
+                    CHECK_FALSE(result.gap_limit_reached);
+                }
+            }
         }
     }
     CHECK(stopped > 0);

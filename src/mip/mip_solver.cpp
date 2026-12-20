@@ -3211,8 +3211,7 @@ void MipSolver::logProgress(Int nodes, Int open, Int lp_iters, Real incumbent, R
     if (!verbose_) {
         return;
     }
-    // Nodes the incumbent prunes may still be queued, or be all that is.
-    best_bound = reportedBound(std::min(best_bound, incumbent), incumbent);
+    best_bound = reportedBound(best_bound, incumbent);
 
     const char* prefix = new_incumbent ? " *" : "  ";
     Int lpit_per_node = (nodes > 0) ? lp_iters / nodes : 0;
@@ -8085,13 +8084,18 @@ MipResult MipSolver::runRootRestart(Real incumbent, std::vector<Real> best_solut
     const bool logged_gap_is_weaker =
         (at_limit || result.gap_limit_reached) && root_bound > result.best_bound;
     result.best_bound = std::min(std::max(result.best_bound, root_bound), result.objective);
+    // The first root's bound can close the gap of a run its own left open, or
+    // prove the point optimal, whatever the gap tolerance.
+    const bool proved = result.best_bound >= pruneBound(result.objective);
+    if (proved) {
+        result.best_bound = result.objective;
+    }
     result.gap = computeGap(result.objective, result.best_bound);
-    // The first root's bound can close the gap of a run its own left open.
-    if (at_limit && result.gap < gap_tol_) {
+    if (at_limit && (proved || result.gap < gap_tol_)) {
         result.status = Status::Optimal;
         result.gap_limit_reached = true;
     }
-    result.gap_limit_reached = result.gap_limit_reached && result.gap > 0.0;
+    result.gap_limit_reached = result.gap_limit_reached && !proved;
     if (verbose_ && logged_gap_is_weaker) {
         logClosingLine(result);
     }
@@ -10843,14 +10847,14 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         if (dropped_open) {
             final_bound = std::min(final_bound, dropped_bound);
         }
-        result.best_bound = reportedBound(final_bound, incumbent);
+        // The incumbent prunes all that is left, which a limit can stop the
+        // search from doing itself: it is optimal, whatever the gap tolerance.
+        const bool complete = final_bound >= pruneBound(incumbent);
+        result.best_bound = complete ? incumbent : reportedBound(final_bound, incumbent);
         result.gap = computeGap(incumbent, result.best_bound);
-        const bool complete = !limit_hit && !dropped_open;
-        const bool gap_closed = !complete && result.gap < gap_tol_;
-        // Rounding can take the bound to the incumbent, which is then optimal.
-        result.gap_limit_reached = gap_closed && result.gap > 0.0;
+        result.gap_limit_reached = !complete && result.gap < gap_tol_;
 
-        if (complete || gap_closed) {
+        if (complete || result.gap_limit_reached) {
             result.status = Status::Optimal;
         } else if (limit_hit) {
             result.status = limit_status;
