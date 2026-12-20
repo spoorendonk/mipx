@@ -182,7 +182,7 @@ $$ \Delta s = r_d - A^\top \Delta y, \qquad \Delta x = S^{-1} r_c - \Theta\, \De
   \State $x \gets x + \alpha_p \Delta x$; $(y, s) \gets (y, s) + \alpha_d (\Delta y, \Delta s)$
   \State shift both halves of each split free variable down by the same amount if they have grown large
 \EndWhile
-\State crossover: guess a basis from $x$ and $s$; run the dual simplex from it
+\State crossover: guess a basis from $x$ and $s$; push the point to a basis from there; run the dual simplex from it
 \end{algorithmic}
 \end{algorithm}
 ```
