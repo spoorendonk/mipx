@@ -58,13 +58,22 @@ void loadSubMip(MipSolver& sub_solver, const LpProblem& sub, const SubMipSetting
     sub_solver.setObjectivePropagationEnabled(false);
     sub_solver.setCliqueTableEnabled(false);
     // The root cut defaults of #778 were measured on whole solves only too.
-    sub_solver.setRootCutLimits(RootCutLimits{});
+    // A nested sub-MIP can take two of them, under a limit on the rounds (#977).
+    sub_solver.setNestedSubMipCutRounds(settings.nested_cut_rounds);
+    const bool nested_cuts = settings.root_submip_level > 1 && settings.nested_cut_rounds > 0;
+    RootCutLimits cut_limits{};
+    if (nested_cuts) {
+        cut_limits = kDefaultRootCutLimits;
+        cut_limits.rounds = settings.nested_cut_rounds;
+    }
+    sub_solver.setRootCutLimits(cut_limits);
     sub_solver.setRootCutRecheck(false);
     // HiGHS also ends a sub-MIP's root loop by its stall rule, after at most 5
-    // rounds. Here the loop keeps the effort mode's own end (#874).
-    sub_solver.setRootCutOrthogonalSelection(false);
+    // rounds. Here the loop keeps the effort mode's own end (#874), but for the
+    // nested cut rounds.
+    sub_solver.setRootCutOrthogonalSelection(nested_cuts);
     sub_solver.setRootCutRetryBackoff(false);
-    sub_solver.setPathCuts(false);
+    sub_solver.setPathCuts(nested_cuts);
     sub_solver.setTableauCuts(false);
     sub_solver.setCliqueSearch(false);
     sub_solver.setRowVariableBounds(false);
@@ -509,7 +518,8 @@ MipResult MipSolver::solveRootSubMip(const DomainPropagator& domain, Real fixing
                                     .submip_rins = submip_rins_enabled_,
                                     .stall_nodes = submip_stall_nodes_,
                                     .lp_iterations = lp_iteration_limit,
-                                    .plunge_depth = submip_plunge_depth_},
+                                    .plunge_depth = submip_plunge_depth_,
+                                    .nested_cut_rounds = nested_submip_cut_rounds_},
                                    Deadline::after(timeLeft()), &nested);
     // As in HiGHS, the nodes of the sub-MIPs nested in a sub-MIP are its own
     // too, scaled by what their fixings left open, at least one each.

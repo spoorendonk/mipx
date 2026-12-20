@@ -1003,6 +1003,14 @@ public:
     /// solve's own tree does not plunge by default.
     void setSubMipPlungeDepth(Int depth) { submip_plunge_depth_ = std::max<Int>(0, depth); }
     [[nodiscard]] Int getSubMipPlungeDepth() const { return submip_plunge_depth_; }
+    /// Give the sub-MIPs nested in the root sub-MIPs and RINS's at most `rounds`
+    /// root cut rounds with path cuts, setRootCutOrthogonalSelection and the rest
+    /// of kDefaultRootCutLimits (#977). HiGHS gives every sub-MIP at most 5. Zero,
+    /// the default, leaves them the plain cut loop that every sub-MIP has.
+    void setNestedSubMipCutRounds(Int rounds) {
+        nested_submip_cut_rounds_ = std::max<Int>(0, rounds);
+    }
+    [[nodiscard]] Int getNestedSubMipCutRounds() const { return nested_submip_cut_rounds_; }
     void setSymmetryEnabled(bool enabled) { symmetry_enabled_ = enabled; }
     void setExactRefinementMode(ExactRefinementMode mode) { exact_refinement_mode_ = mode; }
     void setExactRefinementRationalCheck(bool enabled) {
@@ -2398,6 +2406,7 @@ private:
     // On: saves nodes where it acts (turia, nw04), with the same incumbents (#881).
     Int submip_stall_nodes_ = 12;
     Int submip_plunge_depth_ = 100;
+    Int nested_submip_cut_rounds_ = 0;
     bool conflicts_enabled_ = true;
     bool conflict_activity_branching_enabled_ = false;
     bool conflict_branch_override_enabled_ = true;

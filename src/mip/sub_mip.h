@@ -34,6 +34,9 @@ struct SubMipSettings {
     std::optional<Int> lp_iterations = std::nullopt;
     /// The depth of MipSolver::setPlungeControls, for the sub-MIPs nested in it too.
     Int plunge_depth = 0;
+    /// MipSolver::setNestedSubMipCutRounds: for this sub-MIP from level 2 on, and
+    /// for those nested in it.
+    Int nested_cut_rounds = 0;
 };
 
 /// What a sub-MIP's own root sub-MIPs did: its MipSolver getters after the solve.

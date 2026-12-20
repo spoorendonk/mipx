@@ -322,6 +322,7 @@ void printUsage(FILE* out) {
                  "[--submip-rins-iteration-limit|--no-submip-rins-iteration-limit] "
                  "[--submip-stall-nodes N] "
                  "[--submip-plunge-depth N] "
+                 "[--nested-submip-cut-rounds N] "
                  "[--pre-root-lpfree|--no-pre-root-lpfree] [--pre-root-work W] "
                  "[--pre-root-rounds N] [--pre-root-no-early-stop] "
                  "[--pre-root-lplight|--no-pre-root-lplight] "
@@ -530,6 +531,7 @@ int main(int argc, char* argv[]) {
     std::optional<bool> submip_rins_iteration_limit;
     std::optional<mipx::Int> submip_stall_nodes;
     std::optional<mipx::Int> submip_plunge_depth;
+    std::optional<mipx::Int> nested_submip_cut_rounds;
     bool pre_root_lpfree = false;
     double pre_root_work = 5.0e4;
     mipx::Int pre_root_rounds = 24;
@@ -1420,6 +1422,17 @@ int main(int argc, char* argv[]) {
                 return 1;
             }
             submip_plunge_depth = depth;
+        } else if (arg == "--nested-submip-cut-rounds" && i + 1 < argc) {
+            const std::string_view value = argv[++i];
+            mipx::Int rounds = 0;
+            const auto end = value.data() + value.size();
+            const auto [parsed, ec] = std::from_chars(value.data(), end, rounds);
+            if (ec != std::errc{} || parsed != end || rounds < 0) {
+                std::fprintf(stderr,
+                             "--nested-submip-cut-rounds requires a non-negative integer\n");
+                return 1;
+            }
+            nested_submip_cut_rounds = rounds;
         } else if (arg == "--submip-rens") {
             submip_rens = true;
         } else if (arg == "--no-submip-rens") {
@@ -2123,6 +2136,9 @@ int main(int argc, char* argv[]) {
             }
             if (submip_plunge_depth) {
                 solver.setSubMipPlungeDepth(*submip_plunge_depth);
+            }
+            if (nested_submip_cut_rounds) {
+                solver.setNestedSubMipCutRounds(*nested_submip_cut_rounds);
             }
             if (submip_rens) {
                 solver.setSubMipRensEnabled(*submip_rens);

@@ -2181,4 +2181,23 @@ TEST_CASE("CLI: --submip-plunge-depth reaches the sub-MIPs", "[cli]") {
     }
 }
 
+TEST_CASE("CLI: --nested-submip-cut-rounds takes a count", "[cli]") {
+    const std::string base = "'" + testDataDir() +
+                             "/root_cuts_mip.lp' --threads 1 --no-cuts --no-root-restart "
+                             "--no-cutoff-probing --verbose --submip-rins ";
+    for (const char* option :
+         {"", "--nested-submip-cut-rounds 0", "--nested-submip-cut-rounds 5"}) {
+        CAPTURE(option);
+        const auto run = runSolver(base + option);
+        CHECK(run.exit_code == 0);
+        CHECK(run.mentions("Objective: 2.5800000000e+02"));
+    }
+    for (const char* bad : {"off", "-1", "3x"}) {
+        CAPTURE(bad);
+        const auto refused = runSolver(base + "--nested-submip-cut-rounds " + bad);
+        CHECK(refused.exit_code == 1);
+        CHECK(refused.mentions("--nested-submip-cut-rounds requires a non-negative integer"));
+    }
+}
+
 #endif  // MIPX_HAS_SOLVE_BINARY && !_WIN32

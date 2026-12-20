@@ -534,6 +534,69 @@ TEST_CASE("Root sub-MIPs: a sub-MIP leaves out the whole solve's defaults", "[ro
     CHECK(loaded() == PresolveOptions::dualSimplex());
 }
 
+TEST_CASE("Nested sub-MIP cut rounds: from level 2 on, and passed on", "[rootsubmip]") {
+    std::mt19937 rng(9770);
+    const LpProblem lp = randomModel(rng, 5);
+    const DualSimplexOptions options = DualSimplexOptions::legacy();
+    for (const Int rounds : {0, 5}) {
+        for (const Int level : {0, 1, 2, 3}) {
+            CAPTURE(rounds, level);
+            MipSolver sub;
+            loadSubMip(
+                sub, lp,
+                {.lp_options = options, .root_submip_level = level, .nested_cut_rounds = rounds});
+            const bool on = rounds > 0 && level > 1;
+            CHECK(sub.getNestedSubMipCutRounds() == rounds);
+            CHECK(sub.getRootCutOrthogonalSelection() == on);
+            CHECK(sub.getCutFamilyConfig().path == on);
+            CHECK(sub.getRootCutLimits().rounds == (on ? rounds : 0));
+            CHECK(sub.getRootCutLimits().time_share ==
+                  (on ? kDefaultRootCutLimits.time_share : 0.0));
+            CHECK_FALSE(sub.getCutFamilyConfig().tableau);
+            CHECK_FALSE(sub.getRootCutRetryBackoff());
+        }
+    }
+    MipSolver solver;
+    CHECK(solver.getNestedSubMipCutRounds() == 0);
+    solver.setNestedSubMipCutRounds(-1);
+    CHECK(solver.getNestedSubMipCutRounds() == 0);
+}
+
+TEST_CASE("Nested sub-MIP cut rounds: reach the nested sub-MIPs", "[rootsubmip]") {
+    std::mt19937 rng(9771);
+    Int changed = 0;
+    for (Int k = 0; k < 10; ++k) {
+        const LpProblem lp = randomKnapsacks(rng, 40, 5);
+        CAPTURE(k);
+        const auto solveWith = [&](MipSolver& solver, bool sub_mips, Int rounds) {
+            useWeakRoot(solver);
+            solver.setRootSubMipsEnabled(sub_mips);
+            solver.setSubMipRinsEnabled(sub_mips);
+            solver.setNestedSubMipCutRounds(rounds);
+            solver.load(lp);
+            return solver.solve();
+        };
+        MipSolver none;
+        const MipResult reference = solveWith(none, false, 0);
+        REQUIRE(reference.status == Status::Optimal);
+        std::array<Int, 2> iterations{};
+        for (const Int on : {0, 1}) {
+            CAPTURE(on);
+            MipSolver solver;
+            const MipResult result = solveWith(solver, true, on * 5);
+            REQUIRE(result.status == Status::Optimal);
+            CHECK_THAT(result.objective, WithinAbs(reference.objective, kObjTol));
+            REQUIRE(holds(lp, result.solution, 1e-6));
+            iterations[on] = solver.getRootReducedCostStats().lp_iterations +
+                             solver.getSubMipRensStats().lp_iterations +
+                             solver.getSubMipRinsStats().lp_iterations;
+        }
+        changed += iterations[0] != iterations[1] ? 1 : 0;
+    }
+    CAPTURE(changed);
+    CHECK(changed > 0);
+}
+
 TEST_CASE("Sub-MIP plunging: a sub-MIP takes the depth and passes it on", "[rootsubmip]") {
     std::mt19937 rng(9470);
     const LpProblem lp = randomModel(rng, 5);
