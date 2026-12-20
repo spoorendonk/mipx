@@ -332,7 +332,8 @@ NB_MODULE(_core, m) {
                 "end within their cap, and for one member after every guard_retry in a row "
                 "that did not. Must be finite and 1 or more.")
         .def_rw("guard_retry", &BasisStoreOptions::guard_retry,
-                "0 never tries the larger share again. Must be 0 or more.");
+                "With 0, misses alone never bring the larger share back, only a warm solve "
+                "that ends within its cap. Must be 0 or more.");
 
     // `result` is a view into the BasisStoreResult (def_ro's reference_internal),
     // which it keeps alive; the vectors are copied into lists.

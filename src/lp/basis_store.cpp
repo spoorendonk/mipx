@@ -546,7 +546,8 @@ BasisStoreResult BasisStore::solve(const LpProblem& lp, const DualSimplexOptions
     // reduction solves the model as given. With a start, only the columns
     // substituted out of its member may go that way (#866): a substituted
     // column is basic and its row nonbasic wherever the reduced LP's basis
-    // goes, which the start agrees with only for those.
+    // goes, and the start has only those so. Taken from another row than
+    // before, one can still cost the start a basic, which its completion mends.
     Presolver presolver;
     presolver.setOptions(PresolveOptions::dualSimplex());
     if (start != nullptr) {
