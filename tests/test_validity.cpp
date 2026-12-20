@@ -1927,6 +1927,40 @@ TEST_CASE("Regression #990: an integer pivot's test keeps to its rows' sides", "
         CHECK(pointFeasible(cut, full, kFeasTol));
         CHECK_THAT(full[1], WithinAbs(1e7, kObjTol));
     }
+
+    // x0 and x1 both round the first row's side, and an inexact multiple moves
+    // the row by 9.7e-8 for each. Unrecorded, that took the side from 58000000
+    // to 57999999 and cut off the optimum, when the inexact pivot was second.
+    const Real wide = 29000000;
+    const Real inexact = 1 + 15 * std::ldexp(1.0, -52);
+    for (const auto& [a0, a1] : {std::pair{1.0, inexact}, std::pair{inexact, 1.0}}) {
+        const LpProblem twice =
+            makeModel(Sense::Maximize, {3, 3, -1, -1, 1, 1, 1}, {0, 0, 0, 0, 0, 0, 0},
+                      {wide, wide, wide, wide, 3, 1, 1}, {I, I, I, I, I, B, B},
+                      {{a0, a1, 0, 0, 1, 0, 0},
+                       {1, 0, -1, 0, 0, 0, 0},
+                       {0, 1, 0, -1, 0, 0, 0},
+                       {1, 0, 0, 0, 0, -1, 0},
+                       {0, 1, 0, 0, 0, 0, -1}},
+                      {-kInf, -kInf, -kInf, 0, 0}, {58000000.5, 0, 0, kInf, kInf});
+        const std::vector<Real> best = {wide, wide, wide, wide, 0, 1, 1};
+        REQUIRE(pointFeasible(twice, best, kFeasTol));
+        for (const PresolveCase& pc : randomCheckCases()) {
+            INFO("inexact pivot " << (a0 == 1.0 ? "x1" : "x0") << ", presolve case: " << pc.name);
+            Presolver presolver;
+            presolver.setOptions(pc.options);
+            const LpProblem reduced = presolver.presolve(twice);
+            REQUIRE_FALSE(presolver.isInfeasible());
+            std::vector<Real> xr;
+            for (const Index j : presolver.colMapping()) {
+                xr.push_back(best[j]);
+            }
+            const std::vector<Real> full = presolver.postsolve(xr);
+            INFO("reduced:\n" << describe(reduced) << "postsolved" << describe(full));
+            CHECK(pointFeasible(reduced, xr, kFeasTol));
+            CHECK(pointFeasible(twice, full, kFeasTol));
+        }
+    }
 }
 
 // The 2-D enumeration (two continuous columns) is new with #258 and only the

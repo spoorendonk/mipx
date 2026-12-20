@@ -69,6 +69,7 @@
 #include <map>
 #include <memory>
 #include <numeric>
+#include <optional>
 #include <set>
 #include <span>
 #include <stdexcept>
@@ -2379,7 +2380,9 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
     // move by kPrimalFeasTol at most both x_j, for its substitution, and the
     // row's activity, for a side rounded to a multiple of `a`. They are exact
     // (fma): a true multiple leaves none, however wide x_k is.
-    auto integralOver = [&](Index r, Real a) -> bool {
+    // Returns the most they move the row's activity by, nothing when a_rk are
+    // not integral over `a`.
+    auto integralOver = [&](Index r, Real a) -> std::optional<Real> {
         constexpr Real kRoundingRel = 16 * std::numeric_limits<Real>::epsilon();
         const Real scale = 1.0 / a;
         const Real per_rest = std::max(1.0, std::abs(scale));
@@ -2391,18 +2394,18 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
             const Real quotient = ak * scale;
             if (fractionality(quotient) >
                 std::min(kSmallMatrixValue, kRoundingRel * std::abs(quotient))) {
-                return false;
+                return std::nullopt;
             }
             const Real rest = std::fma(-std::round(quotient), a, ak);
             if (rest != 0.0) {
-                moved += std::abs(rest) * per_rest *
-                         std::max(std::abs(lp.col_lower[k]), std::abs(lp.col_upper[k]));
-                if (moved > kPrimalFeasTol) {
-                    return false;
+                moved +=
+                    std::abs(rest) * std::max(std::abs(lp.col_lower[k]), std::abs(lp.col_upper[k]));
+                if (moved * per_rest > kPrimalFeasTol) {
+                    return std::nullopt;
                 }
             }
         }
-        return true;
+        return moved;
     };
 
     // HiGHS's MIP rule in HPresolve::colPresolve ("integer columns cannot be
@@ -2455,7 +2458,7 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
         // too. HiGHS's row presolve has rounded an all-integer row's sides
         // by then; mipx's need not have (#725 review).
         const Real side = has_lower ? lp.row_lower[r] : lp.row_upper[r];
-        return rowAllInteger(r, false) && integralOver(r, ark) &&
+        return rowAllInteger(r, false) && integralOver(r, ark).has_value() &&
                fractionality(side / ark) <= kPrimalFeasTol;
     };
 
@@ -2523,7 +2526,7 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
                 continue;
             }
             run_dual_detection = false;
-            if (!integralOver(r, a)) {
+            if (!integralOver(r, a).has_value()) {
                 continue;
             }
             // Both sides are read: an equation's may be 1e-8 apart.
@@ -2545,7 +2548,8 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
             if (row_removed[r] || a == 0.0) {
                 continue;
             }
-            if (!integralOver(r, a)) {
+            const std::optional<Real> moved = integralOver(r, a);
+            if (!moved.has_value()) {
                 return Integral::No;
             }
             const auto [lowest, highest] = multiplesWithin(r, a);
@@ -2586,6 +2590,9 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
             if (rewritten) {
                 next_dirty_rows[r] = 1;
                 addSideRounding(r, 0.0, lp.row_lower[r], lp.row_upper[r]);
+                // An integer point may be this far past the new side. The next
+                // pivot's rounding of it must know (#990).
+                row_rounding_[r] += *moved;
                 // Sides this close are read as an equation's, held at the
                 // upper one.
                 if (isEquation(r)) {
