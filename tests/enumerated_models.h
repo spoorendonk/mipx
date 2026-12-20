@@ -3,6 +3,7 @@
 // Random models small enough to enumerate, for checking a solver's optimum.
 
 #include "mipx/lp_problem.h"
+#include "portable_random.h"
 
 #include <cmath>
 #include <numeric>
@@ -20,16 +21,14 @@ inline constexpr Real kObjTol = 1e-3;
 /// [0, 3] and one that a singleton row fixes, so that the first presolve
 /// removes a column too and both postsolves have work to do.
 inline LpProblem randomModel(std::mt19937& rng, Index rows) {
-    std::uniform_int_distribution<int> cost(1, 40);
-    std::uniform_int_distribution<int> coefficient(1, 9);
-    std::uniform_real_distribution<Real> unit(0.0, 1.0);
     const Index n = kBinaries + 2;
     LpProblem lp;
     lp.num_cols = n;
     lp.num_rows = rows + 1;
     lp.obj_offset = 7.0;
     for (Index j = 0; j < n; ++j) {
-        lp.obj.push_back((unit(rng) < 0.2 ? -1.0 : 1.0) * cost(rng));
+        const Real sign = test::drawUnit(rng) < 0.2 ? -1.0 : 1.0;
+        lp.obj.push_back(sign * test::drawInt(rng, 1, 40));
     }
     lp.col_lower.assign(n, 0.0);
     lp.col_upper.assign(n, 1.0);
@@ -40,13 +39,13 @@ inline LpProblem randomModel(std::mt19937& rng, Index rows) {
     for (Index i = 0; i < rows; ++i) {
         Real sum = 0.0;
         for (Index j = 0; j < n; ++j) {
-            if (unit(rng) < 0.5) {
-                const Real a = coefficient(rng);
+            if (test::drawUnit(rng) < 0.5) {
+                const Real a = test::drawInt(rng, 1, 9);
                 entries.push_back({i, j, a});
                 sum += a;
             }
         }
-        const bool cover = unit(rng) < 0.7;
+        const bool cover = test::drawUnit(rng) < 0.7;
         lp.row_lower.push_back(cover ? std::floor(0.5 * sum) : -kInf);
         lp.row_upper.push_back(cover ? kInf : std::ceil(0.6 * sum));
     }
@@ -62,14 +61,11 @@ inline LpProblem randomModel(std::mt19937& rng, Index rows) {
 inline LpProblem wideModel(std::mt19937& rng) {
     constexpr Index kCols = 40;
     constexpr Index kRows = 12;
-    std::uniform_int_distribution<int> cost(5, 40);
-    std::uniform_int_distribution<int> coefficient(2, 9);
-    std::uniform_real_distribution<Real> unit(0.0, 1.0);
     LpProblem lp;
     lp.num_cols = kCols;
     lp.num_rows = kRows;
     for (Index j = 0; j < kCols; ++j) {
-        lp.obj.push_back(cost(rng));
+        lp.obj.push_back(test::drawInt(rng, 5, 40));
     }
     lp.col_lower.assign(kCols, 0.0);
     lp.col_upper.assign(kCols, 1.0);
@@ -78,8 +74,8 @@ inline LpProblem wideModel(std::mt19937& rng) {
     for (Index i = 0; i < kRows; ++i) {
         Real sum = 0.0;
         for (Index j = 0; j < kCols; ++j) {
-            if (unit(rng) < 0.4) {
-                const Real a = coefficient(rng);
+            if (test::drawUnit(rng) < 0.4) {
+                const Real a = test::drawInt(rng, 2, 9);
                 entries.push_back({i, j, a});
                 sum += a;
             }

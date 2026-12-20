@@ -47,6 +47,16 @@ struct CliRun {
     [[nodiscard]] bool mentions(std::string_view needle) const {
         return output.find(needle) != std::string::npos;
     }
+
+    /// Whether the objective is `value` up to what columns off their integers
+    /// by the integrality tolerance move it: which point a run ends with
+    /// depends on the platform's rounding (#916).
+    [[nodiscard]] bool hasMipObjective(double value) const {
+        const std::string key = "\nObjective: ";
+        const auto at = output.find(key);
+        return at != std::string::npos &&
+               std::abs(std::strtod(output.c_str() + at + key.size(), nullptr) - value) <= 1e-4;
+    }
 };
 
 /// Run mipx-solve with `args` and capture its combined output.
@@ -852,8 +862,8 @@ TEST_CASE("CLI: --log-incumbents logs each improvement once", "[cli][mip]") {
             CHECK(value > last);
             last = value;
         }
-        CHECK(last == 258.0);
-        CHECK(run.mentions("Objective: 2.5800000000e+02"));
+        CHECK(std::abs(last - 258.0) <= 1e-4);
+        CHECK(run.hasMipObjective(258.0));
     }
 }
 
@@ -895,7 +905,7 @@ TEST_CASE("CLI: --loaded-fj jumps before presolve and logs its point", "[cli][he
     CHECK(run.exit_code == 0);
     CHECK(run.mentions(line));
     CHECK(run.mentions("(loaded_feasibility_jump)"));
-    CHECK(run.mentions("Objective: 2.5800000000e+02"));
+    CHECK(run.hasMipObjective(258.0));
     // The jump on the presolved model starts from that point.
     CHECK(run.mentions(" start=loaded"));
     CHECK_FALSE(runSolver(base).mentions(" start=loaded"));
