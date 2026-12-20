@@ -59,10 +59,10 @@ struct BasisStoreOptions {
     /// members 8 to 12 to 0.35x (eps 0.01) and 0.77x (eps 0.1) cold in
     /// geometric mean, from 0.52x and 1.09x. A factor of 2 dropped two starts
     /// of fit2p that 2.5 lets through. The price is dearer drops, mostly of a
-    /// family's first warm solve: the dearest of members 1 to 12 took 1.55x
-    /// cold (pilot87), and 10 of 364 took more than #651's ceiling of 1.3x. It
-    /// must be finite and 1 or more (BasisStore's constructor throws
-    /// otherwise); 1 turns it off.
+    /// family's first warm solve: the dearest of members 0 to 12 took 1.55x
+    /// cold (pilot87), and 10 of the 364 (both eps) took more than #651's
+    /// ceiling of 1.3x. It must be finite and 1 or more (BasisStore's
+    /// constructor throws otherwise); 1 turns it off.
     double guard_proven_factor = 2.5;
     Index guard_retry = 8;
     /// A dropped start's member is solved cold on the LP it was presolved to
