@@ -257,6 +257,7 @@ struct CliOptions {
     // these flags is unchanged.
     std::optional<bool> cutoff_probing;
     std::optional<std::uint64_t> cutoff_probing_work;
+    std::optional<std::uint64_t> root_lp_work_cap;
     std::optional<bool> root_restart;
     bool early_root_restart = false;
     bool root_fixing_after_heuristics = false;

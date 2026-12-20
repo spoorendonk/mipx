@@ -46,6 +46,8 @@ LP method (an LP, or a MIP's root):
   --barrier                               Interior point method with crossover (default off)
   --pdlp                                  First-order primal-dual method (default off)
   --concurrent-root                       Race the methods (default off)
+  --root-lp-work-cap N                    Work after which a MIP's root dual simplex starts afresh
+                                          on an LP's defaults. 0 is no cap (default 10000000000)
 
 Presolve:
   --[no-]presolve                         Presolve reductions (default on)

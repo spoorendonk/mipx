@@ -339,6 +339,8 @@ int Cli::run(int argc, char* argv[]) {
             cutoff_probing = false;
         } else if (arg == "--cutoff-probing-work" && i + 1 < argc) {
             cutoff_probing_work = std::strtoull(argv[++i], nullptr, 10);
+        } else if (arg == "--root-lp-work-cap" && i + 1 < argc) {
+            root_lp_work_cap = std::strtoull(argv[++i], nullptr, 10);
         } else if (arg == "--root-restart") {
             root_restart = true;
         } else if (arg == "--no-root-restart") {
@@ -1677,6 +1679,9 @@ int Cli::run(int argc, char* argv[]) {
             solver.setCutGenerationCovers(cutgen_covers);
             if (cutoff_probing) {
                 solver.setCutoffProbing(*cutoff_probing);
+            }
+            if (root_lp_work_cap) {
+                solver.setRootLpWorkCap(*root_lp_work_cap);
             }
             if (cutoff_probing_work) {
                 solver.setCutoffProbingWorkLimit(*cutoff_probing_work);

@@ -1305,6 +1305,143 @@ TEST_CASE("MipSolver: a zero time limit stops in the root with the columns' boun
     checkSetCoverIncumbent(lp, result.solution);
 }
 
+// #1022: a root LP at its work cap is solved again on an LP's defaults, and
+// one that ends below the cap keeps its path to the last count.
+TEST_CASE("MipSolver: a root LP work cap keeps the optimum, and the path below it", "[mip]") {
+    const auto lp = buildSlowRootSetCover(40, 300, 4);
+    auto solve = [&](std::uint64_t cap, MipLpStats& stats) {
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.setNumThreads(1);
+        solver.setRootLpWorkCap(cap);
+        solver.load(lp);
+        auto result = solver.solve();
+        stats = solver.getLpStats();
+        return result;
+    };
+    MipLpStats stats;
+    const auto base = solve(0, stats);
+    REQUIRE(base.status == Status::Optimal);
+    CHECK(stats.root_lp_capped_work == 0);
+    CHECK_FALSE(stats.root_lp_resolved);
+
+    MipSolver defaults;
+    CHECK(defaults.getRootLpWorkCap() == 10'000'000'000);
+    defaults.setLpOptions(DualSimplexOptions::mip());
+    CHECK(defaults.getRootLpWorkCap() == 0);
+    defaults.setRootLpWorkCap(7);
+    CHECK(defaults.getRootLpWorkCap() == 7);
+
+    const auto below = solve(std::uint64_t{1} << 60, stats);
+    CHECK(stats.root_lp_capped_work > 0);
+    CHECK_FALSE(stats.root_lp_resolved);
+    CHECK(below.status == base.status);
+    CHECK(below.objective == base.objective);
+    CHECK(below.nodes == base.nodes);
+    CHECK(below.lp_iterations == base.lp_iterations);
+    CHECK(below.work_units == base.work_units);
+    CHECK(below.solution == base.solution);
+
+    const auto at = solve(1, stats);
+    CHECK(stats.root_lp_capped_work >= 1);
+    CHECK(stats.root_lp_resolved);
+    CHECK(at.status == Status::Optimal);
+    CHECK_THAT(at.objective, WithinAbs(base.objective, 1e-6));
+    checkSetCoverIncumbent(lp, at.solution);
+}
+
+// The second solve is the one an LP's defaults give, and the search's simplex
+// starts from its basis: from its own, at a cap of 1, it has every pivot to do.
+TEST_CASE("MipSolver: a root LP at its work cap takes the basis of an LP's defaults", "[mip]") {
+    const auto lp = buildSlowRootSetCover(40, 300, 4);
+    auto alone = [&](DualSimplexOptions options) {
+        options.final_primal_tolerance = 0.0;
+        DualSimplexSolver solver;
+        solver.setOptions(options);
+        solver.load(lp);
+        solver.setVerbose(false);
+        const auto result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        return result.iterations;
+    };
+    const Int by_defaults = alone(DualSimplexOptions{});
+    REQUIRE(by_defaults != alone(DualSimplexOptions::mip()));
+
+    MipSolver solver;
+    solver.setVerbose(false);
+    solver.setNumThreads(1);
+    solver.setPresolve(false);
+    solver.setNodeLimit(1);
+    solver.setRootLpWorkCap(1);
+    solver.load(lp);
+    solver.solve();
+    const auto& stats = solver.getLpStats();
+    CHECK(stats.root_lp_second_status == Status::Optimal);
+    CHECK(stats.root_lp_second_iterations == by_defaults);
+    CHECK(stats.root_lp_confirm_iterations <= by_defaults / 10);
+}
+
+// The limit falls in the second solve, and its bound is the one reported: the
+// first, at a cap of 1, proved no more than the columns' bound, zero.
+// Wall-clock, so [benchmark] keeps it out of the default suite.
+TEST_CASE("MipSolver: a root LP stopped after its work cap keeps the better bound",
+          "[mip][benchmark][time_limit]") {
+    const bool maximize = GENERATE(false, true);
+    CAPTURE(maximize);
+    auto lp = buildSlowRootSetCover(400, 40000, 8);
+    const Real sign = maximize ? -1.0 : 1.0;
+    if (maximize) {
+        lp.sense = Sense::Maximize;
+        for (auto& c : lp.obj) {
+            c = -c;
+        }
+    }
+    MipSolver solver;
+    solver.setVerbose(false);
+    solver.setNumThreads(1);
+    solver.setTimeLimit(0.4);
+    solver.setRootLpWorkCap(1);
+    solver.load(lp);
+    const auto result = solver.solve();
+
+    CHECK(result.status == Status::TimeLimit);
+    CHECK(solver.getLpStats().root_lp_resolved);
+    CHECK(solver.getLpStats().root_lp_second_status == Status::TimeLimit);
+    CHECK(sign * result.best_bound > 0.0);
+    REQUIRE_FALSE(result.solution.empty());
+    CHECK(sign * result.best_bound <= sign * result.objective);
+    checkSetCoverIncumbent(lp, result.solution);
+}
+
+TEST_CASE("MipSolver: a root LP at its work cap can prove infeasibility", "[mip]") {
+    // Two of three binaries in each >= row, at most one of them in all: the LP
+    // needs their sum at 1.5, which no single row shows.
+    LpProblem lp;
+    lp.sense = Sense::Minimize;
+    lp.num_cols = 3;
+    lp.num_rows = 4;
+    lp.obj = {1.0, 2.0, 3.0};
+    lp.col_lower.assign(3, 0.0);
+    lp.col_upper.assign(3, 1.0);
+    lp.col_type.assign(3, VarType::Binary);
+    lp.row_lower = {1.0, 1.0, 1.0, -kInf};
+    lp.row_upper = {kInf, kInf, kInf, 1.0};
+    const std::vector<Triplet> trips = {{0, 0, 1.0}, {0, 1, 1.0}, {1, 0, 1.0},
+                                        {1, 2, 1.0}, {2, 1, 1.0}, {2, 2, 1.0},
+                                        {3, 0, 1.0}, {3, 1, 1.0}, {3, 2, 1.0}};
+    lp.matrix = SparseMatrix(4, 3, trips);
+
+    MipSolver solver;
+    solver.setVerbose(false);
+    solver.setNumThreads(1);
+    solver.setPresolve(false);
+    solver.setRootLpWorkCap(1);
+    solver.load(lp);
+    CHECK(solver.solve().status == Status::Infeasible);
+    CHECK(solver.getLpStats().root_lp_resolved);
+    CHECK(solver.getLpStats().root_lp_second_status == Status::Infeasible);
+}
+
 namespace {
 
 // min obj x over one row row_lower <= a x <= row_upper, the postsolve

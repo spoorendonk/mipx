@@ -9725,6 +9725,8 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     std::vector<BasisStatus> root_basis;
     std::optional<std::vector<Real>> root_pdlp_reduced_costs;
     const char* root_backend_used = rootPolicyName(root_lp_policy_);
+    // What a second root solve (setRootLpWorkCap) proved before a limit stopped it.
+    Real root_resolve_bound = -kInf;
 
     auto t0 = std::chrono::steady_clock::now();
     LpResult root_result;
@@ -9898,11 +9900,64 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     } else {
         lp.setVerbose(verbose_);
         setLpTimeLimit(lp, timeLeft());
+        const std::uint64_t cap = loaded_lp_ ? 0 : getRootLpWorkCap();
+        lp.setWorkLimit(cap);
         root_result = lp.solve();
-        root_primals = lp.getPrimalValues();
-        root_basis = lp.getBasis();
+        lp.setWorkLimit(0);
         root_lp_iters_total = root_result.iterations;
         root_lp_work_total = root_result.work_units;
+        if (cap > 0) {
+            lp_stats_.root_lp_capped_work = lp.solveWork();
+            if (verbose_) {
+                std::fflush(stdout);  // the LP solver's printf log comes first
+                log_.log("Root LP work: %llu of %llu after %d iterations.\n",
+                         static_cast<unsigned long long>(lp.solveWork()),
+                         static_cast<unsigned long long>(cap), root_result.iterations);
+            }
+        }
+        if (cap > 0 && root_result.status == Status::IterLimit && lp.solveWork() >= cap &&
+            timeLeft() > 0.0) {
+            lp_stats_.root_lp_resolved = true;
+            if (verbose_) {
+                log_.log("Root LP at its work cap: solving it with an LP's defaults.\n");
+            }
+            std::optional<DualSimplexSolver> fresh(std::in_place);
+            DualSimplexOptions options;
+            options.stop_flag = lp.getOptions().stop_flag;
+            options.final_primal_tolerance = 0.0;  // as in lpOptions()
+            // Before load(), which scales by them.
+            setLpPricingOptions(*fresh, options, dual_row_price_actual_work_,
+                                dual_retain_dse_weights_);
+            fresh->load(problem_);
+            fresh->setVerbose(verbose_);
+            // Not from the basis at the cap: that took 2 to 3 times as long (#1022).
+            setLpTimeLimit(*fresh, timeLeft());
+            root_result = fresh->solve();
+            lp_stats_.root_lp_second_status = root_result.status;
+            lp_stats_.root_lp_second_iterations = root_result.iterations;
+            root_lp_iters_total += root_result.iterations;
+            root_lp_work_total += root_result.work_units;
+            const bool ended =
+                root_result.status == Status::Infeasible || root_result.status == Status::Unbounded;
+            if (!ended) {
+                root_resolve_bound = fresh->provenBound();
+            }
+            if (root_result.status == Status::Optimal || (!ended && timeLeft() > 0.0)) {
+                // The tree's solver confirms the basis under its own options.
+                // If the second solve failed, it goes on from where it stopped.
+                if (root_result.status == Status::Optimal) {
+                    lp.setBasis(fresh->getBasis());
+                }
+                fresh.reset();  // its factors can be large
+                setLpTimeLimit(lp, timeLeft());
+                root_result = lp.solve();
+                lp_stats_.root_lp_confirm_iterations = root_result.iterations;
+                root_lp_iters_total += root_result.iterations;
+                root_lp_work_total += root_result.work_units;
+            }
+        }
+        root_primals = lp.getPrimalValues();
+        root_basis = lp.getBasis();
         root_backend_used = "dual";
     }
     lp_stats_.root_lp_seconds =
@@ -9943,7 +9998,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     // bound that the dual simplex got to (#1022). Barrier and PDLP leave none,
     // so there it is the column bounds'.
     auto rootTimeLimitResult = [&]() {
-        const Real proven = lp.provenBound();
+        const Real proven = std::max(lp.provenBound(), root_resolve_bound);
         MipResult result;
         result.status = Status::TimeLimit;
         result.nodes = 1;

@@ -89,6 +89,15 @@ struct Sos2PropagationStats {
 struct MipLpStats {
     RootLpPolicy root_policy = RootLpPolicy::DualDefault;
     double root_lp_seconds = 0.0;
+    /// Work count of the root's first solve, the one setRootLpWorkCap caps; 0 without a cap.
+    std::uint64_t root_lp_capped_work = 0;
+    /// The root LP reached its work cap and was solved again on an LP's defaults.
+    bool root_lp_resolved = false;
+    /// How that second solve ended, and its iterations.
+    std::optional<Status> root_lp_second_status;
+    Int root_lp_second_iterations = 0;
+    /// Iterations of the search's own dual simplex after it, 0 when it only confirms the basis.
+    Int root_lp_confirm_iterations = 0;
     double root_race_winner_seconds = 0.0;
     double root_cut_lp_seconds = 0.0;
     double node_bound_apply_seconds = 0.0;
@@ -954,6 +963,19 @@ public:
     /// until setLpOptions is called, so get, change and set moves a pure
     /// LP to the search's, mip(): start from DualSimplexOptions{}.
     [[nodiscard]] const DualSimplexOptions& getLpOptions() const { return lp_options_; }
+    /// Stop the dual simplex on a MIP's root LP once its work count
+    /// (DualSimplexSolver::setWorkLimit) reaches this, and solve that LP
+    /// afresh with an LP's defaults, DualSimplexOptions{}. The search goes on
+    /// from that basis with its own options, which can stall on a hard root
+    /// that an LP's defaults solve. A root that ends below the cap keeps its
+    /// path. 0 is no cap. Until this is called the cap is 1e10, and none after
+    /// setLpOptions, whose options then hold for the whole root. Only under
+    /// RootLpPolicy::DualDefault, and not in the sub-MIPs of heuristics.
+    // #1022 has the models this is for and how the cap was read.
+    void setRootLpWorkCap(std::uint64_t work) { root_lp_work_cap_ = work; }
+    [[nodiscard]] std::uint64_t getRootLpWorkCap() const {
+        return root_lp_work_cap_.value_or(lp_options_set_ ? 0 : kRootLpWorkCap);
+    }
     /// The crossover clean-up's and PDLP's simplex on the defaults before #609
     /// (BarrierOptions::legacy_simplex, PdlpOptions::legacy_simplex). On: the
     /// path the search's own LPs keep, without the faster passes of mip().
@@ -2602,6 +2624,8 @@ private:
         }
         return {};
     }
+    static constexpr std::uint64_t kRootLpWorkCap = 10'000'000'000;
+    std::optional<std::uint64_t> root_lp_work_cap_;  // unset: see getRootLpWorkCap()
     bool legacy_crossover_simplex_ = true;
     bool dual_row_price_actual_work_ = false;
     // Unset: the LP options' own retain_dse_weights (#666).

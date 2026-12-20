@@ -21,6 +21,7 @@ namespace mipx {
 void loadSubMip(MipSolver& sub_solver, const LpProblem& sub, const SubMipSettings& settings) {
     sub_solver.setDualRowPriceActualWork(settings.row_price_actual_work);
     sub_solver.setLpOptions(settings.lp_options);
+    sub_solver.setRootLpWorkCap(0);
     if (settings.retain_dse) {
         sub_solver.setDualRetainDseWeights(*settings.retain_dse);
     }

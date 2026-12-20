@@ -1520,6 +1520,21 @@ TEST_CASE("CLI: a progress row counts every open node", "[cli][mip]") {
     CHECK(rows >= 2);
 }
 
+TEST_CASE("CLI: --root-lp-work-cap reaches the root LP", "[cli][mip]") {
+    const std::string base = "'" + testDataDir() + "/root_cuts_mip.lp' --threads 1 --verbose ";
+    CHECK(runSolver(base).mentions(" of 10000000000 after "));  // the default
+    CHECK_FALSE(runSolver(base + "--root-lp-work-cap 0").mentions("Root LP work: "));
+    // LP options the user gives hold for the whole root.
+    CHECK_FALSE(runSolver(base + "--legacy-lp-defaults").mentions("Root LP work: "));
+    const auto below = runSolver(base + "--root-lp-work-cap 1000000000000");
+    CHECK(below.mentions("Root LP work: "));
+    CHECK(below.mentions(" of 1000000000000 after "));
+    CHECK_FALSE(below.mentions("Root LP at its work cap"));
+    const auto at = runSolver(base + "--root-lp-work-cap 1");
+    CHECK(at.mentions("Root LP at its work cap"));
+    CHECK(at.mentions("2.5800000000e+02"));
+}
+
 TEST_CASE("CLI: --plunge-depth reaches the tree search", "[cli]") {
     // A root restart, cutoff probing or the objective's step (#999) closes the
     // model without a tree, and the default score leaves no plunge in it (#915).

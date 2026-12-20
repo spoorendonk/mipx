@@ -868,6 +868,10 @@ HelpGroup methodGroup(const CliOptions& c) {
              onOff(c.lp_mode == LpMode::Barrier)},
             {"--pdlp", "", "First-order primal-dual method", onOff(c.lp_mode == LpMode::Pdlp)},
             {"--concurrent-root", "", "Race the methods", onOff(c.lp_mode == LpMode::Concurrent)},
+            {"--root-lp-work-cap", "N",
+             "Work after which a MIP's root dual simplex starts afresh on an LP's defaults. 0 is "
+             "no cap",
+             std::to_string(c.solver_defaults.getRootLpWorkCap())},
         }};
 }
 
