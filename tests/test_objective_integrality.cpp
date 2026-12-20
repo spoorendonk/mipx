@@ -572,11 +572,14 @@ TEST_CASE("MipSolver: reduced-cost fixing uses the objective's step", "[mip][obj
 
 TEST_CASE("MipSolver: strong-branching probes stop at the objective's step", "[mip][objint]") {
     // Random covers of 3 columns a row at unit cost, with the optimum as the
-    // cutoff. Both runs probe the same root, and only the step stops the probe
-    // of a child within 1 of the optimum.
+    // cutoff. The step can also end the root or fix columns there, so only the
+    // trials count where both runs probe and neither fixes a column: they probe
+    // the same root, and only the step stops the probe of a child within 1 of
+    // the optimum.
     std::mt19937 rng(889);
     Int closed[2] = {0, 0};
-    for (int trial = 0; trial < 10; ++trial) {
+    Int counted = 0;
+    for (int trial = 0; trial < 40; ++trial) {
         CAPTURE(trial);
         constexpr Index n = 24;
         LpProblem lp =
@@ -597,15 +600,26 @@ TEST_CASE("MipSolver: strong-branching probes stop at the objective's step", "[m
         MipSolver reference;
         const MipResult best = solvePlain(lp, false, reference);
         REQUIRE(best.status == Status::Optimal);
+        Int cutoffs[2] = {0, 0};
+        bool same_root = true;
         for (const bool integrality : {false, true}) {
             MipSolver solver;
             solver.setObjectiveCutoff(best.objective);
             solver.setNodeLimit(1);
             solvePlain(lp, integrality, solver);
-            closed[integrality ? 1 : 0] += solver.getBranchingStats().strong_branch_cutoffs;
+            const auto& fixings = solver.getRcFixingStats();
+            same_root = same_root && solver.getBranchingStats().strong_branch_probes > 0 &&
+                        fixings.root_global_fixings == 0 && fixings.root_global_tightenings == 0;
+            cutoffs[integrality ? 1 : 0] = solver.getBranchingStats().strong_branch_cutoffs;
+        }
+        if (same_root) {
+            ++counted;
+            closed[0] += cutoffs[0];
+            closed[1] += cutoffs[1];
         }
     }
-    CAPTURE(closed[0], closed[1]);
+    CAPTURE(counted, closed[0], closed[1]);
+    CHECK(counted > 0);
     CHECK(closed[1] > closed[0]);
 }
 
