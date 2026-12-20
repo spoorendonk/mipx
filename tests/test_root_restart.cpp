@@ -357,33 +357,48 @@ TEST_CASE("Root restart: the first root's bound closes a gap that dropped nodes 
     // Nodes of the tree after the restart are dropped at the iteration limit,
     // so it can run out with a point and the gap open. Where the first root's
     // bound closes that gap, the result is Optimal and not such a tree's Error.
-    std::mt19937 rng(1008);
+    // At a fixed tolerance hardly one model in 5000 is such a case. So each gap
+    // left open is solved for again at a tolerance just above it, which the
+    // tree misses where its own bound is the weaker one: about one model in 750
+    // then, hence the room for more on a platform that loses the first ones.
+    std::mt19937 rng(1);
     Int closed = 0;
     Int open = 0;
-    for (Int k = 0; k < 3000; ++k) {
+    for (Int k = 0; k < 12000 && closed < 2; ++k) {
         const LpProblem lp = randomModel(rng, 6 + (k % 6));
-        CAPTURE(k);
-        MipSolver solver;
-        solver.setVerbose(false);
-        const Real tolerance = 0.02 * (k % 5);
-        solver.setGapTolerance(tolerance);
-        solver.setRootRestart(true);
-        solver.setRestartCuts(false);  // The second root's bound is weaker.
-        // It prunes the children before their LPs, so none is dropped (#233).
-        solver.setObjectivePropagationEnabled(false);
-        solver.setNodeLpIterationLimit(1 + (k % 4));
-        solver.setRootHeuristicThresholds(0, 0);
-        solver.load(lp);
-        const MipResult result = solver.solve();
-        if (result.solution.empty() || solver.getRootRestartStats().restarts == 0 ||
-            solver.getLpStats().nodes_dropped_no_verdict == 0) {
-            continue;
+        Real tolerance = 0.0;
+        for (const bool again : {false, true}) {
+            CAPTURE(k, again, tolerance);
+            MipSolver solver;
+            solver.setVerbose(true);
+            solver.setGapTolerance(tolerance);
+            solver.setRootRestart(true);
+            solver.setRestartCuts(false);  // The second root's bound is weaker.
+            // It prunes the children before their LPs, so none is dropped (#233).
+            solver.setObjectivePropagationEnabled(false);
+            // Rounded to the objective's step the two bounds are often the same.
+            solver.setObjectiveIntegralityEnabled(false);
+            solver.setNodeLpIterationLimit(1 + (k % 4));
+            solver.setRootHeuristicThresholds(0, 0);
+            solver.load(lp);
+            MipResult result;
+            const std::string log = loggedBy([&] { result = solver.solve(); });
+            if (result.solution.empty() || solver.getRootRestartStats().restarts == 0 ||
+                solver.getLpStats().nodes_dropped_no_verdict == 0) {
+                break;
+            }
+            const bool within = result.gap < std::max(tolerance, 1e-9);
+            CHECK((result.status == Status::Optimal) == within);
+            CHECK(result.gap_limit_reached == (within && result.gap > 1e-9));
+            CHECK(result.best_bound <= referenceOptimum(lp) + kObjTol);
+            if (within) {
+                // The tree's own closing line has the gap open.
+                closed += log.find("\nBest solution: ") != std::string::npos ? 1 : 0;
+                break;
+            }
+            ++open;
+            tolerance = 1.001 * result.gap + 1e-6;
         }
-        const bool within = result.gap < std::max(tolerance, 1e-9);
-        CHECK((result.status == Status::Optimal) == within);
-        CHECK(result.gap_limit_reached == (within && result.gap > 1e-9));
-        CHECK(result.best_bound <= referenceOptimum(lp) + kObjTol);
-        ++(within ? closed : open);
     }
     CAPTURE(closed, open);
     CHECK(closed > 0);
