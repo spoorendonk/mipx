@@ -1880,6 +1880,28 @@ TEST_CASE("Regression #990: an integer pivot's test keeps to its rows' sides", "
             CHECK(pointFeasible(lp, full, kFeasTol));
         }
     }
+
+    // 1000.000000000003 is within rounding of 1000, but x1 = x2 = 1e6 made an
+    // x0 that cancels to near 0 come out 3e-6 from integral.
+    const LpProblem cancelling = makeModel(
+        Sense::Maximize, {0, 1, 0, 1}, {-kInf, 0, 0, 0}, {kInf, 1e6, 1e6, 1}, {I, I, I, B},
+        {{1, -1000.000000000003, 1000, 0}, {1e-4, 0, 0, 1}}, {0, -kInf}, {0, 1});
+    const std::vector<Real> missing = {0, 1e6, 1e6, 0};
+    REQUIRE_FALSE(pointFeasible(cancelling, missing, kFeasTol));
+    for (const PresolveCase& pc : randomCheckCases()) {
+        INFO("cancelling terms, presolve case: " << pc.name);
+        Presolver presolver;
+        presolver.setOptions(pc.options);
+        const LpProblem reduced = presolver.presolve(cancelling);
+        REQUIRE_FALSE(presolver.isInfeasible());
+        std::vector<Real> xr;
+        for (const Index j : presolver.colMapping()) {
+            xr.push_back(missing[j]);
+        }
+        const std::vector<Real> full = presolver.postsolve(xr);
+        INFO("reduced:\n" << describe(reduced) << "postsolved" << describe(full));
+        CHECK((!pointFeasible(reduced, xr, kFeasTol) || pointFeasible(cancelling, full, kFeasTol)));
+    }
 }
 
 // The 2-D enumeration (two continuous columns) is new with #258 and only the

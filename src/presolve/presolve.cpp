@@ -2374,17 +2374,30 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
     // also be within rounding: what is left out otherwise, 1e-9 x_k in a row
     // of 3s, lost an optimum, and an x_j that far from integral grows with
     // every substitution postsolved after it (#990).
-    // A few ulps only, as x_k multiplies the rest: 1e-12 of an x_j of 1e8 is
-    // 1e-4.
+    // x_k multiplies the rest, and terms that cancel leave x_j small next to
+    // it. So the rests together, each times its column's largest value, may
+    // move x_j by kPrimalFeasTol at most. They are exact (fma): a true multiple
+    // leaves none, however wide x_k is.
     auto integralOver = [&](Index r, Real a) -> bool {
         constexpr Real kRoundingRel = 16 * std::numeric_limits<Real>::epsilon();
         const Real scale = 1.0 / a;
+        Real moved = 0.0;
         for (const auto [k, ak] : work_->row(r)) {
+            if (!isActive(k, ak)) {
+                continue;
+            }
             const Real quotient = ak * scale;
-            if (isActive(k, ak) &&
-                fractionality(quotient) >
-                    std::min(kSmallMatrixValue, kRoundingRel * std::abs(quotient))) {
+            if (fractionality(quotient) >
+                std::min(kSmallMatrixValue, kRoundingRel * std::abs(quotient))) {
                 return false;
+            }
+            const Real rest = std::fma(-std::round(quotient), a, ak);
+            if (rest != 0.0) {
+                moved += std::abs(rest * scale) *
+                         std::max(std::abs(lp.col_lower[k]), std::abs(lp.col_upper[k]));
+                if (moved > kPrimalFeasTol) {
+                    return false;
+                }
             }
         }
         return true;
