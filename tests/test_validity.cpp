@@ -1790,6 +1790,35 @@ TEST_CASE("Regression #990: presolve counts a tiny coefficient by its column's r
     }
 }
 
+TEST_CASE("Regression #990: rounding a row over a pivot only tightens it", "[validity]") {
+    constexpr auto I = VarType::Integer;
+    constexpr auto B = VarType::Binary;
+    // x0's rounding counts 5e-7 x2 as up to 5e-5. Put on the first row's side
+    // it let in (1, 0, 100, 1), 5e-5 past that side and 11 over the optimum.
+    const LpProblem loosened =
+        makeModel(Sense::Maximize, {10, 5, 1, 1}, {0, 0, 0, 0}, {1, 1, 100, 1}, {B, B, I, B},
+                  {{1000, 1000, 5e-7, 0}, {1, 0, 0, -1}}, {-kInf, 0}, {1000, kInf});
+    // Sides 8e-9 apart read as an equation's. The upper one is 1.6e-7 of 0.05
+    // from a multiple of it, the lower one is a multiple.
+    const LpProblem gap =
+        makeModel(Sense::Minimize, {1, 1, 2}, {0, 0, 0}, {10, 3, 3}, {I, I, I},
+                  {{0.05, -0.05, -0.05}, {1, 1, 2}}, {0.05, 3}, {0.05 + 8e-9, kInf});
+    for (const LpProblem& lp : {gap, loosened}) {
+        INFO("model of " << lp.num_cols << " columns");
+        std::vector<PresolveCase> cases = presolveCases();
+        cases.push_back({"MIP defaults", PresolveOptions::mip()});
+        // A tightened bound of x0 is 1.6e-7 inside the one its row implies.
+        PresolveOptions loose_bounds;
+        loose_bounds.enable_aggregator = true;
+        loose_bounds.enable_activity_bound_tightening = false;
+        cases.push_back({"aggregator without bound tightening", loose_bounds});
+        for (const PresolveCase& pc : cases) {
+            auditPresolve(lp, pc);
+            auditPresolve(withoutObjective(lp), pc);
+        }
+    }
+}
+
 // The 2-D enumeration (two continuous columns) is new with #258 and only the
 // presolve audit reads it, so it is checked here against a plain solve.
 TEST_CASE("Validity: the two-column enumeration agrees with a solve without presolve",
