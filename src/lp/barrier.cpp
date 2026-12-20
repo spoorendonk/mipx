@@ -3137,28 +3137,37 @@ bool pointMeetsLp(const LpProblem& lp, std::span<const Real> x, Real tol) {
     if (x.size() != static_cast<std::size_t>(lp.num_cols)) {
         return false;
     }
-    // Written so that a NaN fails it.
-    const auto meets = [tol](Wide value, Real lower, Real upper) {
-        const auto allowed = [tol](Real side) {
-            return static_cast<Wide>(tol) * std::max(1.0, std::abs(side));
+    // A value is held to its sides less `err`, a bound on its own round-off,
+    // so the miss is at most the allowance however the sums rounded. Written
+    // so that a NaN fails it.
+    const auto meets = [tol](Wide value, Wide err, Real lower, Real upper) {
+        const auto allowed = [tol, err](Real side) {
+            return static_cast<Wide>(tol) * std::max(1.0, std::abs(side)) - err;
         };
         return (!isFinite(lower) || lower - value <= allowed(lower)) &&
                (!isFinite(upper) || value - upper <= allowed(upper));
     };
+    constexpr Wide kEps = std::numeric_limits<Wide>::epsilon();
     for (Index j = 0; j < lp.num_cols; ++j) {
         const Real value = x[static_cast<std::size_t>(j)];
-        if (!std::isfinite(value) || !meets(value, lp.col_lower[j], lp.col_upper[j])) {
+        if (!std::isfinite(value) || !meets(value, 0.0L, lp.col_lower[j], lp.col_upper[j])) {
             return false;
         }
     }
     for (Index i = 0; i < lp.num_rows; ++i) {
         const auto rv = lp.matrix.row(i);
         Wide activity = 0.0L;
+        Wide mass = 0.0L;  // the sum of |a_ik x_k|
         for (Index k = 0; k < rv.size(); ++k) {
-            activity +=
+            const Wide t =
                 static_cast<Wide>(rv.values[k]) * x[static_cast<std::size_t>(rv.indices[k])];
+            activity += t;
+            mass += std::abs(t);
         }
-        if (!meets(activity, lp.row_lower[i], lp.row_upper[i])) {
+        // Each product and partial sum rounds once at most, by kEps of the
+        // terms so far; the subtraction from a side once more.
+        const Wide err = kEps * static_cast<Wide>(rv.size() + 2) * mass;
+        if (!meets(activity, err, lp.row_lower[i], lp.row_upper[i])) {
             return false;
         }
     }
@@ -3307,13 +3316,18 @@ bool BarrierSolver::runCrossover(bool probe_infeasibility, std::span<const Real>
         // the verdict, and otherwise the warm optimum stands. A warm run
         // that already started from the slack basis was that run.
         //
-        // An optimum that meets the LP itself, not only the simplex's
-        // tolerance, leaves the cold run nothing to prove (#1031). With y a
-        // ray and d = A^T y, a point that misses no row or bound by more than
+        // Where the optimum meets the LP itself, not only the simplex's
+        // tolerance, the cold run is left out (#1031): on feasible LPs it
+        // found nothing and could cost more than the solve. With y a ray and
+        // d = A^T y, a point that misses no row or bound by more than
         // t max(1, |side|) bounds the ray's gap by t times the sum of
         // |y_i| max(1, |side_i|) and |d_j| max(1, |bound_j|). The probe's ray
         // on cplex2 has a gap of 1.68e-11 of that sum, so no point of cplex2
-        // passes kProbeSkipTol.
+        // passes kProbeSkipTol. This is a policy, not a proof: the Farkas
+        // recheck weighs sides without the max(1, .), so an LP whose ray's
+        // gap is a smaller share of that sum, on sides near zero, can still
+        // have a ray it would accept. Such an LP now ends Optimal on a point
+        // within t of every side.
         constexpr Real kProbeSkipTol = 1e-11;
         const bool wants_probe = probe_infeasibility && !starts.cold_start && !deadline.passed();
         crossover_stats_.probe_skipped =

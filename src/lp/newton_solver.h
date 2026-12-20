@@ -143,8 +143,9 @@ void recenterSplitPairs(std::span<const std::pair<Index, Index>> pairs, Real flo
 bool farkasRayProvesInfeasible(const LpProblem& lp, std::span<const Real> ray);
 
 // Whether `x` misses no row and no bound of `lp` by more than
-// tol * max(1, |side|), in the model's own units, activities in long double
-// (#1031). A value that is not finite fails.
+// tol * max(1, |side|), in the model's own units (#1031). A row's activity is
+// held to its sides less a bound on its own round-off, which is larger where
+// long double is double. A value that is not finite fails.
 bool pointMeetsLp(const LpProblem& lp, std::span<const Real> x, Real tol);
 
 // GPU backends now use the device-resident path (solveBarrierGpu in barrier.h).

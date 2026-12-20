@@ -188,8 +188,9 @@ struct BarrierOptions {
     bool crossover_pushes = true;
     // After a stop short of tolerance, a cold dual simplex checks a crossover
     // optimum for infeasibility (#408). On, it is left out where the optimum
-    // meets every row and bound to 1e-11. On by default since #1031: on
-    // feasible LPs the check found nothing and could cost more than the solve.
+    // misses no row or bound by more than 1e-11 * max(1, |side|). On by
+    // default since #1031: on feasible LPs the check found nothing and could
+    // cost more than the solve.
     bool crossover_skip_probe = true;
 };
 
