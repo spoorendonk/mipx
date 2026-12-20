@@ -2822,6 +2822,40 @@ TEST_CASE("MipSolver: root central rounding finds the first point", "[mip]") {
     }
 }
 
+TEST_CASE("MipSolver: root central rounding goes on from the root LP's vertex", "[mip]") {
+    // min x1 + 2 x2 + ... + 5 x5 over binaries with 1.5 <= sum x <= 4.5. The centre, 0.6
+    // each, rounds to four ones at 10; the vertex (1, 0.5, 0, 0, 0) to the optimum, 3.
+    LpProblem problem;
+    problem.num_cols = 5;
+    problem.obj = {1.0, 2.0, 3.0, 4.0, 5.0};
+    problem.col_lower.assign(5, 0.0);
+    problem.col_upper.assign(5, 1.0);
+    problem.col_type.assign(5, VarType::Binary);
+    problem.num_rows = 1;
+    problem.row_lower = {1.5};
+    problem.row_upper = {4.5};
+    problem.matrix =
+        SparseMatrix(1, 5, {{0, 0, 1.0}, {0, 1, 1.0}, {0, 2, 1.0}, {0, 3, 1.0}, {0, 4, 1.0}});
+    MipSolver solver;
+    solver.setVerbose(false);
+    solver.setPresolve(false);
+    solver.setPreRootFeasibilityJumpEnabled(false);
+    solver.setRootCentralRoundingEnabled(true);
+    std::vector<Real> objectives;
+    solver.setIncumbentObserver([&](std::span<const Real> x, const std::string& source) {
+        if (source == "central_rounding") {
+            objectives.push_back(std::inner_product(x.begin(), x.end(), problem.obj.begin(), 0.0));
+        }
+    });
+    solver.load(problem);
+    const auto result = solver.solve();
+    REQUIRE(result.status == Status::Optimal);
+    CHECK_THAT(result.objective, WithinAbs(3.0, 1e-7));
+    REQUIRE(objectives.size() == 2);
+    CHECK_THAT(objectives[0], WithinAbs(10.0, 1e-7));
+    CHECK_THAT(objectives[1], WithinAbs(3.0, 1e-7));
+}
+
 TEST_CASE("Pre-root Feasibility Jump bounds deterministic work on conflicting rows",
           "[mip][heuristics]") {
     LpProblem model;

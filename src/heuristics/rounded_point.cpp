@@ -110,7 +110,7 @@ RoundedPointResult completeRoundedPoint(const LpProblem& problem, DualSimplexSol
     }
     if (std::cmp_equal(order.size(), problem.num_cols)) {
         out.solution =
-            acceptRoundedPoint(problem, order, lowerBounds(domain, problem.num_cols), incumbent);
+            acceptRoundedPoint(problem, {}, lowerBounds(domain, problem.num_cols), incumbent);
         return out;
     }
 

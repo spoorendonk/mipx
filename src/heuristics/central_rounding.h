@@ -13,6 +13,7 @@ namespace mipx::heuristic_detail {
 struct CentralPoint {
     std::vector<Real> values;  // Empty when the barrier found none.
     Int iterations = 0;
+    double work_units = 0.0;
 };
 
 /// A point near the analytic centre of `problem`'s LP relaxation: the
