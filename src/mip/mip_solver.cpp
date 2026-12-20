@@ -22,6 +22,7 @@
 #include <unistd.h>
 #endif
 
+#include "../heuristics/central_rounding.h"
 #include "../heuristics/common.h"
 #include "../heuristics/pre_root_feasibility_jump.h"
 #include "../lp/lp_crossover.h"
@@ -8915,6 +8916,40 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
                      accepted && jump.timed_out ? " cut_short=guard" : "");
         }
     }
+    // HiGHS's central rounding (#1020): the centre alone before the root LP, which
+    // can take most of the time limit, and from the LP's vertex to it after that.
+    std::vector<Real> centre;
+    bool incumbent_from_centre = false;
+    auto runCentralRounding = [&](std::span<const Real> vertex) {
+        auto rounding = heuristic_detail::runCentralRounding(problem_, vertex, centre, incumbent,
+                                                             Deadline::after(0.1 * timeLeft()));
+        total_lp_iters += rounding.lp_iterations;
+        total_work += rounding.work_units;
+        if (rounding.solution && isAcceptableIncumbent(rounding.solution->values)) {
+            incumbent = rounding.solution->objective;
+            best_solution = rounding.solution->values;
+            solution_pool.submit(std::move(*rounding.solution), "central_rounding", 0);
+        }
+        if (verbose_) {
+            log_.log("Central rounding: from=%s points=%d lp_iters=%d objective=%.10e time=%.2fs\n",
+                     vertex.empty() ? "centre" : "root", rounding.points, rounding.lp_iterations,
+                     log_obj_sign_ * incumbent, elapsed());
+        }
+    };
+    if (root_central_rounding_enabled_ && incumbent == kInf && best_solution.empty() &&
+        !discrete_vars.empty() && !problem_.hasNativeSos() && timeLeft() > 0.0) {
+        const double started = elapsed();
+        auto point = heuristic_detail::computeCentralPoint(problem_, 0.1 * timeLeft());
+        centre = std::move(point.values);
+        if (verbose_) {
+            log_.log("Analytic centre: %s barrier_iters=%d seconds=%.2f\n",
+                     centre.empty() ? "none" : "found", point.iterations, elapsed() - started);
+        }
+        if (!centre.empty()) {
+            runCentralRounding({});
+            incumbent_from_centre = incumbent < kInf;
+        }
+    }
     if (pre_root_stage_enabled) {
         pre_root_stats_.enabled = true;
         pre_root_stats_.lp_light_enabled = pre_root_lp_light_enabled_;
@@ -10166,6 +10201,11 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     // The cut loop, the back-outs and the tree reuse this solver: each solve
     // that runs against the deadline sets its own limit.
     setLpTimeLimit(lp, -1.0);
+
+    if (!centre.empty() && (incumbent == kInf || incumbent_from_centre) &&
+        lp.getStatus() == Status::Optimal && timeLeft() > 0.0) {
+        runCentralRounding(root_primals);
+    }
 
     // Run cutting planes at root (suppress LP iteration logs — we log per round).
     // Preserve a replay model before any root cuts or incumbent-dependent

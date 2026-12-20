@@ -544,6 +544,10 @@ HelpGroup heuristicGroup(const CliOptions& c) {
             {"--root-lp-rounding-iterations", "N",
              "Iterations of each LP that completes a rounding at the root. 0 skips the heuristic",
              number(s.getRootLpRoundingIterLimit())},
+            {"--[no-]root-central-rounding", "",
+             "Without a point, round the LP's analytic centre before the root LP, and from the "
+             "LP's optimum towards it after",
+             onOff(s.getRootCentralRoundingEnabled())},
             {"--root-heur-max-int-inf", "N",
              "Run the root's LP heuristics with at most this many fractional columns",
              number(c.root_heur_max_int_inf)},

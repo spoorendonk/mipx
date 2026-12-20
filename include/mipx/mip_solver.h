@@ -1006,6 +1006,13 @@ public:
         root_lp_rounding_iter_limit_ = std::max<Int>(0, iterations);
     }
     [[nodiscard]] Int getRootLpRoundingIterLimit() const { return root_lp_rounding_iter_limit_; }
+    /// Without an incumbent, round the LP's analytic centre before the root LP, then
+    /// from the LP's vertex towards it, as HiGHS does, also when the incumbent came from
+    /// the centre alone (#1020). Root sub-MIPs take it while there is no incumbent.
+    void setRootCentralRoundingEnabled(bool enabled) { root_central_rounding_enabled_ = enabled; }
+    [[nodiscard]] bool getRootCentralRoundingEnabled() const {
+        return root_central_rounding_enabled_;
+    }
     /// Run LP-free Feasibility Jump before the root relaxation.
     void setPreRootFeasibilityJumpEnabled(bool enabled) {
         pre_root_feasibility_jump_enabled_ = enabled;
@@ -2610,6 +2617,7 @@ private:
     Int root_heuristic_max_int_vars_ = kRootHeuristicMaxIntVars;
     Int root_feasjump_max_restarts_ = HeuristicRuntimeConfig::kDefaultRootFeasibilityJumpRestarts;
     Int root_lp_rounding_iter_limit_ = HeuristicRuntimeConfig::kDefaultRootLpRoundingIterLimit;
+    bool root_central_rounding_enabled_ = false;
     bool pre_root_feasibility_jump_enabled_ = true;
     Int pre_root_feasibility_jump_fresh_retries_ = 7;
     Int pre_root_feasibility_jump_fresh_work_ = 1024;

@@ -1,3 +1,4 @@
+#include "../src/heuristics/central_rounding.h"
 #include "mipx/branching.h"
 #include "mipx/dual_simplex.h"
 #include "mipx/heuristic_runtime.h"
@@ -2016,6 +2017,85 @@ TEST_CASE("LpRoundingHeuristic: a failed propagation leaves the LP alone", "[heu
     LpRoundingHeuristic rounding;
     CHECK_FALSE(rounding.run(problem, lp, lp.getPrimalValues(), kInf).has_value());
     CHECK_FALSE(rounding.lastExecutedSolve());
+}
+
+// min x  s.t.  x - 4y <= 0,  x + y >= 2,  x + 6y <= 9,  x <= 3, y binary: rows
+// block y both ways, and only y = 1 has a point, the best at x = 1.
+static LpProblem buildBothWaysLockedMip() {
+    LpProblem problem;
+    problem.num_cols = 2;
+    problem.obj = {1.0, 0.0};
+    problem.col_lower = {0.0, 0.0};
+    problem.col_upper = {3.0, 1.0};
+    problem.col_type = {VarType::Continuous, VarType::Binary};
+    problem.col_names = {"x", "y"};
+    problem.num_rows = 3;
+    problem.row_lower = {-kInf, 2.0, -kInf};
+    problem.row_upper = {0.0, kInf, 9.0};
+    problem.row_names = {"open", "demand", "cap"};
+    problem.matrix = SparseMatrix(
+        3, 2, {{0, 0, 1.0}, {0, 1, -4.0}, {1, 0, 1.0}, {1, 1, 1.0}, {2, 0, 1.0}, {2, 1, 6.0}});
+    return problem;
+}
+
+TEST_CASE("Central rounding: the centre is feasible and off the bounds", "[heuristics]") {
+    // x + y + z = 1 in the unit box, with a cost that the centre ignores.
+    LpProblem problem;
+    problem.num_cols = 3;
+    problem.obj = {100.0, 0.0, -100.0};
+    problem.col_lower = {0.0, 0.0, 0.0};
+    problem.col_upper = {1.0, 1.0, 1.0};
+    problem.col_type = {VarType::Binary, VarType::Binary, VarType::Binary};
+    problem.col_names = {"x", "y", "z"};
+    problem.num_rows = 1;
+    problem.row_lower = {1.0};
+    problem.row_upper = {1.0};
+    problem.row_names = {"one"};
+    problem.matrix = SparseMatrix(1, 3, {{0, 0, 1.0}, {0, 1, 1.0}, {0, 2, 1.0}});
+    const auto centre = heuristic_detail::computeCentralPoint(problem, 10.0);
+    REQUIRE(centre.values.size() == 3);
+    for (const Real v : centre.values) {
+        CHECK_THAT(v, WithinAbs(1.0 / 3.0, 1e-3));
+    }
+
+    // No point, no centre.
+    problem.row_lower = {4.0};
+    problem.row_upper = {4.0};
+    CHECK(heuristic_detail::computeCentralPoint(problem, 10.0).values.empty());
+}
+
+TEST_CASE("Central rounding: the line to the centre reaches a feasible rounding", "[heuristics]") {
+    const auto problem = buildBothWaysLockedMip();
+    const std::vector<Real> vertex = {1.6, 0.4};
+    const std::vector<Real> centre = {2.0, 0.8};
+    // y rounds to 0 at the vertex, which has no point, then to 1.
+    const auto line = heuristic_detail::runCentralRounding(problem, vertex, centre, kInf, {});
+    CHECK(line.points == 2);
+    REQUIRE(line.solution.has_value());
+    CHECK(isFeasible(problem, line.solution->values));
+    CHECK(line.solution->values[1] == 1.0);
+    CHECK_THAT(line.solution->objective, WithinAbs(1.0, 1e-9));
+
+    const auto alone = heuristic_detail::runCentralRounding(problem, {}, centre, kInf, {});
+    CHECK(alone.points == 1);
+    REQUIRE(alone.solution.has_value());
+    CHECK_THAT(alone.solution->objective, WithinAbs(1.0, 1e-9));
+
+    // Nothing that does not beat the incumbent, and nothing past the deadline.
+    CHECK_FALSE(heuristic_detail::runCentralRounding(problem, vertex, centre, 1.0, {}).solution);
+    const auto late =
+        heuristic_detail::runCentralRounding(problem, vertex, centre, kInf, Deadline::after(0.0));
+    CHECK(late.points == 0);
+    CHECK_FALSE(late.solution);
+}
+
+TEST_CASE("Central rounding: a pure integer model needs no LP", "[heuristics]") {
+    const auto problem = buildKnapsack();
+    const std::vector<Real> centre = {0.2, 0.2, 0.2};
+    const auto found = heuristic_detail::runCentralRounding(problem, {}, centre, kInf, {});
+    REQUIRE(found.solution.has_value());
+    CHECK(isFeasible(problem, found.solution->values));
+    CHECK(found.lp_iterations == 0);
 }
 
 TEST_CASE("LpRoundingHeuristic: the seed draws the thresholds", "[heuristics]") {

@@ -759,6 +759,10 @@ int Cli::run(int argc, char* argv[]) {
                 return 1;
             }
             root_lp_rounding_iterations = iterations;
+        } else if (arg == "--root-central-rounding") {
+            root_central_rounding = true;
+        } else if (arg == "--no-root-central-rounding") {
+            root_central_rounding = false;
         } else if (arg == "--pre-root-fj") {
             pre_root_fj = true;
         } else if (arg == "--no-pre-root-fj") {
@@ -1536,6 +1540,9 @@ int Cli::run(int argc, char* argv[]) {
             }
             if (root_lp_rounding_iterations) {
                 solver.setRootLpRoundingIterLimit(*root_lp_rounding_iterations);
+            }
+            if (root_central_rounding) {
+                solver.setRootCentralRoundingEnabled(*root_central_rounding);
             }
             if (pre_root_fj) {
                 solver.setPreRootFeasibilityJumpEnabled(*pre_root_fj);
