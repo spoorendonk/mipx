@@ -13,28 +13,40 @@ namespace mipx {
 
 inline constexpr Real kInf = std::numeric_limits<Real>::infinity();
 
+/// A model: min or max obj^T x + obj_offset, with row_lower <= A x <= row_upper and
+/// col_lower <= x <= col_upper. A side or bound that is not there is -kInf or kInf.
 struct LpProblem {
     std::string name;
     Sense sense = Sense::Minimize;
 
+    /// The number of columns; obj, col_lower, col_upper and col_type have this length.
     // Variables.
     Index num_cols = 0;
+    /// The cost of each column.
     std::vector<Real> obj;
+    /// The lower bound of each column.
     std::vector<Real> col_lower;
+    /// The upper bound of each column.
     std::vector<Real> col_upper;
+    /// The type of each column.
     std::vector<VarType> col_type;
-    // For semi-continuous / semi-integer vars: active lower bound L.
-    // Ignored for other variable types.
+    /// The lower bound of each semi-continuous or semi-integer column when it is
+    /// nonzero. Ignored for the other types.
     std::vector<Real> col_semi_lower;
     std::vector<std::string> col_names;
 
+    /// The number of rows; row_lower and row_upper have this length.
     // Constraints (ranged form: row_lower <= Ax <= row_upper).
     Index num_rows = 0;
+    /// The coefficients, A.
     SparseMatrix matrix{0, 0};
+    /// The lower side of each row.
     std::vector<Real> row_lower;
+    /// The upper side of each row.
     std::vector<Real> row_upper;
     std::vector<std::string> row_names;
 
+    /// At most one of vars is nonzero (SOS1), or at most two, neighbours by weight (SOS2).
     struct SosConstraint {
         enum class Type {
             Sos1,
@@ -46,6 +58,7 @@ struct LpProblem {
         std::string name;
     };
 
+    /// The row holds when the binary column has the active value.
     struct IndicatorConstraint {
         Index binary_var = -1;
         bool active_value = true;
@@ -59,6 +72,7 @@ struct LpProblem {
     std::vector<SosConstraint> sos_constraints;
     std::vector<IndicatorConstraint> indicator_constraints;
 
+    /// A constant added to the objective.
     Real obj_offset = 0.0;
 
     /// Ordered SOS2 member columns retained for native MIP search after lowering.
@@ -66,9 +80,10 @@ struct LpProblem {
     /// Ordered SOS1 member columns retained for native MIP search after lowering.
     std::vector<std::vector<Index>> native_sos1;
 
+    /// Whether native_sos1 or native_sos2 holds a set.
     [[nodiscard]] bool hasNativeSos() const { return !native_sos1.empty() || !native_sos2.empty(); }
 
-    /// Returns true if the problem has any integer or binary variables.
+    /// Whether any column is integer, binary or semi-integer.
     [[nodiscard]] bool hasIntegers() const;
 };
 

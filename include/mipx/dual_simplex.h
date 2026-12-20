@@ -929,6 +929,7 @@ inline DualSimplexOptions DualSimplexOptions::mip() {
     return o;
 }
 
+/// The dual simplex, warm-started from the last basis.
 class DualSimplexSolver : public LpSolver {
 public:
     DualSimplexSolver() = default;
@@ -1050,13 +1051,14 @@ public:
     void setObjective(std::span<const Real> obj) override;
     void setColObjective(Index col, Real cost) override;
 
+    /// Most iterations of one solve.
     void setIterationLimit(Int limit) { iter_limit_ = limit; }
     /// Forget the current basis, so the next solve() starts cold from the
     /// crash basis, as a first solve does.
     void clearBasis() { dropBasis(); }
     [[nodiscard]] Int getIterationLimit() const { return iter_limit_; }
     /// Stop a solve() with Status::ObjectiveCutoff once the dual proves that
-    /// no feasible point is better than @p cutoff (#889): the objective,
+    /// no feasible point is better than @p cutoff: the objective,
     /// offset included, is at least it when minimizing and at most it when
     /// maximizing. An infinite or NaN cutoff, or none, is off (the default),
     /// and the solve is then the one without this option. It stays set until
@@ -1079,7 +1081,7 @@ public:
         objective_cutoff_ = cutoff && std::isfinite(*cutoff) ? cutoff : std::nullopt;
     }
     [[nodiscard]] std::optional<Real> objectiveCutoff() const { return objective_cutoff_; }
-    /// A cap on the work count W of one solve() (#651), 0 for none (the
+    /// A cap on the work count W of one solve(), 0 for none (the
     /// default). W is counted from the start of solve(): the actual work
     /// counter's ticks (getActualWorkStats(), entries visited, the LU's own
     /// ticks included) plus, for each factorization,
@@ -1103,8 +1105,11 @@ public:
     /// equal to solveWork() when no iteration's check was reached.
     [[nodiscard]] std::uint64_t setupWork() const { return setup_work_; }
     void getColBounds(Index col, Real& lower, Real& upper) const;
+    /// Print the log.
     void setVerbose(bool v) { verbose_ = v; }
+    /// Replace every option; change a copy of getOptions() to set one.
     void setOptions(const DualSimplexOptions& options);
+    /// The options in use.
     [[nodiscard]] const DualSimplexOptions& getOptions() const { return options_; }
     /// The scaling the loaded model carries: A' = R A C with R = diag of the
     /// row factors and C of the column ones. The factors mean something only

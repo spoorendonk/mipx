@@ -14,12 +14,14 @@ namespace mipx {
 class Deadline;
 class SparseLU;
 
+/// One entry of a matrix.
 struct Triplet {
     Index row;
     Index col;
     Real val;
 };
 
+/// The entries of one row or column, owned by the matrix.
 struct SparseVectorView {
     std::span<const Index> indices;
     std::span<const Real> values;
@@ -27,6 +29,7 @@ struct SparseVectorView {
     [[nodiscard]] Index size() const { return static_cast<Index>(indices.size()); }
 };
 
+/// A sparse matrix, stored by rows.
 class SparseMatrix {
 public:
     // Thread-safety contract:
@@ -36,7 +39,7 @@ public:
     // - Copy/move assignment also mutates and follows the same rule.
     // - In solver parallel regions, treat SparseMatrix as immutable.
 
-    /// Construct an empty matrix with the given dimensions.
+    /// A matrix of the given dimensions without entries.
     SparseMatrix(Index rows, Index cols);
 
     /// Construct from triplets. Sorts by (row, col) and sums duplicates.
@@ -51,17 +54,21 @@ public:
     SparseMatrix(SparseMatrix&& other) noexcept;
     SparseMatrix& operator=(SparseMatrix&& other) noexcept;
 
+    /// The number of rows.
     [[nodiscard]] Index numRows() const { return rows_; }
+    /// The number of columns.
     [[nodiscard]] Index numCols() const { return cols_; }
+    /// The number of entries stored.
     [[nodiscard]] Index numNonzeros() const { return static_cast<Index>(values_.size()); }
 
-    /// Access row i as a sparse vector view.
+    /// The entries of row i.
     [[nodiscard]] SparseVectorView row(Index i) const;
 
-    /// Access column j as a sparse vector view (triggers lazy CSC build).
+    /// The entries of column j. The first call after a change builds a copy by
+    /// columns.
     [[nodiscard]] SparseVectorView col(Index j) const;
 
-    /// Look up coefficient (i, j) via binary search. Returns 0 if not present.
+    /// The coefficient (i, j), 0 where there is no entry. A binary search.
     [[nodiscard]] Real coeff(Index i, Index j) const;
 
     /// y = A * x (CSR-based).
@@ -70,7 +77,7 @@ public:
     /// y = A^T * x (CSR scatter, no CSC needed).
     void multiplyTranspose(std::span<const Real> x, std::span<Real> y) const;
 
-    /// Append a row. Invalidates CSC cache.
+    /// Append a row. Drops the copy by columns.
     void addRow(std::span<const Index> indices, std::span<const Real> values);
 
     /// Remove row i by swapping with last row (O(1)). Invalidates CSC cache.

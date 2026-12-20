@@ -50,8 +50,8 @@ public:
 /// Model file formats understood by readModel().
 enum class ModelFormat {
     Auto,  ///< Choose from the filename extension.
-    Mps,
-    Lp
+    Mps,   ///< MPS, fixed or free.
+    Lp     ///< CPLEX LP.
 };
 
 /// Read an MPS file (fixed or free format). Detects .gz for gzip.

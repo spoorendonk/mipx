@@ -4,11 +4,16 @@ Build it from the repository root:
 
     uv run --only-group docs sphinx-build -W -b html docs build/docs/html
 
-python/tests/test_docs.py builds it the same way in the local gate.
+The C++ reference needs `doxygen` on PATH; this file runs it on the
+user-facing headers before Sphinx reads the pages. python/tests/test_docs.py
+builds the site the same way in the local gate; MIPX_DOXYGEN names another
+binary, MIPX_DOXYGEN_OUT another directory for what it writes.
 """
 
 import html
+import os
 import re
+import shutil
 import struct
 import subprocess
 from collections.abc import Iterable, Iterator
@@ -68,6 +73,47 @@ def _describe() -> str:
     return described or fallback
 
 
+# The one named, unless it is not there: then PATH's.
+DOXYGEN = os.environ.get("MIPX_DOXYGEN", "")
+if not os.path.isfile(DOXYGEN):
+    DOXYGEN = shutil.which("doxygen") or ""
+DOXYGEN_OUT = Path(os.environ.get("MIPX_DOXYGEN_OUT") or ROOT / "build" / "docs" / "doxygen")
+
+# The headers cpp.md shows. Doxygen takes their `///` comments only, so a
+# development note in a `//` comment stays off the page.
+CPP_HEADERS = [
+    f"include/mipx/{name}.h"
+    for name in [
+        "core",
+        "sparse_matrix",
+        "lp_problem",
+        "io",
+        "mip_solver",
+        "lp_solver",
+        "dual_simplex",
+        "barrier",
+        "pdlp",
+    ]
+]
+
+DOXYGEN_CONFIG = f"""
+PROJECT_NAME     = mipx
+INPUT            = {" ".join(f'"{ROOT / h}"' for h in CPP_HEADERS)}
+STRIP_FROM_PATH  = "{ROOT / "include"}"
+OUTPUT_DIRECTORY = "{DOXYGEN_OUT}"
+EXTRACT_ALL      = YES
+GENERATE_XML     = YES
+GENERATE_HTML    = NO
+GENERATE_LATEX   = NO
+QUIET            = YES
+WARN_IF_UNDOCUMENTED = NO
+"""
+
+if not DOXYGEN:
+    raise RuntimeError("the docs build needs doxygen on PATH for the C++ reference")
+DOXYGEN_OUT.mkdir(parents=True, exist_ok=True)
+subprocess.run([DOXYGEN, "-"], input=DOXYGEN_CONFIG, text=True, check=True, cwd=ROOT)
+
 project = "mipx"
 author = "Simon Spoorendonk"
 copyright = "2026, Simon Spoorendonk"
@@ -78,6 +124,8 @@ version = _number[0] if _number else release
 
 extensions = [
     "myst_parser",
+    "breathe",
+    "autoapi.extension",
     "sphinx_llms_txt",
     "sphinxext.opengraph",
     "sphinxcontrib.pseudocode",
@@ -374,7 +422,15 @@ def _use_local_pseudocode(app: Sphinx) -> None:
         app.builder.init_css_files()
 
 
+def _skip_private_module(
+    app: Sphinx, what: str, name: str, obj: Any, skip: bool, options: list[str]
+) -> bool | None:
+    """Leave out mipx._core's own page: the mipx page shows all it has."""
+    return True if what == "module" and name == "mipx._core" else None
+
+
 def setup(app: Sphinx) -> None:
+    app.connect("autoapi-skip-member", _skip_private_module)
     app.connect("builder-inited", _use_local_pseudocode, priority=600)
     app.connect("html-page-context", _describe_landing_page, priority=400)
     app.connect("doctree-read", _name_pseudocode)
@@ -384,6 +440,17 @@ def setup(app: Sphinx) -> None:
 
 myst_enable_extensions = ["dollarmath", "amsmath"]
 myst_heading_anchors = 3
+
+breathe_projects = {"mipx": str(DOXYGEN_OUT / "xml")}
+breathe_default_project = "mipx"
+# A member without a doc comment is listed anyway.
+breathe_default_members = ("members", "undoc-members")
+
+# Read statically from the committed stub and sources: the docs build does
+# not compile the extension.
+autoapi_dirs = [str(ROOT / "python" / "mipx")]
+autoapi_file_patterns = ["*.pyi", "*.py"]
+autoapi_add_toctree_entry = False
 
 llms_txt_summary = f"{SUMMARY} This is the documentation of mipx {release}."
 # llms-full.txt concatenates the page sources, where the README's MyST include

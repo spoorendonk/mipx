@@ -41,4 +41,6 @@ relaxation and no integer point.
 quickref
 options
 method
+C++ reference <cpp>
+Python reference <autoapi/mipx/index>
 ```

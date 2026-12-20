@@ -8,30 +8,33 @@ using Real = double;
 using Int = int;
 using Index = int;
 
+/// How a solve ended.
 enum class Status {
-    Optimal,
-    Infeasible,
-    Unbounded,
-    IterLimit,
-    TimeLimit,
-    NodeLimit,
-    Error,
+    Optimal,     ///< Solved: to the tolerances, and for a MIP to the gap tolerance.
+    Infeasible,  ///< No point satisfies the model.
+    Unbounded,   ///< The objective improves without limit.
+    IterLimit,   ///< Stopped at the iteration or the work limit of an LP.
+    TimeLimit,   ///< Stopped at the time limit.
+    NodeLimit,   ///< Stopped at the node limit.
+    Error,       ///< The solve failed, for instance numerically.
     /// The dual simplex proved its objective cutoff
     /// (DualSimplexSolver::setObjectiveCutoff) and stopped there.
     ObjectiveCutoff,
 };
 
+/// The direction of the objective.
 enum class Sense {
     Minimize,
     Maximize,
 };
 
+/// The type of a column.
 enum class VarType {
     Continuous,
     Integer,
     Binary,
-    SemiContinuous,
-    SemiInteger,
+    SemiContinuous,  ///< Zero, or between its semi-continuous lower bound and its upper.
+    SemiInteger,     ///< As SemiContinuous, and integer.
 };
 
 enum class ConstraintSense {

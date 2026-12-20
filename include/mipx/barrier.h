@@ -16,18 +16,21 @@
 
 namespace mipx {
 
+/// The linear system of each iteration and how it is factorized.
 enum class BarrierAlgorithm {
     // On the CPU: the sparse normal equations (#295), with the augmented
     // system taking over when they fail (#140). With cuDSS, the GPU backend,
     // which picks NE or augmented by a density proxy and switches at run time.
     Auto,
-    CpuCholesky,   // normal equations, dense LL'
-    CpuAugmented,  // augmented system, sparse LDL'
-    GpuCholesky,
-    GpuAugmented,
-    CpuSparseCholesky,  // normal equations, sparse supernodal LL' (#290)
+    CpuCholesky,   ///< Normal equations, dense Cholesky.
+    CpuAugmented,  ///< Augmented system, sparse LDL'.
+    GpuCholesky,   ///< Normal equations on the GPU.
+    GpuAugmented,  ///< Augmented system on the GPU.
+    // Supernodal LL' (#290).
+    CpuSparseCholesky,  ///< Normal equations, sparse Cholesky.
 };
 
+/// The fill-reducing ordering of the sparse factorizations.
 enum class BarrierOrdering {
     Auto,      // AMD on the CPU (#632); cuDSS orders on the GPU.
     Amd,       // Approximate minimum degree.
@@ -66,19 +69,25 @@ enum class BarrierIpmOutcome {
     DualInfeasible,
 };
 
+/// Options of the barrier.
 struct BarrierOptions {
+    /// Most iterations.
     Int max_iter = 100;
+    /// The primal and dual infeasibility and relative gap at which it stops.
     // The IPM stops at scaled primal and dual infeasibility and relative
     // duality gap x'z / (1 + |c'x|) all below this (#253).
     Real primal_dual_tol = 1e-8;
     Real regularization = 1e-8;
     Real step_fraction = 0.995;
+    /// The linear system and its factorization.
     BarrierAlgorithm algorithm = BarrierAlgorithm::Auto;
+    /// The ordering of the sparse factorizations.
     // Fill-reducing ordering for the sparse CPU paths (augmented LDL' and
     // sparse normal equations). The dense normal-equations path has no
     // sparsity to preserve, and the GPU path delegates ordering to cuDSS, so
     // this is ignored by both. The augmented CPU path treats Screened as Auto.
     BarrierOrdering ordering = BarrierOrdering::Auto;
+    /// Threads of the factorization on the CPU.
     // Threads of the BLAS behind the sparse normal-equations factorization.
     // Above 1, Apple's Accelerate picks its own number
     // (SparseCholesky::setBlasThreads).
@@ -116,12 +125,14 @@ struct BarrierOptions {
     // a row w + t = u - l. Opt-in, CPU backends only: with it on, a model with
     // upper bounds skips the GPU path.
     bool implicit_upper_bounds = false;
+    /// Most centrality correctors per iteration; 0 for none.
     // Gondzio's multiple centrality correctors (#293) after Mehrotra's
     // corrector in the CPU IPM loop: at most this many per iteration, fewer
     // when the backend's factorization is cheap next to its solve. 0: off.
     // Opt-in, CPU backends only: above 0 the GPU path is skipped, an explicit
     // GPU backend included (reported when verbose).
     Int gondzio_correctors = 0;
+    /// Solve the homogeneous self-dual model.
     // The CPU IPM on the homogeneous self-dual model (#292; Xu, Hung & Ye
     // 1996, as in Andersen & Andersen 2000) instead of Mehrotra's loop on the
     // LP itself, with gondzio_correctors too (#335). Opt-in, CPU backends
@@ -135,6 +146,7 @@ struct BarrierOptions {
     // Mehrotra loop left at Auto that fails on both CPU Newton systems runs
     // once more from HiPO's start (#480).
     BarrierInitialPoint initial_point = BarrierInitialPoint::Auto;
+    /// Wall-clock limit in seconds, crossover included; negative for none.
     // Wall-clock limit on solve() in seconds, crossover included; below 0:
     // none (#275). The CPU IPM checks it every iteration and inside its
     // factorizations, and solve() then returns Status::TimeLimit; crossover
@@ -143,12 +155,16 @@ struct BarrierOptions {
     // watcher raises its stop flag), so one long GPU factorization can still
     // overrun it.
     Real max_solve_seconds = -1.0;
+    /// Print the log.
     bool verbose = true;
+    /// Turn the interior point into a basis.
     bool crossover = true;
+    /// Presolve the LP first.
     bool presolve = true;
     // Solve the compact dual of the presolved LP. Auto compares the estimated
     // Newton-system costs of both standard forms.
     BarrierDualize dualize = BarrierDualize::Off;
+    /// Set to true by the caller to stop the solve, which ends as IterLimit.
     // Raised by the caller to stop the solve, which then returns
     // Status::IterLimit. The CPU IPM checks it every iteration and inside its
     // factorizations, as it does max_solve_seconds.
@@ -170,6 +186,7 @@ struct BarrierOptions {
 // implicit upper bounds still skips it.
 [[nodiscard]] bool barrierMayUseGpu(const BarrierOptions& options);
 
+/// The interior-point method.
 class BarrierSolver : public LpSolver {
 public:
     BarrierSolver() = default;
@@ -205,6 +222,7 @@ public:
     void setObjective(std::span<const Real> obj) override;
     void setColObjective(Index col, Real cost) override;
 
+    /// Replace every option.
     // Rebuilds the transform of a loaded model when its construction or
     // equilibration settings change.
     void setOptions(const BarrierOptions& options);

@@ -49,22 +49,25 @@ struct MipSolverCutoffProbingAccess;
 struct MipSolverConflictAccess;
 }  // namespace test
 
+/// The method that solves the root LP.
 enum class RootLpPolicy {
-    DualDefault,
-    BarrierRoot,
-    PdlpRoot,
-    ConcurrentRootExperimental,
+    DualDefault,                 ///< The dual simplex.
+    BarrierRoot,                 ///< The barrier, with crossover.
+    PdlpRoot,                    ///< PDLP.
+    ConcurrentRootExperimental,  ///< A race of the methods.
 };
 
+/// How far the search leans on strong branching, estimates and restarts.
 enum class SearchProfile {
     Stable,
     Default,
     Aggressive,
 };
 
+/// How several threads share the search.
 enum class ParallelMode {
-    Deterministic,
-    Opportunistic,
+    Deterministic,  ///< The search repeats run to run, unless a time limit ends it.
+    Opportunistic,  ///< Threads go on as soon as they can; runs may differ.
 };
 
 enum class ExactRefinementMode {
@@ -621,19 +624,29 @@ struct MipCliqueStats {
     Int node_attachments = 0;        // node propagators given the table
 };
 
+/// The outcome of a MIP solve.
 struct MipResult {
+    /// How the solve ended.
     Status status = Status::Error;
+    /// The objective value of the best point, in the model's own sense.
     Real objective = 0.0;
     /// A bound on the optimum's value, or with setObjectiveCutoff on the better
     /// of that and the cutoff. Where the objective moves in steps it is rounded
     /// to the next one (setObjectiveIntegralityEnabled).
     Real best_bound = -kInf;
+    /// The relative gap between objective and best_bound.
     Real gap = kInf;
+    /// The search stopped at the gap tolerance.
     bool gap_limit_reached = false;
+    /// Nodes of the search tree.
     Int nodes = 0;
+    /// Iterations of every LP.
     Int lp_iterations = 0;
-    double work_units = 0.0;  // deterministic work measure
+    /// The work done, a measure that does not depend on the machine's speed.
+    double work_units = 0.0;
+    /// Wall-clock seconds.
     double time_seconds = 0.0;
+    /// The value of each column in the best point; empty without one.
     std::vector<Real> solution;
 };
 
@@ -643,6 +656,7 @@ class NodeCutSeparator;
 class TreeRows;
 class LurkingBounds;
 
+/// The branch-and-cut solver. Load a model, set the options, solve.
 class MipSolver {
 public:
     static constexpr Int kDefaultNodeLimit = 10'000'000;
@@ -650,7 +664,9 @@ public:
     MipSolver();
     ~MipSolver();
 
+    /// Load a copy of the model.
     void load(const LpProblem& problem);
+    /// Solve the loaded model.
     MipResult solve();
 
     // Parameter setters.
@@ -662,6 +678,7 @@ public:
     void setSos2NativeBranching(bool enabled) { sos2_native_branching_ = enabled; }
     /// Apply local forced-support fixings when solving a model with native SOS2 sets.
     void setSos2Propagation(bool enabled) { sos2_propagation_enabled_ = enabled; }
+    /// Most nodes of the search tree; 10000000 by default.
     void setNodeLimit(Int limit) { node_limit_ = limit; }
     /// End the serial tree once this many nodes in a row had an estimate no
     /// better than the incumbent when they were taken from the queue (HiGHS's
@@ -680,13 +697,17 @@ public:
     void setObjectiveCutoff(std::optional<Real> cutoff) { objective_cutoff_ = cutoff; }
     /// Opt in to compact indexed heaps for the branch-and-bound frontier.
     void setCompactNodeQueue(bool enabled) { compact_node_queue_ = enabled; }
+    /// Wall-clock limit in seconds; 3600 by default.
     void setTimeLimit(double seconds) { time_limit_ = seconds; }
     [[nodiscard]] double getTimeLimit() const { return time_limit_; }
+    /// The relative gap at which the search stops; 1e-4 by default.
     void setGapTolerance(Real tol) { gap_tol_ = tol; }
+    /// Print the log; on by default.
     void setVerbose(bool v) {
         verbose_ = v;
         log_.setEnabled(v);
     }
+    /// Presolve the model before the root LP; on by default.
     void setPresolve(bool p) { presolve_ = p; }
     /// The root presolve's options. Unset, a MIP takes PresolveOptions::mip()
     /// and a plain LP PresolveOptions::dualSimplex() when the dual simplex
@@ -723,6 +744,7 @@ public:
         }
         return kDefaultRootCutLimits;
     }
+    /// Separate cutting planes; on by default.
     void setCutsEnabled(bool e) { cuts_enabled_ = e; }
     /// Select uninstalled root cuts by violation at the current LP point. On by
     /// default (#778); no effect with setRootCutOrthogonalSelection, which is
@@ -865,9 +887,10 @@ public:
     /// tree needs oneTBB, so a build without it has one: the settings that turn
     /// off on several threads (conflicts, plunging, dives) then stay on.
     [[nodiscard]] static Int searchThreads(Int requested);
-    /// Set the search's threads to searchThreads(n). Warns on stderr, verbose or
-    /// not, when that is fewer than n.
+    /// Threads of the search; 1 by default. A build without oneTBB searches on
+    /// one, and warns on stderr, verbose or not, when n is more.
     void setNumThreads(Int n);
+    /// The method that solves the root LP; the dual simplex by default.
     void setRootLpPolicy(RootLpPolicy policy) { root_lp_policy_ = policy; }
     /// Options of every dual simplex the search creates (root, racing root,
     /// node and heuristic LPs), under the two settings below, which are set on
@@ -913,6 +936,7 @@ public:
     void setBarrierGpuThresholds(Int, Int) {
         // Legacy — thresholds now controlled via BarrierAlgorithm dispatch.
     }
+    /// How several threads share the search; deterministic by default.
     void setParallelMode(ParallelMode mode) { parallel_mode_ = mode; }
     /// Keep opportunistic TBB workers available while other workers own nodes.
     void setPersistentTreeWorkers(bool enabled) { persistent_tree_workers_ = enabled; }
@@ -926,6 +950,7 @@ public:
                              ? ParallelMode::Opportunistic
                              : ParallelMode::Deterministic;
     }
+    /// The random seed of the heuristics; 1 by default.
     void setHeuristicSeed(uint64_t seed) { heuristic_seed_ = seed; }
     void setRootHeuristicThresholds(Int max_int_inf, Int max_int_vars) {
         root_heuristic_max_int_inf_ = std::max<Int>(1, max_int_inf);
@@ -1214,6 +1239,7 @@ public:
     /// bound enters best_bound and the status is not Optimal unless the gap
     /// closes. Mainly for tests that need a node LP without a verdict.
     void setNodeLpIterationLimit(Int limit) { node_lp_iter_limit_ = limit; }
+    /// How far the search leans on strong branching, estimates and restarts.
     void setSearchProfile(SearchProfile profile) { search_profile_ = profile; }
     /// Pin the serial queue policy independently of the search profile.
     /// Pass nullopt for the profile schedule. DepthFirst is not a supported override.

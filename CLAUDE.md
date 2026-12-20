@@ -317,8 +317,10 @@ that checkout's `.venv`) and tests those, so the gate's fresh worktree tests
 the pushed tree. `[tool.uv] cache-keys` in `pyproject.toml` makes a kept
 `.venv` rebuild after a C++ or bindings edit. `--locked` fails on a `uv.lock`
 that no longer matches `pyproject.toml` instead of rewriting it. A gate host
-needs only `uv` on its PATH (and network for the build requirements, and the
-`dev` group's clang-format and clang-tidy wheels, ~45 MB, on a cold uv cache). A pytest that cannot run fails the gate; only exit 5 (no tests
+needs `uv` on its PATH (and network for the build requirements, and the
+`dev` group's clang-format and clang-tidy wheels, ~45 MB, on a cold uv cache),
+and the system package `doxygen` for the docs site's tests: without it they
+are skipped with a warning, and configure warns too. A pytest that cannot run fails the gate; only exit 5 (no tests
 collected) passes. So the binding tests import `mipx` plainly, never through
 `pytest.importorskip`: a skipped module collects nothing, exits 5 and would
 pass a tree whose bindings were never installed (#255). This build is the
@@ -498,8 +500,14 @@ old benchmark notes, not for users).
 
 - `python/src/bindings.cpp` — nanobind module exposing core API
 - `python/tests/test_api.py` — pytest tests for the Python interface
-- `python/tests/test_docs.py` — builds the docs site with `-W` and runs its
-  examples; the C++ one, `docs/examples/solve.cpp`, is a ctest
+- `python/mipx/_core.pyi` — the module's typed stub, which the site's Python
+  reference is read from. After a change to `bindings.cpp`, write it again:
+  `uv run --locked --extra test python python/update_stub.py`
+- `python/tests/test_docs.py` — builds the docs site with `-W`, runs its
+  examples and compares the stub with the module; the C++ example,
+  `docs/examples/solve.cpp`, is a ctest. The C++ reference shows the `///`
+  comments of the headers `docs/conf.py` lists, which are for users: no issue
+  numbers there, and development notes in `//` comments
 - `python/tests/test_readme.py` — runs the README's Python and console examples
   and compares what they print, so it needs `build/mipx-solve`. It also holds
   the version in `CMakeLists.txt`, `pyproject.toml`, `CITATION.cff` and the

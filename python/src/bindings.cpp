@@ -66,7 +66,7 @@ public:
         checkSizes(problem);
         solved_ = false;
         has_basis_ = false;
-        solver_.load(problem);  // copies the model; nothing refers to `problem` after
+        solver_.load(problem);  // copies the model; nothing refers to ``problem`` after
         // Sizes the solution arrays and statuses to this model, so that no
         // getter reads past them, even after a solve stopped before its setup.
         // The next solve starts cold from the crash basis, as after load().
@@ -179,62 +179,76 @@ NB_MODULE(_core, m) {
 
     m.doc() = "Python bindings for the mipx branch-and-cut solver";
 
-    nb::enum_<Status>(m, "Status")
-        .value("Optimal", Status::Optimal)
-        .value("Infeasible", Status::Infeasible)
-        .value("Unbounded", Status::Unbounded)
-        .value("IterLimit", Status::IterLimit)
-        .value("TimeLimit", Status::TimeLimit)
-        .value("NodeLimit", Status::NodeLimit)
-        .value("Error", Status::Error)
-        .value("ObjectiveCutoff", Status::ObjectiveCutoff);
+    nb::enum_<Status>(m, "Status", "How a solve ended.")
+        .value("Optimal", Status::Optimal,
+               "Solved: to the tolerances, and for a MIP to the gap tolerance.")
+        .value("Infeasible", Status::Infeasible, "No point satisfies the model.")
+        .value("Unbounded", Status::Unbounded, "The objective improves without limit.")
+        .value("IterLimit", Status::IterLimit,
+               "Stopped at the iteration or the work limit of an LP.")
+        .value("TimeLimit", Status::TimeLimit, "Stopped at the time limit.")
+        .value("NodeLimit", Status::NodeLimit, "Stopped at the node limit.")
+        .value("Error", Status::Error, "The solve failed, for instance numerically.")
+        .value("ObjectiveCutoff", Status::ObjectiveCutoff,
+               "The dual simplex passed an objective cutoff, which only C++ can set.");
 
-    nb::enum_<Sense>(m, "Sense")
+    nb::enum_<Sense>(m, "Sense", "The direction of the objective.")
         .value("Minimize", Sense::Minimize)
         .value("Maximize", Sense::Maximize);
 
-    nb::enum_<VarType>(m, "VarType")
+    nb::enum_<VarType>(m, "VarType", "The type of a column.")
         .value("Continuous", VarType::Continuous)
         .value("Integer", VarType::Integer)
         .value("Binary", VarType::Binary)
-        .value("SemiContinuous", VarType::SemiContinuous)
-        .value("SemiInteger", VarType::SemiInteger);
+        .value("SemiContinuous", VarType::SemiContinuous,
+               "Zero, or between its semi-continuous lower bound and its upper bound.")
+        .value("SemiInteger", VarType::SemiInteger, "As SemiContinuous, and integer.");
 
-    nb::enum_<RootLpPolicy>(m, "RootLpPolicy")
-        .value("DualDefault", RootLpPolicy::DualDefault)
-        .value("BarrierRoot", RootLpPolicy::BarrierRoot)
-        .value("PdlpRoot", RootLpPolicy::PdlpRoot)
-        .value("ConcurrentRootExperimental", RootLpPolicy::ConcurrentRootExperimental);
+    nb::enum_<RootLpPolicy>(m, "RootLpPolicy", "The method that solves the root LP.")
+        .value("DualDefault", RootLpPolicy::DualDefault, "The dual simplex.")
+        .value("BarrierRoot", RootLpPolicy::BarrierRoot, "The barrier, with crossover.")
+        .value("PdlpRoot", RootLpPolicy::PdlpRoot, "PDLP.")
+        .value("ConcurrentRootExperimental", RootLpPolicy::ConcurrentRootExperimental,
+               "A race of the methods.");
 
-    nb::enum_<SearchProfile>(m, "SearchProfile")
+    nb::enum_<SearchProfile>(
+        m, "SearchProfile", "How far the search leans on strong branching, estimates and restarts.")
         .value("Stable", SearchProfile::Stable)
         .value("Default", SearchProfile::Default)
         .value("Aggressive", SearchProfile::Aggressive);
 
-    nb::enum_<ParallelMode>(m, "ParallelMode")
-        .value("Deterministic", ParallelMode::Deterministic)
-        .value("Opportunistic", ParallelMode::Opportunistic);
+    nb::enum_<ParallelMode>(m, "ParallelMode", "How several threads share the search.")
+        .value("Deterministic", ParallelMode::Deterministic,
+               "The search repeats run to run, unless a time limit ends it.")
+        .value("Opportunistic", ParallelMode::Opportunistic,
+               "Threads go on as soon as they can; runs may differ.");
 
-    nb::enum_<HeuristicRuntimeMode>(m, "HeuristicRuntimeMode")
+    nb::enum_<HeuristicRuntimeMode>(m, "HeuristicRuntimeMode",
+                                    "As ParallelMode, under an older name.")
         .value("Deterministic", HeuristicRuntimeMode::Deterministic)
         .value("Opportunistic", HeuristicRuntimeMode::Opportunistic);
 
-    nb::class_<LpProblem>(m, "LpProblem")
+    nb::class_<LpProblem>(m, "LpProblem",
+                          "A model: columns with bounds, costs and types, and rows between two "
+                          "sides. Its lists are copied when read, so assign a whole list to change "
+                          "one. The coefficients come from the file it was read from.")
         .def(nb::init<>())
-        .def_rw("name", &LpProblem::name)
-        .def_rw("sense", &LpProblem::sense)
-        .def_rw("num_cols", &LpProblem::num_cols)
-        .def_rw("obj", &LpProblem::obj)
-        .def_rw("col_lower", &LpProblem::col_lower)
-        .def_rw("col_upper", &LpProblem::col_upper)
-        .def_rw("col_type", &LpProblem::col_type)
-        .def_rw("col_names", &LpProblem::col_names)
-        .def_rw("num_rows", &LpProblem::num_rows)
-        .def_rw("row_lower", &LpProblem::row_lower)
-        .def_rw("row_upper", &LpProblem::row_upper)
-        .def_rw("row_names", &LpProblem::row_names)
-        .def_rw("obj_offset", &LpProblem::obj_offset)
-        .def("has_integers", &LpProblem::hasIntegers);
+        .def_rw("name", &LpProblem::name, "The model's name.")
+        .def_rw("sense", &LpProblem::sense, "Minimize or maximize.")
+        .def_rw("num_cols", &LpProblem::num_cols, "The number of columns.")
+        .def_rw("obj", &LpProblem::obj, "The cost of each column.")
+        .def_rw("col_lower", &LpProblem::col_lower,
+                "The lower bound of each column; -inf for none.")
+        .def_rw("col_upper", &LpProblem::col_upper, "The upper bound of each column; inf for none.")
+        .def_rw("col_type", &LpProblem::col_type, "The type of each column.")
+        .def_rw("col_names", &LpProblem::col_names, "The name of each column.")
+        .def_rw("num_rows", &LpProblem::num_rows, "The number of rows.")
+        .def_rw("row_lower", &LpProblem::row_lower, "The lower side of each row; -inf for none.")
+        .def_rw("row_upper", &LpProblem::row_upper, "The upper side of each row; inf for none.")
+        .def_rw("row_names", &LpProblem::row_names, "The name of each row.")
+        .def_rw("obj_offset", &LpProblem::obj_offset, "A constant added to the objective.")
+        .def("has_integers", &LpProblem::hasIntegers,
+             "Whether any column is integer, binary or semi-integer.");
 
     // LP solves and warm starts (#639, #649). Nothing here changes a default:
     // the basis store solves only what is passed to its own solve().
@@ -244,18 +258,19 @@ NB_MODULE(_core, m) {
     using mipx::BasisStoreResult;
     using mipx::LpResult;
 
-    nb::enum_<BasisStatus>(m, "BasisStatus")
+    nb::enum_<BasisStatus>(m, "BasisStatus", "Where a column or a row stands in a basis.")
         .value("Basic", BasisStatus::Basic)
         .value("AtLower", BasisStatus::AtLower)
         .value("AtUpper", BasisStatus::AtUpper)
-        .value("Fixed", BasisStatus::Fixed)
-        .value("Free", BasisStatus::Free);
+        .value("Fixed", BasisStatus::Fixed, "Nonbasic, with equal bounds.")
+        .value("Free", BasisStatus::Free, "Nonbasic at zero, without a finite bound.");
 
-    nb::class_<LpResult>(m, "LpResult")
-        .def_ro("status", &LpResult::status)
-        .def_ro("objective", &LpResult::objective)
-        .def_ro("iterations", &LpResult::iterations)
-        .def_ro("work_units", &LpResult::work_units);
+    nb::class_<LpResult>(m, "LpResult", "The outcome of an LP solve.")
+        .def_ro("status", &LpResult::status, "How the solve ended.")
+        .def_ro("objective", &LpResult::objective, "The objective value, in the model's own sense.")
+        .def_ro("iterations", &LpResult::iterations, "Iterations of the simplex.")
+        .def_ro("work_units", &LpResult::work_units,
+                "The work done, a measure that does not depend on the machine's speed.");
 
     // Every getter returns a copy (a list), so no Python object refers into
     // the solver.
@@ -264,22 +279,26 @@ NB_MODULE(_core, m) {
                               "continuous. Quiet unless set_verbose(True).")
         .def(nb::init<>())
         .def("load", &PyDualSimplex::load, "problem"_a,
-             "Load a copy of `problem`, dropping any basis and solution. Raises ValueError "
+             "Load a copy of ``problem``, dropping any basis and solution. Raises ValueError "
              "when an array's length does not match num_cols or num_rows.")
         .def("solve", &PyDualSimplex::solve,
              "Solve from the current basis, or cold from a crash basis when there is none.")
-        .def("get_status", [](const PyDualSimplex& self) { return self.solver().getStatus(); })
+        .def(
+            "get_status", [](const PyDualSimplex& self) { return self.solver().getStatus(); },
+            "How the last solve ended.")
         // The value getters raise RuntimeError until a solve since the last
         // load, set_basis or clear_basis.
-        .def("get_objective", &PyDualSimplex::getObjective)
-        .def("get_primal_values", &PyDualSimplex::getPrimalValues)
-        .def("get_dual_values", &PyDualSimplex::getDualValues)
-        .def("get_reduced_costs", &PyDualSimplex::getReducedCosts)
+        .def("get_objective", &PyDualSimplex::getObjective,
+             "The objective value of the last solve.")
+        .def("get_primal_values", &PyDualSimplex::getPrimalValues, "The value of each column.")
+        .def("get_dual_values", &PyDualSimplex::getDualValues, "The dual value of each row.")
+        .def("get_reduced_costs", &PyDualSimplex::getReducedCosts,
+             "The reduced cost of each column.")
         .def("get_basis", &PyDualSimplex::getBasis,
              "One BasisStatus per column, then one per row, of the loaded model; empty "
              "until a solve or set_basis since the last load or clear_basis.")
         .def("set_basis", &PyDualSimplex::setBasis, "basis"_a,
-             "Start the next solve from `basis`: one BasisStatus per column, then one per "
+             "Start the next solve from ``basis``: one BasisStatus per column, then one per "
              "row, with exactly one Basic per row. Raises ValueError otherwise, RuntimeError "
              "before a load.")
         .def("clear_basis", &PyDualSimplex::clearBasis,
@@ -287,16 +306,20 @@ NB_MODULE(_core, m) {
         .def(
             "set_iteration_limit",
             [](PyDualSimplex& self, mipx::Int limit) { self.solver().setIterationLimit(limit); },
-            "limit"_a)
-        .def("get_iteration_limit",
-             [](const PyDualSimplex& self) { return self.solver().getIterationLimit(); })
+            "limit"_a, "Most iterations of one solve.")
+        .def(
+            "get_iteration_limit",
+            [](const PyDualSimplex& self) { return self.solver().getIterationLimit(); },
+            "The limit set, or the default.")
         .def(
             "set_work_limit",
             [](PyDualSimplex& self, std::uint64_t limit) { self.solver().setWorkLimit(limit); },
             "limit"_a,
             "Cap on one solve's work count (deterministic: ticks plus factorization work), "
             "0 for none (the default); reaching it ends the solve as IterLimit.")
-        .def("get_work_limit", [](const PyDualSimplex& self) { return self.solver().workLimit(); })
+        .def(
+            "get_work_limit", [](const PyDualSimplex& self) { return self.solver().workLimit(); },
+            "The limit set, 0 for none.")
         .def(
             "solve_work", [](const PyDualSimplex& self) { return self.solver().solveWork(); },
             "The work count of the last solve.")
@@ -308,16 +331,17 @@ NB_MODULE(_core, m) {
         .def(
             "set_verbose",
             [](PyDualSimplex& self, bool verbose) { self.solver().setVerbose(verbose); },
-            "verbose"_a);
+            "verbose"_a, "Print the log; off by default.");
 
-    nb::enum_<BasisStoreOptions::Pick>(m, "BasisStorePick")
-        .value("Latest", BasisStoreOptions::Pick::Latest)
-        .value("Nearest", BasisStoreOptions::Pick::Nearest);
+    nb::enum_<BasisStoreOptions::Pick>(m, "BasisStorePick", "Which stored basis starts a solve.")
+        .value("Latest", BasisStoreOptions::Pick::Latest, "The last one stored.")
+        .value("Nearest", BasisStoreOptions::Pick::Nearest,
+               "The one whose model is closest in costs, sides and bounds.");
 
-    nb::class_<BasisStoreOptions>(m, "BasisStoreOptions")
+    nb::class_<BasisStoreOptions>(m, "BasisStoreOptions", "Options of a BasisStore.")
         .def(nb::init<>())
         .def_rw("capacity", &BasisStoreOptions::capacity,
-                "K: optimal bases kept per structure, the oldest evicted first.")
+                "Optimal bases kept per structure, the oldest evicted first.")
         .def_rw("pick", &BasisStoreOptions::pick,
                 "Which stored basis starts the next member: Latest or Nearest.")
         .def_rw("guard_share", &BasisStoreOptions::guard_share,
@@ -326,7 +350,8 @@ NB_MODULE(_core, m) {
                 "ceil(share * W)) work, W their mean work; at either cap it is solved cold. "
                 "share is guard_share, times guard_proven_factor where that applies. Must be 0 "
                 "or more.")
-        .def_rw("guard_floor", &BasisStoreOptions::guard_floor)
+        .def_rw("guard_floor", &BasisStoreOptions::guard_floor,
+                "The least cap on a warm solve, in iterations; see guard_share.")
         .def_rw("guard_proven_factor", &BasisStoreOptions::guard_proven_factor,
                 "Multiplies guard_share for a family's first warm solve, while its warm solves "
                 "end within their cap, and for one member after every guard_retry in a row "
@@ -342,28 +367,44 @@ NB_MODULE(_core, m) {
 
     // `result` is a view into the BasisStoreResult (def_ro's reference_internal),
     // which it keeps alive; the vectors are copied into lists.
-    nb::class_<BasisStoreResult>(m, "BasisStoreResult")
-        .def_ro("result", &BasisStoreResult::result)
-        .def_ro("primals", &BasisStoreResult::primals)
-        .def_ro("violation", &BasisStoreResult::violation)
-        .def_ro("key_matched", &BasisStoreResult::key_matched)
-        .def_ro("warm_started", &BasisStoreResult::warm_started)
-        .def_ro("guard_fired", &BasisStoreResult::guard_fired)
-        .def_ro("presolved", &BasisStoreResult::presolved)
-        .def_ro("presolved_again", &BasisStoreResult::presolved_again)
-        .def_ro("resolved_without_presolve", &BasisStoreResult::resolved_without_presolve)
-        .def_ro("picked_age", &BasisStoreResult::picked_age)
-        .def_ro("pick_distance", &BasisStoreResult::pick_distance)
-        .def_ro("warm_iterations", &BasisStoreResult::warm_iterations)
-        .def_ro("cap", &BasisStoreResult::cap)
-        .def_ro("work", &BasisStoreResult::work)
-        .def_ro("warm_work", &BasisStoreResult::warm_work)
-        .def_ro("work_cap", &BasisStoreResult::work_cap)
-        .def_ro("work_cap_fired", &BasisStoreResult::work_cap_fired)
-        .def_ro("warm_setup_work", &BasisStoreResult::warm_setup_work)
-        .def_ro("warm_skipped", &BasisStoreResult::warm_skipped)
-        .def_ro("start_basics_kept", &BasisStoreResult::start_basics_kept)
-        .def_ro("start_basics_dropped", &BasisStoreResult::start_basics_dropped);
+    nb::class_<BasisStoreResult>(m, "BasisStoreResult", "The outcome of one BasisStore.solve call.")
+        .def_ro("result", &BasisStoreResult::result,
+                "Status and objective on the model as given, and the iterations of every solve.")
+        .def_ro("primals", &BasisStoreResult::primals, "The optimal point, else empty.")
+        .def_ro("violation", &BasisStoreResult::violation,
+                "The largest violation of the model by ``primals``.")
+        .def_ro("key_matched", &BasisStoreResult::key_matched,
+                "The store held a basis of this structure.")
+        .def_ro("warm_started", &BasisStoreResult::warm_started,
+                "The solve started from a stored basis.")
+        .def_ro("guard_fired", &BasisStoreResult::guard_fired,
+                "The warm solve reached its cap, and the LP was solved cold.")
+        .def_ro("presolved", &BasisStoreResult::presolved, "The LP was solved after presolve.")
+        .def_ro("presolved_again", &BasisStoreResult::presolved_again,
+                "The LP was presolved again for the cold solve.")
+        .def_ro("resolved_without_presolve", &BasisStoreResult::resolved_without_presolve,
+                "The LP was solved again without presolve.")
+        .def_ro("picked_age", &BasisStoreResult::picked_age,
+                "The age of the picked basis: 0 for the latest, -1 for none.")
+        .def_ro("pick_distance", &BasisStoreResult::pick_distance,
+                "The distance of the picked basis's model.")
+        .def_ro("warm_iterations", &BasisStoreResult::warm_iterations,
+                "Iterations of the warm solve.")
+        .def_ro("cap", &BasisStoreResult::cap, "The cap on the iterations of the warm solve.")
+        .def_ro("work", &BasisStoreResult::work, "The work count of every solve.")
+        .def_ro("warm_work", &BasisStoreResult::warm_work, "The work count of the warm solve.")
+        .def_ro("work_cap", &BasisStoreResult::work_cap,
+                "The cap on the work of the warm solve, 0 for none.")
+        .def_ro("work_cap_fired", &BasisStoreResult::work_cap_fired,
+                "The warm solve reached its work cap before its iteration cap.")
+        .def_ro("warm_setup_work", &BasisStoreResult::warm_setup_work,
+                "The work of the warm solve before its first iteration.")
+        .def_ro("warm_skipped", &BasisStoreResult::warm_skipped,
+                "A basis was there but not tried, as its setup alone takes the cap.")
+        .def_ro("start_basics_kept", &BasisStoreResult::start_basics_kept,
+                "Basic entries of the stored basis that were used.")
+        .def_ro("start_basics_dropped", &BasisStoreResult::start_basics_dropped,
+                "Basic entries of the stored basis that were not used.");
 
     nb::class_<BasisStore>(m, "BasisStore",
                            "An opt-in store of optimal bases for repeated solves of LPs of one "
@@ -384,27 +425,29 @@ NB_MODULE(_core, m) {
             },
             "problem"_a, "iteration_limit"_a = std::numeric_limits<mipx::Int>::max(),
             "time_limit"_a = -1.0,
-            "Solve the LP relaxation of `problem` with the dual simplex, warm from a stored "
+            "Solve the LP relaxation of ``problem`` with the dual simplex, warm from a stored "
             "basis of its structure if there is one, and store its optimal basis. "
             "iteration_limit holds per solve, time_limit (negative for none) for the call. "
             "Raises ValueError on mismatched array lengths, semi-continuous columns, SOS or "
             "indicators.")
-        .def_static("structure_key", &BasisStore::structureKey, "problem"_a)
-        .def("size", &BasisStore::size, "key"_a, "Bases stored under `key`.")
-        .def("num_keys", &BasisStore::numKeys)
-        .def("clear", &BasisStore::clear)
+        .def_static("structure_key", &BasisStore::structureKey, "problem"_a,
+                    "The key under which the bases of models like ``problem`` are stored.")
+        .def("size", &BasisStore::size, "key"_a, "Bases stored under ``key``.")
+        .def("num_keys", &BasisStore::numKeys, "The number of structures in the store.")
+        .def("clear", &BasisStore::clear, "Forget every basis.")
         .def(
             "options", [](const BasisStore& self) { return self.options(); },
             "A copy of the store's options; changing it changes nothing in the store.");
 
-    nb::enum_<mipx::ModelFormat>(m, "ModelFormat")
-        .value("Auto", mipx::ModelFormat::Auto)
+    nb::enum_<mipx::ModelFormat>(m, "ModelFormat", "The format of a model file.")
+        .value("Auto", mipx::ModelFormat::Auto, "By the name: LP if it ends in .lp, else MPS.")
         .value("Mps", mipx::ModelFormat::Mps)
         .value("Lp", mipx::ModelFormat::Lp);
 
     // A ValueError: the file was readable, its content is not the format it
     // was read as. Plain I/O failures stay RuntimeError.
-    nb::exception<mipx::ModelFormatError>(m, "ModelFormatError", PyExc_ValueError);
+    nb::exception<mipx::ModelFormatError>(m, "ModelFormatError", PyExc_ValueError).attr("__doc__") =
+        "The file is not in the format it was read as.";
 
     // Every reader goes through readModel(), which refuses a file that is not
     // in the format it is read as. The bare readers would parse such a file to
@@ -434,7 +477,10 @@ NB_MODULE(_core, m) {
         "Read a CPLEX LP model from disk. Raises ModelFormatError when the file is not LP.");
     m.def("write_mps", &mipx::writeMps, "filename"_a, "problem"_a, "Write a model to MPS format.");
 
-    nb::class_<MipPreRootStats>(m, "MipPreRootStats")
+    nb::class_<MipPreRootStats>(m, "MipPreRootStats",
+                                "Counters of the heuristics that run before the root LP: "
+                                "feasibility jump (fj), fix-propagate-repair (fpr), local search "
+                                "(local_mip) and those that use a few LP iterations (lp_light).")
         .def_ro("enabled", &MipPreRootStats::enabled)
         .def_ro("lp_light_enabled", &MipPreRootStats::lp_light_enabled)
         .def_ro("lp_light_available", &MipPreRootStats::lp_light_available)
@@ -472,18 +518,24 @@ NB_MODULE(_core, m) {
         .def_ro("time_to_first_feasible", &MipPreRootStats::time_to_first_feasible)
         .def_ro("incumbent_at_root", &MipPreRootStats::incumbent_at_root);
 
-    nb::class_<MipResult>(m, "MipResult")
-        .def_ro("status", &MipResult::status)
-        .def_ro("objective", &MipResult::objective)
-        .def_ro("best_bound", &MipResult::best_bound)
-        .def_ro("gap", &MipResult::gap)
-        .def_ro("nodes", &MipResult::nodes)
-        .def_ro("lp_iterations", &MipResult::lp_iterations)
-        .def_ro("work_units", &MipResult::work_units)
-        .def_ro("time_seconds", &MipResult::time_seconds)
-        .def_ro("solution", &MipResult::solution);
+    nb::class_<MipResult>(m, "MipResult", "The outcome of a MIP solve.")
+        .def_ro("status", &MipResult::status, "How the solve ended.")
+        .def_ro("objective", &MipResult::objective,
+                "The objective value of the best point, in the model's own sense.")
+        .def_ro("best_bound", &MipResult::best_bound, "The bound proven on the optimum.")
+        .def_ro("gap", &MipResult::gap,
+                "The relative gap between ``objective`` and ``best_bound``.")
+        .def_ro("nodes", &MipResult::nodes, "Nodes of the search tree.")
+        .def_ro("lp_iterations", &MipResult::lp_iterations, "Iterations of every LP.")
+        .def_ro("work_units", &MipResult::work_units,
+                "The work done, a measure that does not depend on the machine's speed.")
+        .def_ro("time_seconds", &MipResult::time_seconds, "Wall-clock seconds.")
+        .def_ro("solution", &MipResult::solution,
+                "The value of each column in the best point; empty without one.");
 
-    nb::class_<MipSolver>(m, "MipSolver")
+    nb::class_<MipSolver>(m, "MipSolver",
+                          "The branch-and-cut solver. A setter named after an option of mipx-solve "
+                          "does the same; the options page has the defaults.")
         .def(nb::init<>())
         .def("set_sos1_native_branching", &MipSolver::setSos1NativeBranching, "enabled"_a,
              "Branch directly on eligible SOS1 sets on subsequent loads.")
@@ -493,62 +545,87 @@ NB_MODULE(_core, m) {
              "Branch directly on SOS2 sets on subsequent loads. Overrides interval selectors.")
         .def("set_sos2_propagation", &MipSolver::setSos2Propagation, "enabled"_a,
              "Apply forced-support fixings when solving models with native SOS2 sets.")
-        .def("load", &MipSolver::load, "problem"_a)
-        .def("solve", &MipSolver::solve)
-        .def("set_node_limit", &MipSolver::setNodeLimit, "limit"_a)
-        .def("set_time_limit", &MipSolver::setTimeLimit, "seconds"_a)
-        .def("set_gap_tolerance", &MipSolver::setGapTolerance, "tol"_a)
-        .def("set_verbose", &MipSolver::setVerbose, "verbose"_a)
-        .def("set_presolve", &MipSolver::setPresolve, "enabled"_a)
-        .def("set_cuts_enabled", &MipSolver::setCutsEnabled, "enabled"_a)
-        .def("set_tree_cuts_enabled", &MipSolver::setTreeCutsEnabled, "enabled"_a)
+        .def("load", &MipSolver::load, "problem"_a, "Load a copy of ``problem``.")
+        .def("solve", &MipSolver::solve, "Solve the loaded model.")
+        .def("set_node_limit", &MipSolver::setNodeLimit, "limit"_a,
+             "Most nodes of the search tree; 10000000 by default.")
+        .def("set_time_limit", &MipSolver::setTimeLimit, "seconds"_a,
+             "Wall-clock limit in seconds; 3600 by default.")
+        .def("set_gap_tolerance", &MipSolver::setGapTolerance, "tol"_a,
+             "The relative gap at which the search stops; 1e-4 by default.")
+        .def("set_verbose", &MipSolver::setVerbose, "verbose"_a, "Print the log; on by default.")
+        .def("set_presolve", &MipSolver::setPresolve, "enabled"_a, "The option ``--presolve``.")
+        .def("set_cuts_enabled", &MipSolver::setCutsEnabled, "enabled"_a, "The option ``--cuts``.")
+        .def("set_tree_cuts_enabled", &MipSolver::setTreeCutsEnabled, "enabled"_a,
+             "The option ``--tree-cuts``.")
         .def("set_tree_cut_propagation_enabled", &MipSolver::setTreeCutPropagationEnabled,
-             "enabled"_a)
-        .def("set_root_cut_recheck", &MipSolver::setRootCutRecheck, "enabled"_a)
+             "enabled"_a, "The option ``--tree-cut-propagation``.")
+        .def("set_root_cut_recheck", &MipSolver::setRootCutRecheck, "enabled"_a,
+             "The option ``--root-cut-recheck``.")
         .def("set_root_cut_orthogonal_selection", &MipSolver::setRootCutOrthogonalSelection,
-             "enabled"_a)
-        .def("set_root_cut_retry_backoff", &MipSolver::setRootCutRetryBackoff, "enabled"_a)
+             "enabled"_a, "The option ``--root-cut-orthogonal-selection``.")
+        .def("set_root_cut_retry_backoff", &MipSolver::setRootCutRetryBackoff, "enabled"_a,
+             "The option ``--root-cut-retry-backoff``.")
         .def("set_root_cut_propagation_enabled", &MipSolver::setRootCutPropagationEnabled,
-             "enabled"_a)
-        .def("set_root_cut_inference_enabled", &MipSolver::setRootCutInferenceEnabled, "enabled"_a)
+             "enabled"_a, "The option ``--root-cut-propagation``.")
+        .def("set_root_cut_inference_enabled", &MipSolver::setRootCutInferenceEnabled, "enabled"_a,
+             "The option ``--root-cut-inference``.")
         .def("set_root_inactive_cut_propagation_enabled",
-             &MipSolver::setRootInactiveCutPropagationEnabled, "enabled"_a)
+             &MipSolver::setRootInactiveCutPropagationEnabled, "enabled"_a,
+             "The option ``--root-inactive-cut-propagation``.")
         .def("set_root_cutoff_feedback_enabled", &MipSolver::setRootCutoffFeedbackEnabled,
-             "enabled"_a)
+             "enabled"_a, "The option ``--root-cutoff-feedback``.")
         .def("set_propagation_scheduler_enabled", &MipSolver::setPropagationSchedulerEnabled,
-             "enabled"_a)
+             "enabled"_a, "The option ``--propagation-scheduler``.")
         .def("set_root_cut_propagation_row_budget", &MipSolver::setRootCutPropagationRowBudget,
              "visits"_a,
              "Limit total root propagation visits, including enabled inference producers. Zero "
              "keeps only the per-round limit.")
-        .def("set_root_flow_cover_enabled", &MipSolver::setRootFlowCoverEnabled, "enabled"_a)
-        .def("set_root_aggregate_cuts", &MipSolver::setRootAggregateCuts, "enabled"_a)
-        .def("set_num_threads", &MipSolver::setNumThreads, "threads"_a)
-        .def("set_root_lp_policy", &MipSolver::setRootLpPolicy, "policy"_a)
-        .def("set_parallel_mode", &MipSolver::setParallelMode, "mode"_a)
-        .def("set_heuristic_mode", &MipSolver::setHeuristicMode, "mode"_a)
-        .def("set_heuristic_seed", &MipSolver::setHeuristicSeed, "seed"_a)
+        .def("set_root_flow_cover_enabled", &MipSolver::setRootFlowCoverEnabled, "enabled"_a,
+             "The option ``--root-flow-cover``.")
+        .def("set_root_aggregate_cuts", &MipSolver::setRootAggregateCuts, "enabled"_a,
+             "The option ``--root-aggregate-cuts``.")
+        .def("set_num_threads", &MipSolver::setNumThreads, "threads"_a,
+             "Threads of the search; 1 by default. The package is built without parallel search, "
+             "so leave it at 1.")
+        .def("set_root_lp_policy", &MipSolver::setRootLpPolicy, "policy"_a,
+             "The method that solves the root LP.")
+        .def("set_parallel_mode", &MipSolver::setParallelMode, "mode"_a,
+             "The option ``--parallel-mode``.")
+        .def("set_heuristic_mode", &MipSolver::setHeuristicMode, "mode"_a,
+             "As set_parallel_mode, under an older name.")
+        .def("set_heuristic_seed", &MipSolver::setHeuristicSeed, "seed"_a,
+             "The random seed of the heuristics; 1 by default.")
         .def("set_root_feasibility_jump_restarts", &MipSolver::setRootFeasibilityJumpRestarts,
-             "restarts"_a)
+             "restarts"_a, "The option ``--root-feasjump-restarts``.")
         .def("set_root_lp_rounding_iter_limit", &MipSolver::setRootLpRoundingIterLimit,
-             "iterations"_a)
+             "iterations"_a, "The option ``--root-lp-rounding-iterations``.")
         .def("set_pre_root_feasibility_jump_enabled", &MipSolver::setPreRootFeasibilityJumpEnabled,
-             "enabled"_a)
+             "enabled"_a, "The option ``--pre-root-fj``.")
         .def("set_pre_root_feasibility_jump_fresh_retries",
-             &MipSolver::setPreRootFeasibilityJumpFreshRetries, "retries"_a)
+             &MipSolver::setPreRootFeasibilityJumpFreshRetries, "retries"_a,
+             "The option ``--pre-root-fj-fresh-retries``.")
         .def("set_pre_root_feasibility_jump_fresh_work",
-             &MipSolver::setPreRootFeasibilityJumpFreshWork, "per_nonzero"_a)
+             &MipSolver::setPreRootFeasibilityJumpFreshWork, "per_nonzero"_a,
+             "The option ``--pre-root-fj-fresh-work``.")
         .def("set_pre_root_feasibility_jump_objective_work",
-             &MipSolver::setPreRootFeasibilityJumpObjectiveWork, "per_nonzero"_a)
+             &MipSolver::setPreRootFeasibilityJumpObjectiveWork, "per_nonzero"_a,
+             "The option ``--pre-root-fj-objective-work``.")
         .def("set_feasibility_jump_before_presolve", &MipSolver::setFeasibilityJumpBeforePresolve,
-             "enabled"_a)
-        .def("set_pre_root_lpfree_enabled", &MipSolver::setPreRootLpFreeEnabled, "enabled"_a)
-        .def("set_pre_root_lplight_enabled", &MipSolver::setPreRootLpLightEnabled, "enabled"_a)
-        .def("set_pre_root_portfolio_enabled", &MipSolver::setPreRootPortfolioEnabled, "enabled"_a)
-        .def("set_search_profile", &MipSolver::setSearchProfile, "profile"_a)
-        .def("has_lplight_capability", &MipSolver::hasLpLightCapability)
-        .def("get_pre_root_stats",
-             [](const MipSolver& solver) { return solver.getPreRootStats(); });
+             "enabled"_a, "The option ``--loaded-fj``.")
+        .def("set_pre_root_lpfree_enabled", &MipSolver::setPreRootLpFreeEnabled, "enabled"_a,
+             "The option ``--pre-root-lpfree``.")
+        .def("set_pre_root_lplight_enabled", &MipSolver::setPreRootLpLightEnabled, "enabled"_a,
+             "The option ``--pre-root-lplight``.")
+        .def("set_pre_root_portfolio_enabled", &MipSolver::setPreRootPortfolioEnabled, "enabled"_a,
+             "The option ``--pre-root-portfolio``.")
+        .def("set_search_profile", &MipSolver::setSearchProfile, "profile"_a,
+             "How far the search leans on strong branching, estimates and restarts.")
+        .def("has_lplight_capability", &MipSolver::hasLpLightCapability,
+             "Whether this build has the heuristics of set_pre_root_lplight_enabled.")
+        .def(
+            "get_pre_root_stats", [](const MipSolver& solver) { return solver.getPreRootStats(); },
+            "Counters of the last solve's heuristics before the root LP.");
 
     const auto solve_file = [](const std::string& filename, mipx::Int node_limit, double time_limit,
                                double gap_tolerance, bool verbose, bool presolve, bool cuts,

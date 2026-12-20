@@ -11,17 +11,25 @@
 
 namespace mipx {
 
+/// The norm the residuals are measured in.
 enum class PdlpOptimalityNorm {
     L2,
     LInf,
 };
 
+/// Options of PDLP.
 struct PdlpOptions {
+    /// Most iterations.
     Int max_iter = 4000000;
+    /// The relative gap at which it stops.
     Real optimality_tol = 5e-5;
+    /// The relative primal residual at which it stops.
     Real primal_tol = 5e-5;
+    /// The relative dual residual at which it stops.
     Real dual_tol = 5e-5;
+    /// Wall-clock limit in seconds; negative for none.
     Real max_solve_seconds = -1.0;
+    /// The norm of the residuals.
     PdlpOptimalityNorm optimality_norm = PdlpOptimalityNorm::L2;
 
     // The row residual is tested relative to 1 + the norm of the row sides. A
@@ -71,6 +79,7 @@ struct PdlpOptions {
     // scaling/solve. 0 = disabled (default).
     Real matrix_zero_tol = 0.0;
 
+    /// Go on from the converged point to tighter tolerances.
     // Polishing (post-solve): more PDHG iterations on the same problem, with
     // the main loop's restarts and primal weight update but a fixed step, until
     // the residuals meet the polish tolerances, polish_max_iter, the time
@@ -100,13 +109,16 @@ struct PdlpOptions {
     Int anderson_window_size = 5;
     Real anderson_regularization = 1e-10;
 
+    /// Use the GPU where there is one and the model is large enough.
     // GPU acceleration.
     bool use_gpu = true;
     Int gpu_min_rows = 512;
     Int gpu_min_nnz = 10000;
 
+    /// Print the log.
     // Execution.
     bool verbose = true;
+    /// Set to true by the caller to stop the solve.
     const std::atomic<bool>* stop_flag = nullptr;
 
     // The simplex that cleans up after it runs on
@@ -122,6 +134,7 @@ struct PdlpOptions {
     // step. By default the first convergence check supplies the baseline.
     bool restart_first_step_anchor = false;
 
+    /// Turn the point into a basis.
     // Try to recover an optimal simplex basis after PDHG converges, using the
     // remaining time budget. If cleanup fails, keep the PDHG solution.
     bool crossover = false;
@@ -148,6 +161,7 @@ struct PdlpRestartStats {
     Int kkt = 0;
 };
 
+/// The first-order method.
 class PdlpSolver : public LpSolver {
 public:
     PdlpSolver() = default;
@@ -189,8 +203,10 @@ public:
     /// not match the loaded problem (e.g. after presolve changes the variable
     /// space).  Cleared automatically by load().
     void setWarmStart(std::span<const Real> x, std::span<const Real> y);
+    /// Forget the warm start.
     void clearWarmStart();
 
+    /// Replace every option.
     // A pending edit's rebuild runs first, under the options it was made with.
     void setOptions(const PdlpOptions& options) {
         if (loaded_ && scaled_stale_) {
@@ -199,11 +215,12 @@ public:
         options_ = options;
     }
     [[nodiscard]] const PdlpOptions& options() const { return options_; }
+    /// Whether the last solve ran on the GPU.
     [[nodiscard]] bool usedGpu() const { return used_gpu_; }
     /// Restart counts from the last solve, including polishing.
     [[nodiscard]] const PdlpRestartStats& restartStats() const { return restart_stats_; }
     /// Whether solve() can take the GPU path: a CUDA build, a device, and
-    /// device code for it (#192). Checked once per process; false on a CPU
+    /// device code for it. Checked once per process; false on a CPU
     /// build. use_gpu falls back to the CPU path without it.
     [[nodiscard]] static bool gpuAvailable();
 

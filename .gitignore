@@ -7,6 +7,8 @@ dist/
 .venv/
 .venv-*/
 __pycache__/
+# sphinx-autoapi's pages, left behind by an interrupted docs build.
+docs/autoapi/
 *.pyc
 # No trailing slash: a symlink to a shared download is ignored too.
 tests/data/netlib
