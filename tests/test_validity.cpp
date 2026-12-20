@@ -1593,8 +1593,8 @@ TEST_CASE("Presolve fuzz: a random draw of the validity audit", "[.presolve-fuzz
                         envInt("MIPX_FUZZ_COUNT", 4000));
 }
 
-// The models of #982's draw that failed, and three of a later one (seed
-// 20261220). The sides are the sums the draw computed, to the last digit.
+// The models of #982's draw that failed, and four of later ones (seeds
+// 20261220 and 98401). The sides are the sums the draw computed, to the last digit.
 TEST_CASE("Regression #984: presolve keeps the optimum past rounded rows and tiny pivots",
           "[validity]") {
     constexpr auto I = VarType::Integer;
@@ -1702,6 +1702,14 @@ TEST_CASE("Regression #984: presolve keeps the optimum past rounded rows and tin
                   {-2.5, 9.4999979999999997, -7.500000000000001e-09});
     m88213.obj_offset = 1.5;
     models.push_back({"88213", m88213});
+    // Probing took a general integer column, down to [0, 1] once a clique had
+    // been added, for a binary the probe had fixed: infeasible.
+    models.push_back(
+        {"110050",
+         makeModel(Sense::Maximize, {-4, -2, -2, -1, 4, -2, -2}, {0, -1, -1, -0.5, 0, 0, -1},
+                   {1.3, 1.3, 1, 1, 1, 1, 1.3}, {I, I, I, I, B, B, I},
+                   {{7, 0, 3, 5, -4, -4, 0}, {-4, 1, -1, 3, -1, 0, 1}, {0, 7, 5, -7, -2, -3, 7}},
+                   {-kInf, -kInf, 7}, {-4, -1, kInf})});
     for (const Model& m : models) {
         INFO("model " << m.name);
         for (PresolveCase pc : randomCheckCases()) {

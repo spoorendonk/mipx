@@ -192,8 +192,8 @@ private:
             }
             changed_.push_back(j);
         }
-        // changed_ holds every kept change for now; split after the
-        // backtrack, as the base domain decides what is binary.
+        // changed_ holds every kept change; split after the backtrack, as
+        // the base domain decides what is binary.
         std::sort(changed_.begin(), changed_.end());
         changed_.erase(std::unique(changed_.begin(), changed_.end()), changed_.end());
         values_.clear();
@@ -203,13 +203,20 @@ private:
         dp_.popCheckpoint();
         domain_.mark();
 
-        for (const ProbeImplied& c : values_) {
-            if (!isBinary(c.col)) {
-                implied.push_back(c);
-                num_implications_ += (c.lower > dp_.getLower(c.col) ? 1 : 0) +
-                                     (c.upper < dp_.getUpper(c.col) ? 1 : 0);
-                continue;
-            }
+        // Split before a clique is added, as HiGHS partitions them: addClique
+        // may fix a literal and propagate the base domain, which can leave a
+        // general integer column in [0, 1]. The probe did not fix that one,
+        // and a conflict read off its bounds cut off every point (#984).
+        const auto binaries =
+            std::stable_partition(values_.begin(), values_.end(),
+                                  [&](const ProbeImplied& c) { return !isBinary(c.col); });
+        for (auto c = values_.begin(); c != binaries; ++c) {
+            implied.push_back(*c);
+            num_implications_ += (c->lower > dp_.getLower(c->col) ? 1 : 0) +
+                                 (c->upper < dp_.getUpper(c->col) ? 1 : 0);
+        }
+        for (auto it = binaries; it != values_.end(); ++it) {
+            const ProbeImplied& c = *it;
             // x_col = val forces x_j = c.lower: x_col = val and x_j =
             // 1 - c.lower is a conflict.
             const Index implied_val = c.lower == 1.0 ? 1 : 0;
