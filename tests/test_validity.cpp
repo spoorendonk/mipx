@@ -532,6 +532,24 @@ LpProblem withRowSlack(LpProblem lp, Real tol) {
     return lp;
 }
 
+// `lp` with every row side moved out by what integer columns, each within the
+// integrality tolerance of its value, can move the row.
+LpProblem withIntegralitySlack(LpProblem lp) {
+    constexpr Real kIntegralityTol = 1e-6;
+    for (Index i = 0; i < lp.num_rows; ++i) {
+        auto rv = lp.matrix.row(i);
+        Real slack = 0.0;
+        for (Index k = 0; k < rv.size(); ++k) {
+            if (isIntegral(lp.col_type[rv.indices[k]])) {
+                slack += kIntegralityTol * std::abs(rv.values[k]);
+            }
+        }
+        lp.row_lower[i] -= slack;
+        lp.row_upper[i] += slack;
+    }
+    return lp;
+}
+
 // ---- Models -----------------------------------------------------------------
 
 struct ModelSpec {
@@ -1118,6 +1136,11 @@ std::vector<PresolveReduction> presolveReductions() {
 // may drop a point up to kEnumRowTol past a row, and move a row over an exact
 // one by less than the solver's tolerance. So the reduced optimum with its
 // rows at kFeasTol must reach that of the original's exact points.
+//
+// A model with no point even with its rows at kFeasTol may still have one
+// within the integrality tolerance, such as 1e5 x = 100000.00005, and presolve
+// may solve it as the solver does. That model's points are held to its rows
+// with that slack (withIntegralitySlack) instead of to the rows alone.
 void auditPresolve(const LpProblem& lp, const PresolveCase& pc,
                    std::vector<Index>* fired = nullptr) {
     const Enumeration orig = enumerate(lp, true);
@@ -1162,8 +1185,15 @@ void auditPresolve(const LpProblem& lp, const PresolveCase& pc,
     const bool gained =
         red.unbounded || (red.feasible && !orig.feasible) ||
         (red.feasible && minTerms(lp, red.best) < minTerms(lp, orig.best) - obj_tol);
+    LpProblem held = lp;
+    if (gained && !orig.feasible) {
+        const Enumeration at_tol = enumerate(withRowSlack(lp, kFeasTol), true);
+        if (!at_tol.feasible && !at_tol.unbounded) {
+            held = withIntegralitySlack(lp);
+        }
+    }
     if (gained) {
-        const Enumeration loose = enumerate(withRowSlack(lp, kFeasTol), true);
+        const Enumeration loose = enumerate(withRowSlack(held, kFeasTol), true);
         INFO("optimum with the rows at " << kFeasTol << " " << loose.best);
         if (!loose.unbounded) {
             CHECK(!red.unbounded);
@@ -1186,7 +1216,7 @@ void auditPresolve(const LpProblem& lp, const PresolveCase& pc,
                 INFO("reduced point" << describe(xr) << " -> postsolved" << describe(full)
                                      << ", objective " << objective(reduced, xr) << " -> "
                                      << objective(lp, full));
-                CHECK(pointFeasible(lp, full, kFeasTol));
+                CHECK(pointFeasible(held, full, kFeasTol));
                 CHECK(std::abs(objective(lp, full) - objective(reduced, xr)) <=
                       kObjTol * std::max(1.0, 1e-3 * std::abs(objective(lp, full))));
             }
@@ -1765,8 +1795,8 @@ TEST_CASE("Validity: presolve keeps the optimum of random models with large coef
     checkRandomLargeCoefs(992, 0, 400);
 }
 
-// About 1 model in 12000 fails: an equation a hair off a multiple of its unit,
-// feasible only within the integrality tolerance.
+// 1 model in 400,000 fails (seed 993003, model 190268): presolve calls a
+// feasible model infeasible.
 TEST_CASE("Presolve fuzz: a random draw with large coefficients", "[.presolve-fuzz-large]") {
     checkRandomLargeCoefs(envInt("MIPX_FUZZ_SEED", 1), envInt("MIPX_FUZZ_FIRST", 0),
                           envInt("MIPX_FUZZ_COUNT", 4000));
