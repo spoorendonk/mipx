@@ -1793,17 +1793,15 @@ TEST_CASE("Regression #990: presolve counts a tiny coefficient by its column's r
 TEST_CASE("Regression #990: an integer pivot's test keeps to its rows' sides", "[validity]") {
     constexpr auto I = VarType::Integer;
     constexpr auto B = VarType::Binary;
-    // In these, 5e-7 x2 reaches 5e-5 and was ignored next to a pivot of 1000.
-    // A remainder that large is now refused first, so they guard that limit,
-    // and not the later fix each was found with (named with it).
+    // In the first three, 5e-7 x2 reaches 5e-5 and was ignored next to a pivot
+    // of 1000. A coefficient that is no multiple of the pivot is refused now.
     // Put on the first row's side it let in (1, 0, 100, 1), 5e-5 past that
-    // side and 11 over the optimum (sides now only move inwards).
+    // side and 11 over the optimum.
     const LpProblem loosened =
         makeModel(Sense::Maximize, {10, 5, 1, 1}, {0, 0, 0, 0}, {1, 1, 100, 1}, {B, B, I, B},
                   {{1000, 1000, 5e-7, 0}, {1, 0, 0, -1}}, {-kInf, 0}, {1000, kInf});
     // Every integer point misses the first row by 1.4e-4 or more; x0 was taken
-    // for integral, as 5e-5 is enough on the row's other side (whether a
-    // multiple fits is now asked first).
+    // for integral, as 5e-5 is enough on the row's other side.
     const LpProblem missed =
         makeModel(Sense::Maximize, {0, 0, 1}, {0, 0, 0}, {1, 1, 100}, {B, B, I},
                   {{1000, 1000, 5e-7}, {100, 0, -1}}, {999.99986, 0}, {999.99986, kInf});
@@ -1822,11 +1820,22 @@ TEST_CASE("Regression #990: an integer pivot's test keeps to its rows' sides", "
     const LpProblem rounded =
         makeModel(Sense::Maximize, {1, 1, 1, 0}, {0, 0, 0, 1e7}, {10, 10, 10, 1e7}, {I, I, I, I},
                   {{0.001, 0.001, 0, 1}, {1, 0, -1, 0}}, {-kInf, 0}, {10000000.007, kInf});
-    const std::vector<std::pair<std::string, LpProblem>> models = {{"gap", gap},
-                                                                   {"loosened", loosened},
-                                                                   {"missed", missed},
-                                                                   {"dropped", dropped},
-                                                                   {"rounded", rounded}};
+    // x1 came out 8e-8 from integral, from 1e-9 x2 in the second row, and x0,
+    // substituted before it, 100 times that.
+    const LpProblem chained = makeModel(
+        Sense::Maximize, {0, 0, 1, 0, 0}, {0, 0, 0, 0, 0}, {203, 2, 80, 2, 1}, {I, I, I, I, B},
+        {{1, -100, 0, 0, -3}, {0, 1, -1e-9, -1, 0}, {0, 1, 0.0125, 0, 0}}, {0, 0, -kInf},
+        {0, 0, 2});
+    // The second row proves x0 integral, but substituted from the first one x0
+    // is 5e-6 from integral at x2 = 1, where the second row misses by 5e-9.
+    const LpProblem small_proof = makeModel(
+        Sense::Maximize, {0, 0, 2, 0, 1}, {0, 0, 0, 0, 0}, {2, 2, 1, 1, 1}, {I, I, B, B, B},
+        {{1, -1, 5e-6, 0, 0}, {0.001, 0, 0.001, 0.001, 0}, {1, 0, 0, 0, -1}}, {0, 0.002 - 8e-9, 0},
+        {0, 0.002, kInf});
+    const std::vector<std::pair<std::string, LpProblem>> models = {
+        {"chained", chained},   {"small proof", small_proof}, {"gap", gap},
+        {"loosened", loosened}, {"missed", missed},           {"dropped", dropped},
+        {"rounded", rounded}};
     for (const auto& model : models) {
         const LpProblem& lp = model.second;
         DYNAMIC_SECTION("model: " << model.first) {
