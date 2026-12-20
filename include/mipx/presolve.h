@@ -445,7 +445,10 @@ struct PresolveOptions {
     bool enable_doubleton_fill_in = false;
     bool enable_parallel_rows = true;
     /// Fix dominated and merge equal-cost parallel continuous columns (#308).
-    /// Off by default until benchmarked, like every new reduction.
+    /// Off by default, for a MIP too (#978): on three copies each of the 17
+    /// MIPLIB models that this rule or the zero-cost singletons reduce most,
+    /// 60 s, it solved 28 of 51 runs against 29, in 1.04 times the time, at
+    /// about the same gap. Not measured on LPs.
     bool enable_parallel_cols = false;
     /// Substitute implied-free continuous column singletons out of their row,
     /// removing both (#324). Off by default (#609): newly wrong verdicts on the
@@ -462,7 +465,12 @@ struct PresolveOptions {
     bool enable_aggregator = false;
     /// Remove a zero-cost continuous column singleton whose row has both
     /// sides finite as that row's slack, widening the row's sides (#359,
-    /// HiGHS's zero-cost singleton). Off by default until benchmarked.
+    /// HiGHS's zero-cost singleton). Off by default, for a MIP too (#978): on
+    /// two copies each of 44 held-out models, 60 s, it changed the final gap
+    /// of five, two for the better and three for the worse, at 15 solves in
+    /// both arms. It helped on the 17 MIPLIB models of enable_parallel_cols'
+    /// runs (31 of 51 solved against 29, in 0.90 times the time; #978 lists
+    /// them). Not measured on LPs.
     bool enable_zero_cost_singletons = false;
     /// In a MIP's one-sided row, fix the continuous singleton columns whose
     /// preferred endpoints fit even at the worst activity of the other
@@ -733,7 +741,9 @@ struct PresolveOptions {
     /// x_k at one bound forces every other column of the row to one of its
     /// bounds, so each is substituted out as an affine function of x_k and
     /// the row goes. On a MIP only; not with the proof log or native SOS.
-    /// Off by default until benchmarked.
+    /// Off by default (#978): on two copies each of 44 held-out models, 60 s,
+    /// it changed the final gap of four, two for the better and two for the
+    /// worse, and on ns894236 it found no incumbent where the default does.
     bool enable_equation_probing = false;
     /// Parity fixing (#871): modulo 2, each equation over integer columns
     /// with integral coefficients (divided by their greatest common
