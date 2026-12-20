@@ -1136,6 +1136,12 @@ public:
         lu_.resetWorkUnits();
     }
 
+    /// A bound on the optimal objective, in the model's own sense: what the
+    /// duals of the last solve prove, or the column bounds alone if that is
+    /// better. It holds up to round-off, also after a solve that a limit
+    /// stopped. Infinite when neither proves anything.
+    [[nodiscard]] Real provenBound();
+
     /// Get a tableau row for basis position `basis_pos` in external (unscaled) space.
     /// Returns a dense vector of size num_cols + num_rows (structural + slacks).
     /// If no factored basis is available, the vector is all zeros.
@@ -1623,6 +1629,11 @@ private:
     // kResolvableRelTol for a basic column), which counts as zero.
     // @p y and @p d get the multipliers it is taken at and their reduced costs.
     Real dualBound(std::span<const Real> cost, std::vector<Real>& y, std::vector<Real>& d);
+    // The bound at any multipliers @p y; those that need an infinite side are
+    // set to zero. @p of_basis: they are the current basis's, whose basic
+    // variables then count as priced at zero, round-off aside.
+    Real lagrangianBound(std::span<const Real> cost, std::vector<Real>& y, std::vector<Real>& d,
+                         bool of_basis);
 
     // Refactorize the basis, counting it in refactor_stats_ under @p trigger
     // (#517); the no-deadline form is an edit call's, counted in

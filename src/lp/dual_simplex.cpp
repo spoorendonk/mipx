@@ -1320,7 +1320,6 @@ void DualSimplexSolver::computeDuals() {
 Real DualSimplexSolver::dualBound(std::span<const Real> cost, std::vector<Real>& y,
                                   std::vector<Real>& d) {
     lapWork(ActualWorkStats::Other);
-    const auto n = static_cast<std::size_t>(num_cols_);
     const auto m = static_cast<std::size_t>(num_rows_);
     y.assign(m, 0.0);
     for (std::size_t i = 0; i < m; ++i) {
@@ -1328,6 +1327,13 @@ Real DualSimplexSolver::dualBound(std::span<const Real> cost, std::vector<Real>&
         y[i] = k < num_cols_ ? cost[static_cast<std::size_t>(k)] : 0.0;
     }
     lu_.btran(y);
+    return lagrangianBound(cost, y, d, /*of_basis=*/true);
+}
+
+Real DualSimplexSolver::lagrangianBound(std::span<const Real> cost, std::vector<Real>& y,
+                                        std::vector<Real>& d, bool of_basis) {
+    const auto n = static_cast<std::size_t>(num_cols_);
+    const auto m = static_cast<std::size_t>(num_rows_);
     d.assign(n + m, 0.0);
 
     // min c'x over rl <= Ax <= ru, l <= x <= u is at least
@@ -1337,7 +1343,7 @@ Real DualSimplexSolver::dualBound(std::span<const Real> cost, std::vector<Real>&
     Real bound = 0.0;
     for (std::size_t i = 0; i < m; ++i) {
         const Real side = y[i] > 0.0 ? row_lower_[i] : row_upper_[i];
-        if (y[i] == 0.0 || basis_pos_[n + i] >= 0 || std::abs(side) == kInf) {
+        if (y[i] == 0.0 || (of_basis && basis_pos_[n + i] >= 0) || std::abs(side) == kInf) {
             y[i] = 0.0;
             continue;
         }
@@ -1420,7 +1426,7 @@ Real DualSimplexSolver::dualBound(std::span<const Real> cost, std::vector<Real>&
         if (dj == 0.0) {
             continue;
         }
-        const bool basic = basis_pos_[j] >= 0;
+        const bool basic = of_basis && basis_pos_[j] >= 0;
         Real side = dj > 0.0 ? col_lower_[j] : col_upper_[j];
         if (std::abs(side) == kInf) {
             // However small d_j is, a column that can move far makes its term
@@ -1447,6 +1453,35 @@ Real DualSimplexSolver::dualBound(std::span<const Real> cost, std::vector<Real>&
     chargeWork(ActualWorkStats::Rebuild, visited);
     lapWork(ActualWorkStats::Rebuild);
     return std::isfinite(bound) ? bound : -kInf;
+}
+
+Real DualSimplexSolver::provenBound() {
+    std::vector<Real> y;
+    std::vector<Real> d;
+    const auto cost = std::span<const Real>(obj_).first(static_cast<std::size_t>(num_cols_));
+    Real bound = -kInf;
+    if (has_basis_ && factors_available_ && lu_.dimension() == num_rows_ &&
+        factors_structure_serial_ == structure_serial_) {
+        bound = dualBound(cost, y, d);
+    } else if (static_cast<Index>(reduced_cost_.size()) == numVars()) {
+        // Stopped inside a factorization. The logicals' reduced costs are the
+        // last iteration's multipliers, for the working costs.
+        y.assign(reduced_cost_.begin() + num_cols_, reduced_cost_.end());
+        if (std::any_of(y.begin(), y.end(), [](Real v) { return v != 0.0; })) {
+            bound = lagrangianBound(cost, y, d, /*of_basis=*/false);
+        }
+    }
+    // The multipliers zero: each column at its cheapest bound.
+    Real from_columns = 0.0;
+    for (Index j = 0; j < num_cols_; ++j) {
+        if (obj_[j] != 0.0) {
+            from_columns += obj_[j] * (obj_[j] > 0.0 ? col_lower_[j] : col_upper_[j]);
+        }
+    }
+    if (std::isfinite(from_columns)) {
+        bound = std::max(bound, from_columns);
+    }
+    return (sense_ == Sense::Maximize ? -bound : bound) + obj_offset_;
 }
 
 // ---------------------------------------------------------------------------

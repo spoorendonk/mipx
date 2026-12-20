@@ -219,6 +219,49 @@ TEST_CASE("DualSimplex: an objective cutoff stops on a proven bound", "[dual_sim
     CHECK(fewer > 0);
 }
 
+// #1022: a solve stopped at any iteration leaves a bound that holds, and one
+// that has risen well above the column bounds' by the end.
+TEST_CASE("DualSimplex: a stopped solve still proves a bound", "[dual_simplex][cutoff]") {
+    const bool legacy = GENERATE(false, true);
+    const bool maximize = GENERATE(false, true);
+    CAPTURE(legacy, maximize);
+    const Real sign = maximize ? -1.0 : 1.0;
+    const Real offset = -1234.5;
+    Int above_columns = 0;
+    for (std::uint32_t seed = 1; seed <= 12; ++seed) {
+        auto lp = coverLp(seed, 24, 30);
+        if (maximize) {
+            lp.sense = Sense::Maximize;
+            for (auto& c : lp.obj) {
+                c = -c;
+            }
+        }
+        lp.obj_offset = offset;
+        auto fresh = makeSolver(lp, legacy);
+        CHECK(fresh.provenBound() == offset);  // the column bounds alone
+        auto reference = fresh;
+        const auto full = reference.solve();
+        REQUIRE(full.status == Status::Optimal);
+        CHECK_THAT(reference.provenBound(), WithinAbs(full.objective, 1e-5));
+        for (Int limit = 1; limit < full.iterations; limit += 3) {
+            CAPTURE(seed, limit);
+            auto stopped = fresh;
+            stopped.setIterationLimit(limit);
+            const auto result = stopped.solve();
+            if (result.status != Status::IterLimit) {
+                continue;
+            }
+            const Real bound = stopped.provenBound();
+            CHECK(std::isfinite(bound));
+            // Every cost is positive, every column at least zero.
+            CHECK(sign * bound >= sign * offset - 1e-9);
+            CHECK(sign * bound <= sign * full.objective + 1e-6);
+            above_columns += sign * bound > sign * offset + 1.0;
+        }
+    }
+    CHECK(above_columns > 0);
+}
+
 TEST_CASE("DualSimplex: a cutoff out of reach leaves the solve as it was",
           "[dual_simplex][cutoff]") {
     const bool legacy = GENERATE(false, true);

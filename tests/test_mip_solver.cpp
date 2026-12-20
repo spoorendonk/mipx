@@ -1246,8 +1246,9 @@ TEST_CASE("MipSolver: time limit stops a root LP that does not finish in time",
 
     CHECK(result.status == Status::TimeLimit);
     CHECK(result.nodes <= 1);
-    // A stopped root LP is no bound (minimization: -inf).
-    CHECK(result.best_bound == -kInf);
+    // A bound all the same (#1022), never below zero, as every cost is positive.
+    CHECK(result.best_bound >= 0.0);
+    CHECK(result.best_bound <= result.objective);
     CHECK(wall <= kLimit + kAllowedOverrun);
     CHECK(result.time_seconds <= kLimit + kAllowedOverrun);
     checkSetCoverIncumbent(lp, result.solution);
@@ -1281,8 +1282,10 @@ TEST_CASE("MipSolver: time limit stops the tree's LPs", "[mip][benchmark][time_l
 }
 
 // #336, deterministic: with no time at all, every root policy, the race
-// included, returns TimeLimit with no bound and no node beyond the root.
-TEST_CASE("MipSolver: a zero time limit stops in the root with no bound", "[mip][time_limit]") {
+// included, returns TimeLimit with no node beyond the root, and for a bound
+// each column at its cheapest (#1022): zero, as every cost is positive.
+TEST_CASE("MipSolver: a zero time limit stops in the root with the columns' bound",
+          "[mip][time_limit]") {
     const auto policy =
         GENERATE(RootLpPolicy::DualDefault, RootLpPolicy::PdlpRoot, RootLpPolicy::BarrierRoot,
                  RootLpPolicy::ConcurrentRootExperimental);
@@ -1298,7 +1301,7 @@ TEST_CASE("MipSolver: a zero time limit stops in the root with no bound", "[mip]
 
     CHECK(result.status == Status::TimeLimit);
     CHECK(result.nodes <= 1);
-    CHECK(result.best_bound == -kInf);
+    CHECK(result.best_bound == 0.0);
     checkSetCoverIncumbent(lp, result.solution);
 }
 
@@ -3331,7 +3334,8 @@ TEST_CASE("A root deadline keeps the pre-root Feasibility Jump incumbent",
 
     const auto result = solver.solve();
     REQUIRE(result.status == Status::TimeLimit);
-    CHECK(result.best_bound == -kInf);
+    CHECK(result.best_bound == 11.0);  // the offset and the fixed column
+    CHECK(result.gap == (13.0 - 11.0) / 13.0);
     CHECK(result.lp_iterations == 0);
     CHECK(result.solution == first);
     REQUIRE(pointHoldsModel(linearizeModelFeatures(model), result.solution));

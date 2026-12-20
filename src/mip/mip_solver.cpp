@@ -8107,7 +8107,7 @@ MipResult MipSolver::runRootRestart(Real incumbent, std::vector<Real> best_solut
     const bool left_open = result.status == Status::NodeLimit ||
                            result.status == Status::TimeLimit || result.status == Status::Error;
     // The run logged its gap without the first root's bound, or none where a
-    // limit came in its root LP (#929).
+    // limit came in its root LP and that had no bound (#929).
     const bool logged_gap_is_weaker =
         (left_open || result.gap_limit_reached) && root_bound > result.best_bound;
     result.best_bound = std::min(std::max(result.best_bound, root_bound), result.objective);
@@ -9939,23 +9939,46 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         return result;
     }
 
-    // The deadline stopped a root LP (#336): the incumbent so far, and no
-    // bound, since no dual simplex root solve finished.
+    // The deadline stopped a root LP (#336): the incumbent so far, and the
+    // bound that the dual simplex got to (#1022). Barrier and PDLP leave none,
+    // so there it is the column bounds'.
     auto rootTimeLimitResult = [&]() {
-        if (verbose_) {
-            log_.log("Time limit reached in the root LP.\n");
-        }
+        const Real proven = lp.provenBound();
         MipResult result;
         result.status = Status::TimeLimit;
         result.nodes = 1;
         result.lp_iterations = total_lp_iters;
         result.work_units = canonicalReportedWork(total_work);
-        result.time_seconds = elapsed();
-        result.best_bound = -kInf;
+        result.best_bound = proven > -kInf ? reportedBound(proven, incumbent) : -kInf;
+        if (verbose_) {
+            std::fflush(stdout);  // the LP solver's printf log comes first
+            if (result.best_bound > -kInf) {
+                log_.log("Time limit reached in the root LP. Bound: %.10e\n",
+                         log_obj_sign_ * result.best_bound);
+            } else {
+                log_.log("Time limit reached in the root LP.\n");
+            }
+        }
         if (incumbent < kInf) {
             result.objective = incumbent;
             result.solution = std::move(best_solution);
+            if (proven > -kInf) {
+                // As at the end of the tree: the bound can prove the incumbent.
+                const bool complete = proven >= pruneBound(incumbent);
+                if (complete) {
+                    result.best_bound = incumbent;
+                }
+                result.gap = computeGap(incumbent, result.best_bound);
+                result.gap_limit_reached = !complete && result.gap < gap_tol_;
+                if (complete || result.gap_limit_reached) {
+                    result.status = Status::Optimal;
+                }
+                if (verbose_) {
+                    logClosingLine(result);
+                }
+            }
         }
+        result.time_seconds = elapsed();
         applyPostsolve(result);
         restoreProblem();
         return result;
