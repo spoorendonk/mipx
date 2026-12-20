@@ -2179,7 +2179,7 @@ int Cli::run(int argc, char* argv[]) {
             log.log("Time: %.2fs\n", result.time_seconds);
         } else {
             // LP solve — print banner from CLI.
-            log.log("mipx v0.3\n");
+            log.log("mipx v%s\n", MIPX_VERSION);
 
             unsigned logical = std::thread::hardware_concurrency();
             const char* tbb_str = "";

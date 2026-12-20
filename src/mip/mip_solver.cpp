@@ -8207,7 +8207,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     const bool restarted = restart_cutoff_ < kInf;
     const std::vector<Real>* const loaded_jump_point = std::exchange(loaded_jump_point_, nullptr);
     if (verbose_ && problem_.hasIntegers() && (!restarted || loaded_jump_point != nullptr)) {
-        log_.log("mipx v0.3\n");
+        log_.log("mipx v%s\n", MIPX_VERSION);
 
         // Thread count and platform capabilities.
         unsigned logical = std::thread::hardware_concurrency();
@@ -8593,7 +8593,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     // If no integers, solve as LP directly.
     if (!problem_.hasIntegers() && !problem_.hasNativeSos()) {
         if (verbose_) {
-            log_.log("mipx v0.3\n");
+            log_.log("mipx v%s\n", MIPX_VERSION);
             unsigned logical = std::thread::hardware_concurrency();
             const char* tbb_str = "";
 #ifdef MIPX_HAS_TBB

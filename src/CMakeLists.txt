@@ -127,6 +127,11 @@ target_include_directories(mipx PUBLIC ${PROJECT_SOURCE_DIR}/include)
 
 target_link_libraries(mipx PUBLIC ZLIB::ZLIB)
 
+# On the one file that prints it: a target-wide definition would recompile all
+# of them when the version changes.
+set_property(SOURCE mip/mip_solver.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    "MIPX_VERSION=\"${PROJECT_VERSION}\"")
+
 if(MIPX_USE_BZIP2)
     target_link_libraries(mipx PUBLIC BZip2::BZip2)
     target_compile_definitions(mipx PUBLIC MIPX_HAS_BZIP2)
