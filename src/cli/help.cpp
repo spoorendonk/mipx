@@ -49,7 +49,8 @@ constexpr std::pair<std::string_view, const char*> kPresolveRuleTexts[] = {
     {"zero-cost-singletons", "Turn a zero-cost singleton column into its row's slack"},
     {"dominated-columns", "Fix columns by bounds on the row duals (LP)"},
     {"dependent-equations", "Drop equations that others imply (LP)"},
-    {"dual-implied-equations", "Make a two-entry row an equation when an optimum has it tight"},
+    {"dual-implied-equations",
+     "Make a two-entry row an equation when an optimum has it tight (LP)"},
     {"implied-equations", "Make a row an equation when its activity allows no slack"},
     {"proven-implied-equations",
      "Limit --presolve-implied-equations to rows proven tight with outward rounding"},
@@ -135,8 +136,8 @@ HelpGroup dualSimplexGroup(const CliOptions& c) {
     const char* const crash[] = {"off", "gub", "network"};
     const char* const scaling[] = {"auto", "equilibration", "geomean", "ruiz", "pow2"};
     return {
-        "Dual simplex (LPs; on a MIP only --dual-option, --dual-retain-dse-weights, "
-        "--dual-row-price-actual-work and --dual-devex-stall-switch)",
+        "Dual simplex (LPs; on a MIP only --dual-option, --legacy-lp-defaults, "
+        "--dual-retain-dse-weights, --dual-row-price-actual-work and --dual-devex-stall-switch)",
         {
             {"--dual-option", "NAME=VALUE",
              "Set a DualSimplexOptions field by its name, after every other --dual option. "
@@ -289,7 +290,7 @@ HelpGroup barrierGroup(const CliOptions& c) {
              "Triangular BLAS updates in the sparse factorization",
              onOff(c.barrier_ne_lower_updates)},
             {"--barrier-dualize", "off|on|auto",
-             "Solve the dual of the presolved LP. auto compares the estimated work",
+             "Solve the dual of the presolved LP. auto compares the estimated work. Also on a MIP",
              nameOf(c.barrier_dualize, dualize)},
             {"--barrier-dense-cols", "N",
              "Most dense columns the CPU normal equations handle apart",
@@ -363,7 +364,8 @@ HelpGroup cutGroup(const CliOptions& c) {
              "is the cut effort's limit",
              number(limits.cuts_per_family)},
             {"--root-cut-time-share", "F",
-             "Start root rounds only within this share of the time limit",
+             "Start root rounds after the first only within this share of the time limit. 0 is no "
+             "limit",
              number(limits.time_share)},
             {"--[no-]root-cut-orthogonal-selection", "",
              "Install the violated root cuts that are nearly orthogonal to each other, best first",
@@ -413,7 +415,8 @@ HelpGroup cutGroup(const CliOptions& c) {
             {"--root-cut-propagation", "", "Propagate rows and cuts between root cut rounds",
              onOff(c.root_cut_propagation)},
             {"--root-cut-inference", "",
-             "Use the bounds, cliques and implications found there in implied bound cuts",
+             "Propagate rows and cuts for implied bound cuts, with the cliques of --clique-table "
+             "and the implications of --probing or --systematic-probing",
              onOff(c.root_cut_inference)},
             {"--root-inactive-cut-propagation", "", "Propagate cuts that are not in the LP too",
              onOff(c.root_inactive_cut_propagation)},
@@ -427,7 +430,9 @@ HelpGroup cutGroup(const CliOptions& c) {
             {"--[no-]tree-cuts", "", "Cuts at tree nodes", onOff(c.tree_cuts_enabled)},
             {"--tree-cut-propagation", "", "Propagate the new --tree-cuts and solve again",
              onOff(c.tree_cut_propagation)},
-            {"--[no-]node-cuts", "", "Globally valid path cuts at tree nodes. One thread only",
+            {"--[no-]node-cuts", "",
+             "Globally valid path cuts at tree nodes. One thread only; off with --tree-cuts or "
+             "--reconvergence-cuts",
              onOff(c.node_cuts)},
             {"--[no-]node-tableau-cuts", "", "Tableau cuts there too, with --node-cuts",
              onOff(c.node_tableau_cuts)},
@@ -491,8 +496,9 @@ HelpGroup rootGroup(const CliOptions& c) {
             {"--root-lp-lookahead-work", "N", "Work limit of --root-lp-lookahead. 0 skips it",
              number(s.getRootLpLookaheadWork())},
             {"--root-learning-allowance", "FRACTION WORK",
-             "Let the probing and learning above take this share of the time limit, or this work "
-             "without a limit",
+             "Let --systematic-probing, --root-rapid-learning and --root-lp-lookahead together "
+             "take "
+             "this share of the time limit, or this work without a limit",
              "off"},
         }};
 }
@@ -513,7 +519,9 @@ HelpGroup heuristicGroup(const CliOptions& c) {
              "Work to spend without a better point after the first, times the matrix nonzeros. 0 "
              "stops at the first",
              number(s.getPreRootFeasibilityJumpObjectiveWork())},
-            {"--[no-]loaded-fj", "", "Feasibility jump on the model before presolve too",
+            {"--[no-]loaded-fj", "",
+             "Feasibility jump on the model before presolve too. Needs --presolve and "
+             "--pre-root-fj",
              onOff(s.getFeasibilityJumpBeforePresolve())},
             {"--[no-]pre-root-lpfree", "", "LP-free heuristics before the root LP",
              onOff(c.pre_root_lpfree)},
@@ -546,7 +554,8 @@ HelpGroup heuristicGroup(const CliOptions& c) {
             {"--[no-]submip-rens", "",
              "The RENS sub-MIP alone, with --no-root-submip and without an incumbent",
              onOff(s.getSubMipRensEnabled())},
-            {"--[no-]submip-rins", "", "RINS sub-MIPs at the nodes of a tree on one thread",
+            {"--[no-]submip-rins", "",
+             "RINS sub-MIPs at the nodes of a tree on one thread. Off with --no-root-submip",
              onOff(s.getSubMipRinsEnabled())},
             {"--[no-]submip-rins-own-allowance", "",
              "Leave the root sub-MIPs' iterations out of the limit of --submip-rins",
@@ -559,7 +568,9 @@ HelpGroup heuristicGroup(const CliOptions& c) {
              number(s.getSubMipStallNodes())},
             {"--submip-plunge-depth", "N", "--plunge-depth of the sub-MIPs",
              number(s.getSubMipPlungeDepth())},
-            {"--nested-submip-cut-rounds", "N", "Root cut rounds of sub-MIPs inside sub-MIPs",
+            {"--nested-submip-cut-rounds", "N",
+             "Root cut rounds of sub-MIPs inside sub-MIPs, with path cuts and near-orthogonal "
+             "selection. 0 gives them the cut loop of the other sub-MIPs",
              number(s.getNestedSubMipCutRounds())},
         }};
 }
@@ -638,7 +649,9 @@ HelpGroup treeGroup(const CliOptions& c) {
             {"--best-bound-interval", "N",
              "Take a best-bound node at least once in N picks. 0 is off. Serial tree",
              number(s.getBestBoundInterval())},
-            {"--plunge-depth", "N", "Nodes to dive after a branching. 0 is off. Serial tree",
+            {"--plunge-depth", "N",
+             "Nodes to dive after a branching, once there is an incumbent or with "
+             "--no-incumbent-dive. 0 is off. Serial tree",
              number(s.getPlungeMaxDepth())},
             {"--no-plunge", "", "--plunge-depth 0", ""},
             {"--plunge-bound-quotient", "Q",
@@ -667,7 +680,9 @@ HelpGroup treeGroup(const CliOptions& c) {
             {"--[no-]pre-lp-propagation", "", "Propagate rows to prune nodes before their LP",
              onOff(c.pre_lp_propagation)},
             {"--[no-]pre-lp-propagation-bounds", "",
-             "Keep the bounds that propagation tightens before the LP",
+             "Keep the bounds that propagation tightens before the LP, at --tree-presolve nodes of "
+             "models with integer columns only. Not on more than one thread in the deterministic "
+             "mode",
              onOff(c.pre_lp_propagation_bounds)},
             {"--[no-]tree-presolve", "", "Presolve at some tree nodes",
              onOff(c.tree_presolve_enabled)},
@@ -679,7 +694,8 @@ HelpGroup treeGroup(const CliOptions& c) {
              number(c.tree_presolve_min_frac)},
             {"--tree-presolve-depth-frequency", "N", "Run it at every Nth depth",
              number(c.tree_presolve_depth_frequency)},
-            {"--no-symmetry", "", "Turn symmetry handling off", onOff(!c.symmetry_enabled)},
+            {"--no-symmetry", "",
+             "Turn symmetry handling off. It is " + onOff(c.symmetry_enabled) + " by default", ""},
         }};
 }
 

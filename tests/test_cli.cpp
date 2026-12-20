@@ -1069,15 +1069,20 @@ TEST_CASE("CLI: the parser accepts every option --help lists, and no other", "[c
 
     // The parser runs before the reader, so a missing model keeps each run short.
     const std::string model = "/no_such_dir/no_such_model.mps ";
-    std::string flags;
+    const auto missing_model = runSolver(model);
+    CHECK(missing_model.exit_code == 1);
     for (const auto& option : options) {
         for (const auto& name : option.names) {
             INFO(name);
             CHECK_FALSE(option.text.empty());
             if (option.values.empty()) {
-                if (name != "--help" && name != "-h" && name != "--version") {
-                    flags += " " + name;
+                if (name == "--help" || name == "-h" || name == "--version") {
+                    continue;
                 }
+                // Alone on the line, so a flag the parser takes a value for cannot pass.
+                const auto run = runSolver(model + name);
+                CHECK(run.exit_code == 1);
+                CHECK(run.mentions(missing_model.output));
                 continue;
             }
             // A bad value is an answer too: the option is known.
@@ -1096,11 +1101,6 @@ TEST_CASE("CLI: the parser accepts every option --help lists, and no other", "[c
             CHECK(bare.mentions("Error: " + name + " needs "));
         }
     }
-    CHECK(flags.find(" --no-presolve ") != std::string::npos);
-    const auto run = runSolver(model + flags);
-    CHECK(run.exit_code == 1);
-    INFO(run.output);
-    CHECK_FALSE(run.mentions("Unknown argument"));
 
     const auto unknown = runSolver(model + "--no-such-option");
     CHECK(unknown.exit_code == 1);
