@@ -33,23 +33,31 @@ struct DominatedColumns {
 /// of its coefficients is greater than x_k's (in a row with two finite sides
 /// they are equal). Raising x_j and lowering x_k by the same amount then keeps
 /// every row and costs nothing, so in some optimum x_j is at its upper bound
-/// or x_k at its lower. If the rows imply x_j's upper bound, the shift can
-/// always go on to x_k's lower bound, where x_k is fixed. Each of the two may
-/// also stand for its negation, which gives the cases with the other bounds.
+/// or x_k at its lower. Each of the two may also stand for its negation, which
+/// gives the cases with the other bounds. A column is fixed in two cases:
+/// - the rows imply x_j's upper bound: the shift can always go on to x_k's
+///   lower bound, where x_k is fixed.
+/// - x_j at its upper bound brings x_k to its lower, so x_k is there either way
+///   (Gamrath et al., Theorem 3): some row then forces x_k down, or x_k can go
+///   down at no cost and no row needs it. With two covering columns, x_j at 1
+///   meets every row of x_k. x_j is fixed at its upper bound by the mirror
+///   image, with x_k at its lower.
 ///
 /// Which pairs are compared:
 /// - an integer x_j never dominates a continuous x_k, as the shift need not be
-///   whole. A continuous x_j may dominate an integer x_k.
+///   whole. A continuous x_j may dominate an integer x_k, in the first case
+///   only.
 /// - an integer x_k is fixed only at a whole bound.
 /// - two equal columns dominate each other: only one is fixed, as a fixed
 ///   column takes no further part.
 ///
 /// Deviations from HiGHS: costs and coefficients are compared exactly, where
-/// HiGHS allows 1e-9, which only forgoes fixings. Its third way to fix, by a
+/// HiGHS allows 1e-9, and so are the rows in the second case, which only
+/// forgoes fixings. Its third way to fix, by a
 /// common clique of x_j and x_k, is left out: it made 7 of the rule's 163,477
-/// fixings on the 74 MIPLIB models it reaches most. So are Theorem 3's
-/// tightened bounds (Gamrath et al.). A row that gets short by a fixing is
-/// left to the rest of presolve.
+/// fixings on the 74 MIPLIB models it reaches most. Where Theorem 3 only
+/// tightens a bound, the bound is left as it is. A row that gets short by a
+/// fixing is left to the rest of presolve.
 ///
 /// `view` is the model with its removed rows free and its removed columns
 /// fixed and empty; its objective is not read. `cost` is the objective as a

@@ -77,6 +77,8 @@ struct Terms {
 struct Literal {
     Index col;
     int sign;
+
+    Literal operator-() const { return {col, -sign}; }
 };
 
 class DominatedColumnSearch {
@@ -283,16 +285,23 @@ private:
         return true;
     }
 
-    /// The row's least (greatest) activity without the column's term, or
-    /// nothing if it is infinite.
-    [[nodiscard]] std::optional<CDouble> restLeast(Index row, Index col, Real a) const {
-        Activity rest = least_[row];
-        rest.add(a, a > 0.0 ? lower_[col] : upper_[col], -1);
-        return rest.infinite == 0 ? std::optional(rest.sum) : std::nullopt;
-    }
-    [[nodiscard]] std::optional<CDouble> restGreatest(Index row, Index col, Real a) const {
-        Activity rest = greatest_[row];
-        rest.add(a, a > 0.0 ? upper_[col] : lower_[col], -1);
+    /// The activity of the other columns that limits the literal x, whose
+    /// column has the coefficient a, in `row`, or nothing if it is infinite:
+    /// their least if x rises with the row, else their greatest. `other`, if
+    /// it is in the row, counts at its top.
+    [[nodiscard]] std::optional<CDouble> restWithout(Index row, Literal x, Real a,
+                                                     Literal other = {-1, 1},
+                                                     Real other_a = 0.0) const {
+        const bool least = x.sign * a > 0.0;
+        const auto bound = [&](Index col, Real coef) {
+            return (coef > 0.0) == least ? lower_[col] : upper_[col];
+        };
+        Activity rest = least ? least_[row] : greatest_[row];
+        rest.add(a, bound(x.col, a), -1);
+        if (other_a != 0.0) {
+            rest.add(other_a, bound(other.col, other_a), -1);
+            rest.add(other_a, top(other), 1);
+        }
         return rest.infinite == 0 ? std::optional(rest.sum) : std::nullopt;
     }
 
@@ -311,28 +320,59 @@ private:
     }
 
     [[nodiscard]] bool rowsImplyTop(Literal x) {
-        const Real bound = x.sign * top(x);
         for (const auto [i, a] : Terms{view_.matrix.col(x.col)}) {
             ++out_.work;
-            const Real coef = x.sign * a;
-            // coef * literal <= upper - rest, or >= lower - rest: the side
-            // that bounds the literal from above.
-            std::optional<CDouble> rest;
-            if (coef > 0.0 && hasUpper(i)) {
-                rest = restLeast(i, x.col, a);
-            } else if (coef < 0.0 && hasLower(i)) {
-                rest = restGreatest(i, x.col, a);
-            }
-            if (!rest) {
-                continue;
-            }
-            const Real side = coef > 0.0 ? view_.row_upper[i] : view_.row_lower[i];
-            const auto most = static_cast<Real>((side - *rest) / CDouble(coef));
-            if ((integral(x.col) ? std::floor(most + kIntegerSlack) : most) <= bound) {
+            if (const std::optional<CDouble> rest = restWithout(i, x, a);
+                rest && rowCaps(i, x, a, *rest, top(x))) {
                 return true;
             }
         }
         return false;
+    }
+
+    /// Whether `row` keeps the literal from passing `value`, a value of its
+    /// column, while the other columns add up to `rest` (see restWithout).
+    [[nodiscard]] bool rowCaps(Index row, Literal x, Real a, const CDouble& rest,
+                               Real value) const {
+        const Real coef = x.sign * a;
+        // coef * literal <= upper - rest, or >= lower - rest: the side that
+        // bounds the literal from above.
+        if (!(coef > 0.0 ? hasUpper(row) : hasLower(row))) {
+            return false;
+        }
+        const Real side = coef > 0.0 ? view_.row_upper[row] : view_.row_lower[row];
+        const auto most = static_cast<Real>((side - rest) / CDouble(coef));
+        return (integral(x.col) ? std::floor(most + kIntegerSlack) : most) <= x.sign * value;
+    }
+
+    /// Whether some optimum with `other` at its top has x at its bottom, if
+    /// there is an optimum with `other` at its top: because a row then forces
+    /// x there, or because x can fall there at no cost and every row is met
+    /// whatever the remaining columns do.
+    [[nodiscard]] bool fallsWith(Literal x, Literal other) {
+        const SparseVectorView others = view_.matrix.col(other.col);
+        std::size_t p = 0;
+        bool can_fall = x.sign * cost_[x.col] >= 0.0;
+        for (const auto [i, a] : Terms{view_.matrix.col(x.col)}) {
+            ++out_.work;
+            for (; p < others.indices.size() && others.indices[p] < i; ++p) {
+                ++out_.work;
+            }
+            const bool shared = p < others.indices.size() && others.indices[p] == i;
+            const std::optional<CDouble> rest =
+                restWithout(i, x, a, other, shared ? others.values[p] : 0.0);
+            if (rest && rowCaps(i, x, a, *rest, bottom(x))) {
+                return true;
+            }
+            // The side that x nears as it falls.
+            const bool rises = x.sign * a < 0.0;
+            if (can_fall && (rises ? hasUpper(i) : hasLower(i))) {
+                can_fall =
+                    rest && (rises ? *rest + CDouble(bottom(x)) * a <= CDouble(view_.row_upper[i])
+                                   : *rest + CDouble(bottom(x)) * a >= CDouble(view_.row_lower[i]));
+            }
+        }
+        return can_fall;
     }
 
     /// Whether a column may be fixed at `value`: a finite bound, whole on an
@@ -359,14 +399,35 @@ private:
         out_.fixed.emplace_back(col, value);
     }
 
-    /// Fix the candidates that x dominates, themselves or negated.
+    /// Fix x or y if x dominates y and one of the cases in the header holds.
+    void compare(Literal x, Literal y) {
+        if (topImplied(x)) {
+            if (fixable(y.col, bottom(y)) && dominates(x, y)) {
+                fix(y.col, bottom(y));
+            }
+            return;
+        }
+        // x's top and y's bottom are both reached by a shift in whole steps
+        // only between two integer columns.
+        if (integral(x.col) != integral(y.col) || !fixable(x.col, top(x)) ||
+            !fixable(y.col, bottom(y)) || !dominates(x, y)) {
+            return;
+        }
+        if (fallsWith(-x, -y)) {
+            fix(x.col, top(x));
+        } else if (fallsWith(y, x)) {
+            fix(y.col, bottom(y));
+        }
+    }
+
+    /// Compare x with the candidates, themselves or negated, until x is fixed.
     void searchDominatedBy(Literal x, const RequiredRows& rows) {
         const Signature sx = signature(x);
         const Real first = x.sign * coefficient(rows.first, x.col);
         const Real second = rows.second != -1 ? x.sign * coefficient(rows.second, x.col) : 0.0;
         for (const auto [k, a] : candidates_) {
             ++out_.work;
-            if (stopped()) {
+            if (stopped() || fixedCol(x.col)) {
                 return;
             }
             if (k == x.col) {
@@ -375,7 +436,7 @@ private:
             for (const int sign : {x.sign, -x.sign}) {
                 const Literal y{k, sign};
                 const Signature sy = signature(y);
-                if (fixedCol(k) || (sx.positive & ~sy.positive) != 0 ||
+                if (fixedCol(k) || fixedCol(x.col) || (sx.positive & ~sy.positive) != 0 ||
                     (sy.negative & ~sx.negative) != 0 || !allows(rows.first, first, sign * a) ||
                     // The shift moves both columns by the same amount.
                     (integral(x.col) && !integral(k))) {
@@ -385,9 +446,7 @@ private:
                     !allows(rows.second, second, sign * coefficient(rows.second, k))) {
                     continue;
                 }
-                if (topImplied(x) && fixable(k, bottom(y)) && dominates(x, y)) {
-                    fix(k, bottom(y));
-                }
+                compare(x, y);
             }
         }
     }

@@ -235,6 +235,74 @@ TEST_CASE("Dominated columns: a negated column goes to its other bound", "[preso
     CHECK(checkOptimumKept(mirror) == 1);
 }
 
+TEST_CASE("Dominated columns: a covering column at 1 sends those it covers to 0", "[presolve]") {
+    // x0 is in both covering rows, x1 and x2 in one each. x3 and x4 keep the
+    // rows from implying x1 >= 0 and x2 >= 0, and the last row keeps them out
+    // of the comparison.
+    Model m = {{2, 2, 2, 0, 0},
+               {0, 0, 0, 0, 0},
+               {1, 1, 1, 1, 1},
+               {kB, kB, kB, kB, kB},
+               {{1, 1, 0, 1, 0}, {1, 0, 1, 0, 1}, {0, 0, 0, 1, 1}},
+               {1, 1, -kInf},
+               {kInf, kInf, 1}};
+    SECTION("at no greater cost") {
+        CHECK(find(m).fixed == Fixings{{1, 0.0}, {2, 0.0}});
+        CHECK(checkOptimumKept(m) == 2);
+    }
+    SECTION("not if it is the dearer one") {
+        m.cost[1] = 1;
+        CHECK(find(m).fixed == Fixings{{2, 0.0}});
+        CHECK(checkOptimumKept(m) == 1);
+    }
+    SECTION("not if a row needs more: it goes to 1 itself") {
+        // Without x1, the first row needs both x0 and x3.
+        m.row_lower[0] = 2;
+        CHECK(find(m).fixed == Fixings{{0, 1.0}});
+        CHECK(checkOptimumKept(m) == 1);
+    }
+}
+
+TEST_CASE("Dominated columns: of equal covering columns one stays", "[presolve]") {
+    // Each could go for another. The last two are a pair whose rows imply
+    // their bounds, so one goes to 1.
+    const Model m = {{1, 1, 1, 1},   {0, 0, 0, 0}, {1, 1, 1, 1}, {kB, kB, kB, kB},
+                     {{1, 1, 1, 1}}, {1},          {kInf}};
+    const Fixings fixed = find(m).fixed;
+    CHECK(fixed.size() == 3);
+    CHECK(std::count_if(fixed.begin(), fixed.end(),
+                        [](const auto& f) { return f.second == 1.0; }) == 1);
+    CHECK(checkOptimumKept(m) == 3);
+}
+
+TEST_CASE("Dominated columns: one of the two is at its bound either way", "[presolve]") {
+    // x0 + 3 x1 <= 3: x0 is 1 if x1 is 0, as nothing holds it back.
+    Model m = {{-1, -1}, {0, 0}, {1, 1}, {kB, kB}, {{1, 3}}, {-kInf}, {3}};
+    CHECK(find(m).fixed == Fixings{{0, 1.0}});
+    CHECK(checkOptimumKept(m) == 1);
+    SECTION("the dominated one, by a row") {
+        // x2 may hold x0 back, but x0 at 1 leaves no room for x1. Without x1
+        // and with x2 at 0, x0 goes to 1.
+        m = {{-1, -1, -1}, {0, 0, 0}, {1, 1, 1}, {kB, kB, kB}, {{1, 3, 3}}, {-kInf}, {3}};
+        CHECK(find(m).fixed == Fixings{{1, 0.0}, {0, 1.0}});
+        CHECK(checkOptimumKept(m) == 2);
+    }
+    SECTION("the dominated one, as nothing holds it up") {
+        // x0 at 1 meets the second row, and x1 costs something.
+        m = {{1, 1, 0},  {0, 0, 0}, {1, 1, 1}, {kB, kB, kB}, {{1, 2, 3}, {1, 1, 1}},
+             {-kInf, 1}, {5, kInf}};
+        CHECK(find(m).fixed == Fixings{{1, 0.0}});
+        CHECK(checkOptimumKept(m) == 1);
+    }
+    SECTION("not between an integer and a continuous column") {
+        // x0 = 1 and x1 = 2/3 is the optimum.
+        m.type = {kB, kC};
+        CHECK(find(m).fixed.empty());
+        m.type = {kC, kB};
+        CHECK(find(m).fixed.empty());
+    }
+}
+
 TEST_CASE("Dominated columns: equations need equal coefficients", "[presolve]") {
     Model m = {{-2, -1, 0}, {0, 0, 0}, {2, 2, 2}, {kI, kI, kI}, {{1, 1, 1}}, {2}, {2}};
     CHECK(find(m).fixed == Fixings{{1, 0.0}, {2, 0.0}});

@@ -769,7 +769,8 @@ struct PresolveOptions {
     /// Pairwise dominated columns (#966), after HiGHS 1.16.1: a column is
     /// fixed at a bound if another column, read upwards or downwards, has
     /// no greater cost and no greater coefficient in any row (written as
-    /// <=) and the rows imply the bound that column moves to. See
+    /// <=), and either the rows imply the bound that column moves to or the
+    /// first is at its bound once that column is at its own. See
     /// presolve/dominated_columns.h for the cases covered. Runs on a MIP
     /// only, at a fixpoint of the cheap reductions, again while it fixes
     /// something; not with native SOS. A presolve's calls together take at

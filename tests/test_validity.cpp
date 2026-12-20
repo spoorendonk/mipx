@@ -1363,6 +1363,59 @@ TEST_CASE("Validity: every presolve reduction keeps the feasible set and optimum
     }
 }
 
+// The rule's fixings shorten partitioning rows to two columns, so a later
+// pass substitutes or fixes the column that dominated (#966).
+TEST_CASE("Validity: dominated columns keep the optimum of covering and partitioning models",
+          "[validity]") {
+    PresolveOptions options = PresolveOptions::mip();
+    options.enable_pairwise_dominated_columns = true;
+    const PresolveCase pc{"pairwise dominated columns", options, false};
+    const auto reductions = presolveReductions();
+    std::vector<Index> fired(reductions.size(), 0);
+    Index substituted = 0;
+    std::mt19937 rng(966);
+    const auto pick = [&](int lo, int up) {
+        return std::uniform_int_distribution<int>(lo, up)(rng);
+    };
+    for (int t = 0; t < 400; ++t) {
+        constexpr int kCols = 8;
+        const int num_rows = pick(2, 5);
+        std::vector<std::vector<Real>> rows(static_cast<std::size_t>(num_rows),
+                                            std::vector<Real>(kCols, 0.0));
+        std::vector<Real> cost(kCols);
+        for (int j = 0; j < kCols; ++j) {
+            // Half of the columns cover part of what an earlier one covers.
+            const int above = j > 0 && pick(0, 1) == 1 ? pick(0, j - 1) : -1;
+            cost[j] = above >= 0 ? cost[above] + pick(0, 1) : pick(1, 4);
+            for (auto& row : rows) {
+                row[j] = above >= 0 && pick(0, 3) > 0 ? row[above] : pick(0, 1);
+            }
+        }
+        std::vector<Real> row_upper;
+        for (int i = 0; i < num_rows; ++i) {
+            row_upper.push_back(pick(0, 1) == 0 ? 1.0 : kInf);
+        }
+        const LpProblem lp =
+            makeModel(Sense::Minimize, cost, std::vector<Real>(kCols, 0.0),
+                      std::vector<Real>(kCols, 1.0), std::vector<VarType>(kCols, VarType::Binary),
+                      rows, std::vector<Real>(rows.size(), 1.0), row_upper);
+        INFO("model " << t);
+        auditPresolve(lp, pc, &fired);
+        Presolver presolver;
+        presolver.setOptions(options);
+        (void)presolver.presolve(lp);
+        if (presolver.stats().pairwise_dominated_col_changes > 0) {
+            substituted += presolver.stats().aggregator_changes;
+        }
+    }
+    for (std::size_t r = 0; r < reductions.size(); ++r) {
+        if (reductions[r].count == &PresolveStats::pairwise_dominated_col_changes) {
+            CHECK(fired[r] > 100);
+        }
+    }
+    CHECK(substituted > 0);
+}
+
 // The 2-D enumeration (two continuous columns) is new with #258 and only the
 // presolve audit reads it, so it is checked here against a plain solve.
 TEST_CASE("Validity: the two-column enumeration agrees with a solve without presolve",
