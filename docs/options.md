@@ -537,8 +537,8 @@ Barrier (LPs, unless an option says otherwise):
                                           (default 0)
   --barrier-newton-refine N               Refinement steps on the Newton system. Negative is the
                                           solver's choice (default -1)
-  --barrier-crossover-pushes              Push the solution towards a basis before the simplex
-                                          clean-up (default off)
+  --barrier-[no-]crossover-pushes         Push the solution towards a basis before the simplex
+                                          clean-up (default on)
 
 PDLP and the GPU:
   --pdlp-opt-norm l2|linf                 Norm of the optimality test (default l2)

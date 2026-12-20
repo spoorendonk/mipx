@@ -8,6 +8,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <limits>
 #include <memory>
@@ -2694,12 +2695,14 @@ struct PushStep {
 // tableau scale on the original model, in place of IPX's absolute floor.
 // Both pushes limit a move by a box. First allow a small bound violation,
 // then prefer the strongest pivot within that interval (Harris ratio test).
-std::optional<PushStep> crossoverPushStep(Index count, Real target, Real pivot_scale,
-                                          const auto& marginAndPivot) {
+// Only `candidates` can block: the others have no entry in the tableau row or
+// column. The blocker returned is one of them.
+std::optional<PushStep> crossoverPushStep(std::span<const Index> candidates, Real target,
+                                          Real pivot_scale, const auto& marginAndPivot) {
     constexpr Real kTolerance = 1e-9;
     const Real min_pivot = 1e-8 * std::max(1.0, pivot_scale);
     Real limit = target;
-    for (Index i = 0; i < count; ++i) {
+    for (const Index i : candidates) {
         const auto [margin, pivot] = marginAndPivot(i);
         // A weak coefficient can still restrict motion. Only apply the
         // stability threshold when choosing a pivot.
@@ -2712,7 +2715,7 @@ std::optional<PushStep> crossoverPushStep(Index count, Real target, Real pivot_s
     }
     std::optional<PushStep> step;
     Real strongest = min_pivot;
-    for (Index i = 0; i < count; ++i) {
+    for (const Index i : candidates) {
         const auto [margin, pivot] = marginAndPivot(i);
         if (pivot > strongest && margin / pivot <= limit) {
             strongest = pivot;
@@ -2774,7 +2777,24 @@ std::optional<std::vector<BasisStatus>> pushCrossoverBasis(
         }
     }
     std::ranges::sort(dual_pushes);
+    // The tableau row and column of a push, and the solves behind them, go by
+    // nonzero pattern: each vector is zero off its pattern, so a push costs the
+    // entries it touches rather than the rows and columns of the LP (#1029).
     std::vector<Real> work(static_cast<size_t>(m));
+    std::vector<Index> work_pattern;
+    const auto clear = [](std::vector<Real>& dense, std::vector<Index>& pattern) {
+        for (const Index i : pattern) {
+            dense[i] = 0.0;
+        }
+        pattern.clear();
+    };
+    const auto largest = [](const std::vector<Real>& dense, std::span<const Index> pattern) {
+        Real norm = 0.0;
+        for (const Index i : pattern) {
+            norm = std::max(norm, std::abs(dense[i]));
+        }
+        return norm;
+    };
     const auto equationsHold = [&] {
         for (Index i = 0; i < m; ++i) {
             const auto row = lp.matrix.row(i);
@@ -2798,6 +2818,9 @@ std::optional<std::vector<BasisStatus>> pushCrossoverBasis(
     SparseLU lu;
     lu.setLowFillPivotSearch(true);
     lu.setMaxUpdates(300);
+    // The product form's etas hold the whole column of each pivot, and over
+    // the many pivots of a large LP they fill the solves (#1029).
+    lu.setForrestTomlin(true);
     const auto factor = [&] {
         if (!lu.factorizeUntil(matrix, basic, deadline)) {
             return false;
@@ -2816,19 +2839,44 @@ std::optional<std::vector<BasisStatus>> pushCrossoverBasis(
         return isFinite(btran) && std::abs(ftran - btran) <= 1e-6 * std::abs(btran) + 1e-12;
     };
     std::vector<Real> tableau(static_cast<size_t>(total));
+    std::vector<Index> tableau_pattern;
+    std::vector<std::uint8_t> in_tableau(static_cast<size_t>(total));
+    // The tableau row of the basis position that `work` holds the BTRAN of.
+    const auto tableauRow = [&] {
+        for (const Index j : tableau_pattern) {
+            in_tableau[j] = 0;
+        }
+        clear(tableau, tableau_pattern);
+        for (const Index i : work_pattern) {
+            const Real price = work[i];
+            if (price == 0.0) {
+                continue;
+            }
+            const auto row = matrix.row(i);
+            for (Index k = 0; k < row.size(); ++k) {
+                const Index j = row.indices[k];
+                if (in_tableau[j] == 0) {
+                    in_tableau[j] = 1;
+                    tableau_pattern.push_back(j);
+                }
+                tableau[j] += row.values[k] * price;
+            }
+        }
+    };
     const auto transform = [&](Index j) {
-        std::ranges::fill(work, 0.0);
+        clear(work, work_pattern);
         const auto col = matrix.col(j);
         for (Index k = 0; k < col.size(); ++k) {
             work[col.indices[k]] += col.values[k];
+            work_pattern.push_back(col.indices[k]);
         }
-        lu.ftran(work);
+        lu.ftranSparse(work, work_pattern, SparseLU::Spike::Keep);
     };
     const auto exchange = [&](Index pos, Index entering) {
         if (!isFinite(work[pos]) || work[pos] == 0.0 || deadline.passed()) {
             return false;
         }
-        lu.updateFromFtranColumn(pos, work);
+        lu.updateFromFtranColumn(pos, work, work_pattern, SparseLU::Spike::Keep);
         basis[basic[pos]] = BasisStatus::Free;
         basis[entering] = BasisStatus::Basic;
         basic[pos] = entering;
@@ -2854,12 +2902,14 @@ std::optional<std::vector<BasisStatus>> pushCrossoverBasis(
             ++stats.dual_pushes;
             const Real direction = std::copysign(1.0, target);
             const auto move = stableMove([&]() -> std::optional<PushStep> {
-                std::ranges::fill(work, 0.0);
+                clear(work, work_pattern);
                 work[pos] = 1.0;
-                lu.btran(work);
-                matrix.multiplyTranspose(work, tableau);
-                const auto choice =
-                    crossoverPushStep(total, std::abs(target), infNorm(tableau), [&](Index j) {
+                work_pattern.push_back(pos);
+                lu.btranSparse(work, work_pattern);
+                tableauRow();
+                const auto choice = crossoverPushStep(
+                    tableau_pattern, std::abs(target), largest(tableau, tableau_pattern),
+                    [&](Index j) {
                         const Real slope = -direction * tableau[j];
                         const Real margin =
                             slope < 0.0 ? reduced[j] - dual_lower[j] : dual_upper[j] - reduced[j];
@@ -2878,7 +2928,7 @@ std::optional<std::vector<BasisStatus>> pushCrossoverBasis(
                 return std::nullopt;
             }
             const Real step = direction * move->distance;
-            for (Index j = 0; j < total; ++j) {
+            for (const Index j : tableau_pattern) {
                 if (basis[j] != BasisStatus::Basic) {
                     reduced[j] =
                         std::clamp(reduced[j] - step * tableau[j], dual_lower[j], dual_upper[j]);
@@ -2904,6 +2954,7 @@ std::optional<std::vector<BasisStatus>> pushCrossoverBasis(
         }
         std::ranges::sort(primal_pushes);
         std::vector<Real> btran_work(static_cast<size_t>(m));
+        std::vector<Index> btran_pattern;
         for (const auto& [weight, entering] : primal_pushes) {
             if (deadline.passed()) {
                 return std::nullopt;
@@ -2924,8 +2975,8 @@ std::optional<std::vector<BasisStatus>> pushCrossoverBasis(
             const Real direction = std::copysign(1.0, target);
             const auto move = stableMove([&]() -> std::optional<PushStep> {
                 transform(entering);
-                const auto choice =
-                    crossoverPushStep(m, std::abs(target), infNorm(work), [&](Index pos) {
+                const auto choice = crossoverPushStep(
+                    work_pattern, std::abs(target), largest(work, work_pattern), [&](Index pos) {
                         const Index j = basic[pos];
                         const Real slope = -direction * work[pos];
                         const Real margin =
@@ -2933,9 +2984,10 @@ std::optional<std::vector<BasisStatus>> pushCrossoverBasis(
                         return std::pair{margin, std::abs(slope)};
                     });
                 if (choice && choice->blocker >= 0) {
-                    std::ranges::fill(btran_work, 0.0);
+                    clear(btran_work, btran_pattern);
                     btran_work[choice->blocker] = 1.0;
-                    lu.btran(btran_work);
+                    btran_pattern.push_back(choice->blocker);
+                    lu.btranSparse(btran_work, btran_pattern);
                     const auto col = matrix.col(entering);
                     Real pivot = 0.0;
                     for (Index k = 0; k < col.size(); ++k) {
@@ -2951,7 +3003,7 @@ std::optional<std::vector<BasisStatus>> pushCrossoverBasis(
                 return std::nullopt;
             }
             const Real step = direction * move->distance;
-            for (Index pos = 0; pos < m; ++pos) {
+            for (const Index pos : work_pattern) {
                 const Index j = basic[pos];
                 values[j] = std::clamp(values[j] - step * work[pos], lower[j], upper[j]);
             }
@@ -3112,6 +3164,7 @@ bool BarrierSolver::runCrossover(bool probe_infeasibility, std::span<const Real>
     }
 
     if (!prices.empty()) {
+        const auto push_start = std::chrono::steady_clock::now();
         if (const auto matrix = DualSimplexSolver::makeBasisMatrix(original_.matrix, deadline)) {
             if (auto pushed = pushCrossoverBasis(original_, *matrix, primal_orig_, prices, *basis,
                                                  deadline, crossover_stats_)) {
@@ -3119,13 +3172,16 @@ bool BarrierSolver::runCrossover(bool probe_infeasibility, std::span<const Real>
                 crossover_stats_.pushed_basis = true;
             }
         }
+        crossover_stats_.push_seconds =
+            std::chrono::duration<Real>(std::chrono::steady_clock::now() - push_start).count();
         if (options_.verbose) {
             const auto& s = crossover_stats_;
             std::printf(
                 "Crossover pushes: %d dual (%d pivots), %d primal (%d pivots), %d LU "
-                "factors, %s.\n",
+                "factors, %.2f s, %s.\n",
                 s.dual_pushes, s.dual_push_pivots, s.primal_pushes, s.primal_push_pivots,
-                s.push_lu_factors, s.pushed_basis ? "basis ready" : "basis unavailable");
+                s.push_lu_factors, s.push_seconds,
+                s.pushed_basis ? "basis ready" : "basis unavailable");
         }
     }
     if (deadline.passed()) {

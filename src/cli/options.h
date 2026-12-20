@@ -121,7 +121,7 @@ struct CliOptions {
     LpMode lp_mode = LpMode::Dual;
     bool barrier_gpu = true;
     mipx::BarrierOrdering barrier_ordering = mipx::BarrierOrdering::Auto;
-    bool barrier_crossover_pushes = false;
+    bool barrier_crossover_pushes = true;
     mipx::BarrierDualize barrier_dualize = mipx::BarrierDualize::Off;
     // --barrier-ne's backend; unset, the GPU or the CPU default.
     std::optional<mipx::BarrierAlgorithm> barrier_ne;

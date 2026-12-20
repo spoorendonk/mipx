@@ -183,8 +183,9 @@ struct BarrierOptions {
     // Among columns above the GPU density threshold, the densest go first.
     Int gpu_ne_max_dense_cols = 0;
     // Push the interior primal and dual values toward a basis before simplex
-    // cleanup. The pushes and cleanup share the solve deadline.
-    bool crossover_pushes = false;
+    // cleanup. The pushes and cleanup share the solve deadline. On by default
+    // since #1029: without them the cleanup did not end on large LPs.
+    bool crossover_pushes = true;
 };
 
 // Whether a solve with `options` may run the GPU loop: the build has one, and
@@ -271,6 +272,7 @@ public:
         Int primal_pushes = 0;
         Int primal_push_pivots = 0;
         Int push_lu_factors = 0;
+        Real push_seconds = 0.0;
     };
     [[nodiscard]] CrossoverStats crossoverStats() const { return crossover_stats_; }
     [[nodiscard]] const std::string& lastError() const { return last_error_; }

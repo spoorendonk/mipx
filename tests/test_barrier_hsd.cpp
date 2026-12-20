@@ -680,8 +680,9 @@ TEST_CASE("Barrier HSD: crossover proves Netlib cplex2 infeasible", "[barrier][h
     auto opts = quietOptions(true, BarrierAlgorithm::CpuSparseCholesky);
     opts.presolve = true;
     opts.threads = 1;
+    opts.crossover_pushes = GENERATE(false, true);
     const auto crossed = crossWith(lp, opts);
-    CAPTURE(crossed.stats.attempted, crossed.stats.infeasibility_probe,
+    CAPTURE(opts.crossover_pushes, crossed.stats.attempted, crossed.stats.infeasibility_probe,
             crossed.stats.probe_iterations, crossed.stats.cold_fallback);
     CHECK(crossed.homogeneous);
     CHECK(crossed.result.status == Status::Infeasible);

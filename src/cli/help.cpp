@@ -313,7 +313,7 @@ HelpGroup barrierGroup(const CliOptions& c) {
             {"--barrier-newton-refine", "N",
              "Refinement steps on the Newton system. Negative is the solver's choice",
              number(b.newton_refine_steps)},
-            {"--barrier-crossover-pushes", "",
+            {"--barrier-[no-]crossover-pushes", "",
              "Push the solution towards a basis before the simplex clean-up",
              onOff(c.barrier_crossover_pushes)},
         }};

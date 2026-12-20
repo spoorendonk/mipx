@@ -1271,6 +1271,8 @@ int Cli::run(int argc, char* argv[]) {
             barrier_implicit_bounds = true;
         } else if (arg == "--barrier-crossover-pushes") {
             barrier_crossover_pushes = true;
+        } else if (arg == "--barrier-no-crossover-pushes") {
+            barrier_crossover_pushes = false;
         } else if (arg == "--barrier-gondzio" && i + 1 < argc) {
             // At most N Gondzio centrality correctors per CPU IPM iteration
             // (#293); 0 (the default) is off.

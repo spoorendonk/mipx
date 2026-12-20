@@ -1246,6 +1246,55 @@ TEST_CASE("Barrier crossover pivots in both pushes on a degenerate optimum",
     CHECK_THAT(checked.objective, WithinAbs(result.objective, 1e-8));
 }
 
+// An assignment LP with few distinct costs has many optimal vertices, and the
+// interior point lies between them: the pushes pivot often, so the sparse
+// solves, the basis updates and the sparse tableau rows all carry patterns
+// left from the push before.
+TEST_CASE("Barrier crossover pushes reach an optimal basis over many pivots",
+          "[barrier][crossover]") {
+    constexpr Index kSize = 25;
+    LpProblem lp;
+    lp.num_cols = kSize * kSize;
+    lp.num_rows = 2 * kSize;
+    lp.col_lower.assign(lp.num_cols, 0.0);
+    lp.col_upper.assign(lp.num_cols, kInf);
+    lp.col_type.assign(lp.num_cols, VarType::Continuous);
+    lp.row_lower.assign(lp.num_rows, 1.0);
+    lp.row_upper.assign(lp.num_rows, 1.0);
+    std::vector<Triplet> entries;
+    for (Index i = 0; i < kSize; ++i) {
+        for (Index j = 0; j < kSize; ++j) {
+            const Index col = i * kSize + j;
+            lp.obj.push_back(static_cast<Real>((i * j + i) % 4));
+            entries.push_back({i, col, 1.0});
+            entries.push_back({kSize + j, col, 1.0});
+        }
+    }
+    lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, entries);
+
+    BarrierOptions opts;
+    opts.presolve = false;
+    opts.crossover_pushes = true;
+    opts.verbose = false;
+    opts.algorithm = BarrierAlgorithm::CpuCholesky;
+    BarrierSolver solver;
+    solver.setOptions(opts);
+    solver.load(lp);
+    const auto result = solver.solve();
+    REQUIRE(result.status == Status::Optimal);
+    const auto stats = solver.crossoverStats();
+    REQUIRE(stats.pushed_basis);
+    CHECK(stats.dual_push_pivots + stats.primal_push_pivots > kSize);
+    CHECK(solver.crossoverIterations() == 0);
+
+    DualSimplexSolver simplex;
+    simplex.setVerbose(false);
+    simplex.load(lp);
+    const auto reference = simplex.solve();
+    REQUIRE(reference.status == Status::Optimal);
+    CHECK_THAT(result.objective, WithinAbs(reference.objective, 1e-6));
+}
+
 TEST_CASE("Barrier crossover falls back when snapping breaks the row equations",
           "[barrier][crossover]") {
     LpProblem lp;
