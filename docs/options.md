@@ -539,6 +539,8 @@ Barrier (LPs, unless an option says otherwise):
                                           solver's choice (default -1)
   --barrier-[no-]crossover-pushes         Push the solution towards a basis before the simplex
                                           clean-up (default on)
+  --barrier-[no-]skip-probe               Skip the clean-up's cold check for infeasibility where its
+                                          basis is feasible to 1e-11 (default off)
 
 PDLP and the GPU:
   --pdlp-opt-norm l2|linf                 Norm of the optimality test (default l2)

@@ -663,6 +663,32 @@ TEST_CASE("Barrier crossover: a Farkas ray is rechecked in the model's data",
     CHECK_FALSE(farkasRayProvesInfeasible(freeLp(1.0 + 1e-13, 1'000'000), ray));
 }
 
+TEST_CASE("Barrier crossover: a point is held to the model's rows and bounds",
+          "[barrier][crossover]") {
+    const Real tol = 1e-11;
+    const std::vector<Real> x{1.0, 0.0};
+    CHECK(pointMeetsLp(twoRowLp(1.0, 0.0), x, tol));
+    CHECK(pointMeetsLp(twoRowLp(1.0 + 1e-12, 0.0), x, tol));
+    // Each side of a row and of a column, missed by 1e-10.
+    CHECK_FALSE(pointMeetsLp(twoRowLp(1.0 + 1e-10, 0.0), x, tol));
+    CHECK_FALSE(pointMeetsLp(twoRowLp(1.0, 0.0), std::vector<Real>{1.0 + 1e-10, 0.0}, tol));
+    CHECK_FALSE(pointMeetsLp(twoRowLp(1.0, 1e-10), x, tol));
+    auto capped = twoRowLp(1.0, 0.0);
+    capped.col_upper[0] = 1.0 - 1e-10;
+    CHECK_FALSE(pointMeetsLp(capped, x, tol));
+    // Relative to a side above 1.
+    auto wide = twoRowLp(1e6 + 1e-6, 0.0);
+    wide.row_upper[0] = 2e6;
+    wide.col_upper[0] = 2e6;
+    const std::vector<Real> far{1e6, 0.0};
+    CHECK(pointMeetsLp(wide, far, tol));
+    CHECK_FALSE(pointMeetsLp(wide, far, 1e-13));
+    // Not a point of the LP.
+    const Real nan = std::numeric_limits<Real>::quiet_NaN();
+    CHECK_FALSE(pointMeetsLp(twoRowLp(1.0, 0.0), std::vector<Real>{nan, 0.0}, tol));
+    CHECK_FALSE(pointMeetsLp(twoRowLp(1.0, 0.0), std::vector<Real>{1.0}, tol));
+}
+
 // Netlib cplex2 is infeasible by 1.6e-11 per row: from the HSD run's stalled
 // point the warm crossover lands within the simplex's tolerance and ended
 // Optimal (#408). Crossover now ends Infeasible on a ray that rechecks, by
@@ -681,10 +707,13 @@ TEST_CASE("Barrier HSD: crossover proves Netlib cplex2 infeasible", "[barrier][h
     opts.presolve = true;
     opts.threads = 1;
     opts.crossover_pushes = GENERATE(false, true);
+    opts.crossover_skip_probe = GENERATE(false, true);
     const auto crossed = crossWith(lp, opts);
-    CAPTURE(opts.crossover_pushes, crossed.stats.attempted, crossed.stats.infeasibility_probe,
-            crossed.stats.probe_iterations, crossed.stats.cold_fallback);
+    CAPTURE(opts.crossover_pushes, opts.crossover_skip_probe, crossed.stats.attempted,
+            crossed.stats.infeasibility_probe, crossed.stats.probe_iterations,
+            crossed.stats.cold_fallback);
     CHECK(crossed.homogeneous);
+    CHECK_FALSE(crossed.stats.probe_skipped);
     CHECK(crossed.result.status == Status::Infeasible);
 }
 
@@ -838,5 +867,15 @@ TEST_CASE("Barrier HSD: a stop short of tolerance seeds crossover", "[barrier][h
     // The stop short ran the infeasibility probe, whose cold run found no
     // ray: the warm optimum stands (#408).
     CHECK(on.stats.infeasibility_probe);
+    CHECK_FALSE(on.stats.probe_skipped);
     CHECK_FALSE(on.stats.cold_fallback);
+
+    // The optimum meets the LP, so the probe can be left out (#1031).
+    opts.crossover_skip_probe = true;
+    const auto skipped = crossWith(lp, opts);
+    REQUIRE(skipped.result.status == Status::Optimal);
+    CHECK(skipped.result.objective == on.result.objective);
+    CHECK(skipped.stats.probe_skipped);
+    CHECK_FALSE(skipped.stats.infeasibility_probe);
+    CHECK(skipped.stats.probe_iterations == 0);
 }

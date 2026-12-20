@@ -142,6 +142,11 @@ void recenterSplitPairs(std::span<const std::pair<Index, Index>> pairs, Real flo
 // zero counts as zero, even against an infinite bound.
 bool farkasRayProvesInfeasible(const LpProblem& lp, std::span<const Real> ray);
 
+// Whether `x` misses no row and no bound of `lp` by more than
+// tol * max(1, |side|), in the model's own units, activities in long double
+// (#1031). A value that is not finite fails.
+bool pointMeetsLp(const LpProblem& lp, std::span<const Real> x, Real tol);
+
 // GPU backends now use the device-resident path (solveBarrierGpu in barrier.h).
 #ifdef MIPX_HAS_CUDSS
 // Also report the eliminated column count of the backend that finished.

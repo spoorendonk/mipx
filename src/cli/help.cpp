@@ -316,6 +316,10 @@ HelpGroup barrierGroup(const CliOptions& c) {
             {"--barrier-[no-]crossover-pushes", "",
              "Push the solution towards a basis before the simplex clean-up",
              onOff(c.barrier_crossover_pushes)},
+            {"--barrier-[no-]skip-probe", "",
+             "Skip the clean-up's cold check for infeasibility where its basis is feasible to "
+             "1e-11",
+             onOff(c.barrier_skip_probe)},
         }};
 }
 

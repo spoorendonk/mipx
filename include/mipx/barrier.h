@@ -186,6 +186,10 @@ struct BarrierOptions {
     // cleanup. The pushes and cleanup share the solve deadline. On by default
     // since #1029: without them the cleanup did not end on large LPs.
     bool crossover_pushes = true;
+    // After a stop short of tolerance, a cold dual simplex checks a crossover
+    // optimum for infeasibility (#408). On, it is left out where the optimum
+    // meets every row and bound to 1e-11 (#1031).
+    bool crossover_skip_probe = false;
 };
 
 // Whether a solve with `options` may run the GPU loop: the build has one, and
@@ -266,6 +270,8 @@ public:
         // warm optimum, for a rigorous Farkas ray (#408).
         bool infeasibility_probe = false;
         Int probe_iterations = 0;
+        // That run left out, as the warm optimum meets the LP (#1031).
+        bool probe_skipped = false;
         bool pushed_basis = false;
         Int dual_pushes = 0;
         Int dual_push_pivots = 0;

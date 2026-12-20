@@ -3132,6 +3132,39 @@ bool farkasRayProvesInfeasible(const LpProblem& lp, std::span<const Real> ray) {
     return alpha - beta > kGapRel * terms + rel * cancel;
 }
 
+bool pointMeetsLp(const LpProblem& lp, std::span<const Real> x, Real tol) {
+    using Wide = long double;
+    if (x.size() != static_cast<std::size_t>(lp.num_cols)) {
+        return false;
+    }
+    // Written so that a NaN fails it.
+    const auto meets = [tol](Wide value, Real lower, Real upper) {
+        const auto allowed = [tol](Real side) {
+            return static_cast<Wide>(tol) * std::max(1.0, std::abs(side));
+        };
+        return (!isFinite(lower) || lower - value <= allowed(lower)) &&
+               (!isFinite(upper) || value - upper <= allowed(upper));
+    };
+    for (Index j = 0; j < lp.num_cols; ++j) {
+        const Real value = x[static_cast<std::size_t>(j)];
+        if (!std::isfinite(value) || !meets(value, lp.col_lower[j], lp.col_upper[j])) {
+            return false;
+        }
+    }
+    for (Index i = 0; i < lp.num_rows; ++i) {
+        const auto rv = lp.matrix.row(i);
+        Wide activity = 0.0L;
+        for (Index k = 0; k < rv.size(); ++k) {
+            activity +=
+                static_cast<Wide>(rv.values[k]) * x[static_cast<std::size_t>(rv.indices[k])];
+        }
+        if (!meets(activity, lp.row_lower[i], lp.row_upper[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool BarrierSolver::runCrossover(bool probe_infeasibility, std::span<const Real> prices) {
     crossover_status_ = Status::Error;
     crossover_proved_infeasible_ = false;
@@ -3273,7 +3306,20 @@ bool BarrierSolver::runCrossover(bool probe_infeasibility, std::span<const Real>
         // run approaches from the slack basis; its ray, if rigorous, is
         // the verdict, and otherwise the warm optimum stands. A warm run
         // that already started from the slack basis was that run.
-        if (probe_infeasibility && !starts.cold_start && !deadline.passed()) {
+        //
+        // An optimum that meets the LP itself, not only the simplex's
+        // tolerance, leaves the cold run nothing to prove (#1031). With y a
+        // ray and d = A^T y, a point that misses no row or bound by more than
+        // t max(1, |side|) bounds the ray's gap by t times the sum of
+        // |y_i| max(1, |side_i|) and |d_j| max(1, |bound_j|). The probe's ray
+        // on cplex2 has a gap of 1.68e-11 of that sum, so no point of cplex2
+        // passes kProbeSkipTol.
+        constexpr Real kProbeSkipTol = 1e-11;
+        const bool wants_probe = probe_infeasibility && !starts.cold_start && !deadline.passed();
+        crossover_stats_.probe_skipped =
+            wants_probe && options_.crossover_skip_probe &&
+            pointMeetsLp(original_, ds.getPrimalValues(), kProbeSkipTol);
+        if (wants_probe && !crossover_stats_.probe_skipped) {
             crossover_stats_.infeasibility_probe = true;
             DualSimplexSolver probe;
             const LpResult probed = solveCold(probe);
@@ -3527,6 +3573,8 @@ LpResult BarrierSolver::solve() {
             if (crossover_stats_.infeasibility_probe) {
                 std::printf("Crossover: infeasibility probe, %d simplex iterations.\n",
                             crossover_stats_.probe_iterations);
+            } else if (crossover_stats_.probe_skipped) {
+                std::printf("Crossover: infeasibility probe skipped, the basis is feasible.\n");
             }
         } else if (options_.verbose) {
             std::printf("Crossover: stopped before simplex cleanup.\n");

@@ -1273,6 +1273,10 @@ int Cli::run(int argc, char* argv[]) {
             barrier_crossover_pushes = true;
         } else if (arg == "--barrier-no-crossover-pushes") {
             barrier_crossover_pushes = false;
+        } else if (arg == "--barrier-skip-probe") {
+            barrier_skip_probe = true;
+        } else if (arg == "--barrier-no-skip-probe") {
+            barrier_skip_probe = false;
         } else if (arg == "--barrier-gondzio" && i + 1 < argc) {
             // At most N Gondzio centrality correctors per CPU IPM iteration
             // (#293); 0 (the default) is off.
@@ -1440,6 +1444,7 @@ int Cli::run(int argc, char* argv[]) {
         barrier_options.gpu_ne_max_dense_cols = barrier_gpu_dense_cols;
         barrier_options.implicit_upper_bounds = barrier_implicit_bounds;
         barrier_options.crossover_pushes = barrier_crossover_pushes;
+        barrier_options.crossover_skip_probe = barrier_skip_probe;
         barrier_options.gondzio_correctors = barrier_gondzio;
         barrier_options.newton_refine_steps = barrier_newton_refine;
         barrier_options.homogeneous = barrier_hsd;
