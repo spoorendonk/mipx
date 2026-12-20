@@ -337,7 +337,8 @@ NB_MODULE(_core, m) {
         .def_rw("guard_presolve_growth", &BasisStoreOptions::guard_presolve_growth,
                 "A dropped start's member is presolved again for its cold solve when its LP has "
                 "more than this factor times the rows or columns of the family's last one "
-                "presolved without a start. Must be 1 or more; infinity never does.");
+                "presolved without a start, for a member that ended Optimal, and the time limit "
+                "has not passed. Must be 1 or more; infinity never does.");
 
     // `result` is a view into the BasisStoreResult (def_ro's reference_internal),
     // which it keeps alive; the vectors are copied into lists.

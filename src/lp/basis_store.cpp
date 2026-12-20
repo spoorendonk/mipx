@@ -593,8 +593,10 @@ BasisStoreResult BasisStore::solve(const LpProblem& lp, const DualSimplexOptions
         warmSolve(*run.solver, iteration_limit, res, out);
         if (out.guard_fired) {
             const double growth = options_.guard_presolve_growth;
-            out.presolved_again = loaded_rows > growth * family->free_rows ||
-                                  loaded_cols > growth * family->free_cols;
+            const bool larger = loaded_rows > growth * family->free_rows ||
+                                loaded_cols > growth * family->free_cols;
+            // Presolve does not read the deadline: none is left to spend on it.
+            out.presolved_again = larger && !base.deadline.passed();
             if (out.presolved_again) {
                 run = presolvedRun(model, {}, warm, out);
                 loaded_cols = static_cast<Index>(run.col_map.size());

@@ -54,29 +54,31 @@ struct BasisStoreOptions {
     /// cold for their setup work); with guard_retry 0 only a warm solve that
     /// ends within its cap brings it back. The small share bounds what a
     /// family loses whose starts do not help; the large one lets those through
-    /// that need more (#866). On the same bench's 14 LPs of #651, 2.5 took
-    /// held-out members to 0.35x (eps 0.01) and 0.77x (eps 0.1) cold in
-    /// geometric mean, against 0.52x and 1.09x before #866. 2 dropped two
-    /// starts of fit2p that 2.5 lets through. The price is dearer drops, mostly
-    /// of a family's first warm solve: the ceiling on a member there is 1.55x
-    /// cold (pilot87), not #651's 1.3x, which 10 of 364 members passed. It must
-    /// be finite and 1 or more (BasisStore's constructor throws otherwise); 1
-    /// turns it off.
+    /// that need more (#866). On the same bench's 14 LPs of #651, #866 as a
+    /// whole (this, the limit on substitutions and guard_presolve_growth) took
+    /// members 8 to 12 to 0.35x (eps 0.01) and 0.77x (eps 0.1) cold in
+    /// geometric mean, from 0.52x and 1.09x. A factor of 2 dropped two starts
+    /// of fit2p that 2.5 lets through. The price is dearer drops, mostly of a
+    /// family's first warm solve: the dearest of members 1 to 12 took 1.55x
+    /// cold (pilot87), and 10 of 364 took more than #651's ceiling of 1.3x. It
+    /// must be finite and 1 or more (BasisStore's constructor throws
+    /// otherwise); 1 turns it off.
     double guard_proven_factor = 2.5;
     Index guard_retry = 8;
     /// A dropped start's member is solved cold on the LP it was presolved to
     /// for that start, unless that LP has more than this factor times the rows
-    /// or the columns of the family's last one presolved without a start:
-    /// then it is presolved again, without the start's limit on substitutions
-    /// (#866). Without this a member of app1-2, whose LP had grown to 1.48x the
+    /// or the columns of the family's last one presolved without a start, for
+    /// a member that ended Optimal: then, unless the time limit has passed, it
+    /// is presolved again, without the start's limit on substitutions (#866).
+    /// Without this a member of app1-2, whose LP had grown to 1.48x the
     /// columns, cost 2.18x cold; with it 1.29x at most. Presolving again after
-    /// every drop loses more than it saves on the other LPs: held-out members
-    /// then take 0.88 (eps 0.01) and 0.76 (eps 0.1) of the instructions before
-    /// #866, against 0.70 and 0.70. 1.05 was chosen on those members, between
-    /// LPs that grow by 4% at most and the two that grow by 7% or more with a
-    /// start dropped; five others per LP then took 0.67 and 0.70. Must be 1 or
-    /// more (BasisStore's constructor throws otherwise); infinity never
-    /// presolves again.
+    /// every drop loses more than it saves on the other LPs: members 5 to 7 of
+    /// the 14 LPs then take 0.88 (eps 0.01) and 0.76 (eps 0.1) of the
+    /// instructions before #866, against 0.70 and 0.70. 1.05 was chosen on
+    /// members 0 to 7, between LPs that grow by 4% at most and the two that
+    /// grow by 7% or more with a start dropped; members 8 to 12, run after
+    /// that, took 0.67 and 0.70. Must be 1 or more (BasisStore's constructor
+    /// throws otherwise); infinity never presolves again.
     double guard_presolve_growth = 1.05;
 };
 
@@ -150,7 +152,8 @@ struct BasisStoreResult {
 /// columns are taken as continuous; semi-continuous columns, SOS and
 /// indicators make solve() throw std::invalid_argument. One time limit,
 /// options.max_solve_seconds and options.deadline, holds every solve of a
-/// call (the warm one, the guard's cold one, one without presolve).
+/// call (the warm one, the guard's cold one, one without presolve), but not
+/// presolve, which does not read it.
 class BasisStore {
 public:
     explicit BasisStore(BasisStoreOptions options = {});
@@ -190,7 +193,8 @@ private:
         std::int64_t cold_iterations = 0;
         std::int64_t cold_solves = 0;
         std::uint64_t cold_work = 0;  // their work counts added up
-        // The size of the last LP presolved without a start.
+        // The size of the last LP presolved without a start, for a member
+        // that ended Optimal.
         Index free_rows = 0;
         Index free_cols = 0;
         // Warm solves run, and their setup work added up.
