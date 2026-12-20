@@ -370,6 +370,7 @@ TEST_CASE("MipSolver finds the same optimum with the LP objective cutoff", "[mip
     const bool lp_proofs = GENERATE(false, true);
     const bool strong_branching = GENERATE(true, false);
     const bool tighten = GENERATE(false, true);
+    const bool serial = MipSolver::searchThreads(threads) == 1;
     CAPTURE(threads, lp_proofs, strong_branching, tighten);
     Int refuted = 0;
     Int node_cutoffs = 0;
@@ -417,12 +418,12 @@ TEST_CASE("MipSolver finds the same optimum with the LP objective cutoff", "[mip
         // With LP proofs a closed side is solved, to learn from it. Where it
         // tightens the node, only the root, which branches, closes a child.
         if (!tighten) {
-            CHECK((closed > 0) == !(lp_proofs && threads == 1));
+            CHECK((closed > 0) == !(lp_proofs && serial));
         }
     } else {
         CHECK(probe_cutoffs == 0);
     }
-    if (lp_proofs && threads == 1) {
+    if (lp_proofs && serial) {
         CHECK(learned > 0);
     }
 }

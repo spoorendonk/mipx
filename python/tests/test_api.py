@@ -1,3 +1,4 @@
+import re
 from collections.abc import Callable
 from pathlib import Path
 
@@ -189,6 +190,32 @@ def test_solve_file_and_solve_mps_honor_explicit_node_limit() -> None:
         assert limited.status == mipx.Status.NodeLimit
         assert limited.nodes == 1
         assert solve(path, presolve=False, cuts=False).status == mipx.Status.Infeasible
+
+
+def test_more_threads_than_one_solve_as_one_without_onetbb(
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    # This package is a build without oneTBB, whose search is serial. Several
+    # threads used to turn off conflicts, plunging and dives there.
+    model = str(data_path("branching_mip.lp"))
+
+    def solve(threads: int) -> tuple[mipx.MipResult, str, str]:
+        result = mipx.solve_file(model, threads=threads, presolve=False, cuts=False, verbose=True)
+        out, err = capfd.readouterr()
+        return result, re.sub(r"\d+\.\d+s|(time|seconds)=\S+", "TIME", out), err
+
+    one, one_log, one_err = solve(1)
+    four, four_log, four_err = solve(4)
+    assert one.status == four.status == mipx.Status.Optimal
+    assert four.objective == one.objective
+    assert four.nodes == one.nodes > 1
+    assert four.lp_iterations == one.lp_iterations
+    assert "Conflicts: learned=" in one_log
+    assert four_log == one_log
+    assert one_err == ""
+    assert four_err == (
+        "Warning: the MIP search runs on one thread, not 4: this build of mipx has no oneTBB\n"
+    )
 
 
 def test_root_feasibility_jump_pass_limit() -> None:

@@ -1328,12 +1328,15 @@ int Cli::run(int argc, char* argv[]) {
         std::fprintf(stderr, "Error: --lazy-rows and --sifting cannot be combined\n");
         return 1;
     }
-    if (!search_profile_explicit && num_threads > 1) {
+    // What follows on the MIP search's threads goes by the count it runs on; an
+    // LP's barrier takes num_threads as given.
+    const int search_threads = mipx::MipSolver::searchThreads(num_threads);
+    if (!search_profile_explicit && search_threads > 1) {
         search_profile = mipx::SearchProfile::Aggressive;
     }
     // The solver ignores it there: re-adding removed cuts at nodes keeps node
     // bases valid only while one LP appends every global row (#766, #770).
-    if (root_cut_removal.value_or(false) && num_threads > 1) {
+    if (root_cut_removal.value_or(false) && search_threads > 1) {
         std::fprintf(stderr,
                      "Warning: --root-cut-removal applies to one thread only; "
                      "ignored with --threads %d\n",
@@ -1342,7 +1345,7 @@ int Cli::run(int argc, char* argv[]) {
     if (node_tableau_cuts && !node_cuts) {
         std::fprintf(stderr, "Warning: --node-tableau-cuts is ignored without --node-cuts\n");
     }
-    if (node_cuts && num_threads > 1) {
+    if (node_cuts && search_threads > 1) {
         std::fprintf(stderr,
                      "Warning: --node-cuts applies to one thread only; "
                      "ignored with --threads %d\n",
@@ -1465,10 +1468,10 @@ int Cli::run(int argc, char* argv[]) {
             // MIP solve — MipSolver prints its own banner.
             mipx::MipSolver solver;
             const bool collect_rapid_learning_bench_stats =
-                print_rapid_learning_bench_stats && verbose && num_threads <= 1;
+                print_rapid_learning_bench_stats && verbose && search_threads <= 1;
             const bool collect_conflict_bench_stats =
                 (print_conflict_bench_stats || collect_rapid_learning_bench_stats) &&
-                num_threads <= 1;
+                search_threads <= 1;
             solver.setNumThreads(num_threads);
             if (time_limit >= 0.0) {
                 solver.setTimeLimit(time_limit);
@@ -1792,11 +1795,11 @@ int Cli::run(int argc, char* argv[]) {
                 "cut_strengthening=%s objective_propagation=%s clique_table=%s "
                 "objective_integrality=%s "
                 "tree_pseudocosts=%s balanced_branch_score=%s geometric_restarts_requested=%s\n",
-                parallel_mode_name, static_cast<unsigned long long>(heuristic_seed), num_threads,
+                parallel_mode_name, static_cast<unsigned long long>(heuristic_seed), search_threads,
                 search_profile_name, conflicts_enabled ? "on" : "off",
-                conflict_ray_shortening && conflicts_enabled && num_threads <= 1 ? "on" : "off",
+                conflict_ray_shortening && conflicts_enabled && search_threads <= 1 ? "on" : "off",
                 bound_conflict_learning ? "on" : "off",
-                conflict_lp_proofs && conflicts_enabled && num_threads <= 1 ? "on" : "off",
+                conflict_lp_proofs && conflicts_enabled && search_threads <= 1 ? "on" : "off",
                 conflict_activity_branching ? "on" : "off", conflict_restart_threshold,
                 pre_lp_propagation ? "on" : "off", pre_lp_propagation_bounds ? "on" : "off",
                 tree_presolve_enabled ? "on" : "off", tree_presolve_min_frac,

@@ -861,7 +861,13 @@ public:
         cut_per_round_work_budget_ = std::max(1.0, per_round);
         cut_global_work_budget_ = std::max(1.0, global);
     }
-    void setNumThreads(Int n) { num_threads_ = n; }
+    /// Threads the search runs on when `requested` are asked for. The parallel
+    /// tree needs oneTBB, so a build without it has one: the settings that turn
+    /// off on several threads (conflicts, plunging, dives) then stay on.
+    [[nodiscard]] static Int searchThreads(Int requested);
+    /// Set the search's threads to searchThreads(n). Warns on stderr, verbose or
+    /// not, when that is fewer than n.
+    void setNumThreads(Int n);
     void setRootLpPolicy(RootLpPolicy policy) { root_lp_policy_ = policy; }
     /// Options of every dual simplex the search creates (root, racing root,
     /// node and heuristic LPs), under the two settings below, which are set on

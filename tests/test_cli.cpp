@@ -12,6 +12,7 @@
 
 #include "mipx/barrier.h"
 #include "mipx/io.h"
+#include "mipx/mip_solver.h"
 #include "mipx/pdlp.h"
 #include "mipx/presolve.h"
 #include "test_paths.hpp"
@@ -1419,7 +1420,8 @@ TEST_CASE("CLI: --root-cut-removal warns that more threads ignore it", "[cli]") 
         "ignored with --threads 2";
     const auto asked = runFeatures("--root-cut-removal --threads 2");
     CHECK(asked.exit_code == 0);
-    CHECK(asked.mentions(warning));
+    // Without oneTBB two threads are one, and the option applies.
+    CHECK(asked.mentions(warning) == (mipx::MipSolver::searchThreads(2) > 1));
     for (const char* flags :
          {"--root-cut-removal", "--threads 2", "--no-root-cut-removal --threads 2",
           "--root-cut-removal --no-root-cut-removal --threads 2"}) {
@@ -1429,6 +1431,15 @@ TEST_CASE("CLI: --root-cut-removal warns that more threads ignore it", "[cli]") 
         CHECK_FALSE(run.mentions("Warning: --root-cut-removal"));
     }
 }
+
+#ifndef MIPX_HAS_TBB
+TEST_CASE("CLI: more threads keep one thread's settings without oneTBB", "[cli]") {
+    const auto run = runFeatures("--threads 4");
+    CHECK(run.exit_code == 0);
+    CHECK(run.mentions("Warning: the MIP search runs on one thread, not 4"));
+    CHECK(run.mentions(" threads=1 search=default "));
+}
+#endif
 
 TEST_CASE("CLI: a progress row counts every open node", "[cli][mip]") {
     // Rows written before a node's children were queued, or before the rest of

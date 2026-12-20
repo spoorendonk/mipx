@@ -41,6 +41,34 @@ static LpProblem buildBranchingMip() {
     return lp;
 }
 
+#ifndef MIPX_HAS_TBB
+TEST_CASE("Parallel: without oneTBB four threads search as one", "[parallel]") {
+    CHECK(MipSolver::searchThreads(1) == 1);
+    CHECK(MipSolver::searchThreads(4) == 1);
+
+    const auto lp = readLp(mipx::test::testDataDir() + "/branching_mip.lp");
+    const auto solve = [&](MipSolver& solver, Int threads) {
+        solver.setVerbose(false);
+        solver.setPresolve(false);
+        solver.setCutsEnabled(false);
+        solver.setNumThreads(threads);
+        solver.load(lp);
+        return solver.solve();
+    };
+    MipSolver serial;
+    MipSolver four;
+    const auto expected = solve(serial, 1);
+    const auto result = solve(four, 4);
+    REQUIRE(expected.status == Status::Optimal);
+    CHECK(result.status == expected.status);
+    CHECK(result.objective == expected.objective);
+    CHECK(result.nodes == expected.nodes);
+    CHECK(result.lp_iterations == expected.lp_iterations);
+    CHECK(serial.getConflictStats().learned > 0);
+    CHECK(four.getConflictStats().learned == serial.getConflictStats().learned);
+}
+#endif
+
 #ifdef MIPX_HAS_TBB
 static LpProblem buildSymmetryBranchingMip() {
     LpProblem lp;

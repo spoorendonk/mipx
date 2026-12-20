@@ -157,6 +157,7 @@ void appendCertificateRow(LpProblem& model, std::span<const Index> indices,
     model.num_rows = model.matrix.numRows();
 }
 
+#ifdef MIPX_HAS_TBB  // Only the parallel tree uses these three.
 /// Admit tree workers' proposals to the shared tree cut pool (#796, #797):
 /// a cut too parallel to a pooled row, or past the size cap, is dropped. An
 /// admitted row also extends proof_rows when given. Clears the proposals and
@@ -233,6 +234,7 @@ LpRowBatch copyRowsFrom(const DualSimplexSolver& lp, Index first_row) {
     }
     return rows;
 }
+#endif
 
 /// Count binary, general-integer, and continuous variables.
 /// An integer variable with bounds [0,1] is reported as binary.
@@ -331,6 +333,7 @@ NodePolicy selectSearchPolicy(SearchProfile profile, Int stagnation_nodes) {
     }
 }
 
+#ifdef MIPX_HAS_TBB  // Only the parallel tree's portfolio logs it.
 const char* nodePolicyName(NodePolicy policy) {
     switch (policy) {
         case NodePolicy::BestFirst:
@@ -346,6 +349,7 @@ const char* nodePolicyName(NodePolicy policy) {
     }
     return "unknown";
 }
+#endif
 
 Int computeStrongBranchBudget(SearchProfile profile, Int node_depth, Int stagnation_nodes,
                               Int restart_stagnation_nodes) {
@@ -1819,6 +1823,24 @@ void MipSolver::OverheadBudget::charge(const Phase& phase, Clock::time_point now
     if (limit) {
         usage.seconds += std::chrono::duration<double>(now - phase.started).count();
         usage.work += std::min(work, std::numeric_limits<std::uint64_t>::max() - usage.work);
+    }
+}
+
+Int MipSolver::searchThreads(Int requested) {
+#ifdef MIPX_HAS_TBB
+    return requested;
+#else
+    return std::min<Int>(requested, 1);
+#endif
+}
+
+void MipSolver::setNumThreads(Int n) {
+    num_threads_ = searchThreads(n);
+    if (num_threads_ < n) {
+        std::fprintf(stderr,
+                     "Warning: the MIP search runs on one thread, not %d: "
+                     "this build of mipx has no oneTBB\n",
+                     n);
     }
 }
 

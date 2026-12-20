@@ -365,11 +365,6 @@ TEST_CASE("No learned clause cuts off a point it should keep", "[mip][conflicts]
     INFO("inherited " << inherited << " learned " << learned << " loose " << loose << " fallbacks "
                       << fallbacks);
     CHECK(inherited > 0);
-#ifndef MIPX_HAS_TBB
-    if (mode.threads > 1) {
-        return;  // Conflicts are off on several threads without the parallel tree.
-    }
-#endif
     CHECK((learned > 0) == (learning != Learning::Off));
     if (learning == Learning::Propagation || learning == Learning::All) {
         // A conflict that rests on an inherited bound has no reason for it: it

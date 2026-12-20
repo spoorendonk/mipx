@@ -3702,11 +3702,6 @@ TEST_CASE("Validity: conflicts through reduced-cost fixings keep the enumerated 
                               << total.ray_after_fixing_qualified << " explained "
                               << total.ray_explained << " learned " << total.bound_conflicts_learned
                               << " fallbacks " << total.bound_conflict_fallbacks);
-#ifndef MIPX_HAS_TBB
-    if (config.threads > 1) {
-        return;  // Conflicts are off on several threads without the parallel tree.
-    }
-#endif
     CHECK(total.rc_bounds_explained > 0);
     CHECK(total.ray_explained > 0);
     CHECK(total.bound_conflicts_learned > 0);

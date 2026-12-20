@@ -391,7 +391,7 @@ TEST_CASE("Slack cuts: optima match enumeration through a root restart", "[slack
 
 TEST_CASE("Slack cuts: nothing is removed with more threads", "[slackcuts]") {
     const Counts counts = checkRandomModels(768, 30, 2, false);
-    CHECK(counts.removed == 0);
+    CHECK((counts.removed == 0) == (MipSolver::searchThreads(2) > 1));
 }
 
 TEST_CASE("Root cuts: re-solves with perturbed costs keep the optimum", "[slackcuts]") {

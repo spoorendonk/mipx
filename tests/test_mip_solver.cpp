@@ -203,7 +203,7 @@ TEST_CASE("Serial branch trace maps presolved columns and enforces the cap", "[m
     solver.setNumThreads(2);
     solver.setSerialBranchObserver(observe, 100);
     CHECK(solver.solve().status == Status::Optimal);
-    CHECK(events.empty());
+    CHECK(events.empty() == (MipSolver::searchThreads(2) > 1));
     CHECK(solver.getSerialBranchEventsOmitted() == 0);
 }
 
@@ -4152,8 +4152,10 @@ TEST_CASE("MipSolver: watched no-goods preserve serial reuse across solves", "[m
     solver.setConflictsEnabled(true);
     solver.setNumThreads(2);
     CHECK(solver.solve().status == scan.status);
-    CHECK(solver.getConflictStats().learned == 0);
-    CHECK(solver.getConflictStats().watch_candidates == 0);
+    if (MipSolver::searchThreads(2) > 1) {
+        CHECK(solver.getConflictStats().learned == 0);
+        CHECK(solver.getConflictStats().watch_candidates == 0);
+    }
 }
 
 TEST_CASE("MipSolver: a checked LP ray drops an irrelevant branch bound", "[mip][conflicts]") {
@@ -4554,11 +4556,6 @@ TEST_CASE("MipSolver reuses ray conflicts that need the incumbent's bounds", "[m
         }
     }
     CAPTURE(shortened, scoped, resolved, reused, samples);
-#ifndef MIPX_HAS_TBB
-    if (config.threads > 1) {
-        return;  // Conflicts are off on several threads without the parallel tree.
-    }
-#endif
     CHECK(shortened > 0);
     CHECK(scoped > 0);
     CHECK(resolved > 0);
