@@ -499,6 +499,12 @@ Regression gates and benchmark scripts for Netlib LP, MIPLIB MIP, Mittelman, and
   LP method, `BasisStore` from `dualSimplex()`.
 - Dual simplex uses Devex pricing + bound flipping ratio test (BFRT).
 - Debug builds enable ASan + UBSan automatically.
+- A `mipx-solve` option is documented in `--help` and nowhere else: its
+  variable goes in `src/cli/options.h`, its entry in the table in
+  `src/cli/help.cpp` (one or two lines, the default read from the code, no
+  issue numbers or measurements), its branch in the parser in
+  `src/cli/main.cpp`. The parser refuses an option the table lacks, and a
+  test refuses one the parser lacks.
 - No external solver dependencies — everything from scratch. One exception,
   for bench targets only and opt-in: `-DMIPX_BENCH_HIGHS=ON` (OFF by default)
   fetches HiGHS (a release tag, pinned by hash) for `mipx-lpseq-replay-highs`,

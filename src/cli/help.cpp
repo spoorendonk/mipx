@@ -659,7 +659,8 @@ HelpGroup treeGroup(const CliOptions& c) {
              "Stop a node's LP once its bound is no better than the incumbent",
              onOff(c.lp_objective_cutoff)},
             {"--[no-]objective-integrality", "",
-             "Prune at the next value the objective can take, where its values form a grid",
+             "Where the objective's values form a grid, prune at the next of them and round the "
+             "final bound to the grid",
              onOff(c.objective_integrality)},
             {"--[no-]objective-propagation", "", "Propagate the incumbent's cutoff as a row",
              onOff(s.getObjectivePropagationEnabled())},
