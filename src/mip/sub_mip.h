@@ -94,8 +94,9 @@ inline constexpr Int kSubMipRinsNodeSpacing = 100;
 /// and outside the half of the total that bounds the heuristics.
 [[nodiscard]] bool treeHeuristicAllowed(const TreeHeuristicEffort& effort);
 
-/// The `effort.heuristic` from which treeHeuristicAllowed() says no, with the
-/// rest of `effort` as it is.
+/// What `effort.heuristic` has to stay below for treeHeuristicAllowed(). It is the
+/// limit at this `effort`: the total, which holds the heuristics' iterations too,
+/// moves it.
 [[nodiscard]] Real treeHeuristicLimit(const TreeHeuristicEffort& effort);
 
 /// What one call of RINS in the solve's own tree may use at least, under

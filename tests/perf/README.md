@@ -198,7 +198,11 @@ It also has 224 models of #957's screen, which the collection does not have
 There are four fresh sets. Sets 1 and 2, of 41 and 40 models, are from the
 collection, and main solved only 5 of each within 60 s: the collection has few
 easy models left that it solves with a tree. Sets 3 and 4, of 44 and 43 models,
-are from the other sources, and main solved 7 and 6 of them. They judge gaps. For the
+are from the other sources, and main solved 7 and 6 of them. They judge gaps.
+#971 was set 4's second read for heuristics: passed by the letter, not turned on by
+the hub's ruling. Its mean final gap was 19.27 against main's 19.33 %, but 19.09
+against 18.38 % without opm2-z7-s2-p1, where the change cannot have acted
+(https://github.com/spoorendonk/mipx/issues/971#issuecomment-7877172254). For the
 solved count and the time ratio, add a draw from the reserve with
 `--reserve COUNT`. How many of its 59 models are unread depends on the kind; at
 the start:

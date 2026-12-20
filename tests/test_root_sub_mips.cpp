@@ -64,6 +64,31 @@ LpProblem randomKnapsacks(std::mt19937& rng, Index columns, Index rows) {
     return lp;
 }
 
+/// Covering rows over a fifth of the columns each: a sub-MIP takes over 10000 LP
+/// iterations.
+LpProblem randomCover(std::mt19937& rng, Index columns, Index rows) {
+    LpProblem lp;
+    lp.num_cols = columns;
+    lp.num_rows = rows;
+    lp.obj.assign(columns, 1.0);
+    lp.col_lower.assign(columns, 0.0);
+    lp.col_upper.assign(columns, 1.0);
+    lp.col_type.assign(columns, VarType::Binary);
+    lp.row_lower.assign(rows, 1.0);
+    lp.row_upper.assign(rows, kInf);
+    std::uniform_int_distribution<int> die(0, 9);
+    std::vector<Triplet> entries;
+    for (Index i = 0; i < rows; ++i) {
+        for (Index j = 0; j < columns; ++j) {
+            if (die(rng) < 2) {
+                entries.push_back({i, j, 1.0});
+            }
+        }
+    }
+    lp.matrix = SparseMatrix(rows, columns, entries);
+    return lp;
+}
+
 }  // namespace
 
 TEST_CASE("Objective cutoff: only better points are found", "[rootsubmip]") {
@@ -1227,9 +1252,17 @@ TEST_CASE("Sub-MIP RINS: its limit is where its rule starts to say no", "[rootsu
     check({.heuristic = 10, .total = 1e6, .tree = 50000, .leaves = 10}, 111562.5);
     check({.heuristic = 10, .total = 1e6, .tree = 50000, .open_weight = 0.2, .leaves = 10},
           50625.0);
-    // With the heuristics' own iterations taken out of the total.
-    CHECK(treeHeuristicLimit(
-              {.heuristic = 100000, .total = 120000, .tree = 119000, .leaves = 10}) == 110000.0);
+    // Past 100000 it is half of the other iterations, 20000 here, that count: the
+    // limit holds for a heuristic whose iterations add to the total too.
+    TreeHeuristicEffort effort{.heuristic = 100000, .total = 120000, .tree = 119000, .leaves = 10};
+    CHECK(treeHeuristicLimit(effort) == 110000.0);
+    effort.heuristic += 9999.0;
+    effort.total += 9999.0;
+    CHECK(treeHeuristicLimit(effort) == 110000.0);
+    CHECK(treeHeuristicAllowed(effort));
+    effort.heuristic += 1.0;
+    effort.total += 1.0;
+    CHECK_FALSE(treeHeuristicAllowed(effort));
 }
 
 TEST_CASE("LP iteration limit: it ends a solve and those nested in it", "[rootsubmip]") {
@@ -1328,6 +1361,37 @@ TEST_CASE("Sub-MIP RINS: the limit on a call leaves one below its floor alone", 
         }
     }
     CHECK(ran > 0);
+}
+
+TEST_CASE("Sub-MIP RINS: the limit on a call ends one past it", "[rootsubmip]") {
+    std::mt19937 rng(9712);
+    Int cut = 0;
+    for (Int k = 0; k < 2; ++k) {
+        const LpProblem lp = randomCover(rng, 100, 400);
+        CAPTURE(k);
+        MipSolver solver;
+        useWeakRoot(solver);
+        // RINS is due once in 100 nodes, so it makes one call.
+        solver.setNodeLimit(60);
+        solver.setSubMipStallNodes(0);
+        solver.setSubMipRinsIterationLimit(true);
+        solver.load(lp);
+        const MipResult result = solver.solve();
+        const auto& stats = solver.getSubMipRinsStats();
+        if (stats.sub_mips_lp_limited == 0) {
+            continue;
+        }
+        ++cut;
+        REQUIRE(stats.sub_mips == 1);
+        // Every column is integer, so the share left open is what is not fixed.
+        // The dive's few iterations count in full, but here as the sub-MIP's.
+        const Real charge = static_cast<Real>(stats.lp_iterations) * (1.0 - stats.fixing_rate);
+        CAPTURE(stats.lp_iterations, stats.fixing_rate, charge);
+        CHECK(charge >= 0.95 * kSubMipRinsCallFloor);
+        // What its rule grants a tree that has just started, and a node's overrun.
+        CHECK(charge <= 10000.0 + 0.05 * static_cast<Real>(result.lp_iterations) + 500.0);
+    }
+    CHECK(cut > 0);
 }
 
 TEST_CASE("Stall limit: it ends a tree that has an incumbent to stall against", "[rootsubmip]") {
