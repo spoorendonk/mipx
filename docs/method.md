@@ -139,7 +139,7 @@ $$
 \end{algorithm}
 ```
 
-- **Small bases:** under 500 rows, the search reads only columns, at most 8 of each count, and stops at a pivot with $(r_i - 1)(c_j - 1)$ of at most 5% of the rows left, or 1.
+- **Small bases:** under 500 rows, the search reads only columns, at most 8 of each count, and stops after a count once its best pivot has $(r_i - 1)(c_j - 1)$ of at most 5% of the rows left, or 1.
 - **Updates:** [Forrest–Tomlin](https://doi.org/10.1007/BF01584548) stores the spike in $U$ and one row eta $R$; the product form stores the whole column $B^{-1} a_q$.
 - **When an LP refactorizes:** after at least 50 updates, once their work in the solves reaches 4 times that of a factorization; when they hold over twice the entries of the factors; or after 5000 updates.
 - **When a MIP's LP refactorizes:** after 75 updates below 2000 rows, else 150; on bases under 256 rows also when the updates hold over twice the entries of the factors.
@@ -291,7 +291,7 @@ where $A$ holds the columns whose term is above its least activity at $\bar x$.
 - The families on by default are Gomory, tableau, [mixed-integer rounding](https://doi.org/10.1287/opre.49.3.363.11211) and its complemented form, strong Chvátal-Gomory, cover, lifted cover, clique, implied bound, zero-half, mod-k, mixing and path cuts.
 - The number of rounds is limited by the model's size, and no new round starts after the first once the loop has used 20% of the time limit.
 - A family whose cuts bring little bound gain for their work is paused and tried again later.
-- Tree nodes separate no new cuts by default. Root cuts that left the LP can return there when a node's point violates them. Slack cuts are removed on one thread only.
+- Tree nodes separate no new cuts by default. Root cuts that left the LP can return there when a node's point violates them.
 
 | Name | Default | Options |
 |---|---|---|
@@ -442,7 +442,6 @@ $$
 \end{algorithm}
 ```
 
-- Conflicts are learned on one thread only by default.
 - Conflicts only prune nodes and steer branching. They add no rows to the LP.
 - A node pruned because its LP reached the incumbent's value teaches no conflict by default.
 - The pool holds 512 conflicts and drops one after 64 nodes without use. Learning shorter conflicts from propagation reasons, as in [conflict analysis](https://doi.org/10.1016/j.disopt.2006.10.006), is off by default.
@@ -496,7 +495,7 @@ With $H$ the LP iterations spent on sub-MIPs, each scaled by the share of column
 | [Feasibility jump](https://doi.org/10.1007/s12532-023-00234-8) | before the root LP, for at most 3 seconds or a quarter of the time left; again after the cuts | moves one column at a time to reduce the row violations, without an LP |
 | Roundings | after the cuts | round $\bar x$ to the nearest integers, by shifts, at random, along cliques, or with propagation; one version solves an LP for the continuous columns |
 | [Feasibility pump](https://doi.org/10.1007/s10107-004-0570-3), RENS LP | small root, no incumbent | a few short LPs, then rounding |
-| RINS LP, [local branching](https://doi.org/10.1007/s10107-003-0395-5), crossover, proximity | small root, with an incumbent | one short LP near $x^*$, then rounding; local branching adds $\sum_j \lvert x_j - x^*_j \rvert \le k$ over the binaries, $k = 8, 16, 24$ |
+| RINS LP, [local branching](https://doi.org/10.1007/s10107-003-0395-5), crossover, proximity | small root, with an incumbent; RINS LP also in the tree | one short LP near $x^*$, then rounding; local branching adds $\sum_j \lvert x_j - x^*_j \rvert \le k$ over the binaries, $k = 8, 16, 24$ |
 | 1-opt, 2-opt | after the cuts, with an incumbent | move one or two integer columns of $x^*$ by 1 |
 | Reduced-cost and [RENS](https://doi.org/10.1007/s12532-013-0060-9) sub-MIPs | after the roundings, also without an incumbent | branch-and-cut on the neighbourhood, at most 200 nodes |
 | [RINS](https://doi.org/10.1007/s10107-004-0518-7) sub-MIP | in a tree on one thread, with an incumbent | branch-and-cut on $N_{\mathrm{RINS}}$ at the node's LP point |
