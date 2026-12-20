@@ -2376,11 +2376,13 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
     // every substitution postsolved after it (#990).
     // x_k multiplies the rest, and terms that cancel leave x_j small next to
     // it. So the rests together, each times its column's largest value, may
-    // move x_j by kPrimalFeasTol at most. They are exact (fma): a true multiple
-    // leaves none, however wide x_k is.
+    // move by kPrimalFeasTol at most both x_j, for its substitution, and the
+    // row's activity, for a side rounded to a multiple of `a`. They are exact
+    // (fma): a true multiple leaves none, however wide x_k is.
     auto integralOver = [&](Index r, Real a) -> bool {
         constexpr Real kRoundingRel = 16 * std::numeric_limits<Real>::epsilon();
         const Real scale = 1.0 / a;
+        const Real per_rest = std::max(1.0, std::abs(scale));
         Real moved = 0.0;
         for (const auto [k, ak] : work_->row(r)) {
             if (!isActive(k, ak)) {
@@ -2393,7 +2395,7 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
             }
             const Real rest = std::fma(-std::round(quotient), a, ak);
             if (rest != 0.0) {
-                moved += std::abs(rest * scale) *
+                moved += std::abs(rest) * per_rest *
                          std::max(std::abs(lp.col_lower[k]), std::abs(lp.col_upper[k]));
                 if (moved > kPrimalFeasTol) {
                     return false;

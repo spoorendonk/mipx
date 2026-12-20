@@ -1902,6 +1902,31 @@ TEST_CASE("Regression #990: an integer pivot's test keeps to its rows' sides", "
         INFO("reduced:\n" << describe(reduced) << "postsolved" << describe(full));
         CHECK((!pointFeasible(reduced, xr, kFeasTol) || pointFeasible(cancelling, full, kFeasTol)));
     }
+
+    // The same coefficients in an inequality, whose side of 500 was rounded to
+    // 0: the one optimum is 3e-5 past that.
+    const LpProblem cut =
+        makeModel(Sense::Maximize, {0, 1, 1, 1}, {-kInf, 0, 0, 0}, {kInf, 1e7, 1, 1}, {I, I, B, B},
+                  {{1000, 1000.000000000003, 1000, 0}, {1000, 1000, 0, 0}, {1, 0, 0, 1}},
+                  {-kInf, 0, -kInf}, {500, kInf, 0});
+    const std::vector<Real> optimum = {-1e7, 1e7, 0, 1};
+    REQUIRE(pointFeasible(cut, optimum, kFeasTol));
+    for (const PresolveCase& pc : randomCheckCases()) {
+        INFO("cut side, presolve case: " << pc.name);
+        Presolver presolver;
+        presolver.setOptions(pc.options);
+        const LpProblem reduced = presolver.presolve(cut);
+        REQUIRE_FALSE(presolver.isInfeasible());
+        std::vector<Real> xr;
+        for (const Index j : presolver.colMapping()) {
+            xr.push_back(optimum[j]);
+        }
+        const std::vector<Real> full = presolver.postsolve(xr);
+        INFO("reduced:\n" << describe(reduced) << "postsolved" << describe(full));
+        CHECK(pointFeasible(reduced, xr, kFeasTol));
+        CHECK(pointFeasible(cut, full, kFeasTol));
+        CHECK_THAT(full[1], WithinAbs(1e7, kObjTol));
+    }
 }
 
 // The 2-D enumeration (two continuous columns) is new with #258 and only the
