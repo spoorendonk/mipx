@@ -90,9 +90,10 @@ Real ObjectiveLattice::pruneBound(Real incumbent) const {
     if (!detected() || !std::isfinite(incumbent)) {
         return standard;
     }
-    // Every solution the standard test keeps is below `standard`, so on the
-    // lattice it is at or below the last lattice point there. The incumbent
-    // need not be on the lattice itself: a root fixing may exclude it.
+    // A best solution that the standard test keeps is below `standard` and on
+    // the lattice, so at or below the last lattice point there. Others need not
+    // be on it, nor the incumbent: a column can be implied integer at a best
+    // solution only, and a root fixing may exclude the incumbent.
     const Real below = offset + (std::floor((standard - offset) / scale) * scale);
     const Real margin =
         std::max(kLatticeMargin * scale, kRelativeMargin * std::max(1.0, std::abs(below)));

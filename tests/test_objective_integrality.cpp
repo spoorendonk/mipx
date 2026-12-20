@@ -367,16 +367,21 @@ TEST_CASE("ObjectiveLattice: a cost that is not finite means no lattice", "[obji
 }
 
 TEST_CASE("ObjectiveLattice: a coefficient's residual is exact", "[objint]") {
-    // 8e8 + 0.1 is the double nearest to its p / 10, yet up to 6e-8 off it. In
-    // doubles the difference reads 0; over [0, 1e5] it is more than the margin.
-    const Real cost = 8e8 + 0.1;
+    // 1e6 + 0.1 is the double nearest to its p / 10, yet about 2e-11 off it. In
+    // doubles the difference reads 0; over [0, 1e7] it is more than the margin.
+    const Real cost = 1e6 + 0.1;
     const auto over = [&](Real reach) {
         return detectObjectiveLattice(boxProblem({cost, 1.0}, {VarType::Integer, VarType::Integer},
                                                  {0.0, 0.0}, {reach, 5.0}))
             .detected();
     };
-    REQUIRE(std::fma(10.0, cost, -8000000001.0) != 0.0);
-    CHECK_FALSE(over(1e5));
+    REQUIRE(cost == 10000001.0 / 10.0);
+    REQUIRE(std::fma(10.0, cost, -10000001.0) != 0.0);
+    CHECK(over(5.0));
+    CHECK_FALSE(over(1e7));
+    // 8e8 + 0.1 is over 1e-9 off, so it is no p / 10 over any range.
+    CHECK_FALSE(detectObjectiveLattice(boxProblem({8e8 + 0.1}, {VarType::Integer}, {0.0}, {1.0}))
+                    .detected());
     // A small cost as written, over any range.
     for (const Real reach : {5.0, kInf}) {
         CHECK(detectObjectiveLattice(boxProblem({0.1, 0.3}, {VarType::Integer, VarType::Integer},

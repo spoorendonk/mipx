@@ -1353,7 +1353,8 @@ public:
     /// The lattice the last solve detected; undetected when the option is off
     /// or the objective is not integral. It describes the solver's
     /// internal model, not the one loaded: the presolved minimization (a
-    /// maximization negated) with the root's fixings folded into the offset.
+    /// maximization negated). The root's fixings are folded into the offset,
+    /// unless the solve ended at the root or they hid the lattice.
     [[nodiscard]] const ObjectiveLattice& getObjectiveLattice() const { return objective_lattice_; }
     /// Called with every solution submitted as an incumbent (from a
     /// heuristic, an integral node LP or the root), whether or not it improves
