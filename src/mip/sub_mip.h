@@ -28,6 +28,8 @@ struct SubMipSettings {
     Int root_submip_level = 0;
     /// MipSolver::setSubMipRinsEnabled.
     bool submip_rins = false;
+    /// MipSolver::setRootCentralRoundingEnabled; only for a first incumbent.
+    bool central_rounding = false;
     /// MipSolver::setStallNodeLimit.
     Int stall_nodes = 0;
     /// MipSolver::setLpIterationLimit.

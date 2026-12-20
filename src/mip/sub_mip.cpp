@@ -41,6 +41,7 @@ void loadSubMip(MipSolver& sub_solver, const LpProblem& sub, const SubMipSetting
     sub_solver.setRootSubMipsEnabled(settings.root_submip_level > 0);
     sub_solver.setRootSubMipLevel(settings.root_submip_level);
     sub_solver.setSubMipRinsEnabled(settings.submip_rins);
+    sub_solver.setRootCentralRoundingEnabled(settings.central_rounding);
     sub_solver.setStallNodeLimit(settings.stall_nodes);
     sub_solver.setLpIterationLimit(settings.lp_iterations);
     // The limit ends there: in nested sub-MIPs it cost turia its incumbent (#881).
@@ -505,22 +506,24 @@ MipResult MipSolver::solveRootSubMip(const DomainPropagator& domain, Real fixing
             ? std::optional<Int>(static_cast<Int>(std::clamp(lp_iterations, 0.0, kMaxInt)))
             : std::nullopt;
     NestedSubMips nested;
-    MipResult result = solveSubMip(sub,
-                                   {.lp_options = lpOptions(),
-                                    .row_price_actual_work = dual_row_price_actual_work_,
-                                    .retain_dse = dual_retain_dse_weights_,
-                                    .seed = heuristic_seed_ ^ mixHash(salt),
-                                    .node_limit = node_limit,
-                                    .presolve = true,
-                                    .cuts = true,
-                                    .cutoff = incumbent,
-                                    .root_submip_level = level,
-                                    .submip_rins = submip_rins_enabled_,
-                                    .stall_nodes = submip_stall_nodes_,
-                                    .lp_iterations = lp_iteration_limit,
-                                    .plunge_depth = submip_plunge_depth_,
-                                    .nested_cut_rounds = nested_submip_cut_rounds_},
-                                   Deadline::after(timeLeft()), &nested);
+    MipResult result =
+        solveSubMip(sub,
+                    {.lp_options = lpOptions(),
+                     .row_price_actual_work = dual_row_price_actual_work_,
+                     .retain_dse = dual_retain_dse_weights_,
+                     .seed = heuristic_seed_ ^ mixHash(salt),
+                     .node_limit = node_limit,
+                     .presolve = true,
+                     .cuts = true,
+                     .cutoff = incumbent,
+                     .root_submip_level = level,
+                     .submip_rins = submip_rins_enabled_,
+                     .central_rounding = root_central_rounding_enabled_ && incumbent == kInf,
+                     .stall_nodes = submip_stall_nodes_,
+                     .lp_iterations = lp_iteration_limit,
+                     .plunge_depth = submip_plunge_depth_,
+                     .nested_cut_rounds = nested_submip_cut_rounds_},
+                    Deadline::after(timeLeft()), &nested);
     // As in HiGHS, the nodes of the sub-MIPs nested in a sub-MIP are its own
     // too, scaled by what their fixings left open, at least one each.
     result.nodes += nested.nodes;

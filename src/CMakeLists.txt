@@ -60,7 +60,9 @@ add_library(mipx STATIC
     heuristics/rounding.cpp
     heuristics/diving.cpp
     heuristics/rins.cpp
+    heuristics/central_rounding.cpp
     heuristics/lp_rounding.cpp
+    heuristics/rounded_point.cpp
     heuristics/rens.cpp
     heuristics/feaspump.cpp
     heuristics/local_branching.cpp

@@ -255,6 +255,9 @@ Primal heuristics (MIP):
                                           4)
   --root-lp-rounding-iterations N         Iterations of each LP that completes a rounding at the
                                           root. 0 skips the heuristic (default 10000)
+  --[no-]root-central-rounding            Without a point, round the LP's analytic centre before the
+                                          root LP, and from the LP's optimum towards it after
+                                          (default off)
   --root-heur-max-int-inf N               Run the root's LP heuristics with at most this many
                                           fractional columns (default 12)
   --root-heur-max-int-vars N              And with at most this many integer columns (default 96)

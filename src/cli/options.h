@@ -146,6 +146,7 @@ struct CliOptions {
     mipx::Int root_heur_max_int_vars = 96;
     std::optional<mipx::Int> root_feasjump_restarts;
     std::optional<mipx::Int> root_lp_rounding_iterations;
+    std::optional<bool> root_central_rounding;
     std::optional<bool> pre_root_fj;
     std::optional<mipx::Int> pre_root_fj_fresh_retries;
     std::optional<mipx::Int> pre_root_fj_fresh_work;

@@ -2786,6 +2786,42 @@ TEST_CASE("Pre-root Feasibility Jump publishes a feasible point before solving t
     CHECK_THAT(first[1], WithinAbs(binary ? 1.0 : 0.2, 1e-8));
 }
 
+TEST_CASE("MipSolver: root central rounding finds the first point", "[mip]") {
+    // y binary, locked both ways, has a point at 1 only; the best is x = 1.
+    LpProblem problem;
+    problem.num_cols = 2;
+    problem.obj = {1.0, 0.0};
+    problem.col_lower = {0.0, 0.0};
+    problem.col_upper = {3.0, 1.0};
+    problem.col_type = {VarType::Continuous, VarType::Binary};
+    problem.col_names = {"x", "y"};
+    problem.num_rows = 3;
+    problem.row_lower = {-kInf, 2.0, -kInf};
+    problem.row_upper = {0.0, kInf, 9.0};
+    problem.row_names = {"open", "demand", "cap"};
+    problem.matrix = SparseMatrix(
+        3, 2, {{0, 0, 1.0}, {0, 1, -4.0}, {1, 0, 1.0}, {1, 1, 1.0}, {2, 0, 1.0}, {2, 1, 6.0}});
+    CHECK_FALSE(MipSolver{}.getRootCentralRoundingEnabled());
+    for (const bool enabled : {false, true}) {
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.setPresolve(false);
+        solver.setPreRootFeasibilityJumpEnabled(false);
+        solver.setRootCentralRoundingEnabled(enabled);
+        std::string first;
+        solver.setIncumbentObserver([&](std::span<const Real>, const std::string& source) {
+            if (first.empty()) {
+                first = source;
+            }
+        });
+        solver.load(problem);
+        const auto result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        CHECK_THAT(result.objective, WithinAbs(1.0, 1e-7));
+        CHECK((first == "central_rounding") == enabled);
+    }
+}
+
 TEST_CASE("Pre-root Feasibility Jump bounds deterministic work on conflicting rows",
           "[mip][heuristics]") {
     LpProblem model;
