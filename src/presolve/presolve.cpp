@@ -7301,7 +7301,7 @@ Index Presolver::tightenCoefficients(LpProblem& lp, std::vector<bool>& col_remov
 // in its order: the Chvátal–Gomory strengthening of an all-integer
 // inequality, then strengthenCoefs on each one-sided row. Translated in
 // HiGHS's compensated arithmetic (cdouble.h) and tolerances. Deviations,
-// all but the last three outside the reductions' arithmetic:
+// all but the last five outside the reductions' arithmetic:
 // - The activity bounds are of the column bounds. HiGHS's also take the
 //   implied bounds it keeps apart from them; mipx's activity bound
 //   tightening writes those into the column bounds.
@@ -7323,6 +7323,15 @@ Index Presolver::tightenCoefficients(LpProblem& lp, std::vector<bool>& col_remov
 //   off feasible points where its column is far from 0 (#989).
 // - A CG rounding's coefficients may be weaker than the row's only by what
 //   the feasibility tolerance covers over the columns' ranges (#989).
+// - strengthenCoefs's d is of the compensated activity bound, which HiGHS
+//   rounds to a double first. Where every coefficient becomes d, the new
+//   side is a multiple of d, and it missed that multiple by the rounding: in
+//   a row of size 14000 with d = 5e-5, by 4e-8 of d. The CG step, which
+//   scales the row to small integers, then rounded the side down a whole
+//   unit and cut off the optimum (#994).
+// - strengthenCoefs leaves a row whose d is within the feasibility tolerance
+//   and the row's recorded rounding. Every point of the columns' bounds meets
+//   such a row, and it would be left with coefficients that small (#994).
 Index Presolver::strengthenIntegerRows(LpProblem& lp, const std::vector<bool>& col_removed,
                                        const std::vector<bool>& row_removed,
                                        std::vector<Index>& row_active_nnz,
@@ -7364,7 +7373,7 @@ Index Presolver::strengthenIntegerRows(LpProblem& lp, const std::vector<bool>& c
 
     // The row's activity bounds over the column bounds, summed as HiGHS's
     // HighsLinearSumBounds sums them; infinite when a term is.
-    const auto activityBounds = [&](Real& sum_lower, Real& sum_upper) {
+    const auto activityBounds = [&](CDouble& sum_lower, CDouble& sum_upper) {
         CDouble lower = 0.0;
         CDouble upper = 0.0;
         bool lower_inf = false;
@@ -7387,8 +7396,8 @@ Index Presolver::strengthenIntegerRows(LpProblem& lp, const std::vector<bool>& c
                 upper_inf = true;
             }
         }
-        sum_lower = lower_inf ? -kInfinity : static_cast<Real>(lower);
-        sum_upper = upper_inf ? kInfinity : static_cast<Real>(upper);
+        sum_lower = lower_inf ? CDouble(-kInfinity) : lower;
+        sum_upper = upper_inf ? CDouble(kInfinity) : upper;
     };
 
     // The row's sides as HiGHS's model holds them: a side at or past
@@ -7402,8 +7411,8 @@ Index Presolver::strengthenIntegerRows(LpProblem& lp, const std::vector<bool>& c
         Real lo = 0.0;
         Real up = 0.0;
         sides(i, lo, up);
-        Real sum_lower = 0.0;
-        Real sum_upper = 0.0;
+        CDouble sum_lower = 0.0;
+        CDouble sum_upper = 0.0;
         activityBounds(sum_lower, sum_upper);
         return sum_lower >= lo - kPrimalFeasTol && sum_upper <= up + kPrimalFeasTol;
     };
@@ -7652,6 +7661,9 @@ Index Presolver::strengthenIntegerRows(LpProblem& lp, const std::vector<bool>& c
         };
         std::vector<CoefChange> coef_changes;
         const auto strengthenCoefs = [&](Real direction, CDouble max_abs_coef_value) {
+            if (max_abs_coef_value <= heuristic_detail::kFeasTol + foldedRounding(i)) {
+                return;
+            }
             Real& side = direction > 0.0 ? lp.row_upper[i] : lp.row_lower[i];
             CDouble rhs = side;
             Real shift = 0.0;
@@ -7695,14 +7707,14 @@ Index Presolver::strengthenIntegerRows(LpProblem& lp, const std::vector<bool>& c
 
         // The CG step may have moved a side.
         sides(i, row_lo, row_up);
-        Real sum_lower = 0.0;
-        Real sum_upper = 0.0;
+        CDouble sum_lower = 0.0;
+        CDouble sum_upper = 0.0;
         activityBounds(sum_lower, sum_upper);
-        if (!lower_finite && upper_finite && sum_upper != kInfinity) {
-            strengthenCoefs(1.0, CDouble(sum_upper) - row_up);
+        if (!lower_finite && upper_finite && sum_upper < kInfinity) {
+            strengthenCoefs(1.0, sum_upper - row_up);
         }
-        if (!upper_finite && lower_finite && sum_lower != -kInfinity) {
-            strengthenCoefs(-1.0, row_lo - CDouble(sum_lower));
+        if (!upper_finite && lower_finite && sum_lower > -kInfinity) {
+            strengthenCoefs(-1.0, row_lo - sum_lower);
         }
     }
 

@@ -1765,8 +1765,8 @@ TEST_CASE("Validity: presolve keeps the optimum of random models with large coef
     checkRandomLargeCoefs(992, 0, 400);
 }
 
-// About 1 model in 4000 fails: integer-row strengthening's rounding (#994), and
-// models feasible only within the integrality tolerance.
+// About 1 model in 12000 fails: an equation a hair off a multiple of its unit,
+// feasible only within the integrality tolerance.
 TEST_CASE("Presolve fuzz: a random draw with large coefficients", "[.presolve-fuzz-large]") {
     checkRandomLargeCoefs(envInt("MIPX_FUZZ_SEED", 1), envInt("MIPX_FUZZ_FIRST", 0),
                           envInt("MIPX_FUZZ_COUNT", 4000));
@@ -2176,6 +2176,55 @@ TEST_CASE("Regression #992: a row's side is rounded within the row tolerance", "
                 auditPresolve(model.second, pc);
                 auditPresolve(withoutObjective(model.second), pc);
             }
+        }
+    }
+}
+
+// Integer-row strengthening sets the first row's coefficients to d, its largest
+// activity less its side, small next to the row's numbers. The new side missed
+// its multiple of d by the rounding of those, and the Chvatal-Gomory step rounded
+// it down a whole d.
+TEST_CASE("Regression #994: strengthening a row keeps the optimum its rounding would cut off",
+          "[validity]") {
+    constexpr auto I = VarType::Integer;
+    constexpr auto B = VarType::Binary;
+    // d = 5e-7, within the feasibility tolerance: every point is.
+    const LpProblem within =
+        makeModel(Sense::Maximize, {9, 9}, {0, 0}, {4, 1}, {I, B},
+                  {{1000.0000000000002, 1000.0000000000002}}, {-kInf}, {4999.9999994999998});
+    // d = 5e-5 once x3 is fixed at 4: (0, 1, 1, 3) is the optimum, 17.
+    const LpProblem above =
+        makeModel(Sense::Maximize, {2, 7, 10, 0}, {-1, 1, 0, 0}, {0, 2, 1, 4}, {I, I, B, I},
+                  {{0, 14000, 14000.000000000009, -7000.0000000000018},
+                   {-0.99999999999999978, 1.0000000000000002, -0.99999999999999978, 0}},
+                  {-kInf, -kInf}, {13999.999949999999, 2.0000049999999998});
+    // d = 5e-6 once x0 is fixed at 0, which cut off (0, 0, 3).
+    const LpProblem feasibility =
+        makeModel(Sense::Maximize, {0, 0, 0}, {0, -1, -1}, {1, 1, 3}, {I, I, I},
+                  {{200000.00000000006, -99999.999999999913, 100000}, {0, 100000, 100000}},
+                  {-kInf, 199999.99999499999}, {399999.99999500002, kInf});
+    const std::vector<std::pair<std::string, LpProblem>> models = {
+        {"within", within}, {"above", above}, {"feasibility", feasibility}};
+    std::vector<PresolveCase> cases = presolveCases();
+    cases.push_back({"MIP defaults", PresolveOptions::mip()});
+    for (const auto& model : models) {
+        DYNAMIC_SECTION("model: " << model.first) {
+            for (const PresolveCase& pc : cases) {
+                auditPresolve(model.second, pc);
+                auditPresolve(withoutObjective(model.second), pc);
+            }
+        }
+    }
+
+    // A row left alone keeps its coefficients: no 5e-7 for 1000.
+    PresolveOptions options = PresolveOptions::mip();
+    Presolver presolver;
+    presolver.setOptions(options);
+    presolver.setMaxRounds(1);
+    const LpProblem reduced = presolver.presolve(within);
+    for (Index i = 0; i < reduced.num_rows; ++i) {
+        for (const Real a : reduced.matrix.row(i).values) {
+            CHECK(std::abs(a) > 0.5);
         }
     }
 }
