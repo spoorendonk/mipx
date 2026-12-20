@@ -475,7 +475,7 @@ TEST_CASE("Barrier split free columns: recentering keeps the difference", "[barr
 TEST_CASE("BarrierSolver: the compact dual recenters equality prices only", "[barrier]") {
     // #865: an equality's price is a split free column of the compact dual. A
     // ranged row's price has two halves as well, but with a cost each, so
-    // moving both would change the objective. Both rows hold at the optimum
+    // moving both would change the objective. Both rows bind at the optimum
     // (3, 1, 0), with prices 1.5 and -0.5.
     LpProblem lp;
     lp.num_cols = 3;
@@ -501,6 +501,7 @@ TEST_CASE("BarrierSolver: the compact dual recenters equality prices only", "[ba
     const auto result = solver.solve();
     REQUIRE(result.status == Status::Optimal);
     REQUIRE(solver.usedDualization());
+    CHECK(solver.splitPairs().size() == 1);
     CHECK_THAT(result.objective, WithinAbs(5.0, 1e-5));
     const auto x = solver.getPrimalValues();
     CHECK_THAT(x[0], WithinAbs(3.0, 1e-5));
@@ -508,6 +509,29 @@ TEST_CASE("BarrierSolver: the compact dual recenters equality prices only", "[ba
     const auto y = solver.getDualValues();
     CHECK_THAT(y[0], WithinAbs(1.5, 1e-5));
     CHECK_THAT(y[1], WithinAbs(-0.5, 1e-5));
+}
+
+TEST_CASE("BarrierSolver: the primal form's split pairs are its free columns", "[barrier]") {
+    // x0 is free and costs nothing, x1 is boxed and x2 has a lower bound only.
+    LpProblem lp;
+    lp.num_cols = 3;
+    lp.num_rows = 1;
+    lp.obj = {0.0, 0.0, 1.0};
+    lp.col_lower = {-kInf, 0.0, 0.0};
+    lp.col_upper = {kInf, 1.0, kInf};
+    lp.col_type.assign(3, VarType::Continuous);
+    lp.row_lower = {1.0};
+    lp.row_upper = {2.0};
+    lp.matrix = SparseMatrix(1, 3, {{0, 0, 1.0}, {0, 1, 1.0}, {0, 2, 1.0}});
+    BarrierOptions opts;
+    opts.verbose = false;
+    opts.presolve = false;
+    opts.algorithm = BarrierAlgorithm::CpuSparseCholesky;
+    BarrierSolver solver;
+    solver.setOptions(opts);
+    solver.load(lp);
+    REQUIRE(solver.solve().status == Status::Optimal);
+    CHECK(solver.splitPairs() == std::vector<std::pair<Index, Index>>{{0, 1}});
 }
 
 TEST_CASE("barrierMayUseGpu: only a GPU build's default loop", "[barrier]") {
@@ -559,6 +583,7 @@ TEST_CASE("BarrierSolver: pilot-ja and perold solve after the aggregator", "[bar
     BarrierSolver solver;
     BarrierOptions opts;
     opts.verbose = false;
+    opts.algorithm = BarrierAlgorithm::CpuSparseCholesky;  // the GPU loop does not recenter
     solver.setOptions(opts);
     solver.load(reduced);
     REQUIRE(solver.solve().status == Status::Optimal);

@@ -2013,6 +2013,18 @@ void BarrierSolver::clearTransformedSolution() {
     primal_orig_.assign(static_cast<size_t>(original_.num_cols), 0.0);
 }
 
+std::vector<std::pair<Index, Index>> BarrierSolver::splitPairs() const {
+    std::vector<std::pair<Index, Index>> pairs;
+    for (const auto& e : dualized_ ? dual_row_expr_ : col_expr_) {
+        // A ranged row's two multipliers are no such pair: their costs are
+        // not opposite. The scaling treats both halves alike.
+        if (e.col_a >= 0 && e.col_b >= 0 && cstd_[e.col_a] == -cstd_[e.col_b]) {
+            pairs.emplace_back(e.col_a, e.col_b);
+        }
+    }
+    return pairs;
+}
+
 std::vector<Real> BarrierSolver::getPrimalValues() const {
     return primal_orig_;
 }
@@ -2522,15 +2534,7 @@ BarrierIpmOutcome BarrierSolver::solveStandardForm(std::vector<Real>& z, std::ve
     const auto stopped = [&] {
         return options_.stop_flag != nullptr && options_.stop_flag->load(std::memory_order_relaxed);
     };
-    // The free columns of the primal form, or the equality rows' multipliers
-    // of the compact dual. A ranged row's two multipliers are no such pair:
-    // their costs are not opposite. The scaling treats both halves alike.
-    std::vector<std::pair<Index, Index>> split_pairs;
-    for (const auto& e : dualized_ ? dual_row_expr_ : col_expr_) {
-        if (e.col_a >= 0 && e.col_b >= 0 && cstd_[e.col_a] == -cstd_[e.col_b]) {
-            split_pairs.emplace_back(e.col_a, e.col_b);
-        }
-    }
+    const auto split_pairs = splitPairs();
     // One IPM run on a CPU backend with `opts` (options_ but for the retry's
     // starting point); on failure last_error_ says why. ipm_ran says whether
     // its setup succeeded and the IPM loop started.

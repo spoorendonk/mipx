@@ -11,6 +11,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace mipx {
@@ -213,6 +214,10 @@ public:
     [[nodiscard]] Index standardFormRows() const { return aeq_.numRows(); }
     [[nodiscard]] Index standardFormCols() const { return aeq_.numCols(); }
     [[nodiscard]] bool usedDualization() const { return dualized_; }
+    // The standard-form columns that are the two halves p and n of a split
+    // free variable p - n: the free columns of the primal form, or the
+    // equality rows' prices of the compact dual (#865).
+    [[nodiscard]] std::vector<std::pair<Index, Index>> splitPairs() const;
     [[nodiscard]] bool usedGpu() const { return used_gpu_; }
     // The Newton-system backend the last solve tried last: the one Auto
     // chose, or the other after it failed (#140). Auto itself when none ran

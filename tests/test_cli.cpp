@@ -1164,9 +1164,9 @@ TEST_CASE("CLI: the aggregator is an LP default for --dual and --barrier", "[cli
         CHECK(run.exit_code == 0);
         CHECK_FALSE(run.mentions("aggregator="));
     }
+    CHECK(runSolver(model + "--barrier").mentions("aggregator=1") == !mipx::barrierMayUseGpu({}));
     // The flag still turns it on for another method, as a rule that is not
     // its default.
-    CHECK(runSolver(model + "--barrier").mentions("aggregator=1") == !mipx::barrierMayUseGpu({}));
     const auto pdlp = runSolver(model + "--pdlp --presolve-aggregator");
     CHECK(pdlp.mentions("aggregator=1"));
     CHECK(pdlp.mentions("Presolve opt-in rules: aggregator\n"));

@@ -490,7 +490,8 @@ Regression gates and benchmark scripts for Netlib LP, MIPLIB MIP, Mittelman, and
   operation for, beside a scalar loop (`nonzeroIndices`'s AVX-512 compress).
 - `PresolveOptions`' member defaults are those of an LP for any method.
   `PresolveOptions::dualSimplex()` holds an LP's for the dual simplex (#846),
-  `PresolveOptions::barrier()` an LP's for the barrier (#865) and
+  `PresolveOptions::barrier()` an LP's for the barrier (#865; not where its
+  GPU loop may run, which keeps the member defaults) and
   `PresolveOptions::mip()` a MIP's (#737). A presolve rule that only one LP
   method's panel or a MIP panel supports goes on there, not in its member
   default (e.g. the aggregator, not measured under PDLP).
