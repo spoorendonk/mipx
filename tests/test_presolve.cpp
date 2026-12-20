@@ -1330,6 +1330,31 @@ TEST_CASE("Presolve: parallel/antiparallel row removal", "[presolve]") {
     CHECK(reduced.num_rows == 1);
 }
 
+TEST_CASE(
+    "Presolve: rows parallel to a tolerance merge only where the columns' range allows (#990)",
+    "[presolve]") {
+    // x + y <= 5 and 2 x + (2 + 5e-9) y <= 12: 5e-9 |y| apart.
+    const auto [y_bound, merged] =
+        GENERATE(std::pair<Real, Index>{1.0, 1}, std::pair<Real, Index>{1e6, 0},
+                 std::pair<Real, Index>{kInf, 0});
+    LpProblem lp;
+    lp.num_cols = 2;
+    lp.obj = {-1.0, -1.0};
+    lp.col_lower = {-kInf, -y_bound};
+    lp.col_upper = {kInf, y_bound};
+    lp.col_type = {VarType::Continuous, VarType::Continuous};
+    lp.num_rows = 2;
+    lp.row_lower = {-kInf, -kInf};
+    lp.row_upper = {5.0, 12.0};
+    lp.matrix = SparseMatrix(2, 2, {{0, 0, 1.0}, {0, 1, 1.0}, {1, 0, 2.0}, {1, 1, 2.0 + 5e-9}});
+
+    Presolver presolver;
+    (void)presolver.presolve(lp);
+
+    CHECK_FALSE(presolver.isInfeasible());
+    CHECK(presolver.stats().parallel_row_changes == merged);
+}
+
 TEST_CASE("Presolve: positive-scale parallel row removal", "[presolve]") {
     // Row1: x + y <= 5 (tighter)
     // Row2: 2x + 2y <= 12  <=> x + y <= 6 (weaker, positive scale)

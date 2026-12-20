@@ -69,6 +69,7 @@
 #include <map>
 #include <memory>
 #include <numeric>
+#include <optional>
 #include <set>
 #include <span>
 #include <stdexcept>
@@ -377,6 +378,52 @@ inline bool rowsHaveScaledPattern(const PresolveMatrix& m, Index r1, Index r2,
         ++i;
         ++j;
     }
+}
+
+/// The largest |A_r2 x - scale A_r1 x| over the column bounds, for two rows
+/// rowsHaveScaledPattern matched at some scale: its tolerance on a coefficient
+/// says nothing of the activity, as 7e-9 of x = -3e9 is 21 (#990). The scale,
+/// written to scale_out, is the ratio at the column with the most activity:
+/// one taken at a column a rounding has touched would put that rounding on the
+/// widest one. Differences within a relative 1e-12 are rounding and count 0,
+/// as in colsHaveScaledPattern.
+Real parallelRowError(const LpProblem& lp, const PresolveMatrix& m, Index r1, Index r2,
+                      const std::vector<bool>& col_removed, Real tol, Real& scale_out) {
+    constexpr Real kRelTol = 1e-12;
+    const auto a = m.row(r1);
+    const auto b = m.row(r2);
+    const auto forEachPair = [&](auto&& visit) {
+        auto i = a.begin();
+        auto j = b.begin();
+        while (true) {
+            skipRemoved(i, a.end(), col_removed);
+            skipRemoved(j, b.end(), col_removed);
+            if (i == a.end() || j == b.end()) {
+                return;
+            }
+            const auto [col, ai] = *i;
+            const Real mag = std::max(std::abs(lp.col_lower[col]), std::abs(lp.col_upper[col]));
+            visit(ai, (*j).value, mag < kHugeBound ? mag : std::numeric_limits<Real>::infinity());
+            ++i;
+            ++j;
+        }
+    };
+    Real widest = 0.0;
+    forEachPair([&](Real ai, Real bj, Real mag) {
+        if (std::abs(ai) > tol && std::abs(bj) > tol && std::abs(ai) * mag > widest) {
+            widest = std::abs(ai) * mag;
+            scale_out = bj / ai;
+        }
+    });
+    Real error = 0.0;
+    forEachPair([&](Real ai, Real bj, Real mag) {
+        const Real expected = scale_out * ai;
+        const Real diff = std::abs(expected - bj);
+        if (diff > kRelTol * std::max(std::abs(expected), std::abs(bj))) {
+            error += diff * mag;
+        }
+    });
+    return error;
 }
 
 inline bool rowIntervalSubsumes(Real keep_lb, Real keep_ub, Real rem_lb, Real rem_ub, Real tol) {
@@ -2036,8 +2083,9 @@ Index Presolver::probeSingleEquations(LpProblem& lp, std::vector<bool>& col_remo
         // |a_j|. A coefficient near the tolerance is then tied to x_k by
         // nothing: 1e-9 x_j in an equation 1e-9 off centre cut off the
         // optimum (#984). HiGHS does not check, but drops entries up to 1e-9
-        // from its matrix.
-        const Real slack = off_centre + std::abs(std::abs(bin->a) - bin_coef);
+        // from its matrix. The row itself holds to within what earlier
+        // passes' rewrites of it rounded off (#990).
+        const Real slack = off_centre + std::abs(std::abs(bin->a) - bin_coef) + foldedRounding(i);
         if (std::ranges::any_of(terms, [&](const Term& t) {
                 return &t != bin && t.lower != t.upper && slack > kPrimalFeasTol * std::abs(t.a);
             })) {
@@ -2295,7 +2343,7 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
         return lp.col_type[k] == VarType::Integer || lp.col_type[k] == VarType::Binary;
     };
     // HiGHS's fractionality, small_matrix_value and primal feasibility
-    // tolerance, as isImpliedIntegral and rowCoefficientsIntegral read them.
+    // tolerance, as its isImpliedIntegral and rowCoefficientsIntegral read them.
     auto fractionality = [](Real x) { return std::abs(x - std::round(x)); };
     constexpr Real kSmallMatrixValue = 1e-9;
     constexpr Real kPrimalFeasTol = 1e-7;
@@ -2322,13 +2370,46 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
         }
         return !at_least_two || size >= 2;
     };
-    auto rowCoefficientsIntegral = [&](Index r, Real scale) {
+    // HiGHS's rowCoefficientsIntegral takes a_rk for the multiple of `a`
+    // nearest to it when they are within kSmallMatrixValue |a|. The rest,
+    // e_k = a_rk - n_k a, is left out of the row then: 1e-9 x_k in a row of
+    // 3s lost the optimum once the sides were rounded as if it were not there
+    // (#990). So this gives the range of sum_k e_k x_k over the column
+    // bounds, in which an e_k of rounding size counts as 0, and nullopt when
+    // a coefficient is not integral over `a` or the sum can take the row over
+    // `a` further from integral than kPrimalFeasTol.
+    struct Range {
+        Real min = 0.0;
+        Real max = 0.0;
+        Real magnitude() const { return std::max(std::abs(min), std::abs(max)); }
+    };
+    auto integralRemainder = [&](Index r, Real a) -> std::optional<Range> {
+        constexpr Real kRoundingRel = 1e-12;
+        const Real scale = 1.0 / a;
+        Range rest;
         for (const auto [k, ak] : work_->row(r)) {
-            if (isActive(k, ak) && fractionality(ak * scale) > kSmallMatrixValue) {
-                return false;
+            if (!isActive(k, ak)) {
+                continue;
             }
+            const Real quotient = ak * scale;
+            const Real off = fractionality(quotient);
+            if (off > kSmallMatrixValue) {
+                return std::nullopt;
+            }
+            if (off <= kRoundingRel * std::abs(quotient)) {
+                continue;
+            }
+            const Real e = std::fma(-std::round(quotient), a, ak);
+            if (lp.col_lower[k] <= -kHugeBound || lp.col_upper[k] >= kHugeBound) {
+                return std::nullopt;
+            }
+            rest.min += e * (e > 0.0 ? lp.col_lower[k] : lp.col_upper[k]);
+            rest.max += e * (e > 0.0 ? lp.col_upper[k] : lp.col_lower[k]);
         }
-        return true;
+        if (rest.magnitude() > kPrimalFeasTol * std::abs(a)) {
+            return std::nullopt;
+        }
+        return rest;
     };
 
     // HiGHS's MIP rule in HPresolve::colPresolve ("integer columns cannot be
@@ -2381,7 +2462,7 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
         // too. HiGHS's row presolve has rounded an all-integer row's sides
         // by then; mipx's need not have (#725 review).
         const Real side = has_lower ? lp.row_lower[r] : lp.row_upper[r];
-        return rowAllInteger(r, false) && rowCoefficientsIntegral(r, 1.0 / ark) &&
+        return rowAllInteger(r, false) && integralRemainder(r, ark).has_value() &&
                fractionality(side / ark) <= kPrimalFeasTol;
     };
 
@@ -2434,11 +2515,12 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
                 continue;
             }
             run_dual_detection = false;
-            const Real scale = 1.0 / a;
-            if (!rowCoefficientsIntegral(r, scale)) {
+            const std::optional<Range> rest = integralRemainder(r, a);
+            if (!rest) {
                 continue;
             }
-            if (fractionality(lp.row_upper[r] * scale) > kPrimalFeasTol) {
+            if (fractionality(lp.row_upper[r] * (1.0 / a)) >
+                kPrimalFeasTol + rest->magnitude() / std::abs(a)) {
                 infeasible_row = r;
                 return Integral::Infeasible;
             }
@@ -2451,25 +2533,40 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
             if (row_removed[r] || a == 0.0) {
                 continue;
             }
-            const Real scale = 1.0 / a;
-            if (!rowCoefficientsIntegral(r, scale)) {
+            const std::optional<Range> rest = integralRemainder(r, a);
+            if (!rest) {
                 return Integral::No;
             }
+            // The row less its remainder is a multiple of |a|: that part's
+            // sides are rounded, the remainder's range then put back.
             const Real abs_a = std::abs(a);
+            const Real inv_a = 1.0 / abs_a;
+            bool rewritten = false;
             if (std::abs(lp.row_upper[r]) < kHugeBound) {
                 const Real upper =
-                    abs_a * std::floor(lp.row_upper[r] * std::abs(scale) + kPrimalFeasTol);
+                    abs_a * std::floor((lp.row_upper[r] - rest->min) * inv_a + kPrimalFeasTol) +
+                    rest->max;
                 if (std::abs(lp.row_upper[r] - upper) > kSmallMatrixValue) {
                     lp.row_upper[r] = upper;
-                    next_dirty_rows[r] = 1;
+                    rewritten = true;
                 }
             }
             if (std::abs(lp.row_lower[r]) < kHugeBound) {
                 const Real lower =
-                    abs_a * std::ceil(lp.row_lower[r] * std::abs(scale) - kPrimalFeasTol);
+                    abs_a * std::ceil((lp.row_lower[r] - rest->max) * inv_a - kPrimalFeasTol) +
+                    rest->min;
                 if (std::abs(lp.row_lower[r] - lower) > kSmallMatrixValue) {
                     lp.row_lower[r] = lower;
-                    next_dirty_rows[r] = 1;
+                    rewritten = true;
+                }
+            }
+            if (rewritten) {
+                next_dirty_rows[r] = 1;
+                addSideRounding(r, 0.0, lp.row_lower[r], lp.row_upper[r]);
+                // Sides this close are read as an equation's, held at the
+                // upper one.
+                if (isEquation(r)) {
+                    row_rounding_[r] += std::abs(lp.row_upper[r] - lp.row_lower[r]);
                 }
             }
             // HiGHS leaves this to its next row presolve; mipx checks here.
@@ -5679,10 +5776,11 @@ Index Presolver::removeParallelRows(LpProblem& lp, std::vector<bool>& col_remove
                 if (!rowsHaveScaledPattern(*work_, i, j, col_removed, kTol, scale)) {
                     continue;
                 }
-                if (std::abs(scale) <= kTol) {
-                    continue;
-                }
-                if (!std::isfinite(scale)) {
+                // In row j's units, and in row i's: either may be the one
+                // that goes.
+                const Real error = parallelRowError(lp, *work_, i, j, col_removed, kTol, scale);
+                if (std::abs(scale) <= kTol || !std::isfinite(scale) ||
+                    !(std::max(error, error / std::abs(scale)) <= kTol)) {
                     continue;
                 }
 
@@ -5719,6 +5817,8 @@ Index Presolver::removeParallelRows(LpProblem& lp, std::vector<bool>& col_remove
                     // Not with the proof log: keep's new sides come from
                     // rem scaled, and a clamp relaxes rem by up to the
                     // row's tolerance, neither of which the log derives.
+                    // keep's new side is rem's to within the error (#990).
+                    row_rounding_[i] += error / std::abs(scale);
                     if (!intersectParallelRow(lp, i, j, scale, j_to_i_lb, j_to_i_ub, col_removed)) {
                         return changes;
                     }

@@ -1540,15 +1540,8 @@ std::vector<PresolveCase> randomCheckCases() {
     return cases;
 }
 
-// The models of the random presolve check known to fail, by seed and number.
-bool knownPresolveFailure(int seed, int model) {
-    // #990: a point far outside the original, and a lost optimum.
-    return seed == 98403 && (model == 147415 || model == 151661);
-}
-
 // Audits models [first, first + count) of the draw `seed` gives under every
-// option set of randomCheckCases(), with and without their objective. Known
-// failures are skipped, unless the one model is asked for (count 1).
+// option set of randomCheckCases(), with and without their objective.
 void checkRandomPresolve(int seed, int first, int count) {
     const auto cases = randomCheckCases();
     std::mt19937 rng(static_cast<unsigned>(seed));
@@ -1562,7 +1555,7 @@ void checkRandomPresolve(int seed, int first, int count) {
         spec.equalities = t % 3 == 0;
         spec.tiny_coefs = t % 11 == 4;
         const LpProblem lp = linearized(randomModel(rng, spec));
-        if (t < first || (count > 1 && knownPresolveFailure(seed, t))) {
+        if (t < first) {
             continue;
         }
         INFO("seed " << seed << ", model " << t);
@@ -1740,6 +1733,60 @@ TEST_CASE("Regression #984: presolve keeps the optimum past rounded rows and tin
         REQUIRE(result.status == Status::Optimal);
         CHECK(pointFeasible(m88213, result.solution, kFeasTol));
         CHECK_THAT(result.objective, WithinAbs(16.5, kObjTol) || WithinAbs(13.5, kObjTol));
+    }
+}
+
+// Two models of seed 98403's draw, with coefficients of 1e-9 that a rule read
+// as 0 or as equal.
+TEST_CASE("Regression #990: presolve counts a tiny coefficient by its column's range",
+          "[validity]") {
+    constexpr auto I = VarType::Integer;
+    constexpr auto B = VarType::Binary;
+    constexpr auto C = VarType::Continuous;
+    // Once x0 and x1 are fixed the first two rows are parallel but for 7e-9 on
+    // the free x3: the second was dropped, and (2, -1, 0, -3e9) is 20 past it.
+    const LpProblem m147415 =
+        makeModel(Sense::Maximize, {1, -2, -2, 2}, {1, -2, -0.5, -kInf}, {2, -1, 3, kInf},
+                  {I, I, I, C}, {{-4, 0, -1, 1e-09}, {-2, 1, 3, -1e-08}, {-3, -1e-06, 0, 0}},
+                  {-11.0000000015, -kInf, -6.9999989999999999},
+                  {-11.0000000015, 5.0000000150000004, -5.9999989999999999});
+    // The aggregator rounded the sides of 3 <= -1e-9 x1 + 3 x2 - 3 x3 <= 5 to
+    // an equation, and equation probing tied x1 to x3 by it.
+    LpProblem m151661 = makeModel(
+        Sense::Minimize, {-3, 4, -2, 4, -3, 4, -1}, {0, -1, 1, 0, -2, -0.5, -kInf},
+        {1, 0.3, 3, 1, 1, 3, kInf}, {B, I, I, I, I, I, C},
+        {{-1, 0, 3, 1e-09, 3, -4, 0}, {-3, 2, 5, -3, 1, -1e-09, 1.5}, {0, -1e-09, 3, -3, -7, 0, 0}},
+        {-kInf, 1.9999999970000002, 3}, {-5.9999999989999999, 2.9999999970000002, 5});
+    m151661.obj_offset = 1.5;
+    for (const LpProblem& lp : {m147415, m151661}) {
+        INFO("model of " << lp.num_cols << " columns");
+        for (PresolveCase pc : randomCheckCases()) {
+            for (const Index rounds : {1, 2, 3, 20}) {
+                INFO("round cap " << rounds);
+                pc.max_rounds = rounds;
+                auditPresolve(lp, pc);
+                auditPresolve(withoutObjective(lp), pc);
+            }
+        }
+    }
+
+    // With the sense flipped the far point was the reduced model's optimum.
+    LpProblem flipped = m147415;
+    flipped.sense = Sense::Minimize;
+    REQUIRE_THAT(enumerate(flipped, true).best, WithinAbs(-5.0, kObjTol));
+    for (const PresolveCase& pc : randomCheckCases()) {
+        INFO("147415 flipped, presolve case: " << pc.name);
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.setNumThreads(1);
+        solver.setGapTolerance(0.0);
+        solver.setRootPresolveOptions(pc.options);
+        solver.load(flipped);
+        const auto result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        CHECK(pointFeasible(flipped, result.solution, kFeasTol));
+        // A row tolerance of 1e-6 moves x3, whose coefficient is 1e-9, by 1e3.
+        CHECK(result.objective <= -5.0 + 1e-5);
     }
 }
 
