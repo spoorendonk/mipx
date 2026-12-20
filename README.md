@@ -148,7 +148,7 @@ Key options:
 | `--pdlp` | off | Use PDLP for root LP |
 | `--concurrent-root` | off | Race LP solvers at root |
 | `--quiet` | off | Suppress progress output |
-| `--objective-integrality` / `--no-objective-integrality` | on | Where the costs mean that a best solution's objective can only be one of a grid of values, such as a whole number, search only for points at the next value better than the incumbent. Continuous columns that the rows make integer count as integer. Off in the sub-MIPs |
+| `--objective-integrality` / `--no-objective-integrality` | on | Where the costs mean that a best solution's objective can only be one of a grid of values, such as a whole number, search only for points at least as good as the next value better than the incumbent. Continuous columns that the rows make integer count as integer. Off in the sub-MIPs |
 | `--probing` / `--no-probing` | off | Root probing in the solver. It applies the fixings it finds, and keeps its binary implications only when it found one |
 | `--probing-rounds <n>` / `--probing-probes <n>` / `--probing-time <s>` | 3 / 10000 / 30 | Rounds, probes per legacy round, and a time limit checked between pairs. Systematic probing uses its pair and row caps when a deterministic root allowance is active |
 | `--probing-work <n>` | 200000000 | Stop `--probing` after this much work (row visits, matrix entries read and implications stored), one to two seconds. Zero sets no limit |
