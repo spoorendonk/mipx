@@ -775,11 +775,12 @@ struct PresolveOptions {
     /// <=), and either the rows imply the bound that column moves to or the
     /// first is at its bound once that column is at its own. See
     /// presolve/dominated_columns.h for the cases covered. Runs on a MIP
-    /// only, at a fixpoint of the cheap reductions, again while it fixes
-    /// something; not with native SOS. A presolve's calls together take at
-    /// most max(10 nonzeros, 1e7) units of work, and 10,000 more for each
-    /// column fixed, as HiGHS's. Off by default. `enable_dominated_columns`
-    /// is another rule, for LPs, from dual bounds.
+    /// only, once the cheap reductions, the enumeration and probing change
+    /// nothing more, again while it fixes something; not with native SOS. A
+    /// presolve's calls together take at most max(10 nonzeros, 1e7) units of
+    /// work, and 10,000 more for each column fixed, as HiGHS's. Off by
+    /// default. `enable_dominated_columns` is another rule, for LPs, from dual
+    /// bounds.
     bool enable_pairwise_dominated_columns = false;
 
     /// A MIP's defaults (#737): the member defaults above, which are an LP's

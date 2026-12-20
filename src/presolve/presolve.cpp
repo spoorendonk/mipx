@@ -7921,19 +7921,6 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
             held_changes += ch;
         }
 
-        // Pairwise dominated columns (#966), before probing as in HiGHS.
-        if (options_.enable_pairwise_dominated_columns && !native_sos && !lp_only &&
-            pairwise_domination_productive_ && held_changes == 0 && !infeasible_) {
-            ch = timed(stats_.pairwise_dominated_col_seconds, [&] {
-                return fixDominatedColumns(lp, col_removed, row_removed, next_dirty_rows,
-                                           next_dirty_cols);
-            });
-            pairwise_domination_productive_ = ch > 0;
-            stats_.pairwise_dominated_col_changes += ch;
-            total_changes += ch;
-            held_changes += ch;
-        }
-
         // Enumeration runs at each fixpoint of the cheap reductions, before
         // probing, while its last call tightened a bound; its tightenings
         // re-trigger the loop.
@@ -8003,6 +7990,22 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
                 }
                 break;
             }
+        }
+
+        // Pairwise dominated columns (#966) run last, where HiGHS runs them
+        // before its probing: each call that fixes a column starts another
+        // round, and before the enumeration and probing those rounds can reach
+        // max_rounds_, a cap HiGHS does not have, before either has run.
+        if (options_.enable_pairwise_dominated_columns && !native_sos && !lp_only &&
+            pairwise_domination_productive_ && held_changes == 0 && !infeasible_) {
+            ch = timed(stats_.pairwise_dominated_col_seconds, [&] {
+                return fixDominatedColumns(lp, col_removed, row_removed, next_dirty_rows,
+                                           next_dirty_cols);
+            });
+            pairwise_domination_productive_ = ch > 0;
+            stats_.pairwise_dominated_col_changes += ch;
+            total_changes += ch;
+            held_changes += ch;
         }
 
         // Dependent equations run where HiGHS runs them, on an LP, once the
