@@ -1071,6 +1071,7 @@ TEST_CASE("CLI: the parser accepts every option --help lists, and no other", "[c
     const std::string model = "/no_such_dir/no_such_model.mps ";
     const auto missing_model = runSolver(model);
     CHECK(missing_model.exit_code == 1);
+    REQUIRE_FALSE(missing_model.output.empty());
     for (const auto& option : options) {
         for (const auto& name : option.names) {
             INFO(name);

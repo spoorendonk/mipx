@@ -431,8 +431,8 @@ HelpGroup cutGroup(const CliOptions& c) {
             {"--tree-cut-propagation", "", "Propagate the new --tree-cuts and solve again",
              onOff(c.tree_cut_propagation)},
             {"--[no-]node-cuts", "",
-             "Globally valid path cuts at tree nodes. One thread only; off with --tree-cuts or "
-             "--reconvergence-cuts",
+             "Globally valid path cuts at tree nodes. One thread only; off with --tree-cuts, or "
+             "with --reconvergence-cuts on a model with integer columns only",
              onOff(c.node_cuts)},
             {"--[no-]node-tableau-cuts", "", "Tableau cuts there too, with --node-cuts",
              onOff(c.node_tableau_cuts)},
@@ -566,7 +566,9 @@ HelpGroup heuristicGroup(const CliOptions& c) {
             {"--submip-stall-nodes", "N",
              "End a sub-MIP after this many nodes without a better estimate. 0 is no limit",
              number(s.getSubMipStallNodes())},
-            {"--submip-plunge-depth", "N", "--plunge-depth of the sub-MIPs",
+            {"--submip-plunge-depth", "N",
+             "Nodes to dive after a branching in the sub-MIPs, with or without an incumbent. 0 is "
+             "off",
              number(s.getSubMipPlungeDepth())},
             {"--nested-submip-cut-rounds", "N",
              "Root cut rounds of sub-MIPs inside sub-MIPs, with path cuts and near-orthogonal "
@@ -681,8 +683,8 @@ HelpGroup treeGroup(const CliOptions& c) {
              onOff(c.pre_lp_propagation)},
             {"--[no-]pre-lp-propagation-bounds", "",
              "Keep the bounds that propagation tightens before the LP, at --tree-presolve nodes of "
-             "models with integer columns only. Not on more than one thread in the deterministic "
-             "mode",
+             "models with integer columns only. On more than one thread in the deterministic mode, "
+             "needs --deterministic-tree-presolve",
              onOff(c.pre_lp_propagation_bounds)},
             {"--[no-]tree-presolve", "", "Presolve at some tree nodes",
              onOff(c.tree_presolve_enabled)},
