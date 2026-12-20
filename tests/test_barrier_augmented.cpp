@@ -113,3 +113,37 @@ TEST_CASE("CpuAugmented Newton directions match the normal equations", "[barrier
     CHECK(newtonResidual(c, reg, dz2, dy2, ds2) < 1e-6 * scale);
     CHECK(diff < 1e-6 * scale);
 }
+
+TEST_CASE("Barrier: the augmented system stops at its work limit", "[barrier][augmented]") {
+    // One row over two columns: K has 3 columns, and L a count of 1 in two of
+    // them and 0 in the last in any order that eliminates a column of A first,
+    // which minimum degree does. So a factorization's work is 2.
+    const SparseMatrix a(1, 2, {{0, 0, 1.0}, {0, 1, 1.0}});
+    const std::vector<Real> ones(2, 1.0);
+    BarrierOptions opts;
+    opts.verbose = false;
+    opts.ordering = BarrierOrdering::Amd;
+
+    auto solver = createCpuAugmentedSolver();
+    opts.max_factor_work = 1.0;
+    CHECK_FALSE(solver->setup(a, 1, 2, opts));
+    CHECK_FALSE(solver->lastError().empty());
+
+    // Two fit, a third does not.
+    solver = createCpuAugmentedSolver();
+    opts.max_factor_work = 5.0;
+    REQUIRE(solver->setup(a, 1, 2, opts));
+    CHECK(solver->factorize(ones, ones, 1e-8));
+    CHECK(solver->factorize(ones, ones, 1e-8));
+    CHECK(solver->lastError().empty());
+    CHECK_FALSE(solver->factorize(ones, ones, 1e-8));
+    CHECK_FALSE(solver->lastError().empty());
+
+    // 0 is no limit.
+    solver = createCpuAugmentedSolver();
+    opts.max_factor_work = 0.0;
+    REQUIRE(solver->setup(a, 1, 2, opts));
+    for (int i = 0; i < 4; ++i) {
+        CHECK(solver->factorize(ones, ones, 1e-8));
+    }
+}

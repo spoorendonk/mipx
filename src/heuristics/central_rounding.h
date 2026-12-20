@@ -10,6 +10,10 @@
 
 namespace mipx::heuristic_detail {
 
+/// Five times what any centre needed that was found on 24 runs of eight models,
+/// and under half of one factorization where none came in 10 s (#1024).
+inline constexpr double kCentreFactorWork = 1e10;
+
 struct CentralPoint {
     std::vector<Real> values;  // Empty when the barrier found none.
     Int iterations = 0;
@@ -19,8 +23,11 @@ struct CentralPoint {
 /// A point near the analytic centre of `problem`'s LP relaxation: the
 /// barrier's, on one thread, without an objective, presolve or crossover.
 /// Presolve could put integer columns back on their bounds. Unlike HiGHS's, it
-/// is not centred further once it is feasible.
-[[nodiscard]] CentralPoint computeCentralPoint(const LpProblem& problem, double max_seconds);
+/// is not centred further once it is feasible. None past `max_factor_work`
+/// (BarrierOptions::max_factor_work) or `max_seconds`. Only `max_seconds` covers
+/// the ordering, which runs before the work is known.
+[[nodiscard]] CentralPoint computeCentralPoint(const LpProblem& problem, double max_seconds,
+                                               double max_factor_work = kCentreFactorWork);
 
 struct CentralRoundingResult {
     std::optional<HeuristicSolution> solution;
@@ -32,7 +39,8 @@ struct CentralRoundingResult {
 /// HiGHS's centralRounding: round the points on the line from the LP optimum
 /// `vertex` to `centre`, at each step that moves an integer column to its
 /// rounding at the centre, and complete each by propagation and a presolved LP
-/// until one is feasible. With an empty `vertex`, round the centre alone.
+/// until one is feasible. The LPs share RoundedPointLimits::lp_iterations.
+/// With an empty `vertex`, round the centre alone.
 [[nodiscard]] CentralRoundingResult runCentralRounding(const LpProblem& problem,
                                                        std::span<const Real> vertex,
                                                        std::span<const Real> centre, Real incumbent,

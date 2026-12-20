@@ -40,7 +40,7 @@ void solveFixedLp(const LpProblem& problem, const DomainPropagator& domain,
     lp.setOptions(options);
     lp.setVerbose(false);
     lp.load(reduced);
-    lp.setIterationLimit(RoundedPointLimits{}.lp_iterations);
+    lp.setIterationLimit(RoundedPointLimits{}.lp_iterations - out.lp_iterations);
     const LpResult result = lp.solve();
     out.lp_iterations += result.iterations;
     out.work_units += result.work_units;
@@ -52,7 +52,8 @@ void solveFixedLp(const LpProblem& problem, const DomainPropagator& domain,
 
 }  // namespace
 
-CentralPoint computeCentralPoint(const LpProblem& problem, double max_seconds) {
+CentralPoint computeCentralPoint(const LpProblem& problem, double max_seconds,
+                                 double max_factor_work) {
     LpProblem feasibility = problem;
     std::ranges::fill(feasibility.obj, 0.0);
     feasibility.obj_offset = 0.0;
@@ -67,6 +68,7 @@ CentralPoint computeCentralPoint(const LpProblem& problem, double max_seconds) {
     options.presolve = false;
     options.crossover = false;
     options.max_solve_seconds = max_seconds;
+    options.max_factor_work = max_factor_work;
     BarrierSolver solver;
     solver.setOptions(options);
     solver.load(feasibility);
@@ -88,7 +90,8 @@ CentralRoundingResult runCentralRounding(const LpProblem& problem, std::span<con
     const std::span<const Real> start = vertex.empty() ? centre : vertex;
     std::vector<Real> rounded(problem.num_cols, 0.0);
     Real alpha = 0.0;
-    while (alpha < 1.0 && !deadline.passed()) {
+    while (alpha < 1.0 && !deadline.passed() &&
+           out.lp_iterations < RoundedPointLimits{}.lp_iterations) {
         Real next_alpha = 1.0;
         bool at_centre = true;
         for (const Index j : order) {

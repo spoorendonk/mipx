@@ -55,6 +55,7 @@ struct SymbolicFact {
     std::vector<Index> l_col_ptr;
     std::vector<Index> l_row_idx;
     Index l_nnz = 0;
+    double factor_work = 0.0;  // Squared column counts of L, summed.
 
     // Left-looking helper: for row i, columns k < i with L[i,k] != 0.
     std::vector<std::vector<Index>> l_row_to_cols;
@@ -92,12 +93,14 @@ static void permutePattern(Index n, const std::vector<Index>& orig_cptr,
     }
 }
 
-// Run ordering + symbolic Cholesky on a CSC lower-triangle pattern.
-static void symbolicAnalyze(Index n, const std::vector<Index>& col_starts,
+// Run ordering + symbolic Cholesky on a CSC lower-triangle pattern. False once
+// the factor's work passes max_work (0: none) or the ordering the deadline.
+static bool symbolicAnalyze(Index n, const std::vector<Index>& col_starts,
                             const std::vector<Index>& row_indices, SymbolicFact& sym,
-                            BarrierOrdering ordering = BarrierOrdering::Auto,
-                            bool verbose = false) {
+                            BarrierOrdering ordering = BarrierOrdering::Auto, bool verbose = false,
+                            double max_work = 0.0, const Deadline& deadline = {}) {
     sym.n = n;
+    sym.factor_work = 0.0;
     if (n == 0) {
         sym.perm.clear();
         sym.iperm.clear();
@@ -105,7 +108,7 @@ static void symbolicAnalyze(Index n, const std::vector<Index>& col_starts,
         sym.l_row_idx.clear();
         sym.l_nnz = 0;
         sym.l_row_to_cols.clear();
-        return;
+        return true;
     }
 
     // Select ordering.
@@ -114,10 +117,12 @@ static void symbolicAnalyze(Index n, const std::vector<Index>& col_starts,
         effective = autoSelectOrdering();
     }
 
-    if (effective == BarrierOrdering::Nd) {
-        detail::ndOrder(n, col_starts, row_indices, sym.perm, sym.iperm);
-    } else {
-        amdOrder(n, col_starts, row_indices, sym.perm, sym.iperm);
+    const bool ordered =
+        effective == BarrierOrdering::Nd
+            ? detail::ndOrder(n, col_starts, row_indices, sym.perm, sym.iperm, deadline)
+            : amdOrder(n, col_starts, row_indices, sym.perm, sym.iperm, {}, nullptr, deadline);
+    if (!ordered) {
+        return false;
     }
 
     // Permute pattern.
@@ -168,8 +173,13 @@ static void symbolicAnalyze(Index n, const std::vector<Index>& col_starts,
             for (Index c = j; c != -1 && flag[c] != k; c = parent[c]) {
                 flag[c] = k;
                 sym.l_row_to_cols[k].push_back(c);
+                sym.factor_work += 2.0 * col_count[c] + 1.0;
                 ++col_count[c];
             }
+        }
+        // Here and not after the loop: L may not fit in memory either.
+        if (max_work > 0.0 && sym.factor_work > max_work) {
+            return false;
         }
     }
 
@@ -195,6 +205,7 @@ static void symbolicAnalyze(Index n, const std::vector<Index>& col_starts,
                      ordering_name, n, nnz_a, sym.l_nnz,
                      nnz_a > 0 ? static_cast<double>(sym.l_nnz) / nnz_a : 0.0);
     }
+    return true;
 }
 
 // ============================================================================
@@ -1411,7 +1422,13 @@ public:
         computeAugPattern(A, m, n, aug_cptr, aug_ridx);
 
         // Symbolic analysis with selected ordering.
-        symbolicAnalyze(dim_, aug_cptr, aug_ridx, sym_, opts.ordering, opts.verbose);
+        max_work_ = opts.max_factor_work;
+        work_ = 0.0;
+        if (!symbolicAnalyze(dim_, aug_cptr, aug_ridx, sym_, opts.ordering, opts.verbose, max_work_,
+                             deadline_)) {
+            error_ = deadline_.passed() ? "stopped in the augmented system's analysis" : kOverWork;
+            return false;
+        }
 
         l_val_.resize(static_cast<size_t>(sym_.l_nnz), 0.0);
         d_.resize(static_cast<size_t>(dim_), 0.0);
@@ -1420,6 +1437,11 @@ public:
     }
 
     bool factorize(std::span<const Real> z, std::span<const Real> s, Real reg) override {
+        if (max_work_ > 0.0 && work_ + sym_.factor_work > max_work_) {
+            error_ = kOverWork;
+            return false;
+        }
+        work_ += sym_.factor_work;
         reg_ = std::max(reg, 1e-12);
 
         z_copy_.assign(z.begin(), z.end());
@@ -1527,6 +1549,8 @@ public:
     }
 
 private:
+    static constexpr const char* kOverWork = "the augmented factorizations pass max_factor_work";
+
     // Left-looking numeric LDL' (unit diagonal L, diagonal D can be negative).
     bool numericLDL() {
         std::fill(l_val_.begin(), l_val_.end(), 0.0);
@@ -1639,6 +1663,8 @@ private:
     Int ir_steps_ = 2;
     Real reg_ = 1e-8;
 
+    double max_work_ = 0.0;  // BarrierOptions::max_factor_work.
+    double work_ = 0.0;      // Of the factorizations so far.
     SymbolicFact sym_;
     std::vector<Real> l_val_;
     std::vector<Real> d_;

@@ -155,6 +155,12 @@ struct BarrierOptions {
     // watcher raises its stop flag), so one long GPU factorization can still
     // overrun it.
     Real max_solve_seconds = -1.0;
+    // Cap on the work of the CPU augmented system's factorizations together, in
+    // squared column counts of L; 0 for none. The solve fails before the
+    // factorization that would pass it, in setup() already when one alone does,
+    // so where it stops does not depend on the machine (#1024). The other
+    // backends ignore it.
+    double max_factor_work = 0.0;
     /// Print the log.
     bool verbose = true;
     /// Turn the interior point into a basis.

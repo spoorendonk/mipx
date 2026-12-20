@@ -8923,9 +8923,14 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     // a restarted run, which has a point already, held back until the cut loop.
     std::vector<Real> centre;
     Real centre_objective = kInf;
+    // For the centre and both roundings. A guard: the work limits should bind first.
+    double central_seconds = 0.1 * timeLeft();
     auto runCentralRounding = [&](std::span<const Real> vertex) {
-        auto rounding = heuristic_detail::runCentralRounding(problem_, vertex, centre, incumbent,
-                                                             Deadline::after(0.1 * timeLeft()));
+        const double started = elapsed();
+        auto rounding = heuristic_detail::runCentralRounding(
+            problem_, vertex, centre, incumbent,
+            Deadline::after(std::min(central_seconds, timeLeft())));
+        central_seconds = std::max(central_seconds - (elapsed() - started), 0.0);
         total_lp_iters += rounding.lp_iterations;
         total_work += rounding.work_units;
         if (rounding.solution && isAcceptableIncumbent(rounding.solution->values)) {
@@ -8943,9 +8948,10 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         best_solution.empty() && !discrete_vars.empty() && !problem_.hasNativeSos() &&
         timeLeft() > 0.0) {
         const double started = elapsed();
-        auto point = heuristic_detail::computeCentralPoint(problem_, 0.1 * timeLeft());
+        auto point = heuristic_detail::computeCentralPoint(problem_, central_seconds);
         total_work += point.work_units;
         centre = std::move(point.values);
+        central_seconds = std::max(central_seconds - (elapsed() - started), 0.0);
         if (verbose_) {
             log_.log("Analytic centre: %s barrier_iters=%d seconds=%.2f\n",
                      centre.empty() ? "none" : "found", point.iterations, elapsed() - started);

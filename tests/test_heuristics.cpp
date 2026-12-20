@@ -2058,6 +2058,9 @@ TEST_CASE("Central rounding: the centre is feasible and off the bounds", "[heuri
         CHECK_THAT(v, WithinAbs(1.0 / 3.0, 1e-3));
     }
 
+    // Past its work, none either, whatever the time left.
+    CHECK(heuristic_detail::computeCentralPoint(problem, 10.0, 1.0).values.empty());
+
     // No point, no centre.
     problem.row_lower = {4.0};
     problem.row_upper = {4.0};
