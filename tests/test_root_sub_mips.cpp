@@ -1214,6 +1214,122 @@ TEST_CASE("Sub-MIP RINS: its LP iteration limit grows as the tree closes", "[roo
     CHECK_FALSE(treeHeuristicAllowed(effort));
 }
 
+TEST_CASE("Sub-MIP RINS: its limit is where its rule starts to say no", "[rootsubmip]") {
+    const auto check = [](TreeHeuristicEffort effort, Real limit) {
+        CHECK_THAT(treeHeuristicLimit(effort), WithinAbs(limit, 1e-6));
+        effort.heuristic = limit - 1.0;
+        CHECK(treeHeuristicAllowed(effort));
+        effort.heuristic = limit + 1.0;
+        CHECK_FALSE(treeHeuristicAllowed(effort));
+    };
+    check({.heuristic = 10, .total = 1000, .sub_mip = true}, 800.0);
+    check({.heuristic = 10, .total = 100000, .tree = 50000}, 15000.0);
+    check({.heuristic = 10, .total = 1e6, .tree = 50000, .leaves = 10}, 111562.5);
+    check({.heuristic = 10, .total = 1e6, .tree = 50000, .open_weight = 0.2, .leaves = 10},
+          50625.0);
+    // With the heuristics' own iterations taken out of the total.
+    CHECK(treeHeuristicLimit(
+              {.heuristic = 100000, .total = 120000, .tree = 119000, .leaves = 10}) == 110000.0);
+}
+
+TEST_CASE("LP iteration limit: it ends a solve and those nested in it", "[rootsubmip]") {
+    std::mt19937 rng(9710);
+    const DualSimplexOptions options = DualSimplexOptions::legacy();
+    Int limited = 0;
+    Int nested_cut = 0;  // Solves whose sub-MIPs' trees ended at what was left.
+    Int finished = 0;
+    for (Int k = 0; k < 40; ++k) {
+        LpProblem lp = randomKnapsacks(rng, 30, 4);
+        if (k % 2 == 1) {
+            maximize(lp);
+        }
+        CAPTURE(k);
+        const auto solveWith = [&](MipSolver& solver, std::optional<Int> limit) {
+            loadSubMip(solver, lp,
+                       {.lp_options = options,
+                        .node_limit = 100000,
+                        .cuts = true,
+                        .root_submip_level = 1,
+                        .submip_rins = true,
+                        .lp_iterations = limit});
+            return solver.solve();
+        };
+        MipSolver plain;
+        const MipResult reference = solveWith(plain, std::nullopt);
+        REQUIRE(reference.status == Status::Optimal);
+        CHECK_FALSE(plain.getSearchStats().lp_iteration_limit_reached);
+
+        // One it does not reach changes nothing.
+        MipSolver loose;
+        const MipResult same = solveWith(loose, reference.lp_iterations + 1);
+        CHECK(same.status == Status::Optimal);
+        CHECK(same.nodes == reference.nodes);
+        CHECK(same.lp_iterations == reference.lp_iterations);
+
+        for (const Int divisor : {2, 4, 8}) {
+            const Int limit = reference.lp_iterations / divisor;
+            CAPTURE(divisor, limit);
+            MipSolver solver;
+            const MipResult result = solveWith(solver, limit);
+            CHECK(result.lp_iterations <= reference.lp_iterations);
+            nested_cut += solver.getRootReducedCostStats().sub_mips_lp_limited +
+                                      solver.getSubMipRensStats().sub_mips_lp_limited +
+                                      solver.getSubMipRinsStats().sub_mips_lp_limited >
+                                  0
+                              ? 1
+                              : 0;
+            const Real sign = lp.sense == Sense::Minimize ? 1.0 : -1.0;
+            if (!solver.getSearchStats().lp_iteration_limit_reached) {
+                REQUIRE(result.status == Status::Optimal);
+                CHECK_THAT(result.objective, WithinAbs(reference.objective, kObjTol));
+                ++finished;
+                continue;
+            }
+            ++limited;
+            CHECK(result.status == Status::NodeLimit);
+            CHECK(result.lp_iterations >= limit);
+            CHECK(sign * result.best_bound <= sign * reference.objective + kObjTol);
+            if (!result.solution.empty()) {
+                REQUIRE(holds(lp, result.solution, 1e-6));
+                CHECK(sign * result.objective >= sign * reference.objective - kObjTol);
+            }
+        }
+    }
+    CAPTURE(limited, nested_cut, finished);
+    CHECK(limited > 0);
+    CHECK(nested_cut > 0);
+}
+
+TEST_CASE("Sub-MIP RINS: the limit on a call leaves one below its floor alone", "[rootsubmip]") {
+    std::mt19937 rng(9711);
+    Int ran = 0;
+    for (Int k = 0; k < 10; ++k) {
+        const LpProblem lp = randomKnapsacks(rng, 40, 5);
+        CAPTURE(k);
+        const auto solveWith = [&](MipSolver& solver, bool limit) {
+            useWeakRoot(solver);
+            solver.setSubMipRinsEnabled(true);
+            solver.setSubMipRinsIterationLimit(limit);
+            solver.load(lp);
+            return solver.solve();
+        };
+        MipSolver plain;
+        const MipResult reference = solveWith(plain, false);
+        MipSolver solver;
+        const MipResult result = solveWith(solver, true);
+        REQUIRE(result.status == Status::Optimal);
+        CHECK_THAT(result.objective, WithinAbs(reference.objective, kObjTol));
+        const auto& stats = plain.getSubMipRinsStats();
+        if (static_cast<Real>(stats.lp_iterations) < kSubMipRinsCallFloor) {
+            CHECK(solver.getSubMipRinsStats().sub_mips_lp_limited == 0);
+            CHECK(result.nodes == reference.nodes);
+            CHECK(result.lp_iterations == reference.lp_iterations);
+            ran += stats.ran ? 1 : 0;
+        }
+    }
+    CHECK(ran > 0);
+}
+
 TEST_CASE("Stall limit: it ends a tree that has an incumbent to stall against", "[rootsubmip]") {
     std::mt19937 rng(8810);
     Int stalled = 0;

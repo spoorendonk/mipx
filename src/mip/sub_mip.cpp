@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <tuple>
 #include <unordered_set>
 #include <vector>
@@ -41,6 +42,7 @@ void loadSubMip(MipSolver& sub_solver, const LpProblem& sub, const SubMipSetting
     sub_solver.setRootSubMipLevel(settings.root_submip_level);
     sub_solver.setSubMipRinsEnabled(settings.submip_rins);
     sub_solver.setStallNodeLimit(settings.stall_nodes);
+    sub_solver.setLpIterationLimit(settings.lp_iterations);
     // The limit ends there: in nested sub-MIPs it cost turia its incumbent (#881).
     sub_solver.setSubMipStallNodes(0);
     sub_solver.setPlungeControls(settings.plunge_depth, kSubMipPlungeBoundQuotient);
@@ -92,6 +94,7 @@ MipResult solveSubMip(const LpProblem& sub, const SubMipSettings& settings,
             .deepest_level = sub_solver.getDeepestRootSubMipLevel(),
             .rins_ran = sub_solver.getSubMipRinsStats().ran,
             .stalled = sub_solver.getSearchStats().stall_limit_reached,
+            .lp_limited = sub_solver.getSearchStats().lp_iteration_limit_reached,
             .nested_stalled = sub_solver.getRootReducedCostStats().sub_mips_stalled +
                               sub_solver.getSubMipRensStats().sub_mips_stalled +
                               sub_solver.getSubMipRinsStats().sub_mips_stalled,
@@ -472,7 +475,8 @@ MipResult MipSolver::solveRootSubMip(const DomainPropagator& domain, Real fixing
                                      Real unfixed_share, const char* source, std::uint64_t salt,
                                      MipRootSubMipStats& stats, SolutionPool& solutions,
                                      Real& incumbent, std::vector<Real>& best_solution,
-                                     Int node_limit, const DualSimplexSolver* cut_lp) {
+                                     Int node_limit, Real lp_iterations,
+                                     const DualSimplexSolver* cut_lp) {
     // Deviations: the sub-MIP takes neither the parent's pseudocosts nor its
     // cliques. It has no limit of 500 leaves beside its node limit, and the
     // sub-MIPs nested in it have none of HiGHS's 12 stalled nodes
@@ -486,6 +490,11 @@ MipResult MipSolver::solveRootSubMip(const DomainPropagator& domain, Real fixing
         addCutRows(sub, *cut_lp);
     }
     const Int level = root_submips_enabled_ ? root_submip_level_ + 1 : 0;
+    constexpr auto kMaxInt = static_cast<Real>(std::numeric_limits<Int>::max());
+    const auto lp_iteration_limit =
+        lp_iterations < kInf
+            ? std::optional<Int>(static_cast<Int>(std::clamp(lp_iterations, 0.0, kMaxInt)))
+            : std::nullopt;
     NestedSubMips nested;
     MipResult result = solveSubMip(sub,
                                    {.lp_options = lpOptions(),
@@ -499,6 +508,7 @@ MipResult MipSolver::solveRootSubMip(const DomainPropagator& domain, Real fixing
                                     .root_submip_level = level,
                                     .submip_rins = submip_rins_enabled_,
                                     .stall_nodes = submip_stall_nodes_,
+                                    .lp_iterations = lp_iteration_limit,
                                     .plunge_depth = submip_plunge_depth_},
                                    Deadline::after(timeLeft()), &nested);
     // As in HiGHS, the nodes of the sub-MIPs nested in a sub-MIP are its own
@@ -513,6 +523,7 @@ MipResult MipSolver::solveRootSubMip(const DomainPropagator& domain, Real fixing
     stats.sub_mip_nodes += result.nodes;
     stats.sub_mip_plunge_nodes += nested.plunge_nodes;
     stats.sub_mips_stalled += nested.stalled ? 1 : 0;
+    stats.sub_mips_lp_limited += nested.lp_limited ? 1 : 0;
     stats.lp_iterations += result.lp_iterations;
     stats.work_units += std::max(0.0, result.work_units);
     const Real budgeted = budgetedSubMipIterations(result.lp_iterations, unfixed_share);
@@ -581,8 +592,8 @@ void MipSolver::recordLurkingBounds(DualSimplexSolver& lp, Real objective) {
 // conflict from an infeasible fixing and backtracks, the undone fixing's
 // opposite is set one level up, which the same proof gives.
 void MipSolver::runRootReducedCostSubMip(const DualSimplexSolver& lp, Real root_bound,
-                                         SolutionPool& solutions, Real& incumbent,
-                                         std::vector<Real>& best_solution) {
+                                         Int total_lp_iterations, SolutionPool& solutions,
+                                         Real& incumbent, std::vector<Real>& best_solution) {
     auto& stats = root_reduced_cost_stats_;
     stats = {};
     std::vector<Real> lower;
@@ -672,7 +683,7 @@ void MipSolver::runRootReducedCostSubMip(const DualSimplexSolver& lp, Real root_
     if (stats.fixing_rate >= kMinReducedCostRate && timeLeft() > 0.0) {
         (void)solveRootSubMip(domain, stats.fixing_rate, fixing_rate.unfixedShare(),
                               "root_reduced_cost", 0, stats, solutions, incumbent, best_solution,
-                              kSubMipNodeLimit, &lp);
+                              kSubMipNodeLimit, lpIterationsLeft(total_lp_iterations), &lp);
     }
 }
 
@@ -700,6 +711,10 @@ struct MipSolver::SubMipDive {
     /// The dive solves no sub-MIP (HiGHS: in a sub-MIP with an improving
     /// solution, numImprovingSols != 0).
     bool dive_only = false;
+    /// What MipSolver::setLpIterationLimit leaves this heuristic.
+    Real lp_iterations = kInf;
+    /// Where root_submip_history_.lp_iterations has to stop.
+    Real charge_end = kInf;
     /// The LP whose cuts the sub-MIP takes, if any.
     const DualSimplexSolver* cut_lp = nullptr;
 
@@ -759,6 +774,19 @@ struct MipSolver::SubMipDive {
                 lp.setColBounds(j, global_lower[j], global_upper[j]);
             }
         }
+    }
+
+    [[nodiscard]] bool iterationsUsedUp() const {
+        return static_cast<Real>(stats.lp_iterations) >= lp_iterations ||
+               solver.root_submip_history_.lp_iterations >= charge_end;
+    }
+
+    /// The LP iterations a sub-MIP at the dive's node may use: it is charged
+    /// them times the share of the columns it leaves open.
+    Real subMipIterations() {
+        const Real charge = charge_end - solver.root_submip_history_.lp_iterations;
+        const Real share = std::max(fixing_rate->unfixedShare(), 1e-9);
+        return std::min(lp_iterations - static_cast<Real>(stats.lp_iterations), charge / share);
     }
 
     // HighsSearch::evaluateNode, for a heuristic search: propagate, solve the
@@ -897,6 +925,10 @@ struct MipSolver::SubMipDive {
             }
 
             while (evaluateNode()) {
+                if (iterationsUsedUp()) {
+                    stats.stopped_at_lp_allowance = true;
+                    break;
+                }
                 if (search->currentNodePruned()) {
                     ++nbacktracks;
                     ++stats.backtracks;
@@ -935,14 +967,18 @@ struct MipSolver::SubMipDive {
                 break;
             }
 
-            const MipResult sub_result =
-                solver.solveRootSubMip(domain, fixingrate, fixing_rate->unfixedShare(), source,
-                                       salt + static_cast<std::uint64_t>(stats.sub_mips + 1), stats,
-                                       solutions, incumbent, best_solution, node_limit, cut_lp);
+            const MipResult sub_result = solver.solveRootSubMip(
+                domain, fixingrate, fixing_rate->unfixedShare(), source,
+                salt + static_cast<std::uint64_t>(stats.sub_mips + 1), stats, solutions, incumbent,
+                best_solution, node_limit, subMipIterations(), cut_lp);
             // One proved infeasible at its root retries with half the fixings;
             // any other result is final. As in HiGHS, so is one that solved
             // sub-MIPs of its own first: `nodes` counts theirs too (#938).
             if (sub_result.status != Status::Infeasible || sub_result.nodes > 1) {
+                break;
+            }
+            if (iterationsUsedUp()) {
+                stats.stopped_at_lp_allowance = true;
                 break;
             }
             // subMipShouldRetry.
@@ -958,6 +994,15 @@ struct MipSolver::SubMipDive {
         }
     }
 };
+
+Real MipSolver::lpIterationsLeft(Int total_lp_iterations) const {
+    if (!lp_iteration_limit_) {
+        return kInf;
+    }
+    return std::max(0.0, static_cast<Real>(*lp_iteration_limit_) -
+                             root_submip_history_.earlier_lp_iterations -
+                             static_cast<Real>(total_lp_iterations));
+}
 
 Real MipSolver::rootSubMipLpAllowance(Int lp_iterations) const {
     return rootSubMipAllowance(
@@ -984,6 +1029,7 @@ void MipSolver::runRootSubMipRens(DualSimplexSolver& lp, std::span<const Real> r
                     .node_limit = kSubMipNodeLimit,
                     .other_iterations = root_submip_history_.earlier_root_lp_iterations +
                                         static_cast<Real>(root_lp_iterations),
+                    .lp_iterations = lpIterationsLeft(total_lp_iterations),
                     .cut_lp = &lp};
     if (!dive.load()) {
         return;
@@ -1044,19 +1090,21 @@ void MipSolver::runRootSubMipRens(DualSimplexSolver& lp, std::span<const Real> r
 }
 
 bool treeHeuristicAllowed(const TreeHeuristicEffort& effort) {
+    return effort.heuristic < treeHeuristicLimit(effort);
+}
+
+Real treeHeuristicLimit(const TreeHeuristicEffort& effort) {
     const auto& [heuristic, total, tree, open_weight, leaves, nodes, sub_mip] = effort;
     if (sub_mip) {
-        return heuristic < 0.8 * total;
+        return 0.8 * total;
     }
     const Real pruned = std::clamp(1.0 - open_weight, 0.0, 1.0);
     if (pruned < 1e-3 && leaves < 10 && nodes < 1000) {
-        return heuristic < 0.05 * total + 10000.0;
+        return 0.05 * total + 10000.0;
     }
-    if (heuristic >= 100000.0 + (total - heuristic) / 2.0) {
-        return false;
-    }
-    const Real share = heuristic / ((total - tree) + tree / std::max(0.01, pruned));
-    return share < std::max(0.3 / 0.8, std::min(pruned, 0.8) / 0.8) * 0.05;
+    const Real estimated_total = (total - tree) + tree / std::max(0.01, pruned);
+    return std::min(100000.0 + (total - heuristic) / 2.0,
+                    std::max(0.3 / 0.8, std::min(pruned, 0.8) / 0.8) * 0.05 * estimated_total);
 }
 
 TreeHeuristicEffort MipSolver::subMipRinsEffort(Int total_lp_iterations, Int node_lp_iterations,
@@ -1085,7 +1133,7 @@ TreeHeuristicEffort MipSolver::subMipRinsEffort(Int total_lp_iterations, Int nod
 void MipSolver::runSubMipRins(const DualSimplexSolver& node_lp, std::span<const Real> node_primals,
                               std::span<const Real> root_primals, Int nodes_explored,
                               Int total_lp_iterations, const std::function<bool(Int)>& allowed,
-                              SolutionPool& solutions, Real& incumbent,
+                              Real charge_limit, SolutionPool& solutions, Real& incumbent,
                               std::vector<Real>& best_solution) {
     last_submip_rins_stats_ = {};
     const Index n = problem_.num_cols;
@@ -1119,7 +1167,9 @@ void MipSolver::runSubMipRins(const DualSimplexSolver& node_lp, std::span<const 
                     // incumbent is one it found: an improving solution.
                     // Deviation: HiGHS's RENS takes the same rule, ours does
                     // not yet (it runs on the default path; #908).
-                    .dive_only = root_submip_level_ > 0};
+                    .dive_only = root_submip_level_ > 0,
+                    .lp_iterations = lpIterationsLeft(total_lp_iterations),
+                    .charge_end = root_submip_history_.lp_iterations + charge_limit};
     if (!dive.load()) {
         return;
     }

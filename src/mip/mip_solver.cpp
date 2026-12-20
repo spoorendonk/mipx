@@ -5463,6 +5463,7 @@ static void addSubMipStats(MipRootSubMipStats& total, const MipRootSubMipStats& 
     total.sub_mips_infeasible += run.sub_mips_infeasible;
     total.sub_mip_plunge_nodes += run.sub_mip_plunge_nodes;
     total.sub_mips_stalled += run.sub_mips_stalled;
+    total.sub_mips_lp_limited += run.sub_mips_lp_limited;
     total.fixing_rate = run.fixing_rate;
     total.incumbents += run.incumbents;
     total.lp_iterations += run.lp_iterations;
@@ -5650,6 +5651,17 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
             }
             if (verbose_) {
                 log_.log("Stall limit reached.\n");
+            }
+            break;
+        }
+
+        if (lpIterationsLeft(total_lp_iters) <= 0.0) {
+            search_stats_.lp_iteration_limit_reached = true;
+            if (subtree_history) {
+                subtree_history->recordNodeLimit();
+            }
+            if (verbose_) {
+                log_.log("LP iteration limit reached.\n");
             }
             break;
         }
@@ -6007,8 +6019,15 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
                 }
             } else if (has_room) {
                 const Real before = incumbent;
+                Real charge_limit = kInf;
+                if (submip_rins_iteration_limit_ && root_submip_level_ == 0) {
+                    const auto effort = subMipRinsEffort(total_lp_iters, tree_node_lp_iters,
+                                                         tree_leaves, nodes_explored, open_weight);
+                    charge_limit = std::max(kSubMipRinsCallFloor,
+                                            treeHeuristicLimit(effort) - effort.heuristic);
+                }
                 runSubMipRins(lp, node_primals, root_primals, nodes_explored, total_lp_iters,
-                              allowed, solution_pool, incumbent, best_solution);
+                              allowed, charge_limit, solution_pool, incumbent, best_solution);
                 auto& s = last_submip_rins_stats_;
                 if (s.ran) {
                     last_submip_rins_node = nodes_explored;
@@ -6021,14 +6040,15 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
                 if (verbose_ && s.ran) {
                     log_.log(
                         "Sub-MIP RINS: node=%d dive_nodes=%d backtracks=%d sub_mips=%d "
-                        "stalled=%d sub_mip_nodes=%d plunge_nodes=%d fixing_rate=%.3f "
-                        "incumbents=%d "
+                        "stalled=%d lp_limited=%d sub_mip_nodes=%d plunge_nodes=%d "
+                        "fixing_rate=%.3f incumbents=%d "
                         "lp_iters=%d "
                         "work=%.3f "
                         "incumbent=%.10g time=%.2f%s\n",
                         nodes_explored, s.dive_nodes, s.backtracks, s.sub_mips, s.sub_mips_stalled,
-                        s.sub_mip_nodes, s.sub_mip_plunge_nodes, s.fixing_rate, s.incumbents,
-                        s.lp_iterations, s.work_units, log_obj_sign_ * incumbent, elapsed(),
+                        s.sub_mips_lp_limited, s.sub_mip_nodes, s.sub_mip_plunge_nodes,
+                        s.fixing_rate, s.incumbents, s.lp_iterations, s.work_units,
+                        log_obj_sign_ * incumbent, elapsed(),
                         s.stopped_at_lp_allowance ? " (LP allowance)" : "");
                 }
                 if (incumbent < before) {
@@ -10402,7 +10422,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     // was worse (#765 issuecomment-7666628603).
     const auto rootSubMipAllowed = [&]() {
         // The nodes of its sub-MIPs can use up a sub-MIP's limit at its root.
-        return timeLeft() > 0.0 &&
+        return timeLeft() > 0.0 && lpIterationsLeft(total_lp_iters) > 0.0 &&
                (root_submip_level_ == 0 || root_submip_history_.nodes < node_limit_) &&
                (incumbent == kInf ||
                 root_submip_history_.lp_iterations < rootSubMipLpAllowance(total_lp_iters));
@@ -10509,7 +10529,8 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     }
 
     if (root_submips && root_int_inf > 0 && rootSubMipAllowed()) {
-        runRootReducedCostSubMip(lp, root_bound, solution_pool, incumbent, best_solution);
+        runRootReducedCostSubMip(lp, root_bound, total_lp_iters, solution_pool, incumbent,
+                                 best_solution);
         finishRootSubMip("Root reduced-cost sub-MIP", root_reduced_cost_stats_);
     }
     if (root_int_inf > 0 &&
@@ -10744,7 +10765,8 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     // and no limit reached, which is no limit's status. A node the deadline
     // stopped is the time limit's, even when it was the last (#351).
     const bool node_limit_hit = nodes_explored + root_submip_history_.nodes >= node_limit_ ||
-                                search_stats_.stall_limit_reached;
+                                search_stats_.stall_limit_reached ||
+                                search_stats_.lp_iteration_limit_reached;
     const bool limit_hit = (!queue.empty() && (!dropped_open || node_limit_hit ||
                                                result.time_seconds >= time_limit_)) ||
                            (dropped_open && lp_stats_.nodes_dropped_time_limit > 0);
@@ -11324,6 +11346,13 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
         if (timeLeft() <= 0.0) {
             if (verbose_) {
                 log_.log("  cut-round %d: time limit reached, cut loop stopped\n", round + 1);
+            }
+            break;
+        }
+        if (lpIterationsLeft(total_lp_iters) <= 0.0) {
+            if (verbose_) {
+                log_.log("  cut-round %d: LP iteration limit reached, cut loop stopped\n",
+                         round + 1);
             }
             break;
         }

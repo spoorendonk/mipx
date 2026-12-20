@@ -30,6 +30,8 @@ struct SubMipSettings {
     bool submip_rins = false;
     /// MipSolver::setStallNodeLimit.
     Int stall_nodes = 0;
+    /// MipSolver::setLpIterationLimit.
+    std::optional<Int> lp_iterations = std::nullopt;
     /// The depth of MipSolver::setPlungeControls, for the sub-MIPs nested in it too.
     Int plunge_depth = 0;
 };
@@ -39,6 +41,7 @@ struct NestedSubMips {
     Int deepest_level = 0;
     bool rins_ran = false;        // RINS in the sub-MIP's own tree.
     bool stalled = false;         // The sub-MIP's own tree ended at its stall limit.
+    bool lp_limited = false;      // It ended at its LP iteration limit.
     Int nested_stalled = 0;       // The sub-MIPs in it that did.
     Int nodes = 0;                // Theirs, as its node limit counts them.
     Int plunge_nodes = 0;         // Those the sub-MIP's own tree dived into.
@@ -90,6 +93,16 @@ inline constexpr Int kSubMipRinsNodeSpacing = 100;
 /// Deviation: HiGHS counts strong branching's iterations apart, outside `tree`
 /// and outside the half of the total that bounds the heuristics.
 [[nodiscard]] bool treeHeuristicAllowed(const TreeHeuristicEffort& effort);
+
+/// The `effort.heuristic` from which treeHeuristicAllowed() says no, with the
+/// rest of `effort` as it is.
+[[nodiscard]] Real treeHeuristicLimit(const TreeHeuristicEffort& effort);
+
+/// What one call of RINS in the solve's own tree may use at least, under
+/// MipSolver::setSubMipRinsIterationLimit: what treeHeuristicLimit() starts
+/// with. In step 1 of #971, 17 of the 22 better points that calls without a
+/// limit found came before it.
+inline constexpr Real kSubMipRinsCallFloor = 10000.0;
 
 /// What the root sub-MIPs may use of a solve's `lp_iterations` once there is an
 /// incumbent: 5% and 10000, or in a sub-MIP 80%, there without `unscaled`, what

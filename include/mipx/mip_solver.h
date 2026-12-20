@@ -352,6 +352,8 @@ struct MipSearchStats {
     Int incumbent_dive_backtracks = 0;
     /// The tree ended at setStallNodeLimit.
     bool stall_limit_reached = false;
+    /// The tree ended at setLpIterationLimit.
+    bool lp_iteration_limit_reached = false;
     /// Openings of the work-unit heuristic gate in the deterministic parallel tree.
     uint64_t det_heur_gate_openings = 0;
     /// Serial restarts whose conflict activity reached the configured threshold.
@@ -560,8 +562,11 @@ struct MipRootSubMipStats {
     Int incumbents = 0;            // Improving solutions found (dive LP or sub-MIP).
     Int lp_iterations = 0;         // Dive LPs and sub-MIPs.
     double work_units = 0.0;       // Dive LPs and sub-MIPs.
-    // The dive ended at a pruned node, past the sub-MIPs' LP iteration limit.
+    // The dive ended at a pruned node, past the sub-MIPs' LP iteration limit,
+    // or with nothing left of its own (setLpIterationLimit,
+    // setSubMipRinsIterationLimit).
     bool stopped_at_lp_allowance = false;
+    Int sub_mips_lp_limited = 0;  // Sub-MIPs whose tree ended at their LP iteration limit.
 };
 
 /// What HiGHS's moreHeuristicsAllowed reads at a tree node (#870).
@@ -652,6 +657,12 @@ public:
     /// mip_max_stall_nodes, #881). The status is then NodeLimit. Without an
     /// incumbent or cutoff it never acts. Zero, the default, is no limit.
     void setStallNodeLimit(Int nodes) { stall_node_limit_ = std::max<Int>(0, nodes); }
+    /// End a one-thread solve once it has used this many LP iterations, those
+    /// of its sub-MIPs included. Checked between root cut rounds, in and after
+    /// the sub-MIP heuristics' dives and before each node, so the root LP always
+    /// runs and the step that passes the limit ends first. The status is then
+    /// NodeLimit. Its sub-MIPs get what is left. Empty, the default, is no limit.
+    void setLpIterationLimit(std::optional<Int> iterations) { lp_iteration_limit_ = iterations; }
     /// Look only for points strictly better than this objective value, in the
     /// loaded model's sense. A solve that proves there are none ends
     /// Infeasible, to the gap tolerance; one that stops first has no point. Empty: no cutoff.
@@ -976,6 +987,12 @@ public:
     /// keep their own limit. Off by default. Deviation: HiGHS has one account for
     /// them all, where the root sub-MIPs alone can keep RINS out of the tree.
     void setSubMipRinsOwnAllowance(bool enabled) { submip_rins_own_allowance_ = enabled; }
+    /// Hold each call of RINS in the solve's own tree to what is left of RINS's
+    /// LP iteration limit when it starts, and at least 10000, counted as that
+    /// limit counts them (#971). The sub-MIP and those nested in it stop there
+    /// with the points they have. Off by default: the limit then only decides
+    /// whether a call starts, as in HiGHS.
+    void setSubMipRinsIterationLimit(bool enabled) { submip_rins_iteration_limit_ = enabled; }
     /// setStallNodeLimit of the root sub-MIPs and RINS's that this solve starts
     /// itself (#881). Zero is no limit. The default is HiGHS's 12. HiGHS also has
     /// it for the sub-MIPs nested in those, where it cost turia its incumbent.
@@ -2067,10 +2084,16 @@ private:
     /// where the guide is outside a column's bounds no LP point agrees with it.
     /// Works on a copy of `node_lp` and fills last_submip_rins_stats_.
     /// `allowed(n)`: its limit has room once RINS has used n LP iterations.
+    /// `charge_limit`: what the call may add to
+    /// root_submip_history_.lp_iterations, kInf for no limit.
     void runSubMipRins(const DualSimplexSolver& node_lp, std::span<const Real> node_primals,
                        std::span<const Real> root_primals, Int nodes_explored,
                        Int total_lp_iterations, const std::function<bool(Int)>& allowed,
-                       SolutionPool& solutions, Real& incumbent, std::vector<Real>& best_solution);
+                       Real charge_limit, SolutionPool& solutions, Real& incumbent,
+                       std::vector<Real>& best_solution);
+    /// What setLpIterationLimit leaves once this run has used
+    /// `total_lp_iterations`: 0 when it is used up, kInf without a limit.
+    [[nodiscard]] Real lpIterationsLeft(Int total_lp_iterations) const;
     /// What RINS's limit, treeHeuristicAllowed(), goes by. `open_weight` is the
     /// tree's open share, `node_lp_iterations` what its nodes took, their strong
     /// branching included.
@@ -2078,9 +2101,10 @@ private:
                                          Int leaves, Int nodes, Real open_weight) const;
     /// HiGHS's root reduced-cost heuristic (#765) on root_lurking_bounds_, with
     /// `lp` giving the root's column bounds. Moves the incumbent like RENS
-    /// does, and fills root_reduced_cost_stats_.
+    /// does, and fills root_reduced_cost_stats_. `total_lp_iterations` is the
+    /// solve's so far.
     void runRootReducedCostSubMip(const DualSimplexSolver& lp, Real root_bound,
-                                  SolutionPool& solutions, Real& incumbent,
+                                  Int total_lp_iterations, SolutionPool& solutions, Real& incumbent,
                                   std::vector<Real>& best_solution);
     /// False for a model with columns or SOS the sub-MIP heuristics cannot fix.
     bool subMipHeuristicsHandleModel() const;
@@ -2092,12 +2116,13 @@ private:
     /// incumbent, after HiGHS's solveSubMip, and take what it finds.
     /// `unfixed_share` is the share of the columns its fixings left open,
     /// and `salt` varies its seed. In a solve of its own the sub-MIP takes
-    /// the cut rows of `cut_lp`, null for none. The nodes returned count those
+    /// the cut rows of `cut_lp`, null for none. It ends after `lp_iterations`
+    /// (setLpIterationLimit; kInf for no limit). The nodes returned count those
     /// of its own sub-MIPs, as its node limit does.
     MipResult solveRootSubMip(const DomainPropagator& domain, Real fixing_rate, Real unfixed_share,
                               const char* source, std::uint64_t salt, MipRootSubMipStats& stats,
                               SolutionPool& solutions, Real& incumbent,
-                              std::vector<Real>& best_solution, Int node_limit,
+                              std::vector<Real>& best_solution, Int node_limit, Real lp_iterations,
                               const DualSimplexSolver* cut_lp);
     /// Take a root sub-MIP heuristic's point if it is feasible and better.
     bool acceptRootSubMipPoint(std::vector<Real> point, const char* source,
@@ -2366,7 +2391,10 @@ private:
     bool submip_rins_enabled_ = true;
     // Off: better points on the 25 models it is for, but larger gaps on fresh ones (#967).
     bool submip_rins_own_allowance_ = false;
+    // Off: with the own allowance, fresh models' gaps moved by noise only (#971).
+    bool submip_rins_iteration_limit_ = false;
     Int stall_node_limit_ = 0;
+    std::optional<Int> lp_iteration_limit_;
     // On: saves nodes where it acts (turia, nw04), with the same incumbents (#881).
     Int submip_stall_nodes_ = 12;
     Int submip_plunge_depth_ = 100;
