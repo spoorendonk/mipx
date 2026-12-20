@@ -33,6 +33,7 @@
 #include "mipx/bound_conflict.h"
 #include "mipx/cut_pool.h"
 #include "mipx/heuristics.h"
+#include "mipx/lp_folding.h"
 #include "mipx/pdlp.h"
 #include "mipx/symmetry.h"
 #include "mipx/work_units.h"
@@ -8286,7 +8287,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         // Settings line: only non-default values.
         char settings[256] = "";
         char* sp = settings;
-        if (time_limit_ != 3600.0) {
+        if (time_limit_ != kDefaultTimeLimit) {
             sp += std::snprintf(sp, sizeof(settings) - (sp - settings), "time=%.0fs ", time_limit_);
         }
         if (gap_tol_ != 1e-4) {
@@ -8627,13 +8628,66 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
                      problem_.num_cols, problem_.matrix.numNonzeros());
         }
 
-        DualSimplexSolver lp;
-        setLpPricingOptions(lp, lpOptions(), dual_row_price_actual_work_, dual_retain_dse_weights_);
-        lp.load(problem_);
-        lp.setVerbose(verbose_);
-        setLpTimeLimit(lp, timeLeft());
-        auto lr = lp.solve();
-        presolved_infeasible_unsure_ = did_presolve && lp.infeasibleAtFinalPrimalTol();
+        std::vector<Real> point;
+        auto solveLp = [&](const LpProblem& model) {
+            DualSimplexSolver lp;
+            setLpPricingOptions(lp, lpOptions(), dual_row_price_actual_work_,
+                                dual_retain_dse_weights_);
+            lp.load(model);
+            lp.setVerbose(verbose_);
+            setLpTimeLimit(lp, timeLeft());
+            const auto solved = lp.solve();
+            presolved_infeasible_unsure_ = did_presolve && lp.infeasibleAtFinalPrimalTol();
+            point = solved.status == Status::Optimal ? lp.getPrimalValues() : std::vector<Real>{};
+            return solved;
+        };
+        // As mipx-solve folds an LP (#612, #826). What a MIP's presolve left
+        // without integers is not folded, there as here.
+        std::optional<LpFold> fold;
+        if (lp_folding_ && loaded_lp_) {
+            const auto fold_start = Deadline::Clock::now();
+            fold = foldLp(problem_);
+            if (verbose_) {
+                const double seconds =
+                    std::chrono::duration<double>(Deadline::Clock::now() - fold_start).count();
+                if (fold) {
+                    log_.log("Folding: %d rows, %d cols, %d nonzeros, %.4fs\n\n",
+                             fold->problem.num_rows, fold->problem.num_cols,
+                             fold->problem.matrix.numNonzeros(), seconds);
+                } else {
+                    log_.log("Folding: none, %.4fs\n\n", seconds);
+                }
+            }
+        }
+        auto lr = solveLp(fold ? fold->problem : problem_);
+        if (fold && lr.status != Status::TimeLimit) {
+            // The folded LP's verdict is the LP's own, but for tolerances: only
+            // a lifted point that holds the unfolded LP is taken, and any other
+            // verdict than a time limit comes from the unfolded LP.
+            bool holds = false;
+            if (lr.status == Status::Optimal) {
+                point = fold->lift(point);
+                holds = pointHoldsModel(problem_, point);
+            }
+            if (!holds) {
+                if (verbose_) {
+                    std::fflush(stdout);
+                    log_.log("The folded model %s; solving again without folding\n",
+                             lr.status == Status::Optimal
+                                 ? "gave a point that misses the unfolded one"
+                                 : "has no optimum");
+                }
+                const auto folded = lr;
+                if (timeLeft() > 0.0) {
+                    lr = solveLp(problem_);
+                    lr.iterations += folded.iterations;
+                    lr.work_units += folded.work_units;
+                } else {
+                    presolved_infeasible_unsure_ = false;
+                    lr.status = Status::TimeLimit;
+                }
+            }
+        }
 
         MipResult result;
         result.status = lr.status;
@@ -8654,7 +8708,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         result.work_units = canonicalReportedWork(lr.work_units + symmetry_pre_work);
         result.time_seconds = elapsed();
         if (lr.status == Status::Optimal) {
-            result.solution = lp.getPrimalValues();
+            result.solution = std::move(point);
             record_incumbent(result.objective, "presolve_lp");
             if (verbose_) {
                 std::fflush(stdout);

@@ -234,7 +234,7 @@ class LpResult:
 
 class DualSimplexSolver:
     """
-    The dual simplex LP solver. Integer columns are taken as continuous. Quiet unless set_verbose(True).
+    The dual simplex LP solver alone, with warm starts and duals. It solves the model as given, without the presolve and the LP folding of MipSolver and mipx-solve, which leave no basis of the model. Integer columns are taken as continuous. Quiet unless set_verbose(True).
     """
 
     def __init__(self) -> None: ...
@@ -683,26 +683,24 @@ class MipResult:
 
 class MipSolver:
     """
-    The branch-and-cut solver. A setter named after an option of mipx-solve does the same; the options page has the defaults.
+    The branch-and-cut solver. A setter does what the option of mipx-solve it names does, with the same default; the options page has them all.
     """
 
     def __init__(self) -> None: ...
 
     def set_sos1_native_branching(self, enabled: bool) -> None:
-        """Branch directly on eligible SOS1 sets on subsequent loads."""
+        """The option ``--sos1-native-branching``, for the next load."""
 
     def set_sos2_adjacent_intervals(self, enabled: bool) -> None:
-        """Use adjacent interval selectors for SOS2 sets on subsequent loads."""
+        """The option ``--sos2-adjacent-intervals``, for the next load."""
 
     def set_sos2_native_branching(self, enabled: bool) -> None:
         """
-        Branch directly on SOS2 sets on subsequent loads. Overrides interval selectors.
+        The option ``--sos2-native-branching``, for the next load. Overrides set_sos2_adjacent_intervals.
         """
 
     def set_sos2_propagation(self, enabled: bool) -> None:
-        """
-        Apply forced-support fixings when solving models with native SOS2 sets.
-        """
+        """The option ``--sos2-propagation``."""
 
     def load(self, problem: LpProblem) -> None:
         """Load a copy of ``problem``."""
@@ -711,19 +709,28 @@ class MipSolver:
         """Solve the loaded model."""
 
     def set_node_limit(self, limit: int) -> None:
-        """Most nodes of the search tree; 10000000 by default."""
+        """
+        The option ``--node-limit``: most nodes of the search tree; 10000000 by default.
+        """
 
-    def set_time_limit(self, seconds: float) -> None:
-        """Wall-clock limit in seconds; 3600 by default."""
+    def set_time_limit(self, seconds: float | None) -> None:
+        """
+        The option ``--time-limit``: wall-clock limit in seconds. None, the default, is 3600 on a MIP and no limit on an LP.
+        """
 
     def set_gap_tolerance(self, tol: float) -> None:
-        """The relative gap at which the search stops; 1e-4 by default."""
+        """
+        The option ``--gap-tol``: the relative gap at which the search stops; 1e-4 by default.
+        """
 
     def set_verbose(self, verbose: bool) -> None:
-        """Print the log; on by default."""
+        """The option ``--verbose``: print the log; on by default."""
 
     def set_presolve(self, enabled: bool) -> None:
         """The option ``--presolve``."""
+
+    def set_lp_folding(self, enabled: bool) -> None:
+        """The option ``--lp-folding``; on by default. No effect on a MIP."""
 
     def set_cuts_enabled(self, enabled: bool) -> None:
         """The option ``--cuts``."""
@@ -759,9 +766,7 @@ class MipSolver:
         """The option ``--propagation-scheduler``."""
 
     def set_root_cut_propagation_row_budget(self, visits: int) -> None:
-        """
-        Limit total root propagation visits, including enabled inference producers. Zero keeps only the per-round limit.
-        """
+        """The option ``--root-cut-propagation-row-budget``."""
 
     def set_root_flow_cover_enabled(self, enabled: bool) -> None:
         """The option ``--root-flow-cover``."""
@@ -771,11 +776,13 @@ class MipSolver:
 
     def set_num_threads(self, threads: int) -> None:
         """
-        Threads of the search; 1 by default. The package is built without parallel search, so leave it at 1.
+        The option ``--threads``: threads of the search; 1 by default. The package is built without parallel search, so leave it at 1.
         """
 
     def set_root_lp_policy(self, policy: RootLpPolicy) -> None:
-        """The method that solves the root LP."""
+        """
+        The method that solves a MIP's root LP: the options ``--dual``, the default, ``--barrier``, ``--pdlp`` and ``--concurrent-root``. An LP is solved by the dual simplex.
+        """
 
     def set_parallel_mode(self, mode: ParallelMode) -> None:
         """The option ``--parallel-mode``."""
@@ -784,7 +791,9 @@ class MipSolver:
         """As set_parallel_mode, under an older name."""
 
     def set_heuristic_seed(self, seed: int) -> None:
-        """The random seed of the heuristics; 1 by default."""
+        """
+        The option ``--seed``: the random seed of the heuristics; 1 by default.
+        """
 
     def set_root_feasibility_jump_restarts(self, restarts: int) -> None:
         """The option ``--root-feasjump-restarts``."""
@@ -817,7 +826,9 @@ class MipSolver:
         """The option ``--pre-root-portfolio``."""
 
     def set_search_profile(self, profile: SearchProfile) -> None:
-        """How far the search leans on strong branching, estimates and restarts."""
+        """
+        The options ``--search-stable``, ``--search-default`` and ``--search-aggressive``. By default Default on one thread, else Aggressive.
+        """
 
     def has_lplight_capability(self) -> bool:
         """Whether this build has the heuristics of set_pre_root_lplight_enabled."""
@@ -825,10 +836,10 @@ class MipSolver:
     def get_pre_root_stats(self) -> MipPreRootStats:
         """Counters of the last solve's heuristics before the root LP."""
 
-def solve_file(filename: str, node_limit: int = 10000000, time_limit: float = 3600.0, gap_tolerance: float = 0.0001, verbose: bool = False, presolve: bool = True, cuts: bool = True, threads: int = 1, heuristic_mode: HeuristicRuntimeMode = HeuristicRuntimeMode.Deterministic, heuristic_seed: int = 1, format: ModelFormat = ModelFormat.Auto, sos2_adjacent_intervals: bool = False, sos2_native_branching: bool = False, sos2_propagation: bool = False, sos1_native_branching: bool = False) -> MipResult:
+def solve_file(filename: str, node_limit: int = 10000000, time_limit: float | None = None, gap_tolerance: float = 0.0001, verbose: bool = False, presolve: bool = True, cuts: bool = True, threads: int = 1, heuristic_mode: HeuristicRuntimeMode = HeuristicRuntimeMode.Deterministic, heuristic_seed: int = 1, format: ModelFormat = ModelFormat.Auto, sos2_adjacent_intervals: bool = False, sos2_native_branching: bool = False, sos2_propagation: bool = False, sos1_native_branching: bool = False) -> MipResult:
     """
-    Read a model file (see read_model) and solve it with default MIP settings.
+    Read a model file (see read_model) and solve it as mipx-solve does, without the log. The arguments are as the setters of MipSolver; time_limit=None is 3600 seconds on a MIP and no limit on an LP.
     """
 
-def solve_mps(filename: str, node_limit: int = 10000000, time_limit: float = 3600.0, gap_tolerance: float = 0.0001, verbose: bool = False, presolve: bool = True, cuts: bool = True, threads: int = 1, heuristic_mode: HeuristicRuntimeMode = HeuristicRuntimeMode.Deterministic, heuristic_seed: int = 1, format: ModelFormat = ModelFormat.Auto, sos2_adjacent_intervals: bool = False, sos2_native_branching: bool = False, sos2_propagation: bool = False, sos1_native_branching: bool = False) -> MipResult:
+def solve_mps(filename: str, node_limit: int = 10000000, time_limit: float | None = None, gap_tolerance: float = 0.0001, verbose: bool = False, presolve: bool = True, cuts: bool = True, threads: int = 1, heuristic_mode: HeuristicRuntimeMode = HeuristicRuntimeMode.Deterministic, heuristic_seed: int = 1, format: ModelFormat = ModelFormat.Auto, sos2_adjacent_intervals: bool = False, sos2_native_branching: bool = False, sos2_propagation: bool = False, sos1_native_branching: bool = False) -> MipResult:
     """Alias of solve_file, kept for compatibility."""

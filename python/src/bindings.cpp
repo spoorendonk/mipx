@@ -2,14 +2,17 @@
 #include "mipx/dual_simplex.h"
 #include "mipx/heuristic_runtime.h"
 #include "mipx/io.h"
+#include "mipx/lp_problem.h"
 #include "mipx/mip_solver.h"
 
 #include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <nanobind/nanobind.h>
+#include <nanobind/stl/optional.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -162,6 +165,97 @@ private:
     bool has_basis_ = false;  // getBasis() is of the loaded model
 };
 
+/// MipSolver with mipx-solve's defaults (#1014). The C++ class keeps its own
+/// for the three that depend on the model or the threads: the time limit, the
+/// search profile and LP folding. They are set at each solve, unless the caller
+/// has set them.
+class PyMipSolver : public mipx::MipSolver {
+public:
+    void load(const mipx::LpProblem& problem) {
+        MipSolver::load(problem);
+        is_lp_ = !mipx::isMip(problem);
+    }
+
+    mipx::MipResult solve() {
+        applyDefaults();
+        return MipSolver::solve();
+    }
+
+    void setTimeLimit(std::optional<double> seconds) { time_limit_ = seconds; }
+    void setSearchProfile(mipx::SearchProfile profile) { search_profile_ = profile; }
+    void setLpFolding(bool enabled) { lp_folding_ = enabled; }
+
+    /// What the next solve runs with, by the option of mipx-solve that sets
+    /// it, for the test that compares Python's defaults with `--help`.
+    nb::dict settings() {
+        using mipx::RootLpPolicy;
+        using mipx::SearchProfile;
+        applyDefaults();
+        nb::dict out;
+        out["--time-limit"] = getTimeLimit();
+        out["--threads"] = getNumThreads();
+        out["--gap-tol"] = getGapTolerance();
+        out["--node-limit"] = getNodeLimit();
+        out["--seed"] = getHeuristicSeed();
+        out["--verbose"] = getVerbose();
+        out["--dual"] = getRootLpPolicy() == RootLpPolicy::DualDefault;
+        out["--barrier"] = getRootLpPolicy() == RootLpPolicy::BarrierRoot;
+        out["--pdlp"] = getRootLpPolicy() == RootLpPolicy::PdlpRoot;
+        out["--concurrent-root"] = getRootLpPolicy() == RootLpPolicy::ConcurrentRootExperimental;
+        out["--presolve"] = getPresolve();
+        out["--lp-folding"] = getLpFolding();
+        out["--cuts"] = getCutsEnabled();
+        out["--tree-cuts"] = getTreeCutsEnabled();
+        out["--tree-cut-propagation"] = getTreeCutPropagationEnabled();
+        out["--root-cut-recheck"] = getRootCutRecheck();
+        out["--root-cut-orthogonal-selection"] = getRootCutOrthogonalSelection();
+        out["--root-cut-retry-backoff"] = getRootCutRetryBackoff();
+        out["--root-cut-propagation"] = getRootCutPropagationEnabled();
+        out["--root-cut-inference"] = getRootCutInferenceEnabled();
+        out["--root-inactive-cut-propagation"] = getRootInactiveCutPropagationEnabled();
+        out["--root-cutoff-feedback"] = getRootCutoffFeedbackEnabled();
+        out["--propagation-scheduler"] = getPropagationSchedulerEnabled();
+        out["--root-cut-propagation-row-budget"] = getRootCutPropagationRowBudget();
+        out["--root-flow-cover"] = getRootFlowCoverEnabled();
+        out["--root-aggregate-cuts"] = getRootAggregateCuts();
+        out["--parallel-mode"] = getParallelMode() == mipx::ParallelMode::Deterministic
+                                     ? "deterministic"
+                                     : "opportunistic";
+        out["--root-feasjump-restarts"] = getRootFeasibilityJumpRestarts();
+        out["--root-lp-rounding-iterations"] = getRootLpRoundingIterLimit();
+        out["--pre-root-fj"] = getPreRootFeasibilityJumpEnabled();
+        out["--pre-root-fj-fresh-retries"] = getPreRootFeasibilityJumpFreshRetries();
+        out["--pre-root-fj-fresh-work"] = getPreRootFeasibilityJumpFreshWork();
+        out["--pre-root-fj-objective-work"] = getPreRootFeasibilityJumpObjectiveWork();
+        out["--loaded-fj"] = getFeasibilityJumpBeforePresolve();
+        out["--pre-root-lpfree"] = getPreRootLpFreeEnabled();
+        out["--pre-root-lplight"] = getPreRootLpLightEnabled();
+        out["--pre-root-portfolio"] = getPreRootPortfolioEnabled();
+        out["--search-stable"] = getSearchProfile() == SearchProfile::Stable;
+        out["--search-default"] = getSearchProfile() == SearchProfile::Default;
+        out["--search-aggressive"] = getSearchProfile() == SearchProfile::Aggressive;
+        out["--sos1-native-branching"] = getSos1NativeBranching();
+        out["--sos2-native-branching"] = getSos2NativeBranching();
+        out["--sos2-adjacent-intervals"] = getSos2AdjacentIntervals();
+        out["--sos2-propagation"] = getSos2Propagation();
+        return out;
+    }
+
+private:
+    void applyDefaults() {
+        MipSolver::setTimeLimit(time_limit_.value_or(
+            is_lp_ ? std::numeric_limits<double>::infinity() : kDefaultTimeLimit));
+        MipSolver::setSearchProfile(
+            search_profile_.value_or(defaultSearchProfile(getNumThreads())));
+        MipSolver::setLpFolding(is_lp_ && lp_folding_);
+    }
+
+    std::optional<double> time_limit_;
+    std::optional<mipx::SearchProfile> search_profile_;
+    bool lp_folding_ = true;
+    bool is_lp_ = false;  // the loaded model is an LP, by mipx-solve's rule
+};
+
 }  // namespace
 
 NB_MODULE(_core, m) {
@@ -275,8 +369,11 @@ NB_MODULE(_core, m) {
     // Every getter returns a copy (a list), so no Python object refers into
     // the solver.
     nb::class_<PyDualSimplex>(m, "DualSimplexSolver",
-                              "The dual simplex LP solver. Integer columns are taken as "
-                              "continuous. Quiet unless set_verbose(True).")
+                              "The dual simplex LP solver alone, with warm starts and duals. It "
+                              "solves the model as given, without the presolve and the LP folding "
+                              "of MipSolver and mipx-solve, which leave no basis of the model. "
+                              "Integer columns are taken as continuous. Quiet unless "
+                              "set_verbose(True).")
         .def(nb::init<>())
         .def("load", &PyDualSimplex::load, "problem"_a,
              "Load a copy of ``problem``, dropping any basis and solution. Raises ValueError "
@@ -536,28 +633,35 @@ NB_MODULE(_core, m) {
         .def_ro("solution", &MipResult::solution,
                 "The value of each column in the best point; empty without one.");
 
-    nb::class_<MipSolver>(m, "MipSolver",
-                          "The branch-and-cut solver. A setter named after an option of mipx-solve "
-                          "does the same; the options page has the defaults.")
+    nb::class_<PyMipSolver>(m, "MipSolver",
+                            "The branch-and-cut solver. A setter does what the option of "
+                            "mipx-solve it names does, with the same default; the options page "
+                            "has them all.")
         .def(nb::init<>())
         .def("set_sos1_native_branching", &MipSolver::setSos1NativeBranching, "enabled"_a,
-             "Branch directly on eligible SOS1 sets on subsequent loads.")
+             "The option ``--sos1-native-branching``, for the next load.")
         .def("set_sos2_adjacent_intervals", &MipSolver::setSos2AdjacentIntervals, "enabled"_a,
-             "Use adjacent interval selectors for SOS2 sets on subsequent loads.")
+             "The option ``--sos2-adjacent-intervals``, for the next load.")
         .def("set_sos2_native_branching", &MipSolver::setSos2NativeBranching, "enabled"_a,
-             "Branch directly on SOS2 sets on subsequent loads. Overrides interval selectors.")
+             "The option ``--sos2-native-branching``, for the next load. Overrides "
+             "set_sos2_adjacent_intervals.")
         .def("set_sos2_propagation", &MipSolver::setSos2Propagation, "enabled"_a,
-             "Apply forced-support fixings when solving models with native SOS2 sets.")
-        .def("load", &MipSolver::load, "problem"_a, "Load a copy of ``problem``.")
-        .def("solve", &MipSolver::solve, "Solve the loaded model.")
+             "The option ``--sos2-propagation``.")
+        .def("load", &PyMipSolver::load, "problem"_a, "Load a copy of ``problem``.")
+        .def("solve", &PyMipSolver::solve, "Solve the loaded model.")
         .def("set_node_limit", &MipSolver::setNodeLimit, "limit"_a,
-             "Most nodes of the search tree; 10000000 by default.")
-        .def("set_time_limit", &MipSolver::setTimeLimit, "seconds"_a,
-             "Wall-clock limit in seconds; 3600 by default.")
+             "The option ``--node-limit``: most nodes of the search tree; 10000000 by default.")
+        .def("set_time_limit", &PyMipSolver::setTimeLimit, "seconds"_a.none(),
+             "The option ``--time-limit``: wall-clock limit in seconds. None, the default, is 3600 "
+             "on a MIP and no limit on an LP.")
         .def("set_gap_tolerance", &MipSolver::setGapTolerance, "tol"_a,
-             "The relative gap at which the search stops; 1e-4 by default.")
-        .def("set_verbose", &MipSolver::setVerbose, "verbose"_a, "Print the log; on by default.")
+             "The option ``--gap-tol``: the relative gap at which the search stops; 1e-4 by "
+             "default.")
+        .def("set_verbose", &MipSolver::setVerbose, "verbose"_a,
+             "The option ``--verbose``: print the log; on by default.")
         .def("set_presolve", &MipSolver::setPresolve, "enabled"_a, "The option ``--presolve``.")
+        .def("set_lp_folding", &PyMipSolver::setLpFolding, "enabled"_a,
+             "The option ``--lp-folding``; on by default. No effect on a MIP.")
         .def("set_cuts_enabled", &MipSolver::setCutsEnabled, "enabled"_a, "The option ``--cuts``.")
         .def("set_tree_cuts_enabled", &MipSolver::setTreeCutsEnabled, "enabled"_a,
              "The option ``--tree-cuts``.")
@@ -581,24 +685,25 @@ NB_MODULE(_core, m) {
         .def("set_propagation_scheduler_enabled", &MipSolver::setPropagationSchedulerEnabled,
              "enabled"_a, "The option ``--propagation-scheduler``.")
         .def("set_root_cut_propagation_row_budget", &MipSolver::setRootCutPropagationRowBudget,
-             "visits"_a,
-             "Limit total root propagation visits, including enabled inference producers. Zero "
-             "keeps only the per-round limit.")
+             "visits"_a, "The option ``--root-cut-propagation-row-budget``.")
         .def("set_root_flow_cover_enabled", &MipSolver::setRootFlowCoverEnabled, "enabled"_a,
              "The option ``--root-flow-cover``.")
         .def("set_root_aggregate_cuts", &MipSolver::setRootAggregateCuts, "enabled"_a,
              "The option ``--root-aggregate-cuts``.")
         .def("set_num_threads", &MipSolver::setNumThreads, "threads"_a,
-             "Threads of the search; 1 by default. The package is built without parallel search, "
+             "The option ``--threads``: threads of the search; 1 by default. The package is built "
+             "without parallel search, "
              "so leave it at 1.")
         .def("set_root_lp_policy", &MipSolver::setRootLpPolicy, "policy"_a,
-             "The method that solves the root LP.")
+             "The method that solves a MIP's root LP: the options ``--dual``, the default, "
+             "``--barrier``, ``--pdlp`` and ``--concurrent-root``. An LP is solved by the dual "
+             "simplex.")
         .def("set_parallel_mode", &MipSolver::setParallelMode, "mode"_a,
              "The option ``--parallel-mode``.")
         .def("set_heuristic_mode", &MipSolver::setHeuristicMode, "mode"_a,
              "As set_parallel_mode, under an older name.")
         .def("set_heuristic_seed", &MipSolver::setHeuristicSeed, "seed"_a,
-             "The random seed of the heuristics; 1 by default.")
+             "The option ``--seed``: the random seed of the heuristics; 1 by default.")
         .def("set_root_feasibility_jump_restarts", &MipSolver::setRootFeasibilityJumpRestarts,
              "restarts"_a, "The option ``--root-feasjump-restarts``.")
         .def("set_root_lp_rounding_iter_limit", &MipSolver::setRootLpRoundingIterLimit,
@@ -622,57 +727,74 @@ NB_MODULE(_core, m) {
              "The option ``--pre-root-lplight``.")
         .def("set_pre_root_portfolio_enabled", &MipSolver::setPreRootPortfolioEnabled, "enabled"_a,
              "The option ``--pre-root-portfolio``.")
-        .def("set_search_profile", &MipSolver::setSearchProfile, "profile"_a,
-             "How far the search leans on strong branching, estimates and restarts.")
+        .def("set_search_profile", &PyMipSolver::setSearchProfile, "profile"_a,
+             "The options ``--search-stable``, ``--search-default`` and ``--search-aggressive``. "
+             "By default Default on one thread, else Aggressive.")
         .def("has_lplight_capability", &MipSolver::hasLpLightCapability,
              "Whether this build has the heuristics of set_pre_root_lplight_enabled.")
         .def(
             "get_pre_root_stats", [](const MipSolver& solver) { return solver.getPreRootStats(); },
-            "Counters of the last solve's heuristics before the root LP.");
+            "Counters of the last solve's heuristics before the root LP.")
+        .def("_settings", &PyMipSolver::settings,
+             "The settings of the next solve, by the option of mipx-solve; for the tests.");
 
-    const auto solve_file = [](const std::string& filename, mipx::Int node_limit, double time_limit,
-                               double gap_tolerance, bool verbose, bool presolve, bool cuts,
-                               mipx::Int threads, HeuristicRuntimeMode heuristic_mode,
-                               std::uint64_t heuristic_seed, mipx::ModelFormat format,
-                               bool sos2_adjacent_intervals, bool sos2_native_branching,
-                               bool sos2_propagation, bool sos1_native_branching) {
-        auto model = mipx::readModel(filename, format);
-        MipSolver solver;
-        solver.setNodeLimit(node_limit);
-        solver.setTimeLimit(time_limit);
-        solver.setGapTolerance(gap_tolerance);
-        solver.setVerbose(verbose);
-        solver.setPresolve(presolve);
-        solver.setCutsEnabled(cuts);
-        solver.setNumThreads(threads);
-        solver.setHeuristicMode(heuristic_mode);
-        solver.setHeuristicSeed(heuristic_seed);
-        solver.setSos1NativeBranching(sos1_native_branching);
-        solver.setSos2AdjacentIntervals(sos2_adjacent_intervals);
-        solver.setSos2NativeBranching(sos2_native_branching);
-        solver.setSos2Propagation(sos2_propagation);
-        solver.load(model);
-        return solver.solve();
-    };
+    const auto solve_file =
+        [](const std::string& filename, mipx::Int node_limit, std::optional<double> time_limit,
+           double gap_tolerance, bool verbose, bool presolve, bool cuts, mipx::Int threads,
+           HeuristicRuntimeMode heuristic_mode, std::uint64_t heuristic_seed,
+           mipx::ModelFormat format, bool sos2_adjacent_intervals, bool sos2_native_branching,
+           bool sos2_propagation, bool sos1_native_branching) {
+            auto model = mipx::readModel(filename, format);
+            PyMipSolver solver;
+            solver.setNodeLimit(node_limit);
+            solver.setTimeLimit(time_limit);
+            solver.setGapTolerance(gap_tolerance);
+            solver.setVerbose(verbose);
+            solver.setPresolve(presolve);
+            solver.setCutsEnabled(cuts);
+            solver.setNumThreads(threads);
+            solver.setHeuristicMode(heuristic_mode);
+            solver.setHeuristicSeed(heuristic_seed);
+            solver.setSos1NativeBranching(sos1_native_branching);
+            solver.setSos2AdjacentIntervals(sos2_adjacent_intervals);
+            solver.setSos2NativeBranching(sos2_native_branching);
+            solver.setSos2Propagation(sos2_propagation);
+            solver.load(model);
+            return solver.solve();
+        };
 
-    m.def("solve_file", solve_file, "filename"_a, "node_limit"_a = MipSolver::kDefaultNodeLimit,
-          "time_limit"_a = 3600.0, "gap_tolerance"_a = 1e-4, "verbose"_a = false,
-          "presolve"_a = true, "cuts"_a = true, "threads"_a = 1,
-          "heuristic_mode"_a = HeuristicRuntimeMode::Deterministic, "heuristic_seed"_a = 1,
-          "format"_a = mipx::ModelFormat::Auto, "sos2_adjacent_intervals"_a = false,
-          "sos2_native_branching"_a = false, "sos2_propagation"_a = false,
-          "sos1_native_branching"_a = false,
-          "Read a model file (see read_model) and solve it with default MIP settings.");
+    const MipSolver defaults;
+    const auto default_mode = defaults.getParallelMode() == ParallelMode::Opportunistic
+                                  ? HeuristicRuntimeMode::Opportunistic
+                                  : HeuristicRuntimeMode::Deterministic;
+    m.def(
+        "solve_file", solve_file, "filename"_a, "node_limit"_a = defaults.getNodeLimit(),
+        "time_limit"_a = nb::none(), "gap_tolerance"_a = defaults.getGapTolerance(),
+        "verbose"_a = false, "presolve"_a = defaults.getPresolve(),
+        "cuts"_a = defaults.getCutsEnabled(), "threads"_a = defaults.getNumThreads(),
+        "heuristic_mode"_a = default_mode, "heuristic_seed"_a = defaults.getHeuristicSeed(),
+        "format"_a = mipx::ModelFormat::Auto,
+        "sos2_adjacent_intervals"_a = defaults.getSos2AdjacentIntervals(),
+        "sos2_native_branching"_a = defaults.getSos2NativeBranching(),
+        "sos2_propagation"_a = defaults.getSos2Propagation(),
+        "sos1_native_branching"_a = defaults.getSos1NativeBranching(),
+        "Read a model file (see read_model) and solve it as mipx-solve does, without the log. The "
+        "arguments are as the setters of MipSolver; time_limit=None is 3600 seconds on a MIP and "
+        "no limit on an LP.");
 
     // The historical name. It never implied MPS-only in practice -- it now
     // reads like solve_file, so an .lp path is solved as LP rather than parsed
     // as MPS into an empty model -- and is kept so existing scripts keep
     // working.
-    m.def("solve_mps", solve_file, "filename"_a, "node_limit"_a = MipSolver::kDefaultNodeLimit,
-          "time_limit"_a = 3600.0, "gap_tolerance"_a = 1e-4, "verbose"_a = false,
-          "presolve"_a = true, "cuts"_a = true, "threads"_a = 1,
-          "heuristic_mode"_a = HeuristicRuntimeMode::Deterministic, "heuristic_seed"_a = 1,
-          "format"_a = mipx::ModelFormat::Auto, "sos2_adjacent_intervals"_a = false,
-          "sos2_native_branching"_a = false, "sos2_propagation"_a = false,
-          "sos1_native_branching"_a = false, "Alias of solve_file, kept for compatibility.");
+    m.def("solve_mps", solve_file, "filename"_a, "node_limit"_a = defaults.getNodeLimit(),
+          "time_limit"_a = nb::none(), "gap_tolerance"_a = defaults.getGapTolerance(),
+          "verbose"_a = false, "presolve"_a = defaults.getPresolve(),
+          "cuts"_a = defaults.getCutsEnabled(), "threads"_a = defaults.getNumThreads(),
+          "heuristic_mode"_a = default_mode, "heuristic_seed"_a = defaults.getHeuristicSeed(),
+          "format"_a = mipx::ModelFormat::Auto,
+          "sos2_adjacent_intervals"_a = defaults.getSos2AdjacentIntervals(),
+          "sos2_native_branching"_a = defaults.getSos2NativeBranching(),
+          "sos2_propagation"_a = defaults.getSos2Propagation(),
+          "sos1_native_branching"_a = defaults.getSos1NativeBranching(),
+          "Alias of solve_file, kept for compatibility.");
 }

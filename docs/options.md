@@ -5,21 +5,11 @@
 
 ## Where Python differs
 
-The defaults below are those of `mipx-solve`. A MIP solved from Python has the same, but for:
+The defaults below are those of `mipx-solve`. Python's `MipSolver` and `solve_file` have the same, on a MIP and on an LP, but for the log: it is on in `mipx-solve` and `MipSolver`, and off in `solve_file`.
 
-| Setting | `mipx-solve` | Python |
-|---|---|---|
-| Search profile on more than one thread | `--search-aggressive` | `--search-default` |
-| Log | on | on in `MipSolver`, off in `solve_file` |
-
-An LP solved from Python differs in:
-
-| Setting | `mipx-solve` | `MipSolver`, `solve_file` | `DualSimplexSolver` |
-|---|---|---|---|
-| Time limit | none | 3600 s | none |
-| Presolve | on | on | none |
-| LP folding | on with the dual simplex | none | none |
-| Log | on | on in `MipSolver`, off in `solve_file` | off |
+- `MipSolver` and `solve_file` solve an LP with the dual simplex only.
+- `DualSimplexSolver` is the dual simplex alone, with warm starts and duals. It has no presolve and no LP folding, and its log is off.
+- The C++ class `MipSolver` has three defaults of its own: a time limit of 3600 s on an LP too, no LP folding, and the search profile `Default` on any number of threads.
 
 ## `mipx-solve --help`
 

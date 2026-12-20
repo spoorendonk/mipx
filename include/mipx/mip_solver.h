@@ -673,14 +673,19 @@ public:
     // Parameter setters.
     /// Use adjacent interval selectors when linearizing SOS2 sets on subsequent loads.
     void setSos2AdjacentIntervals(bool enabled) { sos2_adjacent_intervals_ = enabled; }
+    [[nodiscard]] bool getSos2AdjacentIntervals() const { return sos2_adjacent_intervals_; }
     /// Branch directly on supported SOS1 sets on subsequent loads.
     void setSos1NativeBranching(bool enabled) { sos1_native_branching_ = enabled; }
+    [[nodiscard]] bool getSos1NativeBranching() const { return sos1_native_branching_; }
     /// Branch directly on SOS2 sets on subsequent loads. Takes precedence over selectors.
     void setSos2NativeBranching(bool enabled) { sos2_native_branching_ = enabled; }
+    [[nodiscard]] bool getSos2NativeBranching() const { return sos2_native_branching_; }
     /// Apply local forced-support fixings when solving a model with native SOS2 sets.
     void setSos2Propagation(bool enabled) { sos2_propagation_enabled_ = enabled; }
+    [[nodiscard]] bool getSos2Propagation() const { return sos2_propagation_enabled_; }
     /// Most nodes of the search tree; 10000000 by default.
     void setNodeLimit(Int limit) { node_limit_ = limit; }
+    [[nodiscard]] Int getNodeLimit() const { return node_limit_; }
     /// End the serial tree once this many nodes in a row had an estimate no
     /// better than the incumbent when they were taken from the queue (HiGHS's
     /// mip_max_stall_nodes, #881). The status is then NodeLimit. Without an
@@ -698,18 +703,29 @@ public:
     void setObjectiveCutoff(std::optional<Real> cutoff) { objective_cutoff_ = cutoff; }
     /// Opt in to compact indexed heaps for the branch-and-bound frontier.
     void setCompactNodeQueue(bool enabled) { compact_node_queue_ = enabled; }
-    /// Wall-clock limit in seconds; 3600 by default.
+    static constexpr double kDefaultTimeLimit = 3600.0;
+    /// Wall-clock limit in seconds; 3600 by default, infinity for none.
     void setTimeLimit(double seconds) { time_limit_ = seconds; }
     [[nodiscard]] double getTimeLimit() const { return time_limit_; }
     /// The relative gap at which the search stops; 1e-4 by default.
     void setGapTolerance(Real tol) { gap_tol_ = tol; }
+    [[nodiscard]] Real getGapTolerance() const { return gap_tol_; }
     /// Print the log; on by default.
     void setVerbose(bool v) {
         verbose_ = v;
         log_.setEnabled(v);
     }
+    [[nodiscard]] bool getVerbose() const { return verbose_; }
     /// Presolve the model before the root LP; on by default.
     void setPresolve(bool p) { presolve_ = p; }
+    [[nodiscard]] bool getPresolve() const { return presolve_; }
+    /// Solve a model without integer columns or SOS sets with the rows and
+    /// columns merged that colour refinement cannot tell apart, after presolve
+    /// (see LpFold). The point is checked in the unfolded LP, which is solved
+    /// again when the point misses it or the folded LP has no optimum. Off by
+    /// default; mipx-solve and Python fold. No effect on a MIP.
+    void setLpFolding(bool enabled) { lp_folding_ = enabled; }
+    [[nodiscard]] bool getLpFolding() const { return lp_folding_; }
     /// The root presolve's options. Unset, a MIP takes PresolveOptions::mip()
     /// and a plain LP PresolveOptions::dualSimplex() when the dual simplex
     /// solves the root, PresolveOptions::barrier() when the barrier does
@@ -747,6 +763,7 @@ public:
     }
     /// Separate cutting planes; on by default.
     void setCutsEnabled(bool e) { cuts_enabled_ = e; }
+    [[nodiscard]] bool getCutsEnabled() const { return cuts_enabled_; }
     /// Select uninstalled root cuts by violation at the current LP point. On by
     /// default (#778); no effect with setRootCutOrthogonalSelection, which is
     /// on by default too.
@@ -769,19 +786,35 @@ public:
     [[nodiscard]] bool getRootCutRetryBackoff() const { return root_cut_retry_backoff_; }
     /// Propagate installed model and cut rows during root cut rounds. Off by default.
     void setRootCutPropagationEnabled(bool enabled) { root_cut_propagation_enabled_ = enabled; }
+    [[nodiscard]] bool getRootCutPropagationEnabled() const {
+        return root_cut_propagation_enabled_;
+    }
     /// Feed global cliques, implications and bounds back into root cut rounds.
     void setRootCutInferenceEnabled(bool enabled) { root_cut_inference_enabled_ = enabled; }
+    [[nodiscard]] bool getRootCutInferenceEnabled() const { return root_cut_inference_enabled_; }
     /// Use globally valid inactive pool rows for root propagation.
     void setRootInactiveCutPropagationEnabled(bool enabled) {
         root_inactive_cut_propagation_enabled_ = enabled;
     }
+    [[nodiscard]] bool getRootInactiveCutPropagationEnabled() const {
+        return root_inactive_cut_propagation_enabled_;
+    }
     /// Feed incumbent-derived bounds back into root separation. Off by default.
     void setRootCutoffFeedbackEnabled(bool enabled) { root_cutoff_feedback_enabled_ = enabled; }
+    [[nodiscard]] bool getRootCutoffFeedbackEnabled() const {
+        return root_cutoff_feedback_enabled_;
+    }
     /// Schedule enabled cut propagation producers by measured yield. Off by default.
     void setPropagationSchedulerEnabled(bool enabled) { propagation_scheduler_enabled_ = enabled; }
+    [[nodiscard]] bool getPropagationSchedulerEnabled() const {
+        return propagation_scheduler_enabled_;
+    }
     /// Limit visits across all root cut rounds, shared by root propagators.
     /// Zero keeps only the per-round limit. A negative value throws std::invalid_argument.
     void setRootCutPropagationRowBudget(Int visits);
+    [[nodiscard]] Int getRootCutPropagationRowBudget() const {
+        return root_cut_propagation_row_budget_;
+    }
     void setCutFamilyEnabled(CutFamily family, bool enabled) {
         switch (family) {
             case CutFamily::Gomory:
@@ -845,8 +878,10 @@ public:
     [[nodiscard]] const CutFamilyConfig& getCutFamilyConfig() const { return cut_family_config_; }
     /// Separate singleton signed flow covers at the root. Off by default.
     void setRootFlowCoverEnabled(bool enabled) { cut_family_config_.flow_cover = enabled; }
+    [[nodiscard]] bool getRootFlowCoverEnabled() const { return cut_family_config_.flow_cover; }
     /// Separate C-MIR and mixed covers from transformed model rows at the root.
     void setRootAggregateCuts(bool enabled) { cut_family_config_.aggregate = enabled; }
+    [[nodiscard]] bool getRootAggregateCuts() const { return cut_family_config_.aggregate; }
     /// CMIR by HiGHS's cMIR heuristic (delta search, #739). Off by default.
     void setCmirDeltaSearch(bool enabled) { cut_family_config_.cmir_delta_search = enabled; }
     /// Implied-bound cuts from probing fractional binaries at the root, as
@@ -891,8 +926,10 @@ public:
     /// Threads of the search; 1 by default. A build without oneTBB searches on
     /// one, and warns on stderr, verbose or not, when n is more.
     void setNumThreads(Int n);
+    [[nodiscard]] Int getNumThreads() const { return num_threads_; }
     /// The method that solves the root LP; the dual simplex by default.
     void setRootLpPolicy(RootLpPolicy policy) { root_lp_policy_ = policy; }
+    [[nodiscard]] RootLpPolicy getRootLpPolicy() const { return root_lp_policy_; }
     /// Options of every dual simplex the search creates (root, racing root,
     /// node and heuristic LPs), under the two settings below, which are set on
     /// each, and its own deadlines. The search keeps the path of the defaults
@@ -939,6 +976,7 @@ public:
     }
     /// How several threads share the search; deterministic by default.
     void setParallelMode(ParallelMode mode) { parallel_mode_ = mode; }
+    [[nodiscard]] ParallelMode getParallelMode() const { return parallel_mode_; }
     /// Keep opportunistic TBB workers available while other workers own nodes.
     void setPersistentTreeWorkers(bool enabled) { persistent_tree_workers_ = enabled; }
     /// Use a fixed pseudocost view within each deterministic TBB tree batch.
@@ -953,6 +991,7 @@ public:
     }
     /// The random seed of the heuristics; 1 by default.
     void setHeuristicSeed(uint64_t seed) { heuristic_seed_ = seed; }
+    [[nodiscard]] uint64_t getHeuristicSeed() const { return heuristic_seed_; }
     void setRootHeuristicThresholds(Int max_int_inf, Int max_int_vars) {
         root_heuristic_max_int_inf_ = std::max<Int>(1, max_int_inf);
         root_heuristic_max_int_vars_ = std::max<Int>(1, max_int_vars);
@@ -960,6 +999,7 @@ public:
     /// Limit root feasibility-jump passes, including the initial pass. Zero skips the call.
     /// Throws std::invalid_argument outside [0, default], so the control only reduces the budget.
     void setRootFeasibilityJumpRestarts(Int restarts);
+    [[nodiscard]] Int getRootFeasibilityJumpRestarts() const { return root_feasjump_max_restarts_; }
     /// Iteration limit of each LP the root's LP rounding heuristic solves (on
     /// by default). Zero skips the heuristic.
     void setRootLpRoundingIterLimit(Int iterations) {
@@ -1011,6 +1051,7 @@ public:
         return feasibility_jump_before_presolve_;
     }
     void setPreRootLpFreeEnabled(bool enabled) { pre_root_lp_free_enabled_ = enabled; }
+    [[nodiscard]] bool getPreRootLpFreeEnabled() const { return pre_root_lp_free_enabled_; }
     void setPreRootLpFreeWorkBudget(double max_work_units) {
         pre_root_lp_free_work_budget_ = std::max(1.0, max_work_units);
     }
@@ -1019,7 +1060,9 @@ public:
     }
     void setPreRootLpFreeEarlyStop(bool enabled) { pre_root_lp_free_early_stop_ = enabled; }
     void setPreRootLpLightEnabled(bool enabled) { pre_root_lp_light_enabled_ = enabled; }
+    [[nodiscard]] bool getPreRootLpLightEnabled() const { return pre_root_lp_light_enabled_; }
     void setPreRootPortfolioEnabled(bool enabled) { pre_root_portfolio_enabled_ = enabled; }
+    [[nodiscard]] bool getPreRootPortfolioEnabled() const { return pre_root_portfolio_enabled_; }
     /// Run the root sub-MIP RENS (#718) when the root portfolio leaves no
     /// incumbent. A sub-MIP it starts never runs it again. Only read with
     /// setRootSubMipsEnabled(false), as those include it.
@@ -1242,6 +1285,12 @@ public:
     void setNodeLpIterationLimit(Int limit) { node_lp_iter_limit_ = limit; }
     /// How far the search leans on strong branching, estimates and restarts.
     void setSearchProfile(SearchProfile profile) { search_profile_ = profile; }
+    [[nodiscard]] SearchProfile getSearchProfile() const { return search_profile_; }
+    /// The profile mipx-solve and Python take when none is given: Default on one
+    /// search thread, else Aggressive. @p threads as given to setNumThreads().
+    [[nodiscard]] static SearchProfile defaultSearchProfile(Int threads) {
+        return searchThreads(threads) > 1 ? SearchProfile::Aggressive : SearchProfile::Default;
+    }
     /// Pin the serial queue policy independently of the search profile.
     /// Pass nullopt for the profile schedule. DepthFirst is not a supported override.
     void setSerialNodePolicyOverride(std::optional<NodePolicy> policy);
@@ -1341,9 +1390,13 @@ public:
         }
     }
     void setTreeCutsEnabled(bool enabled) { tree_cuts_enabled_ = enabled; }
+    [[nodiscard]] bool getTreeCutsEnabled() const { return tree_cuts_enabled_; }
     /// When tree cuts are enabled, propagate them in serial, on deterministic
     /// worker LPs, and on opportunistic workers with the tree cut pool on.
     void setTreeCutPropagationEnabled(bool enabled) { tree_cut_propagation_enabled_ = enabled; }
+    [[nodiscard]] bool getTreeCutPropagationEnabled() const {
+        return tree_cut_propagation_enabled_;
+    }
     /// When tree cuts are enabled, let TBB tree workers share the global
     /// tree cuts they find. A node proposes each cut that passes the serial
     /// tree's promotion test, and the pool admits proposals through a
@@ -2465,7 +2518,7 @@ private:
     bool sos2_propagation_enabled_ = false;
     Int node_limit_ = kDefaultNodeLimit;
     bool compact_node_queue_ = false;
-    double time_limit_ = 3600.0;
+    double time_limit_ = kDefaultTimeLimit;
     // The seconds RootCutLimits::time_share is a share of in the deterministic
     // mode: solve()'s time limit, less the work of the runs before a root
     // restart at kWorkUnitsPerSecond. Never a clock reading.
@@ -2478,6 +2531,7 @@ private:
     Real gap_tol_ = 1e-4;
     bool verbose_ = true;
     bool presolve_ = true;
+    bool lp_folding_ = false;
     PresolveOptions presolve_options_ = PresolveOptions::mip();
     bool presolve_options_set_ = false;
     Int num_threads_ = 1;

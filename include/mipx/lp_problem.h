@@ -93,6 +93,10 @@ void validateModelFeatures(const LpProblem& problem);
 /// Returns true when unlowered SOS, indicator or semi-variable declarations are present.
 [[nodiscard]] bool hasAdvancedModelFeatures(const LpProblem& problem);
 
+/// Whether the model is a MIP, not an LP: it has integer columns, or SOS,
+/// indicator or semi-variable declarations, which are modelled with binaries.
+[[nodiscard]] bool isMip(const LpProblem& problem);
+
 /// Lower advanced feature declarations, preserving already-prepared native SOS1 sets.
 LpProblem linearizeModelFeatures(const LpProblem& problem);
 

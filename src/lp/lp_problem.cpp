@@ -182,6 +182,10 @@ void validateModelFeatures(const LpProblem& problem) {
     }
 }
 
+bool isMip(const LpProblem& problem) {
+    return problem.hasIntegers() || problem.hasNativeSos() || hasAdvancedModelFeatures(problem);
+}
+
 bool hasAdvancedModelFeatures(const LpProblem& problem) {
     if (!problem.sos_constraints.empty() || !problem.indicator_constraints.empty()) {
         return true;

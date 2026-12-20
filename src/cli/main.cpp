@@ -1331,8 +1331,8 @@ int Cli::run(int argc, char* argv[]) {
     // What follows on the MIP search's threads goes by the count it runs on; an
     // LP's barrier takes num_threads as given.
     const int search_threads = mipx::MipSolver::searchThreads(num_threads);
-    if (!search_profile_explicit && search_threads > 1) {
-        search_profile = mipx::SearchProfile::Aggressive;
+    if (!search_profile_explicit) {
+        search_profile = mipx::MipSolver::defaultSearchProfile(num_threads);
     }
     // The solver ignores it there: re-adding removed cuts at nodes keeps node
     // bases valid only while one LP appends every global row (#766, #770).
@@ -1413,8 +1413,7 @@ int Cli::run(int argc, char* argv[]) {
         // SOS and indicator constraints on continuous columns still make a
         // MIP: MipSolver linearizes them with binaries, where the LP path
         // would drop them (#254).
-        const bool is_mip =
-            lp.hasIntegers() || lp.hasNativeSos() || mipx::hasAdvancedModelFeatures(lp);
+        const bool is_mip = mipx::isMip(lp);
         if (objective_cutoff && !is_mip) {
             std::fprintf(stderr, "Error: --objective-cutoff needs a MIP\n");
             return 1;
