@@ -2204,6 +2204,8 @@ int Cli::run(int argc, char* argv[]) {
             simd_str = ", AVX";
 #elif defined(__SSE4_2__)
             simd_str = ", SSE4.2";
+#elif defined(MIPX_SIMD_NEON)
+            simd_str = ", NEON";
 #endif
             log.log("Thread count: %u logical processors, using up to 1 thread%s%s\n", logical,
                     tbb_str, simd_str);

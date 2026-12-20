@@ -177,9 +177,10 @@ endif()
 # SIMD codegen policy:
 # - default is native for maximum local performance
 # - avx2/off remain available for standardized distribution builds
+# - neon turns on the NEON kernels on aarch64, where native leaves them off (#933)
 set(MIPX_SIMD_ISA "native" CACHE STRING
-    "SIMD code generation target (off, avx2, native)")
-set_property(CACHE MIPX_SIMD_ISA PROPERTY STRINGS off avx2 native)
+    "SIMD code generation target (off, avx2, neon, native)")
+set_property(CACHE MIPX_SIMD_ISA PROPERTY STRINGS off avx2 neon native)
 option(MIPX_SIMD_REQUIRE_SUPPORTED
        "Fail configure if requested SIMD ISA flags are not supported"
        OFF)

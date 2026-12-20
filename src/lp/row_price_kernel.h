@@ -8,7 +8,7 @@
 namespace mipx {
 
 /// y.addScaled(scale, indices, values), four entries at a time where the
-/// library has a vector type (simd.h: AVX2) and addScaled() itself where it
+/// library has a vector type (simd.h: AVX2, NEON) and addScaled() itself where it
 /// has none (#857).
 /// An index repeated in the list must sit next to its repeats, as in a matrix
 /// row with sorted columns: with scaling off the simplex keeps the caller's

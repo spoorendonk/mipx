@@ -401,7 +401,7 @@ suite to include the Gomory tie-break regression (#524).
 | `CMAKE_CUDA_ARCHITECTURES` | `native` with a GPU, else `all-major` | CUDA device code; nvcc's own default may not run on the GPU at hand (#192) |
 | `MIPX_BUILD_PYTHON` | auto-detect | Build nanobind Python extension (ON when Python 3.12 dev is found) |
 | `MIPX_BUILD_CLI` | ON | Build `mipx-solve` CLI |
-| `MIPX_SIMD_ISA` | native | SIMD codegen: `off`, `avx2`, `native` |
+| `MIPX_SIMD_ISA` | native | SIMD codegen: `off`, `avx2`, `native`; on aarch64 `neon` turns the NEON kernels on, and every other value leaves them off (#933) |
 | `MIPX_FP_CONTRACT_OFF` | OFF | Disable FP contraction in the CPU C++ library and CLI on GCC and Clang, including Apple Clang. Use scalar rounding and summation order in the dense LU and dual simplex kernels, and break tableau cut candidate ties by column index. Keep benchmark and baseline builds on the default pending the #524 timing comparison. |
 | `MIPX_STRICT_WARNINGS` | ON | `-Werror` |
 | `MIPX_USE_CCACHE` | ON | Use `ccache`/`sccache` as compiler launcher when installed |

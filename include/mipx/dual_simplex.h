@@ -348,7 +348,7 @@ struct DualSimplexOptions {
     Int primal_feasible_refactor_cooldown = 32;
     Real primal_feasible_dual_progress_improve_rel_tol = 1e-3;
 
-    // Runtime controls for the hand-written AVX2 AXPY. When
+    // Runtime controls for the hand-written AXPY (AVX2, NEON). When
     // MIPX_FP_CONTRACT_OFF is active, the kernel uses the scalar loop.
     bool enable_simd_kernels = true;
     Int simd_min_length = 64;
@@ -711,11 +711,13 @@ struct DualSimplexOptions {
     // On by default (#609).
     bool row_price_nonbasic_only = true;
     // Add up the pivot row four entries at a time where the build has AVX2
-    // (#857); elsewhere it changes nothing. The row and its support order are
+    // (#857) or, with MIPX_SIMD_ISA=neon, NEON (#933); elsewhere it changes
+    // nothing. The row and its support order are
     // the scalar loop's bit for bit, so the path is too. On by default (#894):
     // on the 15 CommaLAB recordings, six paired repeats, it took 0.97 of the
     // scalar loop's total time (0.94 on grid9, 0.97 on planar150, at most 1.012
-    // on any). Off in legacy(), on in mip().
+    // on any). Off in legacy(), on in mip(). NEON's is not shown faster on an
+    // Apple M5 Pro: 0.98 over five paired repeats, 0.95 to 1.01.
     bool row_price_simd = true;
     // Where the last rows were dense (kRowPriceUntrackedMinDensity), add the
     // row up without listing the entries touched and find them by one scan at
@@ -726,7 +728,8 @@ struct DualSimplexOptions {
     // DseFallbackRule::HiGHS averages, is smaller by the cancelled entries.
     // On by default: on the 15 CommaLAB recordings, five paired
     // repeats, the iterations were the same and the total time 0.92 (planar150
-    // 0.90, grid9 0.93, at most 1.007 on any). Off in legacy().
+    // 0.90, grid9 0.93, at most 1.007 on any). On an Apple M5 Pro 0.93, read on
+    // the NEON build only (#933). Off in legacy().
     bool row_price_untracked = true;
 
     /// Set to true by the caller to stop the solve.
@@ -792,7 +795,8 @@ struct DualSimplexOptions {
     // replaces, so the path is bit-identical. A TBB build's parallel
     // candidate scan is not used with it, so enable_sip_parallel_candidates
     // needs this off.
-    // On by default (#609).
+    // On by default (#609). On an Apple M5 Pro it took 0.88 of the time on the
+    // 15 CommaLAB recordings, read on the NEON build only (#933).
     bool fused_chuzc = true;
 
     // removeRows keeps the basis by first pivoting each deleted row's

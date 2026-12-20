@@ -8249,6 +8249,8 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         simd_str = ", AVX";
 #elif defined(__SSE4_2__)
         simd_str = ", SSE4.2";
+#elif defined(MIPX_SIMD_NEON)
+        simd_str = ", NEON";
 #endif
         log_.log(
             "Thread count: %u physical cores, %u logical processors, using up to %d threads%s%s\n",

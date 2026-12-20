@@ -15,6 +15,13 @@ function(mipx_set_simd_flags target)
     endif()
 
     string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" mipx_arch)
+    string(TOLOWER "${MIPX_SIMD_ISA}" mipx_simd_isa)
+    # aarch64 has NEON without a flag, so src/simd.h's NEON type is asked for
+    # with a definition. Only `neon` does, not `native`: on an Apple M5 Pro no
+    # NEON kernel was shown faster than the scalar loops (#933).
+    if(mipx_arch MATCHES "aarch64|arm64" AND mipx_simd_isa STREQUAL "neon")
+        target_compile_definitions(${target} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:MIPX_SIMD_NEON>)
+    endif()
     if(NOT mipx_arch MATCHES "x86_64|amd64|i[3-6]86")
         return()
     endif()
@@ -64,7 +71,7 @@ function(mipx_set_simd_flags target)
         endif()
     else()
         message(FATAL_ERROR
-            "Unknown MIPX_SIMD_ISA='${MIPX_SIMD_ISA}'. Supported values: off, avx2, native")
+            "Unknown MIPX_SIMD_ISA='${MIPX_SIMD_ISA}'. Supported values on x86: off, avx2, native")
     endif()
 
     if(simd_flags)

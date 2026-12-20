@@ -5,10 +5,16 @@
 #include <array>
 #include <bit>
 #include <cstddef>
+#include <cstdint>
+#include <cstring>
 #include <type_traits>
 
+// NEON is baseline on aarch64, so no compiler flag tells whether it is wanted:
+// MIPX_SIMD_ISA=neon defines MIPX_SIMD_NEON (#933).
 #if defined(__AVX2__)
 #include <immintrin.h>
+#elif defined(MIPX_SIMD_NEON)
+#include <arm_neon.h>
 #endif
 
 // The vector types the hand-written kernels are written in (#894). A kernel is
@@ -23,8 +29,8 @@
 // where it has none. PortableReal4's is left to the compiler's contraction.
 // operator* keeps its product from being contracted into a following sum,
 // which GCC does to the intrinsics' too.
-// Another instruction set (NEON, as two float64x2_t) needs one more struct of
-// this shape and a line at NativeReal4.
+// Another instruction set needs one more struct of this shape and a line at
+// NativeReal4.
 namespace mipx::simd {
 
 // Returns x unchanged, but as a rounded value the compiler cannot contract
@@ -190,6 +196,68 @@ struct Avx2Real4 {
     }
 };
 using NativeReal4 = Avx2Real4;
+#elif defined(MIPX_SIMD_NEON)
+struct NeonReal4 {
+    float64x2_t lo;
+    float64x2_t hi;
+
+    static NeonReal4 load(const Real* p) { return {vld1q_f64(p), vld1q_f64(p + 2)}; }
+    static NeonReal4 broadcast(Real x) { return {vdupq_n_f64(x), vdupq_n_f64(x)}; }
+    static NeonReal4 loadAt(const Real* base, const Index* i) {
+        return {vcombine_f64(vld1_f64(base + i[0]), vld1_f64(base + i[1])),
+                vcombine_f64(vld1_f64(base + i[2]), vld1_f64(base + i[3]))};
+    }
+    void store(Real* p) const {
+        vst1q_f64(p, lo);
+        vst1q_f64(p + 2, hi);
+    }
+    void storeAt(Real* base, const Index* i) const {
+        vst1q_lane_f64(base + i[0], lo, 0);
+        vst1q_lane_f64(base + i[1], lo, 1);
+        vst1q_lane_f64(base + i[2], hi, 0);
+        vst1q_lane_f64(base + i[3], hi, 1);
+    }
+    // Both copies store whole vectors, as AVX2's do (#932).
+    static void copyAt8(Real* to, const Real* base, const Index* i) {
+        loadAt(base, i).store(to);
+        loadAt(base, i + 4).store(to + 4);
+    }
+    template <class T>
+        requires(sizeof(T) == 4)
+    static void copyAt16(T* to, const T* base, const Index* i) {
+        for (std::size_t l = 0; l < 16; l += 4) {
+            const auto bits = [base, at = i + l](int k) {
+                return std::bit_cast<std::int32_t>(base[at[k]]);
+            };
+            int32x4_t four = vdupq_n_s32(bits(0));
+            four = vsetq_lane_s32(bits(1), four, 1);
+            four = vsetq_lane_s32(bits(2), four, 2);
+            four = vsetq_lane_s32(bits(3), four, 3);
+            std::memcpy(to + l, &four, sizeof(four));
+        }
+    }
+    friend NeonReal4 operator+(NeonReal4 a, NeonReal4 b) {
+        return {vaddq_f64(a.lo, b.lo), vaddq_f64(a.hi, b.hi)};
+    }
+    friend NeonReal4 operator*(NeonReal4 a, NeonReal4 b) {
+        NeonReal4 product = {vmulq_f64(a.lo, b.lo), vmulq_f64(a.hi, b.hi)};
+        asm("" : "+w"(product.lo), "+w"(product.hi));  // noContract(), for four lanes
+        return product;
+    }
+    static NeonReal4 mulAdd(NeonReal4 a, NeonReal4 b, NeonReal4 c) {
+        return {vfmaq_f64(c.lo, a.lo, b.lo), vfmaq_f64(c.hi, a.hi, b.hi)};
+    }
+    [[nodiscard]] unsigned zeroBits() const {
+        const uint32x4_t zero = vuzp1q_u32(vreinterpretq_u32_u64(vceqzq_f64(lo)),
+                                           vreinterpretq_u32_u64(vceqzq_f64(hi)));
+        constexpr std::array<std::uint32_t, 4> kBits{1, 2, 4, 8};
+        return vaddvq_u32(vandq_u32(zero, vld1q_u32(kBits.data())));
+    }
+    [[nodiscard]] NeonReal4 orWhereZero(NeonReal4 other) const {
+        return {vbslq_f64(vceqzq_f64(lo), other.lo, lo), vbslq_f64(vceqzq_f64(hi), other.hi, hi)};
+    }
+};
+using NativeReal4 = NeonReal4;
 #else
 using NativeReal4 = PortableReal4;
 #endif
