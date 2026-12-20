@@ -166,6 +166,9 @@ struct MipCutStats {
     Int root_cuts_removed = 0;
     /// Of those, the ones a tree node violated and put back.
     Int tree_cuts_put_back = 0;
+    /// Root cut loop LP solves after cuts were added whose costs were perturbed
+    /// at the start (setRootCutCostPerturbation, #988; or a cold restart).
+    Int root_solves_perturbed = 0;
     /// Cuts made at tree nodes that hold in the whole tree (#946): the calls
     /// of the separator, the cuts pooled, the ones added to the LP, and whether
     /// the limit on that number ended the separation.
@@ -1477,6 +1480,10 @@ public:
     /// after it, and add them again at the tree nodes that violate them
     /// (#766). One thread only: parallel workers share node bases.
     void setRootCutRemoval(bool enabled) { root_cut_removal_enabled_ = enabled; }
+    /// Perturb the costs at the warm start of the root cut loop's LP solves
+    /// (DualSimplexOptions::warm_cost_perturbation, #988). The root LP and the
+    /// tree's LPs stay as their own options have them. Off by default.
+    void setRootCutCostPerturbation(bool enabled) { root_cut_cost_perturbation_ = enabled; }
     /// At tree nodes taken from the queue, separate path cuts from the global
     /// column bounds, which hold in the whole tree, and add the violated ones
     /// to the LP (#946). One that goes unused in 10 node LPs in a row leaves it
@@ -2591,6 +2598,7 @@ private:
     // On: marginally better on the held-out set #766 named as the judge (5 of 32
     // gaps better, 2 worse), though worse on three instances of the #705 panel.
     bool root_cut_removal_enabled_ = true;
+    bool root_cut_cost_perturbation_ = false;
     bool node_cuts_enabled_ = false;
     bool node_tableau_cuts_enabled_ = false;
     std::function<void(const Cut&)> node_cut_observer_;

@@ -4325,6 +4325,42 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         }
     }
     applyCostShifts();
+    // warm_cost_perturbation (#988). The duals are feasible by now, so only
+    // nonbasic columns at a bound move, each to its dual-feasible side: the
+    // duals stay, and so does every reduced cost's sign.
+    if (!cold_start && !box_phase1_pass_ && !box_phase1_main_pass_ &&
+        options_.warm_cost_perturbation && options_.cost_perturbation_multiplier > 0.0) {
+        Int num_infeasible = 0;
+        Real max_infeasible = 0.0;
+        for (const Index k : basis_) {
+            const Real violation = std::max(varLower(k) - primal_[k], primal_[k] - varUpper(k));
+            if (violation > kPrimalTol) {
+                ++num_infeasible;
+                max_infeasible = std::max(max_infeasible, violation);
+            }
+        }
+        chargeWork(ActualWorkStats::Other, static_cast<std::uint64_t>(num_rows_));
+        const bool near_optimal = num_infeasible < 1000 && max_infeasible < 1e-3;
+        const Real base = near_optimal ? 0.0 : costPerturbationBase(/*stalled=*/false);
+        if (base > 0.0) {
+            for (const Index k : nonbasic_) {
+                if (k >= num_cols_ || col_lower_[k] == col_upper_[k]) {
+                    continue;
+                }
+                const BasisStatus st = var_status_[k];
+                if (st != BasisStatus::AtLower && st != BasisStatus::AtUpper) {
+                    continue;
+                }
+                const Real size = costPerturbationSize(k, base);
+                const Real delta = st == BasisStatus::AtLower ? size : -size;
+                addCostShift(k, delta);
+                reduced_cost_[k] += delta;
+            }
+            chargeWork(ActualWorkStats::Other, nonbasic_.size());
+            initial_cost_perturb = true;
+            degeneracy_stats_.cost_perturbed = true;
+        }
+    }
 
     // Work vectors for the iteration.
     std::vector<Real> base_var_lower(static_cast<std::size_t>(numVars()));

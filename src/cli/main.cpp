@@ -258,6 +258,7 @@ void printUsage(FILE* out) {
                  "[--root-restart|--no-root-restart] [--early-root-restart] "
                  "[--restart-cuts|--no-restart-cuts] "
                  "[--root-cut-removal|--no-root-cut-removal (one thread only)] "
+                 "[--root-cut-cost-perturbation|--no-root-cut-cost-perturbation] "
                  "[--node-cuts|--no-node-cuts (one thread only)] "
                  "[--node-tableau-cuts|--no-node-tableau-cuts (with --node-cuts)] "
                  "[--tableau-cuts|--no-tableau-cuts] "
@@ -657,6 +658,7 @@ int main(int argc, char* argv[]) {
     bool root_fixing_after_heuristics = false;
     std::optional<bool> restart_cuts;
     std::optional<bool> root_cut_removal;
+    std::optional<bool> root_cut_cost_perturbation;
     bool node_cuts = false;
     bool node_tableau_cuts = false;
     bool probing_enabled = false;
@@ -969,6 +971,10 @@ int main(int argc, char* argv[]) {
             restart_cuts = true;
         } else if (arg == "--no-restart-cuts") {
             restart_cuts = false;
+        } else if (arg == "--root-cut-cost-perturbation") {
+            root_cut_cost_perturbation = true;
+        } else if (arg == "--no-root-cut-cost-perturbation") {
+            root_cut_cost_perturbation = false;
         } else if (arg == "--root-cut-removal") {
             root_cut_removal = true;
         } else if (arg == "--no-root-cut-removal") {
@@ -2289,6 +2295,9 @@ int main(int argc, char* argv[]) {
             solver.setRootFixingAfterHeuristics(root_fixing_after_heuristics);
             if (restart_cuts) {
                 solver.setRestartCuts(*restart_cuts);
+            }
+            if (root_cut_cost_perturbation) {
+                solver.setRootCutCostPerturbation(*root_cut_cost_perturbation);
             }
             if (root_cut_removal) {
                 solver.setRootCutRemoval(*root_cut_removal);

@@ -2305,17 +2305,18 @@ TEST_CASE("DualSimplex: a warm start that stalls recovers under the stall cost p
         DualSimplexSolver::DegeneracyStats stats;
         std::vector<Real> x;
     };
-    auto solveWarm = [&](bool stall) {
+    auto solveWarm = [&](bool stall, bool at_start = false, Real raised_to = 1.0) {
         DualSimplexSolver solver;
         solver.setVerbose(false);
         DualSimplexOptions opts = solver.getOptions();
         opts.enable_stall_cost_perturbation = stall;
         opts.cost_perturbation_stall_pivots = 4;
+        opts.warm_cost_perturbation = at_start;
         solver.setOptions(opts);
         solver.load(lp);
         REQUIRE(solver.solve().status == Status::Optimal);
         for (Index i = 0; i < m; ++i) {
-            solver.setRowBounds(i, 1.0, kInf);
+            solver.setRowBounds(i, raised_to, kInf);
         }
         Warm w{solver.solve(), solver.getDegeneracyStats(), solver.getPrimalValues()};
         return w;
@@ -2355,6 +2356,21 @@ TEST_CASE("DualSimplex: a warm start that stalls recovers under the stall cost p
         }
         CHECK(ax >= 1.0 - 1e-9);
     }
+
+    // Perturbed at the warm start instead (#988): fewer zero steps, the same
+    // optimum, and nothing left of the perturbation in it.
+    CHECK_FALSE(DualSimplexOptions{}.warm_cost_perturbation);
+    const Warm start = solveWarm(false, true);
+    REQUIRE(start.result.status == Status::Optimal);
+    CHECK(start.stats.cost_perturbed);
+    CHECK(start.stats.cost_perturbation_removals >= 1);
+    CHECK(start.stats.dual_zero_steps < off.stats.dual_zero_steps);
+    CHECK_THAT(start.result.objective, WithinAbs(cold_result.objective, 1e-9));
+    // A start this near the optimum is left alone, as in HiGHS.
+    const Warm near = solveWarm(false, true, 5e-4);
+    REQUIRE(near.result.status == Status::Optimal);
+    CHECK(near.stats.dual_pivots > 0);
+    CHECK_FALSE(near.stats.cost_perturbed);
 }
 
 // The hard-stall guard (#640): a restart from the solver's own intermediate

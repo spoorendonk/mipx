@@ -111,6 +111,7 @@ constexpr auto kFields = std::to_array<Field>({
     MIPX_FIELD(cost_perturbation_logical_jitter),
     MIPX_FIELD(cost_perturbation_degenerate_factor),
     MIPX_FIELD(cost_perturbation_remove_on_leave),
+    MIPX_FIELD(warm_cost_perturbation),
     MIPX_FIELD(enable_stall_cost_perturbation),
     MIPX_FIELD(cost_perturbation_stall_pivots),
     MIPX_FIELD(cost_perturbation_stall_max_activations),
