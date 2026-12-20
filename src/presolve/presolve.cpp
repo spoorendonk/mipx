@@ -7117,7 +7117,7 @@ Index Presolver::tightenCoefficients(LpProblem& lp, std::vector<bool>& col_remov
 // in its order: the Chvátal–Gomory strengthening of an all-integer
 // inequality, then strengthenCoefs on each one-sided row. Translated in
 // HiGHS's compensated arithmetic (cdouble.h) and tolerances. Deviations,
-// all but the last outside the reductions' arithmetic:
+// all but the last three outside the reductions' arithmetic:
 // - The activity bounds are of the column bounds. HiGHS's also take the
 //   implied bounds it keeps apart from them; mipx's activity bound
 //   tightening writes those into the column bounds.
@@ -7128,11 +7128,17 @@ Index Presolver::tightenCoefficients(LpProblem& lp, std::vector<bool>& col_remov
 //   (the integral scale is not 0), the CG step does not run, as in HiGHS.
 // - A side at or past kHugeBound is none, as everywhere in mipx's presolve,
 //   and a reduction that would move a side there is not made.
+// - A CG rounding that gives the row back is not made (#989).
 // - A changed coefficient is written as its new value, where HiGHS adds a
 //   double delta to the old one (addToMatrix). With |a| far above the new
 //   value that sum cancels to 0 and drops the entry, cutting off feasible
 //   points (#768: 1e20 against 7). HiGHS refuses such a matrix at input
 //   (large_matrix_value 1e15); mipx reads it.
+// - A CG rounding writes every coefficient it moves. HiGHS leaves one that
+//   moves by at most 1e-9 as it was under the rounded row's side, which cuts
+//   off feasible points where its column is far from 0 (#989).
+// - A CG rounding's coefficients may be weaker than the row's only by what
+//   the feasibility tolerance covers over the columns' ranges (#989).
 Index Presolver::strengthenIntegerRows(LpProblem& lp, const std::vector<bool>& col_removed,
                                        const std::vector<bool>& row_removed,
                                        std::vector<Index>& row_active_nnz,
@@ -7330,6 +7336,11 @@ Index Presolver::strengthenIntegerRows(LpProblem& lp, const std::vector<bool>& c
 
             // Round the row with scalar s: accept when no coefficient,
             // relative to the side, is weaker and at least one is stronger.
+            // HiGHS lets each be weaker by 1e-9, which over a column of a
+            // million values takes points the row does not (#989): what the
+            // weaker ones give away together is held to the tolerance. Every
+            // term is >= 0 here, so in a point short of the row no column
+            // goes past rhs / |a|.
             CDouble rounded_rhs = 0.0;
             const auto roundRow = [&](Real s) {
                 bool accept = false;
@@ -7339,6 +7350,7 @@ Index Presolver::strengthenIntegerRows(LpProblem& lp, const std::vector<bool>& c
                     return false;
                 }
                 const CDouble rhs_ratio = rhs / rounded_rhs;
+                Real given_away = 0.0;
                 for (std::size_t k = 0; k < row_coefs.size(); ++k) {
                     // The sign of a complemented column's coefficient is not
                     // flipped yet; take its absolute value.
@@ -7349,8 +7361,14 @@ Index Presolver::strengthenIntegerRows(LpProblem& lp, const std::vector<bool>& c
                         return false;
                     }
                     accept = accept || abs_coef > threshold + kSmallMatrixValue;
+                    if (threshold > abs_coef) {
+                        const Index j = row_index[k];
+                        const Real reach =
+                            std::min(colUpper(j) - colLower(j), static_cast<Real>(rhs) / abs_coef);
+                        given_away += (threshold - abs_coef) * reach;
+                    }
                 }
-                return accept;
+                return accept && given_away <= kPrimalFeasTol;
             };
 
             if (bounded) {
@@ -7390,16 +7408,31 @@ Index Presolver::strengthenIntegerRows(LpProblem& lp, const std::vector<bool>& c
                     rounded_rhs = rounded_rhs * direction;
 
                     const Real new_side = static_cast<Real>(rounded_rhs);
-                    if (finite(new_side)) {
-                        Real& side = direction < 0.0 ? lp.row_upper[i] : lp.row_lower[i];
+                    Real& side = direction < 0.0 ? lp.row_upper[i] : lp.row_lower[i];
+                    // A rounding that moves no coefficient and does not
+                    // tighten the side gives the row back. roundRow accepts
+                    // one on coefficients 1e-9 off an integer, which are not
+                    // written: 1.999999999 x0 - 3 x1 + 1.999999999 x2 - x3
+                    // <= 1 over binaries. It is no change (#989), or the row
+                    // is dirty in every round and no round is the last.
+                    // HiGHS's row goes back on its queue only for a
+                    // coefficient it wrote.
+                    bool moves = direction * (new_side - side) > kSmallMatrixValue;
+                    for (std::size_t k = 0; k < row_coefs.size() && !moves; ++k) {
+                        const Real delta =
+                            static_cast<Real>(CDouble(rounded_coefs[k]) - row_coefs[k]);
+                        moves = std::abs(delta) > kSmallMatrixValue;
+                    }
+                    if (moves && finite(new_side)) {
                         const Real old_side = side;
                         side = new_side;
                         for (std::size_t k = 0; k < row_coefs.size(); ++k) {
-                            const Real delta =
-                                static_cast<Real>(CDouble(rounded_coefs[k]) - row_coefs[k]);
                             // The rounded coefficient itself, not a + delta,
-                            // which cancels when |a| dwarfs it (#768).
-                            if (std::abs(delta) > kSmallMatrixValue) {
+                            // which cancels when |a| dwarfs it (#768), and
+                            // also where it moved by 1e-9 or less: the new
+                            // side is the rounded row's, and 1e-9 times a
+                            // bound of 1000 is past its tolerance (#989).
+                            if (rounded_coefs[k] != row_coefs[k]) {
                                 writeCoef(i, k, rounded_coefs[k], old_side, new_side);
                             }
                         }

@@ -8744,6 +8744,231 @@ TEST_CASE("Presolve integer-row strengthening strengthens coefficients without a
     }
 }
 
+TEST_CASE("Presolve integer-row strengthening settles on its own output (#989)", "[presolve]") {
+    // One <= row over integer columns in [lower, lower + 1], each cost pulling
+    // its column against the row, so that only integer-row strengthening has
+    // anything to do.
+    const auto oneRow = [](const std::vector<Real>& a, Real upper, const std::vector<Real>& lower) {
+        std::vector<Real> cost;
+        std::vector<Triplet> entries;
+        for (Index j = 0; j < static_cast<Index>(a.size()); ++j) {
+            cost.push_back(a[j] > 0.0 ? -1.0 : 1.0);
+            entries.push_back({0, j, a[j]});
+        }
+        std::vector<Real> col_upper;
+        for (const Real l : lower) {
+            col_upper.push_back(l + 1.0);
+        }
+        auto lp = buildScaledLp(cost, lower, col_upper, {-kInf}, {upper}, entries);
+        makeInteger(lp, VarType::Integer);
+        return lp;
+    };
+    // The row's activity with column j at its lower bound plus bit j.
+    const auto activity = [](const LpProblem& lp, const std::vector<Real>& lower, int bits) {
+        const auto row = lp.matrix.row(0);
+        Real sum = 0.0;
+        for (Index k = 0; k < row.size(); ++k) {
+            const Index j = row.indices[k];
+            sum += row.values[k] * (lower[j] + static_cast<Real>(bits >> j & 1));
+        }
+        return sum;
+    };
+    const auto coefsOf = [](const LpProblem& lp) {
+        const auto row = lp.matrix.row(0);
+        return std::vector<Real>(row.values.begin(), row.values.end());
+    };
+
+    SECTION("neos-1223462's row is left alone") {
+        // Rounded, it is 2 x0 - 3 x1 + 2 x2 - x3 <= 1, accepted as stronger
+        // in x1 relative to the side. The two 2s are within 1e-9 of the old
+        // coefficients and not written, and the rest is as it was: the row
+        // came back unchanged and counted as a change in every round.
+        const std::vector<Real> a = {1.9999999990000004, -3.0, 1.9999999990000004, -1.0};
+        Presolver presolver;
+        presolver.setOptions(integerRowStrengtheningOptions());
+        const LpProblem reduced = presolver.presolve(oneRow(a, 1.0, {0.0, 0.0, 0.0, 0.0}));
+        CHECK(presolver.stats().integer_row_strengthening_changes == 0);
+        CHECK(presolver.stats().rounds <= 2);
+        REQUIRE(reduced.num_rows == 1);
+        REQUIRE(reduced.num_cols == 4);
+        CHECK(coefsOf(reduced) == a);
+        CHECK(reduced.row_upper[0] == 1.0);
+    }
+    SECTION("a side that tightens takes the 1e-9 moves of its coefficients with it") {
+        // The same coefficients with x0 near -1000. Rounded to 2, 3, 2, 1 the
+        // side is -2002, which holds for 2 x0 and not for 1.999999999 x0, the
+        // 1e-9 being 1e-6 there. With x0's coefficient left as it was, the
+        // side dropped by 1 in every round and cut off (-1000, 1, 1, 1).
+        const std::vector<Real> a = {1.9999999990000004, -3.0, 1.9999999990000004, -1.0};
+        const std::vector<Real> lower = {-1001.0, 0.0, 0.0, 0.0};
+        const LpProblem lp = oneRow(a, -2001.0, lower);
+        Presolver presolver;
+        presolver.setOptions(integerRowStrengtheningOptions());
+        const LpProblem reduced = presolver.presolve(lp);
+        CHECK(presolver.stats().integer_row_strengthening_changes == 1);
+        REQUIRE(reduced.num_rows == 1);
+        REQUIRE(reduced.num_cols == 4);
+        CHECK(coefsOf(reduced) == std::vector<Real>{2.0, -3.0, 2.0, -1.0});
+        CHECK(reduced.row_upper[0] == -2002.0);
+        CHECK(activity(lp, lower, 0b1111) <= lp.row_upper[0]);
+        CHECK(activity(reduced, lower, 0b1111) <= reduced.row_upper[0]);
+    }
+    SECTION("random rows: a second call changes nothing, and no point is lost") {
+        // Binaries, then columns in [-1000, -999], [0, 1] or [1000, 1001].
+        const bool far = GENERATE(false, true);
+        CAPTURE(far);
+        std::mt19937 rng(989);
+        // Not the library's distributions, whose draws are not the standard's.
+        const auto pick = [&](int n) { return static_cast<int>(rng() % static_cast<unsigned>(n)); };
+        const std::vector<Real> pool = {1.0, 2.0, 3.0, 4.0, 5.0, 1.0 / 3.0, 0.7071067811865476};
+        const std::vector<Real> nudge = {0.0, 0.0, 1e-9, -1e-9, 2e-9, -2e-9, 1e-8, -1e-8};
+        int checked = 0;
+        int strengthened = 0;
+        for (int trial = 0; trial < 5000; ++trial) {
+            std::vector<Real> a;
+            for (int j = 0; j < 4; ++j) {
+                // One draw a statement: the order within one is unspecified.
+                const Real base = pool[pick(7)];
+                const Real v = base + nudge[pick(8)];
+                a.push_back(pick(2) == 0 ? v : -v);
+            }
+            std::vector<Real> lower(4, 0.0);
+            Real at_lower = 0.0;
+            for (int j = 0; far && j < 4; ++j) {
+                lower[j] = 1000.0 * static_cast<Real>(pick(3) - 1);
+                at_lower += a[j] * lower[j];
+            }
+            const Real side = std::round(at_lower) + static_cast<Real>(pick(9) - 4);
+            const Real upper = side + nudge[pick(8)];
+            const LpProblem lp = oneRow(a, upper, lower);
+            Presolver first;
+            first.setOptions(integerRowStrengtheningOptions());
+            const LpProblem once = first.presolve(lp);
+            if (first.isInfeasible() || once.num_rows != 1 || once.num_cols != 4) {
+                continue;
+            }
+            ++checked;
+            strengthened += first.stats().integer_row_strengthening_changes > 0 ? 1 : 0;
+            INFO("trial " << trial);
+            CHECK(first.stats().rounds < 20);
+
+            Presolver again;
+            again.setOptions(integerRowStrengtheningOptions());
+            const LpProblem twice = again.presolve(once);
+            CHECK(again.stats().integer_row_strengthening_changes == 0);
+            REQUIRE(twice.num_rows == 1);
+            CHECK(coefsOf(twice) == coefsOf(once));
+            CHECK(twice.row_upper[0] == once.row_upper[0]);
+
+            // Every integer point of the row is kept, and none is added.
+            for (int bits = 0; bits < 16; ++bits) {
+                const Real before = activity(lp, lower, bits);
+                const Real after = activity(once, lower, bits);
+                if (before <= upper) {
+                    CHECK(after <= once.row_upper[0] + 1e-7);
+                }
+                if (before > upper + 1e-6) {
+                    CHECK(after > once.row_upper[0] + 1e-7);
+                }
+            }
+        }
+        CHECK(checked > 1000);
+        CHECK(strengthened > 500);
+    }
+}
+
+TEST_CASE("Presolve integer-row strengthening adds no point on a wide column (#989)",
+          "[presolve]") {
+    // a0 x0 + a1 x1 + a2 x2 <= upper over x0 in [0, 2e6] and binaries x1, x2,
+    // the costs pulling against the row.
+    const auto wideRow = [](const std::vector<Real>& a, Real upper) {
+        std::vector<Real> cost;
+        std::vector<Triplet> entries;
+        std::vector<Real> col_upper(a.size(), 1.0);
+        col_upper[0] = 2e6;
+        for (Index j = 0; j < static_cast<Index>(a.size()); ++j) {
+            cost.push_back(a[j] > 0.0 ? -1.0 : 1.0);
+            entries.push_back({0, j, a[j]});
+        }
+        auto lp = buildScaledLp(cost, std::vector<Real>(a.size(), 0.0), col_upper, {-kInf}, {upper},
+                                entries);
+        makeInteger(lp, VarType::Integer);
+        return lp;
+    };
+    const auto activity = [](const LpProblem& lp, const std::vector<Real>& x) {
+        const auto row = lp.matrix.row(0);
+        Real sum = 0.0;
+        for (Index k = 0; k < row.size(); ++k) {
+            sum += row.values[k] * x[row.indices[k]];
+        }
+        return sum;
+    };
+
+    SECTION("a coefficient 1e-9 off is not worth 1e-9 over a million values") {
+        // 1.999999999 x0 + 5 x1 >= 1999999.9995. Rounded to 2 x0 + 5 x1 >=
+        // 2000000 it takes (1000000, 0), short of the row by 5e-4.
+        const LpProblem lp = wideRow({-1.999999999, -5.0}, -1999999.9995);
+        Presolver presolver;
+        presolver.setOptions(integerRowStrengtheningOptions());
+        const LpProblem reduced = presolver.presolve(lp);
+        REQUIRE(reduced.num_rows == 1);
+        REQUIRE(reduced.num_cols == 2);
+        CHECK(activity(reduced, {1000000.0, 0.0}) > reduced.row_upper[0] + 1e-6);
+        CHECK(activity(reduced, {1000001.0, 0.0}) <= reduced.row_upper[0]);
+    }
+    SECTION("random rows") {
+        std::mt19937 rng(989);
+        const auto pick = [&](int n) { return static_cast<int>(rng() % static_cast<unsigned>(n)); };
+        const std::vector<Real> pool = {1.0, 2.0, 3.0, 4.0, 5.0, 1.0 / 3.0, 0.7071067811865476};
+        const std::vector<Real> nudge = {0.0, 0.0, 1e-9, -1e-9, 2e-9, -2e-9, 1e-8, -1e-8};
+        int checked = 0;
+        int strengthened = 0;
+        for (int trial = 0; trial < 5000; ++trial) {
+            std::vector<Real> a;
+            for (int j = 0; j < 3; ++j) {
+                const Real base = pool[pick(7)];
+                const Real v = base + nudge[pick(8)];
+                a.push_back(pick(2) == 0 ? v : -v);
+            }
+            const Real near = static_cast<Real>(pick(2000000));
+            const Real side = std::round(a[0] * near) + static_cast<Real>(pick(9) - 4);
+            const Real upper = side + nudge[pick(8)];
+            const LpProblem lp = wideRow(a, upper);
+            Presolver first;
+            first.setOptions(integerRowStrengtheningOptions());
+            const LpProblem once = first.presolve(lp);
+            if (first.isInfeasible() || once.num_rows != 1 || once.num_cols != 3) {
+                continue;
+            }
+            ++checked;
+            strengthened += first.stats().integer_row_strengthening_changes > 0 ? 1 : 0;
+            INFO("trial " << trial);
+            CHECK(first.stats().rounds < 20);
+
+            // x0 on both sides of where the row cuts it.
+            for (int bits = 0; bits < 4; ++bits) {
+                const Real x1 = static_cast<Real>(bits & 1);
+                const Real x2 = static_cast<Real>(bits >> 1);
+                const Real cut = std::floor((upper - a[1] * x1 - a[2] * x2) / a[0]);
+                for (int step = -1; step <= 2; ++step) {
+                    const std::vector<Real> x = {
+                        std::clamp(cut + static_cast<Real>(step), 0.0, 2e6), x1, x2};
+                    const Real before = activity(lp, x);
+                    const Real after = activity(once, x);
+                    if (before <= upper) {
+                        CHECK(after <= once.row_upper[0] + 1e-6);
+                    }
+                    if (before > upper + 1e-6) {
+                        CHECK(after > once.row_upper[0] + 1e-7);
+                    }
+                }
+            }
+        }
+        CHECK(checked > 1000);
+        CHECK(strengthened > 100);
+    }
+}
+
 TEST_CASE("Presolve integer-row strengthening lets the aggregator substitute (#748)",
           "[presolve]") {
     // As physiciansched6-2's pairs: x0 - 2 x1 <= 0 and -x0 + x1 <= 0 over
