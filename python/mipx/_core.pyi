@@ -83,7 +83,9 @@ class ParallelMode(enum.Enum):
     """How several threads share the search."""
 
     Deterministic = 0
-    """The search repeats run to run, unless a time limit ends it."""
+    """
+    The search repeats run to run, unless a time limit ends it or one of its stages.
+    """
 
     Opportunistic = 1
     """Threads go on as soon as they can; runs may differ."""
@@ -251,16 +253,18 @@ class DualSimplexSolver:
         """How the last solve ended."""
 
     def get_objective(self) -> float:
-        """The objective value of the last solve."""
+        """
+        The objective value of the last solve. Raises RuntimeError until a solve since the last load, set_basis or clear_basis.
+        """
 
     def get_primal_values(self) -> list[float]:
-        """The value of each column."""
+        """The value of each column. Raises as get_objective does."""
 
     def get_dual_values(self) -> list[float]:
-        """The dual value of each row."""
+        """The dual value of each row. Raises as get_objective does."""
 
     def get_reduced_costs(self) -> list[float]:
-        """The reduced cost of each column."""
+        """The reduced cost of each column. Raises as get_objective does."""
 
     def get_basis(self) -> list[BasisStatus]:
         """
@@ -378,7 +382,7 @@ class BasisStoreResult:
     @property
     def result(self) -> LpResult:
         """
-        Status and objective on the model as given, and the iterations of every solve.
+        The status, the iterations of every solve, and the objective: on the model as given when Optimal, else on the LP that was solved.
         """
 
     @property
@@ -498,7 +502,7 @@ class ModelFormat(enum.Enum):
     """The format of a model file."""
 
     Auto = 0
-    """By the name: LP if it ends in .lp, else MPS."""
+    """By the name: LP if it ends in .lp, before any .gz or .bz2, else MPS."""
 
     Mps = 1
 

@@ -367,8 +367,9 @@ if(MIPX_BUILD_TESTS)
     add_subdirectory(tests)
 
     # pytest, not ctest, builds the docs site (python/tests/test_docs.py).
-    find_program(MIPX_DOXYGEN doxygen NO_CACHE)
-    if(NOT MIPX_DOXYGEN)
+    # The environment's MIPX_DOXYGEN names the binary where it is not on PATH.
+    find_program(doxygen_path doxygen NO_CACHE)
+    if(NOT doxygen_path AND NOT EXISTS "$ENV{MIPX_DOXYGEN}")
         message(WARNING "No doxygen found: pytest skips the docs site's tests. "
                         "Install the package doxygen to run them.")
     endif()

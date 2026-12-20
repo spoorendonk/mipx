@@ -92,6 +92,16 @@ The user-facing part of the library, in namespace `mipx`.
 :members: clearBasis, setIterationLimit, setWorkLimit, setObjectiveCutoff, setVerbose, setOptions, getOptions
 ```
 
+```{doxygenstruct} mipx::DualSimplexOptions
+:members: pricing, scaling_strategy, lu_forrest_tomlin, max_solve_seconds, final_dual_tolerance, final_primal_tolerance, stop_flag
+```
+
+```{doxygenenum} mipx::PricingStrategy
+```
+
+```{doxygenenum} mipx::ScalingStrategy
+```
+
 ### Barrier
 
 ```{doxygenclass} mipx::BarrierSolver

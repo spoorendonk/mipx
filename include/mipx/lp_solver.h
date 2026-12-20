@@ -121,12 +121,16 @@ public:
     /// proof recomputes q and c^T r itself.
     virtual std::vector<Real> getPrimalRay() const { return {}; }
 
-    /// One status per column, then one per row.
+    /// One status per column, then one per row. Empty without a basis, as after
+    /// the barrier or PDLP without crossover.
     virtual std::vector<BasisStatus> getBasis() const = 0;
-    /// Start the next solve from this basis, in getBasis()'s order.
+    /// Start the next solve from this basis, in getBasis()'s order. The barrier
+    /// and PDLP ignore it.
     virtual void setBasis(std::span<const BasisStatus> basis) = 0;
 
-    /// Append rows, given row-wise as addCols() takes columns.
+    /// Append rows: row i has the entries indices[starts[i] .. starts[i + 1])
+    /// (column indices) and values. starts has one entry more than there are
+    /// rows, the last indices.size().
     virtual void addRows(std::span<const Index> starts, std::span<const Index> indices,
                          std::span<const Real> values, std::span<const Real> lower,
                          std::span<const Real> upper) = 0;

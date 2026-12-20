@@ -53,11 +53,12 @@ def test_cpp_reference_shows_the_headers(site: Path) -> None:
 
 
 def test_python_reference_shows_the_stub(site: Path) -> None:
-    text = rendered_text(site / "autoapi" / "mipx" / "index.html")
+    page = site / "autoapi" / "mipx" / "index.html"
     names = re.findall(r"^(?:class|def) (\w+)", STUB.read_text(encoding="utf-8"), flags=re.M)
     assert "MipSolver" in names
-    assert [name for name in names if f"mipx.{name}" not in text] == []
-    assert ISSUE_NUMBER.findall(text) == []
+    anchors = set(re.findall(r'id="mipx\.(\w+)"', page.read_text(encoding="utf-8")))
+    assert set(names) - anchors == set()
+    assert ISSUE_NUMBER.findall(rendered_text(page)) == []
 
 
 def test_stub_is_the_module() -> None:

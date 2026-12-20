@@ -219,7 +219,7 @@ NB_MODULE(_core, m) {
 
     nb::enum_<ParallelMode>(m, "ParallelMode", "How several threads share the search.")
         .value("Deterministic", ParallelMode::Deterministic,
-               "The search repeats run to run, unless a time limit ends it.")
+               "The search repeats run to run, unless a time limit ends it or one of its stages.")
         .value("Opportunistic", ParallelMode::Opportunistic,
                "Threads go on as soon as they can; runs may differ.");
 
@@ -286,14 +286,15 @@ NB_MODULE(_core, m) {
         .def(
             "get_status", [](const PyDualSimplex& self) { return self.solver().getStatus(); },
             "How the last solve ended.")
-        // The value getters raise RuntimeError until a solve since the last
-        // load, set_basis or clear_basis.
         .def("get_objective", &PyDualSimplex::getObjective,
-             "The objective value of the last solve.")
-        .def("get_primal_values", &PyDualSimplex::getPrimalValues, "The value of each column.")
-        .def("get_dual_values", &PyDualSimplex::getDualValues, "The dual value of each row.")
+             "The objective value of the last solve. Raises RuntimeError until a solve since the "
+             "last load, set_basis or clear_basis.")
+        .def("get_primal_values", &PyDualSimplex::getPrimalValues,
+             "The value of each column. Raises as get_objective does.")
+        .def("get_dual_values", &PyDualSimplex::getDualValues,
+             "The dual value of each row. Raises as get_objective does.")
         .def("get_reduced_costs", &PyDualSimplex::getReducedCosts,
-             "The reduced cost of each column.")
+             "The reduced cost of each column. Raises as get_objective does.")
         .def("get_basis", &PyDualSimplex::getBasis,
              "One BasisStatus per column, then one per row, of the loaded model; empty "
              "until a solve or set_basis since the last load or clear_basis.")
@@ -369,7 +370,8 @@ NB_MODULE(_core, m) {
     // which it keeps alive; the vectors are copied into lists.
     nb::class_<BasisStoreResult>(m, "BasisStoreResult", "The outcome of one BasisStore.solve call.")
         .def_ro("result", &BasisStoreResult::result,
-                "Status and objective on the model as given, and the iterations of every solve.")
+                "The status, the iterations of every solve, and the objective: on the model as "
+                "given when Optimal, else on the LP that was solved.")
         .def_ro("primals", &BasisStoreResult::primals, "The optimal point, else empty.")
         .def_ro("violation", &BasisStoreResult::violation,
                 "The largest violation of the model by ``primals``.")
@@ -440,7 +442,8 @@ NB_MODULE(_core, m) {
             "A copy of the store's options; changing it changes nothing in the store.");
 
     nb::enum_<mipx::ModelFormat>(m, "ModelFormat", "The format of a model file.")
-        .value("Auto", mipx::ModelFormat::Auto, "By the name: LP if it ends in .lp, else MPS.")
+        .value("Auto", mipx::ModelFormat::Auto,
+               "By the name: LP if it ends in .lp, before any .gz or .bz2, else MPS.")
         .value("Mps", mipx::ModelFormat::Mps)
         .value("Lp", mipx::ModelFormat::Lp);
 

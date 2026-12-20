@@ -66,7 +66,8 @@ enum class SearchProfile {
 
 /// How several threads share the search.
 enum class ParallelMode {
-    Deterministic,  ///< The search repeats run to run, unless a time limit ends it.
+    Deterministic,  ///< The search repeats run to run, unless a time limit ends it or one of its
+                    ///< stages.
     Opportunistic,  ///< Threads go on as soon as they can; runs may differ.
 };
 

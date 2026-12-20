@@ -34,11 +34,11 @@ namespace test {
 struct DualSimplexPricingAccess;
 }
 
-/// Pricing strategy for the dual simplex CHUZR.
+/// How the dual simplex prices the leaving row.
 enum class PricingStrategy : int {
-    Devex = 0,         // Devex only (original behavior)
-    SteepestEdge = 1,  // DSE only (no fallback)
-    Auto = 2,          // DSE with automatic Devex fallback (default)
+    Devex = 0,         ///< Devex.
+    SteepestEdge = 1,  ///< Dual steepest edge.
+    Auto = 2,          ///< Dual steepest edge, with a fallback to Devex.
 };
 
 /// The rule by which PricingStrategy::Auto falls back from DSE to Devex.
@@ -54,11 +54,12 @@ enum class TriangularCrash : int {
     Network = 2,  // rows that scale and reflect to a network
 };
 
+/// How the LP is scaled.
 enum class ScalingStrategy {
-    Auto,           // Select based on coefficient range.
-    Equilibration,  // Single-pass max-norm equilibration (current default).
-    GeometricMean,  // Alternating geometric mean scaling passes.
-    Ruiz,           // Iterative Ruiz equilibration (infinity-norm).
+    Auto,           ///< Chosen by the range of the coefficients.
+    Equilibration,  ///< One pass by the largest entry.
+    GeometricMean,  ///< Alternating passes by the geometric mean.
+    Ruiz,           ///< Iterated passes by the largest entry.
     // HiGHS's simplex scaling (equilibrationScaleMatrix, #540): six alternating
     // column/row passes of 1/sqrt(min*max), costs joining the column pass when
     // the smallest nonzero |c| is under 0.1, factors capped at
@@ -68,11 +69,13 @@ enum class ScalingStrategy {
     // addRows (#241), which runs only on a scaled model; HiGHS has none.
     // Factors are powers of two at load only: added rows and columns get
     // the existing rules' factors.
+    /// Alternating passes by the geometric mean of the smallest and largest entry.
     Pow2Equilibration,
 };
 
+/// Options of the dual simplex.
 struct DualSimplexOptions {
-    // Pricing strategy: Auto = DSE with Devex fallback.
+    /// The pricing of the leaving row.
     PricingStrategy pricing = PricingStrategy::Auto;
 
     // DSE fallback controls.
@@ -269,6 +272,7 @@ struct DualSimplexOptions {
     // eta per update; #543) instead of the product form (a column eta of
     // the whole B^-1 a_q). On by default (#609); the CLI's --dual-lu-update pf
     // is the product form.
+    /// Update the basis factorization by Forrest and Tomlin, else in product form.
     bool lu_forrest_tomlin = true;
     // Drop tolerance for a product-form eta's non-pivot entries (absolute
     // magnitude; the Forrest-Tomlin update keeps all of them, #544).
@@ -356,6 +360,7 @@ struct DualSimplexOptions {
     // coefficient range, as before #786; legacy() keeps it, unrounded, so the
     // MIP's search does too. Equilibration stays opt-in: newly wrong verdicts
     // on #609's random sweeps.
+    /// The scaling of the LP.
     ScalingStrategy scaling_strategy = ScalingStrategy::Ruiz;
     // Round every row and column factor to the nearest power of two (#780),
     // those chosen at load and each column's that addCols chooses, so that
@@ -372,7 +377,7 @@ struct DualSimplexOptions {
     // allowed_matrix_scale_factor, default 20; s is clamped to [0, 30]).
     Int scaling_max_pow2 = 20;
 
-    // Solve time limit for stand-alone LP usage. Negative means disabled.
+    /// Wall-clock limit in seconds; negative for none.
     double max_solve_seconds = -1.0;
     // A wall-clock point every solve stops by, whichever of it and
     // max_solve_seconds comes first, with Status::TimeLimit (#351). Set once
@@ -570,6 +575,7 @@ struct DualSimplexOptions {
     // same iteration, time and work limits: one that runs out during them
     // ends the pass on that limit, not Optimal, and an improving ray found
     // among them is reported Unbounded.
+    /// The last pivots hold reduced costs to this; 0 leaves them at 1e-7.
     Real final_dual_tolerance = 1e-9;
 
     // Iterations a pass may take with final_dual_tolerance in force (#685).
@@ -598,6 +604,7 @@ struct DualSimplexOptions {
     // model behind it can be feasible, and infeasibleAtFinalPrimalTol() says
     // when to check it. Applied at most once per pass, not in the box dual phase 1 pass; its
     // pivots spend the solve's own limits.
+    /// The last pivots hold rows and bounds to this; 0 leaves them at 1e-7.
     Real final_primal_tolerance = 1e-9;
 
     // Iterations a pass may take with final_primal_tolerance in force. Once
@@ -722,7 +729,7 @@ struct DualSimplexOptions {
     // 0.90, grid9 0.93, at most 1.007 on any). Off in legacy().
     bool row_price_untracked = true;
 
-    // Optional cooperative stop flag for externally orchestrated solves.
+    /// Set to true by the caller to stop the solve.
     const std::atomic<bool>* stop_flag = nullptr;
 
     // Keep DSE weights for the current basis across reinversions and warm
