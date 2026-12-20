@@ -27,6 +27,7 @@
 #include "../lp/lp_crossover.h"
 #include "conflict_ray.h"
 #include "conflict_watches.h"
+#include "dropped_nodes_line.h"
 #include "lurking_bounds.h"
 #include "mipx/barrier.h"
 #include "mipx/bound_conflict.h"
@@ -10789,11 +10790,10 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     const Real dropped_bound = lp_stats_.dropped_node_bound;
     const bool dropped_open = dropped_bound < kInf && dropped_bound < pruneBound(incumbent);
     if (dropped_open && verbose_) {
-        log_.log(
-            "Search incomplete: %d node(s) dropped without an LP verdict, %d at the time "
-            "limit, bound %.6g\n",
-            lp_stats_.nodes_dropped_no_verdict, lp_stats_.nodes_dropped_time_limit,
-            log_obj_sign_ * dropped_bound);
+        const std::string line = droppedNodesLine(
+            lp_stats_.nodes_dropped_no_verdict, lp_stats_.nodes_dropped_time_limit, dropped_bound,
+            queue.empty() ? kInf : queue.bestBound(), log_obj_sign_);
+        log_.log("%s", line.c_str());
     }
     // An open queue means a limit stopped the tree, or its gap test, which
     // can leave out dropped nodes: with some dropped, the gap may still be open

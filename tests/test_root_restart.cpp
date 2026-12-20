@@ -1,25 +1,24 @@
 #include "enumerated_models.h"
+#include "logged_output.h"
 #include "mipx/lp_problem.h"
 #include "mipx/mip_solver.h"
 #include "mipx/presolve.h"
 
 #include <algorithm>
-#include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <chrono>
 #include <cmath>
-#include <cstdio>
 #include <cstdlib>
 #include <numeric>
 #include <optional>
 #include <random>
 #include <string>
 #include <thread>
-#include <unistd.h>
 
 using namespace mipx;
 using Catch::Matchers::WithinAbs;
+using mipx::test::loggedBy;
 
 namespace {
 
@@ -144,28 +143,6 @@ Real referenceOptimum(const LpProblem& lp) {
     const MipResult result = solver.solve();
     REQUIRE(result.status == Status::Optimal);
     return result.objective;
-}
-
-/// What `run` writes to stdout, where the solver logs.
-template <typename Run>
-std::string loggedBy(Run&& run) {
-    std::FILE* file = std::tmpfile();
-    REQUIRE(file != nullptr);
-    std::fflush(stdout);
-    const int console = dup(STDOUT_FILENO);
-    dup2(fileno(file), STDOUT_FILENO);
-    run();
-    std::fflush(stdout);
-    dup2(console, STDOUT_FILENO);
-    close(console);
-    std::rewind(file);
-    std::string text;
-    std::array<char, 4096> buffer{};
-    while (const std::size_t n = std::fread(buffer.data(), 1, buffer.size(), file)) {
-        text.append(buffer.data(), n);
-    }
-    std::fclose(file);
-    return text;
 }
 
 /// The last line that starts with `label` gives the objective of `result`.

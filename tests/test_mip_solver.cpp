@@ -1,7 +1,9 @@
 #include "../src/heuristics/pre_root_feasibility_jump.h"
 #include "../src/mip/conflict_ray.h"
 #include "../src/mip/conflict_watches.h"
+#include "../src/mip/dropped_nodes_line.h"
 #include "../src/mip/subtree_history.h"
+#include "logged_output.h"
 #include "mipx/io.h"
 #include "mipx/mip_solver.h"
 #include "mipx/presolve.h"
@@ -21,6 +23,7 @@
 #include <random>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <utility>
 
 using namespace mipx;
@@ -1639,6 +1642,49 @@ TEST_CASE("MipSolver: a node dropped without an LP verdict leaves the search unp
         CHECK(solver.getLpStats().nodes_dropped_no_verdict == 0);
         REQUIRE(result.status == Status::Optimal);
         CHECK_THAT(result.objective, WithinAbs(-8.0, 1e-6));
+    }
+}
+
+TEST_CASE("MipSolver: the log line on dropped nodes ends on the search's bound",
+          "[mip][issue998]") {
+    SECTION("an open node holds the search below the dropped ones") {
+        // On momentum1 the line gave only the dropped node's bound, which read
+        // as a proven bound past the optimum.
+        CHECK(droppedNodesLine(0, 1, 140143.0, 96253.09, 1.0) ==
+              "Search incomplete: 0 node(s) dropped without an LP verdict, 1 at the time limit, "
+              "the lowest at 140143; search bound 96253.09\n");
+    }
+    SECTION("a maximization's bounds are in its own sense") {
+        CHECK(droppedNodesLine(2, 0, -90.5, -100.25, -1.0) ==
+              "Search incomplete: 2 node(s) dropped without an LP verdict, 0 at the time limit, "
+              "the lowest at 90.5; search bound 100.25\n");
+    }
+    SECTION("the dropped nodes hold the search when no open node is below them") {
+        const Real open = GENERATE(12.0, kInf);
+        CHECK(droppedNodesLine(1, 0, 10.0, open, 1.0) ==
+              "Search incomplete: 1 node(s) dropped without an LP verdict, 0 at the time limit, "
+              "the lowest at 10; search bound 10\n");
+    }
+    SECTION("a solve logs its result's bound") {
+        MipSolver solver;
+        solver.setVerbose(true);
+        solver.setPresolve(false);
+        solver.setCutsEnabled(false);
+        // It prunes the children before their LPs, so none is dropped (#233).
+        solver.setObjectivePropagationEnabled(false);
+        solver.setNodeLpIterationLimit(0);
+        solver.load(buildBranchingMip());
+        MipResult result;
+        const std::string log = mipx::test::loggedBy([&] { result = solver.solve(); });
+
+        INFO(log);
+        REQUIRE(solver.getLpStats().nodes_dropped_no_verdict > 0);
+        const std::size_t line = log.find("Search incomplete: ");
+        REQUIRE(line != std::string::npos);
+        const std::string label = "; search bound ";
+        const std::size_t at = log.find(label, line);
+        REQUIRE(at != std::string::npos);
+        CHECK_THAT(std::stod(log.substr(at + label.size())), WithinAbs(result.best_bound, 1e-6));
     }
 }
 
