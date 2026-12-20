@@ -17,6 +17,8 @@
 #include <numeric>
 #include <optional>
 #include <random>
+#include <span>
+#include <string>
 #include <tuple>
 #include <vector>
 
@@ -65,6 +67,25 @@ LpProblem randomKnapsacks(std::mt19937& rng, Index columns, Index rows) {
         lp.row_upper.push_back(std::floor(total / 2.0));
     }
     lp.matrix = SparseMatrix(rows, columns, entries);
+    return lp;
+}
+
+/// Equality knapsacks through a drawn point: a rounding seldom meets them.
+LpProblem randomEqualities(std::mt19937& rng, Index columns, Index rows) {
+    LpProblem lp = randomKnapsacks(rng, columns, rows);
+    std::vector<Real> point;
+    for (Index j = 0; j < columns; ++j) {
+        point.push_back(test::drawInt(rng, 0, 1));
+    }
+    for (Index i = 0; i < rows; ++i) {
+        const auto row = lp.matrix.row(i);
+        Real activity = 0.0;
+        for (Index k = 0; k < row.size(); ++k) {
+            activity += row.values[k] * point[row.indices[k]];
+        }
+        lp.row_lower[i] = activity;
+        lp.row_upper[i] = activity;
+    }
     return lp;
 }
 
@@ -848,6 +869,56 @@ TEST_CASE("Sub-MIP plunging: the sub-MIPs plunge and the solve's tree does not",
     CHECK(root_plunged > 0);
     CHECK(rins_plunged > 0);
     CHECK(nested_plunged > 0);
+}
+
+TEST_CASE("Root sub-MIPs: they take central rounding while there is no incumbent", "[rootsubmip]") {
+    std::mt19937 rng(10200);
+    const DualSimplexOptions options = DualSimplexOptions::legacy();
+    Int without_point = 0;
+    Int in_sub_mip = 0;
+    for (Int k = 0; k < 10; ++k) {
+        const LpProblem lp = randomEqualities(rng, 16 + k % 4, 2);
+        CAPTURE(k);
+        for (const bool enabled : {false, true}) {
+            MipSolver sub;
+            loadSubMip(sub, lp, {.lp_options = options, .central_rounding = enabled});
+            CHECK(sub.getRootCentralRoundingEnabled() == enabled);
+        }
+        // Both runs reach the sub-MIPs alike when no point comes before them, so
+        // only a centre inside the sub-MIPs can tell their work apart.
+        std::array<double, 2> work{};
+        std::array<std::string, 2> first;
+        std::array<MipResult, 2> results;
+        for (const bool enabled : {false, true}) {
+            MipSolver solver;
+            useWeakRoot(solver);
+            solver.setPreRootFeasibilityJumpEnabled(false);
+            solver.setRootCentralRoundingEnabled(enabled);
+            solver.setIncumbentObserver([&](std::span<const Real>, const std::string& source) {
+                if (first[enabled].empty()) {
+                    first[enabled] = source;
+                }
+            });
+            solver.load(lp);
+            results[enabled] = solver.solve();
+            work[enabled] = solver.getRootReducedCostStats().work_units +
+                            solver.getSubMipRensStats().work_units;
+        }
+        REQUIRE(results[0].status == results[1].status);
+        if (results[0].status == Status::Optimal) {
+            CHECK_THAT(results[1].objective, WithinAbs(results[0].objective, kObjTol));
+        }
+        const auto notBeforeSubMips = [](const std::string& source) {
+            return source == "root_reduced_cost" || source == "submip_rens" ||
+                   source == "tree_integral";
+        };
+        if (notBeforeSubMips(first[0]) && notBeforeSubMips(first[1])) {
+            ++without_point;
+            in_sub_mip += work[0] != work[1] ? 1 : 0;
+        }
+    }
+    CAPTURE(without_point);
+    CHECK(in_sub_mip > 0);
 }
 
 TEST_CASE("Root sub-MIPs: the cutoff reaches the sub-MIP", "[rootsubmip]") {

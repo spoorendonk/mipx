@@ -8917,9 +8917,10 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         }
     }
     // HiGHS's central rounding (#1020): the centre alone before the root LP, which
-    // can take most of the time limit, and from the LP's vertex to it after that.
+    // can take most of the time limit, and from the LP's vertex to it after that. Not in
+    // a restarted run, which has a point already, held back until the cut loop.
     std::vector<Real> centre;
-    bool incumbent_from_centre = false;
+    Real centre_objective = kInf;
     auto runCentralRounding = [&](std::span<const Real> vertex) {
         auto rounding = heuristic_detail::runCentralRounding(problem_, vertex, centre, incumbent,
                                                              Deadline::after(0.1 * timeLeft()));
@@ -8936,10 +8937,12 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
                      log_obj_sign_ * incumbent, elapsed());
         }
     };
-    if (root_central_rounding_enabled_ && incumbent == kInf && best_solution.empty() &&
-        !discrete_vars.empty() && !problem_.hasNativeSos() && timeLeft() > 0.0) {
+    if (root_central_rounding_enabled_ && !restarted && incumbent == kInf &&
+        best_solution.empty() && !discrete_vars.empty() && !problem_.hasNativeSos() &&
+        timeLeft() > 0.0) {
         const double started = elapsed();
         auto point = heuristic_detail::computeCentralPoint(problem_, 0.1 * timeLeft());
+        total_work += point.work_units;
         centre = std::move(point.values);
         if (verbose_) {
             log_.log("Analytic centre: %s barrier_iters=%d seconds=%.2f\n",
@@ -8947,7 +8950,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         }
         if (!centre.empty()) {
             runCentralRounding({});
-            incumbent_from_centre = incumbent < kInf;
+            centre_objective = incumbent;
         }
     }
     if (pre_root_stage_enabled) {
@@ -10202,8 +10205,9 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     // that runs against the deadline sets its own limit.
     setLpTimeLimit(lp, -1.0);
 
-    if (!centre.empty() && (incumbent == kInf || incumbent_from_centre) &&
-        lp.getStatus() == Status::Optimal && timeLeft() > 0.0) {
+    // Only while the centre's point, or none, is all there is.
+    if (!centre.empty() && incumbent == centre_objective && lp.getStatus() == Status::Optimal &&
+        timeLeft() > 0.0) {
         runCentralRounding(root_primals);
     }
 

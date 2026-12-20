@@ -29,6 +29,7 @@ void solveFixedLp(const LpProblem& problem, const DomainPropagator& domain,
     }
     Presolver presolver;
     presolver.setOptions(PresolveOptions::dualSimplex());
+    presolver.setDeadline(deadline);
     const LpProblem reduced = presolver.presolve(fixed);
     if (presolver.isInfeasible() || deadline.passed()) {
         return;
@@ -70,7 +71,8 @@ CentralPoint computeCentralPoint(const LpProblem& problem, double max_seconds) {
     solver.setOptions(options);
     solver.load(feasibility);
     const LpResult result = solver.solve();
-    CentralPoint out{.values = {}, .iterations = result.iterations};
+    CentralPoint out{
+        .values = {}, .iterations = result.iterations, .work_units = result.work_units};
     if (result.status == Status::Optimal) {
         out.values = solver.getPrimalValues();
     }
@@ -116,7 +118,7 @@ CentralRoundingResult runCentralRounding(const LpProblem& problem, std::span<con
             RoundedPointLimits{}.propagation_rounds, deadline);
         if (fixed.feasible && std::cmp_equal(order.size(), problem.num_cols)) {
             out.solution = acceptRoundedPoint(
-                problem, order, lowerBounds(fixed.domain, problem.num_cols), incumbent);
+                problem, {}, lowerBounds(fixed.domain, problem.num_cols), incumbent);
         } else if (fixed.feasible) {
             solveFixedLp(problem, fixed.domain, order, incumbent, deadline, out);
         }
