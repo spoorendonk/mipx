@@ -972,8 +972,10 @@ TreeCutRun solveWithTreeCuts(const LpProblem& lp, Int threads, bool pool, bool l
         solver.setObjectivePropagationEnabled(false);
         solver.setCutoffProbing(false);
         solver.setLpObjectiveCutoffEnabled(false);  // It stops an LP short of its ray.
-        // With the jump's objective phase the tree has no LP proofs left to count.
+        // With the jump's objective phase the tree has no LP proofs left to count,
+        // and the objective's step leaves few (#999, #1023).
         solver.setPreRootFeasibilityJumpObjectiveWork(0);
+        solver.setObjectiveIntegralityEnabled(false);
     }
     solver.setNodeLimit(node_limit);
     solver.setHeuristicSeed(1);
@@ -1192,8 +1194,10 @@ TEST_CASE("Parallel: opportunistic workers share global tree cuts through a pool
     // Worker timing varies the search, not its answer.
     for (const bool persistent : {false, true}) {
         for (const auto root_cuts : {RootCuts::None, RootCuts::AtRoot, RootCuts::InWorkers}) {
+            CAPTURE(persistent, static_cast<int>(root_cuts));
+            Int proof_work = 0;
             for (Int repeat = 0; repeat < 3; ++repeat) {
-                CAPTURE(persistent, static_cast<int>(root_cuts), repeat);
+                CAPTURE(repeat);
                 const auto run = solveWithTreeCuts(lp, 4, true, lp_proofs, root_cuts,
                                                    kOpportunistic, persistent);
                 CAPTURE(run.result.best_bound, run.result.gap, run.result.nodes);
@@ -1206,11 +1210,13 @@ TEST_CASE("Parallel: opportunistic workers share global tree cuts through a pool
                 // Workers' LPs carry admitted rows, each at most once per worker.
                 CHECK(run.cuts.tree_cut_pool_rows_synced > 0);
                 CHECK(run.cuts.tree_cut_pool_rows_synced <= 4 * run.cuts.tree_cut_pool_admitted);
-                // With root cuts, whether any worker learns a proof varies
-                // with timing; the run without them always does.
-                if (lp_proofs && root_cuts == RootCuts::None) {
-                    CHECK(lpProofWork(run.conflicts) > 0);
-                }
+                proof_work += lpProofWork(run.conflicts);
+            }
+            // With root cuts, whether any worker learns a proof varies with
+            // timing. Without them about one run in 1000 learns none (#1023),
+            // so the repeats count together.
+            if (lp_proofs && root_cuts == RootCuts::None) {
+                CHECK(proof_work > 0);
             }
         }
     }
