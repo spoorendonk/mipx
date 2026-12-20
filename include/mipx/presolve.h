@@ -794,7 +794,10 @@ struct PresolveOptions {
     /// those from running. The rounds end once these stages had their turn,
     /// changed nothing that holds the next back, and the round shrank the
     /// problem by at most 0.05%, or once a deterministic limit on the work of
-    /// the late rounds is spent. A presolve that stops before the cap is the
+    /// the late rounds is spent. Their probing calls together stop after 4,000
+    /// passes over the model's nonzeros, besides probing_work_limit, and the
+    /// clique merging at those calls' end once it has lifted a quarter of the
+    /// nonzeros into rows (#985). A presolve that stops before the cap is the
     /// same with and without. MipSolver leaves them out of the presolve after
     /// a root restart. Off by default.
     bool enable_late_rounds = false;
@@ -1187,7 +1190,7 @@ private:
     Index probingPass(LpProblem& lp, std::vector<bool>& col_removed, std::vector<bool>& row_removed,
                       std::vector<Index>& row_active_nnz, std::vector<Index>& col_active_nnz,
                       std::vector<uint8_t>& next_dirty_rows, std::vector<uint8_t>& next_dirty_cols,
-                      bool& early_abort);
+                      bool late, bool& early_abort);
     // HiGHS's prepareProbing for enumerationPass and probingPass: on
     // the first call of either normaliseCliqueRows (adding its changes to
     // `changes`), then the clique table, made on first use, rebuilt over the

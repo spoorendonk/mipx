@@ -43,7 +43,7 @@ std::uint64_t mix64(std::uint64_t x) {
 
 BinaryProbing probeBinaries(const LpProblem& problem, const Deadline& deadline,
                             PresolveCliqueTable& table, CliqueExtraction extraction,
-                            bool merge_cliques, ProbingState& state) {
+                            bool merge_cliques, ProbingState& state, std::int64_t max_lifted) {
     BinaryProbing result;
     result.lower = problem.col_lower;
     result.upper = problem.col_upper;
@@ -212,7 +212,7 @@ BinaryProbing probeBinaries(const LpProblem& problem, const Deadline& deadline,
         }
     }
     hulls.resize(kept);
-    finaliseCliqueTable(domain, dp, table, problem, extraction, merge_cliques, result);
+    finaliseCliqueTable(domain, dp, table, problem, extraction, merge_cliques, result, max_lifted);
     if (!result.infeasible) {
         result.row_visits = domain.rowVisits();
         result.stopped_at_deadline = result.stopped_at_deadline || domain.stoppedAtDeadline();

@@ -584,6 +584,28 @@ TEST_CASE("PresolveCliqueTable: merging stops between cliques at its deadline",
     }
 }
 
+TEST_CASE("PresolveCliqueTable: merging stops between cliques once it has lifted enough (#985)",
+          "[presolve][clique_table]") {
+    // Two rows' cliques, each extended by one literal.
+    const auto extensions = [](std::int64_t max_extensions) {
+        PresolveCliqueTable table(6);
+        TestDomain dom(6, table);
+        for (const Index first : {0, 3}) {
+            table.addClique(dom, {CV{first, 1}, CV{first + 1, 1}}, false, first);
+            table.addClique(dom, {CV{first, 1}, CV{first + 2, 1}});
+            table.addClique(dom, {CV{first + 1, 1}, CV{first + 2, 1}});
+        }
+        table.runCliqueMerging(dom, 100, {}, max_extensions);
+        CHECK_FALSE(dom.infeasible());
+        CHECK(table.haveCommonClique(CV{3, 1}, CV{4, 1}));
+        return table.getCliqueExtensions().size();
+    };
+    CHECK(extensions(0) == 0);
+    CHECK(extensions(1) == 1);
+    CHECK(extensions(2) == 2);
+    CHECK(extensions(100) == 2);
+}
+
 TEST_CASE("PresolveCliqueTable: merging adds one of two candidates that share no clique",
           "[presolve][clique_table]") {
     PresolveCliqueTable table(4);

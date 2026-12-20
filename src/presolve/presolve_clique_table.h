@@ -283,9 +283,11 @@ public:
     /// the per-clique overload and added back with no origin. Stops once the
     /// table has grown by `num_model_nonzeros` entries (HiGHS's
     /// numModelNonzeros of the global domain), or before the next clique once
-    /// `past_deadline` holds, which leaves the rest as they were.
+    /// `past_deadline` holds or, not in HiGHS, `max_extensions` literals are
+    /// recorded (#985), which leaves the rest as they were.
     void runCliqueMerging(CliqueDomain& globaldomain, Index num_model_nonzeros,
-                          const std::function<bool()>& past_deadline = {});
+                          const std::function<bool()>& past_deadline = {},
+                          std::int64_t max_extensions = std::numeric_limits<std::int64_t>::max());
 
     /// HiGHS's runCliqueMerging(globaldomain, clique, equation): append to
     /// `clique` a greedy, shuffled set of the unfixed literals in a common

@@ -33,6 +33,12 @@ struct ProbingState {
     /// that probe for over 0.3 s, which it follows roughly (#926).
     std::int64_t work = 0;
     double work_limit = std::numeric_limits<double>::infinity();
+    /// What the late rounds' calls (#982) may still do, set at the first of
+    /// them (#985): the value of `work` where their probe loops stop, and the
+    /// entries their clique merging may still lift into rows, of which the
+    /// last row lifted may take more. Neither is HiGHS's. -1 before that call.
+    std::int64_t late_work_end = -1;
+    std::int64_t late_lifts_left = -1;
 };
 
 /// What probeBinaries found: the table's reductions and the call's counts.
@@ -76,7 +82,8 @@ struct BinaryProbing : TableReductions {
 /// max(1e6, 2 nnz) new cliques or implications, the neighbourhood queries
 /// past their contingent, or the probes past `state.probing_contingent`. So
 /// do `state.work_limit`, checked between probes, and the deadline. Then
-/// HiGHS's finaliseProbing (see finaliseCliqueTable).
+/// HiGHS's finaliseProbing (see finaliseCliqueTable), whose merging lifts at
+/// most `max_lifted` entries and what the last row adds.
 ///
 /// Deviations from HiGHS:
 /// - the table's implications of a binary a row fixes wait for the rows'
@@ -93,6 +100,7 @@ struct BinaryProbing : TableReductions {
 ///   its variable bounds are not ported.
 BinaryProbing probeBinaries(const LpProblem& problem, const Deadline& deadline,
                             PresolveCliqueTable& table, CliqueExtraction extraction,
-                            bool merge_cliques, ProbingState& state);
+                            bool merge_cliques, ProbingState& state,
+                            std::int64_t max_lifted = std::numeric_limits<std::int64_t>::max());
 
 }  // namespace mipx

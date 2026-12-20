@@ -107,7 +107,8 @@ bool prepareCliqueTable(PropagatorDomain& domain, PresolveCliqueTable& table,
 
 void finaliseCliqueTable(PropagatorDomain& domain, const DomainPropagator& dp,
                          PresolveCliqueTable& table, const LpProblem& problem,
-                         CliqueExtraction extraction, bool merge_cliques, TableReductions& out) {
+                         CliqueExtraction extraction, bool merge_cliques, TableReductions& out,
+                         std::int64_t max_lifted) {
     // HiGHS's finaliseProbing and the start of
     // applyConflictGraphSubstitutions: after a later call's set packing rows
     // are read in, the cliques are merged (#741), a fixing of one column of
@@ -118,8 +119,9 @@ void finaliseCliqueTable(PropagatorDomain& domain, const DomainPropagator& dp,
         table.extractCliques(domain, problem, false);
     }
     if (!domain.infeasible() && merge_cliques) {
-        table.runCliqueMerging(domain, problem.matrix.numNonzeros(),
-                               [&domain] { return domain.pastDeadline(); });
+        table.runCliqueMerging(
+            domain, problem.matrix.numNonzeros(), [&domain] { return domain.pastDeadline(); },
+            max_lifted);
         out.deleted_rows = std::move(table.getDeletedRows());
         table.getDeletedRows().clear();
         for (const auto& [row, v] : table.getCliqueExtensions()) {

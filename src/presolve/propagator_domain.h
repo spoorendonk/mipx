@@ -155,12 +155,14 @@ bool prepareCliqueTable(PropagatorDomain& domain, PresolveCliqueTable& table,
 /// cleanupFixed; on a later call (kSetPacking) the set packing rows read in;
 /// with `merge_cliques` (#741) the cliques merged, the deleted rows and lifted
 /// entries moved to `out` and cleared from the table, up to the domain's
-/// deadline (#878), which leaves the other cliques and their rows; a fixing of one column
-/// of a substitution fixes the other; propagate. Then `out` takes the
-/// domain's bounds and the substitutions of unfixed columns, which leave the
-/// table. Sets `out.infeasible` instead when a step proves infeasibility.
+/// deadline (#878) or until `max_lifted` entries are lifted (#985), which
+/// leaves the other cliques and their rows; a fixing of one column of a
+/// substitution fixes the other; propagate. Then `out` takes the domain's
+/// bounds and the substitutions of unfixed columns, which leave the table.
+/// Sets `out.infeasible` instead when a step proves infeasibility.
 void finaliseCliqueTable(PropagatorDomain& domain, const DomainPropagator& dp,
                          PresolveCliqueTable& table, const LpProblem& problem,
-                         CliqueExtraction extraction, bool merge_cliques, TableReductions& out);
+                         CliqueExtraction extraction, bool merge_cliques, TableReductions& out,
+                         std::int64_t max_lifted = std::numeric_limits<std::int64_t>::max());
 
 }  // namespace mipx

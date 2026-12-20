@@ -6929,7 +6929,12 @@ Index Presolver::probingPass(LpProblem& lp, std::vector<bool>& col_removed,
                              std::vector<bool>& row_removed, std::vector<Index>& row_active_nnz,
                              std::vector<Index>& col_active_nnz,
                              std::vector<uint8_t>& next_dirty_rows,
-                             std::vector<uint8_t>& next_dirty_cols, bool& early_abort) {
+                             std::vector<uint8_t>& next_dirty_cols, bool late, bool& early_abort) {
+    // The late rounds' calls together (#985): passes over the nonzeros their
+    // probes may take, and the share of the nonzeros their clique merging may
+    // lift, both of the model the first of them sees.
+    constexpr std::int64_t kLateProbingPasses = 4000;
+    constexpr std::int64_t kLateLiftDivisor = 4;
     early_abort = false;
     // probing_time_limit is for all of the pass's calls.
     const Deadline deadline = deadline_.limitBy(pass_deadline_)
@@ -6937,6 +6942,9 @@ Index Presolver::probingPass(LpProblem& lp, std::vector<bool>& col_removed,
                                       0.0, options_.probing_time_limit - stats_.probing_seconds)));
     ProbingState& state = work_->probing_state;
     state.work_limit = options_.probing_work_limit;
+    if (late && state.late_work_end >= 0) {
+        state.work_limit = std::min(state.work_limit, static_cast<double>(state.late_work_end));
+    }
     if (deadline.passed() || static_cast<double>(state.work) >= state.work_limit) {
         return 0;
     }
@@ -6945,12 +6953,23 @@ Index Presolver::probingPass(LpProblem& lp, std::vector<bool>& col_removed,
         prepareCliqueTablePass(lp, col_removed, row_removed, row_active_nnz, col_active_nnz,
                                next_dirty_rows, next_dirty_cols, changes);
     const LpProblem view = propagationView(lp, col_removed, row_removed);
+    const std::int64_t nonzeros = view.matrix.numNonzeros();
+    if (late && state.late_work_end < 0) {
+        state.late_work_end = state.work + kLateProbingPasses * nonzeros;
+        state.late_lifts_left = nonzeros / kLateLiftDivisor;
+        state.work_limit = std::min(state.work_limit, static_cast<double>(state.late_work_end));
+    }
     PresolveCliqueTable& table = *work_->clique_table;
     table.setMaxEntries(view.matrix.numNonzeros());
     const BinaryProbing found =
         probeBinaries(view, deadline, table,
                       first_call ? CliqueExtraction::kAllRows : CliqueExtraction::kSetPacking,
-                      options_.enumeration_clique_merging && work_->proof == nullptr, state);
+                      options_.enumeration_clique_merging && work_->proof == nullptr, state,
+                      late ? state.late_lifts_left : std::numeric_limits<std::int64_t>::max());
+    if (late) {
+        state.late_lifts_left =
+            std::max<std::int64_t>(0, state.late_lifts_left - std::ssize(found.lifted));
+    }
     stats_.probing_work = state.work;
     stats_.probing_probed += found.probed;
     stats_.probing_failed += found.failed_literals;
@@ -8257,7 +8276,7 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
             bool early_abort = false;
             ch = timed(stats_.probing_seconds, [&] {
                 return probingPass(lp, col_removed, row_removed, row_active_nnz, col_active_nnz,
-                                   next_dirty_rows, next_dirty_cols, early_abort);
+                                   next_dirty_rows, next_dirty_cols, late, early_abort);
             });
             const ProbingState& state = work_->probing_state;
             const Real size_reduction = std::max(reduction(rows_before, active_rows()),

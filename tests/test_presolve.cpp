@@ -4643,6 +4643,59 @@ TEST_CASE("Presolve: late rounds let probing run past a creeping bound (#982)", 
     }
 }
 
+TEST_CASE("Presolve: late probing lifts at most a share of the nonzeros (#985)", "[presolve]") {
+    // x_i = 1 sets t to i and y_k = 1 sets it to 0, so every x conflicts with
+    // every other x and with every y: no row says so, probing finds it, and
+    // the merging then lifts the other x into each row x_k + y_k <= 1. The
+    // first two columns creep as in the test above, so that the cap comes
+    // before probing.
+    constexpr Index kPairs = 40;
+    std::vector<Real> obj = {-1.0, -1.0, 0.0};
+    std::vector<Real> lower = {0.0, 0.0, 0.0};
+    std::vector<Real> upper = {1e6, 1e6, static_cast<Real>(kPairs)};
+    std::vector<RowSpec> rows = {{-kInf, 5.0, {{0, 1.0}, {1, -0.99}}},
+                                 {-kInf, 2.0, {{0, -1.0}, {1, 1.0}}}};
+    for (Index k = 0; k < kPairs; ++k) {
+        const Index x = 3 + k;
+        const Index y = 3 + kPairs + k;
+        const Real value = k + 1;
+        rows.push_back({-kInf, 0.0, {{2, -1.0}, {x, value}}});
+        rows.push_back({-kInf, Real{kPairs}, {{2, 1.0}, {x, kPairs - value}}});
+        rows.push_back({-kInf, Real{kPairs}, {{2, 1.0}, {y, Real{kPairs}}}});
+        rows.push_back({-kInf, 1.0, {{x, 1.0}, {y, 1.0}}});
+    }
+    for (Index k = 0; k < 2 * kPairs; ++k) {
+        obj.push_back(-1.0 - 0.01 * k);
+        lower.push_back(0.0);
+        upper.push_back(1.0);
+    }
+    LpProblem lp = rowsModel(std::move(obj), std::move(lower), std::move(upper), rows);
+    for (Index j = 0; j < lp.num_cols; ++j) {
+        lp.col_type[static_cast<std::size_t>(j)] = j < 2    ? VarType::Integer
+                                                   : j == 2 ? VarType::Continuous
+                                                            : VarType::Binary;
+    }
+    const auto lifted = [&](Index cap) {
+        PresolveOptions options;
+        options.enable_probing = true;
+        options.enable_enumeration = false;
+        options.enable_late_rounds = true;
+        Presolver presolver;
+        presolver.setOptions(options);
+        presolver.setMaxRounds(cap);
+        (void)presolver.presolve(lp);
+        CHECK_FALSE(presolver.isInfeasible());
+        CHECK(presolver.stats().probing_calls >= 1);
+        return presolver.stats().probing_lifted_nonzeros;
+    };
+    // Past the share only the row that reaches it goes on.
+    const Index most = lp.matrix.numNonzeros() / 4 + kPairs;
+    CHECK(lifted(100000) > most);
+    const Index late = lifted(20);
+    CHECK(late > 0);
+    CHECK(late <= most);
+}
+
 namespace {
 
 PresolveOptions sparsifyOptions(bool sparsify) {
