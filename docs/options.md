@@ -37,8 +37,8 @@ General:
                                           in .lp, before any .gz or .bz2, else MPS (default auto)
   --time-limit S                          Wall-clock limit in seconds (default 3600 on a MIP, none
                                           on an LP)
-  --threads N                             Threads of the MIP search and the barrier's BLAS (default
-                                          1)
+  --threads N                             Threads of the MIP search, and of the BLAS of an LP's
+                                          barrier (default 1)
   --gap-tol G                             Relative optimality gap at which a MIP is solved (default
                                           0.0001)
   --node-limit N                          Branch-and-bound nodes (default 10000000)
@@ -360,10 +360,13 @@ Tree search (MIP):
                                           at --tree-presolve nodes of models with integer columns
                                           only. On more than one thread in the deterministic mode,
                                           needs --deterministic-tree-presolve (default off)
-  --[no-]tree-presolve                    Presolve at some tree nodes (default on)
+  --[no-]tree-presolve                    Presolve at some tree nodes of models with integer columns
+                                          only (default on)
   --[no-]tree-presolve-auto               Set its controls from the model (default on)
   --tree-presolve-max-depth N             Deepest node it runs at (default 24)
-  --tree-presolve-min-frac N              Fewest fractional columns it runs with (default 8)
+  --tree-presolve-min-frac N              Run it also at a node with this many fractional columns.
+                                          No effect on small binary models with --tree-presolve-auto
+                                          (default 8)
   --tree-presolve-depth-frequency N       Run it at every Nth depth (default 3)
   --no-symmetry                           Turn symmetry handling off. It is on by default
 
@@ -516,24 +519,25 @@ Barrier (LPs, unless an option says otherwise):
   --barrier-ordering auto|amd|nd|cudss|screened
                                           Fill-reducing ordering. screened compares amd and nd;
                                           cudss is for the GPU. Also on a MIP (default auto)
-  --barrier-ne dense|sparse               Factorize the normal equations on the CPU this way
-                                          (default sparse on the CPU)
-  --barrier-augmented                     Factorize the augmented system on the CPU instead (default
+  --barrier-ne dense|sparse               Solve by the normal equations on the CPU only, factorized
+                                          this way. By default the augmented system takes over if
+                                          they fail (default sparse on the CPU)
+  --barrier-augmented                     Solve by the augmented system on the CPU only (default
                                           off)
   --barrier-ne-lower-updates              Triangular BLAS updates in the sparse factorization
                                           (default off)
   --barrier-dualize off|on|auto           Solve the dual of the presolved LP. auto compares the
                                           estimated work. Also on a MIP (default off)
-  --barrier-dense-cols N                  Most dense columns the CPU normal equations handle apart
-                                          (default 100)
+  --barrier-dense-cols N                  Most dense columns the sparse CPU normal equations handle
+                                          apart (default 100)
   --barrier-gpu-dense-cols N              Most dense columns the GPU normal equations handle apart
                                           (default 0)
   --barrier-implicit-bounds               Keep upper bounds and row ranges out of the constraint
                                           matrix (default off)
   --barrier-hsd                           The homogeneous self-dual model, on the CPU (default off)
   --barrier-initial-point auto|mehrotra|hipo
-                                          Starting point. auto is Mehrotra's, with a second run from
-                                          HiPO's if it fails (default auto)
+                                          Starting point. auto is Mehrotra's, with a run from HiPO's
+                                          if both systems fail (default auto)
   --barrier-gondzio N                     Most centrality correctors per iteration, on the CPU
                                           (default 0)
   --barrier-newton-refine N               Refinement steps on the Newton system. Negative is the

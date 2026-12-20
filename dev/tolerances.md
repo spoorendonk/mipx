@@ -144,12 +144,12 @@ answers, and changing them alters behaviour on every model:
 - The dual simplex holds bounds to 1e-7 in its scaled space, and column
   scaling stretches that on a column of tiny coefficients. The LP audit
   (#237) saw basic columns past their bounds by up to 1e-3 in model units
-  while every row held to its tolerance. Other solvers re-check the
-  unscaled point and re-solve when it fails; this one does not. The CLI's
-  check of a postsolved point (#257) re-solves only for a miss presolve
-  added, so it does not change this. `MipSolver`'s, with presolve on,
-  re-solves cold for any miss; if that point misses too, the solve without
-  presolve that follows stands as it is.
+  while every row held to its tolerance. The solver therefore checks an
+  optimal point unscaled, to 1e-6, and solves on without scaling when it
+  misses (`cleanUpUnscaled`, #304, #313). The CLI's check of a postsolved
+  point (#257) re-solves only for a miss presolve added. `MipSolver`'s, with
+  presolve on, re-solves cold for any miss; if that point misses too, the
+  solve without presolve that follows stands as it is.
 - Models that are feasible, or infeasible, only within that tolerance can
   be answered either way, and a warm and a cold solve of one model can
   disagree. The LP audit counts these as tolerance calls, not failures.

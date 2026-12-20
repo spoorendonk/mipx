@@ -40,4 +40,5 @@ relaxation and no integer point.
 
 quickref
 options
+method
 ```

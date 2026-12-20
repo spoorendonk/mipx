@@ -1,0 +1,619 @@
+# Method
+
+What each component does by default, and the options that change it. The
+[options page](options.md) holds every option.
+
+## Presolve
+
+Each row $L_i \le a_i^\top x \le U_i$ has a least activity $\alpha_i$ over the
+column bounds $l \le x \le u$, and a greatest, $\beta_i$. With
+$\alpha_{ij}$ the least activity without column $j$:
+
+$$ \alpha_i = \sum_{a_{ij} > 0} a_{ij} l_j + \sum_{a_{ij} < 0} a_{ij} u_j, \qquad a_{ij} > 0 \;\Longrightarrow\; x_j \le \frac{U_i - \alpha_{ij}}{a_{ij}} $$
+
+and likewise for the other signs and for $L_i$ and $\beta_i$; bounds of
+integer columns are rounded inwards.
+
+```{pcode}
+\begin{algorithm}
+\caption{Presolve}
+\begin{algorithmic}
+\Repeat
+  \State remove fixed and empty columns, singleton rows and columns, forcing, redundant and parallel rows
+  \State substitute a column out of each two-entry equation
+  \State turn rows that cannot be slack into equations; tighten column bounds by row activities; dual fixing
+  \State MIP: round and strengthen rows of integer columns
+  \If{nothing above changed, or this is the last round}
+    \State aggregator: substitute implied-free columns out of equations
+    \State MIP: sparsify, adding multiples of equations to rows to cancel entries
+    \State LP, once: drop equations that others imply
+  \EndIf
+  \If{MIP and nothing holds these back}
+    \State fix parities; enumerate short binary rows; probe binary columns
+  \EndIf
+\Until{nothing changed, or after 20 rounds}
+\State LP: put back the tightened bounds that the remaining rows imply
+\end{algorithmic}
+\end{algorithm}
+```
+
+- The rules are largely those of [Achterberg et al. (2020)](https://doi.org/10.1287/ijoc.2018.0857), several of them translated from HiGHS. On a MIP, aggregator changes that remove at most 0.05% of the rows and of the columns, and those of sparsify, do not hold the later stages back.
+- **Probing** propagates each binary column at 1 and at 0, the most promising first. A side that fails fixes the column; a binary column that a side fixes gives a clique of two; a column that both sides fix, at different values, is substituted; any other column takes the union of its two ranges. It stops on a count of its work, not on time.
+- **Postsolve** maps a solution of the reduced model back through the recorded reductions. `mipx-solve` checks an LP's point in the model as loaded, and solves that without presolve if presolve added a violation above $10^{-6}$.
+- The rules also depend on the LP method: with `--pdlp`, `--concurrent-root` or a barrier that may use the GPU, an LP is presolved without the aggregator; with `--barrier`, without the bound tightening by activities.
+
+| Name | Default | Options |
+|---|---|---|
+| `--presolve` | on | on, off |
+| `--presolve-aggregator` | on | on, off |
+| `--presolve-dual-fixing` | on | on, off |
+| `--presolve-dependent-equations` | on (LP only) | on, off |
+| `--presolve-integer-row-strengthening` | off; on for a MIP | on, off |
+| `--presolve-sparsify` | off; on for a MIP | on, off |
+| `--presolve-parity-fixing` | off; on for a MIP | on, off |
+| `--presolve-enumeration` | on (MIP only) | on, off |
+| `--presolve-probing` | off; on for a MIP | on, off |
+| `--presolve-probing-time` | none | seconds |
+
+Each switch is `--presolve-x` for on and `--no-presolve-x` for off.
+
+## Dual simplex
+
+With a slack $s_i$ per row, $\min c^\top x$, $[A \mid -I]\,(x, s) = 0$, all
+variables within bounds. For a basis $B$, $d$ the reduced costs, $v_i$ the
+bound violation of the $i$th basic variable and $\rho_p = B^{-\top} e_p$:
+
+$$ p = \arg\max_i \frac{v_i^2}{w_i}, \quad w_i \approx \lVert \rho_i \rVert^2, \qquad \alpha = \rho_p^\top [A \mid -I], \qquad \theta = \min_j \frac{|d_j|}{|\alpha_j|} $$
+
+over the nonbasic $j$ whose $\alpha_j$ has the sign that repairs row $p$.
+
+```{pcode}
+\begin{algorithm}
+\caption{Dual simplex (LP)}
+\begin{algorithmic}
+\State scale the LP; $B \gets$ the slack basis, or the basis given
+\State if a $d_j$ asks for a bound that is infinite, solve the LP boxed first; $B \gets$ its basis
+\State perturb the costs (cold start, or after the boxed LP)
+\Repeat
+  \While{a basic variable violates a bound by $> 10^{-7}$}
+    \State choose row $p$; compute $\rho_p$ and $\alpha$
+    \State ratio test: pass each $j$ that can flip to its other bound while row $p$ stays violated; $q \gets$ the column that blocks
+    \State if there is no $q$, the LP is infeasible
+    \State flip the columns passed; exchange $q$ with the basic variable of row $p$; update $x$, $d$, $w$ and the factors of $B$
+  \EndWhile
+  \State take the cost shifts and the perturbation off; pivot by the primal simplex while some $d_j$ has the wrong sign
+\Until{no cost is moved, and $B$ is primal and dual feasible}
+\end{algorithmic}
+\end{algorithm}
+```
+
+- **Pricing:** dual steepest edge, falling back to Devex ([Forrest and Goldfarb, 1992](https://doi.org/10.1007/BF01581089)) when its solves are much denser than the others or its weights drift; in a MIP's search, when it takes over 20% of the work or after 50 degenerate pivots in a row.
+- **Ratio test:** Harris's two passes with bound flips ([Maros, 2003](https://doi.org/10.1007/978-1-4615-0257-9)), translated from HiGHS ([Huangfu and Hall, 2018](https://doi.org/10.1007/s12532-017-0130-5)). In a MIP's search, flips are used only on LPs with at least 5000 columns and 4 columns per row, while over 128 rows are violated or progress has stalled.
+- **Perturbation:** $c_j$ moves by $(1 + u_j)(1 + |c_j|)\, 5 \cdot 10^{-7}\, C$ towards its dual feasible side, $u_j \in [0, 1)$ a fixed pseudorandom number and $C$ a damped $\max_j |c_j|$. A warm start is perturbed only after 128 zero dual steps in a row.
+- **A MIP's search** starts cold without the boxed LP: costs of the wrong sign are shifted to feasibility, and the primal simplex finishes once the shifts are off. An LP ends with a clean-up that holds $d$ and the bounds to $10^{-9}$; a MIP's LPs keep $10^{-7}$.
+
+| Name | Default | Options |
+|---|---|---|
+| `--dual-pricing` | `auto` | `auto`, `dse`, `devex` |
+| `--dual-dse-fallback` | `highs`; `cost` for a MIP | `cost`, `highs` |
+| `--dual-scaling` | `ruiz`; `auto` for a MIP | `auto`, `equilibration`, `geomean`, `ruiz`, `pow2` |
+| `--dual-box-phase1` | on; off for a MIP | on, off |
+| `--dual-bfrt` | on; wide LPs only for a MIP | on, off |
+| `--dual-final-dual-tol` | 1e-09; 0 for a MIP | below 1e-7; 0 is off |
+| `--dual-final-primal-tol` | 1e-09; 0 for a MIP | below 1e-7; 0 is off |
+| `--lp-folding` | on (LP only) | on, off |
+| `--sifting` | off (LP only) | on |
+| `--dual-option` | none | `NAME=VALUE` |
+
+On a MIP, of the `--dual` options above only `--dual-option` takes effect; it sets a field of the solver's option struct by name.
+
+## Basis factorization
+
+$$ P B Q = L U, \qquad \text{pivot } (i, j) \text{ of least } (r_i - 1)(c_j - 1) \text{ with } |b_{ij}| \ge 0.1 \max_k |b_{kj}| $$
+
+with $r_i$ and $c_j$ the entries left in row $i$ and column $j$. When column
+$a_q$ enters at position $p$, an LP and a MIP's search update differently:
+
+$$
+\begin{aligned}
+\text{Forrest–Tomlin (LP):} \quad & U \gets R\,U', && U' = U \text{ with the spike of } a_q \text{ as column } p \\
+\text{product form (MIP):} \quad & B \gets B\,E, && E = I \text{ with } B^{-1} a_q \text{ as column } p
+\end{aligned}
+$$
+
+```{pcode}
+\begin{algorithm}
+\caption{Factorization (LP)}
+\begin{algorithmic}
+\State pivot the unit columns of $B$, then row singletons, then column singletons
+\While{rows are left}
+  \If{at most 2048 rows are left and they are at least 70\% dense}
+    \State finish by dense LU with partial pivoting
+  \Else
+    \State search the columns, then the rows, with 2 entries, then 3, and so on, for the admissible pivot of least $(r_i - 1)(c_j - 1)$
+    \State stop the search after 9 columns and rows once there is a pivot, or when none can be better
+    \State eliminate
+  \EndIf
+\EndWhile
+\end{algorithmic}
+\end{algorithm}
+```
+
+- **Updates:** [Forrest–Tomlin](https://doi.org/10.1007/BF01584548) stores the spike in $U$ and one row eta $R$; the product form stores the whole column $B^{-1} a_q$.
+- **When an LP refactorizes:** after at least 50 updates, once their work in the solves reaches 4 times that of a factorization; when they hold over twice the entries of the factors; or after 5000 updates.
+- **When a MIP's LP refactorizes:** after 75 updates below 2000 rows, else 150; on bases under 256 rows also when the updates hold over twice the entries of the factors.
+- **Either also refactorizes** on an entry above $10^{12}$ in $U$, and when the pivot computed by row and by column disagree. An LP goes back to the last basis that factorized when one turns out singular, a MIP's LP to the slack basis.
+
+| Name | Default | Options |
+|---|---|---|
+| `--dual-lu-update` | `ft`; `pf` for a MIP | `pf`, `ft` |
+| `--dual-lu-update-limit` | 0 (automatic) | updates |
+| `--dual-lu-work-refactor` | -1 (4 with `ft`, off with `pf`) | ratio; 0 is off |
+| `--dual-lu-dense-switch` | 0.7; off for a MIP | density; 0 is off |
+| `--dual-lu-prepass` | `on`; `off` for a MIP | `on`, `off` |
+| `--dual-lu-threshold-search` | `on`; `off` for a MIP | `on`, `off` |
+
+These options act on an LP; on a MIP, `--dual-option` sets the same fields.
+
+## Barrier
+
+The LP in standard form is $\min c^\top x$, $Ax = b$, $x \ge 0$: a finite
+upper bound becomes a row $x_j + t = u_j - l_j$, and a free variable the
+difference of two columns. With $y$ and $s$ the duals, $X$ and $S$ the diagonal
+matrices of $x$ and $s$, $r_p = b - Ax$, $r_d = c - A^\top y - s$,
+$\Theta = X S^{-1}$ and $\delta = 10^{-8}$, a Newton step for a given $r_c$ is
+
+$$ (A \Theta A^\top + \delta I)\, \Delta y = r_p - A\,(S^{-1} r_c - \Theta r_d), $$
+
+$$ \Delta s = r_d - A^\top \Delta y, \qquad \Delta x = S^{-1} r_c - \Theta\, \Delta s $$
+
+```{pcode}
+\begin{algorithm}
+\caption{Predictor–corrector barrier}
+\begin{algorithmic}
+\State scale the standard form; $(x, y, s) \gets$ Mehrotra's starting point
+\While{$\frac{\lVert r_p \rVert_\infty}{1 + \lVert b \rVert_\infty}$, $\frac{\lVert r_d \rVert_\infty}{1 + \lVert c \rVert_\infty}$ or $\frac{x^\top s}{1 + |c^\top x|}$ is $\ge 10^{-8}$}
+  \State $\mu \gets x^\top s / n$; factorize $A \Theta A^\top + \delta I$
+  \State predictor: the step $\Delta^a$ for $r_c = -X S e$
+  \State $\mu_a \gets$ the $\mu$ after the longest feasible predictor steps in $x$ and in $s$; $\sigma \gets \min(1, (\mu_a / \mu)^3)$
+  \State corrector: the step $\Delta$ for $r_c = \sigma \mu e - X S e - \Delta X^a \Delta S^a e$
+  \State $\alpha_p \gets \min(1,\, 0.995 \max\{\alpha : x + \alpha \Delta x \ge 0\})$; $\alpha_d$ likewise from $s$
+  \State $x \gets x + \alpha_p \Delta x$; $(y, s) \gets (y, s) + \alpha_d (\Delta y, \Delta s)$
+  \State shift both halves of each split free variable down by the same amount if they have grown large
+\EndWhile
+\State crossover: guess a basis from $x$ and $s$; run the dual simplex from it
+\end{algorithmic}
+\end{algorithm}
+```
+
+- **Method:** Mehrotra's [predictor–corrector](https://doi.org/10.1137/0802028). After 100 iterations, or 10 in a row without progress, the best point still goes to crossover if it is within $10^{-6}$; otherwise the run has failed.
+- **Newton system:** a sparse supernodal Cholesky factorization, ordered by approximate minimum degree. Columns with more than $\max(0.1\,m, 16)$ entries, at most 100, are handled by a Schur complement. If the run fails, the augmented system is tried, then HiPO's starting point. With `--no-gpu`, `--barrier-ne` or `--barrier-augmented`, only the one system is tried.
+- **Crossover:** the candidates are the slacks and variables further than $10^{-6}$ from their nearest bound, less the one-sided variables within $10^{-3}$ of it whose reduced cost is not zero. A rank-revealing LU keeps an independent subset, and slacks complete the basis. If the dual simplex fails from there, it starts again from the slack basis.
+- **Elsewhere:** a build with cuDSS runs the loop on the GPU by default, and falls back to the CPU. On a MIP, the barrier solves only the root LP, and the dual simplex goes on from its basis.
+
+| Name | Default | Options |
+|---|---|---|
+| `--barrier` | off | on |
+| `--barrier-ne` | `sparse` on the CPU | `dense`, `sparse` |
+| `--barrier-augmented` | off | on |
+| `--barrier-ordering` | `auto` (`amd` on the CPU) | `auto`, `amd`, `nd`, `cudss`, `screened` |
+| `--barrier-dualize` | `off` | `off`, `on`, `auto` |
+| `--barrier-dense-cols` | 100 | columns; 0 is off |
+| `--barrier-gondzio` | 0 | correctors per iteration |
+| `--barrier-hsd` | off | on |
+| `--barrier-crossover-pushes` | off | on |
+| `--gpu` | on, where the build has it | on, off |
+
+On a MIP, of the `--barrier-` options only `--barrier-ordering` and `--barrier-dualize` take effect.
+
+## PDLP
+
+For $\min c^\top x$, $\underline a \le Ax \le \overline a$, $l \le x \le u$, with
+$z = (x, y)$ and $\Pi$ the projection onto an interval, one step
+$\hat z = (\hat x, \hat y) = T(z)$ of the primal-dual hybrid gradient method is
+
+$$ \hat x = \Pi_{[l, u]}\big(x - \tau (c + A^\top y)\big), \qquad v = y + \sigma A (2 \hat x - x), \qquad \hat y = v - \sigma\, \Pi_{[\underline a, \overline a]}(v / \sigma) $$
+
+$$ \tau_j = \frac{\eta}{\omega \lVert A_{\cdot j} \rVert_2}, \qquad \sigma_i = \frac{\eta\, \omega}{\lVert A_{i \cdot} \rVert_2}, \qquad \eta = \frac{0.998}{\lVert A \rVert_2} $$
+
+```{pcode}
+\begin{algorithm}
+\caption{PDLP: restarted, reflected Halpern iteration}
+\begin{algorithmic}
+\State scale the LP; estimate $\lVert A \rVert_2$ by power iteration; $z, z^0 \gets 0$; $k \gets 0$; $\omega \gets 1$
+\Repeat
+  \For{200 iterations}
+    \State $\hat z \gets T(z)$; $k \gets k + 1$
+    \State $z \gets \frac{k}{k + 1} (2 \hat z - z) + \frac{1}{k + 1} z^0$
+  \EndFor
+  \State $r \gets$ the fixed-point error $\lVert z - T(z) \rVert$ of the last step; $r_0 \gets$ its value at the first check since the restart
+  \If{this is the first check, or $r \le 0.2\, r_0$, or $r \le 0.5\, r_0$ and $r$ has grown since the last check, or $k \ge 0.36$ of all iterations}
+    \State move $\omega$ towards $\lVert \hat y - y^0 \rVert / \lVert \hat x - x^0 \rVert$
+    \State restart: $z, z^0 \gets \hat z$; $k \gets 0$
+  \EndIf
+\Until{the relative row and dual residuals and the gap of $\hat z$ are $\le 5 \cdot 10^{-5}$}
+\State polish $\hat z$
+\end{algorithmic}
+\end{algorithm}
+```
+
+- **Method:** the first-order approach of [PDLP](https://arxiv.org/abs/2106.04756), with the [restarted Halpern iteration](https://arxiv.org/abs/2407.16144) in its reflected form instead of averaging. Restarts on the fixed-point error and a controller for the primal weight $\omega$ are as in [cuPDLPx](https://arxiv.org/abs/2507.14051).
+- **Scaling:** 10 Ruiz iterations, then $c$ and the row sides by their norms. The step sizes hold a diagonal preconditioner of Pock and Chambolle's kind.
+- **Accuracy:** the residuals are relative to $c$ and to the row sides, in the 2-norm; each row, and each reduced cost that asks for an infinite bound, is also tested on its own. Polishing goes on with the same iteration until both residuals are $\le 10^{-8}$, for at most 500,000 iterations, and its point is kept only if it gets there.
+- **Result:** a point without a basis. On a MIP, PDLP solves only the root LP, and the dual simplex goes on from a basis guessed from its point, as in the barrier's crossover.
+
+| Name | Default | Options |
+|---|---|---|
+| `--pdlp` | off | on |
+| `--pdlp-opt-norm` | `l2` | `l2`, `linf` |
+| `--pdlp-restart-gap-decay` | off | in (0, 1) |
+| `--pdlp-restart-kkt-decay` | off | in (0, 1) |
+| `--pdlp-adaptive-eval-frequency` | off | on |
+| `--gpu` | on, where the build has it | on, off |
+| `--gpu-min-rows` | 512 | rows |
+| `--gpu-min-nnz` | 10000 | nonzeros |
+
+PDLP uses the GPU only on an LP that reaches both limits; on a MIP they keep their defaults. Of the `--pdlp-` options, none acts on a MIP.
+
+## Cutting planes
+
+A cut $\alpha^\top x \le \beta$ holds for every integer solution and is violated by the LP point $\bar x$.
+Violated cuts are scored by
+
+$$
+e(\alpha, \beta) = \frac{\alpha^\top \bar x - \beta}{|A| \, \lVert \alpha_A \rVert_2},
+$$
+
+where $A$ holds the columns whose term is above its least activity at $\bar x$.
+
+```{pcode}
+\begin{algorithm}
+\caption{Root cut loop}
+\begin{algorithmic}
+\State solve the root LP for $\bar x$, set the pool $P \gets \emptyset$
+\Repeat
+  \State separate $\bar x$ with each cut family and add the cuts to $P$
+  \State $S \gets \emptyset$
+  \For{$c \in P$ violated by $\bar x$, by decreasing $e(c)$}
+    \If{$e(c)$ is not far below the best and $\cos(c, s) \le 0.1$ for all $s \in S$}
+      \State $S \gets S \cup \{c\}$
+    \EndIf
+  \EndFor
+  \State add $S$ to the LP and solve it again for $\bar x$
+  \State every fifth round, move cuts that have been slack for over 10 rounds back to $P$
+\Until{$\bar x$ is integral, $S = \emptyset$, or the loop stalls for 3 rounds}
+\State remove every slack cut from the LP
+\end{algorithmic}
+\end{algorithm}
+```
+
+- The families on by default are Gomory, tableau, [mixed-integer rounding](https://doi.org/10.1287/opre.49.3.363.11211) and its complemented form, strong Chvátal-Gomory, cover, lifted cover, clique, implied bound, zero-half, mod-k, mixing and path cuts.
+- The number of rounds is limited by the model's size, and no new round starts after the first once the loop has used 20% of the time limit.
+- A family whose cuts bring little bound gain for their work is paused and tried again later.
+- Tree nodes separate no new cuts by default. Root cuts that left the LP can return there when a node's point violates them. Slack cuts are removed on one thread only.
+
+| Name | Default | Options |
+|---|---|---|
+| `--cuts` | on | on, off |
+| `--cut-effort` | `auto` | `conservative`, `auto`, `aggressive` |
+| `--root-cut-rounds` | by model size | number of rounds; 0 takes the limit of the effort |
+| `--root-cut-time-share` | 0.2 | share of the time limit; 0 for no limit |
+| `--root-cut-orthogonal-selection` | on | on, off |
+| `--root-cut-removal` | on | on, off |
+| `--path-cuts` | on | on, off |
+| `--tableau-cuts` | on | on, off |
+| `--clique-search` | on | on, off |
+| `--tree-cuts` | off | on, off |
+
+## Branch-and-bound
+
+With $f_j$ the fractional part of $\bar x_j$ and $\Psi_j^-, \Psi_j^+$ the pseudocosts, a node with LP value $z$ has the estimate
+
+$$
+\hat z = z + \sum_{j : f_j > 0} \min \{ f_j \Psi_j^-, \; (1 - f_j) \Psi_j^+ \}.
+$$
+
+A branching column is scored from its expected gains $\Delta_j^-, \Delta_j^+$, with $\bar\Psi$ the average pseudocost:
+
+$$
+s_j = \varphi(\Delta_j^- \Delta_j^+ / \bar\Psi^2) + 10^{-2} \varphi_{\mathrm{conflict}} + 10^{-4} (\varphi_{\mathrm{cutoff}} + \varphi_{\mathrm{inference}}),
+\qquad \varphi(t) = 1 - \frac{1}{1 + t}.
+$$
+
+```{pcode}
+\begin{algorithm}
+\caption{Tree search on one thread}
+\begin{algorithmic}
+\State $Q \gets \{ \mathrm{root} \}$, $z^* \gets \infty$
+\While{$Q \ne \emptyset$ and the gap is above its tolerance}
+  \State without an incumbent, dive: take a child of the last node; otherwise take the best node of $Q$
+  \State propagate bounds and solve the node LP for $\bar x$ and $z$
+  \If{the LP is feasible and $z < z^* - 10^{-6}$}
+    \If{$\bar x$ is integral}
+      \State $x^* \gets \bar x$, $z^* \gets z$
+    \Else
+      \State shortlist 8 fractional columns by $s_j$
+      \State $j \gets$ the best reliable one; if there is none, probe them with short dual simplex solves and take the best
+      \State add $x_j \le \lfloor \bar x_j \rfloor$ and $x_j \ge \lceil \bar x_j \rceil$ to $Q$
+    \EndIf
+  \EndIf
+\EndWhile
+\end{algorithmic}
+\end{algorithm}
+```
+
+- Nodes are taken best bound first, then by best estimate and later by depth while no better incumbent is found. Until there is an incumbent, the search dives for up to 100 nodes at a time.
+- Branching follows [reliability branching](https://doi.org/10.1016/j.orl.2004.04.002): a column is reliable after 4 observations on each side, fewer once probing has used much of its LP iteration budget.
+- If all objective values lie on a grid, a node is pruned unless it can reach the next grid point below the incumbent.
+- If root fixings settle at least 2.5% of the integer columns, presolve and the root run again, at most 10 times, once there is an incumbent. Symmetric columns are found after presolve and handled by added rows and by bounds at each node.
+
+| Name | Default | Options |
+|---|---|---|
+| `--search-stable`, `--search-default`, `--search-aggressive` | default on one thread, aggressive on more | one of the three |
+| `--incumbent-dive` | 100 | nodes per dive; 0 for none |
+| `--branch-score` | `hybrid` | `max`, `balanced`, `product`, `hybrid` |
+| `--strong-branch-reliability` | 4 | observations per side |
+| `--root-restart` | on | on, off |
+| `--no-symmetry` | symmetry on | flag |
+| `--objective-integrality` | on | on, off |
+| `--gap-tol` | 1e-4 | relative gap |
+| `--node-limit` | 10000000 | number of nodes |
+| `--time-limit` | 3600 on a MIP | seconds |
+
+## Bound propagation
+
+Let $\alpha$ be the least activity of a row $a^\top x \le b$ over the bounds, as in [presolve](#presolve). The node is infeasible if $\alpha > b$. Otherwise each column $k$ of the row gets the bound
+
+$$
+x_k \le l_k + \frac{b - \alpha}{a_k} \quad (a_k > 0),
+\qquad
+x_k \ge u_k + \frac{b - \alpha}{a_k} \quad (a_k < 0).
+$$
+
+With an incumbent of value $z^*$, the cutoff $c^\top x \le z^*$ is propagated as one more row. An integer column at a bound of the node LP, with LP value $z$ and reduced cost $d_j$, gets
+
+$$
+x_j \le l_j + \left\lfloor \frac{z^* - z}{d_j} \right\rfloor \quad (d_j > 0),
+\qquad
+x_j \ge u_j - \left\lfloor \frac{z^* - z}{|d_j|} \right\rfloor \quad (d_j < 0).
+$$
+
+```{pcode}
+\begin{algorithm}
+\caption{Bounds at a node; an empty domain prunes it at any step}
+\begin{algorithmic}
+\State apply the bounds of the branching, the symmetry, the root cutoff and the parent
+\State solve the LP for $\bar x$, $z$ and $d$
+\If{tree presolve is due}
+  \State propagate rows, cliques and the cutoff
+\EndIf
+\If{there is an incumbent}
+  \State tighten columns by $d$
+  \State if that changed a bound, propagate rows, cliques and the cutoff
+\EndIf
+\State if a bound changed, solve the LP again
+\end{algorithmic}
+\end{algorithm}
+```
+
+- Rows are propagated first, then cliques (at most one of their binaries is 1), then the cutoff, until no bound moves by more than 1e-8. The limits are 100 visits per row on average and 32 passes of the cutoff. A finite bound of a continuous column is replaced only if it tightens by more than 1e-3 and by at least 30% of the column's range.
+- Tree presolve runs only on models without continuous columns, down to depth 24, at every third depth or with at least 8 fractional columns, and less often where it has tightened little. All-binary models with at most 512 rows and 512 columns get it at depth 6 only.
+- Each new incumbent propagates its cutoff from the root's bounds once, and the result holds at all nodes. Children start from the integer bounds that their parent tightened.
+- After the root, an incumbent also allows reduced-cost fixing for the whole tree, and up to 3 passes of cutoff probing, which repeat while they tighten the root LP.
+
+| Name | Default | Options |
+|---|---|---|
+| `--objective-propagation` | on | on, off |
+| `--pre-lp-propagation` | off | on, off: propagate rows before the node LP too |
+| `--inherit-bounds` | on | on, off |
+| `--tree-presolve` | on | on, off |
+| `--tree-presolve-max-depth` | 24 | depth |
+| `--tree-presolve-min-frac` | 8 | fractional columns |
+| `--tree-presolve-depth-frequency` | 3 | depth interval |
+| `--clique-table` | on, up to 2000 binaries | on, off; `--clique-max-binaries` |
+| `--cutoff-probing` | on | on, off |
+
+## Conflict analysis
+
+The branching bounds $\ell_1, \dots, \ell_k$ on the path to an infeasible node cannot all hold:
+
+$$
+\neg (\ell_1 \wedge \ell_2 \wedge \dots \wedge \ell_k).
+$$
+
+```{pcode}
+\begin{algorithm}
+\caption{Learning and using path conflicts}
+\begin{algorithmic}
+\If{every bound of some conflict $C$ in the pool holds at the node}
+  \State prune the node before its LP and set the age of $C$ to 0
+\EndIf
+\If{the node is infeasible by its bounds, by propagation or by its LP}
+  \State $C \gets$ the branching bounds on the path to the node
+  \State keep only the tightest bound per column and side in $C$
+  \State add $C$ to the pool and raise the conflict score of its columns
+\EndIf
+\State age the pool and drop conflicts that are too old
+\end{algorithmic}
+\end{algorithm}
+```
+
+- Conflicts are learned on one thread only by default.
+- Conflicts only prune nodes and steer branching. They add no rows to the LP.
+- A node pruned because its LP reached the incumbent's value teaches no conflict by default.
+- The pool holds 512 conflicts and drops one after 64 nodes without use. Learning shorter conflicts from propagation reasons, as in [conflict analysis](https://doi.org/10.1016/j.disopt.2006.10.006), is off by default.
+
+| Name | Default | Options |
+|---|---|---|
+| `--conflicts` | on | on, off |
+| `--parallel-conflicts` | off | on, off |
+| `--bound-conflict-learning` | off | on, off |
+| `--conflict-ray-shortening` | off | on, off |
+| `--conflict-lp-proofs` | off | on, off |
+| `--reconvergence-cuts` | off | on, off |
+| `--conflict-restart-threshold` | 0 | 0 for no restarts |
+
+## Primal heuristics
+
+Most of the effort goes into sub-MIPs: the model with the cutoff $c^\top x < c^\top x^*$ and the integer columns $I$ held to a neighbourhood $N$ of an LP point $\bar x$ and the incumbent $x^*$.
+
+$$
+\begin{aligned}
+N_{\mathrm{RENS}} &= \{ x : \lfloor \bar x_j \rfloor \le x_j \le \lceil \bar x_j \rceil, \; j \in I \}, \\
+N_{\mathrm{RINS}} &= \{ x : x_j = x^*_j \text{ if } \bar x_j = x^*_j, \; j \in I \}.
+\end{aligned}
+$$
+
+- The fixing rate is the share of the integer columns still open that a neighbourhood fixes.
+- RENS and RINS fix further columns in a dive, solving an LP at each step, up to a fixing rate of 60% at first; later calls adapt the rate to earlier results.
+- The reduced-cost sub-MIP keeps $x$ within the bounds that the root's reduced costs give under a cutoff $\theta$. It lowers $\theta$ up to a fixing rate of 50%, and is skipped below 30%.
+
+With $H$ the LP iterations spent on sub-MIPs, each scaled by the share of columns left open, and $N_{\mathrm{LP}}$ those of the whole solve:
+
+```{pcode}
+\begin{algorithm}
+\caption{When the heuristics run}
+\begin{algorithmic}
+\State $x^* \gets$ feasibility jump on the presolved model
+\State solve the root LP with cuts for $\bar x$, and round $\bar x$
+\State if $\bar x$ has at most 12 fractional and 96 integer columns, run the small LP heuristics
+\If{$\bar x$ is fractional}
+  \State reduced-cost sub-MIP, then RENS sub-MIP, each if there is no $x^*$ or $H < 0.05 N_{\mathrm{LP}} + 10^4$
+\EndIf
+\For{each node of the tree, once there is an $x^*$}
+  \State RINS LP, at least 64 nodes after the last
+  \State RINS sub-MIP, at least $100 \cdot 2^r$ nodes after the last, $r$ its failures in a row, if $H$ is within about 5\%
+\EndFor
+\end{algorithmic}
+\end{algorithm}
+```
+
+| Heuristic | When | What it does |
+|---|---|---|
+| [Feasibility jump](https://doi.org/10.1007/s12532-023-00234-8) | before the root LP, for at most 3 seconds or a quarter of the time left; again after the cuts | moves one column at a time to reduce the row violations, without an LP |
+| Roundings | after the cuts | round $\bar x$ to the nearest integers, by shifts, at random, along cliques, or with propagation; one version solves an LP for the continuous columns |
+| [Feasibility pump](https://doi.org/10.1007/s10107-004-0570-3), RENS LP | small root, no incumbent | a few short LPs, then rounding |
+| RINS LP, [local branching](https://doi.org/10.1007/s10107-003-0395-5), crossover, proximity | small root, with an incumbent | one short LP near $x^*$, then rounding; local branching adds $\sum_j \lvert x_j - x^*_j \rvert \le k$ over the binaries, $k = 8, 16, 24$ |
+| 1-opt, 2-opt | after the cuts, with an incumbent | move one or two integer columns of $x^*$ by 1 |
+| Reduced-cost and [RENS](https://doi.org/10.1007/s12532-013-0060-9) sub-MIPs | after the roundings, also without an incumbent | branch-and-cut on the neighbourhood, at most 200 nodes |
+| [RINS](https://doi.org/10.1007/s10107-004-0518-7) sub-MIP | in a tree on one thread, with an incumbent | branch-and-cut on $N_{\mathrm{RINS}}$ at the node's LP point |
+
+| Name | Default | Options |
+|---|---|---|
+| `--pre-root-fj` | on | on, off |
+| `--root-feasjump-restarts` | 4 | passes after the cuts, 0 to 4 |
+| `--root-lp-rounding-iterations` | 10000 | LP iterations; 0 for none |
+| `--root-heur-max-int-inf` | 12 | fractional columns |
+| `--root-heur-max-int-vars` | 96 | integer columns |
+| `--root-submip` | on | on, off; off also turns off `--submip-rins` |
+| `--submip-rins` | on | on, off |
+| `--submip-stall-nodes` | 12 | nodes in a row without a better estimate; 0 for no limit |
+| `--pre-root-lpfree`, `--pre-root-lplight` | off | on, off; more heuristics before the root LP |
+| `--seed` | 1 | seed of the heuristics |
+
+## Parallel search
+
+With $p$ threads, the deterministic mode takes up to $p$ nodes at a time from one queue $Q$ and applies their results in a fixed order.
+
+```{pcode}
+\begin{algorithm}
+\caption{Deterministic tree search on $p$ threads}
+\begin{algorithmic}
+\State solve the root on one thread and put its children in $Q$
+\While{$Q \ne \emptyset$ and the gap is above its tolerance}
+  \State take the first $k = \min \{ p, |Q| \}$ nodes of $Q$
+  \State process them in parallel, with $z^*$ and the pseudocosts as they are now
+  \For{each of the $k$ nodes, in the order taken}
+    \State update the pseudocosts
+    \State update $x^*$ and $z^*$ if the node gave a better point
+    \State add the node's children to $Q$
+  \EndFor
+\EndWhile
+\end{algorithmic}
+\end{algorithm}
+```
+
+- The default is one thread. More need a build with oneTBB, which the Python package is not, and are capped at the machine's logical processors. Without oneTBB the search is serial, so leave `--threads` at 1: a higher value still switches features off.
+- The deterministic mode repeats its search at the same number of threads, unless a time limit ends it. Another number of threads searches another tree.
+- In the opportunistic mode a thread takes its next node as soon as it is free and sees the newest incumbent and pseudocosts, so runs differ. A thread that finds $Q$ empty stops, unless `--persistent-tree-workers` is given.
+- Each thread has its own LP, with the model's rows but not the root cuts. By default, more than one thread also means no conflict learning, no dives for a first incumbent, no RINS sub-MIPs and no removal of slack root cuts, and no tree presolve in the deterministic mode.
+
+| Name | Default | Options |
+|---|---|---|
+| `--threads` | 1 | number of threads |
+| `--parallel-mode` | `deterministic` | `deterministic`, `opportunistic` |
+| `--persistent-tree-workers` | off | flag, opportunistic mode |
+| `--deterministic-tree-presolve` | off | flag |
+| `--parallel-conflicts` | off | flag |
+| `--parallel-root-cuts` | off | flag |
+| `--parallel-strong-branching` | off | flag: idle threads probe branching columns |
+| `--portfolio-arms` | 0 | number of differing searches of the tree; 0 for one |
+
+## Final checks
+
+The point returned is tested on the model as loaded, before presolve. Every row, bound and integrality condition must hold to $10^{-6}$:
+
+$$
+\begin{aligned}
+L - 10^{-6} &\le A x \le U + 10^{-6}, \\
+l - 10^{-6} &\le x \le u + 10^{-6}, \\
+|x_j - \mathrm{round}(x_j)| &\le 10^{-6}, \quad j \in I.
+\end{aligned}
+$$
+
+```{pcode}
+\begin{algorithm}
+\caption{Check of a MIP's final point}
+\begin{algorithmic}
+\State map the point of the presolved model back to $x$
+\If{$x$ holds in the loaded model}
+  \Return $x$
+\EndIf
+\State fix $x_j$ to $\mathrm{round}(x_j)$ for $j \in I$ and solve the loaded model's LP for $\hat x$
+\If{$\hat x$ holds, and is within the gap tolerance if the status is optimal}
+  \Return $\hat x$
+\EndIf
+\State solve the loaded model without presolve in the time and nodes left
+\Return the better of its point and $\hat x$
+\end{algorithmic}
+\end{algorithm}
+```
+
+- The tolerance is absolute and in the units of the model.
+- Each incumbent found in the search passes the same test on the model being searched.
+- If the second solve has no time or nodes left, the status is the limit reached, not optimal.
+
+| Name | Default | Options |
+|---|---|---|
+| `--presolve` | on | on, off |
+| `--gap-tol` | 1e-4 | relative gap |
+| `--exact-refine-off`, `--exact-refine-auto`, `--exact-refine-on` | off | one of the three; checks the root LP's solution |
+| `--exact-warning-tol` | 1e-7 | tolerance |
+| `--exact-cert-tol` | 1e-8 | tolerance |
+
+## Tolerances
+
+| Tolerance | Default | What it decides |
+|---|---|---|
+| LP feasibility, primal and dual | 1e-7 | When the dual simplex stops: the largest violation of a bound or row, and of a reduced cost's sign, in the scaled LP. Fixed. |
+| LP check in the model's units | 1e-6 | An optimal point that misses a row or bound by more is solved on without scaling. Fixed. |
+| LP final clean-up | 1e-9 | An LP's last pivots hold it to this, for at most 500 iterations each for primal and dual; not on a MIP. `--dual-final-primal-tol`, `--dual-final-dual-tol`; 0 turns it off. |
+| Feasibility of a MIP solution | 1e-6, absolute | Whether a point is accepted: largest violation of a row or bound. Fixed. |
+| Integrality | 1e-6, absolute | Largest distance of an integer column from an integer, in an accepted point and when branching. Fixed. |
+| Row slack in propagation | 1e-8, relative to the row's magnitude | Whether a row proves a node infeasible. It does not decide what is accepted. Fixed. |
+| MIP gap | 1e-4, relative | The search stops once the gap is below it. `--gap-tol`; in Python `gap_tolerance` and `set_gap_tolerance`. |
+| Pruning | 1e-6, absolute | A node is dropped unless it can improve the incumbent by more. Fixed; with `--objective-integrality` the next grid point counts instead. |
+| Barrier | 1e-8, relative | When the interior point method stops: primal and dual infeasibility and duality gap. The crossover then holds its basis to the dual simplex's 1e-7. `primal_dual_tol` in C++. |
+| PDLP | 5e-5, relative | When PDLP stops: primal and dual residual and duality gap. `primal_tol`, `dual_tol` and `optimality_tol` in C++; `--pdlp-opt-norm` sets the norm. |
+| PDLP polishing | 1e-8, relative | Target for the two residuals in the extra iterations after PDLP stops; if missed, the first point stands. |
+
+With $z^*$ the incumbent's objective and $z_b$ the best bound, the gap is
+
+$$
+\frac{|z^* - z_b|}{\max(1, |z^*|)}.
+$$
+
+- For $|z^*| \le 1$ the gap is absolute. There is no separate option for an absolute gap.
+- If all objective values lie on a grid, $z_b$ is first rounded up to it.
+- `Optimal` means within the gap tolerance. With `--gap-tol 0` the search ends only when no open node is left.
+- The 1e-6 tolerances do not scale with the model. If smaller differences matter in a row or in the objective, rescale it.

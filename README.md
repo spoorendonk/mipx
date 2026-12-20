@@ -39,11 +39,13 @@ $$
 
 ## Method
 
+Each step, with its pseudocode and options, is on the [method page](docs/method.md).
+
 1. **Presolve** removes rows and columns, tightens bounds and coefficients, and probes binary columns, after [Achterberg et al. (2020)](https://doi.org/10.1287/ijoc.2018.0857). Solutions are mapped back to the model as given.
-2. **LP relaxation.** A dual simplex with Devex pricing ([Forrest and Goldfarb, 1992](https://doi.org/10.1007/BF01581089)), [Forrest–Tomlin](https://doi.org/10.1007/BF01584548) or product-form basis updates and a bound-flipping ratio test ([Maros, 2003](https://doi.org/10.1007/978-1-4615-0257-9)). A [predictor–corrector](https://doi.org/10.1137/0802028) barrier method and the first-order method [PDLP](https://arxiv.org/abs/2106.04756) are options.
-3. **Cutting planes** at the root: Gomory, [mixed-integer rounding](https://doi.org/10.1287/opre.49.3.363.11211), knapsack cover and clique cuts, from rows, paths of rows and simplex tableau rows.
+2. **LP relaxation.** A dual simplex with [steepest-edge](https://doi.org/10.1007/BF01581089) pricing that can fall back to Devex, [Forrest–Tomlin](https://doi.org/10.1007/BF01584548) or product-form basis updates and a bound-flipping ratio test ([Maros, 2003](https://doi.org/10.1007/978-1-4615-0257-9)). A [predictor–corrector](https://doi.org/10.1137/0802028) barrier method and the first-order method [PDLP](https://arxiv.org/abs/2106.04756), as a [restarted Halpern iteration](https://arxiv.org/abs/2407.16144), are options.
+3. **Cutting planes** at the root: Gomory, [mixed-integer rounding](https://doi.org/10.1287/opre.49.3.363.11211), strong Chvátal–Gomory, zero-half, mod-k, knapsack cover, clique, implied bound and mixing cuts, from rows, paths of rows and simplex tableau rows.
 4. **Branch-and-bound** with [reliability branching](https://doi.org/10.1016/j.orl.2004.04.002), bound propagation and reduced-cost fixing at the nodes, and symmetry handling.
-5. **Conflict analysis** learns constraints from infeasible nodes ([Achterberg, 2007](https://doi.org/10.1016/j.disopt.2006.10.006)).
+5. **Conflict analysis** learns constraints from infeasible nodes, by default on one thread ([Achterberg, 2007](https://doi.org/10.1016/j.disopt.2006.10.006)).
 6. **Primal heuristics:** [feasibility jump](https://doi.org/10.1007/s12532-023-00234-8) before the root LP, then rounding, dives until there is an incumbent, [RINS](https://doi.org/10.1007/s10107-004-0518-7) and [RENS](https://doi.org/10.1007/s12532-013-0060-9).
 7. **Parallel search** (optional) explores the tree on several threads, in a deterministic or an opportunistic mode. It needs a build with oneTBB, which the Python package is not.
 
