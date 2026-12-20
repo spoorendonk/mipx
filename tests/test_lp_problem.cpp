@@ -405,6 +405,43 @@ TEST_CASE("MPS writer: round trip keeps a fixed binary column fixed", "[io][mps]
     CHECK(reread.col_upper == lp.col_upper);
 }
 
+TEST_CASE("MPS writer: an unnamed row or column takes no name another has", "[io][mps]") {
+    // Row 0 is named after index 1, whose row has no name, as in a presolved
+    // model with rows removed and added. Both were written as R1, and the
+    // reader made one row of them (#1027). The same for the columns.
+    LpProblem lp;
+    lp.num_cols = 2;
+    lp.obj = {1.0, 2.0};
+    lp.col_lower = {0.0, 0.0};
+    lp.col_upper = {4.0, 5.0};
+    lp.col_type = {VarType::Continuous, VarType::Continuous};
+    lp.col_names = {"C1", ""};
+    lp.num_rows = 2;
+    lp.row_lower = {-kInf, 1.0};
+    lp.row_upper = {6.0, kInf};
+    lp.row_names = {"R1"};
+    lp.matrix = SparseMatrix(
+        2, 2, std::vector<Triplet>{{0, 0, 1.0}, {0, 1, 2.0}, {1, 0, 3.0}, {1, 1, 4.0}});
+
+    const std::string path = testDataDir() + "/unnamed_roundtrip.mps";
+    writeMps(path, lp);
+    const auto reread = readMps(path);
+    std::filesystem::remove(path);
+
+    CHECK(reread.col_names == std::vector<std::string>{"C1", "C1_"});
+    CHECK(reread.row_names == std::vector<std::string>{"R1", "R1_"});
+    CHECK(reread.obj == lp.obj);
+    CHECK(reread.col_upper == lp.col_upper);
+    CHECK(reread.row_lower == lp.row_lower);
+    CHECK(reread.row_upper == lp.row_upper);
+    REQUIRE(reread.matrix.numNonzeros() == 4);
+    for (Index i = 0; i < 2; ++i) {
+        for (Index j = 0; j < 2; ++j) {
+            CHECK(reread.matrix.coeff(i, j) == lp.matrix.coeff(i, j));
+        }
+    }
+}
+
 TEST_CASE("MPS writer: round trip keeps a maximisation", "[io][mps]") {
     LpProblem lp;
     lp.sense = Sense::Maximize;
