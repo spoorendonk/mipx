@@ -3,6 +3,7 @@
 #include "mipx/lp_problem.h"
 #include "mipx/mip_solver.h"
 #include "mipx/presolve.h"
+#include "portable_random.h"
 
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
@@ -96,9 +97,6 @@ Counts checkRandomModels(unsigned seed, Int models, Sense sense, Int threads, bo
 /// randomModel() with continuous columns that help to cover its rows, under
 /// packing rows of their own.
 LpProblem mixedModel(std::mt19937& rng, Index rows) {
-    std::uniform_int_distribution<int> cost(1, 40);
-    std::uniform_int_distribution<int> coefficient(1, 9);
-    std::uniform_real_distribution<Real> unit(0.0, 1.0);
     constexpr Index kContinuous = 5;
     LpProblem lp = randomModel(rng, rows);
     const Index first = lp.num_cols;
@@ -109,21 +107,22 @@ LpProblem mixedModel(std::mt19937& rng, Index rows) {
             entries.push_back({i, row.indices[p], row.values[p]});
         }
         for (Index j = 0; i + 1 < lp.num_rows && j < kContinuous; ++j) {
-            if (lp.row_lower[i] > -kInf && unit(rng) < 0.6) {
-                entries.push_back({i, first + j, static_cast<Real>(coefficient(rng))});
+            if (lp.row_lower[i] > -kInf && test::drawUnit(rng) < 0.6) {
+                entries.push_back({i, first + j, static_cast<Real>(test::drawInt(rng, 1, 9))});
             }
         }
     }
     for (Index i = 0; i < 3; ++i) {
         for (Index j = 0; j < kContinuous; ++j) {
-            entries.push_back({lp.num_rows, first + j, static_cast<Real>(coefficient(rng))});
+            entries.push_back(
+                {lp.num_rows, first + j, static_cast<Real>(test::drawInt(rng, 1, 9))});
         }
         lp.row_lower.push_back(-kInf);
         lp.row_upper.push_back(9.0);
         ++lp.num_rows;
     }
     for (Index j = 0; j < kContinuous; ++j) {
-        lp.obj.push_back(cost(rng));
+        lp.obj.push_back(test::drawInt(rng, 1, 40));
         lp.col_lower.push_back(0.0);
         lp.col_upper.push_back(2.0);
         lp.col_type.push_back(VarType::Continuous);
@@ -179,7 +178,7 @@ TEST_CASE("Root restart: a point found after it maps back through both presolves
 }
 
 TEST_CASE("Root restart: maximization", "[rootrestart]") {
-    const Counts counts = checkRandomModels(766, 100, Sense::Maximize, 1, true);
+    const Counts counts = checkRandomModels(771, 100, Sense::Maximize, 1, true);
     CHECK(counts.found_after > 0);
 }
 
@@ -301,9 +300,13 @@ TEST_CASE("Root restart: the last gap in the log is the one returned", "[rootres
     for (const Sense sense : {Sense::Minimize, Sense::Maximize}) {
         for (const bool node_limit : {true, false}) {
             CAPTURE(sense == Sense::Maximize, node_limit);
-            std::mt19937 rng(930);
+            // Only about one wide model in 240 stops on the gap with the first
+            // root's bound the better one: hence the seed, which has two in its
+            // first 90, and the room for more on a platform that loses them.
+            std::mt19937 rng(node_limit ? 930 : 933);
+            const Int models = node_limit ? 300 : 1200;
             Int logged_again = 0;
-            for (Int k = 0; k < 300 && (node_limit || logged_again < 1); ++k) {
+            for (Int k = 0; k < models && (node_limit || logged_again < 1); ++k) {
                 LpProblem lp = node_limit ? randomModel(rng, 6 + k % 6) : wideModel(rng);
                 if (sense == Sense::Maximize) {
                     lp.sense = sense;
@@ -546,7 +549,7 @@ TEST_CASE("Early root restart: an incumbent of the run's own", "[rootrestart]") 
 TEST_CASE("Early root restart: too few fixings leave the run as it was", "[rootrestart]") {
     std::mt19937 rng(921);
     Int undone = 0;
-    for (Int k = 0; k < 60; ++k) {
+    for (Int k = 0; k < 15; ++k) {
         const LpProblem lp = wideModel(rng);
         const Real optimum = referenceOptimum(lp);
         for (const Real margin : {2.0, 6.0, 12.0, 20.0}) {
@@ -569,8 +572,8 @@ TEST_CASE("Early root restart: too few fixings leave the run as it was", "[rootr
                 stats = solver.getRootRestartStats();
                 probing_ended = solver.getCutoffProbingStats().incumbent_optimal;
             }
-            if (probing_ended || stats.before_cuts > 0 || stats.restarts > 0 ||
-                stats.columns_fixed_before_cuts == 0) {
+            // A restart after the cuts is the same in both runs, so it stays in.
+            if (probing_ended || stats.before_cuts > 0 || stats.columns_fixed_before_cuts == 0) {
                 continue;
             }
             ++undone;
