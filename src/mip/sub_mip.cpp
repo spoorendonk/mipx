@@ -58,7 +58,8 @@ void loadSubMip(MipSolver& sub_solver, const LpProblem& sub, const SubMipSetting
     sub_solver.setObjectivePropagationEnabled(false);
     sub_solver.setCliqueTableEnabled(false);
     // The root cut defaults of #778 were measured on whole solves only too.
-    // A nested sub-MIP can take two of them, under a limit on the rounds (#977).
+    // A nested sub-MIP can take the orthogonal selection, the path cuts and the
+    // limits, with its own number of rounds (#977).
     sub_solver.setNestedSubMipCutRounds(settings.nested_cut_rounds);
     const bool nested_cuts = settings.root_submip_level > 1 && settings.nested_cut_rounds > 0;
     RootCutLimits cut_limits{};

@@ -2181,17 +2181,22 @@ TEST_CASE("CLI: --submip-plunge-depth reaches the sub-MIPs", "[cli]") {
     }
 }
 
-TEST_CASE("CLI: --nested-submip-cut-rounds takes a count", "[cli]") {
+TEST_CASE("CLI: --nested-submip-cut-rounds reaches the sub-MIPs", "[cli]") {
     const std::string base = "'" + testDataDir() +
                              "/root_cuts_mip.lp' --threads 1 --no-cuts --no-root-restart "
                              "--no-cutoff-probing --verbose --submip-rins ";
-    for (const char* option :
-         {"", "--nested-submip-cut-rounds 0", "--nested-submip-cut-rounds 5"}) {
+    const auto iterations = [&](const std::string& option) {
         CAPTURE(option);
         const auto run = runSolver(base + option);
         CHECK(run.exit_code == 0);
         CHECK(run.mentions("Objective: 2.5800000000e+02"));
-    }
+        std::smatch total;
+        REQUIRE(std::regex_search(run.output, total, std::regex("LP iterations: ([0-9]+)")));
+        return total.str(1);
+    };
+    const std::string off = iterations("--nested-submip-cut-rounds 0");
+    CHECK(iterations("") == off);
+    CHECK(iterations("--nested-submip-cut-rounds 5") != off);
     for (const char* bad : {"off", "-1", "3x"}) {
         CAPTURE(bad);
         const auto refused = runSolver(base + "--nested-submip-cut-rounds " + bad);
