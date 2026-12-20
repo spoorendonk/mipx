@@ -9711,6 +9711,9 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             }
             out.used_gpu = solver.usedGpu();
         }
+        if (backend != RootBackend::Dual) {
+            out.lp_result.work_units *= kLpOperationWorkUnit;
+        }
         out.seconds =
             std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
         return out;

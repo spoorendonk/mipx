@@ -1413,6 +1413,8 @@ TEST_CASE("Barrier root policy: MIP objective matches dual root policy", "[barri
     CHECK_THAT(barrier_result.objective, WithinAbs(dual_result.objective, 1e-4));
     CHECK(dual_result.work_units > 0.0);
     CHECK(barrier_result.work_units > 0.0);
+    // In the dual simplex's unit, not operations, which the cut budget would not hold.
+    CHECK(barrier_result.work_units < 1.0);
 }
 
 // ============================================================================

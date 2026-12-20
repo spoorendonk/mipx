@@ -17,6 +17,7 @@ struct LpResult {
     /// Iterations of the method, crossover's simplex included.
     Int iterations = 0;
     /// The work done, a measure that does not depend on the machine's speed.
+    /// The barrier and PDLP count operations, the dual simplex millions of them.
     double work_units = 0.0;
 };
 

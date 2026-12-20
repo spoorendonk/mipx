@@ -2057,6 +2057,9 @@ TEST_CASE("Central rounding: the centre is feasible and off the bounds", "[heuri
     for (const Real v : centre.values) {
         CHECK_THAT(v, WithinAbs(1.0 / 3.0, 1e-3));
     }
+    // In the unit of the cut loop's budget, which the barrier's operations used up (#1024).
+    CHECK(centre.work_units > 0.0);
+    CHECK(centre.work_units < 0.01);
 
     // Past its work, none either, whatever the time left.
     CHECK(heuristic_detail::computeCentralPoint(problem, 10.0, 1.0).values.empty());

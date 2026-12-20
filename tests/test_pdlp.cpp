@@ -602,6 +602,8 @@ TEST_CASE("PDLP root policy: MIP objective matches dual root policy", "[pdlp][mi
     CHECK_THAT(pdlp_result.objective, WithinAbs(dual_result.objective, 1e-4));
     CHECK(dual_result.work_units > 0.0);
     CHECK(pdlp_result.work_units > 0.0);
+    // In the dual simplex's unit, not operations, which the cut budget would not hold.
+    CHECK(pdlp_result.work_units < 1.0);
 }
 
 TEST_CASE("Concurrent root policy: MIP objective matches dual root policy",

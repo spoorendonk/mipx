@@ -17,6 +17,11 @@ inline constexpr double kWorkUnitsPerSecond = 1000.0;
 /// work shares with them, such as a restarted root's cut loop (#955).
 inline constexpr double kSymmetryWorkUnit = 1e-6;
 
+/// Work units of one operation that BarrierSolver and PdlpSolver count in
+/// LpResult::work_units. Unscaled, one root LP or analytic centre used up the
+/// root cut loop's budget, and the root got no cuts (#1024).
+inline constexpr double kLpOperationWorkUnit = 1e-6;
+
 /// Deterministic work counter for platform-independent performance measurement.
 ///
 /// Counts weighted units of work (nonzeros touched, candidates scanned, etc.)

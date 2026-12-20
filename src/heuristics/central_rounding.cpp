@@ -4,6 +4,7 @@
 #include "mipx/barrier.h"
 #include "mipx/dual_simplex.h"
 #include "mipx/presolve.h"
+#include "mipx/work_units.h"
 #include "rounded_point.h"
 
 #include <algorithm>
@@ -73,8 +74,9 @@ CentralPoint computeCentralPoint(const LpProblem& problem, double max_seconds,
     solver.setOptions(options);
     solver.load(feasibility);
     const LpResult result = solver.solve();
-    CentralPoint out{
-        .values = {}, .iterations = result.iterations, .work_units = result.work_units};
+    CentralPoint out{.values = {},
+                     .iterations = result.iterations,
+                     .work_units = result.work_units * kLpOperationWorkUnit};
     if (result.status == Status::Optimal) {
         out.values = solver.getPrimalValues();
     }
