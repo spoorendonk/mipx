@@ -141,6 +141,7 @@ std::string describe(const std::vector<Real>& x) {
 
 std::string describe(const LpProblem& lp) {
     std::ostringstream os;
+    os.precision(std::numeric_limits<Real>::max_digits10);
     os << (lp.sense == Sense::Maximize ? "max" : "min");
     for (Index j = 0; j < lp.num_cols; ++j) {
         os << " " << lp.obj[j] << "*x" << j;
@@ -1566,6 +1567,172 @@ void checkRandomPresolve(int seed, int first, int count) {
     }
 }
 
+// `a` a few ulps off, half the time.
+Real nudged(std::mt19937& rng, Real a) {
+    const int ulps = test::validityInt(rng, 0, 1) == 0 ? 0 : test::validityInt(rng, -8, 8);
+    return a * (1 + ulps * std::numeric_limits<Real>::epsilon());
+}
+
+// A small model whose rows are multiples of a unit of up to 1e6, with sides at
+// or just off a multiple of it (#992). Half of them are over binaries only.
+// Sides off by less than the feasibility tolerance come in models of one row
+// only: of two parallel rows presolve keeps one, and a miss of 5e-7 allowed
+// there is 5e-4 in the other when that has a unit 1000 times as large.
+LpProblem largeUnitModel(std::mt19937& rng) {
+    auto uniform = [&](int lo, int hi) { return test::validityInt(rng, lo, hi); };
+    const std::vector<Real> multiples = {1, 1, 1, 2, 3, -1, -1, -2};
+    const std::vector<Real> units = {1, 1, 1000, 1000, 7000, 1e5, 1e6};
+    const bool binaries = uniform(0, 1) == 0;
+    const int n = uniform(3, 5);
+    std::vector<Real> cost;
+    std::vector<Real> lower;
+    std::vector<Real> upper;
+    std::vector<VarType> type;
+    std::vector<Real> anchor;
+    for (int j = 0; j < n; ++j) {
+        const bool binary = binaries || uniform(0, 2) == 0;
+        lower.push_back(binary ? 0 : uniform(-1, 1));
+        upper.push_back(lower.back() + (binary ? 1 : uniform(1, 4)));
+        type.push_back(binary ? VarType::Binary : VarType::Integer);
+        cost.push_back(uniform(-5, 10));
+        anchor.push_back(uniform(static_cast<int>(lower.back()), static_cast<int>(upper.back())));
+    }
+    std::vector<std::vector<Real>> rows(uniform(1, 3), std::vector<Real>(n, 0.0));
+    std::vector<Real> row_lower;
+    std::vector<Real> row_upper;
+    for (std::vector<Real>& row : rows) {
+        const Real unit = units[uniform(0, static_cast<int>(units.size()) - 1)];
+        std::vector<Real> offs = {0, 5e-6, 5e-5};
+        if (unit >= 1000) {
+            offs.push_back(5e-8 * unit);
+        }
+        if (rows.size() == 1) {
+            offs.insert(offs.end(), {1e-8, 5e-7});
+        }
+        Real count = 0.0;  // the row's activity at the anchor, in units
+        for (int j = 0; j < n; ++j) {
+            if (uniform(0, 3) > 0) {
+                const Real multiple = multiples[uniform(0, static_cast<int>(multiples.size()) - 1)];
+                row[j] = nudged(rng, multiple * unit);
+                count += multiple * anchor[j];
+            }
+        }
+        const Real off = offs[uniform(0, static_cast<int>(offs.size()) - 1)];
+        const Real side = count * unit + (uniform(0, 1) == 0 ? off : -off);
+        const int kind = uniform(0, 5);
+        row_lower.push_back(kind <= 2 ? -kInf : side);
+        row_upper.push_back(kind <= 2 || kind == 4 ? side : kInf);
+        if (kind == 5) {
+            row_upper.back() = side + unit;
+        }
+    }
+    return makeModel(uniform(0, 1) == 0 ? Sense::Minimize : Sense::Maximize, cost, lower, upper,
+                     type, rows, row_lower, row_upper);
+}
+
+// Integer columns x_j of up to 3e7 in a row of nudged multiples of a unit,
+// whose side leaves them room for their upper bounds. Each x_j has a y_j >= x_j
+// that costs less than x_j earns and a binary v_j <= x_j, so `best`, with every
+// x_j at its upper bound, is the one optimum. `past` is `best` with the last
+// column, z, one up, which goes past the row (#992).
+LpProblem wideModel(std::mt19937& rng, std::vector<Real>& best, std::vector<Real>& past) {
+    constexpr auto I = VarType::Integer;
+    constexpr auto B = VarType::Binary;
+    auto uniform = [&](int lo, int hi) { return test::validityInt(rng, lo, hi); };
+    const int pairs = uniform(1, 2);
+    const Real unit = uniform(0, 1) == 0 ? 1 : 1000;
+    const int n = 3 * pairs + 1;
+    std::vector<Real> cost(n, 1.0);
+    std::vector<Real> upper(n, 1.0);
+    std::vector<VarType> type(n, B);
+    std::vector<std::vector<Real>> rows(1, std::vector<Real>(n, 0.0));
+    std::vector<Real> row_lower = {-kInf};
+    std::vector<Real> row_upper = {0.0};
+    Real side = 0.0;
+    for (int p = 0; p < pairs; ++p) {
+        const int x = 3 * p;
+        const Real wide = uniform(1000000, unit == 1 ? 30000000 : 2000000);
+        cost[x] = 3;
+        cost[x + 1] = -1;
+        upper[x] = upper[x + 1] = wide;
+        type[x] = type[x + 1] = I;
+        rows[0][x] = nudged(rng, unit);
+        side += wide;
+        std::vector<Real> at_most(n, 0.0);
+        at_most[x] = 1;
+        at_most[x + 1] = -1;
+        std::vector<Real> at_least(n, 0.0);
+        at_least[x] = 1;
+        at_least[x + 2] = -1;
+        rows.push_back(at_most);
+        row_lower.push_back(-kInf);
+        row_upper.push_back(0);
+        rows.push_back(at_least);
+        row_lower.push_back(0);
+        row_upper.push_back(kInf);
+    }
+    rows[0][n - 1] = nudged(rng, unit);
+    upper[n - 1] = 3;
+    type[n - 1] = I;
+    best = upper;
+    best[n - 1] = 0;
+    past = best;
+    past[n - 1] = 1;
+    // Half a unit of room, or with a unit of 1000 all of one but for 5e-5.
+    const Real room = unit == 1 || uniform(0, 1) == 0 ? 0.5 : 1 - 5e-8;
+    row_upper[0] = (side + room) * unit;
+    return makeModel(Sense::Maximize, cost, std::vector<Real>(n, 0.0), upper, type, rows, row_lower,
+                     row_upper);
+}
+
+// Audits models [first, first + count) of the draw `seed` gives of the two
+// above. The wide ones are past enumerating: presolve must keep the optimum,
+// and not let in a point that postsolves past the row.
+void checkRandomLargeCoefs(int seed, int first, int count) {
+    const auto cases = randomCheckCases();
+    std::mt19937 rng(static_cast<unsigned>(seed));
+    for (int t = 0; t < first + count; ++t) {
+        std::vector<Real> best;
+        std::vector<Real> past;
+        const bool wide = t % 4 == 3;
+        const LpProblem lp = wide ? wideModel(rng, best, past) : largeUnitModel(rng);
+        if (t < first) {
+            continue;
+        }
+        INFO("seed " << seed << ", model " << t);
+        for (const PresolveCase& pc : cases) {
+            if (!wide) {
+                auditPresolve(lp, pc);
+                auditPresolve(withoutObjective(lp), pc);
+                continue;
+            }
+            INFO("presolve case: " << pc.name << "\nmodel:\n" << describe(lp));
+            Presolver presolver;
+            presolver.setOptions(pc.options);
+            const LpProblem reduced = presolver.presolve(lp);
+            CHECK_FALSE(presolver.isInfeasible());
+            if (presolver.isInfeasible()) {
+                continue;
+            }
+            for (const bool at_best : {true, false}) {
+                std::vector<Real> xr;
+                for (const Index j : presolver.colMapping()) {
+                    xr.push_back(at_best ? best[j] : past[j]);
+                }
+                const std::vector<Real> full = presolver.postsolve(xr);
+                INFO("reduced:\n" << describe(reduced) << "postsolved" << describe(full));
+                const bool kept = pointFeasible(reduced, xr, kFeasTol);
+                CHECK((kept || !at_best));
+                CHECK((!kept || pointFeasible(lp, full, kFeasTol)));
+                // To the integrality tolerance: an ulp of 3e7 is 4e-9.
+                CHECK((!at_best || std::ranges::equal(full, best, [](Real a, Real b) {
+                    return std::abs(a - b) <= 1e-6;
+                })));
+            }
+        }
+    }
+}
+
 int envInt(const char* name, int fallback) {
     const char* value = std::getenv(name);
     return value != nullptr ? std::stoi(value) : fallback;
@@ -1584,6 +1751,18 @@ TEST_CASE("Validity: presolve keeps the optimum of random models, tiny coefficie
 TEST_CASE("Presolve fuzz: a random draw of the validity audit", "[.presolve-fuzz]") {
     checkRandomPresolve(envInt("MIPX_FUZZ_SEED", 1), envInt("MIPX_FUZZ_FIRST", 0),
                         envInt("MIPX_FUZZ_COUNT", 4000));
+}
+
+TEST_CASE("Validity: presolve keeps the optimum of random models with large coefficients",
+          "[validity]") {
+    checkRandomLargeCoefs(992, 0, 400);
+}
+
+// About 1 model in 4000 fails: integer-row strengthening's rounding (#994), and
+// models feasible only within the integrality tolerance.
+TEST_CASE("Presolve fuzz: a random draw with large coefficients", "[.presolve-fuzz-large]") {
+    checkRandomLargeCoefs(envInt("MIPX_FUZZ_SEED", 1), envInt("MIPX_FUZZ_FIRST", 0),
+                          envInt("MIPX_FUZZ_COUNT", 4000));
 }
 
 // The models of #982's draw that failed, and four of later ones (seeds
@@ -1959,6 +2138,37 @@ TEST_CASE("Regression #990: an integer pivot's test keeps to its rows' sides", "
             INFO("reduced:\n" << describe(reduced) << "postsolved" << describe(full));
             CHECK(pointFeasible(reduced, xr, kFeasTol));
             CHECK(pointFeasible(twice, full, kFeasTol));
+        }
+    }
+}
+
+TEST_CASE("Regression #992: a row's side is rounded within the row tolerance", "[validity]") {
+    constexpr auto I = VarType::Integer;
+    constexpr auto B = VarType::Binary;
+    // x0 = 1 misses the first row by 5e-5, 5e-8 of its coefficient: the row
+    // was scaled to x0 + x1 <= 1, for 111 where the optimum is 100.
+    const LpProblem binary =
+        makeModel(Sense::Maximize, {10, 5, 1, 1}, {0, 0, 0, 0}, {1, 1, 100, 1}, {B, B, I, B},
+                  {{1000, 1000, 0, 0}, {1, 0, 0, -1}}, {-kInf, 0}, {999.99995, kInf});
+    // The aggregator took the side for a multiple of 1000 and held the row at
+    // it, for x0 = 2.99999995 and 132 where the optimum is 122.
+    const LpProblem integer =
+        makeModel(Sense::Maximize, {10, 5, 1, 1}, {0, 0, 0, 0}, {3, 3, 100, 3}, {I, I, I, I},
+                  {{1000, 1000, 0, 0}, {1, 0, 0, -1}}, {-kInf, 0}, {2999.99995, kInf});
+    // The same from below: x0 + x1 >= 1 needs 5e-5 more than x0 = 1 gives.
+    const LpProblem lower =
+        makeModel(Sense::Minimize, {5, 10, 1, 1}, {0, 0, 0, 0}, {1, 1, 100, 1}, {B, B, I, B},
+                  {{1000, 1000, 0, 0}, {-1, 0, 0, 1}}, {1000.00005, 0}, {kInf, kInf});
+    std::vector<PresolveCase> cases = presolveCases();
+    cases.push_back({"MIP defaults", PresolveOptions::mip()});
+    const std::vector<std::pair<std::string, LpProblem>> models = {
+        {"binary", binary}, {"integer", integer}, {"lower", lower}};
+    for (const auto& model : models) {
+        DYNAMIC_SECTION("model: " << model.first) {
+            for (const PresolveCase& pc : cases) {
+                auditPresolve(model.second, pc);
+                auditPresolve(withoutObjective(model.second), pc);
+            }
         }
     }
 }

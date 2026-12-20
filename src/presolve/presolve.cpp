@@ -496,6 +496,21 @@ Real integerRoundTol(Real a, bool row_dropped) {
     return std::max(row_dropped ? kRowTol : kIntRoundTol, kRowTol / std::abs(a));
 }
 
+/// HiGHS's primal feasibility tolerance, which it takes relative to `unit` for
+/// how far a row's side may be from a multiple of `unit` and still count as it.
+constexpr Real kMultipleRelTol = 1e-7;
+
+/// That tolerance on side / unit, here capped at the same amount in the row's
+/// own units, plus the rounding of the side and the quotient. Uncapped, 1000 x0
+/// + 1000 x1 <= 999.99995 over binaries was read as x0 + x1 <= 1, whose points
+/// miss the row by 5e-5, 50 times the feasibility tolerance (#992).
+Real multipleTol(Real side, Real unit) {
+    constexpr Real kMaxRowMove = 1e-7;
+    constexpr Real kRoundingRel = 4 * std::numeric_limits<Real>::epsilon();
+    return std::min(kMultipleRelTol,
+                    (kMaxRowMove + kRoundingRel * std::abs(side)) / std::abs(unit));
+}
+
 // x_col for a zero-cost singleton slack (#359): the x in [col_lower,
 // col_upper] with row_lower <= a x + R <= row_upper, R the row's other terms
 // as postsolved. A bound where one fits, so the point stays a vertex, as
@@ -2459,7 +2474,7 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
         // by then; mipx's need not have (#725 review).
         const Real side = has_lower ? lp.row_lower[r] : lp.row_upper[r];
         return rowAllInteger(r, false) && integralOver(r, ark).has_value() &&
-               fractionality(side / ark) <= kPrimalFeasTol;
+               fractionality(side / ark) <= multipleTol(side, ark);
     };
 
     // The side row i is held at as a pivot row, NaN when it is none (HiGHS's
@@ -2491,13 +2506,22 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
     enum class Integral { No, Yes, Infeasible };
     Index infeasible_row = -1;  // The row that gave Integral::Infeasible.
     // The least and the greatest n, as reals, for which n |a| can meet row r's
-    // sides: to kPrimalFeasTol |a|, as HiGHS has it, and to the rounding the
-    // row carries, which for a small |a| can be more than that.
+    // sides: to multipleTol, and to the rounding the row carries, which for a
+    // small |a| can be more than that.
     auto multiplesWithin = [&](Index r, Real a) -> std::pair<Real, Real> {
         const Real slack = foldedRounding(r);
         const Real inv_a = 1.0 / std::abs(a);
-        return {std::ceil((lp.row_lower[r] - slack) * inv_a - kPrimalFeasTol),
-                std::floor((lp.row_upper[r] + slack) * inv_a + kPrimalFeasTol)};
+        return {std::ceil((lp.row_lower[r] - slack) * inv_a - multipleTol(lp.row_lower[r], a)),
+                std::floor((lp.row_upper[r] + slack) * inv_a + multipleTol(lp.row_upper[r], a))};
+    };
+    // No multiple of |a| meets row r's sides even to kMultipleRelTol |a|. An
+    // x_j within the integrality tolerance can meet sides that are closer to
+    // one than that, so those prove nothing infeasible (#992).
+    auto missesMultiples = [&](Index r, Real a) -> bool {
+        const Real slack = foldedRounding(r);
+        const Real inv_a = 1.0 / std::abs(a);
+        return std::ceil((lp.row_lower[r] - slack) * inv_a - kMultipleRelTol) >
+               std::floor((lp.row_upper[r] + slack) * inv_a + kMultipleRelTol);
     };
     // Row r, once x_j is substituted from another row, holds to the LP's
     // tolerance only, which leaves x_j that over |a_rj| from integral: 5e-6
@@ -2532,11 +2556,14 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
             // Both sides are read: an equation's may be 1e-8 apart.
             const auto [lowest, highest] = multiplesWithin(r, a);
             if (lowest > highest) {
+                if (!missesMultiples(r, a)) {
+                    continue;
+                }
                 infeasible_row = r;
                 return Integral::Infeasible;
             }
             // The row is held at its upper side as a pivot.
-            if (fractionality(lp.row_upper[r] * (1.0 / a)) <= kPrimalFeasTol &&
+            if (fractionality(lp.row_upper[r] * (1.0 / a)) <= multipleTol(lp.row_upper[r], a) &&
                 (r == pivot_row || std::abs(a) >= kMinOtherProof)) {
                 return Integral::Yes;
             }
@@ -2565,6 +2592,9 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
             }
             // HiGHS leaves this to its next row presolve; mipx checks here.
             if (lower > upper + kPrimalFeasTol) {
+                if (!missesMultiples(r, a)) {
+                    return Integral::No;
+                }
                 infeasible_row = r;
                 return Integral::Infeasible;
             }
@@ -6440,6 +6470,7 @@ Index Presolver::normaliseCliqueRows(LpProblem& lp, std::vector<bool>& col_remov
         // column or, for a negative scaled coefficient, its complement
         const Real direction = rhs < kInf ? 1.0 : -1.0;
         const Real scale = direction * int_scale;
+        const Real unit = 1.0 / int_scale;
         nzs.clear();
         Real update = 0.0;
         for (std::size_t k = 0; k < cols.size(); ++k) {
@@ -6456,11 +6487,16 @@ Index Presolver::normaliseCliqueRows(LpProblem& lp, std::vector<bool>& col_remov
         if (direction < 0.0) {
             std::swap(lhs, rhs);
         }
+        // `update` is an integer but for its rounding, which for a large unit
+        // can be more than the tolerance. So the sides are rounded before it
+        // is taken off.
+        update = std::round(update);
+        const Real slack = foldedRounding(row) * int_scale;
         if (lhs > -kInf) {
-            lhs = std::ceil(lhs - update - kPrimalFeasTol);
+            lhs = std::ceil(lhs - slack - multipleTol(lhs * unit, unit)) - update;
         }
         if (rhs < kInf) {
-            rhs = std::floor(rhs - update + kPrimalFeasTol);
+            rhs = std::floor(rhs + slack + multipleTol(rhs * unit, unit)) - update;
         }
 
         // after rounding, a ranged row may have become an equation; skip if
@@ -6506,9 +6542,13 @@ Index Presolver::normaliseCliqueRows(LpProblem& lp, std::vector<bool>& col_remov
         // HiGHS's scaleStoredRow(row, scale, true): scale the sides (the
         // fixings above have shifted them), swap them for a negative scale
         // and round them to integers. The side kept below is the other one,
-        // which was redundant and stays so: over the binaries, scaled and
-        // rounded it is at most `update`, the least scaled activity, which
-        // is at most -numComp, the least activity of the rewritten row.
+        // which was redundant to kPrimalFeasTol in the row. With a unit of 1
+        // or more it stays so: over the binaries, scaled and rounded it is at
+        // most the least scaled activity of the columns left, which is at
+        // most -numComp, the least activity of the rewritten row. Its tolerance is
+        // not multipleTol, as a smaller one could round it up past that. With
+        // a smaller unit it may cut off points that miss it by less than
+        // kPrimalFeasTol.
         Real new_lower = lp.row_lower[row] * scale;
         Real new_upper = lp.row_upper[row] * scale;
         if (scale < 0.0) {
