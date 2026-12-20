@@ -169,9 +169,10 @@ struct MipCutStats {
     /// Root cut loop LP solves, after new cuts or tightened bounds, whose costs
     /// were perturbed (setRootCutCostPerturbation, #988; or a cold restart).
     Int root_solves_perturbed = 0;
-    /// Root cut loop LP solves in which the stall-triggered cost perturbation
-    /// fired (setRootCutStallCostPerturbation, #991; or the LP's hard-stall
-    /// guard, which is on without it).
+    /// Root cut loop LP solves, after new cuts or tightened bounds, in which
+    /// the stall-triggered cost perturbation fired
+    /// (setRootCutStallCostPerturbation, #991; or the LP's hard-stall guard,
+    /// which is on without it).
     Int root_solves_stall_perturbed = 0;
     /// Cuts made at tree nodes that hold in the whole tree (#946): the calls
     /// of the separator, the cuts pooled, the ones added to the LP, and whether
@@ -1491,8 +1492,11 @@ public:
     /// Perturb the costs in the root cut loop's LP solves only after a run of
     /// zero dual steps (DualSimplexOptions::enable_stall_cost_perturbation and
     /// its 8-step threshold, #991). Re-solves that do not stall take the path
-    /// they take without it. The root LP and the tree's LPs stay as their own
-    /// options have them. Off by default.
+    /// they take without it: switching the option at the loop's ends keeps the
+    /// pricing weights unless retain_dse_weights is on with Devex pricing
+    /// (DualSimplexSolver::setOptions), and mip() has it off. The root
+    /// LP and the tree's LPs stay as their own options have them. Off by
+    /// default.
     void setRootCutStallCostPerturbation(bool enabled) {
         root_cut_stall_cost_perturbation_ = enabled;
     }

@@ -133,8 +133,10 @@ struct Counts {
 };
 
 /// Solves random models with the removal on against their enumerated optimum.
+/// A `stall_pivots` above 0 sets the LP's cost_perturbation_stall_pivots: the
+/// default 8 zero dual steps never come in a row on models this small.
 Counts checkRandomModels(unsigned seed, Int models, Int threads, bool restart, bool perturb = false,
-                         bool stall_perturb = false) {
+                         bool stall_perturb = false, Int stall_pivots = 0) {
     std::mt19937 rng(seed);
     Counts counts;
     for (Int k = 0; k < models; ++k) {
@@ -148,6 +150,11 @@ Counts checkRandomModels(unsigned seed, Int models, Int threads, bool restart, b
         solver.setRootCutRemoval(true);
         solver.setRootCutCostPerturbation(perturb);
         solver.setRootCutStallCostPerturbation(stall_perturb);
+        if (stall_pivots > 0) {
+            DualSimplexOptions options = solver.getLpOptions();
+            options.cost_perturbation_stall_pivots = stall_pivots;
+            solver.setLpOptions(options);
+        }
         solver.setRootRestart(restart);
         solver.setRootCutRecheck(true);
         solver.setMaxCutRounds(30);
@@ -396,6 +403,11 @@ TEST_CASE("Root cuts: re-solves with perturbed costs keep the optimum", "[slackc
 
 TEST_CASE("Root cuts: re-solves with costs perturbed after a stall keep the optimum",
           "[slackcuts]") {
-    const Counts on = checkRandomModels(991, 40, 1, false, false, true);
+    // One zero dual step is a stall here, so that the perturbation fires.
+    const Counts on = checkRandomModels(991, 40, 1, false, false, true, 1);
+    CHECK(on.stall_perturbed > 0);
     CHECK(on.perturbed == 0);
+    // Without the option no stall that short perturbs, though the threshold is.
+    const Counts off = checkRandomModels(991, 40, 1, false, false, false, 1);
+    CHECK(off.stall_perturbed == 0);
 }
