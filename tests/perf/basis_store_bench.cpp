@@ -56,7 +56,8 @@
 // work_cap are the store's warm solve's W and the guard's work cap on it;
 // fired says which cap of the guard fired: none, iter or work, or skip when
 // the family's warm setup work alone reached the work cap and the member was
-// solved cold without a warm attempt. A summary on
+// solved cold without a warm attempt; warm_setup_work is the warm solve's
+// setup work, which that rule averages (#866). A summary on
 // stderr gives, per block, eps and config, the geometric mean over members
 // of median store / median cold over reps, in wall, in instructions and in
 // W, and the largest member's wall ratio.
@@ -381,7 +382,8 @@ struct Config {
 constexpr const char* kHeader =
     "instance,block,eps,member,arm,config,rep,status,objective,obj_rel_diff,violation,check,"
     "iterations,warm_iterations,cap,key_matched,warm_started,guard_fired,resolved,picked_age,"
-    "pick_distance,seconds,instructions,work,warm_work,work_cap,fired,rows,cols,nnz";
+    "pick_distance,seconds,instructions,work,warm_work,work_cap,fired,rows,cols,nnz,"
+    "warm_setup_work";
 
 class Report {
 public:
@@ -417,7 +419,7 @@ public:
         std::snprintf(
             buf, sizeof(buf),
             "%s,%s,%g,%d,%s,%s,%d,%s,%.12g,%.3g,%.3g,%s,%d,%d,%d,%d,%d,%d,%d,%d,%.4g,%.6g,"
-            "%lld,%llu,%llu,%llu,%s,%d,%d,%d",
+            "%lld,%llu,%llu,%llu,%s,%d,%d,%d,%llu",
             instance_.c_str(), block.c_str(), eps, member, is_store ? "store" : "cold",
             is_store ? config.c_str() : "-", rep, statusName(s.result.status), obj, rel,
             s.violation, ok ? "ok" : "fail", s.result.iterations, b.warm_iterations, b.cap,
@@ -426,7 +428,7 @@ public:
             s.instructions, static_cast<unsigned long long>(work),
             static_cast<unsigned long long>(b.warm_work),
             static_cast<unsigned long long>(b.work_cap), fired, lp.num_rows, lp.num_cols,
-            lp.matrix.numNonzeros());
+            lp.matrix.numNonzeros(), static_cast<unsigned long long>(b.warm_setup_work));
         lines_.emplace_back(buf);
         std::printf("%s\n", buf);
         std::fflush(stdout);
