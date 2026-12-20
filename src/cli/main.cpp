@@ -603,7 +603,6 @@ int main(int argc, char* argv[]) {
     bool tree_cuts_enabled = false;
     bool tree_cut_propagation = false;
     std::optional<bool> objective_propagation;
-    bool objective_integrality = false;
     bool tree_pseudocosts = true;
     bool directional_inference = false;
     bool branch_subtree_history = false;
@@ -622,6 +621,7 @@ int main(int argc, char* argv[]) {
     auto branch_score_mode = solver_defaults.getBranchScoreMode();
     bool strong_branch_lp_budget = solver_defaults.getStrongBranchLpBudgetEnabled();
     bool inherit_bounds = solver_defaults.getInheritBoundsEnabled();
+    bool objective_integrality = solver_defaults.getObjectiveIntegralityEnabled();
     bool root_cut_orthogonal_selection = solver_defaults.getRootCutOrthogonalSelection();
     bool root_cut_retry_backoff = solver_defaults.getRootCutRetryBackoff();
     mipx::CutEffortMode cut_effort = mipx::CutEffortMode::Auto;

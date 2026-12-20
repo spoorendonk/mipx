@@ -1347,9 +1347,12 @@ public:
     /// lattice offset + k s (see ObjectiveLattice), columns implied integer
     /// included. If so prune nodes, cut off in objective propagation, fix by
     /// reduced costs and stop at the root at the last lattice point below the
-    /// incumbent (plus a margin) instead of at incumbent - 1e-6. Off by default
-    /// until benchmarked.
+    /// incumbent (plus a margin) instead of at incumbent - 1e-6. On by default,
+    /// as measured with one thread (#999), but off in the sub-MIPs.
     void setObjectiveIntegralityEnabled(bool enabled) { objective_integrality_enabled_ = enabled; }
+    [[nodiscard]] bool getObjectiveIntegralityEnabled() const {
+        return objective_integrality_enabled_;
+    }
     /// The lattice the last solve detected; undetected when the option is off
     /// or the objective is not integral. It describes the solver's
     /// internal model, not the one loaded: the presolved minimization (a
@@ -2556,7 +2559,7 @@ private:
     RcFixingStats rc_fixing_stats_{};
     ReducedCostFixer rc_fixer_;
     bool objective_propagation_enabled_ = true;
-    bool objective_integrality_enabled_ = false;
+    bool objective_integrality_enabled_ = true;
     ObjectiveLattice objective_lattice_;
     IncumbentObserver incumbent_observer_;
     SerialBranchObserver serial_branch_observer_;

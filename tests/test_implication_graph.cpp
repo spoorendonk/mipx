@@ -1103,6 +1103,7 @@ TEST_CASE("Global contradiction checking rejects local rows and objective cutoff
 TEST_CASE("Root LP look-ahead publishes only checked propagation conflicts",
           "[mip][probing][root-lookahead]") {
     MipSolver solver;
+    solver.setObjectiveIntegralityEnabled(false);  // It closes the tree the counts need (#999).
     solver.setVerbose(false);
     solver.setPresolve(false);
     solver.setSymmetryEnabled(false);
@@ -1288,6 +1289,7 @@ TEST_CASE("Rapid learning imports a two-decision conflict into the main tree",
     CHECK(std::ranges::none_of(*proof, [](const auto& branch) { return branch.variable == 0; }));
 
     MipSolver solver;
+    solver.setObjectiveIntegralityEnabled(false);  // It closes the tree the counts need (#999).
     solver.setVerbose(false);
     solver.setPresolve(false);
     solver.setCutsEnabled(false);

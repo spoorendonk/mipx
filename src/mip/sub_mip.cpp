@@ -80,7 +80,8 @@ void loadSubMip(MipSolver& sub_solver, const LpProblem& sub, const SubMipSetting
     // And so were the hybrid branching score and the probing budget (#915).
     sub_solver.setBranchScoreMode(BranchScoreMode::LargerGain);
     sub_solver.setStrongBranchLpBudgetEnabled(false);
-    sub_solver.setInheritBoundsEnabled(false);  // So were the inherited bounds (#929).
+    sub_solver.setInheritBoundsEnabled(false);         // So were the inherited bounds (#929).
+    sub_solver.setObjectiveIntegralityEnabled(false);  // And the objective's step (#999).
     sub_solver.load(sub);
     // Presolve probing was measured on whole solves only too (#874). Set after
     // load(), which settles the defaults a sub-MIP without integers takes.

@@ -1882,7 +1882,7 @@ std::optional<CutoffProbingStats> MipSolver::probeRootUnderCutoff(std::span<cons
 }
 
 // The cutoff ObjectivePropagator takes, on a lattice of its own, as
-// objective_lattice_ also changes how the tree prunes and stays an option.
+// objective_lattice_ also changes how the tree prunes and can be turned off.
 static Real probingCutoff(const ObjectiveLattice& lattice, Real incumbent) {
     return lattice.detected() ? lattice.pruneBound(incumbent) + ObjectivePropagator::kPruneTol
                               : incumbent;

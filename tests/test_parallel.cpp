@@ -1582,6 +1582,7 @@ TEST_CASE("Parallel: deterministic tree presolve tightens an all-discrete node",
     const auto run = [](const LpProblem& problem, Int threads, bool opt_in,
                         bool tree_presolve = true) {
         MipSolver solver;
+        solver.setObjectiveIntegralityEnabled(false);  // It closes the tree the counts need (#999).
         solver.setVerbose(false);
         solver.setPresolve(false);
         solver.setCutsEnabled(false);

@@ -135,6 +135,7 @@ TEST_CASE("Serial branch trace maps presolved columns and enforces the cap", "[m
     const bool strong = GENERATE(true, false);
     CAPTURE(strong);
     MipSolver solver;
+    solver.setObjectiveIntegralityEnabled(false);  // It closes the tree the counts need (#999).
     solver.setVerbose(false);
     solver.setNumThreads(1);
     solver.setCutsEnabled(false);
@@ -1085,6 +1086,7 @@ TEST_CASE("MipSolver: the tree feeds pseudocosts from solved children", "[mip][b
     auto lp = buildRcFixingKnapsackMip();
 
     MipSolver solver;
+    solver.setObjectiveIntegralityEnabled(false);  // It closes the tree the counts need (#999).
     solver.setVerbose(false);
     solver.setCutsEnabled(false);
     solver.setPresolve(false);
@@ -1135,6 +1137,7 @@ TEST_CASE("MipSolver: tree pseudocost updates can be switched off", "[mip][branc
     for (const Int threads : {1, 2}) {
         INFO("threads " << threads);
         MipSolver solver;
+        solver.setObjectiveIntegralityEnabled(false);  // It closes the tree the counts need (#999).
         solver.setVerbose(false);
         solver.setCutsEnabled(false);
         solver.setPresolve(false);
@@ -4516,9 +4519,10 @@ TEST_CASE("MipSolver reuses ray conflicts that need the incumbent's bounds", "[m
             optimum = std::min(optimum, std::ranges::max(load));
         }
 
-        // The LP cutoff stops most LPs short of their rays (#889), and inherited
-        // bounds hold what the clauses found for the parent (#929), so the
-        // counts are taken without them and the answers checked with them too.
+        // The LP cutoff stops most LPs short of their rays (#889), inherited
+        // bounds hold what the clauses found for the parent (#929), and the
+        // objective's step closes most of the tree (#999), so the counts are
+        // taken without them and the answers checked with them too.
         for (const bool defaults : {true, false}) {
             CAPTURE(defaults);
             MipSolver solver;
@@ -4537,6 +4541,7 @@ TEST_CASE("MipSolver reuses ray conflicts that need the incumbent's bounds", "[m
             solver.setConflictRayShorteningEnabled(true);
             solver.setLpObjectiveCutoffEnabled(defaults);
             solver.setInheritBoundsEnabled(defaults);
+            solver.setObjectiveIntegralityEnabled(defaults);
             solver.load(model);
             const auto result = solver.solve();
             REQUIRE(result.status == Status::Optimal);
@@ -5157,6 +5162,7 @@ TEST_CASE("MipSolver: pre-LP propagation prunes a child and restores sibling bou
     CHECK_THAT(relaxation.getPrimalValues()[1], WithinAbs(0.5, 1e-8));
 
     MipSolver solver;
+    solver.setObjectiveIntegralityEnabled(false);  // It closes the tree the counts need (#999).
     // The tree below is this score's, not the default's (#915).
     solver.setBranchScoreMode(BranchScoreMode::LargerGain);
     solver.setVerbose(false);
@@ -5545,6 +5551,7 @@ TEST_CASE("MipSolver: branch diagnostics observe serial reliability decisions on
     auto lp = buildRcFixingKnapsackMip();
 
     MipSolver solver;
+    solver.setObjectiveIntegralityEnabled(false);  // It closes the tree the counts need (#999).
     solver.setVerbose(false);
     solver.setPresolve(false);
     solver.setSymmetryEnabled(false);
@@ -5615,6 +5622,7 @@ TEST_CASE("MipSolver: first child LP cutoffs use original columns and normalized
     lp.matrix = SparseMatrix(2, 3, {{0, 1, -4.0}, {0, 2, 1.0}, {1, 1, 2.0}, {1, 2, 1.0}});
 
     MipSolver solver;
+    solver.setObjectiveIntegralityEnabled(false);  // It closes the tree the counts need (#999).
     solver.setVerbose(false);
     solver.setCutsEnabled(false);
     solver.setTreePresolveEnabled(false);
@@ -5760,6 +5768,7 @@ TEST_CASE("MipSolver: depth-scheduled row fixing reaches the first LP and stays 
     lp.matrix = SparseMatrix(1, 2, {{0, 0, 1.0}, {0, 1, 1.0}});
 
     MipSolver solver;
+    solver.setObjectiveIntegralityEnabled(false);  // It closes the tree the counts need (#999).
     solver.setVerbose(false);
     solver.setPresolve(false);
     solver.setCutsEnabled(false);
@@ -6386,6 +6395,7 @@ TEST_CASE("MipSolver: seeded branch diversification starts with actual serial re
     lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, std::move(entries));
 
     MipSolver solver;
+    solver.setObjectiveIntegralityEnabled(false);  // It closes the tree the counts need (#999).
     solver.setVerbose(false);
     solver.setNumThreads(1);
     solver.setPresolve(false);
@@ -6614,6 +6624,7 @@ TEST_CASE("MipSolver: serial restarts prefer an incumbent-compatible path", "[mi
     lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, std::move(entries));
 
     MipSolver solver;
+    solver.setObjectiveIntegralityEnabled(false);  // It closes the tree the counts need (#999).
     // The tree below is this score's, not the default's (#915).
     solver.setBranchScoreMode(BranchScoreMode::LargerGain);
     solver.setInheritBoundsEnabled(false);  // Nor does it inherit bounds (#929).
@@ -6765,6 +6776,7 @@ TEST_CASE("MipSolver: serial node policy attributes work and resets on solve", "
     const auto policy =
         GENERATE(NodePolicy::BestFirst, NodePolicy::BestEstimate, NodePolicy::DepthBiased);
     MipSolver solver;
+    solver.setObjectiveIntegralityEnabled(false);  // It closes the tree the counts need (#999).
     solver.setVerbose(false);
     solver.setCutsEnabled(false);
     solver.setPresolve(false);
@@ -6854,6 +6866,7 @@ void configurePlungeSolver(MipSolver& solver) {
     solver.setVerbose(false);
     solver.setCutsEnabled(false);
     solver.setPresolve(false);
+    solver.setObjectiveIntegralityEnabled(false);  // It closes the tree the counts need (#999).
     solver.setHeuristicMode(HeuristicRuntimeMode::Deterministic);
     solver.setHeuristicSeed(42);
     solver.setNodeLimit(300);
@@ -7351,6 +7364,7 @@ static MipResult solveRcFixing(const LpProblem& lp, bool tree_presolve, Int thre
     solver.setSearchProfile(SearchProfile::Stable);
     // It takes the tightenings reduced-cost fixing would count (#233).
     solver.setObjectivePropagationEnabled(false);
+    solver.setObjectiveIntegralityEnabled(false);  // It closes the tree the counts need (#999).
     solver.load(lp);
     const auto result = solver.solve();
     stats_out = solver.getRcFixingStats();

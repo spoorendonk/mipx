@@ -193,7 +193,8 @@ TEST_CASE("CLI: --probe-until-best-reliable changes the probing, under the LP bu
 TEST_CASE("CLI: --probe-every-unreliable and --strong-branch-reliability add probes",
           "[cli][mip]") {
     const std::string solve =
-        "'" + testDataDir() + "/root_cuts_mip.lp' --no-presolve --no-cuts --verbose ";
+        "'" + testDataDir() + "/root_cuts_mip.lp' --no-presolve --no-cuts --verbose " +
+        "--no-objective-integrality ";  // It leaves too few nodes to probe at (#999).
     const auto probes = [](const CliRun& run) {
         CHECK(run.exit_code == 0);
         CHECK(run.mentions("Objective: 2.5800000000e+02"));
@@ -1433,15 +1434,14 @@ TEST_CASE("CLI: a progress row counts every open node", "[cli][mip]") {
 }
 
 TEST_CASE("CLI: --plunge-depth reaches the tree search", "[cli]") {
-    // A root restart or cutoff probing closes the model without a tree, and
-    // the default score leaves no plunge in it (#915).
-    const auto off =
-        runFeatures("--no-cuts --no-root-restart --no-cutoff-probing --branch-score max");
-    const auto on = runFeatures(
-        "--no-cuts --no-root-restart --no-cutoff-probing --branch-score max --plunge-depth 4");
-    const auto toggled = runFeatures(
-        "--no-cuts --no-root-restart --no-cutoff-probing --branch-score max --plunge-depth 4 "
-        "--no-plunge");
+    // A root restart, cutoff probing or the objective's step (#999) closes the
+    // model without a tree, and the default score leaves no plunge in it (#915).
+    const std::string flags =
+        "--no-cuts --no-root-restart --no-cutoff-probing --no-objective-integrality "
+        "--branch-score max";
+    const auto off = runFeatures(flags);
+    const auto on = runFeatures(flags + " --plunge-depth 4");
+    const auto toggled = runFeatures(flags + " --plunge-depth 4 --no-plunge");
 
     CHECK(on.exit_code == 0);
     CHECK(on.mentions("Plunge: nodes="));

@@ -307,6 +307,20 @@ TEST_CASE("MipSolver: objective integrality prunes at incumbent - 1 and keeps th
     CHECK(on_result.nodes < off_result.nodes);
 }
 
+TEST_CASE("MipSolver: objective integrality is on by default", "[mip][objint]") {
+    MipSolver solver;
+    CHECK(solver.getObjectiveIntegralityEnabled());
+    solver.setVerbose(false);
+    solver.setNumThreads(1);
+    solver.setGapTolerance(0.0);
+    solver.setCutsEnabled(false);
+    solver.load(oddCycleCover(7));
+    const MipResult result = solver.solve();
+    REQUIRE(result.status == Status::Optimal);
+    CHECK(solver.getObjectiveLattice().detected());
+    CHECK_THAT(result.objective, WithinAbs(4.0, 1e-6));
+}
+
 TEST_CASE("MipSolver: objective integrality on a scaled objective and with propagation",
           "[mip][objint]") {
     MipSolver off;

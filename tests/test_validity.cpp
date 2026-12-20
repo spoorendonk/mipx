@@ -3125,6 +3125,16 @@ TEST_CASE("Validity: the solver finds the enumerated optimum under every propaga
              s.setTreePresolveAutoTuning(false);
              s.setTreePresolveControls(100, 0, 1);
          }},
+        // The objective's step closes those trees too (#999).
+        {"tree presolve at every node, no root cuts, objective integrality off",
+         [](MipSolver& s) {
+             s.setCutsEnabled(false);
+             s.setTreePresolveAutoTuning(false);
+             s.setTreePresolveControls(100, 0, 1);
+             s.setObjectiveIntegralityEnabled(false);
+         }},
+        {"objective integrality off",
+         [](MipSolver& s) { s.setObjectiveIntegralityEnabled(false); }},
         {"symmetry off", [](MipSolver& s) { s.setSymmetryEnabled(false); }},
         {"no tree pseudocosts", [](MipSolver& s) { s.setTreePseudocostsEnabled(false); }},
         {"balanced branch score (opt-in)", [](MipSolver& s) { s.setBalancedBranchScore(true); }},
@@ -3340,10 +3350,18 @@ TEST_CASE("Validity: conflicts through a continuous objective column keep the op
             best = std::min(best, std::max(loads[0], loads[1]));
         }
         // Inherited bounds hold what the conflicts found for the parent (#929),
-        // so the counts are taken without them.
-        for (const auto& [lp_proofs, inherit] :
-             {std::pair{false, false}, std::pair{false, true}, std::pair{true, true}}) {
-            INFO("model " << t << " LP proofs " << lp_proofs << " inherit " << inherit << ":\n"
+        // and the step of z, integral in a best solution, closes most of the
+        // tree (#999), so the counts are taken without them.
+        struct Config {
+            bool lp_proofs;
+            bool inherit;
+            bool integrality;
+        };
+        for (const auto& [lp_proofs, inherit, integrality] :
+             {Config{false, false, false}, Config{false, true, false}, Config{true, true, false},
+              Config{false, false, true}, Config{true, true, true}}) {
+            INFO("model " << t << " LP proofs " << lp_proofs << " inherit " << inherit
+                          << " integrality " << integrality << ":\n"
                           << describe(lp));
             MipSolver solver;
             solver.setVerbose(false);
@@ -3355,13 +3373,15 @@ TEST_CASE("Validity: conflicts through a continuous objective column keep the op
             solver.setBoundConflictLearningEnabled(true);
             solver.setConflictLpProofsEnabled(lp_proofs);
             solver.setInheritBoundsEnabled(inherit);
+            solver.setObjectiveIntegralityEnabled(integrality);
             solver.load(lp);
             const auto result = solver.solve();
             REQUIRE(result.status == Status::Optimal);
+            CHECK(solver.getObjectiveLattice().detected() == integrality);
             CHECK(pointFeasible(lp, result.solution, kFeasTol));
             CHECK_THAT(result.objective, WithinAbs(best, 10 * kObjTol));
             const auto& stats = solver.getConflictStats();
-            if (!lp_proofs && !inherit) {
+            if (!lp_proofs && !inherit && !integrality) {
                 learned += stats.bound_conflicts_learned;
                 reused += stats.bound_conflict_tightenings + stats.bound_conflict_cutoffs;
             }

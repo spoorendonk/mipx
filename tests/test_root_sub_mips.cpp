@@ -678,7 +678,7 @@ TEST_CASE("Root sub-MIPs: a sub-MIP's node limit counts its own sub-MIPs'", "[ro
     CHECK(limit_gone_at_root > 0);
 }
 
-// #874's, #915's and #929's defaults were measured with sub-MIPs that run without them.
+// #874's, #915's, #929's and #999's defaults were measured with sub-MIPs that run without them.
 TEST_CASE("Root sub-MIPs: a sub-MIP leaves out the whole solve's defaults", "[rootsubmip]") {
     std::mt19937 rng(874);
     LpProblem lp = randomModel(rng, 5);
@@ -697,6 +697,7 @@ TEST_CASE("Root sub-MIPs: a sub-MIP leaves out the whole solve's defaults", "[ro
         CHECK(sub.getBranchScoreMode() == BranchScoreMode::LargerGain);
         CHECK_FALSE(sub.getStrongBranchLpBudgetEnabled());
         CHECK_FALSE(sub.getInheritBoundsEnabled());
+        CHECK_FALSE(sub.getObjectiveIntegralityEnabled());
         return sub.getRootPresolveOptions();
     };
     PresolveOptions expected = PresolveOptions::mip();

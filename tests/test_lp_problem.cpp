@@ -1700,6 +1700,7 @@ TEST_CASE("Native SOS2 prunes support forced by pre-LP row bounds", "[lp_problem
                               {3, 3, -1.0}});
     lp.sos_constraints = {{LpProblem::SosConstraint::Type::Sos2, {1, 2, 3}, {}, "test"}};
     MipSolver solver;
+    solver.setObjectiveIntegralityEnabled(false);  // It closes the tree the counts need (#999).
     solver.setVerbose(false);
     solver.setPresolve(false);
     solver.setCutsEnabled(false);
