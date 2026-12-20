@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="654" height="452" viewBox="0 0 654 452" role="img">
+<title>An integer program, its LP relaxation and a cut</title>
+<line x1="34.0" y1="418.0" x2="594.0" y2="418.0" stroke="#9ca3af" stroke-width="1" stroke-opacity="0.6"/>
+<line x1="34.0" y1="418.0" x2="34.0" y2="18.0" stroke="#9ca3af" stroke-width="1" stroke-opacity="0.6"/>
+<polygon points="534.5,364.0 103.6,56.3 34.0,98.0 34.0,418.0 494.0,418.0" fill="#38bdf8" fill-opacity="0.08"/>
+<polygon points="274.0,178.0 103.6,56.3 34.0,98.0 34.0,418.0 494.0,418.0 502.6,406.6" fill="#38bdf8" fill-opacity="0.16"/>
+<polygon points="534.5,364.0 103.6,56.3 34.0,98.0 34.0,418.0 494.0,418.0" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linejoin="round"/>
+<line x1="514.0" y1="418.0" x2="114.0" y2="18.0" stroke="#f3f4f6" stroke-width="2" stroke-dasharray="7 5"/>
+<circle cx="34.0" cy="18.0" r="3" fill="#9ca3af" fill-opacity="0.45"/>
+<circle cx="114.0" cy="18.0" r="3" fill="#9ca3af" fill-opacity="0.45"/>
+<circle cx="194.0" cy="98.0" r="3" fill="#9ca3af" fill-opacity="0.45"/>
+<circle cx="194.0" cy="18.0" r="3" fill="#9ca3af" fill-opacity="0.45"/>
+<circle cx="274.0" cy="98.0" r="3" fill="#9ca3af" fill-opacity="0.45"/>
+<circle cx="274.0" cy="18.0" r="3" fill="#9ca3af" fill-opacity="0.45"/>
+<circle cx="354.0" cy="178.0" r="3" fill="#9ca3af" fill-opacity="0.45"/>
+<circle cx="354.0" cy="98.0" r="3" fill="#9ca3af" fill-opacity="0.45"/>
+<circle cx="354.0" cy="18.0" r="3" fill="#9ca3af" fill-opacity="0.45"/>
+<circle cx="434.0" cy="258.0" r="3" fill="#9ca3af" fill-opacity="0.45"/>
+<circle cx="434.0" cy="178.0" r="3" fill="#9ca3af" fill-opacity="0.45"/>
+<circle cx="434.0" cy="98.0" r="3" fill="#9ca3af" fill-opacity="0.45"/>
+<circle cx="434.0" cy="18.0" r="3" fill="#9ca3af" fill-opacity="0.45"/>
+<circle cx="514.0" cy="418.0" r="3" fill="#9ca3af" fill-opacity="0.45"/>
+<circle cx="514.0" cy="338.0" r="3" fill="#9ca3af" fill-opacity="0.45"/>
+<circle cx="514.0" cy="258.0" r="3" fill="#9ca3af" fill-opacity="0.45"/>
+<circle cx="514.0" cy="178.0" r="3" fill="#9ca3af" fill-opacity="0.45"/>
+<circle cx="514.0" cy="98.0" r="3" fill="#9ca3af" fill-opacity="0.45"/>
+<circle cx="514.0" cy="18.0" r="3" fill="#9ca3af" fill-opacity="0.45"/>
+<circle cx="594.0" cy="418.0" r="3" fill="#9ca3af" fill-opacity="0.45"/>
+<circle cx="594.0" cy="338.0" r="3" fill="#9ca3af" fill-opacity="0.45"/>
+<circle cx="594.0" cy="258.0" r="3" fill="#9ca3af" fill-opacity="0.45"/>
+<circle cx="594.0" cy="178.0" r="3" fill="#9ca3af" fill-opacity="0.45"/>
+<circle cx="594.0" cy="98.0" r="3" fill="#9ca3af" fill-opacity="0.45"/>
+<circle cx="594.0" cy="18.0" r="3" fill="#9ca3af" fill-opacity="0.45"/>
+<circle cx="34.0" cy="418.0" r="4.5" fill="#38bdf8"/>
+<circle cx="34.0" cy="338.0" r="4.5" fill="#38bdf8"/>
+<circle cx="34.0" cy="258.0" r="4.5" fill="#38bdf8"/>
+<circle cx="34.0" cy="178.0" r="4.5" fill="#38bdf8"/>
+<circle cx="34.0" cy="98.0" r="4.5" fill="#38bdf8"/>
+<circle cx="114.0" cy="418.0" r="4.5" fill="#38bdf8"/>
+<circle cx="114.0" cy="338.0" r="4.5" fill="#38bdf8"/>
+<circle cx="114.0" cy="258.0" r="4.5" fill="#38bdf8"/>
+<circle cx="114.0" cy="178.0" r="4.5" fill="#38bdf8"/>
+<circle cx="114.0" cy="98.0" r="4.5" fill="#38bdf8"/>
+<circle cx="194.0" cy="418.0" r="4.5" fill="#38bdf8"/>
+<circle cx="194.0" cy="338.0" r="4.5" fill="#38bdf8"/>
+<circle cx="194.0" cy="258.0" r="4.5" fill="#38bdf8"/>
+<circle cx="194.0" cy="178.0" r="4.5" fill="#38bdf8"/>
+<circle cx="274.0" cy="418.0" r="4.5" fill="#38bdf8"/>
+<circle cx="274.0" cy="338.0" r="4.5" fill="#38bdf8"/>
+<circle cx="274.0" cy="258.0" r="4.5" fill="#38bdf8"/>
+<circle cx="274.0" cy="178.0" r="4.5" fill="#38bdf8"/>
+<circle cx="354.0" cy="418.0" r="4.5" fill="#38bdf8"/>
+<circle cx="354.0" cy="338.0" r="4.5" fill="#38bdf8"/>
+<circle cx="354.0" cy="258.0" r="4.5" fill="#38bdf8"/>
+<circle cx="434.0" cy="418.0" r="4.5" fill="#38bdf8"/>
+<circle cx="434.0" cy="338.0" r="4.5" fill="#38bdf8"/>
+<circle cx="274.0" cy="178.0" r="10" fill="#38bdf8"/>
+<circle cx="534.5" cy="364.0" r="7" fill="none" stroke="#f3f4f6" stroke-width="2.5"/>
+<text x="290.0" y="168.0" fill="#38bdf8" font-family="system-ui, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="17" text-anchor="start">integer optimum</text>
+<text x="548.5" y="370.0" fill="#f3f4f6" font-family="system-ui, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="17" text-anchor="start">LP optimum</text>
+<text x="172.0" y="62.0" fill="#f3f4f6" font-family="system-ui, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="17" text-anchor="start">cut x₁ + x₂ ≤ 6</text>
+<text x="594.0" y="442.0" fill="#9ca3af" font-family="system-ui, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="17" text-anchor="middle">x₁</text>
+<text x="22.0" y="26.0" fill="#9ca3af" font-family="system-ui, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="17" text-anchor="end">x₂</text>
+</svg>

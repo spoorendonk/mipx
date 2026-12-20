@@ -5,6 +5,24 @@
 <!-- wcp-declined: 7e7de94f1273 Testing Bindings -->
 # CLAUDE.md
 
+## Quick reference
+
+```bash
+# Build the library, the CLI and the tests
+cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j$(nproc)
+# The gate's tests: C++, then Python, which builds the bindings itself
+ctest --test-dir build --output-on-failure -LE solver-regression -j$(nproc)
+uv run --locked --extra test pytest --tb=short -q
+# One solve, objective 2.5800000000e+02
+./build/mipx-solve tests/data/root_cuts_mip.lp --quiet
+# The Python package in .venv, and a solve with it: 258.0
+uv sync --locked --extra test
+uv run --locked --extra test python -c "import mipx; print(round(mipx.solve_file('tests/data/root_cuts_mip.lp').objective, 6))"
+```
+
+- Every option and its default: `./build/mipx-solve --help`.
+- Commits land on main through the merge queue, reviewed (Git Workflow, Agent Self-Review).
+
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 ## Communication Style
@@ -373,7 +391,7 @@ suite to include the Gomory tie-break regression (#524).
 | Option | Default | Purpose |
 |---|---|---|
 | `MIPX_USE_TBB` | auto-detect | Parallel tree search (`apt install libtbb-dev`) |
-| `MIPX_USE_CUDA` | ON | GPU acceleration (barrier, PDLP) |
+| `MIPX_USE_GPU` | ON when CMake finds CUDA | GPU acceleration (barrier, PDLP). `MIPX_USE_CUDA` is its deprecated name |
 | `CMAKE_CUDA_ARCHITECTURES` | `native` with a GPU, else `all-major` | CUDA device code; nvcc's own default may not run on the GPU at hand (#192) |
 | `MIPX_BUILD_PYTHON` | auto-detect | Build nanobind Python extension (ON when Python 3.12 dev is found) |
 | `MIPX_BUILD_CLI` | ON | Build `mipx-solve` CLI |
@@ -383,6 +401,17 @@ suite to include the Gomory tie-break regression (#524).
 | `MIPX_USE_CCACHE` | ON | Use `ccache`/`sccache` as compiler launcher when installed |
 | `MIPX_USE_BLAS` | auto-detect (OFF in the wheel) | BLAS-3 for the barrier's sparse NE Cholesky blocks, loaded at run time (#290) |
 | `MIPX_REQUIRE_CLANG_TOOLS` | ON when `CI` is set, else OFF | Fail configure, not warn, on a missing clang-format/clang-tidy or one of another major version than `.checking-tools` pins (#262) |
+| `MIPX_RELEASE_LTO` | OFF | Link-time optimization and `-fno-math-errno` in Release builds. Configure fails with CUDA on (add `-DMIPX_USE_GPU=OFF`) or without compiler support for either. Off because it did not make mipx faster on Linux, nor did a profile-guided build (#893; `tests/perf/README.md` has the recipe) |
+
+A `MIPX_RELEASE_LTO` static library holds the compiler's intermediate code, so
+link it with the same compiler; Clang on Linux also needs `-fuse-ld=lld`.
+
+On macOS the default Apple Clang build works with the Command Line Tools. The
+barrier's dense blocks run on Accelerate: `--threads 1` keeps it to one thread
+(from macOS 15; earlier, `--threads` does not reach it), with more it picks the
+number itself, and `VECLIB_MAXIMUM_THREADS` caps it. For a Homebrew OpenBLAS
+instead, configure a fresh build directory with
+`-DCMAKE_PREFIX_PATH="$(brew --prefix openblas)"`.
 
 `CMAKE_CUDA_ARCHITECTURES` is cached at first configure, so a `build/` made
 before #192 keeps nvcc's default (75), whose code the driver cannot JIT for an
@@ -429,6 +458,7 @@ from inside FetchContent rather than as anything mentioning generators.
 Netlib/MIPLIB instances are not in git. Download before running benchmarks:
 
 ```bash
+./tests/data/download_netlib.sh          # full Netlib LP set
 ./tests/data/download_miplib.sh          # full MIPLIB 2017 set
 ./tests/data/download_miplib.sh --small  # curated small subset
 ```
@@ -449,6 +479,10 @@ All code under `mipx::` namespace. Key type aliases: `Real` = `double`, `Int` = 
 - **`io/`** — MPS/LP readers (mmap + bulk decompress), MPS writer, solution file reader
 - **`cli/`** — `mipx-solve` CLI entry point
 
+Outside `src/`: `include/mipx/` (public headers), `tests/` (Catch2, instances
+in `tests/data/`), `docs/` (what users read), `dev/` (design notes and old
+benchmark notes, not for users).
+
 ### Key types
 
 - `SparseMatrix` — CSR-primary storage with lazy CSC transpose built on demand
@@ -460,6 +494,10 @@ All code under `mipx::` namespace. Key type aliases: `Real` = `double`, `Int` = 
 
 - `python/src/bindings.cpp` — nanobind module exposing core API
 - `python/tests/test_api.py` — pytest tests for the Python interface
+- `python/tests/test_readme.py` — runs the README's Python and console examples
+  and compares what they print, so it needs `build/mipx-solve`. It also holds
+  the version in `CMakeLists.txt`, `pyproject.toml`, `CITATION.cff` and the
+  README's BibTeX to one value
 - Build with `-DMIPX_BUILD_PYTHON=ON`
 
 ### Performance benchmarks (`tests/perf/`)
@@ -505,6 +543,10 @@ Regression gates and benchmark scripts for Netlib LP, MIPLIB MIP, Mittelman, and
   issue numbers or measurements), its branch in the parser in
   `src/cli/main.cpp`. The parser refuses an option the table lacks, and a
   test refuses one the parser lacks.
+- The README and `docs/` are for users: no issue numbers, commit hashes,
+  development status, or numbers from a run written by hand (#1007). The
+  README's figure is drawn by `docs/figures/make_figure.py`; run it again after
+  changing `docs/figures/two_variables.lp`, which the README's examples solve.
 - No external solver dependencies — everything from scratch. One exception,
   for bench targets only and opt-in: `-DMIPX_BENCH_HIGHS=ON` (OFF by default)
   fetches HiGHS (a release tag, pinned by hash) for `mipx-lpseq-replay-highs`,

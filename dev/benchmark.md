@@ -1,4 +1,7 @@
-# LP Benchmark Notes (HiGHS CLI + cuOpt CLI)
+# LP benchmark notes, February 2026
+
+A record of one comparison of an early version. It does not describe the solver
+as it is now; `tests/perf/README.md` does.
 
 Date: 2026-02-26  
 Commit: `8848831`

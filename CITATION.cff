@@ -1,0 +1,13 @@
+cff-version: 1.2.0
+title: "mipx"
+type: software
+message: "If you use this software, please cite it as below."
+authors:
+  - family-names: Spoorendonk
+    given-names: Simon
+    orcid: "https://orcid.org/0009-0007-4304-6956"
+abstract: "Branch-and-cut solver for linear and mixed-integer linear programs in C++23: dual simplex, barrier and first-order LP methods, presolve, cutting planes, primal heuristics and parallel tree search, with a command-line solver and Python bindings."
+version: "0.1.0"
+repository-code: "https://github.com/spoorendonk/mipx"
+url: "https://github.com/spoorendonk/mipx"
+license: MIT

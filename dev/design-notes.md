@@ -1,15 +1,6 @@
-# MIP plan
+# Design notes
 
-The plan is the tracking issue, [#135](https://github.com/spoorendonk/mipx/issues/135):
-the objectives in order, the sequence of steps, the focus points with their
-issues, and how a change is evaluated. This file states none of them, so that
-there is one plan to keep current. The March 2026 plan it used to hold is in
-its git history.
-
-What follows is only what #135 does not hold: design notes that outlive any
-one roadmap.
-
-## Design notes
+Notes on the MIP solver that outlive any one roadmap.
 
 - **A restart never drops open nodes.** It resets the queue policy and keeps
   every unexplored node. Throwing queued nodes away turns the restart into a
