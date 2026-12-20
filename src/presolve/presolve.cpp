@@ -1945,6 +1945,7 @@ Index Presolver::probeSingleEquations(LpProblem& lp, std::vector<bool>& col_remo
     };
     std::vector<Term> terms;
     std::unordered_map<Index, Real> k_coef;
+    std::vector<Index> changed_rows;
     Index changes = 0;
     for (Index i : dirty_rows) {
         if (row_removed[i] || lp.row_lower[i] != lp.row_upper[i] || row_active_nnz[i] < 2) {
@@ -2060,11 +2061,24 @@ Index Presolver::probeSingleEquations(LpProblem& lp, std::vector<bool>& col_remo
                 const auto [offset, scale] = substitution(t);
                 [[maybe_unused]] const bool done = substituteByBinary(
                     lp, t.col, k, offset, scale, col_removed, row_removed, row_active_nnz,
-                    col_active_nnz, next_dirty_rows, next_dirty_cols);
+                    col_active_nnz, next_dirty_rows, next_dirty_cols, &changed_rows);
                 assert(done);
             }
             ++changes;
             ++stats_.vars_removed;
+        }
+    }
+    // A changed row's columns, once a row rather than once a substitution: on
+    // bab1 (#969) 23,296 substitutions land in long rows, and walking those
+    // each time took most of presolve. The same columns come out dirty, as
+    // the ones a row lost since are marked where they were removed, and x_k
+    // always is.
+    std::ranges::sort(changed_rows);
+    const auto repeated = std::ranges::unique(changed_rows);
+    changed_rows.erase(repeated.begin(), repeated.end());
+    for (Index row : changed_rows) {
+        if (!row_removed[row]) {
+            markColsInRow(*work_, row, col_removed, next_dirty_cols);
         }
     }
     return changes;
@@ -6706,13 +6720,11 @@ Index Presolver::probingPass(LpProblem& lp, std::vector<bool>& col_removed,
     return changes;
 }
 
-bool Presolver::substituteByBinary(LpProblem& lp, Index s, Index r, Real offset, Real scale,
-                                   std::vector<bool>& col_removed,
-                                   const std::vector<bool>& row_removed,
-                                   std::vector<Index>& row_active_nnz,
-                                   std::vector<Index>& col_active_nnz,
-                                   std::vector<uint8_t>& next_dirty_rows,
-                                   std::vector<uint8_t>& next_dirty_cols) {
+bool Presolver::substituteByBinary(
+    LpProblem& lp, Index s, Index r, Real offset, Real scale, std::vector<bool>& col_removed,
+    const std::vector<bool>& row_removed, std::vector<Index>& row_active_nnz,
+    std::vector<Index>& col_active_nnz, std::vector<uint8_t>& next_dirty_rows,
+    std::vector<uint8_t>& next_dirty_cols, std::vector<Index>* changed_rows) {
     // x_s = offset + scale x_r: row i's a_s x_s becomes a_s scale x_r with
     // a_s offset moved to its sides. For the clique table's scale +-1 and
     // offset 0 or 1 both are exact and only the merged coefficient
@@ -6777,7 +6789,11 @@ bool Presolver::substituteByBinary(LpProblem& lp, Index s, Index r, Real offset,
             }
         }
         next_dirty_rows[update.row] = 1;
-        markColsInRow(*work_, update.row, col_removed, next_dirty_cols);
+        if (changed_rows != nullptr) {
+            changed_rows->push_back(update.row);
+        } else {
+            markColsInRow(*work_, update.row, col_removed, next_dirty_cols);
+        }
     }
 
     removeActiveColumn(*work_, s, col_removed, row_removed, row_active_nnz, col_active_nnz,

@@ -1155,12 +1155,15 @@ private:
     // and cost onto x_r and removes x_s, with a PostsolveDoubletonEquality.
     // Returns false, and changes nothing, when x_r's new coefficient in a
     // row (a_r + a_s scale, a_r = 0 where x_r was absent) would come out
-    // tiny but not zero.
+    // tiny but not zero. With `changed_rows`, appends the rows it changes
+    // there and leaves marking their columns dirty to the caller, who can
+    // then do it once a row over many substitutions.
     bool substituteByBinary(LpProblem& lp, Index s, Index r, Real offset, Real scale,
                             std::vector<bool>& col_removed, const std::vector<bool>& row_removed,
                             std::vector<Index>& row_active_nnz, std::vector<Index>& col_active_nnz,
                             std::vector<uint8_t>& next_dirty_rows,
-                            std::vector<uint8_t>& next_dirty_cols);
+                            std::vector<uint8_t>& next_dirty_cols,
+                            std::vector<Index>* changed_rows = nullptr);
     // substituteByBinary's refusal for one row: x_r's merged coefficient
     // new_r nearly cancelling to rounding (#343), or new_r or the side's
     // shift a_s offset not finite.

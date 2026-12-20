@@ -1790,6 +1790,30 @@ TEST_CASE("Presolve: equation probing refuses a row whole", "[presolve]") {
     CHECK(equationProbingChanges(model(1.5)) == 2);
 }
 
+TEST_CASE("Presolve: equation probing hands a changed row's columns to the next round",
+          "[presolve]") {
+    // 2 x0 + x1 + x2 = 2 and x0 + 2 x1 + x3 + y = 5, y in [1, 4]: the second
+    // row gives y in [1, 5], which does not imply its upper bound. x1 = 1 - x0
+    // leaves -x0 + x3 + y = 3 and y in [2, 4], so free column substitution
+    // takes y in the next round. y's own column never changes, so only the
+    // row's change can bring it back (#969).
+    const LpProblem lp =
+        denseRowModel({1, -2, 1, -1, 0}, {0, 0, 0, 0, 1}, {1, 1, 1, 1, 4}, {kB, kB, kB, kB, kC},
+                      {{2, 1, 1, 0, 0}, {1, 2, 0, 1, 1}}, {2, 5}, {2, 5});
+    PresolveOptions options = withEquationProbing(true);
+    options.enable_free_col_substitution = true;
+    // These would take y, or tighten its bounds, on their own.
+    options.enable_activity_bound_tightening = false;
+    options.enable_dual_fixing = false;
+    options.enable_implied_equations = false;
+    Presolver presolver;
+    const auto x = presolveSolvePostsolve(lp, presolver, options);
+    CHECK(presolver.stats().equation_probing_changes == 2);
+    CHECK(presolver.stats().free_col_substitution_changes == 1);
+    // x0 = 0, x1 = x2 = 1 and x3 = 1 cost -2; x0 = x3 = 1 costs 0.
+    CHECK_THAT(objectiveAt(lp, x), WithinAbs(-2.0, 1e-9));
+}
+
 TEST_CASE("Presolve: a dominated parallel column is fixed at its bound", "[presolve]") {
     // c1 = 3 > 2 * c0: moving x1 down by t and x0 up by 2t keeps both rows and
     // saves t, and x0 has no upper bound, so x1 = 0 at some optimum. The
