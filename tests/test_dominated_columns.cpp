@@ -198,10 +198,12 @@ TEST_CASE("Dominated columns: an implied bound fixes the dominated columns", "[p
         m.cost = {-1, -2, -2};
         CHECK(find(m).fixed == Fixings{{0, 0.0}, {2, 0.0}});
     }
-    SECTION("not without a finite bound") {
-        // x1 cannot be fixed, and x0's bound is no longer implied. x1's still
-        // is, and it fixes its equal x2.
+    SECTION("a column without the bound lets the other go to its own") {
+        // x1 can always make room for x0. Its bound 2 is implied too, so it
+        // fixes its equal x2.
         m.lower[1] = -kInf;
+        CHECK(find(m).fixed == Fixings{{0, 2.0}, {2, 0.0}});
+        m.upper[0] = kInf;  // Neither of the two has a bound to go to.
         CHECK(find(m).fixed == Fixings{{2, 0.0}});
     }
 }
@@ -322,6 +324,28 @@ TEST_CASE("Dominated columns: an integer column does not dominate a continuous o
     m.upper[0] = 1.5;
     CHECK(find(m).fixed == Fixings{{1, 0.0}});
     CHECK(checkOptimumKept(m) == 1);
+}
+
+TEST_CASE("Dominated columns: a pair is found whichever way its row is written", "[presolve]") {
+    // With the row as 2 x0 + 2 x1 = 3 x0 rises in it, else it falls.
+    Model m = {{-2, -1}, {0, 0}, {1.5, 2}, {kC, kI}, {{2, 2}}, {3}, {3}};
+    CHECK(find(m).fixed == Fixings{{1, 0.0}});
+    m.rows = {{-2, -2}};
+    m.row_lower = {-3};
+    m.row_upper = {-3};
+    CHECK(find(m).fixed == Fixings{{1, 0.0}});
+    CHECK(checkOptimumKept(m) == 1);
+}
+
+TEST_CASE("Dominated columns: a covering column without an upper bound", "[presolve]") {
+    // x0 can always take over from the dearer x1.
+    Model m = {{1, 2}, {0, 0}, {kInf, 1}, {kI, kI}, {{1, 1}}, {1}, {kInf}};
+    CHECK(find(m).fixed == Fixings{{1, 0.0}});
+    m.type = {kC, kI};
+    CHECK(find(m).fixed == Fixings{{1, 0.0}});
+    // Not x1 at 0.5, where x0 would have to rise by a half.
+    m.type = {kI, kC};
+    CHECK(find(m).fixed.empty());
 }
 
 TEST_CASE("Dominated columns: an integer column is fixed at a whole bound only", "[presolve]") {

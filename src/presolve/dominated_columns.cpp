@@ -19,7 +19,6 @@ constexpr Real kHugeBound = 1e20;
 /// A bound the rows imply on an integer column may miss a whole number by
 /// this much and still stand for it.
 constexpr Real kIntegerSlack = 1e-6;
-constexpr std::int64_t kBonusPerFixing = 10000;
 
 bool finite(Real v) {
     return std::abs(v) < kHugeBound;
@@ -401,22 +400,25 @@ private:
 
     /// Fix x or y if x dominates y and one of the cases in the header holds.
     void compare(Literal x, Literal y) {
-        if (topImplied(x)) {
-            if (fixable(y.col, bottom(y)) && dominates(x, y)) {
+        // The shift moves both columns by the same amount, in whole steps if
+        // either is integer. Such steps take an integer column to a whole
+        // bound, but not always a continuous one to its bound.
+        const bool can_lower = (!integral(x.col) || integral(y.col)) && fixable(y.col, bottom(y));
+        const bool can_raise = (!integral(y.col) || integral(x.col)) && fixable(x.col, top(x));
+        const bool top_implied = can_lower && topImplied(x);
+        if ((!top_implied && !can_raise) || !dominates(x, y)) {
+            return;
+        }
+        if (top_implied) {
+            fix(y.col, bottom(y));
+        } else if (topImplied(-y)) {
+            fix(x.col, top(x));
+        } else if (can_lower) {  // Two columns of the same kind.
+            if (fallsWith(-x, -y)) {
+                fix(x.col, top(x));
+            } else if (fallsWith(y, x)) {
                 fix(y.col, bottom(y));
             }
-            return;
-        }
-        // x's top and y's bottom are both reached by a shift in whole steps
-        // only between two integer columns.
-        if (integral(x.col) != integral(y.col) || !fixable(x.col, top(x)) ||
-            !fixable(y.col, bottom(y)) || !dominates(x, y)) {
-            return;
-        }
-        if (fallsWith(-x, -y)) {
-            fix(x.col, top(x));
-        } else if (fallsWith(y, x)) {
-            fix(y.col, bottom(y));
         }
     }
 
@@ -437,9 +439,7 @@ private:
                 const Literal y{k, sign};
                 const Signature sy = signature(y);
                 if (fixedCol(k) || fixedCol(x.col) || (sx.positive & ~sy.positive) != 0 ||
-                    (sy.negative & ~sx.negative) != 0 || !allows(rows.first, first, sign * a) ||
-                    // The shift moves both columns by the same amount.
-                    (integral(x.col) && !integral(k))) {
+                    (sy.negative & ~sx.negative) != 0 || !allows(rows.first, first, sign * a)) {
                     continue;
                 }
                 if (rows.second != -1 &&
@@ -455,7 +455,7 @@ private:
     /// units of work.
     [[nodiscard]] bool stopped() {
         const auto fixings = static_cast<std::int64_t>(out_.fixed.size());
-        out_.stopped = out_.stopped || out_.work > work_limit_ + kBonusPerFixing * fixings ||
+        out_.stopped = out_.stopped || out_.work > work_limit_ + kDominatedColumnBonus * fixings ||
                        poll_.passed(out_.work - polled_);
         polled_ = out_.work;
         return out_.stopped;

@@ -6439,7 +6439,8 @@ Index Presolver::fixDominatedColumns(LpProblem& lp, const std::vector<bool>& col
     // HiGHS's work limit, for all of the presolve's calls together.
     constexpr std::int64_t kMinWork = 10'000'000;
     const std::int64_t limit =
-        std::max(10 * static_cast<std::int64_t>(view.matrix.numNonzeros()), kMinWork) -
+        std::max(10 * static_cast<std::int64_t>(view.matrix.numNonzeros()), kMinWork) +
+        kDominatedColumnBonus * stats_.pairwise_dominated_col_changes -
         stats_.pairwise_dominated_col_work;
     const DominatedColumns found =
         findDominatedColumns(view, cost, limit, deadline_.limitBy(pass_deadline_));
