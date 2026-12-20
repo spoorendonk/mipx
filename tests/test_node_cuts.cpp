@@ -185,8 +185,10 @@ TEST_CASE("Node cuts: none with more threads or with the old tree cuts", "[nodec
         const Run run = solveWithNodeCuts(model, old_tree_cuts ? 1 : 2, old_tree_cuts);
         REQUIRE(run.result.status == Status::Optimal);
         CHECK_THAT(run.result.objective, WithinAbs(objective, 1e-4));
-        CHECK(run.stats.node_cut_calls == 0);
-        CHECK(run.cuts.empty());
+        // A build without oneTBB searches on one thread, with node cuts.
+        const bool none = old_tree_cuts || MipSolver::searchThreads(2) > 1;
+        CHECK((run.stats.node_cut_calls == 0) == none);
+        CHECK(run.cuts.empty() == none);
     }
 }
 
