@@ -1852,8 +1852,6 @@ TEST_CASE("Validity: presolve keeps the optimum of random models with large coef
     checkRandomLargeCoefs(992, 0, 400);
 }
 
-// 1 model in 400,000 fails (seed 993003, model 190268): presolve calls a
-// feasible model infeasible.
 TEST_CASE("Presolve fuzz: a random draw with large coefficients", "[.presolve-fuzz-large]") {
     checkRandomLargeCoefs(envInt("MIPX_FUZZ_SEED", 1), envInt("MIPX_FUZZ_FIRST", 0),
                           envInt("MIPX_FUZZ_COUNT", 4000));
@@ -2377,6 +2375,67 @@ TEST_CASE("Regression #993: no column is fixed where that moves an integer one b
             const auto result = solver.solve();
             REQUIRE(result.status == Status::Optimal);
             CHECK_THAT(result.objective, WithinAbs(objective(model.lp, model.best), 1e-6));
+        }
+    }
+}
+
+// Both models end in a row with coefficients of 5e-6, left where terms of 1e3
+// cancel. A feasible point misses it by a hair, and the Chvatal-Gomory step, which
+// scaled the row by 1e6, took that hair for a side one unit up: infeasible.
+TEST_CASE("Regression #1000: rounding a row of cancelled terms keeps the points a hair past it",
+          "[validity]") {
+    constexpr auto B = VarType::Binary;
+    constexpr auto I = VarType::Integer;
+    struct Model {
+        std::string name;
+        LpProblem lp;
+        std::vector<Real> best;
+        Real within;  // the optimum within the integrality tolerance
+    };
+    const std::vector<Model> models = {
+        // 7000 x0 - 7000.000005 x2 with x0 for x2, 1e-13 off by rounding.
+        // (0, 1, 0) misses the last row by 5e-6, which x0 = x2 = 7.2e-10 make up.
+        {"rounding",
+         makeModel(Sense::Minimize, {4, -4, 0}, {0, 0, 0}, {1, 1, 1}, {B, B, B},
+                   {{-2000000.0000000009, 0, 1999999.9999999991},
+                    {0, -99999.999999999884, -200000},
+                    {7000, 0, -14000}},
+                   {-kInf, -kInf, -kInf}, {0, -99999.999949999998, -5.0000000000000004e-06}),
+         {1, 1, 1},
+         -4},
+        // 1000 times the equation, which the point meets to 1e-14, taken from
+        // the last row.
+        {"equation",
+         makeModel(Sense::Maximize, {1, 3, -3, 3, -4}, {1, 0, 0, -1, -1}, {2, 1, 4, 1, 1},
+                   {I, I, I, I, I},
+                   {{3000, 0, 0, 3000.0000000000027, 1000},
+                    {0.99999999999999889, 1, -1.9999999999999969, -1.0000000000000007,
+                     -1.0000000000000004},
+                    {2000, 3000, 0, 0, -1000.0000000000005}},
+                   {6000, -8, 2000.0000050000001}, {kInf, -8, kInf}),
+         {1, 1, 4, 1, 1},
+         -8}};
+    std::vector<PresolveCase> cases = presolveCases();
+    cases.push_back({"MIP defaults", PresolveOptions::mip()});
+    PresolveOptions no_aggregator = PresolveOptions::mip();
+    no_aggregator.enable_aggregator = false;
+    cases.push_back({"MIP defaults, no aggregator", no_aggregator});
+    for (const Model& model : models) {
+        DYNAMIC_SECTION("model: " << model.name) {
+            REQUIRE(pointFeasible(model.lp, model.best, 1e-13));
+            for (const PresolveCase& pc : cases) {
+                auditPresolve(model.lp, pc);
+                auditPresolve(withoutObjective(model.lp), pc);
+            }
+            MipSolver solver;
+            solver.setVerbose(false);
+            solver.setNumThreads(1);
+            solver.load(model.lp);
+            const auto result = solver.solve();
+            REQUIRE(result.status == Status::Optimal);
+            INFO("objective " << result.objective);
+            CHECK((std::abs(result.objective - objective(model.lp, model.best)) <= 1e-6 ||
+                   std::abs(result.objective - model.within) <= 1e-6));
         }
     }
 }

@@ -7360,7 +7360,7 @@ Index Presolver::tightenCoefficients(LpProblem& lp, std::vector<bool>& col_remov
 // in its order: the Chvátal–Gomory strengthening of an all-integer
 // inequality, then strengthenCoefs on each one-sided row. Translated in
 // HiGHS's compensated arithmetic (cdouble.h) and tolerances. Deviations,
-// all but the last five outside the reductions' arithmetic:
+// all but the last six outside the reductions' arithmetic:
 // - The activity bounds are of the column bounds. HiGHS's also take the
 //   implied bounds it keeps apart from them; mipx's activity bound
 //   tightening writes those into the column bounds.
@@ -7391,6 +7391,12 @@ Index Presolver::tightenCoefficients(LpProblem& lp, std::vector<bool>& col_remov
 // - strengthenCoefs leaves a row whose d is within the feasibility tolerance
 //   and the row's recorded rounding. Every point of the columns' bounds meets
 //   such a row, and it would be left with coefficients that small (#994).
+// - A CG rounding allows for a miss of 1e-8 in the row as it is, as the
+//   bounds a row implies do (integerRoundTol), and for its recorded rounding,
+//   where that is more than HiGHS's 1e-7 of a unit. A substitution that leaves
+//   7000 - 7000.000005 of a column leaves 1e-13 of rounding, and 1000 times an
+//   equation met to 1e-14 leaves 1e-11. Scaled by 1e6 both are past 1e-7, and
+//   the side went up a whole unit (#1000).
 Index Presolver::strengthenIntegerRows(LpProblem& lp, const std::vector<bool>& col_removed,
                                        const std::vector<bool>& row_removed,
                                        std::vector<Index>& row_active_nnz,
@@ -7594,10 +7600,14 @@ Index Presolver::strengthenIntegerRows(LpProblem& lp, const std::vector<bool>& c
             // term is >= 0 here, so in a point short of the row no column
             // goes past rhs / |a|.
             CDouble rounded_rhs = 0.0;
+            const Real rounding = foldedRounding(i);
             const auto roundRow = [&](Real s) {
                 bool accept = false;
                 const CDouble scalar = s;
-                rounded_rhs = ceil(rhs * scalar - kPrimalFeasTol);
+                // One unit of the rounded row is 1 / s of this one.
+                const Real tol =
+                    std::max(kPrimalFeasTol, integerRoundTol(1.0 / s, true) + rounding * s);
+                rounded_rhs = ceil(rhs * scalar - tol);
                 if (rounded_rhs <= kPrimalFeasTol) {
                     return false;
                 }
