@@ -45,6 +45,7 @@
 #include "cdouble.h"
 #include "compensated_sum.h"
 #include "dependent_equations.h"
+#include "dominated_columns.h"
 #include "dual_bounds.h"
 #include "enumeration.h"
 #include "integral_scale.h"
@@ -552,6 +553,8 @@ constexpr PresolveRuleStat kRuleStats[] = {
     {"mip_singleton_exchange", &PresolveStats::mip_singleton_exchange_changes,
      &PresolveStats::mip_singleton_exchange_seconds},
     {"parity_fixing", &PresolveStats::parity_fixing_changes, &PresolveStats::parity_fixing_seconds},
+    {"pairwise_dominated_col", &PresolveStats::pairwise_dominated_col_changes,
+     &PresolveStats::pairwise_dominated_col_seconds},
     {"enumeration", &PresolveStats::enumeration_changes, &PresolveStats::enumeration_seconds},
     {"probing", &PresolveStats::probing_changes, &PresolveStats::probing_seconds},
     // HiGHS's bench calls the rule dependent_equations.
@@ -6422,6 +6425,38 @@ Index Presolver::fixParities(LpProblem& lp, const std::vector<bool>& col_removed
     return changes;
 }
 
+Index Presolver::fixDominatedColumns(LpProblem& lp, const std::vector<bool>& col_removed,
+                                     const std::vector<bool>& row_removed,
+                                     std::vector<uint8_t>& next_dirty_rows,
+                                     std::vector<uint8_t>& next_dirty_cols) {
+    const LpProblem view = propagationView(lp, col_removed, row_removed);
+    std::vector<Real> cost = lp.obj;
+    if (lp.sense == Sense::Maximize) {
+        for (Real& c : cost) {
+            c = -c;
+        }
+    }
+    // HiGHS's work limit, for all of the presolve's calls together.
+    constexpr std::int64_t kMinWork = 10'000'000;
+    const std::int64_t limit =
+        std::max(10 * static_cast<std::int64_t>(view.matrix.numNonzeros()), kMinWork) -
+        stats_.pairwise_dominated_col_work;
+    const DominatedColumns found =
+        findDominatedColumns(view, cost, limit, deadline_.limitBy(pass_deadline_));
+    ++stats_.pairwise_dominated_col_calls;
+    stats_.pairwise_dominated_col_work += found.work;
+    stats_.pairwise_dominated_col_stops += found.stopped ? 1 : 0;
+    // A bound taken as implied by a displaced row may not be.
+    rounded_by_a_hair_ = rounded_by_a_hair_ || (row_displaced_ && !found.fixed.empty());
+    for (const auto& [j, value] : found.fixed) {
+        lp.col_lower[j] = value;
+        lp.col_upper[j] = value;
+        next_dirty_cols[j] = 1;  // Ordinary fixed-column elimination and postsolve.
+        markRowsTouchingCol(*work_, j, row_removed, next_dirty_rows);
+    }
+    return static_cast<Index>(found.fixed.size());
+}
+
 Index Presolver::enumerationPass(LpProblem& lp, std::vector<bool>& col_removed,
                                  std::vector<bool>& row_removed, std::vector<Index>& row_active_nnz,
                                  std::vector<Index>& col_active_nnz,
@@ -7404,6 +7439,7 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
     sparsify_pending_ = true;
     enumeration_productive_ = true;
     parity_productive_ = true;
+    pairwise_domination_productive_ = true;
     try_probing_ = true;
 
     // Work on a copy.
@@ -7858,6 +7894,19 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
             parity_productive_ = ch > 0;
             stats_.parity_fixing_changes += ch;
             stats_.bounds_tightened += ch;
+            total_changes += ch;
+            held_changes += ch;
+        }
+
+        // Pairwise dominated columns (#966), before probing as in HiGHS.
+        if (options_.enable_pairwise_dominated_columns && !native_sos && !lp_only &&
+            pairwise_domination_productive_ && held_changes == 0 && !infeasible_) {
+            ch = timed(stats_.pairwise_dominated_col_seconds, [&] {
+                return fixDominatedColumns(lp, col_removed, row_removed, next_dirty_rows,
+                                           next_dirty_cols);
+            });
+            pairwise_domination_productive_ = ch > 0;
+            stats_.pairwise_dominated_col_changes += ch;
             total_changes += ch;
             held_changes += ch;
         }

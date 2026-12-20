@@ -82,6 +82,7 @@ add_library(mipx STATIC
     heuristics/runtime.cpp
     heuristics/symmetry.cpp
     presolve/dependent_equations.cpp
+    presolve/dominated_columns.cpp
     presolve/dual_bounds.cpp
     presolve/enumeration.cpp
     presolve/presolve_probing.cpp

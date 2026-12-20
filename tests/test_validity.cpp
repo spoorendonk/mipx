@@ -868,6 +868,10 @@ std::vector<PresolveCase> presolveCases() {
     PresolveOptions parity = o;
     parity.enable_parity_fixing = true;
     cases.push_back({"parity fixing (opt-in)", parity});
+    // A dual rule: with no objective it drops feasible points, as the next.
+    PresolveOptions pairwise = o;
+    pairwise.enable_pairwise_dominated_columns = true;
+    cases.push_back({"pairwise dominated columns (opt-in)", pairwise, false});
     // Weak domination fixes a column with a zero reduced cost, so with no
     // objective it drops feasible points, as dual fixing does.
     PresolveOptions dominated = o;
@@ -919,10 +923,11 @@ std::vector<PresolveCase> presolveCases() {
     all.enable_dual_implied_equations = true;
     all.enable_equation_probing = true;
     all.enable_parity_fixing = true;
-    cases.push_back({"all opt-in but parallel columns and single equations", all});
+    cases.push_back({"all opt-in that projects", all});
     all.enable_parallel_cols = true;
     all.enable_single_equation_dual_fixing = true;
     all.enable_dominated_columns = true;
+    all.enable_pairwise_dominated_columns = true;
     cases.push_back({"all opt-in", all, false});
     return cases;
 }
@@ -952,6 +957,8 @@ std::vector<PresolveReduction> presolveReductions() {
          [](const PresolveOptions& o) { return o.enable_equation_probing; }},
         {"parity fixing", &PresolveStats::parity_fixing_changes,
          [](const PresolveOptions& o) { return o.enable_parity_fixing; }},
+        {"pairwise dominated columns", &PresolveStats::pairwise_dominated_col_changes,
+         [](const PresolveOptions& o) { return o.enable_pairwise_dominated_columns; }},
         {"forcing rows", &PresolveStats::forcing_row_changes,
          [](const PresolveOptions& o) { return o.enable_forcing_rows; }},
         {"dominated rows", &PresolveStats::dominated_row_changes, always},

@@ -252,6 +252,14 @@ struct PresolveStats {
     /// Calls of that rule whose back substitution stopped at its work limit,
     /// which may miss fixed columns too.
     Index parity_back_stops = 0;
+    /// Columns fixed because another column dominates them
+    /// (enable_pairwise_dominated_columns, #966).
+    Index pairwise_dominated_col_changes = 0;
+    /// That rule's calls, its work, and its calls that stopped at the work
+    /// limit or the deadline.
+    Index pairwise_dominated_col_calls = 0;
+    std::int64_t pairwise_dominated_col_work = 0;
+    Index pairwise_dominated_col_stops = 0;
     /// Parallel continuous columns fixed (dominated) or merged (#308).
     Index parallel_col_changes = 0;
     /// Implied-free column singletons substituted out with their row (#324).
@@ -359,6 +367,7 @@ struct PresolveStats {
     Real doubleton_eq_seconds = 0.0;
     Real equation_probing_seconds = 0.0;
     Real parity_fixing_seconds = 0.0;
+    Real pairwise_dominated_col_seconds = 0.0;
     Real forcing_row_seconds = 0.0;
     Real dominated_row_seconds = 0.0;
     Real duplicate_row_seconds = 0.0;
@@ -757,6 +766,17 @@ struct PresolveOptions {
     /// while it finds something; not with the proof log. On by default for a
     /// MIP (mip()).
     bool enable_parity_fixing = false;
+    /// Pairwise dominated columns (#966), after HiGHS 1.16.1: a column is
+    /// fixed at a bound if another column, read upwards or downwards, has
+    /// no greater cost and no greater coefficient in any row (written as
+    /// <=) and the rows imply the bound that column moves to. See
+    /// presolve/dominated_columns.h for the cases covered. Runs on a MIP
+    /// only, at a fixpoint of the cheap reductions, again while it fixes
+    /// something; not with native SOS. A presolve's calls together take at
+    /// most max(10 nonzeros, 1e7) units of work, and 10,000 more for each
+    /// column fixed, as HiGHS's. Off by default. `enable_dominated_columns`
+    /// is another rule, for LPs, from dual bounds.
+    bool enable_pairwise_dominated_columns = false;
 
     /// A MIP's defaults (#737): the member defaults above, which are an LP's
     /// for any method, with the rules that a MIP panel supports switched on.
@@ -1063,6 +1083,13 @@ private:
                       const std::vector<bool>& row_removed, std::vector<uint8_t>& next_dirty_rows,
                       std::vector<uint8_t>& next_dirty_cols);
 
+    /// Pairwise dominated columns (enable_pairwise_dominated_columns, #966;
+    /// described there). Returns the number of columns fixed.
+    Index fixDominatedColumns(LpProblem& lp, const std::vector<bool>& col_removed,
+                              const std::vector<bool>& row_removed,
+                              std::vector<uint8_t>& next_dirty_rows,
+                              std::vector<uint8_t>& next_dirty_cols);
+
     /// Simple probing on a single equation (enable_equation_probing, #752;
     /// see the definition).
     Index probeSingleEquations(LpProblem& lp, std::vector<bool>& col_removed,
@@ -1256,6 +1283,9 @@ private:
     /// Parity fixing runs at a fixpoint only while its last call tightened
     /// a bound.
     bool parity_productive_ = true;
+    /// Pairwise dominated columns run at a fixpoint only while their last
+    /// call fixed one.
+    bool pairwise_domination_productive_ = true;
     /// HiGHS's tryProbing: probing runs at the next fixpoint (#751). Set
     /// before the first call; after each, while HiGHS's probe budget lasts
     /// and the call ended in its early abort or removed more than 1% of the
