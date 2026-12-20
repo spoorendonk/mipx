@@ -985,49 +985,126 @@ CliRun runFeaturesForProbing(const std::string& flags) {
 
 }  // namespace
 
-TEST_CASE("CLI: --help lists the feature flags", "[cli]") {
-    const auto run = runSolver("--help");
+namespace {
 
-    CHECK(run.exit_code == 0);
-    CHECK(runSolver("'" + testDataDir() + "/cli_features.mps' --help").exit_code == 0);
-    CHECK(run.mentions("--pre-lp-propagation|--no-pre-lp-propagation"));
-    CHECK(run.mentions("--lp-folding"));
-    CHECK(run.mentions("--lp-folding-crossover"));
-    CHECK(run.mentions("--lazy-rows"));
-    CHECK(run.mentions("--sifting"));
-    CHECK(run.mentions("--sifting-give-up-share F"));
-    CHECK(run.mentions("--sifting-give-up-iters F"));
-    CHECK(run.mentions("--sifting-trace"));
-    CHECK(run.mentions("--dual-triangular-crash off|gub|network"));
-    for (const char* flag : {"--probing",
-                             "--no-probing",
-                             "--probing-rounds",
-                             "--probing-probes",
-                             "--probing-time",
-                             "--probing-work",
-                             "--probing-implications",
-                             "--no-probing-implications",
-                             "--probing-vubs",
-                             "--no-probing-vubs",
-                             "--presolve-probing",
-                             "--no-presolve-probing",
-                             "--presolve-probing-time",
-                             "--no-root-cut-orthogonal-selection",
-                             "--no-root-cut-retry-backoff",
-                             "--clique-table",
-                             "--no-clique-table",
-                             "--plunge-depth",
-                             "--no-plunge",
-                             "--plunge-bound-quotient",
-                             "--plunge-gap-quotient",
-                             "--best-bound-interval",
-                             "--dual-primal-devex",
-                             "--dual-no-primal-devex",
-                             "--dual-dense-row-price",
-                             "--dual-row-price-actual-work"}) {
-        INFO(flag);
-        CHECK(run.mentions(flag));
+/// An option as `--help` lists it.
+struct HelpOption {
+    std::vector<std::string> names;   ///< Every spelling, "[no-]" written out as two.
+    std::vector<std::string> values;  ///< The placeholders of the values it takes.
+    std::string text;                 ///< Description and default, on one line.
+};
+
+/// The options in the text of `--help`: an entry starts two columns in, and its text
+/// follows after two spaces or more, or on the next lines, further in.
+std::vector<HelpOption> parseHelp(const std::string& help) {
+    std::vector<HelpOption> options;
+    std::istringstream lines(help);
+    for (std::string line; std::getline(lines, line);) {
+        if (line.starts_with("  -")) {
+            const auto gap = line.find("  ", 2);
+            std::istringstream left(line.substr(2, gap == std::string::npos ? gap : gap - 2));
+            HelpOption option;
+            for (std::string word; left >> word;) {
+                if (!word.starts_with('-')) {
+                    option.values.push_back(word);
+                    continue;
+                }
+                if (word.ends_with(',')) {
+                    word.pop_back();
+                }
+                const auto no = word.find("[no-]");
+                if (no == std::string::npos) {
+                    option.names.push_back(word);
+                } else {
+                    option.names.push_back(word.substr(0, no) + word.substr(no + 5));
+                    option.names.push_back(word.substr(0, no) + "no-" + word.substr(no + 5));
+                }
+            }
+            options.push_back(option);
+            line = gap == std::string::npos ? "" : line.substr(gap);
+        } else if (!line.starts_with("   ")) {
+            continue;
+        }
+        if (const auto at = line.find_first_not_of(' '); at != std::string::npos) {
+            REQUIRE_FALSE(options.empty());
+            std::string& text = options.back().text;
+            text += (text.empty() ? "" : " ") + line.substr(at);
+        }
     }
+    return options;
+}
+
+}  // namespace
+
+TEST_CASE("CLI: --help and --version answer anywhere on the line", "[cli]") {
+    const auto help = runSolver("--help");
+    CHECK(help.exit_code == 0);
+    CHECK(help.output.starts_with("Usage: mipx-solve"));
+    for (const char* args : {"-h", "no_such_model.mps --threads --help"}) {
+        INFO(args);
+        const auto run = runSolver(args);
+        CHECK(run.exit_code == 0);
+        CHECK(run.output == help.output);
+    }
+
+    // The version is CMake's, and pyproject.toml holds the Python package's.
+    std::ifstream pyproject(testDataDir() + "/../../pyproject.toml");
+    REQUIRE(pyproject.is_open());
+    const std::regex version_line("version = \"([0-9.]+)\"");
+    std::smatch version;
+    std::string line;
+    while (std::getline(pyproject, line) && !std::regex_match(line, version, version_line)) {
+    }
+    REQUIRE(version.size() == 2);
+    const auto run = runSolver("no_such_model.mps --version");
+    CHECK(run.exit_code == 0);
+    CHECK(run.output == "mipx-solve " + version[1].str() + "\n");
+}
+
+// The parser refuses what the help does not list, so an option cannot work
+// without being documented; this is the reverse, and that the refusal is there.
+TEST_CASE("CLI: the parser accepts every option --help lists, and no other", "[cli]") {
+    const auto options = parseHelp(runSolver("--help").output);
+    CHECK(options.size() > 200);
+
+    // The parser runs before the reader, so a missing model keeps each run short.
+    const std::string model = "/no_such_dir/no_such_model.mps ";
+    std::string flags;
+    for (const auto& option : options) {
+        for (const auto& name : option.names) {
+            INFO(name);
+            CHECK_FALSE(option.text.empty());
+            if (option.values.empty()) {
+                if (name != "--help" && name != "-h" && name != "--version") {
+                    flags += " " + name;
+                }
+                continue;
+            }
+            // A bad value is an answer too: the option is known.
+            std::string args = model + name;
+            for (const auto& value : option.values) {
+                args += value == "FILE" ? " /dev/null" : " 1";
+            }
+            const auto run = runSolver(args);
+            CHECK(run.exit_code != 0);
+            CHECK_FALSE(run.mentions("Unknown argument"));
+            CHECK_FALSE(run.mentions("needs a value"));
+            CHECK_FALSE(run.mentions("needs two values"));
+
+            const auto bare = runSolver(model + name);
+            CHECK(bare.exit_code == 1);
+            CHECK(bare.mentions("Error: " + name + " needs "));
+        }
+    }
+    CHECK(flags.find(" --no-presolve ") != std::string::npos);
+    const auto run = runSolver(model + flags);
+    CHECK(run.exit_code == 1);
+    INFO(run.output);
+    CHECK_FALSE(run.mentions("Unknown argument"));
+
+    const auto unknown = runSolver(model + "--no-such-option");
+    CHECK(unknown.exit_code == 1);
+    CHECK(unknown.mentions("Unknown argument: --no-such-option\n"));
 }
 
 TEST_CASE("CLI: pre-LP propagation is opt-in", "[cli]") {
@@ -1104,7 +1181,6 @@ TEST_CASE("CLI: each opt-in presolve rule flag reaches the presolve options", "[
     const auto off = runSolver(model);
     CHECK(off.exit_code == 0);
     CHECK_FALSE(off.mentions("Presolve opt-in rules:"));
-    const auto help = runSolver("--help");
     CHECK_FALSE(off.mentions("Presolve default rules off:"));
     for (const char* rule :
          {"forcing-rows", "dual-fixing", "dependent-equations", "implied-equations",
@@ -1120,7 +1196,6 @@ TEST_CASE("CLI: each opt-in presolve rule flag reaches the presolve options", "[
         const auto on = runSolver(model + "--no" + flag.substr(1) + " " + flag);
         CHECK(on.exit_code == 0);
         CHECK_FALSE(on.mentions("Presolve default rules off:"));
-        CHECK(help.mentions(flag + "|--no" + flag.substr(1)));
     }
     for (const char* rule :
          {"coeff-tightening", "free-col-substitution", "zero-cost-singletons", "dominated-columns",
@@ -1135,7 +1210,6 @@ TEST_CASE("CLI: each opt-in presolve rule flag reaches the presolve options", "[
         const auto toggled = runSolver(model + flag + " --no" + flag.substr(1));
         CHECK(toggled.exit_code == 0);
         CHECK_FALSE(toggled.mentions("Presolve opt-in rules:"));
-        CHECK(help.mentions(flag + "|--no" + flag.substr(1)));
     }
     // Two rules are named in table order, whatever the order of the flags.
     CHECK(runSolver(model + "--presolve-parallel-cols --presolve-coeff-tightening")
@@ -1172,13 +1246,11 @@ TEST_CASE("CLI: the aggregator is an LP default for --dual and --barrier", "[cli
     CHECK(pdlp.mentions("aggregator=1"));
     CHECK(pdlp.mentions("Presolve opt-in rules: aggregator\n"));
     const auto help = runSolver("--help");
+    CHECK(help.mentions(
+        "Under --barrier on the CPU: dual-implied-equations off, skip-bound-only-rounds off.\n"));
     CHECK(
-        help.mentions("On an LP under --barrier on the CPU: dual-implied-equations off, "
-                      "skip-bound-only-rounds off.\n"));
-    CHECK(
-        help.mentions("On an LP under --pdlp, --concurrent-root or a --barrier that may use the "
-                      "GPU: aggregator off, "
-                      "dual-implied-equations off, aggregator-cancellation off, "
+        help.mentions("Under --pdlp, --concurrent-root or a --barrier that may use the GPU: "
+                      "aggregator off, dual-implied-equations off, aggregator-cancellation off, "
                       "skip-bound-only-rounds off.\n"));
 }
 
@@ -1201,14 +1273,17 @@ TEST_CASE("CLI: a MIP does not report the LP-only default presolve rules", "[cli
 // MIP default; on either problem type, only a flag that moves a rule from
 // that type's default is reported, and the flags reach the MIP solver.
 TEST_CASE("CLI: a MIP takes the MIP presolve rule defaults", "[cli]") {
-    const auto help = runSolver("--help");
-    const std::string label = "Presolve rules whose default differs on a MIP from an LP's: ";
-    const auto at = help.output.find(label);
-    REQUIRE(at != std::string::npos);
-    const auto end = help.output.find(".\n", at);
-    REQUIRE(end != std::string::npos);
-    const std::string list = help.output.substr(at + label.size(), end - at - label.size());
-    CHECK((list == "none") ==
+    // "(default off, on for a MIP)": the rule, and its default on a MIP.
+    std::vector<std::pair<std::string, bool>> differing;
+    const std::string prefix = "--presolve-";
+    for (const auto& option : parseHelp(runSolver("--help").output)) {
+        const bool on = option.text.ends_with("(default off, on for a MIP)");
+        if (option.names.front().starts_with(prefix) &&
+            (on || option.text.ends_with("(default on, off for a MIP)"))) {
+            differing.emplace_back(option.names.front().substr(prefix.size()), on);
+        }
+    }
+    CHECK(differing.empty() ==
           (mipx::PresolveOptions::mip() == mipx::PresolveOptions::dualSimplex()));
 
     const auto mip_defaults = runFeatures("");
@@ -1216,17 +1291,7 @@ TEST_CASE("CLI: a MIP takes the MIP presolve rule defaults", "[cli]") {
     CHECK_FALSE(mip_defaults.mentions("Presolve opt-in rules:"));
     CHECK_FALSE(mip_defaults.mentions("Presolve default rules off:"));
     const std::string lp = "'" + testDataDir() + "/presolve_aggregator.lp' --dual --threads 1 ";
-    for (std::size_t pos = 0; list != "none" && pos < list.size();) {
-        auto next = list.find(", ", pos);
-        if (next == std::string::npos) {
-            next = list.size();
-        }
-        const std::string item = list.substr(pos, next - pos);
-        pos = next + 2;
-        const auto space = item.rfind(' ');
-        REQUIRE(space != std::string::npos);
-        const std::string rule = item.substr(0, space);
-        const bool mip_on = item.substr(space + 1) == "on";
+    for (const auto& [rule, mip_on] : differing) {
         INFO(rule);
         const std::string on = "--presolve-" + rule;
         const std::string off = "--no-presolve-" + rule;

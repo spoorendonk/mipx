@@ -27,7 +27,7 @@ if(MIPX_USE_CCACHE AND NOT CMAKE_CXX_COMPILER_LAUNCHER)
     endif()
 endif()
 
-project(mipx LANGUAGES CXX)
+project(mipx VERSION 0.1.0 LANGUAGES CXX)
 
 find_package(CUDAToolkit QUIET)
 
@@ -209,7 +209,9 @@ add_subdirectory(src)
 # --- CLI executable ---
 
 if(MIPX_BUILD_CLI)
-    add_executable(mipx-solve src/cli/main.cpp)
+    add_executable(mipx-solve src/cli/main.cpp src/cli/help.cpp)
+    set_source_files_properties(src/cli/main.cpp PROPERTIES
+        COMPILE_DEFINITIONS "MIPX_VERSION=\"${PROJECT_VERSION}\"")
     target_link_libraries(mipx-solve PRIVATE mipx)
     mipx_set_compiler_flags(mipx-solve)
 

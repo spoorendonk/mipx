@@ -681,6 +681,7 @@ public:
     /// Opt in to compact indexed heaps for the branch-and-bound frontier.
     void setCompactNodeQueue(bool enabled) { compact_node_queue_ = enabled; }
     void setTimeLimit(double seconds) { time_limit_ = seconds; }
+    [[nodiscard]] double getTimeLimit() const { return time_limit_; }
     void setGapTolerance(Real tol) { gap_tol_ = tol; }
     void setVerbose(bool v) {
         verbose_ = v;
@@ -932,9 +933,13 @@ public:
     void setRootLpRoundingIterLimit(Int iterations) {
         root_lp_rounding_iter_limit_ = std::max<Int>(0, iterations);
     }
+    [[nodiscard]] Int getRootLpRoundingIterLimit() const { return root_lp_rounding_iter_limit_; }
     /// Run LP-free Feasibility Jump before the root relaxation.
     void setPreRootFeasibilityJumpEnabled(bool enabled) {
         pre_root_feasibility_jump_enabled_ = enabled;
+    }
+    [[nodiscard]] bool getPreRootFeasibilityJumpEnabled() const {
+        return pre_root_feasibility_jump_enabled_;
     }
     /// Searches to add, one at a time, while that one finds no point. They share its
     /// deadline, and each has its own work cap. They recompute the jump target of a non-binary
@@ -943,10 +948,16 @@ public:
     void setPreRootFeasibilityJumpFreshRetries(Int retries) {
         pre_root_feasibility_jump_fresh_retries_ = std::max<Int>(0, retries);
     }
+    [[nodiscard]] Int getPreRootFeasibilityJumpFreshRetries() const {
+        return pre_root_feasibility_jump_fresh_retries_;
+    }
     /// Work cap of each of those searches, as a multiple of the matrix nonzeros (at
     /// least 1).
     void setPreRootFeasibilityJumpFreshWork(Int per_nonzero) {
         pre_root_feasibility_jump_fresh_work_ = std::max<Int>(1, per_nonzero);
+    }
+    [[nodiscard]] Int getPreRootFeasibilityJumpFreshWork() const {
+        return pre_root_feasibility_jump_fresh_work_;
     }
     /// Work, as a multiple of the matrix nonzeros, that a search with a point may spend
     /// without finding a better one, with four times as much in all and at most 2^28. It
@@ -955,11 +966,17 @@ public:
     void setPreRootFeasibilityJumpObjectiveWork(Int per_nonzero) {
         pre_root_feasibility_jump_objective_work_ = std::max<Int>(0, per_nonzero);
     }
+    [[nodiscard]] Int getPreRootFeasibilityJumpObjectiveWork() const {
+        return pre_root_feasibility_jump_objective_work_;
+    }
     /// Run that jump on the loaded model too, before presolve (#897). Presolve then
     /// keeps only points as good as the one it found, and the jump on the reduced
     /// model starts from that point's image. Needs presolve and the pre-root jump.
     void setFeasibilityJumpBeforePresolve(bool enabled) {
         feasibility_jump_before_presolve_ = enabled;
+    }
+    [[nodiscard]] bool getFeasibilityJumpBeforePresolve() const {
+        return feasibility_jump_before_presolve_;
     }
     void setPreRootLpFreeEnabled(bool enabled) { pre_root_lp_free_enabled_ = enabled; }
     void setPreRootLpFreeWorkBudget(double max_work_units) {
@@ -975,11 +992,13 @@ public:
     /// incumbent. A sub-MIP it starts never runs it again. Only read with
     /// setRootSubMipsEnabled(false), as those include it.
     void setSubMipRensEnabled(bool enabled) { submip_rens_enabled_ = enabled; }
+    [[nodiscard]] bool getSubMipRensEnabled() const { return submip_rens_enabled_; }
     /// Run HiGHS's root sub-MIPs after the cuts (#765), with or without an
     /// incumbent, which is then their cutoff: the root reduced-cost heuristic,
     /// then the sub-MIP RENS. The sub-MIPs run them too, down to
     /// kMaxRootSubMipLevel.
     void setRootSubMipsEnabled(bool enabled) { root_submips_enabled_ = enabled; }
+    [[nodiscard]] bool getRootSubMipsEnabled() const { return root_submips_enabled_; }
     static constexpr Int kMaxRootSubMipLevel = 10;
     /// How deep this solve is nested in root sub-MIPs, 0 for a solve of its
     /// own. A nested one may spend 80% of its LP iterations on its own root
@@ -995,21 +1014,25 @@ public:
     /// the trees of the root sub-MIPs, which are always serial. Off with
     /// setRootSubMipsEnabled(false).
     void setSubMipRinsEnabled(bool enabled) { submip_rins_enabled_ = enabled; }
+    [[nodiscard]] bool getSubMipRinsEnabled() const { return submip_rins_enabled_; }
     /// Hold RINS in the solve's own tree to its LP iteration budget without the
     /// root sub-MIPs' iterations, in what it used and in the total (#967). They
     /// keep their own limit. Off by default. Deviation: HiGHS has one account for
     /// them all, where the root sub-MIPs alone can keep RINS out of the tree.
     void setSubMipRinsOwnAllowance(bool enabled) { submip_rins_own_allowance_ = enabled; }
+    [[nodiscard]] bool getSubMipRinsOwnAllowance() const { return submip_rins_own_allowance_; }
     /// Hold each call of RINS in the solve's own tree to what is left of RINS's
     /// LP iteration limit when it starts, and at least 10000, counted as that
     /// limit counts them (#971). The sub-MIP and those nested in it stop there
     /// with the points they have. Off by default: the limit then only decides
     /// whether a call starts, as in HiGHS.
     void setSubMipRinsIterationLimit(bool enabled) { submip_rins_iteration_limit_ = enabled; }
+    [[nodiscard]] bool getSubMipRinsIterationLimit() const { return submip_rins_iteration_limit_; }
     /// setStallNodeLimit of the root sub-MIPs and RINS's that this solve starts
     /// itself (#881). Zero is no limit. The default is HiGHS's 12. HiGHS also has
     /// it for the sub-MIPs nested in those, where it cost turia its incumbent.
     void setSubMipStallNodes(Int nodes) { submip_stall_nodes_ = std::max<Int>(0, nodes); }
+    [[nodiscard]] Int getSubMipStallNodes() const { return submip_stall_nodes_; }
     /// setPlungeControls of the root sub-MIPs and RINS's, and of the sub-MIPs
     /// nested in them: at most `depth` dives in a row, with a bound quotient of
     /// 0.05 (#947). Zero is no plunging. The default is HiGHS's 100 nodes; the
@@ -1135,6 +1158,9 @@ public:
     void setStrongBranchReliability(Int samples) {
         branching_rule_.setReliabilityThreshold(samples);
     }
+    [[nodiscard]] Int getStrongBranchReliability() const {
+        return branching_rule_.reliabilityThreshold();
+    }
     /// Below the root, a side that a strong-branch probe refutes tightens the
     /// node by the other side's bound, and the node is solved again without
     /// being counted again, instead of branching on the column (#921). Each
@@ -1236,6 +1262,7 @@ public:
     /// way from there to the bound that prunes a node. Without an incumbent, or
     /// with nullopt (the default), setPlungeControls' quotient applies.
     void setPlungeGapQuotient(std::optional<Real> quotient) { plunge_gap_quotient_ = quotient; }
+    [[nodiscard]] std::optional<Real> getPlungeGapQuotient() const { return plunge_gap_quotient_; }
     /// Serial search only: after a best-bound node, at least one of the next
     /// `picks` picks from the queue takes the best-bound node again, whatever the
     /// policy, so that the bound keeps moving. Nodes dived into are not picks.
@@ -1243,6 +1270,7 @@ public:
     /// pick that is due then follows it. 0 (the default) disables it. HiGHS uses
     /// 10 (HighsMipSolver.cpp, prepareNodes).
     void setBestBoundInterval(Int picks) { best_bound_interval_ = std::max<Int>(0, picks); }
+    [[nodiscard]] Int getBestBoundInterval() const { return best_bound_interval_; }
     /// Search the serial tree depth first while there is no incumbent. A dive
     /// starts at the node the queue's policy picks and follows one child after
     /// every branch, with no depth or bound limit. At a dead end it goes on with
@@ -1345,6 +1373,9 @@ public:
     /// a new incumbent lowers the cutoff. On by default at every thread count
     /// (#233 with one thread, #770 with four).
     void setObjectivePropagationEnabled(bool enabled) { objective_propagation_enabled_ = enabled; }
+    [[nodiscard]] bool getObjectivePropagationEnabled() const {
+        return objective_propagation_enabled_;
+    }
     /// Objective integrality (#261, #999): after presolve, and again before the
     /// tree search, detect whether a best solution's objective lies on a
     /// lattice offset + k s (see ObjectiveLattice), columns implied integer
@@ -1466,8 +1497,12 @@ public:
     /// A pass that fixes no column leaves the root's bounds and LP as they
     /// were (#772). On by default (#772's held-out check).
     void setCutoffProbing(bool enabled) { cutoff_probing_enabled_ = enabled; }
+    [[nodiscard]] bool getCutoffProbing() const { return cutoff_probing_enabled_; }
     /// Stop it once its work (CutoffProbingStats::work) reaches this; 0 = no limit.
     void setCutoffProbingWorkLimit(std::uint64_t work) { cutoff_probing_work_limit_ = work; }
+    [[nodiscard]] std::uint64_t getCutoffProbingWorkLimit() const {
+        return cutoff_probing_work_limit_;
+    }
     /// Presolve the reduced model again and restart on it when the root's
     /// global fixings settle at least 2.5% of the integer columns (#764).
     /// On by default. It needs presolve, and is skipped with native SOS and
@@ -1475,12 +1510,14 @@ public:
     /// a restart the result's nodes, LP iterations, work and time are totals,
     /// and the other statistics are those of the last run.
     void setRootRestart(bool enabled) { root_restart_enabled_ = enabled; }
+    [[nodiscard]] bool getRootRestart() const { return root_restart_enabled_; }
     const MipRootRestartStats& getRootRestartStats() const { return root_restart_stats_; }
     /// After a restarted root's own cut loop, add the cuts that were in the LP of
     /// the root before it and that the new LP's point violates, carried through
     /// the presolve in between (#958). They stay cuts: presolve does not see
     /// them, and they can leave the LP again. On by default.
     void setRestartCuts(bool enabled) { restart_cuts_enabled_ = enabled; }
+    [[nodiscard]] bool getRestartCuts() const { return restart_cuts_enabled_; }
     /// With an incumbent or a cutoff at hand after the root LP, fix by reduced
     /// costs and by one pass of cutoff probing (where that is on) before the
     /// root cut loop, and restart at once if 10% of the integer columns are
@@ -1496,10 +1533,12 @@ public:
     /// after it, and add them again at the tree nodes that violate them
     /// (#766). One thread only: parallel workers share node bases.
     void setRootCutRemoval(bool enabled) { root_cut_removal_enabled_ = enabled; }
+    [[nodiscard]] bool getRootCutRemoval() const { return root_cut_removal_enabled_; }
     /// Perturb the costs at the warm start of the root cut loop's LP solves
     /// (DualSimplexOptions::warm_cost_perturbation, #988). The root LP and the
     /// tree's LPs stay as their own options have them. Off by default.
     void setRootCutCostPerturbation(bool enabled) { root_cut_cost_perturbation_ = enabled; }
+    [[nodiscard]] bool getRootCutCostPerturbation() const { return root_cut_cost_perturbation_; }
     /// Perturb the costs in the root cut loop's LP solves only after a run of
     /// zero dual steps (DualSimplexOptions::enable_stall_cost_perturbation and
     /// its 8-step threshold, #991). Re-solves that do not stall take the path
@@ -1510,6 +1549,9 @@ public:
     /// default.
     void setRootCutStallCostPerturbation(bool enabled) {
         root_cut_stall_cost_perturbation_ = enabled;
+    }
+    [[nodiscard]] bool getRootCutStallCostPerturbation() const {
+        return root_cut_stall_cost_perturbation_;
     }
     /// At tree nodes taken from the queue, separate path cuts from the global
     /// column bounds, which hold in the whole tree, and add the violated ones
@@ -1530,26 +1572,36 @@ public:
     }
     void setProbingEnabled(bool enabled) { probing_enabled_ = enabled; }
     void setProbingMaxRounds(Int rounds) { probing_max_rounds_ = std::max<Int>(1, rounds); }
+    [[nodiscard]] Int getProbingMaxRounds() const { return probing_max_rounds_; }
     void setProbingTimeLimit(double seconds) { probing_time_limit_ = std::max(0.1, seconds); }
+    [[nodiscard]] double getProbingTimeLimit() const { return probing_time_limit_; }
     void setProbingMaxProbesPerRound(Int probes) {
         probing_max_probes_per_round_ = std::max<Int>(1, probes);
     }
+    [[nodiscard]] Int getProbingMaxProbesPerRound() const { return probing_max_probes_per_round_; }
     /// Stop root probing once its work (ProbingStats::work) reaches this; 0 = no limit.
     void setProbingWorkLimit(std::uint64_t work) { probing_work_limit_ = work; }
+    [[nodiscard]] std::uint64_t getProbingWorkLimit() const { return probing_work_limit_; }
     /// Keep the binary implications root probing learns, for propagation,
     /// branching and heuristics in the tree, when it also found a fixing;
     /// without one they are dropped (#762). Its fixings apply either way.
     void setProbingImplications(bool enabled) { probing_implications_ = enabled; }
+    [[nodiscard]] bool getProbingImplications() const { return probing_implications_; }
     /// Hand the variable bounds root probing learns to the cut separators.
     /// Off by default: they weakened the root cuts on #762's panel.
     void setProbingVariableBounds(bool enabled) { probing_variable_bounds_ = enabled; }
+    [[nodiscard]] bool getProbingVariableBounds() const { return probing_variable_bounds_; }
     /// Replace the legacy root probing pass with one bounded, checked pass.
     void setSystematicProbingEnabled(bool enabled) { systematic_probing_enabled_ = enabled; }
     void setSystematicProbingMaxPairs(Int pairs) {
         systematic_probing_max_pairs_ = std::max<Int>(1, pairs);
     }
+    [[nodiscard]] Int getSystematicProbingMaxPairs() const { return systematic_probing_max_pairs_; }
     void setSystematicProbingRowsPerBranch(Int rows) {
         systematic_probing_rows_per_branch_ = std::max<Int>(1, rows);
+    }
+    [[nodiscard]] Int getSystematicProbingRowsPerBranch() const {
+        return systematic_probing_rows_per_branch_;
     }
     const MipProbingStats& getProbingStats() const { return probing_stats_; }
 
@@ -1558,8 +1610,14 @@ public:
     void setRootRapidLearningMaxNodes(Int nodes) {
         root_rapid_learning_max_nodes_ = std::max<Int>(0, nodes);
     }
+    [[nodiscard]] Int getRootRapidLearningMaxNodes() const {
+        return root_rapid_learning_max_nodes_;
+    }
     void setRootRapidLearningRowBudget(Int rows) {
         root_rapid_learning_row_budget_ = std::max<Int>(0, rows);
+    }
+    [[nodiscard]] Int getRootRapidLearningRowBudget() const {
+        return root_rapid_learning_row_budget_;
     }
     const MipRapidLearningStats& getRapidLearningStats() const { return rapid_learning_stats_; }
     const MipCutoffProbingStats& getCutoffProbingStats() const { return cutoff_probing_stats_; }
@@ -1585,7 +1643,9 @@ public:
     const MipOverheadUsage& getRootLearningUsage() const { return root_learning_overhead_.usage; }
     void setRootLpLookaheadEnabled(bool enabled) { root_lp_lookahead_enabled_ = enabled; }
     void setRootLpLookaheadDepth(Int depth) { root_lp_lookahead_depth_ = std::clamp(depth, 2, 3); }
+    [[nodiscard]] Int getRootLpLookaheadDepth() const { return root_lp_lookahead_depth_; }
     void setRootLpLookaheadWork(Int work) { root_lp_lookahead_work_ = std::max<Int>(0, work); }
+    [[nodiscard]] Int getRootLpLookaheadWork() const { return root_lp_lookahead_work_; }
     const MipRootLpLookaheadStats& getRootLpLookaheadStats() const {
         return root_lp_lookahead_stats_;
     }

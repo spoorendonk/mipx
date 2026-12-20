@@ -399,6 +399,7 @@ public:
         setScoreMode(enabled ? BranchScoreMode::Balanced : BranchScoreMode::LargerGain);
     }
     void setReliabilityThreshold(Int t) { reliability_threshold_ = std::max<Int>(1, t); }
+    [[nodiscard]] Int reliabilityThreshold() const { return reliability_threshold_; }
     void setStrongBranchMaxCandidates(Int c) {
         strong_branch_max_candidates_ = std::max<Int>(1, c);
     }
