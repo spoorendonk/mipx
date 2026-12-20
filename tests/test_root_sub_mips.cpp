@@ -10,9 +10,13 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <cmath>
+#include <cstdint>
+#include <iterator>
+#include <map>
 #include <numeric>
 #include <optional>
 #include <random>
+#include <tuple>
 #include <vector>
 
 using namespace mipx;
@@ -88,6 +92,109 @@ LpProblem randomCover(std::mt19937& rng, Index columns, Index rows) {
     lp.matrix = SparseMatrix(rows, columns, entries);
     return lp;
 }
+
+/// HiGHS's addRootRedcost as written, each new bound compared with all of its
+/// column's: what LurkingBounds::record has to keep.
+class ScannedBounds {
+public:
+    struct Counts {
+        Int ties = 0;         // Steps kept beside one at an equal cutoff.
+        Int removed = 0;      // Steps a new one took out.
+        Int dominated = 0;    // Bounds a kept step refused.
+        Int wide_steps = 0;   // Columns with more bounds than the limit.
+        Int fewer_steps = 0;  // Calls with a lower limit.
+        Int unordered = 0;    // Neighbours whose bounds do not loosen strictly.
+    };
+
+    void record(const std::vector<VarType>& types, const std::vector<Real>& lower,
+                const std::vector<Real>& upper, const std::vector<Real>& costs, Real objective,
+                Counts& counts) {
+        constexpr Real kTol = 1e-6;
+        steps_.resize(2 * types.size());
+        Int large = 0;
+        for (std::size_t j = 0; j < types.size(); ++j) {
+            large += types[j] != VarType::Continuous && upper[j] - lower[j] >= 512.0 &&
+                     std::abs(costs[j]) > kTol;
+        }
+        int shift = 0;
+        std::frexp(large / 10, &shift);
+        const int exponent = shift > 5 ? 10 - std::min(shift, 10) + 5 : 10;
+        counts.fewer_steps += exponent < 10;
+        const std::int64_t limit = std::int64_t{1} << exponent;
+        for (std::size_t j = 0; j < types.size(); ++j) {
+            if (types[j] == VarType::Continuous || lower[j] >= upper[j] ||
+                std::abs(costs[j]) <= kTol) {
+                continue;
+            }
+            const bool is_upper = costs[j] > 0.0;
+            const std::int64_t sign = is_upper ? 1 : -1;
+            const Real from = is_upper ? lower[j] : upper[j];
+            const Real to = is_upper ? upper[j] : lower[j];
+            if (std::abs(from) >= 1e9) {
+                continue;
+            }
+            const std::int64_t first = std::llround(from);
+            const std::int64_t last =
+                std::abs(to) >= 1e9 ? first + sign * limit : std::llround(to) - sign;
+            const std::int64_t range = sign * (last - first);
+            const std::int64_t step = range > limit ? (range + limit - 1) >> exponent : 1;
+            counts.wide_steps += step > 1;
+            auto& steps = steps_[2 * j + (is_upper ? 1 : 0)];
+            for (std::int64_t k = 0; k <= range; k += step) {
+                const Real units =
+                    static_cast<Real>(sign * k) + static_cast<Real>(sign) * (1.0 - 10.0 * kTol);
+                const Real cutoff = units * costs[j] + objective;
+                if (!(cutoff < objective + kTol)) {
+                    add(steps, cutoff, sign, first + sign * k, step, counts);
+                }
+            }
+        }
+    }
+
+    [[nodiscard]] std::vector<LurkingBounds::Change> collect() const {
+        std::vector<LurkingBounds::Change> changes;
+        for (std::size_t i = 0; i < steps_.size(); ++i) {
+            for (const auto& [cutoff, bound] : steps_[i]) {
+                changes.push_back(
+                    {cutoff, static_cast<Index>(i / 2), static_cast<Real>(bound), i % 2 == 1});
+            }
+        }
+        std::ranges::sort(changes, [](const auto& a, const auto& b) {
+            return std::tie(b.cutoff, a.col, a.is_upper, a.bound) <
+                   std::tie(a.cutoff, b.col, b.is_upper, b.bound);
+        });
+        return changes;
+    }
+
+private:
+    using Steps = std::multimap<Real, std::int64_t>;
+
+    static void add(Steps& steps, Real cutoff, std::int64_t sign, std::int64_t bound,
+                    std::int64_t step, Counts& counts) {
+        const auto position = steps.lower_bound(cutoff);
+        for (auto it = position; it != steps.end(); ++it) {
+            if (sign * it->second < sign * bound + step) {
+                ++counts.dominated;
+                return;
+            }
+        }
+        counts.ties += position != steps.end() && position->first == cutoff;
+        const auto added = steps.emplace_hint(position, cutoff, bound);
+        for (auto it = steps.begin(); it != added;) {
+            if (sign * it->second >= sign * bound) {
+                it = steps.erase(it);
+                ++counts.removed;
+            } else {
+                ++it;
+            }
+        }
+        counts.unordered +=
+            (added != steps.begin() && sign * std::prev(added)->second >= sign * bound) ||
+            (std::next(added) != steps.end() && sign * std::next(added)->second <= sign * bound);
+    }
+
+    std::vector<Steps> steps_;  // A column's lower bounds, then its upper bounds.
+};
 
 }  // namespace
 
@@ -268,6 +375,73 @@ TEST_CASE("Lurking bounds: a column the rows hold at a bound", "[rootsubmip]") {
         CHECK(changes[0].is_upper == (cost > 0.0));
         CHECK(changes[0].bound == (cost > 0.0 ? 0.0 : 3.0));
     }
+}
+
+TEST_CASE("Lurking bounds: the neighbours decide as the whole list does", "[rootsubmip]") {
+    std::mt19937 rng(983);
+    const auto draw = [&](Int low, Int high) {
+        return std::uniform_int_distribution<Int>(low, high)(rng);
+    };
+    ScannedBounds::Counts counts;
+    for (Int k = 0; k < 80; ++k) {
+        // The last one has enough large domains for fewer steps a column.
+        const bool many = k == 79;
+        const Index n = many ? 450 : draw(1, 6);
+        std::vector<VarType> types(n, VarType::Integer);
+        std::vector<Real> lower(n);
+        std::vector<Real> upper(n);
+        for (Index j = 0; j < n; ++j) {
+            if (!many && draw(0, 9) == 0) {
+                types[j] = VarType::Continuous;
+            }
+            const std::array<Int, 5> ranges{1, 4, 40, 1500, 5000};
+            lower[j] = draw(-5, 5);
+            upper[j] = lower[j] + draw(1, ranges[many ? 4 : draw(0, 4)]);
+            if (draw(0, 9) == 0) {
+                (draw(0, 1) == 0 ? lower[j] : upper[j]) = draw(0, 1) == 0 ? -kInf : kInf;
+            }
+        }
+        // At the large objective the small costs round to equal cutoffs.
+        const Real base = draw(0, 3) == 0 ? 1e11 : 0.0;
+        LurkingBounds lurking;
+        ScannedBounds scanned;
+        for (Int round = 0; round < (many ? 2 : 8); ++round) {
+            const Real objective = base + draw(0, 6);
+            std::vector<Real> costs(n);
+            for (Real& cost : costs) {
+                const std::array<Real, 8> sizes{0.0, 1.5e-6, 1e-5, 0.01, 0.5, 1.0, 3.0, kInf};
+                cost = sizes[draw(0, 7)] * (draw(0, 1) == 0 ? 1.0 : -1.0);
+            }
+            lurking.record(types, lower, upper, costs, objective);
+            scanned.record(types, lower, upper, costs, objective, counts);
+            const std::vector<Real> no_lower(n, -kInf);
+            const std::vector<Real> no_upper(n, kInf);
+            const auto kept = lurking.collect(no_lower, no_upper);
+            const auto expected = scanned.collect();
+            CAPTURE(k, round);
+            REQUIRE(kept.size() == expected.size());
+            CHECK(std::ranges::equal(kept, expected, [](const auto& a, const auto& b) {
+                return a.cutoff == b.cutoff && a.col == b.col && a.bound == b.bound &&
+                       a.is_upper == b.is_upper;
+            }));
+            // Later root LPs have tighter bounds.
+            for (Index j = 0; j < n; ++j) {
+                if (draw(0, 3) == 0 && upper[j] - lower[j] > 1.0) {
+                    if (std::isfinite(lower[j]) && draw(0, 1) == 0) {
+                        lower[j] += 1.0;
+                    } else if (std::isfinite(upper[j])) {
+                        upper[j] -= 1.0;
+                    }
+                }
+            }
+        }
+    }
+    CHECK(counts.unordered == 0);
+    CHECK(counts.ties > 100);
+    CHECK(counts.removed > 1000);
+    CHECK(counts.dominated > 1000);
+    CHECK(counts.wide_steps > 100);
+    CHECK(counts.fewer_steps > 0);
 }
 
 TEST_CASE("Basic degenerate reduced costs bound the LP away from the bound", "[rootsubmip]") {

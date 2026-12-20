@@ -4,7 +4,6 @@
 #include "mipx/lp_problem.h"
 
 #include <cstdint>
-#include <map>
 #include <span>
 #include <vector>
 
@@ -33,10 +32,16 @@ public:
                                               std::span<const Real> upper) const;
 
 private:
-    /// Cutoff to bound. A later entry is never as tight as an earlier one.
-    using Steps = std::multimap<Real, std::int64_t>;
+    struct Step {
+        Real cutoff = 0.0;
+        std::int64_t bound = 0;
+    };
+    /// By rising cutoff. A later step is never as tight as an earlier one, also
+    /// at an equal cutoff; `record` relies on it and keeps it.
+    using Steps = std::vector<Step>;
     std::vector<Steps> lower_;
     std::vector<Steps> upper_;
+    Steps merged_;  // `record`'s scratch.
 };
 
 }  // namespace mipx

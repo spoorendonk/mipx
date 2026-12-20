@@ -4,7 +4,6 @@
 #include <bit>
 #include <cmath>
 #include <cstddef>
-#include <iterator>
 #include <tuple>
 
 namespace mipx {
@@ -66,23 +65,34 @@ void LurkingBounds::record(std::span<const VarType> types, std::span<const Real>
         const std::int64_t step =
             direction * (range > max_steps ? (range + max_steps - 1) >> exponent : 1);
         const Real shift = sign * (1.0 - 10.0 * kFeasTol);
+        // addRootRedcost compares each bound with every later step, then with
+        // every earlier one. The steps loosen strictly as the cutoff rises, so
+        // the nearest ones decide: a bound goes in only where every later step
+        // is looser, and takes out the earlier ones as loose as it. The new
+        // cutoffs rise too, so one pass merges them.
+        merged_.clear();
+        auto next = steps.cbegin();
         for (std::int64_t bound = first; direction * bound <= direction * last; bound += step) {
             const Real cutoff = (static_cast<Real>(bound - first) + shift) * cost + objective;
             if (cutoff < objective + kFeasTol) {
                 continue;
             }
-            const auto position = steps.lower_bound(cutoff);
-            const bool dominated = std::any_of(position, steps.end(), [&](const auto& other) {
-                return direction * other.second < direction * (bound + step);
-            });
-            if (dominated) {
+            for (; next != steps.cend() && next->cutoff < cutoff; ++next) {
+                merged_.push_back(*next);
+            }
+            // Only this call's last bound can be in already at this cutoff,
+            // and it is tighter.
+            if ((!merged_.empty() && merged_.back().cutoff >= cutoff) ||
+                (next != steps.cend() && direction * next->bound < direction * (bound + step))) {
                 continue;
             }
-            const auto added = steps.emplace_hint(position, cutoff, bound);
-            for (auto it = steps.begin(); it != added;) {
-                it = direction * it->second >= direction * bound ? steps.erase(it) : std::next(it);
+            while (!merged_.empty() && direction * merged_.back().bound >= direction * bound) {
+                merged_.pop_back();
             }
+            merged_.push_back({cutoff, bound});
         }
+        merged_.insert(merged_.end(), next, steps.cend());
+        steps.assign(merged_.begin(), merged_.end());
     };
 
     for (std::size_t j = 0; j < n; ++j) {
