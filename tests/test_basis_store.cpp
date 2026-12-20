@@ -632,6 +632,65 @@ TEST_CASE("BasisStore: capacity 0 stores nothing, a bad share throws", "[basis_s
     BasisStoreOptions o;
     o.guard_retry = -1;
     CHECK_THROWS_AS(BasisStore(o), std::invalid_argument);
+    for (const double growth : {0.9, std::nan("")}) {
+        BasisStoreOptions g;
+        g.guard_presolve_growth = growth;
+        CHECK_THROWS_AS(BasisStore(g), std::invalid_argument);
+    }
+}
+
+TEST_CASE("BasisStore: a dropped start's larger LP is presolved again (#866)", "[basis_store]") {
+    // The first member's presolve substitutes kSpecial out, the second's
+    // cannot, so the third's may not: its LP has a row and a column more than
+    // the first's, the family's only one presolved without a start.
+    const Real room = specialRowRoom();
+    const auto lpWith = [](LpProblem lp) {
+        for (Index i = kCoverRows + 1; i < kCoverRows + kCapRows; ++i) {
+            lp.row_upper[i] = 1e6;
+        }
+        return lp;
+    };
+    const LpProblem small = lpWith(specialRowLp(20.0, room + 2.0, room, room));
+    const LpProblem large = lpWith(specialRowLp(20.0, 0.5 * room, room, room));
+    LpProblem far = small;
+    std::reverse(far.obj.begin(), far.obj.begin() + kSpecial);
+    REQUIRE(BasisStore::structureKey(small) == BasisStore::structureKey(large));
+    REQUIRE(BasisStore::structureKey(small) == BasisStore::structureKey(far));
+    REQUIRE(substitutesSpecial(small));
+    REQUIRE_FALSE(substitutesSpecial(large));
+    REQUIRE(substitutesSpecial(far));
+    const Int cold_iterations = BasisStore().solve(far).result.iterations;
+
+    for (const bool again : {true, false}) {
+        INFO("again " << again);
+        BasisStoreOptions opts;
+        opts.capacity = 1;
+        opts.guard_floor = 1;
+        // Setup alone takes over a cold solve of this small LP.
+        opts.guard_share = 1.5;
+        opts.guard_proven_factor = 1.0;
+        opts.guard_presolve_growth = again ? 1.0 : static_cast<double>(kInf);
+        BasisStore store(opts);
+        CHECK_FALSE(store.solve(small).presolved_again);
+        const BasisStoreResult second = store.solve(large);
+        checkAgainstCold(large, second);
+        REQUIRE(second.warm_started);
+        REQUIRE_FALSE(second.guard_fired);
+        CHECK_FALSE(second.presolved_again);
+        const BasisStoreResult got = store.solve(far);
+        checkAgainstCold(far, got);
+        REQUIRE(got.guard_fired);
+        CHECK(got.presolved_again == again);
+        if (again) {
+            CHECK(got.result.iterations == got.warm_iterations + cold_iterations);
+        }
+        // Only presolved again does its basis let the next member reduce as far.
+        const BasisStoreResult next = store.solve(far);
+        checkAgainstCold(far, next);
+        REQUIRE(next.warm_started);
+        const auto rows = static_cast<Index>(storePresolve(far).rowMapping().size());
+        CHECK((next.start_basics_kept == rows) == again);
+    }
 }
 
 TEST_CASE("BasisStore: the guard's larger cap goes to families whose starts work (#866)",

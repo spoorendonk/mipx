@@ -187,6 +187,7 @@ def test_store_warm_starts_a_family_and_solves_a_new_structure_cold(tmp_path: Pa
     assert options.guard_share == pytest.approx(0.1)
     assert options.guard_proven_factor == pytest.approx(2.5)
     assert options.guard_retry == 8
+    assert options.guard_presolve_growth == pytest.approx(1.05)
     store = mipx.BasisStore(options)
 
     for seed, warm in ((11, False), (12, True)):
@@ -200,6 +201,7 @@ def test_store_warm_starts_a_family_and_solves_a_new_structure_cold(tmp_path: Pa
         assert got.warm_started == warm
         assert not got.guard_fired
         assert not got.work_cap_fired
+        assert not got.presolved_again
         assert got.work >= got.warm_work
         assert (got.work_cap > 0) == warm
         assert not got.warm_skipped

@@ -54,16 +54,30 @@ struct BasisStoreOptions {
     /// cold for their setup work); with guard_retry 0 only a warm solve that
     /// ends within its cap brings it back. The small share bounds what a
     /// family loses whose starts do not help; the large one lets those through
-    /// that need more (#866). On 9 LPs of the same bench 2.5 took held-out
-    /// members to 0.32x (eps 0.01) and 0.77x (eps 0.1) cold in geometric mean,
-    /// against 0.44x and 1.10x before #866. 2 dropped two starts of fit2p that
-    /// 2.5 lets through. The price is dearer drops, mostly of a family's first
-    /// warm solve: 7 members on 5 of the LPs cost over #651's 1.3x ceiling, at
-    /// most 1.55x cold (pilot87). A drop also solves cold the LP presolved for
-    /// the start, which is less reduced. It must be finite and 1 or more
-    /// (BasisStore's constructor throws otherwise); 1 turns it off.
+    /// that need more (#866). On the same bench's 14 LPs of #651, 2.5 took
+    /// held-out members to 0.35x (eps 0.01) and 0.77x (eps 0.1) cold in
+    /// geometric mean, against 0.52x and 1.09x before #866. 2 dropped two
+    /// starts of fit2p that 2.5 lets through. The price is dearer drops, mostly
+    /// of a family's first warm solve: the ceiling on a member there is 1.55x
+    /// cold (pilot87), not #651's 1.3x, which 10 of 364 members passed. It must
+    /// be finite and 1 or more (BasisStore's constructor throws otherwise); 1
+    /// turns it off.
     double guard_proven_factor = 2.5;
     Index guard_retry = 8;
+    /// A dropped start's member is solved cold on the LP it was presolved to
+    /// for that start, unless that LP has more than this factor times the rows
+    /// or the columns of the family's last one presolved without a start:
+    /// then it is presolved again, without the start's limit on substitutions
+    /// (#866). Without this a member of app1-2, whose LP had grown to 1.48x the
+    /// columns, cost 2.18x cold; with it 1.29x at most. Presolving again after
+    /// every drop loses more than it saves on the other LPs: held-out members
+    /// then take 0.88 (eps 0.01) and 0.76 (eps 0.1) of the instructions before
+    /// #866, against 0.70 and 0.70. 1.05 was chosen on those members, between
+    /// LPs that grow by 4% at most and the two that grow by 7% or more with a
+    /// start dropped; five others per LP then took 0.67 and 0.70. Must be 1 or
+    /// more (BasisStore's constructor throws otherwise); infinity never
+    /// presolves again.
+    double guard_presolve_growth = 1.05;
 };
 
 /// What BasisStore::solve() did, and its answer on the model as given.
@@ -80,6 +94,9 @@ struct BasisStoreResult {
     bool warm_started = false;  // a completed start was loaded with setBasis
     bool guard_fired = false;   // the warm solve hit the cap; solved cold
     bool presolved = false;     // solved on the presolved model
+    /// The guard dropped the start, and the member was presolved again for its
+    /// cold solve (guard_presolve_growth).
+    bool presolved_again = false;
     // The postsolved point missed, or only the final primal tolerance refuted
     // the presolved model (#695).
     bool resolved_without_presolve = false;
@@ -122,11 +139,11 @@ struct BasisStoreResult {
 /// substituted out of the picked basis's member
 /// (Presolver::setNoSubstitution()): with others gone the reduced LP cannot
 /// hold the start (#866). So a member never substitutes out more columns than
-/// its start's member did, also when the start is dropped: presolving again
-/// after a drop cost more than it saved. Only a member solved without a start
-/// (warm_skipped) is presolved without this limit, and its basis, once
-/// stored, can start others. The picked basis is mapped onto the reduced LP
-/// by id, completed (completeBasis()), loaded with setBasis and solved with
+/// its start's member did. Only a member solved without a start
+/// (warm_skipped), or presolved again after its start was dropped
+/// (presolved_again), is free of this limit, and its basis, once stored, can
+/// start others. The picked basis is mapped onto the reduced LP by id,
+/// completed (completeBasis()), loaded with setBasis and solved with
 /// warm_verdict_as_cold (#645) under the guard. The answer is postsolved and
 /// checked on the model as given, as the CLI checks it, and the basis of an
 /// Optimal accepted there is stored. The LP relaxation is solved: integer
@@ -173,6 +190,9 @@ private:
         std::int64_t cold_iterations = 0;
         std::int64_t cold_solves = 0;
         std::uint64_t cold_work = 0;  // their work counts added up
+        // The size of the last LP presolved without a start.
+        Index free_rows = 0;
+        Index free_cols = 0;
         // Warm solves run, and their setup work added up.
         std::int64_t warm_setups = 0;
         std::uint64_t warm_setup_work = 0;

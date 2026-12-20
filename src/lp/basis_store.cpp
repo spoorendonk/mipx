@@ -217,6 +217,9 @@ BasisStore::BasisStore(BasisStoreOptions options) : options_(options) {
     if (options_.guard_retry < 0) {
         throw std::invalid_argument("BasisStore: guard_retry must be 0 or more");
     }
+    if (!(options_.guard_presolve_growth >= 1.0)) {
+        throw std::invalid_argument("BasisStore: guard_presolve_growth must be 1 or more");
+    }
 }
 
 std::uint64_t BasisStore::structureKey(const LpProblem& lp) {
@@ -296,12 +299,33 @@ std::unique_ptr<DualSimplexSolver> loadedSolver(const DualSimplexOptions& option
     return solver;
 }
 
-/// A solve's solver and the maps from its LP's ids to the model's.
+/// A solve's presolve and its LP, its solver and the maps from that LP's ids to
+/// the model's.
 struct Run {
+    Presolver presolver;
+    LpProblem reduced;
     std::unique_ptr<DualSimplexSolver> solver;
     std::vector<Index> col_map;
     std::vector<Index> row_map;
 };
+
+/// `model` presolved as the CLI does under --dual, with no column marked in
+/// `keep` substituted out (empty: none is marked), and loaded: an infeasible
+/// verdict or no reduction loads the model as given.
+Run presolvedRun(const LpProblem& model, std::vector<uint8_t> keep,
+                 const DualSimplexOptions& options, BasisStoreResult& out) {
+    Run run;
+    run.presolver.setOptions(PresolveOptions::dualSimplex());
+    run.presolver.setNoSubstitution(std::move(keep));
+    run.reduced = run.presolver.presolve(model);
+    const auto& stats = run.presolver.stats();
+    out.presolved =
+        !run.presolver.isInfeasible() && (stats.vars_removed > 0 || stats.rows_removed > 0);
+    run.col_map = out.presolved ? run.presolver.colMapping() : identity(model.num_cols);
+    run.row_map = out.presolved ? run.presolver.rowMapping() : identity(model.num_rows);
+    run.solver = loadedSolver(options, out.presolved ? run.reduced : model);
+    return run;
+}
 
 /// A cold solve's iterations and work count, for the guard's expectation.
 struct ColdCost {
@@ -309,12 +333,24 @@ struct ColdCost {
     std::uint64_t work = 0;
 };
 
+/// A cold solve within `limit`, added to what `res` and `out` hold. Returns
+/// its cost.
+ColdCost coldSolve(DualSimplexSolver& solver, Int limit, LpResult& res, BasisStoreResult& out) {
+    solver.setIterationLimit(limit);
+    const LpResult cold = solver.solve();
+    res.status = cold.status;
+    res.objective = cold.objective;
+    res.iterations += cold.iterations;
+    res.work_units += cold.work_units;
+    out.work += solver.solveWork();
+    return {cold.iterations, solver.solveWork()};
+}
+
 /// The warm solve, capped at out.cap iterations and out.work_cap work. A
 /// capped solve that ends without a verdict (on IterLimit, or on Error,
-/// which a repair retry run out of the cap gives, #539) drops the start and
-/// solves cold within `limit`. Returns the cold solve's cost if one ran.
-std::optional<ColdCost> guardedSolve(DualSimplexSolver& solver, Int limit, LpResult& res,
-                                     BasisStoreResult& out) {
+/// which a repair retry run out of the cap gives, #539) fires the guard: the
+/// caller drops the start and solves cold within `limit`.
+void warmSolve(DualSimplexSolver& solver, Int limit, LpResult& res, BasisStoreResult& out) {
     solver.setIterationLimit(out.cap);
     solver.setWorkLimit(out.work_cap);
     res = solver.solve();
@@ -330,19 +366,10 @@ std::optional<ColdCost> guardedSolve(DualSimplexSolver& solver, Int limit, LpRes
     const bool work_fired =
         out.work_cap > 0 && out.warm_work >= out.work_cap && out.warm_iterations < out.cap;
     if (verdict || (out.cap >= limit && !work_fired)) {
-        return std::nullopt;
+        return;
     }
     out.guard_fired = true;
     out.work_cap_fired = work_fired;
-    solver.clearBasis();
-    solver.setIterationLimit(limit);
-    const LpResult cold = solver.solve();
-    res.status = cold.status;
-    res.objective = cold.objective;
-    res.iterations += cold.iterations;
-    res.work_units += cold.work_units;
-    out.work += solver.solveWork();
-    return ColdCost{cold.iterations, solver.solveWork()};
 }
 
 /// `basis`, of the reduced LP given by the maps and optimal there, on the
@@ -403,35 +430,28 @@ ColdCost solveAsLoaded(const LpProblem& model, const DualSimplexOptions& options
     run.col_map = identity(model.num_cols);
     run.row_map = identity(model.num_rows);
     run.solver = loadedSolver(options, model);
-    run.solver->setIterationLimit(limit);
-    const LpResult again = run.solver->solve();
-    res.status = again.status;
-    res.objective = again.objective;
-    res.iterations += again.iterations;
-    res.work_units += again.work_units;
-    out.work += run.solver->solveWork();
-    if (again.status == Status::Optimal) {
+    const ColdCost cost = coldSolve(*run.solver, limit, res, out);
+    if (res.status == Status::Optimal) {
         out.primals = run.solver->getPrimalValues();
     }
-    return ColdCost{again.iterations, run.solver->solveWork()};
+    return cost;
 }
 
-/// After an Optimal on `work`: the point on `model`, postsolved when `work`
+/// After an Optimal of `run`: the point on `model`, postsolved when run's LP
 /// is presolved, and checked there as the CLI checks it. Only a miss presolve
 /// added, past the reduced point's own by more than 1e-6, sends `model` to
 /// be solved again without presolve; `run` then holds that solve. Returns
 /// the cost of that solve if one ran.
-std::optional<ColdCost> liftAndCheck(const LpProblem& model, const LpProblem& work,
-                                     const Presolver& presolver, const DualSimplexOptions& options,
+std::optional<ColdCost> liftAndCheck(const LpProblem& model, const DualSimplexOptions& options,
                                      Int limit, Run& run, LpResult& res, BasisStoreResult& out) {
     std::vector<Real> x = run.solver->getPrimalValues();
     if (!out.presolved) {
         out.primals = std::move(x);
         return std::nullopt;
     }
-    std::vector<Real> lifted = presolver.postsolve(x);
+    std::vector<Real> lifted = run.presolver.postsolve(x);
     const Real loaded_miss = pointHoldsModel(model, lifted) ? 0.0 : pointViolation(model, lifted);
-    const Real reduced_miss = loaded_miss > 0.0 ? pointViolation(work, x) : 0.0;
+    const Real reduced_miss = loaded_miss > 0.0 ? pointViolation(run.reduced, x) : 0.0;
     if (loaded_miss <= reduced_miss + 1e-6) {
         out.primals = std::move(lifted);
         return std::nullopt;
@@ -542,44 +562,47 @@ BasisStoreResult BasisStore::solve(const LpProblem& lp, const DualSimplexOptions
         }
     }
 
-    // Presolve as the CLI does under --dual: an infeasible verdict or no
-    // reduction solves the model as given. With a start, only the columns
-    // substituted out of its member may go that way (#866): a substituted
-    // column is basic and its row nonbasic wherever the reduced LP's basis
-    // goes, and only those columns are sure to be basic in the start. The row
-    // may be another than before; if that row is basic in the start, the start
-    // comes out one basic short, which its completion mends.
-    Presolver presolver;
-    presolver.setOptions(PresolveOptions::dualSimplex());
+    // With a start, presolve substitutes out only columns that were
+    // substituted out of the start's member (#866): a substituted column is
+    // basic and its row nonbasic wherever the reduced LP's basis goes, and only
+    // those columns are sure to be basic in the start. The row may be another
+    // than before; if that row is basic in the start, the start comes out one
+    // basic short, which its completion mends.
+    std::vector<uint8_t> keep;
     if (start != nullptr) {
-        std::vector<uint8_t> keep(static_cast<std::size_t>(model.num_cols), 1);
+        keep.assign(static_cast<std::size_t>(model.num_cols), 1);
         for (const Index j : start->substituted) {
             keep[j] = 0;
         }
-        presolver.setNoSubstitution(std::move(keep));
     }
-    LpProblem reduced = presolver.presolve(model);
-    out.presolved = !presolver.isInfeasible() &&
-                    (presolver.stats().vars_removed > 0 || presolver.stats().rows_removed > 0);
-    const LpProblem& work = out.presolved ? reduced : model;
-    Run run;
-    run.col_map = out.presolved ? presolver.colMapping() : identity(model.num_cols);
-    run.row_map = out.presolved ? presolver.rowMapping() : identity(model.num_rows);
     DualSimplexOptions warm = base;
     warm.warm_verdict_as_cold = out.key_matched;
-    run.solver = loadedSolver(warm, work);
+    Run run = presolvedRun(model, std::move(keep), warm, out);
+    auto loaded_cols = static_cast<Index>(run.col_map.size());
+    auto loaded_rows = static_cast<Index>(run.row_map.size());
 
     // The cost of each cold solve that ran, for the guard's expectations: the
     // guard's or a keyless member's, and one without presolve.
     std::vector<ColdCost> cold_costs;
     LpResult res;
     if (start != nullptr) {
-        run.solver->setBasis(
-            startFrom(*start, model.num_cols, work, run.col_map, run.row_map, out));
+        run.solver->setBasis(startFrom(*start, model.num_cols, out.presolved ? run.reduced : model,
+                                       run.col_map, run.row_map, out));
         out.warm_started = true;
         out.cap = guardCap(*family, iteration_limit);
-        if (const auto cold = guardedSolve(*run.solver, iteration_limit, res, out)) {
-            cold_costs.push_back(*cold);
+        warmSolve(*run.solver, iteration_limit, res, out);
+        if (out.guard_fired) {
+            const double growth = options_.guard_presolve_growth;
+            out.presolved_again = loaded_rows > growth * family->free_rows ||
+                                  loaded_cols > growth * family->free_cols;
+            if (out.presolved_again) {
+                run = presolvedRun(model, {}, warm, out);
+                loaded_cols = static_cast<Index>(run.col_map.size());
+                loaded_rows = static_cast<Index>(run.row_map.size());
+            } else {
+                run.solver->clearBasis();
+            }
+            cold_costs.push_back(coldSolve(*run.solver, iteration_limit, res, out));
         }
         family->warm_setup_work += out.warm_setup_work;
         ++family->warm_setups;
@@ -592,14 +615,10 @@ BasisStoreResult BasisStore::solve(const LpProblem& lp, const DualSimplexOptions
             family->misses = 0;
         }
     } else {
-        run.solver->setIterationLimit(iteration_limit);
-        res = run.solver->solve();
-        out.work += run.solver->solveWork();
-        cold_costs.push_back({res.iterations, run.solver->solveWork()});
+        cold_costs.push_back(coldSolve(*run.solver, iteration_limit, res, out));
     }
     if (res.status == Status::Optimal) {
-        if (const auto again =
-                liftAndCheck(model, work, presolver, base, iteration_limit, run, res, out)) {
+        if (const auto again = liftAndCheck(model, base, iteration_limit, run, res, out)) {
             cold_costs.push_back(*again);
         }
     } else if (out.presolved && run.solver->infeasibleAtFinalPrimalTol()) {
@@ -624,6 +643,10 @@ BasisStoreResult BasisStore::solve(const LpProblem& lp, const DualSimplexOptions
         family->num_cols = model.num_cols;
         family->num_rows = model.num_rows;
     }
+    if (start == nullptr || out.presolved_again) {
+        family->free_rows = loaded_rows;
+        family->free_cols = loaded_cols;
+    }
     for (const ColdCost& cost : cold_costs) {
         family->cold_iterations += cost.iterations;
         family->cold_work += cost.work;
@@ -631,8 +654,8 @@ BasisStoreResult BasisStore::solve(const LpProblem& lp, const DualSimplexOptions
     }
     if (options_.capacity > 0) {
         // No pairs after a solve without presolve: its maps are identities.
-        const auto pairs =
-            out.presolved ? presolver.substitutedCols() : std::vector<Presolver::SubstitutedCol>{};
+        const auto pairs = out.presolved ? run.presolver.substitutedCols()
+                                         : std::vector<Presolver::SubstitutedCol>{};
         Entry entry;
         entry.basis =
             modelBasis(model, run.solver->getBasis(), run.col_map, run.row_map, pairs, out.primals);

@@ -333,7 +333,11 @@ NB_MODULE(_core, m) {
                 "that did not. Must be finite and 1 or more.")
         .def_rw("guard_retry", &BasisStoreOptions::guard_retry,
                 "With 0, misses alone never bring the larger share back, only a warm solve "
-                "that ends within its cap. Must be 0 or more.");
+                "that ends within its cap. Must be 0 or more.")
+        .def_rw("guard_presolve_growth", &BasisStoreOptions::guard_presolve_growth,
+                "A dropped start's member is presolved again for its cold solve when its LP has "
+                "more than this factor times the rows or columns of the family's last one "
+                "presolved without a start. Must be 1 or more; infinity never does.");
 
     // `result` is a view into the BasisStoreResult (def_ro's reference_internal),
     // which it keeps alive; the vectors are copied into lists.
@@ -345,6 +349,7 @@ NB_MODULE(_core, m) {
         .def_ro("warm_started", &BasisStoreResult::warm_started)
         .def_ro("guard_fired", &BasisStoreResult::guard_fired)
         .def_ro("presolved", &BasisStoreResult::presolved)
+        .def_ro("presolved_again", &BasisStoreResult::presolved_again)
         .def_ro("resolved_without_presolve", &BasisStoreResult::resolved_without_presolve)
         .def_ro("picked_age", &BasisStoreResult::picked_age)
         .def_ro("pick_distance", &BasisStoreResult::pick_distance)
@@ -365,7 +370,8 @@ NB_MODULE(_core, m) {
                            "types, with costs, sides and finite bounds that move.")
         .def(nb::init<BasisStoreOptions>(), "options"_a = BasisStoreOptions{},
              "Raises ValueError when options.guard_share or guard_retry is negative, or "
-             "guard_proven_factor is below 1 or not finite.")
+             "guard_proven_factor is below 1 or not finite, or guard_presolve_growth is below "
+             "1 or NaN.")
         .def(
             "solve",
             [](BasisStore& self, const LpProblem& problem, mipx::Int iteration_limit,
