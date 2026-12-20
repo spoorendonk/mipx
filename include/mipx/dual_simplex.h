@@ -434,7 +434,7 @@ struct DualSimplexOptions {
     // before the perturbation, the start-of-pass perturbation's base is
     // multiplied by this factor. cuOpt's is 20 (its base goes from 5e-7 to
     // 1e-5 times the damped max cost). 1 (or less) leaves it as it is. The
-    // stall-triggered perturbation is not scaled.
+    // stall-triggered perturbation and warm_cost_perturbation's are not scaled.
     Real cost_perturbation_degenerate_factor = 1.0;
     // Take a variable's cost perturbation off when it leaves the basis in a
     // dual pivot (cuOpt's remove_leaving_perturbation). Being nonbasic, its
@@ -447,16 +447,17 @@ struct DualSimplexOptions {
     // stall) come off the same way. Not in a box phase 1 pass, whose
     // perturbation is meant for the pass after it.
     bool cost_perturbation_remove_on_leave = false;
-    // Perturb the costs at a warm start too (#988), by the cold start's size,
-    // each nonbasic column at a bound toward its dual-feasible side. HiGHS
-    // moves the basic columns' costs too, and jitters the logicals'; here
-    // those stay, so that the start's duals do. Not when the start is nearly
-    // optimal by HiGHS's test (HEkkDual::solve): fewer than 1,000 primal
-    // infeasibilities, none of 1e-3 or more. HiGHS also asks for dual
-    // feasibility there; here the flips and cost shifts before it have made
-    // the start dual feasible. It comes off with the cold-start one, and the
-    // hard-stall guard below does not fire in a pass it perturbed. It needs
-    // cost_perturbation_multiplier > 0, not enable_cost_perturbation.
+    // Perturb the costs at a warm start too (#988), by the cold start's size
+    // without cost_perturbation_degenerate_factor, each nonbasic column at a
+    // bound toward its dual-feasible side. HiGHS moves the basic columns'
+    // costs too, and jitters the logicals'; here those stay, so that the
+    // start's duals do. Not when the start is nearly optimal by HiGHS's test
+    // (HEkkDual::solve): fewer than 1,000 primal infeasibilities, none of 1e-3
+    // or more. HiGHS also asks for dual feasibility there; here the flips and
+    // cost shifts before it have made the start dual feasible. It comes off
+    // with the cold-start one, and the hard-stall guard below does not fire in
+    // a pass it perturbed. It needs cost_perturbation_multiplier > 0, not
+    // enable_cost_perturbation.
     bool warm_cost_perturbation = false;
 
     // Stall-triggered cost perturbation (#427), for the warm starts the one
