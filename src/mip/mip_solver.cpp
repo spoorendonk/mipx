@@ -8923,7 +8923,8 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     // a restarted run, which has a point already, held back until the cut loop.
     std::vector<Real> centre;
     Real centre_objective = kInf;
-    // For the centre and both roundings. A guard: the work limits should bind first.
+    // For the centre and both roundings. The centre's own work limit should bind
+    // first; a rounding's propagation can run into this, as on germanrr (#1024).
     double central_seconds = 0.1 * timeLeft();
     auto runCentralRounding = [&](std::span<const Real> vertex) {
         const double started = elapsed();

@@ -39,8 +39,9 @@ struct CentralRoundingResult {
 /// HiGHS's centralRounding: round the points on the line from the LP optimum
 /// `vertex` to `centre`, at each step that moves an integer column to its
 /// rounding at the centre, and complete each by propagation and a presolved LP
-/// until one is feasible. The LPs share RoundedPointLimits::lp_iterations.
-/// With an empty `vertex`, round the centre alone.
+/// until one is feasible. The LPs share RoundedPointLimits::lp_iterations; the
+/// propagation is limited per point, all of it by `deadline` only. With an empty
+/// `vertex`, round the centre alone.
 [[nodiscard]] CentralRoundingResult runCentralRounding(const LpProblem& problem,
                                                        std::span<const Real> vertex,
                                                        std::span<const Real> centre, Real incumbent,
