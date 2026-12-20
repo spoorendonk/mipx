@@ -856,6 +856,8 @@ TEST_CASE("Barrier HSD: a stop short of tolerance seeds crossover", "[barrier][h
         CHECK(off.iterations == max_iter);
     }
 
+    // The probe as before #1031, which skips it by default.
+    opts.crossover_skip_probe = false;
     const auto on = crossWith(lp, opts);
     CHECK(on.homogeneous);
     REQUIRE(on.result.status == Status::Optimal);
