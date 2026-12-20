@@ -533,7 +533,8 @@ LpProblem withRowSlack(LpProblem lp, Real tol) {
 }
 
 // `lp` with every row side moved out by what integer columns, each within the
-// integrality tolerance of its value, can move the row.
+// integrality tolerance of its value, can move the row. Each row takes moves of
+// its own, so this allows more than feasibleWithinIntegrality.
 LpProblem withIntegralitySlack(LpProblem lp) {
     constexpr Real kIntegralityTol = 1e-6;
     for (Index i = 0; i < lp.num_rows; ++i) {
@@ -1120,6 +1121,58 @@ std::vector<PresolveReduction> presolveReductions() {
     };
 }
 
+// Whether `x` meets `lp` with its rows at kFeasTol once each integer column is
+// moved by at most the integrality tolerance, one move per column for all rows.
+// The continuous columns stay where they are. An LP in the moves, in units of
+// the tolerance, finds the least row violation.
+bool feasibleWithinIntegrality(const LpProblem& lp, const std::vector<Real>& x) {
+    constexpr Real kIntegralityTol = 1e-6;
+    if (!pointFeasible(withRowSlack(lp, kInf), x, kFeasTol)) {
+        return false;
+    }
+    std::vector<Real> at = x;
+    const auto n = static_cast<std::size_t>(lp.num_cols);
+    std::vector<Real> lb(n + 1, 0.0);
+    std::vector<Real> ub(n + 1, 0.0);
+    for (std::size_t j = 0; j < n; ++j) {
+        if (isIntegral(lp.col_type[j])) {
+            at[j] = std::round(x[j]);
+            lb[j] = -1.0;
+            ub[j] = 1.0;
+        }
+    }
+    ub[n] = kInf;
+    std::vector<Real> obj(n + 1, 0.0);
+    obj[n] = 1.0;
+    std::vector<std::vector<Real>> rows;
+    std::vector<Real> row_lb;
+    std::vector<Real> row_ub;
+    for (Index i = 0; i < lp.num_rows; ++i) {
+        std::vector<Real> row(n + 1, 0.0);
+        Real act = 0.0;
+        auto rv = lp.matrix.row(i);
+        for (Index k = 0; k < rv.size(); ++k) {
+            row[rv.indices[k]] = rv.values[k];
+            act += rv.values[k] * at[rv.indices[k]];
+        }
+        row[n] = 1.0;
+        rows.push_back(row);
+        row_lb.push_back((lp.row_lower[i] - act) / kIntegralityTol);
+        row_ub.push_back(kInf);
+        row[n] = -1.0;
+        rows.push_back(row);
+        row_lb.push_back(-kInf);
+        row_ub.push_back((lp.row_upper[i] - act) / kIntegralityTol);
+    }
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    solver.load(makeModel(Sense::Minimize, obj, lb, ub,
+                          std::vector<VarType>(n + 1, VarType::Continuous), rows, row_lb, row_ub));
+    // 1e-3 of the row tolerance for the rounding of terms of 1e6.
+    return solver.solve().status == Status::Optimal &&
+           solver.getObjective() <= kFeasTol / kIntegralityTol + 1e-3;
+}
+
 // Checks one model under one option set. With a zero objective every
 // reduction must keep the projection of each feasible point; with an
 // objective, dual reductions may drop points but never the optimum.
@@ -1139,8 +1192,9 @@ std::vector<PresolveReduction> presolveReductions() {
 //
 // A model with no point even with its rows at kFeasTol may still have one
 // within the integrality tolerance, such as 1e5 x = 100000.00005, and presolve
-// may solve it as the solver does. That model's points are held to its rows
-// with that slack (withIntegralitySlack) instead of to the rows alone.
+// may solve it as the solver does. Each of that model's points is held to
+// feasibleWithinIntegrality instead of to the rows alone, and its optimum to
+// the rows with that slack (withIntegralitySlack), which is looser.
 void auditPresolve(const LpProblem& lp, const PresolveCase& pc,
                    std::vector<Index>* fired = nullptr) {
     const Enumeration orig = enumerate(lp, true);
@@ -1186,10 +1240,12 @@ void auditPresolve(const LpProblem& lp, const PresolveCase& pc,
         red.unbounded || (red.feasible && !orig.feasible) ||
         (red.feasible && minTerms(lp, red.best) < minTerms(lp, orig.best) - obj_tol);
     LpProblem held = lp;
+    bool excused = false;
     if (gained && !orig.feasible) {
         const Enumeration at_tol = enumerate(withRowSlack(lp, kFeasTol), true);
         if (!at_tol.feasible && !at_tol.unbounded) {
             held = withIntegralitySlack(lp);
+            excused = true;
         }
     }
     if (gained) {
@@ -1216,7 +1272,8 @@ void auditPresolve(const LpProblem& lp, const PresolveCase& pc,
                 INFO("reduced point" << describe(xr) << " -> postsolved" << describe(full)
                                      << ", objective " << objective(reduced, xr) << " -> "
                                      << objective(lp, full));
-                CHECK(pointFeasible(held, full, kFeasTol));
+                CHECK((excused ? feasibleWithinIntegrality(lp, full)
+                               : pointFeasible(lp, full, kFeasTol)));
                 CHECK(std::abs(objective(lp, full) - objective(reduced, xr)) <=
                       kObjTol * std::max(1.0, 1e-3 * std::abs(objective(lp, full))));
             }
@@ -2322,6 +2379,25 @@ TEST_CASE("Regression #993: no column is fixed where that moves an integer one b
             CHECK_THAT(result.objective, WithinAbs(objective(model.lp, model.best), 1e-6));
         }
     }
+}
+
+TEST_CASE("Validity: a point is excused within integrality by one move per column", "[validity]") {
+    constexpr auto I = VarType::Integer;
+    const auto model = [](std::vector<std::vector<Real>> rows, std::vector<Real> lo,
+                          std::vector<Real> hi) {
+        return makeModel(Sense::Minimize, {0}, {0}, {3}, {I}, std::move(rows), std::move(lo),
+                         std::move(hi));
+    };
+    // x = 1.0000000005 meets the row.
+    CHECK(feasibleWithinIntegrality(model({{1e5}}, {100000.00005}, {100000.00005}), {1}));
+    CHECK_FALSE(feasibleWithinIntegrality(model({{1e5}}, {100000.00005}, {100000.00005}), {2}));
+    // 1.000002 is past the tolerance.
+    CHECK_FALSE(feasibleWithinIntegrality(model({{1e5}}, {100000.2}, {100000.2}), {1}));
+    // Each row can be met alone, by 1.0000005 and by 0.9999995, and not both.
+    CHECK(feasibleWithinIntegrality(model({{1e5}}, {100000.05}, {kInf}), {1}));
+    CHECK(feasibleWithinIntegrality(model({{1e5}}, {-kInf}, {99999.95}), {1}));
+    CHECK_FALSE(feasibleWithinIntegrality(
+        model({{1e5}, {1e5}}, {100000.05, -kInf}, {kInf, 99999.95}), {1}));
 }
 
 // The 2-D enumeration (two continuous columns) is new with #258 and only the

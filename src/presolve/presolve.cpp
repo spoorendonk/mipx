@@ -489,7 +489,8 @@ inline void removeActiveRow(const PresolveMatrix& m, Index row,
 /// it is compared can only keep more integer points. A row that is dropped
 /// afterwards must still hold at the rounded bound to within kRowTol, so it
 /// rounds at no more than kRowTol / |a|; a row that stays in the model also
-/// gets the propagator's 1e-6, for residuals inexact at that size.
+/// gets the propagator's 1e-6, for residuals inexact at that size. Callers add
+/// what the row's charges allow (crossingAllowance, #993).
 Real integerRoundTol(Real a, bool row_dropped) {
     constexpr Real kRowTol = 1e-8;
     constexpr Real kIntRoundTol = 1e-6;
@@ -1037,7 +1038,8 @@ Index Presolver::removeSingletonRows(LpProblem& lp, std::vector<bool>& col_remov
         const Real implied_lb = new_lb;
         const Real implied_ub = new_ub;
         if (lp.col_type[singleton_col] != VarType::Continuous) {
-            // Plus what the row's earlier changes may have moved it by (#993).
+            // Plus what the row's earlier changes may have moved it by, as far
+            // as crossingAllowance goes (#993).
             const Real round_tol = integerRoundTol(singleton_coeff, true) +
                                    crossingAllowance(i) / std::abs(singleton_coeff);
             roundBounds(new_lb, new_ub, round_tol, lp.col_lower[singleton_col],
@@ -3953,7 +3955,8 @@ Index Presolver::removeForcingRows(LpProblem& lp, std::vector<bool>& col_removed
             }
             // How far from fix_value the model may hold x_j: the gap over its
             // coefficient, within its bounds. An integer column is held there,
-            // as the gap is less than its unit.
+            // as the gap is less than its unit. The columns share the gap, so
+            // charging a row for each of them may charge it too much.
             const Real moved = lp.col_type[j] == VarType::Continuous
                                    ? std::min(gap / std::abs(a), lp.col_upper[j] - lp.col_lower[j])
                                    : 0.0;
@@ -4616,7 +4619,8 @@ Index Presolver::activityBoundTightening(LpProblem& lp, std::vector<bool>& col_r
                 }
             }
             if (lp.col_type[j] != VarType::Continuous) {
-                // Plus what the row's earlier changes may have moved it by (#993).
+                // Plus what the row's earlier changes may have moved it by, as far
+                // as crossingAllowance goes (#993).
                 const Real round_tol =
                     integerRoundTol(a, false) + crossingAllowance(i) / std::abs(a);
                 roundBounds(new_lb, new_ub, round_tol, lp.col_lower[j], lp.col_upper[j]);
