@@ -8078,11 +8078,14 @@ MipResult MipSolver::runRootRestart(Real incumbent, std::vector<Real> best_solut
         result.status = Status::Error;
         result.best_bound = root_bound;
     }
-    const bool at_limit = result.status == Status::NodeLimit || result.status == Status::TimeLimit;
+    // Left open by a limit, or an Error: by dropped nodes, or without an
+    // optimum of its root LP. The first root's bound rests on none of these.
+    const bool left_open = result.status == Status::NodeLimit ||
+                           result.status == Status::TimeLimit || result.status == Status::Error;
     // The run logged its gap without the first root's bound, or none where a
     // limit came in its root LP (#929).
     const bool logged_gap_is_weaker =
-        (at_limit || result.gap_limit_reached) && root_bound > result.best_bound;
+        (left_open || result.gap_limit_reached) && root_bound > result.best_bound;
     result.best_bound = std::min(std::max(result.best_bound, root_bound), result.objective);
     // The first root's bound can close the gap of a run its own left open, or
     // prove the point optimal, whatever the gap tolerance.
@@ -8091,7 +8094,7 @@ MipResult MipSolver::runRootRestart(Real incumbent, std::vector<Real> best_solut
         result.best_bound = result.objective;
     }
     result.gap = computeGap(result.objective, result.best_bound);
-    if (at_limit && (proved || result.gap < gap_tol_)) {
+    if (left_open && (proved || result.gap < gap_tol_)) {
         result.status = Status::Optimal;
         result.gap_limit_reached = true;
     }

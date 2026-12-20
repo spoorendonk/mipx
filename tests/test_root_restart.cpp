@@ -349,6 +349,44 @@ TEST_CASE("Root restart: the last gap in the log is the one returned", "[rootres
     }
 }
 
+TEST_CASE("Root restart: the first root's bound closes a gap that dropped nodes leave open",
+          "[rootrestart][issue1008]") {
+    // Nodes of the tree after the restart are dropped at the iteration limit,
+    // so it can run out with a point and the gap open. Where the first root's
+    // bound closes that gap, the result is Optimal and not such a tree's Error.
+    std::mt19937 rng(1008);
+    Int closed = 0;
+    Int open = 0;
+    for (Int k = 0; k < 3000; ++k) {
+        const LpProblem lp = randomModel(rng, 6 + (k % 6));
+        CAPTURE(k);
+        MipSolver solver;
+        solver.setVerbose(false);
+        const Real tolerance = 0.02 * (k % 5);
+        solver.setGapTolerance(tolerance);
+        solver.setRootRestart(true);
+        solver.setRestartCuts(false);  // The second root's bound is weaker.
+        // It prunes the children before their LPs, so none is dropped (#233).
+        solver.setObjectivePropagationEnabled(false);
+        solver.setNodeLpIterationLimit(1 + (k % 4));
+        solver.setRootHeuristicThresholds(0, 0);
+        solver.load(lp);
+        const MipResult result = solver.solve();
+        if (result.solution.empty() || solver.getRootRestartStats().restarts == 0 ||
+            solver.getLpStats().nodes_dropped_no_verdict == 0) {
+            continue;
+        }
+        const bool within = result.gap < std::max(tolerance, 1e-9);
+        CHECK((result.status == Status::Optimal) == within);
+        CHECK(result.gap_limit_reached == (within && result.gap > 1e-9));
+        CHECK(result.best_bound <= referenceOptimum(lp) + kObjTol);
+        ++(within ? closed : open);
+    }
+    CAPTURE(closed, open);
+    CHECK(closed > 0);
+    CHECK(open > 0);
+}
+
 TEST_CASE("Root restart: mixed-integer models, and an LP left after it", "[rootrestart]") {
     std::mt19937 rng(768);
     Int restarted = 0;
