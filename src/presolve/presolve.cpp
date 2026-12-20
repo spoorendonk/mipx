@@ -496,6 +496,22 @@ Real integerRoundTol(Real a, bool row_dropped) {
     return std::max(row_dropped ? kRowTol : kIntRoundTol, kRowTol / std::abs(a));
 }
 
+/// Whether moving `row`'s sides by `move` moves an integer column left in it,
+/// other than `skip`, by more than the integrality tolerance: by more than 1e-6
+/// of its coefficient. A move of 1e-8 is a whole unit of an integer column with
+/// a coefficient of 1e-8, and cut off the optimum (#993).
+bool movesIntegerColumn(const PresolveMatrix& matrix, const LpProblem& lp,
+                        const std::vector<bool>& col_removed, Index row, Index skip, Real move) {
+    constexpr Real kIntegralityTol = 1e-6;
+    for (const auto [l, a] : matrix.row(row)) {
+        if (l != skip && !col_removed[l] && a != 0.0 && lp.col_type[l] != VarType::Continuous &&
+            lp.col_lower[l] != lp.col_upper[l] && std::abs(move) > kIntegralityTol * std::abs(a)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /// HiGHS's primal feasibility tolerance, which it takes relative to `unit` for
 /// how far a row's side may be from a multiple of `unit` and still count as it.
 constexpr Real kMultipleRelTol = 1e-7;
@@ -862,8 +878,12 @@ Index Presolver::removeFixedVariables(LpProblem& lp, std::vector<bool>& col_remo
         // 3). An inequality's other columns keep their room to within the
         // side's shift, which its tolerance covers, and are not held to it:
         // #621's LP B fixes y of width 2e-9 next to a coefficient of 1e-6.
+        //
+        // But an integer column of an inequality moves by whole units, so no row
+        // may move by a noticeable part of one (movesIntegerColumn).
         if (width > 0.0) {
             Real amplification = 1.0;
+            bool moves_integer = false;
             for (const auto [row, a] : work_->col(j)) {
                 if (row_removed[row] || a == 0.0) {
                     continue;
@@ -877,8 +897,12 @@ Index Presolver::removeFixedVariables(LpProblem& lp, std::vector<bool>& col_remo
                     }
                 }
                 amplification = std::max(amplification, std::abs(a) / smallest_other);
+                if (movesIntegerColumn(*work_, lp, col_removed, row, j, a * width)) {
+                    moves_integer = true;
+                    break;
+                }
             }
-            if (width * amplification > kTol) {
+            if (moves_integer || width * amplification > kTol) {
                 continue;
             }
         }
@@ -1013,7 +1037,9 @@ Index Presolver::removeSingletonRows(LpProblem& lp, std::vector<bool>& col_remov
         const Real implied_lb = new_lb;
         const Real implied_ub = new_ub;
         if (lp.col_type[singleton_col] != VarType::Continuous) {
-            const Real round_tol = integerRoundTol(singleton_coeff, true);
+            // Plus what the row's earlier changes may have moved it by (#993).
+            const Real round_tol = integerRoundTol(singleton_coeff, true) +
+                                   crossingAllowance(i) / std::abs(singleton_coeff);
             roundBounds(new_lb, new_ub, round_tol, lp.col_lower[singleton_col],
                         lp.col_upper[singleton_col]);
         }
@@ -3901,7 +3927,14 @@ Index Presolver::removeForcingRows(LpProblem& lp, std::vector<bool>& col_removed
             continue;
         }
 
-        std::vector<std::pair<Index, Real>> fixings;
+        const Real gap =
+            force_to_min ? std::abs(min_up) + min_up_err : std::abs(max_lo) + max_lo_err;
+        struct Fixing {
+            Index col;
+            Real value;
+            Real displacement;
+        };
+        std::vector<Fixing> fixings;
         fixings.reserve(static_cast<size_t>(row_active_nnz[i]));
         bool can_fix_all = true;
         for (const auto [j, a] : rv) {
@@ -3918,7 +3951,26 @@ Index Presolver::removeForcingRows(LpProblem& lp, std::vector<bool>& col_removed
                 can_fix_all = false;
                 break;
             }
-            fixings.emplace_back(j, fix_value);
+            // How far from fix_value the model may hold x_j: the gap over its
+            // coefficient, within its bounds. An integer column is held there,
+            // as the gap is less than its unit.
+            const Real moved = lp.col_type[j] == VarType::Continuous
+                                   ? std::min(gap / std::abs(a), lp.col_upper[j] - lp.col_lower[j])
+                                   : 0.0;
+            if (moved > 0.0) {
+                for (const auto [other_row, other_a] : work_->col(j)) {
+                    if (other_row != i && !row_removed[other_row] &&
+                        movesIntegerColumn(*work_, lp, col_removed, other_row, j,
+                                           other_a * moved)) {
+                        can_fix_all = false;
+                        break;
+                    }
+                }
+            }
+            if (!can_fix_all) {
+                break;
+            }
+            fixings.push_back({j, fix_value, moved});
         }
         if (!can_fix_all) {
             continue;
@@ -3931,7 +3983,7 @@ Index Presolver::removeForcingRows(LpProblem& lp, std::vector<bool>& col_removed
         if (proof) {
             proof->tightenAllFromRow(i);
         }
-        for (const auto& [j, fix_value] : fixings) {
+        for (const auto& [j, fix_value, moved] : fixings) {
             removeActiveColumn(*work_, j, col_removed, row_removed, row_active_nnz, col_active_nnz,
                                next_dirty_rows, next_dirty_cols);
             ++stats_.vars_removed;
@@ -3946,6 +3998,7 @@ Index Presolver::removeForcingRows(LpProblem& lp, std::vector<bool>& col_removed
                     proof->fold(other_row, j);
                 }
                 shiftRowSides(lp, other_row, a * fix_value);
+                chargeFixing(other_row, a * moved);
                 next_dirty_rows[other_row] = 1;
             }
 
@@ -4563,7 +4616,9 @@ Index Presolver::activityBoundTightening(LpProblem& lp, std::vector<bool>& col_r
                 }
             }
             if (lp.col_type[j] != VarType::Continuous) {
-                const Real round_tol = integerRoundTol(a, false);
+                // Plus what the row's earlier changes may have moved it by (#993).
+                const Real round_tol =
+                    integerRoundTol(a, false) + crossingAllowance(i) / std::abs(a);
                 roundBounds(new_lb, new_ub, round_tol, lp.col_lower[j], lp.col_upper[j]);
             }
 

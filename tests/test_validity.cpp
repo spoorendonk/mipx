@@ -2248,6 +2248,52 @@ TEST_CASE("Regression #995: a clique with a literal fixed on the way keeps the o
     }
 }
 
+// Fixing a continuous column off its value moves a row's side: by 1e-8 that is
+// a whole unit of an integer column with a coefficient of 1e-8. The solver
+// scales such a row up and holds it tightly, so the full solve was wrong too.
+TEST_CASE("Regression #993: no column is fixed where that moves an integer one by a unit",
+          "[validity]") {
+    constexpr auto C = VarType::Continuous;
+    constexpr auto I = VarType::Integer;
+    constexpr auto B = VarType::Binary;
+    struct Model {
+        std::string name;
+        LpProblem lp;
+        std::vector<Real> best;
+    };
+    const std::vector<Model> models = {
+        // The last row forces x5 to its bound, 1e-8 past the 3 it fixes x5 at.
+        {"forcing row",
+         makeModel(Sense::Maximize, {1, -1, -4, -3, 4, -3}, {0, -1.5, 0, -2, 0, -kInf},
+                   {1.3, 0, 1, -1, 1, kInf}, {I, I, B, I, B, C},
+                   {{3, -2, -4, 0, -7, 0}, {0, -2, 0, -1e-8, 3, 1}, {-2, -2, 0, 0, 0, 1}},
+                   {3, -kInf, 1}, {3, 3.0000000199999999, 1}),
+         {1, 0, 0, -2, 0, 3}},
+        // y, of width 1e-8, was fixed at 1, which takes a unit of x0 or x1.
+        {"fixed column",
+         makeModel(Sense::Minimize, {3, 3, 1}, {0, 0, 1}, {3, 3, 1.0000000099999999}, {I, I, C},
+                   {{1e-8, 1e-8, 1}}, {1.0000000099999999}, {kInf}),
+         {0, 0, 1.0000000099999999}}};
+    std::vector<PresolveCase> cases = presolveCases();
+    cases.push_back({"MIP defaults", PresolveOptions::mip()});
+    for (const Model& model : models) {
+        DYNAMIC_SECTION("model: " << model.name) {
+            REQUIRE(pointFeasible(model.lp, model.best, 0.0));
+            for (const PresolveCase& pc : cases) {
+                auditPresolve(model.lp, pc);
+                auditPresolve(withoutObjective(model.lp), pc);
+            }
+            MipSolver solver;
+            solver.setVerbose(false);
+            solver.setNumThreads(1);
+            solver.load(model.lp);
+            const auto result = solver.solve();
+            REQUIRE(result.status == Status::Optimal);
+            CHECK_THAT(result.objective, WithinAbs(objective(model.lp, model.best), 1e-6));
+        }
+    }
+}
+
 // The 2-D enumeration (two continuous columns) is new with #258 and only the
 // presolve audit reads it, so it is checked here against a plain solve.
 TEST_CASE("Validity: the two-column enumeration agrees with a solve without presolve",
