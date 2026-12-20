@@ -121,11 +121,12 @@ struct BasisStoreResult {
 /// PresolveOptions::dualSimplex(), but substitutes out only columns that were
 /// substituted out of the picked basis's member
 /// (Presolver::setNoSubstitution()): with others gone the reduced LP cannot
-/// hold the start (#866). So from start to start those columns only get
-/// fewer, also after a dropped start, until a member is solved without one
-/// (warm_skipped); presolving again after a drop cost more than it saved. The
-/// picked basis is mapped onto the reduced LP by id, completed
-/// (completeBasis()), loaded with setBasis and solved with
+/// hold the start (#866). So a member never substitutes out more columns than
+/// its start's member did, also when the start is dropped: presolving again
+/// after a drop cost more than it saved. Only a member solved without a start
+/// (warm_skipped) is presolved without this limit, and its basis, once
+/// stored, can start others. The picked basis is mapped onto the reduced LP
+/// by id, completed (completeBasis()), loaded with setBasis and solved with
 /// warm_verdict_as_cold (#645) under the guard. The answer is postsolved and
 /// checked on the model as given, as the CLI checks it, and the basis of an
 /// Optimal accepted there is stored. The LP relaxation is solved: integer
