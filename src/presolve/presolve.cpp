@@ -3506,10 +3506,15 @@ Real Presolver::sideRounding(Index row) const {
     return 4.0 * std::numeric_limits<Real>::epsilon() * row_scale_[row] + row_rounding_[row];
 }
 
+// What the aggregator's fold budget takes at most (kMaxShiftRounding).
+constexpr Real kMaxCoefCharge = 0.1 * heuristic_detail::kFeasTol;
+
 Real Presolver::crossingAllowance(Index row) const {
-    // What the aggregator's fold budget takes at most (kMaxShiftRounding).
-    constexpr Real kMaxCharge = 0.1 * heuristic_detail::kFeasTol;
-    return sideRounding(row) + std::min(row_coef_rounding_[row], kMaxCharge);
+    return sideRounding(row) + std::min(row_coef_rounding_[row], kMaxCoefCharge);
+}
+
+Real Presolver::foldedRounding(Index row) const {
+    return row_rounding_[row] + std::min(row_coef_rounding_[row], kMaxCoefCharge);
 }
 
 void Presolver::loosenBySideError(Index row, Real a, Real& lb, Real& ub) const {
@@ -3518,7 +3523,7 @@ void Presolver::loosenBySideError(Index row, Real a, Real& lb, Real& ub) const {
     // A point on the moved bound is past the row by the rounding. On a row
     // with terms of 1e9 that is 8e-6, past the feasibility tolerance.
     constexpr Real kMaxRowMove = 1e-9;
-    const Real side_error = std::min(sideRounding(row), kMaxRowMove) / std::abs(a);
+    const Real side_error = std::min(row_rounding_[row], kMaxRowMove) / std::abs(a);
     if (side_error > kNegligible) {
         lb -= side_error;
         ub += side_error;
@@ -4976,15 +4981,16 @@ Index Presolver::dualFixing(LpProblem& lp, std::vector<bool>& col_removed,
         // plus what r's earlier changes may have moved it by. The sums are
         // exact but r's entries are rounded: on a row tight at test_value,
         // 1e-16 in them read as ruled out and cut off the optimum (#984).
-        // A continuous x_j is off by that rounding over |a_j|, and needs one
-        // only where that shows: a row tight at x_j = u_j z is the usual case.
+        // A continuous x_j is off by r's folded rounding over |a_j|, and needs
+        // a margin only where that is over 1e-9, whatever u_j is: x_j's other
+        // rows take it times their coefficient. A row tight at x_j = u_j z is
+        // the usual case, and exact as loaded.
         constexpr Real kNegligible = 1e-9;
-        const Real allowance = crossingAllowance(r);
         Real margin = 0.0;
         if (integral) {
-            margin = std::abs(aj) * integerRoundTol(aj, false) + allowance;
-        } else if (allowance > kNegligible * std::abs(aj) * std::max(1.0, std::abs(target))) {
-            margin = allowance;
+            margin = std::abs(aj) * integerRoundTol(aj, false) + crossingAllowance(r);
+        } else if (foldedRounding(r) > kNegligible * std::abs(aj)) {
+            margin = foldedRounding(r);
         }
         // Whether z = 1 - forcing leaves r redundant and z = forcing forces
         // x_j to target.

@@ -8247,42 +8247,6 @@ TEST_CASE("Presolve: a bound derived through one row does not refute another (#6
     CHECK_FALSE(presolver.isInfeasible());
 }
 
-/// Seed 174624 of #709, its last row's side moved in by `miss`.
-LpProblem buildRowSideMissProblem(Real miss) {
-    return buildScaledLp({100.0, -7.0, 7.0}, {-kInf, -0.0001, -103.0}, {kInf, kInf, 97.001},
-                         {-kInf, 3000000.0, -10000.0, -9999.1, -kInf},
-                         {-20000.0, kInf, -10000.0, -9999.1, 490000.0 - miss},
-                         {{0, 0, -2.0},
-                          {0, 1, -1.0},
-                          {1, 1, -10000.0},
-                          {1, 2, -1000000.0},
-                          {2, 0, -1.0},
-                          {2, 1, 0.001},
-                          {3, 0, -1.0},
-                          {3, 1, -1.0},
-                          {3, 2, -0.3},
-                          {4, 0, 49.0},
-                          {4, 1, 0.1}});
-}
-
-TEST_CASE("Presolve solves a model infeasible only by its sides' rounding (#709, #984)",
-          "[presolve]") {
-    // Seed 174624 as drawn: but for the rounding of 9999.1 it holds at
-    // (10000, 0, -3). Presolve gave up on it while a bound it divided out of a
-    // rounded side was taken as exact.
-    const LpProblem lp = buildRowSideMissProblem(0.0);
-    Presolver presolver;
-    PresolveOptions options;
-    options.enable_parallel_rows = false;
-    presolver.setOptions(options);
-    const LpProblem reduced = presolver.presolve(lp);
-    REQUIRE_FALSE(presolver.isInfeasible());
-    REQUIRE(reduced.num_cols == 0);
-    const auto full = presolver.postsolve({});
-    CHECK(pointHoldsModel(lp, full));
-    CHECK_THAT(objectiveAt(lp, full), WithinAbs(999979.0, 1e-6));
-}
-
 TEST_CASE("Presolve gives up when an emptied-row miss amplifies input tolerance (#709)",
           "[presolve]") {
     Presolver presolver;
@@ -8298,17 +8262,29 @@ TEST_CASE("Presolve gives up when an emptied-row miss amplifies input tolerance 
                             {2, 1, 49.0},
                             {3, 0, -0.01},
                             {3, 1, 0.001}});
-        CHECK(presolve_detail::PresolveProof::replay(lp, presolver.options(), 20).excess > 1e-6);
     }
-    SECTION("row side, seed 174624 with a miss of 5e-9") {
-        // 1e-10 of the third row covers the miss, through 49.
+    SECTION("row side, seed 174624") {
         PresolveOptions options;
         options.enable_parallel_rows = false;
         presolver.setOptions(options);
-        lp = buildRowSideMissProblem(5e-9);
+        lp = buildScaledLp({100.0, -7.0, 7.0}, {-kInf, -0.0001, -103.0}, {kInf, kInf, 97.001},
+                           {-kInf, 3000000.0, -10000.0, -9999.1, -kInf},
+                           {-20000.0, kInf, -10000.0, -9999.1, 490000.0},
+                           {{0, 0, -2.0},
+                            {0, 1, -1.0},
+                            {1, 1, -10000.0},
+                            {1, 2, -1000000.0},
+                            {2, 0, -1.0},
+                            {2, 1, 0.001},
+                            {3, 0, -1.0},
+                            {3, 1, -1.0},
+                            {3, 2, -0.3},
+                            {4, 0, 49.0},
+                            {4, 1, 0.1}});
     }
     // Both are exactly infeasible but accepted by the unpresolved simplex.
     // A check only on the transformed row would change that outcome.
+    CHECK(presolve_detail::PresolveProof::replay(lp, presolver.options(), 20).excess > 1e-6);
     checkGaveUp(presolver, lp, presolver.presolve(lp));
 }
 
@@ -8342,6 +8318,25 @@ TEST_CASE("Presolve keeps a bound divided out of a large rounded side outside th
         rounded_inward += (side - product) / kA > left / kA + 1e-8 ? 1 : 0;
     }
     CHECK(rounded_inward >= 5);
+}
+
+TEST_CASE("Presolve fixes a column by an equation as loaded, large side or not (#984)",
+          "[presolve]") {
+    // Nothing was folded into a x = b, so its bound is not loosened: 1e-9 over
+    // 0.1 each way would leave x a range too wide to fix.
+    for (const auto& [a, b, x] : {std::tuple{0.1, 1e7, 1e8}, std::tuple{0.01, 1e5, 1e7}}) {
+        const LpProblem lp = rowsModel({0.0, -1.0, -1.0}, {0.0, 0.0, 0.0}, {kInf, 10.0, 10.0},
+                                       {{b, b, {{0, a}}},
+                                        {-kInf, x + 3.0, {{0, 1.0}, {1, -1.0}, {2, 2.0}}},
+                                        {-kInf, x + 9.0, {{0, 1.0}, {1, 3.0}, {2, -1.0}}}});
+        PresolveOptions options = PresolveOptions::legacy();
+        options.enable_dual_fixing = false;
+        Presolver presolver;
+        presolver.setOptions(options);
+        const LpProblem reduced = presolver.presolve(lp);
+        INFO("a = " << a);
+        CHECK(reduced.num_cols == 2);
+    }
 }
 
 TEST_CASE("Presolve proof covers substitution cancellation and ranged pivots (#708)",
@@ -9735,23 +9730,25 @@ TEST_CASE("Presolve: dual-fixing substitution replaces a column by a binary", "[
         CHECK_THAT(full[0], WithinAbs(4.0, 1e-12));
     }
     SECTION("a side rounded by what matters through x0's coefficient refuses it (#984)") {
-        // c f + x0 / 1024 - z1 >= s, x0 in [0, 1024], f fixed and s = c f
-        // rounded: at z1 = 1 the row reads as tight at 1024, but the exact one
-        // allows x0 down to 1024 - 1024 e, e the product's rounding.
-        for (const bool large : {false, true}) {
+        // c f + a x0 - a u z1 >= s, x0 in [0, u], f fixed and s = c f rounded:
+        // at z1 = 1 the row reads as tight at u, but the exact one allows x0
+        // down to u - e / a, e the product's rounding: 4e-7, then 5e-5.
+        for (const auto& [large, a, u] :
+             {std::tuple{false, 0x1p-10, 0x1p10}, std::tuple{true, 0x1p-10, 0x1p10},
+              std::tuple{false, 0x1p-17, 0x1p20}, std::tuple{true, 0x1p-17, 0x1p20}}) {
             const Real c = large ? -1234567.1 : 2.0;
-            const Real f = 4.039;
+            const Real f = 4.143;
             const Real side = c * f;
             const Real e = std::fma(c, f, -side);
-            REQUIRE((large ? 1024.0 * e > 1e-8 : e == 0.0));
+            REQUIRE((large ? e / a > 1e-7 : e == 0.0));
             LpProblem lp =
-                rowsModel({1.0, -2000.0, -1.0, 0.0}, {0.0, 0.0, 0.0, f}, {1024.0, 1.0, 10.0, f},
-                          {{side, kInf, {{0, 1.0 / 1024.0}, {1, -1.0}, {3, c}}},
-                           {-kInf, 1030.0, {{0, 1.0}, {2, 1.0}}}});
+                rowsModel({1.0, -3.0 * u, -1.0, 0.0}, {0.0, 0.0, 0.0, f}, {u, 1.0, 10.0, f},
+                          {{side, kInf, {{0, a}, {1, -a * u}, {3, c}}},
+                           {-kInf, u + 6.0, {{0, 1.0}, {2, 1.0}}}});
             lp.col_type[1] = VarType::Binary;
             Presolver presolver;
             checkDualSubstitution(lp, presolver);
-            INFO("large " << large);
+            INFO("large " << large << ", u " << u);
             CHECK(presolver.stats().dual_fixing_substitution_changes == (large ? 0 : 1));
         }
     }

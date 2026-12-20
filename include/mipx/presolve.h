@@ -1378,16 +1378,18 @@ private:
     /// 1e3 by 6e-9, which through 0.01 crossed x0's bounds by 6e-7 and read a
     /// feasible LP as infeasible (#846, seed 174335 under the aggregator).
     [[nodiscard]] Real crossingAllowance(Index row) const;
+    /// crossingAllowance without its four ulps of the row's magnitude: only
+    /// what folding and fixing columns moved row by, so 0 on a row as loaded.
+    [[nodiscard]] Real foldedRounding(Index row) const;
 
     /// Moves the bounds row implies on a continuous column of coefficient a
-    /// outward by what sideRounding(row) is in that column's units, where
-    /// that matters. The quotient takes the row's side as exact, but over a
+    /// outward by what folding columns rounded row's sides by, in that
+    /// column's units, where that matters. The quotient takes the row's side as exact, but over a
     /// small a its rounding is no longer small: 3e-16 over 1e-8 put a bound
     /// 2.7e-8 inside the optimum, which a coefficient of 1e-6 in another row
     /// made an empty integer column (#984). The row moves by at most 1e-9:
-    /// more would admit points that break it. On a row with terms past 1e6
-    /// that is less than sideRounding(row), a bound well above the usual
-    /// half an ulp of the side.
+    /// more would admit points that break it. A row as loaded is exact, and
+    /// stays so: 0.1 x = 1e7 must still fix x.
     void loosenBySideError(Index row, Real a, Real& lb, Real& ub) const;
     /// Infeasibility tolerance of a row: kTol relative to its magnitude, the
     /// largest of 1, its original sides and every term folded into them. The
