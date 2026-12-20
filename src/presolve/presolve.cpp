@@ -2376,8 +2376,9 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
     // 3s lost the optimum once the sides were rounded as if it were not there
     // (#990). So this gives the range of sum_k e_k x_k over the column
     // bounds, in which an e_k of rounding size counts as 0, and nullopt when
-    // a coefficient is not integral over `a` or the sum can take the row over
-    // `a` further from integral than kPrimalFeasTol.
+    // a coefficient is not integral over `a`, or the sum can take the row over
+    // `a` further from integral than kPrimalFeasTol or the row itself further
+    // than that from where an integral x_j puts it.
     struct Range {
         Real min = 0.0;
         Real max = 0.0;
@@ -2406,7 +2407,7 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
             rest.min += e * (e > 0.0 ? lp.col_lower[k] : lp.col_upper[k]);
             rest.max += e * (e > 0.0 ? lp.col_upper[k] : lp.col_lower[k]);
         }
-        if (rest.magnitude() > kPrimalFeasTol * std::abs(a)) {
+        if (rest.magnitude() > kPrimalFeasTol * std::min(1.0, std::abs(a))) {
             return std::nullopt;
         }
         return rest;
@@ -2494,6 +2495,16 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
 
     enum class Integral { No, Yes, Infeasible };
     Index infeasible_row = -1;  // The row that gave Integral::Infeasible.
+    // The least and the greatest n, as reals, for which n |a| plus a remainder
+    // in `rest` can meet row r's sides: to kPrimalFeasTol |a|, as HiGHS has
+    // it, and to the rounding the row carries, which for a small |a| can be
+    // more than that.
+    auto multiplesWithin = [&](Index r, Real a, const Range& rest) -> std::pair<Real, Real> {
+        const Real slack = foldedRounding(r);
+        const Real inv_a = 1.0 / std::abs(a);
+        return {std::ceil((lp.row_lower[r] - rest.max - slack) * inv_a - kPrimalFeasTol),
+                std::floor((lp.row_upper[r] - rest.min + slack) * inv_a + kPrimalFeasTol)};
+    };
     // HiGHS's isImpliedIntegral (HPresolveImpliedInts.cpp): an integer x_j
     // stays integral once substituted when some equation of x_j has every
     // other column integer, and its coefficients and side are integral over
@@ -2519,20 +2530,17 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
             if (!rest) {
                 continue;
             }
-            const Real abs_a = std::abs(a);
-            if (fractionality(lp.row_upper[r] * (1.0 / a)) <=
-                kPrimalFeasTol + rest->magnitude() / abs_a) {
-                return Integral::Yes;
-            }
-            // Infeasible only when no multiple of |a| fits. The sides of an
-            // equation may be 1e-8 apart, by a rounding below whose remainder
-            // has since been fixed, and the row may carry a rounding.
-            const Real slack = foldedRounding(r);
-            const Real lowest = (lp.row_lower[r] - rest->max - slack) / abs_a;
-            const Real highest = (lp.row_upper[r] - rest->min + slack) / abs_a;
-            if (std::ceil(lowest - kPrimalFeasTol) > std::floor(highest + kPrimalFeasTol)) {
+            // Both sides are read: an equation's may be 1e-8 apart, by a
+            // rounding below whose remainder has since been fixed.
+            const auto [lowest, highest] = multiplesWithin(r, a, *rest);
+            if (lowest > highest) {
                 infeasible_row = r;
                 return Integral::Infeasible;
+            }
+            // The row is held at its upper side as a pivot.
+            if (fractionality(lp.row_upper[r] * (1.0 / a)) <=
+                kPrimalFeasTol + rest->magnitude() / std::abs(a)) {
+                return Integral::Yes;
             }
         }
         if (!run_dual_detection) {
@@ -2548,28 +2556,26 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
             }
             // The row less its remainder is a multiple of |a|: that part's
             // sides are rounded, the remainder's range then put back.
-            const Real abs_a = std::abs(a);
-            const Real inv_a = 1.0 / abs_a;
+            const auto [lowest, highest] = multiplesWithin(r, a, *rest);
             const bool has_upper = std::abs(lp.row_upper[r]) < kHugeBound;
             const bool has_lower = std::abs(lp.row_lower[r]) < kHugeBound;
             Real upper = lp.row_upper[r];
             Real lower = lp.row_lower[r];
             if (has_upper) {
-                upper =
-                    abs_a * std::floor((upper - rest->min) * inv_a + kPrimalFeasTol) + rest->max;
+                upper = std::abs(a) * highest + rest->max;
             }
             if (has_lower) {
-                lower = abs_a * std::ceil((lower - rest->max) * inv_a - kPrimalFeasTol) + rest->min;
+                lower = std::abs(a) * lowest + rest->min;
             }
             // HiGHS leaves this to its next row presolve; mipx checks here.
             if (lower > upper + kPrimalFeasTol) {
                 infeasible_row = r;
                 return Integral::Infeasible;
             }
-            // The remainder and the tolerance can put a rounded side outside
-            // the row's own by up to about 3e-7 |a|, past the feasibility
-            // tolerance for a large |a|. So each side only moves inwards, and
-            // not past the row's other one.
+            // The remainder, the rounding and the tolerance can put a rounded
+            // side outside the row's own, for a large |a| by more than the
+            // feasibility tolerance. So each side only moves inwards, and not
+            // past the row's other one.
             if (has_upper) {
                 upper = std::min(lp.row_upper[r], std::max(upper, lp.row_lower[r]));
             }

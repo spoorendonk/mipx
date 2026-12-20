@@ -1790,7 +1790,7 @@ TEST_CASE("Regression #990: presolve counts a tiny coefficient by its column's r
     }
 }
 
-TEST_CASE("Regression #990: rounding a row over a pivot only tightens it", "[validity]") {
+TEST_CASE("Regression #990: an integer pivot's test keeps to its rows' sides", "[validity]") {
     constexpr auto I = VarType::Integer;
     constexpr auto B = VarType::Binary;
     // x0's rounding counts 5e-7 x2 as up to 5e-5. Put on the first row's side
@@ -1803,18 +1803,40 @@ TEST_CASE("Regression #990: rounding a row over a pivot only tightens it", "[val
     const LpProblem gap =
         makeModel(Sense::Minimize, {1, 1, 2}, {0, 0, 0}, {10, 3, 3}, {I, I, I},
                   {{0.05, -0.05, -0.05}, {1, 1, 2}}, {0.05, 3}, {0.05 + 8e-9, kInf});
-    for (const LpProblem& lp : {gap, loosened}) {
-        INFO("model of " << lp.num_cols << " columns");
-        std::vector<PresolveCase> cases = presolveCases();
-        cases.push_back({"MIP defaults", PresolveOptions::mip()});
-        // A tightened bound of x0 is 1.6e-7 inside the one its row implies.
-        PresolveOptions loose_bounds;
-        loose_bounds.enable_aggregator = true;
-        loose_bounds.enable_activity_bound_tightening = false;
-        cases.push_back({"aggregator without bound tightening", loose_bounds});
-        for (const PresolveCase& pc : cases) {
-            auditPresolve(lp, pc);
-            auditPresolve(withoutObjective(lp), pc);
+    // Every integer point misses the first row by 1.4e-4 or more; x0 was taken
+    // for integral, as 5e-7 x2 reaches 5e-5, on the row's other side.
+    const LpProblem missed =
+        makeModel(Sense::Maximize, {0, 0, 1}, {0, 0, 0}, {1, 1, 100}, {B, B, I},
+                  {{1000, 1000, 5e-7}, {100, 0, -1}}, {999.99986, 0}, {999.99986, kInf});
+    // Substituting x0 left it 5e-8 from integral at x2 = 99, and the first row
+    // 5e-5 from met once it is rounded. The optimum is 0.
+    const LpProblem dropped =
+        makeModel(Sense::Maximize, {0, 0, 1}, {0, 0, 0}, {1, 1, 100}, {B, B, I},
+                  {{1000, 1000, 5e-7}, {1, 0, -0.01}}, {1000, 0}, {1000, kInf});
+    // Fixing x3 leaves the first row's side 7e-10 below 0.007, which is 7e-7
+    // of its pivot: it was rounded to 0.006.
+    const LpProblem rounded =
+        makeModel(Sense::Maximize, {1, 1, 1, 0}, {0, 0, 0, 1e7}, {10, 10, 10, 1e7}, {I, I, I, I},
+                  {{0.001, 0.001, 0, 1}, {1, 0, -1, 0}}, {-kInf, 0}, {10000000.007, kInf});
+    const std::vector<std::pair<std::string, LpProblem>> models = {{"gap", gap},
+                                                                   {"loosened", loosened},
+                                                                   {"missed", missed},
+                                                                   {"dropped", dropped},
+                                                                   {"rounded", rounded}};
+    for (const auto& model : models) {
+        const LpProblem& lp = model.second;
+        DYNAMIC_SECTION("model: " << model.first) {
+            std::vector<PresolveCase> cases = presolveCases();
+            cases.push_back({"MIP defaults", PresolveOptions::mip()});
+            // A tightened bound of x0 is 1.6e-7 inside the one its row implies.
+            PresolveOptions loose_bounds;
+            loose_bounds.enable_aggregator = true;
+            loose_bounds.enable_activity_bound_tightening = false;
+            cases.push_back({"aggregator without bound tightening", loose_bounds});
+            for (const PresolveCase& pc : cases) {
+                auditPresolve(lp, pc);
+                auditPresolve(withoutObjective(lp), pc);
+            }
         }
     }
 }
