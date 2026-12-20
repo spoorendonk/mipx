@@ -3588,7 +3588,9 @@ LpResult BarrierSolver::solve() {
                 std::printf("Crossover: infeasibility probe, %d simplex iterations.\n",
                             crossover_stats_.probe_iterations);
             } else if (crossover_stats_.probe_skipped) {
-                std::printf("Crossover: infeasibility probe skipped, the basis is feasible.\n");
+                std::printf(
+                    "Crossover: infeasibility probe skipped, the point meets every side "
+                    "to 1e-11 * max(1, |side|).\n");
             }
         } else if (options_.verbose) {
             std::printf("Crossover: stopped before simplex cleanup.\n");

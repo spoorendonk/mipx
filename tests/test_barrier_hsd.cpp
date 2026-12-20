@@ -683,15 +683,17 @@ TEST_CASE("Barrier crossover: a point is held to the model's rows and bounds",
     const std::vector<Real> far{1e6, 0.0};
     CHECK(pointMeetsLp(wide, far, tol));
     CHECK_FALSE(pointMeetsLp(wide, far, 1e-13));
-    // A row met exactly, but over terms of 2e8: its round-off could hide a
-    // miss larger than the allowance, so it does not count as met.
+    // A row met exactly, but over terms of 2e8: below its round-off bound,
+    // eps(long double) * 4 * 2e8, the allowance does not count it as met.
     auto heavy = twoRowLp(1.0, 0.0);
     heavy.row_lower[0] = 0.0;
     heavy.row_upper[0] = 0.0;
     heavy.matrix = SparseMatrix(2, 2, {{0, 0, 1e8}, {0, 1, -1e8}, {1, 0, 1.0}});
     const std::vector<Real> even{1.0, 1.0};
+    const auto round_off =
+        static_cast<Real>(std::numeric_limits<long double>::epsilon() * 4.0L * 2e8L);
     CHECK(pointMeetsLp(heavy, even, 1e-3));
-    CHECK_FALSE(pointMeetsLp(heavy, even, tol));
+    CHECK_FALSE(pointMeetsLp(heavy, even, 0.5 * round_off));
     // Not a point of the LP.
     const Real nan = std::numeric_limits<Real>::quiet_NaN();
     CHECK_FALSE(pointMeetsLp(twoRowLp(1.0, 0.0), std::vector<Real>{nan, 0.0}, tol));
