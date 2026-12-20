@@ -77,7 +77,7 @@ Objective: 3.5325581395e+01
 ...
 ```
 
-The model is an MPS or LP file, plain or compressed (`.gz`, and `.bz2` in a build with bzip2). `--help` lists every [option](docs/options.md) and its default.
+The model is an LP file or an MPS file, which may be compressed (`.gz`, and `.bz2` in a build with bzip2). `--help` lists every [option](docs/options.md) and its default.
 
 ### Python
 

@@ -1,7 +1,7 @@
 # Options
 
 - `mipx-solve` takes the options below, after or before the model file.
-- Python's `MipSolver` has setters for the most used of them, and `solve_file` takes a few as arguments. In C++ the solver classes and their option structs have them all.
+- Python's `MipSolver` has setters for the most used of them, and `solve_file` takes a few as arguments. In C++ the solver classes and their option structs have those of the solve itself.
 
 ## Where Python differs
 

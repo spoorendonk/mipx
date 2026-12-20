@@ -48,8 +48,8 @@ Objective: 3.5325581395e+01
 
 | Code | When |
 |---|---|
-| 0 | The solve ended, whatever its status; also `--help` and `--version` |
-| not 0 | An unknown option or a bad value, a file that cannot be read or written, or an error in the solve; the reason is on stderr |
+| 0 | The solve ended, whatever its `Status:`, `Error` included; also `--help` and `--version` |
+| not 0 | No result: an unknown option or a bad value, or a model that cannot be read or solved; or the solution file cannot be written. The reason is on stderr |
 
 ## Python
 
@@ -109,7 +109,7 @@ target_link_libraries(solve PRIVATE mipx)
 
 ## Model files
 
-- **Format.** A name that ends in `.lp`, in any case, is read as CPLEX LP and any other as MPS, before a `.gz` or `.bz2` suffix. `--format` in the terminal, `format=` in Python and the second argument of `readModel` in C++ override that.
+- **Format.** A name that ends in `.lp`, in any case, is read as CPLEX LP and any other as MPS. An MPS file may be compressed, as `.gz` or, in a build with bzip2, `.bz2`; an LP file may not. `--format` in the terminal, `format=` in Python and the second argument of `readModel` in C++ override that.
 - **A file in another format is an error**, not an empty model: `mipx.ModelFormatError`, a `ValueError`, in Python and `mipx::ModelFormatError` in C++.
 - **Objective constant in MPS.** An entry for the objective row in `RHS` is the negated constant, as in CPLEX.
 - **SOS1 and SOS2 sets** become binary columns and rows. `--sos1-native-branching` and `--sos2-native-branching` branch on the sets instead; an SOS1 set with a column that cannot be zero still gets binaries. Either way the columns of a set must be distinct and have finite bounds, at least zero in an SOS2 set.

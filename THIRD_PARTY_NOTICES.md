@@ -2,8 +2,8 @@
 
 mipx contains code translated from HiGHS. Each translated file carries the
 project's notice at its head and names the source files and version it
-follows. The documentation site also ships two JavaScript libraries, which
-are no part of the solver.
+follows. The documentation site also ships two JavaScript libraries and an
+icon, which are no part of the solver.
 
 ## HiGHS
 
@@ -63,3 +63,30 @@ SOFTWARE.
 - pseudocode.js 2.4.1, <https://github.com/SaswatPadhi/pseudocode.js>, MIT:
   `docs/_static/pseudocode/`, with its `LICENSE`. Its style sheet is changed
   as `docs/conf.py` says.
+- Octicons, <https://github.com/primer/octicons>, MIT: the paths of the icons
+  `mark-github-16` in `docs/conf.py` and `docs/figures/make_card.py`, and
+  `book-24` in the latter.
+
+```
+MIT License
+
+Copyright (c) 2026 GitHub Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
