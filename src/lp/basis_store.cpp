@@ -30,6 +30,20 @@ BasisStatus nonbasicAt(BasisStatus want, Real lower, Real upper) {
                      : (has_upper ? BasisStatus::AtUpper : BasisStatus::Free);
 }
 
+/// The status that `value` suggests for a variable presolve removed: at a
+/// bound it is on, within 1e-9 relative, else Basic. A guess: at a degenerate
+/// point a variable on its bound can be basic.
+BasisStatus statusAt(Real value, Real lower, Real upper) {
+    const auto on = [value](Real bound) {
+        return std::isfinite(bound) &&
+               std::abs(value - bound) <= 1e-9 * std::max<Real>(1.0, std::abs(bound));
+    };
+    if (on(lower)) {
+        return lower == upper ? BasisStatus::Fixed : BasisStatus::AtLower;
+    }
+    return on(upper) ? BasisStatus::AtUpper : BasisStatus::Basic;
+}
+
 /// 0..4: lower finite, upper finite, the two equal.
 std::uint64_t boundType(Real lower, Real upper) {
     const bool has_lower = std::isfinite(lower);
@@ -196,6 +210,13 @@ BasisStore::BasisStore(BasisStoreOptions options) : options_(options) {
     if (!(options_.guard_share >= 0.0)) {  // NaN included
         throw std::invalid_argument("BasisStore: guard_share must be 0 or more");
     }
+    // Infinite, it makes a share of 0 a NaN cap.
+    if (!std::isfinite(options_.guard_proven_factor) || options_.guard_proven_factor < 1.0) {
+        throw std::invalid_argument("BasisStore: guard_proven_factor must be finite, 1 or more");
+    }
+    if (options_.guard_retry < 0) {
+        throw std::invalid_argument("BasisStore: guard_retry must be 0 or more");
+    }
 }
 
 std::uint64_t BasisStore::structureKey(const LpProblem& lp) {
@@ -241,20 +262,21 @@ const BasisStore::Entry& BasisStore::pick(const Family& family, std::span<const 
     return *picked;
 }
 
-std::vector<BasisStatus> BasisStore::startFrom(const Entry& entry, const LpProblem& work,
+std::vector<BasisStatus> BasisStore::startFrom(const Entry& entry, Index num_cols,
+                                               const LpProblem& work,
                                                std::span<const Index> col_map,
                                                std::span<const Index> row_map,
                                                BasisStoreResult& out) {
-    // completeBasis moves each nonbasic status to a bound the reduced LP has
-    // and leaves rows without a stored status to the completion.
+    // completeBasis moves each nonbasic status to a bound the reduced LP has.
     const Index wn = work.num_cols;
     const Index wm = work.num_rows;
+    const auto n = static_cast<std::size_t>(num_cols);
     std::vector<BasisStatus> start(static_cast<std::size_t>(wn) + static_cast<std::size_t>(wm));
     for (Index j = 0; j < wn; ++j) {
-        start[j] = entry.cols[col_map[j]].value_or(BasisStatus::AtLower);
+        start[j] = entry.basis[col_map[j]];
     }
     for (Index i = 0; i < wm; ++i) {
-        start[wn + i] = entry.rows[row_map[i]].value_or(BasisStatus::AtLower);
+        start[wn + i] = entry.basis[n + row_map[i]];
     }
     const auto candidates =
         static_cast<Index>(std::count(start.begin(), start.end(), BasisStatus::Basic));
@@ -323,6 +345,55 @@ std::optional<ColdCost> guardedSolve(DualSimplexSolver& solver, Int limit, LpRes
     return ColdCost{cold.iterations, solver.solveWork()};
 }
 
+/// `basis`, of the reduced LP given by the maps and optimal there, on the
+/// model, whose optimal point is `primals`. A column of `substituted` is basic
+/// and its row nonbasic: the column's entry there is the pivot that extends
+/// the basis. Any other variable presolve removed gets statusAt() its value,
+/// which need not add up to one basic per row; completeBasis() mends that.
+/// Empty when `basis` has not one status per mapped variable.
+std::vector<BasisStatus> modelBasis(const LpProblem& model, std::span<const BasisStatus> basis,
+                                    std::span<const Index> col_map, std::span<const Index> row_map,
+                                    std::span<const Presolver::SubstitutedCol> substituted,
+                                    std::span<const Real> primals) {
+    if (basis.size() != col_map.size() + row_map.size()) {
+        return {};
+    }
+    const auto n = static_cast<std::size_t>(model.num_cols);
+    const auto m = static_cast<std::size_t>(model.num_rows);
+    std::vector<BasisStatus> full(n + m);
+    if (col_map.size() < n || row_map.size() < m) {
+        for (Index j = 0; j < model.num_cols; ++j) {
+            full[j] = statusAt(primals[j], model.col_lower[j], model.col_upper[j]);
+        }
+        std::vector<Real> activity(m);
+        for (Index i = 0; i < model.num_rows; ++i) {
+            const auto row = model.matrix.row(i);
+            for (Index k = 0; k < row.size(); ++k) {
+                activity[i] += row.values[k] * primals[row.indices[k]];
+            }
+            full[n + i] = statusAt(activity[i], model.row_lower[i], model.row_upper[i]);
+        }
+        for (const auto [col, row] : substituted) {
+            full[col] = BasisStatus::Basic;
+            // Set, not read off the activity, which rounding can leave short
+            // of the side.
+            const Real lower = model.row_lower[row];
+            const Real upper = model.row_upper[row];
+            const bool near_upper =
+                std::abs(activity[row] - upper) < std::abs(activity[row] - lower);
+            full[n + row] =
+                nonbasicAt(near_upper ? BasisStatus::AtUpper : BasisStatus::AtLower, lower, upper);
+        }
+    }
+    for (std::size_t j = 0; j < col_map.size(); ++j) {
+        full[col_map[j]] = basis[j];
+    }
+    for (std::size_t i = 0; i < row_map.size(); ++i) {
+        full[n + row_map[i]] = basis[col_map.size() + i];
+    }
+    return full;
+}
+
 /// `model` solved cold without presolve in place of `run`'s solve. Returns its
 /// cost.
 ColdCost solveAsLoaded(const LpProblem& model, const DualSimplexOptions& options, Int limit,
@@ -370,11 +441,17 @@ std::optional<ColdCost> liftAndCheck(const LpProblem& model, const LpProblem& wo
 
 }  // namespace
 
+double BasisStore::guardShare(const Family& family) const {
+    const bool large = family.misses == 0 ||
+                       (options_.guard_retry > 0 && family.misses % options_.guard_retry == 0);
+    return large ? options_.guard_share * options_.guard_proven_factor : options_.guard_share;
+}
+
 Int BasisStore::guardCap(const Family& family, Int iteration_limit) const {
     const double expected = family.cold_solves > 0 ? static_cast<double>(family.cold_iterations) /
                                                          static_cast<double>(family.cold_solves)
                                                    : 0.0;
-    const double share_cap = std::ceil(options_.guard_share * expected);
+    const double share_cap = std::ceil(guardShare(family) * expected);
     if (share_cap >= static_cast<double>(iteration_limit)) {
         return iteration_limit;
     }
@@ -391,7 +468,7 @@ std::uint64_t BasisStore::guardWorkCap(const Family& family) const {
     const double mean_iterations = static_cast<double>(family.cold_iterations) / solves;
     const double cap =
         std::max(static_cast<double>(options_.guard_floor) * mean_work / mean_iterations,
-                 std::ceil(options_.guard_share * mean_work));
+                 std::ceil(guardShare(family) * mean_work));
     // 2^64, the first double past every uint64_t: a cap past it saturates.
     constexpr double kTwo64 = 18446744073709551616.0;
     if (cap >= kTwo64) {
@@ -408,24 +485,7 @@ bool BasisStore::setupReachesCap(const Family& family, std::uint64_t work_cap) {
            static_cast<double>(work_cap) * static_cast<double>(family.warm_setups);
 }
 
-void BasisStore::store(std::uint64_t key, const LpProblem& lp, std::vector<Real> point,
-                       std::span<const BasisStatus> basis, std::span<const Index> col_map,
-                       std::span<const Index> row_map) {
-    const auto wn = static_cast<Index>(col_map.size());
-    const auto wm = static_cast<Index>(row_map.size());
-    if (basis.size() != col_map.size() + row_map.size()) {
-        return;
-    }
-    Entry entry;
-    entry.cols.resize(static_cast<std::size_t>(lp.num_cols));
-    entry.rows.resize(static_cast<std::size_t>(lp.num_rows));
-    for (Index j = 0; j < wn; ++j) {
-        entry.cols[col_map[j]] = basis[j];
-    }
-    for (Index i = 0; i < wm; ++i) {
-        entry.rows[row_map[i]] = basis[wn + i];
-    }
-    entry.point = std::move(point);
+void BasisStore::store(std::uint64_t key, Entry entry) {
     Family& family = families_[key];
     family.entries.push_back(std::move(entry));
     while (static_cast<Index>(family.entries.size()) > options_.capacity) {
@@ -471,10 +531,31 @@ BasisStoreResult BasisStore::solve(const LpProblem& lp, const DualSimplexOptions
     }
     out.key_matched = family != nullptr && !family->entries.empty();
 
+    const Entry* start = nullptr;
+    if (out.key_matched) {
+        out.work_cap = guardWorkCap(*family);
+        out.warm_skipped = setupReachesCap(*family, out.work_cap);
+        if (out.warm_skipped) {
+            ++family->misses;
+        } else {
+            start = &pick(*family, point, model, out);
+        }
+    }
+
     // Presolve as the CLI does under --dual: an infeasible verdict or no
-    // reduction solves the model as given.
+    // reduction solves the model as given. With a start, only the columns
+    // substituted out of its member may go that way (#866): a substituted
+    // column is basic and its row nonbasic wherever the reduced LP's basis
+    // goes, which the start agrees with only for those.
     Presolver presolver;
     presolver.setOptions(PresolveOptions::dualSimplex());
+    if (start != nullptr) {
+        std::vector<uint8_t> keep(static_cast<std::size_t>(model.num_cols), 1);
+        for (const Index j : start->substituted) {
+            keep[j] = 0;
+        }
+        presolver.setNoSubstitution(std::move(keep));
+    }
     LpProblem reduced = presolver.presolve(model);
     out.presolved = !presolver.isInfeasible() &&
                     (presolver.stats().vars_removed > 0 || presolver.stats().rows_removed > 0);
@@ -490,13 +571,9 @@ BasisStoreResult BasisStore::solve(const LpProblem& lp, const DualSimplexOptions
     // guard's or a keyless member's, and one without presolve.
     std::vector<ColdCost> cold_costs;
     LpResult res;
-    if (out.key_matched) {
-        out.work_cap = guardWorkCap(*family);
-        out.warm_skipped = setupReachesCap(*family, out.work_cap);
-    }
-    if (out.key_matched && !out.warm_skipped) {
-        const Entry& entry = pick(*family, point, model, out);
-        run.solver->setBasis(startFrom(entry, work, run.col_map, run.row_map, out));
+    if (start != nullptr) {
+        run.solver->setBasis(
+            startFrom(*start, model.num_cols, work, run.col_map, run.row_map, out));
         out.warm_started = true;
         out.cap = guardCap(*family, iteration_limit);
         if (const auto cold = guardedSolve(*run.solver, iteration_limit, res, out)) {
@@ -504,6 +581,14 @@ BasisStoreResult BasisStore::solve(const LpProblem& lp, const DualSimplexOptions
         }
         family->warm_setup_work += out.warm_setup_work;
         ++family->warm_setups;
+        // A solve that ran out of time or of the caller's iterations says
+        // nothing of the starts.
+        if (out.guard_fired) {
+            ++family->misses;
+        } else if (res.status == Status::Optimal || res.status == Status::Infeasible ||
+                   res.status == Status::Unbounded) {
+            family->misses = 0;
+        }
     } else {
         run.solver->setIterationLimit(iteration_limit);
         res = run.solver->solve();
@@ -543,7 +628,20 @@ BasisStoreResult BasisStore::solve(const LpProblem& lp, const DualSimplexOptions
         ++family->cold_solves;
     }
     if (options_.capacity > 0) {
-        store(key, model, std::move(point), run.solver->getBasis(), run.col_map, run.row_map);
+        // No pairs after a solve without presolve: its maps are identities.
+        const auto pairs =
+            out.presolved ? presolver.substitutedCols() : std::vector<Presolver::SubstitutedCol>{};
+        Entry entry;
+        entry.basis =
+            modelBasis(model, run.solver->getBasis(), run.col_map, run.row_map, pairs, out.primals);
+        entry.point = std::move(point);
+        entry.substituted.reserve(pairs.size());
+        for (const auto& pair : pairs) {
+            entry.substituted.push_back(pair.col);
+        }
+        if (!entry.basis.empty()) {
+            store(key, std::move(entry));
+        }
     }
     return out;
 }

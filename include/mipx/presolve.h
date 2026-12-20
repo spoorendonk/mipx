@@ -11,6 +11,7 @@
 #include <span>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -81,6 +82,7 @@ struct PostsolveDoubletonEquality {
     Real rhs;
     Real eliminated_lower;
     Real eliminated_upper;
+    Index orig_row = -1;  ///< The equation, or -1 when no one row gave it.
 };
 
 /// Two continuous parallel columns of equal cost ratio, A_removed = scale *
@@ -194,6 +196,7 @@ public:
         const LpProblem& reduced, std::uint64_t& work, const Deadline& deadline = {}) const;
 
     [[nodiscard]] Index size() const { return static_cast<Index>(ops_.size()); }
+    [[nodiscard]] std::span<const PostsolveOp> ops() const { return ops_; }
 
 private:
     std::vector<PostsolveOp> ops_;
@@ -941,6 +944,28 @@ public:
     /// Set maximum number of presolve rounds.
     void setMaxRounds(Index rounds) { max_rounds_ = rounds; }
 
+    /// Keep some columns from being substituted out (#866): one entry per
+    /// column of the problems loaded from here on, nonzero for a column to keep,
+    /// or empty (the default) for none. A substituted column is basic in every
+    /// basis of the loaded problem that a basis of the reduced one extends to,
+    /// so a start where it is nonbasic cannot be carried over. Such a column can
+    /// still be removed in another way, such as by fixing it. It holds for the
+    /// free column substitution, the aggregator and the doubleton equations, not
+    /// for the substitutions by a binary column, which only a MIP has.
+    /// presolve() throws std::invalid_argument when its size is another.
+    void setNoSubstitution(std::vector<uint8_t> mask) { no_substitution_ = std::move(mask); }
+
+    /// A column the last presolve() substituted out, and the row it was taken
+    /// from, both in the loaded problem's ids.
+    struct SubstitutedCol {
+        Index col;
+        Index row;
+    };
+    /// Every such pair, in the order of the substitutions, but for those by a
+    /// binary column. With each column basic and its row nonbasic, a basis of
+    /// the reduced problem stays nonsingular on the rows it adds.
+    [[nodiscard]] std::vector<SubstitutedCol> substitutedCols() const;
+
     void setOptions(const PresolveOptions& options) { options_ = options; }
     void setDeadline(Deadline deadline) { deadline_ = deadline; }
     /// The enumeration and probing passes stop by this point too, whatever
@@ -952,6 +977,9 @@ public:
 private:
     friend class presolve_detail::PresolveProof;
     struct WorkingState;
+    [[nodiscard]] bool maySubstitute(Index j) const {
+        return no_substitution_.empty() || no_substitution_[j] == 0;
+    }
     LpProblem presolveImpl(const LpProblem& problem, presolve_detail::PresolveProof* proof);
 
     // Individual reductions. Return number of changes made.
@@ -1246,6 +1274,7 @@ private:
     Deadline deadline_;
     Deadline pass_deadline_;
     Index max_rounds_ = 20;
+    std::vector<uint8_t> no_substitution_;  // per loaded column, or empty
     std::optional<Real> objective_cutoff_;
     bool cutoff_tightened_ = false;
     /// What the cutoff pass measures rounding against: the sizes of all terms

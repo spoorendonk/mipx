@@ -321,11 +321,18 @@ NB_MODULE(_core, m) {
         .def_rw("pick", &BasisStoreOptions::pick,
                 "Which stored basis starts the next member: Latest or Nearest.")
         .def_rw("guard_share", &BasisStoreOptions::guard_share,
-                "A warm solve is capped at max(guard_floor, ceil(guard_share * E)) "
-                "iterations, E the family's mean cold iterations, and at "
-                "max(guard_floor * W / E, ceil(guard_share * W)) work, W their mean work; at "
-                "either cap it is solved cold. Must be 0 or more.")
-        .def_rw("guard_floor", &BasisStoreOptions::guard_floor);
+                "A warm solve is capped at max(guard_floor, ceil(share * E)) iterations, E "
+                "the family's mean cold iterations, and at max(guard_floor * W / E, "
+                "ceil(share * W)) work, W their mean work; at either cap it is solved cold. "
+                "share is guard_share, times guard_proven_factor where that applies. Must be 0 "
+                "or more.")
+        .def_rw("guard_floor", &BasisStoreOptions::guard_floor)
+        .def_rw("guard_proven_factor", &BasisStoreOptions::guard_proven_factor,
+                "Multiplies guard_share for a family's first warm solve, while its warm solves "
+                "end within their cap, and for one member after every guard_retry in a row "
+                "that did not. Must be finite and 1 or more.")
+        .def_rw("guard_retry", &BasisStoreOptions::guard_retry,
+                "0 never tries the larger share again. Must be 0 or more.");
 
     // `result` is a view into the BasisStoreResult (def_ro's reference_internal),
     // which it keeps alive; the vectors are copied into lists.
@@ -356,7 +363,8 @@ NB_MODULE(_core, m) {
                            "structure: same dimensions, sparsity pattern, and bound and side "
                            "types, with costs, sides and finite bounds that move.")
         .def(nb::init<BasisStoreOptions>(), "options"_a = BasisStoreOptions{},
-             "Raises ValueError when options.guard_share is negative.")
+             "Raises ValueError when options.guard_share or guard_retry is negative, or "
+             "guard_proven_factor is below 1 or not finite.")
         .def(
             "solve",
             [](BasisStore& self, const LpProblem& problem, mipx::Int iteration_limit,

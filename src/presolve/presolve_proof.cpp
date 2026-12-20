@@ -118,7 +118,8 @@ PresolveProof::PresolveProof(const LpProblem& problem, Real bound_tolerance, boo
 PresolveProof::ReplayResult PresolveProof::replay(const LpProblem& problem,
                                                   const PresolveOptions& options, Index max_rounds,
                                                   Deadline deadline, Real bound_tolerance,
-                                                  bool prove_infeasible) {
+                                                  bool prove_infeasible,
+                                                  const std::vector<uint8_t>& no_substitution) {
     if (deadline.passed()) {
         return {};
     }
@@ -126,6 +127,7 @@ PresolveProof::ReplayResult PresolveProof::replay(const LpProblem& problem,
     Presolver presolver;
     presolver.setOptions(options);
     presolver.setMaxRounds(max_rounds);
+    presolver.setNoSubstitution(no_substitution);
     presolver.setDeadline(deadline);
     presolver.presolveImpl(problem, &proof);
     const auto& stats = presolver.stats();

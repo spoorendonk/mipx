@@ -37,10 +37,12 @@ public:
     /// by that tolerance and input row sides by one ulp. An expired deadline
     /// discards the replay. `infeasible` is set only under `prove_infeasible`,
     /// which uses integrality; `excess` is #709's certificate without it.
+    /// `no_substitution` is the replayed run's Presolver::setNoSubstitution.
     [[nodiscard]] static ReplayResult replay(const LpProblem& problem,
                                              const PresolveOptions& options, Index max_rounds,
                                              Deadline deadline = {}, Real bound_tolerance = 0.0,
-                                             bool prove_infeasible = false);
+                                             bool prove_infeasible = false,
+                                             const std::vector<uint8_t>& no_substitution = {});
 
     void fold(Index row, Index col);
     void substitute(Index row, Index pivot, Index col);

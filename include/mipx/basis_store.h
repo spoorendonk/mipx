@@ -26,28 +26,44 @@ struct BasisStoreOptions {
     /// K: the optimal bases kept per structure key, the oldest evicted first.
     Index capacity = 4;
     Pick pick = Pick::Latest;
-    /// The guard caps a warm solve at max(guard_floor, ceil(guard_share * E))
-    /// iterations, E the mean iterations of the family's cold solves; at the
-    /// cap the start is dropped and the member solved cold. E counts the
-    /// cold solves that ended Optimal. It must be 0 or more (BasisStore's
-    /// constructor throws otherwise). 0.1 from mipx-basis-store-bench's
-    /// families of 13 LPs (#648): every member of 12 of them stayed within
-    /// 1.28x cold, where 0.2 and 0.3 broke the 1.3x ceiling (pilot, pilot87,
-    /// d2q06c, nattai); held-out members took 0.26x (eps 0.01) and 0.61x
-    /// (eps 0.1) cold in geometric mean, against 0.27x and 0.52x at 0.2. The
-    /// cap counts iterations, not their cost: on momentum1 the capped warm
-    /// iterations stall at about 50x a cold one's cost and a member takes up
-    /// to 4x cold (#650). So the warm solve is also capped in work
-    /// (DualSimplexSolver::setWorkLimit, #651) at
-    /// max(guard_floor * W / E, ceil(guard_share * W)), W the mean work of
-    /// the same cold solves; whichever cap it reaches first drops the start.
-    /// No work cap while those solves took no iterations or no work. A
-    /// family whose warm solves' mean setup work (DualSimplexSolver::
-    /// setupWork(), before the first iteration) is at least the work cap is
-    /// solved cold without a warm attempt: the start would cost the cap
-    /// before its first iteration.
+    /// The guard caps a warm solve at max(guard_floor, ceil(share * E))
+    /// iterations, share being guard_share, or guard_share *
+    /// guard_proven_factor where that applies (below), and E the mean
+    /// iterations of the family's cold solves; at the cap the start is dropped
+    /// and the member solved cold. E counts the cold solves that ended Optimal.
+    /// guard_share must be 0 or more (BasisStore's constructor throws
+    /// otherwise). 0.1 from mipx-basis-store-bench's families of 13 LPs (#648):
+    /// every member of 12 of them stayed within 1.28x cold, where 0.2 and 0.3
+    /// broke the 1.3x ceiling (pilot, pilot87, d2q06c, nattai); held-out
+    /// members took 0.26x (eps 0.01) and 0.61x (eps 0.1) cold in geometric
+    /// mean, against 0.27x and 0.52x at 0.2. The cap counts iterations, not
+    /// their cost: on momentum1 the capped warm iterations stall at about 50x a
+    /// cold one's cost and a member takes up to 4x cold (#650). So the warm
+    /// solve is also capped in work (DualSimplexSolver::setWorkLimit, #651) at
+    /// max(guard_floor * W / E, ceil(share * W)), W the mean work of the same
+    /// cold solves; whichever cap it reaches first drops the start. No work cap
+    /// while those solves took no iterations or no work. A family whose warm
+    /// solves' mean setup work (DualSimplexSolver::setupWork(), before the
+    /// first iteration) is at least the work cap is solved cold without a warm
+    /// attempt: the start would cost the cap before its first iteration.
     double guard_share = 0.1;
     Int guard_floor = 50;
+    /// Multiplies guard_share for a family's first warm solve, for as long as
+    /// its warm solves end within their cap, and again for one member after
+    /// every guard_retry members in a row that did not (dropped, or solved
+    /// cold for their setup work); guard_retry 0 never tries again. The small
+    /// share bounds what a family loses whose starts do not help; the large
+    /// one lets those through that need more (#866). On 9 LPs of the same
+    /// bench 2.5 took held-out members to 0.32x (eps 0.01) and 0.77x (eps 0.1)
+    /// cold in geometric mean, against 0.44x and 1.10x before #866. 2 dropped
+    /// two starts of fit2p that 2.5 lets through. The price is dearer drops,
+    /// mostly of a family's first warm solve: 7 members on 5 of the LPs cost
+    /// over #651's 1.3x ceiling, at most 1.55x cold (pilot87). A drop also
+    /// solves cold the LP presolved for the start, which is less reduced. It
+    /// must be finite and 1 or more (BasisStore's constructor throws
+    /// otherwise); 1 turns it off.
+    double guard_proven_factor = 2.5;
+    Index guard_retry = 8;
 };
 
 /// What BasisStore::solve() did, and its answer on the model as given.
@@ -96,11 +112,16 @@ struct BasisStoreResult {
 /// library uses it unless asked.
 ///
 /// solve() keys the model as given, before presolve (#646: presolve does not
-/// reduce a family's members alike). The bases are stored in the
-/// model's own column and row ids, each written from the reduced LP its
-/// member was solved on (Presolver::colMapping(), rowMapping()); a variable
-/// that presolve removed has no stored status. A new member is presolved
-/// with PresolveOptions::dualSimplex(), the picked basis mapped onto its reduced LP by
+/// reduce a family's members alike). The bases are stored in the model's own
+/// column and row ids, each written from the reduced LP its member was solved
+/// on (Presolver::colMapping(), rowMapping()). A column that presolve
+/// substituted out is stored basic and its row nonbasic
+/// (Presolver::substitutedCols()), any other removed variable with the status
+/// its postsolved value suggests. A new member is presolved with
+/// PresolveOptions::dualSimplex(), but substitutes out only columns that were
+/// substituted out of the picked basis's member
+/// (Presolver::setNoSubstitution()): with others gone the reduced LP cannot
+/// hold the start (#866). The picked basis is mapped onto the reduced LP by
 /// id, completed (completeBasis()), loaded with setBasis and solved with
 /// warm_verdict_as_cold (#645) under the guard. The answer is postsolved and
 /// checked on the model as given, as the CLI checks it, and the basis of an
@@ -134,9 +155,10 @@ public:
 
 private:
     struct Entry {
-        // In the model's ids; nullopt where presolve removed the variable.
-        std::vector<std::optional<BasisStatus>> cols;
-        std::vector<std::optional<BasisStatus>> rows;
+        // One status per column, then per row, of the model.
+        std::vector<BasisStatus> basis;
+        // The columns presolve substituted out of the member.
+        std::vector<Index> substituted;
         // c, row lower, row upper, col lower, col upper of the member.
         std::vector<Real> point;
     };
@@ -150,27 +172,30 @@ private:
         // Warm solves run, and their setup work added up.
         std::int64_t warm_setups = 0;
         std::uint64_t warm_setup_work = 0;
+        // Members in a row whose start the guard dropped or skipped.
+        std::int64_t misses = 0;
     };
 
     /// The family's basis to start from, by options_.pick; sets the result's
     /// picked_age and pick_distance.
     const Entry& pick(const Family& family, std::span<const Real> point, const LpProblem& lp,
                       BasisStoreResult& out) const;
-    /// `entry` on the reduced LP `work`, by original id, completed.
-    static std::vector<BasisStatus> startFrom(const Entry& entry, const LpProblem& work,
-                                              std::span<const Index> col_map,
+    /// `entry`, of a model of `num_cols` columns, on the reduced LP `work`, by
+    /// original id, completed.
+    static std::vector<BasisStatus> startFrom(const Entry& entry, Index num_cols,
+                                              const LpProblem& work, std::span<const Index> col_map,
                                               std::span<const Index> row_map,
                                               BasisStoreResult& out);
+    /// The share of the mean cold solve a warm solve of `family` may take:
+    /// guard_share, times guard_proven_factor where that applies.
+    [[nodiscard]] double guardShare(const Family& family) const;
     /// The guard's cap on a warm solve of `family`.
     [[nodiscard]] Int guardCap(const Family& family, Int iteration_limit) const;
     /// The guard's work cap on a warm solve of `family`, 0 for none.
     [[nodiscard]] std::uint64_t guardWorkCap(const Family& family) const;
     /// Whether the family's mean warm setup work reaches `work_cap` (> 0).
     [[nodiscard]] static bool setupReachesCap(const Family& family, std::uint64_t work_cap);
-    /// Stores `basis`, of the reduced LP given by the maps, under `key`.
-    void store(std::uint64_t key, const LpProblem& lp, std::vector<Real> point,
-               std::span<const BasisStatus> basis, std::span<const Index> col_map,
-               std::span<const Index> row_map);
+    void store(std::uint64_t key, Entry entry);
 
     BasisStoreOptions options_;
     std::unordered_map<std::uint64_t, Family> families_;

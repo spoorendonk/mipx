@@ -12427,3 +12427,70 @@ TEST_CASE("Presolve: maps a point of the loaded model forward", "[presolve]") {
         CHECK_THROWS_AS(presolver.mapForward(std::vector<Real>{1.0}), std::invalid_argument);
     }
 }
+
+TEST_CASE("Presolve: setNoSubstitution keeps columns, substitutedCols names the pairs (#866)",
+          "[presolve]") {
+    using Pairs = std::vector<std::pair<Index, Index>>;
+    const auto pairsOf = [](const Presolver& presolver) {
+        Pairs pairs;
+        for (const auto [col, row] : presolver.substitutedCols()) {
+            pairs.emplace_back(col, row);
+        }
+        return pairs;
+    };
+    const auto run = [&](const LpProblem& lp, const PresolveOptions& options,
+                         std::vector<uint8_t> mask) {
+        Presolver presolver;
+        presolver.setOptions(options);
+        presolver.setNoSubstitution(std::move(mask));
+        (void)presolver.presolve(lp);
+        REQUIRE_FALSE(presolver.isInfeasible());
+        return pairsOf(presolver);
+    };
+
+    SECTION("an implied-free singleton on an inequality") {
+        const LpProblem lp = freeColModel(Sense::Minimize, {1, 1, -1}, {1, 1, 1}, -100.0, 100.0,
+                                          VarType::Continuous, 1.0, 5.0);
+        CHECK(run(lp, withFreeColSubstitution(), {}) == Pairs{{0, 0}});
+        CHECK(run(lp, withFreeColSubstitution(), {0, 1, 1}) == Pairs{{0, 0}});
+        CHECK(run(lp, withFreeColSubstitution(), {1, 0, 0}).empty());
+    }
+    SECTION("the aggregator, and the proof's replay of it") {
+        const LpProblem lp = freeColumnModel();
+        const PresolveOptions options = aggregatorOptions(true);
+        const std::vector<uint8_t> keep_x{1, 0, 0, 0, 0};
+        CHECK(run(lp, options, {}) == Pairs{{0, 0}});
+        CHECK(run(lp, options, {0, 1, 1, 1, 1}) == Pairs{{0, 0}});
+        CHECK(run(lp, options, keep_x).empty());
+        using presolve_detail::PresolveProof;
+        CHECK(PresolveProof::replay(lp, options, 20).aggregator_changes == 1);
+        CHECK(PresolveProof::replay(lp, options, 20, {}, 0.0, false, keep_x).aggregator_changes ==
+              0);
+    }
+    SECTION("a doubleton equation takes the other column up to a ratio of 2") {
+        // x0 + a x1 = 4, both on the other two rows; x1 is the rule's pick.
+        const auto pair = [](Real a) {
+            return buildScaledLp({1.0, 2.0, 1.0}, {0.0, 0.0, 0.0}, {10.0, 10.0, 10.0},
+                                 {4.0, 3.0, -kInf}, {4.0, kInf, 5.0},
+                                 {{0, 0, 1.0},
+                                  {0, 1, a},
+                                  {1, 0, 1.0},
+                                  {1, 1, 1.0},
+                                  {1, 2, 1.0},
+                                  {2, 0, 1.0},
+                                  {2, 1, -1.0},
+                                  {2, 2, 1.0}});
+        };
+        const PresolveOptions options = PresolveOptions::legacy();
+        CHECK(run(pair(1.5), options, {}) == Pairs{{1, 0}});
+        CHECK(run(pair(1.5), options, {0, 1, 0}) == Pairs{{0, 0}});
+        CHECK(run(pair(1.5), options, {1, 1, 0}).empty());
+        CHECK(run(pair(4.0), options, {1, 0, 0}) == Pairs{{1, 0}});
+        CHECK(run(pair(4.0), options, {0, 1, 0}).empty());
+    }
+    SECTION("another size is refused") {
+        Presolver presolver;
+        presolver.setNoSubstitution({0, 0});
+        CHECK_THROWS_AS(presolver.presolve(freeColumnModel()), std::invalid_argument);
+    }
+}

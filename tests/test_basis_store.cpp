@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -117,6 +118,36 @@ void checkAgainstCold(const LpProblem& lp, const BasisStoreResult& got) {
     CHECK(std::abs(got.result.objective - cold) <= 1e-6 * (1.0 + std::abs(cold)));
     CHECK(got.violation <= 1e-6);
     REQUIRE(static_cast<Index>(got.primals.size()) == lp.num_cols);
+}
+
+/// baseLp() with capacity row 0, the one with kSpecial, held to `lower` <=
+/// sum x + kSpecial <= `upper` and 0 <= kSpecial <= `special_upper`.
+LpProblem specialRowLp(Real special_cost, Real special_upper, Real lower, Real upper) {
+    LpProblem lp = baseLp(special_cost);
+    lp.col_upper[kSpecial] = special_upper;
+    lp.row_lower[kCoverRows] = lower;
+    lp.row_upper[kCoverRows] = upper;
+    return lp;
+}
+
+/// The most that row's columns other than kSpecial add up to.
+Real specialRowRoom() {
+    return 10.0 * static_cast<Real>(baseLp().matrix.row(kCoverRows).size() - 1);
+}
+
+/// `lp` presolved as the store does it, the columns of `keep` not substituted.
+Presolver storePresolve(const LpProblem& lp, std::vector<uint8_t> keep = {}) {
+    Presolver pr;
+    pr.setOptions(PresolveOptions::dualSimplex());
+    pr.setNoSubstitution(std::move(keep));
+    (void)pr.presolve(lp);
+    return pr;
+}
+
+bool substitutesSpecial(const LpProblem& lp) {
+    const auto pairs = storePresolve(lp).substitutedCols();
+    return std::any_of(pairs.begin(), pairs.end(),
+                       [](const auto& p) { return p.col == kSpecial && p.row == kCoverRows; });
 }
 
 }  // namespace
@@ -373,6 +404,136 @@ TEST_CASE("BasisStore: a member presolve leaves whole after one it reduced", "[b
     CHECK(back.warm_started);
 }
 
+TEST_CASE("BasisStore: only columns substituted out of the start's member are (#866)",
+          "[basis_store]") {
+    // sum x + kSpecial = room + 1, so kSpecial is in [1, room + 1]. The first
+    // member's bound of room / 2 keeps it from being substituted; the second's
+    // is past that range, so presolve would substitute it, and the reduced LP
+    // would have one row and one basic variable less than the start.
+    const Real room = specialRowRoom();
+    const auto check = [room](Real cost, Real value) {
+        const LpProblem stored = specialRowLp(cost, 0.5 * room, room + 1.0, room + 1.0);
+        const LpProblem next = specialRowLp(cost, room + 2.0, room + 1.0, room + 1.0);
+        REQUIRE(BasisStore::structureKey(stored) == BasisStore::structureKey(next));
+        REQUIRE_FALSE(substitutesSpecial(stored));
+        REQUIRE(substitutesSpecial(next));
+
+        BasisStore store;
+        const BasisStoreResult first = store.solve(stored);
+        checkAgainstCold(stored, first);
+        REQUIRE(std::abs(first.primals[kSpecial] - value) <= 1e-6);
+        const BasisStoreResult got = store.solve(next);
+        checkAgainstCold(next, got);
+        CHECK(got.warm_started);
+        CHECK(got.start_basics_dropped == 0);
+        std::vector<uint8_t> keep(kCols, 1);
+        for (const auto& pair : storePresolve(stored).substitutedCols()) {
+            keep[pair.col] = 0;
+        }
+        const Presolver masked = storePresolve(next, keep);
+        const auto& cols = masked.colMapping();
+        REQUIRE(std::find(cols.begin(), cols.end(), kSpecial) != cols.end());
+        CHECK(got.start_basics_kept == static_cast<Index>(masked.rowMapping().size()));
+    };
+    SECTION("one nonbasic in the start, at its bound") {
+        check(-20.0, 0.5 * room);
+    }
+    SECTION("one basic in the start") {
+        check(20.0, 1.0);
+    }
+}
+
+TEST_CASE("BasisStore: a substituted column is stored basic, its row nonbasic (#866)",
+          "[basis_store]") {
+    // kSpecial's cost takes the other columns of its row to their bounds and
+    // kSpecial to 0, its own: its value alone reads as nonbasic. The first
+    // member's presolve substitutes it out, the second's does not, as the row
+    // no longer holds it within its bounds.
+    const Real room = specialRowRoom();
+    const auto check = [](LpProblem stored, LpProblem next) {
+        for (Index i = kCoverRows + 1; i < kCoverRows + kCapRows; ++i) {
+            stored.row_upper[i] = 1e6;
+            next.row_upper[i] = 1e6;
+        }
+        REQUIRE(BasisStore::structureKey(stored) == BasisStore::structureKey(next));
+        REQUIRE(substitutesSpecial(stored));
+        REQUIRE_FALSE(substitutesSpecial(next));
+
+        BasisStore store;
+        const BasisStoreResult first = store.solve(stored);
+        checkAgainstCold(stored, first);
+        REQUIRE(std::abs(first.primals[kSpecial]) <= 1e-9);
+        const BasisStoreResult got = store.solve(next);
+        checkAgainstCold(next, got);
+        CHECK(got.warm_started);
+        CHECK(got.start_basics_dropped == 0);
+        CHECK(got.start_basics_kept == static_cast<Index>(storePresolve(next).rowMapping().size()));
+        return got;
+    };
+    SECTION("an equation") {
+        const BasisStoreResult got = check(specialRowLp(20.0, room + 2.0, room, room),
+                                           specialRowLp(20.0, 0.5 * room, room, room));
+        CHECK(got.warm_iterations == 0);  // the same optimal basis
+    }
+    SECTION("an inequality") {
+        // x0 + kSpecial >= lower, which presolve turns into an equation while
+        // x0's bound of 10 leaves no slack in it.
+        const auto pairRow = [](Real lower) {
+            LpProblem lp = specialRowLp(20.0, kInf, lower, kInf);
+            std::vector<Triplet> entries{{kCoverRows, 0, 1.0}, {kCoverRows, kSpecial, 1.0}};
+            for (Index i = 0; i < lp.num_rows; ++i) {
+                const auto row = lp.matrix.row(i);
+                for (Index e = 0; e < row.size() && i != kCoverRows; ++e) {
+                    entries.push_back({i, row.indices[e], row.values[e]});
+                }
+            }
+            lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, entries);
+            return lp;
+        };
+        check(pairRow(10.0), pairRow(5.0));
+    }
+}
+
+TEST_CASE("BasisStore: the row of a substituted column is nonbasic whatever its activity (#866)",
+          "[basis_store]") {
+    // x0 + x1 - kSpecial = -0.1, with x0 at its bound of 1e8: the postsolved
+    // activity misses the side by rounding, so its value reads as basic.
+    const auto lpWith = [](Real special_upper) {
+        LpProblem lp = baseLp(0.1);
+        lp.obj[0] = -1.0;
+        lp.col_upper[0] = 1e8;
+        lp.col_upper[kSpecial] = special_upper;
+        std::vector<Triplet> entries{
+            {kCoverRows, 0, 1.0}, {kCoverRows, 1, 1.0}, {kCoverRows, kSpecial, -1.0}};
+        for (Index i = 0; i < lp.num_rows; ++i) {
+            const auto row = lp.matrix.row(i);
+            for (Index e = 0; e < row.size() && i != kCoverRows; ++e) {
+                entries.push_back({i, row.indices[e], row.values[e]});
+            }
+        }
+        lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, entries);
+        std::fill(lp.row_upper.begin() + kCoverRows, lp.row_upper.end(), 1e10);
+        lp.row_lower[kCoverRows] = lp.row_upper[kCoverRows] = -0.1;
+        return lp;
+    };
+    const LpProblem stored = lpWith(2e8);
+    const LpProblem next = lpWith(0.5e8);
+    REQUIRE(BasisStore::structureKey(stored) == BasisStore::structureKey(next));
+    REQUIRE(substitutesSpecial(stored));
+    REQUIRE_FALSE(substitutesSpecial(next));
+
+    BasisStore store;
+    const BasisStoreResult first = store.solve(stored);
+    checkAgainstCold(stored, first);
+    REQUIRE(first.primals[0] == 1e8);
+    const Real activity = first.primals[0] + first.primals[1] - first.primals[kSpecial];
+    REQUIRE(std::abs(activity + 0.1) > 1e-9);
+    const BasisStoreResult got = store.solve(next);
+    checkAgainstCold(next, got);
+    CHECK(got.warm_started);
+    CHECK(got.start_basics_dropped == 0);
+}
+
 TEST_CASE("BasisStore: solves the LP relaxation of a model with integers", "[basis_store]") {
     const LpProblem base = baseLp();
     LpProblem mip = base;
@@ -463,6 +624,70 @@ TEST_CASE("BasisStore: capacity 0 stores nothing, a bad share throws", "[basis_s
     CHECK_THROWS_AS(BasisStore(bad), std::invalid_argument);
     bad.guard_share = -0.1;
     CHECK_THROWS_AS(BasisStore(bad), std::invalid_argument);
+    for (const double factor : {0.5, static_cast<double>(kInf), std::nan("")}) {
+        BasisStoreOptions o;
+        o.guard_proven_factor = factor;
+        CHECK_THROWS_AS(BasisStore(o), std::invalid_argument);
+    }
+    BasisStoreOptions o;
+    o.guard_retry = -1;
+    CHECK_THROWS_AS(BasisStore(o), std::invalid_argument);
+}
+
+TEST_CASE("BasisStore: the guard's larger cap goes to families whose starts work (#866)",
+          "[basis_store]") {
+    // `base` again ends within the larger cap, a member far from it does not.
+    const LpProblem base = baseLp();
+    const LpProblem far = member(base, 41, 0.6);
+    BasisStoreOptions opts;
+    opts.guard_floor = 0;
+    opts.capacity = 1;
+    std::optional<BasisStore> store;
+
+    double cold_work = 0.0;
+    double cold_solves = 0.0;
+    const auto next = [&](const LpProblem& lp, double share) {
+        const double cap = cold_solves > 0.0 ? std::ceil(share * (cold_work / cold_solves)) : 0.0;
+        const BasisStoreResult got = store->solve(lp);
+        checkAgainstCold(lp, got);
+        REQUIRE_FALSE(got.resolved_without_presolve);
+        CHECK(got.work_cap == static_cast<std::uint64_t>(cap));
+        if (got.guard_fired || !got.warm_started) {
+            cold_work += static_cast<double>(got.work - got.warm_work);
+            cold_solves += 1.0;
+        }
+        return got;
+    };
+    const auto missed = [](const BasisStoreResult& r) { return r.guard_fired || r.warm_skipped; };
+    SECTION("again after guard_retry misses") {
+        opts.guard_share = 0.05;
+        opts.guard_proven_factor = 6.0;
+        opts.guard_retry = 3;
+        store.emplace(opts);
+        const double small = opts.guard_share;
+        const double large = opts.guard_share * opts.guard_proven_factor;
+        (void)next(base, 0.0);
+        CHECK_FALSE(missed(next(base, large)));  // the family's first warm solve
+        CHECK_FALSE(missed(next(base, large)));  // the last one worked
+        CHECK(next(far, large).guard_fired);
+        CHECK(missed(next(base, small)));
+        CHECK(missed(next(far, small)));
+        CHECK_FALSE(missed(next(far, large)));  // three misses: tried again
+        CHECK_FALSE(missed(next(far, large)));  // and it worked
+    }
+    SECTION("again after a start that works under the small one") {
+        opts.guard_share = 0.3;
+        opts.guard_proven_factor = 1.5;
+        opts.guard_retry = 0;
+        store.emplace(opts);
+        const double small = opts.guard_share;
+        const double large = opts.guard_share * opts.guard_proven_factor;
+        (void)next(base, 0.0);
+        CHECK_FALSE(missed(next(base, large)));
+        CHECK(next(far, large).guard_fired);
+        CHECK_FALSE(missed(next(far, small)));
+        CHECK_FALSE(missed(next(far, large)));
+    }
 }
 
 TEST_CASE("BasisStore: the guard drops the start and returns the cold answer", "[basis_store]") {

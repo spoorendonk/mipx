@@ -1251,7 +1251,7 @@ Index Presolver::substituteFreeColSingletons(LpProblem& lp, std::vector<bool>& c
     Index changes = 0;
 
     for (Index j : dirty_cols) {
-        if (col_removed[j] || isSosMember(j) || col_active_nnz[j] != 1 ||
+        if (col_removed[j] || isSosMember(j) || !maySubstitute(j) || col_active_nnz[j] != 1 ||
             lp.col_type[j] != VarType::Continuous) {
             continue;
         }
@@ -1605,6 +1605,7 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
         if (!feasible0 && !feasible1) {
             continue;
         }
+        bool take_other = false;
         // Which column to substitute when both can be: HiGHS 1.16.0's rule
         // for two continuous columns (HPresolve::doubletonEq): a singleton
         // column first; else, with coefficients within a factor of 2, the
@@ -1629,6 +1630,23 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
             }
             return abs0 > abs1;
         };
+        // A column kept by setNoSubstitution (#866) goes to neither: the other
+        // one is substituted instead where the coefficients are within the
+        // rule's factor of 2, as a smaller one would scale the side's rounding
+        // up; else the row stays.
+        if (!no_substitution_.empty()) {
+            const bool pick_first = feasible0 && (!feasible1 || ruleTakesFirst());
+            if (!maySubstitute(pick_first ? c0 : c1)) {
+                const bool other_feasible = pick_first ? feasible1 : feasible0;
+                const Real abs_pick = std::abs(pick_first ? a0 : a1);
+                const Real abs_other = std::abs(pick_first ? a1 : a0);
+                if (!other_feasible || !maySubstitute(pick_first ? c1 : c0) ||
+                    abs_pick > 2.0 * abs_other) {
+                    continue;
+                }
+                take_other = true;
+            }
+        }
         // With fill-in on, the rule's pick refused for a tiny entry leaves the
         // row: the other column is not substituted instead (#686). HiGHS
         // inserts fill of any size and drops only a sum at or below 1e-9, so
@@ -1651,7 +1669,7 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
         }
         bool elim_first = feasible0;
         if (feasible0 && feasible1) {
-            elim_first = ruleTakesFirst();
+            elim_first = ruleTakesFirst() != take_other;
         }
         const Index best_elim = elim_first ? c0 : c1;
         const Index best_keep = elim_first ? c1 : c0;
@@ -1907,7 +1925,7 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
         ++changes;
 
         postsolve_stack_.push(PostsolveDoubletonEquality{best_elim, best_keep, best_a_elim,
-                                                         best_a_keep, rhs, elim_lb, elim_ub});
+                                                         best_a_keep, rhs, elim_lb, elim_ub, i});
     }
 
     return changes;
@@ -2445,7 +2463,7 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
             continue;
         }
         for (const auto [j, a] : work_->row(i)) {
-            if (col_removed[j] || isSosMember(j) || std::abs(a) <= kTol ||
+            if (col_removed[j] || isSosMember(j) || !maySubstitute(j) || std::abs(a) <= kTol ||
                 (lp.col_type[j] != VarType::Continuous && !isIntegerCol(j))) {
                 continue;
             }
@@ -7416,6 +7434,10 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
             "Presolver: model has semi columns, SOS or indicator constraints; "
             "linearize it with linearizeModelFeatures first");
     }
+    if (!no_substitution_.empty() &&
+        no_substitution_.size() != static_cast<std::size_t>(problem.num_cols)) {
+        throw std::invalid_argument("Presolver: setNoSubstitution needs one entry per column");
+    }
     auto t0 = std::chrono::steady_clock::now();
 
     // Reset state so one Presolver instance can be reused safely.
@@ -8064,7 +8086,8 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
         // Carry the presolve bound tolerance through the certificate so
         // reductions cannot amplify a small bound displacement into a miss.
         const auto replay = presolve_detail::PresolveProof::replay(
-            problem, options_, max_rounds_, deadline_.limitBy(pass_deadline_), kTol);
+            problem, options_, max_rounds_, deadline_.limitBy(pass_deadline_), kTol, false,
+            no_substitution_);
         infeasible_ = replay.excess > heuristic_detail::kFeasTol;
     }
     // A doubtful verdict may come from presolve's own displacements: a column
@@ -8072,11 +8095,11 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
     // coefficient turns 1e-8 of activity into 1e-5 of a column (#942). It
     // stands only if the replay proves it; otherwise give up below.
     if (infeasible_ && doubtful_verdict_) {
-        const bool proven =
-            !cutoff_tightened_ && presolve_detail::PresolveProof::replay(
-                                      problem, options_, max_rounds_,
-                                      deadline_.limitBy(pass_deadline_), kCertificateTol, true)
-                                      .infeasible;
+        const bool proven = !cutoff_tightened_ &&
+                            presolve_detail::PresolveProof::replay(
+                                problem, options_, max_rounds_, deadline_.limitBy(pass_deadline_),
+                                kCertificateTol, true, no_substitution_)
+                                .infeasible;
         if (!proven) {
             infeasible_ = false;
             emptied_row_in_band_ = true;
@@ -8217,6 +8240,19 @@ void Presolver::markDroppedRowMiss(Index col, Real lower, Real upper) {
         proof->observeCrossedBounds(col, miss, scale);
     }
     emptied_row_in_band_ = true;
+}
+
+std::vector<Presolver::SubstitutedCol> Presolver::substitutedCols() const {
+    std::vector<SubstitutedCol> pairs;
+    for (const PostsolveOp& op : postsolve_stack_.ops()) {
+        if (const auto* free = std::get_if<PostsolveFreeColSubstitution>(&op)) {
+            pairs.push_back({free->orig_col, free->orig_row});
+        } else if (const auto* doubleton = std::get_if<PostsolveDoubletonEquality>(&op);
+                   doubleton != nullptr && doubleton->orig_row >= 0) {
+            pairs.push_back({doubleton->eliminated_col, doubleton->orig_row});
+        }
+    }
+    return pairs;
 }
 
 LpProblem Presolver::giveUp(const LpProblem& problem) {

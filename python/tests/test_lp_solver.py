@@ -185,6 +185,8 @@ def test_store_warm_starts_a_family_and_solves_a_new_structure_cold(tmp_path: Pa
     assert options.capacity == 4
     assert options.pick == mipx.BasisStorePick.Latest
     assert options.guard_share == pytest.approx(0.1)
+    assert options.guard_proven_factor == pytest.approx(2.5)
+    assert options.guard_retry == 8
     store = mipx.BasisStore(options)
 
     for seed, warm in ((11, False), (12, True)):
@@ -230,6 +232,10 @@ def test_store_options_and_refusals() -> None:
     options.pick = mipx.BasisStorePick.Nearest
     assert mipx.BasisStore(options).options().capacity == 2
     options.guard_share = -1.0
+    with pytest.raises(ValueError):
+        mipx.BasisStore(options)
+    options.guard_share = 0.1
+    options.guard_proven_factor = math.inf
     with pytest.raises(ValueError):
         mipx.BasisStore(options)
     with pytest.raises(ValueError):
