@@ -1,10 +1,13 @@
-"""Python's MipSolver and solve_file have the defaults `mipx-solve --help` gives."""
+"""Python's MipSolver and solve_file have the defaults `mipx-solve --help` gives.
+
+Compared are the options that Python has a setter for.
+"""
 
 from __future__ import annotations
 
 import math
 import re
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import mipx
 import pytest
@@ -110,6 +113,39 @@ def test_defaults_are_those_of_the_help_text(tmp_path: Path) -> None:
     assert len(rest) > 30
     for of in (mip, lp):
         assert {key: shown(of[key]) for key in rest} == {key: help_text[key] for key in rest}
+
+
+def test_solve_file_has_the_defaults_of_mip_solver() -> None:
+    options = {
+        "node_limit": "--node-limit",
+        "gap_tolerance": "--gap-tol",
+        "presolve": "--presolve",
+        "cuts": "--cuts",
+        "threads": "--threads",
+        "heuristic_mode": "--parallel-mode",
+        "heuristic_seed": "--seed",
+        "sos2_adjacent_intervals": "--sos2-adjacent-intervals",
+        "sos2_native_branching": "--sos2-native-branching",
+        "sos2_propagation": "--sos2-propagation",
+        "sos1_native_branching": "--sos1-native-branching",
+    }
+    of = settings(fresh(MIP))
+    for function in (mipx.solve_file, mipx.solve_mps):
+        ((signature, _, values),) = cast("Any", function).__nb_signature__
+        names = re.findall(r"(\w+): [^=,]* = \\\d+", signature)
+        given = dict(zip(names, values, strict=True))
+        # None is the rule of MipSolver; the log is off on purpose.
+        assert given.pop("time_limit") is None
+        assert given.pop("verbose") is False
+        assert given.pop("format") == mipx.ModelFormat.Auto
+        given["heuristic_mode"] = given["heuristic_mode"].name.lower()
+        assert given == {name: of[option] for name, option in options.items()}
+
+
+def test_pre_root_stats_can_be_read() -> None:
+    solver = fresh(MIP)
+    solver.solve()
+    assert solver.get_pre_root_stats().calls >= 0
 
 
 def test_every_setter_names_the_options_it_sets() -> None:

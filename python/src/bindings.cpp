@@ -733,7 +733,8 @@ NB_MODULE(_core, m) {
         .def("has_lplight_capability", &MipSolver::hasLpLightCapability,
              "Whether this build has the heuristics of set_pre_root_lplight_enabled.")
         .def(
-            "get_pre_root_stats", [](const MipSolver& solver) { return solver.getPreRootStats(); },
+            "get_pre_root_stats",
+            [](const PyMipSolver& solver) { return solver.getPreRootStats(); },
             "Counters of the last solve's heuristics before the root LP.")
         .def("_settings", &PyMipSolver::settings,
              "The settings of the next solve, by the option of mipx-solve; for the tests.");
