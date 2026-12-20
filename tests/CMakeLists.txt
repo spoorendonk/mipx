@@ -282,6 +282,15 @@ if(TARGET mipx-presolve-bench-highs)
         PASS_REGULAR_EXPRESSION "\npresolve_bench,highs,reduced,")
 endif()
 
+# The C++ example of docs/quickref.md, with the output the page gives.
+add_executable(mipx-docs-example ${PROJECT_SOURCE_DIR}/docs/examples/solve.cpp)
+target_link_libraries(mipx-docs-example PRIVATE mipx)
+mipx_set_compiler_flags(mipx-docs-example)
+add_test(NAME "docs: C++ example" COMMAND mipx-docs-example)
+set_tests_properties("docs: C++ example" PROPERTIES
+    PASS_REGULAR_EXPRESSION "^33 at \\(3, 3\\)\n$"
+)
+
 # Fast correctness suite -- the default, and what the git hooks run.
 catch_discover_tests(mipx-tests
     TEST_SPEC "~[benchmark]~[miplib]~[netlib]"

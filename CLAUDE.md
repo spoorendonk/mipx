@@ -18,6 +18,10 @@ uv run --locked --extra test pytest --tb=short -q
 # The Python package in .venv, and a solve with it: 258.0
 uv sync --locked --extra test
 uv run --locked --extra test python -c "import mipx; print(round(mipx.solve_file('tests/data/root_cuts_mip.lp').objective, 6))"
+# The docs site, in build/docs/html (the gate's pytest builds it too)
+uv run --only-group docs sphinx-build -W -b html docs build/docs/html
+# After a change to an option: copy --help into the options page
+python3 docs/update_options.py
 ```
 
 - Every option and its default: `./build/mipx-solve --help`.
@@ -480,8 +484,8 @@ All code under `mipx::` namespace. Key type aliases: `Real` = `double`, `Int` = 
 - **`cli/`** — `mipx-solve` CLI entry point
 
 Outside `src/`: `include/mipx/` (public headers), `tests/` (Catch2, instances
-in `tests/data/`), `docs/` (what users read), `dev/` (design notes and old
-benchmark notes, not for users).
+in `tests/data/`), `docs/` (the Sphinx site, what users read), `dev/` (design notes, tolerances and
+old benchmark notes, not for users).
 
 ### Key types
 
@@ -494,6 +498,8 @@ benchmark notes, not for users).
 
 - `python/src/bindings.cpp` — nanobind module exposing core API
 - `python/tests/test_api.py` — pytest tests for the Python interface
+- `python/tests/test_docs.py` — builds the docs site with `-W` and runs its
+  examples; the C++ one, `docs/examples/solve.cpp`, is a ctest
 - `python/tests/test_readme.py` — runs the README's Python and console examples
   and compares what they print, so it needs `build/mipx-solve`. It also holds
   the version in `CMakeLists.txt`, `pyproject.toml`, `CITATION.cff` and the
@@ -542,11 +548,14 @@ Regression gates and benchmark scripts for Netlib LP, MIPLIB MIP, Mittelman, and
   `src/cli/help.cpp` (one or two lines, the default read from the code, no
   issue numbers or measurements), its branch in the parser in
   `src/cli/main.cpp`. The parser refuses an option the table lacks, and a
-  test refuses one the parser lacks.
+  test refuses one the parser lacks. `docs/options.md` holds a copy that
+  `python3 docs/update_options.py` writes; the gate fails when it is stale.
 - The README and `docs/` are for users: no issue numbers, commit hashes,
   development status, or numbers from a run written by hand (#1007). The
-  README's figure is drawn by `docs/figures/make_figure.py`; run it again after
-  changing `docs/figures/two_variables.lp`, which the README's examples solve.
+  README's figure, the logos and the favicon are drawn by
+  `docs/figures/make_figure.py`, the link cards by `make_card.py` beside it
+  (it needs the Inter font); run both again after changing
+  `docs/figures/two_variables.lp`, which the examples solve.
 - No external solver dependencies — everything from scratch. One exception,
   for bench targets only and opt-in: `-DMIPX_BENCH_HIGHS=ON` (OFF by default)
   fetches HiGHS (a release tag, pinned by hash) for `mipx-lpseq-replay-highs`,

@@ -1,14 +1,16 @@
-"""Draw the README's figure from real mipx solves.
+"""Draw the README's figure and the docs site's logo from real mipx solves.
 
 Run it from the repository root, with the bindings built from the checkout:
 
     uv run python docs/figures/make_figure.py
 
-It writes `integer-program-light.svg` and `integer-program-dark.svg` next to
-itself, one per colour mode: the LP relaxation of INSTANCE, its integer points,
-both optima, and the Chvatal-Gomory cut that separates them. Every position
-comes from a solve, so INSTANCE can change without touching this script, as long
-as it keeps two integer columns with lower bound 0.
+It writes next to itself, one file per colour mode, `integer-program-light.svg`
+and `integer-program-dark.svg`: the LP relaxation of INSTANCE, its integer
+points, both optima, and the Chvatal-Gomory cut that separates them. The site's
+`logo-light.svg`, `logo-dark.svg` and `favicon.svg` are the same polygon, cut
+and integer optimum, without grid or text. Every position comes from a solve, so
+INSTANCE can change without touching this script, as long as it keeps two
+integer columns with lower bound 0. make_card.py then redraws the link cards.
 """
 
 import math
@@ -25,7 +27,7 @@ Point = tuple[float, float]
 
 @dataclass(frozen=True)
 class Palette:
-    """Colours of one mode; `accent` is also the docs site's."""
+    """Colours of one mode; `accent` is also docs/conf.py's."""
 
     accent: str
     ink: str
@@ -159,19 +161,24 @@ FONT = 'font-family="system-ui, -apple-system, Segoe UI, Helvetica, Arial, sans-
 class Frame:
     """Maps the model's coordinates onto the canvas, x2 pointing up."""
 
-    columns: int
-    rows: int
+    columns: float
+    rows: float
+    unit: float = UNIT
+    left: float = LEFT
+    right: float = RIGHT
+    top: float = TOP
+    bottom: float = BOTTOM
 
     @property
     def width(self) -> float:
-        return LEFT + self.columns * UNIT + RIGHT
+        return self.left + self.columns * self.unit + self.right
 
     @property
     def height(self) -> float:
-        return TOP + self.rows * UNIT + BOTTOM
+        return self.top + self.rows * self.unit + self.bottom
 
     def __call__(self, p: Point) -> Point:
-        return (LEFT + p[0] * UNIT, TOP + (self.rows - p[1]) * UNIT)
+        return (self.left + p[0] * self.unit, self.top + (self.rows - p[1]) * self.unit)
 
 
 def polygon(frame: Frame, points: list[Point], style: str) -> str:
@@ -233,11 +240,10 @@ def inequality(cut: Cut) -> str:
 
 
 def draw(scene: Scene, pal: Palette) -> str:
-    frame = Frame(
-        columns=math.floor(max(p[0] for p in scene.polygon)) + 1,
-        rows=math.floor(max(p[1] for p in scene.polygon)) + 1,
-    )
-    grid = [(i, j) for i in range(frame.columns + 1) for j in range(frame.rows + 1)]
+    columns = math.floor(max(p[0] for p in scene.polygon)) + 1
+    rows = math.floor(max(p[1] for p in scene.polygon)) + 1
+    frame = Frame(columns, rows)
+    grid = [(i, j) for i in range(columns + 1) for j in range(rows + 1)]
     ends = cut_line(frame, scene.cut)
     upper = frame(max(ends, key=lambda p: p[1]))
     lp, best = frame(scene.lp_optimum), frame(scene.integer_optimum)
@@ -267,12 +273,16 @@ def draw(scene: Scene, pal: Palette) -> str:
         text((LEFT + frame.columns * UNIT, frame.height - 10), "x₁", pal.faded, "middle"),
         text((LEFT - 12, TOP + 8), "x₂", pal.faded, "end"),
     ]
+    return svg(frame, "An integer program, its LP relaxation and a cut", body)
+
+
+def svg(frame: Frame, title: str, body: list[str]) -> str:
     w, h = f"{frame.width:.0f}", f"{frame.height:.0f}"
     return "\n".join(
         [
             f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" '
             f'viewBox="0 0 {w} {h}" role="img">',
-            "<title>An integer program, its LP relaxation and a cut</title>",
+            f"<title>{title}</title>",
             *body,
             "</svg>",
             "",
@@ -280,10 +290,55 @@ def draw(scene: Scene, pal: Palette) -> str:
     )
 
 
+def extent(scene: Scene) -> Point:
+    """The width and height of the LP relaxation, which starts at the origin."""
+    return (max(p[0] for p in scene.polygon), max(p[1] for p in scene.polygon))
+
+
+def draw_logo(scene: Scene, pal: Palette) -> str:
+    """The polygon, the cut and the integer optimum, for the top of the sidebar."""
+    columns, rows = extent(scene)
+    frame = Frame(columns, rows, unit=128 / columns, left=10, right=10, top=10, bottom=10)
+    join = 'stroke-linejoin="round"'
+    body = [
+        polygon(frame, clip(scene.polygon, scene.cut), f'fill="{pal.accent}" fill-opacity="0.25"'),
+        polygon(frame, scene.polygon, f'fill="none" stroke="{pal.accent}" stroke-width="6" {join}'),
+        line(
+            frame,
+            cut_line(frame, scene.cut),
+            f'stroke="{pal.ink}" stroke-width="5" stroke-dasharray="11 8" stroke-linecap="round"',
+        ),
+        circle(frame, scene.integer_optimum, 10, f'fill="{pal.ink}"'),
+    ]
+    return svg(frame, "mipx", body)
+
+
+def draw_favicon(scene: Scene) -> str:
+    """The mark in white on a tile, which reads at 16 px in either mode."""
+    columns, rows = extent(scene)
+    unit = 48 / max(columns, rows)
+    side, above = (64 - columns * unit) / 2, (64 - rows * unit) / 2
+    frame = Frame(columns, rows, unit=unit, left=side, right=side, top=above, bottom=above)
+    body = [
+        f'<rect width="64" height="64" rx="12" fill="{LIGHT.accent}"/>',
+        polygon(frame, scene.polygon, 'fill="#ffffff" fill-opacity="0.4"'),
+        polygon(frame, clip(scene.polygon, scene.cut), 'fill="#ffffff"'),
+        circle(
+            frame,
+            scene.integer_optimum,
+            10,
+            f'fill="{DARK.accent}" stroke="{LIGHT.accent}" stroke-width="4"',
+        ),
+    ]
+    return svg(frame, "mipx", body)
+
+
 def main() -> None:
     scene = solve_scene()
     for mode, pal in (("light", LIGHT), ("dark", DARK)):
         (HERE / f"integer-program-{mode}.svg").write_text(draw(scene, pal))
+        (HERE / f"logo-{mode}.svg").write_text(draw_logo(scene, pal))
+    (HERE / "favicon.svg").write_text(draw_favicon(scene))
     x1, x2 = scene.lp_optimum
     print(f"LP optimum ({x1:.3f}, {x2:.3f}), integer optimum {scene.integer_optimum}")
     print(f"cut {inequality(scene.cut)}, {len(scene.integer_points)} integer points")

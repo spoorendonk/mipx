@@ -7,61 +7,25 @@ the build type that is the default, to make the CLI these tests use.
 """
 
 import re
-import subprocess
-import sys
 import tomllib
-from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-README = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-CLI = REPO_ROOT / "build" / "mipx-solve"
+from page_examples import CLI, REPO_ROOT, blocks, check_console, check_python, run
 
-
-def blocks(language: str, heading: str) -> list[str]:
-    """The fenced `language` blocks of the README section under `heading`."""
-    start = README.index(f"\n{heading}\n") + len(heading) + 2
-    end = re.search(r"^##", README[start:], flags=re.M)
-    section = README[start : start + end.start() if end else None]
-    return re.findall(rf"^```{language}\n(.*?)^```$", section, flags=re.S | re.M)
-
-
-def run(command: list[str]) -> list[str]:
-    """The lines `command` prints from the repository root."""
-    result = subprocess.run(
-        command, cwd=REPO_ROOT, capture_output=True, text=True, timeout=120, check=False
-    )
-    assert result.returncode == 0, result.stderr
-    return result.stdout.splitlines()
+README = REPO_ROOT / "README.md"
 
 
 def test_python_example_prints_its_comments() -> None:
-    (code,) = blocks("python", "### Python")
-    expected = re.findall(r"^print\(.*\)  # (.*)$", code, flags=re.M)
-    assert expected
-    assert len(expected) == len(re.findall(r"^print\(", code, flags=re.M))
-    assert run([sys.executable, "-c", code]) == expected
+    (code,) = blocks(README, "python", "### Python")
+    check_python(code)
 
 
 def test_console_example_prints_its_lines() -> None:
-    # Not a skip: the gate builds the CLI before it runs pytest.
-    assert CLI.exists(), f"{CLI} is not built: cmake --build build"
-    (console,) = blocks("console", "### Command line")
-    examples = re.split(r"^\$ ", console, flags=re.M)[1:]
-    assert examples
-    for example in examples:
-        command, *shown = example.splitlines()
-        program, *args = command.split()
-        assert program == "./build/mipx-solve"
-        printed = iter(run([str(CLI), *args]))
-        lines = [line for line in shown if line != "..."]
-        assert lines
-        for line in lines:
-            # In order: `in` on an iterator consumes it up to the match.
-            assert line in printed, f"{command}: {line}"
+    (console,) = blocks(README, "console", "### Command line")
+    check_console(console)
 
 
 def test_install_line_names_this_repository() -> None:
-    install, *_ = blocks("bash", "## Usage")
+    install, *_ = blocks(README, "bash", "## Usage")
     project = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     assert install.split("#")[0].split() == [
         "pip",

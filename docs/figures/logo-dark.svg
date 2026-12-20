@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="148" height="113" viewBox="0 0 148 113" role="img">
+<title>mipx</title>
+<polygon points="71.4,41.1 27.8,10.0 10.0,20.7 10.0,102.5 127.7,102.5 129.8,99.6" fill="#38bdf8" fill-opacity="0.25"/>
+<polygon points="138.0,88.7 27.8,10.0 10.0,20.7 10.0,102.5 127.7,102.5" fill="none" stroke="#38bdf8" stroke-width="6" stroke-linejoin="round"/>
+<line x1="132.8" y1="102.5" x2="40.2" y2="10.0" stroke="#f3f4f6" stroke-width="5" stroke-dasharray="11 8" stroke-linecap="round"/>
+<circle cx="71.4" cy="41.1" r="10" fill="#f3f4f6"/>
+</svg>

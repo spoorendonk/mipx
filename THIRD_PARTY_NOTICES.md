@@ -1,8 +1,9 @@
 # Third-party notices
 
-mipx contains code translated from the projects below. Each translated file
-carries the project's notice at its head and names the source files and
-version it follows.
+mipx contains code translated from HiGHS. Each translated file carries the
+project's notice at its head and names the source files and version it
+follows. The documentation site also ships two JavaScript libraries, which
+are no part of the solver.
 
 ## HiGHS
 
@@ -54,3 +55,11 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## The documentation site
+
+- MathJax 3.2.2, <https://github.com/mathjax/MathJax>, Apache License 2.0:
+  `docs/_static/mathjax/`, with its `LICENSE`.
+- pseudocode.js 2.4.1, <https://github.com/SaswatPadhi/pseudocode.js>, MIT:
+  `docs/_static/pseudocode/`, with its `LICENSE`. Its style sheet is changed
+  as `docs/conf.py` says.

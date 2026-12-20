@@ -77,7 +77,7 @@ Objective: 3.5325581395e+01
 ...
 ```
 
-The model is an MPS or LP file, plain or compressed (`.gz`, and `.bz2` in a build with bzip2). `--help` lists every option and its default.
+The model is an MPS or LP file, plain or compressed (`.gz`, and `.bz2` in a build with bzip2). `--help` lists every [option](docs/options.md) and its default.
 
 ### Python
 
@@ -94,6 +94,8 @@ lp.load(mipx.read_model("docs/figures/two_variables.lp"))
 lp.solve()
 print(round(lp.get_objective(), 6))  # 35.325581
 ```
+
+More examples, C++, the output lines and the model formats: [quick reference](docs/quickref.md).
 
 ## Citing
 
