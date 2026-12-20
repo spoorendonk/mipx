@@ -169,6 +169,10 @@ struct MipCutStats {
     /// Root cut loop LP solves, after new cuts or tightened bounds, whose costs
     /// were perturbed (setRootCutCostPerturbation, #988; or a cold restart).
     Int root_solves_perturbed = 0;
+    /// Root cut loop LP solves in which the stall-triggered cost perturbation
+    /// fired (setRootCutStallCostPerturbation, #991; or the LP's hard-stall
+    /// guard, which is on without it).
+    Int root_solves_stall_perturbed = 0;
     /// Cuts made at tree nodes that hold in the whole tree (#946): the calls
     /// of the separator, the cuts pooled, the ones added to the LP, and whether
     /// the limit on that number ended the separation.
@@ -1484,6 +1488,14 @@ public:
     /// (DualSimplexOptions::warm_cost_perturbation, #988). The root LP and the
     /// tree's LPs stay as their own options have them. Off by default.
     void setRootCutCostPerturbation(bool enabled) { root_cut_cost_perturbation_ = enabled; }
+    /// Perturb the costs in the root cut loop's LP solves only after a run of
+    /// zero dual steps (DualSimplexOptions::enable_stall_cost_perturbation and
+    /// its 8-step threshold, #991). Re-solves that do not stall take the path
+    /// they take without it. The root LP and the tree's LPs stay as their own
+    /// options have them. Off by default.
+    void setRootCutStallCostPerturbation(bool enabled) {
+        root_cut_stall_cost_perturbation_ = enabled;
+    }
     /// At tree nodes taken from the queue, separate path cuts from the global
     /// column bounds, which hold in the whole tree, and add the violated ones
     /// to the LP (#946). One that goes unused in 10 node LPs in a row leaves it
@@ -2599,6 +2611,7 @@ private:
     // gaps better, 2 worse), though worse on three instances of the #705 panel.
     bool root_cut_removal_enabled_ = true;
     bool root_cut_cost_perturbation_ = false;
+    bool root_cut_stall_cost_perturbation_ = false;
     bool node_cuts_enabled_ = false;
     bool node_tableau_cuts_enabled_ = false;
     std::function<void(const Cut&)> node_cut_observer_;

@@ -127,13 +127,14 @@ std::optional<Real> enumerateOptimum(const LpProblem& lp) {
 struct Counts {
     Int removed = 0;
     Int put_back = 0;
-    Int restarted = 0;  // Solves that removed cuts from a restarted root's LP.
-    Int perturbed = 0;  // Root cut re-solves with perturbed costs (#988).
+    Int restarted = 0;        // Solves that removed cuts from a restarted root's LP.
+    Int perturbed = 0;        // Root cut re-solves with perturbed costs (#988).
+    Int stall_perturbed = 0;  // Those perturbed after a stall (#991).
 };
 
 /// Solves random models with the removal on against their enumerated optimum.
-Counts checkRandomModels(unsigned seed, Int models, Int threads, bool restart,
-                         bool perturb = false) {
+Counts checkRandomModels(unsigned seed, Int models, Int threads, bool restart, bool perturb = false,
+                         bool stall_perturb = false) {
     std::mt19937 rng(seed);
     Counts counts;
     for (Int k = 0; k < models; ++k) {
@@ -146,6 +147,7 @@ Counts checkRandomModels(unsigned seed, Int models, Int threads, bool restart,
         solver.setGapTolerance(0.0);
         solver.setRootCutRemoval(true);
         solver.setRootCutCostPerturbation(perturb);
+        solver.setRootCutStallCostPerturbation(stall_perturb);
         solver.setRootRestart(restart);
         solver.setRootCutRecheck(true);
         solver.setMaxCutRounds(30);
@@ -168,6 +170,7 @@ Counts checkRandomModels(unsigned seed, Int models, Int threads, bool restart,
         counts.removed += cuts.root_cuts_removed;
         counts.put_back += cuts.tree_cuts_put_back;
         counts.perturbed += cuts.root_solves_perturbed;
+        counts.stall_perturbed += cuts.root_solves_stall_perturbed;
         counts.restarted +=
             cuts.root_cuts_removed > 0 && solver.getRootRestartStats().restarts > 0 ? 1 : 0;
     }
@@ -389,4 +392,10 @@ TEST_CASE("Root cuts: re-solves with perturbed costs keep the optimum", "[slackc
     CHECK(on.perturbed > 0);
     const Counts off = checkRandomModels(988, 40, 1, false);
     CHECK(off.perturbed == 0);
+}
+
+TEST_CASE("Root cuts: re-solves with costs perturbed after a stall keep the optimum",
+          "[slackcuts]") {
+    const Counts on = checkRandomModels(991, 40, 1, false, false, true);
+    CHECK(on.perturbed == 0);
 }

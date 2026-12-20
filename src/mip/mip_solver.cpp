@@ -581,29 +581,35 @@ private:
     DualSimplexSolver& lp_;
 };
 
-/// Adds warm_cost_perturbation to the LP's options for one scope, if `enabled`.
-class ScopedWarmCostPerturbation {
+/// Adds warm_cost_perturbation (#988) and enable_stall_cost_perturbation
+/// (#991) to the LP's options for one scope, each if asked for.
+class ScopedRootCutCostPerturbation {
 public:
-    ScopedWarmCostPerturbation(DualSimplexSolver& lp, bool enabled)
-        : lp_(lp), before_(lp.getOptions().warm_cost_perturbation) {
-        set(before_ || enabled);
+    ScopedRootCutCostPerturbation(DualSimplexSolver& lp, bool warm, bool stall)
+        : lp_(lp),
+          warm_before_(lp.getOptions().warm_cost_perturbation),
+          stall_before_(lp.getOptions().enable_stall_cost_perturbation) {
+        set(warm_before_ || warm, stall_before_ || stall);
     }
-    ~ScopedWarmCostPerturbation() { set(before_); }
-    ScopedWarmCostPerturbation(const ScopedWarmCostPerturbation&) = delete;
-    ScopedWarmCostPerturbation& operator=(const ScopedWarmCostPerturbation&) = delete;
+    ~ScopedRootCutCostPerturbation() { set(warm_before_, stall_before_); }
+    ScopedRootCutCostPerturbation(const ScopedRootCutCostPerturbation&) = delete;
+    ScopedRootCutCostPerturbation& operator=(const ScopedRootCutCostPerturbation&) = delete;
 
 private:
-    void set(bool value) {
+    void set(bool warm, bool stall) {
         auto options = lp_.getOptions();
-        if (options.warm_cost_perturbation == value) {
+        if (options.warm_cost_perturbation == warm &&
+            options.enable_stall_cost_perturbation == stall) {
             return;  // setOptions can drop the pricing weights, changed or not.
         }
-        options.warm_cost_perturbation = value;
+        options.warm_cost_perturbation = warm;
+        options.enable_stall_cost_perturbation = stall;
         lp_.setOptions(options);
     }
 
     DualSimplexSolver& lp_;
-    bool before_;
+    bool warm_before_;
+    bool stall_before_;
 };
 
 constexpr Real kLpFreeFeasTol = 1e-6;
@@ -10947,6 +10953,10 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             log_.log("Root cut re-solves with perturbed costs: %d\n",
                      cut_stats_.root_solves_perturbed);
         }
+        if (root_cut_stall_cost_perturbation_) {
+            log_.log("Root cut re-solves with costs perturbed after a stall: %d\n",
+                     cut_stats_.root_solves_stall_perturbed);
+        }
         if (cut_stats_.root_cuts_removed > 0) {
             log_.log("Slack root cuts: %d removed, %d put back in the tree\n",
                      cut_stats_.root_cuts_removed, cut_stats_.tree_cuts_put_back);
@@ -11133,7 +11143,8 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
     if (cut_effort_mode_ == CutEffortMode::Off) {
         return false;
     }
-    const ScopedWarmCostPerturbation perturbation(lp, root_cut_cost_perturbation_);
+    const ScopedRootCutCostPerturbation perturbation(lp, root_cut_cost_perturbation_,
+                                                     root_cut_stall_cost_perturbation_);
 
     CutPool pool;
     // HiGHS's mip_pool_soft_limit and mip_pool_age_limit. The first only caps a
@@ -11655,6 +11666,8 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
             setLpTimeLimit(lp, timeLeft());
             result = lp.solve();
             cut_stats_.root_solves_perturbed += lp.getDegeneracyStats().cost_perturbed;
+            cut_stats_.root_solves_stall_perturbed +=
+                lp.getDegeneracyStats().stall_cost_perturbations > 0;
             setLpTimeLimit(lp, -1.0);
         }
         cutoff_changed = false;
@@ -11881,6 +11894,8 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
             setLpTimeLimit(lp, timeLeft());
             const LpResult result = lp.solve();
             cut_stats_.root_solves_perturbed += lp.getDegeneracyStats().cost_perturbed;
+            cut_stats_.root_solves_stall_perturbed +=
+                lp.getDegeneracyStats().stall_cost_perturbations > 0;
             setLpTimeLimit(lp, -1.0);
             total_lp_iters += result.iterations;
             total_work += result.work_units;
