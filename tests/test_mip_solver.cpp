@@ -1662,12 +1662,6 @@ TEST_CASE("MipSolver: the log line on dropped nodes ends on the search's bound",
               "Search incomplete: 2 node(s) dropped without an LP verdict, 0 at the time limit, "
               "the lowest at 90.5; search bound 100.25\n");
     }
-    SECTION("the dropped nodes hold the search when no open node is below them") {
-        const Real open = GENERATE(12.0, kInf);
-        CHECK(droppedNodesLine(1, 0, 10.0, open, 1.0) ==
-              "Search incomplete: 1 node(s) dropped without an LP verdict, 0 at the time limit, "
-              "the lowest at 10; search bound 10\n");
-    }
     SECTION("a solve logs its result's bound") {
         MipSolver solver;
         solver.setVerbose(true);

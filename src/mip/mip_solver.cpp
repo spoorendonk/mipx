@@ -3212,7 +3212,7 @@ void MipSolver::logProgress(Int nodes, Int open, Int lp_iters, Real incumbent, R
         return;
     }
     // Nodes the incumbent prunes may still be queued, or be all that is.
-    best_bound = std::min(best_bound, incumbent);
+    best_bound = reportedBound(std::min(best_bound, incumbent), incumbent);
 
     const char* prefix = new_incumbent ? " *" : "  ";
     Int lpit_per_node = (nodes > 0) ? lp_iters / nodes : 0;
@@ -5726,7 +5726,7 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
             log_.log("Rapid bench bound: node=%d lp_iters=%d seconds=%.9g value=%.17g\n",
                      nodes_explored, total_lp_iters, elapsed(), log_obj_sign_ * proof_bound);
         }
-        if (incumbent < kInf && computeGap(incumbent, best_bound) < gap_tol_) {
+        if (gapClosed(incumbent, best_bound)) {
             if (verbose_) {
                 log_.log("Gap tolerance reached.\n");
             }
@@ -6523,12 +6523,12 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
                     // may close that.
                     const Real dropped = portfolio ? arm_dropped_bound(arm) : kInf;
                     if (!(dropped < kInf && dropped < pruneBound(incumbent)) ||
-                        (incumbent < kInf && computeGap(incumbent, dropped) < gap_tol_)) {
+                        gapClosed(incumbent, dropped)) {
                         proving_arm = a;
                     }
                     continue;
                 }
-                if (incumbent < kInf && computeGap(incumbent, arm_frontier_bound(arm)) < gap_tol_) {
+                if (gapClosed(incumbent, arm_frontier_bound(arm))) {
                     proving_arm = a;
                     break;
                 }
@@ -6994,7 +6994,7 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
         arm.finished = true;
         // A drop open but within the gap still leaves the result proved.
         if (arm.dropped_bound < kInf && arm.dropped_bound < pruneBound(inc) &&
-            !(inc < kInf && computeGap(inc, arm.dropped_bound) < gap_tol_)) {
+            !gapClosed(inc, arm.dropped_bound)) {
             return;
         }
         Int none = -1;
@@ -7148,7 +7148,7 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
                         continue;
                     }
 
-                    if (inc < kInf && computeGap(inc, frontier_bound(arm)) < gap_tol_) {
+                    if (gapClosed(inc, frontier_bound(arm))) {
                         Int none = -1;
                         proving_arm.compare_exchange_strong(none, arm_index,
                                                             std::memory_order_relaxed);
@@ -7989,7 +7989,7 @@ bool MipSolver::rootRestartAllowed(Real incumbent, Real root_bound, bool presolv
                                  branch_cutoff_score_mode_ != BranchCutoffScoreMode::Off ||
                                  branch_subtree_history_enabled_;
     if (!root_restart_enabled_ || !presolve_ || per_column_data || problem_.hasNativeSos() ||
-        incumbent == kInf || computeGap(incumbent, root_bound) < gap_tol_ || timeLeft() <= 0.0 ||
+        incumbent == kInf || gapClosed(incumbent, root_bound) || timeLeft() <= 0.0 ||
         node_limit_ <= 1 || root_restart_stats_.restarts >= kMaxRootRestarts) {
         return false;
     }
@@ -10027,7 +10027,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         MipResult result =
             runRootRestart(incumbent, std::move(best_solution),
                            total_work + static_cast<double>(root_cut_family_stats_.work()) * 1e-6,
-                           root_bound, std::move(observer));
+                           reportedBound(root_bound, incumbent), std::move(observer));
         result.lp_iterations += total_lp_iters;
         result.work_units = canonicalReportedWork(result.work_units + total_work);
         result.time_seconds = elapsed();
@@ -10820,7 +10820,9 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     if (dropped_open && verbose_) {
         const std::string line = droppedNodesLine(
             lp_stats_.nodes_dropped_no_verdict, lp_stats_.nodes_dropped_time_limit, dropped_bound,
-            queue.empty() ? kInf : queue.bestBound(), log_obj_sign_);
+            reportedBound(std::min(dropped_bound, queue.empty() ? kInf : queue.bestBound()),
+                          incumbent),
+            log_obj_sign_);
         log_.log("%s", line.c_str());
     }
     // An open queue means a limit stopped the tree, or its gap test, which
@@ -10841,12 +10843,14 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         if (dropped_open) {
             final_bound = std::min(final_bound, dropped_bound);
         }
-        result.best_bound = final_bound;
-        result.gap = computeGap(incumbent, final_bound);
+        result.best_bound = reportedBound(final_bound, incumbent);
+        result.gap = computeGap(incumbent, result.best_bound);
         const bool complete = !limit_hit && !dropped_open;
-        result.gap_limit_reached = !complete && result.gap < gap_tol_;
+        const bool gap_closed = !complete && result.gap < gap_tol_;
+        // Rounding can take the bound to the incumbent, which is then optimal.
+        result.gap_limit_reached = gap_closed && result.gap > 0.0;
 
-        if (complete || result.gap_limit_reached) {
+        if (complete || gap_closed) {
             result.status = Status::Optimal;
         } else if (limit_hit) {
             result.status = limit_status;
@@ -10867,6 +10871,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         if (dropped_open) {
             result.best_bound = std::min(result.best_bound, dropped_bound);
         }
+        result.best_bound = reportedBound(result.best_bound, incumbent);
     }
 
     applyPostsolve(result);

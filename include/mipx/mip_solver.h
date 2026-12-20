@@ -624,6 +624,9 @@ struct MipCliqueStats {
 struct MipResult {
     Status status = Status::Error;
     Real objective = 0.0;
+    /// A bound on the optimum's value, or with setObjectiveCutoff on the better
+    /// of that and the cutoff. Where the objective moves in steps it is rounded
+    /// to the next one (setObjectiveIntegralityEnabled).
     Real best_bound = -kInf;
     Real gap = kInf;
     bool gap_limit_reached = false;
@@ -1347,8 +1350,10 @@ public:
     /// lattice offset + k s (see ObjectiveLattice), columns implied integer
     /// included. If so prune nodes, cut off in objective propagation, fix by
     /// reduced costs and stop at the root at the last lattice point below the
-    /// incumbent (plus a margin) instead of at incumbent - 1e-6. On by default,
-    /// as measured with one thread (#999), but off in the sub-MIPs.
+    /// incumbent (plus a margin) instead of at incumbent - 1e-6. The bound the
+    /// result, the log and the gap limit use is rounded up to the lattice too
+    /// (#1008). On by default, as measured with one thread (#999), but off in
+    /// the sub-MIPs.
     void setObjectiveIntegralityEnabled(bool enabled) { objective_integrality_enabled_ = enabled; }
     [[nodiscard]] bool getObjectiveIntegralityEnabled() const {
         return objective_integrality_enabled_;
@@ -1814,6 +1819,22 @@ private:
 
     // Compute optimality gap.
     Real computeGap(Real incumbent, Real best_bound) const;
+
+    /// bound, a lower bound on all the search has left, as the bound to report:
+    /// up to the objective's next step, never past the incumbent (#1008). The
+    /// lattice holds for a best solution of the whole model that is better than
+    /// the incumbent, which can be a cutoff without a point, so the cap keeps
+    /// the result true when there is none. Not for a single node, whose best
+    /// solution can be off the lattice (ObjectiveLattice::roundUpBound), so
+    /// only the reports and the gap limit use it: no node, cutoff or fixing.
+    [[nodiscard]] Real reportedBound(Real bound, Real incumbent) const {
+        return std::max(bound, std::min(objective_lattice_.roundUpBound(bound), incumbent));
+    }
+    /// The gap limit's test on a bound of the search.
+    [[nodiscard]] bool gapClosed(Real incumbent, Real bound) const {
+        return incumbent < kInf &&
+               computeGap(incumbent, reportedBound(bound, incumbent)) < gap_tol_;
+    }
 
     // Log a progress line.
     /// True when diving into a child whose LP bound is child_bound would degrade

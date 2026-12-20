@@ -323,6 +323,8 @@ TEST_CASE("Root restart: the last gap in the log is the one returned", "[rootres
                     solver.setNodeLimit(2);
                 } else {
                     solver.setGapTolerance(0.01 * (1 + k % 8));
+                    // Rounded to the objective's step the two bounds are the same (#1008).
+                    solver.setObjectiveIntegralityEnabled(false);
                     // With plunging the sub-MIPs leave no gap to log twice (#947).
                     solver.setSubMipPlungeDepth(0);
                 }

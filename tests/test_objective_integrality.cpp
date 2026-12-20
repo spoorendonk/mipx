@@ -1,11 +1,15 @@
+#include "logged_output.h"
 #include "mipx/mip_solver.h"
 #include "mipx/objective_integrality.h"
 
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <cmath>
+#include <cstdio>
 #include <limits>
+#include <optional>
 #include <random>
 #include <string>
 #include <vector>
@@ -180,6 +184,51 @@ LpProblem makespan(const std::vector<Real>& jobs, Index machines) {
     return lp;
 }
 
+/// Vertex covers of three separate 5-cycles at a cost of scale each: the LP
+/// takes 2.5 columns of each and the optimum 3. So the LP's 7.5 is half a step
+/// off the lattice and over a step below the optimum, 9, which leaves the tree
+/// open. A maximization is of -scale sum x - offset.
+struct FiveCycles {
+    Real scale = 1.0;
+    Real offset = 0.0;
+    bool maximize = false;
+
+    [[nodiscard]] Real sign() const { return maximize ? -1.0 : 1.0; }
+    [[nodiscard]] Real value(Real covered) const { return sign() * ((scale * covered) + offset); }
+    [[nodiscard]] LpProblem problem() const {
+        LpProblem lp;
+        lp.name = "objint_five_cycles";
+        lp.sense = maximize ? Sense::Maximize : Sense::Minimize;
+        lp.num_cols = lp.num_rows = 15;
+        lp.obj.assign(lp.num_cols, sign() * scale);
+        lp.obj_offset = sign() * offset;
+        lp.col_lower.assign(lp.num_cols, 0.0);
+        lp.col_upper.assign(lp.num_cols, 1.0);
+        lp.col_type.assign(lp.num_cols, VarType::Integer);
+        lp.row_lower.assign(lp.num_rows, 1.0);
+        lp.row_upper.assign(lp.num_rows, kInf);
+        std::vector<Triplet> trips;
+        for (Index i = 0; i < lp.num_rows; ++i) {
+            const Index first = i - (i % 5);
+            trips.push_back({i, i, 1.0});
+            trips.push_back({i, first + ((i + 1) % 5), 1.0});
+        }
+        lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, std::move(trips));
+        return lp;
+    }
+};
+
+/// The tree alone, so that the root LP's bound is the one a first node leaves.
+void searchOnly(MipSolver& solver, bool integrality) {
+    solver.setVerbose(false);
+    solver.setNumThreads(1);
+    solver.setGapTolerance(0.0);
+    solver.setPresolve(false);
+    solver.setCutsEnabled(false);
+    solver.setCliqueTableEnabled(false);
+    solver.setObjectiveIntegralityEnabled(integrality);
+}
+
 }  // namespace
 
 TEST_CASE("ObjectiveLattice: integer coefficients give their gcd", "[objint]") {
@@ -287,6 +336,145 @@ TEST_CASE("ObjectiveLattice: pruneBound", "[objint]") {
     shifted.scale = 0.5;
     shifted.offset = 0.21;
     CHECK_THAT(shifted.pruneBound(3.21), WithinAbs(2.7105, 1e-9));
+}
+
+TEST_CASE("ObjectiveLattice: roundUpBound", "[objint][issue1008]") {
+    const ObjectiveLattice none;
+    CHECK(none.roundUpBound(14.5) == 14.5);
+
+    ObjectiveLattice unit;
+    unit.scale = 1.0;
+    CHECK_THAT(unit.roundUpBound(14.5), WithinAbs(15.0, 1e-9));
+    CHECK_THAT(unit.roundUpBound(-14.5), WithinAbs(-14.0, 1e-9));
+    CHECK_THAT(unit.roundUpBound(14.002), WithinAbs(15.0, 1e-9));
+    CHECK(unit.roundUpBound(14.0) == 14.0);
+    // Rounding may have put it above 14, so it stays; just below, it is 14.
+    CHECK(unit.roundUpBound(14.0 + 1e-7) == 14.0 + 1e-7);
+    CHECK(unit.roundUpBound(14.0 + 9e-4) == 14.0 + 9e-4);
+    CHECK_THAT(unit.roundUpBound(14.0 - 1e-7), WithinAbs(14.0, 1e-12));
+    // On a large objective the margin is relative, and can swallow the step.
+    CHECK(unit.roundUpBound(1e6 + 0.05) == 1e6 + 0.05);
+    CHECK_THAT(unit.roundUpBound(1e6 + 0.5), WithinAbs(1e6 + 1.0, 1e-6));
+    CHECK(unit.roundUpBound(1e9 + 0.5) == 1e9 + 0.5);
+    CHECK(unit.roundUpBound(kInf) == kInf);
+    CHECK(unit.roundUpBound(-kInf) == -kInf);
+
+    ObjectiveLattice shifted;
+    shifted.scale = 0.25;
+    shifted.offset = 0.21;
+    CHECK_THAT(shifted.roundUpBound(3.0), WithinAbs(3.21, 1e-9));
+    CHECK_THAT(shifted.roundUpBound(3.22), WithinAbs(3.46, 1e-9));
+    CHECK(shifted.roundUpBound(3.21 + 1e-6) == 3.21 + 1e-6);
+
+    // A bound that pruneBound leaves open does not reach the incumbent.
+    for (const Real incumbent : {10.0, 10.4, -7.0, 123456.0}) {
+        const Real open = std::nextafter(unit.pruneBound(incumbent), -kInf);
+        CHECK(unit.roundUpBound(open - 1e-9) < incumbent);
+    }
+}
+
+TEST_CASE("MipSolver: the final bound is rounded up to the objective's step",
+          "[mip][objint][issue1008]") {
+    const FiveCycles model = GENERATE(
+        FiveCycles{}, FiveCycles{.maximize = true}, FiveCycles{.offset = 0.3},
+        FiveCycles{.scale = 0.25, .offset = -0.3, .maximize = true}, FiveCycles{.scale = 3.0});
+    const bool presolve = GENERATE(false, true);
+    const bool integrality = GENERATE(true, false);
+    CAPTURE(model.scale, model.offset, model.maximize, presolve, integrality);
+    MipSolver solver;
+    searchOnly(solver, integrality);
+    solver.setPresolve(presolve);
+    solver.setNodeLimit(1);
+    solver.load(model.problem());
+    const MipResult result = solver.solve();
+    REQUIRE(result.status == Status::NodeLimit);
+    REQUIRE(solver.getObjectiveLattice().detected() == integrality);
+    CHECK_THAT(result.best_bound, WithinAbs(model.value(integrality ? 8.0 : 7.5), 1e-6));
+    if (!result.solution.empty()) {
+        const Real apart = std::abs(result.objective - result.best_bound);
+        CHECK_THAT(result.gap, WithinAbs(apart / std::max(1.0, std::abs(result.objective)), 1e-9));
+    }
+}
+
+TEST_CASE("MipSolver: the bound is rounded without an incumbent too", "[mip][objint][issue1008]") {
+    // A cutoff at the optimum leaves no point to find, one above it a point that
+    // one node does not give: either way a bound without an incumbent.
+    const FiveCycles model{.offset = 0.3, .maximize = GENERATE(false, true)};
+    for (const Real covered : {9.0, 8.2}) {
+        CAPTURE(model.maximize, covered);
+        MipSolver solver;
+        searchOnly(solver, true);
+        solver.setNodeLimit(1);
+        solver.setObjectiveCutoff(model.value(covered));
+        solver.load(model.problem());
+        const MipResult result = solver.solve();
+        CHECK(result.solution.empty());
+        REQUIRE(result.status == Status::NodeLimit);
+        // The next step, as the cutoff is past it.
+        CHECK_THAT(result.best_bound, WithinAbs(model.value(8.0), 1e-6));
+    }
+}
+
+TEST_CASE("MipSolver: the gap limit stops on the rounded bound", "[mip][objint][issue1008]") {
+    // At the root the bound is 7.5 of 9, 17 %, and rounded 8 of 9, 11 %.
+    const int threads = GENERATE(1, 2);
+    const ParallelMode mode = GENERATE(ParallelMode::Deterministic, ParallelMode::Opportunistic);
+    CAPTURE(threads, static_cast<int>(mode));
+    const auto solve = [&](bool integrality, MipSolver& solver) {
+        searchOnly(solver, integrality);
+        solver.setNumThreads(threads);
+        solver.setParallelMode(mode);
+        solver.setGapTolerance(0.14);
+        solver.load(FiveCycles{}.problem());
+        return solver.solve();
+    };
+    MipSolver on;
+    const MipResult rounded = solve(true, on);
+    REQUIRE(rounded.status == Status::Optimal);
+    REQUIRE_THAT(rounded.objective, WithinAbs(9.0, 1e-6));
+    CHECK(rounded.gap_limit_reached);
+    CHECK_THAT(rounded.best_bound, WithinAbs(8.0, 1e-6));
+    CHECK_THAT(rounded.gap, WithinAbs(1.0 / 9.0, 1e-6));
+
+    MipSolver off;
+    const MipResult plain = solve(false, off);
+    REQUIRE(plain.status == Status::Optimal);
+    CHECK(rounded.nodes < plain.nodes);
+}
+
+TEST_CASE("MipSolver: the log's bounds are rounded as the result's is",
+          "[mip][objint][issue1008]") {
+    MipSolver solver;
+    searchOnly(solver, true);
+    solver.setVerbose(true);
+    solver.setParallelMode(ParallelMode::Opportunistic);  // It logs the tree's first node.
+    solver.load(FiveCycles{}.problem());
+    MipResult result;
+    const std::string log = test::loggedBy([&] { result = solver.solve(); });
+    INFO(log);
+    REQUIRE(result.status == Status::Optimal);
+    // The rows after the tree's header: nodes, open, LP/n, IntInf, bound, ...
+    std::size_t at = log.find("BestBound");
+    REQUIRE(at != std::string::npos);
+    Int rows = 0;
+    while ((at = log.find('\n', at)) != std::string::npos) {
+        ++at;
+        int nodes = 0;
+        int open = 0;
+        int per_node = 0;
+        char fractional[16];
+        double bound = 0.0;
+        if (std::sscanf(log.c_str() + at, " %*[*]%d %d %d %15s %lf", &nodes, &open, &per_node,
+                        fractional, &bound) != 5 &&
+            std::sscanf(log.c_str() + at, " %d %d %d %15s %lf", &nodes, &open, &per_node,
+                        fractional, &bound) != 5) {
+            continue;
+        }
+        ++rows;
+        CHECK_THAT(bound, WithinAbs(std::round(bound), 1e-9));
+        CHECK(bound <= result.objective + 1e-9);
+    }
+    CHECK(rows > 0);
 }
 
 TEST_CASE("MipSolver: objective integrality prunes at incumbent - 1 and keeps the optimum",
@@ -649,6 +837,7 @@ TEST_CASE("MipSolver: the step keeps the optimum of random models with implied c
     };
     constexpr Index n = 4;
     Int detected = 0;
+    Int stopped = 0;
     for (int trial = 0; trial < 150; ++trial) {
         CAPTURE(trial);
         LpProblem lp;
@@ -743,8 +932,32 @@ TEST_CASE("MipSolver: the step keeps the optimum of random models with implied c
                 REQUIRE(result.status == Status::Optimal);
                 CHECK_THAT(result.objective, WithinAbs(best, 1e-6));
             }
+            // Stopped early, the rounded bound is still one on the optimum, also
+            // where a cutoff leaves nothing to find (#1008).
+            for (const Int nodes : {1, 2, 4, 8}) {
+                for (const Real over : {kInf, 0.3, 0.0, -0.4}) {
+                    CAPTURE(presolve, nodes, over);
+                    MipSolver solver;
+                    searchOnly(solver, true);
+                    solver.setPresolve(presolve);
+                    solver.setNodeLimit(nodes);
+                    solver.setObjectiveCutoff(over < kInf ? std::optional<Real>(best + over)
+                                                          : std::nullopt);
+                    solver.load(lp);
+                    const MipResult result = solver.solve();
+                    if (result.status == Status::NodeLimit) {
+                        ++stopped;
+                        CHECK(result.best_bound <= best + 1e-6);
+                    }
+                    if (!result.solution.empty()) {
+                        CHECK(result.best_bound <= result.objective + 1e-6);
+                        CHECK(result.objective >= best - 1e-6);
+                    }
+                }
+            }
         }
     }
+    CHECK(stopped > 0);
     // Both sides of the rule came up.
     CHECK(detected > 50);
     CHECK(detected < 140);

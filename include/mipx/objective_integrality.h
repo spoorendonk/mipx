@@ -37,6 +37,21 @@ struct ObjectiveLattice {
     /// incumbent - 1e-6, which it falls back to when the margin would
     /// swallow s.
     [[nodiscard]] Real pruneBound(Real incumbent) const;
+
+    /// A lower bound on the optimum raised to the next lattice point (#1008,
+    /// after HiGHS's HighsMipSolver::cleanupSolve). One within pruneBound's
+    /// margin above a lattice point stays as it is, since the LP's rounding may
+    /// have put it there. Without a lattice, the bound itself.
+    ///
+    /// For a bound on the whole model only, whose best solution is on the
+    /// lattice. With columns implied integer at a best solution only, the best
+    /// one of a part of it (a node, a fixed domain) can be off the lattice, and
+    /// so below the result.
+    [[nodiscard]] Real roundUpBound(Real bound) const;
+
+private:
+    /// What an LP bound near value may be off by through rounding.
+    [[nodiscard]] Real margin(Real value) const;
 };
 
 /// The lattice of problem's objective, or a default (undetected) one. Columns

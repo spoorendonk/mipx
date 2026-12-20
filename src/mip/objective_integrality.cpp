@@ -95,9 +95,19 @@ Real ObjectiveLattice::pruneBound(Real incumbent) const {
     // be on it, nor the incumbent: a column can be implied integer at a best
     // solution only, and a root fixing may exclude the incumbent.
     const Real below = offset + (std::floor((standard - offset) / scale) * scale);
-    const Real margin =
-        std::max(kLatticeMargin * scale, kRelativeMargin * std::max(1.0, std::abs(below)));
-    return std::min(standard, below + margin);
+    return std::min(standard, below + margin(below));
+}
+
+Real ObjectiveLattice::margin(Real value) const {
+    return std::max(kLatticeMargin * scale, kRelativeMargin * std::max(1.0, std::abs(value)));
+}
+
+Real ObjectiveLattice::roundUpBound(Real bound) const {
+    if (!detected() || !std::isfinite(bound)) {
+        return bound;
+    }
+    const Real point = offset + (std::ceil((bound - margin(bound) - offset) / scale) * scale);
+    return std::max(bound, point);
 }
 
 namespace {
