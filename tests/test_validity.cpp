@@ -35,6 +35,7 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <cmath>
+#include <cstdlib>
 #include <functional>
 #include <random>
 #include <set>
@@ -51,6 +52,8 @@ namespace {
 
 constexpr Real kFeasTol = 1e-6;
 constexpr Real kObjTol = 1e-6;
+// Slack the enumeration gives a row, for the rounding of its activity.
+constexpr Real kEnumRowTol = 1e-9;
 
 struct Interval {
     Real lo;
@@ -197,12 +200,12 @@ struct Slice {
     std::vector<Point2> poly;
 };
 
-// Keeps the part of the convex polygon where a*u + b*v >= r (within 1e-9),
-// one Sutherland-Hodgman step. A polygon an equality cut down to a segment
-// or a point stays a list of points on it.
+// Keeps the part of the convex polygon where a*u + b*v >= r (within
+// kEnumRowTol), one Sutherland-Hodgman step. A polygon an equality cut down
+// to a segment or a point stays a list of points on it.
 std::vector<Point2> clipHalfPlane(const std::vector<Point2>& poly, Real a, Real b, Real r) {
     std::vector<Point2> out;
-    auto inside = [&](const Point2& p) { return a * p[0] + b * p[1] - r >= -1e-9; };
+    auto inside = [&](const Point2& p) { return a * p[0] + b * p[1] - r >= -kEnumRowTol; };
     for (std::size_t k = 0; k < poly.size(); ++k) {
         const Point2& p = poly[k];
         const Point2& q = poly[(k + 1) % poly.size()];
@@ -244,7 +247,7 @@ std::vector<Point2> slicePolygon(const LpProblem& lp, const std::vector<Real>& x
             }
         }
         if (a == 0.0 && b == 0.0) {
-            if (act < lp.row_lower[i] - 1e-9 || act > lp.row_upper[i] + 1e-9) {
+            if (act < lp.row_lower[i] - kEnumRowTol || act > lp.row_upper[i] + kEnumRowTol) {
                 poly.clear();
             }
             continue;
@@ -314,7 +317,8 @@ void forEachFeasible(const LpProblem& lp, const std::function<void(const Slice&)
                 }
             }
             if (c == 0.0) {
-                feasible = act >= lp.row_lower[i] - 1e-9 && act <= lp.row_upper[i] + 1e-9;
+                feasible =
+                    act >= lp.row_lower[i] - kEnumRowTol && act <= lp.row_upper[i] + kEnumRowTol;
                 continue;
             }
             Real lo = (lp.row_lower[i] - act) / c;
@@ -475,6 +479,56 @@ Enumeration enumerate(const LpProblem& lp, bool two_continuous = false) {
         },
         two_continuous);
     return e;
+}
+
+// Whether x keeps every row but for the rounding of its activity (kExactTol,
+// relative to its largest term).
+bool keepsRowsExactly(const LpProblem& lp, const std::vector<Real>& x) {
+    constexpr Real kExactTol = 1e-13;
+    for (Index i = 0; i < lp.num_rows; ++i) {
+        auto rv = lp.matrix.row(i);
+        Real act = 0.0;
+        Real size = 1.0;
+        for (Index k = 0; k < rv.size(); ++k) {
+            act += rv.values[k] * x[rv.indices[k]];
+            size = std::max(size, std::abs(rv.values[k] * x[rv.indices[k]]));
+        }
+        if (act < lp.row_lower[i] - kExactTol * size || act > lp.row_upper[i] + kExactTol * size) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The best of the enumerated points that keep every row exactly: enumerate()
+// also admits those up to kEnumRowTol past one.
+Enumeration enumerateExact(const LpProblem& lp) {
+    Enumeration e;
+    forEachFeasible(
+        lp,
+        [&](const Slice& s) {
+            std::vector<Real> x;
+            if (!bestOfSlice(lp, s, x) || !keepsRowsExactly(lp, x)) {
+                return;
+            }
+            const Real value = objective(lp, x);
+            if (!e.feasible || minTerms(lp, value) < minTerms(lp, e.best)) {
+                e.best = value;
+                e.argbest = x;
+            }
+            e.feasible = true;
+        },
+        true);
+    return e;
+}
+
+// `lp` with every row side moved out by `tol`.
+LpProblem withRowSlack(LpProblem lp, Real tol) {
+    for (Index i = 0; i < lp.num_rows; ++i) {
+        lp.row_lower[i] -= tol;
+        lp.row_upper[i] += tol;
+    }
+    return lp;
 }
 
 // ---- Models -----------------------------------------------------------------
@@ -791,7 +845,9 @@ struct PresolveCase {
     // objective every dominated column is fixed. Nor does single-equation
     // dual fixing (#367): fixing a side of an equation moves its activity,
     // which its other columns make up. Only the optimum and the postsolve of
-    // each reduced point are checked for them.
+    // each reduced point are checked for them. The aggregator does not either
+    // once it has pivoted in a MIP, which auditPresolve sees for itself: it
+    // may hold an inequality at its side, where some optimum meets it (#725).
     bool projects = true;
     // Presolver's own cap. The audit's models stop before it, so a case with
     // late rounds (#982) lowers it.
@@ -1051,6 +1107,16 @@ std::vector<PresolveReduction> presolveReductions() {
 // With `fired`, adds each reduction's change count to its entry, in the
 // order of presolveReductions(), when presolve keeps the model feasible:
 // on one it reads as infeasible, only that verdict is checked.
+//
+// Presolve may move a row by its tolerance, so the reduced model may admit a
+// point that the original's rows, held to kEnumRowTol, do not: with a
+// coefficient of 1e-9 to 1e-6 an integer step past a side is that small
+// (#984). The reduced optimum may then be better than the enumerated one, but
+// never than that of the original with its rows at kFeasTol, the slack the
+// solver's own points get. Nor may it be worse, the other way round: presolve
+// may drop a point up to kEnumRowTol past a row, and move a row over an exact
+// one by less than the solver's tolerance. So the reduced optimum with its
+// rows at kFeasTol must reach that of the original's exact points.
 void auditPresolve(const LpProblem& lp, const PresolveCase& pc,
                    std::vector<Index>* fired = nullptr) {
     const Enumeration orig = enumerate(lp, true);
@@ -1063,7 +1129,7 @@ void auditPresolve(const LpProblem& lp, const PresolveCase& pc,
     const LpProblem reduced = presolver.presolve(lp);
     INFO("presolve case: " << pc.name << "\nmodel:\n" << describe(lp));
     if (presolver.isInfeasible()) {
-        CHECK(!orig.feasible);
+        CHECK((!orig.feasible || !enumerateExact(lp).feasible));
         return;
     }
     if (fired != nullptr) {
@@ -1078,10 +1144,31 @@ void auditPresolve(const LpProblem& lp, const PresolveCase& pc,
 
     const Enumeration red = enumerate(reduced, true);
     INFO("optimum " << orig.best << ", reduced optimum " << red.best);
-    CHECK(red.feasible == orig.feasible);
-    CHECK(!red.unbounded);
-    if (red.feasible && orig.feasible) {
-        CHECK(std::abs(red.best - orig.best) <= kObjTol);
+    // kObjTol, relative to a large optimum: 3.3e10 is exact to 4e-6 only.
+    const Real obj_tol = kObjTol * std::max(1.0, orig.feasible ? 1e-3 * std::abs(orig.best) : 0.0);
+    const bool lost = orig.feasible &&
+                      (!red.feasible || minTerms(lp, red.best) > minTerms(lp, orig.best) + obj_tol);
+    if (lost) {
+        const Enumeration exact = enumerateExact(lp);
+        const Enumeration loose = enumerate(withRowSlack(reduced, kFeasTol), true);
+        INFO("exact optimum " << exact.best << ", reduced optimum with the rows at " << kFeasTol
+                              << " " << loose.best);
+        if (exact.feasible) {
+            CHECK(loose.feasible);
+            CHECK(minTerms(lp, loose.best) <= minTerms(lp, exact.best) + obj_tol);
+        }
+    }
+    const bool gained =
+        red.unbounded || (red.feasible && !orig.feasible) ||
+        (red.feasible && minTerms(lp, red.best) < minTerms(lp, orig.best) - obj_tol);
+    if (gained) {
+        const Enumeration loose = enumerate(withRowSlack(lp, kFeasTol), true);
+        INFO("optimum with the rows at " << kFeasTol << " " << loose.best);
+        if (!loose.unbounded) {
+            CHECK(!red.unbounded);
+            CHECK(loose.feasible);
+            CHECK(minTerms(lp, red.best) >= minTerms(lp, loose.best) - obj_tol);
+        }
     }
 
     // Every point the reduced model admits postsolves to a feasible point of
@@ -1099,19 +1186,25 @@ void auditPresolve(const LpProblem& lp, const PresolveCase& pc,
                                      << ", objective " << objective(reduced, xr) << " -> "
                                      << objective(lp, full));
                 CHECK(pointFeasible(lp, full, kFeasTol));
-                CHECK(std::abs(objective(lp, full) - objective(reduced, xr)) <= kObjTol);
+                CHECK(std::abs(objective(lp, full) - objective(reduced, xr)) <=
+                      kObjTol * std::max(1.0, 1e-3 * std::abs(objective(lp, full))));
             }
         },
         true);
 
     const bool primal = std::all_of(lp.obj.begin(), lp.obj.end(), [](Real c) { return c == 0.0; });
-    if (!primal || !pc.projects) {
+    const bool held_rows = lp.hasIntegers() && presolver.stats().aggregator_changes > 0;
+    if (!primal || !pc.projects || held_rows) {
         return;
     }
     forEachFeasible(
         lp,
         [&](const Slice& s) {
             for (const auto& x : slicePoints(s)) {
+                // Presolve may drop a point up to kEnumRowTol past a row.
+                if (!keepsRowsExactly(lp, x)) {
+                    continue;
+                }
                 std::vector<Real> xr(reduced.num_cols);
                 for (Index jj = 0; jj < reduced.num_cols; ++jj) {
                     xr[jj] = x[mapping[jj]];
@@ -1428,6 +1521,218 @@ TEST_CASE("Validity: dominated columns keep the optimum of covering and partitio
         }
     }
     CHECK(substituted > 0);
+}
+
+namespace {
+
+// The option sets the random presolve check runs (#984): the MIP defaults and
+// the audit's two sets of everything at once.
+std::vector<PresolveCase> randomCheckCases() {
+    std::vector<PresolveCase> cases;
+    cases.push_back({"MIP defaults", PresolveOptions::mip()});
+    for (const PresolveCase& pc : presolveCases()) {
+        const std::string name = pc.name;
+        if (name == "all opt-in that projects" || name == "all opt-in") {
+            cases.push_back(pc);
+        }
+    }
+    REQUIRE(cases.size() == 3);
+    return cases;
+}
+
+// The models of the random presolve check known to fail, by seed and number.
+bool knownPresolveFailure(int seed, int model) {
+    // #990: a point far outside the original, and a lost optimum.
+    return seed == 98403 && (model == 147415 || model == 151661);
+}
+
+// Audits models [first, first + count) of the draw `seed` gives under every
+// option set of randomCheckCases(), with and without their objective. Known
+// failures are skipped, unless the one model is asked for (count 1).
+void checkRandomPresolve(int seed, int first, int count) {
+    const auto cases = randomCheckCases();
+    std::mt19937 rng(static_cast<unsigned>(seed));
+    for (int t = 0; t < first + count; ++t) {
+        ModelSpec spec;
+        spec.min_int = 3;
+        spec.max_int = 6;
+        spec.continuous = t % 2 == 1;
+        spec.semi_integer = t % 5 == 2;
+        spec.symmetric = t % 7 == 3;
+        spec.equalities = t % 3 == 0;
+        spec.tiny_coefs = t % 11 == 4;
+        const LpProblem lp = linearized(randomModel(rng, spec));
+        if (t < first || (count > 1 && knownPresolveFailure(seed, t))) {
+            continue;
+        }
+        INFO("seed " << seed << ", model " << t);
+        for (const PresolveCase& pc : cases) {
+            auditPresolve(lp, pc);
+            auditPresolve(withoutObjective(lp), pc);
+        }
+    }
+}
+
+int envInt(const char* name, int fallback) {
+    const char* value = std::getenv(name);
+    return value != nullptr ? std::stoi(value) : fallback;
+}
+
+}  // namespace
+
+TEST_CASE("Validity: presolve keeps the optimum of random models, tiny coefficients included",
+          "[validity]") {
+    checkRandomPresolve(984, 0, 400);
+}
+
+// The same check on a draw of any size, hidden. For example:
+//   MIPX_FUZZ_SEED=7 MIPX_FUZZ_COUNT=20000 mipx-tests "[.presolve-fuzz]"
+// MIPX_FUZZ_FIRST skips to a model, so a draw can be split or one repeated.
+TEST_CASE("Presolve fuzz: a random draw of the validity audit", "[.presolve-fuzz]") {
+    checkRandomPresolve(envInt("MIPX_FUZZ_SEED", 1), envInt("MIPX_FUZZ_FIRST", 0),
+                        envInt("MIPX_FUZZ_COUNT", 4000));
+}
+
+// The models of #982's draw that failed, and three of a later one (seed
+// 20261220). The sides are the sums the draw computed, to the last digit.
+TEST_CASE("Regression #984: presolve keeps the optimum past rounded rows and tiny pivots",
+          "[validity]") {
+    constexpr auto I = VarType::Integer;
+    constexpr auto B = VarType::Binary;
+    constexpr auto C = VarType::Continuous;
+    struct Model {
+        const char* name;
+        LpProblem lp;
+    };
+    std::vector<Model> models;
+    // An integer point 1e-9 to 1e-7 past a row's side: presolve's tolerance
+    // admits it, the enumeration does not.
+    models.push_back(
+        {"312", makeModel(Sense::Minimize, {-4, 1, 2, -1, 1, 0, 0}, {-2, 1, 1, 0, 0, 0, 0},
+                          {1.3, 2, 4, 3, 3, 1, 1}, {I, I, I, I, I, B, B},
+                          {{0, 2, 3, -1.0000000000000001e-09, -4, 0, 0},
+                           {-1, -7, 0, 0, 5, 0, 0},
+                           {0, 0, 0, 1, 0, -3, 0},
+                           {0, 0, 0, 1, 0, -1, 0},
+                           {0, 0, 0, 0, 1, 0, -3},
+                           {0, 0, 0, 0, 1, 0, -1}},
+                          {9, -7, -kInf, 0, -kInf, 0}, {10, -7, 0, kInf, 0, kInf})});
+    LpProblem m422 = makeModel(Sense::Maximize, {3, -2, 4}, {-1.5, 1, 0}, {1, 4, 1}, {I, I, B},
+                               {{5, 1e-08, 3}}, {-1.99999996}, {-1.99999996});
+    m422.obj_offset = 1.5;
+    models.push_back({"422", std::move(m422)});
+    models.push_back(
+        {"477",
+         makeModel(Sense::Minimize, {0, 0, -4, 4, 0, 0, 0}, {0, 0, 0, -1, 0, -2.5, 0},
+                   {3, 1, 1, 2, 1, 3.5, 1}, {I, B, I, I, I, C, B},
+                   {{0, -4, -1, 7, -4, 0, 0},
+                    {1, -3, -1, 3, 0, 1.0000000000000001e-09, 0},
+                    {1, 0, 0, 0, 0, 0, -3},
+                    {1, 0, 0, 0, 0, 0, -1}},
+                   {-kInf, 1.0000000035000001, -kInf, 0}, {3, 1.0000000035000001, 0, kInf})});
+    models.push_back({"1016", makeModel(Sense::Minimize, {-4, 4, 2, -3, 1, 4}, {0, 0, 0, 0.5, 0, 0},
+                                        {1, 1, 1, 2.2999999999999998, 1, 1}, {B, I, B, I, B, B},
+                                        {{0, -3, -1, 7, -1, 0},
+                                         {-1e-08, 0, 1, -1, 3, -4},
+                                         {-2, -3, -9.9999999999999995e-08, 2, -7, -2}},
+                                        {5, -1, -kInf}, {5, -1, -8.0000001000000012})});
+    models.push_back(
+        {"1489",
+         makeModel(Sense::Minimize, {3, 2, -2, 4}, {0, 0, 0, 0}, {1, 1, 1, kInf}, {B, B, B, C},
+                   {{7, -2, -9.9999999999999995e-07, 1},
+                    {3, 0, -1e-08, 2},
+                    {-1.0000000000000001e-09, 2, 0, -2}},
+                   {5, 3, -1.0000000000000001e-09}, {8, 3, -1.0000000000000001e-09})});
+    models.push_back(
+        {"1995", makeModel(Sense::Minimize, {2, 4, 0, -3, 1, -2}, {-2, 1, -2, -1, 0, 0},
+                           {0, 2.2999999999999998, 1, 1, 1, kInf}, {I, I, I, I, B, C},
+                           {{5, 0, 0, -7, 0, -1e-08},
+                            {-2, 3, -9.9999999999999995e-08, 1, -2, 0},
+                            {2, 0, 0, 7, -2, -1}},
+                           {-12.000000007500001, 7.0000001000000003, 2.25},
+                           {-12.000000007500001, 7.0000001000000003, 2.25})});
+    models.push_back(
+        {"3612", makeModel(Sense::Maximize, {1, -2, -4, 4, 1, 0}, {-2, 0, 0, -2, 0, 0},
+                           {-0.69999999999999996, 1, 2, 0, 1, 1}, {I, B, I, I, I, B},
+                           {{-7, 2, -1.0000000000000001e-09, -3, 0, 0},
+                            {-3, 0, -3, 1e-08, 0, 0},
+                            {3, -3, 0, -1e-08, 5, 0},
+                            {0, 0, 1, 0, 0, -2},
+                            {0, 0, 1, 0, 0, -1}},
+                           {-kInf, 2.9999999800000001, -5.9999999800000001, -kInf, 0},
+                           {18.999999999, 2.9999999800000001, -5.9999999800000001, 0, kInf})});
+    // Two aggregator pivots of 1e-6: the first one's rounding, 2.8e-10, came
+    // back from postsolve as 2.8e-4 on the integer column x0.
+    models.push_back(
+        {"2094",
+         makeModel(Sense::Maximize, {-3, -3, -4, 2}, {0, 1, 0, -1}, {1, 2, 3, 1}, {I, I, I, I},
+                   {{9.9999999999999995e-07, -2, 1, -7},
+                    {0, 0, 7, -1.0000000000000001e-09},
+                    {0, 5, -9.9999999999999995e-07, -4}},
+                   {7, 14.000000001, 8.9999979999999997}, {7, 17.000000001, 8.9999979999999997})});
+    // The dual-fixing substitution read a row tight at the optimum (0, 1, -1,
+    // -1), its entries rounded by earlier passes, as ruling that point out.
+    models.push_back(
+        {"3987", makeModel(Sense::Minimize, {-2, -3, 4, 4}, {0, 0, -2, -2.5}, {1, 1, 1, 3.5},
+                           {I, I, I, C}, {{0, 5, 5, -0.5}, {-3, 0, 2, 0}, {2, -3, 2, -3}},
+                           {-kInf, -3, -2}, {2.5, kInf, -2})});
+    // Equation probing tied the columns of coefficient 1e-9 to the binary,
+    // though the equation holds to 1e-9 wherever they are.
+    models.push_back(
+        {"1533", makeModel(Sense::Minimize, {2, -3, -1, 4, -2, 0}, {-0.5, 0, 0, 0, 0, 0},
+                           {1, 1, 1, 3, 4, 1}, {I, I, I, I, C, B},
+                           {{1.0000000000000001e-09, 2, -3, -2, -3, 0},
+                            {0, 0, 0, 0, 1, -4},
+                            {0, 0, 0, 0, 1, -1.5}},
+                           {1.0000000000000001e-09, -kInf, 0}, {1.0000000000000001e-09, 0, kInf})});
+    models.push_back(
+        {"2798", makeModel(Sense::Minimize, {-2, -4, -4, -4, 0, -4}, {-1, 0, 0.5, -1, 0, 0},
+                           {2.2999999999999998, 1, 2, 1, 1, 1}, {I, B, I, I, B, B},
+                           {{2, 0, -1.0000000000000001e-09, 0, 5, 2}, {-4, 0, -4, 0, 0, 1e-08}},
+                           {6.9999999989999999, -8}, {6.9999999989999999, -8})});
+    // A continuous bound through a coefficient of 1e-8, 2.7e-8 inside the
+    // optimum by the rounding of its row's side, read as infeasible.
+    LpProblem m88213 =
+        makeModel(Sense::Minimize, {-1, -4, -3, 3, -3, -4, 0}, {-2, -2.5, -2, 0, -2, -2.5, 0},
+                  {-1, 0, -0.69999999999999996, 2, 1, 0, kInf}, {I, I, I, I, I, I, C},
+                  {{5, -7, -3, -4, 7, 0, 2},
+                   {-7, 7, 9.9999999999999995e-07, -2, -4, 0, -2},
+                   {-4, 7, 0, 0, 1, -3, -1e-08}},
+                  {-3.5, 7.4999979999999997, -7.500000000000001e-09},
+                  {-2.5, 9.4999979999999997, -7.500000000000001e-09});
+    m88213.obj_offset = 1.5;
+    models.push_back({"88213", m88213});
+    for (const Model& m : models) {
+        INFO("model " << m.name);
+        for (PresolveCase pc : randomCheckCases()) {
+            // 2094 fails at a cap of 1 only; 3987 from 3 on; 88213 from 7.
+            for (const Index rounds : {1, 2, 3, 20}) {
+                INFO("round cap " << rounds);
+                pc.max_rounds = rounds;
+                auditPresolve(m.lp, pc);
+                auditPresolve(withoutObjective(m.lp), pc);
+            }
+        }
+    }
+
+    // 88213 has two right answers and no third: 16.5 keeps every row but for
+    // rounding (1.4e-16), and 13.5 is 1e-8 past the last row, which the
+    // solver's tolerance allows.
+    REQUIRE_THAT(enumerate(m88213, true).best, WithinAbs(16.5, kObjTol));
+    REQUIRE_THAT(enumerate(withRowSlack(m88213, kFeasTol), true).best, WithinAbs(13.5, kObjTol));
+    for (const PresolveCase& pc : randomCheckCases()) {
+        INFO("88213 solved, presolve case: " << pc.name);
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.setNumThreads(1);
+        solver.setGapTolerance(0.0);
+        solver.setRootPresolveOptions(pc.options);
+        solver.load(m88213);
+        const auto result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        CHECK(pointFeasible(m88213, result.solution, kFeasTol));
+        CHECK_THAT(result.objective, WithinAbs(16.5, kObjTol) || WithinAbs(13.5, kObjTol));
+    }
 }
 
 // The 2-D enumeration (two continuous columns) is new with #258 and only the

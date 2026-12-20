@@ -718,7 +718,20 @@ std::vector<Real> PostsolveStack::postsolve(const std::vector<Real>& presolved_s
                         rest.add(op.row_coeffs[k] * full[op.row_cols[k]]);
                     }
                     // rest.without(rhs) is rest - rhs, rounded once.
-                    full[op.orig_col] = -rest.without(op.rhs) / op.coeff;
+                    Real x = -rest.without(op.rhs) / op.coeff;
+                    // The division scales the sum's rounding up by 1 / |a|,
+                    // and a later substitution through x_col would again: two
+                    // pivots of 1e-6 left an integer column 2.8e-4 off
+                    // (#984). An integral x_col that close to an integer is
+                    // that integer, as long as the row barely moves.
+                    constexpr Real kIntRoundTol = 1e-6;
+                    constexpr Real kMaxRowMove = 1e-9;
+                    const Real off = std::abs(x - std::round(x));
+                    if (op.integral && off <= kIntRoundTol &&
+                        std::abs(op.coeff) * off <= kMaxRowMove) {
+                        x = std::round(x);
+                    }
+                    full[op.orig_col] = x;
                 } else if constexpr (std::is_same_v<T, PostsolveZeroCostSingleton>) {
                     full[op.orig_col] = zeroCostSingletonValue(op, full);
                 } else if constexpr (std::is_same_v<T, PostsolveForcingCol>) {
@@ -922,6 +935,7 @@ Index Presolver::removeSingletonRows(LpProblem& lp, std::vector<bool>& col_remov
             const Real lb = lp.col_lower[singleton_col];
             const Real ub = lp.col_upper[singleton_col];
             const Real allowance = crossingAllowance(i);
+            loosenBySideError(i, singleton_coeff, new_lb, new_ub);
             if (new_lb > ub && a_abs * (new_lb - ub) <= allowance) {
                 new_lb = ub;
             }
@@ -1996,7 +2010,8 @@ Index Presolver::probeSingleEquations(LpProblem& lp, std::vector<bool>& col_remo
             continue;
         }
         Real err = 0.0;
-        if (!(std::abs(gapTo(act_both, 2.0 * b, err)) <= kSmallMatrixValue)) {
+        const Real off_centre = std::abs(gapTo(act_both, 2.0 * b, err));
+        if (!(off_centre <= kSmallMatrixValue)) {
             continue;
         }
         const Real bin_coef = std::abs(gapTo(act_max, b, err));
@@ -2011,6 +2026,18 @@ Index Presolver::probeSingleEquations(LpProblem& lp, std::vector<bool>& col_remo
             }
         }
         if (bin == nullptr) {
+            continue;
+        }
+        // Within its tolerances the test leaves the other columns `slack` of
+        // activity off their extreme, and lets x_j off its bound by slack /
+        // |a_j|. A coefficient near the tolerance is then tied to x_k by
+        // nothing: 1e-9 x_j in an equation 1e-9 off centre cut off the
+        // optimum (#984). HiGHS does not check, but drops entries up to 1e-9
+        // from its matrix.
+        const Real slack = off_centre + std::abs(std::abs(bin->a) - bin_coef);
+        if (std::ranges::any_of(terms, [&](const Term& t) {
+                return &t != bin && t.lower != t.upper && slack > kPrimalFeasTol * std::abs(t.a);
+            })) {
             continue;
         }
         const Index k = bin->col;
@@ -2909,8 +2936,8 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
         ++stats_.vars_removed;
         ++stats_.rows_removed;
         ++changes;
-        postsolve_stack_.push(
-            PostsolveFreeColSubstitution{j, i, a, t, std::move(row_cols), std::move(row_coeffs)});
+        postsolve_stack_.push(PostsolveFreeColSubstitution{j, i, a, t, std::move(row_cols),
+                                                           std::move(row_coeffs), isIntegerCol(j)});
         row_cols.clear();
         row_coeffs.clear();
     }
@@ -3471,6 +3498,20 @@ Real Presolver::crossingAllowance(Index row) const {
     // What the aggregator's fold budget takes at most (kMaxShiftRounding).
     constexpr Real kMaxCharge = 0.1 * heuristic_detail::kFeasTol;
     return sideRounding(row) + std::min(row_coef_rounding_[row], kMaxCharge);
+}
+
+void Presolver::loosenBySideError(Index row, Real a, Real& lb, Real& ub) const {
+    // Below this integerRoundTol's 1e-8 of a row covers the error.
+    constexpr Real kNegligible = 1e-9;
+    // A point on the moved bound is past the row by the rounding. On a row
+    // with terms of 1e9 that is 8e-6, past the feasibility tolerance.
+    constexpr Real kMaxRowMove = 1e-9;
+    const Real rounding = sideRounding(row);
+    const Real side_error = rounding / std::abs(a);
+    if (rounding <= kMaxRowMove && side_error > kNegligible) {
+        lb -= side_error;
+        ub += side_error;
+    }
 }
 
 Index Presolver::removeForcingRows(LpProblem& lp, std::vector<bool>& col_removed,
@@ -4343,6 +4384,7 @@ Index Presolver::activityBoundTightening(LpProblem& lp, std::vector<bool>& col_r
             // a singleton row's may: it is taken as that bound (#669 review).
             if (lp.col_type[j] == VarType::Continuous) {
                 const Real allowance = crossingAllowance(i);
+                loosenBySideError(i, a, new_lb, new_ub);
                 const Real lb = lp.col_lower[j];
                 const Real ub = lp.col_upper[j];
                 if (new_lb > ub && std::abs(a) * (new_lb - ub) <= allowance) {
@@ -4852,10 +4894,11 @@ Index Presolver::dualFixing(LpProblem& lp, std::vector<bool>& col_removed,
     //
     // HiGHS takes the bound z = 1 implies from every row holding x_j and z
     // that gives x_j a lower (upper) bound: those lock it downward (upward),
-    // so r is the only one. Both tests are exact (ProductSum, #598) where
-    // HiGHS allows primal_feastol, which can only substitute less. An
-    // integer x_j is forced when r leaves it more than u_j - 1 (less than
-    // l_j + 1), as HiGHS rounds the implied bound of an integer column.
+    // so r is the only one. The redundancy test and a continuous x_j's forcing
+    // test are exact (ProductSum, #598) where HiGHS allows primal_feastol,
+    // which can only substitute less. An integer x_j is forced when r leaves
+    // it more than u_j - 1 (less than l_j + 1) by a margin, as HiGHS rounds
+    // the implied bound of an integer column with its tolerance (#984).
     auto substituteFromLockRow = [&](Index j, Index r, int direction) -> bool {
         // HiGHS's guards: r holds an integer column (z), at most 1000.
         constexpr Index kMaxSubstRowSize = 1000;
@@ -4917,6 +4960,14 @@ Index Presolver::dualFixing(LpProblem& lp, std::vector<bool>& col_removed,
         const Real test_value = integral ? target - static_cast<Real>(direction) : target;
         const Real aj_min = aj > 0.0 ? lj : uj;
         const Real aj_max = aj > 0.0 ? uj : lj;
+        // How far past r's side x_j at test_value must put the row, to rule
+        // that value out: the rounding an integer bound implied by r gets,
+        // plus what r's earlier changes may have moved it by. The sums are
+        // exact but r's entries are rounded: on a row tight at test_value,
+        // 1e-16 in them read as ruled out and cut off the optimum (#984).
+        // A continuous x_j needs none, as rounding moves it by as little.
+        const Real integral_margin =
+            std::abs(aj) * integerRoundTol(aj, false) + crossingAllowance(r);
         // Whether z = 1 - forcing leaves r redundant and z = forcing forces
         // x_j to target.
         const auto decides = [&](Real az, Real forcing) -> bool {
@@ -4954,8 +5005,8 @@ Index Presolver::dualFixing(LpProblem& lp, std::vector<bool>& col_removed,
             forced.add(-aj, upper_side ? aj_min : aj_max);
             forced.add(aj, test_value);
             const Real gap = gapTo(forced, upper_side ? lp.row_upper[r] : lp.row_lower[r], err);
-            return upper_side ? (integral ? gap > err : gap >= err)
-                              : (integral ? gap < -err : gap <= -err);
+            const Real past = upper_side ? gap : -gap;
+            return integral ? past > err + integral_margin : past >= err;
         };
         const Real other = direction > 0 ? lj : uj;
         for (const auto [z, az] : work_->row(r)) {

@@ -8247,6 +8247,42 @@ TEST_CASE("Presolve: a bound derived through one row does not refute another (#6
     CHECK_FALSE(presolver.isInfeasible());
 }
 
+/// Seed 174624 of #709, its last row's side moved in by `miss`.
+LpProblem buildRowSideMissProblem(Real miss) {
+    return buildScaledLp({100.0, -7.0, 7.0}, {-kInf, -0.0001, -103.0}, {kInf, kInf, 97.001},
+                         {-kInf, 3000000.0, -10000.0, -9999.1, -kInf},
+                         {-20000.0, kInf, -10000.0, -9999.1, 490000.0 - miss},
+                         {{0, 0, -2.0},
+                          {0, 1, -1.0},
+                          {1, 1, -10000.0},
+                          {1, 2, -1000000.0},
+                          {2, 0, -1.0},
+                          {2, 1, 0.001},
+                          {3, 0, -1.0},
+                          {3, 1, -1.0},
+                          {3, 2, -0.3},
+                          {4, 0, 49.0},
+                          {4, 1, 0.1}});
+}
+
+TEST_CASE("Presolve solves a model infeasible only by its sides' rounding (#709, #984)",
+          "[presolve]") {
+    // Seed 174624 as drawn: but for the rounding of 9999.1 it holds at
+    // (10000, 0, -3). Presolve gave up on it while a bound it divided out of a
+    // rounded side was taken as exact.
+    const LpProblem lp = buildRowSideMissProblem(0.0);
+    Presolver presolver;
+    PresolveOptions options;
+    options.enable_parallel_rows = false;
+    presolver.setOptions(options);
+    const LpProblem reduced = presolver.presolve(lp);
+    REQUIRE_FALSE(presolver.isInfeasible());
+    REQUIRE(reduced.num_cols == 0);
+    const auto full = presolver.postsolve({});
+    CHECK(pointHoldsModel(lp, full));
+    CHECK_THAT(objectiveAt(lp, full), WithinAbs(999979.0, 1e-6));
+}
+
 TEST_CASE("Presolve gives up when an emptied-row miss amplifies input tolerance (#709)",
           "[presolve]") {
     Presolver presolver;
@@ -8262,29 +8298,17 @@ TEST_CASE("Presolve gives up when an emptied-row miss amplifies input tolerance 
                             {2, 1, 49.0},
                             {3, 0, -0.01},
                             {3, 1, 0.001}});
+        CHECK(presolve_detail::PresolveProof::replay(lp, presolver.options(), 20).excess > 1e-6);
     }
-    SECTION("row side, seed 174624") {
+    SECTION("row side, seed 174624 with a miss of 5e-9") {
+        // 1e-10 of the third row covers the miss, through 49.
         PresolveOptions options;
         options.enable_parallel_rows = false;
         presolver.setOptions(options);
-        lp = buildScaledLp({100.0, -7.0, 7.0}, {-kInf, -0.0001, -103.0}, {kInf, kInf, 97.001},
-                           {-kInf, 3000000.0, -10000.0, -9999.1, -kInf},
-                           {-20000.0, kInf, -10000.0, -9999.1, 490000.0},
-                           {{0, 0, -2.0},
-                            {0, 1, -1.0},
-                            {1, 1, -10000.0},
-                            {1, 2, -1000000.0},
-                            {2, 0, -1.0},
-                            {2, 1, 0.001},
-                            {3, 0, -1.0},
-                            {3, 1, -1.0},
-                            {3, 2, -0.3},
-                            {4, 0, 49.0},
-                            {4, 1, 0.1}});
+        lp = buildRowSideMissProblem(5e-9);
     }
     // Both are exactly infeasible but accepted by the unpresolved simplex.
     // A check only on the transformed row would change that outcome.
-    CHECK(presolve_detail::PresolveProof::replay(lp, presolver.options(), 20).excess > 1e-6);
     checkGaveUp(presolver, lp, presolver.presolve(lp));
 }
 
