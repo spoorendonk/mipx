@@ -10,6 +10,7 @@
 
 #if defined(MIPX_HAS_SOLVE_BINARY) && !defined(_WIN32)
 
+#include "mipx/barrier.h"
 #include "mipx/io.h"
 #include "mipx/pdlp.h"
 #include "mipx/presolve.h"
@@ -1143,18 +1144,21 @@ TEST_CASE("CLI: each opt-in presolve rule flag reaches the presolve options", "[
                     .mentions("Presolve opt-in rules:"));
 }
 
-// #846: the aggregator is a default only where the dual simplex solves the LP,
-// as the barrier fails with it on Netlib pilot-ja.
-TEST_CASE("CLI: the aggregator is an LP default for --dual only", "[cli]") {
+// #846, #865: the aggregator is a default where the dual simplex or the CPU
+// barrier solves the LP.
+TEST_CASE("CLI: the aggregator is an LP default for --dual and --barrier", "[cli]") {
     const std::string model = "'" + testDataDir() + "/presolve_aggregator.lp' --threads 1 ";
-    for (const char* method : {"", "--dual"}) {
+    for (const char* method : {"", "--dual", "--barrier --no-gpu", "--barrier --barrier-hsd"}) {
         INFO(method);
         const auto run = runSolver(model + method);
         CHECK(run.exit_code == 0);
         CHECK(run.mentions("aggregator=1"));
+        CHECK_FALSE(run.mentions("Presolve opt-in rules:"));
     }
-    for (const char* flags : {"--barrier", "--pdlp", "--concurrent-root",
-                              "--dual --no-presolve-aggregator", "--dual --legacy-lp-defaults"}) {
+    for (const char* flags :
+         {"--pdlp", "--concurrent-root", "--dual --no-presolve-aggregator",
+          "--dual --legacy-lp-defaults", "--barrier --no-gpu --no-presolve-aggregator",
+          "--barrier --no-gpu --legacy-lp-defaults"}) {
         INFO(flags);
         const auto run = runSolver(model + flags);
         CHECK(run.exit_code == 0);
@@ -1162,13 +1166,19 @@ TEST_CASE("CLI: the aggregator is an LP default for --dual only", "[cli]") {
     }
     // The flag still turns it on for another method, as a rule that is not
     // its default.
-    const auto barrier = runSolver(model + "--barrier --presolve-aggregator");
-    CHECK(barrier.mentions("aggregator=1"));
-    CHECK(barrier.mentions("Presolve opt-in rules: aggregator\n"));
-    CHECK(runSolver("--help").mentions(
-        "On an LP under --barrier, --pdlp or --concurrent-root: aggregator off, "
-        "dual-implied-equations off, aggregator-cancellation off, "
-        "skip-bound-only-rounds off.\n"));
+    CHECK(runSolver(model + "--barrier").mentions("aggregator=1") == !mipx::barrierMayUseGpu({}));
+    const auto pdlp = runSolver(model + "--pdlp --presolve-aggregator");
+    CHECK(pdlp.mentions("aggregator=1"));
+    CHECK(pdlp.mentions("Presolve opt-in rules: aggregator\n"));
+    const auto help = runSolver("--help");
+    CHECK(
+        help.mentions("On an LP under --barrier on the CPU: dual-implied-equations off, "
+                      "skip-bound-only-rounds off.\n"));
+    CHECK(
+        help.mentions("On an LP under --pdlp, --concurrent-root or a --barrier that may use the "
+                      "GPU: aggregator off, "
+                      "dual-implied-equations off, aggregator-cancellation off, "
+                      "skip-bound-only-rounds off.\n"));
 }
 
 TEST_CASE("CLI: a MIP does not report the LP-only default presolve rules", "[cli]") {

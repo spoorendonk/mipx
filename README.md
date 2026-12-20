@@ -226,11 +226,11 @@ a flag out keeps the solver's own default.
 
 `--legacy-lp-defaults` restores the LP and presolve defaults before #609 as a
 whole (the final dual tolerance of #685 and the DSE bundle of #666 off among
-them, the aggregator of #846 and the skipping of presolve rounds that only move
-bounds of #844 too, and the inward bound perturbation of #843 on; the column-gap
-implied-equation test of #677 stays on, as the kTol rule it replaced gets
-well-posed LPs wrong), and flags beside it
-override it wherever they stand. On a MIP it only turns off the faster passes of
+them, the aggregator of #846 and #865 and the skipping of presolve rounds that
+only move bounds of #844 too, and the inward bound perturbation of #843 on; the
+column-gap implied-equation test of #677 stays on, as the kTol rule it replaced
+gets well-posed LPs wrong), and flags beside it override it wherever they
+stand. On a MIP it only turns off the faster passes of
 `DualSimplexOptions::mip()`: a MIP's dual simplex keeps the old defaults' path
 either way (the new ones solved fewer held-out models, #887), a MIP's
 aggregator stays on, and dependent equations runs on LPs only. The C++ forms are

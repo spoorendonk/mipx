@@ -164,6 +164,11 @@ struct BarrierOptions {
     bool crossover_pushes = false;
 };
 
+// Whether a solve with `options` may run the GPU loop: the build has one, and
+// neither the algorithm nor a CPU-only option rules it out. A model that gets
+// implicit upper bounds still skips it.
+[[nodiscard]] bool barrierMayUseGpu(const BarrierOptions& options);
+
 class BarrierSolver : public LpSolver {
 public:
     BarrierSolver() = default;

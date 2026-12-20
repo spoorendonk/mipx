@@ -678,11 +678,13 @@ public:
     void setPresolve(bool p) { presolve_ = p; }
     /// The root presolve's options. Unset, a MIP takes PresolveOptions::mip()
     /// and a plain LP PresolveOptions::dualSimplex() when the dual simplex
-    /// solves the root, else PresolveOptions' defaults (#737, #846); set, they
-    /// are used as given on either. The getter returns the ones a solve of the
-    /// loaded model would use (a MIP's before load()). To change one rule,
-    /// load the model and set the root LP policy, then get these, change it
-    /// and set them, so the loaded model's defaults stay.
+    /// solves the root, PresolveOptions::barrier() when the barrier does
+    /// without its GPU loop, else PresolveOptions' defaults (#737, #846,
+    /// #865); set, they are used as given on either. The getter returns the
+    /// ones a solve of the loaded model would use (a MIP's before load()). To
+    /// change one rule, load the model and set the root LP policy and the
+    /// barrier's algorithm, then get these, change it and set them, so the
+    /// loaded model's defaults stay.
     void setRootPresolveOptions(const PresolveOptions& options) {
         presolve_options_ = options;
         presolve_options_set_ = true;
@@ -2357,13 +2359,27 @@ private:
         return options;
     }
     // presolve_options_, or an LP's defaults when the caller set none (#737):
-    // those of the dual simplex only where it solves the root (#846).
+    // those of the method that solves the root (#846, #865).
     [[nodiscard]] PresolveOptions presolveOptions() const {
         if (!loaded_lp_ || presolve_options_set_) {
             return presolve_options_;
         }
-        return root_lp_policy_ == RootLpPolicy::DualDefault ? PresolveOptions::dualSimplex()
-                                                            : PresolveOptions{};
+        switch (root_lp_policy_) {
+            case RootLpPolicy::DualDefault:
+                return PresolveOptions::dualSimplex();
+            case RootLpPolicy::BarrierRoot: {
+                BarrierOptions barrier;
+                barrier.algorithm = barrier_algorithm_;
+                if (!barrierMayUseGpu(barrier)) {
+                    return PresolveOptions::barrier();
+                }
+                break;
+            }
+            case RootLpPolicy::PdlpRoot:
+            case RootLpPolicy::ConcurrentRootExperimental:
+                break;
+        }
+        return {};
     }
     bool legacy_crossover_simplex_ = true;
     bool dual_row_price_actual_work_ = false;

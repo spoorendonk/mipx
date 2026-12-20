@@ -237,8 +237,7 @@ BarrierAlgorithm barrierAlgorithm([[maybe_unused]] const SparseMatrix& matrix,
         algorithm = densityPrefersAugmented(matrix, options) ? BarrierAlgorithm::GpuAugmented
                                                              : BarrierAlgorithm::GpuCholesky;
     }
-    if (gpuAlgorithm(algorithm) && (has_upper || options.gondzio_correctors > 0 ||
-                                    options.homogeneous || !defaultInitialPoint(options))) {
+    if (gpuAlgorithm(algorithm) && (has_upper || !barrierMayUseGpu(options))) {
         return kCpuAutoAlgorithm;
     }
 #else
@@ -781,12 +780,19 @@ struct HsdGondzioCorrectors {
 // Its gap measure is mu / (1 + |pobj|), not the stop's relative gap (#253).
 constexpr Real kNearOptimalTol = 1e-6;
 
+// The floor of recenterSplitPairs() in runMehrotraIpm. On pilot-ja after the
+// aggregator 1 still stalls, and 10, 100 and 1000 all converge (#865).
+constexpr Real kSplitPairFloor = 10.0;
+
+// `split_pairs` are the halves of the split free columns: see
+// recenterSplitPairs().
 BarrierIpmOutcome runMehrotraIpm(NewtonSolver& solver, const SparseMatrix& A,
                                  std::span<const Real> b, std::span<const Real> c,
-                                 std::span<const Real> u, const BarrierOptions& opts,
-                                 Real obj_offset, Real dualized_obj_sign, std::vector<Real>& z,
-                                 std::vector<Real>& y, std::vector<Real>& s, Int& iters,
-                                 Int& corrections) {
+                                 std::span<const Real> u,
+                                 std::span<const std::pair<Index, Index>> split_pairs,
+                                 const BarrierOptions& opts, Real obj_offset,
+                                 Real dualized_obj_sign, std::vector<Real>& z, std::vector<Real>& y,
+                                 std::vector<Real>& s, Int& iters, Int& corrections) {
     const Index m = A.numRows();
     const Index n = A.numCols();
     const Real reg = std::max(opts.regularization, 1e-12);
@@ -1104,6 +1110,7 @@ BarrierIpmOutcome runMehrotraIpm(NewtonSolver& solver, const SparseMatrix& A,
             z[j] = std::max(z[j], 1e-12);
             s[j] = std::max(s[j], 1e-12);
         }
+        recenterSplitPairs(split_pairs, kSplitPairFloor, z);
         for (const Index j : upper_cols) {
             v[j] = std::max(v[j] + alpha_p * dv[j], 1e-12);
             w[j] = std::max(w[j] + alpha_d * dw[j], 1e-12);
@@ -1586,6 +1593,28 @@ BarrierIpmOutcome runHsdIpm(NewtonSolver& solver, const SparseMatrix& A, std::sp
 }
 
 }  // anonymous namespace
+
+bool barrierMayUseGpu([[maybe_unused]] const BarrierOptions& options) {
+#ifdef MIPX_HAS_CUDSS
+    return (options.algorithm == BarrierAlgorithm::Auto || gpuAlgorithm(options.algorithm)) &&
+           options.gondzio_correctors <= 0 && !options.homogeneous && defaultInitialPoint(options);
+#else
+    return false;
+#endif
+}
+
+void recenterSplitPairs(std::span<const std::pair<Index, Index>> pairs, Real floor,
+                        std::span<Real> z) {
+    for (const auto& [p, n] : pairs) {
+        const Real smaller = std::min(z[p], z[n]);
+        const Real target = floor * std::max(1.0, std::abs(z[p] - z[n]));
+        if (smaller > target) {
+            const Real shift = smaller - target;
+            z[p] -= shift;
+            z[n] -= shift;
+        }
+    }
+}
 
 Real hsdGapDenominator(std::span<const Real> b, std::span<const Real> c, std::span<const Real> uz,
                        std::span<const Real> uy, std::span<const Real> z, std::span<const Real> s,
@@ -2493,6 +2522,15 @@ BarrierIpmOutcome BarrierSolver::solveStandardForm(std::vector<Real>& z, std::ve
     const auto stopped = [&] {
         return options_.stop_flag != nullptr && options_.stop_flag->load(std::memory_order_relaxed);
     };
+    // The free columns of the primal form, or the equality rows' multipliers
+    // of the compact dual. A ranged row's two multipliers are no such pair:
+    // their costs are not opposite. The scaling treats both halves alike.
+    std::vector<std::pair<Index, Index>> split_pairs;
+    for (const auto& e : dualized_ ? dual_row_expr_ : col_expr_) {
+        if (e.col_a >= 0 && e.col_b >= 0 && cstd_[e.col_a] == -cstd_[e.col_b]) {
+            split_pairs.emplace_back(e.col_a, e.col_b);
+        }
+    }
     // One IPM run on a CPU backend with `opts` (options_ but for the retry's
     // starting point); on failure last_error_ says why. ipm_ran says whether
     // its setup succeeded and the IPM loop started.
@@ -2537,8 +2575,9 @@ BarrierIpmOutcome BarrierSolver::solveStandardForm(std::vector<Real>& z, std::ve
             ipm_ran = true;
             result = hsd ? runHsdIpm(*solver, aeq_, beq_, cstd_, ustd_, opts, std_obj_offset_,
                                      dualized_obj_sign, z, y, s, iters, gondzio_corrections_)
-                         : runMehrotraIpm(*solver, aeq_, beq_, cstd_, ustd_, opts, std_obj_offset_,
-                                          dualized_obj_sign, z, y, s, iters, gondzio_corrections_);
+                         : runMehrotraIpm(*solver, aeq_, beq_, cstd_, ustd_, split_pairs, opts,
+                                          std_obj_offset_, dualized_obj_sign, z, y, s, iters,
+                                          gondzio_corrections_);
         } catch (const std::bad_alloc&) {
             // The dense NE first allocates its factor inside the IPM's start,
             // and a rerun from another start would run out again (#480).

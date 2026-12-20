@@ -116,22 +116,38 @@ bool parsePresolveRuleFlag(std::string_view arg, PresolveRuleSettings& settings)
     return false;
 }
 
+/// The method --dual, --barrier, --pdlp or --concurrent-root picks.
+enum class LpMode { Dual, Barrier, Pdlp, Concurrent };
+
 /// The default presolve options: PresolveOptions::mip() on a MIP,
-/// PresolveOptions::dualSimplex() on an LP the dual simplex solves, and
-/// PresolveOptions' own on an LP for another method (#846).
-mipx::PresolveOptions presolveDefaults(bool mip, bool dual) {
+/// PresolveOptions::dualSimplex() on an LP the dual simplex solves (#846),
+/// PresolveOptions::barrier() on one the barrier solves without its GPU loop
+/// (#865), and PresolveOptions' own on any other LP.
+mipx::PresolveOptions presolveDefaults(bool mip, LpMode method, bool barrier_may_use_gpu = false) {
     if (mip) {
         return mipx::PresolveOptions::mip();
     }
-    return dual ? mipx::PresolveOptions::dualSimplex() : mipx::PresolveOptions{};
+    switch (method) {
+        case LpMode::Dual:
+            return mipx::PresolveOptions::dualSimplex();
+        case LpMode::Barrier:
+            if (!barrier_may_use_gpu) {
+                return mipx::PresolveOptions::barrier();
+            }
+            break;
+        case LpMode::Pdlp:
+        case LpMode::Concurrent:
+            break;
+    }
+    return {};
 }
 
-/// The presolve options a solve starts from: presolveDefaults(), with
-/// --legacy-lp-defaults's rules from PresolveOptions::legacy(), and the
-/// command line's `settings` over both, whatever their order.
-mipx::PresolveOptions resolvePresolveRules(bool mip, bool dual, bool legacy,
+/// The presolve options a solve starts from: `options`, its
+/// presolveDefaults(), with --legacy-lp-defaults's rules from
+/// PresolveOptions::legacy(), and the command line's `settings` over both,
+/// whatever their order.
+mipx::PresolveOptions resolvePresolveRules(bool mip, mipx::PresolveOptions options, bool legacy,
                                            const PresolveRuleSettings& settings) {
-    mipx::PresolveOptions options = presolveDefaults(mip, dual);
     // A MIP takes only the rules whose member default legacy() changes.
     const mipx::PresolveOptions lp_defaults = mip ? mipx::PresolveOptions{} : options;
     const mipx::PresolveOptions legacy_defaults = mipx::PresolveOptions::legacy();
@@ -422,9 +438,12 @@ void printUsage(FILE* out) {
     std::fprintf(out,
                  "\n"
                  "Presolve rules whose default differs on a MIP from an LP's: %s.\n"
-                 "On an LP under --barrier, --pdlp or --concurrent-root: %s.\n",
-                 formatPresolveDefaults(presolveDefaults(true, true)).c_str(),
-                 formatPresolveDefaults(presolveDefaults(false, false)).c_str());
+                 "On an LP under --barrier on the CPU: %s.\n"
+                 "On an LP under --pdlp, --concurrent-root or a --barrier that may use the GPU: "
+                 "%s.\n",
+                 formatPresolveDefaults(presolveDefaults(true, LpMode::Dual)).c_str(),
+                 formatPresolveDefaults(presolveDefaults(false, LpMode::Barrier)).c_str(),
+                 formatPresolveDefaults(presolveDefaults(false, LpMode::Pdlp)).c_str());
 }
 
 /// --write-solution: the summary's status and objective, then one
@@ -490,7 +509,6 @@ int main(int argc, char* argv[]) {
     bool presolve = true;
     PresolveRuleSettings presolve_rules;  ///< The kPresolveRuleFlags rules set.
     bool cuts_enabled = true;
-    enum class LpMode { Dual, Barrier, Pdlp, Concurrent };
     LpMode lp_mode = LpMode::Dual;
     bool barrier_gpu = true;
     mipx::BarrierOrdering barrier_ordering = mipx::BarrierOrdering::Auto;
@@ -2003,10 +2021,28 @@ int main(int argc, char* argv[]) {
             std::fprintf(stderr, "Error: --objective-cutoff needs a MIP\n");
             return 1;
         }
-        const bool dual = lp_mode == LpMode::Dual;
-        const mipx::PresolveOptions presolve_defaults = presolveDefaults(is_mip, dual);
+        // The barrier's options for an LP, but for those of a single solve.
+        mipx::BarrierOptions barrier_options;
+        barrier_options.legacy_simplex = legacy_lp_defaults;
+        barrier_options.algorithm = barrier_augmented        ? mipx::BarrierAlgorithm::CpuAugmented
+                                    : barrier_ne.has_value() ? *barrier_ne
+                                    : barrier_gpu ? mipx::BarrierAlgorithm::Auto
+                                                  : mipx::BarrierAlgorithm::CpuSparseCholesky;
+        barrier_options.ordering = barrier_ordering;
+        barrier_options.dualize = barrier_dualize;
+        barrier_options.ne_max_dense_cols = barrier_dense_cols;
+        barrier_options.ne_lower_updates = barrier_ne_lower_updates;
+        barrier_options.gpu_ne_max_dense_cols = barrier_gpu_dense_cols;
+        barrier_options.implicit_upper_bounds = barrier_implicit_bounds;
+        barrier_options.crossover_pushes = barrier_crossover_pushes;
+        barrier_options.gondzio_correctors = barrier_gondzio;
+        barrier_options.newton_refine_steps = barrier_newton_refine;
+        barrier_options.homogeneous = barrier_hsd;
+        barrier_options.initial_point = barrier_initial_point;
+        const mipx::PresolveOptions presolve_defaults =
+            presolveDefaults(is_mip, lp_mode, mipx::barrierMayUseGpu(barrier_options));
         mipx::PresolveOptions presolve_opts =
-            resolvePresolveRules(is_mip, dual, legacy_lp_defaults, presolve_rules);
+            resolvePresolveRules(is_mip, presolve_defaults, legacy_lp_defaults, presolve_rules);
         if (presolve_probing_time) {
             presolve_opts.probing_time_limit = *presolve_probing_time;
         }
@@ -2927,24 +2963,8 @@ int main(int argc, char* argv[]) {
                 LpRun run;
                 if (lp_mode == LpMode::Barrier) {
                     mipx::BarrierSolver solver;
-                    mipx::BarrierOptions bopts;
+                    mipx::BarrierOptions bopts = barrier_options;
                     bopts.verbose = verbose;
-                    bopts.legacy_simplex = legacy_lp_defaults;
-                    bopts.algorithm = barrier_augmented ? mipx::BarrierAlgorithm::CpuAugmented
-                                      : barrier_ne.has_value() ? *barrier_ne
-                                      : barrier_gpu ? mipx::BarrierAlgorithm::Auto
-                                                    : mipx::BarrierAlgorithm::CpuSparseCholesky;
-                    bopts.ordering = barrier_ordering;
-                    bopts.dualize = barrier_dualize;
-                    bopts.ne_max_dense_cols = barrier_dense_cols;
-                    bopts.ne_lower_updates = barrier_ne_lower_updates;
-                    bopts.gpu_ne_max_dense_cols = barrier_gpu_dense_cols;
-                    bopts.implicit_upper_bounds = barrier_implicit_bounds;
-                    bopts.crossover_pushes = barrier_crossover_pushes;
-                    bopts.gondzio_correctors = barrier_gondzio;
-                    bopts.newton_refine_steps = barrier_newton_refine;
-                    bopts.homogeneous = barrier_hsd;
-                    bopts.initial_point = barrier_initial_point;
                     bopts.threads = std::max(1, num_threads);
                     bopts.max_solve_seconds = seconds;  // #275
                     solver.setOptions(bopts);

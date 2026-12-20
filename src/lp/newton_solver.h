@@ -8,6 +8,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <utility>
 
 namespace mipx {
 
@@ -120,6 +121,17 @@ BarrierIpmOutcome hsdInfeasibility(std::span<const Real> b, std::span<const Real
                                    Real kappa, Real mu_rel, Real ctz, Real bty, Real tol,
                                    bool verbose = false, Real bound_rhs_norm = 0.0,
                                    Real bound_ray_res = 0.0);
+
+// The standard form writes a free variable as p - n, two columns with opposite
+// coefficients and costs (a pair {p, n} of indices into z). Nothing holds
+// their common part, and both halves can grow by orders of magnitude over
+// |p - n|, until a step cancels terms far larger than its right-hand side and
+// the primal residual climbs again (#865, Netlib pilot-ja after the
+// aggregator). Move both halves of each pair down together until the smaller
+// is floor * max(1, |p - n|), where it is above that. A z, c'z and p - n keep
+// their values but for rounding.
+void recenterSplitPairs(std::span<const std::pair<Index, Index>> pairs, Real floor,
+                        std::span<Real> z);
 
 // Whether `ray`, one multiplier per row of `lp`, proves `lp` infeasible in its
 // own data, rechecked as getDualRay()'s contract leaves to a consumer that

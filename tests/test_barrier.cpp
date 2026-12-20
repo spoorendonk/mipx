@@ -463,6 +463,115 @@ TEST_CASE("BarrierSolver Auto: forplan solves after LP presolve", "[barrier][net
     CHECK(std::abs(objective - expected) <= 1e-6 * std::abs(expected));
 }
 
+TEST_CASE("Barrier split free columns: recentering keeps the difference", "[barrier]") {
+    // #865: both halves come down together until the smaller is
+    // floor * max(1, |p - n|); a pair already below that stays.
+    std::vector<Real> z = {1000.0, 1004.0, 7.0, 5.0, 2000.5, 2000.0, 1e9};
+    const std::vector<std::pair<Index, Index>> pairs = {{0, 1}, {2, 3}, {4, 5}};
+    recenterSplitPairs(pairs, 10.0, z);
+    CHECK(z == std::vector<Real>{40.0, 44.0, 7.0, 5.0, 10.5, 10.0, 1e9});
+}
+
+TEST_CASE("BarrierSolver: the compact dual recenters equality prices only", "[barrier]") {
+    // #865: an equality's price is a split free column of the compact dual. A
+    // ranged row's price has two halves as well, but with a cost each, so
+    // moving both would change the objective. Both rows hold at the optimum
+    // (3, 1, 0), with prices 1.5 and -0.5.
+    LpProblem lp;
+    lp.num_cols = 3;
+    lp.num_rows = 2;
+    lp.obj = {1.0, 2.0, 3.0};
+    lp.col_lower.assign(3, 0.0);
+    lp.col_upper.assign(3, kInf);
+    lp.col_type.assign(3, VarType::Continuous);
+    lp.row_lower = {4.0, 1.0};
+    lp.row_upper = {4.0, 2.0};
+    lp.matrix =
+        SparseMatrix(2, 3, {{0, 0, 1.0}, {0, 1, 1.0}, {0, 2, 1.0}, {1, 0, 1.0}, {1, 1, -1.0}});
+    BarrierOptions opts;
+    opts.verbose = false;
+    opts.presolve = false;
+    opts.crossover = false;  // the IPM's own point
+    opts.dualize = BarrierDualize::On;
+    opts.algorithm = GENERATE(BarrierAlgorithm::CpuSparseCholesky, BarrierAlgorithm::CpuCholesky,
+                              BarrierAlgorithm::CpuAugmented);
+    BarrierSolver solver;
+    solver.setOptions(opts);
+    solver.load(lp);
+    const auto result = solver.solve();
+    REQUIRE(result.status == Status::Optimal);
+    REQUIRE(solver.usedDualization());
+    CHECK_THAT(result.objective, WithinAbs(5.0, 1e-5));
+    const auto x = solver.getPrimalValues();
+    CHECK_THAT(x[0], WithinAbs(3.0, 1e-5));
+    CHECK_THAT(x[1], WithinAbs(1.0, 1e-5));
+    const auto y = solver.getDualValues();
+    CHECK_THAT(y[0], WithinAbs(1.5, 1e-5));
+    CHECK_THAT(y[1], WithinAbs(-0.5, 1e-5));
+}
+
+TEST_CASE("barrierMayUseGpu: only a GPU build's default loop", "[barrier]") {
+#ifdef MIPX_HAS_CUDSS
+    constexpr bool kGpuBuild = true;
+#else
+    constexpr bool kGpuBuild = false;
+#endif
+    CHECK(barrierMayUseGpu({}) == kGpuBuild);
+    BarrierOptions gpu;
+    gpu.algorithm = BarrierAlgorithm::GpuCholesky;
+    CHECK(barrierMayUseGpu(gpu) == kGpuBuild);
+    BarrierOptions cpu;
+    cpu.algorithm = BarrierAlgorithm::CpuSparseCholesky;
+    CHECK_FALSE(barrierMayUseGpu(cpu));
+    BarrierOptions hsd;
+    hsd.homogeneous = true;
+    CHECK_FALSE(barrierMayUseGpu(hsd));
+    BarrierOptions gondzio;
+    gondzio.gondzio_correctors = 1;
+    CHECK_FALSE(barrierMayUseGpu(gondzio));
+    BarrierOptions hipo;
+    hipo.initial_point = BarrierInitialPoint::Hipo;
+    CHECK_FALSE(barrierMayUseGpu(hipo));
+}
+
+TEST_CASE("BarrierSolver: pilot-ja and perold solve after the aggregator", "[barrier][netlib]") {
+    // #865: the halves of the split free columns drifted up to 1e7 with a
+    // difference of 1e3, and on both LPs after the aggregator every Newton
+    // system stalled short of crossover's tolerance and ended in an error.
+    using Case = std::pair<const char*, Real>;
+    const auto [name, expected] =
+        GENERATE(Case{"pilot-ja", -6.1131364656e+03}, Case{"perold", -9.3807552782e+03});
+    const bool free_col_substitution = GENERATE(false, true);
+    INFO(name << " free column substitution " << free_col_substitution);
+    const std::string path = mipx::test::testDataDir() + "/netlib/" + name + ".mps.gz";
+    if (!fs::exists(path)) {
+        SKIP("Netlib instance " + std::string(name) + " not downloaded");
+    }
+    const auto lp = readMps(path);
+    auto presolve_opts = PresolveOptions::barrier();
+    presolve_opts.enable_activity_bound_tightening = false;  // as for --barrier
+    presolve_opts.enable_free_col_substitution = free_col_substitution;
+    Presolver presolver;
+    presolver.setOptions(presolve_opts);
+    const auto reduced = presolver.presolve(lp);
+    REQUIRE_FALSE(presolver.isInfeasible());
+
+    BarrierSolver solver;
+    BarrierOptions opts;
+    opts.verbose = false;
+    solver.setOptions(opts);
+    solver.load(reduced);
+    REQUIRE(solver.solve().status == Status::Optimal);
+
+    const auto x = presolver.postsolve(solver.getPrimalValues());
+    REQUIRE(x.size() == static_cast<size_t>(lp.num_cols));
+    Real objective = lp.obj_offset;
+    for (Index j = 0; j < lp.num_cols; ++j) {
+        objective += lp.obj[j] * x[j];
+    }
+    CHECK(std::abs(objective - expected) <= 1e-6 * std::abs(expected));
+}
+
 // ============================================================================
 // CPU Augmented backend
 // ============================================================================

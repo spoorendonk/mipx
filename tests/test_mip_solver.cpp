@@ -1000,10 +1000,14 @@ TEST_CASE("MipSolver: root presolve options default by problem type", "[mip]") {
     MipSolver lp_solver;
     lp_solver.load(lp);
     CHECK(lp_solver.getRootPresolveOptions() == PresolveOptions::dualSimplex());
-    // #846: the barrier fails with the aggregator, so an LP gets it only
-    // where the dual simplex solves the root.
-    for (const auto policy : {RootLpPolicy::BarrierRoot, RootLpPolicy::PdlpRoot,
-                              RootLpPolicy::ConcurrentRootExperimental}) {
+    // #846, #865: an LP gets the aggregator where the dual simplex or the
+    // barrier solves the root, but not where the GPU loop may run.
+    lp_solver.setRootLpPolicy(RootLpPolicy::BarrierRoot);
+    CHECK(lp_solver.getRootPresolveOptions() ==
+          (barrierMayUseGpu({}) ? PresolveOptions{} : PresolveOptions::barrier()));
+    lp_solver.setBarrierUseGpu(false);
+    CHECK(lp_solver.getRootPresolveOptions() == PresolveOptions::barrier());
+    for (const auto policy : {RootLpPolicy::PdlpRoot, RootLpPolicy::ConcurrentRootExperimental}) {
         lp_solver.setRootLpPolicy(policy);
         CHECK(lp_solver.getRootPresolveOptions() == PresolveOptions{});
     }

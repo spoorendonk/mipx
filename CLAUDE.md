@@ -489,10 +489,11 @@ Regression gates and benchmark scripts for Netlib LP, MIPLIB MIP, Mittelman, and
   hold the others to. Raw intrinsics elsewhere only for what its types have no
   operation for, beside a scalar loop (`nonzeroIndices`'s AVX-512 compress).
 - `PresolveOptions`' member defaults are those of an LP for any method.
-  `PresolveOptions::dualSimplex()` holds an LP's for the dual simplex (#846)
-  and `PresolveOptions::mip()` a MIP's (#737). A presolve rule that only the
-  dual simplex or a MIP panel supports goes on there, not in its member
-  default (e.g. the aggregator, which breaks the barrier on Netlib pilot-ja).
+  `PresolveOptions::dualSimplex()` holds an LP's for the dual simplex (#846),
+  `PresolveOptions::barrier()` an LP's for the barrier (#865) and
+  `PresolveOptions::mip()` a MIP's (#737). A presolve rule that only one LP
+  method's panel or a MIP panel supports goes on there, not in its member
+  default (e.g. the aggregator, not measured under PDLP).
   `MipSolver` and `mipx-solve` start from the one that fits the model and the
   LP method, `BasisStore` from `dualSimplex()`.
 - Dual simplex uses Devex pricing + bound flipping ratio test (BFRT).

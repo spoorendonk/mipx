@@ -455,10 +455,10 @@ struct PresolveOptions {
     /// The aggregator (#348), after HiGHS's: substitute an implied-free
     /// continuous column out of an equation into every other row it is in,
     /// filling in, and remove both. Runs once the other passes reach a
-    /// fixpoint (see enable_size_gate). Off here, as the LP barrier fails on
-    /// Netlib pilot-ja with it (#846; on pilot4 and perold in #716). On for
-    /// the dual simplex, in dualSimplex() (#846), and for a MIP, in mip()
-    /// (#747).
+    /// fixpoint (see enable_size_gate). Off here, as PDLP and the concurrent
+    /// root were not measured with it. On for the dual simplex, in
+    /// dualSimplex() (#846), for the barrier, in barrier() (#865), and for a
+    /// MIP, in mip() (#747).
     bool enable_aggregator = false;
     /// Remove a zero-cost continuous column singleton whose row has both
     /// sides finite as that row's slack, widening the row's sides (#359,
@@ -667,7 +667,8 @@ struct PresolveOptions {
     /// multicommodity network (MIPLIB's n5-3), an arc's total flow
     /// z = sum_k x_k cancels each x_k from rows already holding it. The
     /// entry's rounding is charged as any other fold's. On where the
-    /// aggregator is: in dualSimplex() (#846) and in mip() (#747).
+    /// aggregator is: in dualSimplex() (#846), barrier() (#865) and mip()
+    /// (#747).
     bool enable_aggregator_cancellation = false;
     /// HiGHS's sparsify (#730, HPresolve::sparsify): add a multiple of an
     /// equation to another row when that cancels more of the row's entries
@@ -678,7 +679,8 @@ struct PresolveOptions {
     /// the aggregator included, reach a fixpoint, and again after probing.
     /// A multiple, up to HiGHS's 1e3, also multiplies a reduced point's miss
     /// of the equation into the original row. Off for an LP: the barrier
-    /// fails on Netlib pilot-ja with it. On for a MIP, in mip() (#746).
+    /// failed on Netlib pilot-ja with it before #865, and no LP panel has
+    /// measured it since. On for a MIP, in mip() (#746).
     bool enable_sparsify = false;
     /// HiGHS's size gate on the presolve loop (#747, HPresolve::presolve's
     /// problemSizeReduction): the aggregator's changes hold the stages after
@@ -783,8 +785,8 @@ struct PresolveOptions {
 
     /// The defaults of an LP that goes to the dual simplex (#846): the member
     /// defaults, which any LP method can follow, with the aggregator and its
-    /// cancellation, which the barrier cannot (pilot-ja), and the zero-cost
-    /// boxes the aggregator needs there (#843). mipx-solve starts from these
+    /// cancellation, and the zero-cost boxes the aggregator needs there
+    /// (#843). mipx-solve starts from these
     /// under --dual, and MipSolver on a plain LP with the dual simplex at the
     /// root. On 90 Netlib LPs they take 8.4 s against 11.2 s. Presolve also
     /// stops once its rounds only move bounds (#844), which took 19% to 29%
@@ -799,6 +801,23 @@ struct PresolveOptions {
         o.keep_zero_cost_implied_bounds = true;
         o.skip_bound_only_rounds = true;
         o.enable_dual_implied_equations = true;
+        return o;
+    }
+
+    /// The defaults of an LP that goes to the barrier (#865): the member
+    /// defaults with the aggregator and its cancellation. mipx-solve starts
+    /// from these under --barrier, and MipSolver on a plain LP with a barrier
+    /// root. On 90 Netlib LPs they take 16.8 s against 18.2 s, all objectives
+    /// correct (one thread, medians of five interleaved runs). The aggregator
+    /// needs the recentering of split free columns in the CPU barrier's
+    /// Mehrotra loop: without it the IPM stalls on pilot-ja and perold. The
+    /// homogeneous loop has none and solves all 90 (16.9 s against 17.9 s, one
+    /// run). The GPU loop has none and was not measured with the aggregator,
+    /// so where it may run (barrierMayUseGpu()) both keep the member defaults.
+    [[nodiscard]] static PresolveOptions barrier() {
+        PresolveOptions o;
+        o.enable_aggregator = true;
+        o.enable_aggregator_cancellation = true;
         return o;
     }
 
