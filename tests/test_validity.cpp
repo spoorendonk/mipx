@@ -1793,26 +1793,30 @@ TEST_CASE("Regression #990: presolve counts a tiny coefficient by its column's r
 TEST_CASE("Regression #990: an integer pivot's test keeps to its rows' sides", "[validity]") {
     constexpr auto I = VarType::Integer;
     constexpr auto B = VarType::Binary;
-    // x0's rounding counts 5e-7 x2 as up to 5e-5. Put on the first row's side
-    // it let in (1, 0, 100, 1), 5e-5 past that side and 11 over the optimum.
+    // In these, 5e-7 x2 reaches 5e-5 and was ignored next to a pivot of 1000.
+    // A remainder that large is now refused first, so they guard that limit,
+    // and not the later fix each was found with (named with it).
+    // Put on the first row's side it let in (1, 0, 100, 1), 5e-5 past that
+    // side and 11 over the optimum (sides now only move inwards).
     const LpProblem loosened =
         makeModel(Sense::Maximize, {10, 5, 1, 1}, {0, 0, 0, 0}, {1, 1, 100, 1}, {B, B, I, B},
                   {{1000, 1000, 5e-7, 0}, {1, 0, 0, -1}}, {-kInf, 0}, {1000, kInf});
+    // Every integer point misses the first row by 1.4e-4 or more; x0 was taken
+    // for integral, as 5e-5 is enough on the row's other side (whether a
+    // multiple fits is now asked first).
+    const LpProblem missed =
+        makeModel(Sense::Maximize, {0, 0, 1}, {0, 0, 0}, {1, 1, 100}, {B, B, I},
+                  {{1000, 1000, 5e-7}, {100, 0, -1}}, {999.99986, 0}, {999.99986, kInf});
+    // Substituting x0 left it 5e-8 from integral at x2 = 99, where an integral
+    // x0 misses the first row by 5e-5. The optimum is 0.
+    const LpProblem dropped =
+        makeModel(Sense::Maximize, {0, 0, 1}, {0, 0, 0}, {1, 1, 100}, {B, B, I},
+                  {{1000, 1000, 5e-7}, {1, 0, -0.01}}, {1000, 0}, {1000, kInf});
     // Sides 8e-9 apart read as an equation's. The upper one is 1.6e-7 of 0.05
     // from a multiple of it, the lower one is a multiple.
     const LpProblem gap =
         makeModel(Sense::Minimize, {1, 1, 2}, {0, 0, 0}, {10, 3, 3}, {I, I, I},
                   {{0.05, -0.05, -0.05}, {1, 1, 2}}, {0.05, 3}, {0.05 + 8e-9, kInf});
-    // Every integer point misses the first row by 1.4e-4 or more; x0 was taken
-    // for integral, as 5e-7 x2 reaches 5e-5, on the row's other side.
-    const LpProblem missed =
-        makeModel(Sense::Maximize, {0, 0, 1}, {0, 0, 0}, {1, 1, 100}, {B, B, I},
-                  {{1000, 1000, 5e-7}, {100, 0, -1}}, {999.99986, 0}, {999.99986, kInf});
-    // Substituting x0 left it 5e-8 from integral at x2 = 99, and the first row
-    // 5e-5 from met once it is rounded. The optimum is 0.
-    const LpProblem dropped =
-        makeModel(Sense::Maximize, {0, 0, 1}, {0, 0, 0}, {1, 1, 100}, {B, B, I},
-                  {{1000, 1000, 5e-7}, {1, 0, -0.01}}, {1000, 0}, {1000, kInf});
     // Fixing x3 leaves the first row's side 7e-10 below 0.007, which is 7e-7
     // of its pivot: it was rounded to 0.006.
     const LpProblem rounded =
