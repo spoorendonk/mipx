@@ -8312,6 +8312,38 @@ TEST_CASE("Presolve gives up when an emptied-row miss amplifies input tolerance 
     checkGaveUp(presolver, lp, presolver.presolve(lp));
 }
 
+TEST_CASE("Presolve keeps a bound divided out of a large rounded side outside the exact one (#984)",
+          "[presolve]") {
+    // c f + 1e-3 x >= s with f fixed and c f near 5e6: folding f rounds the
+    // side by up to half an ulp, which 1e-3 makes 5e-7 of x.
+    constexpr Real kA = 1e-3;
+    constexpr Real kC = -1234567.1;
+    PresolveOptions options = PresolveOptions::legacy();
+    options.enable_dual_fixing = false;
+    Index rounded_inward = 0;
+    for (int n = 0; n < 40; ++n) {
+        const Real f = 4.0 + 0.013 * n;
+        const Real product = kC * f;
+        const Real side = product + 1.0;
+        // The exact side left for x; side - product is exact.
+        const Real left = (side - product) - std::fma(kC, f, -product);
+        const LpProblem lp =
+            rowsModel({0.0, 1.0, -1.0, -1.0}, {f, 0.0, 0.0, 0.0}, {f, 5000.0, 10.0, 10.0},
+                      {{side, kInf, {{0, kC}, {1, kA}}},
+                       {-kInf, 1003.0, {{1, 1.0}, {2, -1.0}, {3, 2.0}}},
+                       {-kInf, 1009.0, {{1, 1.0}, {2, 3.0}, {3, -1.0}}}});
+        Presolver presolver;
+        presolver.setOptions(options);
+        const LpProblem reduced = presolver.presolve(lp);
+        REQUIRE(reduced.num_cols == 3);
+        INFO("f = " << f);
+        CHECK(reduced.col_lower[0] <= left / kA + 1e-10);
+        CHECK(reduced.col_lower[0] >= left / kA - 2e-6);
+        rounded_inward += (side - product) / kA > left / kA + 1e-8 ? 1 : 0;
+    }
+    CHECK(rounded_inward >= 5);
+}
+
 TEST_CASE("Presolve proof covers substitution cancellation and ranged pivots (#708)",
           "[presolve]") {
     bool cancellation = true;
@@ -8436,6 +8468,31 @@ void makeInteger(LpProblem& lp, VarType type) {
 }
 
 }  // namespace
+
+TEST_CASE("Presolve postsolve rounds an integer column only where its other rows hold (#984)",
+          "[presolve]") {
+    // The aggregator takes x0 = 2 - x1 - x2 out, and at x1 = 1 - 5e-10 leaves
+    // it 5e-10 off 1. Rounding it moves the second row by 5e-10 coef.
+    for (const Real coef : {7.0, 1e4}) {
+        const Real side = coef + 5.0;
+        LpProblem lp = rowsModel(
+            {0.0, 1.0, 1.0, 1.0}, {-5.0, 0.0, 0.0, 0.0}, {5.0, 1.0, 1.0, 100.0},
+            {{2.0, 2.0, {{0, 1.0}, {1, 1.0}, {2, 1.0}}}, {side, kInf, {{0, coef}, {3, 1.0}}}});
+        for (const Index j : {0, 1, 2}) {
+            lp.col_type[j] = VarType::Integer;
+        }
+        Presolver presolver;
+        presolver.setOptions(aggregatorOnlyOptions());
+        presolver.setMaxRounds(1);
+        const LpProblem reduced = presolver.presolve(lp);
+        REQUIRE(presolver.stats().aggregator_changes == 1);
+        REQUIRE(reduced.num_cols == 3);
+        const auto full = presolver.postsolve({1.0 - 5e-10, 0.0, 5.0 - 5e-10 * coef});
+        INFO("coefficient " << coef);
+        CHECK(coef * full[0] + full[3] >= side - 1e-7);
+        CHECK((full[0] == 1.0) == (coef == 7.0));
+    }
+}
 
 TEST_CASE("Presolve aggregator substitutes a binary through a dual-implied inequality (#725)",
           "[presolve]") {
@@ -9676,6 +9733,27 @@ TEST_CASE("Presolve: dual-fixing substitution replaces a column by a binary", "[
         const auto full = checkDualSubstitution(lp, presolver);
         CHECK(presolver.stats().dual_fixing_substitution_changes >= 1);
         CHECK_THAT(full[0], WithinAbs(4.0, 1e-12));
+    }
+    SECTION("a side rounded by what matters through x0's coefficient refuses it (#984)") {
+        // c f + x0 / 1024 - z1 >= s, x0 in [0, 1024], f fixed and s = c f
+        // rounded: at z1 = 1 the row reads as tight at 1024, but the exact one
+        // allows x0 down to 1024 - 1024 e, e the product's rounding.
+        for (const bool large : {false, true}) {
+            const Real c = large ? -1234567.1 : 2.0;
+            const Real f = 4.039;
+            const Real side = c * f;
+            const Real e = std::fma(c, f, -side);
+            REQUIRE((large ? 1024.0 * e > 1e-8 : e == 0.0));
+            LpProblem lp =
+                rowsModel({1.0, -2000.0, -1.0, 0.0}, {0.0, 0.0, 0.0, f}, {1024.0, 1.0, 10.0, f},
+                          {{side, kInf, {{0, 1.0 / 1024.0}, {1, -1.0}, {3, c}}},
+                           {-kInf, 1030.0, {{0, 1.0}, {2, 1.0}}}});
+            lp.col_type[1] = VarType::Binary;
+            Presolver presolver;
+            checkDualSubstitution(lp, presolver);
+            INFO("large " << large);
+            CHECK(presolver.stats().dual_fixing_substitution_changes == (large ? 0 : 1));
+        }
     }
     SECTION("z1 = 1 not forcing x0 to its bound refuses it") {
         // z1 = 1 implies x0 >= 3, short of 4.

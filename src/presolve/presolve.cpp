@@ -723,12 +723,15 @@ std::vector<Real> PostsolveStack::postsolve(const std::vector<Real>& presolved_s
                     // and a later substitution through x_col would again: two
                     // pivots of 1e-6 left an integer column 2.8e-4 off
                     // (#984). An integral x_col that close to an integer is
-                    // that integer, as long as the row barely moves.
+                    // that integer, as long as its row barely moves and no
+                    // other row it was in by more than a tenth of kFeasTol.
                     constexpr Real kIntRoundTol = 1e-6;
                     constexpr Real kMaxRowMove = 1e-9;
+                    constexpr Real kMaxOtherMove = 0.1 * heuristic_detail::kFeasTol;
                     const Real off = std::abs(x - std::round(x));
                     if (op.integral && off <= kIntRoundTol &&
-                        std::abs(op.coeff) * off <= kMaxRowMove) {
+                        std::abs(op.coeff) * off <= kMaxRowMove &&
+                        op.other_coeff * off <= kMaxOtherMove) {
                         x = std::round(x);
                     }
                     full[op.orig_col] = x;
@@ -2928,6 +2931,15 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
             markColsInRow(*work_, r, col_removed, next_dirty_cols);
         }
 
+        const bool integral = isIntegerCol(j);
+        Real other_coeff = 0.0;
+        if (integral) {
+            for (const auto [r, a_rj] : work_->col(j)) {
+                if (r != i && !row_removed[r]) {
+                    other_coeff = std::max(other_coeff, std::abs(a_rj));
+                }
+            }
+        }
         removeActiveColumn(*work_, j, col_removed, row_removed, row_active_nnz, col_active_nnz,
                            next_dirty_rows, next_dirty_cols);
         removeActiveRow(*work_, i, col_removed, row_removed, row_active_nnz, col_active_nnz,
@@ -2936,8 +2948,8 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
         ++stats_.vars_removed;
         ++stats_.rows_removed;
         ++changes;
-        postsolve_stack_.push(PostsolveFreeColSubstitution{j, i, a, t, std::move(row_cols),
-                                                           std::move(row_coeffs), isIntegerCol(j)});
+        postsolve_stack_.push(PostsolveFreeColSubstitution{
+            j, i, a, t, std::move(row_cols), std::move(row_coeffs), integral, other_coeff});
         row_cols.clear();
         row_coeffs.clear();
     }
@@ -3506,9 +3518,8 @@ void Presolver::loosenBySideError(Index row, Real a, Real& lb, Real& ub) const {
     // A point on the moved bound is past the row by the rounding. On a row
     // with terms of 1e9 that is 8e-6, past the feasibility tolerance.
     constexpr Real kMaxRowMove = 1e-9;
-    const Real rounding = sideRounding(row);
-    const Real side_error = rounding / std::abs(a);
-    if (rounding <= kMaxRowMove && side_error > kNegligible) {
+    const Real side_error = std::min(sideRounding(row), kMaxRowMove) / std::abs(a);
+    if (side_error > kNegligible) {
         lb -= side_error;
         ub += side_error;
     }
@@ -4965,9 +4976,16 @@ Index Presolver::dualFixing(LpProblem& lp, std::vector<bool>& col_removed,
         // plus what r's earlier changes may have moved it by. The sums are
         // exact but r's entries are rounded: on a row tight at test_value,
         // 1e-16 in them read as ruled out and cut off the optimum (#984).
-        // A continuous x_j needs none, as rounding moves it by as little.
-        const Real integral_margin =
-            std::abs(aj) * integerRoundTol(aj, false) + crossingAllowance(r);
+        // A continuous x_j is off by that rounding over |a_j|, and needs one
+        // only where that shows: a row tight at x_j = u_j z is the usual case.
+        constexpr Real kNegligible = 1e-9;
+        const Real allowance = crossingAllowance(r);
+        Real margin = 0.0;
+        if (integral) {
+            margin = std::abs(aj) * integerRoundTol(aj, false) + allowance;
+        } else if (allowance > kNegligible * std::abs(aj) * std::max(1.0, std::abs(target))) {
+            margin = allowance;
+        }
         // Whether z = 1 - forcing leaves r redundant and z = forcing forces
         // x_j to target.
         const auto decides = [&](Real az, Real forcing) -> bool {
@@ -5006,7 +5024,7 @@ Index Presolver::dualFixing(LpProblem& lp, std::vector<bool>& col_removed,
             forced.add(aj, test_value);
             const Real gap = gapTo(forced, upper_side ? lp.row_upper[r] : lp.row_lower[r], err);
             const Real past = upper_side ? gap : -gap;
-            return integral ? past > err + integral_margin : past >= err;
+            return integral ? past > err + margin : past >= err + margin;
         };
         const Real other = direction > 0 ? lj : uj;
         for (const auto [z, az] : work_->row(r)) {

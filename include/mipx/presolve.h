@@ -112,6 +112,9 @@ struct PostsolveFreeColSubstitution {
     std::vector<Index> row_cols;
     std::vector<Real> row_coeffs;
     bool integral = false;  ///< x_col is an integer column (the aggregator's, #984).
+    /// The largest |coefficient| x_col had in its other rows then, set where
+    /// integral is: rounding x_col moves those rows too.
+    Real other_coeff = 0.0;
 };
 
 /// A zero-cost continuous column singleton in a row with both sides finite
@@ -1381,8 +1384,10 @@ private:
     /// that matters. The quotient takes the row's side as exact, but over a
     /// small a its rounding is no longer small: 3e-16 over 1e-8 put a bound
     /// 2.7e-8 inside the optimum, which a coefficient of 1e-6 in another row
-    /// made an empty integer column (#984). Not on a row whose rounding is
-    /// itself large: the moved bound would admit points that break the row.
+    /// made an empty integer column (#984). The row moves by at most 1e-9:
+    /// more would admit points that break it. On a row with terms past 1e6
+    /// that is less than sideRounding(row), a bound well above the usual
+    /// half an ulp of the side.
     void loosenBySideError(Index row, Real a, Real& lb, Real& ub) const;
     /// Infeasibility tolerance of a row: kTol relative to its magnitude, the
     /// largest of 1, its original sides and every term folded into them. The
