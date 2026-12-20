@@ -124,6 +124,28 @@ TEST_CASE("PresolveCliqueTable: adding a clique with a literal at 1 fixes the re
     CHECK(table.numCliques() == 0);
 }
 
+TEST_CASE("PresolveCliqueTable: a literal set to 1 by a clique's own edge fixes the rest (#995)",
+          "[presolve][clique_table]") {
+    // x0 <= x1 and x2 = 1 - x1. In the equation over (1 - x0), (1 - x1),
+    // (1 - x3) and (1 - x2) = x1, the first edge gives x1 = 1, the one
+    // literal at 1, so x0 = x3 = 1.
+    for (const bool equality : {false, true}) {
+        CAPTURE(equality);
+        PresolveCliqueTable table(4);
+        TestDomain dom(4, table);
+        table.addClique(dom, {CV{1, 0}, CV{0, 1}});
+        table.addClique(dom, {CV{1, 1}, CV{2, 1}});
+        table.addClique(dom, {CV{1, 0}, CV{2, 0}});
+        REQUIRE(table.getSubstitutions().size() == 1);
+        table.addClique(dom, {CV{0, 0}, CV{1, 0}, CV{3, 0}, CV{2, 0}}, equality);
+        REQUIRE_FALSE(dom.infeasible());
+        CHECK(dom.lower(0) == 1.0);
+        CHECK(dom.lower(1) == 1.0);
+        CHECK(dom.lower(3) == 1.0);
+        CHECK(table.numCliques() == 0);
+    }
+}
+
 TEST_CASE("PresolveCliqueTable: two literals at 1 in a clique are infeasible",
           "[presolve][clique_table]") {
     PresolveCliqueTable table(3);

@@ -105,7 +105,7 @@ public:
 /// (mipx's presolve knows no objective limit), clique partitioning and the
 /// rest of the B&B's use of the table.
 ///
-/// Deviations from HiGHS, none a correctness matter:
+/// Deviations from HiGHS, none of these a correctness matter:
 /// - HiGHS keeps a literal's cliques in hash trees; here they are hash maps
 ///   (clique id to position) and hash sets for the size-two cliques, so the
 ///   order in which a literal's cliques are visited, and which of two
@@ -126,6 +126,11 @@ public:
 ///   HiGHS propagates until nothing changes: mipx's propagation has a row
 ///   budget, so on a domain that tightens for ever that end never comes
 ///   (#818). The two agree at a fixpoint.
+///
+/// One deviation is a correctness matter: when an edge of the clique being
+/// added fixes one of its literals to 1, addClique fixes the others to 0,
+/// where HiGHS keeps them as a clique of their own, an equation still if it
+/// was one (#995).
 class PresolveCliqueTable {
 public:
     /// HiGHS's CliqueVar: column `col` at value `val` (0 or 1).

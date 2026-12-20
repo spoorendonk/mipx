@@ -1542,8 +1542,9 @@ std::vector<PresolveCase> randomCheckCases() {
 }
 
 // Audits models [first, first + count) of the draw `seed` gives under every
-// option set of randomCheckCases(), with and without their objective.
-void checkRandomPresolve(int seed, int first, int count) {
+// option set of randomCheckCases(), with and without their objective. With
+// `exact` every model has equalities and none has tiny coefficients.
+void checkRandomPresolve(int seed, int first, int count, bool exact = false) {
     const auto cases = randomCheckCases();
     std::mt19937 rng(static_cast<unsigned>(seed));
     for (int t = 0; t < first + count; ++t) {
@@ -1553,8 +1554,8 @@ void checkRandomPresolve(int seed, int first, int count) {
         spec.continuous = t % 2 == 1;
         spec.semi_integer = t % 5 == 2;
         spec.symmetric = t % 7 == 3;
-        spec.equalities = t % 3 == 0;
-        spec.tiny_coefs = t % 11 == 4;
+        spec.equalities = exact || t % 3 == 0;
+        spec.tiny_coefs = !exact && t % 11 == 4;
         const LpProblem lp = linearized(randomModel(rng, spec));
         if (t < first) {
             continue;
@@ -1751,6 +1752,12 @@ TEST_CASE("Validity: presolve keeps the optimum of random models, tiny coefficie
 TEST_CASE("Presolve fuzz: a random draw of the validity audit", "[.presolve-fuzz]") {
     checkRandomPresolve(envInt("MIPX_FUZZ_SEED", 1), envInt("MIPX_FUZZ_FIRST", 0),
                         envInt("MIPX_FUZZ_COUNT", 4000));
+}
+
+// The same with small integer coefficients only and equalities in every model.
+TEST_CASE("Presolve fuzz: a random draw with equalities", "[.presolve-fuzz-equalities]") {
+    checkRandomPresolve(envInt("MIPX_FUZZ_SEED", 1), envInt("MIPX_FUZZ_FIRST", 0),
+                        envInt("MIPX_FUZZ_COUNT", 4000), true);
 }
 
 TEST_CASE("Validity: presolve keeps the optimum of random models with large coefficients",
@@ -2170,6 +2177,25 @@ TEST_CASE("Regression #992: a row's side is rounded within the row tolerance", "
                 auditPresolve(withoutObjective(model.second), pc);
             }
         }
+    }
+}
+
+// Enumerating the first row gives a clique with both literals of x2 (x4 is
+// 1 - x2), and adding it left a clique over x0 and x3 that no point meets.
+TEST_CASE("Regression #995: a clique with a literal fixed on the way keeps the optimum",
+          "[validity]") {
+    constexpr auto I = VarType::Integer;
+    constexpr auto B = VarType::Binary;
+    const LpProblem lp = makeModel(
+        Sense::Minimize, {-1, 1, 2, -2, -4, -4}, {0, 1, 0, 0, 0, -1}, {1, 4, 3, 1, 1, 0},
+        {B, I, I, B, B, I}, {{-2, 0, 7, 2, 5, 0}, {7, 1, -3, -4, -2, 7}, {5, -4, -3, 2, -7, -2}},
+        {7, -kInf, -8}, {7, 3, -8});
+    REQUIRE(pointFeasible(lp, {1, 3, 1, 1, 0, 0}, 0.0));
+    std::vector<PresolveCase> cases = presolveCases();
+    cases.push_back({"MIP defaults", PresolveOptions::mip()});
+    for (const PresolveCase& pc : cases) {
+        auditPresolve(lp, pc);
+        auditPresolve(withoutObjective(lp), pc);
     }
 }
 

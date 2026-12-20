@@ -567,6 +567,22 @@ void PresolveCliqueTable::addClique(CliqueDomain& globaldom, std::vector<CliqueV
         }
     }
 
+    // An edge above may have fixed one of the literals to 1, and then the
+    // others are 0. HiGHS drops the fixed literal and keeps the rest as the
+    // clique: too weak, and wrong for an equation, whose one literal at 1 is
+    // gone (#995).
+    const auto at_one = std::ranges::find_if(
+        cliquevars, [&](CliqueVar v) { return globaldom.isFixedToVal(v.col, v.val); });
+    if (at_one != cliquevars.end()) {
+        for (auto it = cliquevars.begin(); it != cliquevars.end(); ++it) {
+            if (it != at_one && !fixCol(globaldom, *it)) {
+                return;
+            }
+        }
+        processInfeasibleVertices(globaldom);
+        return;
+    }
+
     if (!has_new_edge && origin == kNoOrigin) {
         return;
     }
