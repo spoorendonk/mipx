@@ -1,8 +1,10 @@
 # Builds the Sphinx site (docs/) and deploys it to GitHub Pages, served at
 # https://spoorendonk.dk/mipx/. It runs by hand, on a release tag, or on a
 # push to main that changes what the site is built from. It only builds and
-# deploys the site, never runs tests, and never runs on another branch or a
-# pull request: the local gate is the CI.
+# deploys the site, never runs tests, and does nothing on another branch or a
+# pull request: the local gate is the CI. To deploy from a release tag, the
+# github-pages environment needs a deployment rule for tags, v*; GitHub's own
+# rule lets only the default branch deploy.
 name: docs
 
 on:
@@ -34,6 +36,9 @@ concurrency:
 
 jobs:
   build:
+    # A run by hand can name any branch; deploy needs this job, so it is
+    # skipped with it.
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
       # The full history, tags included: docs/conf.py names the version from
