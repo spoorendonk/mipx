@@ -7562,9 +7562,27 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
                           : 0.0;
     };
 
+    // Late rounds (#982) run past max_rounds_ on a work limit: so many passes
+    // over the model, a pass being its rows, columns and nonzeros.
+    constexpr std::int64_t kLatePasses = 100;
+    // What the aggregator costs, in passes over the active nonzeros.
+    constexpr std::int64_t kAggregatorPasses = 10;
+    const bool late_rounds = options_.enable_late_rounds && !lp_only;
+    std::int64_t late_work = kLatePasses * (static_cast<std::int64_t>(lp.num_rows) + lp.num_cols +
+                                            lp.matrix.numNonzeros());
+
     // Iterative reduction loop.
-    for (Index round = 0; round < max_rounds_ && !infeasible_ && !deadline_.passed(); ++round) {
+    for (Index round = 0;
+         (round < max_rounds_ || late_rounds) && !infeasible_ && !deadline_.passed(); ++round) {
         Index total_changes = 0;
+        const bool late = round >= max_rounds_;
+        const Index late_rows_before = late ? active_rows() : 0;
+        const Index late_cols_before = late ? active_cols() : 0;
+        // How much this late round has shrunk the problem so far, in percent.
+        const auto late_reduction = [&] {
+            return std::max(reduction(late_rows_before, active_rows()),
+                            reduction(late_cols_before, active_cols()));
+        };
         std::vector<Index> dirty_row_list;
         std::vector<Index> dirty_col_list;
         dirty_row_list.reserve(lp.num_rows);
@@ -7601,6 +7619,16 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
                                 next_dirty_rows, next_dirty_cols);
                 ++stats_.rows_removed;
                 postsolve_stack_.push(PostsolveDominatedRow{i});
+            }
+        };
+
+        // Any column left with lb > ub.
+        const auto check_crossed_bounds = [&] {
+            for (Index j = 0; j < lp.num_cols; ++j) {
+                if (!col_removed[j] && boundsCross(lp.col_lower[j], lp.col_upper[j])) {
+                    columnInfeasible(lp.col_lower[j], lp.col_upper[j]);
+                    break;
+                }
             }
         };
 
@@ -7824,11 +7852,30 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
         // enumeration and probing waiting until the rounds run out.
         Index held_changes = total_changes;
 
+        // In a late round, changes that shrink the problem by at most 0.01%,
+        // HiGHS's threshold for its fast loop, hold back none of the
+        // aggregator, sparsify, the enumeration and probing. These then see
+        // the state a round's end leaves: no crossed bounds, no emptied rows.
+        // The reductions between them still wait for a true fixpoint.
+        bool creeping = false;
+        if (late && held_changes > 0 && !infeasible_ && late_reduction() <= 0.01) {
+            check_crossed_bounds();
+            if (!infeasible_) {
+                remove_emptied_rows();
+            }
+            if (!infeasible_) {
+                creeping = true;
+                held_changes = 0;
+            }
+        }
+
         // The aggregator runs where HiGHS runs it, once the other reductions
         // have reached their fixpoint, and the loop goes on if it changes
         // anything; and in the last round, so it runs where the rounds run
         // out first.
-        if (options_.enable_aggregator && (held_changes == 0 || round + 1 == max_rounds_)) {
+        const bool aggregate =
+            options_.enable_aggregator && (held_changes == 0 || round + 1 == max_rounds_);
+        if (aggregate) {
             const Index cols_before = active_cols();
             const Index rows_before = active_rows();
             ch = timed(stats_.aggregator_seconds, [&] {
@@ -7874,7 +7921,7 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
         // Scan once the other reductions have stalled. Columns that appeared
         // in an eliminated equation and another row can become singletons.
         if (options_.enable_mip_singleton_stuffing && options_.enable_dual_fixing && !native_sos &&
-            !lp_only && held_changes == 0 && !infeasible_) {
+            !lp_only && held_changes == 0 && !creeping && !infeasible_) {
             ch = timed(stats_.mip_singleton_stuffing_seconds, [&] {
                 return stuffMipSingletonColumns(lp, col_removed, row_removed, row_active_nnz,
                                                 col_active_nnz, next_dirty_cols);
@@ -7886,7 +7933,7 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
         }
 
         if (options_.enable_mip_singleton_exchange && !native_sos && !lp_only &&
-            held_changes == 0 && !infeasible_) {
+            held_changes == 0 && !creeping && !infeasible_) {
             ch = timed(stats_.mip_singleton_exchange_seconds, [&] {
                 return fixMipSingletonExchanges(lp, col_removed, row_removed, col_active_nnz,
                                                 next_dirty_cols);
@@ -7897,7 +7944,8 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
             held_changes += ch;
         }
 
-        if (options_.enable_mip_opposing_rows && !lp_only && held_changes == 0 && !infeasible_) {
+        if (options_.enable_mip_opposing_rows && !lp_only && held_changes == 0 && !creeping &&
+            !infeasible_) {
             ch = timed(stats_.mip_opposing_row_seconds, [&] {
                 return mergeMipOpposingRows(lp, col_removed, row_removed, row_active_nnz,
                                             col_active_nnz, next_dirty_rows, next_dirty_cols);
@@ -7910,7 +7958,7 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
         // Parity fixing (#871) holds at the integer points only, so not with
         // the proof log, whose rows hold at every feasible point.
         if (options_.enable_parity_fixing && !lp_only && parity_productive_ && held_changes == 0 &&
-            !infeasible_ && work_->proof == nullptr) {
+            !creeping && !infeasible_ && work_->proof == nullptr) {
             ch = timed(stats_.parity_fixing_seconds, [&] {
                 return fixParities(lp, col_removed, row_removed, next_dirty_rows, next_dirty_cols);
             });
@@ -7923,9 +7971,12 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
 
         // Enumeration runs at each fixpoint of the cheap reductions, before
         // probing, while its last call tightened a bound; its tightenings
-        // re-trigger the loop.
+        // re-trigger the loop. In a late round it runs again only if it
+        // shrank the problem by more than 1%, as probing does.
         if (options_.enable_enumeration && !lp_only && enumeration_productive_ &&
             held_changes == 0 && !infeasible_) {
+            const Index cols_before = late ? active_cols() : 0;
+            const Index rows_before = late ? active_rows() : 0;
             const auto non_bound_changes = [&] {
                 return stats_.enumeration_substitutions + stats_.enumeration_rows_normalised +
                        stats_.enumeration_normalise_fixings;
@@ -7935,7 +7986,9 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
                 return enumerationPass(lp, col_removed, row_removed, row_active_nnz, col_active_nnz,
                                        next_dirty_rows, next_dirty_cols);
             });
-            enumeration_productive_ = ch > 0;
+            enumeration_productive_ =
+                ch > 0 && (!late || std::max(reduction(rows_before, active_rows()),
+                                             reduction(cols_before, active_cols())) > 1.0);
             stats_.enumeration_changes += ch;
             stats_.bounds_tightened += ch - (non_bound_changes() - non_bound_before);
             total_changes += ch;
@@ -7995,9 +8048,10 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
         // Pairwise dominated columns (#966) run last, where HiGHS runs them
         // before its probing: each call that fixes a column starts another
         // round, and before the enumeration and probing those rounds can reach
-        // max_rounds_, a cap HiGHS does not have, before either has run.
+        // max_rounds_, a cap HiGHS does not have (nor do the late rounds),
+        // before either has run.
         if (options_.enable_pairwise_dominated_columns && !native_sos && !lp_only &&
-            pairwise_domination_productive_ && held_changes == 0 && !infeasible_) {
+            pairwise_domination_productive_ && held_changes == 0 && !creeping && !infeasible_) {
             ch = timed(stats_.pairwise_dominated_col_seconds, [&] {
                 return fixDominatedColumns(lp, col_removed, row_removed, next_dirty_rows,
                                            next_dirty_cols);
@@ -8033,13 +8087,7 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
             ++stats_.rounds_with_changes;
         }
 
-        // Check for infeasibility: any non-removed variable with lb > ub.
-        for (Index j = 0; j < lp.num_cols; ++j) {
-            if (!col_removed[j] && boundsCross(lp.col_lower[j], lp.col_upper[j])) {
-                columnInfeasible(lp.col_lower[j], lp.col_upper[j]);
-                break;
-            }
-        }
+        check_crossed_bounds();
         if (infeasible_) {
             break;
         }
@@ -8051,6 +8099,23 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
 
         if (total_changes == 0) {
             break;
+        }
+        if (late) {
+            // The rows and columns the round read, and for the aggregator
+            // every active row.
+            late_work -= static_cast<std::int64_t>(lp.num_rows) + lp.num_cols;
+            for (const Index i : dirty_row_list) {
+                late_work -= row_removed[i] ? 0 : row_active_nnz[i];
+            }
+            for (const Index j : dirty_col_list) {
+                late_work -= col_removed[j] ? 0 : col_active_nnz[j];
+            }
+            for (Index i = 0; aggregate && i < lp.num_rows; ++i) {
+                late_work -= row_removed[i] ? 0 : kAggregatorPasses * row_active_nnz[i];
+            }
+            if (late_work < 0 || (held_changes == 0 && late_reduction() <= 0.05)) {
+                break;
+            }
         }
 
         dirty_rows.swap(next_dirty_rows);

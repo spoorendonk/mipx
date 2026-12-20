@@ -782,6 +782,18 @@ struct PresolveOptions {
     /// default. `enable_dominated_columns` is another rule, for LPs, from dual
     /// bounds.
     bool enable_pairwise_dominated_columns = false;
+    /// Late rounds (#982): on a MIP, the rounds go on past setMaxRounds()'s
+    /// cap, which HiGHS does not have, while they still change enough. In a
+    /// late round the cheap reductions hold the aggregator, sparsify, the
+    /// enumeration and probing back only if they shrink the problem by more
+    /// than 0.01%, so a rule that creeps on a bound at a time does not keep
+    /// those from running. The rounds end once these stages had their turn,
+    /// changed nothing that holds the next back, and the round shrank the
+    /// problem by at most 0.05%, or once a deterministic limit on the work of
+    /// the late rounds is spent. A presolve that stops before the cap is the
+    /// same with and without. MipSolver leaves them out of the presolve after
+    /// a root restart. Off by default.
+    bool enable_late_rounds = false;
 
     /// A MIP's defaults (#737): the member defaults above, which are an LP's
     /// for any method, with the rules that a MIP panel supports switched on.
@@ -942,7 +954,7 @@ public:
     /// is for columns.
     [[nodiscard]] const std::vector<Index>& rowMapping() const { return row_mapping_; }
 
-    /// Set maximum number of presolve rounds.
+    /// Set maximum number of presolve rounds; enable_late_rounds goes past it.
     void setMaxRounds(Index rounds) { max_rounds_ = rounds; }
 
     /// Keep some columns from being substituted out (#866): one entry per

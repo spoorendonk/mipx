@@ -4566,6 +4566,58 @@ TEST_CASE("Presolve: probing after a gated aggregator never reads a row it empti
     CHECK_FALSE(presolver.isInfeasible());
 }
 
+TEST_CASE("Presolve: late rounds let probing run past a creeping bound (#982)", "[presolve]") {
+    // Integers x <= 0.99 y + 5 and y <= x + 2 up to 1e6: each round moves
+    // their upper bounds down by about 1% towards 698 and 698 + 2, hundreds of
+    // rounds that shrink nothing and hold probing back.
+    LpProblem lp = withBinaryCycle(
+        {-1.0, -1.0}, {0.0, 0.0}, {1e6, 1e6},
+        {{-kInf, 5.0, {{0, 1.0}, {1, -0.99}}}, {-kInf, 2.0, {{0, -1.0}, {1, 1.0}}}}, 5);
+    lp.col_type[0] = VarType::Integer;
+    lp.col_type[1] = VarType::Integer;
+    PresolveOptions options;
+    options.enable_probing = true;
+    options.enable_enumeration = false;
+    const auto run = [&](bool late, Index cap) {
+        options.enable_late_rounds = late;
+        Presolver presolver;
+        presolver.setOptions(options);
+        presolver.setMaxRounds(cap);
+        (void)presolver.presolve(lp);
+        CHECK_FALSE(presolver.isInfeasible());
+        return presolver.stats();
+    };
+    SECTION("off in every default") {
+        CHECK_FALSE(PresolveOptions{}.enable_late_rounds);
+        CHECK_FALSE(PresolveOptions::mip().enable_late_rounds);
+    }
+    SECTION("the cap keeps probing out") {
+        const PresolveStats stats = run(false, 20);
+        CHECK(stats.rounds == 20);
+        CHECK(stats.probing_calls == 0);
+    }
+    SECTION("late rounds run it, and stop while the bounds still creep") {
+        const PresolveStats stats = run(true, 20);
+        CHECK(stats.probing_calls >= 1);
+        CHECK(stats.rounds > 20);
+        CHECK(stats.rounds < 40);
+    }
+    SECTION("a presolve that ends before the cap is the same") {
+        const PresolveStats off = run(false, 100000);
+        const PresolveStats on = run(true, 100000);
+        CHECK(off.rounds < 100000);
+        CHECK(on.rounds == off.rounds);
+        CHECK(on.probing_calls == off.probing_calls);
+        CHECK(on.bounds_tightened == off.bounds_tightened);
+    }
+    SECTION("an LP keeps the cap") {
+        for (VarType& type : lp.col_type) {
+            type = VarType::Continuous;
+        }
+        CHECK(run(true, 3).rounds <= 3);
+    }
+}
+
 namespace {
 
 PresolveOptions sparsifyOptions(bool sparsify) {

@@ -793,6 +793,9 @@ struct PresolveCase {
     // which its other columns make up. Only the optimum and the postsolve of
     // each reduced point are checked for them.
     bool projects = true;
+    // Presolver's own cap. The audit's models stop before it, so a case with
+    // late rounds (#982) lowers it.
+    Index max_rounds = 20;
 };
 
 std::vector<PresolveCase> presolveCases() {
@@ -924,11 +927,21 @@ std::vector<PresolveCase> presolveCases() {
     all.enable_equation_probing = true;
     all.enable_parity_fixing = true;
     cases.push_back({"all opt-in that projects", all});
+    // Late rounds (#982) from the second round on, so nearly every reduction
+    // runs in one.
+    PresolveOptions late = PresolveOptions::mip();
+    late.enable_late_rounds = true;
+    cases.push_back({"late rounds (opt-in), MIP defaults", late, true, 1});
+    PresolveOptions all_late = all;
+    all_late.enable_late_rounds = true;
+    cases.push_back({"late rounds (opt-in), all that projects", all_late, true, 1});
     all.enable_parallel_cols = true;
     all.enable_single_equation_dual_fixing = true;
     all.enable_dominated_columns = true;
     all.enable_pairwise_dominated_columns = true;
     cases.push_back({"all opt-in", all, false});
+    all.enable_late_rounds = true;
+    cases.push_back({"all opt-in, late rounds from the second", all, false, 1});
     return cases;
 }
 
@@ -1046,6 +1059,7 @@ void auditPresolve(const LpProblem& lp, const PresolveCase& pc,
     }
     Presolver presolver;
     presolver.setOptions(pc.options);
+    presolver.setMaxRounds(pc.max_rounds);
     const LpProblem reduced = presolver.presolve(lp);
     INFO("presolve case: " << pc.name << "\nmodel:\n" << describe(lp));
     if (presolver.isInfeasible()) {
