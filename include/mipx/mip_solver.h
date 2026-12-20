@@ -166,8 +166,8 @@ struct MipCutStats {
     Int root_cuts_removed = 0;
     /// Of those, the ones a tree node violated and put back.
     Int tree_cuts_put_back = 0;
-    /// Root cut loop LP solves after cuts were added whose costs were perturbed
-    /// at the start (setRootCutCostPerturbation, #988; or a cold restart).
+    /// Root cut loop LP solves, after new cuts or tightened bounds, whose costs
+    /// were perturbed (setRootCutCostPerturbation, #988; or a cold restart).
     Int root_solves_perturbed = 0;
     /// Cuts made at tree nodes that hold in the whole tree (#946): the calls
     /// of the separator, the cuts pooled, the ones added to the LP, and whether

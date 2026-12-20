@@ -4357,8 +4357,11 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 reduced_cost_[k] += delta;
             }
             chargeWork(ActualWorkStats::Other, nonbasic_.size());
-            initial_cost_perturb = true;
-            degeneracy_stats_.cost_perturbed = true;
+            // Without a column to move, the hard-stall guard stays armed.
+            if (has_cost_perturb) {
+                initial_cost_perturb = true;
+                degeneracy_stats_.cost_perturbed = true;
+            }
         }
     }
 

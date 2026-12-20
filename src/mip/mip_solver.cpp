@@ -595,6 +595,9 @@ public:
 private:
     void set(bool value) {
         auto options = lp_.getOptions();
+        if (options.warm_cost_perturbation == value) {
+            return;  // setOptions can drop the pricing weights, changed or not.
+        }
         options.warm_cost_perturbation = value;
         lp_.setOptions(options);
     }

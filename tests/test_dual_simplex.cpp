@@ -2373,6 +2373,40 @@ TEST_CASE("DualSimplex: a warm start that stalls recovers under the stall cost p
     CHECK_FALSE(near.stats.cost_perturbed);
 }
 
+TEST_CASE("DualSimplex: a warm start without a nonbasic column has no cost to perturb",
+          "[dual_simplex][degeneracy]") {
+    // min x + y, x >= 1, y >= 1 and x + y >= 0, all of them rows: at the optimum
+    // both columns are basic. Then x + y >= 3 cuts it off.
+    LpProblem lp;
+    lp.sense = Sense::Minimize;
+    lp.num_cols = 2;
+    lp.num_rows = 3;
+    lp.obj = {1.0, 1.0};
+    lp.col_lower = {0.0, 0.0};
+    lp.col_upper = {10.0, 10.0};
+    lp.col_type.assign(2, VarType::Continuous);
+    lp.row_lower = {1.0, 1.0, 0.0};
+    lp.row_upper.assign(3, kInf);
+    lp.matrix = SparseMatrix(3, 2, {{0, 0, 1.0}, {1, 1, 1.0}, {2, 0, 1.0}, {2, 1, 1.0}});
+    DualSimplexSolver solver;
+    solver.setVerbose(false);
+    DualSimplexOptions options = solver.getOptions();
+    options.warm_cost_perturbation = true;
+    solver.setOptions(options);
+    solver.load(lp);
+    REQUIRE(solver.solve().status == Status::Optimal);
+    const auto basis = solver.getBasis();
+    REQUIRE(basis[0] == BasisStatus::Basic);
+    REQUIRE(basis[1] == BasisStatus::Basic);
+    solver.setRowBounds(2, 3.0, kInf);
+    const LpResult result = solver.solve();
+    REQUIRE(result.status == Status::Optimal);
+    CHECK_THAT(result.objective, WithinAbs(3.0, 1e-9));
+    CHECK(solver.getDegeneracyStats().dual_pivots > 0);
+    // Not marked as perturbed, which would switch the hard-stall guard off.
+    CHECK_FALSE(solver.getDegeneracyStats().cost_perturbed);
+}
+
 // The hard-stall guard (#640): a restart from the solver's own intermediate
 // basis, on an LP with 2 nonzero costs over 600 columns. The cold solve is
 // perturbed; the restart, loaded with setBasis into a fresh solver, is not,
