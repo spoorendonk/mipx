@@ -369,9 +369,9 @@ Tree search (MIP):
                                           against --time-limit (default off)
   --[no-]orbital-fixing                   Detect general symmetry on the presolved model and use it
                                           in the tree: at each node, fix the columns that symmetry
-                                          maps onto a column branched to its lower bound. It
-                                          replaces the symmetry handling of --no-symmetry (default
-                                          off)
+                                          maps onto a column branched to its lower bound. When on,
+                                          it replaces the symmetry handling that --no-symmetry turns
+                                          off, and runs with or without --no-symmetry (default off)
 
 Conflicts and restarts in the tree (MIP):
   --[no-]conflicts                        Learn conflicts from infeasible nodes (default on)

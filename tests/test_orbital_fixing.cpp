@@ -182,6 +182,23 @@ LpProblem circulantCover(Index n, Index width, Real demand = 1.0, Real upper = 1
                        std::move(up), std::move(trips), upper);
 }
 
+/// Cover every edge at least once with columns in [0, upper] of cost 1.
+LpProblem vertexCover(Index vertices, const std::vector<std::pair<Index, Index>>& edges,
+                      Real upper) {
+    std::vector<Real> lo;
+    std::vector<Real> up;
+    std::vector<Triplet> trips;
+    for (const auto& [u, v] : edges) {
+        const auto r = static_cast<Index>(lo.size());
+        lo.push_back(1.0);
+        up.push_back(kInf);
+        trips.push_back({r, u, 1.0});
+        trips.push_back({r, v, 1.0});
+    }
+    return binaryModel(vertices, std::vector<Real>(static_cast<std::size_t>(vertices), 1.0),
+                       std::move(lo), std::move(up), std::move(trips), upper);
+}
+
 /// The least objective over every integer point of the box [0, upper]^n, all
 /// columns with one upper bound, or infinity when none is feasible.
 Real bruteForce(const LpProblem& lp) {
@@ -227,6 +244,10 @@ std::vector<Model> symmetricModels() {
         {0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 0}};
     const std::vector<std::pair<Index, Index>> wheel = {{0, 1}, {1, 2}, {2, 3}, {3, 0},
                                                         {4, 0}, {4, 1}, {4, 2}, {4, 3}};
+    std::vector<std::pair<Index, Index>> two_cycles = five_cycle;
+    for (const auto& [u, v] : five_cycle) {
+        two_cycles.emplace_back(u + 5, v + 5);
+    }
     return {
         {"bin packing, equal weights", binPacking({3, 3, 3, 3}, 3, 6)},
         {"bin packing, two weights", binPacking({4, 4, 2, 2}, 3, 6)},
@@ -240,7 +261,17 @@ std::vector<Model> symmetricModels() {
         // third kind, neither at its lower nor its upper bound.
         {"integer circulant cover 9/2", circulantCover(9, 2, 3.0, 3.0)},
         {"integer circulant cover 8/3", circulantCover(8, 3, 4.0, 3.0)},
+        // General integers whose LP point is a half on every column: bound 5,
+        // optimum 6, so the tree branches a column of [0, 2] or [0, 3] to zero.
+        {"integer cover of two 5-cycles, upper 2", vertexCover(10, two_cycles, 2.0)},
+        {"integer cover of two 5-cycles, upper 3", vertexCover(10, two_cycles, 3.0)},
     };
+}
+
+/// The general-integer models of symmetricModels(), whose fixing is asserted
+/// on its own.
+bool fixesGeneralIntegers(const std::string& name) {
+    return name.starts_with("integer cover of two 5-cycles");
 }
 
 /// A way to run the tree: presolve and cuts on or off, threads, and the
@@ -261,9 +292,14 @@ std::vector<TreeSettings> treeSettings() {
     };
 }
 
+/// What one solve with fixing on did. No small model reaches the in-tree
+/// cutoff: a path column cannot cause it (a kept generator maps B1 onto B1),
+/// only a lower bound raised globally after detection can, so the propagator
+/// test above covers it.
 struct FixingCounts {
     std::int64_t nodes = 0;
-    std::int64_t cutoffs = 0;
+    std::int64_t conflicts = 0;
+    std::int64_t restarts = 0;
 };
 
 MipResult solveModel(const LpProblem& lp, bool orbital_fixing, const TreeSettings& settings,
@@ -275,6 +311,8 @@ MipResult solveModel(const LpProblem& lp, bool orbital_fixing, const TreeSetting
     solver.setNumThreads(settings.threads);
     if (settings.conflict_options) {
         solver.setConflictRestartThreshold(1);
+        // A restart needs more open nodes than it keeps: two, not 32.
+        solver.setRestartControls(1 << 20, 2);
         solver.setBoundConflictLearningEnabled(true);
         solver.setConflictRayShorteningEnabled(true);
         solver.setConflictLpProofsEnabled(true);
@@ -283,8 +321,9 @@ MipResult solveModel(const LpProblem& lp, bool orbital_fixing, const TreeSetting
     solver.load(lp);
     MipResult result = solver.solve();
     if (counts != nullptr) {
-        counts->nodes += solver.getSymmetryStats().orbital_fixing_nodes;
-        counts->cutoffs += solver.getSymmetryStats().orbital_fixing_cutoffs;
+        counts->nodes = solver.getSymmetryStats().orbital_fixing_nodes;
+        counts->conflicts = solver.getConflictStats().learned;
+        counts->restarts = solver.getSearchStats().conflict_restarts;
     }
     return result;
 }
@@ -386,11 +425,19 @@ TEST_CASE("Orbital fixing: symmetric models keep their optimum, by enumeration",
     models.push_back({"bin packing, five items", binPacking({4, 4, 4, 4, 4}, 4, 10)});
     expected.push_back(3.0);
     for (const auto& settings : treeSettings()) {
-        FixingCounts counts;
+        FixingCounts total;
         for (std::size_t m = 0; m < models.size(); ++m) {
             INFO(models[m].name << ", " << settings.name);
             const MipResult off = solveModel(models[m].lp, false, settings);
+            FixingCounts counts;
             const MipResult on = solveModel(models[m].lp, true, settings, &counts);
+            total.nodes += counts.nodes;
+            total.conflicts += counts.conflicts;
+            total.restarts += counts.restarts;
+            // With cuts on, odd-cycle cuts close their root gap.
+            if (fixesGeneralIntegers(models[m].name) && !settings.presolve) {
+                CHECK(counts.nodes > 0);
+            }
             if (std::isinf(expected[m])) {
                 CHECK(off.status == Status::Infeasible);
                 CHECK(on.status == Status::Infeasible);
@@ -402,8 +449,13 @@ TEST_CASE("Orbital fixing: symmetric models keep their optimum, by enumeration",
             CHECK(on.objective == Catch::Approx(expected[m]));
         }
         INFO(settings.name);
-        // Fixing must have run in the trees of every setting.
-        CHECK(counts.nodes > 0);
+        // Fixing must have run in the trees of every setting, and the conflict
+        // setting must have learned from them and restarted.
+        CHECK(total.nodes > 0);
+        if (settings.conflict_options) {
+            CHECK(total.conflicts > 0);
+            CHECK(total.restarts > 0);
+        }
     }
 }
 
