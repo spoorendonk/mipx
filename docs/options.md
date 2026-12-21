@@ -367,6 +367,11 @@ Tree search (MIP):
   --symmetry-detect                       Detect general symmetry on the presolved model and print
                                           what it finds. The solve does not use it; its time counts
                                           against --time-limit (default off)
+  --[no-]orbital-fixing                   Detect general symmetry on the presolved model and use it
+                                          in the tree: at each node, fix the columns that symmetry
+                                          maps onto a column branched to its lower bound. It
+                                          replaces the symmetry handling of --no-symmetry (default
+                                          off)
 
 Conflicts and restarts in the tree (MIP):
   --[no-]conflicts                        Learn conflicts from infeasible nodes (default on)

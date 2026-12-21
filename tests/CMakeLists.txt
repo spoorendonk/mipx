@@ -48,6 +48,7 @@ add_executable(mipx-tests
     test_parallel.cpp
     test_symmetry.cpp
     test_symmetry_detection.cpp
+    test_orbital_fixing.cpp
     test_barrier.cpp
     test_barrier_dual.cpp
     test_barrier_augmented.cpp

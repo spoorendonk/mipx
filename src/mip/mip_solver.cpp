@@ -3302,7 +3302,7 @@ void MipSolver::withdrawIncumbentLog() {
 bool MipSolver::enforceSymmetryBounds(std::vector<Real>& lower, std::vector<Real>& upper,
                                       std::vector<Index>* tightened_vars,
                                       double* work_units) const {
-    if (!symmetry_enabled_ || problem_.hasNativeSos()) {
+    if (!legacySymmetryActive() || problem_.hasNativeSos()) {
         return true;
     }
     const auto& fixes = symmetry_manager_.orbitalFixes();
@@ -3895,6 +3895,34 @@ bool MipSolver::processNodeRound(
     for (Index j : symmetry_tightened) {
         lp.setColBounds(j, current_lower[j], current_upper[j]);
         touched_vars.push_back(j);
+    }
+
+    // Orbital fixing (#1052), from this node's branching decisions alone. Its
+    // fixings reach conflict analysis as bounds without a reason, so a
+    // conflict falls back to the whole path, which stays sound.
+    if (!orbital_fixing_.empty() && !node.bound_changes.empty()) {
+        symmetry_tightened.clear();
+        const OrbitalFixingPropagator::Result fixed =
+            orbital_fixing_.apply(node.bound_changes, current_lower, current_upper,
+                                  symmetry_tightened, node_scratch.orbital_fixing);
+        node_work_out += static_cast<double>(fixed.work) * kSymmetryWorkUnit;
+        for (Index j : symmetry_tightened) {
+            lp.setColBounds(j, current_lower[j], current_upper[j]);
+            touched_vars.push_back(j);
+        }
+        if (fixed.fixed > 0) {
+            orbital_fixing_nodes_.fetch_add(1, std::memory_order_relaxed);
+            orbital_fixing_columns_.fetch_add(fixed.fixed, std::memory_order_relaxed);
+        }
+        if (!fixed.feasible) {
+            orbital_fixing_cutoffs_.fetch_add(1, std::memory_order_relaxed);
+            if (use_conflicts) {
+                learnPathConflict();
+            }
+            node_stats.bound_apply_seconds +=
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            return false;
+        }
     }
 
     // Carry the root-derived global reduced-cost fixings into this node's bound
@@ -8170,6 +8198,10 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     serial_node_policy_stats_.proof_completed = false;
     tree_presolve_stats_ = {};
     symmetry_stats_ = {};
+    orbital_fixing_.clear();
+    orbital_fixing_nodes_.store(0, std::memory_order_relaxed);
+    orbital_fixing_columns_.store(0, std::memory_order_relaxed);
+    orbital_fixing_cutoffs_.store(0, std::memory_order_relaxed);
     exact_refinement_stats_ = {};
     probing_stats_ = {};
     cutoff_probing_stats_ = {};
@@ -8482,8 +8514,27 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         logSymmetryDetection(log_, working_problem);
     }
 
+    // Orbital fixing (#1052) reads the group of the model the tree solves.
+    // The rows added later are cuts valid for it, so the group stays one of
+    // the tree's symmetries.
+    if (orbital_fixing_enabled_ && !working_problem.hasNativeSos() && !presolver.isInfeasible()) {
+        const SymmetryDetectionResult found = detectSymmetry(working_problem);
+        const double detect_work = static_cast<double>(found.work) * kSymmetryWorkUnit;
+        symmetry_pre_work += detect_work;
+        symmetry_stats_.detect_work_units += detect_work;
+        if (!found.skipped && !found.generators.empty()) {
+            orbital_fixing_.load(found.generators, working_problem.col_lower,
+                                 working_problem.col_upper, working_problem.col_type);
+        }
+        symmetry_stats_.orbital_fixing_generators = orbital_fixing_.numGenerators();
+        if (verbose_ && !orbital_fixing_.empty()) {
+            log_.log("Orbital fixing: %d generators on the presolved model.\n",
+                     orbital_fixing_.numGenerators());
+        }
+    }
+
     // The linear automorphism detector does not include native SOS support.
-    if (symmetry_enabled_ && !working_problem.hasNativeSos()) {
+    if (legacySymmetryActive() && !working_problem.hasNativeSos()) {
         symmetry_manager_.detect(working_problem);
         const double detect_work = symmetry_manager_.detectWorkUnits();
         symmetry_pre_work += detect_work;
@@ -11161,6 +11212,17 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         const auto& stats = lp_stats_.tree_sos2_propagation;
         log_.log("Tree SOS2 propagation: fixings=%llu prunes=%d\n",
                  static_cast<unsigned long long>(stats.fixings), stats.prunes);
+    }
+    symmetry_stats_.orbital_fixing_nodes = orbital_fixing_nodes_.load(std::memory_order_relaxed);
+    symmetry_stats_.orbital_fixing_columns =
+        orbital_fixing_columns_.load(std::memory_order_relaxed);
+    symmetry_stats_.orbital_fixing_cutoffs =
+        orbital_fixing_cutoffs_.load(std::memory_order_relaxed);
+    if (verbose_ && !orbital_fixing_.empty()) {
+        log_.log("Orbital fixing: nodes=%lld columns=%lld cutoffs=%lld\n",
+                 static_cast<long long>(symmetry_stats_.orbital_fixing_nodes),
+                 static_cast<long long>(symmetry_stats_.orbital_fixing_columns),
+                 static_cast<long long>(symmetry_stats_.orbital_fixing_cutoffs));
     }
 
     if (verbose_ && objective_propagator_.loaded()) {

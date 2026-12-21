@@ -20,6 +20,7 @@
 #include "mipx/lp_problem.h"
 #include "mipx/objective_integrality.h"
 #include "mipx/objective_propagator.h"
+#include "mipx/orbital_fixing_propagator.h"
 #include "mipx/presolve.h"
 #include "mipx/probing.h"
 #include "mipx/reduced_cost_fixer.h"
@@ -462,6 +463,13 @@ struct MipSymmetryStats {
     bool used_full_detection = false;
     double detect_work_units = 0.0;
     double cut_work_units = 0.0;
+    /// Orbital fixing (setOrbitalFixing): the generators it uses, the nodes
+    /// where it fixed a column, the columns it fixed over all of them, and the
+    /// nodes it found to hold no point to keep.
+    Index orbital_fixing_generators = 0;
+    std::int64_t orbital_fixing_nodes = 0;
+    std::int64_t orbital_fixing_columns = 0;
+    std::int64_t orbital_fixing_cutoffs = 0;
 };
 
 struct MipExactRefinementStats {
@@ -1158,6 +1166,14 @@ public:
     /// Off by default.
     void setSymmetryDetectionReport(bool enabled) { symmetry_detection_report_ = enabled; }
     [[nodiscard]] bool getSymmetryDetectionReport() const { return symmetry_detection_report_; }
+    /// Orbital fixing with stabilizers in the tree: detectSymmetry() on the
+    /// presolved model, and at each node the columns that the group's
+    /// stabilizer of the node's branching decisions maps onto a column
+    /// branched to its lower bound are fixed at their lower bound. It replaces
+    /// the symmetry handling of setSymmetryEnabled(), which it turns off.
+    /// Off by default.
+    void setOrbitalFixing(bool enabled) { orbital_fixing_enabled_ = enabled; }
+    [[nodiscard]] bool getOrbitalFixing() const { return orbital_fixing_enabled_; }
     void setExactRefinementMode(ExactRefinementMode mode) { exact_refinement_mode_ = mode; }
     void setExactRefinementRationalCheck(bool enabled) {
         exact_refinement_rational_check_ = enabled;
@@ -1864,6 +1880,7 @@ private:
         std::vector<Real> entry_upper;
         /// The bounds learned clauses set at this node, for ray shortening.
         ClauseBoundTrail clause_trail;
+        OrbitalFixingPropagator::Scratch orbital_fixing;
         std::unique_ptr<DomainPropagator> pre_lp_propagator;
         /// Propagates the sides of strong-branch probes (#921), without reasons.
         std::unique_ptr<DomainPropagator> probe_propagator;
@@ -2824,6 +2841,18 @@ private:
     SymmetryManager symmetry_manager_;
     bool symmetry_enabled_ = true;
     bool symmetry_detection_report_ = false;
+    bool orbital_fixing_enabled_ = false;
+    /// Loaded by solve() when orbital fixing is on and detection finds
+    /// generators; read-only in the tree.
+    OrbitalFixingPropagator orbital_fixing_;
+    std::atomic<std::int64_t> orbital_fixing_nodes_{0};
+    std::atomic<std::int64_t> orbital_fixing_columns_{0};
+    std::atomic<std::int64_t> orbital_fixing_cutoffs_{0};
+    /// The column-signature symmetry handling that predates orbital fixing,
+    /// on unless orbital fixing replaces it: the two together are unsound.
+    [[nodiscard]] bool legacySymmetryActive() const {
+        return symmetry_enabled_ && !orbital_fixing_enabled_;
+    }
 
     // Probing infrastructure.
     // On: once a pass that fixes nothing leaves the root alone, the held-out

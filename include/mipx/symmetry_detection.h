@@ -66,8 +66,8 @@ struct SymmetryDetectionResult {
 };
 
 /// The symmetry group of a MIP: permutations of its columns and rows
-/// that keep the costs, bounds, types, sides and coefficients. Opt-in and
-/// report-only: nothing in the solve uses it.
+/// that keep the costs, bounds, types, sides and coefficients. Opt-in: the
+/// solve uses it only for orbital fixing (MipSolver::setOrbitalFixing).
 ///
 /// The usual method, written for mipx: a graph with a vertex per column and
 /// per row, an edge per nonzero coloured by its coefficient, and vertices

@@ -297,6 +297,7 @@ struct CliOptions {
     bool search_profile_explicit = false;
     bool symmetry_enabled = true;
     bool symmetry_detect = false;
+    bool orbital_fixing = false;
     mipx::ExactRefinementMode exact_refine_mode = mipx::ExactRefinementMode::Off;
     bool exact_rational_check = false;
     double exact_warning_tol = 1e-7;
