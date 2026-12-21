@@ -253,6 +253,19 @@ TEST_CASE("CLI: --tighten-refuted-sides reports the sides", "[cli][mip]") {
     }
 }
 
+TEST_CASE("CLI: --symmetry-detect prints what it finds and keeps the solve", "[cli][mip]") {
+    const std::string solve = "'" + testDataDir() + "/root_cuts_mip.lp' --threads 1 ";
+    const auto on = runSolver(solve + "--symmetry-detect");
+    CHECK(on.exit_code == 0);
+    CHECK(on.mentions("Objective: 2.5800000000e+02"));
+    CHECK(std::regex_search(on.output, std::regex("\nSymmetry detection: [0-9]+ generators, [0-9]+ "
+                                                  "column orbits, [0-9]+ columns moved, [0-9]+ "
+                                                  "full orbitopes on [0-9]+ columns, ")));
+    const auto off = runSolver(solve);
+    CHECK(off.exit_code == 0);
+    CHECK_FALSE(off.mentions("Symmetry detection:"));
+}
+
 TEST_CASE("CLI: --inherit-bounds reports the nodes", "[cli][mip]") {
     const std::string solve =
         "'" + testDataDir() + "/root_cuts_mip.lp' --no-presolve --no-cuts --verbose ";
