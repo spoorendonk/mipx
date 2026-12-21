@@ -83,8 +83,8 @@ public:
     };
 
     /// Take the orbitopes and the column data of the model they are symmetries
-    /// of. An orbitope is kept when its first row has integer columns with
-    /// finite bounds, so that some row can be read.
+    /// of. An orbitope is kept when some row has integer columns with finite
+    /// bounds, so that it can be read.
     void load(std::span<const Orbitope> orbitopes, std::span<const Real> lower,
               std::span<const Real> upper, std::span<const VarType> types);
     void clear();

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <ranges>
 
 namespace mipx {
 
@@ -109,8 +110,14 @@ void OrbitopalFixingPropagator::load(std::span<const Orbitope> orbitopes,
             continue;
         }
         // A symmetry maps a column to one of its own type and bounds, so a
-        // row's first column speaks for the row.
-        if (!readable(orbitope.columns.front())) {
+        // row's first column speaks for the row. Keep the orbitope if some
+        // row can be read, wherever it is.
+        const bool any_readable =
+            std::ranges::any_of(std::views::iota(Index{0}, orbitope.rows), [&](Index r) {
+                return readable(orbitope.columns[static_cast<std::size_t>(r) *
+                                                 static_cast<std::size_t>(orbitope.cols)]);
+            });
+        if (!any_readable) {
             continue;
         }
         const auto id = static_cast<Index>(orbitope_cols_.size());

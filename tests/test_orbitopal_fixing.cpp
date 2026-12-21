@@ -366,6 +366,23 @@ TEST_CASE("Orbitopal fixing: orbitopes it cannot read are not kept", "[orbitopal
     CHECK(applyAt(prop, {atMost(6, 0.0)}, 7).result.fixed == 0);
 }
 
+TEST_CASE("Orbitopal fixing: an orbitope whose first row it cannot read is kept",
+          "[orbitopal-fixing]") {
+    // Row 0 is continuous, row 1 binary: the tree branches on row 1 alone.
+    const std::vector<Real> lower(6, 0.0);
+    const std::vector<Real> upper(6, 1.0);
+    const std::vector<VarType> types{VarType::Continuous, VarType::Continuous, VarType::Continuous,
+                                     VarType::Binary,     VarType::Binary,     VarType::Binary};
+    OrbitopalFixingPropagator prop;
+    const std::vector<Orbitope> orbitopes{matrix(2, 3)};
+    prop.load(orbitopes, lower, upper, types);
+    REQUIRE(prop.numOrbitopes() == 1);
+    const auto out = applyAt(prop, {atMost(3, 0.0)}, 6);
+    CHECK(out.result.feasible);
+    CHECK(out.result.fixed == 2);
+    CHECK(out.upper == std::vector<Real>{1, 1, 1, 0, 0, 0});
+}
+
 TEST_CASE("Orbitopal fixing: two orbitopes are fixed on their own", "[orbitopal-fixing]") {
     const auto prop = propagator({matrix(1, 3), matrix(1, 3, 3)}, 6);
     const auto out = applyAt(prop, {atMost(4, 0.0), atLeast(1, 1.0)}, 6);
