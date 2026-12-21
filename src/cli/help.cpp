@@ -711,6 +711,10 @@ HelpGroup treeGroup(const CliOptions& c) {
              number(c.tree_presolve_depth_frequency)},
             {"--no-symmetry", "",
              "Turn symmetry handling off. It is " + onOff(c.symmetry_enabled) + " by default", ""},
+            {"--symmetry-detect", "",
+             "Detect general symmetry on the presolved model and print what it finds. The solve "
+             "is unchanged",
+             onOff(c.symmetry_detect)},
         }};
 }
 

@@ -876,6 +876,8 @@ int Cli::run(int argc, char* argv[]) {
             pre_root_portfolio = false;
         } else if (arg == "--no-symmetry") {
             symmetry_enabled = false;
+        } else if (arg == "--symmetry-detect") {
+            symmetry_detect = true;
         } else if (arg == "--exact-refine-off") {
             exact_refine_mode = mipx::ExactRefinementMode::Off;
         } else if (arg == "--exact-refine-auto") {
@@ -1778,6 +1780,7 @@ int Cli::run(int argc, char* argv[]) {
                 solver.setIncumbentDive(*incumbent_dive);
             }
             solver.setSymmetryEnabled(symmetry_enabled);
+            solver.setSymmetryDetectionReport(symmetry_detect);
             solver.setExactRefinementMode(exact_refine_mode);
             solver.setExactRefinementRationalCheck(exact_rational_check);
             solver.setExactRefinementWarningTolerance(exact_warning_tol);

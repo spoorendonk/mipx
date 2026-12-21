@@ -4,6 +4,7 @@
 #include <array>
 #include <bit>
 #include <cassert>
+#include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <cstdint>
@@ -37,6 +38,7 @@
 #include "mipx/lp_folding.h"
 #include "mipx/pdlp.h"
 #include "mipx/symmetry.h"
+#include "mipx/symmetry_detection.h"
 #include "mipx/work_units.h"
 #include "node_cuts.h"
 #include "root_cutoff_feedback.h"
@@ -1710,6 +1712,28 @@ void addSos2PropagationStats(Sos2PropagationStats& total, const Sos2PropagationS
     total.fixings += delta.fixings;
     total.member_visits += delta.member_visits;
     total.prunes += delta.prunes;
+}
+
+/// The line of --symmetry-detect (#1051).
+void logSymmetryDetection(Logger& log, const LpProblem& problem) {
+    const auto start = std::chrono::steady_clock::now();
+    const SymmetryDetectionResult found = detectSymmetry(problem);
+    const double seconds =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    if (found.skipped) {
+        log.log("Symmetry detection: not run, the model has SOS sets or indicator rows.\n");
+        return;
+    }
+    Index orbitope_columns = 0;
+    for (const auto& orbitope : found.orbitopes) {
+        orbitope_columns += orbitope.rows * orbitope.cols;
+    }
+    log.log(
+        "Symmetry detection: %zu generators, %zu column orbits, %d columns moved, %zu full "
+        "orbitopes on %d columns, %.3f work, %.2f s%s.\n",
+        found.generators.size(), found.orbits.size(), found.columns_moved, found.orbitopes.size(),
+        orbitope_columns, static_cast<double>(found.work) * kSymmetryWorkUnit, seconds,
+        found.work_limit_reached ? ", stopped at its work limit" : "");
 }
 
 }  // namespace
@@ -8450,6 +8474,12 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     if (const auto& point = loaded_jump_point != nullptr ? *loaded_jump_point : restart_point;
         !point.empty() && !presolver.isInfeasible()) {
         restart_guide_ = did_presolve ? presolver.mapForward(point) : point;
+    }
+
+    // Report-only (#1051): nothing below reads what it finds, and its work is
+    // not charged to the solve.
+    if (symmetry_detection_report_ && verbose_ && !presolver.isInfeasible()) {
+        logSymmetryDetection(log_, working_problem);
     }
 
     // The linear automorphism detector does not include native SOS support.

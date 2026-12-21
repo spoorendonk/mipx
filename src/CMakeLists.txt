@@ -57,6 +57,7 @@ add_library(mipx STATIC
     mip/orbital_fixing.cpp
     mip/schreier_sims.cpp
     mip/symbreak.cpp
+    mip/symmetry_detection.cpp
     heuristics/rounding.cpp
     heuristics/diving.cpp
     heuristics/rins.cpp
