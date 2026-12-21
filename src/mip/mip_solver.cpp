@@ -8638,10 +8638,24 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             orbitopal_fixing_.load(found.orbitopes, working_problem.col_lower,
                                    working_problem.col_upper, working_problem.col_type);
             // An orbitope is a component of the generators: orbital fixing
-            // takes the others, so each part of the group is handled once.
-            std::erase_if(found.generators, [&](const ColumnPermutation& gen) {
-                return orbitopal_fixing_.handles(gen.cols.front());
+            // takes the others, so each part of the group is handled once. A
+            // generator that moves columns both in and out of the orbitopes
+            // would break that product, so then orbitopal fixing stands down.
+            const auto handled = [&](const ColumnPermutation& gen) {
+                return std::ranges::count_if(gen.cols,
+                                             [&](Index j) { return orbitopal_fixing_.handles(j); });
+            };
+            const bool split = std::ranges::all_of(found.generators, [&](const auto& gen) {
+                const auto in = handled(gen);
+                return in == 0 || in == std::ssize(gen.cols);
             });
+            if (split) {
+                std::erase_if(found.generators, [&](const ColumnPermutation& gen) {
+                    return !gen.cols.empty() && handled(gen) == std::ssize(gen.cols);
+                });
+            } else {
+                orbitopal_fixing_.clear();
+            }
         }
         if (orbital_fixing_enabled_ && !found.skipped && !found.generators.empty()) {
             orbital_fixing_.load(found.generators, working_problem.col_lower,

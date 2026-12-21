@@ -49,7 +49,11 @@ struct Orbitope;
 ///
 /// As with orbital fixing, the fixings come from branching decisions alone and
 /// reach conflict analysis without a reason, so a conflict falls back to the
-/// whole path, and its clause holds only in the tree that learned it.
+/// whole path, and its clause holds only in the tree that learned it. That is
+/// enough: the clause holds every decision of the node's path, so it acts only
+/// in that node's subtree, whose orders extend the node's; an in-tree restart
+/// keeps every open node with its path, so no order changes; and a root
+/// restart clears the clauses and detects again.
 class OrbitopalFixingPropagator {
 public:
     /// Reusable work arrays, one set per thread.
