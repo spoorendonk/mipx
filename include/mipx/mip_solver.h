@@ -293,6 +293,19 @@ struct MipConflictStats {
     Int bound_conflict_cutoffs = 0;
     Int lp_cutoff_proofs_learned = 0;
     Int lp_combined_proofs_learned = 0;
+    /// LP conflict proofs of one kind: those tried, those the budget skipped,
+    /// and an estimate of their work, in the dual simplex's work units.
+    struct LpProofWork {
+        Int tried = 0;
+        Int skipped = 0;
+        double work = 0.0;
+    };
+    /// At bound prunes (from the duals), and at infeasible LPs (from a ray).
+    LpProofWork lp_bound_proofs;
+    LpProofWork lp_ray_proofs;
+    /// The tree nodes' work, mostly their LPs, while LP proofs were on: what
+    /// their budget is a share of.
+    double lp_proof_node_lp_work = 0.0;
     Int reconvergence_cuts_added = 0;
     std::uint64_t linear_clause_checks = 0;
     std::uint64_t linear_literal_checks = 0;
@@ -1238,6 +1251,15 @@ public:
     /// Learn from checked LP cutoff and combined proofs in the serial tree.
     /// Off by default.
     void setConflictLpProofsEnabled(bool enabled) { conflict_lp_proofs_enabled_ = enabled; }
+    /// Cap those proofs' work at this share of the tree nodes' work (mostly
+    /// their LPs), for proofs at bound prunes and at infeasible LPs apart. The first
+    /// `free_attempts` of each kind always run. A negative share, the default,
+    /// sets no cap.
+    static constexpr Int kLpProofFreeAttempts = 100;
+    void setConflictLpProofBudget(Real share, Int free_attempts = kLpProofFreeAttempts) {
+        conflict_lp_proof_budget_ = share;
+        conflict_lp_proof_free_attempts_ = free_attempts;
+    }
     /// Stop node LPs and strong-branch probes as soon as their dual bound
     /// proves that the incumbent cuts them off
     /// (DualSimplexSolver::setObjectiveCutoff, #889), and prune a child that a
@@ -2146,6 +2168,9 @@ private:
     bool learnLpConflictProof(const std::vector<BranchDecision>& path, const DualSimplexSolver& lp,
                               const LpProblem& global_rows, std::span<const Index> local_rows,
                               Real cutoff, Status status, DeferredConflicts* deferred = nullptr);
+    /// Whether the budget of setConflictLpProofBudget leaves room for one more
+    /// LP proof of this kind; counts it as tried, or as skipped.
+    bool admitLpConflictProof(bool objective_proof, DeferredConflicts* deferred);
     /// Parallel tree workers learn and reuse conflicts: deterministic batches
     /// (#787) and opportunistic workers (#788).
     [[nodiscard]] bool parallelConflictsActive() const {
@@ -2512,6 +2537,10 @@ private:
     struct ConflictSnapshot {
         std::vector<ConflictClause> pool;
         std::vector<Real> scores;
+        /// The LP proof budget's counts as the snapshot was taken.
+        MipConflictStats::LpProofWork lp_bound_proofs;
+        MipConflictStats::LpProofWork lp_ray_proofs;
+        double lp_proof_node_lp_work = 0.0;
     };
     /// A parallel node's conflict work: a deterministic batch task's, applied
     /// after the batch in task order (#787), or an opportunistic worker's,
@@ -2704,6 +2733,8 @@ private:
     bool reconvergence_cuts_enabled_ = false;
     bool conflict_ray_shortening_enabled_ = false;
     bool conflict_lp_proofs_enabled_ = false;
+    Real conflict_lp_proof_budget_ = -1.0;
+    Int conflict_lp_proof_free_attempts_ = kLpProofFreeAttempts;
     bool lp_objective_cutoff_enabled_ = true;
     bool tighten_refuted_sides_ = false;
     bool inherit_bounds_ = true;

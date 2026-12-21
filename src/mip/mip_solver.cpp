@@ -59,6 +59,11 @@ namespace {
 
 constexpr Real kConflictActivityDecay = 0.995;
 constexpr Int kTreeCutPropagationVisits = 64;
+/// The work of one pass of an LP conflict proof per row, column and matrix
+/// entry, in the dual simplex's work units, so that the share of the node LPs'
+/// work it is held to is about the share of their time: within a factor of two
+/// on swath3, markshare_4_0 and rocII-5-11, one thread.
+constexpr double kLpProofWorkPerEntry = 1e-5;
 
 void addPropagationWork(PropagationWork& total, const PropagationWork& delta, bool retained) {
     total.visits += delta.visits;
@@ -2603,6 +2608,19 @@ bool MipSolver::learnLpConflictProof(const std::vector<BranchDecision>& path,
     MipConflictStats& stats = deferred != nullptr ? deferred->stats : conflict_stats_;
     const bool objective_proof = status == Status::Optimal;
     const auto weights = objective_proof ? lp.getDualValues() : lp.getDualRay();
+    if (!objective_proof && weights.empty()) {
+        return false;
+    }
+    if (!admitLpConflictProof(objective_proof, deferred)) {
+        return false;
+    }
+    // Each pass below (a combination of the rows, or loading them into a
+    // propagator) reads every row once and prices every column.
+    auto& proof_work = (objective_proof ? stats.lp_bound_proofs : stats.lp_ray_proofs).work;
+    const double pass_work =
+        kLpProofWorkPerEntry *
+        static_cast<double>(global_rows.matrix.numNonzeros() + global_rows.num_cols +
+                            global_rows.num_rows + static_cast<Index>(local_rows.size()));
     // A promoted tree cut may depend on incumbent-restricted root bounds,
     // so a proof using the tree rows can be scoped even when it uses a ray.
     const BoundReasonScope scope{.cutoff = cutoff};
@@ -2611,6 +2629,7 @@ bool MipSolver::learnLpConflictProof(const std::vector<BranchDecision>& path,
         coalesceConflictPath(literals);
         const auto box = conflictProofBox();
         const Real proof_cutoff = box.scope ? std::min(cutoff, box.scope->cutoff) : cutoff;
+        proof_work += pass_work;
         if (shortenConflictWithCutoff(global_rows, weights, local_rows, box.lower, box.upper,
                                       proof_cutoff, literals)) {
             ConflictClause clause = acquireConflictClause(deferred);
@@ -2620,13 +2639,12 @@ bool MipSolver::learnLpConflictProof(const std::vector<BranchDecision>& path,
             publishConflict(std::move(clause), ConflictSource::LpCutoff, deferred);
             return true;
         }
-    } else if (weights.empty()) {
-        return false;
     }
 
     // Use the persistent box from before incumbent-dependent fixings. Replay
     // the decisions, so bound changes made only in the node LP cannot silently
     // stand in as premises.
+    proof_work += 2.0 * pass_work;  // the replay, then the combination
     DomainPropagator replay;
     replay.load(global_rows, true);
     if (implication_graph_.numImplications() > 0) {
@@ -2658,6 +2676,38 @@ bool MipSolver::learnLpConflictProof(const std::vector<BranchDecision>& path,
     publishConflict(std::move(clause),
                     objective_proof ? ConflictSource::LpCutoff : ConflictSource::LpInfeasible,
                     deferred);
+    return true;
+}
+
+bool MipSolver::admitLpConflictProof(bool objective_proof, DeferredConflicts* deferred) {
+    MipConflictStats& stats = deferred != nullptr ? deferred->stats : conflict_stats_;
+    auto& own = objective_proof ? stats.lp_bound_proofs : stats.lp_ray_proofs;
+    if (conflict_lp_proof_budget_ < 0.0) {
+        ++own.tried;
+        return true;
+    }
+    // The counts so far: a serial node's own, a batch task's the live ones
+    // (no one changes them during a batch) and its buffer's, an opportunistic
+    // node's its snapshot's and its buffer's.
+    MipConflictStats::LpProofWork kind = own;
+    double lp_work = stats.lp_proof_node_lp_work;
+    if (deferred != nullptr) {
+        const auto& base_kind = deferred->view != nullptr
+                                    ? (objective_proof ? deferred->view->lp_bound_proofs
+                                                       : deferred->view->lp_ray_proofs)
+                                    : (objective_proof ? conflict_stats_.lp_bound_proofs
+                                                       : conflict_stats_.lp_ray_proofs);
+        kind.tried += base_kind.tried;
+        kind.work += base_kind.work;
+        lp_work += deferred->view != nullptr ? deferred->view->lp_proof_node_lp_work
+                                             : conflict_stats_.lp_proof_node_lp_work;
+    }
+    if (kind.tried >= conflict_lp_proof_free_attempts_ &&
+        kind.work > conflict_lp_proof_budget_ * lp_work) {
+        ++own.skipped;
+        return false;
+    }
+    ++own.tried;
     return true;
 }
 
@@ -2958,6 +3008,13 @@ void MipSolver::commitDeferredConflicts(DeferredConflicts& deferred) {
     s.bound_conflict_cutoffs += delta.bound_conflict_cutoffs;
     s.lp_cutoff_proofs_learned += delta.lp_cutoff_proofs_learned;
     s.lp_combined_proofs_learned += delta.lp_combined_proofs_learned;
+    for (auto [total, part] : {std::pair{&s.lp_bound_proofs, &delta.lp_bound_proofs},
+                               std::pair{&s.lp_ray_proofs, &delta.lp_ray_proofs}}) {
+        total->tried += part->tried;
+        total->skipped += part->skipped;
+        total->work += part->work;
+    }
+    s.lp_proof_node_lp_work += delta.lp_proof_node_lp_work;
     s.linear_clause_checks += delta.linear_clause_checks;
     s.linear_literal_checks += delta.linear_literal_checks;
     s.clause_pseudocost_updates += delta.clause_pseudocost_updates;
@@ -2989,7 +3046,11 @@ void MipSolver::commitOpportunisticConflicts(DeferredConflicts& deferred) {
 
 void MipSolver::publishConflictSnapshot() {
     conflict_snapshot_ = std::make_shared<const ConflictSnapshot>(
-        ConflictSnapshot{.pool = conflict_pool_, .scores = conflict_scores_});
+        ConflictSnapshot{.pool = conflict_pool_,
+                         .scores = conflict_scores_,
+                         .lp_bound_proofs = conflict_stats_.lp_bound_proofs,
+                         .lp_ray_proofs = conflict_stats_.lp_ray_proofs,
+                         .lp_proof_node_lp_work = conflict_stats_.lp_proof_node_lp_work});
     conflict_commits_since_snapshot_ = 0;
 }
 
@@ -3627,6 +3688,22 @@ bool MipSolver::processNodeRound(
     const bool use_bound_conflicts = use_conflicts && boundConflictLearningActive();
     const LpProblem* proof_rows = node_scratch.conflict_proof_rows;
     const bool use_lp_proofs = use_conflicts && lpConflictProofsActive() && proof_rows != nullptr;
+    // The work of the round, which the LP proofs' budget is a share of.
+    struct ProofBudgetWork {
+        double* total = nullptr;
+        const double& node_work;
+        double start = node_work;
+        ~ProofBudgetWork() {
+            if (total != nullptr) {
+                *total += node_work - start;
+            }
+        }
+    } proof_budget_work{.total = use_lp_proofs
+                                     ? &(deferred_conflicts != nullptr ? deferred_conflicts->stats
+                                                                       : conflict_stats_)
+                                            .lp_proof_node_lp_work
+                                     : nullptr,
+                        .node_work = node_work_out};
     const Real conflict_cutoff = objectivePropagationCutoff(incumbent_snapshot);
     // What the path alone proves may also rest on bounds inherited from an
     // ancestor, which hold under the cutoff of their time.
@@ -11381,10 +11458,15 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
                 conflict_stats_.bound_conflict_fallbacks);
         }
         if (conflict_lp_proofs_enabled_) {
-            log_.log("Conflict LP proofs: active=%s cutoff=%d combined=%d\n",
-                     lpConflictProofsActive() ? "yes" : "no",
-                     conflict_stats_.lp_cutoff_proofs_learned,
-                     conflict_stats_.lp_combined_proofs_learned);
+            const auto& bound = conflict_stats_.lp_bound_proofs;
+            const auto& ray = conflict_stats_.lp_ray_proofs;
+            log_.log(
+                "Conflict LP proofs: active=%s cutoff=%d combined=%d bound_tried=%d "
+                "bound_skipped=%d bound_work=%.1f ray_tried=%d ray_skipped=%d ray_work=%.1f "
+                "node_work=%.1f\n",
+                lpConflictProofsActive() ? "yes" : "no", conflict_stats_.lp_cutoff_proofs_learned,
+                conflict_stats_.lp_combined_proofs_learned, bound.tried, bound.skipped, bound.work,
+                ray.tried, ray.skipped, ray.work, conflict_stats_.lp_proof_node_lp_work);
         }
         if (reconvergence_cuts_enabled_) {
             log_.log("Reconvergence cuts: added=%d\n", conflict_stats_.reconvergence_cuts_added);

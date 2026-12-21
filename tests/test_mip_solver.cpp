@@ -4936,42 +4936,51 @@ TEST_CASE("A cutoff proof survives round-off on infinite bounds", "[mip][conflic
     }
 }
 
+namespace {
+
+// Facility location with aggregated linking rows, so that it branches. The
+// objective has many terms: no single column's bound cuts a node off.
+LpProblem facilityLocation(Int seed, Index sites, Index clients) {
+    std::mt19937 rng(static_cast<std::uint32_t>(seed));
+    const auto draw = [&](std::uint32_t low, std::uint32_t range) {
+        return static_cast<Real>(low + rng() % range);
+    };
+    LpProblem model;
+    model.num_cols = sites + sites * clients;
+    model.num_rows = sites + clients;
+    model.obj.resize(model.num_cols);
+    model.col_lower.assign(model.num_cols, 0.0);
+    model.col_upper.assign(model.num_cols, kInf);
+    model.col_type.assign(model.num_cols, VarType::Continuous);
+    model.row_lower.assign(model.num_rows, 1.0);
+    model.row_upper.assign(model.num_rows, 1.0);
+    std::vector<Triplet> entries;
+    for (Index s = 0; s < sites; ++s) {
+        model.obj[s] = draw(20, 20);
+        model.col_upper[s] = 1.0;
+        model.col_type[s] = VarType::Binary;
+        model.row_lower[s] = -kInf;
+        model.row_upper[s] = 0.0;
+        entries.push_back({s, s, -static_cast<Real>(clients)});
+        for (Index c = 0; c < clients; ++c) {
+            const Index x = sites + s * clients + c;
+            model.obj[x] = draw(1, 30);
+            entries.push_back({s, x, 1.0});
+            entries.push_back({sites + c, x, 1.0});
+        }
+    }
+    model.matrix = SparseMatrix(model.num_rows, model.num_cols, std::move(entries));
+    return model;
+}
+
+}  // namespace
+
 TEST_CASE("MipSolver learns cutoff clauses with objective propagation on", "[mip][conflicts]") {
-    // Facility location with aggregated linking rows, so that it branches. The
-    // objective has many terms: no single column's bound cuts a node off.
     constexpr Index sites = 8;
     constexpr Index clients = 10;
     Int learned = 0;
     for (Int seed = 1; seed <= 4; ++seed) {
-        std::mt19937 rng(static_cast<std::uint32_t>(seed));
-        const auto draw = [&](std::uint32_t low, std::uint32_t range) {
-            return static_cast<Real>(low + rng() % range);
-        };
-        LpProblem model;
-        model.num_cols = sites + sites * clients;
-        model.num_rows = sites + clients;
-        model.obj.resize(model.num_cols);
-        model.col_lower.assign(model.num_cols, 0.0);
-        model.col_upper.assign(model.num_cols, kInf);
-        model.col_type.assign(model.num_cols, VarType::Continuous);
-        model.row_lower.assign(model.num_rows, 1.0);
-        model.row_upper.assign(model.num_rows, 1.0);
-        std::vector<Triplet> entries;
-        for (Index s = 0; s < sites; ++s) {
-            model.obj[s] = draw(20, 20);
-            model.col_upper[s] = 1.0;
-            model.col_type[s] = VarType::Binary;
-            model.row_lower[s] = -kInf;
-            model.row_upper[s] = 0.0;
-            entries.push_back({s, s, -static_cast<Real>(clients)});
-            for (Index c = 0; c < clients; ++c) {
-                const Index x = sites + s * clients + c;
-                model.obj[x] = draw(1, 30);
-                entries.push_back({s, x, 1.0});
-                entries.push_back({sites + c, x, 1.0});
-            }
-        }
-        model.matrix = SparseMatrix(model.num_rows, model.num_cols, std::move(entries));
+        const LpProblem model = facilityLocation(seed, sites, clients);
 
         Real optimum = kInf;
         for (Int open = 1; open < (1 << sites); ++open) {
@@ -5005,6 +5014,72 @@ TEST_CASE("MipSolver learns cutoff clauses with objective propagation on", "[mip
         learned += solver.getConflictStats().lp_cutoff_proofs_learned;
     }
     CHECK(learned > 0);
+}
+
+namespace {
+
+struct ProofBudgetRun {
+    MipResult result;
+    MipConflictStats conflicts;
+};
+
+ProofBudgetRun solveWithProofBudget(const LpProblem& model, bool lp_proofs, Real budget,
+                                    Int free_attempts = MipSolver::kLpProofFreeAttempts) {
+    MipSolver solver;
+    solver.setVerbose(false);
+    solver.setPresolve(false);
+    solver.setCutsEnabled(false);
+    solver.setGapTolerance(0.0);
+    solver.setNumThreads(1);
+    solver.setConflictLpProofsEnabled(lp_proofs);
+    solver.setConflictLpProofBudget(budget, free_attempts);
+    solver.load(model);
+    auto result = solver.solve();
+    return {std::move(result), solver.getConflictStats()};
+}
+
+}  // namespace
+
+TEST_CASE("An LP proof budget that never binds changes nothing", "[mip][conflicts]") {
+    const LpProblem model = facilityLocation(1, 8, 10);
+    const auto unlimited = solveWithProofBudget(model, true, -1.0);
+    const auto loose = solveWithProofBudget(model, true, 1e12);
+    REQUIRE(unlimited.result.status == Status::Optimal);
+    const auto& u = unlimited.conflicts;
+    const auto& l = loose.conflicts;
+    CHECK(u.lp_bound_proofs.tried + u.lp_ray_proofs.tried > 0);
+    CHECK(u.lp_bound_proofs.skipped + u.lp_ray_proofs.skipped == 0);
+    CHECK(l.lp_bound_proofs.skipped + l.lp_ray_proofs.skipped == 0);
+    CHECK(loose.result.objective == unlimited.result.objective);
+    CHECK(loose.result.nodes == unlimited.result.nodes);
+    CHECK(loose.result.lp_iterations == unlimited.result.lp_iterations);
+    CHECK(l.lp_bound_proofs.tried == u.lp_bound_proofs.tried);
+    CHECK(l.lp_ray_proofs.tried == u.lp_ray_proofs.tried);
+    CHECK(l.lp_cutoff_proofs_learned == u.lp_cutoff_proofs_learned);
+    CHECK(l.lp_combined_proofs_learned == u.lp_combined_proofs_learned);
+    CHECK(l.lp_bound_proofs.work == u.lp_bound_proofs.work);
+    CHECK(l.lp_proof_node_lp_work > 0.0);
+}
+
+TEST_CASE("A zero LP proof budget leaves only the free attempts and the optimum",
+          "[mip][conflicts]") {
+    constexpr Int free_attempts = 3;
+    Int skipped = 0;
+    for (Int seed = 1; seed <= 4; ++seed) {
+        CAPTURE(seed);
+        const LpProblem model = facilityLocation(seed, 8, 10);
+        const auto off = solveWithProofBudget(model, false, -1.0);
+        const auto zero = solveWithProofBudget(model, true, 0.0, free_attempts);
+        REQUIRE(off.result.status == Status::Optimal);
+        REQUIRE(zero.result.status == Status::Optimal);
+        CHECK_THAT(zero.result.objective, WithinAbs(off.result.objective, 1e-6));
+        const auto& c = zero.conflicts;
+        CHECK(c.lp_bound_proofs.tried <= free_attempts);
+        CHECK(c.lp_ray_proofs.tried <= free_attempts);
+        CHECK(c.lp_cutoff_proofs_learned <= c.lp_bound_proofs.tried);
+        skipped += c.lp_bound_proofs.skipped + c.lp_ray_proofs.skipped;
+    }
+    CHECK(skipped > 0);
 }
 
 TEST_CASE("A combined cutoff proof resolves two propagated bounds to their branch",

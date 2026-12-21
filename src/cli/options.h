@@ -181,6 +181,7 @@ struct CliOptions {
     bool reconvergence_cuts = false;
     bool conflict_ray_shortening = false;
     bool conflict_lp_proofs = false;
+    std::optional<mipx::Real> conflict_lp_proof_budget;
     bool lp_objective_cutoff = true;
     mipx::ProbeStart probe_start = mipx::ProbeStart::Factors;
     bool probe_until_best_reliable = false;

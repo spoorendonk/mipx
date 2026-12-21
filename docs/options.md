@@ -382,6 +382,8 @@ Conflicts and restarts in the tree (MIP):
                                           (default off)
   --[no-]conflict-lp-proofs               Learn from LP proofs of infeasibility and cutoff. Serial
                                           tree (default off)
+  --conflict-lp-proof-budget S            Cap the work of those LP proofs at share S of the nodes'
+                                          work, per kind (default none)
   --[no-]reconvergence-cuts               Add reconvergence cuts of binary conflicts. Serial tree
                                           (default off)
   --conflict-restart-threshold N          Restart the serial tree at this much conflict activity. 0

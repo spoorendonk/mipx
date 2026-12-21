@@ -863,10 +863,12 @@ LpProblem buildProofKnapsack(Index n, Int salt) {
 
 ConflictRun solveWithConflicts(const LpProblem& lp, Int threads, bool parallel_conflicts,
                                ParallelMode mode = ParallelMode::Deterministic,
-                               bool lp_proofs = false) {
+                               bool lp_proofs = false, Real lp_proof_budget = -1.0,
+                               Int lp_proof_free_attempts = MipSolver::kLpProofFreeAttempts) {
     MipSolver solver;
     solver.setConflictRayShorteningEnabled(lp_proofs);
     solver.setConflictLpProofsEnabled(lp_proofs);
+    solver.setConflictLpProofBudget(lp_proof_budget, lp_proof_free_attempts);
     if (lp_proofs) {
         // These prune a node before its LP could prove it (#233, #889).
         solver.setObjectivePropagationEnabled(false);
@@ -925,6 +927,13 @@ void checkSameConflictWork(const ConflictRun& run, const ConflictRun& expected) 
     CHECK(c.ray_literals_dropped == e.ray_literals_dropped);
     CHECK(c.lp_cutoff_proofs_learned == e.lp_cutoff_proofs_learned);
     CHECK(c.lp_combined_proofs_learned == e.lp_combined_proofs_learned);
+    for (const auto& [run_kind, expected_kind] : {std::pair{c.lp_bound_proofs, e.lp_bound_proofs},
+                                                  std::pair{c.lp_ray_proofs, e.lp_ray_proofs}}) {
+        CHECK(run_kind.tried == expected_kind.tried);
+        CHECK(run_kind.skipped == expected_kind.skipped);
+        CHECK(run_kind.work == expected_kind.work);
+    }
+    CHECK(c.lp_proof_node_lp_work == e.lp_proof_node_lp_work);
 }
 
 Int lpProofWork(const MipConflictStats& stats) {
@@ -1116,6 +1125,38 @@ TEST_CASE("Parallel: tree workers learn LP proofs and shortened rays (#789)",
         CHECK_THAT(run.result.objective, WithinAbs(serial.result.objective, 1e-9));
         CHECK(lpProofWork(run.conflicts) > 0);
     }
+}
+
+TEST_CASE("Parallel: the LP proof budget is deterministic and keeps the optimum",
+          "[parallel][tbb][conflicts]") {
+    const auto lp = buildProofKnapsack(14, 0);
+    const auto serial =
+        solveWithConflicts(lp, 1, false, ParallelMode::Deterministic, /*lp_proofs=*/true);
+    REQUIRE(serial.result.status == Status::Optimal);
+
+    // A zero share leaves only each kind's free attempts.
+    constexpr Int free_attempts = 3;
+    const auto budgeted = [&](ParallelMode mode) {
+        return solveWithConflicts(lp, 4, true, mode, true, /*lp_proof_budget=*/0.0, free_attempts);
+    };
+    const auto expected = budgeted(ParallelMode::Deterministic);
+    REQUIRE(expected.result.status == Status::Optimal);
+    CHECK_THAT(expected.result.objective, WithinAbs(serial.result.objective, 1e-9));
+    const auto& bound = expected.conflicts.lp_bound_proofs;
+    const auto& ray = expected.conflicts.lp_ray_proofs;
+    CHECK(bound.skipped + ray.skipped > 0);
+    // A batch's tasks read the counts as the batch began, so they may pass
+    // the free attempts, but the budget still cuts the attempts.
+    const auto unlimited = solveWithConflicts(lp, 4, true, ParallelMode::Deterministic, true);
+    CHECK(unlimited.conflicts.lp_bound_proofs.skipped + unlimited.conflicts.lp_ray_proofs.skipped ==
+          0);
+    CHECK(bound.tried + ray.tried <
+          unlimited.conflicts.lp_bound_proofs.tried + unlimited.conflicts.lp_ray_proofs.tried);
+    checkSameConflictWork(budgeted(ParallelMode::Deterministic), expected);
+
+    const auto run = budgeted(ParallelMode::Opportunistic);
+    CHECK(run.result.status == Status::Optimal);
+    CHECK_THAT(run.result.objective, WithinAbs(serial.result.objective, 1e-9));
 }
 
 TEST_CASE("Parallel: deterministic workers share global tree cuts through a pool (#796)",
