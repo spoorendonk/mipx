@@ -712,7 +712,9 @@ private:
             child.first = cell_[below.vertex] == below.cell ? below.vertex : -1;
             frames_.push_back(std::move(child));
         }
-        if (!found && !out_of_work_ && dead_ends > dead_end_limit_) {
+        // Frames left mean the limit stopped the search; none left mean it
+        // refuted y, even when the last pop crossed the limit.
+        if (!found && !out_of_work_ && !frames_.empty()) {
             ++given_up_;
         }
         frames_.clear();
@@ -835,13 +837,18 @@ Orbitope orbitopeOf(const std::vector<const ColumnPermutation*>& gens,
     for (Index r = 0; r < p; ++r) {
         row_of[orbit_of[comp_orbits[r].front()]] = r;
     }
+    // Every generator must move 2p columns. Checked before pairs is sized,
+    // which is then at most the generators' total support: otherwise it is
+    // generators times orbits, which can be far more than the model.
+    for (const ColumnPermutation* g : gens) {
+        if (static_cast<Index>(g->cols.size()) != 2 * p) {
+            return none;
+        }
+    }
     // pairs[g * p + r]: generator g's 2-cycle in row r.
     std::vector<std::pair<Index, Index>> pairs(gens.size() * static_cast<std::size_t>(p), {-1, -1});
     for (std::size_t gi = 0; gi < gens.size(); ++gi) {
         const ColumnPermutation& g = *gens[gi];
-        if (static_cast<Index>(g.cols.size()) != 2 * p) {
-            return none;
-        }
         for (std::size_t k = 0; k < g.cols.size(); ++k) {
             const Index a = g.cols[k];
             const Index b = g.images[k];

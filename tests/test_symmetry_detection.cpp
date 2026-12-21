@@ -280,6 +280,28 @@ TEST_CASE("Symmetry detection: the Petersen graph's vertex cover has 120 symmetr
     CHECK(groupOrder(result, lp.num_cols) == 120);
 }
 
+TEST_CASE("Symmetry detection: an image refuted at the dead-end limit is not given up",
+          "[symmetry-detection]") {
+    // A 6-cycle and two triangles: every column is in two rows, so all 12
+    // share one cell, and no hexagon vertex maps to a triangle vertex.
+    std::vector<std::pair<Index, Index>> edges;
+    for (Index i = 0; i < 6; ++i) {
+        edges.emplace_back(i, (i + 1) % 6);
+    }
+    for (Index base : {6, 9}) {
+        for (Index i = 0; i < 3; ++i) {
+            edges.emplace_back(base + i, base + (i + 1) % 3);
+        }
+    }
+    const LpProblem lp = vertexCover(12, edges);
+    CHECK(groupOrder(detectSymmetry(lp), lp.num_cols) == 864);
+    SymmetryDetectionOptions options;
+    options.candidate_dead_ends = 1;
+    const auto result = detectSymmetry(lp, options);
+    requireAllSymmetries(lp, result);
+    CHECK(result.candidates_given_up == 0);
+}
+
 TEST_CASE("Symmetry detection: the work limit stops it with true symmetries only",
           "[symmetry-detection]") {
     const LpProblem lp = assignment({1.0, 2.0, 3.0, 4.0}, 6);
