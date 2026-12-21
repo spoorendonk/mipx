@@ -84,14 +84,17 @@ struct Model {
     LpProblem lp;
 };
 
+/// Columns in [0, upper], binary when upper is 1, else integer.
 LpProblem binaryModel(Index num_cols, std::vector<Real> obj, std::vector<Real> row_lower,
-                      std::vector<Real> row_upper, std::vector<Triplet> triplets) {
+                      std::vector<Real> row_upper, std::vector<Triplet> triplets,
+                      Real upper = 1.0) {
     LpProblem lp;
     lp.num_cols = num_cols;
     lp.obj = std::move(obj);
     lp.col_lower.assign(static_cast<std::size_t>(num_cols), 0.0);
-    lp.col_upper.assign(static_cast<std::size_t>(num_cols), 1.0);
-    lp.col_type.assign(static_cast<std::size_t>(num_cols), VarType::Binary);
+    lp.col_upper.assign(static_cast<std::size_t>(num_cols), upper);
+    lp.col_type.assign(static_cast<std::size_t>(num_cols),
+                       upper == 1.0 ? VarType::Binary : VarType::Integer);
     lp.num_rows = static_cast<Index>(row_lower.size());
     lp.row_lower = std::move(row_lower);
     lp.row_upper = std::move(row_upper);
@@ -162,35 +165,42 @@ LpProblem colouring(Index vertices, const std::vector<std::pair<Index, Index>>& 
     return binaryModel(n, std::move(obj), std::move(lo), std::move(up), std::move(trips));
 }
 
-/// Cover every window of `width` consecutive columns on a cycle of `n`, with
-/// `cost` the cost of each column.
-LpProblem circulantCover(Index n, Index width, Real cost = 1.0) {
+/// Cover every window of `width` consecutive columns on a cycle of `n` at
+/// least `demand` times, with columns in [0, upper] of cost 1.
+LpProblem circulantCover(Index n, Index width, Real demand = 1.0, Real upper = 1.0) {
     std::vector<Real> lo;
     std::vector<Real> up;
     std::vector<Triplet> trips;
     for (Index i = 0; i < n; ++i) {
-        lo.push_back(1.0);
+        lo.push_back(demand);
         up.push_back(kInf);
         for (Index k = 0; k < width; ++k) {
             trips.push_back({i, (i + k) % n, 1.0});
         }
     }
-    return binaryModel(n, std::vector<Real>(static_cast<std::size_t>(n), cost), std::move(lo),
-                       std::move(up), std::move(trips));
+    return binaryModel(n, std::vector<Real>(static_cast<std::size_t>(n), 1.0), std::move(lo),
+                       std::move(up), std::move(trips), upper);
 }
 
-/// The least objective over every 0/1 point, or infinity when none is
-/// feasible.
+/// The least objective over every integer point of the box [0, upper]^n, all
+/// columns with one upper bound, or infinity when none is feasible.
 Real bruteForce(const LpProblem& lp) {
-    REQUIRE(lp.num_cols <= 22);
+    const auto values = static_cast<std::uint64_t>(lp.col_upper[0]) + 1;
+    std::uint64_t points = 1;
+    for (Index j = 0; j < lp.num_cols; ++j) {
+        REQUIRE(lp.col_upper[j] == lp.col_upper[0]);
+        points *= values;
+        REQUIRE(points <= (std::uint64_t{1} << 22));
+    }
     const auto& csr = lp.matrix;
     std::vector<Real> x(static_cast<std::size_t>(lp.num_cols), 0.0);
     Real best = std::numeric_limits<Real>::infinity();
-    const std::uint32_t points = 1u << lp.num_cols;
-    for (std::uint32_t mask = 0; mask < points; ++mask) {
+    for (std::uint64_t point = 0; point < points; ++point) {
         Real value = 0.0;
+        std::uint64_t rest = point;
         for (Index j = 0; j < lp.num_cols; ++j) {
-            x[j] = ((mask >> j) & 1u) != 0 ? 1.0 : 0.0;
+            x[j] = static_cast<Real>(rest % values);
+            rest /= values;
             value += lp.obj[j] * x[j];
         }
         if (value >= best) {
@@ -226,20 +236,55 @@ std::vector<Model> symmetricModels() {
         {"circulant cover 10/3", circulantCover(10, 3)},
         {"circulant cover 13/4", circulantCover(13, 4)},
         {"circulant cover 12/5", circulantCover(12, 5)},
+        // General integers: a branch inside [0, 3] leaves a column of the
+        // third kind, neither at its lower nor its upper bound.
+        {"integer circulant cover 9/2", circulantCover(9, 2, 3.0, 3.0)},
+        {"integer circulant cover 8/3", circulantCover(8, 3, 4.0, 3.0)},
     };
 }
 
-MipResult solveModel(const LpProblem& lp, bool orbital_fixing, bool presolve,
-                     std::int64_t* fixing_nodes = nullptr) {
+/// A way to run the tree: presolve and cuts on or off, threads, and the
+/// conflict options that read node bounds.
+struct TreeSettings {
+    std::string name;
+    bool presolve = false;
+    Int threads = 1;
+    bool conflict_options = false;
+};
+
+std::vector<TreeSettings> treeSettings() {
+    return {
+        {"presolve and cuts off", false, 1, false},
+        {"presolve and cuts on", true, 1, false},
+        {"conflict restarts, bound learning, ray shortening, LP proofs", false, 1, true},
+        {"two threads", false, 2, false},
+    };
+}
+
+struct FixingCounts {
+    std::int64_t nodes = 0;
+    std::int64_t cutoffs = 0;
+};
+
+MipResult solveModel(const LpProblem& lp, bool orbital_fixing, const TreeSettings& settings,
+                     FixingCounts* counts = nullptr) {
     MipSolver solver;
     solver.setVerbose(false);
-    solver.setPresolve(presolve);
-    solver.setCutsEnabled(presolve);
+    solver.setPresolve(settings.presolve);
+    solver.setCutsEnabled(settings.presolve);
+    solver.setNumThreads(settings.threads);
+    if (settings.conflict_options) {
+        solver.setConflictRestartThreshold(1);
+        solver.setBoundConflictLearningEnabled(true);
+        solver.setConflictRayShorteningEnabled(true);
+        solver.setConflictLpProofsEnabled(true);
+    }
     solver.setOrbitalFixing(orbital_fixing);
     solver.load(lp);
     MipResult result = solver.solve();
-    if (fixing_nodes != nullptr) {
-        *fixing_nodes += solver.getSymmetryStats().orbital_fixing_nodes;
+    if (counts != nullptr) {
+        counts->nodes += solver.getSymmetryStats().orbital_fixing_nodes;
+        counts->cutoffs += solver.getSymmetryStats().orbital_fixing_cutoffs;
     }
     return result;
 }
@@ -329,27 +374,37 @@ TEST_CASE("Orbital fixing: scratch reused across calls and models", "[orbital-fi
 
 TEST_CASE("Orbital fixing: symmetric models keep their optimum, by enumeration",
           "[orbital-fixing]") {
-    std::int64_t fixing_nodes = 0;
-    for (const auto& model : symmetricModels()) {
-        for (const bool presolve : {false, true}) {
-            INFO(model.name << (presolve ? ", presolve and cuts on" : ", presolve and cuts off"));
-            REQUIRE_FALSE(detectSymmetry(model.lp).generators.empty());
-            const Real expected = bruteForce(model.lp);
-            const MipResult off = solveModel(model.lp, false, presolve);
-            const MipResult on = solveModel(model.lp, true, presolve, &fixing_nodes);
-            if (std::isinf(expected)) {
+    std::vector<Model> models = symmetricModels();
+    std::vector<Real> expected;
+    for (const auto& model : models) {
+        INFO(model.name);
+        REQUIRE_FALSE(detectSymmetry(model.lp).generators.empty());
+        expected.push_back(bruteForce(model.lp));
+    }
+    // Too large to enumerate. Two items to a bin: the root bound is 2, the
+    // optimum 3, so the tree branches under every setting.
+    models.push_back({"bin packing, five items", binPacking({4, 4, 4, 4, 4}, 4, 10)});
+    expected.push_back(3.0);
+    for (const auto& settings : treeSettings()) {
+        FixingCounts counts;
+        for (std::size_t m = 0; m < models.size(); ++m) {
+            INFO(models[m].name << ", " << settings.name);
+            const MipResult off = solveModel(models[m].lp, false, settings);
+            const MipResult on = solveModel(models[m].lp, true, settings, &counts);
+            if (std::isinf(expected[m])) {
                 CHECK(off.status == Status::Infeasible);
                 CHECK(on.status == Status::Infeasible);
                 continue;
             }
             REQUIRE(off.status == Status::Optimal);
             REQUIRE(on.status == Status::Optimal);
-            CHECK(off.objective == Catch::Approx(expected));
-            CHECK(on.objective == Catch::Approx(expected));
+            CHECK(off.objective == Catch::Approx(expected[m]));
+            CHECK(on.objective == Catch::Approx(expected[m]));
         }
+        INFO(settings.name);
+        // Fixing must have run in the trees of every setting.
+        CHECK(counts.nodes > 0);
     }
-    // Some of these trees branch, and fixing must have run in them.
-    CHECK(fixing_nodes > 0);
 }
 
 TEST_CASE("Orbital fixing: the tree uses the group and reports it", "[orbital-fixing]") {

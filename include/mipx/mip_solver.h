@@ -463,9 +463,10 @@ struct MipSymmetryStats {
     bool used_full_detection = false;
     double detect_work_units = 0.0;
     double cut_work_units = 0.0;
-    /// Orbital fixing (setOrbitalFixing): the generators it uses, the nodes
-    /// where it fixed a column, the columns it fixed over all of them, and the
-    /// nodes it found to hold no point to keep.
+    /// Orbital fixing (setOrbitalFixing): the generators it uses, the node
+    /// visits where it fixed a column (a node processed again after a side
+    /// is refuted counts again), the columns it fixed over all of them, and
+    /// the visits it found to hold no point to keep.
     Index orbital_fixing_generators = 0;
     std::int64_t orbital_fixing_nodes = 0;
     std::int64_t orbital_fixing_columns = 0;

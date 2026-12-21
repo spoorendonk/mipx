@@ -38,7 +38,10 @@ struct ColumnPermutation;
 /// branching decisions than its path does not, unless it rests on bounds that
 /// are explained by the model and the decisions it names. Nodes hand these
 /// fixings to conflict analysis as bounds without a reason, so it falls back
-/// to the whole path.
+/// to the whole path. Such a clause holds only in the tree that learned it,
+/// whose other nodes it never cuts into: a tree that branched in another
+/// order could hold its point in the region the clause removes. So the
+/// clauses must not outlive the tree, and a new tree must detect again.
 class OrbitalFixingPropagator {
 public:
     /// Reusable work arrays, one set per thread.
@@ -75,8 +78,9 @@ public:
     [[nodiscard]] bool empty() const { return num_generators_ == 0; }
     [[nodiscard]] Index numGenerators() const { return num_generators_; }
 
-    /// Lower the upper bound of every column that the path's decisions
-    /// allow to fix, in `lower` and `upper`, and append each to `tightened`.
+    /// Lower the upper bound in `upper` of every column that the path's
+    /// decisions allow to fix, given the node's bounds `lower` and `upper`,
+    /// and append each to `tightened`.
     Result apply(std::span<const BranchDecision> path, std::span<const Real> lower,
                  std::span<Real> upper, std::vector<Index>& tightened, Scratch& scratch) const;
 

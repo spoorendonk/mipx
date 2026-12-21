@@ -3899,7 +3899,9 @@ bool MipSolver::processNodeRound(
 
     // Orbital fixing (#1052), from this node's branching decisions alone. Its
     // fixings reach conflict analysis as bounds without a reason, so a
-    // conflict falls back to the whole path, which stays sound.
+    // conflict falls back to the whole path. That clause holds only in this
+    // tree: an in-tree restart keeps its open nodes, and a root restart
+    // clears the clause pool and detects again on its own model.
     if (!orbital_fixing_.empty() && !node.bound_changes.empty()) {
         symmetry_tightened.clear();
         const OrbitalFixingPropagator::Result fixed =
