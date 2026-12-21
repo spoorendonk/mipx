@@ -1253,13 +1253,14 @@ public:
     void setConflictLpProofsEnabled(bool enabled) { conflict_lp_proofs_enabled_ = enabled; }
     /// Cap those proofs' work at this share of the tree nodes' work (mostly
     /// their LPs), for proofs at bound prunes and at infeasible LPs apart. The first
-    /// `free_attempts` of each kind always run. A negative share, the default,
-    /// sets no cap.
+    /// `free_attempts` of each kind always run. A negative share sets no cap.
+    static constexpr Real kDefaultLpProofBudget = 0.1;
     static constexpr Int kLpProofFreeAttempts = 100;
     void setConflictLpProofBudget(Real share, Int free_attempts = kLpProofFreeAttempts) {
         conflict_lp_proof_budget_ = share;
         conflict_lp_proof_free_attempts_ = free_attempts;
     }
+    [[nodiscard]] Real getConflictLpProofBudget() const { return conflict_lp_proof_budget_; }
     /// Stop node LPs and strong-branch probes as soon as their dual bound
     /// proves that the incumbent cuts them off
     /// (DualSimplexSolver::setObjectiveCutoff, #889), and prune a child that a
@@ -2733,7 +2734,7 @@ private:
     bool reconvergence_cuts_enabled_ = false;
     bool conflict_ray_shortening_enabled_ = false;
     bool conflict_lp_proofs_enabled_ = false;
-    Real conflict_lp_proof_budget_ = -1.0;
+    Real conflict_lp_proof_budget_ = kDefaultLpProofBudget;
     Int conflict_lp_proof_free_attempts_ = kLpProofFreeAttempts;
     bool lp_objective_cutoff_enabled_ = true;
     bool tighten_refuted_sides_ = false;

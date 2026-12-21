@@ -112,6 +112,25 @@ TEST_CASE("CLI: root propagation row budget rejects invalid counts", "[cli][mip]
     }
 }
 
+TEST_CASE("CLI: --conflict-lp-proof-budget takes a share or none", "[cli][mip][conflicts]") {
+    const std::string solve = "'" + testDataDir() +
+                              "/knapsack4_bv.mps' --threads 1 --verbose --conflict-lp-proofs "
+                              "--conflict-lp-proof-budget ";
+    for (const auto* value : {"none", "0", "0.1"}) {
+        CAPTURE(value);
+        const auto run = runSolver(solve + value);
+        CHECK(run.exit_code == 0);
+        CHECK(run.mentions("Status: Optimal"));
+        CHECK(run.mentions("conflict_lp_proofs=on"));
+    }
+    for (const auto* value : {"-0.1", "nan", "inf", "0.1x", "nones"}) {
+        CAPTURE(value);
+        const auto run = runSolver(solve + value);
+        CHECK(run.exit_code != 0);
+        CHECK(run.mentions("Invalid --conflict-lp-proof-budget value"));
+    }
+}
+
 TEST_CASE("CLI: --probe-start reaches strong branching", "[cli][mip]") {
     const std::string solve =
         "'" + testDataDir() + "/root_cuts_mip.lp' --threads 1 --no-presolve --no-cuts --verbose ";

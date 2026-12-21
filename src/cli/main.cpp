@@ -280,13 +280,17 @@ int Cli::run(int argc, char* argv[]) {
             conflict_lp_proofs = true;
         } else if (arg == "--no-conflict-lp-proofs") {
             conflict_lp_proofs = false;
+        } else if (arg == "--conflict-lp-proof-budget" && i + 1 < argc &&
+                   std::string_view(argv[i + 1]) == "none") {
+            ++i;
+            conflict_lp_proof_budget = -1.0;
         } else if (arg == "--conflict-lp-proof-budget" && i + 1 < argc) {
             char* end = nullptr;
             const mipx::Real value = std::strtod(argv[++i], &end);
             if (end == argv[i] || *end != '\0' || !std::isfinite(value) || value < 0.0) {
                 std::fprintf(stderr,
                              "Invalid --conflict-lp-proof-budget value: %s (expected a "
-                             "non-negative number)\n",
+                             "non-negative number or none)\n",
                              argv[i]);
                 return 1;
             }
@@ -1627,7 +1631,9 @@ int Cli::run(int argc, char* argv[]) {
             solver.setReconvergenceCutsEnabled(reconvergence_cuts);
             solver.setConflictRayShorteningEnabled(conflict_ray_shortening);
             solver.setConflictLpProofsEnabled(conflict_lp_proofs);
-            solver.setConflictLpProofBudget(conflict_lp_proof_budget.value_or(-1.0));
+            if (conflict_lp_proof_budget) {
+                solver.setConflictLpProofBudget(*conflict_lp_proof_budget);
+            }
             solver.setLpObjectiveCutoffEnabled(lp_objective_cutoff);
             solver.setConflictBenchStats(collect_conflict_bench_stats);
             solver.setRapidLearningBenchStats(collect_rapid_learning_bench_stats);
