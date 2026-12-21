@@ -154,12 +154,17 @@ LpProblem oddWeights() {
     return binPacking({27, 29, 31, 35, 37, 41}, 4, 100);
 }
 
+/// Where a model's tree branches on its orbitope, so that fixing must fire:
+/// with presolve and cuts off, or under every setting.
+enum class Fires { Unchecked, Unpresolved, Always };
+
 /// Models whose group has a full orbitope, and with `others` whether it also
 /// has generators outside them.
 struct OrbitopeModel {
     std::string name;
     LpProblem lp;
     bool others = false;
+    Fires fires = Fires::Unchecked;
 };
 
 std::vector<OrbitopeModel> orbitopeModels() {
@@ -167,11 +172,12 @@ std::vector<OrbitopeModel> orbitopeModels() {
         // The weights differ: items of one weight are symmetric too, and then
         // the bins' group is not a component of its own.
         {"bin packing", binPacking({5, 4, 3, 2}, 3, 6)},
-        {"bin packing, a tight fit", binPacking({4, 3, 2, 1}, 3, 5)},
+        {"bin packing, a tight fit", binPacking({4, 3, 2, 1}, 3, 5), false, Fires::Unpresolved},
         {"bin packing, infeasible", binPacking({6, 5, 4, 3.5}, 3, 6)},
         // One unit to a machine: the root bound is 1.9, the optimum 3, so the
         // tree branches on general integers.
-        {"identical machines, general integers", machines({6, 7}, {2, 1}, 3, 10)},
+        {"identical machines, general integers", machines({6, 7}, {2, 1}, 3, 10), false,
+         Fires::Unpresolved},
         {"two bin packings", sideBySide(binPacking({3, 2, 1}, 2, 4), binPacking({4, 3}, 2, 6))},
         {"bin packing beside a circulant cover",
          sideBySide(binPacking({4, 3, 2}, 3, 6), circulantCover(7, 3)), true},
@@ -194,6 +200,19 @@ MipResult solveModel(const LpProblem& lp, Handling handling, const TreeSettings&
     solver.setPresolve(settings.presolve);
     solver.setCutsEnabled(settings.presolve);
     solver.setNumThreads(settings.threads);
+    // No primal heuristics: the tree itself must reach the optimum, so a
+    // fixing that cut off every optimum would show as a worse objective.
+    solver.setPreRootFeasibilityJumpEnabled(false);
+    solver.setPreRootLpFreeEnabled(false);
+    solver.setPreRootLpLightEnabled(false);
+    solver.setRootFeasibilityJumpRestarts(0);
+    solver.setRootLpRoundingIterLimit(0);
+    solver.setRootCentralRoundingEnabled(false);
+    solver.setRootHeuristicThresholds(1, 1);
+    solver.setRootSubMipsEnabled(false);
+    solver.setSubMipRensEnabled(false);
+    solver.setSubMipRinsEnabled(false);
+    solver.setIncumbentDive(0);
     if (settings.conflict_options) {
         solver.setConflictRestartThreshold(1);
         // A restart needs more open nodes than it keeps: two, not 32.
@@ -449,7 +468,7 @@ TEST_CASE("Orbitopal fixing: models with orbitopes keep their optimum, by enumer
         expected.push_back(bruteForce(model.lp));
     }
     // Too large to enumerate, and the tree branches under every setting.
-    models.push_back({"bin packing, odd weights", oddWeights()});
+    models.push_back({"bin packing, odd weights", oddWeights(), false, Fires::Always});
     expected.push_back(3.0);
     for (const auto& settings : treeSettings()) {
         for (const Handling handling : {Handling::Orbitopal, Handling::Both}) {
@@ -463,6 +482,12 @@ TEST_CASE("Orbitopal fixing: models with orbitopes keep their optimum, by enumer
                 total.nodes += counts.nodes;
                 total.conflicts += counts.conflicts;
                 total.restarts += counts.restarts;
+                // Fixing must have run in each tree that branches on the
+                // orbitope, so that a lost optimum would show in its value.
+                if (models[m].fires == Fires::Always ||
+                    (models[m].fires == Fires::Unpresolved && !settings.presolve)) {
+                    CHECK(counts.stats.orbitopal_fixing_nodes > 0);
+                }
                 if (!settings.presolve) {
                     CHECK(counts.stats.orbitopal_fixing_orbitopes > 0);
                     // Orbital fixing takes only the generators outside them.
