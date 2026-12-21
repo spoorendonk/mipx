@@ -712,9 +712,15 @@ private:
             child.first = cell_[below.vertex] == below.cell ? below.vertex : -1;
             frames_.push_back(std::move(child));
         }
-        // Frames left mean the limit stopped the search; none left mean it
-        // refuted y, even when the last pop crossed the limit.
-        if (!found && !out_of_work_ && !frames_.empty()) {
+        // Given up only when the limit left a vertex untried. Frames left may
+        // all be exhausted: the root tries y only, and the dead end or pop
+        // that crossed the limit may have ended the last frame's list. An
+        // unlisted frame below the root has one: its cell has two or more.
+        const bool untried = std::any_of(frames_.begin(), frames_.end(), [d](const Frame& f) {
+            return (f.first >= 0 && !f.first_tried) ||
+                   (f.level != d && (!f.listed || f.next < f.candidates.size()));
+        });
+        if (!found && !out_of_work_ && untried) {
             ++given_up_;
         }
         frames_.clear();
