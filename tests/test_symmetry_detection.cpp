@@ -276,6 +276,7 @@ TEST_CASE("Symmetry detection: the Petersen graph's vertex cover has 120 symmetr
     requireAllSymmetries(lp, result);
     REQUIRE(result.orbits.size() == 1);
     CHECK(result.columns_moved == 10);
+    CHECK(result.candidates_given_up == 0);
     CHECK(groupOrder(result, lp.num_cols) == 120);
 }
 

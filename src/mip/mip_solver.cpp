@@ -1730,10 +1730,10 @@ void logSymmetryDetection(Logger& log, const LpProblem& problem) {
     }
     log.log(
         "Symmetry detection: %zu generators, %zu column orbits, %d columns moved, %zu full "
-        "orbitopes on %d columns, %.3f work, %.2f s%s.\n",
+        "orbitopes on %d columns, %.3f work, %.2f s, %d candidates given up%s.\n",
         found.generators.size(), found.orbits.size(), found.columns_moved, found.orbitopes.size(),
         orbitope_columns, static_cast<double>(found.work) * kSymmetryWorkUnit, seconds,
-        found.work_limit_reached ? ", stopped at its work limit" : "");
+        found.candidates_given_up, found.work_limit_reached ? ", stopped at its work limit" : "");
 }
 
 }  // namespace

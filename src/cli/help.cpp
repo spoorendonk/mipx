@@ -713,7 +713,7 @@ HelpGroup treeGroup(const CliOptions& c) {
              "Turn symmetry handling off. It is " + onOff(c.symmetry_enabled) + " by default", ""},
             {"--symmetry-detect", "",
              "Detect general symmetry on the presolved model and print what it finds. The solve "
-             "is unchanged",
+             "does not use it; its time counts against --time-limit",
              onOff(c.symmetry_detect)},
         }};
 }

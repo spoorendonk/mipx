@@ -1153,8 +1153,9 @@ public:
     [[nodiscard]] Int getNestedSubMipCutRounds() const { return nested_submip_cut_rounds_; }
     void setSymmetryEnabled(bool enabled) { symmetry_enabled_ = enabled; }
     /// Run detectSymmetry() on the presolved model and log what it finds
-    /// when the log is verbose. Report-only: the solve, its work and its
-    /// limits are the same as without it. Off by default.
+    /// when the log is verbose. Report-only: nothing in the solve reads it and
+    /// its work is not counted, but its time counts against a time limit.
+    /// Off by default.
     void setSymmetryDetectionReport(bool enabled) { symmetry_detection_report_ = enabled; }
     [[nodiscard]] bool getSymmetryDetectionReport() const { return symmetry_detection_report_; }
     void setExactRefinementMode(ExactRefinementMode mode) { exact_refinement_mode_ = mode; }

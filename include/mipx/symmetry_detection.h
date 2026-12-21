@@ -49,6 +49,10 @@ struct SymmetryDetectionResult {
     /// It stopped at SymmetryDetectionOptions::work_limit, so the group can
     /// be larger than its generators make.
     bool work_limit_reached = false;
+    /// Images given up after SymmetryDetectionOptions::candidate_dead_ends
+    /// dead ends. When it is not zero the group can also be larger than its
+    /// generators make.
+    Index candidates_given_up = 0;
     std::uint64_t work = 0;
     /// Generators that move a column. Generators that move rows only are
     /// used in the search but not reported.

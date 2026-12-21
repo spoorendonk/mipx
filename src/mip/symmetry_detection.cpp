@@ -226,6 +226,7 @@ public:
 
     [[nodiscard]] bool outOfWork() const { return out_of_work_; }
     [[nodiscard]] std::uint64_t work() const { return work_; }
+    [[nodiscard]] Index givenUp() const { return given_up_; }
     [[nodiscard]] const std::vector<SparsePermutation>& generators() const { return generators_; }
     UnionFind& orbits() { return orbits_; }
 
@@ -711,6 +712,9 @@ private:
             child.first = cell_[below.vertex] == below.cell ? below.vertex : -1;
             frames_.push_back(std::move(child));
         }
+        if (!found && !out_of_work_ && dead_ends > dead_end_limit_) {
+            ++given_up_;
+        }
         frames_.clear();
         undoTo(base);
         return found;
@@ -768,6 +772,7 @@ private:
     Int dead_end_limit_;
     std::uint64_t work_ = 0;
     bool out_of_work_ = false;
+    Index given_up_ = 0;
 
     std::vector<Index> elem_;
     std::vector<Index> pos_;
@@ -1008,6 +1013,7 @@ SymmetryDetectionResult detectSymmetry(const LpProblem& problem,
     detector.run();
     result.work = detector.work();
     result.work_limit_reached = detector.outOfWork();
+    result.candidates_given_up = detector.givenUp();
 
     const Index nc = problem.num_cols;
     for (const auto& gen : detector.generators()) {

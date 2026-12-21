@@ -365,7 +365,8 @@ Tree search (MIP):
   --tree-presolve-depth-frequency N       Run it at every Nth depth (default 3)
   --no-symmetry                           Turn symmetry handling off. It is on by default
   --symmetry-detect                       Detect general symmetry on the presolved model and print
-                                          what it finds. The solve is unchanged (default off)
+                                          what it finds. The solve does not use it; its time counts
+                                          against --time-limit (default off)
 
 Conflicts and restarts in the tree (MIP):
   --[no-]conflicts                        Learn conflicts from infeasible nodes (default on)
