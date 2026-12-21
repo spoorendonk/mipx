@@ -4004,6 +4004,34 @@ bool MipSolver::processNodeRound(
         }
     }
 
+    // Orbitopal fixing (#1053), from this node's branching decisions alone and
+    // on the orbitopes alone, whose generators orbital fixing does not use.
+    // Its fixings reach conflict analysis as orbital fixing's do.
+    if (!orbitopal_fixing_.empty() && !node.bound_changes.empty()) {
+        symmetry_tightened.clear();
+        const OrbitopalFixingPropagator::Result fixed =
+            orbitopal_fixing_.apply(node.bound_changes, current_lower, current_upper,
+                                    symmetry_tightened, node_scratch.orbitopal_fixing);
+        node_work_out += static_cast<double>(fixed.work) * kSymmetryWorkUnit;
+        for (Index j : symmetry_tightened) {
+            lp.setColBounds(j, current_lower[j], current_upper[j]);
+            touched_vars.push_back(j);
+        }
+        if (fixed.fixed > 0) {
+            orbitopal_fixing_nodes_.fetch_add(1, std::memory_order_relaxed);
+            orbitopal_fixing_columns_.fetch_add(fixed.fixed, std::memory_order_relaxed);
+        }
+        if (!fixed.feasible) {
+            orbitopal_fixing_cutoffs_.fetch_add(1, std::memory_order_relaxed);
+            if (use_conflicts) {
+                learnPathConflict();
+            }
+            node_stats.bound_apply_seconds +=
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            return false;
+        }
+    }
+
     // Carry the root-derived global reduced-cost fixings into this node's bound
     // vectors. This is a replay of recorded bound changes, not a recomputation:
     // no reduced costs are consulted here. Bounds looser than the global record
@@ -8281,6 +8309,10 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     orbital_fixing_nodes_.store(0, std::memory_order_relaxed);
     orbital_fixing_columns_.store(0, std::memory_order_relaxed);
     orbital_fixing_cutoffs_.store(0, std::memory_order_relaxed);
+    orbitopal_fixing_.clear();
+    orbitopal_fixing_nodes_.store(0, std::memory_order_relaxed);
+    orbitopal_fixing_columns_.store(0, std::memory_order_relaxed);
+    orbitopal_fixing_cutoffs_.store(0, std::memory_order_relaxed);
     exact_refinement_stats_ = {};
     probing_stats_ = {};
     cutoff_probing_stats_ = {};
@@ -8593,22 +8625,37 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         logSymmetryDetection(log_, working_problem);
     }
 
-    // Orbital fixing (#1052) reads the group of the model the tree solves.
-    // The rows added later are cuts valid for it, so the group stays one of
-    // the tree's symmetries.
-    if (orbital_fixing_enabled_ && !working_problem.hasNativeSos() && !presolver.isInfeasible()) {
-        const SymmetryDetectionResult found = detectSymmetry(working_problem);
+    // Orbital (#1052) and orbitopal (#1053) fixing read the group of the
+    // model the tree solves. The rows added later are cuts valid for it, so
+    // the group stays one of the tree's symmetries.
+    if ((orbital_fixing_enabled_ || orbitopal_fixing_enabled_) && !working_problem.hasNativeSos() &&
+        !presolver.isInfeasible()) {
+        SymmetryDetectionResult found = detectSymmetry(working_problem);
         const double detect_work = static_cast<double>(found.work) * kSymmetryWorkUnit;
         symmetry_pre_work += detect_work;
         symmetry_stats_.detect_work_units += detect_work;
-        if (!found.skipped && !found.generators.empty()) {
+        if (orbitopal_fixing_enabled_ && !found.skipped && !found.orbitopes.empty()) {
+            orbitopal_fixing_.load(found.orbitopes, working_problem.col_lower,
+                                   working_problem.col_upper, working_problem.col_type);
+            // An orbitope is a component of the generators: orbital fixing
+            // takes the others, so each part of the group is handled once.
+            std::erase_if(found.generators, [&](const ColumnPermutation& gen) {
+                return orbitopal_fixing_.handles(gen.cols.front());
+            });
+        }
+        if (orbital_fixing_enabled_ && !found.skipped && !found.generators.empty()) {
             orbital_fixing_.load(found.generators, working_problem.col_lower,
                                  working_problem.col_upper, working_problem.col_type);
         }
         symmetry_stats_.orbital_fixing_generators = orbital_fixing_.numGenerators();
+        symmetry_stats_.orbitopal_fixing_orbitopes = orbitopal_fixing_.numOrbitopes();
         if (verbose_ && !orbital_fixing_.empty()) {
             log_.log("Orbital fixing: %d generators on the presolved model.\n",
                      orbital_fixing_.numGenerators());
+        }
+        if (verbose_ && !orbitopal_fixing_.empty()) {
+            log_.log("Orbitopal fixing: %d orbitopes on the presolved model.\n",
+                     orbitopal_fixing_.numOrbitopes());
         }
     }
 
@@ -11302,6 +11349,18 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
                  static_cast<long long>(symmetry_stats_.orbital_fixing_nodes),
                  static_cast<long long>(symmetry_stats_.orbital_fixing_columns),
                  static_cast<long long>(symmetry_stats_.orbital_fixing_cutoffs));
+    }
+    symmetry_stats_.orbitopal_fixing_nodes =
+        orbitopal_fixing_nodes_.load(std::memory_order_relaxed);
+    symmetry_stats_.orbitopal_fixing_columns =
+        orbitopal_fixing_columns_.load(std::memory_order_relaxed);
+    symmetry_stats_.orbitopal_fixing_cutoffs =
+        orbitopal_fixing_cutoffs_.load(std::memory_order_relaxed);
+    if (verbose_ && !orbitopal_fixing_.empty()) {
+        log_.log("Orbitopal fixing: nodes=%lld columns=%lld cutoffs=%lld\n",
+                 static_cast<long long>(symmetry_stats_.orbitopal_fixing_nodes),
+                 static_cast<long long>(symmetry_stats_.orbitopal_fixing_columns),
+                 static_cast<long long>(symmetry_stats_.orbitopal_fixing_cutoffs));
     }
 
     if (verbose_ && objective_propagator_.loaded()) {

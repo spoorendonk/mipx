@@ -372,6 +372,12 @@ Tree search (MIP):
                                           maps onto a column branched to its lower bound. When on,
                                           it replaces the symmetry handling that --no-symmetry turns
                                           off, and runs with or without --no-symmetry (default off)
+  --[no-]orbitopal-fixing                 Detect full orbitopes on the presolved model and use them
+                                          in the tree: at each node, fix what keeps each orbitope's
+                                          columns sorted on the rows branched on. With
+                                          --orbital-fixing, that handles the rest of the symmetry.
+                                          Like it, it replaces the symmetry handling that
+                                          --no-symmetry turns off (default off)
 
 Conflicts and restarts in the tree (MIP):
   --[no-]conflicts                        Learn conflicts from infeasible nodes (default on)

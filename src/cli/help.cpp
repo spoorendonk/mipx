@@ -721,6 +721,12 @@ HelpGroup treeGroup(const CliOptions& c) {
              "on, it replaces the symmetry handling that --no-symmetry turns off, and runs with or "
              "without --no-symmetry",
              onOff(c.orbital_fixing)},
+            {"--[no-]orbitopal-fixing", "",
+             "Detect full orbitopes on the presolved model and use them in the tree: at each node, "
+             "fix what keeps each orbitope's columns sorted on the rows branched on. With "
+             "--orbital-fixing, that handles the rest of the symmetry. Like it, it replaces the "
+             "symmetry handling that --no-symmetry turns off",
+             onOff(c.orbitopal_fixing)},
         }};
 }
 
