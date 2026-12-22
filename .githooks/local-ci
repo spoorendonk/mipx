@@ -1,5 +1,5 @@
 #!/bin/sh
-# wcp: local-ci base=3a9e063ecce5
+# wcp: local-ci base=46bc0c99c142
 # The local CI of `pre-push`, which sources this file from beside itself once
 # its own checks pass (#1741): the project's `## Build & Test` blocks from
 # CLAUDE.md, run on the tip of each branch the push updates, and the gate
@@ -1410,9 +1410,10 @@ sha256() {
 
 # Whether every path of `$1`, one per line, is a hook wcp wrote, unedited, at
 # commit `$2` ("A smoke gate for wcp's own hooks"): as `wcp.adapters.provenance`
-# judges it, the first `base=` field of a `# wcp: ` line is the first twelve hex
-# digits of the SHA-256 of the file without those lines. Not for no path, nor
-# where there is no tool to take the digest with.
+# judges it, the first `base=` field of a `# wcp: ` line, or of one under the
+# neutral key `# managed-file: ` (#2230), is the first twelve hex digits of the
+# SHA-256 of the file without those lines. Not for no path, nor where there is no
+# tool to take the digest with.
 stamped_hooks_only() {
 	command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1 || return 1
 	hooks_seen=''
@@ -1422,7 +1423,7 @@ stamped_hooks_only() {
 		case $hook_path in .githooks/*) ;; *) return 1 ;; esac
 		hook_blob=$(git rev-parse -q --verify "$2:$hook_path" 2>/dev/null) || return 1
 		hook_base=$(git cat-file blob "$hook_blob" | awk '
-			index($0, "# wcp: ") == 1 {
+			index($0, "# wcp: ") == 1 || index($0, "# managed-file: ") == 1 {
 				for (i = 3; i <= NF; i++)
 					if (index($i, "base=") == 1) { print substr($i, 6); exit }
 			}')
@@ -1437,7 +1438,9 @@ stamped_hooks_only() {
 		hook_nl=0
 		[ -n "$(git cat-file blob "$hook_blob" | tail -c 1)" ] || hook_nl=1
 		hook_digest=$(git cat-file blob "$hook_blob" | awk -v nl="$hook_nl" '
-			index($0, "# wcp: ") != 1 { printf "%s%s", (kept++ ? "\n" : ""), $0 }
+			index($0, "# wcp: ") != 1 && index($0, "# managed-file: ") != 1 {
+				printf "%s%s", (kept++ ? "\n" : ""), $0
+			}
 			END { if (nl && kept) printf "\n" }' | sha256 | cut -c1-12)
 		[ "$hook_digest" = "$hook_base" ] || return 1
 		hooks_seen=1
