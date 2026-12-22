@@ -1,5 +1,5 @@
 #!/bin/sh
-# wcp: local-ci base=a5c9e0fefc38
+# wcp: local-ci base=3a9e063ecce5
 # The local CI of `pre-push`, which sources this file from beside itself once
 # its own checks pass (#1741): the project's `## Build & Test` blocks from
 # CLAUDE.md, run on the tip of each branch the push updates, and the gate
@@ -71,6 +71,31 @@ GATE_KEEP=' HOME USER LOGNAME SHELL LANG TMPDIR SSH_AUTH_SOCK XDG_CONFIG_HOME XD
 #: `tests/test_local_ci.py` holds it to every one the hook and this file set at
 #: their top level.
 HOOK_VARS=' TRUNKS RECEIPTS GATES SELF LOCAL_CI QUEUE_MARKS GATE_KEEP HOOK_VARS DURATION_AWK GIT_PATH_AWK LOCK_GRACE LOCK_MADE GATE_PROFILE_AWK CCACHE_STATSLOG PY_PARSE IFS PS1 PS2 PS4 OPTIND OPTARG PWD OLDPWD PPID LINENO ENV CDPATH '
+
+# The blob id of commit `$1`'s CLAUDE.md; nothing when it has none. Where it is
+# a link, that of the file of the same commit it leads to (#2218): `git show`
+# prints the link's target, which holds no block, so nothing would run. Fails
+# when git finds no file there: a link that leads nowhere, out of the commit, to
+# itself or to a directory. git does not follow a target beginning `./`.
+claude_blob() {
+	found=$(printf '%s:CLAUDE.md\n' "$1" |
+		git cat-file --batch-check --follow-symlinks 2>/dev/null)
+	case $found in
+	"$1:CLAUDE.md missing") ;;
+	# What git says of a link it cannot follow, before a line of the link's own.
+	symlink\ * | dangling\ * | loop\ * | notdir\ *) return 1 ;;
+	*" blob "*) printf '%s\n' "${found%% *}" ;;
+	*) return 1 ;;
+	esac
+}
+
+# Commit `$1`'s CLAUDE.md, through `claude_blob`. Returns 2 when it has none, and
+# 1 when it cannot be read, which a caller refuses or gates, never skips.
+claude_text() {
+	blob=$(claude_blob "$1") || return 1
+	[ -n "$blob" ] || return 2
+	git cat-file blob "$blob" 2>/dev/null || return 1
+}
 
 # The `$1` block under `## Build & Test`, from the CLAUDE.md on stdin.
 extract_block() {
@@ -896,7 +921,7 @@ local_ci() {
 		fi
 	fi
 
-	claude=$(git show "$sha:CLAUDE.md" 2>/dev/null)
+	claude=$(claude_text "$sha")
 	ok=1
 	begun=$(now)
 	# The precheck has run before this, on its own ("A precheck").
@@ -958,6 +983,7 @@ local_ci() {
 			esac
 			# The same environment whoever pushes (#1723), before this hook's own.
 			gate_env_apply
+			nproc_on_path
 			PATH="$tools$PATH"
 			if [ -n "$venv" ]; then
 				Python_ROOT_DIR=$venv
@@ -1111,7 +1137,7 @@ ENTRIES
 # environment sets and hooks.localCiEnv does not.
 check_ci_env() {
 	ci_env_past=$ci_env_over
-	lines=$(git show "$1:CLAUDE.md" 2>/dev/null | extract_block ci-env)
+	lines=$(claude_text "$1" | extract_block ci-env)
 	[ -n "$lines" ] || return 0
 	env_ok=0
 	heredoc_read=''
@@ -1333,6 +1359,17 @@ gate_env_apply() {
 		fi
 	done
 	PATH=$gate_path
+	export PATH
+}
+
+# In a block's subshell, within an admission that made an `nproc` of its own
+# (`WCP_BUILD_NPROC`, its directory): first on PATH where the PATH the block now
+# has, a gate profile's say, holds none that reports `OMP_NUM_THREADS`, the
+# admission's jobs, as macOS holds none at all (#2210).
+nproc_on_path() {
+	[ -n "${WCP_BUILD_NPROC:-}" ] && [ -x "$WCP_BUILD_NPROC/nproc" ] || return 0
+	[ "$(env -u OMP_THREAD_LIMIT OMP_NUM_THREADS=7919 nproc 2>/dev/null)" = 7919 ] ||
+		PATH="$WCP_BUILD_NPROC:$PATH"
 	export PATH
 }
 
@@ -1583,7 +1620,7 @@ while heredoc_read=1; read -r local_ref local_sha remote_ref remote_sha extra; d
 		[ "${PRE_PUSH_QUEUE_GATE:-0}" = 1 ] || continue
 		# The runner's precheck asks for a dry run of an entry, precheck only
 		# (#623); any other gate of a `quick` block's entry is the runner's own.
-		if [ -z "$precheck_only" ] && git show "$local_sha:CLAUDE.md" 2>/dev/null | has_quick_block; then
+		if [ -z "$precheck_only" ] && claude_text "$local_sha" | has_quick_block; then
 			err "=== Local CI: the quick block is the submit check; the runner gates it ==="
 			continue
 		fi
@@ -1605,6 +1642,12 @@ while heredoc_read=1; read -r local_ref local_sha remote_ref remote_sha extra; d
 		files='/unknown'
 	else
 		files=$(printf '%s\n' "$files" | awk "$GIT_PATH_AWK")
+		# A change to the file a linked CLAUDE.md leads to is one to CLAUDE.md
+		# (#2218), which git names only when the link itself changes.
+		if ! printf '%s\n' "$files" | grep -qx 'CLAUDE\.md' &&
+			[ "$(claude_blob "$base")" != "$(claude_blob "$local_sha")" ]; then
+			files=$(printf '%s\n%s' "$files" CLAUDE.md)
+		fi
 	fi
 	pushed=$(printf '%s\n%s' "$pushed" "$(printf '%s\n' "$files" | sed "s|^|$local_sha |")")
 	bases=$(printf '%s\n%s %s' "$bases" "$local_sha" "${base:--}")
@@ -1623,7 +1666,7 @@ shas=$(printf '%s\n' "$pushed" | awk 'NF { print $1 }' | awk '!seen[$0]++')
 # Can root CLAUDE.md count as prose? Compare the gate's inputs as extracted
 # by the hook. An unreadable or ambiguous base cannot establish equality.
 full_ci_blocks_unchanged() {
-	[ -n "$1" ] && before=$(git show "$1:CLAUDE.md" 2>/dev/null) || return 1
+	[ -n "$1" ] && before=$(claude_text "$1") || return 1
 	for tag in clean build test ci-code ci-env precheck quick rerun; do
 		[ "$(printf '%s\n' "$before" | extract_block "$tag")" = \
 			"$(printf '%s\n' "$2" | extract_block "$tag")" ] || return 1
@@ -1647,7 +1690,17 @@ ci_plan() {
 		$1 == sha { if (b == "") b = $2; else if (b != $2) b = "-" }
 		END { if (b != "-") print b }')
 	ci_kind=none
-	if ! claude=$(git show "$1:CLAUDE.md" 2>/dev/null); then
+	claude=$(claude_text "$1")
+	claude_read=$?
+	if [ "$claude_read" = 1 ]; then
+		if [ "$mode" = false ]; then
+			# Said to be off below, which refuses nothing.
+			ci_kind=full
+			return 0
+		fi
+		err "Push blocked: CLAUDE.md is no file git can read at $(printf '%.12s' "$1"), so its blocks are unknown: a link must lead to a file of the same commit, by a relative path not beginning \`./\` (\`ln -sfn AGENTS.md CLAUDE.md\`)."
+		return 1
+	elif [ "$claude_read" != 0 ]; then
 		ci_note="=== Local CI: skipped for $(printf '%.12s' "$1"), which has no CLAUDE.md ==="
 		return 0
 	fi

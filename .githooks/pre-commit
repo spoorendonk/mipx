@@ -1,5 +1,5 @@
 #!/bin/sh
-# wcp: pre-commit base=57954eb1d5e6
+# wcp: pre-commit base=2b11b910cbb2
 # Format, lint and type-check the Python half, and check the C++ half's format,
 # before the commit is made.
 #
@@ -93,7 +93,38 @@ ci_block() {
 
 has_ci_block() { ci_block "$1" | grep -q '[^[:space:]]'; }
 
-if [ -z "$precheck" ] && staged_claude=$(git show :CLAUDE.md 2>/dev/null) &&
+# The staged CLAUDE.md. Where it is a link, the staged file it leads to (#2218),
+# which git follows in a tree and not in the index; `git show` prints the link's
+# target. A link git cannot follow refuses the commit, as pre-push would.
+read_staged_claude() {
+	case $(git ls-files --stage -- CLAUDE.md 2>/dev/null) in
+	120000*) ;;
+	*)
+		git show :CLAUDE.md 2>/dev/null
+		return
+		;;
+	esac
+	tree=$(git write-tree 2>/dev/null) || return 1
+	found=$(printf '%s:CLAUDE.md\n' "$tree" |
+		git cat-file --batch-check --follow-symlinks 2>/dev/null)
+	case $found in
+	# What git says of a link it cannot follow, before a line of the link's own.
+	symlink\ * | dangling\ * | loop\ * | notdir\ *) return 3 ;;
+	*" blob "*) git cat-file blob "${found%% *}" ;;
+	*) return 3 ;;
+	esac
+}
+
+staged_claude=''
+if [ -z "$precheck" ]; then
+	staged_claude=$(read_staged_claude)
+	if [ $? = 3 ]; then
+		printf 'pre-commit: the staged CLAUDE.md is a link git cannot follow to a staged file, so its blocks are unknown. Stage the file it leads to, by a relative path not beginning `./` (`ln -sfn AGENTS.md CLAUDE.md`).\n' >&2
+		exit 1
+	fi
+fi
+
+if [ -n "$staged_claude" ] &&
 	has_ci_block quick &&
 	ci_block precheck | grep -Eq '^[[:space:]]*sh[[:space:]]+\.githooks/pre-commit[[:space:]]+--precheck([[:space:]]|$)' &&
 	{ has_ci_block build || has_ci_block test; }; then
