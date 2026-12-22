@@ -1,6 +1,10 @@
 # Design notes
 
-Notes on the MIP solver that outlive any one roadmap.
+Notes on the MIP search, the LP code and the kernels under them that outlive
+any one roadmap. Read them before you change either solver, a presolve or
+solver default, the sparse storage, BLAS or SIMD code.
+
+## MIP search
 
 - **A restart never drops open nodes.** It resets the queue policy and keeps
   every unexplored node. Throwing queued nodes away turns the restart into a
@@ -19,3 +23,33 @@ Notes on the MIP solver that outlive any one roadmap.
 - **Deterministic mode stays reproducible** from run to run at a fixed thread
   count, unless a time limit ends the solve or one of its stages. It is a tool
   for measuring and debugging, not a goal in itself.
+
+## Defaults
+
+- `MipSolver` does not start from the LP defaults but from
+  `DualSimplexOptions::mip()`: `legacy()`, the defaults before #609, with the
+  faster passes that keep its path.
+- A presolve default belongs where it was measured. `PresolveOptions`' member
+  defaults are an LP's under any method; a rule that only one LP method's
+  panel or a MIP panel supports goes on in `PresolveOptions::dualSimplex()`,
+  `barrier()` or `mip()`, not in its member default.
+
+## Basis updates
+
+"FT" in the code is not always Forrest-Tomlin. Only the default LP path has
+the true update (the spike in U, one row eta per update). The MIP's dual
+simplex and `--legacy-lp-defaults` keep the product form under the same name
+(`SparseLU::updateFromFtranColumn`, `applyFTSparse`, `applyFTTransposeSparse`).
+
+## Storage and kernels
+
+- Sparse storage is CSR first, the CSC built lazily. Never store both eagerly.
+- BLAS and LAPACK are allowed as dense kernels, not solvers (`MIPX_USE_BLAS`,
+  with mipx's own loops as the fallback). BLAS threads follow
+  `BarrierOptions::threads` (`--threads`), so one-thread panels stay
+  one-thread. The library is `dlopen`ed on first use, never linked: OpenBLAS
+  reserves its thread pool when it loads, which failed every mipx binary under
+  `ulimit -v`. Keep it that way.
+- Hand-written SIMD goes through `src/simd.h`, whose portable type the tests
+  hold the others to. Raw intrinsics elsewhere only for what its types have no
+  operation for, beside a scalar loop.
