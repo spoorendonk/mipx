@@ -7,7 +7,7 @@
 # `.checking-tools`, one `name version` line per tool, which the git hooks read
 # and hold both tools to. The hooks run only the pinned build in wcp's tools
 # directory, `${XDG_DATA_HOME:-~/.local/share}/wcp/tools/<tool>/<version>/bin`,
-# which plain uv installs: CLAUDE.md (C++) has the command. This check
+# which plain uv installs: AGENTS.md (C++) names the page with the command. This check
 # searches that directory first, then this checkout's `.venv/bin`
 # (pyproject.toml's `dev` group, for editors), then PATH. At configure, a
 # missing tool, or one of another major version than its pin's, is a warning,
@@ -66,7 +66,7 @@ foreach(_mipx_tool IN ITEMS clang-format clang-tidy)
     find_program(${_mipx_var} NAMES ${_mipx_tool} NO_CACHE)
     if(NOT ${_mipx_var})
         _mipx_clang_tools_complain(
-            "${_mipx_tool} not found; CLAUDE.md (C++) names the command that installs ${_mipx_clang_pin}")
+            "${_mipx_tool} not found; dev/building-and-testing.md has the command that installs ${_mipx_clang_pin}")
         continue()
     endif()
     execute_process(COMMAND "${${_mipx_var}}" --version
@@ -77,7 +77,7 @@ foreach(_mipx_tool IN ITEMS clang-format clang-tidy)
     endif()
     if(NOT CMAKE_MATCH_1 STREQUAL _mipx_clang_major)
         _mipx_clang_tools_complain("${${_mipx_var}} is ${_mipx_tool} ${_mipx_version}, not \
-${_mipx_clang_pin} as .checking-tools pins; CLAUDE.md (C++) names the command that installs it")
+${_mipx_clang_pin} as .checking-tools pins; dev/building-and-testing.md has the command that installs it")
     else()
         message(STATUS "clang tools: ${_mipx_tool} ${_mipx_version} (${${_mipx_var}})")
     endif()

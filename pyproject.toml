@@ -21,7 +21,7 @@ test = ["pytest>=8.0"]
 
 # The group's clang tools, exactly the version `.checking-tools` pins (#262),
 # in .venv/bin for editors and the CMake check. The hooks do not use these:
-# they run the pinned build in wcp's tools directory (CLAUDE.md, C++; #769).
+# they run the pinned build in wcp's tools directory (dev/building-and-testing.md; #769).
 [dependency-groups]
 dev = ["clang-format==22.1.8", "clang-tidy==22.1.8"]
 # The docs site (docs/conf.py), which python/tests/test_docs.py builds.

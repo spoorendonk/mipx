@@ -270,7 +270,7 @@ endif()
 #
 # mipx-lpseq-replay-highs replays the same LP sequences on HiGHS through its
 # API (warm as well as cold), for comparison benches. Opt-in and OFF by
-# default; the mipx library never links HiGHS (CLAUDE.md, "No external
+# default; the mipx library never links HiGHS (AGENTS.md, "No external
 # solver dependencies": bench targets only). HiGHS is the v1.16.1 release
 # archive, pinned by hash, built static with HiPO (needs a BLAS, e.g.
 # libopenblas-dev).
