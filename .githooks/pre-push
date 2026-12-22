@@ -1,5 +1,5 @@
 #!/bin/sh
-# wcp: pre-push base=e086b3edf9ee
+# wcp: pre-push base=df64c2c4c029
 # Linear history on the trunk, then the review receipt.
 #
 # A real file in this repository, not a shim — see the note in `commit-msg` for
@@ -281,8 +281,9 @@ fi
 # is one. A remote that cannot be asked is said, not a refusal; the push
 # itself will find out whether it answers. Only the trunks above are guarded.
 # While a host runs the queue, its runner puts a deleted ref back: taking a
-# queue off is removing it from that host, then deleting the ref,
-# `git push origin :refs/wcp/merge-queue/<trunk>`.
+# queue off is removing it from that host, then deleting the ref and the one the
+# queue keeps beside it under a neutral name (#2235), `git push origin
+# :refs/wcp/merge-queue/<trunk> :refs/merge-queue/<trunk>`.
 QUEUE_MARKS='refs/wcp/merge-queue'
 if [ "${PRE_PUSH_QUEUE_LANDING:-0}" != 1 ] && [ -z "$admit_asked" ]; then
 	heredoc_read=''
