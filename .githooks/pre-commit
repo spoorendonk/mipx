@@ -1,5 +1,5 @@
 #!/bin/sh
-# wcp: pre-commit base=b9227cf87938
+# wcp: pre-commit base=9de902a116ff
 # Format, lint and type-check the Python half, and check the C++ half's format,
 # before the commit is made.
 #
@@ -37,9 +37,10 @@
 #
 # **The formatters run first, and fix (#1423).** Before any check, a commit
 # has ruff's safe fixes and its format applied to the staged Python files, and
-# clang-format format the staged C++ ones where a top-level `.clang-format`
-# configures it, and says which it changed: see "Fix what is staged" below. A precheck
-# only checks.
+# clang-format format the staged C++ ones where a `.clang-format` that git tracks,
+# in the file's directory or one above it, configures it, and says which it
+# changed: see "Fix what is staged" below. A precheck only checks. A C++ file no
+# such config covers is neither formatted nor checked (#2239).
 #
 # **Both halves run.** A binding is two languages that have to agree, and a
 # commit that formats one of them is a commit that half-checked itself. Neither
@@ -1189,13 +1190,47 @@ install_command() {
 # `$1` in single quotes, each `'` in it as `'\''`.
 shell_quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 
+# **Only a config git tracks counts (#2239).** An untracked one is this clone's
+# alone, written there by the tool that wrote this hook, say: it would impose a
+# style the project never chose, and one the gate, which checks a commit's own
+# files, does not see. The directories that hold a tracked config, `./` and
+# `./src/`, one per line; in each clang-format reads `.clang-format` before
+# `_clang-format`, so an untracked one of the first hides a tracked second.
+config_dirs=$(plain_git -c core.quotePath=false ls-files -- .clang-format '*/.clang-format' _clang-format '*/_clang-format' 2>/dev/null |
+	while IFS= read -r config; do
+		dir=${config%"${config##*/}"}
+		[ -f "$config" ] || continue
+		[ "${config##*/}" = .clang-format ] || [ ! -f "$dir.clang-format" ] || continue
+		printf './%s\n' "$dir"
+	done)
+
+# The files of `$1`, one per line, in or under a directory of `config_dirs`.
+covered() {
+	{
+		printf '%s\n' "$config_dirs"
+		echo
+		printf '%s\n' "$1"
+	} | LC_ALL=C awk '
+		!past && $0 == "" { past = 1; next }
+		!past { dirs[$0] = 1; next }
+		$0 != "" {
+			dir = "./" $0
+			while (dir != "") {
+				sub(/[^\/]*$/, "", dir)
+				if (dir in dirs) { print; next }
+				sub(/\/$/, "", dir)
+			}
+		}'
+}
+
 # quotePath off, so a non-ASCII path is listed as itself rather than C-quoted.
 # Module units (`.cppm`, `.ixx`, `.mxx`) count as sources; inline and template
 # bodies (`.inl`, `.ipp`, `.tpp`, `.tcc`) and CUDA headers as headers. Not
 # `.inc` or `.def`: those are often X-macro tables, which clang-format mangles.
 sources=$(plain_git -c core.quotePath=false ls-files -- '*.c' '*.cc' '*.cpp' '*.cxx' '*.cppm' '*.ixx' '*.mxx' 2>/dev/null)
 headers=$(plain_git -c core.quotePath=false ls-files -- '*.h' '*.hh' '*.hpp' '*.hxx' '*.inl' '*.ipp' '*.tpp' '*.tcc' '*.cuh' 2>/dev/null)
-formattable=$(printf '%s\n%s\n' "$sources" "$headers" | grep -v '^$')
+cpp_files=$(printf '%s\n%s\n' "$sources" "$headers" | grep -v '^$')
+formattable=$(covered "$cpp_files")
 
 # A format check that cannot be run, for the reason `$1`, with the advice `$2`:
 # skipped, saying so; under `--precheck` a failure, when there is a file to
@@ -1288,9 +1323,12 @@ staged_cpp=''
 	staged_cpp=$(staged_files '*.c' '*.cc' '*.cpp' '*.cxx' '*.cppm' '*.ixx' '*.mxx' \
 		'*.h' '*.hh' '*.hpp' '*.hxx' '*.inl' '*.ipp' '*.tpp' '*.tcc' '*.cuh')
 
-if [ -n "$staged_cpp" ] && [ ! -f .clang-format ] && [ ! -f _clang-format ]; then
-	echo "pre-commit: the project does not configure clang-format; the staged C++ files were not formatted." >&2
-elif [ -n "$staged_cpp" ] && clang_format_usable; then
+all_staged=$staged_cpp
+staged_cpp=$(covered "$all_staged")
+[ "$staged_cpp" = "$all_staged" ] ||
+	echo "pre-commit: the staged C++ files that no tracked .clang-format covers were not formatted." >&2
+
+if [ -n "$staged_cpp" ] && clang_format_usable; then
 	fix_staged "$staged_cpp" clang_tree clang_blob "clang-format --style=file --fallback-style=none"
 elif [ -n "$staged_cpp" ] && [ -n "$deferred" ] && [ -n "$cf_dir" ]; then
 	printf 'pre-commit: %s, which fails the commit; the staged C++ files were not formatted.%s\n' \
@@ -1343,6 +1381,8 @@ if [ -n "$python_ready" ]; then
 	fi
 fi
 
+[ "$formattable" = "$cpp_files" ] ||
+	echo "pre-commit: the C++ files that no tracked .clang-format covers were not checked." >&2
 if [ -z "$formattable" ] && command -v "$cf" >/dev/null 2>&1; then
 	: # nothing to format
 elif ! clang_format_usable; then
