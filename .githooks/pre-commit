@@ -1,11 +1,11 @@
 #!/bin/sh
-# wcp: pre-commit base=2b11b910cbb2
+# wcp: pre-commit base=b9227cf87938
 # Format, lint and type-check the Python half, and check the C++ half's format,
 # before the commit is made.
 #
 # A real file in this repository, not a shim — see the note in `commit-msg` for
-# what the `# wcp:` line above is for and why editing this is allowed. This is
-# the one hook that differs by project type: wcp installs the variant matching
+# what the provenance line above is for and why editing this is allowed. This is
+# the one hook that differs by project type: the variant here is the one for
 # the type recorded for this repository, and this is the union of the Python and
 # C++ ones rather than either.
 #
@@ -15,7 +15,7 @@
 # in a clone without it, or on a machine without clang — worse than an ungated
 # commit. So a missing clang-format, one of another version than the project
 # pins, and a Python tool the project configures and does not declare (a fresh
-# `wcp init` scaffold configures ruff and mypy and installs neither) are
+# scaffold configures ruff and mypy and installs neither) are
 # announced on stderr, and the commit proceeds. A Python tool it declares is
 # different: a clone that cannot run it, or not at its pin, has skipped the
 # `uv sync` that installs it, which needs no commit, and skipping the check let
@@ -1123,7 +1123,7 @@ fi
 # whichever clang-format is found is used.
 #
 # **A `.checking-tools` pin names its binary too (#1735)**: the clang-format in
-# `${XDG_DATA_HOME:-$HOME/.local/share}/wcp/tools/clang-format/<pin>/bin`, never
+# `clang-format/<pin>/bin` under this host's pinned tools (`tools` below), never
 # `.venv/bin` or PATH, so a session and the queue's runner, on Linux or macOS,
 # check a commit with the same one. Missing, or of another version, it fails
 # the check, commit and precheck alike, naming the plain `uv` command that
@@ -1151,11 +1151,17 @@ if [ -n "$pin_file" ]; then
 	esac
 fi
 if [ -n "$pin" ] && [ "$pin_file" = .checking-tools ]; then
-	# A relative XDG_DATA_HOME is ignored, as the XDG spec and wcp say: it
-	# would name a directory inside each checkout or gate worktree.
+	# The host's helper file, outside any repository, says where the pinned tools
+	# are; a host without one has them under a directory of the hooks' own (#2232).
+	# A relative XDG directory is ignored, as the XDG spec says: it would name one
+	# inside each checkout or gate worktree.
+	config_home=${XDG_CONFIG_HOME:-}
+	case $config_home in /*) ;; *) config_home="${HOME:-}/.config" ;; esac
 	data_home=${XDG_DATA_HOME:-}
 	case $data_home in /*) ;; *) data_home="${HOME:-}/.local/share" ;; esac
-	cf_dir="$data_home/wcp/tools/clang-format/$pin"
+	tools=$("$config_home/managed-gate/host" tools 2>/dev/null) || tools=''
+	case $tools in /*) ;; *) tools="$data_home/managed-gate/tools" ;; esac
+	cf_dir="$tools/clang-format/$pin"
 	cf="$cf_dir/bin/clang-format"
 fi
 # The version of the clang-format the hook runs, `22.1.8`, or nothing when its
@@ -1173,7 +1179,7 @@ pinned() {
 # alone, and `==22.1.8` no wheel re-released as 22.1.8.1 (#1735).
 pin_spec() { printf '%s.*' "$1"; }
 # The command that installs pinned clang-format in `$cf_dir`: plain uv, so a
-# machine without wcp can run it. Its own tool directory keeps it apart from
+# machine with nothing else can run it. Its own tool directory keeps it apart from
 # the user's uv tools, and from every other version. Each word is quoted, so
 # it pastes into zsh too, whose NOMATCH refuses an unquoted `==22.*`.
 install_command() {

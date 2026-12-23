@@ -1,15 +1,16 @@
 #!/bin/sh
-# wcp: commit-msg base=eb7e9e649761
+# wcp: commit-msg base=1b73917a60f1
 # Conventional Commits, enforced; a subject over the limit, warned of.
 #
-# A real file in this repository, not a shim. `wcp init` copied it here from the
-# copy wcp carries; the `# wcp:` line above records which copy, so `wcp doctor`
-# can tell a file you edited from one wcp has since moved on from. Editing it is
-# allowed — doctor only offers to refresh a hook you have not touched.
+# A real file in this repository, not a shim. The tool that manages these hooks
+# copied it here from the copy it carries; the provenance line above, the one with
+# `base=`, records which copy, so the tool can tell a file you edited from one it
+# has since moved on from. Editing it is allowed: only a hook you have not touched
+# is refreshed.
 #
-# Self-contained on purpose. It runs no wcp and no project tooling, so it needs
-# nothing but POSIX sh and git, and it still gates a clone that has never heard
-# of wcp. Nothing here can fail open, because there is nothing here to be
+# Self-contained on purpose. It runs neither that tool nor any of the project's, so
+# it needs nothing but POSIX sh and git, and it still gates a clone on a machine
+# that has neither. Nothing here can fail open, because there is nothing here to be
 # missing.
 
 set -u
@@ -119,11 +120,11 @@ EOF
 	exit 1
 fi
 
-# A long subject is warned of, not refused (#1427). wcp's PreToolUse hook denies
-# an agent's `git commit` over the limit before it runs, reading the limit from
-# the `MAX_SUBJECT=` line above (keep it on a line of its own), so the agent
-# rewrites it in the same turn and no hook runs; a commit made without wcp is
-# told here and goes through.
+# A long subject is warned of, not refused (#1427). In a managed agent session a
+# hook of the session's own denies a `git commit` over the limit before it runs,
+# reading the limit from the `MAX_SUBJECT=` line above (keep it on a line of its
+# own), so the agent rewrites it in the same turn and no hook runs; any other
+# commit is told here and goes through.
 #
 # Characters where the shell counts them and bytes where it does not — dash
 # counts bytes, bash counts characters. The two answers differ only for a

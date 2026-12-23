@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# wcp: tidy base=8bd4e8bece75
+# wcp: tidy base=2a85e8fff56f
 """clang-tidy on the units a change reaches, or on every unit (#1739).
 
 Run from the checkout, after a build of the build directory:
@@ -61,15 +61,15 @@ the commands itself:
   none under memory pressure. A unit is expected to peak where it last did, as
   the cache keeps it per repository; one not measured, at the repository's
   largest, and no less than `DEFAULT_PEAK`. Where the memory cannot be read,
-  the jobs alone bound it. `WCP_MEMINFO` names a file read as
-  `/proc/meminfo`, in place of this host's memory and cgroups, and `WCP_CGROUP`
-  a directory read as this process's cgroup: for tests.
+  the jobs alone bound it. `MANAGED_GATE_MEMINFO` names a file read as
+  `/proc/meminfo`, in place of this host's memory and cgroups, and
+  `MANAGED_GATE_CGROUP` a directory read as this process's cgroup: for tests.
 - **The pin.** The first `clang-tidy <version>` line of `.checking-tools`, else
   `.clang-format-version`, pins clang-tidy as pre-commit reads the
   clang-format pin, in as many components as it names. A `.checking-tools`
   pin names its binary too (#1772): the clang-tidy in its version's own
-  directory of pinned tools,
-  `${XDG_DATA_HOME:-$HOME/.local/share}/wcp/tools/clang-tidy/<version>/bin`.
+  directory, `clang-tidy/<version>/bin` under this host's pinned tools
+  (`tools_home`).
   Missing there, the run fails before anything is tidied; found, that
   directory goes first on PATH for everything the runner starts, so a test
   registered by name, or a wrapper ctest runs, finds it. The tests' own
@@ -98,6 +98,7 @@ import argparse
 import atexit
 import concurrent.futures
 import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -587,17 +588,29 @@ def tidy_pin(top: str) -> tuple[str, str]:
     return (found.group(0), source) if found else ("", "")
 
 
-def tool_dir(tool: str, version: str) -> str:
-    """`tool` `version`'s own directory of pinned tools (#1735), as pre-commit spells clang-format's.
+def xdg_home(variable: str, default: str) -> str:
+    """An XDG directory: `variable` where it is absolute, as the XDG spec reads it, else
+    `default` under the home directory."""
+    told = os.environ.get(variable, "")
+    return told if told.startswith("/") else os.environ.get("HOME", "") + "/" + default
 
-    Under XDG_DATA_HOME where that is absolute, as the XDG spec reads it, else
-    under `$HOME/.local/share`; normalised, so a message and a comparison
-    spell it one way.
-    """
-    data = os.environ.get("XDG_DATA_HOME", "")
-    if not data.startswith("/"):
-        data = os.environ.get("HOME", "") + "/.local/share"
-    return os.path.normpath(f"{data}/wcp/tools/{tool}/{version}")
+
+@functools.cache
+def tools_home() -> str:
+    """This host's directory of pinned tools, as pre-commit finds it: where the host's helper
+    file, outside any repository, says, else one of the hooks' own (#2232)."""
+    helper = xdg_home("XDG_CONFIG_HOME", ".config") + "/managed-gate/host"
+    with contextlib.suppress(OSError):
+        told = subprocess.run([helper, "tools"], capture_output=True, text=True)
+        if told.returncode == 0 and told.stdout.startswith("/"):
+            return told.stdout.rstrip("\n")
+    return xdg_home("XDG_DATA_HOME", ".local/share") + "/managed-gate/tools"
+
+
+def tool_dir(tool: str, version: str) -> str:
+    """`tool` `version`'s own directory of pinned tools (#1735), as pre-commit spells
+    clang-format's; normalised, so a message and a comparison spell it one way."""
+    return os.path.normpath(f"{tools_home()}/{tool}/{version}")
 
 
 def quoted(word: str) -> str:
@@ -1451,8 +1464,8 @@ def cgroup_left(directory: str) -> int | None:
 
 def own_cgroup() -> str:
     """This process's cgroup (v2) directory; empty where it has none to read."""
-    fake = os.environ.get("WCP_CGROUP", "")
-    if fake or os.environ.get("WCP_MEMINFO") or sys.platform == "darwin":
+    fake = os.environ.get("MANAGED_GATE_CGROUP", "")
+    if fake or os.environ.get("MANAGED_GATE_MEMINFO") or sys.platform == "darwin":
         return os.path.abspath(fake) if fake else ""
     for line in first_text("/proc/self/cgroup").splitlines():
         if line.startswith("0::/"):
@@ -1483,7 +1496,7 @@ def darwin_available() -> int | None:
 def free_memory() -> int | None:
     """The bytes free to this run: the least its cgroups and the host leave; None unknown."""
     left: list[int] = []
-    meminfo = os.environ.get("WCP_MEMINFO", "")
+    meminfo = os.environ.get("MANAGED_GATE_MEMINFO", "")
     if sys.platform == "darwin" and not meminfo:
         host = darwin_available()
     else:
@@ -2198,7 +2211,7 @@ def reaped(proc: subprocess.Popen[str]) -> int:
 
 #: The number GNU `nproc` reads from `OMP_NUM_THREADS`: its leading one, blanks around it,
 #: followed by nothing or a `,`; anything else, and `nproc` ignores the variable.
-#: `wcp build` lowers it to the jobs it admitted (#1774), which the host's memory
+#: The host's build budget lowers it to the jobs it admitted (#1774), which the host's memory
 #: may hold below the CPUs.
 OMP_LEAD = re.compile(r"\s*([0-9]+)\s*(,|$)")
 

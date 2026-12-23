@@ -1,20 +1,21 @@
 #!/bin/sh
-# wcp: local-ci base=46bc0c99c142
+# wcp: local-ci base=315706e7d1e0
 # The local CI of `pre-push`, which sources this file from beside itself once
 # its own checks pass (#1741): the project's `## Build & Test` blocks from
 # CLAUDE.md, run on the tip of each branch the push updates, and the gate
-# receipt of each pass. README's "The Local CI" documents it; a quoted name
-# below ("A precheck", "One admission", ...) is a paragraph there.
+# receipt of each pass. A quoted name below ("A precheck", "One admission",
+# ...) is a paragraph of the documentation of these hooks.
 #
 # Sourced, not run: one shell with the hook, so it reads what the hook parsed
 # (`refs`, `given`, `remote_name`, `admit_asked`, `prechecked`,
-# `precheck_only`, `CI_RERUN`, `SELF`) and its helpers (`err`, `is_sha`,
-# `is_absent`, `heredoc_lost`, `refuse_moved`), and `exit` ends the push's
-# hook. Self-contained as the hook is: POSIX sh, git and coreutils, with wcp
-# asked for room only where it is on PATH ("One admission").
+# `precheck_only`, `CI_RERUN`, `SELF`, `host_file`) and its helpers (`err`,
+# `ask_host`, `is_sha`, `is_absent`, `heredoc_lost`, `refuse_moved`), and `exit`
+# ends the push's hook. Self-contained as the hook is: POSIX sh, git and
+# coreutils, with the host's build budget asked for room only where the host
+# has a helper file ("One admission").
 #
-# The same `# wcp:` line as the hooks, and yours to edit as they are; `wcp
-# doctor` reports its drift, and the gate receipt's configuration hashes it.
+# The same provenance line as the hooks, and yours to edit as they are; the gate
+# receipt's configuration hashes it.
 #
 # **The gate receipt** (#296). When every step passed, the hook records it as
 # `refs/gates/<sha>`, by which a merge queue's runner verifies the result of
@@ -34,13 +35,12 @@
 #
 # The distinct docs result keeps a docs gate's receipt from passing for a full one.
 #
-# The toolchain fingerprint (#380) is the one wcp recorded in this host's
-# profile (`fingerprint = "..."` in `$XDG_CONFIG_HOME/wcp/host.toml`, #367),
-# read as a file, so the hook still needs no wcp: a merge queue lands on a
-# receipt only from a host whose toolchain is the one it requires.
+# The toolchain fingerprint (#380) is the one recorded in this host's profile
+# (`fingerprint = "..."` in the file `host_profile` finds, #367): a merge queue
+# lands on a receipt only from a host whose toolchain is the one it requires.
 #
 # The configuration hash is `git hash-object --stdin` of these lines, in this
-# order (`wcp.app.gate.config_text` writes the same):
+# order (a merge queue's runner writes the same):
 #
 #     hook <git hash-object --no-filters of the pre-push hook's file, as it ran>
 #     host <uname -n>
@@ -61,16 +61,33 @@
 # values, not what ran.
 
 #: What a block keeps of its caller's environment on a host with a gate profile
-#: (#1723), beside `CI_*` and `WCP_BUILD_*`: who and where it runs, the build
-#: admission's parallelism, and the marks by which wcp finds what a gate
-#: started (#1348) and whose it is. Padded with spaces, for `case`.
-GATE_KEEP=' HOME USER LOGNAME SHELL LANG TMPDIR SSH_AUTH_SOCK XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME XDG_RUNTIME_DIR WCP_BUILD WCP_TEST_JOBS MAKEFLAGS CMAKE_BUILD_PARALLEL_LEVEL CTEST_PARALLEL_LEVEL OMP_NUM_THREADS CCACHE_BASEDIR WCP_GATE_JOB WCP_SESSION WCP_GROUP WCP_JOB WCP_UNOWNED WCP_MEMINFO PATH '
+#: (#1723), beside `CI_*`, `MANAGED_GATE_*` and what the host's helper file adds
+#: (`host_keep`: the marks by which the host finds what a gate started, #1348,
+#: and whose it is): who and where it runs, and the build admission's
+#: parallelism. Padded with spaces, for `case`.
+GATE_KEEP=' HOME USER LOGNAME SHELL LANG TMPDIR SSH_AUTH_SOCK XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME XDG_RUNTIME_DIR MAKEFLAGS CMAKE_BUILD_PARALLEL_LEVEL CTEST_PARALLEL_LEVEL OMP_NUM_THREADS CCACHE_BASEDIR PATH '
 #: This hook's own upper-case variables and the shell's (`hook_owns`), which a
 #: gate profile may not set and a block keeps, unexported, whatever its caller
 #: exported (#1723). A fixed list, so that a name is the hook's whoever runs it;
 #: `tests/test_local_ci.py` holds it to every one the hook and this file set at
 #: their top level.
 HOOK_VARS=' TRUNKS RECEIPTS GATES SELF LOCAL_CI QUEUE_MARKS GATE_KEEP HOOK_VARS DURATION_AWK GIT_PATH_AWK LOCK_GRACE LOCK_MADE GATE_PROFILE_AWK CCACHE_STATSLOG PY_PARSE IFS PS1 PS2 PS4 OPTIND OPTARG PWD OLDPWD PPID LINENO ENV CDPATH '
+
+# `host_file` and `ask_host` as `pre-push` has them, for one from before it had
+# (#2232): a hook this project edited is not refreshed with this file.
+case $(command -v ask_host) in
+ask_host) ;;
+*)
+	host_file=''
+	case ${XDG_CONFIG_HOME:-} in
+	/*) host_file=$XDG_CONFIG_HOME/managed-gate/host ;;
+	*) [ -z "${HOME:-}" ] || host_file=$HOME/.config/managed-gate/host ;;
+	esac
+	ask_host() {
+		[ -x "$host_file" ] && "$host_file" "$@" 2>/dev/null
+	}
+	;;
+esac
 
 # The blob id of commit `$1`'s CLAUDE.md; nothing when it has none. Where it is
 # a link, that of the file of the same commit it leads to (#2218): `git show`
@@ -679,8 +696,8 @@ warm_worktree() {
 	fi
 }
 
-# The `test` step's jobs, in its subshell, where `wcp build` says them in
-# `WCP_TEST_JOBS` (#655): `max_jobs` is there for the compile's memory, and
+# The `test` step's jobs, in its subshell, where the build's admission says them
+# in `MANAGED_GATE_TEST_JOBS` (#655): `max_jobs` is there for the compile's memory, and
 # the tests need not sit under it. `OMP_NUM_THREADS`, which `$(nproc)` in the
 # block reads, and a set `CTEST_PARALLEL_LEVEL`, each set to them, up to the
 # CPUs this run may use; an unset one stays unset, and a `-j` the block names
@@ -689,8 +706,8 @@ warm_worktree() {
 # block that compiles too; one that compiles at `$(nproc)` compiles at these
 # jobs.
 test_step_jobs() {
-	case ${WCP_TEST_JOBS:-} in '' | *[!0-9]* | 0) return 0 ;; esac
-	ci_test_jobs=$WCP_TEST_JOBS
+	case ${MANAGED_GATE_TEST_JOBS:-} in '' | *[!0-9]* | 0) return 0 ;; esac
+	ci_test_jobs=$MANAGED_GATE_TEST_JOBS
 	cpus_here=$(env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc 2>/dev/null) || cpus_here=''
 	if [ -n "$cpus_here" ] && [ "$ci_test_jobs" -gt "$cpus_here" ]; then
 		ci_test_jobs=$cpus_here
@@ -699,8 +716,13 @@ test_step_jobs() {
 	if [ -n "${CTEST_PARALLEL_LEVEL:-}" ]; then
 		export CTEST_PARALLEL_LEVEL="$ci_test_jobs"
 	fi
-	err "=== Local CI: test at $ci_test_jobs jobs (test_jobs $WCP_TEST_JOBS) ==="
+	err "=== Local CI: test at $ci_test_jobs jobs (test_jobs $MANAGED_GATE_TEST_JOBS) ==="
 }
+
+# Whether this run is inside a build's admission, by the host's helper file:
+# never by `MANAGED_GATE_BUILD` alone, which a daemon that outlives its build
+# still carries (#2235).
+in_admission() { ask_host admitted; }
 
 # Builds and tests commit `$1`; runs just the named step when given `$2`.
 local_ci() {
@@ -724,7 +746,7 @@ local_ci() {
 	# it ("A precheck", #666): its lock would refuse a push that the admission
 	# would have queued behind the one building there.
 	warm_try=''
-	[ "$ci_steps" != precheck ] || [ -n "${WCP_BUILD:-}" ] || warm_try=1
+	[ "$ci_steps" != precheck ] || in_admission || warm_try=1
 	if [ -n "$warm" ]; then
 		src=$(git config --path hooks.localCiWorktree 2>/dev/null) || src=''
 		case $src in
@@ -874,14 +896,14 @@ local_ci() {
 	# then counts them.
 	cpus=$(git config hooks.localCiCpus 2>/dev/null) || cpus=''
 	# Not the precheck's, which runs before the admission ("A precheck"): a pin
-	# of this process would carry into the `wcp build` that admits the rest.
+	# of this process would carry into the build that admits the rest.
 	[ "$ci_steps" != precheck ] || cpus=''
 	pin=$cpus
 	pin_why='hooks.localCiCpus'
-	# Within an admission, `wcp build` has placed this run, on the CPUs of
+	# Within an admission, the host has placed this run, on the CPUs of
 	# `hooks.localCiCpus` it may use and is charged for (#489): narrowed to
 	# them here, never widened past them; on its placement where they share none.
-	if [ -n "$cpus" ] && [ -n "${WCP_BUILD:-}" ] && command -v taskset >/dev/null 2>&1; then
+	if [ -n "$cpus" ] && in_admission && command -v taskset >/dev/null 2>&1; then
 		placed=$(taskset -c -p $$ 2>/dev/null | sed -n 's/.*: *//p') || placed=''
 		if [ -n "$placed" ]; then
 			pin=$(cpu_lists_shared "$placed" "$cpus")
@@ -911,7 +933,7 @@ local_ci() {
 				export CTEST_PARALLEL_LEVEL="$pinned"
 			fi
 			# And a `cmake --build` naming no jobs runs one per CPU pinned, as
-			# under `wcp build`, which sets `CMAKE_BUILD_PARALLEL_LEVEL` (#467).
+			# in an admission, which sets `CMAKE_BUILD_PARALLEL_LEVEL` (#467).
 			if [ -n "$pinned" ]; then
 				case ${CMAKE_BUILD_PARALLEL_LEVEL:-} in
 				'' | *[!0-9]* | 0) export CMAKE_BUILD_PARALLEL_LEVEL="$pinned" ;;
@@ -1070,8 +1092,8 @@ is_env_name() {
 }
 
 # The parallelism a run's environment sets for its blocks: the build admission
-# (`wcp build`) and `hooks.localCiCpus` change it, and it is not what a gate
-# runs that its receipt need record.
+# and `hooks.localCiCpus` change it, and it is not what a gate runs that its
+# receipt need record.
 is_jobs_name() {
 	case $1 in MAKEFLAGS | CMAKE_BUILD_PARALLEL_LEVEL | CTEST_PARALLEL_LEVEL | OMP_NUM_THREADS) return 0 ;; esac
 	return 1
@@ -1180,7 +1202,7 @@ check_ci_env() {
 			continue
 		fi
 		if [ -n "$gate_on" ] && ! gate_keeps "$name" && ! hook_owns "$name"; then
-			how="in this host's gate profile with \`wcp host gate --env '$name=<value>'\`, or for this clone with \`git config --add hooks.localCiEnv '$name=<value>'\`"
+			how="in this host's gate profile with \`$(ask_host profile-command) --env '$name=<value>'\`, or for this clone with \`git config --add hooks.localCiEnv '$name=<value>'\`"
 		else
 			how="for this clone with \`git config --add hooks.localCiEnv '$name=<value>'\`, or export it for this push"
 		fi
@@ -1208,16 +1230,11 @@ gate_config() {
 		$1 == "env" { n = $2; v = substr($0, length(n) + 6); print "gateEnv " n "=" v }'
 }
 
-# This host's wcp host profile (#367), where wcp writes it; fails when there is
-# no place to look.
-host_profile() {
-	case ${XDG_CONFIG_HOME:-} in
-	/*) printf '%s\n' "$XDG_CONFIG_HOME/wcp/host.toml" ;;
-	*) [ -n "${HOME:-}" ] || return 1; printf '%s\n' "$HOME/.config/wcp/host.toml" ;;
-	esac
-}
+# This host's profile (#367), where its helper file says; fails with no helper,
+# and when there is no place to look.
+host_profile() { ask_host profile; }
 
-# This host's toolchain fingerprint, from its wcp host profile (#367, #380);
+# This host's toolchain fingerprint, from its profile (#367, #380);
 # nothing when it has none or it cannot be read.
 gate_toolchain() {
 	profile=$(host_profile) || return 0
@@ -1227,9 +1244,9 @@ gate_toolchain() {
 
 # The gate profile's lines (#1723), from the host profile on stdin: `on` when it
 # has a `[gate]` or `[gate.env]` table, `path <value>`, `env <NAME> <value>` in
-# the file's order, and `error <why>` for each line the grammar of README's
-# "The host's gate profile" gives does not take. `wcp.app.gate.profile_lines`
-# reads it the same way.
+# the file's order, and `error <why>` for each line the grammar of "The host's
+# gate profile" does not take. The command that writes the profile reads it the
+# same way.
 GATE_PROFILE_AWK='
 function bad(why) { print "error line " NR ": " why }
 { l = $0; sub(/^[ \t]+/, "", l); sub(/[ \t\r]+$/, "", l) }
@@ -1266,7 +1283,11 @@ END {
 # `GATE_PROFILE_AWK` prints them, for `gate_config`), `gate_env_names` the
 # names it gives (padded with spaces), each exported with its value whatever
 # the caller set, and `gate_error` why it does not read, for `gate_profile_ok`
-# to refuse the gate with.
+# to refuse the gate with. `host_keep` and `host_reserved` are the `case`
+# patterns of the names the helper file has a block keep of its caller's, and of
+# those the profile may not set: each ends in a space (`in_patterns`).
+host_keep=' '
+host_reserved=' '
 gate_on=''
 gate_path=''
 gate_lines=''
@@ -1282,6 +1303,8 @@ load_gate_profile() {
 	}
 	printf '%s\n' "$parsed" | grep -qx on || return 0
 	gate_on=1
+	host_keep="$(ask_host keep | tr '\n' ' ') "
+	host_reserved="$(ask_host reserved | tr '\n' ' ') "
 	gate_error=$(printf '%s\n' "$parsed" | sed -n 's/^error //p' | head -n 1)
 	[ -z "$gate_error" ] || return 0
 	gate_lines=$(printf '%s\n' "$parsed" | grep -E '^(path|env) ')
@@ -1294,9 +1317,10 @@ load_gate_profile() {
 		name=${name%% *}
 		bad_name=''
 		is_env_name "$name" && ! gate_keeps "$name" && ! hook_owns "$name" || bad_name=1
-		case $name in PRE_PUSH_* | WCP_*) bad_name=1 ;; esac
+		case $name in PRE_PUSH_* | MANAGED_GATE_*) bad_name=1 ;; esac
+		! in_patterns "$name" "$host_reserved" || bad_name=1
 		if [ -n "$bad_name" ]; then
-			gate_error="[gate.env] cannot set $name: an upper-case NAME, neither GIT_*, CI_*, PRE_PUSH_*, WCP_*, one a block keeps of its caller's nor one of this hook's own"
+			gate_error="[gate.env] cannot set $name: an upper-case NAME, neither GIT_*, CI_*, PRE_PUSH_*, MANAGED_GATE_*, one this host reserves (${host_reserved%"${host_reserved##*[! ]}"}), one a block keeps of its caller's nor one of this hook's own"
 			return 0
 		fi
 		gate_env_names="$gate_env_names$name "
@@ -1319,19 +1343,34 @@ hook_owns() {
 	return 1
 }
 
+# Whether the name `$1` matches one of the `case` patterns `$2`, each followed by
+# a space. Taken off one by one: split by the shell, a pattern would be matched
+# against the files here first.
+in_patterns() {
+	patterns_left=$2
+	while [ -n "$patterns_left" ]; do
+		one_pattern=${patterns_left%% *}
+		patterns_left=${patterns_left#* }
+		# A pattern on purpose, so unquoted.
+		# shellcheck disable=SC2254
+		case $1 in $one_pattern) return 0 ;; esac
+	done
+	return 1
+}
+
 # Whether a block keeps variable `$1` of its caller's on a host with a gate
 # profile (`GATE_KEEP`).
 gate_keeps() {
-	case $1 in CI_* | WCP_BUILD_*) return 0 ;; esac
+	case $1 in CI_* | MANAGED_GATE_*) return 0 ;; esac
 	case $GATE_KEEP in *" $1 "*) return 0 ;; esac
-	return 1
+	in_patterns "$1" "$host_keep"
 }
 
 # Refuses the gate, saying why and how to fix it, when the host's gate profile
 # does not read (`load_gate_profile`).
 gate_profile_ok() {
 	[ -n "$gate_error" ] || return 0
-	err "Push blocked: this host's gate profile ($gate_file) does not read: $gate_error. \`wcp host gate\` writes its [gate] table; see the pre-push hook's \"The host's gate profile\"."
+	err "Push blocked: this host's gate profile ($gate_file) does not read: $gate_error. \`$(ask_host profile-command)\` writes its [gate] table."
 	return 1
 }
 
@@ -1363,13 +1402,13 @@ gate_env_apply() {
 }
 
 # In a block's subshell, within an admission that made an `nproc` of its own
-# (`WCP_BUILD_NPROC`, its directory): first on PATH where the PATH the block now
-# has, a gate profile's say, holds none that reports `OMP_NUM_THREADS`, the
-# admission's jobs, as macOS holds none at all (#2210).
+# (`MANAGED_GATE_BUILD_NPROC`, its directory): first on PATH where the PATH the
+# block now has, a gate profile's say, holds none that reports `OMP_NUM_THREADS`,
+# the admission's jobs, as macOS holds none at all (#2210).
 nproc_on_path() {
-	[ -n "${WCP_BUILD_NPROC:-}" ] && [ -x "$WCP_BUILD_NPROC/nproc" ] || return 0
+	[ -n "${MANAGED_GATE_BUILD_NPROC:-}" ] && [ -x "$MANAGED_GATE_BUILD_NPROC/nproc" ] || return 0
 	[ "$(env -u OMP_THREAD_LIMIT OMP_NUM_THREADS=7919 nproc 2>/dev/null)" = 7919 ] ||
-		PATH="$WCP_BUILD_NPROC:$PATH"
+		PATH="$MANAGED_GATE_BUILD_NPROC:$PATH"
 	export PATH
 }
 
@@ -1408,12 +1447,12 @@ sha256() {
 	fi
 }
 
-# Whether every path of `$1`, one per line, is a hook wcp wrote, unedited, at
-# commit `$2` ("A smoke gate for wcp's own hooks"): as `wcp.adapters.provenance`
-# judges it, the first `base=` field of a `# wcp: ` line, or of one under the
-# neutral key `# managed-file: ` (#2230), is the first twelve hex digits of the
-# SHA-256 of the file without those lines. Not for no path, nor where there is no
-# tool to take the digest with.
+# Whether every path of `$1`, one per line, is a hook as it was written, unedited,
+# at commit `$2` ("A smoke gate for stamped hooks"): its provenance line is the
+# first `# <key>: ` line with a `base=` field, whose first one is twelve hex
+# digits, the first of the SHA-256 of the file without the lines of that key. By
+# its shape, as the key is not one name (#2230, #2232). Not for no path, nor
+# where there is no tool to take the digest with.
 stamped_hooks_only() {
 	command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1 || return 1
 	hooks_seen=''
@@ -1422,23 +1461,27 @@ stamped_hooks_only() {
 		[ -n "$hook_path" ] || continue
 		case $hook_path in .githooks/*) ;; *) return 1 ;; esac
 		hook_blob=$(git rev-parse -q --verify "$2:$hook_path" 2>/dev/null) || return 1
-		hook_base=$(git cat-file blob "$hook_blob" | awk '
-			index($0, "# wcp: ") == 1 || index($0, "# managed-file: ") == 1 {
+		# The digits spelled out, as in `is_env_name`: macOS's tools may take
+		# `[a-f]` for `B` too (#499).
+		hook_stamp=$(git cat-file blob "$hook_blob" | awk '
+			$2 ~ /^[^:]+:$/ && index($0, "# " $2 " ") == 1 {
 				for (i = 3; i <= NF; i++)
-					if (index($i, "base=") == 1) { print substr($i, 6); exit }
+					if (index($i, "base=") == 1) {
+						if (length($i) == 17 && substr($i, 6) !~ /[^0123456789abcdef]/)
+							print $2 " " substr($i, 6)
+						exit
+					}
 			}')
-		# Spelled out, as in `is_env_name`: macOS's sh takes `[a-f]` for `B` too (#499).
-		case $hook_base in
-		[0123456789abcdef][0123456789abcdef][0123456789abcdef][0123456789abcdef][0123456789abcdef][0123456789abcdef][0123456789abcdef][0123456789abcdef][0123456789abcdef][0123456789abcdef][0123456789abcdef][0123456789abcdef]) ;;
-		*) return 1 ;;
-		esac
+		[ -n "$hook_stamp" ] || return 1
+		hook_key="# ${hook_stamp% *} "
+		hook_base=${hook_stamp##* }
 		# The kept lines joined by newlines, a final one only where the file
 		# ends in one and keeps a line: `split("\n")` and `join` exactly, which
 		# no `sed` is at a file's end.
 		hook_nl=0
 		[ -n "$(git cat-file blob "$hook_blob" | tail -c 1)" ] || hook_nl=1
-		hook_digest=$(git cat-file blob "$hook_blob" | awk -v nl="$hook_nl" '
-			index($0, "# wcp: ") != 1 && index($0, "# managed-file: ") != 1 {
+		hook_digest=$(git cat-file blob "$hook_blob" | awk -v nl="$hook_nl" -v key="$hook_key" '
+			index($0, key) != 1 {
 				printf "%s%s", (kept++ ? "\n" : ""), $0
 			}
 			END { if (nl && kept) printf "\n" }' | sha256 | cut -c1-12)
@@ -1561,48 +1604,48 @@ admit_pins() {
 }
 
 
-# Runs this hook again under `wcp build --priority push` ("One admission") and
-# exits as that run does; returns, having said why, when the local CI is to
-# run here unadmitted. `$@` is the hook's own arguments.
+# Runs this hook again under the host's build budget ("One admission"), which its
+# helper file asks for room, and exits as that run does; returns, having said
+# why, when the local CI is to run here unadmitted. `$@` is the hook's own
+# arguments.
 admit() {
-	if ! command -v wcp >/dev/null 2>&1; then
-		if [ -n "${WCP_BUILD:-}" ]; then
-			err "pre-push: wcp is not on PATH, so a benchmark may move the local CI off hooks.localCiCpus."
-		else
-			err "pre-push: wcp is not on PATH, so the local CI runs without waiting for room in the host's build budget, and unbounded by [queue] gate_timeout and gate_quiet."
-		fi
+	if [ ! -x "$host_file" ]; then
+		err "pre-push: this host has no helper file (${host_file:-there is no home directory}), so the local CI runs without waiting for room in a build budget, and unbounded by [queue] gate_timeout and gate_quiet."
 		return 0
 	fi
-	if ! admit_mark=$(mktemp "$(git rev-parse --absolute-git-dir)/wcp-build.XXXXXX" 2>/dev/null); then
-		err "pre-push: could not make a file in the git directory to hear from \`wcp build\` through, so the local CI runs without it, unbounded by [queue] gate_timeout and gate_quiet."
+	if ! admit_mark=$(mktemp "$(git rev-parse --absolute-git-dir)/managed-gate.XXXXXX" 2>/dev/null); then
+		err "pre-push: could not make a file in the git directory to hear from the build budget through, so the local CI runs without it, unbounded by [queue] gate_timeout and gate_quiet."
 		return 0
 	fi
-	# Charged for the CPUs the local CI is to run on (`hooks.localCiCpus`):
-	# `wcp build` counts the ones it may run on. Inside an admission it is told
-	# them instead, a pin there being the outer build's (#493).
-	if [ -n "${WCP_BUILD:-}" ]; then
-		set -- env WCP_BUILD_CPUS="$admit_cpus" wcp build --priority push -- "$SELF" "$@"
+	# Charged for the CPUs the local CI is to run on (`hooks.localCiCpus`): the
+	# budget counts the ones it may run on. Inside an admission it is told them
+	# instead, a pin there being the outer build's (#493).
+	if in_admission; then
+		set -- env MANAGED_GATE_BUILD_CPUS="$admit_cpus" "$host_file" admit "$SELF" "$@"
 	elif admit_pins; then
-		set -- taskset -c "$admit_cpus" wcp build --priority push -- "$SELF" "$@"
+		set -- taskset -c "$admit_cpus" "$host_file" admit "$SELF" "$@"
 	else
-		set -- wcp build --priority push -- "$SELF" "$@"
+		set -- "$host_file" admit "$SELF" "$@"
 	fi
-	# Marked a push's gate (#1724): `wcp build` bounds it by the group's
+	# Marked a push's gate (#1724): the budget bounds it by the group's
 	# `[queue] gate_timeout` and `gate_quiet`, as the queue bounds its gates.
 	# A rerun's file too ("A rerun"): unset above, that run would run every step.
-	printf '%s\n' "$given" | WCP_HOOK_STARTED=$admit_mark WCP_PUSH_GATE=1 \
-		PRE_PUSH_RERUN=$CI_RERUN "$@"
+	# The mark under the name `$SELF` reads it by, which one of another version may
+	# spell otherwise (`ask_host`, above).
+	admit_name=$(sed -n 's/^.*[$]{\([A-Z][A-Z_]*_HOOK_STARTED\):-}.*$/\1/p' "$SELF" 2>/dev/null | sed 1q)
+	printf '%s\n' "$given" | env "${admit_name:-MANAGED_GATE_HOOK_STARTED}=$admit_mark" \
+		MANAGED_GATE_PUSH_GATE=1 PRE_PUSH_RERUN="$CI_RERUN" "$@"
 	admit_code=$?
 	admit_ran=$(cat "$admit_mark" 2>/dev/null) || admit_ran=''
 	rm -f "$admit_mark"
 	admit_mark=''
-	# wcp build exits 75 when it cannot place a gate off a benchmark reservation.
+	# The budget exits 75 when it cannot place a gate off a benchmark reservation.
 	# Running the gate unadmitted would bypass the reservation.
 	if [ -n "$admit_ran" ] || [ "$admit_code" -eq 75 ] || [ "$admit_code" -ge 128 ]; then
 		[ "$admit_code" -ne 0 ] || refuse_moved
 		exit "$admit_code"
 	fi
-	err "pre-push: \`wcp build\` ended (exit $admit_code) without running the local CI, so it runs here without it, unbounded by [queue] gate_timeout and gate_quiet."
+	err "pre-push: the host's build budget ended (exit $admit_code) without running the local CI, so it runs here without it, unbounded by [queue] gate_timeout and gate_quiet."
 }
 
 # What each branch update adds: `<sha> <path>` lines, `/unknown` for the path
@@ -1678,7 +1721,7 @@ full_ci_blocks_unchanged() {
 
 # What the local CI does for commit `$1`, saying nothing: `ci_kind` is `none`
 # (no CLAUDE.md, or neither a `build` nor a `test` block), `skip` (only
-# documentation changed, no docs gate), `docs`, `smoke` ("A smoke gate for wcp's own hooks") or
+# documentation changed, no docs gate), `docs`, `smoke` ("A smoke gate for stamped hooks") or
 # `full`, and `ci_note` what is to be said of it. Sets `claude` to its
 # CLAUDE.md, `CI_CHANGED` to what it changes, and `CI_SHA` and `CI_BASE`.
 ci_plan() {
@@ -1757,7 +1800,7 @@ ci_plan() {
 }
 
 # "A precheck": every commit's, before the admission and before any build.
-# Not in the run started under `wcp build`, whose asker ran them.
+# Not in the run started under the build budget, whose asker ran them.
 if [ "$mode" != false ] && [ -z "$prechecked" ]; then
 	for sha in $shas; do
 		ci_plan "$sha" || exit 1
@@ -1796,7 +1839,7 @@ for sha in $shas; do
 	fi
 	[ -z "$ci_note" ] || err "$ci_note"
 	[ "$ci_kind" != skip ] || continue
-	# "A smoke gate for wcp's own hooks": nothing built, so no admission, and
+	# "A smoke gate for stamped hooks": nothing built, so no admission, and
 	# no variable a build would need.
 	if [ "$ci_kind" = smoke ]; then
 		err "=== Local CI: a smoke gate for $(printf '%.12s' "$sha"), which changes only stamped hooks, unedited ==="
@@ -1817,7 +1860,7 @@ for sha in $shas; do
 	# `hooks.localCiCpus` there (#493).
 	if [ -z "$admit_asked" ]; then
 		admit_asked=1
-		if [ -z "${WCP_BUILD:-}" ] || admit_pins; then
+		if ! in_admission || admit_pins; then
 			admit "$@"
 		fi
 	fi

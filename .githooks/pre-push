@@ -1,9 +1,9 @@
 #!/bin/sh
-# wcp: pre-push base=df64c2c4c029
+# wcp: pre-push base=153a84838fa4
 # Linear history on the trunk, then the review receipt.
 #
 # A real file in this repository, not a shim — see the note in `commit-msg` for
-# what the `# wcp:` line above is for and why editing this is allowed.
+# what the provenance line above is for and why editing this is allowed.
 #
 # Self-contained: POSIX sh, git and coreutils. Every question below is
 # answered from refs that are already local, with two exceptions, each asked
@@ -11,9 +11,10 @@
 # whether it lands that trunk through a merge queue (#428), and whether it
 # already holds a trunk commit's review receipt the push does not carry.
 # The local CI, last, is `local-ci` beside this hook, which it sources
-# (#1741): it asks `wcp build` for room where wcp is on PATH, and runs without
-# it where it is not. A quoted name ("One admission", "A precheck", ...) is a
-# paragraph of README's "The Local CI", or of `local-ci`'s header.
+# (#1741): it asks this host's build budget for room through the host's helper
+# file (`ask_host`), and runs without it where there is none. No refusal below
+# depends on that file. A quoted name ("One admission", "A precheck", ...) is a
+# paragraph of `local-ci`'s header, or of the documentation of these hooks.
 
 set -u
 
@@ -24,20 +25,19 @@ TRUNKS='main master'
 #: Where review receipts live (#40): `refs/reviews/<sha>`, a ref named by the
 #: commit that was reviewed and pointing at it. Written by whoever reviewed,
 #: with the one line of git that CLAUDE.md documents; pushed with the branch,
-#: so the remote holds it; read here, by wcp's merge queue and by a CI step
-#: where a project adds the optional one in wcp's README. One spelling in
-#: every place is how the writer and the readers stay agreed about a ref none
-#: of them owns.
+#: so the remote holds it; read here, by a merge queue and by a CI step where a
+#: project adds one. One spelling in every place is how the writer and the
+#: readers stay agreed about a ref none of them owns.
 #:
 #: A ref per commit rather than one notes ref: every session pushing to the
 #: trunk would push the same `refs/notes/*`, and all but the first would be
 #: refused as non-fast-forward. A ref named by its own commit cannot conflict,
 #: and pushing one the remote already has is a no-op.
 #:
-#: Deliberately not written by any tool of wcp's. A receipt that needed wcp
-#: installed, or one harness running, would be a gate that stops working on the
-#: machine that has neither — the same reason these hooks are shell files that
-#: need no wcp.
+#: Deliberately not written by any tool. A receipt that needed one installed, or
+#: one harness running, would be a gate that stops working on the machine that
+#: has neither — the same reason these hooks are shell files that need nothing
+#: installed.
 RECEIPTS='refs/reviews'
 #: Where gate receipts live (#296): `refs/gates/<sha>`, written when the local
 #: CI passes on that commit. See "The gate receipt" in `local-ci`.
@@ -46,15 +46,38 @@ GATES='refs/gates'
 #: path, which no later `cd` can make name another file.
 case $0 in /*) SELF=$0 ;; *) SELF=$(pwd)/$0 ;; esac
 
-#: Run again under `wcp build` (#389): say so to the run that asked, which
-#: otherwise takes `wcp build` for one that never started this hook, and ask
-#: no second admission, whatever the `wcp build` that ran it set. Nor run the
-#: prechecks again, which the run that asked ran before it asked (#610).
+#: This host's helper file (#2231, #2232), outside any repository: what knows the
+#: host's build budget, its profile and its commands, so that this hook need not.
+#: Found once, before a setting of the clone can move it; empty with no home. A
+#: relative XDG directory is ignored, as the XDG spec says.
+host_file=''
+case ${XDG_CONFIG_HOME:-} in
+/*) host_file=$XDG_CONFIG_HOME/managed-gate/host ;;
+*) [ -z "${HOME:-}" ] || host_file=$HOME/.config/managed-gate/host ;;
+esac
+
+# The helper's answer to `$@`; fails, saying nothing, with no helper, and for a
+# question it does not know or whose answer is no.
+ask_host() {
+	[ -x "$host_file" ] && "$host_file" "$@" 2>/dev/null
+}
+
+#: Run again under the host's build budget (#389): say so to the run that asked,
+#: which otherwise takes the budget for one that never started this hook, and ask
+#: no second admission, whatever the build that ran it set. Nor run the
+#: prechecks again, which the run that asked ran before it asked (#610). Told
+#: through the variable that `local-ci` beside this hook sets: one this project
+#: edited is not refreshed with this hook, and may be of a version that spells it
+#: otherwise (#2232).
 admit_asked=''
 prechecked=''
-if [ -n "${WCP_HOOK_STARTED:-}" ]; then
-	printf 'started\n' >"$WCP_HOOK_STARTED" 2>/dev/null || :
-	unset WCP_HOOK_STARTED
+started_in=$(sed -n 's/^.*[^A-Z_]\([A-Z][A-Z_]*_HOOK_STARTED\)=\$admit_mark.*$/\1/p' \
+	"${SELF%/*}/local-ci" 2>/dev/null | sed 1q)
+started_in=${started_in:-MANAGED_GATE_HOOK_STARTED}
+eval "started=\${$started_in:-}"
+if [ -n "$started" ]; then
+	printf 'started\n' >"$started" 2>/dev/null || :
+	unset "$started_in"
 	admit_asked=1
 	prechecked=1
 fi
@@ -267,24 +290,24 @@ fi
 
 # --------------------------------------------------------- merge queue (#428)
 #
-# A remote whose trunk lands through a wcp merge queue (`wcp queue submit`)
-# carries `refs/wcp/merge-queue/<trunk>`: `wcp queue add` publishes it, and the
+# A remote whose trunk lands through a merge queue carries
+# `refs/merge-queue/<trunk>`: setting the queue up publishes it, and the
 # queue's runner puts it back when it finds it gone. A push that updates that
 # trunk is refused, unless it is the runner's own landing push, or its gate's
 # dry run of one, which say so with `PRE_PUSH_QUEUE_LANDING=1`. Left set for
 # the local CI, as `PRE_PUSH_QUEUE_GATE` is: this hook runs itself again under
-# `wcp build` ("One admission"), and that run must see it too. That run asks
-# the remote nothing again: the run that started it already did.
+# the host's build budget ("One admission"), and that run must see it too. That
+# run asks the remote nothing again: the run that started it already did.
 #
 # Asked of the remote the push talks to anyway, and only for a trunk update:
 # the queue runs on one host, so a clone has no record of its own that there
 # is one. A remote that cannot be asked is said, not a refusal; the push
 # itself will find out whether it answers. Only the trunks above are guarded.
 # While a host runs the queue, its runner puts a deleted ref back: taking a
-# queue off is removing it from that host, then deleting the ref and the one the
-# queue keeps beside it under a neutral name (#2235), `git push origin
-# :refs/wcp/merge-queue/<trunk> :refs/merge-queue/<trunk>`.
-QUEUE_MARKS='refs/wcp/merge-queue'
+# queue off is removing it from that host, then deleting the ref, `git push
+# origin :refs/merge-queue/<trunk>`, with any other the queue's own
+# documentation names.
+QUEUE_MARKS='refs/merge-queue'
 if [ "${PRE_PUSH_QUEUE_LANDING:-0}" != 1 ] && [ -z "$admit_asked" ]; then
 	heredoc_read=''
 	while heredoc_read=1; read -r local_ref local_sha remote_ref remote_sha extra; do
@@ -302,8 +325,12 @@ if [ "${PRE_PUSH_QUEUE_LANDING:-0}" != 1 ] && [ -z "$admit_asked" ]; then
 			continue
 		err "=== Merge queue ==="
 		err "$remote_name lands $remote_ref through a merge queue ($mark), and this push updates it directly."
-		err "Queue the commit instead, with its review receipt:"
-		err "      wcp queue submit"
+		if submit=$(ask_host submit) && [ -n "$submit" ]; then
+			err "Queue the commit instead, with its review receipt:"
+			err "      $submit"
+		else
+			err "Queue the commit instead, with its review receipt, from a host set up for that queue."
+		fi
 		err "To push past the queue on purpose, say so: PRE_PUSH_QUEUE_LANDING=1 git push ..."
 		err "Push blocked: the trunk lands through its merge queue."
 		exit 1
@@ -367,13 +394,15 @@ refuse_review() {
 		err "$(printf '%.12s' "$2") is not HEAD: check it out before the steps below, which name HEAD."
 	fi
 	# Spelled out in full, because the reader may never have seen this
-	# repository and may have no wcp: `wcp review` runs only in a session wcp
-	# manages, and wcp has no way to record a review. A review and two lines
+	# repository and may have no helper file: the review command it names runs
+	# only in a managed session, and records no review. A review and two lines
 	# of git that work on any machine with git and nothing else installed.
 	err "Push blocked. Have this commit reviewed, then record it and push it with its receipt:"
 	err "      1. draw each round with equal odds between a Claude subagent and a read-only Codex reviewer"
-	err "         on the models your wcp group's [review] models names (wcp group show)"
-	err "         in a wcp-managed session, wcp review auto draws, falls back and counts rounds"
+	err "         on the models your group's [review] models names, or each CLI's strongest without one"
+	if review=$(ask_host review) && [ -n "$review" ]; then
+		err "         in a managed session, $review draws, falls back and counts rounds"
+	fi
 	err "         on a host with only one of claude and codex installed, that one reviews every round"
 	err "         one fresh agent reviews the range directly; its prompt gives the range, the requirement and its rules"
 	err "         it invokes no code-review skill (run from a subagent, it forks an agent without the rules) and starts no agent"
@@ -400,7 +429,7 @@ refuse_review() {
 # remote holds the record of the review beside the commit. This check is the
 # gate: no CI is assumed to check the receipt again. A project that wants a
 # `--no-verify` push, or one from a clone without these hooks, caught too adds
-# the optional CI step in wcp's README, which reads the receipt off the remote.
+# a CI step of its own, which reads the receipt off the remote.
 #
 # git leaves a ref the remote already holds off stdin: a receipt pushed with a
 # feature branch, which then lands on the trunk by fast-forward, or a commit
@@ -535,8 +564,8 @@ EOF
 #
 # From the lines as git wrote them: a source can hold spaces, which `refs` joins.
 # Every exit that lets a push go on asks this first: the run started under
-# `wcp build` and the one that asked for it, which that one's end leaves a
-# moment to, and a precheck-only run, which a push can be made with.
+# the host's build budget and the one that asked for it, which that one's end
+# leaves a moment to, and a precheck-only run, which a push can be made with.
 refuse_moved() {
 	lines=$(printf '%s\n' "$given" | awk 'NF >= 4 {
 		sha = $(NF - 2)
@@ -611,14 +640,17 @@ EOF
 # ------------------------------------------------------------------ local CI
 #
 # The project's own build and tests, last, so a push the checks above refuse
-# does not pay for a build: `local-ci` beside this hook (#1741; README's "The
-# Local CI"), sourced, so it reads what the checks above parsed and exits as
-# the push's hook. Missing, it refuses the push rather than skip the gate:
-# `wcp init` writes it with the hooks.
+# does not pay for a build: `local-ci` beside this hook (#1741), sourced, so it
+# reads what the checks above parsed and exits as the push's hook. Missing, it
+# refuses the push rather than skip the gate: it is written with the hooks.
 LOCAL_CI=${SELF%/*}/local-ci
 if [ ! -r "$LOCAL_CI" ]; then
 	err "pre-push: $LOCAL_CI, the local CI this hook runs, is missing or unreadable."
-	err "Restore it with \`wcp init --force .githooks/local-ci\` (or from git), then push again."
+	if restore=$(ask_host restore) && [ -n "$restore" ]; then
+		err "Restore it with \`$restore .githooks/local-ci\` (or from git), then push again."
+	else
+		err "Restore it from git, then push again."
+	fi
 	exit 1
 fi
 # Parsed first: macOS's sh (bash 3.2) goes on past a syntax error in a sourced
