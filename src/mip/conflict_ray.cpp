@@ -559,10 +559,17 @@ bool shortenConflictWithClauseBounds(const LpProblem& global_rows, std::span<con
         return false;
     }
 
+    return resolveThroughClauseBounds(proof, global_lower, global_upper, trail, path);
+}
+
+bool resolveThroughClauseBounds(std::span<const BranchDecision> conditions,
+                                std::span<const Real> global_lower,
+                                std::span<const Real> global_upper, const ClauseBoundTrail& trail,
+                                std::vector<BranchDecision>& path) {
     // Going back in time, the premises of a clause bound can only need bounds
     // set before it, so one pass resolves them all.
     NeededBounds needed;
-    for (const auto& literal : proof) {
+    for (const auto& literal : conditions) {
         needed.require(literal);
     }
     for (const auto& entry : trail.entries() | std::views::reverse) {

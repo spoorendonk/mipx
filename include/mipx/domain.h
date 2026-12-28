@@ -129,6 +129,11 @@ public:
     /// True once a clique table has been attached. Lets a caller assert that
     /// the attachment actually happened rather than assuming it.
     [[nodiscard]] bool hasCliqueTable() const { return clique_table_ != nullptr; }
+    /// Have propagate() visit only the cliques that the columns fixed since its
+    /// last visit can act in, instead of the whole table. Off by default.
+    void setIncrementalCliques(bool enabled) { incremental_cliques_ = enabled; }
+    /// Number of bounds that propagate() has tightened by cliques since load().
+    [[nodiscard]] std::uint64_t numCliqueTightenings() const { return clique_tightenings_; }
 
     /// Attach the objective cutoff row c^T x + offset <= cutoff (#117). It is
     /// propagated after the rows and cliques reach a fixpoint, and whatever it
@@ -278,6 +283,10 @@ private:
     /// Propagate clique constraints. Returns false if infeasibility detected.
     bool propagateCliques(InferencePass* pass = nullptr, bool reserve_implications = false);
 
+    /// The cliques that the columns fixed since the last call can act in, by
+    /// index. The first call also takes the columns that load() found fixed.
+    [[nodiscard]] std::vector<Index> takeWokenCliques();
+
     /// Record a bound change for the undo stack.
     void recordChange(Index col);
 
@@ -310,6 +319,7 @@ private:
     struct Checkpoint {
         Index changes;
         Int level;
+        std::optional<std::size_t> clique_cursor;
     };
     std::vector<BoundChange> changes_;
     std::vector<Checkpoint> checkpoint_stack_;
@@ -401,6 +411,10 @@ private:
     Real objective_cutoff_ = kInf;
     Int objective_tightenings_ = 0;
     bool objective_infeasible_ = false;
+    bool incremental_cliques_ = false;
+    // The changes whose cliques are visited, or nothing before the first visit.
+    std::optional<std::size_t> clique_cursor_;
+    std::uint64_t clique_tightenings_ = 0;
 
     /// Objective passes per propagate() call. Each pass that tightens hands
     /// the rows another round, and a continuous column can creep towards its

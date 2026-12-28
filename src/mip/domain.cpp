@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <iterator>
 #include <limits>
 #include <utility>
 
@@ -55,6 +56,8 @@ void DomainPropagator::load(const LpProblem& problem, bool record_reasons, Index
 
     changes_.clear();
     checkpoint_stack_.clear();
+    clique_cursor_.reset();
+    clique_tightenings_ = 0;
     if (record_reasons) {
         if (!reasons_) {
             reasons_.emplace();
@@ -674,9 +677,13 @@ bool DomainPropagator::propagate(Int& row_visits_left, Int objective_passes,
 
     // Run clique propagation after row-based propagation converges.
     if (clique_table_ != nullptr && queue_.empty()) {
-        if (!propagateCliques()) {
-            return false;
-        }
+        // A clique can fix a column that is in no row, which wakes no row but
+        // may act in other cliques.
+        do {
+            if (!propagateCliques()) {
+                return false;
+            }
+        } while (incremental_cliques_ && queue_.empty() && clique_cursor_ != changes_.size());
         // If clique propagation changed bounds, re-run row propagation.
         if (!queue_.empty()) {
             return row_visits_left == 0 || propagate(row_visits_left, objective_passes, deadline);
@@ -767,6 +774,35 @@ bool DomainPropagator::propagateObjective(bool follow_implications) {
     return true;
 }
 
+std::vector<Index> DomainPropagator::takeWokenCliques() {
+    std::vector<Index> woken;
+    const auto wake = [&](Index col) {
+        const bool one = lower_[col] > 0.5;
+        if (!one && upper_[col] >= 0.5) {
+            return;
+        }
+        const auto acting = clique_table_->cliquesOf({col, !one});
+        woken.insert(woken.end(), acting.begin(), acting.end());
+        std::ranges::copy_if(
+            clique_table_->cliquesOf({col, one}), std::back_inserter(woken),
+            [&](Index clique) { return clique_table_->clique(clique).is_equality; });
+    };
+    if (!clique_cursor_) {
+        for (Index col = 0; col < num_cols_; ++col) {
+            wake(col);
+        }
+    } else {
+        for (std::size_t i = *clique_cursor_; i < changes_.size(); ++i) {
+            wake(changes_[i].col);
+        }
+    }
+    clique_cursor_ = changes_.size();
+    std::ranges::sort(woken);
+    const auto repeated = std::ranges::unique(woken);
+    woken.erase(repeated.begin(), repeated.end());
+    return woken;
+}
+
 bool DomainPropagator::propagateCliques(InferencePass* pass, bool reserve_implications) {
     if (clique_table_ == nullptr) {
         return true;
@@ -788,13 +824,20 @@ bool DomainPropagator::propagateCliques(InferencePass* pass, bool reserve_implic
     }
     Int visits_left = allowance;
     auto* failure_out = reasons_ ? &failure : nullptr;
+    std::vector<Index> woken;
+    if (pass == nullptr && incremental_cliques_) {
+        woken = takeWokenCliques();
+        if (woken.empty()) {
+            return true;  // An empty selection would mean the whole table.
+        }
+    }
     const auto selected = pass != nullptr && pass->incident_cliques
                               ? std::span<const Index>(*pass->incident_cliques)
-                              : std::span<const Index>{};
-    const bool feasible =
-        pass == nullptr ? clique_table_->propagate(lower_, upper_, updates, failure_out)
-                        : clique_table_->propagateImpl(lower_, upper_, updates, failure_out,
-                                                       &visits_left, pass->next_clique, selected);
+                              : std::span<const Index>(woken);
+    Index first = 0;
+    const bool feasible = clique_table_->propagateImpl(
+        lower_, upper_, updates, failure_out, pass == nullptr ? nullptr : &visits_left,
+        pass == nullptr ? first : pass->next_clique, selected);
     if (pass != nullptr) {
         const Int visits = allowance - visits_left;
         pass->chargeInference(visits);
@@ -876,9 +919,7 @@ bool DomainPropagator::propagateCliques(InferencePass* pass, bool reserve_implic
                 recorded = true;
             }
             lower_[upd.col] = upd.new_lower;
-            if (pass != nullptr) {
-                ++pass->work.cliques.tightenings;
-            }
+            ++(pass != nullptr ? pass->work.cliques.tightenings : clique_tightenings_);
             if (reasons_) {
                 record(upd, batch_supports[i], false, upd.new_lower, true);
             }
@@ -890,9 +931,7 @@ bool DomainPropagator::propagateCliques(InferencePass* pass, bool reserve_implic
                 recorded = true;
             }
             upper_[upd.col] = upd.new_upper;
-            if (pass != nullptr) {
-                ++pass->work.cliques.tightenings;
-            }
+            ++(pass != nullptr ? pass->work.cliques.tightenings : clique_tightenings_);
             if (reasons_) {
                 record(upd, batch_supports[i], true, upd.new_upper, true);
             }
@@ -916,16 +955,20 @@ bool DomainPropagator::propagateCliques(InferencePass* pass, bool reserve_implic
 }
 
 void DomainPropagator::pushCheckpoint() {
-    checkpoint_stack_.push_back({static_cast<Index>(changes_.size()), reason_level_});
+    checkpoint_stack_.push_back(
+        {static_cast<Index>(changes_.size()), reason_level_, clique_cursor_});
     if (reasons_) {
         reasons_->pushCheckpoint();
     }
 }
 
 void DomainPropagator::popCheckpoint() {
-    const auto [target, level] = checkpoint_stack_.back();
+    const auto [target, level, clique_cursor] = checkpoint_stack_.back();
     checkpoint_stack_.pop_back();
     reason_level_ = level;
+    // What the cliques of earlier changes gave since the push is undone too, so
+    // those changes are visited again.
+    clique_cursor_ = clique_cursor;
 
     // Each undone column moves the stored activities from its bounds now to
     // its restored ones.

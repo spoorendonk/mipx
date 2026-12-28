@@ -22,9 +22,9 @@ bool shortenConflictWithRay(const LpProblem& global_rows, std::span<const Real> 
                             std::span<const Index> local_rows, std::span<const Real> global_lower,
                             std::span<const Real> global_upper, std::vector<BranchDecision>& path);
 
-/// As shortenConflictWithRay, for a ray that also needs bounds learned clauses
-/// set at the node (#822). Each such bound the proof keeps is replaced by the
-/// other literals of its clause, until only path bounds are left. The result
+/// As shortenConflictWithRay, for a ray that also needs bounds that learned
+/// clauses (#822) or cliques (#1065) set at the node. Each such bound the proof
+/// keeps is replaced by its premises, until only path bounds are left. The result
 /// holds only where those clauses do, so the caller scopes it. Fails, leaving
 /// the path intact, if a premise follows from neither the path nor the given
 /// persistent bounds.
@@ -34,6 +34,14 @@ bool shortenConflictWithClauseBounds(const LpProblem& global_rows, std::span<con
                                      std::span<const Real> global_upper,
                                      const ClauseBoundTrail& trail,
                                      std::vector<BranchDecision>& path);
+
+/// Replace the path by the part of it that conditions entailed at the node
+/// follow from. Conditions that contradict the model give a conflict that way,
+/// scoped as for shortenConflictWithClauseBounds, and failing as it does.
+bool resolveThroughClauseBounds(std::span<const BranchDecision> conditions,
+                                std::span<const Real> global_lower,
+                                std::span<const Real> global_upper, const ClauseBoundTrail& trail,
+                                std::vector<BranchDecision>& path);
 
 /// As shortenConflictWithRay, for a ray that also needs bounds that `trail`
 /// explains: those propagated at the node, and the reduced-cost fixings and

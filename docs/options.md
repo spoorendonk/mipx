@@ -198,6 +198,8 @@ Probing, restarts and learning at the root (MIP):
   --[no-]clique-table                     Conflict graph and clique table of the binary columns
                                           (default on)
   --clique-max-binaries N                 Most binary columns for the clique table (default 2000)
+  --[no-]node-clique-propagation          Propagate the clique table at every node before its LP
+                                          (default off)
   --[no-]cutoff-probing                   Probe fractional binary columns under the incumbent's
                                           cutoff after the root (default on)
   --cutoff-probing-work N                 Work limit of --cutoff-probing. 0 is no limit (default

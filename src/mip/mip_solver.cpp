@@ -2208,9 +2208,36 @@ void MipSolver::mergeTreePresolveStatsDelta(const MipTreePresolveStats& delta) {
     tree_presolve_stats_.lp_delta += delta.lp_delta;
 }
 
+void MipSolver::findCliqueSeeds() {
+    clique_seeds_.clear();
+    if (!node_clique_propagation_ || !cliquePropagationActive()) {
+        return;
+    }
+    std::vector<Index> fixed;
+    for (Index j = 0; j < problem_.num_cols; ++j) {
+        if (problem_.col_lower[j] == problem_.col_upper[j] &&
+            !(clique_table_.cliquesOf({j, false}).empty() &&
+              clique_table_.cliquesOf({j, true}).empty())) {
+            fixed.push_back(j);
+        }
+    }
+    auto lower = problem_.col_lower;
+    auto upper = problem_.col_upper;
+    auto touched = fixed;
+    CliquePropagation cliques;
+    cliques.reset(clique_table_, problem_.num_cols);
+    if (!cliques.propagate(clique_table_, lower, upper, touched) || !cliques.fixings().empty()) {
+        clique_seeds_ = std::move(fixed);
+    }
+}
+
 bool MipSolver::propagateNode(DomainPropagator& dp) {
     const Int before = dp.numObjectiveTightenings();
+    const auto cliques_before = dp.numCliqueTightenings();
     const bool ok = dp.propagate();
+    if (const auto tightened = dp.numCliqueTightenings() - cliques_before; tightened > 0) {
+        clique_node_tightenings_.fetch_add(tightened, std::memory_order_relaxed);
+    }
     const Int tightened = dp.numObjectiveTightenings() - before;
     if (tightened > 0) {
         obj_prop_node_tightenings_.fetch_add(tightened, std::memory_order_relaxed);
@@ -2251,6 +2278,10 @@ void MipSolver::mergeNodeWorkStats(const NodeWorkStats& stats) {
     lp_stats_.inherited_bound_columns += stats.inherited_bound_columns;
     probing_stats_.tree_implication_fixings += stats.probing_implication_fixings;
     probing_stats_.tree_implication_cutoffs += stats.probing_implication_cutoffs;
+    clique_stats_.entry_fixings += stats.clique_fixings;
+    clique_stats_.entry_cutoffs += stats.clique_cutoffs;
+    clique_stats_.entry_cutoffs_explained += stats.clique_cutoffs_explained;
+    clique_stats_.entry_literals_read += stats.clique_literals_read;
     addSos2PropagationStats(lp_stats_.tree_sos2_propagation, stats.sos2_propagation);
     const auto& cuts = stats.cuts;
     cut_stats_.tree_cuts_put_back += cuts.tree_cuts_put_back;
@@ -2546,6 +2577,40 @@ void MipSolver::learnConflictFromNode(
     publishConflict(std::move(clause),
                     lp_infeasible ? ConflictSource::LpInfeasible : ConflictSource::BoundInfeasible,
                     deferred);
+}
+
+bool MipSolver::learnCliqueConflict(const std::vector<BranchDecision>& path,
+                                    const CliquePropagation::Conflict& conflict,
+                                    const ClauseBoundTrail& trail,
+                                    std::optional<BoundReasonScope> scope,
+                                    DeferredConflicts* deferred) {
+    if (path.empty()) {
+        return false;
+    }
+    std::vector<BranchDecision> premises;
+    CliquePropagation::appendPremises(clique_table_, conflict, premises);
+    auto literals = path;
+    coalesceConflictPath(literals);
+    const auto box = conflictProofBox();
+    if (!resolveThroughClauseBounds(premises, box.lower, box.upper, trail, literals)) {
+        return false;
+    }
+    // Under the cutoff of the box, and of every clause that it may rest on.
+    Real cutoff = scope ? scope->cutoff : kInf;
+    if (box.scope) {
+        cutoff = std::min(cutoff, box.scope->cutoff);
+    }
+    for (const auto& entry : trail.entries()) {
+        cutoff = std::min(cutoff, entry.scope.cutoff);
+    }
+    if (std::isfinite(cutoff)) {
+        scope = BoundReasonScope{.cutoff = cutoff};
+    }
+    ConflictClause clause = acquireConflictClause(deferred);
+    clause.literals = std::move(literals);
+    clause.bound_scope = scope;
+    publishConflict(std::move(clause), ConflictSource::BoundInfeasible, deferred);
+    return true;
 }
 
 void MipSolver::learnPropagationConflict(const std::vector<BranchDecision>& path,
@@ -3880,6 +3945,48 @@ bool MipSolver::processNodeRound(
         }
     }
     touched_vars.clear();
+    node_scratch.clause_trail.clear();
+    const bool node_cliques = node_clique_propagation_ && cliquePropagationActive();
+    // A clique's own conflict is resolved through the trail without the LP's rows.
+    const bool record_trail = explain_bounds || (node_cliques && use_conflicts);
+    if (node_cliques) {
+        node_scratch.cliques.reset(clique_table_, problem_.num_cols);
+        touched_vars.insert(touched_vars.end(), clique_seeds_.begin(), clique_seeds_.end());
+    }
+    // Propagate the clique table from the columns touched since the last call.
+    // False on a conflict, which it learns from.
+    const auto applyCliques = [&]() {
+        if (!node_cliques) {
+            return true;
+        }
+        auto& cliques = node_scratch.cliques;
+        const bool feasible =
+            cliques.propagate(clique_table_, current_lower, current_upper, touched_vars);
+        node_work_out += static_cast<double>(cliques.literalsRead()) * 1e-6;
+        node_stats.clique_literals_read += static_cast<std::uint64_t>(cliques.literalsRead());
+        node_stats.clique_fixings += cliques.fixings().size();
+        for (const auto& fixing : cliques.fixings()) {
+            const Index j = fixing.bound.variable;
+            lp.setColBounds(j, current_lower[j], current_upper[j]);
+            if (record_trail) {
+                node_scratch.clause_trail.record(clique_table_, fixing);
+            }
+        }
+        if (feasible) {
+            return true;
+        }
+        ++node_stats.clique_cutoffs;
+        if (use_conflicts) {
+            if (learnCliqueConflict(node.bound_changes, cliques.conflict(),
+                                    node_scratch.clause_trail, fallback_scope,
+                                    deferred_conflicts)) {
+                ++node_stats.clique_cutoffs_explained;
+            } else {
+                learnPathConflict();
+            }
+        }
+        return false;
+    };
     std::vector<Index> symmetry_tightened;
     if (!enforceSymmetryBounds(current_lower, current_upper, &symmetry_tightened, &node_work_out)) {
         if (use_conflicts) {
@@ -4074,6 +4181,14 @@ bool MipSolver::processNodeRound(
         }
     }
 
+    // Before what the children inherit is told apart, so that they derive again
+    // what follows from their path, with its reason.
+    if (!applyCliques()) {
+        node_stats.bound_apply_seconds +=
+            std::chrono::duration<double>(SolveClock::now() - t0).count();
+        return false;
+    }
+
     const bool use_root_learning = use_conflicts && root_learning_clauses_active_;
     // A clause from a ray rechecked under the cutoff bounds is scoped (#809).
     const bool use_ray_clauses =
@@ -4153,7 +4268,6 @@ bool MipSolver::processNodeRound(
     if (use_conflicts && isConflictTriggered(node_scratch, deferred_conflicts)) {
         return false;
     }
-    node_scratch.clause_trail.clear();
     bool bound_conflict_tightened = false;
     bool clause_sos2_tightened = false;
     std::uint64_t clause_bounds = 0;
@@ -4161,7 +4275,7 @@ bool MipSolver::processNodeRound(
         const auto before = touched_vars.size();
         if (!propagateBoundConflicts(lp, conflict_cutoff, current_lower, current_upper,
                                      touched_vars, clause_bounds, deferred_conflicts,
-                                     explain_bounds ? &node_scratch.clause_trail : nullptr)) {
+                                     record_trail ? &node_scratch.clause_trail : nullptr)) {
             return false;
         }
         const auto after = touched_vars.size();
@@ -4276,7 +4390,26 @@ bool MipSolver::processNodeRound(
             }
         }
     }
-    const bool other_pre_lp_tightened = pre_lp_tightenings > 0 || probing_implication_tightened;
+    // The cliques of what the steps since the first call fixed.
+    bool uninherited_clique_fixings = false;
+    if (node_cliques) {
+        t0 = SolveClock::now();
+        const auto before = touched_vars.size();
+        const bool feasible = applyCliques();
+        node_stats.bound_apply_seconds +=
+            std::chrono::duration<double>(SolveClock::now() - t0).count();
+        if (!feasible) {
+            return false;
+        }
+        if (touched_vars.size() > before) {
+            uninherited_clique_fixings = !inherit_bounds_;
+            if (!applySos2Bounds()) {
+                return false;
+            }
+        }
+    }
+    const bool other_pre_lp_tightened =
+        pre_lp_tightenings > 0 || probing_implication_tightened || uninherited_clique_fixings;
     const bool pre_lp_tightened = other_pre_lp_tightened || bound_conflict_tightened;
     const bool local_pre_lp_tightened = other_pre_lp_tightened || clause_sos2_tightened;
 
@@ -4521,6 +4654,7 @@ bool MipSolver::processNodeRound(
             }
             if (cliquePropagationActive()) {
                 dp.setCliqueTable(&clique_table_);
+                dp.setIncrementalCliques(node_cliques);
                 if (dp.hasCliqueTable()) {
                     clique_node_attachments_.fetch_add(1, std::memory_order_relaxed);
                 }
@@ -4773,6 +4907,7 @@ bool MipSolver::processNodeRound(
             }
             if (cliquePropagationActive()) {
                 rc_dp.setCliqueTable(&clique_table_);
+                rc_dp.setIncrementalCliques(node_cliques);
                 if (rc_dp.hasCliqueTable()) {
                     clique_node_attachments_.fetch_add(1, std::memory_order_relaxed);
                 }
@@ -8315,6 +8450,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     conflict_graph_ = ConflictGraph{};
     clique_table_ = CliqueTable{};
     clique_node_attachments_.store(0, std::memory_order_relaxed);
+    clique_node_tightenings_.store(0, std::memory_order_relaxed);
     rc_fixing_stats_ = {};
     rc_fixer_.reset();
     objective_cutoff_bounds_.reset();
@@ -11083,6 +11219,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             implication_graph_.numImplications() > 0 ? &implication_graph_ : nullptr,
             cliquePropagationActive() ? &clique_table_ : nullptr);
     }
+    findCliqueSeeds();
 
     // Branch-and-bound.
     if (verbose_) {
@@ -11335,6 +11472,16 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         log_.log("Refuted sides: propagation=%d infeasible_lp=%d cutoff=%d\n",
                  lp_stats_.sides_refuted_by_propagation, lp_stats_.sides_refuted_by_lp,
                  lp_stats_.sides_refuted_by_cutoff);
+    }
+    if (const auto cliques = getCliqueStats(); verbose_ && cliques.num_cliques > 0) {
+        log_.log(
+            "Tree cliques: entry_fixings=%llu entry_cutoffs=%llu explained=%llu literals=%llu "
+            "node_tightenings=%llu\n",
+            static_cast<unsigned long long>(cliques.entry_fixings),
+            static_cast<unsigned long long>(cliques.entry_cutoffs),
+            static_cast<unsigned long long>(cliques.entry_cutoffs_explained),
+            static_cast<unsigned long long>(cliques.entry_literals_read),
+            static_cast<unsigned long long>(cliques.node_tightenings));
     }
     if (verbose_ && inherit_bounds_) {
         log_.log("Inherited bounds: nodes=%d columns=%lld\n", lp_stats_.inherited_bound_nodes,

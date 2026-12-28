@@ -661,6 +661,13 @@ struct MipCliqueStats {
     double build_time_seconds = 0.0;
     bool skipped_too_large = false;  // binary count exceeded the build cap
     Int node_attachments = 0;        // node propagators given the table
+    // Bounds that cliques tightened in the propagation after the node LPs.
+    std::uint64_t node_tightenings = 0;
+    // Propagation at node entry (setNodeCliquePropagation).
+    std::uint64_t entry_fixings = 0;
+    std::uint64_t entry_cutoffs = 0;
+    std::uint64_t entry_cutoffs_explained = 0;  // traced to the branchings they need
+    std::uint64_t entry_literals_read = 0;
 };
 
 /// The outcome of a MIP solve.
@@ -1839,11 +1846,16 @@ public:
     void setCliqueMaxBinaries(Int value) { clique_max_binaries_ = std::max<Int>(0, value); }
     [[nodiscard]] Int getCliqueMaxBinaries() const { return clique_max_binaries_; }
     [[nodiscard]] bool isCliqueTableEnabled() const { return clique_table_enabled_; }
+    /// Propagate the clique table at every node before its LP, from the columns
+    /// that the node fixes. Off by default.
+    void setNodeCliquePropagation(bool enabled) { node_clique_propagation_ = enabled; }
+    [[nodiscard]] bool getNodeCliquePropagation() const { return node_clique_propagation_; }
     /// Clique stats, with the node-attachment counter folded in from the
     /// atomic the tree threads increment.
     [[nodiscard]] MipCliqueStats getCliqueStats() const {
         MipCliqueStats out = clique_stats_;
         out.node_attachments = clique_node_attachments_.load(std::memory_order_relaxed);
+        out.node_tightenings = clique_node_tightenings_.load(std::memory_order_relaxed);
         return out;
     }
     const CliqueTable& getCliqueTable() const { return clique_table_; }
@@ -1883,6 +1895,10 @@ private:
         std::int64_t inherited_bound_columns = 0;
         std::uint64_t probing_implication_fixings = 0;
         std::uint64_t probing_implication_cutoffs = 0;
+        std::uint64_t clique_fixings = 0;
+        std::uint64_t clique_cutoffs = 0;
+        std::uint64_t clique_cutoffs_explained = 0;
+        std::uint64_t clique_literals_read = 0;
         Sos2PropagationStats sos2_propagation;
         MipCutStats cuts;
     };
@@ -1918,8 +1934,10 @@ private:
         /// inherited, kept only when children inherit what is found beyond them.
         std::vector<Real> entry_lower;
         std::vector<Real> entry_upper;
-        /// The bounds learned clauses set at this node, for ray shortening.
+        /// The bounds learned clauses and cliques set at this node, for
+        /// conflict analysis.
         ClauseBoundTrail clause_trail;
+        CliquePropagation cliques;
         OrbitalFixingPropagator::Scratch orbital_fixing;
         OrbitopalFixingPropagator::Scratch orbitopal_fixing;
         std::unique_ptr<DomainPropagator> pre_lp_propagator;
@@ -2179,6 +2197,13 @@ private:
         std::optional<BoundReasonScope> scope;
     };
     [[nodiscard]] ConflictProofBox conflictProofBox() const;
+    /// Learn from a clique that the node's bounds contradict: the branchings it
+    /// follows from, or false, learning nothing, if `trail` does not trace it to them.
+    bool learnCliqueConflict(const std::vector<BranchDecision>& path,
+                             const CliquePropagation::Conflict& conflict,
+                             const ClauseBoundTrail& trail, std::optional<BoundReasonScope> scope,
+                             DeferredConflicts* deferred);
+    void findCliqueSeeds();
     void learnPropagationConflict(const std::vector<BranchDecision>& path,
                                   const DomainPropagator& dp, NodeScratch& scratch,
                                   std::optional<BoundReasonScope> fallback_scope,
@@ -3016,6 +3041,11 @@ private:
     // is multi-threaded, so this is atomic and folded into clique_stats_ when
     // the solve reports.
     std::atomic<Int> clique_node_attachments_{0};
+    std::atomic<std::uint64_t> clique_node_tightenings_{0};
+    bool node_clique_propagation_ = false;
+    // The columns fixed in the tree's model, if its cliques still give a fixing
+    // from them, which every node then starts from. Normally empty.
+    std::vector<Index> clique_seeds_;
     ConflictGraph conflict_graph_;
     CliqueTable clique_table_;
     MipCliqueStats clique_stats_{};

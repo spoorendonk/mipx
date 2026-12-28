@@ -289,6 +289,7 @@ struct CliOptions {
     mipx::Int tree_branch_lookahead_probes = 0;
     std::optional<double> presolve_probing_time;
     std::optional<bool> clique_table_enabled;
+    std::optional<bool> node_clique_propagation;
     std::optional<mipx::Int> clique_max_binaries;
     std::optional<mipx::Int> plunge_depth;
     std::optional<double> plunge_bound_quotient;
