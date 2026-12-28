@@ -295,7 +295,10 @@ geomeans (10 s shift, unsolved at the limit), each instance and cell, and where
 mipx's time went, read from its log: a phase's line is printed at its end, and
 each line is stamped when it arrives. Each final solution is checked against the
 original model and each logged bound against the optimum. Look at an entry
-under "Wrong answers" by hand before filing it. Its tests:
+under "Wrong answers" by hand before filing it. Each solve's CPU time stands
+beside its wall time, and a solve that hit the time limit with less than 90% of
+it as CPU time is listed: on a busy machine that is not a fair "not solved". Its
+tests:
 `uv run --no-project --with pytest pytest tests/perf/test_run_highs_panel.py`.
 
 `--resume` finishes a run that was cut: it solves the cells in `--out` that lack
@@ -325,6 +328,28 @@ does not tell one shared library from another.
 With a cutoff the two still differ: HiGHS prunes by it but accepts a worse
 solution, mipx does not. mipx also stops once its bound is within the gap rule
 of the cutoff, without a solution (`proven` in the tables).
+
+`--cuopt BIN` (#1059) adds the branch and bound of cuOpt, built for the CPU, as a
+third solver, `cuOpt B&B` in the tables:
+
+```bash
+python3 tests/perf/run_highs_panel.py --highs path/to/highs --cuopt path/to/cuopt_mip_cpu --out results
+```
+
+`cuopt_mip_cpu` is built from the branch
+[`cpu-only-26.10` of spoorendonk/cuopt](https://github.com/spoorendonk/cuopt/tree/cpu-only-26.10/cpp/cpu_only).
+It is not cuOpt: its README lists what it lacks, and the report repeats that
+under each table. Never put a result of cuOpt with its GPU in the same row.
+
+- cuOpt needs two threads. So every solve, of all three solvers, is held to one
+  CPU with `taskset`, each on a core of its own: `--jobs` is from 3 to the
+  number of cores the script may use, and it runs on Linux only. Where the
+  machine's cores differ in speed or cache, start the script on like ones, with
+  `taskset`: the solvers of a cell would not have equal cores otherwise.
+- `cuopt_mip_cpu` writes no solution file. The report takes its own check of the
+  point (`feasible:` in its log), made on the model as read, to cuOpt's
+  tolerances. It checks the objective and the bounds as for the others.
+- It takes no cutoff, so `--cuopt` does not go with `--cutoff`.
 
 ### The whole MIPLIB 2017 benchmark set (#902)
 

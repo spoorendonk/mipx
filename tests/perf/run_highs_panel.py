@@ -10,6 +10,7 @@ alternating, and share the machine with the other cells' runs.
 
 Usage:
   run_highs_panel.py --highs BIN --out DIR [--mipx BIN] [--jobs N] [--smoke] ...
+  run_highs_panel.py --cuopt BIN ... # cuOpt's CPU branch and bound as a third solver (#1059)
   run_highs_panel.py --cutoff ...    # each cell a second time, with a cutoff (#898)
   run_highs_panel.py --resume ...    # the cells an interrupted run in DIR lacks
   run_highs_panel.py --report DIR    # write DIR's tables again, solve nothing
@@ -18,6 +19,10 @@ Usage:
 as an objective cutoff. It needs a HiGHS whose MIP solver heeds objective_bound:
 1.16.1 as released sets it back to infinity (tests/perf/README.md).
 
+--cuopt takes cuopt_mip_cpu, built from the branch cpu-only-26.10 of
+spoorendonk/cuopt. cuOpt needs two threads, so each solve of all three solvers
+is held to one CPU, each on a core of its own (Linux only).
+
 The models are downloaded into --models on first use. The report
 (highs_panel_report.py) goes to stdout and DIR/report.md.
 """
@@ -25,6 +30,7 @@ The models are downloaded into --models on first use. The report
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
 import hashlib
 import json
@@ -45,10 +51,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from highs_panel_report import ARMS, CUTOFF, finished, write_report
+from highs_panel_report import ARMS, CUOPT, CUTOFF, finished, write_report
 from permute_mps import permute, read_lines, write_lines
 
 REPO = Path(__file__).resolve().parents[2]
+CPUS = Path("/sys/devices/system/cpu")
 PANEL = Path(__file__).resolve().parent / "highs_panel.csv"
 MODEL_URL = "https://miplib.zib.de/WebData/instances/{}.mps.gz"
 GRACE = 30.0  # seconds past the time limit before a run is killed
@@ -138,6 +145,8 @@ def command(
 ) -> list[str]:
     """The solver's command line. HiGHS takes a cutoff only from an options file,
     written here, beside the solution."""
+    if arm == CUOPT:  # it writes no solution file, and takes no cutoff
+        return [str(binary), str(model), "--threads", "2", "--time-limit", f"{cap:g}"]
     args = [str(binary), str(model), "--threads", "1"]
     if arm == "mipx":
         args += ["--time-limit", f"{cap:g}", "--verbose", "--write-solution", str(solution)]
@@ -175,8 +184,15 @@ class Solve:
         self.ended = threading.Event()
         self.reader = threading.Thread(target=self._read)
         self.reader.start()
-        self.killer = threading.Timer(cap + GRACE, self.process.kill)
+        self.killer = threading.Timer(cap + GRACE, self.send, [signal.SIGKILL])
         self.killer.start()
+
+    def send(self, number: signal.Signals) -> None:
+        """Sends the solver a signal. Popen's own ways may reap a solver that has
+        just ended, whose CPU time finish() is still to read."""
+        if self.process.returncode is None:
+            with contextlib.suppress(ProcessLookupError):  # finish() is just reading it
+                os.kill(self.process.pid, number)
 
     def _read(self) -> None:
         pending = b""
@@ -194,13 +210,14 @@ class Solve:
                 f.write(f"{now:10.3f} {pending.decode(errors='replace').rstrip()}\n")
 
     def finish(self) -> None:
-        """Waits for the solver and writes its exit code, wall time and load.
+        """Waits for the solver and writes its exit code, wall and CPU time and load.
 
         Nothing is written for a solve that an interrupt of the whole run
         ended (neither solver handles these signals), so the report skips its
         cell. One killed at the limit counts as unsolved.
         """
-        code = self.process.wait()
+        _, status, usage = os.wait4(self.process.pid, 0)
+        code = self.process.returncode = os.waitstatus_to_exitcode(status)
         wall = time.monotonic() - self.start
         self.killer.cancel()
         self.ended.set()
@@ -209,36 +226,53 @@ class Solve:
         os.close(self.replica)
         if code in (-signal.SIGINT, -signal.SIGTERM):
             return
-        meta = {"code": code, "wall": round(wall, 3), "load": round(self.load, 2)}
+        cpu = usage.ru_utime + usage.ru_stime
+        meta = {"code": code, "wall": round(wall, 3), "cpu": round(cpu, 3)}
+        meta["load"] = round(self.load, 2)
         self.log.with_suffix(".json").write_text(json.dumps(meta) + "\n")
 
 
-class Slots:
-    """The solves that may run at a time. A cell takes one for each solver at once."""
+def one_cpu_per_core(cpus: Path = CPUS) -> list[int]:
+    """Of the CPUs this process may use, one of each core. Linux only."""
+    cores: dict[str, int] = {}
+    for cpu in sorted(os.sched_getaffinity(0)):
+        siblings = cpus / f"cpu{cpu}" / "topology" / "thread_siblings_list"
+        cores.setdefault(siblings.read_text(), cpu)
+    return list(cores.values())
 
-    def __init__(self, count: int) -> None:
-        self.free = count
+
+class Slots:
+    """The solves that may run at a time. A cell takes one for each solver at once.
+
+    A slot is the CPU its solve is held to, or None for a solve that is not held.
+    """
+
+    def __init__(self, slots: list[int] | list[None]) -> None:
+        self.free: list[int | None] = [*slots]
         self.changed = threading.Condition()
 
-    def take(self, count: int) -> None:
+    def take(self, count: int) -> list[int | None]:
         with self.changed:
-            self.changed.wait_for(lambda: self.free >= count)
-            self.free -= count
+            self.changed.wait_for(lambda: len(self.free) >= count)
+            taken, self.free = self.free[:count], self.free[count:]
+            return taken
 
-    def give(self) -> None:
+    def give(self, slot: int | None) -> None:
         with self.changed:
-            self.free += 1
+            self.free.append(slot)
             self.changed.notify_all()
 
 
-def plan_cells(names: list[str], copies: list[str]) -> list[tuple[str, tuple[str, ...]]]:
-    """Each cell with its solvers in starting order, alternating over the
-    instances and over an instance's copies.
+def plan_cells(
+    names: list[str], copies: list[str], arms: tuple[str, ...] = ARMS
+) -> list[tuple[str, tuple[str, ...]]]:
+    """Each cell with its solvers in starting order, the first one rotating over
+    the instances and over an instance's copies.
 
     Copy by copy over the whole panel: a run cut short still covers it.
     """
     return [
-        (f"{name}-{copy}", ARMS if (i + c) % 2 == 0 else ARMS[::-1])
+        (f"{name}-{copy}", arms[(i + c) % len(arms) :] + arms[: (i + c) % len(arms)])
         for c, copy in enumerate(copies)
         for i, name in enumerate(names)
     ]
@@ -267,18 +301,21 @@ def run_cells(
     env: EnvOf | None = None,
     cutoffs: dict[str, float] | None = None,
 ) -> None:
-    """Solves the cells. CUTOFFS holds the cutoff of each cell that has one."""
-    slots = Slots(jobs)
+    """Solves the cells. CUTOFFS holds the cutoff of each cell that has one.
+
+    With cuOpt among the BINARIES each solve is held to one CPU of its own.
+    """
+    slots = Slots(one_cpu_per_core()[:jobs] if CUOPT in binaries else [None] * jobs)
     threads = []
 
-    def finish(solve: Solve) -> None:
+    def finish(solve: Solve, slot: int | None) -> None:
         try:
             solve.finish()
         finally:
-            slots.give()
+            slots.give(slot)
 
     for index, (cell, order) in enumerate(cells):
-        slots.take(len(ARMS))
+        taken = slots.take(len(order))
         print(f"[{index + 1}/{len(cells)}] {cell}", file=sys.stderr, flush=True)
         folder = out / cell
         if folder.exists():  # an interrupted run left it unfinished
@@ -286,10 +323,11 @@ def run_cells(
         folder.mkdir(parents=True)
         model = out / "models" / f"{folder.name}.mps.gz"
         cutoff = (cutoffs or {}).get(cell)
-        for arm in order:
-            args = command(arm, binaries[arm], model, cap, folder / f"{arm}.sol", cutoff)
+        for arm, slot in zip(order, taken, strict=True):
+            args = [] if slot is None else ["taskset", "-c", str(slot)]
+            args += command(arm, binaries[arm], model, cap, folder / f"{arm}.sol", cutoff)
             solve = Solve(args, folder / f"{arm}.log", cap, env(folder, arm) if env else None)
-            thread = threading.Thread(target=finish, args=(solve,))
+            thread = threading.Thread(target=finish, args=(solve, slot))
             thread.start()
             threads.append(thread)
     for thread in threads:
@@ -302,6 +340,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     )
     parser.add_argument("--mipx", type=Path, default=REPO / "build" / "mipx-solve")
     parser.add_argument("--highs", type=Path, help="the HiGHS command-line solver")
+    parser.add_argument("--cuopt", type=Path, help="cuopt_mip_cpu, as a third solver")
     parser.add_argument("--out", type=Path, help="a new directory for the logs and the report")
     parser.add_argument("--models", type=Path, default=REPO / "tests/data/highs_panel")
     parser.add_argument("--jobs", type=int, default=8, help="solves at a time (default 8)")
@@ -319,7 +358,19 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         parser.error("--highs and --out are needed for a run")
     if args.jobs < len(ARMS):
         parser.error("--jobs is at least 2: both solvers of a cell run side by side")
+    if args.cuopt is not None:
+        check_cuopt_args(parser, args)
     return args
+
+
+def check_cuopt_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    if args.cutoff:
+        parser.error("--cuopt does not go with --cutoff: cuopt_mip_cpu takes none")
+    if not hasattr(os, "sched_getaffinity"):
+        parser.error("--cuopt needs Linux, to hold each solve to one CPU")
+    cores = len(one_cpu_per_core())
+    if not len(ARMS) < args.jobs <= cores:
+        parser.error(f"with --cuopt, --jobs is from 3 to the {cores} cores this may run on")
 
 
 def select_panel(args: argparse.Namespace) -> list[Instance]:
@@ -353,6 +404,11 @@ def start_or_resume(out: Path, manifest: dict[str, Any], resume: bool) -> dict[s
 def run(args: argparse.Namespace, env: EnvOf | None = None) -> Path:
     """Runs the panel and returns its folder. ENV adds to a solver's environment."""
     binaries = {"mipx": args.mipx.resolve(strict=True), "highs": args.highs.resolve(strict=True)}
+    if args.cuopt is not None:
+        binaries[CUOPT] = args.cuopt.resolve(strict=True)
+    for path in binaries.values():  # under taskset it would fail as a solve does
+        if not os.access(path, os.X_OK):
+            raise SystemExit(f"{path} is not executable")
     panel = select_panel(args)
     out: Path = args.out.resolve()
     copies = ["orig", *(f"p{seed}" for seed in range(1, args.copies + 1))]
@@ -374,12 +430,12 @@ def run(args: argparse.Namespace, env: EnvOf | None = None) -> Path:
     manifest = start_or_resume(out, manifest, args.resume)
     if not args.resume:
         prepare_models(panel, args.models, out, args.copies)
-    cells = plan_cells([i.name for i in panel], copies)
+    cells = plan_cells([i.name for i in panel], copies, tuple(binaries))
     cutoffs = {}
     if args.cutoff:
         cells = with_cutoff_cells(cells, len(panel))
         cutoffs = {f"{CUTOFF}/{i.name}-{copy}": i.cutoff for i in panel for copy in copies}
-    cells = [cell for cell in cells if not finished(out / cell[0])]
+    cells = [cell for cell in cells if not finished(out / cell[0], binaries)]
     if cells:  # else the resume did nothing, and the manifest should not name it
         (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     run_cells(cells, binaries, out, args.time_limit, args.jobs, env, cutoffs)

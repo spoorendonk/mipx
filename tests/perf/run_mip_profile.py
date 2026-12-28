@@ -43,7 +43,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--instances", help="only these, separated by commas")
     parser.add_argument("--smoke", action="store_true", help="two easy instances, for seconds")
     parser.add_argument("--report", type=Path, metavar="DIR", help="only write DIR's report again")
-    parser.set_defaults(cutoff=False, resume=False)  # run_highs_panel.py's, for panel.run
+    # run_highs_panel.py's, for panel.run
+    parser.set_defaults(cuopt=None, cutoff=False, resume=False)
     args = parser.parse_args(argv)
     if args.report is None and None in (args.mipx, args.highs, args.out):
         parser.error("--mipx, --highs and --out are needed for a run")

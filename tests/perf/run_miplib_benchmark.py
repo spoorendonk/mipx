@@ -110,7 +110,7 @@ class Window:
         """Ends the solves under way. They leave no result, so their pairs are solved again."""
         self.stopped = True
         for solve in list(self.running):
-            solve.process.terminate()
+            solve.send(signal.SIGTERM)
 
     def solve_pair(self, pair: Pair) -> None:
         name, order = pair
@@ -129,7 +129,7 @@ class Window:
             solve = Solve(args, folder / f"{arm}.log", self.cap)
             self.running.add(solve)
             if self.stopped:  # between the check above and the add
-                solve.process.terminate()
+                solve.send(signal.SIGTERM)
             solve.finish()
             self.running.discard(solve)
 

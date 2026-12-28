@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import gzip
 import json
 import math
+import os
+import signal
+import time
 from pathlib import Path
 
 import highs_panel_report as report
@@ -341,6 +345,19 @@ def test_only_an_interrupted_solve_leaves_no_result(
     assert log.with_suffix(".json").exists() is written
 
 
+def test_cpu_time_of_a_solve_is_kept(tmp_path: Path) -> None:
+    def meta(script: str, cap: float = 10.0) -> dict[str, float]:
+        log = tmp_path / "mipx.log"
+        runner.Solve(["sh", "-c", script], log, cap).finish()
+        return json.loads(log.with_suffix(".json").read_text())
+
+    assert meta("sleep 0.3")["cpu"] < 0.2
+    burnt = meta("i=0; while [ $i -lt 300000 ]; do i=$((i+1)); done")
+    assert 0.02 < burnt["cpu"] <= burnt["wall"] + 0.05
+    killed = meta("exec sleep 60", 0.2 - runner.GRACE)
+    assert (killed["code"], killed["wall"] < 30) == (-9, True)
+
+
 def test_panel_has_twenty_instances_and_two_for_the_smoke() -> None:
     panel = runner.read_panel(runner.PANEL, "panel")
     smoke = runner.read_panel(runner.PANEL, "smoke")
@@ -552,3 +569,228 @@ def test_resume_solves_only_the_unfinished_cells(tmp_path: Path) -> None:
         solve(resume=True, time_limit=7.0)
     with pytest.raises(SystemExit, match="another cutoffs"):
         solve(resume=True, cutoff=False)
+
+
+CUOPT_LOG = """\
+     3.352 Presolved problem: 139 constraints, 2453 variables (2453 integer), 9017 nonzeros
+     3.353  |  Explored  | Unexplored |     Objective     |     Bound     | IntInf | Depth | Iter/Node |    Gap    |  Time  |
+     3.400              0            0        +inf          +2.547250e+04        16       0   8.2e+02        -          0.44
+     3.500 New solution from primal heuristics. Objective +4.500000e+04. Gap -. Time 3.48
+     3.600 H                              +4.411100e+04     +2.587761e+04                                  41.3%        3.24
+    11.833 D            2            2    +3.104200e+04     +2.587761e+04         0     112   6.9e+02      16.6%       11.81
+    20.021              4            6    +2.701100e+04     +2.587861e+04       207       5   3.9e+02       4.2%       20.00
+    20.021 Time limit reached. Stopping the solver...
+    20.021 Explored 4 nodes (1571 simplex iterations) in 20.00s.
+    20.021 status: time_limit
+    20.021 objective: 27011
+    20.021 bound: 25878.6092679
+    20.021 gap: 0.0419603
+    20.021 absolute_gap: 1133.39
+    20.021 nodes: 4
+    20.021 feasible: yes
+"""  # noqa: E501
+
+CUOPT_NO_POINT = """\
+    20.705 status: time_limit
+    20.705 objective: none
+    20.705 bound: none
+    20.705 gap: inf
+    20.705 absolute_gap: inf
+    20.705 nodes: 0
+"""
+
+
+def test_cuopt_log_is_read() -> None:
+    log = report.read_cuopt_log(lines(CUOPT_LOG), 20.03)
+    assert (log.status, log.objective, log.bound) == ("time limit", 27011, 25878.6092679)
+    assert (log.nodes, log.gap) == (4, 0.0419603)
+    assert log.events == [
+        Event(3.4, 25472.5),
+        Event(3.5, None, 45000),
+        Event(3.6, 25877.61, 44111),
+        Event(11.833, 25877.61, 31042, tree=True),
+        Event(20.021, 25878.61, 27011, tree=True),
+    ]
+    assert report.first_incumbent(log, 20.03) == (3.5, 45000)
+    assert report.wrong_cuopt_point(lines(CUOPT_LOG), log) == []
+
+
+def test_cuopt_log_without_an_incumbent_is_read() -> None:
+    log = report.read_cuopt_log(lines(CUOPT_NO_POINT), 20.71)
+    assert (log.status, log.objective, log.bound, log.gap) == ("time limit", None, None, None)
+    assert report.first_incumbent(log, 20.71) == (None, None)
+    assert report.wrong_cuopt_point(lines(CUOPT_NO_POINT), log) == []
+    assert report.read_cuopt_log([], 1.0).status == Log().status
+
+
+def test_optimal_cuopt_log_claims_optimality() -> None:
+    log = report.read_cuopt_log(lines(CUOPT_LOG.replace("time_limit", "optimal")), 20.03)
+    assert log.status in report.CLAIMS
+
+
+@pytest.mark.parametrize("checked", ["    20.021 feasible: no\n", ""])
+def test_cuopt_point_its_driver_does_not_pass_is_wrong(checked: str) -> None:
+    logged = lines(CUOPT_LOG.replace("    20.021 feasible: yes\n", checked))
+    assert report.wrong_cuopt_point(logged, report.read_cuopt_log(logged, 20.03))
+
+
+def test_each_of_three_solvers_starts_a_third_of_the_cells() -> None:
+    arms = (*report.ARMS, report.CUOPT)
+    cells = runner.plan_cells([f"m{i}" for i in range(20)], ["orig", "p1", "p2"], arms)
+    assert all(sorted(order) == sorted(arms) for _, order in cells)
+    first = [order[0] for _, order in cells]
+    assert [first.count(arm) for arm in arms] == [20, 20, 20]
+
+
+def test_cuopt_command_has_two_threads_and_the_limit() -> None:
+    args = runner.command(report.CUOPT, Path("bin"), Path("m.mps"), 120.0, Path("a.sol"))
+    assert args == ["bin", "m.mps", "--threads", "2", "--time-limit", "120"]
+
+
+def test_solves_at_a_time_never_share_a_slot() -> None:
+    slots = runner.Slots([0, 2, 4, 6])
+    first, second = slots.take(2), slots.take(2)
+    assert sorted([*first, *second]) == [0, 2, 4, 6]
+    slots.give(second[0])
+    slots.give(first[1])
+    assert sorted(slots.take(2)) == sorted([second[0], first[1]])
+
+
+@pytest.mark.parametrize(
+    ("cpu", "wall", "solved", "short"),
+    [
+        (60.0, 120.1, False, True),
+        (118.0, 120.1, False, False),
+        (60.0, 120.1, True, False),
+        (10.0, 20.0, False, False),  # it stopped by itself, before the limit
+        (None, 120.1, False, False),  # a run from before CPU times were kept
+    ],
+)
+def test_time_limit_with_little_cpu_time_is_short_of_cpu(
+    cpu: float | None, wall: float, solved: bool, short: bool
+) -> None:
+    run = report.Run(
+        "a", "orig", "mipx", 1.0, wall, 0, 1.0, Log(), None, None, [], solved, solved, cpu
+    )
+    assert report.short_of_cpu(run, 120.0) is short
+
+
+def test_cpu_share_leaves_out_runs_without_a_cpu_time() -> None:
+    def run(cpu: float | None) -> report.Run:
+        return report.Run(
+            "a", "orig", "mipx", 1.0, 120.0, 0, 1.0, Log(), None, None, [], False, False, cpu
+        )
+
+    assert report.cpu_share([run(None), run(120.0), run(60.0)]) == "75.0"
+    assert report.cpu_share([run(None)]) == "-"
+
+
+def test_one_cpu_of_each_core_is_used(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for cpu in range(8):  # four cores: 0 and 4, 1 and 5, ...
+        topology = tmp_path / f"cpu{cpu}" / "topology"
+        topology.mkdir(parents=True)
+        (topology / "thread_siblings_list").write_text(f"{cpu % 4},{cpu % 4 + 4}\n")
+    for allowed, used in (
+        (range(8), [0, 1, 2, 3]),
+        ([1, 5, 6], [1, 6]),  # of core 2 only the second thread
+    ):
+        cpus = set(allowed)
+        monkeypatch.setattr(os, "sched_getaffinity", lambda _, c=cpus: c, raising=False)
+        assert runner.one_cpu_per_core(tmp_path) == used
+
+
+def test_solver_that_cannot_be_executed_is_refused(tmp_path: Path) -> None:
+    binary = tmp_path / "solver"
+    binary.write_text(SOLVER)
+    args = ["--mipx", str(binary), "--highs", str(binary), "--out", str(tmp_path / "out")]
+    with pytest.raises(SystemExit, match="not executable"):
+        runner.run(runner.parse_args(args))
+    assert not (tmp_path / "out").exists()
+
+
+def test_signal_to_a_solver_that_has_ended_keeps_its_result(tmp_path: Path) -> None:
+    log = tmp_path / "mipx.log"
+    solve = runner.Solve(["true"], log, 10.0)
+    time.sleep(0.3)  # ended, not reaped yet
+    solve.send(signal.SIGTERM)
+    solve.finish()
+    assert json.loads(log.with_suffix(".json").read_text())["code"] == 0
+    solve.send(signal.SIGTERM)  # nothing is left to send it to
+    solve.process.returncode = None  # as between the wait in finish() and its next line
+    solve.send(signal.SIGTERM)
+    solve.process.returncode = 0
+
+
+@pytest.mark.parametrize(
+    ("extra", "message"),
+    [
+        (["--cutoff"], "does not go with --cutoff"),
+        (["--jobs", "2"], "from 3 to the 4 cores"),
+        (["--jobs", "5"], "from 3 to the 4 cores"),
+    ],
+)
+def test_arguments_cuopt_cannot_run_with_are_refused(
+    extra: list[str],
+    message: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _: {0, 1, 2, 3}, raising=False)
+    monkeypatch.setattr(runner, "one_cpu_per_core", lambda: [0, 1, 2, 3])
+    args = ["--highs", "h", "--cuopt", "c", "--out", "o", "--jobs", "4"]
+    assert runner.parse_args(args).jobs == 4
+    with pytest.raises(SystemExit):
+        runner.parse_args([*args, *extra])
+    assert message in capsys.readouterr().err
+
+
+# Each solver prints a log it could have written, and the CPUs it may run on.
+THREE_SOLVERS = {
+    "mipx": "Status: Time limit\nObjective: none",
+    "highs": "Solving report\n  Status            Time limit reached",
+    "cuopt": "status: optimal\nobjective: 15\nbound: 15\ngap: 0\nnodes: 3\nfeasible: yes",
+}
+
+
+@pytest.mark.skipif(not hasattr(os, "sched_getaffinity"), reason="CPU affinity is Linux's")
+def test_three_solvers_run_on_a_cpu_each_and_are_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cpus = runner.one_cpu_per_core()
+    if len(cpus) < 3:
+        pytest.skip("needs three cores")
+    binaries = []
+    for arm, text in THREE_SOLVERS.items():
+        binary = tmp_path / arm
+        binary.write_text(
+            f"#!/bin/sh\ngrep Cpus_allowed_list /proc/self/status\nsleep 0.2\necho '{text}'\n"
+        )
+        binary.chmod(0o755)
+        binaries += [f"--{arm}", str(binary)]
+    panel = [runner.Instance("a", 15.0, ""), runner.Instance("b", 15.0, "")]
+    monkeypatch.setattr(runner, "select_panel", lambda _: panel)
+
+    def prepare(*_: object) -> None:
+        for name in ("a", "b"):
+            path = tmp_path / "out" / "models" / f"{name}-orig.mps.gz"
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(gzip.compress(MODEL.encode()))
+
+    monkeypatch.setattr(runner, "prepare_models", prepare)
+    started = time.monotonic()
+    out = runner.run(
+        runner.parse_args(
+            [*binaries, "--out", str(tmp_path / "out"), "--copies", "0", "--jobs", "3"]
+        )
+    )
+    assert time.monotonic() - started < 60
+    for name in ("a", "b"):
+        logs = [(out / f"{name}-orig" / f"{arm}.log").read_text() for arm in THREE_SOLVERS]
+        held = {int(log.split("Cpus_allowed_list:")[1].split()[0]) for log in logs}
+        assert len(held) == 3
+        assert held <= set(cpus)
+    text = report.write_report(out)
+    assert "| original models: solved | 0 / 2 | 0 / 2 | 2 / 2 |" in text
+    assert "ratio to cuOpt B&B" in text
+    assert text.count(report.CUOPT_NOTE) == 3
+    assert "None." in text.split("### Wrong answers")[1].split("###")[0]

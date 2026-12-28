@@ -11,6 +11,9 @@ Everything here is read from a run's files, so the tables can be written again
 
 With a cutoff, both solvers log it as their best solution until they have a
 better one. It is not read as one.
+
+A run can have cuOpt's branch and bound, built for the CPU, as a third solver
+(#1059): the manifest's binaries name the solvers. It writes no solution file.
 """
 
 from __future__ import annotations
@@ -28,9 +31,20 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 ARMS = ("mipx", "highs")
+CUOPT = "cuopt"  # the third arm of a run that has one, never of one with a cutoff
+NAMES = {"mipx": "mipx", "highs": "HiGHS", CUOPT: "cuOpt B&B"}
+CUOPT_NOTE = """\
+cuOpt B&B is not cuOpt: it is the branch and bound of cuOpt, built for the CPU.
+It lacks cuOpt's GPU heuristics, early and structural heuristics, own presolve
+and probing, row scaling, and PDLP and barrier at the root
+([list](https://github.com/spoorendonk/cuopt/blob/cpu-only-26.10/cpp/cpu_only/README.md#what-is-missing-against-cuopt)).
+Its two threads, the least cuOpt accepts, share one CPU. It writes no solution
+file: its points are checked by its own driver, to cuOpt's tolerances.
+"""
 SHIFT = 10.0  # seconds, of the shifted geometric mean
 GAP_RULE = 1e-4  # both solvers' default relative gap
 STRICT_RULE = 1e-6
+CPU_SHARE = 0.9  # of the wall time; a run at the time limit with less was short of CPU
 CLAIMS = ("Optimal", "Gap limit")  # the statuses that claim the optimum
 # mipx's Infeasible once its bound is within the gap rule of the cutoff: a proof
 # of the optimum to the gap, without a solution.
@@ -368,6 +382,16 @@ HIGHS_ROW = re.compile(
     r"(?P<bound>\S+) +(?P<incumbent>\S+) +\S+ "
 )
 
+CUOPT_EVENTS = (
+    # Symbol Explored Unexplored Objective Bound IntInf Depth Iter/Node Gap Time.
+    # A heuristic's row has only the objective, the bound, the gap and the time.
+    re.compile(
+        r"[ A-Z] +(?:(?P<nodes>\d+) +\d+ +)?(?P<incumbent>[+-]\S+) +(?P<bound>[+-]\S+) +"
+        r"(?:\d+ +\d+ +\S+ +)?(?:[\d.]+%|-) +[\d.]+$"
+    ),
+    re.compile(r"New solution from primal heuristics\. Objective (?P<incumbent>\S+?)\.? "),
+)
+
 
 def is_cutoff(value: float | None, cutoff: float | None) -> bool:
     """Whether a logged value, of 7 digits at the least, is the cutoff itself."""
@@ -394,7 +418,7 @@ def read_events(
                     held = incumbent
             if is_cutoff(incumbent, cutoff):
                 incumbent = None
-            tree = match.re is MIPX_TREE or got.get("nodes", "0") != "0"
+            tree = match.re is MIPX_TREE or (got.get("nodes") or "0") != "0"
             events.append(Event(time, number(got.get("bound")), incumbent, "wins" in got, tree))
     return events
 
@@ -450,9 +474,32 @@ def read_highs_log(lines: list[tuple[float, str]], wall: float, cutoff: float | 
     return log
 
 
+def read_cuopt_log(
+    lines: list[tuple[float, str]], _wall: float, _cutoff: float | None = None
+) -> Log:
+    """The log of cuopt_mip_cpu, which ends in `key: value` lines."""
+    log = Log(events=read_events(lines, CUOPT_EVENTS))
+    status = last_group(lines, r"status: (\S+)$")
+    log.status = "Optimal" if status == "optimal" else (status or log.status).replace("_", " ")
+    log.objective = number(last_group(lines, r"objective: (\S+)$"))
+    log.bound = number(last_group(lines, r"bound: (\S+)$"))
+    log.gap = number(last_group(lines, r"gap: (\S+)$"))
+    log.nodes = int(last_group(lines, r"nodes: (\d+)$") or 0)
+    return log
+
+
+def wrong_cuopt_point(lines: list[tuple[float, str]], log: Log) -> list[str]:
+    """What cuopt_mip_cpu's own check of its point says. The check is of the
+    model as read, to cuOpt's tolerances, and the objective is recomputed there."""
+    if log.objective is None or last_group(lines, r"feasible: (\S+)$") == "yes":
+        return []
+    return ["the solution violates the model by cuOpt's own check"]
+
+
 READERS: dict[str, Callable[..., Log]] = {  # of the lines, the wall time and the cutoff, if any
     "mipx": read_mipx_log,
     "highs": read_highs_log,
+    CUOPT: read_cuopt_log,
 }
 
 
@@ -474,6 +521,7 @@ class Run:
     wrong: list[str]
     solved: bool  # claims optimality, within GAP_RULE of the optimum
     strict: bool  # the same within STRICT_RULE
+    cpu: float | None = None  # CPU seconds, None in a run from before they were kept
 
     @property
     def primal_gap(self) -> float | None:
@@ -575,11 +623,15 @@ def read_run(
     meta: dict[str, Any] = json.loads((cell / f"{arm}.json").read_text())
     lines = stamped(cell / f"{arm}.log")
     log = READERS[arm](lines, meta["wall"], cutoff)
+    if arm == CUOPT:
+        wrong_solution = wrong_cuopt_point(lines, log)
+    else:
+        wrong_solution = wrong_point(log, model, read_point(cell / f"{arm}.sol"))
     wrong = [
         *ignored_cutoff(lines, cutoff),
         *wrong_claims(log, optimum),
         *wrong_bounds(log, optimum, cutoff),
-        *wrong_point(log, model, read_point(cell / f"{arm}.sol")),
+        *wrong_solution,
     ]
     claims = meta["code"] == 0 and log.status in (*CLAIMS, PROVEN) and not wrong
     claims = claims and meta["wall"] <= cap + 1
@@ -590,22 +642,23 @@ def read_run(
         instance, copy, arm, optimum, meta["wall"], meta["code"], meta["load"], log,
         first_time, first_value, wrong,
         solved=claims and (log.status == PROVEN or miss <= GAP_RULE + 1e-9),
-        strict=claims and miss <= STRICT_RULE,
+        strict=claims and miss <= STRICT_RULE, cpu=meta.get("cpu"),
     )  # fmt: skip
 
 
-def finished(cell: Path) -> bool:
-    return all((cell / f"{arm}.json").is_file() for arm in ARMS)
+def finished(cell: Path, arms: Iterable[str] = ARMS) -> bool:
+    return all((cell / f"{arm}.json").is_file() for arm in arms)
 
 
 def read_runs(out: Path, manifest: dict[str, Any], *, cutoff: bool = False) -> list[Run]:
     """The runs of the finished cells without a cutoff, or of those with one."""
     runs = []
+    arms = tuple(manifest["binaries"])
     folder = out / CUTOFF if cutoff else out
     for name, entry in manifest["instances"].items():
         value = manifest["cutoffs"][name] if cutoff else None
         cells = {c: folder / f"{name}-{c}" for c in manifest["copies"]}
-        cells = {c: cell for c, cell in cells.items() if finished(cell)}
+        cells = {c: cell for c, cell in cells.items() if finished(cell, arms)}
         if not cells:
             continue
         model = read_model(out / entry["model"])
@@ -613,7 +666,7 @@ def read_runs(out: Path, manifest: dict[str, Any], *, cutoff: bool = False) -> l
         runs += [
             read_run(cell, name, copy, arm, optimum, cap, model, value)
             for copy, cell in cells.items()
-            for arm in ARMS
+            for arm in arms
         ]
     return runs
 
@@ -629,6 +682,21 @@ def charged(run: Run, cap: float, *, strict: bool) -> float:
     return run.wall if (run.strict if strict else run.solved) else cap
 
 
+def short_of_cpu(run: Run, cap: float) -> bool:
+    """Whether the run hit the time limit with clearly less CPU time, as on a
+    shared machine: then its "not solved" is not a fair one."""
+    if run.cpu is None or run.solved or run.wall < 0.99 * cap:
+        return False
+    return run.cpu < CPU_SHARE * run.wall
+
+
+def cpu_share(runs: list[Run]) -> str:
+    """The CPU time of the runs that have one, in % of their wall time."""
+    times = [(r.cpu, r.wall) for r in runs if r.cpu is not None]
+    share = sum(c for c, _ in times) / sum(w for _, w in times) if times else None
+    return fmt(share, ".1f", 100)
+
+
 def fmt(value: float | None, spec: str, scale: float = 1.0) -> str:
     return "-" if value is None else format(value * scale, spec)
 
@@ -637,6 +705,11 @@ def table(header: list[str], rows: list[list[str]]) -> str:
     """A Markdown table with the first column left-aligned, the rest right."""
     lines = [header, ["---", *["---:"] * (len(header) - 1)], *rows]
     return "\n".join("| " + " | ".join(line) + " |" for line in lines) + "\n"
+
+
+def arms_of(runs: list[Run]) -> list[str]:
+    """The solvers of the runs, in the tables' order."""
+    return [arm for arm in NAMES if any(r.arm == arm for r in runs)]
 
 
 def by_cell(runs: list[Run]) -> dict[tuple[str, str], dict[str, Run]]:
@@ -649,9 +722,10 @@ def by_cell(runs: list[Run]) -> dict[tuple[str, str], dict[str, Run]]:
 def aggregate_table(runs: list[Run], cap: float) -> str:
     """Solved counts and shifted geomeans, over the original models and all copies."""
     groups = {"original models": [r for r in runs if r.copy == "orig"], "all copies": runs}
+    solvers = arms_of(runs)
     rows = []
     for name, group in groups.items():
-        arms = {arm: [r for r in group if r.arm == arm] for arm in ARMS}
+        arms = {arm: [r for r in group if r.arm == arm] for arm in solvers}
         measures: list[tuple[str, Callable[[list[Run]], str]]] = [
             ("solved", lambda rs: f"{sum(r.solved for r in rs)} / {len(rs)}"),
             (
@@ -668,9 +742,10 @@ def aggregate_table(runs: list[Run], cap: float) -> str:
             ),
             ("no incumbent", lambda rs: str(sum(r.log.objective is None for r in rs))),
             ("wrong", lambda rs: str(sum(bool(r.wrong) for r in rs))),
+            ("CPU time, % of wall time", cpu_share),
         ]
-        rows += [[f"{name}: {m}", *(f(arms[arm]) for arm in ARMS)] for m, f in measures if group]
-    return table(["", "mipx", "HiGHS"], rows)
+        rows += [[f"{name}: {m}", *(f(arms[arm]) for arm in solvers)] for m, f in measures if group]
+    return table(["", *(NAMES[arm] for arm in solvers)], rows)
 
 
 def mean_gap(runs: list[Run], which: str) -> str:
@@ -682,18 +757,21 @@ def mean_gap(runs: list[Run], which: str) -> str:
 
 
 def instance_table(runs: list[Run], cap: float) -> str:
-    """One row per instance over its copies, the largest ratio first."""
+    """One row per instance over its copies, the largest ratio to HiGHS first."""
+    solvers = arms_of(runs)
     rows = []
     for name in dict.fromkeys(r.instance for r in runs):
-        arms = [[r for r in runs if r.instance == name and r.arm == arm] for arm in ARMS]
+        arms = [[r for r in runs if r.instance == name and r.arm == arm] for arm in solvers]
         times = [shifted_geomean([charged(r, cap, strict=False) for r in rs]) for rs in arms]
-        ratio = (times[0] + SHIFT) / (times[1] + SHIFT)
+        ratios = [(times[0] + SHIFT) / (t + SHIFT) for t in times[1:]]
         solved = [f"{sum(r.solved for r in rs)}/{len(rs)}" for rs in arms]
         gaps = [mean_gap(arms[0], which) for which in ("primal_gap", "dual_gap")]
-        row = [name, *solved, *(f"{t:.1f}" for t in times), f"{ratio:.2f}", *gaps]
-        rows.append((ratio, row))
+        row = [name, *solved, *(f"{t:.1f}" for t in times), *(f"{r:.2f}" for r in ratios), *gaps]
+        rows.append((ratios[0], row))
     rows.sort(key=lambda r: -r[0])
-    header = ["Instance", "mipx solved", "HiGHS solved", "mipx s", "HiGHS s", "ratio"]
+    names = [NAMES[arm] for arm in solvers]
+    header = ["Instance", *(f"{n} solved" for n in names), *(f"{n} s" for n in names)]
+    header += ["ratio", *(f"ratio to {n}" for n in names[2:])]
     header += ["mipx primal gap %", "mipx dual gap %"]
     return table(header, [row for _, row in rows])
 
@@ -712,6 +790,7 @@ def run_columns(run: Run) -> list[str]:
     return [
         outcome(run),
         f"{run.wall:.1f}",
+        fmt(run.cpu, ".1f"),
         fmt(run.log.gap, ".2f", 100),
         fmt(run.log.objective, ".7g"),
         fmt(run.log.bound, ".7g"),
@@ -721,12 +800,15 @@ def run_columns(run: Run) -> list[str]:
 
 
 def cell_table(runs: list[Run]) -> str:
-    columns = ["solved", "s", "gap %", "primal", "dual", "nodes", "first incumbent, s: value"]
-    header = ["Instance", "copy", *columns, *(f"HiGHS {c}" for c in columns)]
+    columns = ["solved", "s", "CPU s", "gap %", "primal", "dual", "nodes"]
+    columns.append("first incumbent, s: value")
+    solvers = arms_of(runs)
+    header = ["Instance", "copy", *columns]
+    header += [f"{NAMES[arm]} {c}" for arm in solvers[1:] for c in columns]
     return table(
         header,
         [
-            [name, copy, *(c for arm in ARMS for c in run_columns(cell[arm]))]
+            [name, copy, *(c for arm in solvers for c in run_columns(cell[arm]))]
             for (name, copy), cell in by_cell(runs).items()
         ],
     )
@@ -838,11 +920,17 @@ within the gap rule of the cutoff without a solution, and counts as solved.
 def setup_text(manifest: dict[str, Any], runs: list[Run]) -> str:
     loads = [r.load for r in runs]
     arms = manifest["binaries"]
+    solvers, cuopt, threads = "both solvers", "", ""
+    if CUOPT in arms:
+        solvers = "the three solvers"
+        cuopt = f", {NAMES[CUOPT]} (SHA-256 `{arms[CUOPT]}`)"
+        threads = " (cuOpt B&B two), each solve held to one CPU of its own"
     return (
         f"mipx (SHA-256 `{arms['mipx']}`) run from a checkout at {manifest['commit']}, "
         f"{manifest['highs_version']} "
-        f"(SHA-256 `{arms['highs']}`). {manifest['machine']}. Defaults, one thread, "
-        f"{manifest['time_limit']:g} s, {manifest['jobs']} solves at a time, both solvers of a "
+        f"(SHA-256 `{arms['highs']}`){cuopt}. {manifest['machine']}. "
+        f"Defaults, one thread{threads}, "
+        f"{manifest['time_limit']:g} s, {manifest['jobs']} solves at a time, {solvers} of a "
         f"cell started together, in alternating order. 1-minute load at the starts "
         f"{min(loads):.1f} to {max(loads):.1f}. Started {manifest['started']}"
         + "".join(
@@ -861,18 +949,25 @@ def write_report(out: Path) -> str:
     if not runs:
         raise SystemExit(f"{out} has no finished cells")
     cap = manifest["time_limit"]
-    wrong = [
-        f"- {r.arm} on {r.instance} {r.copy}{way}: {w}"
+    named = [
+        (f"{r.arm} on {r.instance} {r.copy}{way}", r)
         for way, group in (("", runs), (", with the cutoff", cut))
         for r in group
-        for w in r.wrong
     ]
+    wrong = [f"- {name}: {w}" for name, r in named for w in r.wrong]
+    short = [
+        f"- {name}: {r.cpu:.1f} s of CPU in {r.wall:.1f} s"
+        for name, r in named
+        if short_of_cpu(r, cap)
+    ]
+    note = f"\n{CUOPT_NOTE}" if CUOPT in manifest["binaries"] else ""  # beside every table with it
     sections = [
         ("Setup", setup_text(manifest, [*runs, *cut])),
-        ("Aggregate", aggregate_table(runs, cap)),
+        ("Aggregate", aggregate_table(runs, cap) + note),
         ("Wrong answers", "\n".join(wrong or ["None."]) + "\n"),
-        ("Per instance, over its copies", instance_table(runs, cap)),
-        ("Every cell", cell_table(runs)),
+        ("Time limits short of CPU time", "\n".join(short or ["None."]) + "\n"),
+        ("Per instance, over its copies", instance_table(runs, cap) + note),
+        ("Every cell", cell_table(runs) + note),
         ("Where mipx's time went", phase_table(runs)),
     ]
     if cut:
