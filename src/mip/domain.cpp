@@ -355,6 +355,27 @@ void DomainPropagator::setExplainedBound(BoundEndpoint endpoint, BoundReasonSour
              supports);
 }
 
+BoundReasonId DomainPropagator::setDeferredBound(BoundEndpoint endpoint, BoundReasonSource source,
+                                                 BoundReasonScope scope) {
+    const auto [col, is_upper, value] = endpoint;
+    if (is_upper ? value >= upper_[col] - kTol : value <= lower_[col] + kTol) {
+        return kNoBoundReason;
+    }
+    reasons_->first_deferred_ = std::min(reasons_->first_deferred_, reasons_->size());
+    if (reasons_->isContinuous(col)) {
+        reasons_->reserveWeaker(col, is_upper);
+    }
+    const auto id = reasons_->size();
+    setExplainedBound(endpoint, source, {}, scope);
+    return id;
+}
+
+void DomainPropagator::settleDeferredBounds(
+    std::span<const BoundReasonId> ids,
+    std::span<const std::optional<DeferredBoundReason>> reasons) {
+    reasons_->settle(ids, reasons, reason_level_);
+}
+
 void DomainPropagator::recordInputBound(BoundEndpoint endpoint,
                                         std::span<const BranchDecision> path,
                                         BoundReasonSource source, BoundReasonScope scope, Int level,

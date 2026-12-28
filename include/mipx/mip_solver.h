@@ -276,8 +276,10 @@ struct MipConflictStats {
     /// Qualifying rays from any LP solved again at the node that needed the
     /// reasons recorded for fixings and propagated bounds.
     Int ray_explained = 0;
-    /// Bounds set by reduced-cost fixing at a node that the LP's duals explain
-    /// under the cutoff, and those that they do not.
+    /// Bounds set by reduced-cost fixing at a node, whose reasons wait until a
+    /// conflict asks for them. Of those asked for, the ones that the LP's duals
+    /// explain under the cutoff, and those that they do not.
+    Int rc_bounds_deferred = 0;
     Int rc_bounds_explained = 0;
     Int rc_bounds_unexplained = 0;
     std::uint64_t watch_candidates = 0;
@@ -690,6 +692,7 @@ struct MipResult {
 };
 
 class ConflictWatchIndex;
+class DeferredFixings;
 class SlackCutPool;
 class NodeCutSeparator;
 class TreeRows;
@@ -2168,7 +2171,7 @@ private:
                                std::optional<BoundReasonScope> scope = std::nullopt,
                                DeferredConflicts* deferred = nullptr,
                                const ClauseBoundTrail* clause_trail = nullptr,
-                               const BoundReasonTrail* reasons = nullptr, Real cutoff = kInf,
+                               DeferredFixings* reasons = nullptr, Real cutoff = kInf,
                                bool after_fixing = false);
     /// The root box a conflict proof is rechecked against: the problem's
     /// bounds, tightened by those the incumbent cutoff implies, which every
@@ -2182,7 +2185,11 @@ private:
     void learnPropagationConflict(const std::vector<BranchDecision>& path,
                                   const DomainPropagator& dp, NodeScratch& scratch,
                                   std::optional<BoundReasonScope> fallback_scope,
-                                  bool learn_nogood = true, DeferredConflicts* deferred = nullptr);
+                                  bool learn_nogood = true, DeferredConflicts* deferred = nullptr,
+                                  DeferredFixings* fixings = nullptr);
+    /// The trail of the fixings' propagator, once they have their reasons.
+    static const BoundReasonTrail& explainFixings(DeferredFixings& fixings,
+                                                  MipConflictStats& stats);
     bool learnLpConflictProof(const std::vector<BranchDecision>& path, const DualSimplexSolver& lp,
                               const LpProblem& global_rows, std::span<const Index> local_rows,
                               Real cutoff, Status status, DeferredConflicts* deferred = nullptr);

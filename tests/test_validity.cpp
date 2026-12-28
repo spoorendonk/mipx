@@ -3575,6 +3575,12 @@ TEST_CASE("Validity: explained reduced-cost fixings hold at every point within t
     Int refused = 0;
     Int rays = 0;
     Int shorter = 0;
+    std::mt19937 rng_late(1064);
+    Int late_explained = 0;
+    Int late_refused = 0;
+    Int late_derived = 0;
+    Int late_weaker = 0;
+    Int late_contradictions = 0;
     for (int t = 0; t < 400; ++t) {
         LpProblem lp;
         lp.num_cols = num_integers + 1;
@@ -3713,6 +3719,113 @@ TEST_CASE("Validity: explained reduced-cost fixings hold at every point within t
                                        [&](const Slice& s) { return meets(s, premises, cutoff); }));
         }
 
+        // Set some of the bounds, those without an explanation too, in two
+        // copies: one is told the reasons at once and one after propagation.
+        // The two trails must come out the same.
+        std::vector<BoundEndpoint> some;
+        for (const auto& bound : wanted) {
+            if (bound.col != y && test::validityInt(rng_late, 0, 3) == 0) {
+                some.push_back(bound);
+            }
+        }
+        // On y the bound explained, or one it does not imply.
+        for (const auto& reason : reasons) {
+            if (reason.endpoint.col == y && test::validityInt(rng_late, 0, 1) == 0) {
+                some.push_back(reason.endpoint);
+                some.back().value +=
+                    (reason.endpoint.is_upper ? -0.25 : 0.25) * test::validityInt(rng_late, 0, 2);
+            }
+        }
+        DomainPropagator early_dp = dp;
+        DomainPropagator late_dp = dp;
+        early_dp.setReasonLevel(4);
+        late_dp.setReasonLevel(4);
+        auto early_reasons =
+            explainReducedCostBounds(lp, simplex.getDualValues(), {}, trail, cutoff, some);
+        auto next = early_reasons.begin();
+        for (const auto& bound : some) {
+            const auto& [col, is_upper, wanted_value] = bound;
+            const Real slack =
+                col == y ? DeferredFixings::kContinuousSlack * std::max(1.0, std::abs(wanted_value))
+                         : 0.0;
+            const Real value = wanted_value + (is_upper ? slack : -slack);
+            if (next != early_reasons.end() && next->endpoint.col == col &&
+                next->endpoint.is_upper == is_upper &&
+                (col == y || next->endpoint.value == value)) {
+                // If it is weaker than the bound in use, both are set.
+                const Real given = next->endpoint.value;
+                const bool implied = is_upper ? given <= value : given >= value;
+                early_dp.setExplainedBound({col, is_upper, implied ? value : given},
+                                           BoundReasonSource::ReducedCost,
+                                           std::move(next->supports), next->scope);
+                ++next;
+            }
+            early_dp.setBound(col, is_upper ? -kInf : value, is_upper ? value : kInf);
+        }
+        DeferredFixings fixings(late_dp, &lp);
+        fixings.set(simplex.getDualValues(), {}, cutoff, some);
+        CHECK(early_dp.propagate(t % 4) == late_dp.propagate(t % 4));
+        const auto counts = fixings.explain();
+        late_explained += counts.explained;
+        late_refused += counts.unexplained;
+        const auto& early = *early_dp.boundReasons();
+        const auto& late = fixings.trail();
+        // The late trail has an unused entry before a bound of y where no weaker
+        // one was explained. Without those, the entries match one to one.
+        std::vector<BoundReasonId> matching;
+        std::vector<BoundReasonId> renamed(late.size(), kNoBoundReason);
+        for (BoundReasonId id = 0; id < late.size(); ++id) {
+            const auto& entry = late.reason(id);
+            if (entry.endpoint.col == y && entry.source == BoundReasonSource::Opaque &&
+                entry.previous != kNoBoundReason &&
+                entry.endpoint.value == late.reason(entry.previous).endpoint.value) {
+                renamed[id] = renamed[entry.previous];
+                continue;
+            }
+            renamed[id] = matching.size();
+            matching.push_back(id);
+            late_derived += id >= trail.size() && entry.source != BoundReasonSource::Opaque &&
+                            entry.source != BoundReasonSource::ReducedCost;
+            late_weaker += id >= trail.size() && entry.endpoint.col == y &&
+                           entry.source == BoundReasonSource::ReducedCost &&
+                           late.current(y, entry.endpoint.is_upper) != id;
+        }
+        const auto same_supports = [&](const BoundReasonSupports& a, const BoundReasonSupports& b) {
+            return std::ranges::equal(a.ids(), b.ids(), {}, {},
+                                      [&](BoundReasonId id) { return renamed[id]; });
+        };
+        REQUIRE(early.size() == matching.size());
+        const auto same_scope = [](const BoundReasonScope& a, const BoundReasonScope& b) {
+            return a.node_local == b.node_local && a.cutoff == b.cutoff;
+        };
+        for (BoundReasonId id = 0; id < early.size(); ++id) {
+            const auto& a = early.reason(id);
+            const auto& b = late.reason(matching[id]);
+            INFO("reason " << id << " on column " << a.endpoint.col);
+            CHECK(a.endpoint.col == b.endpoint.col);
+            CHECK(a.endpoint.is_upper == b.endpoint.is_upper);
+            CHECK(a.endpoint.value == b.endpoint.value);
+            CHECK(a.source == b.source);
+            CHECK(a.source_index == b.source_index);
+            CHECK(a.level == b.level);
+            CHECK(a.previous ==
+                  (b.previous == kNoBoundReason ? kNoBoundReason : renamed[b.previous]));
+            // A cutoff does not matter to a bound that is local to the node.
+            CHECK(a.scope.node_local == b.scope.node_local);
+            CHECK((a.scope.node_local || a.scope.cutoff == b.scope.cutoff));
+            CHECK(same_supports(a.supports, b.supports));
+        }
+        REQUIRE(early.contradiction().has_value() == late.contradiction().has_value());
+        if (early.contradiction()) {
+            ++late_contradictions;
+            const auto& a = *early.contradiction();
+            const auto& b = *late.contradiction();
+            CHECK(a.source == b.source);
+            CHECK(a.source_index == b.source_index);
+            CHECK((a.scope.node_local ? b.scope.node_local : same_scope(a.scope, b.scope)));
+            CHECK(same_supports(a.supports, b.supports));
+        }
+
         for (auto& reason : reasons) {
             const auto& [col, is_upper, value] = reason.endpoint;
             if (is_upper ? value < dp.getLower(col) : value > dp.getUpper(col)) {
@@ -3748,7 +3861,15 @@ TEST_CASE("Validity: explained reduced-cost fixings hold at every point within t
             slices, [&](const Slice& s) { return meets(s, forbidden, learned->scope.cutoff); }));
     }
     INFO("explained " << explained << " continuous " << explained_continuous << " refused "
-                      << refused << " rays " << rays << " shorter " << shorter);
+                      << refused << " rays " << rays << " shorter " << shorter << " late "
+                      << late_explained << " refused " << late_refused << " derived "
+                      << late_derived << " weaker " << late_weaker << " contradictions "
+                      << late_contradictions);
+    CHECK(late_explained > 100);
+    CHECK(late_refused > 100);
+    CHECK(late_derived > 100);
+    CHECK(late_weaker > 20);
+    CHECK(late_contradictions > 10);
     CHECK(explained > 100);
     CHECK(explained_continuous > 10);
     CHECK(refused > 100);
@@ -3844,6 +3965,7 @@ TEST_CASE("Validity: conflicts through reduced-cost fixings keep the enumerated 
             const auto result = solver.solve();
             const auto& stats = solver.getConflictStats();
             if (!lp_cutoff) {
+                total.rc_bounds_deferred += stats.rc_bounds_deferred;
                 total.rc_bounds_explained += stats.rc_bounds_explained;
                 total.rc_bounds_unexplained += stats.rc_bounds_unexplained;
                 total.ray_after_fixing += stats.ray_after_fixing;
@@ -3869,6 +3991,8 @@ TEST_CASE("Validity: conflicts through reduced-cost fixings keep the enumerated 
                               << total.ray_explained << " learned " << total.bound_conflicts_learned
                               << " fallbacks " << total.bound_conflict_fallbacks);
     CHECK(total.rc_bounds_explained > 0);
+    // Most nodes end without a conflict that asks.
+    CHECK(total.rc_bounds_deferred > total.rc_bounds_explained + total.rc_bounds_unexplained);
     CHECK(total.ray_explained > 0);
     CHECK(total.bound_conflicts_learned > 0);
 }

@@ -4578,6 +4578,52 @@ TEST_CASE("MIP conflict proofs explain reduced-cost fixings by the bounds they n
                                    fixing)
               .size() == 1);
 
+    // Set first and explained later, the bound gets the same reason. Until then
+    // no conflict can use the trail.
+    {
+        DomainPropagator late_dp = dp;
+        DeferredFixings late(late_dp, &model);
+        CHECK(late.set({0.0}, {}, 6.0, fixing) == 1);
+        // The domain has that bound now, so there is nothing more to explain.
+        CHECK(DeferredFixings(late_dp, &model).set({0.0}, {}, 6.0, fixing) == 0);
+        const auto& late_trail = late.trail();
+        const auto id = late_trail.current(x, true);
+        const Real set = late_dp.getUpper(x);
+        CHECK(set >= 1.0);
+        CHECK(set <= (integral ? 1.0 : 1.0 + DeferredFixings::kContinuousSlack));
+        REQUIRE(late_dp.propagate());
+        const BoundReasonSupports bounds{late_trail.current(p, true)};
+        CHECK(late_trail.hasDeferred());
+        CHECK_FALSE(analyzeBoundConflict(late_trail, bounds, {}));
+        const auto counts = late.explain();
+        CHECK(counts.explained == 1);
+        CHECK(counts.unexplained == 0);
+        CHECK_FALSE(late_trail.hasDeferred());
+        CHECK(std::ranges::equal(late_trail.reason(id).supports.ids(), reasons[0].supports.ids()));
+        CHECK(late_trail.reason(id).scope.cutoff == 6.0);
+        // p <= 1 now has the level of the fixing's latest premise.
+        const auto& implied = late_trail.reason(late_trail.current(p, true));
+        CHECK(implied.level == (integral ? 1 : 3));
+        CHECK(implied.scope.cutoff == 6.0);
+        CHECK(late.explain().explained == 0);
+    }
+
+    // A bound that the late explanation refuses is local to the node, and so is
+    // what follows from it.
+    if (integral) {
+        DomainPropagator late_dp = dp;
+        DeferredFixings late(late_dp, &model);
+        const std::array<BoundEndpoint, 1> too_strong{{{x, true, 0.0}}};
+        late.set({0.0}, {}, 6.0, too_strong);
+        REQUIRE(late_dp.propagate());
+        CHECK(late.explain().unexplained == 1);
+        CHECK(late.trail().reason(late.trail().current(x, true)).source ==
+              BoundReasonSource::Opaque);
+        REQUIRE(late_dp.getUpper(p) == 0.0);
+        CHECK(late.trail().reason(late.trail().current(p, true)).scope.node_local);
+        CHECK(late.trail().explained(p, true) == trail.explained(p, true));
+    }
+
     // Row propagation takes p <= 1 from the fixing. The ray of p >= 3 then needs
     // p's bound, which leads back through the fixing to the branching bounds.
     dp.setExplainedBound(reasons[0].endpoint, BoundReasonSource::ReducedCost,

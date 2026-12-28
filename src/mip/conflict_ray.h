@@ -10,6 +10,7 @@
 namespace mipx {
 
 struct BranchDecision;
+class DomainPropagator;
 struct LpProblem;
 
 /// Recheck a node LP ray on the global rows and the given persistent bounds.
@@ -46,6 +47,50 @@ std::optional<LearnedBoundConflict> shortenConflictWithReasons(const LpProblem& 
                                                                const BoundReasonTrail& trail,
                                                                Real cutoff);
 
+/// Bounds that reduced-cost fixing set in a propagator that records reasons.
+/// Explaining them combines all rows with a nonzero dual, so it waits until a
+/// conflict asks (#1064). Keeps what the LP and the caller may change until
+/// then: the duals, the local rows and the cutoff. The bounds the reasons rest
+/// on are those the trail held before the fixings, which it keeps itself.
+class DeferredFixings {
+public:
+    /// `dp` and `global_rows` must outlive this.
+    DeferredFixings(DomainPropagator& dp, const LpProblem* global_rows)
+        : dp_(dp), rows_(global_rows) {}
+
+    /// Set the bounds that an LP with these unscaled simplex duals gives under
+    /// the cutoff. Safe rounding explains only a slightly weaker bound on a
+    /// continuous column, so one weaker by kContinuousSlack is set. At most once,
+    /// and `dp` may not go back to a checkpoint from before it. Returns how many
+    /// bounds tightened the domain, which are those that explain() counts.
+    Int set(std::vector<Real> dual, std::span<const Index> local_rows, Real cutoff,
+            std::span<const BoundEndpoint> fixings);
+
+    struct Counts {
+        Int explained = 0;
+        Int unexplained = 0;
+    };
+    /// Give the bounds their reasons, as explainReducedCostBounds would have
+    /// when they were set. A reason that explains only a weaker bound counts
+    /// too. Counts nothing if that is done or none were set.
+    Counts explain();
+
+    [[nodiscard]] const BoundReasonTrail& trail() const;
+
+    /// Relative to the bound, or absolute below 1.
+    static constexpr Real kContinuousSlack = 1e-6;
+
+private:
+    DomainPropagator& dp_;
+    const LpProblem* rows_;
+    std::vector<Real> dual_;
+    std::vector<Index> local_rows_;
+    Real cutoff_ = kInf;
+    BoundReasonId before_ = kNoBoundReason;  // the first fixing's id
+    std::vector<BoundEndpoint> fixings_;     // as set
+    std::vector<BoundReasonId> ids_;
+};
+
 struct ReducedCostReason {
     BoundEndpoint endpoint;
     BoundReasonSupports supports;
@@ -57,11 +102,13 @@ struct ReducedCostReason {
 /// inequality, and each bound follows from it and the bounds `trail` explains on
 /// the other columns. A bound is left out if a recheck with safe rounding does
 /// not give it. That of a continuous column comes back weaker by the rounding.
+/// `before` leaves out the bounds that `trail` recorded from that id on.
 std::vector<ReducedCostReason> explainReducedCostBounds(const LpProblem& global_rows,
                                                         std::span<const Real> dual,
                                                         std::span<const Index> local_rows,
                                                         const BoundReasonTrail& trail, Real cutoff,
-                                                        std::span<const BoundEndpoint> fixings);
+                                                        std::span<const BoundEndpoint> fixings,
+                                                        BoundReasonId before = kNoBoundReason);
 
 /// Prove that c*x + offset is strictly above cutoff in the minimization
 /// model's units. The unscaled simplex duals use the opposite row signs to a

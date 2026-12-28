@@ -67,6 +67,8 @@ public:
     }
 
 private:
+    friend class BoundReasonTrail;
+
     Snapshot snapshot_;
     std::size_t excluded_ = kNoBoundReason;
 };
@@ -79,6 +81,14 @@ struct BoundReason {
     BoundReasonScope scope;
     BoundReasonSupports supports;
     BoundReasonId previous;
+};
+
+/// The reason of a bound that was recorded without one. It may explain only a
+/// weaker `value` than the one recorded.
+struct DeferredBoundReason {
+    Real value;
+    BoundReasonSupports supports;
+    BoundReasonScope scope;
 };
 
 struct BoundContradiction {
@@ -96,9 +106,12 @@ public:
         return current_[col][is_upper];
     }
     [[nodiscard]] const BoundReason& reason(BoundReasonId id) const { return reasons_[id]; }
+    [[nodiscard]] std::size_t size() const { return reasons_.size(); }
     /// The strongest bound recorded on this side that is not local to the node.
-    /// The model's own bound always is one.
-    [[nodiscard]] BoundReasonId explained(Index col, bool is_upper) const;
+    /// The model's own bound always is one. `before` leaves out the bounds
+    /// recorded from that id on.
+    [[nodiscard]] BoundReasonId explained(Index col, bool is_upper,
+                                          BoundReasonId before = kNoBoundReason) const;
     /// The weakest such bound that still implies `value`, if there is one.
     [[nodiscard]] BoundReasonId explaining(Index col, bool is_upper, Real value) const;
     [[nodiscard]] const std::optional<BoundContradiction>& contradiction() const {
@@ -107,6 +120,9 @@ public:
     /// The column takes fractional values, so the negation of one of its
     /// bounds is a strict inequality and no bound of a domain can hold it.
     [[nodiscard]] bool isContinuous(Index col) const { return continuous_[col]; }
+    /// A bound still waits for its reason (DomainPropagator::setDeferredBound),
+    /// so nothing may be concluded from the trail.
+    [[nodiscard]] bool hasDeferred() const { return first_deferred_ < reasons_.size(); }
 
 private:
     friend class DomainPropagator;
@@ -145,6 +161,14 @@ private:
                          Int level, bool applied);
     void fail(BoundReasonSource source, BoundReasonSupports supports, Index source_index = -1,
               BoundReasonScope scope = {});
+    /// Before a deferred bound of a continuous column: an unused entry that
+    /// settle() turns into the weaker bound a reason explains, if it does not
+    /// explain the one in use.
+    void reserveWeaker(Index col, bool is_upper);
+    void settle(std::span<const BoundReasonId> ids,
+                std::span<const std::optional<DeferredBoundReason>> reasons, Int opaque_level);
+    static void inheritActivity(const ActivitySummary& summary, std::size_t excluded,
+                                BoundReasonScope& scope, Int& level);
 
     struct Checkpoint {
         std::size_t size;
@@ -156,6 +180,7 @@ private:
     std::vector<BoundReason> reasons_;
     std::optional<BoundContradiction> contradiction_;
     std::vector<Checkpoint> checkpoints_;
+    BoundReasonId first_deferred_ = kNoBoundReason;
 };
 
 }  // namespace mipx

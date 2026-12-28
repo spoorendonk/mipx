@@ -33,15 +33,16 @@ void BoundReasonTrail::load(std::span<const Real> lower, std::span<const Real> u
     reasons_.clear();
     contradiction_.reset();
     checkpoints_.clear();
+    first_deferred_ = kNoBoundReason;
     for (Index col = 0; col < static_cast<Index>(lower.size()); ++col) {
         record({col, false, lower[col]}, BoundReasonSource::Model);
         record({col, true, upper[col]}, BoundReasonSource::Model);
     }
 }
 
-BoundReasonId BoundReasonTrail::explained(Index col, bool is_upper) const {
+BoundReasonId BoundReasonTrail::explained(Index col, bool is_upper, BoundReasonId before) const {
     auto id = current(col, is_upper);
-    while (id != kNoBoundReason && reasons_[id].scope.node_local) {
+    while (id != kNoBoundReason && (id >= before || reasons_[id].scope.node_local)) {
         id = reasons_[id].previous;
     }
     return id;
@@ -121,18 +122,22 @@ BoundReasonTrail::ActivitySummary BoundReasonTrail::summarizeActivity(
     return summary;
 }
 
+void BoundReasonTrail::inheritActivity(const ActivitySummary& summary, std::size_t excluded,
+                                       BoundReasonScope& scope, Int& level) {
+    scope.node_local |= summary.another_local ||
+                        (summary.local_term != kNoBoundReason && summary.local_term != excluded);
+    scope.cutoff = std::min(scope.cutoff,
+                            summary.cutoff_term == excluded ? summary.next_cutoff : summary.cutoff);
+    level = std::max(level, summary.level_term == excluded ? summary.next_level : summary.level);
+}
+
 void BoundReasonTrail::recordActivity(BoundEndpoint endpoint, BoundReasonSource source,
                                       ActivitySupports& activity, std::size_t excluded,
                                       Index source_index, BoundReasonScope scope, Int level) {
     if (!activity.summary) {
         activity.summary = activity.ids ? summarizeActivity(*activity.ids) : ActivitySummary{};
     }
-    const auto& summary = *activity.summary;
-    scope.node_local |= summary.another_local ||
-                        (summary.local_term != kNoBoundReason && summary.local_term != excluded);
-    scope.cutoff = std::min(scope.cutoff,
-                            summary.cutoff_term == excluded ? summary.next_cutoff : summary.cutoff);
-    level = std::max(level, summary.level_term == excluded ? summary.next_level : summary.level);
+    inheritActivity(*activity.summary, excluded, scope, level);
     append(endpoint, source, {activity.ids, excluded}, source_index, scope, level, true);
 }
 
@@ -155,6 +160,74 @@ void BoundReasonTrail::fail(BoundReasonSource source, BoundReasonSupports suppor
         inheritScope(scope, reasons_[support].scope);
     }
     contradiction_ = BoundContradiction{source, source_index, scope, std::move(supports)};
+}
+
+void BoundReasonTrail::reserveWeaker(Index col, bool is_upper) {
+    // Opaque and local to the node, so no reader of the chain takes it.
+    append(reasons_[current(col, is_upper)].endpoint, BoundReasonSource::Opaque, {}, -1,
+           {.node_local = true}, 0, true);
+}
+
+void BoundReasonTrail::settle(std::span<const BoundReasonId> ids,
+                              std::span<const std::optional<DeferredBoundReason>> reasons,
+                              Int opaque_level) {
+    for (std::size_t k = 0; k < ids.size(); ++k) {
+        auto& entry = reasons_[ids[k]];
+        const auto& reason = reasons[k];
+        const auto [col, is_upper, value] = entry.endpoint;
+        const auto implies = [upper = is_upper](Real bound, Real other) {
+            return upper ? bound <= other : bound >= other;
+        };
+        if (reason && implies(reason->value, value)) {
+            entry.supports = reason->supports;
+            inheritScope(entry.scope, reason->scope);
+            continue;
+        }
+        if (reason && isContinuous(col)) {
+            // No bound rests on the reserved entry, so its value may change.
+            auto& weaker = reasons_[entry.previous];
+            if (!implies(weaker.endpoint.value, reason->value)) {
+                weaker.endpoint.value = reason->value;
+                weaker.source = entry.source;
+                weaker.scope = reason->scope;
+                weaker.supports = reason->supports;
+            }
+        }
+        entry.source = BoundReasonSource::Opaque;
+        entry.scope.node_local = true;
+        entry.level = opaque_level;
+    }
+    // A bound takes the highest level and the narrowest scope of its supports,
+    // and a deferred one was recorded with the lowest and widest it can have.
+    // So what is stored needs only to take in its supports again, in order. The
+    // bounds that one row visit gave share a snapshot, whose summary is reused.
+    const std::vector<BoundReasonId>* summarized = nullptr;
+    ActivitySummary summary;
+    for (auto id = first_deferred_; id < reasons_.size(); ++id) {
+        auto& entry = reasons_[id];
+        const auto& supports = entry.supports;
+        if (!supports.snapshot_ || supports.snapshot_->empty()) {
+            continue;
+        }
+        if (supports.snapshot_->size() == 1) {  // as rounding has
+            for (const auto support : supports.ids()) {
+                inheritScope(entry.scope, reasons_[support].scope);
+                entry.level = std::max(entry.level, reasons_[support].level);
+            }
+            continue;
+        }
+        if (supports.snapshot_.get() != summarized) {
+            summarized = supports.snapshot_.get();
+            summary = summarizeActivity(*summarized);
+        }
+        inheritActivity(summary, supports.excluded_, entry.scope, entry.level);
+    }
+    if (contradiction_) {
+        for (const auto support : contradiction_->supports.ids()) {
+            inheritScope(contradiction_->scope, reasons_[support].scope);
+        }
+    }
+    first_deferred_ = kNoBoundReason;
 }
 
 }  // namespace mipx

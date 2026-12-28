@@ -114,6 +114,19 @@ public:
     /// Set a bound that follows from the given recorded bounds within scope.
     void setExplainedBound(BoundEndpoint endpoint, BoundReasonSource source,
                            BoundReasonSupports supports, BoundReasonScope scope);
+    /// Set a bound that is known to hold within scope, but whose reason is only
+    /// worked out if a conflict asks for it. Returns its id, or kNoBoundReason
+    /// if it does not tighten the domain. The propagator must record reasons,
+    /// and they support no conflict until settleDeferredBounds().
+    BoundReasonId setDeferredBound(BoundEndpoint endpoint, BoundReasonSource source,
+                                   BoundReasonScope scope);
+    /// Give all the deferred bounds, in the order they were set, their reasons,
+    /// which may only use bounds recorded before the first of them. One without
+    /// a reason counts as local to the node. So does one on a continuous column
+    /// whose reason explains only a weaker bound, which the trail then holds
+    /// before it. The trail is then as if the reasons had been given at once.
+    void settleDeferredBounds(std::span<const BoundReasonId> ids,
+                              std::span<const std::optional<DeferredBoundReason>> reasons);
 
     /// Set an implication graph to use during propagation. Optional.
     /// The graph pointer must remain valid for the lifetime of the propagator.

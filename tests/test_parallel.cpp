@@ -920,6 +920,7 @@ void checkSameConflictWork(const ConflictRun& run, const ConflictRun& expected) 
     CHECK(c.ray_after_fixing == e.ray_after_fixing);
     CHECK(c.ray_after_fixing_qualified == e.ray_after_fixing_qualified);
     CHECK(c.ray_explained == e.ray_explained);
+    CHECK(c.rc_bounds_deferred == e.rc_bounds_deferred);
     CHECK(c.rc_bounds_explained == e.rc_bounds_explained);
     CHECK(c.rc_bounds_unexplained == e.rc_bounds_unexplained);
     CHECK(c.bound_conflict_fallbacks == e.bound_conflict_fallbacks);

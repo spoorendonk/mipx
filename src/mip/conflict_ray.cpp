@@ -1,6 +1,7 @@
 #include "conflict_ray.h"
 
 #include "mipx/bnb_node.h"
+#include "mipx/domain.h"
 #include "mipx/lp_problem.h"
 
 #include <algorithm>
@@ -385,11 +386,12 @@ struct ExplainedBounds {
     std::vector<BoundReasonId> reasons;  // of `node`
     BoundReasonScope scope;              // of `lower` and `upper`
 
-    ExplainedBounds(const BoundReasonTrail& trail, Index cols, Real cutoff)
+    ExplainedBounds(const BoundReasonTrail& trail, Index cols, Real cutoff,
+                    BoundReasonId before = kNoBoundReason)
         : lower(cols), upper(cols), scope{.cutoff = cutoff} {
         for (Index col = 0; col < cols; ++col) {
             for (const bool is_upper : {false, true}) {
-                auto id = trail.explained(col, is_upper);
+                auto id = trail.explained(col, is_upper, before);
                 if (trail.reason(id).level > 0) {
                     node.push_back(
                         {col, trail.reason(id).endpoint.value, is_upper, trail.reason(id).level});
@@ -606,6 +608,9 @@ std::optional<LearnedBoundConflict> shortenConflictWithReasons(const LpProblem& 
                                                                std::span<const Index> local_rows,
                                                                const BoundReasonTrail& trail,
                                                                Real cutoff) {
+    if (trail.hasDeferred()) {
+        return std::nullopt;
+    }
     const auto row = combineRows(global_rows, ray, local_rows, std::nullopt);
     if (!row) {
         return std::nullopt;
@@ -654,7 +659,8 @@ std::vector<ReducedCostReason> explainReducedCostBounds(const LpProblem& global_
                                                         std::span<const Real> dual,
                                                         std::span<const Index> local_rows,
                                                         const BoundReasonTrail& trail, Real cutoff,
-                                                        std::span<const BoundEndpoint> fixings) {
+                                                        std::span<const BoundEndpoint> fixings,
+                                                        BoundReasonId before) {
     std::vector<ReducedCostReason> result;
     if (fixings.empty() || dual.empty()) {
         return result;
@@ -663,7 +669,7 @@ std::vector<ReducedCostReason> explainReducedCostBounds(const LpProblem& global_
     if (!row) {
         return result;
     }
-    const ExplainedBounds bounds(trail, global_rows.num_cols, cutoff);
+    const ExplainedBounds bounds(trail, global_rows.num_cols, cutoff, before);
     const ProofActivity activity(global_rows, *row, bounds);
     std::size_t copied = 0;
     for (const auto& [col, is_upper, value] : fixings) {
@@ -721,6 +727,55 @@ std::vector<ReducedCostReason> explainReducedCostBounds(const LpProblem& global_
     return result;
 }
 
+Int DeferredFixings::set(std::vector<Real> dual, std::span<const Index> local_rows, Real cutoff,
+                         std::span<const BoundEndpoint> fixings) {
+    dual_ = std::move(dual);
+    local_rows_.assign(local_rows.begin(), local_rows.end());
+    cutoff_ = cutoff;
+    for (auto fixing : fixings) {
+        if (rows_->col_type[fixing.col] == VarType::Continuous) {
+            const Real slack = kContinuousSlack * std::max<Real>(1.0, std::abs(fixing.value));
+            fixing.value += fixing.is_upper ? slack : -slack;
+        }
+        const auto id =
+            dp_.setDeferredBound(fixing, BoundReasonSource::ReducedCost, {.cutoff = cutoff});
+        if (id != kNoBoundReason) {
+            before_ = std::min(before_, id);
+            fixings_.push_back(fixing);
+            ids_.push_back(id);
+        }
+    }
+    return static_cast<Int>(ids_.size());
+}
+
+DeferredFixings::Counts DeferredFixings::explain() {
+    if (ids_.empty()) {
+        return {};
+    }
+    auto found =
+        explainReducedCostBounds(*rows_, dual_, local_rows_, trail(), cutoff_, fixings_, before_);
+    std::vector<std::optional<DeferredBoundReason>> reasons(ids_.size());
+    const Counts counts{.explained = static_cast<Int>(found.size()),
+                        .unexplained = static_cast<Int>(ids_.size() - found.size())};
+    // The reasons come in the order of the fixings, less those not explained.
+    auto next = found.begin();
+    for (std::size_t k = 0; k < ids_.size(); ++k) {
+        if (next != found.end() && next->endpoint.col == fixings_[k].col &&
+            next->endpoint.is_upper == fixings_[k].is_upper) {
+            reasons[k] =
+                DeferredBoundReason{next->endpoint.value, std::move(next->supports), next->scope};
+            ++next;
+        }
+    }
+    dp_.settleDeferredBounds(ids_, reasons);
+    ids_.clear();
+    return counts;
+}
+
+const BoundReasonTrail& DeferredFixings::trail() const {
+    return *dp_.boundReasons();
+}
+
 bool shortenConflictWithCutoff(const LpProblem& global_rows, std::span<const Real> dual,
                                std::span<const Index> local_rows,
                                std::span<const Real> global_lower,
@@ -733,6 +788,9 @@ bool shortenConflictWithCutoff(const LpProblem& global_rows, std::span<const Rea
 std::optional<LearnedBoundConflict> checkCombinedLpConflict(
     const LpProblem& global_rows, std::span<const Real> weights, std::span<const Index> local_rows,
     const BoundReasonTrail& trail, BoundReasonScope scope, bool objective_proof) {
+    if (trail.hasDeferred()) {
+        return std::nullopt;
+    }
     std::vector<BranchDecision> bounds;
     for (Index col = 0; col < global_rows.num_cols; ++col) {
         for (const bool is_upper : {false, true}) {

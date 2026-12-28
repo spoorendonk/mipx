@@ -356,6 +356,9 @@ std::optional<LearnedBoundConflict> analyzeConflict(const BoundReasonTrail& trai
                                                     const BoundReasonSupports& supports,
                                                     BoundReasonScope scope,
                                                     bool find_reconvergence) {
+    if (trail.hasDeferred()) {
+        return std::nullopt;
+    }
     for (const auto id : supports.ids()) {
         const auto& reason = trail.reason(id);
         if (reason.scope.node_local || reason.source == BoundReasonSource::Opaque) {
