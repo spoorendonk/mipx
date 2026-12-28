@@ -10,8 +10,9 @@ namespace mipx {
 /// The clock behind every time limit, time budget and reported time of a
 /// solve: wall-clock time, or the CPU time of the whole process once
 /// useCpuTime(true) is called. CPU time does not run while other programs hold
-/// the cores, so a loaded machine cuts no solve short. It adds up over the
-/// threads, and does not see time spent on a GPU.
+/// the cores, so waiting for one cuts no solve short; a loaded machine may still
+/// do less in a second of it. It adds up over the threads, and does not see time
+/// spent on a GPU.
 class SolveClock {
 public:
     using duration = std::chrono::steady_clock::duration;

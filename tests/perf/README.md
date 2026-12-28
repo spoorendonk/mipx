@@ -352,8 +352,9 @@ under each table. Never put a result of cuOpt with its GPU in the same row.
 - It takes no cutoff, so `--cuopt` does not go with `--cutoff`.
 
 `--clock cpu` (#1057) puts the time limit in CPU time in place of wall-clock
-time, so that a loaded machine cuts no solve short, and the report's solve times
-and solved counts follow it; its table of every cell shows both times. What it
+time, so that waiting for a core cuts no solve short, and the report's solve times
+and solved counts follow it; its table of every cell shows both times. A loaded
+machine may still do less in a second of CPU time (see below). What the report
 takes from the arrival of log lines, the time of the first incumbent and mipx's
 phases, stays on the wall clock, for every solver. mipx stops at the limit by its
 own `--clock cpu`, which its internal time budgets follow too. HiGHS and cuOpt
@@ -368,9 +369,10 @@ Each solve's `.json` holds its CPU time in seconds (`cpu`), `instructions` and
 report. One thread, 120 s a model. No count is compared between two machines.
 
 - **mipx against an earlier mipx: instructions.** Take the ratio on the models
-  both solve. An LP repeats them to 0.0 %, on a loaded machine too. Beside it,
-  the ratio of cycles, from 3 to 5 paired, interleaved runs; and the solved count
-  and the gap at the same CPU time (`--clock cpu`).
+  both solve. An LP repeats them to 0.0 %, on a loaded machine too, and a MIP on
+  the same path to 0.1 %, from a second of solving on. Beside it, the ratio of
+  cycles, from 3 to 5 paired, interleaved runs; and the solved count and the gap
+  at the same CPU time (`--clock cpu`), paired and interleaved too.
 - **Where the two disagree, look into the cycles** before judging the change.
   Instructions miss cache misses and the width of vector instructions, so a
   change to memory layout or vector code is judged by cycles. These are noisy: a
@@ -380,6 +382,18 @@ report. One thread, 120 s a model. No count is compared between two machines.
   instructions: solvers differ in how much work one instruction does and in how
   many run per cycle.
 - **More than one core: wall-clock time and busy cores.**
+
+One thread takes the same path on a MIP alone or beside other solves: on 18 panel
+models that end before the limit, nodes, LP iterations and log were the same for a
+solve alone and for one of nine at a time. The size of the limit does change the
+path, as it sets budgets counted in work: give both runs the same one.
+
+**Cycles and CPU time depend on the load, so compare them only between runs that
+share it.** On an Apple M5 Pro those solves, but for one of 2 ms, took 17 % more
+cycles in the mean (8 to 47 %) and 2.2 times the CPU time (1.9 to 2.7) at nine at a
+time, as the cores then ran at about half the cycles per second. In 120 s of CPU
+time a solve got as little as 63 % of the instructions it got alone. Not measured
+on Linux.
 
 On Linux the counts are of user code, with threads and child processes, and need
 `kernel.perf_event_paranoid` at 2 or less. On macOS they include the kernel's
