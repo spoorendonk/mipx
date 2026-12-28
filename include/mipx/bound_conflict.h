@@ -2,6 +2,7 @@
 
 #include "mipx/bound_reasons.h"
 #include "mipx/branch_decision.h"
+#include "mipx/clique_propagation.h"
 #include "mipx/cut_pool.h"
 #include "mipx/deadline.h"
 
@@ -84,14 +85,15 @@ struct BoundConflictInference {
     std::span<const BranchDecision> literals, BoundReasonScope scope, std::span<const Real> lower,
     std::span<const Real> upper, std::span<const VarType> types, Real cutoff = kInf);
 
-/// Bounds that learned clauses set at a node, in the order they were set. Each
-/// keeps the other literals of its clause, which the domain entailed then.
+/// Bounds that learned clauses and cliques set at a node, in the order they were
+/// set. Each keeps the conditions it follows from, which the domain entailed then.
 class ClauseBoundTrail {
 public:
     struct Entry {
         BoundEndpoint endpoint;
         Real previous;  // The bound it replaced.
         BoundReasonScope scope;
+        BoundReasonSource source;
         std::size_t premises_begin;
         std::size_t premises_end;
     };
@@ -107,8 +109,21 @@ public:
         for (const auto& part : {inference.antecedents_before, inference.antecedents_after}) {
             premises_.insert(premises_.end(), part.begin(), part.end());
         }
-        entries_.push_back(
-            {*inference.tightening, previous, inference.scope, begin, premises_.size()});
+        entries_.push_back({*inference.tightening, previous, inference.scope,
+                            BoundReasonSource::LearnedClause, begin, premises_.size()});
+    }
+
+    /// Record a bound that a clique of the model sets.
+    void record(const CliqueTable& table, const CliquePropagation::Fixing& fixing) {
+        const auto begin = premises_.size();
+        CliquePropagation::appendPremises(table, fixing, premises_);
+        const auto& [col, value, is_upper, level] = fixing.bound;
+        entries_.push_back({{.col = col, .is_upper = is_upper, .value = value},
+                            fixing.previous,
+                            {},
+                            BoundReasonSource::Clique,
+                            begin,
+                            premises_.size()});
     }
 
     [[nodiscard]] std::span<const Entry> entries() const { return entries_; }

@@ -492,8 +492,7 @@ void explainClauseBounds(const ClauseBoundTrail& clauses, DomainPropagator& dp) 
             supports.push_back(trail.explaining(premise.variable, premise.is_upper, premise.bound));
         }
         if (!std::ranges::contains(supports, kNoBoundReason)) {
-            dp.setExplainedBound(entry.endpoint, BoundReasonSource::LearnedClause,
-                                 std::move(supports), entry.scope);
+            dp.setExplainedBound(entry.endpoint, entry.source, std::move(supports), entry.scope);
         }
     }
 }

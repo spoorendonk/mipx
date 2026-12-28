@@ -473,6 +473,10 @@ int Cli::run(int argc, char* argv[]) {
             clique_table_enabled = true;
         } else if (arg == "--no-clique-table") {
             clique_table_enabled = false;
+        } else if (arg == "--node-clique-propagation") {
+            node_clique_propagation = true;
+        } else if (arg == "--no-node-clique-propagation") {
+            node_clique_propagation = false;
         } else if (arg == "--clique-max-binaries" && i + 1 < argc) {
             clique_max_binaries = static_cast<mipx::Int>(std::clamp<long long>(
                 std::atoll(argv[++i]), 0, std::numeric_limits<mipx::Int>::max()));
@@ -1797,6 +1801,9 @@ int Cli::run(int argc, char* argv[]) {
             }
             if (clique_table_enabled) {
                 solver.setCliqueTableEnabled(*clique_table_enabled);
+            }
+            if (node_clique_propagation) {
+                solver.setNodeCliquePropagation(*node_clique_propagation);
             }
             if (plunge_depth || plunge_bound_quotient) {
                 // The setter takes both; whichever was not given keeps the

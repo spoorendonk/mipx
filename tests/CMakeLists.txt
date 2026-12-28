@@ -66,6 +66,7 @@ add_executable(mipx-tests
     test_pdlp.cpp
     test_exact_refinement.cpp
     test_conflict_graph.cpp
+    test_clique_propagation.cpp
     test_clique_table.cpp
     test_binary_columns.cpp
     test_reduced_cost_fixer.cpp
