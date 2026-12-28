@@ -1,6 +1,7 @@
 #include "mipx/sifting.h"
 
 #include "mipx/presolve.h"
+#include "mipx/solve_clock.h"
 
 #include <algorithm>
 #include <chrono>
@@ -13,7 +14,7 @@ namespace mipx {
 
 namespace {
 
-using Clock = std::chrono::steady_clock;
+using Clock = SolveClock;
 
 double secondsSince(Clock::time_point start) {
     return std::chrono::duration<double>(Clock::now() - start).count();

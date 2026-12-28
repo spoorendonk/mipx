@@ -2,6 +2,7 @@
 
 #include "lp_crossover.h"
 #include "mipx/dual_simplex.h"
+#include "mipx/solve_clock.h"
 #include "pdlp_residual.h"
 #include "pdlp_restart.h"
 #include "pdlp_sum.h"
@@ -108,12 +109,10 @@ inline PdlpTerminationNorms computeTerminationNorms(const LpProblem& problem,
     return norms;
 }
 
-inline bool timeLimitReached(const std::chrono::steady_clock::time_point start_time,
-                             Real max_solve_seconds) {
+inline bool timeLimitReached(const SolveClock::time_point start_time, Real max_solve_seconds) {
     if (max_solve_seconds < 0.0)
         return false;
-    const Real elapsed =
-        std::chrono::duration<Real>(std::chrono::steady_clock::now() - start_time).count();
+    const Real elapsed = std::chrono::duration<Real>(SolveClock::now() - start_time).count();
     return elapsed >= max_solve_seconds;
 }
 
@@ -1145,7 +1144,7 @@ LpResult PdlpSolver::solvePdhg() {
         return {status_, 0.0, 0, 0.0};
     }
 
-    auto t0 = std::chrono::steady_clock::now();
+    auto t0 = SolveClock::now();
 
     const Index m = scaled_a_.numRows();
     const Index n = scaled_a_.numCols();
@@ -1590,8 +1589,7 @@ LpResult PdlpSolver::solvePdhg() {
                 status_ = found;
                 iterations_ = total_count;
                 (found == Status::Infeasible ? dual_orig_ : primal_orig_) = std::move(ray);
-                double seconds =
-                    std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                double seconds = std::chrono::duration<double>(SolveClock::now() - t0).count();
                 double work = static_cast<double>(total_count) *
                               (4.0 * static_cast<double>(scaled_a_.numNonzeros()) +
                                2.0 * static_cast<double>(m + n));
@@ -2056,7 +2054,7 @@ bool PdlpSolver::gpuAvailable() {
 }
 
 LpResult PdlpSolver::solveGpu() {
-    auto t0 = std::chrono::steady_clock::now();
+    auto t0 = SolveClock::now();
 
     const Index m = scaled_a_.numRows();
     const Index n = scaled_a_.numCols();

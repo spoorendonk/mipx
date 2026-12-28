@@ -11,6 +11,8 @@
 
 #include "mipx/sparse_cholesky.h"
 
+#include "mipx/solve_clock.h"
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -461,7 +463,7 @@ bool SparseCholesky::analyzeSymbolic(Index n, std::span<const Index> col_starts,
                                      std::span<const Index> row_indices,
                                      std::span<const Index> perm, std::size_t max_bytes,
                                      const Deadline& deadline) {
-    const auto t0 = std::chrono::steady_clock::now();
+    const auto t0 = SolveClock::now();
     error_.clear();
     analyzed_ = false;
     symbolic_ready_ = false;
@@ -475,14 +477,13 @@ bool SparseCholesky::analyzeSymbolic(Index n, std::span<const Index> col_starts,
     if (!symbolic_ready_) {
         discardFailedAnalysis();
     }
-    stats_.analyze_seconds =
-        std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    stats_.analyze_seconds = std::chrono::duration<double>(SolveClock::now() - t0).count();
     return symbolic_ready_;
 }
 
 bool SparseCholesky::prepareNumeric(std::span<const Index> col_starts,
                                     std::span<const Index> row_indices, const Deadline& deadline) {
-    const auto t0 = std::chrono::steady_clock::now();
+    const auto t0 = SolveClock::now();
     error_.clear();
     if (!symbolic_ready_) {
         error_ = "numeric allocation without a completed symbolic analysis";
@@ -497,8 +498,7 @@ bool SparseCholesky::prepareNumeric(std::span<const Index> col_starts,
     if (!analyzed_) {
         discardFailedAnalysis();
     }
-    stats_.analyze_seconds +=
-        std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    stats_.analyze_seconds += std::chrono::duration<double>(SolveClock::now() - t0).count();
     return analyzed_;
 }
 

@@ -4,6 +4,7 @@
 //   CpuAugmentedSolver      — Augmented system + sparse LDL' (HiPO/Zanetti-Gondzio)
 
 #include "mipx/amd_ordering.h"
+#include "mipx/solve_clock.h"
 #include "mipx/sparse_cholesky.h"
 #include "nd_ordering.h"
 #include "newton_solver.h"
@@ -912,13 +913,13 @@ private:
 bool analyzeNeOrdering(Index m, std::span<const Index> starts, std::span<const Index> indices,
                        BarrierOrdering ordering, std::size_t cap, const Deadline& deadline,
                        SparseCholesky& factor, double& ordering_seconds) {
-    const auto t0 = std::chrono::steady_clock::now();
+    const auto t0 = SolveClock::now();
     std::vector<Index> perm;
     std::vector<Index> iperm;
     const bool ordered = ordering == BarrierOrdering::Nd
                              ? detail::ndOrder(m, starts, indices, perm, iperm, deadline)
                              : amdOrder(m, starts, indices, perm, iperm, {}, nullptr, deadline);
-    ordering_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    ordering_seconds = std::chrono::duration<double>(SolveClock::now() - t0).count();
     return ordered && factor.analyzeSymbolic(m, starts, indices, perm, cap, deadline);
 }
 
@@ -933,7 +934,7 @@ bool screenNeOrderings(Index m, std::span<const Index> starts, std::span<const I
     ordering = autoSelectOrdering();
     const BarrierOrdering alternate =
         ordering == BarrierOrdering::Amd ? BarrierOrdering::Nd : BarrierOrdering::Amd;
-    const auto t0 = std::chrono::steady_clock::now();
+    const auto t0 = SolveClock::now();
     factor = SparseCholesky{};
     SparseCholesky other;
     double alternate_seconds = 0.0;
@@ -985,8 +986,7 @@ bool screenNeOrderings(Index m, std::span<const Index> starts, std::span<const I
         ordering_seconds = alternate_seconds;
     }
     if (verbose) {
-        const double elapsed =
-            std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        const double elapsed = std::chrono::duration<double>(SolveClock::now() - t0).count();
         std::printf("  NE ordering selection: %s screening_time=%.4fs\n", cpuOrderingName(ordering),
                     elapsed);
     }

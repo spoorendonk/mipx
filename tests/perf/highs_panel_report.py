@@ -6,7 +6,8 @@ Everything here is read from a run's files, so the tables can be written again
   OUT/manifest.json            binaries, machine, limits, the panel's optima
   OUT/<instance>-<copy>/<arm>.log   the solver's output, each line after its arrival time
   OUT/<instance>-<copy>/<arm>.sol   the solution file it wrote
-  OUT/<instance>-<copy>/<arm>.json  exit code, wall time, machine load
+  OUT/<instance>-<copy>/<arm>.json  exit code, wall and CPU time, instructions, CPU
+                                    cycles, machine load
   OUT/cutoff/<instance>-<copy>/     the same of the cells run with an objective cutoff (#898)
 
 With a cutoff, both solvers log it as their best solution until they have a
@@ -21,6 +22,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import signal
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -522,6 +524,15 @@ class Run:
     solved: bool  # claims optimality, within GAP_RULE of the optimum
     strict: bool  # the same within STRICT_RULE
     cpu: float | None = None  # CPU seconds, None in a run from before they were kept
+    cpu_limited: bool = False  # the time limit was one in CPU time
+    instructions: int | None = None
+    cycles: int | None = None
+    multiplexed: bool = False  # the two counts are scaled up, not exact
+
+    @property
+    def time(self) -> float:
+        """By the clock of the limit."""
+        return self.cpu if self.cpu_limited and self.cpu is not None else self.wall
 
     @property
     def primal_gap(self) -> float | None:
@@ -619,10 +630,15 @@ def read_run(
     cap: float,
     model: Model,
     cutoff: float | None = None,
+    clock: str = "wall",
 ) -> Run:
     meta: dict[str, Any] = json.loads((cell / f"{arm}.json").read_text())
     lines = stamped(cell / f"{arm}.log")
     log = READERS[arm](lines, meta["wall"], cutoff)
+    if meta["code"] == -signal.SIGXCPU:
+        log.status = "CPU time limit"
+    if meta.get("stalled"):  # it ran up too little CPU time to reach its limit
+        log.status = "stalled"
     if arm == CUOPT:
         wrong_solution = wrong_cuopt_point(lines, log)
     else:
@@ -634,7 +650,7 @@ def read_run(
         *wrong_solution,
     ]
     claims = meta["code"] == 0 and log.status in (*CLAIMS, PROVEN) and not wrong
-    claims = claims and meta["wall"] <= cap + 1
+    claims = claims and meta[clock] <= cap + 1
     miss = math.inf if log.objective is None else abs(log.objective - optimum)
     miss /= max(1.0, abs(optimum))
     first_time, first_value = first_incumbent(log, meta["wall"])
@@ -642,7 +658,9 @@ def read_run(
         instance, copy, arm, optimum, meta["wall"], meta["code"], meta["load"], log,
         first_time, first_value, wrong,
         solved=claims and (log.status == PROVEN or miss <= GAP_RULE + 1e-9),
-        strict=claims and miss <= STRICT_RULE, cpu=meta.get("cpu"),
+        strict=claims and miss <= STRICT_RULE, cpu=meta.get("cpu"), cpu_limited=clock == "cpu",
+        instructions=meta.get("instructions"), cycles=meta.get("cycles"),
+        multiplexed=meta.get("multiplexed", False),
     )  # fmt: skip
 
 
@@ -655,6 +673,7 @@ def read_runs(out: Path, manifest: dict[str, Any], *, cutoff: bool = False) -> l
     runs = []
     arms = tuple(manifest["binaries"])
     folder = out / CUTOFF if cutoff else out
+    clock = manifest.get("clock", "wall")
     for name, entry in manifest["instances"].items():
         value = manifest["cutoffs"][name] if cutoff else None
         cells = {c: folder / f"{name}-{c}" for c in manifest["copies"]}
@@ -664,7 +683,7 @@ def read_runs(out: Path, manifest: dict[str, Any], *, cutoff: bool = False) -> l
         model = read_model(out / entry["model"])
         optimum, cap = entry["optimum"], manifest["time_limit"]
         runs += [
-            read_run(cell, name, copy, arm, optimum, cap, model, value)
+            read_run(cell, name, copy, arm, optimum, cap, model, value, clock)
             for copy, cell in cells.items()
             for arm in arms
         ]
@@ -679,13 +698,13 @@ def shifted_geomean(times: list[float]) -> float:
 
 
 def charged(run: Run, cap: float, *, strict: bool) -> float:
-    return run.wall if (run.strict if strict else run.solved) else cap
+    return run.time if (run.strict if strict else run.solved) else cap
 
 
 def short_of_cpu(run: Run, cap: float) -> bool:
     """Whether the run hit the time limit with clearly less CPU time, as on a
     shared machine: then its "not solved" is not a fair one."""
-    if run.cpu is None or run.solved or run.wall < 0.99 * cap:
+    if run.cpu is None or run.cpu_limited or run.solved or run.wall < 0.99 * cap:
         return False
     return run.cpu < CPU_SHARE * run.wall
 
@@ -740,7 +759,7 @@ def aggregate_table(runs: list[Run], cap: float) -> str:
                 "shifted geomean, s, within 1e-6",
                 lambda rs: f"{shifted_geomean([charged(r, cap, strict=True) for r in rs]):.1f}",
             ),
-            ("no incumbent", lambda rs: str(sum(r.log.objective is None for r in rs))),
+            ("no incumbent", lambda rs: str(sum(r.first_time is None for r in rs))),
             ("wrong", lambda rs: str(sum(bool(r.wrong) for r in rs))),
             ("CPU time, % of wall time", cpu_share),
         ]
@@ -812,6 +831,33 @@ def cell_table(runs: list[Run]) -> str:
             for (name, copy), cell in by_cell(runs).items()
         ],
     )
+
+
+def counts_table(runs: list[Run]) -> str:
+    """What each solve cost, counted from outside the solver."""
+
+    def columns(run: Run) -> list[str]:
+        mark = "~" if run.multiplexed else ""
+        counts = (run.instructions, run.cycles)
+        return ["-" if c is None else mark + fmt(c, ".4f", 1e-9) for c in counts]
+
+    solvers = arms_of(runs)
+    names = ["", *(f"{NAMES[arm]} " for arm in solvers[1:])]
+    header = [f"{n}1e9 {c}" for n in names for c in ("instructions", "cycles")]
+    return table(
+        ["Instance", "copy", *header],
+        [
+            [name, copy, *(c for arm in solvers for c in columns(cell[arm]))]
+            for (name, copy), cell in by_cell(runs).items()
+        ],
+    )
+
+
+COUNTS_NOTE = """\
+Compare mipx with mipx by instructions, with cycles as the check, and mipx with
+another solver by CPU time (tests/perf/README.md). "~" marks counters that shared
+the processor's with others: scaled up, not exact.
+"""
 
 
 def phase_table(runs: list[Run]) -> str:
@@ -891,7 +937,7 @@ def both_ways_table(plain: list[Run], cut: list[Run]) -> str:
                 for run in (cells[name, copy][arm] for arm in ARMS)
                 for value in (
                     outcome(run),
-                    f"{run.wall:.1f}",
+                    f"{run.time:.1f}",
                     fmt(run.log.nodes, ".0f"),
                     fmt(run.log.root_bound, ".7g"),
                     fmt(run.log.gap, ".2f", 100),
@@ -917,9 +963,18 @@ within the gap rule of the cutoff without a solution, and counts as solved.
 """
 
 
+CPU_CLOCK_NOTE = """\
+Solve times are CPU time, but for column "s" of "Every cell", the wall-clock time
+beside it. On the wall clock too, for every solver, is what comes from the arrival
+of its log's lines: the time of the first incumbent, and where mipx's time went.
+"stalled" is a solve given up on the wall clock, far from its limit in CPU time.
+"""
+
+
 def setup_text(manifest: dict[str, Any], runs: list[Run]) -> str:
     loads = [r.load for r in runs]
     arms = manifest["binaries"]
+    clock = " of CPU time" if manifest.get("clock") == "cpu" else ""
     solvers, cuopt, threads = "both solvers", "", ""
     if CUOPT in arms:
         solvers = "the three solvers"
@@ -930,7 +985,7 @@ def setup_text(manifest: dict[str, Any], runs: list[Run]) -> str:
         f"{manifest['highs_version']} "
         f"(SHA-256 `{arms['highs']}`){cuopt}. {manifest['machine']}. "
         f"Defaults, one thread{threads}, "
-        f"{manifest['time_limit']:g} s, {manifest['jobs']} solves at a time, {solvers} of a "
+        f"{manifest['time_limit']:g} s{clock}, {manifest['jobs']} solves at a time, {solvers} of a "
         f"cell started together, in alternating order. 1-minute load at the starts "
         f"{min(loads):.1f} to {max(loads):.1f}. Started {manifest['started']}"
         + "".join(
@@ -938,6 +993,7 @@ def setup_text(manifest: dict[str, Any], runs: list[Run]) -> str:
             for again in manifest.get("resumed", [])
         )
         + ".\n"
+        + (f"\n{CPU_CLOCK_NOTE}" if clock else "")
     )
 
 
@@ -968,6 +1024,7 @@ def write_report(out: Path) -> str:
         ("Time limits short of CPU time", "\n".join(short or ["None."]) + "\n"),
         ("Per instance, over its copies", instance_table(runs, cap) + note),
         ("Every cell", cell_table(runs) + note),
+        ("Instructions and cycles", f"{COUNTS_NOTE}\n{counts_table(runs)}{note}"),
         ("Where mipx's time went", phase_table(runs)),
     ]
     if cut:

@@ -114,7 +114,7 @@ public:
     [[nodiscard]] double maxTimeBound() const { return max_time_bound_; }
 
 private:
-    using Clock = std::chrono::steady_clock;
+    using Clock = SolveClock;
 
     bool buildSimple(const Deadline& deadline);
     Index buildKernel(const Deadline& deadline);

@@ -25,8 +25,12 @@ General:
   --version                               Print the version
   --format auto|mps|lp                    Format of the model file. auto reads LP if the name ends
                                           in .lp, before any .gz or .bz2, else MPS (default auto)
-  --time-limit S                          Wall-clock limit in seconds (default 3600 on a MIP, none
+  --time-limit S                          Limit in seconds of --clock (default 3600 on a MIP, none
                                           on an LP)
+  --clock wall|cpu                        Clock of every time limit and logged time. cpu is the
+                                          process's CPU time, summed over its threads, which a
+                                          loaded machine does not run up; GPU work is not in it
+                                          (default wall)
   --threads N                             Threads of the MIP search, and of the BLAS of an LP's
                                           barrier (default 1)
   --gap-tol G                             Relative optimality gap at which a MIP is solved (default

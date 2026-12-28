@@ -3206,7 +3206,7 @@ bool BarrierSolver::runCrossover(bool probe_infeasibility, std::span<const Real>
     }
 
     if (!prices.empty()) {
-        const auto push_start = std::chrono::steady_clock::now();
+        const auto push_start = SolveClock::now();
         if (const auto matrix = DualSimplexSolver::makeBasisMatrix(original_.matrix, deadline)) {
             if (auto pushed = pushCrossoverBasis(original_, *matrix, primal_orig_, prices, *basis,
                                                  deadline, crossover_stats_)) {
@@ -3215,7 +3215,7 @@ bool BarrierSolver::runCrossover(bool probe_infeasibility, std::span<const Real>
             }
         }
         crossover_stats_.push_seconds =
-            std::chrono::duration<Real>(std::chrono::steady_clock::now() - push_start).count();
+            std::chrono::duration<Real>(SolveClock::now() - push_start).count();
         if (options_.verbose) {
             const auto& s = crossover_stats_;
             std::printf(

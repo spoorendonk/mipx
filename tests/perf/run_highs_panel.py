@@ -13,7 +13,13 @@ Usage:
   run_highs_panel.py --cuopt BIN ... # cuOpt's CPU branch and bound as a third solver (#1059)
   run_highs_panel.py --cutoff ...    # each cell a second time, with a cutoff (#898)
   run_highs_panel.py --resume ...    # the cells an interrupted run in DIR lacks
+  run_highs_panel.py --clock cpu ... # the time limit in CPU time (#1057)
   run_highs_panel.py --report DIR    # write DIR's tables again, solve nothing
+
+Each solve's CPU time, instructions and CPU cycles are read from outside the
+solver (solve_counts.py). --clock cpu is for a loaded machine, where a limit in
+wall-clock time cuts a solve short. HiGHS and cuOpt have no such limit, so the
+kernel ends them there, without their final report.
 
 --cutoff gives both solvers the instance's optimum, plus a margin that keeps it,
 as an objective cutoff. It needs a HiGHS whose MIP solver heeds objective_bound:
@@ -30,7 +36,6 @@ The models are downloaded into --models on first use. The report
 from __future__ import annotations
 
 import argparse
-import contextlib
 import csv
 import hashlib
 import json
@@ -53,12 +58,14 @@ from typing import Any
 
 from highs_panel_report import ARMS, CUOPT, CUTOFF, finished, write_report
 from permute_mps import permute, read_lines, write_lines
+from solve_counts import CountedProcess
 
 REPO = Path(__file__).resolve().parents[2]
 CPUS = Path("/sys/devices/system/cpu")
 PANEL = Path(__file__).resolve().parent / "highs_panel.csv"
 MODEL_URL = "https://miplib.zib.de/WebData/instances/{}.mps.gz"
 GRACE = 30.0  # seconds past the time limit before a run is killed
+STALLED = 10  # CPU-time limits of wall-clock time after which a run is given up
 # Of max(1, |optimum|), from the optimum to the cutoff: well above the 1e-6 below
 # it at which mipx prunes, well below both solvers' gap rule of 1e-4.
 CUTOFF_MARGIN = 1e-5
@@ -141,17 +148,28 @@ def commit() -> str:
 
 
 def command(
-    arm: str, binary: Path, model: Path, cap: float, solution: Path, cutoff: float | None = None
+    arm: str,
+    binary: Path,
+    model: Path,
+    cap: float,
+    solution: Path,
+    cutoff: float | None = None,
+    clock: str = "wall",
 ) -> list[str]:
     """The solver's command line. HiGHS takes a cutoff only from an options file,
-    written here, beside the solution."""
+    written here, beside the solution, and like cuOpt no limit in CPU time (see cpu_limit)."""
     if arm == CUOPT:  # it writes no solution file, and takes no cutoff
-        return [str(binary), str(model), "--threads", "2", "--time-limit", f"{cap:g}"]
+        limit = ["--time-limit", f"{cap:g}"] if clock == "wall" else []
+        return [str(binary), str(model), "--threads", "2", *limit]
     args = [str(binary), str(model), "--threads", "1"]
     if arm == "mipx":
         args += ["--time-limit", f"{cap:g}", "--verbose", "--write-solution", str(solution)]
+        if clock == "cpu":
+            args += ["--clock", "cpu"]
         return args if cutoff is None else [*args, "--objective-cutoff", repr(cutoff)]
-    args += ["--time_limit", f"{cap:g}", "--solution_file", str(solution)]
+    args += ["--solution_file", str(solution)]
+    if clock == "wall":
+        args += ["--time_limit", f"{cap:g}"]
     if cutoff is None:
         return args
     options = solution.with_name("highs.opt")
@@ -159,40 +177,52 @@ def command(
     return [*args, "--options_file", str(options)]
 
 
+def cpu_limit(arm: str, cap: float, clock: str) -> float | None:
+    """The CPU time at which the kernel ends the solver: at the limit, but
+    later for mipx, which stops at the limit itself."""
+    if clock == "wall":
+        return None
+    return cap + GRACE if arm == "mipx" else cap
+
+
 class Solve:
     """One solver process, its output stamped with each line's arrival time.
 
     It writes to a pseudo-terminal, so that both solvers flush every line and
-    the stamps hold.
+    the stamps hold. It is killed GRACE seconds past `cap`, on the wall clock.
+    With `cpu_limit` it is ended at that many seconds of CPU time instead, and
+    killed on the wall clock only once it must have stalled, as in a deadlock.
     """
 
     def __init__(
-        self, args: list[str], log: Path, cap: float, env: dict[str, str] | None = None
+        self,
+        args: list[str],
+        log: Path,
+        cap: float,
+        env: dict[str, str] | None = None,
+        cpu_limit: float | None = None,
     ) -> None:
         self.log = log
         self.load = os.getloadavg()[0]
         self.primary, self.replica = pty.openpty()
         self.start = time.monotonic()
-        self.process = subprocess.Popen(
-            args,
-            stdin=subprocess.DEVNULL,
-            stdout=self.replica,
-            stderr=self.replica,
-            cwd=log.parent,
-            env={**os.environ, **(env or {})},
-        )
+        self.process = CountedProcess(args, self.replica, log.parent, env, cpu_limit)
         self.ended = threading.Event()
         self.reader = threading.Thread(target=self._read)
         self.reader.start()
-        self.killer = threading.Timer(cap + GRACE, self.send, [signal.SIGKILL])
+        self.cpu_limited = cpu_limit is not None
+        self.overdue = False
+        wall_limit = STALLED * cap if self.cpu_limited else cap
+        self.killer = threading.Timer(wall_limit + GRACE, self._kill)
         self.killer.start()
 
+    def _kill(self) -> None:
+        self.overdue = True
+        self.send(signal.SIGKILL)
+
     def send(self, number: signal.Signals) -> None:
-        """Sends the solver a signal. Popen's own ways may reap a solver that has
-        just ended, whose CPU time finish() is still to read."""
-        if self.process.returncode is None:
-            with contextlib.suppress(ProcessLookupError):  # finish() is just reading it
-                os.kill(self.process.pid, number)
+        """Sends the solver a signal, unless finish() has seen it end."""
+        self.process.send(number)
 
     def _read(self) -> None:
         pending = b""
@@ -210,25 +240,32 @@ class Solve:
                 f.write(f"{now:10.3f} {pending.decode(errors='replace').rstrip()}\n")
 
     def finish(self) -> None:
-        """Waits for the solver and writes its exit code, wall and CPU time and load.
+        """Waits for the solver and writes its exit code, times, counts and load.
 
         Nothing is written for a solve that an interrupt of the whole run
         ended (neither solver handles these signals), so the report skips its
         cell. One killed at the limit counts as unsolved.
         """
-        _, status, usage = os.wait4(self.process.pid, 0)
-        code = self.process.returncode = os.waitstatus_to_exitcode(status)
+        usage = self.process.wait()
         wall = time.monotonic() - self.start
         self.killer.cancel()
         self.ended.set()
         self.reader.join()
         os.close(self.primary)
         os.close(self.replica)
-        if code in (-signal.SIGINT, -signal.SIGTERM):
+        if usage.code in (-signal.SIGINT, -signal.SIGTERM):
             return
-        cpu = usage.ru_utime + usage.ru_stime
-        meta = {"code": code, "wall": round(wall, 3), "cpu": round(cpu, 3)}
-        meta["load"] = round(self.load, 2)
+        meta = {
+            "code": usage.code,
+            "wall": round(wall, 3),
+            "cpu": round(usage.cpu, 3),
+            "instructions": usage.instructions,
+            "cycles": usage.cycles,
+            "multiplexed": usage.multiplexed,
+            "load": round(self.load, 2),
+        }
+        if self.cpu_limited and self.overdue and usage.code == -signal.SIGKILL:
+            meta["stalled"] = True
         self.log.with_suffix(".json").write_text(json.dumps(meta) + "\n")
 
 
@@ -300,6 +337,7 @@ def run_cells(
     jobs: int,
     env: EnvOf | None = None,
     cutoffs: dict[str, float] | None = None,
+    clock: str = "wall",
 ) -> None:
     """Solves the cells. CUTOFFS holds the cutoff of each cell that has one.
 
@@ -325,8 +363,11 @@ def run_cells(
         cutoff = (cutoffs or {}).get(cell)
         for arm, slot in zip(order, taken, strict=True):
             args = [] if slot is None else ["taskset", "-c", str(slot)]
-            args += command(arm, binaries[arm], model, cap, folder / f"{arm}.sol", cutoff)
-            solve = Solve(args, folder / f"{arm}.log", cap, env(folder, arm) if env else None)
+            args += command(arm, binaries[arm], model, cap, folder / f"{arm}.sol", cutoff, clock)
+            solve = Solve(
+                args, folder / f"{arm}.log", cap, env(folder, arm) if env else None,
+                cpu_limit(arm, cap, clock),
+            )  # fmt: skip
             thread = threading.Thread(target=finish, args=(solve, slot))
             thread.start()
             threads.append(thread)
@@ -346,6 +387,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--jobs", type=int, default=8, help="solves at a time (default 8)")
     parser.add_argument("--copies", type=int, default=2, help="permuted copies (default 2)")
     parser.add_argument("--time-limit", type=float, default=120.0)
+    parser.add_argument(
+        "--clock", choices=("wall", "cpu"), default="wall", help="of the time limit (default wall)"
+    )
     parser.add_argument("--instances", help="only these, separated by commas")
     parser.add_argument("--smoke", action="store_true", help="two easy instances, for seconds")
     parser.add_argument(
@@ -427,6 +471,8 @@ def run(args: argparse.Namespace, env: EnvOf | None = None) -> Path:
     }
     if args.cutoff:
         manifest["cutoffs"] = {i.name: i.cutoff for i in panel}
+    if args.clock != "wall":  # a run without the key is one on the wall clock
+        manifest["clock"] = args.clock
     manifest = start_or_resume(out, manifest, args.resume)
     if not args.resume:
         prepare_models(panel, args.models, out, args.copies)
@@ -438,7 +484,7 @@ def run(args: argparse.Namespace, env: EnvOf | None = None) -> Path:
     cells = [cell for cell in cells if not finished(out / cell[0], binaries)]
     if cells:  # else the resume did nothing, and the manifest should not name it
         (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    run_cells(cells, binaries, out, args.time_limit, args.jobs, env, cutoffs)
+    run_cells(cells, binaries, out, args.time_limit, args.jobs, env, cutoffs, args.clock)
     return out
 
 

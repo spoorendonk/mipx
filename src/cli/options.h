@@ -108,6 +108,7 @@ struct CliOptions {
     mipx::ModelFormat model_format = mipx::ModelFormat::Auto;
     int num_threads = 1;
     double time_limit = -1.0;  // negative = use solver default
+    bool cpu_clock = false;    // mipx::SolveClock on CPU time
     mipx::Int node_limit = mipx::MipSolver::kDefaultNodeLimit;
     double gap_tol = 1e-4;
     std::optional<mipx::Real> objective_cutoff;

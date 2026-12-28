@@ -488,7 +488,7 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
 
     // Bench-only stage times (setFactorProfiling): lap() adds the time since
     // the last lap to `bin`.
-    using ProfileClock = std::chrono::steady_clock;
+    using ProfileClock = SolveClock;
     const bool profiling = factor_profiling_;
     ProfileClock::time_point profile_last{};
     if (profiling) {

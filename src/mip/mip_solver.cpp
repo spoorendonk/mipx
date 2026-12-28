@@ -1721,10 +1721,9 @@ void addSos2PropagationStats(Sos2PropagationStats& total, const Sos2PropagationS
 
 /// The line of --symmetry-detect (#1051).
 void logSymmetryDetection(Logger& log, const LpProblem& problem) {
-    const auto start = std::chrono::steady_clock::now();
+    const auto start = SolveClock::now();
     const SymmetryDetectionResult found = detectSymmetry(problem);
-    const double seconds =
-        std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    const double seconds = std::chrono::duration<double>(SolveClock::now() - start).count();
     if (found.skipped) {
         log.log("Symmetry detection: not run, the model has SOS sets or indicator rows.\n");
         return;
@@ -1808,11 +1807,11 @@ void MipSolver::buildCliqueTable() {
         return;
     }
 
-    const auto t0 = std::chrono::steady_clock::now();
+    const auto t0 = SolveClock::now();
     conflict_graph_.build(problem_);
     clique_table_.build(problem_, conflict_graph_);
     clique_stats_.build_time_seconds =
-        std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        std::chrono::duration<double>(SolveClock::now() - t0).count();
     clique_stats_.num_conflict_edges = conflict_graph_.numEdges();
     clique_stats_.num_cliques = clique_table_.numCliques();
 
@@ -1966,10 +1965,9 @@ MipSolver::CutoffProbingOutcome MipSolver::runRootCutoffProbing(DualSimplexSolve
                                                                 Real incumbent, RootRelaxation root,
                                                                 double& total_work) {
     auto& total = cutoff_probing_stats_;
-    const auto start = std::chrono::steady_clock::now();
+    const auto start = SolveClock::now();
     const auto finish = [&](CutoffProbingOutcome outcome) {
-        total.time_seconds +=
-            std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        total.time_seconds += std::chrono::duration<double>(SolveClock::now() - start).count();
         total.bound_after = root.bound;
         total.incumbent_optimal = outcome == CutoffProbingOutcome::IncumbentOptimal;
         return outcome;
@@ -3348,8 +3346,7 @@ void MipSolver::logIncumbent(Real objective, const char* source) {
         return;
     }
     logged_incumbent_ = objective;
-    const std::chrono::duration<double> since =
-        std::chrono::steady_clock::now() - incumbent_log_start_;
+    const std::chrono::duration<double> since = SolveClock::now() - incumbent_log_start_;
     log_.log("Incumbent: %.10e at %.3fs (%s)\n", log_obj_sign_ * objective, since.count(), source);
 }
 
@@ -3873,7 +3870,7 @@ bool MipSolver::processNodeRound(
     } closed_before_lp{recordOutcome, record_outcomes};
 
     // Restore variables touched by the previous node to root bounds.
-    auto t0 = std::chrono::steady_clock::now();
+    auto t0 = SolveClock::now();
     for (Index j : touched_vars) {
         if (current_lower[j] != problem_.col_lower[j] ||
             current_upper[j] != problem_.col_upper[j]) {
@@ -3889,7 +3886,7 @@ bool MipSolver::processNodeRound(
             learnPathConflict();
         }
         node_stats.bound_apply_seconds +=
-            std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            std::chrono::duration<double>(SolveClock::now() - t0).count();
         return false;
     }
     for (Index j : symmetry_tightened) {
@@ -3950,7 +3947,7 @@ bool MipSolver::processNodeRound(
                 learnPathConflict();
             }
             node_stats.bound_apply_seconds +=
-                std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                std::chrono::duration<double>(SolveClock::now() - t0).count();
             return false;
         }
         if (current_lower[j] != node_lb[p] || current_upper[j] != node_ub[p]) {
@@ -3966,7 +3963,7 @@ bool MipSolver::processNodeRound(
             learnPathConflict();
         }
         node_stats.bound_apply_seconds +=
-            std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            std::chrono::duration<double>(SolveClock::now() - t0).count();
         return false;
     }
     for (Index j : symmetry_tightened) {
@@ -3999,7 +3996,7 @@ bool MipSolver::processNodeRound(
                 learnPathConflict();
             }
             node_stats.bound_apply_seconds +=
-                std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                std::chrono::duration<double>(SolveClock::now() - t0).count();
             return false;
         }
     }
@@ -4027,7 +4024,7 @@ bool MipSolver::processNodeRound(
                 learnPathConflict();
             }
             node_stats.bound_apply_seconds +=
-                std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                std::chrono::duration<double>(SolveClock::now() - t0).count();
             return false;
         }
     }
@@ -4050,7 +4047,7 @@ bool MipSolver::processNodeRound(
                 learnPathConflict();
             }
             node_stats.bound_apply_seconds +=
-                std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                std::chrono::duration<double>(SolveClock::now() - t0).count();
             return false;
         }
     }
@@ -4072,7 +4069,7 @@ bool MipSolver::processNodeRound(
         }
         if (!obj_ok) {
             node_stats.bound_apply_seconds +=
-                std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                std::chrono::duration<double>(SolveClock::now() - t0).count();
             return false;
         }
     }
@@ -4106,7 +4103,7 @@ bool MipSolver::processNodeRound(
                     learnPathConflict();
                 }
                 node_stats.bound_apply_seconds +=
-                    std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                    std::chrono::duration<double>(SolveClock::now() - t0).count();
                 return false;
             }
             lp.setColBounds(col, lb, ub);
@@ -4149,8 +4146,7 @@ bool MipSolver::processNodeRound(
     };
 
     const bool sos2_feasible = applySos2Bounds();
-    node_stats.bound_apply_seconds +=
-        std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    node_stats.bound_apply_seconds += std::chrono::duration<double>(SolveClock::now() - t0).count();
     if (!sos2_feasible) {
         return false;
     }
@@ -4260,12 +4256,12 @@ bool MipSolver::processNodeRound(
     if (systematic_probing_enabled_ && implication_graph_.numImplications() > 0) {
         // Let the row propagation above record its own reasons before
         // importing fixings whose sources are not on the branch path.
-        t0 = std::chrono::steady_clock::now();
+        t0 = SolveClock::now();
         const auto before = touched_vars.size();
         const bool feasible =
             applyProbingImplications(lp, current_lower, current_upper, touched_vars, node_stats);
         node_stats.bound_apply_seconds +=
-            std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            std::chrono::duration<double>(SolveClock::now() - t0).count();
         // Antecedents may come from incumbent-dependent bounds at node entry.
         if (!feasible) {
             return false;
@@ -4285,7 +4281,7 @@ bool MipSolver::processNodeRound(
     const bool local_pre_lp_tightened = other_pre_lp_tightened || clause_sos2_tightened;
 
     // Set basis for warm-start.
-    t0 = std::chrono::steady_clock::now();
+    t0 = SolveClock::now();
     // A pool worker's LP holds the rows it started from, then the pool's, so
     // any worker's basis covers a prefix of them (#796). So does the root's,
     // which the queue holds only if it fits the workers' first rows (#807).
@@ -4316,8 +4312,7 @@ bool MipSolver::processNodeRound(
     } else {
         ++node_stats.cold_starts;
     }
-    node_stats.basis_set_seconds +=
-        std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    node_stats.basis_set_seconds += std::chrono::duration<double>(SolveClock::now() - t0).count();
 
     if (!node.local_cuts.empty()) {
         auto& starts = node_scratch.row_starts;
@@ -4351,14 +4346,13 @@ bool MipSolver::processNodeRound(
 
     // Solve node LP.
     closed_before_lp.armed = false;
-    t0 = std::chrono::steady_clock::now();
+    t0 = SolveClock::now();
     node_iters_out = 0;
     auto node_result = solveNodeLp(true);
     if (node_scratch.node_cuts != nullptr) {
         node_scratch.node_cuts->countLpWork(node_result.work_units);
     }
-    node_stats.lp_solve_seconds +=
-        std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    node_stats.lp_solve_seconds += std::chrono::duration<double>(SolveClock::now() - t0).count();
 
     const bool cutoff = node_result.status == Status::ObjectiveCutoff ||
                         (node_result.status == Status::Optimal && incumbent_snapshot < kInf &&
@@ -4404,12 +4398,12 @@ bool MipSolver::processNodeRound(
     // After the pseudocost sample, which is to show the branch's effect alone.
     // With local rows in the LP, a new global row would not be the last one.
     if (node_scratch.slack_cuts != nullptr && node_scratch.from_queue && temp_local_rows.empty()) {
-        t0 = std::chrono::steady_clock::now();
+        t0 = SolveClock::now();
         node_result =
             separateSlackCuts(lp, node_scratch, node_result, incumbent_snapshot, current_lower,
                               current_upper, node_stats.cuts, node_iters_out, node_work_out);
         node_stats.lp_solve_seconds +=
-            std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            std::chrono::duration<double>(SolveClock::now() - t0).count();
     }
 
     if (node_scratch.tree_rows != nullptr && node_result.status == Status::Optimal) {
@@ -7743,7 +7737,7 @@ void negateObjective(LpProblem& problem) {
 
 MipResult MipSolver::solve() {
     logged_incumbent_ = kInf;
-    incumbent_log_start_ = std::chrono::steady_clock::now();
+    incumbent_log_start_ = SolveClock::now();
     serial_branch_events_delivered_ = serial_branch_events_omitted_ = 0;
     branch_inference_stats_.clear();
     branch_subtree_history_.clear();
@@ -7943,7 +7937,7 @@ MipResult MipSolver::solveMinimization(bool allow_subtree_history) {
         stopped.best_bound = -kInf;
         return stopped;
     }
-    const auto t0 = std::chrono::steady_clock::now();
+    const auto t0 = SolveClock::now();
     const auto repair_deadline = Deadline::after(time_limit_);
     MipResult result = solveMinimizationOnce(allow_subtree_history);
     if (result.status == Status::Unbounded && native_sos) {
@@ -7968,8 +7962,7 @@ MipResult MipSolver::solveMinimization(bool allow_subtree_history) {
     }
     result.work_units += repair_work;
     result.lp_iterations += repair_iterations;
-    const double elapsed =
-        std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    const double elapsed = std::chrono::duration<double>(SolveClock::now() - t0).count();
     result.time_seconds = std::max(result.time_seconds, elapsed);
     if (repaired.has_value()) {
         const bool is_mip = problem_.hasIntegers() || problem_.hasNativeSos();
@@ -8110,7 +8103,7 @@ MipResult MipSolver::confirmNativeSosUnbounded(MipResult relaxation) {
 
 MipSolver::EarlyFixingOutcome MipSolver::fixBeforeCuts(Real incumbent, const RootPoint& root,
                                                        double& total_work) {
-    const auto start = std::chrono::steady_clock::now();
+    const auto start = SolveClock::now();
     const Int fixed_before = countFixedIntegers(problem_).fixed;
     std::vector<Real> lower = problem_.col_lower;
     std::vector<Real> upper = problem_.col_upper;
@@ -8137,8 +8130,7 @@ MipSolver::EarlyFixingOutcome MipSolver::fixBeforeCuts(Real incumbent, const Roo
             }
         }
     }
-    const double seconds =
-        std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    const double seconds = std::chrono::duration<double>(SolveClock::now() - start).count();
     cutoff_probing_stats_.time_seconds += seconds;
     cutoff_probing_stats_.incumbent_optimal = !feasible;
     const auto [fixed, integers] = countFixedIntegers(problem_);
@@ -8219,7 +8211,7 @@ MipResult MipSolver::runRootRestart(Real incumbent, std::vector<Real> best_solut
         double time_limit;
         double cut_share_seconds;
         Int node_limit;
-        std::chrono::steady_clock::time_point solve_start;
+        SolveClock::time_point solve_start;
         Real cutoff;
         IncumbentObserver observer;
         ~RestoreRun() {
@@ -8360,10 +8352,10 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     const std::vector<Real> restart_point = std::exchange(restart_point_, {});
     restart_guide_.clear();
 
-    auto start_time = std::chrono::steady_clock::now();
+    auto start_time = SolveClock::now();
     solve_start_ = start_time;
     auto elapsed = [&]() -> double {
-        auto now = std::chrono::steady_clock::now();
+        auto now = SolveClock::now();
         return std::chrono::duration<double>(now - start_time).count();
     };
     if (rapid_learning_bench_stats_) {
@@ -8455,10 +8447,13 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
                  problem_.num_cols, type_buf, problem_.matrix.numNonzeros());
 
         // Settings line: only non-default values.
-        char settings[256] = "";
+        char settings[2048] = "";  // room for every entry at once, "%.0f" of any double too
         char* sp = settings;
         if (time_limit_ != kDefaultTimeLimit) {
             sp += std::snprintf(sp, sizeof(settings) - (sp - settings), "time=%.0fs ", time_limit_);
+        }
+        if (SolveClock::usesCpuTime()) {
+            sp += std::snprintf(sp, sizeof(settings) - (sp - settings), "clock=cpu ");
         }
         if (gap_tol_ != 1e-4) {
             sp += std::snprintf(sp, sizeof(settings) - (sp - settings), "gap=%.2f%% ",
@@ -9443,10 +9438,9 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             observeIncumbents(pre_root_pool);
             Real deterministic_stage_incumbent = pre_root_pool.bestObjective();
             std::vector<Real> deterministic_incumbent_values = best_solution;
-            const auto stage_start = std::chrono::steady_clock::now();
+            const auto stage_start = SolveClock::now();
             auto stageElapsed = [&]() -> double {
-                return std::chrono::duration<double>(std::chrono::steady_clock::now() - stage_start)
-                    .count();
+                return std::chrono::duration<double>(SolveClock::now() - stage_start).count();
             };
             auto addStageWork = [&](double add) { stage_work.count(workUnitTicks(add)); };
             auto roundSeed = [&](Int round) -> uint64_t {
@@ -9875,7 +9869,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             return out;
         }
 
-        const auto started = std::chrono::steady_clock::now();
+        const auto started = SolveClock::now();
         if (backend == RootBackend::Dual) {
             DualSimplexSolver solver;
             // Before load(), which scales by them.
@@ -9936,8 +9930,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         if (backend != RootBackend::Dual) {
             out.lp_result.work_units *= kLpOperationWorkUnit;
         }
-        out.seconds =
-            std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+        out.seconds = std::chrono::duration<double>(SolveClock::now() - started).count();
         return out;
     };
 
@@ -9949,7 +9942,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     // What a second root solve (setRootLpWorkCap) proved before a limit stopped it.
     Real root_resolve_bound = -kInf;
 
-    auto t0 = std::chrono::steady_clock::now();
+    auto t0 = SolveClock::now();
     LpResult root_result;
     Int root_lp_iters_total = 0;
     double root_lp_work_total = 0.0;
@@ -10181,8 +10174,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         root_basis = lp.getBasis();
         root_backend_used = "dual";
     }
-    lp_stats_.root_lp_seconds =
-        std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    lp_stats_.root_lp_seconds = std::chrono::duration<double>(SolveClock::now() - t0).count();
 
     total_lp_iters += root_lp_iters_total;
     total_work += root_lp_work_total;
@@ -10583,13 +10575,13 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
                     saved_root_upper = problem_.col_upper;
                 }
             }
-            t0 = std::chrono::steady_clock::now();
+            t0 = SolveClock::now();
             const bool root_lp_changed = runCuttingPlanes(
                 lp, total_lp_iters, total_work, root_certificate_problem_ptr, cutoff, incumbent,
                 best_solution, solution_pool, slack_cuts, restart_cuts);
             restart_cuts.clear();
             lp_stats_.root_cut_lp_seconds =
-                std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                std::chrono::duration<double>(SolveClock::now() - t0).count();
             // A failed round is backed out (to the LP the cuts started
             // from, if need be), so a non-Optimal LP here holds no cuts and
             // the root solution from before them stands.

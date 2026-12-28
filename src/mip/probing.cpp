@@ -3,6 +3,7 @@
 #include "mipx/bound_conflict.h"
 #include "mipx/domain.h"
 #include "mipx/lp_problem.h"
+#include "mipx/solve_clock.h"
 
 #include <algorithm>
 #include <chrono>
@@ -19,9 +20,9 @@ ProbingStats ProbingEngine::probe(const LpProblem& problem, ImplicationGraph& gr
     equivalences_.clear();
     dominated_.clear();
 
-    auto t0 = std::chrono::steady_clock::now();
+    auto t0 = SolveClock::now();
     auto elapsed = [&]() -> double {
-        return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        return std::chrono::duration<double>(SolveClock::now() - t0).count();
     };
     const bool systematic = config.systematic_rows_per_branch > 0;
     if (systematic && std::ranges::any_of(problem.col_type, [](VarType type) {

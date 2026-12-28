@@ -1,5 +1,7 @@
 #include "mipx/branching.h"
 
+#include "mipx/solve_clock.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -972,10 +974,9 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
         started_probing = true;
         struct Timer {
             double& seconds;
-            std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+            const SolveClock::time_point start = SolveClock::now();
             ~Timer() {
-                seconds +=
-                    std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+                seconds += std::chrono::duration<double>(SolveClock::now() - start).count();
             }
         } timer{telemetry.strong_branch_seconds};
 

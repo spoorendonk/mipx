@@ -2,6 +2,7 @@
 
 #include "mipx/clique_table.h"
 #include "mipx/cut_strengthening.h"
+#include "mipx/solve_clock.h"
 #include "mipx/variable_bounds.h"
 
 #include <algorithm>
@@ -144,14 +145,14 @@ Int SeparatorManager::separate(DualSimplexSolver& lp, const LpProblem& problem,
         if (!isEnabled(family) || pastDeadline()) {
             return;
         }
-        auto t0 = std::chrono::steady_clock::now();
+        auto t0 = SolveClock::now();
         const std::uint64_t work_before = work_ + pool.scanWork();
         total_added += fn(stats.at(family));
         // Every family reads the model's rows about once.
         stats.at(family).work += work_ + pool.scanWork() - work_before +
                                  static_cast<std::uint64_t>(problem.matrix.numNonzeros());
         stats.at(family).time_seconds +=
-            std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            std::chrono::duration<double>(SolveClock::now() - t0).count();
     };
 
     runFamily(CutFamily::Gomory,

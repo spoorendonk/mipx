@@ -1,5 +1,7 @@
 #pragma once
 
+#include "mipx/solve_clock.h"
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -8,12 +10,12 @@
 
 namespace mipx {
 
-/// A wall-clock point a solve must stop by; none by default. Checked inside
+/// A point in SolveClock's time a solve must stop by; none by default. Checked inside
 /// long loops (the barrier's iterations and factorizations, #275), so it is
 /// one comparison when unset and one clock read when set (see passed()).
 class Deadline {
 public:
-    using Clock = std::chrono::steady_clock;
+    using Clock = SolveClock;
 
     Deadline() = default;
     /// seconds < 0 (or NaN): none; 0 or more: that long from now. Above
@@ -31,7 +33,7 @@ public:
         return d;
     }
 
-    /// Keep this stop flag and use the earlier of the two wall-clock limits.
+    /// Keep this stop flag and use the earlier of the two time limits.
     [[nodiscard]] Deadline limitBy(const Deadline& other) const {
         Deadline d = *this;
         if (other.set_ && (!d.set_ || other.at_ < d.at_)) {
@@ -79,11 +81,11 @@ public:
     /// CLOCK_MONOTONIC_COARSE as a Clock time point: the same timeline as
     /// Clock (CLOCK_MONOTONIC), never ahead of it and usually about a tick
     /// behind (see coarseMargin()), read without touching the clocksource.
-    /// Clock::now() where there is none.
+    /// Clock::now() where there is none, and when Clock is CPU time.
     [[nodiscard]] static Clock::time_point coarseNow() {
 #if defined(__linux__) && defined(CLOCK_MONOTONIC_COARSE)
         timespec ts{};
-        if (clock_gettime(CLOCK_MONOTONIC_COARSE, &ts) == 0) {
+        if (!Clock::usesCpuTime() && clock_gettime(CLOCK_MONOTONIC_COARSE, &ts) == 0) {
             return Clock::time_point(std::chrono::duration_cast<Clock::duration>(
                 std::chrono::seconds(ts.tv_sec) + std::chrono::nanoseconds(ts.tv_nsec)));
         }

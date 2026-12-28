@@ -2607,7 +2607,7 @@ private:
     // and when solve() began. A root restart goes on with both.
     bool log_incumbents_ = false;
     Real logged_incumbent_ = kInf;
-    std::chrono::steady_clock::time_point incumbent_log_start_;
+    SolveClock::time_point incumbent_log_start_;
     void logIncumbent(Real objective, const char* source);
     void withdrawIncumbentLog();
 
@@ -2625,7 +2625,7 @@ private:
     double cut_share_seconds_ = 3600.0;
     // Start of the current solveMinimizationOnce(): with time_limit_, the one
     // deadline every stage of the solve runs against (#336).
-    std::chrono::steady_clock::time_point solve_start_ = std::chrono::steady_clock::now();
+    SolveClock::time_point solve_start_ = SolveClock::now();
     // Seconds left before the deadline, at least 0.
     [[nodiscard]] double timeLeft(Deadline::Clock::time_point now = Deadline::Clock::now()) const;
     Real gap_tol_ = 1e-4;

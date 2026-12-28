@@ -50,6 +50,7 @@
 #include "enumeration.h"
 #include "integral_scale.h"
 #include "mipx/domain.h"
+#include "mipx/solve_clock.h"
 #include "parity_system.h"
 #include "presolve_clique_table.h"
 #include "presolve_matrix.h"
@@ -7859,7 +7860,7 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
         no_substitution_.size() != static_cast<std::size_t>(problem.num_cols)) {
         throw std::invalid_argument("Presolver: setNoSubstitution needs one entry per column");
     }
-    auto t0 = std::chrono::steady_clock::now();
+    auto t0 = SolveClock::now();
 
     // Reset state so one Presolver instance can be reused safely.
     postsolve_stack_.clear();
@@ -7948,9 +7949,9 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
         if (deadline_.passed()) {
             return Index{0};
         }
-        const auto start = std::chrono::steady_clock::now();
+        const auto start = SolveClock::now();
         const Index changes = reduce();
-        seconds += std::chrono::duration<Real>(std::chrono::steady_clock::now() - start).count();
+        seconds += std::chrono::duration<Real>(SolveClock::now() - start).count();
         return changes;
     };
 
@@ -8616,8 +8617,7 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
         });
     }
 
-    stats_.time_seconds =
-        std::chrono::duration<Real>(std::chrono::steady_clock::now() - t0).count();
+    stats_.time_seconds = std::chrono::duration<Real>(SolveClock::now() - t0).count();
 
     if (deadline_.passed()) {
         return giveUp(problem);

@@ -94,6 +94,21 @@ TEST_CASE("CLI: an .lp file is solved by the LP reader", "[cli][io]") {
     CHECK_FALSE(run.mentions("Objective: 0.0000000000e+00"));
 }
 
+TEST_CASE("CLI: --clock sets the clock of the solve", "[cli][mip]") {
+    const std::string solve = "'" + testDataDir() + "/root_cuts_mip.lp' --clock ";
+    const auto solved = runSolver(solve + "cpu --time-limit 60");
+    CHECK(solved.exit_code == 0);
+    CHECK(solved.mentions("Status: Optimal"));
+    CHECK(solved.hasMipObjective(258.0));
+    // The solver prints it from the clock itself; test_deadline.cpp tests that clock.
+    CHECK(solved.mentions("clock=cpu"));
+    CHECK_FALSE(runSolver(solve + "wall --time-limit 60").mentions("clock="));
+    CHECK(runSolver(solve + "cpu --time-limit 0").mentions("Status: Time limit"));
+    const auto refused = runSolver(solve + "sun");
+    CHECK(refused.exit_code != 0);
+    CHECK(refused.mentions("Invalid --clock value: sun (expected wall or cpu)"));
+}
+
 TEST_CASE("CLI: root propagation row budget reaches the solver", "[cli][mip]") {
     const auto run = runSolver("'" + testDataDir() +
                                "/knapsack4_bv.mps' --threads 1 --dual --no-presolve --verbose "

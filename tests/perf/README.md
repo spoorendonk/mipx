@@ -351,6 +351,49 @@ under each table. Never put a result of cuOpt with its GPU in the same row.
   tolerances. It checks the objective and the bounds as for the others.
 - It takes no cutoff, so `--cuopt` does not go with `--cutoff`.
 
+`--clock cpu` (#1057) puts the time limit in CPU time in place of wall-clock
+time, so that a loaded machine cuts no solve short, and the report's solve times
+and solved counts follow it; its table of every cell shows both times. What it
+takes from the arrival of log lines, the time of the first incumbent and mipx's
+phases, stays on the wall clock, for every solver. mipx stops at the limit by its
+own `--clock cpu`, which its internal time budgets follow too. HiGHS and cuOpt
+have no such limit: the kernel ends them there, so they leave no final report or
+solution. A solve that runs up no CPU time, as in a deadlock, is killed after ten
+limits of wall-clock time and reported as `stalled`.
+
+### Instructions, cycles or time: what to judge by (#1057)
+
+Each solve's `.json` holds its CPU time in seconds (`cpu`), `instructions` and
+`cycles`, all read from outside the solver (`solve_counts.py`) and shown in the
+report. One thread, 120 s a model. No count is compared between two machines.
+
+- **mipx against an earlier mipx: instructions.** Take the ratio on the models
+  both solve. An LP repeats them to 0.0 %, on a loaded machine too. Beside it,
+  the ratio of cycles, from 3 to 5 paired, interleaved runs; and the solved count
+  and the gap at the same CPU time (`--clock cpu`).
+- **Where the two disagree, look into the cycles** before judging the change.
+  Instructions miss cache misses and the width of vector instructions, so a
+  change to memory layout or vector code is judged by cycles. These are noisy: a
+  few per cent between sets of runs on an LP, more on a loaded machine.
+- **mipx against another solver: CPU time**, both on one core, the fastest of 3
+  paired, interleaved runs. A solve without a result counts as the limit. Not
+  instructions: solvers differ in how much work one instruction does and in how
+  many run per cycle.
+- **More than one core: wall-clock time and busy cores.**
+
+On Linux the counts are of user code, with threads and child processes, and need
+`kernel.perf_event_paranoid` at 2 or less. On macOS they include the kernel's
+work and leave out child processes; the performance and efficiency cores differ
+in cycles and CPU time, and macOS picks the core. A `~` marks counters that shared
+the processor's with others (`multiplexed`): scaled up, not exact. To hold the
+counts against the system's tool, run the same solve under both:
+
+```bash
+python3 tests/perf/solve_counts.py build/mipx-solve model.mps --threads 1
+perf stat -e instructions:u,cycles:u build/mipx-solve model.mps --threads 1   # Linux
+/usr/bin/time -l build/mipx-solve model.mps --threads 1                       # macOS
+```
+
 ### The whole MIPLIB 2017 benchmark set (#902)
 
 `miplib_benchmark.csv` holds the 240 instances of MIPLIB 2017's benchmark set

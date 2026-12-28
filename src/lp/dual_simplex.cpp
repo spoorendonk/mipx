@@ -1543,7 +1543,7 @@ void DualSimplexSolver::lapOpenWork(ActualWorkStats::Phase p) {
     e.lu += lu_now - actual_lu_mark_;
     actual_lu_mark_ = lu_now;
     if (options_.actual_work_times) {
-        const auto now = std::chrono::steady_clock::now();
+        const auto now = SolveClock::now();
         e.seconds += std::chrono::duration<double>(now - actual_time_mark_).count();
         actual_time_mark_ = now;
     }
@@ -1582,7 +1582,7 @@ LpResult DualSimplexSolver::solve() {
     } work_scope{*this};
     actual_work_open_ = options_.actual_work_counter || work_limit_ > 0;
     if (actual_work_open_ && options_.actual_work_times) {
-        actual_time_mark_ = std::chrono::steady_clock::now();
+        actual_time_mark_ = SolveClock::now();
     }
     degeneracy_stats_ = DegeneracyStats{};
     basis_start_stats_ = {};
@@ -3128,7 +3128,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     // below sets a status, and one that hits the iteration limit must not
     // report the previous solve's Optimal or Infeasible (#222).
     status_ = Status::Error;
-    solve_start_ = std::chrono::steady_clock::now();
+    solve_start_ = SolveClock::now();
     bound_perturb_active_ = false;
     bound_perturb_outward_ = false;
     bound_perturb_activations_ = 0;
@@ -5631,8 +5631,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 }
             }
             double solve_elapsed =
-                std::chrono::duration<double>(std::chrono::steady_clock::now() - solve_start_)
-                    .count();
+                std::chrono::duration<double>(SolveClock::now() - solve_start_).count();
             std::printf("%-7s  %9d  %20.10e  %11d  %7.2fs\n", "Dual", iterations_, obj_val,
                         pinf_count, solve_elapsed);
         }
@@ -8849,7 +8848,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             }
         }
         double solve_elapsed =
-            std::chrono::duration<double>(std::chrono::steady_clock::now() - solve_start_).count();
+            std::chrono::duration<double>(SolveClock::now() - solve_start_).count();
         std::printf("%-7s  %9d  %20.10e  %11d  %7.2fs\n", "Dual", iterations_, obj_val, pinf_count,
                     solve_elapsed);
     }

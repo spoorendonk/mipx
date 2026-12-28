@@ -12,6 +12,7 @@
 #include "mipx/pdlp.h"
 #include "mipx/presolve.h"
 #include "mipx/sifting.h"
+#include "mipx/solve_clock.h"
 #include "options.h"
 
 #include <algorithm>
@@ -178,6 +179,13 @@ int Cli::run(int argc, char* argv[]) {
             num_threads = std::atoi(argv[++i]);
         } else if (arg == "--time-limit" && i + 1 < argc) {
             time_limit = std::atof(argv[++i]);
+        } else if (arg == "--clock" && i + 1 < argc) {
+            const std::string_view clock = argv[++i];
+            if (clock != "wall" && clock != "cpu") {
+                std::fprintf(stderr, "Invalid --clock value: %s (expected wall or cpu)\n", argv[i]);
+                return 1;
+            }
+            cpu_clock = clock == "cpu";
         } else if (arg == "--node-limit" && i + 1 < argc) {
             node_limit = static_cast<mipx::Int>(std::atoll(argv[++i]));
         } else if (arg == "--compact-node-queue") {
@@ -1407,6 +1415,7 @@ int Cli::run(int argc, char* argv[]) {
         }
     }
 
+    mipx::SolveClock::useCpuTime(cpu_clock);
     mipx::LpProblem lp;
     try {
         lp = mipx::readModel(filename, model_format);
@@ -2600,10 +2609,9 @@ int Cli::run(int argc, char* argv[]) {
                 return run;
             };
 
-            auto t0 = std::chrono::steady_clock::now();
-            auto secondsSince = [](std::chrono::steady_clock::time_point start) {
-                return std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
-                    .count();
+            auto t0 = mipx::SolveClock::now();
+            auto secondsSince = [](mipx::SolveClock::time_point start) {
+                return std::chrono::duration<double>(mipx::SolveClock::now() - start).count();
             };
             const bool fold_lp =
                 lp_folding.value_or(lp_mode == LpMode::Dual && !legacy_lp_defaults);

@@ -80,6 +80,20 @@ TEST_CASE("Deadline: the stop flag passes it whatever the time", "[deadline]") {
     CHECK(Deadline().orStop(&stop).passed());
 }
 
+TEST_CASE("Deadline: on the CPU clock only work brings it closer", "[deadline]") {
+    struct CpuClock {
+        CpuClock() { SolveClock::useCpuTime(true); }
+        ~CpuClock() { SolveClock::useCpuTime(false); }
+    } const cpu_clock;
+    const Deadline d = Deadline::after(0.2);
+    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    CHECK_FALSE(d.passed());
+    CHECK(d.remainingSeconds() > 0.0);
+    while (!d.passed()) {  // ends once this loop has run up 0.2 s
+    }
+    CHECK(d.remainingSeconds() == 0.0);
+}
+
 TEST_CASE("DeadlinePoll: asks the deadline once a stride of work is done", "[deadline]") {
     // A raised stop flag makes the deadline passed whenever it is asked, so
     // the poll's answers show exactly when it asked.

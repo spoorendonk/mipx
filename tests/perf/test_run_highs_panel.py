@@ -6,7 +6,9 @@ import gzip
 import json
 import math
 import os
+import resource
 import signal
+import subprocess
 import time
 from pathlib import Path
 
@@ -14,6 +16,7 @@ import highs_panel_report as report
 import pytest
 import run_highs_panel as runner
 from highs_panel_report import Event, Log
+from solve_counts import CountedProcess
 
 # min 2 X1 + Y1 + 10, with a ranged row of each sense, an integer column and
 # bounds of several kinds.
@@ -673,6 +676,10 @@ def test_time_limit_with_little_cpu_time_is_short_of_cpu(
         "a", "orig", "mipx", 1.0, wall, 0, 1.0, Log(), None, None, [], solved, solved, cpu
     )
     assert report.short_of_cpu(run, 120.0) is short
+    assert run.time == wall
+    run.cpu_limited = True
+    assert not report.short_of_cpu(run, 120.0)
+    assert run.time == (wall if cpu is None else cpu)
 
 
 def test_cpu_share_leaves_out_runs_without_a_cpu_time() -> None:
@@ -716,9 +723,6 @@ def test_signal_to_a_solver_that_has_ended_keeps_its_result(tmp_path: Path) -> N
     solve.finish()
     assert json.loads(log.with_suffix(".json").read_text())["code"] == 0
     solve.send(signal.SIGTERM)  # nothing is left to send it to
-    solve.process.returncode = None  # as between the wait in finish() and its next line
-    solve.send(signal.SIGTERM)
-    solve.process.returncode = 0
 
 
 @pytest.mark.parametrize(
@@ -792,5 +796,123 @@ def test_three_solvers_run_on_a_cpu_each_and_are_reported(
     text = report.write_report(out)
     assert "| original models: solved | 0 / 2 | 0 / 2 | 2 / 2 |" in text
     assert "ratio to cuOpt B&B" in text
-    assert text.count(report.CUOPT_NOTE) == 3
+    assert text.count(report.CUOPT_NOTE) == 4
     assert "None." in text.split("### Wrong answers")[1].split("###")[0]
+
+
+def ended(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    return False
+
+
+SPIN = "while :; do :; done"
+
+
+def test_solve_records_its_cpu_time_and_counts(tmp_path: Path) -> None:
+    log = tmp_path / "mipx.log"
+    script = "i=0; while [ $i -lt 100000 ]; do i=$((i+1)); done; sleep 0.5"
+    runner.Solve(["sh", "-c", script], log, 60.0).finish()
+    meta = json.loads(log.with_suffix(".json").read_text())
+    assert meta["code"] == 0
+    assert 0 < meta["cpu"] < meta["wall"]
+    # None where the machine gives no counters, as in most virtual ones.
+    assert meta["instructions"] is None or meta["instructions"] > 100_000
+    assert meta["cycles"] is None or meta["cycles"] > 100_000
+
+
+def test_crashed_solve_keeps_its_signal(tmp_path: Path) -> None:
+    usage = CountedProcess(["sh", "-c", "kill -SEGV $$"], subprocess.DEVNULL, tmp_path).wait()
+    assert usage.code == -signal.SIGSEGV
+
+
+@pytest.mark.parametrize("clock", ["wall", "cpu"])
+def test_solve_past_its_limit_is_ended_and_leaves_no_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: str
+) -> None:
+    if clock == "wall":  # else it would be given up as stalled on a loaded machine
+        monkeypatch.setattr(runner, "GRACE", 0.0)
+    log = tmp_path / "highs.log"
+    limit = runner.cpu_limit("highs", 1.0, clock)
+    solve = runner.Solve(["sh", "-c", SPIN], log, 1.0, cpu_limit=limit)
+    solve.finish()
+    meta = json.loads(log.with_suffix(".json").read_text())
+    assert meta["code"] == (-signal.SIGKILL if clock == "wall" else -signal.SIGXCPU)
+    # The kernel's sum at the signal and the one read at the end differ by a tick.
+    assert clock == "wall" or 0.9 < meta["cpu"] < 10.0
+    assert ended(solve.process.process.pid)
+
+
+def test_solve_that_stalls_under_a_cpu_limit_is_given_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model: report.Model
+) -> None:
+    monkeypatch.setattr(runner, "GRACE", 0.0)
+    log = tmp_path / "highs.log"
+    runner.Solve(["sleep", "60"], log, 0.05, cpu_limit=1.0).finish()
+    meta = json.loads(log.with_suffix(".json").read_text())
+    assert (meta["code"], meta["stalled"], meta["wall"] < 30) == (-signal.SIGKILL, True, True)
+    run = report.read_run(tmp_path, "a", "orig", "highs", 15.0, 1.0, model, clock="cpu")
+    assert (run.log.status, run.solved) == ("stalled", False)
+
+
+@pytest.mark.parametrize(("clock", "solved"), [("cpu", True), ("wall", False)])
+def test_solve_is_in_time_by_the_clock_of_the_limit(
+    tmp_path: Path, model: report.Model, clock: str, solved: bool
+) -> None:
+    meta = {"code": 0, "wall": 300.0, "cpu": 100.0, "load": 1.0}
+    (tmp_path / "mipx.json").write_text(json.dumps(meta))
+    (tmp_path / "mipx.log").write_text("   300.000 Status: Optimal\n   300.000 Objective: 15\n")
+    (tmp_path / "mipx.sol").write_text("Columns: 3\nX1 2\nY1 1\nZ1 1\n")
+    run = report.read_run(tmp_path, "a", "orig", "mipx", 15.0, 120.0, model, clock=clock)
+    assert (run.wrong, run.solved) == ([], solved)
+    assert run.time == (100.0 if clock == "cpu" else 300.0)
+
+
+@pytest.mark.parametrize("clock", ["wall", "cpu"])
+def test_report_names_the_clock_of_its_limit(clock: str) -> None:
+    run = report.Run("a", "orig", "mipx", 1.0, 1.0, 0, 1.0, Log(), None, None, [], False, False)
+    manifest = {
+        "binaries": {"mipx": "x", "highs": "y"}, "commit": "c", "highs_version": "h",
+        "machine": "m", "time_limit": 120.0, "jobs": 2, "started": "now", "clock": clock,
+    }  # fmt: skip
+    text = report.setup_text(manifest, [run])
+    assert ("120 s of CPU time" in text) is (clock == "cpu")
+    assert (report.CPU_CLOCK_NOTE in text) is (clock == "cpu")
+
+
+def test_solve_ended_at_its_cpu_limit_leaves_no_core_dump(tmp_path: Path) -> None:
+    soft, hard = resource.getrlimit(resource.RLIMIT_CORE)
+    if hard == 0:
+        pytest.skip("core dumps are off here for good")
+    log = tmp_path / "limits"
+    resource.setrlimit(resource.RLIMIT_CORE, (hard, hard))
+    try:
+        with log.open("wb") as f:
+            args = ["sh", "-c", "ulimit -Sc"]
+            assert CountedProcess(args, f, tmp_path, cpu_limit=1.0).wait().code == 0
+    finally:
+        resource.setrlimit(resource.RLIMIT_CORE, (soft, hard))
+    assert log.read_text() == "0\n"
+
+
+def test_time_asleep_does_not_run_up_a_cpu_limit(tmp_path: Path) -> None:
+    usage = CountedProcess(["sleep", "2"], subprocess.DEVNULL, tmp_path, cpu_limit=1.0).wait()
+    assert usage.code == 0
+
+
+def test_cpu_clock_reaches_the_solvers(tmp_path: Path) -> None:
+    def args(arm: str, clock: str) -> str:
+        return " ".join(runner.command(arm, Path(arm), Path("m"), 120, tmp_path / "s", clock=clock))
+
+    assert "--time-limit 120" in args("mipx", "wall")
+    assert "--clock" not in args("mipx", "wall")
+    assert "--time-limit 120" in args("mipx", "cpu")
+    assert "--clock cpu" in args("mipx", "cpu")
+    assert "--time_limit 120" in args("highs", "wall")
+    assert "--time_limit" not in args("highs", "cpu")
+    assert "--time-limit" not in args("cuopt", "cpu")
+    limits = [runner.cpu_limit(arm, 120, "cpu") for arm in ("mipx", "highs", "cuopt")]
+    assert limits == [120 + runner.GRACE, 120, 120]
+    assert runner.cpu_limit("highs", 120, "wall") is None

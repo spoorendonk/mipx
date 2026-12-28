@@ -861,8 +861,12 @@ HelpGroup generalGroup(const CliOptions& c) {
              "Format of the model file. auto reads LP if the name ends in .lp, before any .gz or "
              ".bz2, else MPS",
              "auto"},
-            {"--time-limit", "S", "Wall-clock limit in seconds",
+            {"--time-limit", "S", "Limit in seconds of --clock",
              number(c.solver_defaults.getTimeLimit()) + " on a MIP, none on an LP"},
+            {"--clock", "wall|cpu",
+             "Clock of every time limit and logged time. cpu is the process's CPU time, summed "
+             "over its threads, which a loaded machine does not run up; GPU work is not in it",
+             c.cpu_clock ? "cpu" : "wall"},
             {"--threads", "N", "Threads of the MIP search, and of the BLAS of an LP's barrier",
              number(c.num_threads)},
             {"--gap-tol", "G", "Relative optimality gap at which a MIP is solved",

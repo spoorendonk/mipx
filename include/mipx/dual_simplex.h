@@ -2009,7 +2009,7 @@ private:
     static constexpr Real kRowPriceFillInFactor = 2.0;
 
     // Timing for iteration log.
-    std::chrono::steady_clock::time_point solve_start_;
+    SolveClock::time_point solve_start_;
 
     // Deterministic work counter.
     WorkUnits work_;
@@ -2046,7 +2046,7 @@ private:
     ActualWorkStats actual_work_{};
     bool actual_work_open_ = false;
     std::uint64_t actual_lu_mark_ = 0;  // lu_'s ticks already given to a phase
-    std::chrono::steady_clock::time_point actual_time_mark_{};
+    SolveClock::time_point actual_time_mark_{};
     void chargeWork(ActualWorkStats::Phase p, std::uint64_t n) {
         if (actual_work_open_) {
             actual_work_.phase[p].loops += n;
