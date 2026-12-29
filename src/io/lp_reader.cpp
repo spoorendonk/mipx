@@ -86,15 +86,41 @@ bool isLabel(const std::string& s) {
     return s.ends_with(':');
 }
 
-bool isNumber(const std::string& s) {
+/// Parse a number, optionally signed with '+', or an infinity spelled the way
+/// std::from_chars accepts it ("inf", "-infinity", ...). Returns nullopt for
+/// anything else, rather than the 0.0 an unchecked from_chars would leave behind.
+std::optional<Real> parseNumber(std::string_view tok) {
+    if (tok.size() > 1 && tok.front() == '+') {
+        tok.remove_prefix(1);
+    }
     Real value = 0.0;
-    const auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), value);
-    return ec == std::errc{} && ptr == s.data() + s.size();
+    auto [ptr, ec] = std::from_chars(tok.data(), tok.data() + tok.size(), value);
+    // NaN is no value, so "nan" stays available as a column name.
+    if (ec != std::errc{} || ptr != tok.data() + tok.size() || std::isnan(value)) {
+        return std::nullopt;
+    }
+    return value;
+}
+
+bool isNumber(const std::string& s) {
+    return parseNumber(s).has_value();
+}
+
+/// A number no coefficient or constant can be: an infinity, or one that a Real
+/// cannot hold ("1e400"), which parseNumber does not take for a number.
+bool isOutOfRange(std::string_view tok) {
+    if (tok.size() > 1 && tok.front() == '+') {
+        tok.remove_prefix(1);
+    }
+    Real value = 0.0;
+    const auto [ptr, ec] = std::from_chars(tok.data(), tok.data() + tok.size(), value);
+    return ptr == tok.data() + tok.size() &&
+           (ec == std::errc::result_out_of_range || (ec == std::errc{} && std::isinf(value)));
 }
 
 /// Whether `tok` starts a term right after another in the expression `before`,
 /// with no '+' or '-' between them. A name may only follow its coefficient, and
-/// a coefficient may carry its own '-', as in "2 x -3 y".
+/// a number may carry its own sign, as in "2 x -3 y".
 bool lacksOperator(const std::vector<std::string>& before, const std::string& tok) {
     const auto isOperator = [](const std::string& s) { return s == "+" || s == "-"; };
     if (before.empty() || isOperator(before.back()) || isOperator(tok)) {
@@ -103,72 +129,39 @@ bool lacksOperator(const std::vector<std::string>& before, const std::string& to
     if (isNumber(before.back())) {
         return isNumber(tok);
     }
-    return !(tok.starts_with('-') && isNumber(tok));
+    return !((tok.starts_with('-') || tok.starts_with('+')) && isNumber(tok));
 }
 
-/// Parse a linear expression like "2 x1 + 3 x2 - x3" into (name, coeff)
-/// pairs.
-std::vector<std::pair<std::string, Real>> parseExpression(const std::vector<std::string>& tokens,
-                                                          size_t& pos) {
-    std::vector<std::pair<std::string, Real>> terms;
+struct Expression {
+    std::vector<std::pair<std::string, Real>> terms;  // (name, coefficient)
+    Real constant = 0.0;                              // the sum of the numbers without a name
+};
+
+/// Parse a linear expression like "2 x1 + 3 x2 - x3 + 4".
+Expression parseExpression(const std::vector<std::string>& tokens) {
+    Expression expr;
     Real sign = 1.0;
 
-    while (pos < tokens.size()) {
+    for (size_t pos = 0; pos < tokens.size(); ++pos) {
         const auto& tok = tokens[pos];
-        if (isSenseIndicator(tok)) {
-            break;
-        }
-
-        if (tok == "+") {
-            sign = 1.0;
-            ++pos;
+        if (tok == "+" || tok == "-") {
+            sign = tok == "-" ? -sign : sign;  // "- - 5" is 5
             continue;
         }
-        if (tok == "-") {
-            sign = -1.0;
+        const auto number = parseNumber(tok);
+        const Real value = sign * number.value_or(1.0);
+        sign = 1.0;
+        if (!number) {
+            expr.terms.emplace_back(tok, value);
+        } else if (pos + 1 < tokens.size() && tokens[pos + 1] != "+" && tokens[pos + 1] != "-") {
+            // takeTerm lets only a name follow a number without an operator.
             ++pos;
-            continue;
-        }
-
-        // Try to parse as number.
-        Real coeff;
-        auto [ptr, ec] = std::from_chars(tok.data(), tok.data() + tok.size(), coeff);
-        if (ec == std::errc{} && ptr == tok.data() + tok.size()) {
-            // Pure number — next token should be variable name.
-            coeff *= sign;
-            sign = 1.0;
-            if (pos + 1 < tokens.size() && !isSenseIndicator(tokens[pos + 1]) &&
-                tokens[pos + 1] != "+" && tokens[pos + 1] != "-") {
-                ++pos;
-                terms.emplace_back(tokens[pos], coeff);
-            }
-            // else: constant term, skip for now
-            ++pos;
+            expr.terms.emplace_back(tokens[pos], value);
         } else {
-            // Variable name (coefficient is 1).
-            terms.emplace_back(tok, sign * 1.0);
-            sign = 1.0;
-            ++pos;
+            expr.constant += value;
         }
     }
-    return terms;
-}
-
-/// Parse a bound value: a number, optionally signed with '+', or an infinity
-/// spelled the way std::from_chars accepts it ("inf", "-infinity", ...).
-/// Returns nullopt for anything else, rather than the 0.0 an unchecked
-/// from_chars would leave behind.
-std::optional<Real> parseBoundValue(std::string_view tok) {
-    if (tok.size() > 1 && tok.front() == '+') {
-        tok.remove_prefix(1);
-    }
-    Real value = 0.0;
-    auto [ptr, ec] = std::from_chars(tok.data(), tok.data() + tok.size(), value);
-    // NaN is no bound, so "nan" stays available as a column name.
-    if (ec != std::errc{} || ptr != tok.data() + tok.size() || std::isnan(value)) {
-        return std::nullopt;
-    }
-    return value;
+    return expr;
 }
 
 /// A constraint as far as it has been read. It may run over several lines, so
@@ -184,7 +177,7 @@ struct OpenConstraint {
 /// A column name in a bounds line: anything that is neither a number nor an
 /// operator.
 bool isBoundName(const std::string& tok) {
-    return !isSenseIndicator(tok) && !parseBoundValue(tok);
+    return !isSenseIndicator(tok) && !parseNumber(tok);
 }
 
 struct BoundLine {
@@ -208,7 +201,7 @@ std::optional<BoundLine> parseBoundLine(const std::vector<std::string>& tokens) 
         const std::string& op = tokens[1];
         if (isBoundName(tokens[0])) {
             // x op value
-            const auto value = parseBoundValue(tokens[2]);
+            const auto value = parseNumber(tokens[2]);
             if (!value) {
                 return std::nullopt;
             }
@@ -224,7 +217,7 @@ std::optional<BoundLine> parseBoundLine(const std::vector<std::string>& tokens) 
             return std::nullopt;
         }
         // value op x
-        const auto value = parseBoundValue(tokens[0]);
+        const auto value = parseNumber(tokens[0]);
         if (!value || !isBoundName(tokens[2])) {
             return std::nullopt;
         }
@@ -240,8 +233,8 @@ std::optional<BoundLine> parseBoundLine(const std::vector<std::string>& tokens) 
         return std::nullopt;
     }
     if (tokens.size() == 5 && isLe(tokens[1]) && isLe(tokens[3]) && isBoundName(tokens[2])) {
-        const auto lower = parseBoundValue(tokens[0]);
-        const auto upper = parseBoundValue(tokens[4]);
+        const auto lower = parseNumber(tokens[0]);
+        const auto upper = parseNumber(tokens[4]);
         if (!lower || !upper) {
             return std::nullopt;
         }
@@ -330,6 +323,12 @@ LpProblem readLp(const std::string& filename, ReadDiagnostics* diag) {
             throw formatError(at_line, "no '+' or '-' between '" + terms.back() + "' and '" + tok +
                                            "' (they need spaces around them)");
         }
+        if (isOutOfRange(tok)) {
+            throw formatError(at_line, "the number '" + tok + "' is out of range");
+        }
+        if (tok.size() > 1 && (tok.front() == '+' || tok.front() == '-') && !isNumber(tok)) {
+            throw formatError(at_line, "'" + tok + "' needs a space after its sign");
+        }
         terms.push_back(std::move(tok));
     };
 
@@ -349,11 +348,12 @@ LpProblem readLp(const std::string& filename, ReadDiagnostics* diag) {
     };
 
     const auto finishObjective = [&] {
-        size_t pos = 0;
-        for (const auto& [name, coeff] : parseExpression(objective, pos)) {
+        const Expression expr = parseExpression(objective);
+        for (const auto& [name, coeff] : expr.terms) {
             const Index idx = getOrCreateCol(name);
             prob.obj[idx] += coeff;
         }
+        prob.obj_offset += expr.constant;
         objective.clear();
         objective_started = false;
     };
@@ -362,11 +362,12 @@ LpProblem readLp(const std::string& filename, ReadDiagnostics* diag) {
         const Index row = prob.num_rows++;
         prob.row_names.push_back(open.name.empty() ? "R" + std::to_string(row)
                                                    : std::move(open.name));
-        size_t pos = 0;
-        for (const auto& [name, coeff] : parseExpression(open.lhs, pos)) {
+        const Expression expr = parseExpression(open.lhs);
+        for (const auto& [name, coeff] : expr.terms) {
             const Index col = getOrCreateCol(name);
             triplets.push_back({row, col, coeff});
         }
+        rhs -= expr.constant;
         prob.row_lower.push_back(isLessEqual(open.sense) ? -kInf : rhs);
         prob.row_upper.push_back(isGreaterEqual(open.sense) ? kInf : rhs);
         open = OpenConstraint{};
@@ -414,7 +415,7 @@ LpProblem readLp(const std::string& filename, ReadDiagnostics* diag) {
             open.rhs_sign = std::move(tok);
             return;
         }
-        const auto rhs = parseBoundValue(tok);
+        const auto rhs = parseNumber(tok);
         if (!rhs) {
             throw formatError(at_line,
                               "the right-hand side '" + tok + "' is not a number" + where());
@@ -444,9 +445,16 @@ LpProblem readLp(const std::string& filename, ReadDiagnostics* diag) {
 
         // Check for section header.
         LpSection new_section = parseLpSection(l);
-        // Nor can an END on the last line, after a whole constraint, be a name.
-        const bool closes_file = new_section == LpSection::End && li + 1 == lines.size() &&
-                                 section == LpSection::Constraints && open.line == 0;
+        // Nor can an END on the last line be a name where no name can stand (after
+        // a whole constraint or among the bounds), or in a list of integer columns
+        // when the model has no such column.
+        const bool in_integer_list = section == LpSection::General || section == LpSection::Binary;
+        const bool may_close = in_integer_list
+                                   ? !col_map.contains(l.substr(indent))
+                                   : section == LpSection::Bounds ||
+                                         (section == LpSection::Constraints && open.line == 0);
+        const bool closes_file =
+            new_section == LpSection::End && li + 1 == lines.size() && may_close;
         if (new_section != LpSection::None &&
             (indent <= header_indent.value_or(indent) || closes_file)) {
             if (!header_indent) {

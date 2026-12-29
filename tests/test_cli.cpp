@@ -94,6 +94,27 @@ TEST_CASE("CLI: an .lp file is solved by the LP reader", "[cli][io]") {
     CHECK_FALSE(run.mentions("Objective: 0.0000000000e+00"));
 }
 
+TEST_CASE("CLI: the constants of an .lp file count in the objective (#1081)", "[cli][io]") {
+    const std::string path = (std::filesystem::temp_directory_path() /
+                              ("mipx_cli_constants_" + std::to_string(::getpid()) + ".lp"))
+                                 .string();
+    for (const bool maximize : {true, false}) {
+        for (const char* general : {"", "General\n x\n"}) {
+            CAPTURE(maximize, general);
+            std::ofstream(path, std::ios::trunc)
+                << (maximize ? "Maximize" : "Minimize")
+                << "\n obj: x + 10\nSubject To\n c1: x + 5 <= 8\n c2: x - 2 >= -1\n"
+                << general << "End\n";
+            const auto run = runSolver("'" + path + "' --quiet");
+            CAPTURE(run.output);
+            CHECK(run.exit_code == 0);
+            CHECK(run.mentions("Status: Optimal"));
+            CHECK(run.hasMipObjective(maximize ? 13.0 : 11.0));
+        }
+    }
+    std::filesystem::remove(path);
+}
+
 TEST_CASE("CLI: --clock sets the clock of the solve", "[cli][mip]") {
     const std::string solve = "'" + testDataDir() + "/root_cuts_mip.lp' --clock ";
     const auto solved = runSolver(solve + "cpu --time-limit 60");

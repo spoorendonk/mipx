@@ -61,6 +61,21 @@ def test_solve_mps_alias_reads_lp_format_too() -> None:
     assert result.objective == pytest.approx(3.0)
 
 
+@pytest.mark.parametrize("general", ["", "General\n x\n"])
+@pytest.mark.parametrize(("sense", "objective"), [("Maximize", 13.0), ("Minimize", 11.0)])
+def test_solve_file_counts_the_constants_of_an_lp_file(
+    tmp_path: Path, sense: str, objective: float, general: str
+) -> None:
+    # Issue #1081: the constants were dropped, which gave 8 and 0.
+    path = tmp_path / "constants.lp"
+    path.write_text(
+        f"{sense}\n obj: x + 10\nSubject To\n c1: x + 5 <= 8\n c2: x - 2 >= -1\n{general}End\n"
+    )
+    result = mipx.solve_file(str(path), verbose=False)
+    assert result.status == mipx.Status.Optimal
+    assert result.objective == pytest.approx(objective)
+
+
 def presolved_mip_solve(name: str) -> mipx.MipResult:
     solver = mipx.MipSolver()
     solver.set_verbose(False)

@@ -909,6 +909,7 @@ void checkSameModel(const LpProblem& prob, const LpProblem& expected) {
     CHECK(prob.sense == expected.sense);
     CHECK(prob.col_names == expected.col_names);
     CHECK(prob.obj == expected.obj);
+    CHECK(prob.obj_offset == expected.obj_offset);
     CHECK(prob.row_names == expected.row_names);
     CHECK(prob.row_lower == expected.row_lower);
     CHECK(prob.row_upper == expected.row_upper);
@@ -983,6 +984,42 @@ TEST_CASE("LP reader: a coefficient may carry its own minus sign (#1079)", "[io]
     }
 }
 
+TEST_CASE("LP reader: constants count in the objective and in constraints (#1081)", "[io][lp]") {
+    for (const char* sense : {"Minimize", "Maximize"}) {
+        CAPTURE(sense);
+        const auto prob = readLpText(std::string(sense) +
+                                     "\n obj: 10 + 2 x - 3\n + y -4 + 1\n"
+                                     "Subject To\n"
+                                     " c1: x + 5 <= 8\n"
+                                     " c2: 1 + x - 2 y\n - 4 >= - 6\n"
+                                     " c3: +2 x -5 = 1\n"
+                                     " c4: 5 + 1 <= 8\n"
+                                     "End\n");
+        CHECK(prob.col_names == std::vector<std::string>{"x", "y"});
+        CHECK(prob.obj == std::vector<Real>{2.0, 1.0});
+        CHECK(prob.obj_offset == 4.0);
+        REQUIRE(prob.num_rows == 4);
+        CHECK(prob.row_lower == std::vector<Real>{-kInf, -3.0, 6.0, -kInf});
+        CHECK(prob.row_upper == std::vector<Real>{3.0, kInf, 6.0, 2.0});
+        CHECK(prob.matrix.coeff(0, 0) == 1.0);
+        CHECK(prob.matrix.coeff(1, 0) == 1.0);
+        CHECK(prob.matrix.coeff(1, 1) == -2.0);
+        CHECK(prob.matrix.coeff(2, 0) == 2.0);
+        CHECK(prob.matrix.coeff(3, 0) == 0.0);
+    }
+    // A sign on the number itself after a name, and two signs in a row.
+    const auto signs = readLpText(
+        "Min\n obj: x +3 y +5\nst\n c1: x +5 <= 8\n c2: x - - 5 <= 8\n c3: x - + 5 <= 8\n"
+        " c4: x - -5 <= 8\n c5: - - 2 x + - 5 <= 8\nEnd\n");
+    CHECK(signs.obj == std::vector<Real>{1.0, 3.0});
+    CHECK(signs.obj_offset == 5.0);
+    CHECK(signs.row_upper == std::vector<Real>{3.0, 3.0, 13.0, 3.0, 13.0});
+    CHECK(signs.matrix.coeff(4, 0) == 2.0);
+    // An objective of a constant alone, and none, which leaves no offset.
+    CHECK(readLpText("Min\n obj: -7\nst\n c1: x >= 1\nEnd\n").obj_offset == -7.0);
+    CHECK(readLpText("Min\n obj: x\nst\n c1: x >= 1\nEnd\n").obj_offset == 0.0);
+}
+
 TEST_CASE("LP reader: a constraint it cannot read is an error naming the line (#1079)",
           "[io][lp]") {
     struct Case {
@@ -1008,6 +1045,12 @@ TEST_CASE("LP reader: a constraint it cannot read is an error naming the line (#
         {" x + 5\n 2 x <= 1\nEnd\n", "line 5:", "between '5' and '2'"},
         {" x + 5 -3 y <= 1\nEnd\n", "line 4:", "between '5' and '-3'"},
         {" Bounds\n x <= 1\nEnd\n", "line 5:", "between 'Bounds' and 'x'"},
+        {" c1: x\n + inf <= 1\nEnd\n", "line 5:", "'inf' is out of range"},
+        {" c1: x\n -infinity y <= 1\nEnd\n", "line 5:", "'-infinity' is out of range"},
+        {" c1: x\n + 1e400 <= 1\nEnd\n", "line 5:", "'1e400' is out of range"},
+        // Not a column named "-y", with or without the 5 as its coefficient.
+        {" c1: x + 5\n -y <= 1\nEnd\n", "line 5:", "'-y' needs a space"},
+        {" c1: -y + x <= 1\nEnd\n", "line 4:", "'-y' needs a space"},
     };
     for (const Case& c : cases) {
         CAPTURE(c.rows);
@@ -1048,6 +1091,19 @@ TEST_CASE("LP reader: headers no constraint may swallow (#1079)", "[io][lp]") {
 
     // An indented End after the last constraint is no constraint of its own.
     CHECK(readLpText("Minimize\n obj: x\nSubject To\n c1: x >= 1\n End\n").num_rows == 1);
+
+    // Nor is it a column in the sections after the constraints (#1081).
+    for (const char* section : {"Bounds\n x <= 3", "General\n x", "Binary\n x", "General"}) {
+        CAPTURE(section);
+        const auto closed = readLpText(std::string("Minimize\n obj: x\nSubject To\n c1: x >= 1\n") +
+                                       section + "\n End\n");
+        CHECK(closed.col_names == std::vector<std::string>{"x"});
+    }
+    // Unless the model has a column of that name.
+    const auto listed =
+        readLpText("Minimize\n obj: x + end\nSubject To\n c1: x >= 1\nGeneral\n x\n end\n");
+    CHECK(listed.col_names == std::vector<std::string>{"x", "end"});
+    CHECK(listed.col_type == std::vector<VarType>{VarType::Integer, VarType::Integer});
 
     // Anywhere but on the last line, it is a column that starts a constraint.
     const auto end_column =
