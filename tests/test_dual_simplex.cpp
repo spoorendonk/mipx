@@ -2584,6 +2584,24 @@ TEST_CASE("DualSimplex: the stall guard perturbs an LP with every cost zero",
     CHECK(on_stats.max_dual_zero_step_streak == n + m);
     CHECK(on_stats.stall_cost_perturbations >= 1);
     CHECK(on_stats.cost_perturbation_removals >= 1);
+
+    // A warm start waits for the guard's own number of them (#1096), here one
+    // from the basis that a cold solve cut short at 100 pivots leaves.
+    DualSimplexSolver warm;
+    warm.setVerbose(false);
+    warm.setOptions(DualSimplexOptions::legacy());
+    warm.setIterationLimit(100);
+    warm.load(lp);
+    REQUIRE(warm.solve().status == Status::IterLimit);
+    warm.setIterationLimit(10 * (n + m));
+    const LpResult warm_result = warm.solve();
+    REQUIRE(warm_result.status == Status::Optimal);
+    CHECK_THAT(warm_result.objective, WithinAbs(0.0, 1e-9));
+    const auto& warm_stats = warm.getDegeneracyStats();
+    CHECK(warm_stats.max_dual_zero_step_streak ==
+          DualSimplexOptions{}.cost_perturbation_hard_stall_pivots);
+    CHECK(warm_stats.stall_cost_perturbations >= 1);
+    CHECK(warm_stats.cost_perturbation_removals >= 1);
 }
 
 // A stall on the logicals (#1078). The columns are free, so once basic they

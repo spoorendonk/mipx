@@ -511,12 +511,13 @@ struct DualSimplexOptions {
     // #427 saw on warm solves (30 on MIP node LPs, 60 on column-generation
     // sequences), so those take the same path. 0 or less: off.
     // With every cost zero and the HiGHS shape (#805) no pass is perturbed at
-    // entry and every dual step is zero, so the guard covers cold starts too,
-    // waits for max(this, rows + columns) zero steps, and sizes the move with
-    // C = 1 (as the opt-in does). fhnw-sq2's root LP otherwise takes 1M zero
-    // steps to its cap. Perturbing such LPs at entry instead more than
-    // doubled the work of cryptanalysiskb128n5obj14's relaxation, which does
-    // not stall.
+    // entry and every dual step is zero, so the guard covers cold starts too
+    // and sizes the move with C = 1 (as the opt-in does). fhnw-sq2's root LP
+    // otherwise takes 1M zero steps to its cap. A cold start waits for
+    // max(this, rows + columns) zero steps there: perturbing such LPs at entry
+    // instead more than doubled the work of cryptanalysiskb128n5obj14's
+    // relaxation, which does not stall. A warm start waits for this many, as
+    // on other costs (#1096).
     Int cost_perturbation_hard_stall_pivots = 128;
 
     // Deterministic anti-degeneracy reduced-cost perturbation.

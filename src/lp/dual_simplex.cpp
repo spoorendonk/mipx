@@ -5535,13 +5535,15 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         // counted. The hard-stall guard (#640) fires it at a longer run,
         // without the option, in a pass that got no perturbation at entry.
         // With every cost zero (#805) every step is zero until it fires,
-        // stalled or not, so there it waits for rows + columns of them.
+        // stalled or not, so there a cold start waits for rows + columns of
+        // them. A warm one does not (#1096).
         if (in_cleanup_phase) {
             stall_cost_streak = 0;
         }
         const Int hard_stall_pivots =
-            zero_cost_base ? std::max<Int>(options_.cost_perturbation_hard_stall_pivots, numVars())
-                           : options_.cost_perturbation_hard_stall_pivots;
+            zero_cost_base && cold_start
+                ? std::max<Int>(options_.cost_perturbation_hard_stall_pivots, numVars())
+                : options_.cost_perturbation_hard_stall_pivots;
         const bool stall_cost_opt_in = options_.enable_stall_cost_perturbation &&
                                        options_.cost_perturbation_stall_pivots > 0 &&
                                        stall_cost_streak >= options_.cost_perturbation_stall_pivots;
