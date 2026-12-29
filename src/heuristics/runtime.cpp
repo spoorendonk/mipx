@@ -675,7 +675,7 @@ void HeuristicRuntime::runRootLocalSearch(const RootHeuristicContext& ctx, Real&
     };
 
     // 1-opt local search (needs incumbent, no LP).
-    if (hasIncumbent(incumbent) && !best_solution.empty()) {
+    if (hasIncumbent(incumbent) && !best_solution.empty() && !root_deadline_.passed()) {
         ++out.calls;
         ++out.oneopt_calls;
         ++stats_.calls;
@@ -688,7 +688,7 @@ void HeuristicRuntime::runRootLocalSearch(const RootHeuristicContext& ctx, Real&
     }
 
     // 2-opt local search (needs incumbent, no LP).
-    if (hasIncumbent(incumbent) && !best_solution.empty()) {
+    if (hasIncumbent(incumbent) && !best_solution.empty() && !root_deadline_.passed()) {
         ++out.calls;
         ++out.twoopt_calls;
         ++stats_.calls;

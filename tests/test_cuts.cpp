@@ -848,6 +848,27 @@ TEST_CASE("Gomory: generate cuts on small MIP", "[cuts][gomory]") {
     }
 }
 
+// #1115: past the deadline no candidate row is computed. The separator is run
+// by itself, as the manager would not start the family.
+TEST_CASE("Gomory: a past deadline stops the candidate rows", "[cuts][gomory][time_limit]") {
+    auto problem = buildFractionalMip();
+    DualSimplexSolver lp;
+    lp.load(problem);
+    REQUIRE(lp.solve().status == Status::Optimal);
+    const auto primals = lp.getPrimalValues();
+
+    GomorySeparator gomory;
+    CutPool pool;
+    gomory.setDeadline(Deadline::after(3600.0));
+    REQUIRE(gomory.separate(lp, problem, primals, pool) >= 1);
+
+    CutPool past_pool;
+    gomory.setDeadline(Deadline::after(0.0));
+    CHECK(gomory.separate(lp, problem, primals, past_pool) == 0);
+    CHECK(past_pool.size() == 0);
+    CHECK(gomory.stats().candidate_rows == 0);
+}
+
 #if defined(MIPX_FP_CONTRACT_OFF)
 TEST_CASE("Gomory: capped separation breaks fractionality ties by column", "[cuts][gomory]") {
     // Each row bounds one integer variable. The LP has ten variables at

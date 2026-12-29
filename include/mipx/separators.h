@@ -178,6 +178,7 @@ public:
     /// candidate loops stop between rows (#336). A round cut short keeps the
     /// cuts it pooled. The default, an unset Deadline, never stops.
     void setDeadline(const Deadline& deadline) {
+        gomory_.setDeadline(deadline);
         deadline_ = deadline;
         deadline_polls_ = 0;
         past_deadline_ = false;

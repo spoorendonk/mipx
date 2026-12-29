@@ -152,6 +152,12 @@ Int GomorySeparator::separate(DualSimplexSolver& lp, const LpProblem& problem,
         if (f0 < kIntTol || f0 > 1.0 - kIntTol) {
             continue;
         }
+        // A row takes a solve with the basis and a sum over the rows whose
+        // slacks it holds, milliseconds on a large model, so each one reads
+        // the clock (#1115).
+        if (deadline_.passed()) {
+            break;
+        }
         ++stats_.candidate_rows;
 
         // The external (unscaled) tableau row of this basic variable.

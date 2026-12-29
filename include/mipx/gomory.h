@@ -2,6 +2,7 @@
 
 #include "mipx/core.h"
 #include "mipx/cut_pool.h"
+#include "mipx/deadline.h"
 #include "mipx/dual_simplex.h"
 #include "mipx/lp_problem.h"
 
@@ -101,6 +102,10 @@ public:
         local_rows_ = std::move(rows);
     }
 
+    /// separate() reads @p deadline before each candidate row and stops once it
+    /// has passed, keeping the cuts it pooled. The default never stops it.
+    void setDeadline(const Deadline& deadline) { deadline_ = deadline; }
+
     /// Accounting for the most recent separate() call.
     [[nodiscard]] const GomoryStats& stats() const { return stats_; }
 
@@ -109,6 +114,7 @@ private:
     Real min_violation_ = 1e-4;
     Index global_row_count_ = -1;
     std::vector<Index> local_rows_;  // sorted
+    Deadline deadline_;
     GomoryStats stats_{};
     static constexpr Real kIntTol = 1e-6;
     static constexpr Real kCoeffTol = 1e-10;

@@ -364,7 +364,8 @@ private:
 
 /// Feasibility Jump heuristic: iteratively flip integer variables to
 /// reduce total constraint violation, producing feasible MIP solutions
-/// without LP solves.
+/// without LP solves. Once the LP's deadline has passed it makes no further
+/// move and returns the best solution it has.
 class FeasibilityJumpHeuristic : public Heuristic {
 public:
     void setMaxIterations(Int iters) { max_iterations_ = iters; }

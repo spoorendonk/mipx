@@ -278,7 +278,8 @@ private:
     void runRootConcurrent(const RootHeuristicContext& ctx, bool run_root_lp_heuristics,
                            Real& incumbent, std::vector<Real>& best_solution,
                            RootHeuristicOutcome& out);
-    /// The root's 1-opt and 2-opt local searches from the incumbent.
+    /// The root's 1-opt and 2-opt local searches from the incumbent; neither
+    /// starts past the root deadline.
     void runRootLocalSearch(const RootHeuristicContext& ctx, Real& incumbent,
                             std::vector<Real>& best_solution, RootHeuristicOutcome& out);
 

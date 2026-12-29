@@ -1195,6 +1195,39 @@ TEST_CASE("FeasibilityJumpHeuristic: makes the plain version's moves", "[heurist
     CHECK(found_late > 50);
 }
 
+// #1115: past the LP's deadline the jump makes no move, whatever its limits.
+TEST_CASE("FeasibilityJumpHeuristic: a past deadline stops the moves", "[heuristics][time_limit]") {
+    // x0 + x1 + x2 >= 2 on binaries: two moves from the origin.
+    LpProblem problem;
+    problem.num_cols = 3;
+    problem.obj = {1.0, 1.0, 1.0};
+    problem.col_lower.assign(3, 0.0);
+    problem.col_upper.assign(3, 1.0);
+    problem.col_type.assign(3, VarType::Binary);
+    problem.num_rows = 1;
+    problem.row_lower = {2.0};
+    problem.row_upper = {kInf};
+    problem.matrix = SparseMatrix(1, 3, {{0, 0, 1.0}, {0, 1, 1.0}, {0, 2, 1.0}});
+    const std::vector<Real> origin(3, 0.0);
+
+    DualSimplexSolver lp;
+    FeasibilityJumpHeuristic fj;
+    REQUIRE(fj.run(problem, lp, origin, kInf).has_value());
+    REQUIRE(fj.lastPassCount() == 4);
+
+    auto options = lp.getOptions();
+    options.deadline = Deadline::after(0.0);
+    lp.setOptions(options);
+    CHECK_FALSE(fj.run(problem, lp, origin, kInf).has_value());
+    CHECK(fj.lastPassCount() == 1);
+
+    // A start that is feasible without a move is still returned.
+    const std::vector<Real> feasible = {1.0, 1.0, 0.0};
+    const auto kept = fj.run(problem, lp, feasible, kInf);
+    REQUIRE(kept.has_value());
+    CHECK(kept->values == feasible);
+}
+
 TEST_CASE("FeasibilityJumpHeuristic: respects incumbent cutoff", "[heuristics]") {
     auto problem = buildEasyRoundingMip();
 
@@ -2450,6 +2483,8 @@ TEST_CASE("HeuristicRuntime: root portfolio invokes every heuristic", "[heuristi
         CHECK(out.reducedcost_calls == 0);
         CHECK(out.crossover_calls == 0);
         CHECK(out.proximity_calls == 0);
+        CHECK(out.oneopt_calls == 0);
+        CHECK(out.twoopt_calls == 0);
         CHECK(out.lp_iterations == 0);
         CHECK(out.zirounding_calls >= 1);
     }
@@ -2633,6 +2668,8 @@ TEST_CASE("HeuristicRuntime: concurrent root portfolio invokes every heuristic",
         CHECK(out.crossover_calls == 0);
         CHECK(out.proximity_calls == 0);
         CHECK(out.undercover_calls == 0);
+        CHECK(out.oneopt_calls == 0);
+        CHECK(out.twoopt_calls == 0);
         CHECK(out.lp_iterations == 0);
     }
 }

@@ -73,9 +73,11 @@ struct RowState {
 
 }  // namespace
 
-std::optional<HeuristicSolution> FeasibilityJumpHeuristic::run(
-    const LpProblem& problem, [[maybe_unused]] DualSimplexSolver& lp, std::span<const Real> primals,
-    Real incumbent) {
+std::optional<HeuristicSolution> FeasibilityJumpHeuristic::run(const LpProblem& problem,
+                                                               DualSimplexSolver& lp,
+                                                               std::span<const Real> primals,
+                                                               Real incumbent) {
+    const Deadline deadline = lp.getOptions().deadline;
     last_pass_count_ = 0;
     const Index n = problem.num_cols;
     const Index m = problem.num_rows;
@@ -143,6 +145,13 @@ std::optional<HeuristicSolution> FeasibilityJumpHeuristic::run(
                     }
                 }
                 break;
+            }
+
+            // After the test above, so that a point the last move made
+            // feasible is kept. The scan below reads every integer column
+            // (#1115).
+            if (deadline.passed()) {
+                return best;
             }
 
             // Find the best move among integer variables.
