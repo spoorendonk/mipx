@@ -26,6 +26,7 @@
 #include <filesystem>
 #include <iomanip>
 #include <limits>
+#include <map>
 #include <numeric>
 #include <random>
 #include <string>
@@ -5142,6 +5143,272 @@ TEST_CASE("Presolve: the aggregator stops after three fill refusals in a row", "
         // At least one: a limit of 0 is a limit of 1.
         CHECK(taken(0, 0));
         CHECK_FALSE(taken(1, 0));
+    }
+}
+
+TEST_CASE("Presolve: a long aggregator pass is kept only if it halves the entries (#1119)",
+          "[presolve]") {
+    // Three free columns whose substitution fills in too much, which end a
+    // pass, and `cheap` ones that come after them (longest product of
+    // lengths): x + u1 + ... + u7 = 4 with x in four rows x + u1 + ... + u7 +
+    // w_k <= 10, where substituting x cancels every u and leaves w_k <= 6.
+    // With `odd`, last of all, 2x + 2 u1 + ... + 2 u7 = 5 over free integers.
+    const auto model = [](Index cheap, bool odd = false) {
+        std::vector<Real> obj;
+        std::vector<Real> lower;
+        std::vector<Real> upper;
+        std::vector<RowSpec> rows;
+        const auto column = [&](Real lb, Real ub, Real cost) {
+            obj.push_back(cost);
+            lower.push_back(lb);
+            upper.push_back(ub);
+            return static_cast<Index>(obj.size()) - 1;
+        };
+        for (Index b = 0; b < 3; ++b) {
+            const Index x = column(-kInf, kInf, 0.0);
+            RowSpec eq{4.0, 4.0, {{x, 1.0}}};
+            RowSpec cap{-kInf, 3.0, {}};
+            for (Index y = 0; y < 6; ++y) {
+                const Index c = column(0.0, 10.0, 0.0);
+                eq.terms.push_back({c, 1.0});
+                cap.terms.push_back({c, 1.0});
+            }
+            rows.push_back(eq);
+            rows.push_back(cap);
+            for (Index k = 0; k < 4; ++k) {
+                rows.push_back({-kInf, 5.0, {{x, 1.0}, {column(0.0, 10.0, -1.0), 1.0}}});
+            }
+        }
+        for (Index b = 0; b < cheap; ++b) {
+            // A cost on x, which moves to the u's and into the offset.
+            const Index x = column(-kInf, kInf, 0.5);
+            RowSpec eq{4.0, 4.0, {{x, 1.0}}};
+            for (Index m = 0; m < 7; ++m) {
+                eq.terms.push_back({column(0.0, 10.0, 0.0), 1.0});
+            }
+            rows.push_back(eq);
+            for (Index k = 0; k < 4; ++k) {
+                RowSpec row{-kInf, 10.0, eq.terms};
+                row.terms.push_back({column(0.0, 10.0, -1.0), 1.0});
+                rows.push_back(row);
+            }
+        }
+        std::vector<Index> integers;
+        if (odd) {
+            const Index x = column(-kInf, kInf, 0.0);
+            integers.push_back(x);
+            RowSpec eq{5.0, 5.0, {{x, 2.0}}};
+            for (Index m = 0; m < 7; ++m) {
+                integers.push_back(column(-kInf, kInf, 0.0));
+                eq.terms.push_back({integers.back(), 2.0});
+            }
+            rows.push_back(eq);
+            for (Index k = 0; k < 6; ++k) {
+                RowSpec row{-kInf, 10.0, eq.terms};
+                row.terms.push_back({column(0.0, 10.0, -1.0), 1.0});
+                rows.push_back(row);
+            }
+        }
+        LpProblem lp = rowsModel(std::move(obj), std::move(lower), std::move(upper), rows);
+        for (const Index j : integers) {
+            lp.col_type[j] = VarType::Integer;
+        }
+        return lp;
+    };
+    const auto options = [](bool long_pass) {
+        PresolveOptions o = aggregatorOptions(true);
+        o.enable_aggregator_cancellation = true;
+        o.enable_aggregator_long_pass = long_pass;
+        return o;
+    };
+    // Presolve with the long pass did what it does without it, bit for bit.
+    const auto checkSame = [](const Presolver& without, const LpProblem& expected,
+                              const Presolver& with, const LpProblem& reduced) {
+        CHECK(with.stats().aggregator_changes == without.stats().aggregator_changes);
+        CHECK(with.stats().aggregator_cancellations == without.stats().aggregator_cancellations);
+        CHECK(with.stats().vars_removed == without.stats().vars_removed);
+        CHECK(with.stats().rows_removed == without.stats().rows_removed);
+        CHECK(with.stats().rounds == without.stats().rounds);
+        CHECK(reduced.obj == expected.obj);
+        CHECK(reduced.obj_offset == expected.obj_offset);
+        CHECK(reduced.col_lower == expected.col_lower);
+        CHECK(reduced.col_upper == expected.col_upper);
+        CHECK(reduced.row_lower == expected.row_lower);
+        CHECK(reduced.row_upper == expected.row_upper);
+        CHECK(std::ranges::equal(reduced.matrix.csr_values(), expected.matrix.csr_values()));
+        CHECK(std::ranges::equal(reduced.matrix.csr_col_indices(),
+                                 expected.matrix.csr_col_indices()));
+        CHECK(
+            std::ranges::equal(reduced.matrix.csr_row_starts(), expected.matrix.csr_row_starts()));
+        CHECK(with.colMapping() == without.colMapping());
+        CHECK(with.rowMapping() == without.rowMapping());
+        const std::vector<Real> inside(static_cast<std::size_t>(reduced.num_cols), 0.25);
+        CHECK(with.postsolve(inside) == without.postsolve(inside));
+    };
+    SECTION("on for a MIP only") {
+        CHECK(PresolveOptions::mip().enable_aggregator_long_pass);
+        for (const auto& lp_defaults : {PresolveOptions{}, PresolveOptions::dualSimplex(),
+                                        PresolveOptions::barrier(), PresolveOptions::legacy()}) {
+            CHECK_FALSE(lp_defaults.enable_aggregator_long_pass);
+        }
+    }
+    SECTION("kept: four cheap columns hold most of the entries") {
+        const LpProblem lp = model(4);
+        Presolver without;
+        const auto without_point = presolveSolvePostsolve(lp, without, options(false));
+        CHECK(without.stats().aggregator_changes == 0);
+        CHECK(without.stats().aggregator_long_pass_trials == 0);
+        Presolver with;
+        const auto point = presolveSolvePostsolve(lp, with, options(true));
+        CHECK(with.stats().aggregator_long_passes == 1);
+        CHECK(with.stats().aggregator_changes >= 4);
+        CHECK(with.stats().aggregator_cancellations >= 4 * 4 * 7);
+        CHECK(pointViolation(lp, point) <= 1e-6);
+        CHECK_THAT(objectiveAt(lp, point), WithinAbs(directOptimum(lp), 1e-9));
+        CHECK_THAT(objectiveAt(lp, without_point), WithinAbs(directOptimum(lp), 1e-9));
+    }
+    SECTION("undone: one cheap column leaves presolve as without the long pass") {
+        const LpProblem lp = model(1);
+        Presolver without;
+        without.setOptions(options(false));
+        const LpProblem expected = without.presolve(lp);
+        Presolver with;
+        with.setOptions(options(true));
+        const LpProblem reduced = with.presolve(lp);
+        CHECK(with.stats().aggregator_long_pass_trials >= 1);
+        CHECK(with.stats().aggregator_long_passes == 0);
+        checkSame(without, expected, with, reduced);
+    }
+    SECTION("undone: a trial that proves the model infeasible, though it halves the entries") {
+        const LpProblem lp = model(6, true);
+        // The control: a pass to 300 refusals gets to the odd equation.
+        PresolveOptions all = options(false);
+        all.aggregator_fill_refusals = 300;
+        Presolver long_pass;
+        long_pass.setOptions(all);
+        static_cast<void>(long_pass.presolve(lp));
+        CHECK(long_pass.isInfeasible());
+        CHECK(long_pass.stats().aggregator_changes == 6);
+
+        Presolver without;
+        without.setOptions(options(false));
+        const LpProblem expected = without.presolve(lp);
+        REQUIRE_FALSE(without.isInfeasible());
+        Presolver with;
+        with.setOptions(options(true));
+        const LpProblem reduced = with.presolve(lp);
+        REQUIRE_FALSE(with.isInfeasible());
+        CHECK(with.stats().aggregator_long_pass_trials >= 1);
+        CHECK(with.stats().aggregator_long_passes == 0);
+        checkSame(without, expected, with, reduced);
+    }
+    SECTION("no trial with the proof log") {
+        const LpProblem lp = model(4);
+        using presolve_detail::PresolveProof;
+        CHECK(PresolveProof::replay(lp, options(false), 20).aggregator_changes == 0);
+        CHECK(PresolveProof::replay(lp, options(true), 20).aggregator_changes == 0);
+        // The control: the replay does log these substitutions in a pass that
+        // gets to them.
+        PresolveOptions all = options(true);
+        all.aggregator_fill_refusals = 300;
+        CHECK(PresolveProof::replay(lp, all, 20).aggregator_changes >= 4);
+    }
+    SECTION("random models, a trial at the first refusal") {
+        std::mt19937 rng(1119);
+        const auto coefficient = [&rng] { return static_cast<Real>(1 + rng() % 4); };
+        Index undone = 0;
+        Index substituted_after = 0;
+        Index integer_undone = 0;
+        Index integer_substituted_after = 0;
+        for (int round = 0; round < 400; ++round) {
+            // Free columns with an equation each and some rows more, over 30
+            // boxed ones; every row holds at a point inside the box.
+            // From round 200 on all columns are integer, and every other free
+            // one has an inequality for its equation, the only row that
+            // bounds it from below: the pass then rounds its other rows'
+            // sides, which are not integral. No upper bounds, as one rounded to
+            // an integer is no longer implied by its row.
+            const bool integer = round >= 200;
+            const Index free_cols = 8;
+            const Index boxed = 30;
+            std::vector<Real> obj;
+            std::vector<Real> lower;
+            std::vector<Real> upper;
+            std::vector<Real> at;
+            for (Index j = 0; j < free_cols + boxed; ++j) {
+                const bool is_free = j < free_cols;
+                obj.push_back(static_cast<Real>(rng() % 7) - (integer && is_free ? 0.0 : 3.0));
+                lower.push_back(is_free ? -kInf : 0.0);
+                upper.push_back(is_free || integer ? kInf : 10.0);
+                at.push_back(static_cast<Real>(rng() % 9) + 1.0);
+            }
+            std::vector<RowSpec> rows;
+            const auto add = [&](Index free_col, int others, bool equation) {
+                const bool below = integer && equation && free_col % 2 == 1;
+                std::map<Index, Real> terms{
+                    {free_col, below ? -1.0 : (integer ? 1.0 : coefficient())}};
+                for (int k = 0; k < others; ++k) {
+                    const Index j = free_cols + static_cast<Index>(rng() % boxed);
+                    const Real sign = rng() % 2 == 0 || below ? 1.0 : -1.0;
+                    terms[j] = sign * coefficient();
+                }
+                Real activity = 0.0;
+                for (const auto& [j, a] : terms) {
+                    activity += a * at[j];
+                }
+                rows.push_back({equation && !below ? activity : -kInf,
+                                activity + (equation ? 0.0 : (integer ? 3.5 : 3.0)),
+                                {terms.begin(), terms.end()}});
+            };
+            for (Index f = 0; f < free_cols; ++f) {
+                add(f, 5, true);
+                const auto more = 1 + rng() % 5;
+                for (std::size_t k = 0; k < more; ++k) {
+                    add(f, 4, false);
+                }
+            }
+            LpProblem lp = rowsModel(obj, lower, upper, rows);
+            if (integer) {
+                std::ranges::fill(lp.col_type, VarType::Integer);
+            }
+            INFO("round " << round);
+            PresolveOptions o = options(false);
+            o.aggregator_fill_refusals = 1;
+            Presolver without;
+            without.setOptions(o);
+            const LpProblem expected = without.presolve(lp);
+            o.enable_aggregator_long_pass = true;
+            Presolver with;
+            with.setOptions(o);
+            const LpProblem reduced = with.presolve(lp);
+            if (with.stats().aggregator_long_pass_trials > 0 &&
+                with.stats().aggregator_long_passes == 0) {
+                ++(integer ? integer_undone : undone);
+                PresolveOptions all = o;
+                all.enable_aggregator_long_pass = false;
+                all.aggregator_fill_refusals = 300;
+                Presolver long_pass;
+                long_pass.setOptions(all);
+                static_cast<void>(long_pass.presolve(lp));
+                (integer ? integer_substituted_after : substituted_after) +=
+                    long_pass.stats().aggregator_changes > with.stats().aggregator_changes ? 1 : 0;
+                checkSame(without, expected, with, reduced);
+            }
+        }
+        // The trials that count are those that had something to take back.
+        CHECK(undone >= 50);
+        CHECK(substituted_after >= 10);
+        CHECK(integer_undone >= 20);
+        CHECK(integer_substituted_after >= 10);
+    }
+    SECTION("a limit of 300 or more leaves nothing to try") {
+        PresolveOptions o = options(true);
+        o.aggregator_fill_refusals = 300;
+        Presolver presolver;
+        presolver.setOptions(o);
+        static_cast<void>(presolver.presolve(model(4)));
+        CHECK(presolver.stats().aggregator_long_pass_trials == 0);
+        CHECK(presolver.stats().aggregator_changes >= 4);
     }
 }
 

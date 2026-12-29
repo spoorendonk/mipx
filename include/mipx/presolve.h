@@ -183,6 +183,9 @@ public:
     /// Push a postsolve operation.
     void push(PostsolveOp op);
 
+    /// Drop the operations after the first `size`.
+    void truncate(Index size);
+
     /// Clear all recorded operations.
     void clear();
 
@@ -289,6 +292,10 @@ struct PresolveStats {
     /// Entries the aggregator's substitutions cancelled exactly and erased
     /// (enable_aggregator_cancellation, #716).
     Index aggregator_cancellations = 0;
+    /// Aggregator passes that went on past aggregator_fill_refusals
+    /// (enable_aggregator_long_pass, #1119), and those of them that were kept.
+    Index aggregator_long_pass_trials = 0;
+    Index aggregator_long_passes = 0;
     /// Rows that sparsify (enable_sparsify, #730) added an equation to, and
     /// the entries that removed net of its fill-in.
     Index sparsify_changes = 0;
@@ -819,6 +826,17 @@ struct PresolveOptions {
     /// so it is no default, although it solved 28 copies against 26.
     /// MipSolver passes the number on to its sub-MIPs.
     Index aggregator_fill_refusals = 3;
+    /// Where aggregator_fill_refusals ends a pass of the aggregator, go on to
+    /// 300 refusals in a row, and keep what that brings only if it at least
+    /// halves the entries left; otherwise presolve goes on exactly as without
+    /// it (#1119). It is kept on neural network verification models alone: of
+    /// 12 fresh ones, run once each, 8 were solved in 120 s against 3. On 339
+    /// MIPLIB models, permuted with two seeds, it is kept on none: the nearest
+    /// keeps 0.57 of its entries. There the presolved models are the same bit
+    /// for bit, for 0.25 % more instructions of presolve in sum. Not with the
+    /// proof log. MipSolver leaves it out of its sub-MIPs and of the presolve
+    /// after a root restart, where it was not measured. On for a MIP, in mip().
+    bool enable_aggregator_long_pass = false;
 
     /// A MIP's defaults (#737): the member defaults above, which are an LP's
     /// for any method, with the rules that a MIP panel supports switched on.
@@ -847,6 +865,7 @@ struct PresolveOptions {
         o.enable_sparsify = true;
         o.enable_aggregator = true;
         o.enable_aggregator_cancellation = true;
+        o.enable_aggregator_long_pass = true;
         o.enable_integer_row_strengthening = true;
         o.enable_size_gate = true;
         o.enable_parity_fixing = true;
@@ -1020,6 +1039,7 @@ public:
 private:
     friend class presolve_detail::PresolveProof;
     struct WorkingState;
+    struct AggregatorTrial;
     [[nodiscard]] bool maySubstitute(Index j) const {
         return no_substitution_.empty() || no_substitution_[j] == 0;
     }

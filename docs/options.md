@@ -106,6 +106,8 @@ Presolve:
   --[no-]presolve-aggregator-cancellation
                                           Let the aggregator's substitutions cancel entries (default
                                           on)
+  --[no-]presolve-aggregator-long-pass    Try more of the aggregator's substitutions, kept if they
+                                          halve the entries (default off, on for a MIP)
   --[no-]presolve-sparsify                Add multiples of equations to rows where that cancels
                                           entries (default off, on for a MIP)
   --[no-]presolve-size-gate               Hold the costly rules back until the cheap ones stop

@@ -4,6 +4,8 @@
 #include "mipx/sparse_matrix.h"
 
 #include <cstddef>
+#include <optional>
+#include <utility>
 #include <vector>
 
 namespace mipx {
@@ -57,6 +59,16 @@ public:
     /// Erases every entry of a row, or of a column.
     void clearRow(Index row);
     void clearCol(Index col);
+
+    /// Starts recording changes, so that undoTrial can take them back. One
+    /// trial at a time.
+    void beginTrial();
+    /// Ends the trial and keeps its changes.
+    void keepTrial() { trial_.reset(); }
+    /// Ends the trial and puts back all it changed, dead entries and the
+    /// lengths of the id lists included: what is done next does the same, and
+    /// counts the same work, as without the trial.
+    void undoTrial();
 
     /// Random access, for walks that step through two rows at once or stop
     /// early: a row's or column's entry ids in order, dead ones included
@@ -170,6 +182,24 @@ private:
     [[nodiscard]] Index find(Index row, Index col) const;
     void kill(Index entry);
     void compact(std::vector<Index>& list) const;
+    /// Keep a copy of the row's or column's id list for undoTrial, before its
+    /// first change in a trial.
+    void saveRowIds(Index row);
+    void saveColIds(Index col);
+
+    /// What undoTrial needs. Entries from `pool_size` on are the trial's own.
+    struct Trial {
+        std::size_t pool_size = 0;
+        Index num_entries = 0;
+        std::vector<Index> row_size;
+        std::vector<Index> col_size;
+        std::vector<std::pair<Index, Real>> old_values;  // by entry, in order
+        std::vector<Index> killed;
+        std::vector<std::pair<Index, std::vector<Index>>> row_ids;
+        std::vector<std::pair<Index, std::vector<Index>>> col_ids;
+        std::vector<unsigned char> row_saved;
+        std::vector<unsigned char> col_saved;
+    };
 
     // Pool. A dead entry keeps its row and column, so lists stay sorted.
     std::vector<Index> entry_row_;
@@ -181,6 +211,7 @@ private:
     std::vector<Index> row_size_;
     std::vector<Index> col_size_;
     Index num_entries_ = 0;
+    std::optional<Trial> trial_;
 };
 
 }  // namespace mipx

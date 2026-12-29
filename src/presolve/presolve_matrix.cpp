@@ -4,6 +4,7 @@
 #include <cassert>
 #include <cstddef>
 #include <limits>
+#include <ranges>
 #include <utility>
 
 namespace mipx {
@@ -82,8 +83,15 @@ void PresolveMatrix::compact(std::vector<Index>& list) const {
 void PresolveMatrix::set(Index row, Index col, Real value) {
     const Index found = find(row, col);
     if (found >= 0) {
+        if (trial_ && static_cast<std::size_t>(found) < trial_->pool_size) {
+            trial_->old_values.emplace_back(found, entry_val_[found]);
+        }
         entry_val_[found] = value;
         return;
+    }
+    if (trial_) {
+        saveRowIds(row);
+        saveColIds(col);
     }
     auto& row_list = row_ids_[row];
     auto& col_list = col_ids_[col];
@@ -115,6 +123,9 @@ void PresolveMatrix::kill(Index entry) {
     --col_size_[entry_col_[entry]];
     --num_entries_;
     entry_live_[entry] = 0;
+    if (trial_ && static_cast<std::size_t>(entry) < trial_->pool_size) {
+        trial_->killed.push_back(entry);
+    }
 }
 
 bool PresolveMatrix::erase(Index row, Index col) {
@@ -132,6 +143,9 @@ void PresolveMatrix::clearRow(Index row) {
             kill(e);
         }
     }
+    if (trial_) {
+        saveRowIds(row);
+    }
     row_ids_[row].clear();
 }
 
@@ -141,7 +155,61 @@ void PresolveMatrix::clearCol(Index col) {
             kill(e);
         }
     }
+    if (trial_) {
+        saveColIds(col);
+    }
     col_ids_[col].clear();
+}
+
+void PresolveMatrix::saveRowIds(Index row) {
+    if (trial_->row_saved[row] == 0) {
+        trial_->row_saved[row] = 1;
+        trial_->row_ids.emplace_back(row, row_ids_[row]);
+    }
+}
+
+void PresolveMatrix::saveColIds(Index col) {
+    if (trial_->col_saved[col] == 0) {
+        trial_->col_saved[col] = 1;
+        trial_->col_ids.emplace_back(col, col_ids_[col]);
+    }
+}
+
+void PresolveMatrix::beginTrial() {
+    assert(!trial_);
+    Trial& trial = trial_.emplace();
+    trial.pool_size = entry_row_.size();
+    trial.num_entries = num_entries_;
+    trial.row_size = row_size_;
+    trial.col_size = col_size_;
+    trial.row_saved.assign(row_size_.size(), 0);
+    trial.col_saved.assign(col_size_.size(), 0);
+}
+
+void PresolveMatrix::undoTrial() {
+    assert(trial_);
+    Trial& trial = *trial_;
+    entry_row_.resize(trial.pool_size);
+    entry_col_.resize(trial.pool_size);
+    entry_val_.resize(trial.pool_size);
+    entry_live_.resize(trial.pool_size);
+    // Backwards: the first value recorded for an entry is the one to keep.
+    for (const auto& [entry, value] : std::views::reverse(trial.old_values)) {
+        entry_val_[entry] = value;
+    }
+    for (const Index entry : trial.killed) {
+        entry_live_[entry] = 1;
+    }
+    for (auto& [row, ids] : trial.row_ids) {
+        row_ids_[row] = std::move(ids);
+    }
+    for (auto& [col, ids] : trial.col_ids) {
+        col_ids_[col] = std::move(ids);
+    }
+    row_size_ = std::move(trial.row_size);
+    col_size_ = std::move(trial.col_size);
+    num_entries_ = trial.num_entries;
+    trial_.reset();
 }
 
 SparseMatrix PresolveMatrix::toSparseMatrix() const {

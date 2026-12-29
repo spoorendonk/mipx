@@ -1,5 +1,6 @@
 #include "presolve/presolve_matrix.h"
 
+#include <algorithm>
 #include <catch2/catch_test_macros.hpp>
 #include <map>
 #include <random>
@@ -263,4 +264,75 @@ TEST_CASE("PresolveMatrix: a list of dead ids compacts on insert", "[presolve][m
     CHECK(m.colIds(0).size() <= 9);
     m.set(0, 0, 2.0);
     requireMatches(m, {{{0, 0}, 2.0}});
+}
+
+TEST_CASE("PresolveMatrix: undoing a trial leaves no trace (#1119)", "[presolve][matrix]") {
+    // Everything a caller can see, the dead entries in the id lists included.
+    struct Seen {
+        std::vector<std::vector<Index>> rows;
+        std::vector<std::vector<Index>> cols;
+        std::vector<Real> values;
+        std::vector<bool> live;
+        bool operator==(const Seen&) const = default;
+    };
+    const auto look = [](const PresolveMatrix& m) {
+        Seen seen;
+        Index last = -1;
+        for (Index i = 0; i < m.numRows(); ++i) {
+            seen.rows.push_back(m.rowIds(i));
+            for (const Index e : m.rowIds(i)) {
+                last = std::max(last, e);
+            }
+        }
+        for (Index j = 0; j < m.numCols(); ++j) {
+            seen.cols.push_back(m.colIds(j));
+        }
+        for (Index e = 0; e <= last; ++e) {
+            seen.values.push_back(m.entryValue(e));
+            seen.live.push_back(m.isLive(e));
+        }
+        return seen;
+    };
+    std::mt19937 rng(1119);
+    const Index rows = 6;
+    const Index cols = 7;
+    PresolveMatrix m(SparseMatrix(rows, cols, std::vector<Triplet>{{0, 0, 1.0}, {5, 6, 2.0}}));
+    Entries want{{{0, 0}, 1.0}, {{5, 6}, 2.0}};
+    // Enough changes that lists compact inside a trial and outside one.
+    const auto change = [&](Entries& entries, int steps, bool clear) {
+        for (int s = 0; s < steps; ++s) {
+            const Index i = static_cast<Index>(rng() % rows);
+            const Index j = static_cast<Index>(rng() % cols);
+            const auto kind = rng() % 20;
+            if (kind == 0 && clear) {
+                m.clearRow(i);
+                std::erase_if(entries, [&](const auto& e) { return e.first.first == i; });
+            } else if (kind == 1 && clear) {
+                m.clearCol(j);
+                std::erase_if(entries, [&](const auto& e) { return e.first.second == j; });
+            } else if (kind < 10) {
+                CHECK(m.erase(i, j) == (entries.erase({i, j}) > 0));
+            } else {
+                const Real value = static_cast<Real>(rng() % 100);
+                m.set(i, j, value);
+                entries[{i, j}] = value;
+            }
+        }
+    };
+    for (int round = 0; round < 40; ++round) {
+        change(want, 30, round % 2 == 0);
+        const Seen before = look(m);
+        Entries tried = want;
+        m.beginTrial();
+        change(tried, 150, round % 3 == 0);
+        requireMatches(m, tried);
+        if (round % 4 == 3) {
+            m.keepTrial();
+            want = tried;
+        } else {
+            m.undoTrial();
+            REQUIRE(look(m) == before);
+        }
+        requireMatches(m, want);
+    }
 }

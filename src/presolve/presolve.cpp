@@ -73,6 +73,7 @@
 #include <memory>
 #include <numeric>
 #include <optional>
+#include <ranges>
 #include <set>
 #include <span>
 #include <stdexcept>
@@ -693,6 +694,10 @@ std::string formatPresolveRuleChanges(const PresolveStats& stats) {
 
 void PostsolveStack::push(PostsolveOp op) {
     ops_.push_back(std::move(op));
+}
+
+void PostsolveStack::truncate(Index size) {
+    ops_.erase(ops_.begin() + size, ops_.end());
 }
 
 void PostsolveStack::clear() {
@@ -2296,6 +2301,79 @@ Index Presolver::probeSingleEquations(LpProblem& lp, std::vector<bool>& col_remo
     return changes;
 }
 
+// The state from which aggregateImpliedFreeColumns goes on past the refusals
+// that end a pass, to come back to if that does not pay (#1119). The arrays
+// over rows and columns are copied, which costs no more than what a pass sets
+// up; the matrix and the entries' relative errors keep a record of changes.
+struct Presolver::AggregatorTrial {
+    AggregatorTrial(const Presolver& presolver, const LpProblem& lp,
+                    const std::vector<bool>& col_removed, const std::vector<bool>& row_removed,
+                    const std::vector<Index>& row_active_nnz,
+                    const std::vector<Index>& col_active_nnz,
+                    const std::vector<uint8_t>& next_dirty_rows,
+                    const std::vector<uint8_t>& next_dirty_cols, Index changes)
+        : row_lower(lp.row_lower),
+          row_upper(lp.row_upper),
+          obj(lp.obj),
+          obj_offset(lp.obj_offset),
+          col_removed(col_removed),
+          row_removed(row_removed),
+          row_active_nnz(row_active_nnz),
+          col_active_nnz(col_active_nnz),
+          next_dirty_rows(next_dirty_rows),
+          next_dirty_cols(next_dirty_cols),
+          row_scale(presolver.row_scale_),
+          row_rounding(presolver.row_rounding_),
+          row_coef_rounding(presolver.row_coef_rounding_),
+          row_displacement(presolver.row_displacement_),
+          row_coef_rel(presolver.row_coef_rel_),
+          row_coef_rel_abs(presolver.row_coef_rel_abs_),
+          offset_terms(presolver.offset_terms_),
+          noted_offset(presolver.noted_offset_),
+          largest_cost(presolver.largest_cost_),
+          stats(presolver.stats_),
+          postsolve_size(presolver.postsolve_stack_.size()),
+          changes(changes),
+          entries(activeEntries(row_removed, row_active_nnz)) {
+        presolver.work_->beginTrial();
+    }
+
+    static std::int64_t activeEntries(const std::vector<bool>& row_removed,
+                                      const std::vector<Index>& row_active_nnz) {
+        std::int64_t entries = 0;
+        for (std::size_t r = 0; r < row_active_nnz.size(); ++r) {
+            entries += row_removed[r] ? 0 : row_active_nnz[r];
+        }
+        return entries;
+    }
+
+    std::vector<Real> row_lower;
+    std::vector<Real> row_upper;
+    std::vector<Real> obj;
+    Real obj_offset;
+    std::vector<bool> col_removed;
+    std::vector<bool> row_removed;
+    std::vector<Index> row_active_nnz;
+    std::vector<Index> col_active_nnz;
+    std::vector<uint8_t> next_dirty_rows;
+    std::vector<uint8_t> next_dirty_cols;
+    std::vector<Real> row_scale;
+    std::vector<Real> row_rounding;
+    std::vector<Real> row_coef_rounding;
+    std::vector<Real> row_displacement;
+    std::vector<Real> row_coef_rel;
+    std::vector<Real> row_coef_rel_abs;
+    Real offset_terms;
+    Real noted_offset;
+    Real largest_cost;
+    PresolveStats stats;
+    Index postsolve_size;
+    Index changes;
+    std::int64_t entries;
+    // Keys of entry_coef_rel_ and what they held, 0 for none, in order.
+    std::vector<std::pair<std::uint64_t, Real>> entry_rel;
+};
+
 // HiGHS 1.16.0's aggregator (HPresolve::aggregator, HPresolveAggregator.cpp);
 // the rules taken, and where they differ, are written on #348. An equation
 // a x_j + sum_k a_k x_k = t with x_j continuous and implied free gives x_j =
@@ -2320,7 +2398,15 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
     // The fill refusals in a row that end a pass, HiGHS's 3 unless set. On
     // neural network verification models a run of 30 to 100 refusals comes
     // before thousands of substitutions that add little (#1114).
-    const Index max_fill_failures = std::max<Index>(1, options_.aggregator_fill_refusals);
+    Index max_fill_failures = std::max<Index>(1, options_.aggregator_fill_refusals);
+    // Where a pass would end at that number, it goes on to this many and keeps
+    // what that brings only if it at least halves the active entries (#1119),
+    // as on verification models and on no MIPLIB model measured. Not with the
+    // proof log, which would have to be taken back too.
+    constexpr Index kLongPassRefusals = 300;
+    const bool try_long_pass = options_.enable_aggregator_long_pass && work_->proof == nullptr &&
+                               max_fill_failures < kLongPassRefusals;
+    std::optional<AggregatorTrial> trial;
     // How far an implied bound may reach past x_j's own and still count as
     // within it, as substituteFreeColSingletons holds it.
     constexpr Real kFreeTol = 1e-9;
@@ -2352,6 +2438,17 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
     auto entryRel = [&](Index r, Index k) -> Real {
         const auto it = entry_coef_rel_.find(entryKey(r, k));
         return it == entry_coef_rel_.end() ? 0.0 : it->second;
+    };
+    auto setEntryRel = [&](Index r, Index k, Real rel) {
+        const std::uint64_t key = entryKey(r, k);
+        if (trial) {
+            trial->entry_rel.emplace_back(key, entryRel(r, k));
+        }
+        if (rel > 0.0) {
+            entry_coef_rel_[key] = rel;
+        } else {
+            entry_coef_rel_.erase(key);
+        }
     };
 
     // Each row's activity over its active columns, huge bounds infinite,
@@ -2851,6 +2948,7 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
         return std::abs(side - shift);
     };
 
+    bool trial_infeasible = false;
     for (const Candidate& cand : candidates) {
         const Index i = cand.row;
         const Index j = cand.col;
@@ -2864,6 +2962,12 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
         if (isIntegerCol(j)) {
             const Integral integral = impliedIntegral(j, i);
             if (integral == Integral::Infeasible) {
+                if (trial) {
+                    // Without the trial presolve would not know: the trial
+                    // is taken back whole, so that only a kept one tells.
+                    trial_infeasible = true;
+                    break;
+                }
                 integerInfeasible(rowDisplaced(infeasible_row));
                 return changes;
             }
@@ -2924,7 +3028,12 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
                 // Too much fill again and again: the rows have grown too
                 // dense for substitutions.
                 if (++fill_failures >= max_fill_failures) {
-                    break;
+                    if (!try_long_pass || trial) {
+                        break;
+                    }
+                    trial.emplace(*this, lp, col_removed, row_removed, row_active_nnz,
+                                  col_active_nnz, next_dirty_rows, next_dirty_cols, changes);
+                    max_fill_failures = kLongPassRefusals;
                 }
                 continue;
             }
@@ -3153,16 +3262,12 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
                 std::abs(other_coeffs[m] / a) * pivotDisplacement(lp, i);
             row_coef_rel_[other_rows[m]] = rel_after[m];
             row_coef_rel_abs_[other_rows[m]] = rel_abs_after[m];
-            entry_coef_rel_.erase(entryKey(other_rows[m], j));
+            setEntryRel(other_rows[m], j, 0.0);
         }
         // Safe to insert: no walk of these rows or columns is open.
         for (const Update& u : updates) {
-            if (u.rel > 0.0 && std::isfinite(u.rel)) {
-                entry_coef_rel_[entryKey(u.row, u.col)] = u.rel;
-            } else {
-                // An erased entry's (#716) has rel infinite: its error goes too.
-                entry_coef_rel_.erase(entryKey(u.row, u.col));
-            }
+            // An erased entry's (#716) has rel infinite: its error goes too.
+            setEntryRel(u.row, u.col, std::isfinite(u.rel) ? u.rel : 0.0);
             if (u.erase) {
                 if (work_->erase(u.row, u.col)) {
                     --row_active_nnz[u.row];
@@ -3209,6 +3314,47 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
         row_coeffs.clear();
     }
 
+    if (trial) {
+        const bool keep =
+            !trial_infeasible &&
+            2 * AggregatorTrial::activeEntries(row_removed, row_active_nnz) <= trial->entries;
+        if (keep) {
+            work_->keepTrial();
+            ++stats_.aggregator_long_passes;
+        } else {
+            work_->undoTrial();
+            lp.row_lower = std::move(trial->row_lower);
+            lp.row_upper = std::move(trial->row_upper);
+            lp.obj = std::move(trial->obj);
+            lp.obj_offset = trial->obj_offset;
+            col_removed = std::move(trial->col_removed);
+            row_removed = std::move(trial->row_removed);
+            row_active_nnz = std::move(trial->row_active_nnz);
+            col_active_nnz = std::move(trial->col_active_nnz);
+            next_dirty_rows = std::move(trial->next_dirty_rows);
+            next_dirty_cols = std::move(trial->next_dirty_cols);
+            row_scale_ = std::move(trial->row_scale);
+            row_rounding_ = std::move(trial->row_rounding);
+            row_coef_rounding_ = std::move(trial->row_coef_rounding);
+            row_displacement_ = std::move(trial->row_displacement);
+            row_coef_rel_ = std::move(trial->row_coef_rel);
+            row_coef_rel_abs_ = std::move(trial->row_coef_rel_abs);
+            for (const auto& [key, rel] : std::views::reverse(trial->entry_rel)) {
+                if (rel > 0.0) {
+                    entry_coef_rel_[key] = rel;
+                } else {
+                    entry_coef_rel_.erase(key);
+                }
+            }
+            offset_terms_ = trial->offset_terms;
+            noted_offset_ = trial->noted_offset;
+            largest_cost_ = trial->largest_cost;
+            stats_ = trial->stats;
+            postsolve_stack_.truncate(trial->postsolve_size);
+            changes = trial->changes;
+        }
+        ++stats_.aggregator_long_pass_trials;
+    }
     return changes;
 }
 

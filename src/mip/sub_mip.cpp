@@ -115,6 +115,8 @@ void loadSubMip(MipSolver& sub_solver, const LpProblem& sub, const SubMipSetting
     sub_solver.load(sub);
     // Set after load(), which settles the defaults a sub-MIP without integers takes.
     PresolveOptions presolve_options = sub_solver.getRootPresolveOptions();
+    // Measured on the loaded model only (#1119).
+    presolve_options.enable_aggregator_long_pass = false;
     if (sub.hasIntegers()) {
         presolve_options.aggregator_fill_refusals = settings.aggregator_fill_refusals;
     }

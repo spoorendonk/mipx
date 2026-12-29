@@ -67,6 +67,8 @@ constexpr std::pair<std::string_view, const char*> kPresolveRuleTexts[] = {
     {"doubleton-fill-in", "Let a two-entry equation's substitution add entries to rows"},
     {"doubleton-cancellation", "Let a two-entry equation's substitution cancel entries"},
     {"aggregator-cancellation", "Let the aggregator's substitutions cancel entries"},
+    {"aggregator-long-pass",
+     "Try more of the aggregator's substitutions, kept if they halve the entries"},
     {"sparsify", "Add multiples of equations to rows where that cancels entries"},
     {"size-gate", "Hold the costly rules back until the cheap ones stop reducing"},
     {"skip-bound-only-rounds", "Start no new round for tightened bounds alone (LP)"},

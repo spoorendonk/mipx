@@ -8698,9 +8698,11 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         presolve_options.dependent_equations_time_limit =
             std::min({presolve_options.dependent_equations_time_limit,
                       std::max(1.0, std::min(0.01 * time_limit_, 100.0)), timeLeft()});
-        // The late rounds were measured on the loaded model only (#982).
+        // The late rounds (#982) and the aggregator's long pass (#1119) were
+        // measured on the loaded model only.
         if (root_restart_stats_.restarts > 0) {
             presolve_options.enable_late_rounds = false;
+            presolve_options.enable_aggregator_long_pass = false;
         }
         presolve_options.keep_cliques = clique_table_probing_;
         presolver.setOptions(presolve_options);

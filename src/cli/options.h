@@ -56,6 +56,7 @@ inline constexpr PresolveRuleFlag kPresolveRuleFlags[] = {
     {"doubleton-fill-in", &mipx::PresolveOptions::enable_doubleton_fill_in},
     {"doubleton-cancellation", &mipx::PresolveOptions::enable_doubleton_cancellation},
     {"aggregator-cancellation", &mipx::PresolveOptions::enable_aggregator_cancellation},
+    {"aggregator-long-pass", &mipx::PresolveOptions::enable_aggregator_long_pass},
     {"sparsify", &mipx::PresolveOptions::enable_sparsify},
     {"size-gate", &mipx::PresolveOptions::enable_size_gate},
     {"skip-bound-only-rounds", &mipx::PresolveOptions::skip_bound_only_rounds, true},
