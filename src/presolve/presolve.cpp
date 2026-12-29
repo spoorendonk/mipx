@@ -7864,6 +7864,7 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
 
     // Reset state so one Presolver instance can be reused safely.
     postsolve_stack_.clear();
+    cliques_.clear();
     col_mapping_.clear();
     row_mapping_.clear();
     orig_num_cols_ = 0;
@@ -8632,7 +8633,41 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
     if (!infeasible_ && !std::isfinite(lp.obj_offset) && std::isfinite(problem.obj_offset)) {
         return giveUp(problem);
     }
-    return buildReducedProblem(lp, col_removed, row_removed);
+    LpProblem reduced = buildReducedProblem(lp, col_removed, row_removed);
+    if (options_.keep_cliques && !infeasible_ && work.clique_table) {
+        collectCliques(lp, col_removed);
+    }
+    return reduced;
+}
+
+void Presolver::collectCliques(const LpProblem& lp, const std::vector<bool>& col_removed) {
+    // As prepareCliqueTablePass before each use of the table: only the
+    // columns still in the model and still binary.
+    std::vector<std::uint8_t> keep(static_cast<std::size_t>(lp.num_cols), 0);
+    for (Index j = 0; j < lp.num_cols; ++j) {
+        keep[static_cast<std::size_t>(j)] = !col_removed[j] && isBinaryColumn(lp, j) &&
+                                            lp.col_lower[j] == 0.0 && lp.col_upper[j] == 1.0;
+    }
+    auto& table = *work_->clique_table;
+    table.rebuild(keep);
+    std::vector<Index> reduced(static_cast<std::size_t>(lp.num_cols), -1);
+    for (Index k = 0; std::cmp_less(k, col_mapping_.size()); ++k) {
+        reduced[static_cast<std::size_t>(col_mapping_[k])] = k;
+    }
+    for (Index slot = 0; slot < table.numCliqueSlots(); ++slot) {
+        const auto& from = table.clique(slot);
+        if (from.start == -1) {
+            continue;
+        }
+        Clique clique;
+        clique.is_equality = from.equality;
+        for (Index pos = from.start; pos < from.end; ++pos) {
+            const auto literal = table.entry(pos);
+            clique.literals.push_back(
+                {reduced[static_cast<std::size_t>(literal.col)], literal.val == 0});
+        }
+        cliques_.push_back(std::move(clique));
+    }
 }
 
 bool Presolver::acceptEmptiedRow(const LpProblem& lp, Index row) {

@@ -658,8 +658,11 @@ struct MipCliqueStats {
     bool enabled = false;
     Int num_binaries = 0;
     Int num_conflict_edges = 0;
-    Int num_cliques = 0;        // after merging and subsumption
-    Int cliques_from_cuts = 0;  // cliques extracted from root cuts
+    Int num_cliques = 0;            // after merging and subsumption
+    Int cliques_from_cuts = 0;      // cliques extracted from root cuts
+    Int cliques_from_presolve = 0;  // given by presolve, before merging
+    std::int64_t num_literals = 0;  // in the cliques, after merging and subsumption
+    bool truncated = false;         // the build or a merge reached a limit
     double build_time_seconds = 0.0;
     bool skipped_too_large = false;  // binary count exceeded the build cap
     Int node_attachments = 0;        // node propagators given the table
@@ -1844,8 +1847,9 @@ public:
     /// sets slightly worse; roll3000's gain carries it.
     void setCliqueTableEnabled(bool enabled) { clique_table_enabled_ = enabled; }
     /// Skip building the conflict graph / clique table above this many
-    /// binary columns. Both builds are superlinear in the binary count, so
-    /// this bounds the root cost the way the probing and cut budgets do.
+    /// binary columns. The build has limits of its own on memory and work
+    /// (CliqueTable). With a larger value also set setNodeCliquePropagation:
+    /// without it, each propagation of a sub-MIP dive reads the whole table.
     void setCliqueMaxBinaries(Int value) { clique_max_binaries_ = std::max<Int>(0, value); }
     [[nodiscard]] Int getCliqueMaxBinaries() const { return clique_max_binaries_; }
     [[nodiscard]] bool isCliqueTableEnabled() const { return clique_table_enabled_; }
@@ -1853,6 +1857,10 @@ public:
     /// that the node fixes. Off by default.
     void setNodeCliquePropagation(bool enabled) { node_clique_propagation_ = enabled; }
     [[nodiscard]] bool getNodeCliquePropagation() const { return node_clique_propagation_; }
+    /// Add to the clique table the cliques presolve found by probing, and
+    /// those of clique cuts with complemented columns. Off by default.
+    void setCliqueTableProbing(bool enabled) { clique_table_probing_ = enabled; }
+    [[nodiscard]] bool getCliqueTableProbing() const { return clique_table_probing_; }
     /// Clique stats, with the node-attachment counter folded in from the
     /// atomic the tree threads increment.
     [[nodiscard]] MipCliqueStats getCliqueStats() const {
@@ -2328,7 +2336,7 @@ private:
     /// Build the root conflict graph and clique table from problem_.
     /// No-op when the feature is off or the problem has fewer than two
     /// binaries; populates clique_stats_ either way.
-    void buildCliqueTable();
+    void buildCliqueTable(std::span<const Clique> known);
 
     /// True when node propagation should consult the clique table.
     [[nodiscard]] bool cliquePropagationActive() const {
@@ -3050,6 +3058,7 @@ private:
     std::atomic<Int> clique_node_attachments_{0};
     std::atomic<std::uint64_t> clique_node_tightenings_{0};
     bool node_clique_propagation_ = false;
+    bool clique_table_probing_ = false;
     // The columns fixed in the tree's model, if its cliques still give a fixing
     // from them, which every node then starts from. Normally empty.
     std::vector<Index> clique_seeds_;

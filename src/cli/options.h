@@ -290,6 +290,7 @@ struct CliOptions {
     std::optional<double> presolve_probing_time;
     std::optional<bool> clique_table_enabled;
     std::optional<bool> node_clique_propagation;
+    std::optional<bool> clique_table_probing;
     std::optional<mipx::Int> clique_max_binaries;
     std::optional<mipx::Int> plunge_depth;
     std::optional<double> plunge_bound_quotient;

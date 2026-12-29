@@ -2,10 +2,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace mipx {
 
-void CliqueTable::build(const LpProblem& problem, const ConflictGraph& graph) {
+void CliqueTable::build(const LpProblem& problem, const ConflictGraph& graph,
+                        std::span<const Clique> known) {
     num_cols_ = problem.num_cols;
     cliques_.clear();
     // The table's binaries are the graph's, so the two always agree on which
@@ -16,6 +18,14 @@ void CliqueTable::build(const LpProblem& problem, const ConflictGraph& graph) {
     }
     // Literal id space: 2 * num_cols (one for each polarity of each column).
     lit_to_cliques_.assign(2 * num_cols_, {});
+    num_literals_ = 0;
+    limited_ = graph.numBinaries() > ConflictGraph::kUnlimitedBinaries || !known.empty();
+    max_literals_ =
+        limited_ ? kMinLiteralLimit + 10 * static_cast<std::int64_t>(problem.matrix.numNonzeros())
+                 : std::numeric_limits<std::int64_t>::max();
+    reads_ = 0;
+    last_read_ = std::numeric_limits<std::int64_t>::max();
+    truncated_ = false;
 
     if (graph.numBinaries() < 2)
         return;
@@ -49,7 +59,10 @@ void CliqueTable::build(const LpProblem& problem, const ConflictGraph& graph) {
                 valid = false;
                 break;
             }
-            clique.literals.push_back({j, false});
+            const Literal literal{j, false};
+            if (clique.literals.empty() || !(clique.literals.back() == literal)) {
+                clique.literals.push_back(literal);  // Once, if stored twice.
+            }
         }
 
         if (!valid || clique.literals.size() < 2)
@@ -89,26 +102,37 @@ void CliqueTable::build(const LpProblem& problem, const ConflictGraph& graph) {
         }
     }
 
+    for (const auto& clique : known) {
+        if (num_literals_ >= max_literals_) {
+            truncated_ = true;
+            break;
+        }
+        if (std::ranges::all_of(clique.literals,
+                                [&](const Literal& lit) { return graph.isBinary(lit.var); })) {
+            addClique(clique);
+        }
+    }
+
     // Phase 3: Greedy maximal clique extension from conflict graph.
     // For each binary variable, try to extend a 1-clique into a maximal clique.
     // Use a simple heuristic: pick unprocessed binary, greedily extend.
     std::vector<bool> processed(graph.numBinaries(), false);
+    const std::int64_t read_limit = readLimit(kMaxBuildReads);
 
     for (Index b = 0; b < graph.numBinaries(); ++b) {
         if (processed[b])
             continue;
-        Index col = graph.toOriginalIndex(b);
-        if (col < 0)
+        Literal seed = {graph.toOriginalIndex(b), false};
+        if (graph.rowsOf(seed).empty())
             continue;
-
-        Literal seed = {col, false};
-        auto nbrs = graph.neighbors(seed);
-        if (nbrs.empty())
-            continue;
+        if (num_literals_ >= max_literals_ || reads_ >= read_limit) {
+            truncated_ = true;
+            break;
+        }
 
         Clique clique;
         clique.literals.push_back(seed);
-        extendClique(clique, graph);
+        extendClique(clique, graph, read_limit);
 
         if (clique.literals.size() >= 2) {
             // Mark all variables in this clique as processed.
@@ -123,13 +147,19 @@ void CliqueTable::build(const LpProblem& problem, const ConflictGraph& graph) {
 
     // Phase 4: Merge and subsume.
     mergeAndSubsume();
+    if (limited_) {
+        last_read_ = reads_ + kMaxLaterReads;
+    }
 }
 
 Int CliqueTable::extractFromCut(const Cut& cut, const LpProblem& problem,
-                                const ConflictGraph& graph) {
-    // Check if the cut represents a clique inequality:
-    // sum of binary variables <= 1.
-    if (cut.upper > 1.0 + 1e-9 || cut.upper < 1.0 - 1e-9)
+                                const ConflictGraph& graph, bool complemented) {
+    // Check if the cut represents a clique inequality: sum of binary
+    // variables <= 1, or sum(x_j) - sum(x_k) <= 1 - (number of x_k), which is
+    // sum(x_j) + sum(1 - x_k) <= 1.
+    const auto negative =
+        complemented ? std::ranges::count_if(cut.values, [](Real v) { return v < 0.0; }) : 0;
+    if (std::abs(cut.upper - (1.0 - static_cast<Real>(negative))) > 1e-9)
         return 0;
     // The table is global: a cut valid only in a subtree is no clique of it.
     if (!cut.isUnconditionalGlobal())
@@ -143,16 +173,22 @@ Int CliqueTable::extractFromCut(const Cut& cut, const LpProblem& problem,
             return 0;
         if (!graph.isBinary(j))
             return 0;
-        if (std::abs(v - 1.0) > 1e-9)
+        const bool negated = complemented && v < 0.0;
+        if (std::abs((negated ? -v : v) - 1.0) > 1e-9)
             return 0;
-        clique.literals.push_back({j, false});
+        clique.literals.push_back({j, negated});
     }
 
     if (clique.literals.size() < 2)
         return 0;
 
     // Try to extend this clique using the conflict graph.
-    extendClique(clique, graph);
+    const std::int64_t read_limit = readLimit(kMaxCutReads);
+    if (num_literals_ < max_literals_ && reads_ < read_limit) {
+        extendClique(clique, graph, read_limit);
+    } else {
+        truncated_ = true;
+    }
 
     addClique(std::move(clique));
     return 1;
@@ -163,6 +199,7 @@ void CliqueTable::truncate(Index count) {
         for (const auto& literal : cliques_.back().literals) {
             lit_to_cliques_[literal.id()].pop_back();
         }
+        num_literals_ -= static_cast<std::int64_t>(cliques_.back().literals.size());
         cliques_.pop_back();
     }
 }
@@ -174,72 +211,94 @@ std::span<const Index> CliqueTable::cliquesOf(Literal lit) const {
     return lit_to_cliques_[id];
 }
 
-Int CliqueTable::mergeAndSubsume() {
-    if (cliques_.size() < 2)
+Int CliqueTable::mergeAndSubsume(Index from) {
+    from = std::max<Index>(from, 0);
+    if (cliques_.size() < 2 || from >= numCliques())
         return 0;
+    if (reads_ >= last_read_) {
+        truncated_ = true;
+        return 0;
+    }
+    reads_ += 2 * num_literals_;  // The signatures, and the lists built again.
 
-    // Sort cliques by size (descending) for efficient subsumption check.
-    // A clique C1 subsumes C2 if all literals of C2 appear in C1.
+    // A clique goes when another holds all of its literals, and of two equal
+    // ones the later goes. That other clique is in the list of every literal
+    // of this one, so the shortest of those lists is enough to find it.
+    const auto count = static_cast<Index>(cliques_.size());
+    std::vector<std::uint64_t> signature(cliques_.size(), 0);
+    for (Index i = 0; i < count; ++i) {
+        for (const auto& lit : cliques_[i].literals) {
+            signature[i] |= std::uint64_t{1} << (static_cast<std::uint32_t>(lit.id()) % 64U);
+        }
+    }
     Int removed = 0;
     std::vector<bool> dead(cliques_.size(), false);
-
-    // For efficiency, build a hash set for each clique's literal ids.
-    for (Index i = 0; i < static_cast<Index>(cliques_.size()); ++i) {
-        if (dead[i])
-            continue;
-        const auto& ci = cliques_[i];
-
-        for (Index j = i + 1; j < static_cast<Index>(cliques_.size()); ++j) {
-            if (dead[j])
-                continue;
-            const auto& cj = cliques_[j];
-
-            // Check if cj is a subset of ci.
-            if (cj.literals.size() <= ci.literals.size()) {
-                bool subset = true;
-                for (const auto& lit : cj.literals) {
-                    bool found = false;
-                    for (const auto& lit2 : ci.literals) {
-                        if (lit.var == lit2.var && lit.complemented == lit2.complemented) {
-                            found = true;
-                            break;
-                        }
-                    }
-                    if (!found) {
-                        subset = false;
-                        break;
-                    }
-                }
-                if (subset) {
-                    dead[j] = true;
-                    ++removed;
-                    continue;
-                }
+    std::vector<Index> mark(lit_to_cliques_.size(), -1);  // The last clique marking a literal.
+    const std::int64_t read_limit = readLimit(kMaxSubsumptionReads);
+    for (Index i = from; i < count; ++i) {
+        const auto& literals = cliques_[i].literals;
+        const std::vector<Index>* shortest = nullptr;
+        for (const auto& lit : literals) {
+            const auto& list = lit_to_cliques_[lit.id()];
+            if (shortest == nullptr || list.size() < shortest->size()) {
+                shortest = &list;
             }
-
-            // Check if ci is a subset of cj.
-            if (ci.literals.size() <= cj.literals.size()) {
-                bool subset = true;
-                for (const auto& lit : ci.literals) {
-                    bool found = false;
-                    for (const auto& lit2 : cj.literals) {
-                        if (lit.var == lit2.var && lit.complemented == lit2.complemented) {
-                            found = true;
-                            break;
-                        }
-                    }
-                    if (!found) {
-                        subset = false;
-                        break;
-                    }
-                }
-                if (subset) {
-                    dead[i] = true;
-                    ++removed;
-                    break;  // ci is dead, no need to check further.
-                }
+            mark[lit.id()] = i;
+        }
+        reads_ += static_cast<std::int64_t>(literals.size() + shortest->size());
+        for (const Index j : *shortest) {
+            const auto& other = cliques_[j].literals;
+            if (j == i || (signature[i] & ~signature[j]) != 0 || other.size() < literals.size() ||
+                (other.size() == literals.size() && j > i)) {
+                continue;
+            }
+            std::size_t held = 0;
+            for (const auto& lit : other) {
+                held += static_cast<std::size_t>(mark[lit.id()] == i);
+            }
+            reads_ += static_cast<std::int64_t>(other.size());
+            if (held == literals.size()) {
+                dead[i] = true;
+                ++removed;
+                break;
             }
         }
+        if (reads_ >= read_limit) {
+            truncated_ = true;  // The rest stay: valid, if repeated.
+            break;
+        }
+    }
+
+    // The cliques before `from` hold none of each other, so only a new one can
+    // hold them: count, over its literals' lists, how much of each it has.
+    if (from > 0) {
+        std::vector<Index> held(static_cast<std::size_t>(from), 0);
+        std::vector<Index> touched;
+        for (Index i = from; i < count && reads_ < read_limit; ++i) {
+            if (dead[i]) {
+                continue;  // What holds it holds its subsets too.
+            }
+            const auto& literals = cliques_[i].literals;
+            touched.clear();
+            for (const auto& lit : literals) {
+                const auto& list = lit_to_cliques_[lit.id()];
+                reads_ += static_cast<std::int64_t>(list.size());
+                for (const Index j : list) {
+                    if (j < from && held[j]++ == 0) {
+                        touched.push_back(j);
+                    }
+                }
+            }
+            for (const Index j : touched) {
+                const auto size = cliques_[j].literals.size();
+                if (!dead[j] && size < literals.size() && std::cmp_equal(held[j], size)) {
+                    dead[j] = true;
+                    ++removed;
+                }
+                held[j] = 0;
+            }
+        }
+        truncated_ = truncated_ || reads_ >= read_limit;
     }
 
     if (removed > 0) {
@@ -256,7 +315,9 @@ Int CliqueTable::mergeAndSubsume() {
         // Rebuild lit_to_cliques_.
         for (auto& v : lit_to_cliques_)
             v.clear();
+        num_literals_ = 0;
         for (Index i = 0; i < static_cast<Index>(cliques_.size()); ++i) {
+            num_literals_ += static_cast<std::int64_t>(cliques_[i].literals.size());
             for (const auto& lit : cliques_[i].literals) {
                 Index id = lit.id();
                 if (id >= 0 && id < static_cast<Index>(lit_to_cliques_.size())) {
@@ -645,31 +706,80 @@ std::vector<CliqueTable::Substitution> CliqueTable::findSubstitutions(
     return result;
 }
 
-void CliqueTable::extendClique(Clique& clique, const ConflictGraph& graph) const {
+void CliqueTable::extendClique(Clique& clique, const ConflictGraph& graph,
+                               std::int64_t read_limit) {
     // Greedy extension: repeatedly try to add a neighbor of the first literal
     // that conflicts with all current clique members.
     if (clique.literals.empty())
         return;
 
-    // Collect candidate literals: neighbors of the first literal.
-    auto seed_nbrs = graph.neighbors(clique.literals[0]);
+    auto& s = scratch_;
+    s.mark.resize(static_cast<std::size_t>(graph.numLiterals()), 0);
+    s.members.resize(static_cast<std::size_t>(graph.numRows()), 0);
+    s.smallest.resize(static_cast<std::size_t>(graph.numRows()), 0.0);
+    if (++s.stamp == 0) {
+        std::ranges::fill(s.mark, 0U);
+        s.stamp = 1;
+    }
 
-    for (const auto& candidate : seed_nbrs) {
-        // Check if candidate conflicts with all current clique members.
-        bool conflicts_all = true;
-        for (const auto& lit : clique.literals) {
-            if (candidate.var == lit.var && candidate.complemented == lit.complemented) {
-                conflicts_all = false;  // Already in clique.
+    // Per row of the graph: how many members it holds, and the smallest
+    // coefficient among them.
+    std::vector<Index> touched;
+    const auto join = [&](Literal lit) {
+        s.mark[lit.id()] = s.stamp;  // No candidate from here on.
+        Index last = -1;
+        for (const auto& [row, coeff] : graph.rowsOf(lit)) {
+            if (row == last) {
+                continue;  // An entry repeated in the row is one member.
+            }
+            last = row;
+            if (s.members[row]++ == 0) {
+                touched.push_back(row);
+                s.smallest[row] = coeff;
+            } else {
+                s.smallest[row] = std::min(s.smallest[row], coeff);
+            }
+        }
+    };
+    for (const auto& lit : clique.literals) {
+        join(lit);
+    }
+
+    s.candidates.clear();
+    reads_ += graph.collectNeighbors(clique.literals[0], s.mark, s.stamp, s.candidates);
+    for (const Index id : s.candidates) {
+        if (reads_ >= read_limit) {
+            truncated_ = true;
+            break;
+        }
+        const Literal candidate = Literal::fromId(id);
+        const auto rows = graph.rowsOf(candidate);
+        reads_ += static_cast<std::int64_t>(rows.size());
+        const auto size = static_cast<Index>(clique.literals.size());
+        bool conflicts_all = false;
+        std::int64_t held = 0;
+        for (const auto& [row, coeff] : rows) {
+            held += s.members[row];
+            if (s.members[row] == size && graph.conflictInRow(row, coeff, s.smallest[row])) {
+                conflicts_all = true;
                 break;
             }
-            if (!graph.conflicts(lit, candidate)) {
-                conflicts_all = false;
-                break;
-            }
+        }
+        // No single row settles it: every member then needs a row of its own
+        // with the candidate, which `held` can rule out.
+        if (!conflicts_all && held >= size) {
+            conflicts_all = std::ranges::all_of(clique.literals, [&](const Literal& lit) {
+                reads_ += static_cast<std::int64_t>(rows.size() + graph.rowsOf(lit).size());
+                return graph.conflicts(lit, candidate);
+            });
         }
         if (conflicts_all) {
             clique.literals.push_back(candidate);
+            join(candidate);
         }
+    }
+    for (const Index row : touched) {
+        s.members[row] = 0;
     }
 }
 
@@ -684,6 +794,7 @@ void CliqueTable::addClique(Clique clique) {
             lit_to_cliques_[id].push_back(idx);
         }
     }
+    num_literals_ += static_cast<std::int64_t>(clique.literals.size());
     cliques_.push_back(std::move(clique));
 }
 

@@ -2,10 +2,21 @@
 
 #include <algorithm>
 #include <cmath>
-#include <numeric>
+#include <limits>
 #include <queue>
 
 namespace mipx {
+
+namespace {
+
+/// Row entries countEdges may read to find the edges that several rows hold.
+constexpr std::int64_t kMaxEdgeReads = 100'000'000;
+
+}  // namespace
+
+bool ConflictGraph::exceeds(Real a, Real b, Real rhs) {
+    return std::nextafter(a + b, -kInf) > rhs + 1e-9;
+}
 
 void ConflictGraph::build(const LpProblem& problem) {
     // Identify binary variables and build the mapping.
@@ -21,36 +32,30 @@ void ConflictGraph::build(const LpProblem& problem) {
     }
     num_binaries_ = static_cast<Index>(bin_to_col_.size());
     num_cols_ = problem.num_cols;
-    adj_.assign(numLiterals(), {});
+    rows_.clear();
+    entries_.clear();
+    literal_rows_.assign(static_cast<std::size_t>(numLiterals()), {});
     fixed_.assign(num_binaries_, false);
     fixed_value_.assign(num_binaries_, 0.0);
     num_edges_ = 0;
+    reads_ = 0;
 
     if (num_binaries_ < 2)
         return;
 
-    // Scan constraint rows for conflicts.
+    std::vector<Entry> binaries;
     for (Index i = 0; i < problem.num_rows; ++i) {
         // Only look at rows with finite upper bound (<= constraints).
-        if (problem.row_upper[i] >= kInf)
-            continue;
         const Real rhs = problem.row_upper[i];
         if (!std::isfinite(rhs))
             continue;
 
-        auto row = problem.matrix.row(i);
-
         // Collect binary variables with positive coefficients in this row.
         // Also check that the row is "valid" for conflict detection:
         // all coefficients non-negative, all variable lower bounds non-negative.
-        struct BinEntry {
-            Index col;
-            Real coeff;
-        };
-        std::vector<BinEntry> binaries;
-        binaries.reserve(static_cast<std::size_t>(row.size()));
+        auto row = problem.matrix.row(i);
+        binaries.clear();
         bool valid = true;
-
         for (Index k = 0; k < row.size(); ++k) {
             Index j = row.indices[k];
             Real a = row.values[k];
@@ -59,84 +64,190 @@ void ConflictGraph::build(const LpProblem& problem) {
                 break;
             }
             if (col_to_bin_[j] >= 0 && a > 1e-9) {
-                binaries.push_back({j, a});
-            }
-        }
-        if (!valid || binaries.size() < 2)
-            continue;
-
-        // For each pair, check if their coefficients sum exceeds rhs.
-        // This means they conflict (can't both be 1).
-        for (Index p = 0; p < static_cast<Index>(binaries.size()); ++p) {
-            for (Index q = p + 1; q < static_cast<Index>(binaries.size()); ++q) {
-                // Round the sum down for the proof that both literals cannot hold.
-                const Real pair_min = std::nextafter(binaries[p].coeff + binaries[q].coeff, -kInf);
-                if (pair_min > rhs + 1e-9) {
-                    Literal a = {binaries[p].col, false};
-                    Literal b = {binaries[q].col, false};
-                    addConflict(a, b);
+                const Index id = Literal{j, false}.id();
+                if (!binaries.empty() && binaries.back().id == id) {
+                    binaries.back().coeff += a;  // An entry stored twice.
+                } else {
+                    binaries.push_back({id, a});
                 }
             }
         }
-
-        // Check for set-packing/partitioning: all binaries, all coeffs ~1,
-        // rhs ~1. This gives us a clique of all binaries in the row.
-        // (Already handled pairwise above, but noting the pattern.)
+        if (valid) {
+            addRow(binaries, rhs);
+        }
     }
+    countEdges(num_binaries_ > kUnlimitedBinaries);
+}
 
-    // Also handle equality rows: if row_lower == row_upper == 1 and all
-    // binary coefficients are 1, this is a set-partitioning constraint.
-    // The pairwise conflict detection above already catches this.
+void ConflictGraph::addRow(std::vector<Entry>& entries, Real rhs) {
+    if (entries.size() < 2)
+        return;
+    // The two largest coefficients: an entry that does not conflict with the
+    // largest other one conflicts with none.
+    std::size_t largest = 0;
+    Real second = -kInf;
+    for (std::size_t p = 1; p < entries.size(); ++p) {
+        if (entries[p].coeff > entries[largest].coeff) {
+            second = entries[largest].coeff;
+            largest = p;
+        } else {
+            second = std::max(second, entries[p].coeff);
+        }
+    }
+    const Real first = entries[largest].coeff;
+    if (!exceeds(first, second, rhs))
+        return;
+
+    Row row{.start = entries_.size(), .rhs = rhs};
+    const auto index = static_cast<Index>(rows_.size());
+    Real smallest = kInf;
+    Real next_smallest = kInf;
+    for (std::size_t p = 0; p < entries.size(); ++p) {
+        const Entry& entry = entries[p];
+        if (!exceeds(entry.coeff, p == largest ? second : first, rhs))
+            continue;
+        entries_.push_back(entry);
+        literal_rows_[static_cast<std::size_t>(entry.id)].push_back({index, entry.coeff});
+        next_smallest = std::min(next_smallest, std::max(smallest, entry.coeff));
+        smallest = std::min(smallest, entry.coeff);
+    }
+    row.end = entries_.size();
+    row.clique = exceeds(smallest, next_smallest, rhs);
+    rows_.push_back(row);
+}
+
+void ConflictGraph::countEdges(bool limited) {
+    reads_ += static_cast<std::int64_t>(entries_.size());
+    std::int64_t reads = 0;
+    for (const Row& row : rows_) {
+        const auto size = static_cast<std::int64_t>(row.end - row.start);
+        reads += size * size;
+        if (reads > kMaxEdgeReads)
+            break;
+    }
+    std::int64_t twice = 0;  // Each edge is seen from both of its ends.
+    if (!limited || reads <= kMaxEdgeReads) {
+        std::vector<std::uint32_t> mark(literal_rows_.size(), 0);
+        std::vector<Index> found;
+        for (std::size_t id = 0; id < literal_rows_.size(); ++id) {
+            found.clear();
+            reads_ += collectNeighbors(Literal::fromId(static_cast<Index>(id)), mark,
+                                       static_cast<std::uint32_t>(id) + 1, found);
+            twice += static_cast<std::int64_t>(found.size());
+        }
+    } else {
+        // Too many pairs to look for repeated ones: count each row's own.
+        std::vector<Real> coeffs;
+        for (const Row& row : rows_) {
+            const auto size = static_cast<std::int64_t>(row.end - row.start);
+            if (row.clique) {
+                twice += size * (size - 1);
+                continue;
+            }
+            coeffs.clear();
+            for (std::size_t k = row.start; k < row.end; ++k) {
+                coeffs.push_back(entries_[k].coeff);
+            }
+            std::ranges::sort(coeffs);
+            // As the smaller end of a pair grows, its partners start earlier.
+            std::size_t low = 0;
+            std::size_t high = coeffs.size() - 1;
+            while (low < high) {
+                if (exceeds(coeffs[low], coeffs[high], row.rhs)) {
+                    twice += 2 * static_cast<std::int64_t>(high - low);
+                    --high;
+                } else {
+                    ++low;
+                }
+            }
+        }
+    }
+    num_edges_ =
+        static_cast<Index>(std::min<std::int64_t>(twice / 2, std::numeric_limits<Index>::max()));
 }
 
 void ConflictGraph::addConflict(Literal a, Literal b) {
-    Index a_bin = toBinaryIndex(a.var);
-    Index b_bin = toBinaryIndex(b.var);
-    if (a_bin < 0 || b_bin < 0)
+    if (!isBinary(a.var) || !isBinary(b.var) || a == b || conflicts(a, b))
         return;
-    if (a.var == b.var && a.complemented == b.complemented)
-        return;
-
-    Literal a_int = {a.var, a.complemented};
-    Literal b_int = {b.var, b.complemented};
-
-    // Check if edge already exists (linear scan for small adj lists).
-    Index a_id = a_int.id();
-    Index b_id = b_int.id();
-    const Index num_lits = static_cast<Index>(adj_.size());
-    if (a_id < 0 || a_id >= num_lits || b_id < 0 || b_id >= num_lits)
-        return;
-    for (const auto& lit : adj_[a_id]) {
-        if (lit.var == b_int.var && lit.complemented == b_int.complemented) {
-            return;  // Already exists.
-        }
+    std::vector<Entry> pair{{a.id(), 1.0}, {b.id(), 1.0}};
+    addRow(pair, 1.0);
+    if (num_edges_ < std::numeric_limits<Index>::max()) {
+        ++num_edges_;
     }
-
-    adj_[a_id].push_back(b_int);
-    adj_[b_id].push_back(a_int);
-    ++num_edges_;
 }
 
-std::span<const Literal> ConflictGraph::neighbors(Literal lit) const {
-    Index bin = toBinaryIndex(lit.var);
-    if (bin < 0)
+void ConflictGraph::addCliques(std::span<const Clique> cliques) {
+    std::vector<Entry> entries;
+    for (const auto& clique : cliques) {
+        if (!std::ranges::all_of(clique.literals,
+                                 [&](const Literal& lit) { return isBinary(lit.var); })) {
+            continue;
+        }
+        entries.clear();
+        for (const auto& lit : clique.literals) {
+            entries.push_back({lit.id(), 1.0});
+        }
+        addRow(entries, 1.0);
+    }
+    countEdges(true);
+}
+
+std::span<const ConflictGraph::Incidence> ConflictGraph::rowsOf(Literal lit) const {
+    if (!isBinary(lit.var))
         return {};
-    Index id = lit.id();
-    if (id < 0 || id >= static_cast<Index>(adj_.size()))
-        return {};
-    return adj_[id];
+    return literal_rows_[static_cast<std::size_t>(lit.id())];
+}
+
+std::int64_t ConflictGraph::collectNeighbors(Literal lit, std::vector<std::uint32_t>& mark,
+                                             std::uint32_t stamp, std::vector<Index>& out) const {
+    std::int64_t reads = 0;
+    const Index self = lit.id();
+    for (const auto& [r, coeff] : rowsOf(lit)) {
+        const Row& row = rows_[static_cast<std::size_t>(r)];
+        reads += static_cast<std::int64_t>(row.end - row.start);
+        for (std::size_t k = row.start; k < row.end; ++k) {
+            const Entry& entry = entries_[k];
+            auto& seen = mark[static_cast<std::size_t>(entry.id)];
+            if (entry.id == self || seen == stamp ||
+                !(row.clique || exceeds(coeff, entry.coeff, row.rhs))) {
+                continue;
+            }
+            seen = stamp;
+            out.push_back(entry.id);
+        }
+    }
+    return reads;
+}
+
+std::vector<Literal> ConflictGraph::neighbors(Literal lit) const {
+    std::vector<std::uint32_t> mark(literal_rows_.size(), 0);
+    std::vector<Index> ids;
+    collectNeighbors(lit, mark, 1, ids);
+    std::vector<Literal> result;
+    result.reserve(ids.size());
+    for (const Index id : ids) {
+        result.push_back(Literal::fromId(id));
+    }
+    return result;
 }
 
 bool ConflictGraph::conflicts(Literal a, Literal b) const {
-    Index a_bin = toBinaryIndex(a.var);
-    if (a_bin < 0)
+    if (a == b)
         return false;
-    Index a_id = a.id();
-    if (a_id < 0 || a_id >= static_cast<Index>(adj_.size()))
-        return false;
-    for (const auto& lit : adj_[a_id]) {
-        if (lit.var == b.var && lit.complemented == b.complemented) {
+    const auto rows_a = rowsOf(a);
+    const auto rows_b = rowsOf(b);
+    auto ia = rows_a.begin();
+    auto ib = rows_b.begin();
+    while (ia != rows_a.end() && ib != rows_b.end()) {
+        if (ia->row < ib->row) {
+            ++ia;
+        } else if (ib->row < ia->row) {
+            ++ib;
+        } else if (conflictInRow(ia->row, ia->coeff, ib->coeff)) {
             return true;
+        } else {
+            ++ia;
+            ++ib;
         }
     }
     return false;
@@ -158,6 +269,10 @@ std::vector<Index> ConflictGraph::connectedComponents(Index& num_components) con
     std::vector<Index> comp(num_binaries_, -1);
     num_components = 0;
 
+    // One stamp for the whole search: a literal found once needs no second
+    // visit.
+    std::vector<std::uint32_t> mark(literal_rows_.size(), 0);
+    std::vector<Index> found;
     for (Index b = 0; b < num_binaries_; ++b) {
         if (comp[b] >= 0)
             continue;
@@ -169,17 +284,16 @@ std::vector<Index> ConflictGraph::connectedComponents(Index& num_components) con
         comp[b] = comp_id;
 
         while (!bfs.empty()) {
-            Index cur = bfs.front();
+            Index col = bin_to_col_[bfs.front()];
             bfs.pop();
-            Index col = bin_to_col_[cur];
 
             // Check both literal polarities for neighbors.
-            for (int polarity = 0; polarity < 2; ++polarity) {
-                Literal lit = {col, polarity == 1};
-                auto nbrs = neighbors(lit);
-                for (const auto& nbr : nbrs) {
-                    Index nb = toBinaryIndex(nbr.var);
-                    if (nb >= 0 && comp[nb] < 0) {
+            for (const bool complemented : {false, true}) {
+                found.clear();
+                collectNeighbors({col, complemented}, mark, 1, found);
+                for (const Index id : found) {
+                    Index nb = toBinaryIndex(Literal::fromId(id).var);
+                    if (comp[nb] < 0) {
                         comp[nb] = comp_id;
                         bfs.push(nb);
                     }

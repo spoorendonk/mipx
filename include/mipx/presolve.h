@@ -1,5 +1,6 @@
 #pragma once
 
+#include "mipx/conflict_graph.h"
 #include "mipx/core.h"
 #include "mipx/deadline.h"
 #include "mipx/lp_problem.h"
@@ -614,6 +615,10 @@ struct PresolveOptions {
     /// the set packing rows a merged clique dominates and lift the merged
     /// literals into the rows. Not with the proof log.
     bool enumeration_clique_merging = true;
+
+    /// Keep the cliques of the binary columns that the enumeration and the
+    /// probing found (Presolver::cliques()). Changes nothing in presolve.
+    bool keep_cliques = false;
     /// HiGHS's presolve probing (#726; src/presolve/presolve_probing.h):
     /// probe each binary at 1 and at 0 through the rows and the clique table
     /// the enumeration shares, in HiGHS's order and under its limits; a
@@ -957,6 +962,11 @@ public:
     /// Access the column mapping (presolved col -> original col).
     [[nodiscard]] const std::vector<Index>& colMapping() const { return col_mapping_; }
 
+    /// With PresolveOptions::keep_cliques, the cliques of the last presolve
+    /// call over its reduced problem's binary columns, by reduced index. They
+    /// hold the rows' cliques that presolve read as well as those it found.
+    [[nodiscard]] const std::vector<Clique>& cliques() const { return cliques_; }
+
     /// Access the row mapping (presolved row -> original row), as colMapping()
     /// is for columns.
     [[nodiscard]] const std::vector<Index>& rowMapping() const { return row_mapping_; }
@@ -1286,6 +1296,9 @@ private:
                                   const std::vector<bool>& row_removed);
 
     PostsolveStack postsolve_stack_;
+    void collectCliques(const LpProblem& lp, const std::vector<bool>& col_removed);
+
+    std::vector<Clique> cliques_;
     std::vector<Index> col_mapping_;  // presolved col -> original col
     std::vector<Index> row_mapping_;  // presolved row -> original row
     Index orig_num_cols_ = 0;

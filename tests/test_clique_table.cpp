@@ -1,7 +1,13 @@
 #include "mipx/clique_table.h"
 #include "mipx/cut_pool.h"
 
+#include <algorithm>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <cmath>
+#include <random>
+#include <utility>
+#include <vector>
 
 using namespace mipx;
 
@@ -41,7 +47,368 @@ bool cliqueContainsVar(const Clique& clq, Index var) {
     return false;
 }
 
+/// The table by its definition: the conflicts as an explicit list per
+/// literal, pair by pair, and each clique compared with every other.
+struct ReferenceTable {
+    std::vector<std::vector<Literal>> neighbors;
+    std::vector<Clique> cliques;
+    Index num_edges = 0;
+
+    explicit ReferenceTable(const LpProblem& prob)
+        : neighbors(2 * static_cast<std::size_t>(prob.num_cols)) {
+        for (Index i = 0; i < prob.num_rows; ++i) {
+            const auto row = prob.matrix.row(i);
+            const Real rhs = prob.row_upper[i];
+            if (std::ranges::any_of(row.values, [](Real a) { return a < 0.0; })) {
+                continue;
+            }
+            for (Index p = 0; p < row.size(); ++p) {
+                for (Index q = p + 1; q < row.size(); ++q) {
+                    const Literal a{row.indices[p], false};
+                    const Literal b{row.indices[q], false};
+                    if (std::nextafter(row.values[p] + row.values[q], -kInf) > rhs + 1e-9 &&
+                        !conflicts(a, b)) {
+                        neighbors[a.id()].push_back(b);
+                        neighbors[b.id()].push_back(a);
+                        ++num_edges;
+                    }
+                }
+            }
+        }
+        for (Index i = 0; i < prob.num_rows; ++i) {
+            const auto row = prob.matrix.row(i);
+            if (prob.row_upper[i] == 1.0 && row.size() >= 2 &&
+                std::ranges::all_of(row.values, [](Real a) { return a == 1.0; })) {
+                Clique clique;
+                clique.is_equality = prob.row_lower[i] == 1.0;
+                for (const Index j : row.indices) {
+                    clique.literals.push_back({j, false});
+                }
+                cliques.push_back(clique);
+            }
+        }
+        std::vector<bool> processed(prob.num_cols, false);
+        for (Index j = 0; j < prob.num_cols; ++j) {
+            Clique clique{.literals = {{j, false}}};
+            if (processed[j] || neighbors[clique.literals[0].id()].empty()) {
+                continue;
+            }
+            extend(clique);
+            for (const auto& lit : clique.literals) {
+                processed[lit.var] = true;
+            }
+            cliques.push_back(clique);
+        }
+        subsume();
+    }
+
+    [[nodiscard]] bool conflicts(Literal a, Literal b) const {
+        return std::ranges::contains(neighbors[a.id()], b);
+    }
+
+    void extend(Clique& clique) const {
+        for (const auto& candidate : neighbors[clique.literals[0].id()]) {
+            if (std::ranges::all_of(clique.literals, [&](const Literal& lit) {
+                    return !(lit == candidate) && conflicts(lit, candidate);
+                })) {
+                clique.literals.push_back(candidate);
+            }
+        }
+    }
+
+    void subsume() {
+        const auto holds = [](const Clique& big, const Clique& small) {
+            return std::ranges::all_of(small.literals, [&](const Literal& lit) {
+                return std::ranges::contains(big.literals, lit);
+            });
+        };
+        std::vector<Clique> kept;
+        for (std::size_t i = 0; i < cliques.size(); ++i) {
+            bool dead = false;
+            for (std::size_t j = 0; j < cliques.size() && !dead; ++j) {
+                dead = i != j && holds(cliques[j], cliques[i]) &&
+                       (cliques[j].literals.size() > cliques[i].literals.size() || j < i);
+            }
+            if (!dead) {
+                kept.push_back(cliques[i]);
+            }
+        }
+        cliques = std::move(kept);
+    }
+};
+
+void checkSameTable(const CliqueTable& table, const ReferenceTable& reference) {
+    REQUIRE(static_cast<std::size_t>(table.numCliques()) == reference.cliques.size());
+    std::int64_t literals = 0;
+    for (Index i = 0; i < table.numCliques(); ++i) {
+        const auto& expected = reference.cliques[static_cast<std::size_t>(i)];
+        CHECK(table.clique(i).literals == expected.literals);
+        CHECK(table.clique(i).is_equality == expected.is_equality);
+        literals += static_cast<std::int64_t>(expected.literals.size());
+        for (const auto& lit : expected.literals) {
+            CHECK(std::ranges::contains(table.cliquesOf(lit), i));
+        }
+    }
+    CHECK(table.numLiterals() == literals);
+}
+
+/// Set packing, set partitioning and knapsack rows, some with a negative
+/// coefficient, over @p n binaries.
+LpProblem randomPackingModel(std::mt19937& rng, Index n, Index m) {
+    const auto draw = [&](int lo, int hi) { return std::uniform_int_distribution(lo, hi)(rng); };
+    LpProblem prob;
+    prob.num_cols = n;
+    prob.num_rows = m;
+    prob.col_lower.assign(n, 0.0);
+    prob.col_upper.assign(n, 1.0);
+    prob.col_type.assign(n, VarType::Binary);
+    prob.obj.assign(n, 0.0);
+    std::vector<Triplet> entries;
+    std::vector<Index> cols(n);
+    for (Index j = 0; j < n; ++j) {
+        cols[j] = j;
+    }
+    for (Index i = 0; i < m; ++i) {
+        std::ranges::shuffle(cols, rng);
+        const int size = draw(1, std::min<int>(n, 7));
+        const bool knapsack = draw(0, 1) == 1;
+        for (int k = 0; k < size; ++k) {
+            const Real a = knapsack ? draw(draw(0, 19) == 0 ? -1 : 1, 9) : 1.0;
+            if (a != 0.0) {
+                entries.push_back({i, cols[k], a});
+            }
+        }
+        prob.row_upper.push_back(knapsack ? draw(3, 14) : 1.0);
+        prob.row_lower.push_back(!knapsack && draw(0, 2) == 0 ? 1.0 : -kInf);
+    }
+    prob.matrix = SparseMatrix(m, n, entries);
+    return prob;
+}
+
 }  // namespace
+
+TEST_CASE("CliqueTable: random models give the table of the definition", "[clique_table]") {
+    std::mt19937 rng(1070);
+    Index subsumed = 0;
+    Index extended = 0;
+    Index replaced = 0;
+    for (int trial = 0; trial < 300; ++trial) {
+        const Index n = std::uniform_int_distribution<Index>(3, 24)(rng);
+        const Index m = std::uniform_int_distribution<Index>(1, 30)(rng);
+        const auto prob = randomPackingModel(rng, n, m);
+        INFO("trial " << trial);
+        ReferenceTable reference(prob);
+        ConflictGraph graph;
+        graph.build(prob);
+        CHECK(graph.numEdges() == reference.num_edges);
+        for (Index j = 0; j < n; ++j) {
+            CHECK(graph.neighbors({j, false}) == reference.neighbors[Literal{j, false}.id()]);
+            for (Index k = 0; k < n; ++k) {
+                CHECK(graph.conflicts({j, false}, {k, false}) ==
+                      reference.conflicts({j, false}, {k, false}));
+            }
+        }
+        CliqueTable table;
+        table.build(prob, graph);
+        CHECK_FALSE(table.truncated());
+        checkSameTable(table, reference);
+
+        // Two cuts, whose own literals need not conflict in the rows.
+        for (int c = 0; c < 2; ++c) {
+            const Index a = std::uniform_int_distribution<Index>(0, n - 2)(rng);
+            const Index b = std::uniform_int_distribution<Index>(a + 1, n - 1)(rng);
+            Cut cut;
+            cut.indices = {a, b};
+            cut.values = {1.0, 1.0};
+            cut.lower = -kInf;
+            cut.upper = 1.0;
+            CHECK(table.extractFromCut(cut, prob, graph) == 1);
+            Clique clique{.literals = {{a, false}, {b, false}}};
+            reference.extend(clique);
+            extended += static_cast<Index>(clique.literals.size() > 2);
+            reference.cliques.push_back(clique);
+        }
+        // Comparing only the cuts' cliques with the table gives the same.
+        const Index from = table.numCliques() - 2;
+        CliqueTable whole = table;
+        const auto before = reference.cliques.size();
+        reference.subsume();
+        const auto removed = static_cast<Int>(before - reference.cliques.size());
+        subsumed += removed;
+        CHECK(whole.mergeAndSubsume() == removed);
+        checkSameTable(whole, reference);
+        CHECK(table.mergeAndSubsume(from) == removed);
+        checkSameTable(table, reference);
+        replaced += static_cast<Index>(table.numCliques() < from);
+    }
+    CHECK(subsumed > 0);
+    CHECK(extended > 0);
+    CHECK(replaced > 0);  // Cuts took the place of the table's own cliques.
+}
+
+TEST_CASE("CliqueTable: no limit cuts a table of 2,000 binaries", "[clique_table]") {
+    // Every row is 2 x_0 + ... + 2 x_{n-2} + 9 x_{n-1} <= 10: each column
+    // conflicts with the last one alone, and each pair is in every row. The
+    // rows take more reads than a larger model may spend.
+    constexpr Index m = 26;
+    const auto build = [](Index n, std::span<const Clique> known) {
+        LpProblem prob;
+        prob.num_cols = n;
+        prob.num_rows = m;
+        prob.col_lower.assign(n, 0.0);
+        prob.col_upper.assign(n, 1.0);
+        prob.col_type.assign(n, VarType::Binary);
+        prob.obj.assign(n, 0.0);
+        prob.row_lower.assign(m, -kInf);
+        prob.row_upper.assign(m, 10.0);
+        std::vector<Triplet> entries;
+        for (Index i = 0; i < m; ++i) {
+            for (Index j = 0; j < n; ++j) {
+                entries.push_back({i, j, j + 1 == n ? 9.0 : 2.0});
+            }
+        }
+        prob.matrix = SparseMatrix(m, n, entries);
+        ConflictGraph graph;
+        graph.build(prob);
+        CliqueTable table;
+        table.build(prob, graph, known);
+        return std::pair{graph.numEdges(), std::move(table)};
+    };
+
+    constexpr Index n = ConflictGraph::kUnlimitedBinaries;
+    const auto [edges, table] = build(n, {});
+    CHECK(edges == n - 1);
+    CHECK_FALSE(table.truncated());
+    CHECK(table.numCliques() == n - 1);
+
+    // One binary more, or a clique from elsewhere, and the limits hold.
+    CHECK(build(n + 1, {}).second.truncated());
+    const std::vector<Clique> known{{.literals = {{0, false}, {n - 1, false}}}};
+    CHECK(build(n, known).second.truncated());
+}
+
+TEST_CASE("CliqueTable: an entry stored twice in a row is one member", "[clique_table]") {
+    // x + y <= 1 and x + x + z <= 1. Counted twice, x would stand for y in the
+    // second row, and {x, y, z} would cut off the feasible point y = z = 1.
+    // Then the same with the second row a clique from elsewhere.
+    const bool from_row = GENERATE(true, false);
+    LpProblem prob;
+    prob.num_cols = 3;
+    prob.num_rows = from_row ? 2 : 1;
+    prob.col_lower.assign(3, 0.0);
+    prob.col_upper.assign(3, 1.0);
+    prob.col_type.assign(3, VarType::Binary);
+    prob.obj.assign(3, 0.0);
+    prob.row_lower.assign(prob.num_rows, -kInf);
+    prob.row_upper.assign(prob.num_rows, 1.0);
+    prob.matrix = SparseMatrix(0, 3);
+    prob.matrix.addRow(std::vector<Index>{0, 1}, std::vector<Real>{1.0, 1.0});
+    if (from_row) {
+        prob.matrix.addRow(std::vector<Index>{0, 0, 2}, std::vector<Real>{1.0, 1.0, 1.0});
+        REQUIRE(prob.matrix.numNonzeros() == 5);
+    }
+
+    ConflictGraph graph;
+    graph.build(prob);
+    if (!from_row) {
+        const std::vector<Clique> doubled{{.literals = {{0, false}, {0, false}, {2, false}}}};
+        graph.addCliques(doubled);
+    }
+    CHECK(graph.conflicts({0, false}, {2, false}));
+    CHECK_FALSE(graph.conflicts({1, false}, {2, false}));
+    CliqueTable table;
+    table.build(prob, graph);
+    REQUIRE(table.numCliques() > 0);
+    for (Index i = 0; i < table.numCliques(); ++i) {
+        CHECK_FALSE(
+            (cliqueContainsVar(table.clique(i), 1) && cliqueContainsVar(table.clique(i), 2)));
+    }
+}
+
+TEST_CASE("ConflictGraph: the coefficients of an entry stored twice add up", "[clique_table]") {
+    // 3x + 5x + 5y + 6z <= 8 is 8x + 5y + 6z <= 8: all three conflict.
+    LpProblem prob;
+    prob.num_cols = 3;
+    prob.num_rows = 1;
+    prob.col_lower.assign(3, 0.0);
+    prob.col_upper.assign(3, 1.0);
+    prob.col_type.assign(3, VarType::Binary);
+    prob.obj.assign(3, 0.0);
+    prob.row_lower = {-kInf};
+    prob.row_upper = {8.0};
+    prob.matrix = SparseMatrix(0, 3);
+    prob.matrix.addRow(std::vector<Index>{0, 0, 1, 2}, std::vector<Real>{3.0, 5.0, 5.0, 6.0});
+
+    ConflictGraph graph;
+    graph.build(prob);
+    CHECK(graph.numEdges() == 3);
+    CHECK(graph.conflicts({0, false}, {1, false}));
+    CliqueTable table;
+    table.build(prob, graph);
+    REQUIRE(table.numCliques() == 1);
+    CHECK(table.clique(0).literals.size() == 3);
+}
+
+TEST_CASE("CliqueTable: a clique with an entry stored twice holds no other", "[clique_table]") {
+    // Literals 0 and 64 share a bit of the subsumption's signatures, and x0 is
+    // twice in the second row: counted so, that row would hold {x0, x32}.
+    LpProblem prob;
+    prob.num_cols = 33;
+    prob.num_rows = 8;
+    prob.col_lower.assign(33, 0.0);
+    prob.col_upper.assign(33, 1.0);
+    prob.col_type.assign(33, VarType::Binary);
+    prob.obj.assign(33, 0.0);
+    prob.row_lower.assign(8, -kInf);
+    prob.row_upper.assign(8, 1.0);
+    prob.matrix = SparseMatrix(0, 33);
+    prob.matrix.addRow(std::vector<Index>{0, 32}, std::vector<Real>{1.0, 1.0});
+    prob.matrix.addRow(std::vector<Index>{0, 0, 5}, std::vector<Real>{1.0, 1.0, 1.0});
+    for (Index k = 10; k < 16; ++k) {
+        prob.matrix.addRow(std::vector<Index>{k, 32}, std::vector<Real>{1.0, 1.0});
+    }
+    ConflictGraph graph;
+    graph.build(prob);
+    CliqueTable table;
+    table.build(prob, graph);
+    bool found = false;
+    for (Index i = 0; i < table.numCliques(); ++i) {
+        found = found ||
+                (cliqueContainsVar(table.clique(i), 0) && cliqueContainsVar(table.clique(i), 32));
+    }
+    CHECK(found);
+}
+
+TEST_CASE("CliqueTable: a row over many binaries is one clique", "[clique_table]") {
+    // 40,000 binaries in one row hold 800 million pairs, which no build may
+    // list; a second row repeats half of the first.
+    constexpr Index n = 40'000;
+    LpProblem prob;
+    prob.num_cols = n;
+    prob.num_rows = 2;
+    prob.row_lower = {-kInf, -kInf};
+    prob.row_upper = {1.0, 1.0};
+    prob.col_lower.assign(n, 0.0);
+    prob.col_upper.assign(n, 1.0);
+    prob.col_type.assign(n, VarType::Binary);
+    prob.obj.assign(n, 0.0);
+    std::vector<Triplet> entries;
+    for (Index j = 0; j < n; ++j) {
+        entries.push_back({0, j, 1.0});
+        if (j % 2 == 0) {
+            entries.push_back({1, j, 1.0});
+        }
+    }
+    prob.matrix = SparseMatrix(2, n, entries);
+    ConflictGraph graph;
+    graph.build(prob);
+    CliqueTable table;
+    table.build(prob, graph);
+    CHECK_FALSE(table.truncated());
+    REQUIRE(table.numCliques() == 1);
+    CHECK(table.clique(0).literals.size() == static_cast<std::size_t>(n));
+    CHECK(table.numReads() < 20 * static_cast<std::int64_t>(n));
+}
 
 TEST_CASE("CliqueTable: build from set-packing", "[clique_table]") {
     auto prob = makeFiveBinarySetPacking();
@@ -201,6 +568,94 @@ TEST_CASE("CliqueTable: extractFromCut", "[clique_table]") {
     const auto& new_clq = table.clique(table.numCliques() - 1);
     CHECK(cliqueContainsVar(new_clq, 2));
     CHECK(cliqueContainsVar(new_clq, 3));
+}
+
+TEST_CASE("CliqueTable: extractFromCut with complemented columns", "[clique_table]") {
+    LpProblem prob;
+    prob.num_cols = 4;
+    prob.num_rows = 1;
+    prob.matrix = SparseMatrix(1, 4, {{0, 0, 1.0}, {0, 1, 1.0}});
+    prob.row_lower = {-kInf};
+    prob.row_upper = {1.0};
+    prob.col_lower = {0.0, 0.0, 0.0, 0.0};
+    prob.col_upper = {1.0, 1.0, 1.0, 1.0};
+    prob.col_type = {VarType::Binary, VarType::Binary, VarType::Binary, VarType::Binary};
+    prob.obj = {0.0, 0.0, 0.0, 0.0};
+    ConflictGraph graph;
+    graph.build(prob);
+    CliqueTable table;
+    table.build(prob, graph);
+    const Index before = table.numCliques();
+
+    // x1 - x2 - x3 <= -1 is x1 + (1 - x2) + (1 - x3) <= 1.
+    Cut cut;
+    cut.indices = {1, 2, 3};
+    cut.values = {1.0, -1.0, -1.0};
+    cut.lower = -kInf;
+    cut.upper = -1.0;
+    cut.family = CutFamily::Clique;
+    CHECK(table.extractFromCut(cut, prob, graph) == 0);  // Only when asked.
+    REQUIRE(table.extractFromCut(cut, prob, graph, true) == 1);
+    CHECK(table.numCliques() == before + 1);
+    CHECK(table.clique(before).literals == std::vector<Literal>{{1, false}, {2, true}, {3, true}});
+
+    // With a right-hand side one larger, two of the literals may be 1.
+    cut.upper = 0.0;
+    CHECK(table.extractFromCut(cut, prob, graph, true) == 0);
+    // Another coefficient than 1 or -1 is no clique.
+    cut.upper = -1.0;
+    cut.values = {1.0, -2.0, -1.0};
+    CHECK(table.extractFromCut(cut, prob, graph, true) == 0);
+    CHECK(table.numCliques() == before + 1);
+}
+
+TEST_CASE("CliqueTable: known cliques join the graph and the table", "[clique_table]") {
+    // x0 + x1 <= 1, and from elsewhere x0 + (1 - x2) <= 1 and
+    // x1 + (1 - x2) <= 1: together the clique {x0, x1, 1 - x2}. x3 is a
+    // general integer.
+    LpProblem prob;
+    prob.num_cols = 4;
+    prob.num_rows = 1;
+    prob.matrix = SparseMatrix(1, 4, {{0, 0, 1.0}, {0, 1, 1.0}});
+    prob.row_lower = {-kInf};
+    prob.row_upper = {1.0};
+    prob.col_lower = {0.0, 0.0, 0.0, 0.0};
+    prob.col_upper = {1.0, 1.0, 1.0, 5.0};
+    prob.col_type = {VarType::Binary, VarType::Binary, VarType::Binary, VarType::Integer};
+    prob.obj = {0.0, 0.0, 0.0, 0.0};
+    std::vector<Clique> known(3);
+    known[0].literals = {{0, false}, {2, true}};
+    known[1].literals = {{1, false}, {2, true}};
+    known[2].literals = {{0, false}, {3, false}};  // Not over binaries: left out.
+
+    ConflictGraph graph;
+    graph.build(prob);
+    CHECK(graph.numEdges() == 1);
+    graph.addCliques(known);
+    CHECK(graph.numEdges() == 3);
+    CHECK(graph.conflicts({2, true}, {0, false}));
+    CHECK_FALSE(graph.conflicts({2, false}, {0, false}));
+    CHECK_FALSE(graph.conflicts({3, false}, {0, false}));
+
+    CliqueTable table;
+    table.build(prob, graph, known);
+    table.mergeAndSubsume();
+    REQUIRE(table.numCliques() == 1);
+    CHECK(table.clique(0).literals.size() == 3);
+
+    // x0 = 1 fixes x1 to 0 and x2 to 1.
+    const std::vector<Real> lower = {1.0, 0.0, 0.0, 0.0};
+    std::vector<CliqueTable::BoundUpdate> updates;
+    REQUIRE(table.propagate(lower, prob.col_upper, updates));
+    REQUIRE(updates.size() == 2);
+    for (const auto& update : updates) {
+        if (update.col == 1) {
+            CHECK(update.new_upper == 0.0);
+        } else {
+            CHECK(update.col == 2);
+            CHECK(update.new_lower == 1.0);
+        }
+    }
 }
 
 TEST_CASE("CliqueTable: separateCliqueCover", "[clique_table]") {

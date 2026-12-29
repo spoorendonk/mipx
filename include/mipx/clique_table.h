@@ -5,18 +5,13 @@
 #include "mipx/cut_pool.h"
 #include "mipx/lp_problem.h"
 
+#include <algorithm>
+#include <cstdint>
+#include <limits>
 #include <span>
 #include <vector>
 
 namespace mipx {
-
-/// A clique is a set of literals that are mutually conflicting.
-/// At most one of the literals in a clique can be 1 simultaneously.
-struct Clique {
-    std::vector<Literal> literals;
-    bool is_equality = false;  // If true, exactly one literal must be 1.
-    bool from_sos1 = false;    // If true, originated from an SOS1 constraint.
-};
 
 /// Persistent clique table with maximal clique detection, merging,
 /// and subsumption.
@@ -27,17 +22,38 @@ public:
     /// Build the clique table from problem data and conflict graph.
     /// Detects maximal cliques via greedy extension from the conflict graph.
     /// Also extracts cliques from SOS1 constraints.
-    void build(const LpProblem& problem, const ConflictGraph& graph);
+    /// Over ConflictGraph::kUnlimitedBinaries binaries, or with @p known, the
+    /// literals stored and the entries read are limited, by counts and not by
+    /// time; a build that reaches a limit keeps the cliques it has
+    /// (truncated()).
+    /// @p known are cliques valid for @p problem from elsewhere, such as
+    /// presolve's probing; those with a column the graph does not track, or
+    /// with fewer than two literals, are left out. The graph should have them
+    /// too (ConflictGraph::addCliques), for the extensions to use them.
+    void build(const LpProblem& problem, const ConflictGraph& graph,
+               std::span<const Clique> known = {});
 
     /// Extract cliques from a new cut added to the pool.
-    /// Returns the number of new cliques found.
-    Int extractFromCut(const Cut& cut, const LpProblem& problem, const ConflictGraph& graph);
+    /// Returns the number of new cliques found. With @p complemented also from
+    /// a cut whose terms of coefficient -1 stand for complemented literals.
+    Int extractFromCut(const Cut& cut, const LpProblem& problem, const ConflictGraph& graph,
+                       bool complemented = false);
 
     /// Undo appends since a saved numCliques(), before merging or subsumption.
     void truncate(Index count);
 
     /// Number of cliques stored.
     [[nodiscard]] Index numCliques() const { return static_cast<Index>(cliques_.size()); }
+
+    /// Number of literals the cliques hold together.
+    [[nodiscard]] std::int64_t numLiterals() const { return num_literals_; }
+
+    /// Entries of the graph and of the cliques read so far to build the table.
+    [[nodiscard]] std::int64_t numReads() const { return reads_; }
+
+    /// True when a limit stopped an extension or a subsumption, so that
+    /// cliques may be missing, not maximal, or held in others.
+    [[nodiscard]] bool truncated() const { return truncated_; }
 
     /// Access a clique by index.
     [[nodiscard]] const Clique& clique(Index i) const { return cliques_[i]; }
@@ -48,7 +64,9 @@ public:
     /// Perform clique merging and subsumption.
     /// Removes cliques that are subsets of other cliques.
     /// Returns the number of cliques removed.
-    Int mergeAndSubsume();
+    /// Give the first clique added since the last call as @p from to compare
+    /// only those and later ones with the table.
+    Int mergeAndSubsume(Index from = 0);
 
     /// Separate violated clique cover inequalities from the current LP solution.
     /// Returns the number of cuts added to the pool.
@@ -110,8 +128,26 @@ private:
                        std::vector<BoundUpdate>& updates, PropagationFailure* failure,
                        Int* visits_left, Index& next, std::span<const Index> selected = {}) const;
 
-    /// Greedy extension of a partial clique to a maximal clique.
-    void extendClique(Clique& clique, const ConflictGraph& graph) const;
+    /// Literals a table may hold: this, plus ten per nonzero of the model, as
+    /// presolve's table (PresolveCliqueTable::setMaxEntries).
+    static constexpr std::int64_t kMinLiteralLimit = 2'000'000;
+    /// Entries read by the extensions of a build, by the extension of one
+    /// cut, and by one subsumption.
+    static constexpr std::int64_t kMaxBuildReads = 100'000'000;
+    static constexpr std::int64_t kMaxCutReads = 10'000'000;
+    static constexpr std::int64_t kMaxSubsumptionReads = 100'000'000;
+    /// Entries read by all the work on a table after its build.
+    static constexpr std::int64_t kMaxLaterReads = 500'000'000;
+
+    /// The value of reads_ at which work given @p reads more has to stop.
+    [[nodiscard]] std::int64_t readLimit(std::int64_t reads) const {
+        return limited_ ? std::min(reads_ + reads, last_read_)
+                        : std::numeric_limits<std::int64_t>::max();
+    }
+
+    /// Greedy extension of a partial clique to a maximal clique, until
+    /// reads_ reaches @p read_limit.
+    void extendClique(Clique& clique, const ConflictGraph& graph, std::int64_t read_limit);
 
     /// Add a clique, maintaining the literal-to-clique index.
     void addClique(Clique clique);
@@ -129,6 +165,25 @@ private:
     /// Per column: whether the graph the table was built from tracks it as
     /// binary.
     std::vector<bool> binary_;
+
+    std::int64_t num_literals_ = 0;
+    bool limited_ = true;
+    std::int64_t max_literals_ = kMinLiteralLimit;
+    std::int64_t reads_ = 0;
+    /// The value of reads_ at which all work stops, set at the build's end.
+    std::int64_t last_read_ = std::numeric_limits<std::int64_t>::max();
+    bool truncated_ = false;
+
+    /// extendClique's arrays over the graph's literals and rows, kept from
+    /// one call to the next.
+    struct Scratch {
+        std::vector<std::uint32_t> mark;
+        std::uint32_t stamp = 0;
+        std::vector<Index> members;
+        std::vector<Real> smallest;
+        std::vector<Index> candidates;
+    };
+    Scratch scratch_;
 };
 
 }  // namespace mipx

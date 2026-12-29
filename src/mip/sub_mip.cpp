@@ -457,6 +457,8 @@ bool MipSolver::loadRootDomain(const DualSimplexSolver& lp, DomainPropagator& do
     domain.load(problem_);
     if (cliquePropagationActive()) {
         domain.setCliqueTable(&clique_table_);
+        // A dive propagates after every fixing, too often to scan a large table.
+        domain.setIncrementalCliques(node_clique_propagation_);
     }
     for (Index j = 0; j < n; ++j) {
         lp.getColBounds(j, lower[j], upper[j]);
@@ -752,8 +754,13 @@ struct MipSolver::SubMipDive {
             return false;
         }
         const LpProblem& problem = solver.problem_;
-        intcols = orderedIntegerColumns(
-            problem, solver.cliquePropagationActive() ? &solver.clique_table_ : nullptr);
+        // The clique score only breaks ties. On larger models it is left out:
+        // the one case known, neos-960392, was lost through the order it gave
+        // (#1070).
+        constexpr Int kMaxOrderBinaries = 2000;
+        const bool score_cliques = solver.cliquePropagationActive() &&
+                                   solver.clique_stats_.num_binaries <= kMaxOrderBinaries;
+        intcols = orderedIntegerColumns(problem, score_cliques ? &solver.clique_table_ : nullptr);
         // With every integer column fixed, the dive's first LP settles it.
         std::erase_if(intcols, [&](Index j) { return domain.getLower(j) == domain.getUpper(j); });
         lp_lower = global_lower;

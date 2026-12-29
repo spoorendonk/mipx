@@ -454,6 +454,10 @@ HelpGroup rootGroup(const CliOptions& c) {
              onOff(s.isCliqueTableEnabled())},
             {"--clique-max-binaries", "N", "Most binary columns for the clique table",
              number(s.getCliqueMaxBinaries())},
+            {"--[no-]clique-table-probing", "",
+             "Add to the clique table what presolve's probing found, and clique cuts with "
+             "complemented columns",
+             onOff(s.getCliqueTableProbing())},
             {"--[no-]node-clique-propagation", "",
              "Propagate the clique table at every node before its LP",
              onOff(s.getNodeCliquePropagation())},

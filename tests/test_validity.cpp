@@ -2961,6 +2961,91 @@ TEST_CASE("Validity: conflicts and cliques hold at every feasible point", "[vali
     CHECK(num_cliques > 0);
 }
 
+TEST_CASE("Validity: presolve's cliques hold at every feasible point of its reduced model",
+          "[validity]") {
+    std::vector<LpProblem> models = auditModels(1070, 300, true);
+    // Binary models, whose columns outlive presolve more often.
+    std::mt19937 rng(1070);
+    for (int t = 0; t < 300; ++t) {
+        LpProblem lp;
+        lp.num_cols = 6 + t % 4;
+        lp.num_rows = 5;
+        for (Index j = 0; j < lp.num_cols; ++j) {
+            lp.obj.push_back(static_cast<Real>(rng() % 11U) - 5.0);
+            lp.col_lower.push_back(0.0);
+            lp.col_upper.push_back(1.0);
+            lp.col_type.push_back(VarType::Binary);
+        }
+        std::vector<Triplet> entries;
+        for (Index i = 0; i < lp.num_rows; ++i) {
+            Real most = 0.0;
+            for (Index j = 0; j < lp.num_cols; ++j) {
+                if (rng() % 2U == 0) {
+                    const Real size = static_cast<Real>(rng() % 4U) + 1.0;
+                    const Real a = rng() % 3U == 0 ? -size : size;
+                    entries.push_back({i, j, a});
+                    most += std::max(a, 0.0);
+                }
+            }
+            lp.row_lower.push_back(-kInf);
+            lp.row_upper.push_back(std::floor(most / 2.0));
+        }
+        lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, entries);
+        models.push_back(std::move(lp));
+    }
+
+    Index num_cliques = 0;
+    Index num_complemented = 0;
+    for (std::size_t t = 0; t < models.size(); ++t) {
+        const LpProblem lp = linearized(models[t]);
+        PresolveOptions options = PresolveOptions::mip();
+        Presolver plain;
+        plain.setOptions(options);
+        const LpProblem expected = plain.presolve(lp);
+        options.keep_cliques = true;
+        Presolver presolver;
+        presolver.setOptions(options);
+        const LpProblem reduced = presolver.presolve(lp);
+        INFO("model " << t << ":\n" << describe(lp) << "reduced:\n" << describe(reduced));
+        // Keeping the cliques changes nothing in presolve.
+        CHECK(plain.cliques().empty());
+        CHECK(presolver.isInfeasible() == plain.isInfeasible());
+        CHECK(describe(reduced) == describe(expected));
+        if (presolver.isInfeasible()) {
+            CHECK(presolver.cliques().empty());
+            continue;
+        }
+        for (const Clique& clique : presolver.cliques()) {
+            ++num_cliques;
+            CHECK(clique.literals.size() >= 2);
+            for (const Literal lit : clique.literals) {
+                REQUIRE(lit.var >= 0);
+                REQUIRE(lit.var < reduced.num_cols);
+                CHECK(isBinaryColumn(reduced, lit.var));
+                num_complemented += lit.complemented ? 1 : 0;
+            }
+        }
+        forEachFeasible(
+            reduced,
+            [&](const Slice& s) {
+                INFO("feasible point" << describe(s.x));
+                for (std::size_t c = 0; c < presolver.cliques().size(); ++c) {
+                    const Clique& clique = presolver.cliques()[c];
+                    const auto count = std::ranges::count_if(
+                        clique.literals, [&](Literal lit) { return literalTrue(s.x, lit); });
+                    INFO("clique " << c);
+                    CHECK(count <= 1);
+                    if (clique.is_equality) {
+                        CHECK(count == 1);
+                    }
+                }
+            },
+            true);
+    }
+    CHECK(num_cliques > 0);
+    CHECK(num_complemented > 0);
+}
+
 TEST_CASE("Validity: symmetry handling keeps an image of every feasible point", "[validity]") {
     // The solver detects orbits of interchangeable columns, adds the cut
     // x_variable <= x_canonical for each orbital fix, and at every node raises
@@ -4041,6 +4126,11 @@ TEST_CASE("Validity: end-to-end solves under the opt-in families, every incumben
         {"probing (opt-in) with the default clique table",
          [](MipSolver& s) { s.setProbingEnabled(true); }},
         {"clique table off", [](MipSolver& s) { s.setCliqueTableEnabled(false); }},
+        {"cliques from probing and cuts, propagated at every node (opt-in)",
+         [](MipSolver& s) {
+             s.setCliqueTableProbing(true);
+             s.setNodeCliquePropagation(true);
+         }},
         {"coefficient tightening (opt-in)", coefficientTightening},
         {"objective propagation off",
          [](MipSolver& s) { s.setObjectivePropagationEnabled(false); }},

@@ -1771,7 +1771,7 @@ void MipSolver::load(const LpProblem& problem) {
     loaded_ = true;
 }
 
-void MipSolver::buildCliqueTable() {
+void MipSolver::buildCliqueTable(std::span<const Clique> known) {
     clique_stats_ = {};
     clique_stats_.enabled = isCliqueTableEnabled();
     conflict_graph_ = ConflictGraph{};
@@ -1793,11 +1793,6 @@ void MipSolver::buildCliqueTable() {
     if (num_binaries < 2) {
         return;
     }
-    // Both builds are superlinear in the binary count: the conflict graph
-    // materializes every pairwise edge, and mergeAndSubsume is quadratic in
-    // the clique count. Left ungated this costs tens of seconds and hundreds
-    // of megabytes on a large set-packing model before the root LP even
-    // starts, so cap it the way probing and cut separation are capped.
     if (num_binaries > clique_max_binaries_) {
         clique_stats_.skipped_too_large = true;
         if (verbose_) {
@@ -1809,16 +1804,26 @@ void MipSolver::buildCliqueTable() {
 
     const auto t0 = SolveClock::now();
     conflict_graph_.build(problem_);
-    clique_table_.build(problem_, conflict_graph_);
+    if (!known.empty()) {
+        conflict_graph_.addCliques(known);
+    }
+    clique_table_.build(problem_, conflict_graph_, known);
     clique_stats_.build_time_seconds =
         std::chrono::duration<double>(SolveClock::now() - t0).count();
     clique_stats_.num_conflict_edges = conflict_graph_.numEdges();
     clique_stats_.num_cliques = clique_table_.numCliques();
+    clique_stats_.num_literals = clique_table_.numLiterals();
+    clique_stats_.cliques_from_presolve = static_cast<Int>(known.size());
+    clique_stats_.truncated = clique_table_.truncated();
 
     if (verbose_ && clique_stats_.num_cliques > 0) {
-        log_.log("Clique table: %d binaries, %d conflict edges, %d cliques (%.3fs)\n\n",
-                 clique_stats_.num_binaries, clique_stats_.num_conflict_edges,
-                 clique_stats_.num_cliques, clique_stats_.build_time_seconds);
+        log_.log(
+            "Clique table: %d binaries, %d conflict edges, %d cliques, %lld literals, %d cliques "
+            "from presolve%s (%.3fs)\n\n",
+            clique_stats_.num_binaries, clique_stats_.num_conflict_edges, clique_stats_.num_cliques,
+            static_cast<long long>(clique_stats_.num_literals), clique_stats_.cliques_from_presolve,
+            clique_stats_.truncated ? ", stopped at its limit" : "",
+            clique_stats_.build_time_seconds);
     }
 }
 
@@ -8704,6 +8709,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         if (root_restart_stats_.restarts > 0) {
             presolve_options.enable_late_rounds = false;
         }
+        presolve_options.keep_cliques = clique_table_probing_;
         presolver.setOptions(presolve_options);
         if (loaded_jump_point != nullptr) {
             presolver.setObjectiveCutoff(restart_cutoff_);
@@ -9115,11 +9121,16 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
 
     // Root conflict graph and clique table over the presolved problem. Built
     // before probing so both root separation and node propagation see it.
-    buildCliqueTable();
+    // Presolve's cliques hold for its reduced model, so they go with it.
+    buildCliqueTable(clique_table_probing_ && did_presolve ? std::span(presolver.cliques())
+                                                           : std::span<const Clique>{});
     // Charge what the build produced, not its wall-clock time: total_work is
     // deterministic, and replays compare it exactly.
-    total_work +=
-        (static_cast<double>(clique_stats_.num_conflict_edges) + clique_stats_.num_cliques) * 1e-6;
+    // Over the unlimited size the edges are too many to stand for the work.
+    const auto clique_reads = conflict_graph_.numBinaries() > ConflictGraph::kUnlimitedBinaries
+                                  ? conflict_graph_.numReads() + clique_table_.numReads()
+                                  : std::int64_t{clique_stats_.num_conflict_edges};
+    total_work += static_cast<double>(clique_reads + clique_stats_.num_cliques) * 1e-6;
 
     // Root probing: discover implications, variable bounds, and fixings.
     if ((probing_enabled_ || systematic_probing_enabled_) && !discrete_vars.empty()) {
@@ -11487,9 +11498,11 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     }
     if (const auto cliques = getCliqueStats(); verbose_ && cliques.num_cliques > 0) {
         log_.log(
-            "Tree cliques: entry_fixings=%llu entry_cutoffs=%llu explained=%llu literals=%llu "
+            "Tree cliques: held=%d literals_held=%lld from_cuts=%d entry_fixings=%llu "
+            "entry_cutoffs=%llu explained=%llu literals=%llu "
             "node_tightenings=%llu\n",
-            static_cast<unsigned long long>(cliques.entry_fixings),
+            cliques.num_cliques, static_cast<long long>(cliques.num_literals),
+            cliques.cliques_from_cuts, static_cast<unsigned long long>(cliques.entry_fixings),
             static_cast<unsigned long long>(cliques.entry_cutoffs),
             static_cast<unsigned long long>(cliques.entry_cutoffs_explained),
             static_cast<unsigned long long>(cliques.entry_literals_read),
@@ -12194,10 +12207,20 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
         // Stage new clique entries alongside the cut rows. Merging can
         // subsume older cliques, so defer it until the round succeeds.
         const Index pre_round_cliques = clique_table_.numCliques();
+        // Charged as the build is: only over the unlimited size.
+        std::int64_t charged_reads = clique_table_.numReads();
+        const auto chargeCliqueReads = [&] {
+            if (conflict_graph_.numBinaries() > ConflictGraph::kUnlimitedBinaries) {
+                total_work += static_cast<double>(clique_table_.numReads() - charged_reads) * 1e-6;
+            }
+            charged_reads = clique_table_.numReads();
+        };
         if (isCliqueTableEnabled()) {
             for (const Cut* cut : selected_cuts) {
-                clique_table_.extractFromCut(*cut, problem_, conflict_graph_);
+                clique_table_.extractFromCut(*cut, problem_, conflict_graph_,
+                                             clique_table_probing_);
             }
+            chargeCliqueReads();
         }
         const Index new_cliques = clique_table_.numCliques() - pre_round_cliques;
 
@@ -12390,9 +12413,12 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
                 initial_cliques = clique_table_;
                 initial_cliques->truncate(pre_round_cliques);
             }
-            clique_table_.mergeAndSubsume();
+            clique_table_.mergeAndSubsume(pre_round_cliques);
+            chargeCliqueReads();
             clique_stats_.cliques_from_cuts += new_cliques;
             clique_stats_.num_cliques = clique_table_.numCliques();
+            clique_stats_.num_literals = clique_table_.numLiterals();
+            clique_stats_.truncated = clique_table_.truncated();
         }
         for (const auto& bound : proposed_bounds) {
             const Index j = bound.col;
