@@ -704,6 +704,57 @@ TEST_CASE("Root sub-MIPs: a RENS dive LP at its work cap is solved again", "[roo
     CHECK(resolved_with_cuts > 0);
 }
 
+// #1098: the solve's cap holds for the root LPs of its sub-MIPs, at every level.
+TEST_CASE("Root sub-MIPs: a sub-MIP's root LP takes over the work cap", "[rootsubmip]") {
+    std::mt19937 rng(1098);
+    Int resolved = 0;
+    Int resolved_in_nested = 0;
+    for (Int k = 0; k < 12; ++k) {
+        const LpProblem lp = randomKnapsacks(rng, 30, 5);
+        CAPTURE(k);
+        MipRootSubMipStats stats;
+        const auto solve = [&](std::uint64_t cap) {
+            MipSolver solver;
+            useWeakRoot(solver);
+            solver.setNumThreads(1);
+            solver.setRootSubMipsEnabled(true);
+            solver.setRootLpWorkCap(cap);
+            solver.load(lp);
+            MipResult result = solver.solve();
+            stats = solver.getRootReducedCostStats();
+            REQUIRE(result.status == Status::Optimal);
+            REQUIRE(holds(lp, result.solution, 1e-6));
+            return result;
+        };
+        const MipResult without = solve(0);
+        CHECK(stats.root_lps_resolved == 0);
+        const MipResult below = solve(std::uint64_t{1} << 60);
+        CHECK(stats.root_lps_resolved == 0);
+        CHECK(below.nodes == without.nodes);
+        CHECK(below.lp_iterations == without.lp_iterations);
+        CHECK(below.work_units == without.work_units);
+        CHECK(below.solution == without.solution);
+
+        const MipResult at = solve(1);
+        CHECK_THAT(at.objective, WithinAbs(without.objective, kObjTol));
+        resolved += stats.root_lps_resolved;
+        // More than one a sub-MIP: the rest are those of sub-MIPs nested in it.
+        resolved_in_nested += stats.root_lps_resolved > stats.sub_mips ? 1 : 0;
+    }
+    CAPTURE(resolved, resolved_in_nested);
+    CHECK(resolved > 0);
+    CHECK(resolved_in_nested > 0);
+
+    const LpProblem lp = randomModel(rng, 5);
+    const DualSimplexOptions options = DualSimplexOptions::legacy();
+    MipSolver without_cap;
+    loadSubMip(without_cap, lp, {.lp_options = options});
+    CHECK(without_cap.getRootLpWorkCap() == 0);
+    MipSolver with_cap;
+    loadSubMip(with_cap, lp, {.lp_options = options, .root_lp_work_cap = 7});
+    CHECK(with_cap.getRootLpWorkCap() == 7);
+}
+
 TEST_CASE("Root sub-MIPs: a sub-MIP's node limit counts its own sub-MIPs'", "[rootsubmip]") {
     std::mt19937 rng(9380);
     Int ended_by_nested = 0;

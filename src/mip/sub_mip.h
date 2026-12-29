@@ -43,6 +43,8 @@ struct SubMipSettings {
     double defaults_share = 0.0;
     /// The work of the search that starts it, up to here.
     double parent_work = 0.0;
+    /// MipSolver::setRootLpWorkCap: for this sub-MIP and those nested in it.
+    std::uint64_t root_lp_work_cap = 0;
 };
 
 /// What a sub-MIP's own root sub-MIPs did: its MipSolver getters after the solve.
@@ -55,6 +57,7 @@ struct NestedSubMips {
     Int nodes = 0;                // Theirs, as its node limit counts them.
     Int plunge_nodes = 0;         // Those the sub-MIP's own tree dived into.
     Int nested_plunge_nodes = 0;  // Those the trees of the sub-MIPs in it did.
+    Int root_lps_resolved = 0;    // Root LPs solved again at the work cap, its own and theirs.
 };
 
 /// `problem` with its integer columns at `domain`'s bounds. Continuous columns

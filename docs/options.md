@@ -51,8 +51,9 @@ LP method (an LP, or a MIP's root):
   --pdlp                                  First-order primal-dual method (default off)
   --concurrent-root                       Race the methods (default off)
   --root-lp-work-cap N                    Work after which a MIP's root dual simplex, or an LP of
-                                          the root's RENS dive, starts afresh on an LP's defaults. 0
-                                          is no cap (default 10000000000)
+                                          the root's RENS dive, starts afresh on an LP's defaults,
+                                          in the root, RINS and nested sub-MIPs too. 0 is no cap
+                                          (default 10000000000)
 
 Presolve:
   --[no-]presolve                         Presolve reductions (default on)

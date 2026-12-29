@@ -620,6 +620,7 @@ struct MipRootSubMipStats {
     bool stopped_at_lp_allowance = false;
     Int sub_mips_lp_limited = 0;  // Sub-MIPs whose tree ended at their LP iteration limit.
     Int dive_lps_resolved = 0;    // Dive LPs solved again at setRootLpWorkCap's cap.
+    Int root_lps_resolved = 0;    // The sub-MIPs' root LPs that were, nested ones too.
 };
 
 /// What HiGHS's moreHeuristicsAllowed reads at a tree node (#870).
@@ -1023,10 +1024,11 @@ public:
     /// LP only under RootLpPolicy::DualDefault.
     ///
     /// The LPs that the root sub-MIP heuristic RENS dives on have the same
-    /// cap, each from the basis it started from. Neither holds in the sub-MIPs
-    /// of heuristics.
+    /// cap, each from the basis it started from. The sub-MIPs of the root
+    /// sub-MIP heuristics and of RINS, and those nested in them, take the cap
+    /// over for their own root and dive LPs.
     // #1022 has the models this is for and how the cap was read, #1095 the
-    // dive's.
+    // dive's, #1098 the sub-MIPs'.
     void setRootLpWorkCap(std::uint64_t work) { root_lp_work_cap_ = work; }
     [[nodiscard]] std::uint64_t getRootLpWorkCap() const {
         return root_lp_work_cap_.value_or(lp_options_set_ ? 0 : kRootLpWorkCap);

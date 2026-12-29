@@ -5803,6 +5803,7 @@ static void addSubMipStats(MipRootSubMipStats& total, const MipRootSubMipStats& 
     total.sub_mips_stalled += run.sub_mips_stalled;
     total.sub_mips_lp_limited += run.sub_mips_lp_limited;
     total.dive_lps_resolved += run.dive_lps_resolved;
+    total.root_lps_resolved += run.root_lps_resolved;
     total.fixing_rate = run.fixing_rate;
     total.incumbents += run.incumbents;
     total.lp_iterations += run.lp_iterations;
@@ -11061,6 +11062,10 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             if (s.dive_lps_resolved > 0) {
                 log_.log("%s: %d dive LPs at the work cap, solved with an LP's defaults.\n", name,
                          s.dive_lps_resolved);
+            }
+            if (s.root_lps_resolved > 0) {
+                log_.log("%s: %d sub-MIP root LPs at the work cap, solved with an LP's defaults.\n",
+                         name, s.root_lps_resolved);
             }
         }
     };

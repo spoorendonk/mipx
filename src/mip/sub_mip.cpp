@@ -54,7 +54,7 @@ void dropWholeSolveDefaults(MipSolver& sub_solver, const SubMipSettings& setting
 void loadSubMip(MipSolver& sub_solver, const LpProblem& sub, const SubMipSettings& settings) {
     sub_solver.setDualRowPriceActualWork(settings.row_price_actual_work);
     sub_solver.setLpOptions(settings.lp_options);
-    sub_solver.setRootLpWorkCap(0);
+    sub_solver.setRootLpWorkCap(settings.root_lp_work_cap);
     if (settings.retain_dse) {
         sub_solver.setDualRetainDseWeights(*settings.retain_dse);
     }
@@ -136,7 +136,11 @@ MipResult solveSubMip(const LpProblem& sub, const SubMipSettings& settings,
             .plunge_nodes = sub_solver.getSearchStats().plunge_nodes,
             .nested_plunge_nodes = sub_solver.getRootReducedCostStats().sub_mip_plunge_nodes +
                                    sub_solver.getSubMipRensStats().sub_mip_plunge_nodes +
-                                   sub_solver.getSubMipRinsStats().sub_mip_plunge_nodes};
+                                   sub_solver.getSubMipRinsStats().sub_mip_plunge_nodes,
+            .root_lps_resolved = (sub_solver.getLpStats().root_lp_resolved ? 1 : 0) +
+                                 sub_solver.getRootReducedCostStats().root_lps_resolved +
+                                 sub_solver.getSubMipRensStats().root_lps_resolved +
+                                 sub_solver.getSubMipRinsStats().root_lps_resolved};
     }
     return result;
 }
@@ -550,7 +554,8 @@ MipResult MipSolver::solveRootSubMip(const DomainPropagator& domain, Real fixing
                      .plunge_depth = submip_plunge_depth_,
                      .nested_cut_rounds = nested_submip_cut_rounds_,
                      .defaults_share = submip_defaults_share_,
-                     .parent_work = work_before_submip_},
+                     .parent_work = work_before_submip_,
+                     .root_lp_work_cap = getRootLpWorkCap()},
                     Deadline::after(timeLeft()), &nested);
     // As in HiGHS, the nodes of the sub-MIPs nested in a sub-MIP are its own
     // too, scaled by what their fixings left open, at least one each.
@@ -565,6 +570,7 @@ MipResult MipSolver::solveRootSubMip(const DomainPropagator& domain, Real fixing
     stats.sub_mip_plunge_nodes += nested.plunge_nodes;
     stats.sub_mips_stalled += nested.stalled ? 1 : 0;
     stats.sub_mips_lp_limited += nested.lp_limited ? 1 : 0;
+    stats.root_lps_resolved += nested.root_lps_resolved;
     stats.lp_iterations += result.lp_iterations;
     stats.work_units += std::max(0.0, result.work_units);
     const Real budgeted = budgetedSubMipIterations(result.lp_iterations, unfixed_share);

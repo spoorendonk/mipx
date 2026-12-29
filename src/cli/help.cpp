@@ -920,7 +920,7 @@ HelpGroup methodGroup(const CliOptions& c) {
             {"--concurrent-root", "", "Race the methods", onOff(c.lp_mode == LpMode::Concurrent)},
             {"--root-lp-work-cap", "N",
              "Work after which a MIP's root dual simplex, or an LP of the root's RENS dive, starts "
-             "afresh on an LP's defaults. 0 is no cap",
+             "afresh on an LP's defaults, in the root, RINS and nested sub-MIPs too. 0 is no cap",
              std::to_string(c.solver_defaults.getRootLpWorkCap())},
         }};
 }
