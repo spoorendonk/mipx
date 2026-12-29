@@ -1355,10 +1355,9 @@ TEST_CASE("MipSolver: a root LP work cap keeps the optimum, and the path below i
     checkSetCoverIncumbent(lp, at.solution);
 }
 
-// #1112: the root starts from the folded LP's optimum, with no pivot to do.
-TEST_CASE("MipSolver: a folded root LP keeps the optimum and leaves no pivots", "[mip]") {
-    // Vertex cover of a cycle of 9: every row and column folds into one, the
-    // root LP's optimum is 4.5 and the MIP's 5.
+// Vertex cover of a cycle of 9: every row and column folds into one, the root
+// LP's optimum is 4.5 and the MIP's 5.
+static LpProblem buildCycleCover() {
     constexpr Index n = 9;
     LpProblem lp;
     lp.num_cols = n;
@@ -1375,57 +1374,135 @@ TEST_CASE("MipSolver: a folded root LP keeps the optimum and leaves no pivots", 
         entries.push_back({i, (i + 1) % n, 1.0});
     }
     lp.matrix = SparseMatrix(n, n, std::move(entries));
-    auto solve = [&](bool folding, MipLpStats& stats) {
+    return lp;
+}
+
+/// Two models side by side, with nothing in common.
+static LpProblem besideEachOther(const LpProblem& a, const LpProblem& b) {
+    LpProblem lp;
+    std::vector<Triplet> entries;
+    for (const LpProblem* part : {&a, &b}) {
+        for (Index i = 0; i < part->num_rows; ++i) {
+            const auto row = part->matrix.row(i);
+            for (Index k = 0; k < row.size(); ++k) {
+                entries.push_back({lp.num_rows + i, lp.num_cols + row.indices[k], row.values[k]});
+            }
+        }
+        lp.obj.insert(lp.obj.end(), part->obj.begin(), part->obj.end());
+        lp.col_lower.insert(lp.col_lower.end(), part->col_lower.begin(), part->col_lower.end());
+        lp.col_upper.insert(lp.col_upper.end(), part->col_upper.begin(), part->col_upper.end());
+        lp.col_type.insert(lp.col_type.end(), part->col_type.begin(), part->col_type.end());
+        lp.row_lower.insert(lp.row_lower.end(), part->row_lower.begin(), part->row_lower.end());
+        lp.row_upper.insert(lp.row_upper.end(), part->row_upper.begin(), part->row_upper.end());
+        lp.num_rows += part->num_rows;
+        lp.num_cols += part->num_cols;
+    }
+    lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, std::move(entries));
+    return lp;
+}
+
+// #1112, #1116: at its work cap the root is solved folded, and the second
+// solve starts from that optimum with no pivot to do.
+TEST_CASE("MipSolver: a root LP folded at its work cap keeps the optimum and leaves no pivots",
+          "[mip]") {
+    const auto lp = buildCycleCover();
+    auto solve = [&](bool folding, std::uint64_t cap, MipLpStats& stats) {
         MipSolver solver;
         solver.setVerbose(false);
         solver.setNumThreads(1);
         solver.setPresolve(false);
         solver.setRootLpFolding(folding);
+        solver.setRootLpWorkCap(cap);
         solver.load(lp);
         const auto result = solver.solve();
         stats = solver.getLpStats();
+        CHECK(result.status == Status::Optimal);
+        CHECK_THAT(result.objective, WithinAbs(5.0, 1e-6));
         return result;
     };
     MipLpStats stats;
-    const auto off = solve(false, stats);
+    (void)solve(false, 1, stats);
+    CHECK(stats.root_lp_resolved);
     CHECK_FALSE(stats.root_lp_folded_basis);
     CHECK(stats.root_lp_folded_iterations == 0);
-    const auto on = solve(true, stats);
+    CHECK(stats.root_lp_second_iterations > 0);
+    (void)solve(true, 1, stats);
+    CHECK(stats.root_lp_resolved);
     CHECK(stats.root_lp_folded_basis);
     CHECK(stats.root_lp_folded_iterations > 0);
-    CHECK(stats.root_lp_after_fold_iterations == 0);
-    for (const auto& result : {off, on}) {
-        CHECK(result.status == Status::Optimal);
-        CHECK_THAT(result.objective, WithinAbs(5.0, 1e-6));
-    }
+    CHECK(stats.root_lp_second_iterations == 0);
+    CHECK(stats.root_lp_confirm_iterations == 0);
 }
 
-// #1112: the user's LP options, and the cap given with them, hold for the
-// folded root LP too; an LP's defaults, which the cap falls back to, have none.
-TEST_CASE("MipSolver: a folded root LP keeps the user's options and cap", "[mip]") {
-    // Two copies of a set cover fold into one, with pivots enough to be cut.
-    const auto one = buildSlowRootSetCover(40, 300, 4);
-    LpProblem lp;
+// #1116: a folded root LP without an optimum gives no basis, and the second
+// solve still finds the verdict.
+TEST_CASE("MipSolver: an infeasible root LP folded at its work cap stays infeasible", "[mip]") {
+    // The cycle's cover takes 4.5 in the LP, and one more row allows 4.
+    auto lp = buildCycleCover();
     std::vector<Triplet> entries;
-    for (Index copy = 0; copy < 2; ++copy) {
-        for (Index i = 0; i < one.num_rows; ++i) {
-            const auto row = one.matrix.row(i);
-            for (Index k = 0; k < row.size(); ++k) {
-                entries.push_back(
-                    {copy * one.num_rows + i, copy * one.num_cols + row.indices[k], row.values[k]});
-            }
+    for (Index i = 0; i < lp.num_rows; ++i) {
+        const auto row = lp.matrix.row(i);
+        for (Index k = 0; k < row.size(); ++k) {
+            entries.push_back({i, row.indices[k], row.values[k]});
         }
-        lp.obj.insert(lp.obj.end(), one.obj.begin(), one.obj.end());
-        lp.col_lower.insert(lp.col_lower.end(), one.col_lower.begin(), one.col_lower.end());
-        lp.col_upper.insert(lp.col_upper.end(), one.col_upper.begin(), one.col_upper.end());
-        lp.col_type.insert(lp.col_type.end(), one.col_type.begin(), one.col_type.end());
-        lp.row_lower.insert(lp.row_lower.end(), one.row_lower.begin(), one.row_lower.end());
-        lp.row_upper.insert(lp.row_upper.end(), one.row_upper.begin(), one.row_upper.end());
     }
-    lp.num_rows = 2 * one.num_rows;
-    lp.num_cols = 2 * one.num_cols;
+    for (Index j = 0; j < lp.num_cols; ++j) {
+        entries.push_back({lp.num_rows, j, 1.0});
+    }
+    lp.row_lower.push_back(-kInf);
+    lp.row_upper.push_back(4.0);
+    ++lp.num_rows;
     lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, std::move(entries));
-    const auto folds = [&](bool options, std::uint64_t cap) {
+    MipSolver solver;
+    solver.setVerbose(false);
+    solver.setNumThreads(1);
+    solver.setPresolve(false);
+    solver.setRootLpFolding(true);
+    solver.setRootLpWorkCap(1);
+    solver.load(lp);
+    CHECK(solver.solve().status == Status::Infeasible);
+    const auto stats = solver.getLpStats();
+    CHECK(stats.root_lp_resolved);
+    CHECK(stats.root_lp_folded_iterations > 0);
+    CHECK_FALSE(stats.root_lp_folded_basis);
+    CHECK(stats.root_lp_second_status == Status::Infeasible);
+}
+
+// #1116: below its cap a root never folds, and keeps its path to the last count.
+TEST_CASE("MipSolver: folding leaves a root LP below its work cap alone", "[mip]") {
+    const auto one = buildSlowRootSetCover(40, 300, 4);
+    const auto lp = besideEachOther(one, one);
+    const std::uint64_t cap = GENERATE(std::uint64_t{0}, std::uint64_t{1} << 60);
+    CAPTURE(cap);
+    auto solve = [&](bool folding) {
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.setNumThreads(1);
+        solver.setPresolve(false);
+        solver.setNodeLimit(20);
+        solver.setRootLpFolding(folding);
+        solver.setRootLpWorkCap(cap);
+        solver.load(lp);
+        const auto result = solver.solve();
+        CHECK_FALSE(solver.getLpStats().root_lp_folded_basis);
+        CHECK(solver.getLpStats().root_lp_folded_iterations == 0);
+        return result;
+    };
+    const auto off = solve(false);
+    const auto on = solve(true);
+    CHECK(on.status == off.status);
+    CHECK(on.objective == off.objective);
+    CHECK(on.nodes == off.nodes);
+    CHECK(on.lp_iterations == off.lp_iterations);
+    CHECK(on.work_units == off.work_units);
+    CHECK(on.solution == off.solution);
+}
+
+// #1116: folding is for a root that loses a tenth of its nonzeros, whoever
+// chose the search's LP options, as the second solve drops those anyway.
+TEST_CASE("MipSolver: a root LP folds only where enough merges", "[mip]") {
+    const auto one = buildSlowRootSetCover(40, 300, 4);
+    const auto folds = [&](const LpProblem& lp, bool options) {
         MipSolver solver;
         solver.setVerbose(false);
         solver.setNumThreads(1);
@@ -1435,14 +1512,19 @@ TEST_CASE("MipSolver: a folded root LP keeps the user's options and cap", "[mip]
         if (options) {
             solver.setLpOptions(DualSimplexOptions::mip());
         }
-        solver.setRootLpWorkCap(cap);
+        solver.setRootLpWorkCap(1);
         solver.load(lp);
         (void)solver.solve();
+        CHECK(solver.getLpStats().root_lp_resolved);
         return solver.getLpStats().root_lp_folded_basis;
     };
-    CHECK(folds(false, 1));
-    CHECK(folds(true, 0));
-    CHECK_FALSE(folds(true, 1));
+    const auto twice = besideEachOther(one, one);
+    CHECK(folds(twice, false));
+    CHECK(folds(twice, true));
+    // Only the cycle's 18 nonzeros merge, beside the set cover's.
+    const auto little = besideEachOther(one, buildCycleCover());
+    REQUIRE(18 < little.matrix.numNonzeros() / 10);
+    CHECK_FALSE(folds(little, false));
 }
 
 // The second solve is the one an LP's defaults give, and the search's simplex

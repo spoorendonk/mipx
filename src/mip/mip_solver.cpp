@@ -10439,9 +10439,10 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
                      lp_stats_.root_race_winner_seconds);
         }
     } else {
-        // Folded, the LP can end where it would not unfolded (#1112). Any
-        // verdict but a basis is left to the solve below.
-        const auto startFromFoldedRoot = [&]() -> bool {
+        // A basis for the second solve, from the folded LP's optimum: folded, the
+        // LP can end where it would not unfolded (#1112). Any other verdict is
+        // left to that solve, which then starts cold.
+        const auto foldedRootBasis = [&]() -> std::optional<std::vector<BasisStatus>> {
             auto seconds = [last = SolveClock::now()]() mutable {
                 const auto from = std::exchange(last, SolveClock::now());
                 return std::chrono::duration<double>(last - from).count();
@@ -10451,21 +10452,18 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             LpProblem relaxed = problem_;
             std::ranges::fill(relaxed.col_type, VarType::Continuous);
             const auto fold = foldLp(relaxed);
-            if (!fold) {
+            const Index nonzeros = relaxed.matrix.numNonzeros();
+            const Index left = fold ? fold->problem.matrix.numNonzeros() : nonzeros;
+            if (!fold || left > kRootFoldMaxNonzeros * nonzeros) {
                 if (verbose_) {
-                    log_.log("Root LP folding: none.\n");
+                    log_.log("Root LP folding: not used, %d of %d nonzeros left, %.2fs.\n", left,
+                             nonzeros, seconds());
                 }
-                return false;
+                return std::nullopt;
             }
             const double fold_seconds = seconds();
             DualSimplexSolver folded;
-            if (lp_options_set_) {  // the user's hold for the whole root, with its cap
-                folded.setOptions(lp.getOptions());
-                folded.load(fold->problem);
-                folded.setWorkLimit(getRootLpWorkCap());
-            } else {
-                loadOnLpDefaults(folded, lp, fold->problem);
-            }
+            loadOnLpDefaults(folded, lp, fold->problem);
             folded.setVerbose(verbose_);
             setLpTimeLimit(folded, timeLeft());
             const auto solved = folded.solve();
@@ -10473,38 +10471,34 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             root_lp_work_total += solved.work_units;
             lp_stats_.root_lp_folded_iterations = solved.iterations;
             const double solve_seconds = seconds();
-            bool found = false;
+            std::optional<std::vector<BasisStatus>> basis;
             if (solved.status == Status::Optimal) {
-                const auto basis = liftedBasis(relaxed, fold->lift(folded.getPrimalValues()),
-                                               fold->liftReducedCosts(folded.getReducedCosts()),
-                                               fold->liftDuals(folded.getDualValues()), deadline);
-                if (basis) {
-                    lp.setBasis(*basis);
-                    found = true;
-                }
+                basis = liftedBasis(relaxed, fold->lift(folded.getPrimalValues()),
+                                    fold->liftReducedCosts(folded.getReducedCosts()),
+                                    fold->liftDuals(folded.getDualValues()), deadline);
             }
-            lp_stats_.root_lp_folded_basis = found;
+            if (solved.status != Status::Infeasible && solved.status != Status::Unbounded) {
+                // Its duals lift, so what they prove holds for the root too.
+                root_resolve_bound = folded.provenBound();
+            }
+            lp_stats_.root_lp_folded_basis = basis.has_value();
             if (verbose_) {
                 std::fflush(stdout);  // the LP solver's printf log comes first
                 log_.log(
-                    "Root LP folding: %d rows, %d cols, %d iterations, %s; fold %.2fs, solve "
-                    "%.2fs, basis %.2fs.\n",
-                    fold->problem.num_rows, fold->problem.num_cols, solved.iterations,
-                    found ? "a basis" : "no basis", fold_seconds, solve_seconds, seconds());
+                    "Root LP folding: %d rows, %d cols, %d of %d nonzeros left, %d iterations, %s; "
+                    "fold %.2fs, solve %.2fs, basis %.2fs.\n",
+                    fold->problem.num_rows, fold->problem.num_cols, left, nonzeros,
+                    solved.iterations, basis ? "a basis" : "no basis", fold_seconds, solve_seconds,
+                    seconds());
             }
-            return found;
+            return basis;
         };
-        const bool from_fold =
-            root_lp_folding_ && !loaded_lp_ && timeLeft() > 0.0 && startFromFoldedRoot();
         lp.setVerbose(verbose_);
         setLpTimeLimit(lp, timeLeft());
         const std::uint64_t cap = loaded_lp_ ? 0 : getRootLpWorkCap();
         lp.setWorkLimit(cap);
         root_result = lp.solve();
         lp.setWorkLimit(0);
-        if (from_fold) {
-            lp_stats_.root_lp_after_fold_iterations = root_result.iterations;
-        }
         root_lp_iters_total += root_result.iterations;
         root_lp_work_total += root_result.work_units;
         if (cap > 0) {
@@ -10522,10 +10516,14 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             if (verbose_) {
                 log_.log("Root LP at its work cap: solving it with an LP's defaults.\n");
             }
+            const auto folded_basis = root_lp_folding_ ? foldedRootBasis() : std::nullopt;
             std::optional<DualSimplexSolver> fresh(std::in_place);
             loadOnLpDefaults(*fresh, lp, problem_);
             fresh->setVerbose(verbose_);
             // Not from the basis at the cap: that took 2 to 3 times as long (#1022).
+            if (folded_basis) {
+                fresh->setBasis(*folded_basis);
+            }
             setLpTimeLimit(*fresh, timeLeft());
             root_result = fresh->solve();
             lp_stats_.root_lp_second_status = root_result.status;
@@ -10535,7 +10533,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             const bool ended =
                 root_result.status == Status::Infeasible || root_result.status == Status::Unbounded;
             if (!ended) {
-                root_resolve_bound = fresh->provenBound();
+                root_resolve_bound = std::max(root_resolve_bound, fresh->provenBound());
             }
             if (root_result.status == Status::Optimal || (!ended && timeLeft() > 0.0)) {
                 // The tree's solver confirms the basis under its own options.

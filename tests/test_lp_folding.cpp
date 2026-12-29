@@ -11,6 +11,7 @@
 #include <array>
 #include <atomic>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <cmath>
 #include <limits>
@@ -760,6 +761,54 @@ TEST_CASE("LP folding: the pushes take a maximization model's duals", "[lp_foldi
     const LpResult screened = crossoverLifted(lp, x, reduced, duals, fallback, Deadline{});
     CHECK(screened.status == Status::Optimal);
     CHECK_THAT(screened.objective, WithinAbs(9.5, 1e-9));
+}
+
+// #1116: a MIP's root takes the bound that its folded LP proved, stopped or not.
+TEST_CASE("LP folding: a folded solve's bound holds for the original", "[lp_folding]") {
+    const bool maximize = GENERATE(false, true);
+    const Real sign = maximize ? -1.0 : 1.0;
+    std::mt19937 rng(1116);
+    const auto pick = [&](int low, int high) { return mipx::test::validityInt(rng, low, high); };
+    std::vector<Col> cols;
+    for (Index j = 0; j < 30; ++j) {
+        cols.push_back({sign * pick(5, 40), 0.0, 3.0});
+    }
+    std::vector<Row> rows;
+    for (Index i = 0; i < 24; ++i) {
+        Row row{static_cast<Real>(pick(2, 9)), {}, kInf};
+        for (Index j = i % 3; j < 30; j += pick(1, 5)) {
+            row.terms.emplace_back(j, pick(1, 4));
+        }
+        rows.push_back(std::move(row));
+    }
+    LpProblem lp = copiesOf(cols, rows, 3, 7);
+    lp.sense = maximize ? Sense::Maximize : Sense::Minimize;
+    lp.obj_offset = -1234.5;
+    const Solved original = solve(lp);
+    REQUIRE(original.status == Status::Optimal);
+    const auto fold = foldLp(lp);
+    REQUIRE(fold.has_value());
+    REQUIRE(fold->problem.num_cols < lp.num_cols);
+
+    DualSimplexSolver ended;
+    ended.setVerbose(false);
+    ended.load(fold->problem);
+    const auto full = ended.solve();
+    REQUIRE(full.status == Status::Optimal);
+    CHECK_THAT(ended.provenBound(), WithinAbs(original.objective, 1e-5));
+    int stops = 0;
+    for (Int limit = 1; limit < full.iterations; ++limit) {
+        CAPTURE(maximize, limit);
+        DualSimplexSolver stopped;
+        stopped.setVerbose(false);
+        stopped.load(fold->problem);
+        stopped.setIterationLimit(limit);
+        if (stopped.solve().status == Status::IterLimit) {
+            ++stops;
+            CHECK(sign * stopped.provenBound() <= sign * original.objective + 1e-6);
+        }
+    }
+    CHECK(stops > 0);
 }
 
 TEST_CASE("LP folding: crossover stops on a passed deadline", "[lp_folding]") {
