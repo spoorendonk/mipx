@@ -1000,6 +1000,89 @@ TEST_CASE("Sub-MIP defaults: the parent's work moves the end of the root cuts", 
     CHECK(iterations(1e-9) != iterations(1e6));
 }
 
+TEST_CASE("Sub-MIP presolve: the aggregator's refusal limit reaches it", "[rootsubmip]") {
+    std::mt19937 rng(1114);
+    LpProblem lp = randomKnapsacks(rng, 40, 5);
+    const DualSimplexOptions options = DualSimplexOptions::legacy();
+    for (const double share : {0.0, 0.5}) {
+        CAPTURE(share);
+        MipSolver sub;
+        loadSubMip(sub, lp,
+                   {.lp_options = options, .defaults_share = share, .aggregator_fill_refusals = 7});
+        PresolveOptions expected = PresolveOptions::mip();
+        expected.enable_probing = share > 0.0;
+        expected.aggregator_fill_refusals = 7;
+        CHECK(sub.getRootPresolveOptions() == expected);
+        // Without integers it is an LP, with an LP's rules.
+        LpProblem fixed = lp;
+        fixed.col_type.assign(fixed.col_type.size(), VarType::Continuous);
+        MipSolver plain;
+        loadSubMip(plain, fixed,
+                   {.lp_options = options, .defaults_share = share, .aggregator_fill_refusals = 7});
+        CHECK(plain.getRootPresolveOptions() == PresolveOptions::dualSimplex());
+    }
+
+    // Beside the knapsacks, free columns x that an equation defines. The first
+    // three would add too many entries, the last, in a longer equation, none.
+    std::vector<Triplet> entries;
+    for (Index i = 0; i < lp.num_rows; ++i) {
+        const auto row = lp.matrix.row(i);
+        for (Index k = 0; k < row.size(); ++k) {
+            entries.push_back({i, row.indices[k], row.values[k]});
+        }
+    }
+    const auto column = [&](Real lower, Real upper, Real cost) {
+        lp.obj.push_back(cost);
+        lp.col_lower.push_back(lower);
+        lp.col_upper.push_back(upper);
+        lp.col_type.push_back(VarType::Continuous);
+        return lp.num_cols++;
+    };
+    const auto addRow = [&](Real lower, Real upper, const std::vector<Index>& columns, Real a) {
+        for (const Index j : columns) {
+            entries.push_back({lp.num_rows, j, a});
+        }
+        lp.row_lower.push_back(lower);
+        lp.row_upper.push_back(upper);
+        return lp.num_rows++;
+    };
+    for (Index block = 0; block < 4; ++block) {
+        const bool last = block == 3;
+        const Index x = column(-kInf, kInf, 0.0);
+        std::vector<Index> ys;
+        for (Index y = 0; y < (last ? 7 : 6); ++y) {
+            ys.push_back(column(0.0, 10.0, 0.0));
+        }
+        entries.push_back({addRow(4.0, 4.0, ys, 1.0), x, 1.0});
+        if (!last) {
+            addRow(-kInf, 3.0, ys, 1.0);
+        }
+        for (Index k = 0; k < 4; ++k) {
+            const Index row =
+                addRow(-kInf, last ? 10.0 : 5.0, last ? ys : std::vector<Index>{}, 2.0);
+            entries.push_back({row, x, 1.0});
+            entries.push_back({row, column(0.0, 10.0, -1.0), 1.0});
+        }
+    }
+    lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, entries);
+    // The solve itself does not presolve, so only its sub-MIPs can differ.
+    const auto solveWith = [&](Index refusals) {
+        MipSolver solver;
+        useWeakRoot(solver);
+        solver.setPresolve(false);
+        solver.setRootSubMipsEnabled(true);
+        solver.setNodeLimit(1);
+        solver.load(lp);
+        PresolveOptions presolve = solver.getRootPresolveOptions();
+        presolve.aggregator_fill_refusals = refusals;
+        solver.setRootPresolveOptions(presolve);
+        return solver.solve().lp_iterations;
+    };
+    const Int by_default = solveWith(3);
+    CHECK(solveWith(3) == by_default);
+    CHECK(solveWith(4) != by_default);
+}
+
 TEST_CASE("Root cut work limit: ends the loop after its first round", "[rootsubmip]") {
     std::mt19937 rng(10942);
     Int shorter = 0;

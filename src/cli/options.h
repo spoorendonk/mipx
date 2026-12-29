@@ -296,6 +296,7 @@ struct CliOptions {
     std::optional<mipx::Int> root_lp_lookahead_work;
     mipx::Int tree_branch_lookahead_probes = 0;
     std::optional<double> presolve_probing_time;
+    std::optional<mipx::Index> presolve_aggregator_refusals;
     std::optional<bool> clique_table_enabled;
     std::optional<bool> node_clique_propagation;
     std::optional<bool> clique_table_probing;

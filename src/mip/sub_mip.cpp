@@ -113,13 +113,16 @@ void loadSubMip(MipSolver& sub_solver, const LpProblem& sub, const SubMipSetting
         dropWholeSolveDefaults(sub_solver, settings);
     }
     sub_solver.load(sub);
-    if (!defaults) {
-        // Presolve probing was measured on whole solves only too (#874). Set after
-        // load(), which settles the defaults a sub-MIP without integers takes.
-        PresolveOptions presolve_options = sub_solver.getRootPresolveOptions();
-        presolve_options.enable_probing = false;
-        sub_solver.setRootPresolveOptions(presolve_options);
+    // Set after load(), which settles the defaults a sub-MIP without integers takes.
+    PresolveOptions presolve_options = sub_solver.getRootPresolveOptions();
+    if (sub.hasIntegers()) {
+        presolve_options.aggregator_fill_refusals = settings.aggregator_fill_refusals;
     }
+    if (!defaults) {
+        // Presolve probing was measured on whole solves only too (#874).
+        presolve_options.enable_probing = false;
+    }
+    sub_solver.setRootPresolveOptions(presolve_options);
 }
 
 MipResult solveSubMip(const LpProblem& sub, const SubMipSettings& settings,
@@ -562,7 +565,8 @@ MipResult MipSolver::solveRootSubMip(const DomainPropagator& domain, Real fixing
                      .nested_cut_rounds = nested_submip_cut_rounds_,
                      .defaults_share = submip_defaults_share_,
                      .parent_work = work_before_submip_,
-                     .root_lp_work_cap = getRootLpWorkCap()},
+                     .root_lp_work_cap = getRootLpWorkCap(),
+                     .aggregator_fill_refusals = presolveOptions().aggregator_fill_refusals},
                     Deadline::after(timeLeft()), &nested);
     // As in HiGHS, the nodes of the sub-MIPs nested in a sub-MIP are its own
     // too, scaled by what their fixings left open, at least one each.

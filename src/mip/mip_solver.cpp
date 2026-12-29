@@ -8616,6 +8616,12 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             sp += std::snprintf(sp, sizeof(settings) - (sp - settings),
                                 "presolve_coeff_tightening=on ");
         }
+        if (presolve_options.aggregator_fill_refusals !=
+            PresolveOptions::mip().aggregator_fill_refusals) {
+            sp += std::snprintf(sp, sizeof(settings) - (sp - settings),
+                                "presolve_aggregator_refusals=%d ",
+                                presolve_options.aggregator_fill_refusals);
+        }
         if (!tree_presolve_enabled_) {
             sp += std::snprintf(sp, sizeof(settings) - (sp - settings), "tree_presolve=off ");
         } else if (tree_presolve_binary_lite_profile_active_) {

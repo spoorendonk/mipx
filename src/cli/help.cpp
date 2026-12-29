@@ -125,6 +125,13 @@ HelpGroup presolveGroup(const CliOptions& c) {
                              "Time limit of --presolve-probing, in seconds. It stops on a count of "
                              "its work without one",
                              "none"});
+    // Measured in #1114, see PresolveOptions::aggregator_fill_refusals.
+    group.entries.push_back(
+        {"--presolve-aggregator-refusals", "N",
+         "Substitutions refused in a row, for adding too many entries, that end a pass of "
+         "--presolve-aggregator (MIP). 300 solved more neural network verification models, but "
+         "left a larger mean gap on the MIPLIB models it changes",
+         number(mip.aggregator_fill_refusals)});
     return group;
 }
 

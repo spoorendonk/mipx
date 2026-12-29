@@ -5122,6 +5122,27 @@ TEST_CASE("Presolve: the aggregator stops after three fill refusals in a row", "
         checkAggregated(model(3), presolver);
         CHECK(presolver.stats().aggregator_changes == 0);
     }
+    SECTION("aggregator_fill_refusals sets how many end it, 3 by default (#1114)") {
+        for (const auto& defaults : {PresolveOptions{}, PresolveOptions::mip(),
+                                     PresolveOptions::dualSimplex(), PresolveOptions::barrier()}) {
+            CHECK(defaults.aggregator_fill_refusals == 3);
+        }
+        // Whether the candidate after `refused` refusals is taken under a limit.
+        const auto taken = [&](Index refused, Index limit) {
+            PresolveOptions options = aggregatorOptions(true);
+            options.aggregator_fill_refusals = limit;
+            Presolver presolver;
+            presolver.setOptions(options);
+            static_cast<void>(presolver.presolve(model(refused)));
+            return presolver.stats().aggregator_changes == 1;
+        };
+        CHECK(taken(299, 300));
+        CHECK_FALSE(taken(300, 300));
+        CHECK(taken(3, 4));
+        // At least one: a limit of 0 is a limit of 1.
+        CHECK(taken(0, 0));
+        CHECK_FALSE(taken(1, 0));
+    }
 }
 
 TEST_CASE("Presolve: the aggregator skips integer and not implied-free columns", "[presolve]") {

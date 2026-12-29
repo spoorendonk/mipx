@@ -1475,6 +1475,18 @@ TEST_CASE("CLI: --presolve-aggregator reaches presolve", "[cli]") {
     CHECK_FALSE(off.mentions("aggregator="));
 }
 
+TEST_CASE("CLI: --presolve-aggregator-refusals reaches the MIP solver", "[cli]") {
+    const auto plain = runFeatures("");
+    const auto set = runFeatures("--presolve-aggregator-refusals 300");
+    CHECK(set.exit_code == 0);
+    CHECK(set.mentions("presolve_aggregator_refusals=300 "));
+    CHECK_FALSE(plain.mentions("presolve_aggregator_refusals="));
+    CHECK_FALSE(
+        runFeatures("--presolve-aggregator-refusals 3").mentions("presolve_aggregator_refusals="));
+    CHECK(runFeatures("--presolve-aggregator-refusals 0")
+              .mentions("presolve_aggregator_refusals=1 "));
+}
+
 // The dual simplex keeps a zero-cost column's implied bounds with either of the
 // two rules that stall it without them (#843), and only then: of the model's
 // two implied upper bounds, presolve puts back the one with a cost.

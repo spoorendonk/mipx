@@ -6,7 +6,9 @@
 //   HPresolve::dualFixing in highs/presolve/HPresolveDualFixing.cpp.
 // - Presolver::aggregateImpliedFreeColumns, its candidate order, pivot choice,
 //   fill-in limit and give-up rule: HPresolve::aggregator in
-//   highs/presolve/HPresolveAggregator.cpp. Its implied-integral test, from
+//   highs/presolve/HPresolveAggregator.cpp. How many refusals end a pass is an
+//   option here (PresolveOptions::aggregator_fill_refusals), by default HiGHS's
+//   3. Its implied-integral test, from
 //   HPresolve::isImpliedIntegral in highs/presolve/HPresolveImpliedInts.cpp,
 //   and its inequality pivot rows, from HPresolve::isDualImpliedFree,
 //   dualImpliedFreeGetRhsAndRowType and the MIP rule for implied row dual
@@ -2312,11 +2314,13 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
                                              std::vector<Index>& col_active_nnz,
                                              std::vector<uint8_t>& next_dirty_rows,
                                              std::vector<uint8_t>& next_dirty_cols) {
-    // HiGHS's presolve_pivot_threshold and presolve_substitution_maxfillin,
-    // and the fill refusals in a row that end its pass.
+    // HiGHS's presolve_pivot_threshold and presolve_substitution_maxfillin.
     constexpr Real kPivotThreshold = 1e-2;
     constexpr Index kMaxFillIn = 10;
-    constexpr Index kMaxFillFailures = 3;
+    // The fill refusals in a row that end a pass, HiGHS's 3 unless set. On
+    // neural network verification models a run of 30 to 100 refusals comes
+    // before thousands of substitutions that add little (#1114).
+    const Index max_fill_failures = std::max<Index>(1, options_.aggregator_fill_refusals);
     // How far an implied bound may reach past x_j's own and still count as
     // within it, as substituteFreeColSingletons holds it.
     constexpr Real kFreeTol = 1e-9;
@@ -2919,7 +2923,7 @@ Index Presolver::aggregateImpliedFreeColumns(LpProblem& lp, std::vector<bool>& c
             if (fill > kMaxFillIn) {
                 // Too much fill again and again: the rows have grown too
                 // dense for substitutions.
-                if (++fill_failures == kMaxFillFailures) {
+                if (++fill_failures >= max_fill_failures) {
                     break;
                 }
                 continue;

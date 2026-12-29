@@ -45,6 +45,9 @@ struct SubMipSettings {
     double parent_work = 0.0;
     /// MipSolver::setRootLpWorkCap: for this sub-MIP and those nested in it.
     std::uint64_t root_lp_work_cap = 0;
+    /// PresolveOptions::aggregator_fill_refusals: for this sub-MIP and those
+    /// nested in it, but not for one without integers, which is an LP.
+    Index aggregator_fill_refusals = PresolveOptions{}.aggregator_fill_refusals;
 };
 
 /// What a sub-MIP's own root sub-MIPs did: its MipSolver getters after the solve.

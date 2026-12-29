@@ -809,6 +809,16 @@ struct PresolveOptions {
     /// same with and without. MipSolver leaves them out of the presolve after
     /// a root restart. Off by default.
     bool enable_late_rounds = false;
+    /// The aggregator ends a pass after this many substitutions in a row that
+    /// it refused for adding too many entries. At least 1; the default is
+    /// HiGHS's 3. With 300 on a MIP (#1114), neural network verification
+    /// models keep fewer than half the rows and a fifth of the entries, and 3
+    /// of 6 fresh ones were solved in 120 s against 1. But over 4 permuted
+    /// copies of the 18 MIPLIB models whose presolve it changed, the mean gap
+    /// was 4.25 points larger, where main differs from itself by up to 3.62,
+    /// so it is no default, although it solved 28 copies against 26.
+    /// MipSolver passes the number on to its sub-MIPs.
+    Index aggregator_fill_refusals = 3;
 
     /// A MIP's defaults (#737): the member defaults above, which are an LP's
     /// for any method, with the rules that a MIP panel supports switched on.

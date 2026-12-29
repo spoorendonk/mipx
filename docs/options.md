@@ -130,6 +130,11 @@ Presolve:
                                           for a MIP)
   --presolve-probing-time S               Time limit of --presolve-probing, in seconds. It stops on
                                           a count of its work without one (default none)
+  --presolve-aggregator-refusals N        Substitutions refused in a row, for adding too many
+                                          entries, that end a pass of --presolve-aggregator (MIP).
+                                          300 solved more neural network verification models, but
+                                          left a larger mean gap on the MIPLIB models it changes
+                                          (default 3)
 
 Cutting planes (MIP):
   --[no-]cuts                             Cutting planes (default on)

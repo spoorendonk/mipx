@@ -471,6 +471,8 @@ int Cli::run(int argc, char* argv[]) {
             }
         } else if (arg == "--presolve-probing-time" && i + 1 < argc) {
             presolve_probing_time = std::max(0.0, std::atof(argv[++i]));
+        } else if (arg == "--presolve-aggregator-refusals" && i + 1 < argc) {
+            presolve_aggregator_refusals = std::max(1, std::atoi(argv[++i]));
         } else if (arg == "--clique-table") {
             clique_table_enabled = true;
         } else if (arg == "--no-clique-table") {
@@ -1541,6 +1543,9 @@ int Cli::run(int argc, char* argv[]) {
             resolvePresolveRules(is_mip, presolve_defaults, legacy_lp_defaults, presolve_rules);
         if (presolve_probing_time) {
             presolve_opts.probing_time_limit = *presolve_probing_time;
+        }
+        if (is_mip && presolve_aggregator_refusals) {
+            presolve_opts.aggregator_fill_refusals = *presolve_aggregator_refusals;
         }
         if (time_limit >= 0.0) {
             // HiGHS's factorization budget for dependent equations, as
