@@ -182,14 +182,14 @@ struct CliOptions {
     bool restart_branch_diversification = false;
     std::optional<mipx::MipOverheadLimit> restart_overhead_allowance;
     std::optional<mipx::MipOverheadLimit> root_learning_allowance;
-    bool bound_conflict_learning = false;
+    std::optional<bool> bound_conflict_learning;
     bool reconvergence_cuts = false;
     bool conflict_ray_shortening = false;
     bool conflict_lp_proofs = false;
     std::optional<mipx::Real> conflict_lp_proof_budget;
     bool lp_objective_cutoff = true;
     mipx::ProbeStart probe_start = mipx::ProbeStart::Factors;
-    bool probe_until_best_reliable = false;
+    std::optional<bool> probe_until_best_reliable;
     bool probe_every_unreliable = false;
     std::optional<int> strong_branch_reliability;
     bool tighten_refuted_sides = false;
@@ -272,8 +272,8 @@ struct CliOptions {
     std::optional<bool> root_cut_removal;
     std::optional<bool> root_cut_cost_perturbation;
     std::optional<bool> root_cut_stall_cost_perturbation;
-    bool node_cuts = false;
-    bool node_tableau_cuts = false;
+    std::optional<bool> node_cuts;
+    std::optional<bool> node_tableau_cuts;
     bool probing_enabled = false;
     std::optional<mipx::Int> probing_rounds;
     std::optional<mipx::Int> probing_probes;

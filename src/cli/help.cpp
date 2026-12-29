@@ -439,9 +439,9 @@ HelpGroup cutGroup(const CliOptions& c) {
             {"--[no-]node-cuts", "",
              "Globally valid path cuts at tree nodes. One thread only; off with --tree-cuts, or "
              "with --reconvergence-cuts on a model with integer columns only",
-             onOff(c.node_cuts)},
+             onOff(s.getNodeCuts())},
             {"--[no-]node-tableau-cuts", "", "Tableau cuts there too, with --node-cuts",
-             onOff(c.node_tableau_cuts)},
+             onOff(s.getNodeTableauCuts())},
         }};
 }
 
@@ -452,7 +452,10 @@ HelpGroup rootGroup(const CliOptions& c) {
         {
             {"--[no-]clique-table", "", "Conflict graph and clique table of the binary columns",
              onOff(s.isCliqueTableEnabled())},
-            {"--clique-max-binaries", "N", "Most binary columns for the clique table",
+            {"--clique-max-binaries", "N",
+             "Most binary columns for the clique table. With --no-node-clique-propagation take "
+             "2000: "
+             "each step of a sub-MIP dive then reads the whole table",
              number(s.getCliqueMaxBinaries())},
             {"--[no-]clique-table-probing", "",
              "Add to the clique table what presolve's probing found, and clique cuts with "
@@ -603,8 +606,10 @@ HelpGroup heuristicGroup(const CliOptions& c) {
              number(s.getNestedSubMipCutRounds())},
             {"--submip-defaults-share", "S",
              "Give the root, RINS and nested sub-MIPs the root cuts, all but tableau cuts, the "
-             "reductions and the branching rule of a whole solve. Their root cuts may use S times "
-             "the work of the search so far, and at least 20 units. 0 is off",
+             "reductions and the branching rule of a whole solve, all but "
+             "--probe-until-best-reliable. They build no clique table above 2000 binary columns. "
+             "Their root cuts may use S times the work of the search so far, and at least 20 "
+             "units. 0 is off",
              number(s.getSubMipDefaultsShare())},
         }};
 }
@@ -634,8 +639,9 @@ HelpGroup branchingGroup(const CliOptions& c) {
              "What a strong branching LP takes over from the node's LP",
              nameOf(c.probe_start, starts)},
             {"--[no-]probe-until-best-reliable", "",
-             "Below the root, probe until the best column is reliable",
-             onOff(c.probe_until_best_reliable)},
+             "Below the root, probe until the best column is reliable. Needs "
+             "--strong-branch-lp-budget",
+             onOff(s.getProbeUntilBestReliable())},
             {"--[no-]probe-every-unreliable", "", "Below the root, probe every unreliable column",
              onOff(c.probe_every_unreliable)},
             {"--[no-]tighten-refuted-sides", "",
@@ -760,8 +766,10 @@ HelpGroup conflictGroup(const CliOptions& c) {
              onOff(c.conflicts_enabled)},
             {"--[no-]conflict-watches", "", "Index conflicts by watched bounds. Serial tree",
              onOff(c.conflict_watches)},
-            {"--[no-]bound-conflict-learning", "", "Learn 1-UIP conflicts of bound changes",
-             onOff(c.bound_conflict_learning)},
+            {"--[no-]bound-conflict-learning", "",
+             "Learn 1-UIP conflicts of bound changes. More than one thread needs "
+             "--parallel-conflicts",
+             onOff(c.solver_defaults.getBoundConflictLearningEnabled())},
             {"--[no-]conflict-ray-shortening", "",
              "Shorten conflicts with the LP's infeasibility proof",
              onOff(c.conflict_ray_shortening)},

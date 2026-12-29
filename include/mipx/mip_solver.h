@@ -1222,11 +1222,13 @@ public:
     [[nodiscard]] Int getNestedSubMipCutRounds() const { return nested_submip_cut_rounds_; }
     /// Give the root sub-MIPs, RINS's and those nested in them the cuts, the
     /// reductions and the branching rule that a whole solve has by default and
-    /// they otherwise do without, all but the tableau cuts, the cuts at nodes, the
-    /// root restart and the cost perturbations of the root cut LPs. The root cut
-    /// loop of each may use `share` times the work that the search which starts it
-    /// has used so far (since its root restart, if there was one), and at least 20
-    /// units (setRootCutWorkLimit).
+    /// they otherwise do without, all but the tableau cuts, the cuts and cliques at
+    /// nodes, the probing until the best column is reliable, the 1-UIP bound
+    /// conflicts, the clique table above 2000 binary columns, the root restart and
+    /// the cost perturbations of the root cut LPs. The root cut loop of each may
+    /// use `share` times the work that the search which starts it has used so far
+    /// (since its root restart, if there was one), and at least 20 units
+    /// (setRootCutWorkLimit).
     /// setNestedSubMipCutRounds then does nothing. Zero, the default, leaves all of
     /// it off.
     void setSubMipDefaultsShare(double share) { submip_defaults_share_ = std::max(0.0, share); }
@@ -1305,9 +1307,12 @@ public:
     void setBoundReasonsEnabled(bool enabled) { bound_reasons_enabled_ = enabled; }
     /// Learn and propagate 1-UIP bound conflicts in the tree. Their literals
     /// are on discrete columns only. Needs one thread or parallel conflicts.
-    /// Off by default.
+    /// On by default; a sub-MIP runs without it.
     void setBoundConflictLearningEnabled(bool enabled) {
         bound_conflict_learning_enabled_ = enabled;
+    }
+    [[nodiscard]] bool getBoundConflictLearningEnabled() const {
+        return bound_conflict_learning_enabled_;
     }
     /// Add checked binary reconvergence cuts in serial all-discrete search.
     void setReconvergenceCutsEnabled(bool enabled) { reconvergence_cuts_enabled_ = enabled; }
@@ -1360,10 +1365,13 @@ public:
         return branching_rule_.strongBranchLpBudgetEnabled();
     }
     /// Below the root, probe until the best-scored column is reliable (#920).
-    /// Off by default, and without effect unless the LP budget above is on; a
+    /// On by default, and without effect unless the LP budget above is on; a
     /// sub-MIP runs without it.
     void setProbeUntilBestReliable(bool enabled) {
         branching_rule_.setProbeUntilBestReliable(enabled);
+    }
+    [[nodiscard]] bool getProbeUntilBestReliable() const {
+        return branching_rule_.probeUntilBestReliable();
     }
     /// Below the root, probe every column that is not reliable, within the LP
     /// budget above (#945). It includes setProbeUntilBestReliable(). Off by
@@ -1788,11 +1796,13 @@ public:
     /// as many cuts as the model has rows, and pauses while its work is over a
     /// budget held against the node LPs'. One thread only, with cuts on and without
     /// setTreeCutsEnabled() and setReconvergenceCutsEnabled(), whose rows would
-    /// stand in the way. Off by default.
+    /// stand in the way. On by default; a sub-MIP runs without them.
     void setNodeCuts(bool enabled) { node_cuts_enabled_ = enabled; }
+    [[nodiscard]] bool getNodeCuts() const { return node_cuts_enabled_; }
     /// With setNodeCuts(), separate tableau cuts too, as HiGHS does at nodes
-    /// (#953), under the same limits. Off by default.
+    /// (#953), under the same limits. On by default.
     void setNodeTableauCuts(bool enabled) { node_tableau_cuts_enabled_ = enabled; }
+    [[nodiscard]] bool getNodeTableauCuts() const { return node_tableau_cuts_enabled_; }
     /// Called with each cut that setNodeCuts() pools, over the columns of the
     /// model the tree works on: presolved, and after any root restart.
     void setNodeCutObserver(std::function<void(const Cut&)> observer) {
@@ -1886,13 +1896,15 @@ public:
     void setCliqueTableEnabled(bool enabled) { clique_table_enabled_ = enabled; }
     /// Skip building the conflict graph / clique table above this many
     /// binary columns. The build has limits of its own on memory and work
-    /// (CliqueTable). With a larger value also set setNodeCliquePropagation:
-    /// without it, each propagation of a sub-MIP dive reads the whole table.
+    /// (CliqueTable), so the default, 100 million, leaves out no usual model;
+    /// a sub-MIP that builds the table takes 2000. Without
+    /// setNodeCliquePropagation() lower it, to 2000 say: each propagation of a
+    /// sub-MIP dive then reads the whole table.
     void setCliqueMaxBinaries(Int value) { clique_max_binaries_ = std::max<Int>(0, value); }
     [[nodiscard]] Int getCliqueMaxBinaries() const { return clique_max_binaries_; }
     [[nodiscard]] bool isCliqueTableEnabled() const { return clique_table_enabled_; }
     /// Propagate the clique table at every node before its LP, from the columns
-    /// that the node fixes. Off by default.
+    /// that the node fixes. On by default; a sub-MIP runs without it.
     void setNodeCliquePropagation(bool enabled) { node_clique_propagation_ = enabled; }
     [[nodiscard]] bool getNodeCliquePropagation() const { return node_clique_propagation_; }
     /// Add to the clique table the cliques presolve found by probing, and
@@ -2841,7 +2853,10 @@ private:
     bool conflict_bench_stats_ = false;
     bool rapid_learning_bench_stats_ = false;
     bool bound_reasons_enabled_ = false;
-    bool bound_conflict_learning_enabled_ = false;
+    // On since #1108, as one package with the probing until the best column is
+    // reliable, the node cuts and the cliques at nodes: #1084 measured the four
+    // together, and some lose alone.
+    bool bound_conflict_learning_enabled_ = true;
     bool reconvergence_cuts_enabled_ = false;
     bool conflict_ray_shortening_enabled_ = false;
     bool conflict_lp_proofs_enabled_ = false;
@@ -3027,8 +3042,8 @@ private:
     bool root_cut_removal_enabled_ = true;
     bool root_cut_cost_perturbation_ = false;
     bool root_cut_stall_cost_perturbation_ = false;
-    bool node_cuts_enabled_ = false;
-    bool node_tableau_cuts_enabled_ = false;
+    bool node_cuts_enabled_ = true;  // Of #1108's package, both.
+    bool node_tableau_cuts_enabled_ = true;
     std::function<void(const Cut&)> node_cut_observer_;
     // Set for the run a root restart starts: the incumbent's objective, whose
     // point the caller holds. solve() sets it from objective_cutoff_.
@@ -3105,13 +3120,13 @@ private:
 
     // Conflict graph / clique table, rebuilt at the root of every solve().
     bool clique_table_enabled_ = true;
-    Int clique_max_binaries_ = 2000;
+    Int clique_max_binaries_ = 100'000'000;  // Of #1108's package.
     // Counts node DomainPropagators handed the clique table. Node processing
     // is multi-threaded, so this is atomic and folded into clique_stats_ when
     // the solve reports.
     std::atomic<Int> clique_node_attachments_{0};
     std::atomic<std::uint64_t> clique_node_tightenings_{0};
-    bool node_clique_propagation_ = false;
+    bool node_clique_propagation_ = true;  // Of #1108's package.
     bool clique_table_probing_ = false;
     // The columns fixed in the tree's model, if its cliques still give a fixing
     // from them, which every node then starts from. Normally empty.

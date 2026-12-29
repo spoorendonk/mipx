@@ -243,8 +243,10 @@ TEST_CASE("CLI: --probe-until-best-reliable changes the probing, under the LP bu
     // Both deterministic, so the counts differ by the setting alone.
     for (const auto* threads : {"--threads 1 ", "--threads 2 "}) {
         CAPTURE(threads);
-        CHECK(probes(runSolver(solve + threads + "--probe-until-best-reliable")) !=
-              probes(runSolver(solve + threads)));
+        // On by default (#1108).
+        const auto on = probes(runSolver(solve + threads));
+        CHECK(on == probes(runSolver(solve + threads + "--probe-until-best-reliable")));
+        CHECK(on != probes(runSolver(solve + threads + "--no-probe-until-best-reliable")));
     }
     CHECK(probes(runSolver(
               solve + "--threads 2 --parallel-mode opportunistic --probe-until-best-reliable")) >
@@ -254,6 +256,26 @@ TEST_CASE("CLI: --probe-until-best-reliable changes the probing, under the LP bu
                                    "--probe-until-best-reliable");
     CHECK(refused.exit_code == 1);
     CHECK(refused.mentions("--probe-until-best-reliable needs --strong-branch-lp-budget"));
+}
+
+TEST_CASE("CLI: the switches on by default are silent where they do not apply", "[cli][mip]") {
+    const std::string solve = "'" + testDataDir() + "/root_cuts_mip.lp' --verbose ";
+    const auto warned = [&](const std::string& options) {
+        const auto run = runSolver(solve + options);
+        CHECK(run.exit_code == 0);
+        CHECK(run.mentions("Objective: 2.5800000000e+02"));
+        return run.mentions("--node-cuts") || run.mentions("--probe-until-best-reliable");
+    };
+    CHECK_FALSE(warned("--threads 2"));
+    CHECK_FALSE(warned("--no-node-cuts"));
+    CHECK_FALSE(warned("--no-strong-branch-lp-budget"));
+    CHECK(warned("--no-node-cuts --node-tableau-cuts"));
+    if (mipx::MipSolver::searchThreads(2) > 1) {
+        CHECK(warned("--threads 2 --node-cuts"));
+    }
+    const std::string learning = "bound_conflict_learning_requested=";
+    CHECK(runSolver(solve).mentions(learning + "on"));
+    CHECK(runSolver(solve + "--no-bound-conflict-learning").mentions(learning + "off"));
 }
 
 TEST_CASE("CLI: --probe-every-unreliable and --strong-branch-reliability add probes",

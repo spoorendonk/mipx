@@ -3929,6 +3929,9 @@ TEST_CASE("Validity: conflicts learned on mixed models keep the enumerated optim
             solver.setCutsEnabled(false);
             solver.setPresolve(false);
             solver.setBoundConflictLearningEnabled(true);
+            // These leave fewer nodes for the conflicts.
+            solver.setProbeUntilBestReliable(false);
+            solver.setNodeCliquePropagation(false);
             solver.setConflictLpProofsEnabled(lp_proofs);
             solver.load(lp);
             const auto result = solver.solve();

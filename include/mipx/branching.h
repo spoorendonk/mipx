@@ -451,6 +451,7 @@ public:
     /// every column reliable. Unlike HiGHS, an unprobed column keeps its
     /// predicted score. A forced selection probes as without it.
     void setProbeUntilBestReliable(bool enabled) { probe_until_best_reliable_ = enabled; }
+    [[nodiscard]] bool probeUntilBestReliable() const { return probe_until_best_reliable_; }
     [[nodiscard]] bool probesUntilBestReliable() const {
         return (probe_until_best_reliable_ || probe_every_unreliable_) && strong_branch_lp_budget_;
     }

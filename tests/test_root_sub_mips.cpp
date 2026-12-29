@@ -901,6 +901,12 @@ TEST_CASE("Sub-MIP defaults: a sub-MIP keeps them and passes the share on", "[ro
     const DualSimplexOptions options = DualSimplexOptions::legacy();
     REQUIRE(lp.hasIntegers());
     const MipSolver whole;
+    CHECK(whole.getNodeCuts());
+    CHECK(whole.getNodeTableauCuts());
+    CHECK(whole.getProbeUntilBestReliable());
+    CHECK(whole.getBoundConflictLearningEnabled());
+    CHECK(whole.getNodeCliquePropagation());
+    CHECK(whole.getCliqueMaxBinaries() == 100'000'000);
     for (const double share : {0.0, 0.5}) {
         for (const Int level : {0, 1, 2}) {
             CAPTURE(share, level);
@@ -916,6 +922,12 @@ TEST_CASE("Sub-MIP defaults: a sub-MIP keeps them and passes the share on", "[ro
             CHECK(sub.getRootCutWorkLimit() == (on ? share * 400.0 : kInf));
             CHECK(sub.getRootCutRetryBackoff() == on);
             CHECK_FALSE(sub.getCutFamilyConfig().tableau);
+            // #1108's switches, on in the whole solve, stay out at any share.
+            CHECK_FALSE(sub.getNodeCuts());
+            CHECK_FALSE(sub.getProbeUntilBestReliable());
+            CHECK_FALSE(sub.getBoundConflictLearningEnabled());
+            CHECK_FALSE(sub.getNodeCliquePropagation());
+            CHECK(sub.getCliqueMaxBinaries() == 2000);
             CHECK(sub.getRootPresolveOptions().enable_probing == on);
             if (on) {
                 CHECK(sub.getRootCutLimits().rounds == whole.getRootCutLimits().rounds);

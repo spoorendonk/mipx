@@ -33,6 +33,15 @@ solver default, the sparse storage, BLAS or SIMD code.
   defaults are an LP's under any method; a rule that only one LP method's
   panel or a MIP panel supports goes on in `PresolveOptions::dualSimplex()`,
   `barrier()` or `mip()`, not in its member default.
+- **Four tree switches are on as one package** (#1108): node cuts with tableau
+  cuts, probing until the best column is reliable, 1-UIP conflicts, and cliques
+  at every node with no practical cap on the binaries. Measured together
+  (#1084: 45 models, one seed, one thread), they solve 27 models against 25, in
+  0.95 of the time with a standard error of 0.05; some lose alone, so judge a
+  change to one of them within the package. The gain is on models with a large
+  tree (beasleyC3); on the 25 drawn models the time was 1.02, with misc07 from
+  40 to 58 s, neos-585467 from 7 to 14 s and n13-3 from 4 to 8 s. Sub-MIPs were
+  measured without the four, so `loadSubMip()` turns them off.
 
 ## Basis updates
 

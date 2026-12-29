@@ -474,6 +474,7 @@ TEST_CASE("Bound conflicts: check and strengthen a binary reconvergence cut",
 TEST_CASE("MipSolver: install a checked reconvergence cut in the serial tree", "[mip][conflicts]") {
     const bool lp_proofs = GENERATE(false, true);
     MipSolver solver;
+    solver.setBoundConflictLearningEnabled(false);  // It prunes a child before its LP.
     solver.setVerbose(false);
     solver.setNumThreads(1);
     solver.setPresolve(false);

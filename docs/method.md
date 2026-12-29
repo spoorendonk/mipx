@@ -292,7 +292,7 @@ where $A$ holds the columns whose term is above its least activity at $\bar x$.
 - The families on by default are Gomory, tableau, [mixed-integer rounding](https://doi.org/10.1287/opre.49.3.363.11211) and its complemented form, strong Chvátal-Gomory, cover, lifted cover, clique, implied bound, zero-half, mod-k, mixing and path cuts.
 - The number of rounds is limited by the model's size, and no new round starts after the first once the loop has used 20% of the time limit.
 - A family whose cuts bring little bound gain for their work is paused and tried again later.
-- Tree nodes separate no new cuts by default. Root cuts that left the LP can return there when a node's point violates them.
+- On one thread, tree nodes separate path and tableau cuts that hold in the whole tree, at most as many as the model has rows and within a share of the work of the node LPs. Root cuts that left the LP can return there when a node's point violates them.
 
 | Name | Default | Options |
 |---|---|---|
@@ -305,6 +305,8 @@ where $A$ holds the columns whose term is above its least activity at $\bar x$.
 | `--path-cuts` | on | on, off |
 | `--tableau-cuts` | on | on, off |
 | `--clique-search` | on | on, off |
+| `--node-cuts` | on | on, off; off with `--tree-cuts` |
+| `--node-tableau-cuts` | on | on, off; with `--node-cuts` |
 | `--tree-cuts` | off | on, off |
 
 ## Branch-and-bound
@@ -338,7 +340,7 @@ The other three terms are formed like the first, $\varphi$ of the product of the
       \State $x^* \gets \bar x$, $z^* \gets z$
     \Else
       \State shortlist 8 fractional columns by $s_j$
-      \State $j \gets$ the best reliable one; if there is none, probe them with short dual simplex solves and take the best
+      \State probe the best one with short dual simplex solves, and score again, until the best, $j$, is reliable or probed
       \State add $x_j \le \lfloor \bar x_j \rfloor$ and $x_j \ge \lceil \bar x_j \rceil$ to $Q$
     \EndIf
   \EndIf
@@ -348,7 +350,8 @@ The other three terms are formed like the first, $\varphi$ of the product of the
 ```
 
 - Nodes are taken best bound first, then by best estimate and later by depth while no better incumbent is found. Until there is an incumbent, the search dives for up to 100 nodes at a time.
-- Branching follows [reliability branching](https://doi.org/10.1016/j.orl.2004.04.002): a column is reliable after 4 observations on each side, fewer once probing has used much of its LP iteration budget.
+- Branching follows [reliability branching](https://doi.org/10.1016/j.orl.2004.04.002): a column is reliable after 4 observations on each side, fewer once probing has used much of its LP iteration budget. At the root, the whole shortlist is probed.
+- Four parts of the tree search were tuned together and are on together: cuts at nodes (`--node-cuts`, `--node-tableau-cuts`), probing until the best column is reliable, cliques propagated before the node LP, and conflicts learned from propagation reasons. They pay on models with a large tree. A small model that is solved in seconds may take longer with them; each can be turned off by its own option.
 - If all objective values lie on a grid, a node is pruned unless it can reach the next grid point below the incumbent.
 - If root fixings settle at least 2.5% of the integer columns, presolve and the root run again, at most 10 times, once there is an incumbent. Symmetric columns are found after presolve and handled by added rows and by bounds at each node.
 
@@ -358,6 +361,7 @@ The other three terms are formed like the first, $\varphi$ of the product of the
 | `--incumbent-dive` | 100 | nodes per dive; 0 for none |
 | `--branch-score` | `hybrid` | `max`, `balanced`, `product`, `hybrid` |
 | `--strong-branch-reliability` | 4 | observations per side |
+| `--probe-until-best-reliable` | on | on, off; off probes only if no column is reliable |
 | `--root-restart` | on | on, off |
 | `--no-symmetry` | symmetry on | flag |
 | `--objective-integrality` | on | on, off |
@@ -388,6 +392,8 @@ $$
 \caption{Bounds at a node; an empty domain prunes it at any step}
 \begin{algorithmic}
 \State apply the bounds of the branching, the symmetry, the root cutoff and the parent
+\State propagate the cliques of the columns they fix
+\State propagate rows, to prune and to learn conflicts only
 \State solve the LP for $\bar x$, $z$ and $d$
 \If{tree presolve is due}
   \State propagate rows, cliques and the cutoff
@@ -409,13 +415,14 @@ $$
 | Name | Default | Options |
 |---|---|---|
 | `--objective-propagation` | on | on, off |
-| `--pre-lp-propagation` | off | on, off: propagate rows before the node LP too |
+| `--pre-lp-propagation` | off | on, off: propagate rows before the node LP without `--bound-conflict-learning` too |
 | `--inherit-bounds` | on | on, off |
 | `--tree-presolve` | on | on, off |
 | `--tree-presolve-max-depth` | 24 | depth |
 | `--tree-presolve-min-frac` | 8 | fractional columns |
 | `--tree-presolve-depth-frequency` | 3 | depth interval |
-| `--clique-table` | on, up to 2000 binaries | on, off; `--clique-max-binaries` |
+| `--clique-table` | on | on, off; `--clique-max-binaries` |
+| `--node-clique-propagation` | on | on, off: propagate cliques before the node LP |
 | `--cutoff-probing` | on | on, off |
 
 ## Conflict analysis
@@ -443,14 +450,14 @@ $$
 \end{algorithm}
 ```
 
-- Conflicts only prune nodes and steer branching. They add no rows to the LP.
+- Conflicts prune nodes, tighten bounds and steer branching. They add no rows to the LP.
 - A node pruned because its LP reached the incumbent's value teaches no conflict by default.
-- The pool holds 512 conflicts and drops one after 64 nodes without use. Learning shorter conflicts from propagation reasons, as in [conflict analysis](https://doi.org/10.1016/j.disopt.2006.10.006), is off by default.
+- The pool holds 512 conflicts and drops one after 64 nodes without use. Where propagation proves a node infeasible, a shorter conflict is learned from its reasons, as in [conflict analysis](https://doi.org/10.1016/j.disopt.2006.10.006); it may hold bounds that propagation set, not only those of the branching.
 
 | Name | Default | Options |
 |---|---|---|
 | `--conflicts` | on | on, off |
-| `--bound-conflict-learning` | off | on, off |
+| `--bound-conflict-learning` | on | on, off |
 | `--conflict-ray-shortening` | off | on, off |
 | `--conflict-lp-proofs` | off | on, off |
 | `--reconvergence-cuts` | off | on, off |
@@ -543,7 +550,7 @@ With $p$ threads, the deterministic mode takes up to $p$ nodes at a time from on
 - The default is one thread. More need a build with oneTBB, which the Python package is not, and are capped at the machine's logical processors. Without oneTBB a higher `--threads` gives a warning, and the search is the one of a single thread.
 - The deterministic mode repeats its search at the same number of threads, unless a time limit ends it. Another number of threads searches another tree.
 - In the opportunistic mode a thread takes its next node as soon as it is free and sees the newest incumbent and pseudocosts, so runs differ. A thread that finds $Q$ empty stops, unless `--persistent-tree-workers` is given.
-- Each thread has its own LP, with the model's rows but not the root cuts. By default, more than one thread also means no conflict learning, no dives for a first incumbent, no RINS sub-MIPs and no removal of slack root cuts, and no tree presolve in the deterministic mode.
+- Each thread has its own LP, with the model's rows but not the root cuts. By default, more than one thread also means no conflict learning, no new cuts at tree nodes, no dives for a first incumbent, no RINS sub-MIPs and no removal of slack root cuts, and no tree presolve in the deterministic mode.
 
 | Name | Default | Options |
 |---|---|---|

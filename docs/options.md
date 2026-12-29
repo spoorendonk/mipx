@@ -193,17 +193,20 @@ Cutting planes (MIP):
                                           off)
   --[no-]node-cuts                        Globally valid path cuts at tree nodes. One thread only;
                                           off with --tree-cuts, or with --reconvergence-cuts on a
-                                          model with integer columns only (default off)
-  --[no-]node-tableau-cuts                Tableau cuts there too, with --node-cuts (default off)
+                                          model with integer columns only (default on)
+  --[no-]node-tableau-cuts                Tableau cuts there too, with --node-cuts (default on)
 
 Probing, restarts and learning at the root (MIP):
   --[no-]clique-table                     Conflict graph and clique table of the binary columns
                                           (default on)
-  --clique-max-binaries N                 Most binary columns for the clique table (default 2000)
+  --clique-max-binaries N                 Most binary columns for the clique table. With
+                                          --no-node-clique-propagation take 2000: each step of a
+                                          sub-MIP dive then reads the whole table (default
+                                          100000000)
   --[no-]clique-table-probing             Add to the clique table what presolve's probing found, and
                                           clique cuts with complemented columns (default off)
   --[no-]node-clique-propagation          Propagate the clique table at every node before its LP
-                                          (default off)
+                                          (default on)
   --[no-]cutoff-probing                   Probe fractional binary columns under the incumbent's
                                           cutoff after the root (default on)
   --cutoff-probing-work N                 Work limit of --cutoff-probing. 0 is no limit (default
@@ -299,9 +302,10 @@ Primal heuristics (MIP):
                                           loop of the other sub-MIPs (default 0)
   --submip-defaults-share S               Give the root, RINS and nested sub-MIPs the root cuts, all
                                           but tableau cuts, the reductions and the branching rule of
-                                          a whole solve. Their root cuts may use S times the work of
-                                          the search so far, and at least 20 units. 0 is off
-                                          (default 0)
+                                          a whole solve, all but --probe-until-best-reliable. They
+                                          build no clique table above 2000 binary columns. Their
+                                          root cuts may use S times the work of the search so far,
+                                          and at least 20 units. 0 is off (default 0)
 
 Branching (MIP):
   --branch-score max|balanced|product|hybrid
@@ -317,8 +321,8 @@ Branching (MIP):
   --probe-start basis|factors|factors-and-weights
                                           What a strong branching LP takes over from the node's LP
                                           (default factors)
-  --[no-]probe-until-best-reliable        Below the root, probe until the best column is reliable
-                                          (default off)
+  --[no-]probe-until-best-reliable        Below the root, probe until the best column is reliable.
+                                          Needs --strong-branch-lp-budget (default on)
   --[no-]probe-every-unreliable           Below the root, probe every unreliable column (default
                                           off)
   --[no-]tighten-refuted-sides            When a probe refutes a side, tighten the bound and solve
@@ -404,7 +408,8 @@ Conflicts and restarts in the tree (MIP):
   --[no-]conflicts                        Learn conflicts from infeasible nodes (default on)
   --[no-]conflict-watches                 Index conflicts by watched bounds. Serial tree (default
                                           off)
-  --[no-]bound-conflict-learning          Learn 1-UIP conflicts of bound changes (default off)
+  --[no-]bound-conflict-learning          Learn 1-UIP conflicts of bound changes. More than one
+                                          thread needs --parallel-conflicts (default on)
   --[no-]conflict-ray-shortening          Shorten conflicts with the LP's infeasibility proof
                                           (default off)
   --[no-]conflict-lp-proofs               Learn from LP proofs of infeasibility and cutoff. Serial

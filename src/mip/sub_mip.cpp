@@ -94,7 +94,13 @@ void loadSubMip(MipSolver& sub_solver, const LpProblem& sub, const SubMipSetting
     sub_solver.setRootRestart(false);
     sub_solver.setRootCutCostPerturbation(false);
     sub_solver.setRootCutStallCostPerturbation(false);
+    // The four tree switches of #1108 were measured with sub-MIPs that ran
+    // without them, whatever settings.defaults_share is.
     sub_solver.setNodeCuts(false);
+    sub_solver.setProbeUntilBestReliable(false);
+    sub_solver.setBoundConflictLearningEnabled(false);
+    sub_solver.setNodeCliquePropagation(false);
+    sub_solver.setCliqueMaxBinaries(2000);
     const bool defaults = settings.defaults_share > 0.0;
     if (defaults) {
         // Under the work limit the tableau cuts brought no more points: their

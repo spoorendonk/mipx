@@ -1692,6 +1692,8 @@ MipSolver::MipSolver() {
     // unless it keeps a whole solve's defaults (setSubMipDefaultsShare).
     branching_rule_.setScoreMode(BranchScoreMode::Hybrid);
     branching_rule_.setStrongBranchLpBudgetEnabled(true);
+    // Part of #1108's package; loadSubMip() always undoes it.
+    branching_rule_.setProbeUntilBestReliable(true);
 }
 MipSolver::~MipSolver() = default;
 

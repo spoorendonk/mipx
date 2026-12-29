@@ -368,6 +368,7 @@ TEST_CASE("Hybrid branching learns from the tree on the side that was branched",
     solver.setNumThreads(threads);
     solver.setParallelMode(ParallelMode::Deterministic);
     solver.setPreLpPropagationEnabled(propagate);
+    solver.setBoundConflictLearningEnabled(false);  // It propagates before the LP as well.
     solver.setBranchScoreMode(BranchScoreMode::Hybrid);
     solver.load(problem);
     const auto result = solver.solve();
@@ -1666,6 +1667,7 @@ TEST_CASE("MipSolver: subtree history distinguishes proof, node cap and dropped 
           "[mip][branching]") {
     const auto problem = buildBranchingMip();
     const auto configure = [&](MipSolver& solver) {
+        solver.setBoundConflictLearningEnabled(false);  // It prunes a child before its LP.
         solver.setVerbose(false);
         solver.setPresolve(false);
         solver.setCutsEnabled(false);
@@ -1921,6 +1923,7 @@ TEST_CASE("MipSolver: tree cut deductions stay within their node and batch",
     lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, entries);
 
     MipSolver solver;
+    solver.setNodeCliquePropagation(false);  // It makes the fixings that this test counts.
     solver.setVerbose(false);
     solver.setPresolve(false);
     solver.setSymmetryEnabled(false);
@@ -4479,6 +4482,7 @@ TEST_CASE("MipSolver: conflict learning learns and reuses no-goods", "[mip][conf
     auto lp = buildConflictLearningMip();
 
     MipSolver solver;
+    solver.setBoundConflictLearningEnabled(false);  // It prunes a child before its LP.
     solver.setVerbose(false);
     solver.setCutsEnabled(false);
     solver.setPresolve(false);
@@ -4596,6 +4600,7 @@ TEST_CASE("Conflict watches agree with a scan across sibling paths and eviction"
 
 TEST_CASE("MipSolver: watched no-goods preserve age purging", "[mip][conflicts]") {
     MipSolver solver;
+    solver.setBoundConflictLearningEnabled(false);  // It prunes a child before its LP.
     solver.setVerbose(false);
     solver.setCutsEnabled(false);
     solver.setPresolve(false);
@@ -4623,6 +4628,7 @@ TEST_CASE("MipSolver: watched no-goods preserve age purging", "[mip][conflicts]"
 
 TEST_CASE("MipSolver: tracking bound reasons preserves pre-LP search", "[mip][reasons]") {
     MipSolver solver;
+    solver.setBoundConflictLearningEnabled(false);  // It tracks the reasons itself.
     solver.setVerbose(false);
     solver.setCutsEnabled(false);
     solver.setPresolve(false);
@@ -4645,8 +4651,9 @@ TEST_CASE("MipSolver: tracking bound reasons preserves pre-LP search", "[mip][re
     CHECK(solver.getLpStats().pre_lp_propagation_pruned == stats.pre_lp_propagation_pruned);
 }
 
-TEST_CASE("MipSolver: opt-in bound conflicts learn and tighten serial nodes", "[mip][conflicts]") {
+TEST_CASE("MipSolver: bound conflicts learn and tighten serial nodes", "[mip][conflicts]") {
     MipSolver solver;
+    solver.setBoundConflictLearningEnabled(false);
     solver.setVerbose(false);
     solver.setCutsEnabled(false);
     solver.setPresolve(false);
@@ -4678,6 +4685,7 @@ TEST_CASE("MipSolver: bound conflicts preserve a feasible optimum", "[mip][confl
     auto lp = buildSearchStagnationMipWithEscape();
 
     MipSolver solver;
+    solver.setBoundConflictLearningEnabled(false);
     solver.setVerbose(false);
     solver.setCutsEnabled(false);
     solver.setPresolve(false);
@@ -4737,6 +4745,7 @@ TEST_CASE("MipSolver: learned and aged conflict activity changes a tree branch",
                               {5, r, -0.25}});
 
     MipSolver solver;
+    solver.setBoundConflictLearningEnabled(false);  // It prunes a child before its LP.
     // The tree below is this score's, not the default's (#915).
     solver.setBranchScoreMode(BranchScoreMode::LargerGain);
     solver.setVerbose(false);
@@ -4796,6 +4805,7 @@ TEST_CASE("MipSolver: watched no-goods preserve serial reuse across solves", "[m
         SparseMatrix(3, 2, {{0, 0, 1.0}, {0, 1, 1.0}, {1, 0, -1.0}, {1, 1, 1.0}, {2, 1, 1.0}});
 
     MipSolver solver;
+    solver.setBoundConflictLearningEnabled(false);  // It prunes a child before its LP.
     solver.setVerbose(false);
     solver.setCutsEnabled(false);
     solver.setPresolve(false);
@@ -4864,6 +4874,7 @@ TEST_CASE("MipSolver: a checked LP ray drops an irrelevant branch bound", "[mip]
         SparseMatrix(3, 3, {{0, 0, 1.0}, {0, 2, 1.0}, {1, 0, 1.0}, {1, 1, 1.0}, {2, 1, 1.0}});
 
     MipSolver solver;
+    solver.setBoundConflictLearningEnabled(false);  // It prunes a child before its LP.
     solver.setVerbose(false);
     solver.setPresolve(false);
     solver.setCutsEnabled(false);
@@ -5256,6 +5267,7 @@ TEST_CASE("MipSolver reuses ray conflicts that need the incumbent's bounds", "[m
         for (const bool defaults : {true, false}) {
             CAPTURE(defaults);
             MipSolver solver;
+            solver.setBoundConflictLearningEnabled(defaults);  // It prunes a child before its LP.
             solver.setVerbose(false);
             solver.setPresolve(false);
             solver.setCutsEnabled(false);
@@ -5859,6 +5871,7 @@ TEST_CASE("MipSolver learns combined LP proofs on a model with a continuous colu
     lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, std::move(entries));
 
     MipSolver solver;
+    solver.setProbeUntilBestReliable(false);  // It leaves fewer nodes.
     solver.setVerbose(false);
     solver.setNumThreads(1);
     solver.setCutsEnabled(false);
@@ -5891,6 +5904,7 @@ TEST_CASE("MipSolver learns from a feasible child above the incumbent", "[mip][c
     model.matrix = SparseMatrix(2, 2, {{0, 0, -4.0}, {0, 1, 1.0}, {1, 0, 2.0}, {1, 1, 1.0}});
 
     MipSolver solver;
+    solver.setBoundConflictLearningEnabled(false);  // It prunes a child before its LP.
     solver.setVerbose(false);
     solver.setPresolve(false);
     solver.setCutsEnabled(false);
@@ -5963,7 +5977,8 @@ TEST_CASE("MipSolver: pre-LP propagation prunes a child and restores sibling bou
     CHECK_THAT(relaxation.getPrimalValues()[1], WithinAbs(0.5, 1e-8));
 
     MipSolver solver;
-    solver.setObjectiveIntegralityEnabled(false);  // It closes the tree the counts need (#999).
+    solver.setBoundConflictLearningEnabled(false);  // It prunes a child before its LP.
+    solver.setObjectiveIntegralityEnabled(false);   // It closes the tree the counts need (#999).
     // The tree below is this score's, not the default's (#915).
     solver.setBranchScoreMode(BranchScoreMode::LargerGain);
     solver.setVerbose(false);
@@ -6051,6 +6066,7 @@ TEST_CASE("MipSolver: directional inference counts distinct columns at the first
         3, 3, {{0, 0, 1.0}, {0, 1, 1.0}, {1, 0, -0.5}, {1, 1, 1.0}, {2, 0, -1.0}, {2, 2, 1.0}});
 
     MipSolver solver;
+    solver.setBoundConflictLearningEnabled(false);  // It prunes a child before its LP.
     solver.setVerbose(false);
     solver.setPresolve(false);
     solver.setCutsEnabled(false);
@@ -6424,7 +6440,8 @@ TEST_CASE("MipSolver: first child LP cutoffs use original columns and normalized
     lp.matrix = SparseMatrix(2, 3, {{0, 1, -4.0}, {0, 2, 1.0}, {1, 1, 2.0}, {1, 2, 1.0}});
 
     MipSolver solver;
-    solver.setObjectiveIntegralityEnabled(false);  // It closes the tree the counts need (#999).
+    solver.setBoundConflictLearningEnabled(false);  // It prunes a child before its LP.
+    solver.setObjectiveIntegralityEnabled(false);   // It closes the tree the counts need (#999).
     solver.setVerbose(false);
     solver.setCutsEnabled(false);
     solver.setTreePresolveEnabled(false);
@@ -6571,7 +6588,8 @@ TEST_CASE("MipSolver: depth-scheduled row fixing reaches the first LP and stays 
     lp.matrix = SparseMatrix(1, 2, {{0, 0, 1.0}, {0, 1, 1.0}});
 
     MipSolver solver;
-    solver.setObjectiveIntegralityEnabled(false);  // It closes the tree the counts need (#999).
+    solver.setBoundConflictLearningEnabled(false);  // It prunes a child before its LP.
+    solver.setObjectiveIntegralityEnabled(false);   // It closes the tree the counts need (#999).
     solver.setVerbose(false);
     solver.setPresolve(false);
     solver.setCutsEnabled(false);
@@ -7199,7 +7217,8 @@ TEST_CASE("MipSolver: seeded branch diversification starts with actual serial re
     lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, std::move(entries));
 
     MipSolver solver;
-    solver.setObjectiveIntegralityEnabled(false);  // It closes the tree the counts need (#999).
+    solver.setBoundConflictLearningEnabled(false);  // It prunes a child before its LP.
+    solver.setObjectiveIntegralityEnabled(false);   // It closes the tree the counts need (#999).
     solver.setVerbose(false);
     solver.setNumThreads(1);
     solver.setPresolve(false);

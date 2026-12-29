@@ -980,6 +980,7 @@ TEST_CASE("Systematic probing publishes unique global facts and uses them in the
     }
 
     MipSolver solver;
+    solver.setNodeCliquePropagation(false);  // It makes the fixings that this test counts.
     solver.setPresolve(false);
     solver.setCutsEnabled(false);
     solver.setStrongBranchingEnabled(false);

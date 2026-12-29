@@ -1396,7 +1396,9 @@ int Cli::run(int argc, char* argv[]) {
         }
     }
 
-    if (probe_until_best_reliable && !strong_branch_lp_budget) {
+    // Only what was given by hand: these are on by default, and the solver leaves
+    // them out by itself where they do not apply.
+    if (probe_until_best_reliable.value_or(false) && !strong_branch_lp_budget) {
         std::fprintf(stderr,
                      "Error: --probe-until-best-reliable needs --strong-branch-lp-budget\n");
         return 1;
@@ -1423,10 +1425,10 @@ int Cli::run(int argc, char* argv[]) {
                      "ignored with --threads %d\n",
                      num_threads);
     }
-    if (node_tableau_cuts && !node_cuts) {
+    if (node_tableau_cuts.value_or(false) && !node_cuts.value_or(solver_defaults.getNodeCuts())) {
         std::fprintf(stderr, "Warning: --node-tableau-cuts is ignored without --node-cuts\n");
     }
-    if (node_cuts && search_threads > 1) {
+    if (node_cuts.value_or(false) && search_threads > 1) {
         std::fprintf(stderr,
                      "Warning: --node-cuts applies to one thread only; "
                      "ignored with --threads %d\n",
@@ -1688,7 +1690,9 @@ int Cli::run(int argc, char* argv[]) {
             solver.setGeometricRestartsEnabled(geometric_restarts);
             solver.setIncumbentGuidedRestartsEnabled(incumbent_guided_restarts);
             solver.setRestartBranchDiversificationEnabled(restart_branch_diversification);
-            solver.setBoundConflictLearningEnabled(bound_conflict_learning);
+            if (bound_conflict_learning) {
+                solver.setBoundConflictLearningEnabled(*bound_conflict_learning);
+            }
             solver.setReconvergenceCutsEnabled(reconvergence_cuts);
             solver.setConflictRayShorteningEnabled(conflict_ray_shortening);
             solver.setConflictLpProofsEnabled(conflict_lp_proofs);
@@ -1722,7 +1726,9 @@ int Cli::run(int argc, char* argv[]) {
             solver.setBranchScoreMode(branch_score_mode);
             solver.setProbeStart(probe_start);
             solver.setStrongBranchLpBudgetEnabled(strong_branch_lp_budget);
-            solver.setProbeUntilBestReliable(probe_until_best_reliable);
+            if (probe_until_best_reliable) {
+                solver.setProbeUntilBestReliable(*probe_until_best_reliable);
+            }
             solver.setProbeEveryUnreliable(probe_every_unreliable);
             if (strong_branch_reliability) {
                 solver.setStrongBranchReliability(*strong_branch_reliability);
@@ -1795,8 +1801,12 @@ int Cli::run(int argc, char* argv[]) {
             if (root_cut_removal) {
                 solver.setRootCutRemoval(*root_cut_removal);
             }
-            solver.setNodeCuts(node_cuts);
-            solver.setNodeTableauCuts(node_tableau_cuts);
+            if (node_cuts) {
+                solver.setNodeCuts(*node_cuts);
+            }
+            if (node_tableau_cuts) {
+                solver.setNodeTableauCuts(*node_tableau_cuts);
+            }
             solver.setProbingEnabled(probing_enabled);
             if (probing_rounds) {
                 solver.setProbingMaxRounds(*probing_rounds);
@@ -1910,7 +1920,7 @@ int Cli::run(int argc, char* argv[]) {
                 parallel_mode_name, static_cast<unsigned long long>(heuristic_seed), search_threads,
                 search_profile_name, conflicts_enabled ? "on" : "off",
                 conflict_ray_shortening && conflicts_enabled && search_threads <= 1 ? "on" : "off",
-                bound_conflict_learning ? "on" : "off",
+                solver.getBoundConflictLearningEnabled() ? "on" : "off",
                 conflict_lp_proofs && conflicts_enabled && search_threads <= 1 ? "on" : "off",
                 conflict_activity_branching ? "on" : "off", conflict_restart_threshold,
                 pre_lp_propagation ? "on" : "off", pre_lp_propagation_bounds ? "on" : "off",
