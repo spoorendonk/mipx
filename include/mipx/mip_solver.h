@@ -1144,6 +1144,12 @@ public:
     /// runs without one. A solve with it does not repeat exactly.
     void setGpuImproveEnabled(bool enabled) { gpu_improve_enabled_ = enabled; }
     [[nodiscard]] bool getGpuImproveEnabled() const { return gpu_improve_enabled_; }
+    /// Give that search the LP points of the root and of tree nodes, to start from. Off by
+    /// default.
+    void setGpuImproveLpPointsEnabled(bool enabled) { gpu_improve_lp_points_enabled_ = enabled; }
+    [[nodiscard]] bool getGpuImproveLpPointsEnabled() const {
+        return gpu_improve_lp_points_enabled_;
+    }
     // For tests, which have no GPU and must not hang on the clock: the same search on a CPU
     // thread, and a small one. Until it has a point, the solve waits for a call of the search
     // at the first 20 places where it can take one. With `tree_only` those are in the tree.
@@ -2834,11 +2840,19 @@ private:
     Int pre_root_local_mip_work_ = 400;
     bool pre_root_local_mip_improve_ = false;
     bool gpu_improve_enabled_ = false;
+    bool gpu_improve_lp_points_enabled_ = false;
     bool gpu_improve_test_mode_ = false;
     bool gpu_improve_tree_only_ = false;
     // Takes the GPU search's point as the incumbent, if it has a better one that holds the
     // model. Set while a run has such a search.
     std::function<bool(bool in_tree)> take_gpu_point_;
+    // Set with take_gpu_point_ when the search is given LP points. Any thread may call it.
+    std::function<void(std::span<const Real> point, bool in_tree)> offer_lp_point_;
+    void offerLpPoint(std::span<const Real> point, bool in_tree = false) {
+        if (offer_lp_point_) {
+            offer_lp_point_(point, in_tree);
+        }
+    }
     bool takeGpuPoint(bool in_tree = false) { return take_gpu_point_ && take_gpu_point_(in_tree); }
     bool feasibility_jump_before_presolve_ = false;
     bool pre_root_lp_free_enabled_ = false;

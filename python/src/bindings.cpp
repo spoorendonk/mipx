@@ -231,6 +231,7 @@ public:
         out["--pre-root-local-mip-work"] = getPreRootLocalMipWork();
         out["--pre-root-local-mip-improve"] = getPreRootLocalMipImprove();
         out["--gpu-improve"] = getGpuImproveEnabled();
+        out["--gpu-improve-lp-points"] = getGpuImproveLpPointsEnabled();
         out["--loaded-fj"] = getFeasibilityJumpBeforePresolve();
         out["--pre-root-lpfree"] = getPreRootLpFreeEnabled();
         out["--pre-root-lplight"] = getPreRootLpLightEnabled();
@@ -731,6 +732,8 @@ NB_MODULE(_core, m) {
              "The option ``--pre-root-local-mip-improve``.")
         .def("set_gpu_improve_enabled", &MipSolver::setGpuImproveEnabled, "enabled"_a,
              "The option ``--gpu-improve``.")
+        .def("set_gpu_improve_lp_points_enabled", &MipSolver::setGpuImproveLpPointsEnabled,
+             "enabled"_a, "The option ``--gpu-improve-lp-points``.")
         .def("set_feasibility_jump_before_presolve", &MipSolver::setFeasibilityJumpBeforePresolve,
              "enabled"_a, "The option ``--loaded-fj``.")
         .def("set_pre_root_lpfree_enabled", &MipSolver::setPreRootLpFreeEnabled, "enabled"_a,

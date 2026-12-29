@@ -549,6 +549,9 @@ HelpGroup heuristicGroup(const CliOptions& c) {
              "Search for better points on the GPU beside the solve, from its first point on. Needs "
              "a build with Metal; runs do not repeat exactly",
              onOff(s.getGpuImproveEnabled())},
+            {"--[no-]gpu-improve-lp-points", "",
+             "Start that search from LP points of the root and the tree too. Needs --gpu-improve",
+             onOff(s.getGpuImproveLpPointsEnabled())},
             {"--[no-]loaded-fj", "",
              "Feasibility jump on the model before presolve too. Needs --presolve and "
              "--pre-root-fj",

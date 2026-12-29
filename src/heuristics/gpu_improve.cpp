@@ -21,6 +21,8 @@ using gpu::uint;
 
 /// Best points kept to start from.
 constexpr std::size_t kPoolSize = 8;
+/// Last LP points of the solve kept to draw from.
+constexpr std::size_t kLpPoints = 8;
 
 double secondsSince(Deadline::Clock::time_point begin) {
     return std::chrono::duration<double>(Deadline::Clock::now() - begin).count();
@@ -87,6 +89,7 @@ public:
         pool_.push_back({.values = x, .objective = computeObjective(problem_, x)});
         addToDensity(pool_.front());
         calls_of_start_.assign(host_.searches(), 0);
+        from_lp_point_.assign(host_.searches(), false);
         for (Index s = 0; s < host_.searches(); ++s) {
             start(s);
         }
@@ -133,6 +136,7 @@ public:
                 }
             }
         }
+        result.lp_starts = lp_starts_;
         result.lp_solves = lps_.solves();
         result.lp_seconds = lps_.seconds();
     }
@@ -154,19 +158,27 @@ private:
         std::mt19937_64 rng(options_.seed ^ (std::uint64_t{number} << 32) ^ number);
         const std::size_t from = rng() % 2 == 0 ? 0 : drawBelow(rng, pool_.size());
         const std::vector<Real>& values = pool_[from].values;
+        const std::vector<Real>* lp = drawLpPoint(rng);
+        from_lp_point_[s] = lp != nullptr;
+        // A kind that redraws nothing takes the whole LP point.
+        const bool whole_lp = lp != nullptr && kind.redrawn == 0.0;
         const auto columns = host_.columns();
         for (std::size_t c = 0; c < columns.size(); ++c) {
-            const Real x = values[columns[c].index];
-            host_.setValue(s, c, columns[c].integral ? std::round(x) : x);
+            const Real x = (whole_lp ? *lp : values)[columns[c].index];
+            if (whole_lp && columns[c].integral) {
+                roundFromLp(s, static_cast<Index>(c), *lp, rng);
+            } else {
+                host_.setValue(s, c, columns[c].integral ? std::round(x) : x);
+            }
         }
         if (kind.redrawn > 0.0 && !moving_integers_.empty()) {
             const auto wanted = static_cast<std::size_t>(
                 std::ceil(kind.redrawn * static_cast<double>(moving_integers_.size())));
             if (kind.by_rows) {
-                redrawRows(s, wanted, values, rng);
+                redrawRows(s, wanted, values, lp, rng);
             } else {
                 for (std::size_t k = 0; k < wanted; ++k) {
-                    redraw(s, moving_integers_[drawBelow(rng, moving_integers_.size())], values,
+                    redraw(s, moving_integers_[drawBelow(rng, moving_integers_.size())], values, lp,
                            rng);
                 }
             }
@@ -175,10 +187,26 @@ private:
         host_.begin(s, number, cutoffOf(kind), kind.objective_weight);
     }
 
+    /// The LP point that a start draws from, null for none. Draws nothing from `rng` before
+    /// there is one.
+    const std::vector<Real>* drawLpPoint(std::mt19937_64& rng) {
+        if (lp_points_.empty() || rng() % 2 == 0) {
+            return nullptr;
+        }
+        ++lp_starts_;
+        return &lp_points_[drawBelow(rng, lp_points_.size())];
+    }
+
+    void roundFromLp(Index s, Index c, const std::vector<Real>& lp, std::mt19937_64& rng) {
+        const JumpHost::Column& column = host_.columns()[c];
+        const double x = std::floor(lp[column.index] + drawUnit(rng));
+        host_.setValue(s, c, std::clamp(x, toReal(column.lower), toReal(column.upper)));
+    }
+
     /// Draws anew the integer columns of random rows until there are `wanted`, from a random
     /// place in each row, so that a long one gives other columns each time.
     void redrawRows(Index s, std::size_t wanted, const std::vector<Real>& values,
-                    std::mt19937_64& rng) {
+                    const std::vector<Real>* lp, std::mt19937_64& rng) {
         if (problem_.num_rows == 0) {
             return;
         }
@@ -193,7 +221,7 @@ private:
                 const Index j = row.indices[(first + k) % size];
                 const Index c = host_.places()[j];
                 if (c >= 0 && host_.columns()[c].integral) {
-                    redraw(s, c, values, rng);
+                    redraw(s, c, values, lp, rng);
                     --wanted;
                 }
             }
@@ -201,8 +229,14 @@ private:
     }
 
     /// A binary column is drawn at its upper bound as often as the best points have binaries
-    /// there: drawn evenly, a start from a sparse point would be far from every point.
-    void redraw(Index s, Index c, const std::vector<Real>& values, std::mt19937_64& rng) {
+    /// there: drawn evenly, a start from a sparse point would be far from every point. With an
+    /// LP point the column is rounded from that instead.
+    void redraw(Index s, Index c, const std::vector<Real>& values, const std::vector<Real>* lp,
+                std::mt19937_64& rng) {
+        if (lp != nullptr) {
+            roundFromLp(s, c, *lp, rng);
+            return;
+        }
         const JumpHost::Column& column = host_.columns()[c];
         const double lower = toReal(column.lower);
         const double upper = toReal(column.upper);
@@ -231,9 +265,12 @@ private:
             binaries > 0 ? static_cast<double>(at_upper) / static_cast<double>(binaries) : 0.0;
     }
 
-    void keep(HeuristicSolution point, PointSource source, GpuImproveResult& result) {
-        result.improvements.push_back(
-            {.seconds = secondsSince(begin_), .objective = point.objective, .source = source});
+    void keep(HeuristicSolution point, PointSource source, bool from_lp_point,
+              GpuImproveResult& result) {
+        result.improvements.push_back({.seconds = secondsSince(begin_),
+                                       .objective = point.objective,
+                                       .source = source,
+                                       .from_lp_point = from_lp_point});
         result.solution = point;
         if (exchange_ != nullptr) {
             exchange_->fromSearch(point);
@@ -252,6 +289,12 @@ private:
     void takeFromSolve() {
         if (exchange_ == nullptr) {
             return;
+        }
+        if (auto lp = exchange_->lpPoint(); lp && std::cmp_equal(lp->size(), problem_.num_cols)) {
+            lp_points_.push_back(std::move(*lp));
+            if (lp_points_.size() > kLpPoints) {
+                lp_points_.erase(lp_points_.begin());
+            }
         }
         auto point = exchange_->fromSolve(best().objective);
         if (!point || !isFeasiblePoint(problem_, point->values)) {
@@ -283,7 +326,8 @@ private:
                 continue;
             }
             if (objective < best().objective) {
-                keep({.values = std::move(x), .objective = objective}, PointSource::Search, result);
+                keep({.values = std::move(x), .objective = objective}, PointSource::Search,
+                     from_lp_point_[s], result);
             }
             return;
         }
@@ -295,7 +339,7 @@ private:
         if (!deadline.passed() && lps_.hasTime() && !lps_.tried(best().values)) {
             if (auto better = lps_.solve(best().values, best().objective, deadline)) {
                 pool_.erase(pool_.begin());  // The same integer columns, and worse.
-                keep(std::move(*better), PointSource::LpOnPoint, result);
+                keep(std::move(*better), PointSource::LpOnPoint, false, result);
             }
         }
         std::vector<Index> order(host_.searches());
@@ -316,7 +360,7 @@ private:
                 keep(std::move(*better),
                      isFeasiblePoint(problem_, x) ? PointSource::LpOnPoint
                                                   : PointSource::LpOnViolated,
-                     result);
+                     from_lp_point_[s], result);
             }
         }
     }
@@ -328,11 +372,14 @@ private:
     JumpHost host_;
     ContinuousLps lps_;
     Deadline::Clock::time_point begin_;
-    std::vector<HeuristicSolution> pool_;  // Best first.
-    std::vector<Index> moving_integers_;   // Places in the host's columns.
-    std::vector<Index> calls_of_start_;    // Per search, since its start.
-    double constant_cost_ = 0.0;           // Offset and constants, not in the cost row.
-    double density_ = 0.0;                 // Share of the best point's binaries at 1.
+    std::vector<HeuristicSolution> pool_;       // Best first.
+    std::vector<std::vector<Real>> lp_points_;  // Oldest first.
+    std::vector<bool> from_lp_point_;           // Per search, of its start.
+    std::int64_t lp_starts_ = 0;
+    std::vector<Index> moving_integers_;  // Places in the host's columns.
+    std::vector<Index> calls_of_start_;   // Per search, since its start.
+    double constant_cost_ = 0.0;          // Offset and constants, not in the cost row.
+    double density_ = 0.0;                // Share of the best point's binaries at 1.
     uint next_start_ = 0;
 };
 

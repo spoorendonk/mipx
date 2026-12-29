@@ -6266,6 +6266,9 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
         if (policy_stats && children.empty() && !dropped) {
             ++policy_stats->nodes_closed;
         }
+        if (branched) {
+            offerLpPoint(node_primals, /*in_tree=*/true);
+        }
         total_lp_iters += node_iters;
         tree_node_lp_iters += node_iters;
         if (node_cuts != nullptr) {
@@ -7041,6 +7044,9 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
                     }
                 }
 
+                if (task.branched) {
+                    offerLpPoint(task.node_primals, /*in_tree=*/true);
+                }
                 if (!task.branched && !task.node_primals.empty() && task.node_int_inf == 0) {
                     if (task.node_obj < incumbent && isAcceptableIncumbent(task.node_primals)) {
                         incumbent = task.node_obj;
@@ -7514,6 +7520,9 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
                 node_work, current_lower, current_upper, touched_vars, local_node_scratch,
                 local_node_stats, node_int_inf, strong_branch_budget, nullptr, nullptr,
                 parallel_conflicts ? &local_conflicts : nullptr);
+            if (branched) {
+                offerLpPoint(node_primals, /*in_tree=*/true);
+            }
             if (!local_tree_cut_proposals.empty()) {
                 // Before the children are published, so a worker taking one
                 // can sync the node's admitted cuts.
@@ -9273,8 +9282,12 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     // Called where the run can take a new incumbent, by one thread at a time.
     struct DropGpuPointsOnExit {
         std::function<bool(bool)>& take;
-        ~DropGpuPointsOnExit() { take = nullptr; }
-    } drop_gpu_points_on_exit{take_gpu_point_};
+        std::function<void(std::span<const Real>, bool)>& offer_lp;
+        ~DropGpuPointsOnExit() {
+            take = nullptr;
+            offer_lp = nullptr;
+        }
+    } drop_gpu_points_on_exit{take_gpu_point_, offer_lp_point_};
     if (gpu_search) {
         take_gpu_point_ = [&](bool in_tree) {
             if (gpu_improve_test_mode_) {
@@ -9295,6 +9308,12 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             ++(taken ? gpu_points : gpu_points_refused);
             return taken;
         };
+        if (gpu_improve_lp_points_enabled_) {
+            // The root's last point replaces the one before; a node's waits for its turn.
+            offer_lp_point_ = [&](std::span<const Real> point, bool in_tree) {
+                gpu_search->offerLpPoint(point, /*replace=*/!in_tree);
+            };
+        }
     }
     // Ends the search, and takes what it found last.
     const auto finishGpuSearch = [&] {
@@ -9304,6 +9323,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         gpu_search->stop();
         takeGpuPoint();
         take_gpu_point_ = nullptr;
+        offer_lp_point_ = nullptr;
         if (verbose_) {
             const auto& found = gpu_search->result();
             if (!gpu_search->error().empty()) {
@@ -9319,6 +9339,13 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
                     found.device.c_str(), found.searches, static_cast<long long>(found.calls),
                     static_cast<long long>(found.points), static_cast<long long>(found.lp_solves),
                     static_cast<Int>(found.improvements.size()), gpu_points, gpu_points_refused);
+                if (found.lp_starts > 0) {
+                    log_.log(
+                        "GPU search: %lld starts from LP points gave %lld improvements\n",
+                        static_cast<long long>(found.lp_starts),
+                        static_cast<long long>(std::ranges::count_if(
+                            found.improvements, [](const auto& i) { return i.from_lp_point; })));
+                }
             }
         }
         gpu_search.reset();
@@ -10740,6 +10767,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         return true;
     };
 
+    offerLpPoint(root_primals);
     takeGpuPoint();
 
     // Early root restart (#918): what the incumbent fixes here, the cut loop
@@ -11145,6 +11173,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             root_heur_outcome.feasjump_passes);
     }
 
+    offerLpPoint(root_primals);
     takeGpuPoint();
 
     // The root sub-MIPs: HiGHS's schedule (#765), the root reduced-cost
@@ -12242,6 +12271,7 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
             orthogonal_selection ? kPoolSoftLimit : std::max<Int>(1, policy.max_cuts_per_round));
 
         auto primals = lp.getPrimalValues();
+        offerLpPoint(primals);
 
         if (isFeasibleMip(primals)) {
             break;
