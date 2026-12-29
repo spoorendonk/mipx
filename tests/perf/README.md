@@ -213,16 +213,24 @@ so a solution maps by name onto the original model: check it there. Its tests: `
 
 ## Held-out sets for a change of a default (#949)
 
-A change of a MIP default is judged on models that no earlier change of its kind
-was judged or tuned on. `heldout_register.csv` records that, one row per
+A change of a MIP default is judged on two kinds of draw:
+
+- **The solved count and the time ratio** on a draw from the pool (`--pool`, see
+  "Draws from the pool" below). Few models that main solves with a tree are
+  unread, so these are used again and again.
+- **The gaps** on the pool's unsolved models, and as an extra check on a fresh set:
+  models that no earlier change of its kind was judged or tuned on.
+
+`heldout_register.csv` records every use, one row per
 model, with one column per kind of change: `branching` (and node
 selection), `heuristics` (and sub-MIPs), `cuts`, `presolve`, `conflicts` (and
 propagation) and `node_lp`. Each holds the numbers of the issues that compared
 two versions of mipx on the model for that kind.
 
 ```bash
-python3 tests/perf/draw_heldout_set.py                         # what is left
-python3 tests/perf/draw_heldout_set.py heuristics --issue N    # the next unread set
+python3 tests/perf/draw_heldout_set.py                                # what is left
+python3 tests/perf/draw_heldout_set.py heuristics --issue N --pool    # from the pool
+python3 tests/perf/draw_heldout_set.py heuristics --issue N           # the next unread set
 ```
 
 A draw prints the set's models with their known optimum, SHA-256 and download
@@ -288,11 +296,86 @@ The other columns:
   `error` is a run without a verdict (#699), and `none` is the rest. Only solved
   and unsolved models are in a set, split at random with seed 949 (sets 3 and 4:
   957).
+- `pool`: the model's part in the pool of "Draws from the pool" below, or empty.
 
 The models are not in git. Download those of the collection from
 `https://miplib.zib.de/WebData/instances/<name>.mps.gz`, and the others as
 `heldout_urls.csv` says: `url`, and for an archive the `member` in it. Check the
 SHA-256 of that file or member.
+
+### Draws from the pool (#1109)
+
+The pool has two parts: `solved`, 80 models that main solves with a tree in 1 to
+120 s, and `unsolved`, 302 that it leaves with an incumbent and a tree at the
+time limit. They come from the screens (60 s) and, for the benchmark set, from #902's
+run (600 s). #1100's run refreshes them when it is done. The three models that
+formulate another one anew (see "Other sources") are in neither part. Nor are two
+on which tolerances alone can make an answer look wrong: `binkar10_1` (#1034), and
+`markshare_4_0`, where binaries off by 6e-8 gave 0.9999962 for the optimum of 1.
+
+```bash
+python3 tests/perf/draw_heldout_set.py branching --issue N --pool --follows M
+```
+
+- **The draw** takes the models least used for the kind first, at random among
+  equals with the issue's number as seed, and at most 2 of a family.
+- **Left out** are the models that the register lists for the issue itself or for
+  one that it follows from (`--follows`), for any kind. Name with `--leave-out`
+  those that the change was found, tuned or picked on and that the register does
+  not list. Sets 1 to 4 are spared while no change of the kind has read them, as
+  one use would spoil the whole set. The reserve is not: the pool replaces it.
+- **The copies:** solve permuted copies only, never the original file, made by
+  `permute_mps.py` with the seeds that the draw prints. Both arms solve the copies
+  in `seeds`. Read main against main too, two of its copies against the other two:
+  that shows how far the numbers move when only the search path changes, where two
+  runs on one copy show only the machine's noise. As it has half the runs, its time
+  ratio moves 1.4 times as much as that of the reading itself. With `--copies 1`,
+  main also solves the copy in `main_seeds` for this.
+- **A change of several kinds:** name the others with `--also`.
+- **Before the first run,** commit the register, and post the draw, the seeds and
+  the reading rule on the issue.
+
+The reading rule, unless the issue says otherwise, asks for no wrong answer and
+all of:
+
+1. at least as many runs solved as main;
+2. a lower mean gap, and more models with a smaller gap than with a larger one, by
+   over 0.1 points of the mean over a model's copies;
+3. a time ratio of at most 1.02: the geometric mean of (new + 1 s) / (main + 1 s)
+   over the copies that either arm solves, an unsolved run at the limit.
+
+Gaps are capped at 100 %, which a run without an incumbent counts as, and a solved
+run counts as 0.
+
+**How sure a reading is.** Main was read against itself on 4 copies of 45 models
+(`markshare_4_0` then left out, 120 s). The error is the time ratio's standard
+error from the search path alone. The last columns are the chance that a change
+with that same true time ratio on every model meets point 3. The rows for 1 and 2
+copies agree with draws from the results; the one for 4 is computed from the same
+spread:
+
+| Solved + unsolved | Copies | Runs, two arms | Error | 0.90 | 1.00 | 1.05 | 1.10 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 30 + 15 | 1 | 90 | 9.0 % | 92 % | 59 % | 37 % | 20 % |
+| 30 + 15 | 2 | 180 | 6.4 % | 97 % | 62 % | 33 % | 12 % |
+| 30 + 15 (default) | 4 | 360 | 4.5 % | 100 % | 67 % | 26 % | 5 % |
+
+A real change helps some models and harms others, which adds to the error, and
+more copies do not reduce that part, only more models do. If its effect differs by
+25 % between models, the default's error is 6.4 %, not 4.5 %. So compute the error
+of a reading from its own spread between models, not from this table. For as many
+runs, 40 + 20 models with 3 copies would give 6.0 %, but leave fewer models for the
+issues that follow.
+
+The whole rule passes a change that does nothing about once in 5, with more models
+or copies too: they make a harmful change fail more often, not a neutral one. So a
+pass alone does not show a gain. State the time ratio with its error, and next to
+main against main.
+
+What it costs: these models are not unread, so over many changes a default can be
+fitted to them. New copies do not remove that, as they change the search path and
+not the model. The random draws and the models left out limit it, and so does a
+second set from outside MIPLIB (#1110).
 
 ### Other sources (#957)
 
