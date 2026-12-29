@@ -8,9 +8,11 @@ Everything here is read from a run's files, so the tables can be written again
   OUT/<instance>/<arm>.sol     the solution file it wrote
   OUT/<instance>/<arm>.json    exit code, wall time, machine load
 
-It writes OUT/report.md and OUT/incumbents.csv, every improvement of every
-solve, and keeps each solution's check against the model in <arm>.check.json:
-reading the largest models takes minutes. Delete those files to check again.
+It writes OUT/report.md, OUT/rows.csv, a row per solve, and OUT/incumbents.csv,
+every improvement of every solve, and keeps each solution's check against the
+model in <arm>.check.json: reading the largest models takes minutes. Delete those
+files to check again. docs/update_results.py makes the results page's tables from
+a committed rows.csv, miplib_benchmark_results.csv.
 
 The log readers and the checks are the panel's (highs_panel_report.py), the
 MIPfeas scores are mipfeas_score.py's.
@@ -409,6 +411,32 @@ def setup_text(manifest: dict[str, Any], pairs: Pairs) -> str:
     return text
 
 
+ROW_FIELDS = "instance,solver,status,seconds,nodes,primal,dual,primal_integral,wrong"
+
+
+def write_rows(out: Path, pairs: Pairs) -> None:
+    """A row per solve. `primal` is the last incumbent logged if the log has no final one."""
+
+    def cell(value: float | None, spec: str) -> str:
+        return "" if value is None else format(value, spec)
+
+    with (out / "rows.csv").open("w", newline="") as f:
+        writer = csv.writer(f, lineterminator="\n")
+        writer.writerow(ROW_FIELDS.split(","))
+        for name, pair in pairs.items():
+            for arm, result in pair.items():
+                log, final = result.log, result.log.objective
+                if final is None and result.found:
+                    final = result.found[-1].value
+                status = "solved" if result.solved else log.status
+                status += f" (exit {result.code})" if result.code else ""
+                numbers = (
+                    f"{result.wall:.3f}", cell(log.nodes, ".0f"), cell(final, ".8g"),
+                    cell(log.bound, ".8g"), cell(result.integral, ".3f"),
+                )  # fmt: skip
+                writer.writerow([name, NAMES[arm], status, *numbers, "; ".join(result.wrong)])
+
+
 def write_incumbents(out: Path, pairs: Pairs) -> None:
     with (out / "incumbents.csv").open("w", newline="") as f:
         writer = csv.writer(f, lineterminator="\n")
@@ -443,5 +471,6 @@ def write_report(out: Path) -> str:
         sections.append(("MIPfeas", mipfeas_score.section(scores, manifest["time_limit"])))
     text = "\n".join(f"### {title}\n\n{body}" for title, body in sections)
     (out / "report.md").write_text(text)
+    write_rows(out, pairs)
     write_incumbents(out, pairs)
     return text

@@ -40,6 +40,7 @@ relaxation and no integer point.
 
 quickref
 options
+results
 method
 C++ reference <cpp>
 Python reference <autoapi/mipx/index>

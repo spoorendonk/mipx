@@ -79,6 +79,11 @@ def test_options_page_is_the_help_text() -> None:
     run([sys.executable, str(DOCS / "update_options.py"), "--check"])
 
 
+def test_benchmark_numbers_are_the_committed_rows() -> None:
+    # Also a ctest; here for a change to the pages only, before which pytest is run by hand.
+    run([sys.executable, str(DOCS / "update_results.py"), "--check"])
+
+
 @pytest.mark.parametrize("page", [DOCS / "method.md", STUB], ids=lambda page: page.name)
 def test_page_names_only_options_that_exist(page: Path) -> None:
     option = re.compile(r"(?<![\w-])--[a-z][\w-]*")

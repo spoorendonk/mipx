@@ -49,6 +49,28 @@ Each step, with its pseudocode and options, is on the [method page](docs/method.
 6. **Primal heuristics:** [feasibility jump](https://doi.org/10.1007/s12532-023-00234-8) and, where that finds no point, [LocalMIP](https://doi.org/10.4230/LIPIcs.CP.2024.19) before the root LP, then rounding, dives until there is an incumbent, [RINS](https://doi.org/10.1007/s10107-004-0518-7) and [RENS](https://doi.org/10.1007/s12532-013-0060-9).
 7. **Parallel search** (optional) explores the tree on several threads, in a deterministic or an opportunistic mode. It needs a build with oneTBB, which the Python package is not.
 
+## Results
+
+mipx against [HiGHS](https://highs.dev) 1.16.1 on the benchmark set of [MIPLIB 2017](https://doi.org/10.1007/s12532-020-00194-3), one thread each:
+
+<!-- results:start -->
+|  | mipx | HiGHS | Ratio |
+| --- | --: | --: | --: |
+| Solved, of 240 | 58 | 118 |  |
+| Solved by it alone | 4 | 64 |  |
+| Time, all 240 | 322.4 s | 190.5 s | 1.7 |
+| Time, the 122 that either solves | 174.8 s | 58.4 s | 3.0 |
+| Time, the 54 that both solve | 33.1 s | 20.9 s | 1.6 |
+| Primal integral, the 233 feasible | 69.7 s | 33.2 s | 2.1 |
+| No feasible point found, of 233 | 43 | 19 |  |
+<!-- results:end -->
+
+<!-- claim:start -->
+- **Claim:** mipx solves 58 of the 240 instances and HiGHS 118. mipx's mean time is 1.7 times HiGHS's over all of them, and 1.6 times over the 54 that both solve.
+<!-- claim:end -->
+- **Setup:** both solvers on their defaults, a time limit of 600 s, Apple M5 Pro, December 2026. Times are shifted geometric means (shift 10 s), an unsolved run counting as 600 s.
+- **Caveat:** one run per instance, on a machine shared with other work. The [results page](docs/results.md) defines the primal integral and lists known issues.
+
 ## Usage
 
 ```bash

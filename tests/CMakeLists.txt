@@ -335,6 +335,14 @@ catch_discover_tests(mipx-tests
 # -LE solver-regression) leave it out. Without downloaded instances the script
 # exits 77, which ctest reports as skipped.
 find_package(Python3 COMPONENTS Interpreter QUIET)
+
+# The benchmark numbers in the README and docs/results.md, against the committed
+# rows they are made from.
+if(Python3_Interpreter_FOUND)
+    add_test(NAME "docs: results match the committed rows"
+        COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/docs/update_results.py" --check)
+endif()
+
 if(TARGET mipx-solve AND Python3_Interpreter_FOUND)
     foreach(suite lp mip)
         add_test(NAME "instance-gate: ${suite}"

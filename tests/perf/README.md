@@ -652,8 +652,14 @@ the first incumbent, summed over the time limit. It comes from the incumbents in
 the logs, each stamped when its line arrives. mipx logs them with
 `--log-incumbents` (a line per improvement, off by default), and HiGHS prints a
 row for each. `results/incumbents.csv` lists them all, for another definition of
-the integral, and the report names the improvements whose time a log lacks. Its
-tests: `uv run --no-project --with pytest pytest
+the integral, and the report names the improvements whose time a log lacks.
+
+`results/rows.csv` has a row per solve. `miplib_benchmark_results.csv` is such a
+file, of #902's run (mipx 7d7a90d, HiGHS 1.16.1; from its report's table, so the
+times are to 0.1 s, and binkar10_1 is checked against 6742.2000240, #1034). The
+README's and `docs/results.md`'s numbers are generated from it. To show a new run
+there, copy its `rows.csv` over the file, run `python3 docs/update_results.py`,
+and change the setup lines of both pages by hand. The runner's tests: `uv run --no-project --with pytest pytest
 tests/perf/test_run_miplib_benchmark.py`.
 
 ### MIPfeas (#1101)

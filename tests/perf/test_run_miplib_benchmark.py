@@ -358,6 +358,11 @@ def test_report_of_a_run(tmp_path: Path) -> None:
     assert "- HiGHS on t: 3 by 2.0 s" in text
     # 1 s without an incumbent, 1 s at 4 against 2.
     assert "| t | solved | 2.0 | 3 | 0.00 | 2 | 2 | 1.5 | WRONG (Optimal) |" in text
+    wrong = "claims Optimal at 3.0, the optimum is 2"
+    header, *rows = (tmp_path / "rows.csv").read_text().splitlines()
+    assert header == report.ROW_FIELDS
+    assert rows[0] == "t,mipx,solved,2.000,3,2,2,1.500,"
+    assert rows[1].startswith("t,HiGHS,Optimal,2.000,1,3,3,") and wrong in rows[1]
     assert (tmp_path / "incumbents.csv").read_text().splitlines()[1:] == [
         "t,mipx,1.000,4.0,1",
         "t,mipx,2.000,2.0,1",

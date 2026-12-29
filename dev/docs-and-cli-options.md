@@ -11,6 +11,8 @@ edit the README or `docs/`, or change a `///` comment in a public header.
 uv run --only-group docs sphinx-build -W -b html docs build/docs/html
 # After changing a CLI option
 python3 docs/update_options.py
+# After changing tests/perf/miplib_benchmark_results.csv
+python3 docs/update_results.py
 ```
 
 ## CLI options
@@ -33,6 +35,10 @@ when it is stale.
   development status, or numbers from a run written by hand. Likewise the
   `///` comments of the headers `docs/conf.py` lists, which the C++ reference
   shows; development notes go in `//` comments.
+- The README's Results section and `docs/results.md` get their numbers from
+  `docs/update_results.py`, between markers; a ctest and pytest fail when they
+  differ. Only setup facts are written by hand. `tests/perf/README.md`, under
+  "The whole MIPLIB 2017 benchmark set", says how to show a new run.
 - A push that changes only documentation (the README, `docs/*.md`, `dev/`)
   skips the local CI, yet pytest runs the README's and `docs/quickref.md`'s
   examples and builds the docs site with `-W`: run pytest yourself after
