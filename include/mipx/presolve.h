@@ -1376,12 +1376,11 @@ private:
     /// Charge the row for a column, or a forcing row's columns together, fixed
     /// at a point up to `displacement` away, in the row's activity, from where
     /// the model may hold them: at most kTol, plus what the forcing row was
-    /// itself displaced by times the largest ratio, or more for crossed bounds,
-    /// which are fixed regardless. A fold multiplies it: 1.2e-9 reached 1.7e-6
-    /// in an emptied row, and a feasible LP read as infeasible (#819). The
-    /// budgets of the implied-free aggregator and sparsify read it, and
-    /// crossingAllowance (#846), not sideRounding: it is a tolerance spent, not
-    /// rounding.
+    /// itself displaced by times the largest ratio. A fold multiplies it:
+    /// 1.2e-9 reached 1.7e-6 in an emptied row, and a feasible LP read as
+    /// infeasible (#819). The budgets of the implied-free aggregator and
+    /// sparsify read it, and crossingAllowance (#846), not sideRounding: it is
+    /// a tolerance spent, not rounding.
     void chargeFixing(Index row, Real displacement);
     /// How far, in the row's activity, a bound the row implies may cross a
     /// column's opposite bound by the rounding of the row's sides alone: four
@@ -1435,9 +1434,17 @@ private:
     /// Fixings moved the row by enough that, grown through a small
     /// coefficient, it can pass the propagator's tolerance.
     bool rowDisplaced(Index row) const;
-    /// Column `col`'s bounds, crossed within kTol: which of them the column is
-    /// fixed at is not known, so both are checked (markDroppedRowMiss).
-    void checkAbsorbedCrossing(const LpProblem& lp, Index col);
+    /// Swaps column `col`'s bounds if they cross within kTol: the model may
+    /// need the column at either, or between (#1025). Its rows dropped so far
+    /// are checked at both (markDroppedRowMiss). If a row dropped as redundant
+    /// needs a bound the column had, it is held there instead. Crossings of
+    /// one column that add up past kTol are infeasible. Called wherever a bound
+    /// may have crossed.
+    void absorbCrossing(LpProblem& lp, Index col);
+    /// Whether the rows dropped as redundant still hold, to kFeasTol, with
+    /// `col` anywhere in [lower, upper]. If so, takes from their room what
+    /// that needs.
+    bool redundantRowsHold(Index col, Real lower, Real upper);
     /// With `col` at `lower` or at `upper`, a row dropped into its
     /// bounds that misses by more than kFeasTol marks the run to give up,
     /// unless the replay certifies the crossing (#863).
@@ -1445,6 +1452,20 @@ private:
     /// Hand back `problem` unreduced: empty postsolve stack, identity maps.
     [[nodiscard]] LpProblem giveUp(const LpProblem& problem);
 
+    /// By column, how far the bounds absorbCrossing swapped had crossed.
+    std::vector<Real> crossing_absorbed_;
+    /// By row removeDominatedRows dropped: how far its least activity was above
+    /// its lower side, and its greatest below its upper one. Infinite for the
+    /// other rows.
+    struct RowRoom {
+        Real below = kInf;
+        Real above = kInf;
+    };
+    std::vector<RowRoom> redundant_row_room_;
+    /// By column, the tightest bounds those rows' room was measured at; a row
+    /// dropped at looser ones has more. Infinite where none needs the bound.
+    std::vector<Real> relied_lower_;
+    std::vector<Real> relied_upper_;
     std::vector<Real> row_scale_;
     std::vector<Real> row_rounding_;
     /// The rounding the implied-free aggregator's substituted coefficients

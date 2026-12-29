@@ -2545,6 +2545,189 @@ TEST_CASE("Regression #944: fixings that add up in a row cut off no integer poin
     }
 }
 
+// The singleton row crosses x's own bound by less than 1e-8, and the next row
+// has room for z = 1 only with x at one of the two. Presolve fixed x at the
+// other. Each model is feasible to within 1e-8 only.
+TEST_CASE("Regression #1025: bounds that cross within tolerance leave the column between them",
+          "[validity]") {
+    constexpr auto C = VarType::Continuous;
+    constexpr auto B = VarType::Binary;
+    // Powers of two, so that the forcing row is met exactly.
+    constexpr Real kCross = 0x1p-28;
+    constexpr Real kRoom = 0x1p-20;
+    struct Model {
+        std::string name;
+        LpProblem lp;
+        std::vector<Real> best;
+    };
+    const std::vector<Model> models = {
+        {"continuous column, x at its own bound",
+         makeModel(Sense::Minimize, {-1, 0, 0}, {0, 1, 0}, {1, 2, 1}, {B, C, C},
+                   {{0, 1, 0}, {0, -100, 1}, {1, 0, -1}, {1, 1, 1}}, {-kInf, -kInf, -kInf, -kInf},
+                   {0.999999996, -99.9999996, 0.9999996, 10}),
+         {1, 1, 4e-7}},
+        {"continuous column, x at the row's bound",
+         makeModel(Sense::Minimize, {-1, 0, 0}, {0, 1, 0}, {1, 2, 1}, {B, C, C},
+                   {{0, 1, 0}, {0, 100, 1}, {1, 0, -1}, {1, 1, 1}}, {-kInf, -kInf, -kInf, -kInf},
+                   {0.999999996, 100, 0.9999996, 10}),
+         {1, 0.999999996, 4e-7}},
+        {"integer column, x at its own bound",
+         makeModel(Sense::Minimize, {-1, 0}, {0, 1}, {1, 2}, {B, C},
+                   {{0, 1}, {kRoom, -1024}, {1, 1}}, {-kInf, -kInf, -kInf},
+                   {1 - kCross, -1024 * (1 - kCross), 10}),
+         {1, 1}},
+        {"integer column, x at the row's bound",
+         makeModel(Sense::Minimize, {-1, 0}, {0, 1}, {1, 2}, {B, C},
+                   {{0, 1}, {kRoom, 1024}, {1, 1}}, {-kInf, -kInf, -kInf}, {1 - kCross, 1024, 10}),
+         {1, 1 - kCross}}};
+    std::vector<PresolveCase> cases = presolveCases();
+    cases.push_back({"MIP defaults", PresolveOptions::mip()});
+    for (const Model& model : models) {
+        DYNAMIC_SECTION("model: " << model.name) {
+            REQUIRE(pointFeasible(model.lp, model.best, 1e-8));
+            for (const PresolveCase& pc : cases) {
+                CAPTURE(pc.name);
+                MipSolver solver;
+                solver.setVerbose(false);
+                solver.setNumThreads(1);
+                solver.setRootPresolveOptions(pc.options);
+                solver.load(model.lp);
+                const auto result = solver.solve();
+                REQUIRE(result.status == Status::Optimal);
+                CHECK_THAT(result.objective, WithinAbs(-1.0, 1e-6));
+            }
+        }
+    }
+}
+
+// The first row is redundant with x at its own bound, and goes. 9e-9 past it, x
+// misses that row by 9e-6. The cost on x pulls it there.
+TEST_CASE("Regression #1025: a crossing keeps to the bound a dropped row relied on", "[validity]") {
+    constexpr auto C = VarType::Continuous;
+    struct Model {
+        std::string name;
+        LpProblem lp;
+    };
+    const std::vector<Model> models = {
+        {"lower bound", makeModel(Sense::Minimize, {1e-3, 0, -1}, {1, 0, 0}, {2, 1, 1}, {C, C, C},
+                                  {{1000, 0, -1}, {1, 1, 0}}, {999, -kInf}, {kInf, 0.999999991})},
+        {"upper bound", makeModel(Sense::Minimize, {-1e-3, 0, -1}, {0, 0, 0}, {1, 1, 1}, {C, C, C},
+                                  {{1000, 0, 1}, {1, -1, 0}}, {-kInf, 1.000000009}, {1001, kInf})},
+        // Each column alone moves the first row by 6e-7, both by 1.2e-6.
+        {"two columns",
+         makeModel(Sense::Minimize, {1e-3, 1e-3, 0, 0, -1}, {1, 1, 0, 0, 0}, {2, 2, 1, 1, 1},
+                   {C, C, C, C, C}, {{100, 100, 0, 0, -1}, {1, 0, 1, 0, 0}, {0, 1, 0, 1, 0}},
+                   {199, -kInf, -kInf}, {kInf, 1 - 6e-9, 1 - 6e-9})}};
+    std::vector<PresolveCase> cases = presolveCases();
+    cases.push_back({"dual simplex defaults", PresolveOptions::dualSimplex()});
+    for (const Model& model : models) {
+        for (const PresolveCase& pc : cases) {
+            CAPTURE(model.name, pc.name);
+            Presolver presolver;
+            presolver.setOptions(pc.options);
+            presolver.setMaxRounds(pc.max_rounds);
+            const LpProblem reduced = presolver.presolve(model.lp);
+            REQUIRE_FALSE(presolver.isInfeasible());
+            if (presolver.stats().gave_up_emptied_row) {
+                continue;
+            }
+            std::vector<Real> x(reduced.num_cols);
+            if (reduced.num_cols > 0) {
+                DualSimplexSolver solver;
+                solver.setVerbose(false);
+                solver.load(reduced);
+                REQUIRE(solver.solve().status == Status::Optimal);
+                x = solver.getPrimalValues();
+            }
+            const auto full = presolver.postsolve(x);
+            CHECK(pointFeasible(model.lp, full, 1.001e-6));
+            CHECK(full.back() > 1 - 1e-6);
+        }
+    }
+}
+
+// The first row is dropped with x >= 0, and x >= 1 comes later: 9e-9 below 1, x
+// misses that row by nothing. Held at 1, it leaves y no room, and b is lost.
+TEST_CASE("Regression #1025: a row dropped at a looser bound does not hold the column",
+          "[validity]") {
+    constexpr auto C = VarType::Continuous;
+    constexpr auto B = VarType::Binary;
+    // b, x, y, z, p, u
+    const LpProblem lp = makeModel(Sense::Minimize, {-1, 0, 0, 0, 0, 0}, {0, 0, -1, 0, 0, 0},
+                                   {1, 2, 1, 1, 1, 1}, {B, C, C, C, C, C},
+                                   {{0, 1000, 0, -1, 0, 0},
+                                    {0, 1000, 1, 0, 0, 0},
+                                    {1, 0, -1, 0, 0, 0},
+                                    {0, 1, 0, 0, -1, 0},
+                                    {0, 1, 0, 0, 0, 1},
+                                    {0, 0, 0, 1, 1, 1}},
+                                   {-1, -kInf, -kInf, 1, -kInf, -kInf},
+                                   {kInf, 1000, 0.999991, kInf, 0.999999991, 2.5});
+    REQUIRE(pointFeasible(lp, {1, 0.999999991, 9e-6, 0, 0, 0}, 1.1e-8));
+    MipSolver solver;
+    solver.setVerbose(false);
+    solver.setNumThreads(1);
+    solver.load(lp);
+    const auto result = solver.solve();
+    REQUIRE(result.status == Status::Optimal);
+    CHECK_THAT(result.objective, WithinAbs(-1.0, 1e-6));
+}
+
+// Two crossings of 4e-9 add up to less than the tolerance; and a third row on a
+// column whose bounds crossed too far is not read.
+TEST_CASE("Regression #1025: crossings of one column add up to the tolerance", "[validity]") {
+    constexpr auto C = VarType::Continuous;
+    // x + y, parallel, take the second crossing once merged.
+    const LpProblem merged =
+        makeModel(Sense::Minimize, {1, 1, -1, 0}, {1, 0, 0, 0}, {2, 1, 1, 1}, {C, C, C, C},
+                  {{1, 0, 0, 0}, {1, 1, 0, 0}, {100, 100, -1, 0}, {0, 0, 1, 1}},
+                  {-kInf, 2.000000004, -kInf, 0.7}, {0.999999996, kInf, 199.5, kInf});
+    // x + 1000 r, where r's bounds cross before the merge and x takes the second
+    // crossing once the last two rows fix f. Columns x, r, z, w, f, g, h.
+    const LpProblem scaled =
+        makeModel(Sense::Minimize, {1, 1000, 0, 0, 0, 0, 0}, {0, 1, 0, 0, 0, 0, 0},
+                  {1, 2, 1, 1, 1, 1, 1}, {C, C, C, C, C, C, C},
+                  {{0, 1, 0, 0, 0, 0, 0},
+                   {1, 1000, 0, 0, 1, 0, 0},
+                   {100, 100000, -1, 0, 0, 0, 0},
+                   {0, 0, 1, 1, 0, 0, 0},
+                   {0, 0, 0, 0, 1, -1, 0},
+                   {0, 0, 0, 0, 0, 1, 1}},
+                  {-kInf, 1001.000000004, -kInf, 0.7, -kInf, -kInf},
+                  {0.999999996, kInf, 100099.5, kInf, 0, 0});
+    REQUIRE(pointFeasible(scaled, {1, 1, 1, 0, 0, 0, 0}, 4.1e-9));
+    const LpProblem far = makeModel(Sense::Minimize, {1}, {1}, {2}, {C}, {{1}, {1}, {1}},
+                                    {-kInf, 1.000000009, -kInf}, {0.999999991, kInf, 5});
+    std::vector<PresolveCase> cases = presolveCases();
+    cases.push_back({"dual simplex defaults", PresolveOptions::dualSimplex()});
+    for (const PresolveCase& pc : cases) {
+        CAPTURE(pc.name);
+        Presolver presolver;
+        presolver.setOptions(pc.options);
+        presolver.setMaxRounds(pc.max_rounds);
+        (void)presolver.presolve(merged);
+        CHECK_FALSE(presolver.isInfeasible());
+        (void)presolver.presolve(scaled);
+        CHECK_FALSE(presolver.isInfeasible());
+        CHECK_FALSE(presolver.stats().gave_up_emptied_row);
+    }
+    Presolver presolver;
+    (void)presolver.presolve(far);
+    CHECK((presolver.isInfeasible() || presolver.stats().gave_up_emptied_row));
+}
+
+// Each row crosses the bound the one before left by 9e-9, and the first and the
+// last are 1.8e-8 apart. Swapped each time, the bounds would follow them.
+TEST_CASE("Regression #1025: a column whose bounds crossed does not creep past the tolerance",
+          "[validity]") {
+    const LpProblem lp = makeModel(Sense::Minimize, {1}, {1}, {2}, {VarType::Continuous},
+                                   {{1}, {1}}, {-kInf, 1.000000009}, {0.999999991, kInf});
+    Presolver presolver;
+    presolver.setOptions(PresolveOptions{});
+    (void)presolver.presolve(lp);
+    CHECK((presolver.isInfeasible() || presolver.stats().gave_up_emptied_row));
+}
+
 // Both models end in a row with coefficients of 5e-6, left where terms of 1e3
 // cancel. A feasible point misses it by a hair, and the Chvatal-Gomory step, which
 // scaled the row by 1e6, took that hair for a side one unit up: infeasible.

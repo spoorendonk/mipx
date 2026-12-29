@@ -879,9 +879,8 @@ Index Presolver::removeFixedVariables(LpProblem& lp, std::vector<bool>& col_remo
         // rejects columns the plain test accepted. An exact point (width 0)
         // always passes.
         //
-        // Crossed bounds (lb > ub, by at most kTol) are fixed regardless:
-        // left in the model they make it infeasible outright, which is worse
-        // than any displacement fixing them introduces.
+        // Bounds that crossed by at most kTol are held to it too: they were
+        // swapped (absorbCrossing), and the model may need either (#1025).
         //
         // On an equation the shift moves the row's other columns too, by
         // |a_kj / a_kl| of x_j's displacement for a column l of coefficient
@@ -1111,7 +1110,10 @@ Index Presolver::removeSingletonRows(LpProblem& lp, std::vector<bool>& col_remov
             const bool ub_gap = implied_ub < lp.col_upper[singleton_col] &&
                                 a_abs * (lp.col_upper[singleton_col] - implied_ub) > kTol;
             if (lb_gap || ub_gap) {
-                checkAbsorbedCrossing(lp, singleton_col);
+                absorbCrossing(lp, singleton_col);
+                if (infeasible_) {
+                    return changes;
+                }
                 if (boundsCross(lp.col_lower[singleton_col], lp.col_upper[singleton_col])) {
                     columnInfeasible(lp.col_lower[singleton_col], lp.col_upper[singleton_col]);
                     return changes;
@@ -1137,7 +1139,10 @@ Index Presolver::removeSingletonRows(LpProblem& lp, std::vector<bool>& col_remov
 
         dropped_rows_.push_back({implied_lb, implied_ub, a_abs, last_dropped_row_[singleton_col]});
         last_dropped_row_[singleton_col] = static_cast<Index>(dropped_rows_.size()) - 1;
-        checkAbsorbedCrossing(lp, singleton_col);
+        absorbCrossing(lp, singleton_col);
+        if (infeasible_) {
+            return changes;
+        }
         removeActiveRow(*work_, i, col_removed, row_removed, row_active_nnz, col_active_nnz,
                         next_dirty_rows, next_dirty_cols);
         ++changes;
@@ -2030,6 +2035,11 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
             // A singleton row dropped into x_k's losing side is missed. Those
             // dropped into x_e's hold, as postsolve clamps it to its bounds.
             markDroppedRowMiss(best_keep, lp.col_lower[best_keep], lp.col_lower[best_keep]);
+        }
+        // Nor may a redundant row miss, and x_k's own side would put x_e off.
+        if (crossing > 0.0 &&
+            !redundantRowsHold(best_keep, lp.col_lower[best_keep], lp.col_upper[best_keep])) {
+            emptied_row_in_band_ = true;
         }
         // A miss by the rounding of the row's sides was accepted above.
         if (!side_rounding_only) {
@@ -3745,7 +3755,6 @@ Index Presolver::removeForcingRows(LpProblem& lp, std::vector<bool>& col_removed
     struct RowMove {
         Real sum = 0.0;        // each column's move on its own, added up
         Real max_ratio = 0.0;  // the largest |a_kj / a_ij|
-        Real crossed = 0.0;    // by columns whose bounds cross, which no gap limits
     };
 
     for (Index i : dirty_rows) {
@@ -3983,8 +3992,7 @@ Index Presolver::removeForcingRows(LpProblem& lp, std::vector<bool>& col_removed
             }
             // How far from fix_value the model may hold x_j: the gap over its
             // coefficient, within its bounds. An integer column is held there,
-            // as the gap is less than its unit. Not counted: the room that a
-            // column of this row with crossed bounds leaves the others (#1025).
+            // as the gap is less than its unit.
             const Real width =
                 lp.col_type[j] == VarType::Continuous ? lp.col_upper[j] - lp.col_lower[j] : 0.0;
             if (width != 0.0) {
@@ -3993,10 +4001,6 @@ Index Presolver::removeForcingRows(LpProblem& lp, std::vector<bool>& col_removed
                         continue;
                     }
                     RowMove& move = row_moves[other_row];
-                    if (width < 0.0) {
-                        move.crossed -= std::abs(other_a) * width;
-                        continue;
-                    }
                     move.sum += std::abs(other_a) * std::min(gap / std::abs(a), width);
                     move.max_ratio = std::max(move.max_ratio, std::abs(other_a / a));
                 }
@@ -4006,14 +4010,13 @@ Index Presolver::removeForcingRows(LpProblem& lp, std::vector<bool>& col_removed
         // The columns share the gap, so together they move a row by no more than
         // the gap times the largest ratio.
         const auto movedBy = [gap](const RowMove& move) {
-            return std::min(move.sum, gap * move.max_ratio) + move.crossed;
+            return std::min(move.sum, gap * move.max_ratio);
         };
         if (mip_ && can_fix_all) {
             can_fix_all = std::ranges::none_of(row_moves, [&](const auto& entry) {
                 const auto& [row, move] = entry;
-                // Crossed bounds alone are fixed regardless, as in
-                // removeFixedVariables. The row may hold explicit zeros, whose
-                // columns are not fixed here.
+                // The row may hold explicit zeros, whose columns are not
+                // fixed here.
                 return move.sum > 0.0 &&
                        movesRowTooFar(*work_, lp, col_removed, row,
                                       row_displacement_[row] + movedBy(move),
@@ -4155,6 +4158,20 @@ Index Presolver::removeDominatedRows(LpProblem& lp, std::vector<bool>& col_remov
                             (!has_inf_max && within(act_max, lp.row_upper[i], false));
 
         if (lb_redundant && ub_redundant) {
+            redundant_row_room_[i] = {
+                std::isinf(lp.row_lower[i]) ? kInf : act_min - lp.row_lower[i],
+                std::isinf(lp.row_upper[i]) ? kInf : lp.row_upper[i] - act_max};
+            for (const auto [j, a] : rv) {
+                if (col_removed[j] || a == 0.0) {
+                    continue;
+                }
+                if (!std::isinf(a > 0.0 ? lp.row_lower[i] : lp.row_upper[i])) {
+                    relied_lower_[j] = std::max(relied_lower_[j], lp.col_lower[j]);
+                }
+                if (!std::isinf(a > 0.0 ? lp.row_upper[i] : lp.row_lower[i])) {
+                    relied_upper_[j] = std::min(relied_upper_[j], lp.col_upper[j]);
+                }
+            }
             removeActiveRow(*work_, i, col_removed, row_removed, row_active_nnz, col_active_nnz,
                             next_dirty_rows, next_dirty_cols);
             ++changes;
@@ -4709,7 +4726,10 @@ Index Presolver::activityBoundTightening(LpProblem& lp, std::vector<bool>& col_r
         }
         // Once the replay has read the row.
         for (const Index j : crossed_cols) {
-            checkAbsorbedCrossing(lp, j);
+            absorbCrossing(lp, j);
+        }
+        if (infeasible_) {
+            return changes;
         }
         crossed_cols.clear();
     }
@@ -4802,6 +4822,10 @@ Index Presolver::tightenFromObjectiveCutoff(LpProblem& lp, const std::vector<boo
         }
         if (upper ? bound < current - least_move : bound > current + least_move) {
             current = bound;
+            absorbCrossing(lp, j);
+            if (infeasible_) {
+                return changes;
+            }
             ++changes;
             ++stats_.bounds_tightened;
             markRowsTouchingCol(*work_, j, row_removed, next_dirty_rows);
@@ -6392,6 +6416,10 @@ Index Presolver::removeParallelCols(LpProblem& lp, std::vector<bool>& col_remove
                 dropped_rows_[k].lower += add_lower;
                 dropped_rows_[k].upper += add_upper;
             }
+            relied_lower_[keep] += add_lower;
+            relied_upper_[keep] += add_upper;
+            // So a later crossing adds to x_keep's own, and x_rem's is not
+            // carried over: times a large s it would pass kTol alone (#1025).
             removeActiveColumn(*work_, rem, col_removed, row_removed, row_active_nnz,
                                col_active_nnz, next_dirty_rows, next_dirty_cols);
             next_dirty_cols[keep] = 1;
@@ -6964,7 +6992,11 @@ Index Presolver::applyTableReductions(LpProblem& lp, const TableReductions& foun
         }
         const bool was_fixed = lp.col_upper[j] - lp.col_lower[j] <= kTol;
         lp.col_lower[j] = new_lo;
-        lp.col_upper[j] = std::max(new_up, new_lo);
+        lp.col_upper[j] = new_up;
+        absorbCrossing(lp, j);
+        if (infeasible_) {
+            return changes;
+        }
         next_dirty_cols[j] = 1;
         markRowsTouchingCol(*work_, j, row_removed, next_dirty_rows);
         changes += (raise ? 1 : 0) + (lower_ub ? 1 : 0);
@@ -7921,6 +7953,13 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
     row_coef_rel_abs_.assign(lp.num_rows, 0.0);
     dropped_rows_.clear();
     last_dropped_row_.assign(lp.num_cols, -1);
+    crossing_absorbed_.assign(lp.num_cols, 0.0);
+    redundant_row_room_.assign(lp.num_rows, {});
+    relied_lower_.assign(lp.num_cols, -kInf);
+    relied_upper_.assign(lp.num_cols, kInf);
+    for (Index j = 0; j < lp.num_cols; ++j) {
+        absorbCrossing(lp, j);
+    }
     entry_coef_rel_.clear();
     // A side at or past kHugeBound is none, as the reductions read it: 1e30
     // in the scale would make the row's tolerance 1e22 (#680).
@@ -8735,12 +8774,67 @@ void Presolver::columnInfeasible(Real lower, Real upper) {
     rowInfeasible(miss);
 }
 
-void Presolver::checkAbsorbedCrossing(const LpProblem& lp, Index col) {
+void Presolver::absorbCrossing(LpProblem& lp, Index col) {
     const Real lower = lp.col_lower[col];
     const Real upper = lp.col_upper[col];
-    if (lower > upper && !boundsCross(lower, upper)) {
-        markDroppedRowMiss(col, lower, upper);
+    if (!(lower > upper) || boundsCross(lower, upper)) {
+        return;
     }
+    // Swapped before, the bounds that crossed first are further apart than
+    // these, by what they crossed then. Past kTol in all is infeasible, or the
+    // column would creep.
+    Real& absorbed = crossing_absorbed_[col];
+    if (absorbed > 0.0 && absorbed + (lower - upper) > kTol) {
+        columnInfeasible(lower, upper);
+        return;
+    }
+    markDroppedRowMiss(col, lower, upper);
+    // A row dropped as redundant relied on the column's bounds, and may not
+    // hold past them: 1000 x - z >= 999 goes with x >= 1, and x at 1 - 9e-9
+    // misses it by 9e-6. So the column stays within them.
+    if (!redundantRowsHold(col, upper, lower)) {
+        const Real held_lower = std::max(upper, relied_lower_[col]);
+        const Real held_upper = std::min(lower, relied_upper_[col]);
+        if (held_lower <= held_upper) {
+            lp.col_lower[col] = held_lower;
+            lp.col_upper[col] = held_upper;
+            return;
+        }
+        emptied_row_in_band_ = true;
+    }
+    absorbed += lower - upper;
+    lp.col_lower[col] = upper;
+    lp.col_upper[col] = lower;
+}
+
+bool Presolver::redundantRowsHold(Index col, Real lower, Real upper) {
+    const Real below = std::max(relied_lower_[col] - lower, 0.0);
+    const Real above = std::max(upper - relied_upper_[col], 0.0);
+    if (below == 0.0 && above == 0.0) {
+        return true;
+    }
+    // What the row's least and greatest activity move outward by.
+    const auto moved = [&](Real a) {
+        return a > 0.0 ? RowRoom{a * below, a * above} : RowRoom{-a * above, -a * below};
+    };
+    const auto entries = work_->col(col);
+    for (const auto [row, a] : entries) {
+        const RowRoom move = moved(a);
+        const RowRoom& room = redundant_row_room_[row];
+        if (move.below - room.below > heuristic_detail::kFeasTol ||
+            move.above - room.above > heuristic_detail::kFeasTol) {
+            return false;
+        }
+    }
+    // Summed over the columns that leave their bounds.
+    for (const auto [row, a] : entries) {
+        const RowRoom move = moved(a);
+        redundant_row_room_[row].below -= move.below;
+        redundant_row_room_[row].above -= move.above;
+    }
+    relied_lower_[col] -= below;
+    relied_upper_[col] += above;
+    return true;
 }
 
 void Presolver::markDroppedRowMiss(Index col, Real lower, Real upper) {

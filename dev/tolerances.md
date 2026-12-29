@@ -18,7 +18,7 @@ says what each one means, and records where each one is used (#236).
 | Bound crossing | 1e-8, absolute | A column whose lower bound passes its upper by at most 1e-8 is not empty; keep the swapped (or clamped) interval. | `DomainPropagator::kTol`, `keepCrossingWithinTolerance` |
 | Row slack | 1e-8 times the row's magnitude | A row is violated only past 1e-8 times the largest of 1, its finite sides and its finite activity terms. Bounds derived from a row take the same slack. | `DomainPropagator::propagateRow`, `Presolver::rowTol` |
 | Integer bound rounding | 1e-6 in node propagation; in presolve 1e-6, or `1e-8 / \|a\|` when larger, and 1e-8 (or `1e-8 / \|a\|`) where it drops the row | A bound derived for an integer column rounds to the nearest integer within this before it is compared. Node propagation (the domain and objective propagators) rounds at a plain 1e-6; the domain propagator first adds the row slack to the bound's numerator, the objective propagator adds none. Presolve divides by the coefficient `a` without that slack, which scales the sums' rounding by `1/\|a\|`, so it takes the larger of the two. A row presolve drops must still hold at the rounded bound, so there it rounds at no more than its own tolerance. | `DomainPropagator::kIntRoundTol`, `integerRoundTol` in presolve |
-| Row displacement in presolve | 5e-8 of each coefficient and 5e-9 of activity | Fixing a continuous column of width up to 1e-8, or a forcing row's columns, moves the sides of the other rows. In a MIP the moves of a row are summed, and a fixing that takes the sum past either limit, for any column left in the row, is not made; a column whose bounds cross is fixed all the same, and counted (#944). | `movesRowTooFar`, `Presolver::row_displacement_` |
+| Row displacement in presolve | 5e-8 of each coefficient and 5e-9 of activity | Fixing a continuous column of width up to 1e-8, or a forcing row's columns, moves the sides of the other rows. In a MIP the moves of a row are summed, and a fixing that takes the sum past either limit, for any column left in the row, is not made (#944). A column whose bounds crossed is held to the same limits, and stays at the bound it had if a row dropped as redundant would miss by more than 1e-6 at the other (#1025). | `movesRowTooFar`, `Presolver::row_displacement_` |
 | Continuous bound change | more than 1e-3 and at least 30% of the domain; snap within 1e-9 | A bound the domain propagator derives from a row for a continuous column is kept only if the old bound is infinite, or it tightens by more than 1e-3 (HiGHS's 1000 · feastol) and by at least 30% of the column's width (of the larger magnitude of the two bounds when the other side is infinite). A bound within 1e-9 of the opposite one snaps to it. As HiGHS's `HighsDomain::adjustedUb`/`adjustedLb`; without it continuous bounds crept a little per sweep (#911). | `DomainPropagator::acceptContinuousUpper`/`acceptContinuousLower` |
 | Prune | 1e-6, absolute | A node is pruned when its bound is within 1e-6 of the incumbent. | `ObjectivePropagator::kPruneTol`, the node queue |
 | Improvement | 1e-6, absolute; 1e-9 in LP-free and LP-light search | The solution pool keeps a solution only when it improves by more than 1e-6. The tree takes any strict improvement as its incumbent. The LP-free and LP-light heuristics (feasibility jump, FPR, local MIP, diving) take a candidate when it beats their incumbent by more than 1e-9. | `SolutionPool::better`, `improvesObjective` in `mip_solver.cpp` |
@@ -52,6 +52,17 @@ Concretely:
   times its coefficient (1e-9 through 1e4 is 1e-5), so past 1e-6 presolve
   treats it as an emptied row's miss, below: it proves the model infeasible
   or gives up (#863).
+- A column whose bounds the model's own rows cross within 1e-8 may be at
+  either bound or between. Presolve swaps the two, and fixes the column only
+  where its width moves no other row too far (#1025). Where one column's
+  crossings add up to more than 1e-8, rows ask for values that far apart, and
+  presolve proves the model infeasible or gives up
+  (`Presolver::absorbCrossing`). It promises no more than that. Where
+  crossings of several rows, each within 1e-8, add up past the tolerance, it
+  may prove infeasible a model that is solved without presolve. And bounds and
+  coefficients it derived from the column's bound before the crossing are not
+  loosened, so an optimum that needs the column past it by the crossing can
+  still be lost, depending on the order of the rows.
 - Integer bounds round at the integer bound rounding tolerance, never at the
   crossing tolerance (#235, and the objective propagator in #236).
 - Slack added to a derived bound is safe only while the row stays in the
