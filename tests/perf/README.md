@@ -150,6 +150,22 @@ the same host and build when comparing revisions. Root LP and cut times vary
 with load, so the stopping stage can differ between runs. The correctness suite
 checks deterministic expiry at a root heuristic LP via `HeuristicRuntime`.
 
+## GPU feasibility jump bench (#1104)
+
+`mipx-gpu-jump-bench MODEL` presolves a model as a MIP solve does and runs the CPU's
+feasibility jump and the GPU's on the reduced model, one after the other, for
+`--seconds` each (3 by default). It writes one CSV row: which found a point, when, its
+objective, and how many of the GPU's points the check in double precision refused.
+`--presolved` takes the model as it is. The GPU needs a build with
+`-DMIPX_USE_METAL=ON`; `--device cpu-lanes` runs its kernel on one CPU thread, for
+debugging and not for timing.
+
+```bash
+cmake -B build-metal -DCMAKE_BUILD_TYPE=Release -DMIPX_USE_METAL=ON
+cmake --build build-metal --target mipx-gpu-jump-bench
+./build-metal/mipx-gpu-jump-bench model.mps.gz --csv gpu-jump.csv
+```
+
 ## Comparing two arms: permuted copies (#777, #778)
 
 Smokes that compare two arms (two option sets, or two builds) on an instance

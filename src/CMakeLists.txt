@@ -75,6 +75,7 @@ add_library(mipx STATIC
     heuristics/feasibility_jump.cpp
     heuristics/pre_root_feasibility_jump.cpp
     heuristics/pre_root_local_mip.cpp
+    heuristics/gpu_jump.cpp
     heuristics/crossover.cpp
     heuristics/proximity_search.cpp
     heuristics/undercover.cpp
@@ -159,6 +160,31 @@ if(MIPX_BLAS_SHARED_LIBRARY)
         "MIPX_BLAS_LIBRARY=\"${MIPX_BLAS_SHARED_LIBRARY}\""
         "MIPX_BLAS_LIBRARY_REAL=\"${MIPX_BLAS_SHARED_LIBRARY_REAL}\"")
     target_link_libraries(mipx PRIVATE ${CMAKE_DL_LIBS})
+endif()
+
+# The GPU jump's pairs of floats need each operation rounded as written (gpu/layer.h).
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    set_property(SOURCE heuristics/gpu_jump.cpp APPEND PROPERTY COMPILE_OPTIONS
+        -ffp-contract=off)
+endif()
+
+if(MIPX_USE_METAL)
+    # The kernel's text goes into the library, for Metal to compile at run time.
+    set(_kernel_source "")
+    foreach(_header gpu/layer.h heuristics/gpu_jump_kernel.h)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_header})
+        file(READ ${_header} _text)
+        string(REPLACE "#pragma once" "" _text "${_text}")
+        string(REPLACE "#include \"../gpu/layer.h\"" "" _text "${_text}")
+        string(APPEND _kernel_source "${_text}")
+    endforeach()
+    configure_file(gpu/kernel_source.cpp.in ${CMAKE_CURRENT_BINARY_DIR}/gpu_jump_source.cpp @ONLY)
+    target_sources(mipx PRIVATE gpu/metal_runner.mm
+                   ${CMAKE_CURRENT_BINARY_DIR}/gpu_jump_source.cpp)
+    set_source_files_properties(gpu/metal_runner.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
+    set_property(SOURCE heuristics/gpu_jump.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+        MIPX_HAS_METAL)
+    target_link_libraries(mipx PUBLIC "-framework Foundation" "-framework Metal")
 endif()
 
 if(MIPX_CUDA_BACKEND_ENABLED)
