@@ -262,6 +262,8 @@ Primal heuristics (MIP):
   --[no-]gpu-improve                      Search for better points on the GPU beside the solve, from
                                           its first point on. Needs a build with Metal; runs do not
                                           repeat exactly (default off)
+  --[no-]gpu-improve-lp-points            Start that search from LP points of the root and the tree
+                                          too. Needs --gpu-improve (default off)
   --[no-]loaded-fj                        Feasibility jump on the model before presolve too. Needs
                                           --presolve and --pre-root-fj (default off)
   --[no-]pre-root-lpfree                  LP-free heuristics before the root LP (default off)

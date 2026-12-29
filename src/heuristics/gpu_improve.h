@@ -91,6 +91,7 @@ struct GpuImprovement {
     double seconds;  ///< From the call of runGpuImprovementSearch.
     Real objective;
     PointSource source;
+    bool from_lp_point = false;  ///< Of a search that started with columns from an LP point.
 };
 
 struct GpuImproveResult {
@@ -99,9 +100,10 @@ struct GpuImproveResult {
     std::string device;                         ///< Empty: no such device, nothing ran.
     Index searches = 0;
     std::int64_t calls = 0;
-    std::int64_t steps = 0;    ///< Of all searches.
-    std::int64_t points = 0;   ///< Points under their cutoff, by the kernel's arithmetic.
-    std::int64_t refused = 0;  ///< Of those checked, the ones the CPU's check refused.
+    std::int64_t steps = 0;      ///< Of all searches.
+    std::int64_t points = 0;     ///< Points under their cutoff, by the kernel's arithmetic.
+    std::int64_t refused = 0;    ///< Of those checked, the ones the CPU's check refused.
+    std::int64_t lp_starts = 0;  ///< Starts with columns from an LP point.
     std::int64_t lp_solves = 0;
     double lp_seconds = 0.0;
     double setup_seconds = 0.0;  ///< Compiling the kernel and copying the model.
@@ -116,6 +118,8 @@ public:
     [[nodiscard]] virtual std::optional<HeuristicSolution> fromSolve(Real objective) = 0;
     /// A point of the search, better than all before it on either side.
     virtual void fromSearch(const HeuristicSolution& point) = 0;
+    /// The point of an LP relaxation that the solve has solved, if there is a new one.
+    [[nodiscard]] virtual std::optional<std::vector<Real>> lpPoint() { return std::nullopt; }
 };
 
 /// A search on a GPU for points better than `incumbent`, a feasible point of `problem`,
@@ -129,7 +133,9 @@ public:
 /// best point and as in the searches with the fewest violated rows.
 ///
 /// With an `exchange`, a better point of the solve becomes the one to beat and to start from,
-/// and the search hands out its own. Its points are in the columns of `problem`.
+/// and the search hands out its own. Its points are in the columns of `problem`. Once it gives
+/// LP points, half of the starts draw their columns from one of the last few: an integer
+/// column is rounded up as often as its fraction says.
 ///
 /// The result depends on the model, the seed and the options alone when the deadline does
 /// not end the search, `lp_share` is 0, as the LPs' share is of the clock, and there is no

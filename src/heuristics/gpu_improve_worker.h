@@ -9,8 +9,10 @@
 #include <cstdint>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace mipx::heuristic_detail {
 
@@ -27,6 +29,10 @@ public:
 
     /// A point of the solve. Any thread may call it, but not two at once for the first one.
     void offer(const HeuristicSolution& point);
+    /// An LP point of the solve, for the search to draw from. Any thread may call it. Kept
+    /// when the search has fetched the last one, else only with `replace`: one read of an
+    /// atomic otherwise, so a node can call it.
+    void offerLpPoint(std::span<const Real> point, bool replace);
     /// The search's best point, if it is better than `objective` and was not taken before.
     /// Any thread may call it: one read of an atomic when there is none.
     [[nodiscard]] std::optional<HeuristicSolution> take(Real objective);
@@ -49,6 +55,7 @@ public:
 private:
     std::optional<HeuristicSolution> fromSolve(Real objective) override;
     void fromSearch(const HeuristicSolution& point) override;
+    std::optional<std::vector<Real>> lpPoint() override;
     void run(const HeuristicSolution& start);
     void finish();
 
@@ -60,11 +67,13 @@ private:
 
     std::mutex mutex_;
     std::condition_variable called_;
-    std::optional<HeuristicSolution> offered_;  // Guarded, as the next three.
+    std::optional<HeuristicSolution> offered_;  // Guarded, as the next four.
+    std::optional<std::vector<Real>> lp_point_;
     std::optional<HeuristicSolution> found_;
     std::int64_t calls_ = 0;
     bool finished_ = false;
     std::atomic<Real> found_objective_ = kInf;  // Of found_, kInf without one.
+    std::atomic<bool> has_lp_point_ = false;
 
     GpuImproveResult result_;
     std::string error_;

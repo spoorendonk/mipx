@@ -632,6 +632,78 @@ TEST_CASE("GPU improvement goes on from a better point of the solve", "[heuristi
     CHECK(broken.taken);
 }
 
+TEST_CASE("GPU improvement starts from LP points", "[heuristics][gpu]") {
+    // The columns are equal in pairs, so that no single move leaves the start at 0 without
+    // breaking a row, and the LP point has the best ones at 1.
+    const Index pairs = 20;
+    LpProblem model = knapsack(2 * pairs, 0.0);
+    model.num_rows = pairs + 1;
+    model.row_lower.assign(pairs + 1, 0.0);
+    model.row_upper.assign(pairs + 1, 0.0);
+    std::vector<Triplet> entries;
+    for (Index p = 0; p < pairs; ++p) {
+        entries.push_back({p, 2 * p, 1.0});
+        entries.push_back({p, 2 * p + 1, -1.0});
+        entries.push_back({pairs, 2 * p, 1.0});
+        model.obj[2 * p] = model.obj[2 * p + 1] = p < 10 ? -10.0 : -1.0;
+    }
+    model.row_lower[pairs] = -kInf;
+    model.row_upper[pairs] = 10.0;
+    model.matrix = SparseMatrix(pairs + 1, 2 * pairs, entries);
+    const std::vector<Real> zero(2 * pairs, 0.0);
+
+    struct Exchange : heuristic_detail::PointExchange {
+        std::optional<HeuristicSolution> fromSolve(Real) override { return std::nullopt; }
+        void fromSearch(const HeuristicSolution&) override {}
+        std::optional<std::vector<Real>> lpPoint() override {
+            return std::exchange(point, std::nullopt);
+        }
+        std::optional<std::vector<Real>> point;
+    };
+    auto options = smallImprovement();
+    options.steps_per_call = 1;
+    options.calls_per_start = 1;
+    options.max_calls = 3;
+    const auto alone = runGpuImprovementSearch(model, zero, options, {});
+    CHECK(alone.lp_starts == 0);
+    CHECK((!alone.solution || alone.solution->objective > -200.0));
+
+    Exchange exchange;
+    exchange.point.emplace(2 * pairs, 0.0);
+    std::fill_n(exchange.point->begin(), 20, 1.0);
+    const auto beside = runGpuImprovementSearch(model, zero, options, {}, &exchange);
+    CHECK(beside.lp_starts > 0);
+    REQUIRE(beside.solution);
+    CHECK_THAT(beside.solution->objective, WithinAbs(-200.0, 1e-9));
+    CHECK(beside.improvements.back().from_lp_point);
+
+    // Points of another model, or outside the bounds, do no harm.
+    exchange.point.emplace(3, 1.0);
+    checkSame(alone, runGpuImprovementSearch(model, zero, options, {}, &exchange));
+    exchange.point.emplace(2 * pairs, 1.0 + 1e-7);
+    const auto outside = runGpuImprovementSearch(model, zero, options, {}, &exchange);
+    CHECK(outside.lp_starts > 0);
+    CHECK(outside.refused == 0);
+}
+
+TEST_CASE("A GPU worker hands an LP point to its search", "[heuristics][gpu]") {
+    const LpProblem model = knapsack(12, 14.0);
+    auto options = smallImprovement();
+    options.max_calls = 0;
+    GpuImproveWorker worker(model, options, {});
+    // Before the start, the last one with `replace` stays.
+    worker.offerLpPoint(std::vector<Real>(3, 1.0), true);
+    worker.offerLpPoint(std::vector<Real>(12, 0.5), true);
+    worker.offerLpPoint(std::vector<Real>(3, 1.0), false);
+    worker.offer({std::vector<Real>(12, 0.0), 0.0});
+    for (Int call = 0; call < 20; ++call) {
+        worker.waitForCall();
+    }
+    worker.stop();
+    CHECK(worker.error().empty());
+    CHECK(worker.result().lp_starts > 0);
+}
+
 TEST_CASE("A GPU worker gives each point once and ends when told", "[heuristics][gpu]") {
     const LpProblem model = knapsack(12, 14.0);
     auto options = smallImprovement();
@@ -699,12 +771,17 @@ TEST_CASE("A solve takes the points of the GPU search beside it", "[heuristics][
         Int threads;
         ParallelMode mode;
         bool tree_only;  // The search's points are taken at tree nodes alone.
+        bool lp_points = false;
     };
     const auto setting = GENERATE(Setting{1, ParallelMode::Deterministic, false},
                                   Setting{1, ParallelMode::Deterministic, true},
                                   Setting{2, ParallelMode::Deterministic, true},
-                                  Setting{2, ParallelMode::Opportunistic, true});
-    CAPTURE(setting.threads, setting.mode == ParallelMode::Deterministic, setting.tree_only);
+                                  Setting{2, ParallelMode::Opportunistic, true},
+                                  Setting{1, ParallelMode::Deterministic, false, true},
+                                  Setting{2, ParallelMode::Deterministic, true, true},
+                                  Setting{2, ParallelMode::Opportunistic, true, true});
+    CAPTURE(setting.threads, setting.mode == ParallelMode::Deterministic, setting.tree_only,
+            setting.lp_points);
     const auto solve = [&](const LpProblem& model, bool search, bool presolve) {
         MipSolver solver;
         solver.setVerbose(false);
@@ -717,6 +794,7 @@ TEST_CASE("A solve takes the points of the GPU search beside it", "[heuristics][
         solver.setNumThreads(setting.threads);
         solver.setParallelMode(setting.mode);
         solver.setGpuImproveEnabled(search);
+        solver.setGpuImproveLpPointsEnabled(setting.lp_points);
         solver.setGpuImproveTestMode(setting.tree_only);
         Int points = 0;
         solver.setIncumbentObserver([&](const std::vector<Real>&, const std::string& source) {

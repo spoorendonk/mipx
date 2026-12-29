@@ -37,6 +37,24 @@ void GpuImproveWorker::offer(const HeuristicSolution& point) {
     }
 }
 
+void GpuImproveWorker::offerLpPoint(std::span<const Real> point, bool replace) {
+    if (has_lp_point_.load() && !replace) {
+        return;
+    }
+    const std::lock_guard lock(mutex_);
+    lp_point_.emplace(point.begin(), point.end());
+    has_lp_point_ = true;
+}
+
+std::optional<std::vector<Real>> GpuImproveWorker::lpPoint() {
+    if (!has_lp_point_.load()) {
+        return std::nullopt;
+    }
+    const std::lock_guard lock(mutex_);
+    has_lp_point_ = false;
+    return std::exchange(lp_point_, std::nullopt);
+}
+
 std::optional<HeuristicSolution> GpuImproveWorker::take(Real objective) {
     if (!(found_objective_.load() < objective)) {
         return std::nullopt;
