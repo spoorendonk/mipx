@@ -5217,7 +5217,8 @@ TEST_CASE("MipSolver reuses ray conflicts that need the incumbent's bounds", "[m
                                  Config{1, ParallelMode::Deterministic, true},
                                  Config{3, ParallelMode::Deterministic, false},
                                  Config{3, ParallelMode::Opportunistic, false});
-    CAPTURE(config.threads, config.watches);
+    const bool opportunistic = config.mode == ParallelMode::Opportunistic;
+    CAPTURE(config.threads, opportunistic, config.watches);
 
     Int shortened = 0;
     Int scoped = 0;
@@ -5262,8 +5263,10 @@ TEST_CASE("MipSolver reuses ray conflicts that need the incumbent's bounds", "[m
 
         // The LP cutoff stops most LPs short of their rays (#889), inherited
         // bounds hold what the clauses found for the parent (#929), and the
-        // objective's step closes most of the tree (#999), so the counts are
-        // taken without them and the answers checked with them too.
+        // objective's step closes most of the tree (#999). Probing and node
+        // cliques leave so few nodes that some opportunistic runs give no
+        // pseudocost sample. So the counts are taken without all of them and
+        // the answers checked with them too.
         for (const bool defaults : {true, false}) {
             CAPTURE(defaults);
             MipSolver solver;
@@ -5284,6 +5287,8 @@ TEST_CASE("MipSolver reuses ray conflicts that need the incumbent's bounds", "[m
             solver.setLpObjectiveCutoffEnabled(defaults);
             solver.setInheritBoundsEnabled(defaults);
             solver.setObjectiveIntegralityEnabled(defaults);
+            solver.setProbeUntilBestReliable(defaults);
+            solver.setNodeCliquePropagation(defaults);
             solver.load(model);
             const auto result = solver.solve();
             REQUIRE(result.status == Status::Optimal);
