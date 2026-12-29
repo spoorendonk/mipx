@@ -858,6 +858,10 @@ int Cli::run(int argc, char* argv[]) {
             gpu_improve_lp_points = true;
         } else if (arg == "--no-gpu-improve-lp-points") {
             gpu_improve_lp_points = false;
+        } else if (arg == "--gpu-improve-repeatable") {
+            gpu_improve_repeatable = true;
+        } else if (arg == "--no-gpu-improve-repeatable") {
+            gpu_improve_repeatable = false;
         } else if (arg == "--loaded-fj") {
             loaded_fj = true;
         } else if (arg == "--no-loaded-fj") {
@@ -1656,6 +1660,9 @@ int Cli::run(int argc, char* argv[]) {
             }
             if (gpu_improve_lp_points) {
                 solver.setGpuImproveLpPointsEnabled(*gpu_improve_lp_points);
+            }
+            if (gpu_improve_repeatable) {
+                solver.setGpuImproveRepeatable(*gpu_improve_repeatable);
             }
             if (pre_root_local_mip_improve) {
                 solver.setPreRootLocalMipImprove(*pre_root_local_mip_improve);

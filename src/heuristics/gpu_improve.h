@@ -31,15 +31,17 @@ struct CostRow {
 [[nodiscard]] double cutoffStep(const CostRow& costs, double objective, double least_step);
 
 /// The LPs over the continuous columns that a search solves for its points, with the integer
-/// ones fixed. They get a share of the time since `begin`, and the same integer columns get
-/// no second LP, unless the clock ended the first.
+/// ones fixed. They get a share of the time since `begin` or, with a `work_per_call` above 0,
+/// that much work for each countCall(), so that the clock decides nothing. The same integer
+/// columns get no second LP, unless the clock ended the first.
 class ContinuousLps {
 public:
     ContinuousLps(const LpProblem& problem, double share, Int iteration_limit,
-                  Deadline::Clock::time_point begin);
+                  Deadline::Clock::time_point begin, double work_per_call = 0.0);
 
-    /// There are columns of both kinds, and time is left of the share.
-    [[nodiscard]] bool hasTime() const;
+    void countCall() { ++calls_; }
+    /// There are columns of both kinds, and something is left of the time or the work.
+    [[nodiscard]] bool mayRun() const;
     [[nodiscard]] bool tried(const std::vector<Real>& x) const;
     /// The best point with the integer columns of `x`, if it is better than `incumbent` and
     /// was found by the deadline.
@@ -57,10 +59,13 @@ private:
     double share_;
     Int iteration_limit_;
     Deadline::Clock::time_point begin_;
+    double work_per_call_;
     std::vector<Index> integers_;
     std::unordered_set<std::uint64_t> tried_;
+    std::int64_t calls_ = 0;
     std::int64_t solves_ = 0;
     double seconds_ = 0.0;
+    double work_ = 0.0;
 };
 
 struct GpuImproveOptions {
@@ -76,6 +81,8 @@ struct GpuImproveOptions {
     Index calls_per_start = 8;  ///< A search without a point by then starts anew.
     /// Of the elapsed time, for LPs over the continuous columns; 0: none.
     double lp_share = 0.5;
+    /// Work units of these LPs for each call, in place of lp_share; 0: lp_share.
+    double lp_work_per_call = 0.0;
     Index lps_per_call = 1;  ///< At most, besides the best point's.
     Int lp_iterations = 10000;
 };
@@ -118,7 +125,8 @@ public:
     [[nodiscard]] virtual std::optional<HeuristicSolution> fromSolve(Real objective) = 0;
     /// A point of the search, better than all before it on either side.
     virtual void fromSearch(const HeuristicSolution& point) = 0;
-    /// The point of an LP relaxation that the solve has solved, if there is a new one.
+    /// The point of an LP relaxation that the solve has solved, if there is a new one. Asked
+    /// after fromSolve.
     [[nodiscard]] virtual std::optional<std::vector<Real>> lpPoint() { return std::nullopt; }
 };
 
@@ -138,10 +146,11 @@ public:
 /// column is rounded up as often as its fraction says.
 ///
 /// The result depends on the model, the seed and the options alone when the deadline does
-/// not end the search, `lp_share` is 0, as the LPs' share is of the clock, and there is no
-/// exchange. Nothing runs without a device, for a model runGpuFeasibilityJump does
-/// not take either, or when no column that can move has a cost. Throws std::runtime_error
-/// when the device fails, and std::invalid_argument when `incumbent` is not feasible.
+/// not end the search, `lp_share` is 0 or `lp_work_per_call` is not, as the LPs' share is of
+/// the clock, and the exchange, if any, gives the same points at the same calls. Nothing runs
+/// without a device, for a model runGpuFeasibilityJump does not take either, or when no column that
+/// can move has a cost. Throws std::runtime_error when the device fails, and std::invalid_argument
+/// when `incumbent` is not feasible.
 GpuImproveResult runGpuImprovementSearch(const LpProblem& problem, std::span<const Real> incumbent,
                                          const GpuImproveOptions& options, Deadline deadline,
                                          PointExchange* exchange = nullptr);

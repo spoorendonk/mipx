@@ -825,6 +825,12 @@ class MipSolver:
     def set_gpu_improve_enabled(self, enabled: bool) -> None:
         """The option ``--gpu-improve``."""
 
+    def set_gpu_improve_lp_points_enabled(self, enabled: bool) -> None:
+        """The option ``--gpu-improve-lp-points``."""
+
+    def set_gpu_improve_repeatable(self, enabled: bool) -> None:
+        """The option ``--gpu-improve-repeatable``."""
+
     def set_feasibility_jump_before_presolve(self, enabled: bool) -> None:
         """The option ``--loaded-fj``."""
 

@@ -61,7 +61,7 @@ public:
           options_(options),
           exchange_(exchange),
           host_(costs.model, runner),
-          lps_(problem, options.lp_share, options.lp_iterations, begin),
+          lps_(problem, options.lp_share, options.lp_iterations, begin, options.lp_work_per_call),
           begin_(begin) {}
 
     /// False: the kernel cannot hold the model, or no column that moves has a cost.
@@ -116,6 +116,7 @@ public:
             }
             host_.run(params);
             ++result.calls;
+            lps_.countCall();
             for (Index s = 0; s < host_.searches(); ++s) {
                 result.steps += host_.status(s).step - steps_before[s];
             }
@@ -198,9 +199,7 @@ private:
     }
 
     void roundFromLp(Index s, Index c, const std::vector<Real>& lp, std::mt19937_64& rng) {
-        const JumpHost::Column& column = host_.columns()[c];
-        const double x = std::floor(lp[column.index] + drawUnit(rng));
-        host_.setValue(s, c, std::clamp(x, toReal(column.lower), toReal(column.upper)));
+        host_.setValue(s, c, std::floor(lp[host_.columns()[c].index] + drawUnit(rng)));
     }
 
     /// Draws anew the integer columns of random rows until there are `wanted`, from a random
@@ -290,13 +289,13 @@ private:
         if (exchange_ == nullptr) {
             return;
         }
+        auto point = exchange_->fromSolve(best().objective);
         if (auto lp = exchange_->lpPoint(); lp && std::cmp_equal(lp->size(), problem_.num_cols)) {
             lp_points_.push_back(std::move(*lp));
             if (lp_points_.size() > kLpPoints) {
                 lp_points_.erase(lp_points_.begin());
             }
         }
-        auto point = exchange_->fromSolve(best().objective);
         if (!point || !isFeasiblePoint(problem_, point->values)) {
             return;
         }
@@ -336,7 +335,7 @@ private:
     /// LPs over the continuous columns: of the best point, and of the searches with the fewest
     /// violated rows, whose integer columns have not had one.
     void solveLps(Deadline deadline, GpuImproveResult& result) {
-        if (!deadline.passed() && lps_.hasTime() && !lps_.tried(best().values)) {
+        if (!deadline.passed() && lps_.mayRun() && !lps_.tried(best().values)) {
             if (auto better = lps_.solve(best().values, best().objective, deadline)) {
                 pool_.erase(pool_.begin());  // The same integer columns, and worse.
                 keep(std::move(*better), PointSource::LpOnPoint, false, result);
@@ -347,7 +346,7 @@ private:
         std::ranges::stable_sort(order, {}, [&](Index s) { return host_.status(s).num_violated; });
         Index solves = 0;
         for (const Index s : order) {
-            if (solves >= options_.lps_per_call || !lps_.hasTime() || deadline.passed()) {
+            if (solves >= options_.lps_per_call || !lps_.mayRun() || deadline.passed()) {
                 break;
             }
             const std::vector<Real> x = host_.point(s);
@@ -433,8 +432,12 @@ double cutoffStep(const CostRow& costs, double objective, double least_step) {
 }
 
 ContinuousLps::ContinuousLps(const LpProblem& problem, double share, Int iteration_limit,
-                             Deadline::Clock::time_point begin)
-    : problem_(problem), share_(share), iteration_limit_(iteration_limit), begin_(begin) {
+                             Deadline::Clock::time_point begin, double work_per_call)
+    : problem_(problem),
+      share_(share),
+      iteration_limit_(iteration_limit),
+      begin_(begin),
+      work_per_call_(work_per_call) {
     for (Index j = 0; j < problem.num_cols; ++j) {
         if (isIntegerVar(problem.col_type[j])) {
             integers_.push_back(j);
@@ -446,9 +449,10 @@ double ContinuousLps::shareSoFar() const {
     return share_ * secondsSince(begin_);
 }
 
-bool ContinuousLps::hasTime() const {
+bool ContinuousLps::mayRun() const {
     return !integers_.empty() && std::cmp_less(integers_.size(), problem_.num_cols) &&
-           seconds_ < shareSoFar();
+           (work_per_call_ > 0.0 ? work_ < work_per_call_ * static_cast<double>(calls_)
+                                 : seconds_ < shareSoFar());
 }
 
 bool ContinuousLps::tried(const std::vector<Real>& x) const {
@@ -461,7 +465,9 @@ std::optional<HeuristicSolution> ContinuousLps::solve(const std::vector<Real>& x
     // What is left of the share and as much again as the share so far, or none would end
     // early on.
     const double so_far = shareSoFar();
-    const Deadline limit = deadline.limitBy(Deadline::after(2.0 * so_far - seconds_));
+    const Deadline limit = work_per_call_ > 0.0
+                               ? deadline
+                               : deadline.limitBy(Deadline::after(2.0 * so_far - seconds_));
     auto lp = solveWithIntegersFixed(
         problem_, integers_,
         [&](Index j) {
@@ -473,6 +479,10 @@ std::optional<HeuristicSolution> ContinuousLps::solve(const std::vector<Real>& x
     }
     ++solves_;
     seconds_ += secondsSince(begin);
+    // The LP's own work leaves out its presolve, which is about all of it when that finds the
+    // fixings infeasible: some 16 visits to each entry, by neos-4722843-widden's time.
+    work_ += lp.work_units + 16e-6 * (static_cast<double>(problem_.matrix.numNonzeros()) +
+                                      problem_.num_rows + problem_.num_cols);
     if (deadline.passed()) {
         return std::nullopt;
     }
