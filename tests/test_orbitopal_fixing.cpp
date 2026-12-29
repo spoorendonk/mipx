@@ -203,6 +203,7 @@ MipResult solveModel(const LpProblem& lp, Handling handling, const TreeSettings&
     // No primal heuristics: the tree itself must reach the optimum, so a
     // fixing that cut off every optimum would show as a worse objective.
     solver.setPreRootFeasibilityJumpEnabled(false);
+    solver.setPreRootLocalMipEnabled(false);
     solver.setPreRootLpFreeEnabled(false);
     solver.setPreRootLpLightEnabled(false);
     solver.setRootFeasibilityJumpRestarts(0);

@@ -813,6 +813,15 @@ class MipSolver:
     def set_pre_root_feasibility_jump_objective_work(self, per_nonzero: int) -> None:
         """The option ``--pre-root-fj-objective-work``."""
 
+    def set_pre_root_local_mip_enabled(self, enabled: bool) -> None:
+        """The option ``--pre-root-local-mip``."""
+
+    def set_pre_root_local_mip_work(self, millions: int) -> None:
+        """The option ``--pre-root-local-mip-work``."""
+
+    def set_pre_root_local_mip_improve(self, enabled: bool) -> None:
+        """The option ``--pre-root-local-mip-improve``."""
+
     def set_feasibility_jump_before_presolve(self, enabled: bool) -> None:
         """The option ``--loaded-fj``."""
 

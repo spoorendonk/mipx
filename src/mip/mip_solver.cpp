@@ -26,6 +26,7 @@
 #include "../heuristics/central_rounding.h"
 #include "../heuristics/common.h"
 #include "../heuristics/pre_root_feasibility_jump.h"
+#include "../heuristics/pre_root_local_mip.h"
 #include "../lp/lp_crossover.h"
 #include "conflict_ray.h"
 #include "conflict_watches.h"
@@ -978,62 +979,6 @@ std::optional<HeuristicSolution> runLpFreeFpr(const LpProblem& problem,
         return std::nullopt;
     }
     return HeuristicSolution{.values = std::move(x), .objective = obj};
-}
-
-std::optional<HeuristicSolution> runLpFreeLocalMip(const LpProblem& problem,
-                                                   std::span<const Index> discrete_vars,
-                                                   std::mt19937_64& rng, Real incumbent,
-                                                   std::span<const Real> incumbent_values,
-                                                   double& work_units) {
-    if (discrete_vars.empty() || incumbent_values.empty()) {
-        return std::nullopt;
-    }
-    std::vector<Real> x(incumbent_values.begin(), incumbent_values.end());
-    canonicalizePoint(problem, x);
-    if (!isFeasiblePoint(problem, x, &work_units)) {
-        greedyRepair(problem, x, 6, work_units);
-    }
-    if (!isFeasiblePoint(problem, x, &work_units)) {
-        return std::nullopt;
-    }
-
-    Real best_obj = objectiveValue(problem, x);
-    bool improved = false;
-    const Int iters = std::max<Int>(24, static_cast<Int>(discrete_vars.size()) * 4);
-    for (Int iter = 0; iter < iters; ++iter) {
-        const Index pos = std::uniform_int_distribution<Index>(
-            0, static_cast<Index>(discrete_vars.size()) - 1)(rng);
-        const Index j = discrete_vars[pos];
-        const Real current = x[j];
-        std::array<Real, 2> candidates = {
-            clampValue(current - 1.0, problem.col_lower[j], problem.col_upper[j]),
-            clampValue(current + 1.0, problem.col_lower[j], problem.col_upper[j]),
-        };
-        if (isBinaryColumn(problem, j)) {
-            candidates = {1.0 - current, current};
-        }
-
-        for (Real c : candidates) {
-            std::vector<Real> trial = x;
-            trial[j] = c;
-            canonicalizePoint(problem, trial);
-            greedyRepair(problem, trial, 2, work_units);
-            if (!isFeasiblePoint(problem, trial, &work_units)) {
-                continue;
-            }
-            const Real obj = objectiveValue(problem, trial);
-            if (improvesObjective(problem.sense, obj, best_obj)) {
-                x = std::move(trial);
-                best_obj = obj;
-                improved = true;
-            }
-        }
-    }
-
-    if (!improved || !improvesObjective(problem.sense, best_obj, incumbent)) {
-        return std::nullopt;
-    }
-    return HeuristicSolution{.values = std::move(x), .objective = best_obj};
 }
 
 struct LpLightGuide {
@@ -9229,6 +9174,43 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
 
     const bool pre_root_stage_enabled =
         (pre_root_lp_free_enabled_ || pre_root_lp_light_enabled_) && !discrete_vars.empty();
+    // Takes a point of a heuristic before the root LP when it beats the incumbent and holds
+    // both the reduced and the loaded model. Adds the checks to `work`.
+    auto acceptPreRootPoint = [&](HeuristicSolution& candidate, const char* source,
+                                  std::uint64_t& work) {
+        auto validationWork = [](const LpProblem& model) {
+            return static_cast<std::uint64_t>(model.matrix.numNonzeros()) + model.num_rows +
+                   model.num_cols;
+        };
+        work += validationWork(problem_);
+        bool valid = isAcceptableIncumbent(candidate.values);
+        if (valid && using_transformed_problem) {
+            const auto checkLoaded = [&](std::span<const Real> point) {
+                work += validationWork(original_problem);
+                if (!pointHoldsModel(original_problem, point)) {
+                    return false;
+                }
+                work += original_problem.num_cols;
+                const Real loaded_objective =
+                    heuristic_detail::computeObjective(original_problem, point);
+                // Like rapid learning, use the more conservative objective
+                // for the cutoff if presolve changed the arithmetic.
+                candidate.objective = std::max(candidate.objective, loaded_objective);
+                return std::isfinite(loaded_objective);
+            };
+            // load() has already linearized model features in original_problem.
+            // Postsolve restores those columns too. Symmetry cuts only add rows.
+            valid = did_presolve ? checkLoaded(presolver.postsolve(candidate.values))
+                                 : checkLoaded(candidate.values);
+        }
+        if (!valid || (!best_solution.empty() && candidate.objective >= incumbent)) {
+            return false;
+        }
+        incumbent = candidate.objective;
+        best_solution = candidate.values;
+        solution_pool.submit(std::move(candidate), source, 0);
+        return true;
+    };
     if (pre_root_feasibility_jump_enabled_ && !pre_root_stage_enabled && best_solution.empty() &&
         !discrete_vars.empty() && !problem_.hasNativeSos() &&
         (!restarted || loaded_jump_point != nullptr)) {
@@ -9242,45 +9224,12 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             problem_, heuristic_seed_, deadline, pre_root_feasibility_jump_fresh_retries_,
             pre_root_feasibility_jump_fresh_work_, start,
             pre_root_feasibility_jump_objective_work_);
-        auto validationWork = [](const LpProblem& model) {
-            return static_cast<std::uint64_t>(model.matrix.numNonzeros()) + model.num_rows +
-                   model.num_cols;
-        };
         bool accepted = false;
         // The better points sit closer to the rows' tolerances, which postsolve can
         // magnify, so the first one is the fallback when the best is refused (#965).
         for (auto* point : {&jump.solution, &jump.first}) {
-            if (accepted || !*point) {
-                continue;
-            }
-            auto& candidate = **point;
-            jump.work += validationWork(problem_);
-            bool valid = isAcceptableIncumbent(candidate.values);
-            if (valid && using_transformed_problem) {
-                const auto checkLoaded = [&](std::span<const Real> point) {
-                    jump.work += validationWork(original_problem);
-                    if (!pointHoldsModel(original_problem, point)) {
-                        return false;
-                    }
-                    jump.work += original_problem.num_cols;
-                    const Real loaded_objective =
-                        heuristic_detail::computeObjective(original_problem, point);
-                    // Like rapid learning, use the more conservative objective
-                    // for the cutoff if presolve changed the arithmetic.
-                    candidate.objective = std::max(candidate.objective, loaded_objective);
-                    return std::isfinite(loaded_objective);
-                };
-                // load() has already linearized model features in original_problem.
-                // Postsolve restores those columns too. Symmetry cuts only add rows.
-                valid = did_presolve ? checkLoaded(presolver.postsolve(candidate.values))
-                                     : checkLoaded(candidate.values);
-            }
-            if (valid) {
-                incumbent = candidate.objective;
-                best_solution = candidate.values;
-                solution_pool.submit(std::move(candidate), "pre_root_feasibility_jump", 0);
-                accepted = true;
-            }
+            accepted = accepted || (*point && acceptPreRootPoint(
+                                                  **point, "pre_root_feasibility_jump", jump.work));
         }
         total_work += static_cast<double>(jump.work) * 1e-6;
         if (verbose_) {
@@ -9291,6 +9240,43 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
                          : (jump.solution ? "rejected" : (deadline.passed() ? "guard" : "search")),
                      log_obj_sign_ * incumbent, start.empty() ? "" : " start=loaded",
                      accepted && jump.timed_out ? " cut_short=guard" : "");
+        }
+    }
+    // LocalMIP (#1083) after the jump: from nothing when there is no point, and when asked
+    // to, from the best one.
+    if (pre_root_local_mip_enabled_ && !pre_root_stage_enabled && !restarted &&
+        !discrete_vars.empty() && !problem_.hasNativeSos() &&
+        (best_solution.empty() || pre_root_local_mip_improve_) && timeLeft() > 0.0) {
+        const auto now = Deadline::Clock::now();
+        const auto deadline = Deadline::after(std::min(5.0, 0.25 * timeLeft(now)), now);
+        const bool improve = !best_solution.empty();
+        // So that a tiny model without a point does not take the whole limit, which is
+        // seconds: no first point of the #1083 runs took this many visits a nonzero.
+        constexpr std::uint64_t kVisitsPerNonzero = 200000;
+        const auto nonzeros =
+            std::max<std::uint64_t>(1, static_cast<std::uint64_t>(problem_.matrix.numNonzeros()));
+        const auto limit = std::min(static_cast<std::uint64_t>(pre_root_local_mip_work_) * 1000000,
+                                    kVisitsPerNonzero * nonzeros);
+        auto search = heuristic_detail::runPreRootLocalMip(problem_, heuristic_seed_, deadline,
+                                                           limit, 256 * nonzeros, best_solution);
+        bool accepted = false;
+        for (auto* point : {&search.solution, &search.first}) {
+            accepted = accepted ||
+                       (*point && acceptPreRootPoint(**point, "pre_root_local_mip", search.work));
+        }
+        total_work += static_cast<double>(search.work) * 1e-6;
+        if (verbose_) {
+            log_.log(
+                "Pre-root LocalMIP: work=%llu first=%llu stop=%s objective=%.10e%s spent=%.2fs "
+                "time=%.2fs\n",
+                static_cast<unsigned long long>(search.work),
+                static_cast<unsigned long long>(search.first_work),
+                accepted
+                    ? "feasible"
+                    : (search.timed_out ? "guard"
+                                        : (search.solution && !improve ? "rejected" : "search")),
+                log_obj_sign_ * incumbent, improve ? " start=incumbent" : "",
+                std::chrono::duration<double>(Deadline::Clock::now() - now).count(), elapsed());
         }
     }
     // HiGHS's central rounding (#1020): the centre alone before the root LP, which
@@ -9686,9 +9672,19 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
                         if (incumbent_span.empty()) {
                             break;
                         }
-                        out.candidate =
-                            runLpFreeLocalMip(round_problem, discrete_vars, round_rng,
-                                              incumbent_for_round, incumbent_span, out.local_work);
+                        // The work of 64 full passes a round, half of it without a better point.
+                        const auto pass =
+                            static_cast<std::uint64_t>(round_problem.matrix.numNonzeros()) +
+                            round_problem.num_rows + round_problem.num_cols;
+                        auto found = heuristic_detail::runPreRootLocalMip(
+                            round_problem, round_rng(), Deadline::after(timeLeft()), 64 * pass,
+                            32 * pass, incumbent_span);
+                        out.local_work += static_cast<double>(found.work) * 1e-6;
+                        if (found.solution &&
+                            improvesObjective(round_problem.sense, found.solution->objective,
+                                              incumbent_for_round)) {
+                            out.candidate = std::move(found.solution);
+                        }
                         break;
                     }
                     case PreRootArm::LpLightFpr: {

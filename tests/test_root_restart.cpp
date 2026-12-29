@@ -255,6 +255,32 @@ TEST_CASE("Root restart: a node limit counts the first root", "[rootrestart]") {
     CHECK(stopped > 0);
 }
 
+TEST_CASE("Root restart: LocalMIP does not run after it", "[rootrestart]") {
+    std::mt19937 rng(1083);
+    Int restarted = 0;
+    for (Int k = 0; k < 400 && restarted < 5; ++k) {
+        const LpProblem lp = randomModel(rng, 6 + k % 6);
+        CAPTURE(k);
+        MipSolver solver;
+        solver.setVerbose(true);
+        solver.setRootHeuristicThresholds(0, 0);
+        solver.setCutsEnabled(false);
+        solver.setRootRestart(true);
+        solver.load(lp);
+        const std::string log = loggedBy([&] { (void)solver.solve(); });
+        // The first run's jump has a point, so LocalMIP has no reason to run in it.
+        const auto jump = log.find("Pre-root feasibility jump:");
+        if (solver.getRootRestartStats().restarts == 0 || jump == std::string::npos ||
+            !log.substr(jump, log.find('\n', jump) - jump).contains("stop=feasible")) {
+            continue;
+        }
+        ++restarted;
+        INFO(log);
+        CHECK_FALSE(log.contains("Pre-root LocalMIP:"));
+    }
+    CHECK(restarted > 0);
+}
+
 TEST_CASE("Root restart: a limit in the second root LP leaves the first root's gap in the log",
           "[rootrestart]") {
     // The observer sleeps past the limit on a point found between the restart

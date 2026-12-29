@@ -478,6 +478,7 @@ With $H$ the LP iterations spent on sub-MIPs, each scaled by the share of column
 \caption{When the heuristics run}
 \begin{algorithmic}
 \State $x^* \gets$ feasibility jump on the presolved model
+\State if there is no $x^*$, $x^* \gets$ LocalMIP on the presolved model
 \State solve the root LP with cuts for $\bar x$, and round $\bar x$
 \State if $\bar x$ has at most 12 fractional and 96 integer columns, run the small LP heuristics
 \If{$\bar x$ is fractional}
@@ -494,6 +495,7 @@ With $H$ the LP iterations spent on sub-MIPs, each scaled by the share of column
 | Heuristic | When | What it does |
 |---|---|---|
 | [Feasibility jump](https://doi.org/10.1007/s12532-023-00234-8) | before the root LP, for at most 3 seconds or a quarter of the time left; again after the cuts | moves one column at a time to reduce the row violations, without an LP |
+| [LocalMIP](https://doi.org/10.4230/LIPIcs.CP.2024.19) | after that jump, when it found no point, for at most 5 seconds or a quarter of the time left | moves one column at a time, with weights on the violated rows and on the objective, without an LP |
 | Roundings | after the cuts | round $\bar x$ to the nearest integers, by shifts, at random, along cliques, or with propagation; one version solves an LP for the continuous columns |
 | [Feasibility pump](https://doi.org/10.1007/s10107-004-0570-3), RENS LP | small root, no incumbent | a few short LPs, then rounding |
 | RINS LP, [local branching](https://doi.org/10.1007/s10107-003-0395-5), crossover, proximity | small root, with an incumbent; RINS LP also in the tree | one short LP near $x^*$, then rounding; local branching adds $\sum_j \lvert x_j - x^*_j \rvert \le k$ over the binaries, $k = 8, 16, 24$ |
@@ -504,6 +506,8 @@ With $H$ the LP iterations spent on sub-MIPs, each scaled by the share of column
 | Name | Default | Options |
 |---|---|---|
 | `--pre-root-fj` | on | on, off |
+| `--pre-root-local-mip` | on | on, off |
+| `--pre-root-local-mip-improve` | off | on, off; on starts LocalMIP from the best point too |
 | `--root-feasjump-restarts` | 4 | passes after the cuts, 0 to 4 |
 | `--root-lp-rounding-iterations` | 10000 | LP iterations; 0 for none |
 | `--root-heur-max-int-inf` | 12 | fractional columns |

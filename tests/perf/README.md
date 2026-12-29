@@ -212,6 +212,8 @@ the start:
 | Unread in the reserve | 34 | 31 | 14 | 20 | 4 | 59 |
 | Of these, solved | 9 | 9 | 14 | 20 | 4 | 33 |
 
+#1083 read the last 31 for heuristics.
+
 The other columns:
 
 - `source`: `benchmark` for MIPLIB 2017's benchmark set, `collection` for the

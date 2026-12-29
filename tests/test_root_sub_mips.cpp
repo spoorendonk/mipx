@@ -718,6 +718,7 @@ TEST_CASE("Root sub-MIPs: a sub-MIP leaves out the whole solve's defaults", "[ro
         CHECK_FALSE(sub.getStrongBranchLpBudgetEnabled());
         CHECK_FALSE(sub.getInheritBoundsEnabled());
         CHECK_FALSE(sub.getObjectiveIntegralityEnabled());
+        CHECK_FALSE(sub.getPreRootLocalMipEnabled());
         return sub.getRootPresolveOptions();
     };
     PresolveOptions expected = PresolveOptions::mip();
@@ -893,6 +894,7 @@ TEST_CASE("Root sub-MIPs: they take central rounding while there is no incumbent
             MipSolver solver;
             useWeakRoot(solver);
             solver.setPreRootFeasibilityJumpEnabled(false);
+            solver.setPreRootLocalMipEnabled(false);
             solver.setRootCentralRoundingEnabled(enabled);
             solver.setIncumbentObserver([&](std::span<const Real>, const std::string& source) {
                 if (first[enabled].empty()) {
@@ -1060,6 +1062,7 @@ TEST_CASE("Root sub-MIPs: the RENS dive's point lies on the rows", "[rootsubmip]
     useWeakRoot(solver);
     solver.setPresolve(false);
     solver.setPreRootFeasibilityJumpEnabled(false);
+    solver.setPreRootLocalMipEnabled(false);
     solver.setRootSubMipsEnabled(true);
     solver.load(lp);
     const MipResult result = solver.solve();
@@ -1876,6 +1879,7 @@ TEST_CASE("Stall limit: on by default, but not in nested sub-MIPs", "[rootsubmip
         solver.setCutsEnabled(false);
         solver.setRootRestart(false);
         solver.setPreRootFeasibilityJumpEnabled(false);
+        solver.setPreRootLocalMipEnabled(false);
         solver.setPreRootPortfolioEnabled(false);
         solver.setRootSubMipLevel(1);
         solver.setSubMipRinsEnabled(true);

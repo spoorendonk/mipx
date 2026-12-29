@@ -832,6 +832,24 @@ int Cli::run(int argc, char* argv[]) {
                 return 1;
             }
             pre_root_fj_objective_work = work;
+        } else if (arg == "--pre-root-local-mip") {
+            pre_root_local_mip = true;
+        } else if (arg == "--no-pre-root-local-mip") {
+            pre_root_local_mip = false;
+        } else if (arg == "--pre-root-local-mip-work" && i + 1 < argc) {
+            const std::string_view value = argv[++i];
+            mipx::Int work = 0;
+            const auto end = value.data() + value.size();
+            const auto [parsed, ec] = std::from_chars(value.data(), end, work);
+            if (ec != std::errc{} || parsed != end || work < 1) {
+                std::fprintf(stderr, "--pre-root-local-mip-work requires a positive integer\n");
+                return 1;
+            }
+            pre_root_local_mip_work = work;
+        } else if (arg == "--pre-root-local-mip-improve") {
+            pre_root_local_mip_improve = true;
+        } else if (arg == "--no-pre-root-local-mip-improve") {
+            pre_root_local_mip_improve = false;
         } else if (arg == "--loaded-fj") {
             loaded_fj = true;
         } else if (arg == "--no-loaded-fj") {
@@ -1606,6 +1624,15 @@ int Cli::run(int argc, char* argv[]) {
             }
             if (pre_root_fj_objective_work) {
                 solver.setPreRootFeasibilityJumpObjectiveWork(*pre_root_fj_objective_work);
+            }
+            if (pre_root_local_mip) {
+                solver.setPreRootLocalMipEnabled(*pre_root_local_mip);
+            }
+            if (pre_root_local_mip_work) {
+                solver.setPreRootLocalMipWork(*pre_root_local_mip_work);
+            }
+            if (pre_root_local_mip_improve) {
+                solver.setPreRootLocalMipImprove(*pre_root_local_mip_improve);
             }
             if (loaded_fj) {
                 solver.setFeasibilityJumpBeforePresolve(*loaded_fj);

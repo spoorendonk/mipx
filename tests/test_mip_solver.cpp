@@ -1,4 +1,5 @@
 #include "../src/heuristics/pre_root_feasibility_jump.h"
+#include "../src/heuristics/pre_root_local_mip.h"
 #include "../src/mip/conflict_ray.h"
 #include "../src/mip/conflict_watches.h"
 #include "../src/mip/dropped_nodes_line.h"
@@ -268,6 +269,7 @@ TEST_CASE("Serial branch trace reports the column a conflict override replaced",
     solver.setTreePresolveEnabled(false);
     solver.setSymmetryEnabled(false);
     solver.setPreRootFeasibilityJumpEnabled(false);
+    solver.setPreRootLocalMipEnabled(false);
     solver.setRootSubMipsEnabled(false);
     solver.setIncumbentDive(0);  // The override needs the queue's node order.
     solver.setConflictsEnabled(true);
@@ -357,6 +359,7 @@ TEST_CASE("Hybrid branching learns from the tree on the side that was branched",
     solver.setTreePresolveEnabled(false);
     solver.setSymmetryEnabled(false);
     solver.setPreRootFeasibilityJumpEnabled(false);
+    solver.setPreRootLocalMipEnabled(false);
     solver.setRootSubMipsEnabled(false);
     solver.setObjectivePropagationEnabled(false);
     solver.setLpObjectiveCutoffEnabled(false);
@@ -414,6 +417,7 @@ TEST_CASE("Hybrid branching counts a tree probe's closed side from a determinist
     solver.setPreLpPropagationEnabled(false);
     solver.setSymmetryEnabled(false);
     solver.setPreRootFeasibilityJumpEnabled(false);
+    solver.setPreRootLocalMipEnabled(false);
     solver.setRootSubMipsEnabled(false);
     solver.setCutoffProbing(false);
     solver.setObjectivePropagationEnabled(false);
@@ -2832,6 +2836,7 @@ TEST_CASE("MipSolver: root cutoff feedback needs a validated incumbent", "[mip][
     solver.setRootCutPropagationRowBudget(row_budget);
     solver.setPropagationSchedulerEnabled(scheduled);
     solver.setPreRootFeasibilityJumpEnabled(false);
+    solver.setPreRootLocalMipEnabled(false);
     solver.setPreRootLpFreeEnabled(pre_root);
     solver.setMaxCutRounds(2);
     solver.setMaxCutsPerRound(1);
@@ -2947,6 +2952,7 @@ TEST_CASE("MipSolver: root central rounding finds the first point", "[mip]") {
         solver.setVerbose(false);
         solver.setPresolve(false);
         solver.setPreRootFeasibilityJumpEnabled(false);
+        solver.setPreRootLocalMipEnabled(false);
         solver.setRootCentralRoundingEnabled(enabled);
         std::string first;
         solver.setIncumbentObserver([&](std::span<const Real>, const std::string& source) {
@@ -2980,6 +2986,7 @@ TEST_CASE("MipSolver: root central rounding goes on from the root LP's vertex", 
     solver.setVerbose(false);
     solver.setPresolve(false);
     solver.setPreRootFeasibilityJumpEnabled(false);
+    solver.setPreRootLocalMipEnabled(false);
     solver.setRootCentralRoundingEnabled(true);
     std::vector<Real> objectives;
     solver.setIncumbentObserver([&](std::span<const Real> x, const std::string& source) {
@@ -3435,6 +3442,404 @@ TEST_CASE("Pre-root Feasibility Jump retries refresh the target of a continuous 
         missed += miss;
     }
     CHECK(missed > 0);
+}
+
+namespace {
+
+// As many binaries as possible, no two neighbors on a cycle, and at least `least` of them.
+LpProblem cycleModel(Index n, Real least) {
+    LpProblem model;
+    model.num_cols = n;
+    model.num_rows = n + 1;
+    model.obj.assign(n, -1.0);
+    model.col_type.assign(n, VarType::Binary);
+    model.col_lower.assign(n, 0.0);
+    model.col_upper.assign(n, 1.0);
+    model.row_lower.assign(n, -kInf);
+    model.row_upper.assign(n, 1.0);
+    model.row_lower.push_back(least);
+    model.row_upper.push_back(kInf);
+    std::vector<Triplet> entries;
+    for (Index j = 0; j < n; ++j) {
+        entries.push_back({j, j, 1.0});
+        entries.push_back({j, (j + 1) % n, 1.0});
+        entries.push_back({n, j, 1.0});
+    }
+    model.matrix = SparseMatrix(n + 1, n, entries);
+    return model;
+}
+
+}  // namespace
+
+TEST_CASE("LocalMIP finds a point without a start and goes on for better ones",
+          "[mip][heuristics]") {
+    constexpr Index kBinaries = 30;
+    constexpr std::uint64_t kWork = 20'000'000;
+    const LpProblem model = cycleModel(kBinaries, 12.0);
+    const auto objective_of = [](const std::vector<Real>& x) {
+        return -std::accumulate(x.begin(), x.end(), 0.0);
+    };
+    for (std::uint64_t seed = 1; seed <= 10; ++seed) {
+        CAPTURE(seed);
+        const auto first = heuristic_detail::runPreRootLocalMip(model, seed, {}, kWork);
+        REQUIRE(first.solution);
+        CHECK(pointHoldsModel(model, first.solution->values));
+        CHECK(first.solution->objective == objective_of(first.solution->values));
+        CHECK_FALSE(first.first);
+        CHECK_FALSE(first.timed_out);
+        CHECK(first.first_work > 0);
+        CHECK(first.first_work <= first.work);
+
+        const auto better = heuristic_detail::runPreRootLocalMip(model, seed, {}, kWork, 1'000'000);
+        REQUIRE(better.solution);
+        CHECK(pointHoldsModel(model, better.solution->values));
+        CHECK(better.solution->objective == -kBinaries / 2.0);
+        CHECK(better.first_work == first.first_work);
+        // The first point comes back too, for a caller that refuses the better one.
+        if (better.first) {
+            CHECK(better.first->values == first.solution->values);
+            CHECK(better.first->objective > better.solution->objective);
+        } else {
+            CHECK(better.solution->values == first.solution->values);
+        }
+
+        const auto repeat = heuristic_detail::runPreRootLocalMip(model, seed, {}, kWork, 1'000'000);
+        REQUIRE(repeat.solution);
+        CHECK(repeat.solution->values == better.solution->values);
+        CHECK(repeat.work == better.work);
+    }
+}
+
+TEST_CASE("LocalMIP ends at its work limit or its deadline", "[mip][heuristics]") {
+    // The cycle holds 15 binaries at most.
+    const LpProblem model = cycleModel(30, 16.0);
+    for (const std::uint64_t limit : {std::uint64_t{1}, std::uint64_t{100'000}}) {
+        CAPTURE(limit);
+        const auto result = heuristic_detail::runPreRootLocalMip(model, 1, {}, limit);
+        CHECK_FALSE(result.solution);
+        CHECK_FALSE(result.first);
+        CHECK_FALSE(result.timed_out);
+        CHECK(result.first_work == 0);
+        CHECK(result.work >= limit);
+        // One step, or one rebuild of the row sums, past the limit.
+        CHECK(result.work <= limit + 50'000);
+        CHECK(result.work == heuristic_detail::runPreRootLocalMip(model, 1, {}, limit).work);
+    }
+    const auto expired =
+        heuristic_detail::runPreRootLocalMip(model, 1, Deadline::after(0.0), 1'000'000'000);
+    CHECK_FALSE(expired.solution);
+    CHECK(expired.timed_out);
+
+    LpProblem conflict;  // x >= 1 and x <= 0
+    conflict.num_cols = 1;
+    conflict.num_rows = 2;
+    conflict.obj = {0.0};
+    conflict.col_type = {VarType::Binary};
+    conflict.col_lower = {0.0};
+    conflict.col_upper = {1.0};
+    conflict.row_lower = {1.0, -kInf};
+    conflict.row_upper = {kInf, 0.0};
+    conflict.matrix = SparseMatrix(2, 1, {{0, 0, 1.0}, {1, 0, 1.0}});
+    CHECK_FALSE(heuristic_detail::runPreRootLocalMip(conflict, 1, {}, 100'000).solution);
+
+    LpProblem empty_row = conflict;  // 0 >= 1: no move helps, and the work still ends it.
+    empty_row.matrix = SparseMatrix(2, 1, {{1, 0, 1.0}});
+    CHECK_FALSE(heuristic_detail::runPreRootLocalMip(empty_row, 1, {}, 100'000).solution);
+
+    conflict.col_lower = {0.25};  // No integer between the bounds.
+    conflict.col_upper = {0.75};
+    const auto none = heuristic_detail::runPreRootLocalMip(conflict, 1, {}, 100'000);
+    CHECK_FALSE(none.solution);
+    CHECK(none.work == 0);
+}
+
+TEST_CASE("LocalMIP starts from a given point", "[mip][heuristics]") {
+    // x0 + x1 + y >= 4, x0 and x1 integer in [0, 5], y in [0, 1].
+    LpProblem model;
+    model.num_cols = 3;
+    model.num_rows = 1;
+    model.obj = {1.0, 1.0, 1.0};
+    model.col_type = {VarType::Integer, VarType::Integer, VarType::Continuous};
+    model.col_lower = {0.0, 0.0, 0.0};
+    model.col_upper = {5.0, 5.0, 1.0};
+    model.row_lower = {4.0};
+    model.row_upper = {kInf};
+    model.matrix = SparseMatrix(1, 3, {{0, 0, 1.0}, {0, 1, 1.0}, {0, 2, 1.0}});
+    const auto from = [&](const std::vector<Real>& start, std::uint64_t stall_work = 0) {
+        return heuristic_detail::runPreRootLocalMip(model, 1, {}, 1'000'000, stall_work, start);
+    };
+
+    const std::vector<Real> feasible{3.0, 2.0, 0.25};
+    const auto same = from(feasible);
+    REQUIRE(same.solution);
+    CHECK(same.solution->values == feasible);
+    CHECK_THAT(same.solution->objective, WithinAbs(5.25, 1e-12));
+
+    const auto better = from(feasible, 100'000);
+    REQUIRE(better.solution);
+    CHECK_THAT(better.solution->objective, WithinAbs(4.0, 1e-6));
+    // The start is the caller's own point, so it does not come back as the first.
+    if (better.first) {
+        CHECK(better.first->objective < same.solution->objective);
+        CHECK(better.first->objective > better.solution->objective);
+    }
+
+    const auto clamped = from({2.6, 1e30, -4.0});
+    REQUIRE(clamped.solution);
+    CHECK(clamped.solution->values == std::vector<Real>{3.0, 5.0, 0.0});
+
+    const auto not_finite = from({kInf, 4.0, std::numeric_limits<Real>::quiet_NaN()});
+    REQUIRE(not_finite.solution);
+    CHECK(not_finite.solution->values == std::vector<Real>{0.0, 4.0, 0.0});
+
+    const auto repaired = from({1.0, 1.0, 0.5});
+    REQUIRE(repaired.solution);
+    CHECK(pointHoldsModel(model, repaired.solution->values));
+
+    CHECK_THROWS_AS(from({1.0}), std::invalid_argument);
+}
+
+TEST_CASE("LocalMIP does not lift an integer column past a row", "[mip][heuristics]") {
+    // The first row has room for 2.9999995 units, which rounds to 3 in the column's
+    // tolerance and breaks the row by 5e-4.
+    LpProblem model;
+    model.num_cols = 2;
+    model.num_rows = 1;
+    model.obj = {-10.0, -1.0};
+    model.col_type = {VarType::Integer, VarType::Continuous};
+    model.col_lower = {0.0, 0.0};
+    model.col_upper = {10.0, 5.0};
+    model.row_lower = {-kInf};
+    model.row_upper = {2999.9995};
+    model.matrix = SparseMatrix(1, 2, {{0, 0, 1000.0}});
+    // The lift of y is the first step, so the work of a few steps is enough.
+    const std::vector<Real> start{2.0, 0.0};
+    const auto result = heuristic_detail::runPreRootLocalMip(model, 1, {}, 40, 40, start);
+    REQUIRE(result.solution);
+    CHECK(result.solution->values == std::vector<Real>{2.0, 5.0});
+
+    // The same downwards.
+    model.obj = {10.0, 1.0};
+    model.col_lower = {-10.0, -5.0};
+    model.row_lower = {-2999.9995};
+    model.row_upper = {kInf};
+    const std::vector<Real> mirrored{-2.0, 0.0};
+    const auto down = heuristic_detail::runPreRootLocalMip(model, 1, {}, 40, 40, mirrored);
+    REQUIRE(down.solution);
+    CHECK(down.solution->values == std::vector<Real>{-2.0, -5.0});
+
+    // 1000 x + 1000 w <= 2999.9995 and w >= y: raising x costs w, and with it y.
+    LpProblem repair;
+    repair.num_cols = 3;
+    repair.num_rows = 2;
+    repair.obj = {-10.0, 0.0, -1.0};
+    repair.col_type.assign(3, VarType::Integer);
+    repair.col_lower.assign(3, 0.0);
+    repair.col_upper = {2.0, 1.0, 1.0};
+    repair.row_lower = {-kInf, 0.0};
+    repair.row_upper = {2999.9995, kInf};
+    repair.matrix = SparseMatrix(2, 3, {{0, 0, 1000.0}, {0, 1, 1000.0}, {1, 1, 1.0}, {1, 2, -1.0}});
+    const std::vector<Real> blocked{0.0, 1.0, 0.0};
+    for (std::uint64_t seed = 1; seed <= 10; ++seed) {
+        CAPTURE(seed);
+        const auto best =
+            heuristic_detail::runPreRootLocalMip(repair, seed, {}, 5'000'000, 1'000'000, blocked);
+        REQUIRE(best.solution);
+        CHECK(best.solution->values == std::vector<Real>{2.0, 0.0, 0.0});
+    }
+}
+
+TEST_CASE("LocalMIP keeps the last point of a run of lifts", "[mip][heuristics]") {
+    // One lift a column and no rows between them: the run ends at the optimum.
+    constexpr Index kCols = 250;
+    LpProblem model;
+    model.num_cols = kCols;
+    model.num_rows = kCols;
+    model.obj.assign(kCols, -1.0);
+    model.col_type.assign(kCols, VarType::Integer);
+    model.col_lower.assign(kCols, 0.0);
+    model.col_upper.assign(kCols, 9.0);
+    model.row_lower.assign(kCols, -kInf);
+    model.row_upper.assign(kCols, 7.5);
+    std::vector<Triplet> entries;
+    for (Index j = 0; j < kCols; ++j) {
+        entries.push_back({j, j, 1.0});
+    }
+    model.matrix = SparseMatrix(kCols, kCols, entries);
+    const std::vector<Real> start(kCols, 0.0);
+    const auto all = heuristic_detail::runPreRootLocalMip(model, 1, {}, 10'000'000, 50'000, start);
+    REQUIRE(all.solution);
+    CHECK(all.solution->objective == -7.0 * kCols);
+
+    // The work limit ends the run between two checks: the point there is kept too.
+    Real previous = 0.0;
+    for (const std::uint64_t limit : {10'000, 20'000, 30'000}) {
+        CAPTURE(limit);
+        const auto part =
+            heuristic_detail::runPreRootLocalMip(model, 1, {}, limit, 10'000'000, start);
+        REQUIRE(part.solution);
+        CHECK(pointHoldsModel(model, part.solution->values));
+        CHECK(part.solution->objective < previous);
+        previous = part.solution->objective;
+    }
+    // A pass over the model for each point would leave room for some 40 lifts.
+    CHECK(previous < -7.0 * 100);
+}
+
+TEST_CASE("LocalMIP restarts and still ends at its work limit", "[mip][heuristics]") {
+    // x + y >= 3 over two binaries: a few units of work a step, so the limit lies well past
+    // the 200,000 steps without progress that a restart takes.
+    LpProblem model;
+    model.num_cols = 2;
+    model.num_rows = 1;
+    model.obj = {1.0, 1.0};
+    model.col_type.assign(2, VarType::Binary);
+    model.col_lower.assign(2, 0.0);
+    model.col_upper.assign(2, 1.0);
+    model.row_lower = {3.0};
+    model.row_upper = {kInf};
+    model.matrix = SparseMatrix(1, 2, {{0, 0, 1.0}, {0, 1, 1.0}});
+    constexpr std::uint64_t kWork = 20'000'000;
+    const auto result = heuristic_detail::runPreRootLocalMip(model, 1, {}, kWork);
+    CHECK_FALSE(result.solution);
+    CHECK(result.work >= kWork);
+    CHECK(result.work <= kWork + 1'000);
+    CHECK(result.work == heuristic_detail::runPreRootLocalMip(model, 1, {}, kWork).work);
+}
+
+TEST_CASE("LocalMIP ends on a model with nothing to move", "[mip][heuristics]") {
+    // No rows, no costs, a fixed column and a free one at 0: a step looks at nothing.
+    LpProblem model;
+    model.num_cols = 2;
+    model.obj = {0.0, 0.0};
+    model.col_type = {VarType::Integer, VarType::Continuous};
+    model.col_lower = {1.0, -kInf};
+    model.col_upper = {1.0, kInf};
+    model.matrix = SparseMatrix(0, 2, {});
+    for (const std::uint64_t stall : {std::uint64_t{100}, std::uint64_t{1'000'000}}) {
+        CAPTURE(stall);
+        const auto result =
+            heuristic_detail::runPreRootLocalMip(model, 1, Deadline::after(10.0), 10'000, stall);
+        CHECK_FALSE(result.timed_out);
+        CHECK(result.work <= 10'100);
+        REQUIRE(result.solution);
+        CHECK(result.solution->values == std::vector<Real>{1.0, 0.0});
+    }
+}
+
+TEST_CASE("LocalMIP keeps free and unbounded columns finite", "[mip][heuristics]") {
+    // min z over z free, n integer and free, s >= 0 without an upper bound:
+    // z + 2 n = 7.5, n - s <= 1, z >= -100 as a row.
+    LpProblem model;
+    model.num_cols = 3;
+    model.num_rows = 4;
+    model.obj = {1.0, 0.0, 0.0};
+    model.col_type = {VarType::Continuous, VarType::Integer, VarType::Continuous};
+    model.col_lower = {-kInf, -kInf, 0.0};
+    model.col_upper = {kInf, kInf, kInf};
+    model.row_lower = {7.5, -kInf, -100.0, -kInf};
+    model.row_upper = {7.5, 1.0, kInf, kInf};
+    model.matrix = SparseMatrix(
+        4, 3, {{0, 0, 1.0}, {0, 1, 2.0}, {1, 1, 1.0}, {1, 2, -1.0}, {2, 0, 1.0}, {3, 1, 1.0}});
+    for (std::uint64_t seed = 1; seed <= 10; ++seed) {
+        CAPTURE(seed);
+        const auto result =
+            heuristic_detail::runPreRootLocalMip(model, seed, {}, 5'000'000, 500'000);
+        REQUIRE(result.solution);
+        CHECK(
+            std::ranges::all_of(result.solution->values, [](Real v) { return std::isfinite(v); }));
+        CHECK(pointHoldsModel(model, result.solution->values));
+    }
+}
+
+TEST_CASE("MipSolver: LocalMIP before the root LP", "[mip][heuristics]") {
+    const LpProblem model = cycleModel(30, 12.0);
+    struct Outcome {
+        std::vector<std::pair<std::string, Real>> points;
+        Real objective = 0.0;
+    };
+    const auto solve = [&](bool jump, bool local_mip, bool improve, bool presolve) {
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.setPresolve(presolve);
+        solver.setSymmetryEnabled(false);
+        solver.setNumThreads(1);
+        solver.setPreRootFeasibilityJumpEnabled(jump);
+        solver.setPreRootFeasibilityJumpObjectiveWork(0);
+        solver.setPreRootLocalMipEnabled(local_mip);
+        solver.setPreRootLocalMipImprove(improve);
+        Outcome outcome;
+        solver.setIncumbentObserver([&](const std::vector<Real>& x, const std::string& source) {
+            CHECK(pointHoldsModel(model, x));
+            outcome.points.emplace_back(source, -std::accumulate(x.begin(), x.end(), 0.0));
+        });
+        solver.load(model);
+        const auto result = solver.solve();
+        CHECK(result.status == Status::Optimal);
+        outcome.objective = result.objective;
+        return outcome;
+    };
+
+    CHECK(MipSolver{}.getPreRootLocalMipEnabled());
+    CHECK_FALSE(MipSolver{}.getPreRootLocalMipImprove());
+    for (const bool presolve : {false, true}) {
+        CAPTURE(presolve);
+        // Without the jump there is no point, so it runs.
+        const auto alone = solve(false, true, false, presolve);
+        REQUIRE_FALSE(alone.points.empty());
+        CHECK(alone.points.front().first == "pre_root_local_mip");
+        CHECK_THAT(alone.objective, WithinAbs(-15.0, 1e-9));
+
+        const auto count = [](const Outcome& outcome) {
+            return std::ranges::count(outcome.points, "pre_root_local_mip",
+                                      &std::pair<std::string, Real>::first);
+        };
+        CHECK(count(solve(false, false, true, presolve)) == 0);
+        // The jump has a point: it runs only when it is to improve on that.
+        const auto after = solve(true, true, false, presolve);
+        REQUIRE_FALSE(after.points.empty());
+        CHECK(after.points.front().first == "pre_root_feasibility_jump");
+        CHECK(count(after) == 0);
+        const auto improved = solve(true, true, true, presolve);
+        CHECK_THAT(improved.objective, WithinAbs(-15.0, 1e-9));
+        CHECK(improved.points.front() == after.points.front());
+        for (std::size_t k = 1; k < improved.points.size(); ++k) {
+            CHECK(improved.points[k].second < improved.points[k - 1].second);
+        }
+        if (after.points.front().second > -15.0) {
+            CHECK(count(improved) == 1);
+        }
+    }
+}
+
+TEST_CASE("MipSolver: LocalMIP takes little work on a tiny model", "[mip][heuristics]") {
+    // 2 x + 2 y = 7 has no integer point.
+    LpProblem model;
+    model.num_cols = 2;
+    model.num_rows = 1;
+    model.obj = {1.0, 1.0};
+    model.col_type = {VarType::Integer, VarType::Integer};
+    model.col_lower = {0.0, 0.0};
+    model.col_upper = {10.0, 10.0};
+    model.row_lower = {7.0};
+    model.row_upper = {7.0};
+    model.matrix = SparseMatrix(1, 2, {{0, 0, 2.0}, {0, 1, 2.0}});
+    const auto work = [&](bool local_mip) {
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.setPresolve(false);
+        solver.setSymmetryEnabled(false);
+        solver.setNumThreads(1);
+        solver.setPreRootLocalMipEnabled(local_mip);
+        solver.load(model);
+        const auto result = solver.solve();
+        CHECK(result.status == Status::Infeasible);
+        return result.work_units;
+    };
+    // At most 200000 visits a nonzero, in millions, and the last step over that.
+    const double spent = work(true) - work(false);
+    CHECK(spent > 0.0);
+    CHECK(spent < 0.41);
 }
 
 TEST_CASE("A root deadline keeps the pre-root Feasibility Jump incumbent",
@@ -3939,6 +4344,43 @@ TEST_CASE("MipSolver: pre-root fixed schedule skips LocalMip until an incumbent 
     CHECK(stats.fj_calls + stats.fpr_calls == stats.calls);
 }
 
+TEST_CASE("MipSolver: the LocalMip arm of the pre-root stage improves its incumbent",
+          "[mip][heuristics][preroot][portfolio]") {
+    LpProblem model = cycleModel(60, 0.0);
+    // Uneven costs, so that the first two arms' points can be improved.
+    for (Index j = 0; j < model.num_cols; ++j) {
+        model.obj[j] = -1.0 - static_cast<Real>(j * 7 % 11);
+    }
+    // Rounds of the fixed schedule: Feasibility Jump, FPR, LocalMip.
+    const auto run = [&](Int rounds) {
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.setCutsEnabled(false);
+        solver.setPresolve(false);
+        solver.setSymmetryEnabled(false);
+        solver.setNodeLimit(1);
+        solver.setNumThreads(1);
+        solver.setHeuristicMode(HeuristicRuntimeMode::Deterministic);
+        solver.setPreRootLpFreeEnabled(true);
+        solver.setPreRootLpLightEnabled(false);
+        solver.setPreRootPortfolioEnabled(false);
+        solver.setPreRootLpFreeEarlyStop(false);
+        solver.setPreRootLpFreeMaxRounds(rounds);
+        solver.setPreRootLpFreeWorkBudget(1.0e9);
+        solver.load(model);
+        (void)solver.solve();
+        return solver.getPreRootStats();
+    };
+    const auto before = run(2);
+    CHECK(before.feasible_found >= 1);
+    CHECK(before.local_mip_calls == 0);
+    const auto after = run(3);
+    CHECK(after.local_mip_calls == 1);
+    CHECK(after.improvements == before.improvements + 1);
+    CHECK(after.incumbent_at_root < before.incumbent_at_root - 0.5);
+    CHECK(after.work_units > before.work_units);
+}
+
 TEST_CASE("MipSolver: pre-root adaptive portfolio tracks telemetry",
           "[mip][heuristics][preroot][portfolio]") {
     auto lp = buildRootFractionalHeuristicMip();
@@ -4271,6 +4713,7 @@ TEST_CASE("MipSolver: learned and aged conflict activity changes a tree branch",
     solver.setStrongBranchingEnabled(false);
     solver.setSymmetryEnabled(false);
     solver.setPreRootFeasibilityJumpEnabled(false);
+    solver.setPreRootLocalMipEnabled(false);
     solver.setRootSubMipsEnabled(false);
     solver.setIncumbentDive(0);  // The r=0 subtree has to come first.
     solver.setPlungeControls(1, 1.0);
@@ -5420,6 +5863,7 @@ TEST_CASE("MipSolver learns from a feasible child above the incumbent", "[mip][c
     solver.setTreePresolveEnabled(false);
     solver.setStrongBranchingEnabled(false);
     solver.setPreRootFeasibilityJumpEnabled(false);
+    solver.setPreRootLocalMipEnabled(false);
     solver.setRootSubMipsEnabled(false);
     solver.setCutoffProbing(false);
     solver.setNumThreads(1);
@@ -5663,6 +6107,7 @@ TEST_CASE("Root LP look-ahead warms a real root split within a deterministic wor
     solver.setCutsEnabled(false);
     solver.setStrongBranchingEnabled(false);
     solver.setPreRootFeasibilityJumpEnabled(false);
+    solver.setPreRootLocalMipEnabled(false);
     solver.setNumThreads(1);
     solver.setGapTolerance(0);
     solver.load(model);
@@ -5952,6 +6397,7 @@ TEST_CASE("MipSolver: first child LP cutoffs use original columns and normalized
     solver.setPreLpPropagationEnabled(false);
     solver.setTreePseudocostsEnabled(false);
     solver.setPreRootFeasibilityJumpEnabled(false);
+    solver.setPreRootLocalMipEnabled(false);
     solver.setRootSubMipsEnabled(false);
     solver.setCutoffProbing(false);
     solver.setNumThreads(1);
@@ -6656,6 +7102,7 @@ TEST_CASE("MipSolver: an incumbent improvement preserves spent restart work", "[
     solver.setSymmetryEnabled(false);
     solver.setStrongBranchingEnabled(false);
     solver.setPreRootFeasibilityJumpEnabled(false);
+    solver.setPreRootLocalMipEnabled(false);
     solver.setRootSubMipsEnabled(false);
     solver.setRestartsEnabled(true);
     solver.setSerialNodePolicyOverride(NodePolicy::BestFirst);
@@ -6795,6 +7242,7 @@ TEST_CASE("MipSolver: conflict restarts preserve open nodes and learned state",
     solver.setTreePresolveEnabled(false);
     solver.setSymmetryEnabled(false);
     solver.setPreRootFeasibilityJumpEnabled(false);
+    solver.setPreRootLocalMipEnabled(false);
     solver.setBoundConflictLearningEnabled(true);
     solver.setGapTolerance(0.0);
     // Fix the queue order so that a policy reset consumes activity without
@@ -7164,6 +7612,7 @@ TEST_CASE("MipSolver: a tree incumbent prunes the queued nodes", "[mip][search]"
     solver.setSymmetryEnabled(false);
     solver.setStrongBranchingEnabled(false);
     solver.setPreRootFeasibilityJumpEnabled(false);
+    solver.setPreRootLocalMipEnabled(false);
     solver.setRootSubMipsEnabled(false);
     solver.setObjectivePropagationEnabled(false);
     solver.setGapTolerance(0.0);
@@ -7385,6 +7834,7 @@ TEST_CASE("MipSolver: the incumbent dive stops at the first incumbent", "[mip][s
     MipSolver solver;
     configurePlungeSolver(solver);
     solver.setPreRootFeasibilityJumpEnabled(false);
+    solver.setPreRootLocalMipEnabled(false);
     solver.setRootSubMipsEnabled(false);
     solver.setNodeLimit(20000);
     solver.setIncumbentDive(100);
@@ -8106,6 +8556,7 @@ static MipResult solveRensEqualityTriples(MipSolver& solver, bool rens) {
     solver.setNumThreads(1);
     solver.setNodeLimit(1);
     solver.setPreRootFeasibilityJumpEnabled(false);
+    solver.setPreRootLocalMipEnabled(false);
     solver.setPreRootLpFreeEnabled(false);
     solver.setPreRootLpLightEnabled(false);
     solver.setPreRootPortfolioEnabled(false);

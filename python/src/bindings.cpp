@@ -227,6 +227,9 @@ public:
         out["--pre-root-fj-fresh-retries"] = getPreRootFeasibilityJumpFreshRetries();
         out["--pre-root-fj-fresh-work"] = getPreRootFeasibilityJumpFreshWork();
         out["--pre-root-fj-objective-work"] = getPreRootFeasibilityJumpObjectiveWork();
+        out["--pre-root-local-mip"] = getPreRootLocalMipEnabled();
+        out["--pre-root-local-mip-work"] = getPreRootLocalMipWork();
+        out["--pre-root-local-mip-improve"] = getPreRootLocalMipImprove();
         out["--loaded-fj"] = getFeasibilityJumpBeforePresolve();
         out["--pre-root-lpfree"] = getPreRootLpFreeEnabled();
         out["--pre-root-lplight"] = getPreRootLpLightEnabled();
@@ -719,6 +722,12 @@ NB_MODULE(_core, m) {
         .def("set_pre_root_feasibility_jump_objective_work",
              &MipSolver::setPreRootFeasibilityJumpObjectiveWork, "per_nonzero"_a,
              "The option ``--pre-root-fj-objective-work``.")
+        .def("set_pre_root_local_mip_enabled", &MipSolver::setPreRootLocalMipEnabled, "enabled"_a,
+             "The option ``--pre-root-local-mip``.")
+        .def("set_pre_root_local_mip_work", &MipSolver::setPreRootLocalMipWork, "millions"_a,
+             "The option ``--pre-root-local-mip-work``.")
+        .def("set_pre_root_local_mip_improve", &MipSolver::setPreRootLocalMipImprove, "enabled"_a,
+             "The option ``--pre-root-local-mip-improve``.")
         .def("set_feasibility_jump_before_presolve", &MipSolver::setFeasibilityJumpBeforePresolve,
              "enabled"_a, "The option ``--loaded-fj``.")
         .def("set_pre_root_lpfree_enabled", &MipSolver::setPreRootLpFreeEnabled, "enabled"_a,

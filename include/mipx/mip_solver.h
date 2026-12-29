@@ -1112,6 +1112,18 @@ public:
     [[nodiscard]] Int getPreRootFeasibilityJumpObjectiveWork() const {
         return pre_root_feasibility_jump_objective_work_;
     }
+    /// Run LocalMIP, a local search without an LP, after that jump when it found no point.
+    void setPreRootLocalMipEnabled(bool enabled) { pre_root_local_mip_enabled_ = enabled; }
+    [[nodiscard]] bool getPreRootLocalMipEnabled() const { return pre_root_local_mip_enabled_; }
+    /// Its work limit, in millions of matrix nonzeros visited (at least 1). It also stops
+    /// at 200000 visits for each nonzero of the matrix.
+    void setPreRootLocalMipWork(Int millions) {
+        pre_root_local_mip_work_ = std::max<Int>(1, millions);
+    }
+    [[nodiscard]] Int getPreRootLocalMipWork() const { return pre_root_local_mip_work_; }
+    /// Run it from the best point too when there is one, for a better one.
+    void setPreRootLocalMipImprove(bool enabled) { pre_root_local_mip_improve_ = enabled; }
+    [[nodiscard]] bool getPreRootLocalMipImprove() const { return pre_root_local_mip_improve_; }
     /// Run that jump on the loaded model too, before presolve (#897). Presolve then
     /// keeps only points as good as the one it found, and the jump on the reduced
     /// model starts from that point's image. Needs presolve and the pre-root jump.
@@ -2757,6 +2769,9 @@ private:
     Int pre_root_feasibility_jump_fresh_retries_ = 7;
     Int pre_root_feasibility_jump_fresh_work_ = 1024;
     Int pre_root_feasibility_jump_objective_work_ = 256;
+    bool pre_root_local_mip_enabled_ = true;
+    Int pre_root_local_mip_work_ = 400;
+    bool pre_root_local_mip_improve_ = false;
     bool feasibility_jump_before_presolve_ = false;
     bool pre_root_lp_free_enabled_ = false;
     bool pre_root_lp_free_early_stop_ = true;

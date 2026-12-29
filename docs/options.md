@@ -248,6 +248,12 @@ Primal heuristics (MIP):
   --pre-root-fj-objective-work N          Work to spend without a better point after the first,
                                           times the matrix nonzeros. 0 stops at the first (default
                                           256)
+  --[no-]pre-root-local-mip               LocalMIP, a local search, before the root LP when the jump
+                                          finds no point (default on)
+  --pre-root-local-mip-work N             Its work limit, in millions of nonzeros visited, and at
+                                          most 200000 visits a nonzero (default 400)
+  --[no-]pre-root-local-mip-improve       Run it from the best point too, for a better one. Needs
+                                          --pre-root-local-mip (default off)
   --[no-]loaded-fj                        Feasibility jump on the model before presolve too. Needs
                                           --presolve and --pre-root-fj (default off)
   --[no-]pre-root-lpfree                  LP-free heuristics before the root LP (default off)

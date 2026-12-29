@@ -532,6 +532,16 @@ HelpGroup heuristicGroup(const CliOptions& c) {
              "Work to spend without a better point after the first, times the matrix nonzeros. 0 "
              "stops at the first",
              number(s.getPreRootFeasibilityJumpObjectiveWork())},
+            {"--[no-]pre-root-local-mip", "",
+             "LocalMIP, a local search, before the root LP when the jump finds no point",
+             onOff(s.getPreRootLocalMipEnabled())},
+            {"--pre-root-local-mip-work", "N",
+             "Its work limit, in millions of nonzeros visited, and at most 200000 visits a "
+             "nonzero",
+             number(s.getPreRootLocalMipWork())},
+            {"--[no-]pre-root-local-mip-improve", "",
+             "Run it from the best point too, for a better one. Needs --pre-root-local-mip",
+             onOff(s.getPreRootLocalMipImprove())},
             {"--[no-]loaded-fj", "",
              "Feasibility jump on the model before presolve too. Needs --presolve and "
              "--pre-root-fj",

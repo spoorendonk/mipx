@@ -46,7 +46,7 @@ Each step, with its pseudocode and options, is on the [method page](docs/method.
 3. **Cutting planes** at the root: Gomory, [mixed-integer rounding](https://doi.org/10.1287/opre.49.3.363.11211), strong Chvátal–Gomory, zero-half, mod-k, knapsack cover, clique, implied bound and mixing cuts, from rows, paths of rows and simplex tableau rows.
 4. **Branch-and-bound** with [reliability branching](https://doi.org/10.1016/j.orl.2004.04.002), bound propagation and reduced-cost fixing at the nodes, and symmetry handling.
 5. **Conflict analysis** learns constraints from infeasible nodes, by default on one thread ([Achterberg, 2007](https://doi.org/10.1016/j.disopt.2006.10.006)).
-6. **Primal heuristics:** [feasibility jump](https://doi.org/10.1007/s12532-023-00234-8) before the root LP, then rounding, dives until there is an incumbent, [RINS](https://doi.org/10.1007/s10107-004-0518-7) and [RENS](https://doi.org/10.1007/s12532-013-0060-9).
+6. **Primal heuristics:** [feasibility jump](https://doi.org/10.1007/s12532-023-00234-8) and, where that finds no point, [LocalMIP](https://doi.org/10.4230/LIPIcs.CP.2024.19) before the root LP, then rounding, dives until there is an incumbent, [RINS](https://doi.org/10.1007/s10107-004-0518-7) and [RENS](https://doi.org/10.1007/s12532-013-0060-9).
 7. **Parallel search** (optional) explores the tree on several threads, in a deterministic or an opportunistic mode. It needs a build with oneTBB, which the Python package is not.
 
 ## Usage
