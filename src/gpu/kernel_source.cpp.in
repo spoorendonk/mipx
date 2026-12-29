@@ -1,0 +1,5 @@
+// Written by CMake from src/gpu/layer.h and src/heuristics/gpu_jump_kernel.h.
+namespace mipx::heuristic_detail {
+extern const char* const kGpuJumpSource;
+const char* const kGpuJumpSource = R"KERNEL(@_kernel_source@)KERNEL";
+}  // namespace mipx::heuristic_detail

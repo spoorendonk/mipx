@@ -26,6 +26,7 @@ add_executable(mipx-tests
     test_implication_graph.cpp
     test_mip_solver.cpp
     test_heuristics.cpp
+    test_gpu_jump.cpp
     test_presolve.cpp
     test_presolve_matrix.cpp
     test_presolve_clique_table.cpp

@@ -37,6 +37,14 @@ no clear reason, and when a commit fails for want of clang-format.
   picks the number itself, up to `VECLIB_MAXIMUM_THREADS`. For a Homebrew
   OpenBLAS, configure a fresh build directory with
   `-DCMAKE_PREFIX_PATH="$(brew --prefix openblas)"`.
+- `MIPX_USE_METAL=ON` (macOS 15 or later, off by default) builds the GPU feasibility jump for
+  Apple GPUs (#1104). It needs the command line tools only: CMake puts the text of
+  `src/gpu/layer.h` and the kernel into the library, and Metal compiles it at run
+  time. The rules a kernel keeps to, so that Metal, CUDA and the CPU take the same
+  source, are at the top of `layer.h`. The default build runs the same kernel as a
+  plain CPU loop, in `test_gpu_jump.cpp`; with Metal on, that test also asks the GPU
+  for the same bits. No gate builds with Metal, so run it by hand after a change to
+  the kernel. No solve calls the jump.
 - Dependencies come through FetchContent.
 - A new source file goes in the list in `src/CMakeLists.txt`, a new test in
   `tests/CMakeLists.txt`. CUDA code sits beside the CPU code (`.cu`, `.cuh`).

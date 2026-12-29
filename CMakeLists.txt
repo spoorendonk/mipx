@@ -106,6 +106,18 @@ if(DEFINED MIPX_USE_CUDA)
                 "(${MIPX_USE_CUDA}) disagree")
     endif()
 endif()
+# The GPU feasibility jump on an Apple GPU (#1104). Off by default, and no solve calls
+# it. Metal compiles the kernel at run time, so the command line tools suffice.
+option(MIPX_USE_METAL "Build the GPU feasibility jump for Apple GPUs" OFF)
+if(MIPX_USE_METAL)
+    if(NOT APPLE)
+        message(FATAL_ERROR "MIPX_USE_METAL=ON needs macOS.")
+    endif()
+    enable_language(OBJCXX)
+    set(CMAKE_OBJCXX_STANDARD 23)
+    set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
+    set(CMAKE_OBJCXX_EXTENSIONS OFF)
+endif()
 option(MIPX_ENABLE_LP_LIGHT_HEURISTICS
        "Enable LP-light heuristic adapter and optional LP-assisted pre-root arms"
        ON)
@@ -225,6 +237,12 @@ if(MIPX_BUILD_CLI)
     add_executable(mipx-presolve-bench tests/perf/presolve_bench.cpp)
     target_link_libraries(mipx-presolve-bench PRIVATE mipx)
     mipx_set_compiler_flags(mipx-presolve-bench)
+
+    # The GPU feasibility jump against the CPU's on one presolved model (#1104).
+    add_executable(mipx-gpu-jump-bench EXCLUDE_FROM_ALL tests/perf/gpu_jump_bench.cpp)
+    target_link_libraries(mipx-gpu-jump-bench PRIVATE mipx)
+    target_include_directories(mipx-gpu-jump-bench PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    mipx_set_compiler_flags(mipx-gpu-jump-bench)
 
     # The basis factorization alone, per stage, on a fixed basis (#556).
     add_executable(mipx-lu-bench tests/perf/lu_bench.cpp)
