@@ -1,0 +1,13 @@
+level,test,val,train,part
+CA/very-easy,100,0,0,
+CA/easy,100,0,0,time
+SC/easy,100,0,0,time
+MIS/easy,100,0,0,gap
+MVC/easy,100,0,0,gap
+GISP/easy,100,0,0,time
+CFLP/easy,100,0,0,time
+NNV/easy,33,0,0,
+WF_OTS_UG/easy,100,0,0,gap
+MMCN/very-easy-BI,100,0,0,time
+MMCN/medium-BI,100,0,0,gap
+SRPN/easy,22,19,130,time

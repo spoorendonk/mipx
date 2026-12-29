@@ -400,6 +400,83 @@ collection are left out too. `gesa2`, `rgn` and `vpm2` are not in it.
 Tests: `uv run --no-project --with pytest pytest
 tests/perf/test_draw_heldout_set.py`.
 
+## A second test set outside MIPLIB: D-MIPLIB, by problem type (#1110)
+
+[Distributional MIPLIB](https://huggingface.co/datasets/dmiplib/D-MIPLIB) (Huang,
+Huang, Ferber and Dilkina 2024, [arXiv:2406.06954](https://arxiv.org/abs/2406.06954))
+has alike models by problem type and level of difficulty, mostly 1,000 of each.
+The levels below are under the
+[CC BY 4.0 licence](https://creativecommons.org/licenses/by/4.0/legalcode). The
+models are not in git, and the whole set is 406 GB: do not download it whole.
+
+**When to use it:** beside a draw from the pool of MIPLIB models (`--pool`, see
+"Draws from the pool" above), for a change of a MIP default that is judged by the
+solved count and the time ratio. The pool's models are used again and again, so a
+default can slowly be fitted to them; the models here are unread in every test.
+Never use this set alone: it has few problem types, most of them synthetic, and
+more models of one type add little. The pool's reading decides. A gain there that
+is a loss here is a reason to look closer before the default changes.
+
+```bash
+python3 tests/perf/dmiplib.py draw --issue N --count 5 --models DIR   # 5 of each level, both parts
+python3 tests/perf/dmiplib.py draw --issue N --count 5 --models DIR --part time
+python3 tests/perf/dmiplib.py fetch --models DIR NAME ...    # drawn models again
+python3 tests/perf/dmiplib.py score RESULTS.csv --limit 120  # a table for each part
+```
+
+A draw takes the same number of models of each level, seeded with the issue's
+number, and adds them with their SHA-256 to `dmiplib_used.csv`. Within a part
+each type has one level; MMCN has one in both, so a draw of both parts takes
+twice as many of its models. No model is drawn twice, whatever the kind of
+change. Commit the record before the first run on them: if another session drew
+too, the rebase conflicts, and the later one draws again. Run both arms on the
+same models at the same time, one thread, 120 s of CPU time (`--clock cpu`).
+
+`dmiplib_levels.csv` has the levels screened, how many models of each file a
+draw may use, and the part a level is in. Main at 02ec136, 6 models a level,
+120 s of CPU time:
+
+| Part | Level | Problem | Solved | CPU time of these, s |
+|---|---|---|---:|---:|
+| time | CA/easy | combinatorial auctions | 6 | 13 to 42 |
+| time | SC/easy | set covering | 6 | 9 to 23 |
+| time | GISP/easy | generalized independent set | 6 | 42 to 74 |
+| time | CFLP/easy | facility location | 6 | 9 to 24 |
+| time | MMCN/very-easy-BI | middle-mile consolidation | 6 | 1 to 9 |
+| time | SRPN/easy | pipe network planning | 3 | 3 to 110 |
+| gap | MIS/easy | independent set | 1 | 64 |
+| gap | MVC/easy | vertex cover | 3 | 1 to 63 |
+| gap | WF_OTS_UG/easy | transmission switching | 0 | |
+| gap | MMCN/medium-BI | middle-mile consolidation | 0 | |
+
+In no part: CA/very-easy, as one level a type is enough, and NNV/easy (neural
+network verification), where main has no tree in 120 s on 4 of 6 models. A draw
+of 5 costs an arm about 17 CPU minutes for the time part and 35 for the gap part.
+
+**The score** is of each part on its own, so that MMCN's two levels are never
+mixed. It is by type first, then over the types, each counted once: the
+geometric mean of (new + 1 s) / (main + 1 s) over the models that either arm
+solves, an unsolved run at the limit; and the mean final gap, 0 for a solved run
+and at most 100 %, which a run without a point counts as. Give the table per type
+beside the overall line. How far main moves against itself on a draw has not been
+measured here. On the pool the time ratio's error was 9 % for 30 solved models
+with one run an arm, so do not read a small ratio as a gain.
+
+- The files of a level are used up in the order `test`, `val`, `train`. Only
+  models that were counted may be drawn. All of SRPN/easy's 171 are in; of
+  NNV/easy only the first 33 of its test file of 6.8 GB, all in the first 400 MB;
+  for the other levels these are the 100 of the test file. Before one runs out,
+  put the size of its next file in `dmiplib_levels.csv`.
+- The dataset gives no optima. Check a solved model against HiGHS or the other
+  arm, and the bounds against each other's points. In the screen, mipx and
+  HiGHS 1.16.1 found the same optimum on the 43 models that both solved, and on
+  the other 29 no bound of one was past the other's point.
+- The LP files of CA/easy, SC and MIS lack the closing `end`. mipx reads them;
+  for HiGHS 1.16.1 append that line to a copy.
+- `permute_mps.py` reads MPS only, and most of the models are LP files.
+
+Tests: `uv run --no-project --with pytest pytest tests/perf/test_dmiplib.py`.
+
 ## mipx against HiGHS on the MIPLIB panel (#869)
 
 `highs_panel.csv` holds the 20 MIPLIB 2017 instances of #705's comparison with
