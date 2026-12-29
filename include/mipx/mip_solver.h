@@ -1141,7 +1141,8 @@ public:
     [[nodiscard]] bool getPreRootLocalMipImprove() const { return pre_root_local_mip_improve_; }
     /// Search for better points on a GPU beside the solve, from its first point to its end,
     /// in a thread of its own. Off by default. Needs a build with a GPU device, and nothing
-    /// runs without one. A solve with it does not repeat exactly.
+    /// runs without one. A solve with it does not repeat exactly, unless
+    /// setGpuImproveRepeatable says so.
     void setGpuImproveEnabled(bool enabled) { gpu_improve_enabled_ = enabled; }
     [[nodiscard]] bool getGpuImproveEnabled() const { return gpu_improve_enabled_; }
     /// Give that search the LP points of the root and of tree nodes, to start from. Off by
@@ -1150,13 +1151,21 @@ public:
     [[nodiscard]] bool getGpuImproveLpPointsEnabled() const {
         return gpu_improve_lp_points_enabled_;
     }
+    /// Make a solve with that search repeat on the same device and build, unless it ends on its
+    /// time limit: the two take turns, and one can wait for the other. Off by default, and
+    /// without effect in the opportunistic mode.
+    void setGpuImproveRepeatable(bool enabled) { gpu_improve_repeatable_ = enabled; }
+    [[nodiscard]] bool getGpuImproveRepeatable() const { return gpu_improve_repeatable_; }
     // For tests, which have no GPU and must not hang on the clock: the same search on a CPU
     // thread, and a small one. Until it has a point, the solve waits for a call of the search
     // at the first 20 places where it can take one. With `tree_only` those are in the tree.
+    // A repeatable search has short turns instead.
     void setGpuImproveTestMode(bool tree_only) {
         gpu_improve_test_mode_ = true;
         gpu_improve_tree_only_ = tree_only;
     }
+    // For tests too: the starts of the search that drew from LP points, in all solves.
+    [[nodiscard]] std::int64_t getGpuImproveLpStarts() const { return gpu_improve_lp_starts_; }
     /// Run that jump on the loaded model too, before presolve (#897). Presolve then
     /// keeps only points as good as the one it found, and the jump on the reduced
     /// model starts from that point's image. Needs presolve and the pre-root jump.
@@ -2841,8 +2850,10 @@ private:
     bool pre_root_local_mip_improve_ = false;
     bool gpu_improve_enabled_ = false;
     bool gpu_improve_lp_points_enabled_ = false;
+    bool gpu_improve_repeatable_ = false;
     bool gpu_improve_test_mode_ = false;
     bool gpu_improve_tree_only_ = false;
+    std::int64_t gpu_improve_lp_starts_ = 0;
     // Takes the GPU search's point as the incumbent, if it has a better one that holds the
     // model. Set while a run has such a search.
     std::function<bool(bool in_tree)> take_gpu_point_;

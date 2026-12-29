@@ -9,8 +9,11 @@
 namespace mipx::heuristic_detail {
 
 GpuImproveWorker::GpuImproveWorker(LpProblem problem, const GpuImproveOptions& options,
-                                   Deadline deadline)
-    : problem_(std::move(problem)), options_(options), deadline_(deadline.orStop(&stop_)) {}
+                                   Deadline deadline, std::int64_t calls_per_turn)
+    : problem_(std::move(problem)),
+      options_(options),
+      calls_per_turn_(calls_per_turn),
+      deadline_(deadline.orStop(&stop_)) {}
 
 GpuImproveWorker::~GpuImproveWorker() {
     stop();
@@ -47,6 +50,10 @@ void GpuImproveWorker::offerLpPoint(std::span<const Real> point, bool replace) {
 }
 
 std::optional<std::vector<Real>> GpuImproveWorker::lpPoint() {
+    if (calls_per_turn_ > 0) {
+        const std::lock_guard lock(mutex_);
+        return std::exchange(turn_lp_point_, std::nullopt);
+    }
     if (!has_lp_point_.load()) {
         return std::nullopt;
     }
@@ -62,6 +69,27 @@ std::optional<HeuristicSolution> GpuImproveWorker::take(Real objective) {
     const std::lock_guard lock(mutex_);
     found_objective_ = kInf;
     return std::exchange(found_, std::nullopt);
+}
+
+std::optional<HeuristicSolution> GpuImproveWorker::nextTurn(Real objective) {
+    if (!started_) {
+        return std::nullopt;
+    }
+    std::optional<HeuristicSolution> point;
+    {
+        std::unique_lock lock(mutex_);
+        called_.wait(lock, [this] { return finished_ || turn_over_; });
+        if (found_objective_.load() < objective) {
+            found_objective_ = kInf;
+            point = std::exchange(found_, std::nullopt);
+        }
+        turn_offered_ = std::exchange(offered_, std::nullopt);
+        turn_lp_point_ = std::exchange(lp_point_, std::nullopt);
+        has_lp_point_ = false;
+        turn_over_ = false;
+    }
+    called_.notify_all();
+    return point;
 }
 
 void GpuImproveWorker::waitForCall() {
@@ -86,7 +114,11 @@ void GpuImproveWorker::finish() {
 }
 
 void GpuImproveWorker::stop() {
-    stop_ = true;
+    {
+        const std::lock_guard lock(mutex_);  // Or a search about to wait would miss it.
+        stop_ = true;
+    }
+    called_.notify_all();
     if (thread_.joinable()) {
         thread_.join();
     }
@@ -96,9 +128,20 @@ std::optional<HeuristicSolution> GpuImproveWorker::fromSolve(Real objective) {
     // The search asks once a call, after it has handed out the call's points.
     std::optional<HeuristicSolution> point;
     {
-        const std::lock_guard lock(mutex_);
+        std::unique_lock lock(mutex_);
         ++calls_;
-        if (offered_ && offered_->objective < objective) {
+        if (calls_per_turn_ > 0) {
+            if (calls_ % calls_per_turn_ == 0) {
+                turn_over_ = true;
+                called_.notify_all();
+                called_.wait(lock, [this] { return !turn_over_ || stop_.load(); });
+                // Often the search's own point of the turn before, which it has since beaten.
+                if (turn_offered_ && turn_offered_->objective < objective) {
+                    point = std::move(turn_offered_);
+                }
+                turn_offered_.reset();
+            }
+        } else if (offered_ && offered_->objective < objective) {
             point = std::exchange(offered_, std::nullopt);
         }
     }

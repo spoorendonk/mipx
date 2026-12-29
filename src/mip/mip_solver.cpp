@@ -8946,6 +8946,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     // The GPU's search beside this run (#1105), if there is one. Its thread uses nothing of
     // the run, and ends with it on any way out.
     std::optional<heuristic_detail::GpuImproveWorker> gpu_search;
+    const bool gpu_turns = gpu_improve_repeatable_ && parallel_mode_ == ParallelMode::Deterministic;
     auto observeIncumbents = [&](SolutionPool& pool) {
         if (!incumbent_observer_ && !log_incumbents_ && !gpu_search) {
             return;
@@ -9225,8 +9226,17 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             options.device = heuristic_detail::JumpDevice::CpuLanes;
             options.searches = 32;
             options.steps_per_call = 200;
+            options.calls_per_start = 1;  // A test's solve ends before many calls.
         }
-        gpu_search.emplace(problem_, options, Deadline::after(timeLeft()));
+        if (gpu_turns) {
+            // Of an M5 Pro's calls, about as long as kGpuTurnWork takes the solve, and as much
+            // again for the LPs.
+            options.lp_work_per_call = 10.0;
+            options.lp_iterations = 2000;
+        }
+        const Int calls_per_turn = gpu_improve_test_mode_ ? 1 : 5;
+        gpu_search.emplace(problem_, options, Deadline::after(timeLeft()),
+                           gpu_turns ? calls_per_turn : 0);
         for (const auto* point : {&best_solution, &restart_guide_}) {
             if (!point->empty()) {
                 gpu_search->offer({*point, heuristic_detail::computeObjective(problem_, *point)});
@@ -9279,6 +9289,8 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     Int gpu_points = 0;
     Int gpu_points_refused = 0;
     Int gpu_test_waits = 0;
+    constexpr double kGpuTurnWork = 100.0;
+    double next_gpu_turn = -1.0;  // Of total_work; below 0 before the search starts.
     // Called where the run can take a new incumbent, by one thread at a time.
     struct DropGpuPointsOnExit {
         std::function<bool(bool)>& take;
@@ -9294,12 +9306,24 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
                 if (gpu_improve_tree_only_ && !in_tree) {
                     return false;
                 }
-                if (gpu_points == 0 && gpu_test_waits < 20) {
+                if (!gpu_turns && gpu_points == 0 && gpu_test_waits < 20) {
                     ++gpu_test_waits;
                     gpu_search->waitForCall();
                 }
             }
-            auto point = gpu_search->take(incumbent);
+            std::optional<HeuristicSolution> point;
+            if (!gpu_turns) {
+                point = gpu_search->take(incumbent);
+            } else if (gpu_search->started()) {
+                const double turn_work = gpu_improve_test_mode_ ? 0.2 : kGpuTurnWork;
+                if (next_gpu_turn < 0.0) {
+                    next_gpu_turn = total_work + turn_work;
+                }
+                if (total_work >= next_gpu_turn) {
+                    point = gpu_search->nextTurn(incumbent);
+                    next_gpu_turn = total_work + turn_work;
+                }
+            }
             if (!point) {
                 return false;
             }
@@ -9321,9 +9345,12 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             return;
         }
         gpu_search->stop();
-        takeGpuPoint();
+        if (!gpu_turns) {  // Else the clock has decided how far the last turn came.
+            takeGpuPoint();
+        }
         take_gpu_point_ = nullptr;
         offer_lp_point_ = nullptr;
+        gpu_improve_lp_starts_ += gpu_search->result().lp_starts;
         if (verbose_) {
             const auto& found = gpu_search->result();
             if (!gpu_search->error().empty()) {

@@ -313,7 +313,7 @@ ArmResult runCpu(const Problem& problem, const HeuristicSolution& start, const O
         if (found) {
             keep(std::move(*found), PointSource::Search);
         }
-        if (!deadline.passed() && lps.hasTime() && !lps.tried(out.best.values)) {
+        if (!deadline.passed() && lps.mayRun() && !lps.tried(out.best.values)) {
             if (auto better = lps.solve(out.best.values, out.best.objective, deadline)) {
                 keep(std::move(*better), PointSource::LpOnPoint);
             }

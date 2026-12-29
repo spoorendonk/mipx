@@ -22,6 +22,7 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -515,7 +516,7 @@ TEST_CASE("LPs over continuous columns are solved once, unless the clock ends th
     const std::vector<Real> x{0.0, 3.0};
 
     ContinuousLps lps(model, 0.5, 1000, an_hour_ago);
-    REQUIRE(lps.hasTime());
+    REQUIRE(lps.mayRun());
     CHECK_FALSE(lps.solve(x, 0.0, Deadline::after(0.0)));
     CHECK_FALSE(lps.tried(x));
     const auto better = lps.solve(x, 0.0, {});
@@ -526,9 +527,22 @@ TEST_CASE("LPs over continuous columns are solved once, unless the clock ends th
     CHECK_FALSE(lps.tried({0.0, 4.0}));
     CHECK(lps.solves() == 2);
 
-    CHECK_FALSE(ContinuousLps(model, 0.0, 1000, an_hour_ago).hasTime());
+    CHECK_FALSE(ContinuousLps(model, 0.0, 1000, an_hour_ago).mayRun());
+
+    // With work for each call the clock has no say: neither the share nor the hour counts.
+    ContinuousLps by_work(model, 0.0, 1000, an_hour_ago, 5e-5);
+    CHECK_FALSE(by_work.mayRun());
+    by_work.countCall();
+    CHECK(by_work.mayRun());
+    CHECK(by_work.solve(x, 0.0, {}));
+    CHECK(by_work.tried(x));
+    CHECK_FALSE(by_work.mayRun());  // The presolve alone is charged 8e-5.
+    for (Int call = 0; call < 1000; ++call) {
+        by_work.countCall();
+    }
+    CHECK(by_work.mayRun());
     model.col_type[0] = VarType::Integer;
-    CHECK_FALSE(ContinuousLps(model, 0.5, 1000, an_hour_ago).hasTime());
+    CHECK_FALSE(ContinuousLps(model, 0.5, 1000, an_hour_ago).mayRun());
 }
 
 TEST_CASE("GPU improvement runs on nothing it cannot improve", "[heuristics][gpu]") {
@@ -680,7 +694,9 @@ TEST_CASE("GPU improvement starts from LP points", "[heuristics][gpu]") {
     // Points of another model, or outside the bounds, do no harm.
     exchange.point.emplace(3, 1.0);
     checkSame(alone, runGpuImprovementSearch(model, zero, options, {}, &exchange));
-    exchange.point.emplace(2 * pairs, 1.0 + 1e-7);
+    // Taken as they are, these would hold the rows at a better objective than any point has.
+    exchange.point.emplace(2 * pairs, -1.0);
+    std::fill_n(exchange.point->begin(), 10, 2.0);
     const auto outside = runGpuImprovementSearch(model, zero, options, {}, &exchange);
     CHECK(outside.lp_starts > 0);
     CHECK(outside.refused == 0);
@@ -744,6 +760,43 @@ TEST_CASE("A GPU worker gives each point once and ends when told", "[heuristics]
     CHECK_FALSE(worker.take(kInf));
 }
 
+TEST_CASE("A GPU worker that takes turns repeats whatever the clock does", "[heuristics][gpu]") {
+    const LpProblem model = mixedModel(1);
+    const auto start = runGpuFeasibilityJump(model, smallRun(), {}).solution;
+    REQUIRE(start);
+    auto options = smallImprovement();
+    options.steps_per_call = 5;
+    options.max_calls = 0;
+    options.lp_work_per_call = 1.0;
+    // The objectives by turn, with the solve ahead of the search or behind it.
+    const auto run = [&](std::chrono::milliseconds pause) {
+        GpuImproveWorker worker(model, options, {}, 3);
+        CHECK_FALSE(worker.nextTurn(kInf));  // Not started: no wait.
+        worker.offer(*start);
+        std::vector<Real> objectives;
+        Real incumbent = start->objective;
+        for (Int turn = 0; turn < 10; ++turn) {
+            std::this_thread::sleep_for(pause);
+            worker.offerLpPoint(std::vector<Real>(model.num_cols, 0.1 * turn), true);
+            if (const auto point = worker.nextTurn(incumbent)) {
+                CHECK(point->objective < incumbent);
+                incumbent = point->objective;
+                worker.offer(*point);
+            }
+            objectives.push_back(incumbent);
+        }
+        worker.stop();  // While the search calls or waits.
+        CHECK(worker.error().empty());
+        CHECK(worker.result().calls >= 30);
+        CHECK(worker.result().calls <= 33);
+        CHECK(worker.result().lp_starts > 0);
+        return objectives;
+    };
+    const auto ahead = run(std::chrono::milliseconds(0));
+    CHECK(ahead.back() < start->objective);
+    CHECK(run(std::chrono::milliseconds(5)) == ahead);
+}
+
 /// A knapsack in several rows, which takes a tree.
 LpProblem manyRowKnapsack(std::uint64_t seed, Index cols, Index rows) {
     std::mt19937_64 rng(seed);
@@ -782,6 +835,7 @@ TEST_CASE("A solve takes the points of the GPU search beside it", "[heuristics][
                                   Setting{2, ParallelMode::Opportunistic, true, true});
     CAPTURE(setting.threads, setting.mode == ParallelMode::Deterministic, setting.tree_only,
             setting.lp_points);
+    std::int64_t lp_starts = 0;
     const auto solve = [&](const LpProblem& model, bool search, bool presolve) {
         MipSolver solver;
         solver.setVerbose(false);
@@ -801,7 +855,9 @@ TEST_CASE("A solve takes the points of the GPU search beside it", "[heuristics][
             points += source == "gpu_search" ? 1 : 0;
         });
         solver.load(model);
-        return std::pair{solver.solve(), points};
+        auto result = solver.solve();
+        lp_starts += solver.getGpuImproveLpStarts();
+        return std::pair{std::move(result), points};
     };
 
     std::vector<LpProblem> models;
@@ -826,4 +882,51 @@ TEST_CASE("A solve takes the points of the GPU search beside it", "[heuristics][
         }
     }
     CHECK(taken > 0);
+    CHECK((lp_starts > 0) == setting.lp_points);
+}
+
+TEST_CASE("A solve with a repeatable GPU search repeats", "[heuristics][gpu][mip]") {
+    const Int threads = GENERATE(1, 2);
+    CAPTURE(threads);
+    Int taken = 0;
+    std::int64_t lp_starts = 0;
+    for (std::uint64_t seed = 1; seed <= 3; ++seed) {
+        CAPTURE(seed);
+        const LpProblem model = seed == 1 ? mixedModel(seed) : manyRowKnapsack(seed, 25, 4);
+        const auto solve = [&] {
+            MipSolver solver;
+            solver.setVerbose(false);
+            solver.setCutsEnabled(false);
+            solver.setRootHeuristicThresholds(0, 0);
+            solver.setRootSubMipsEnabled(false);
+            solver.setSubMipRinsEnabled(false);
+            solver.setNumThreads(threads);
+            solver.setGpuImproveEnabled(true);
+            solver.setGpuImproveLpPointsEnabled(true);
+            solver.setGpuImproveRepeatable(true);
+            solver.setGpuImproveTestMode(false);
+            std::vector<std::string> sources;
+            solver.setIncumbentObserver([&](const std::vector<Real>&, const std::string& source) {
+                sources.push_back(source);
+            });
+            solver.load(model);
+            auto result = solver.solve();
+            lp_starts += solver.getGpuImproveLpStarts();
+            return std::pair{std::move(result), sources};
+        };
+        const auto [first, first_sources] = solve();
+        CHECK(first.status == Status::Optimal);
+        taken += static_cast<Int>(std::ranges::count(first_sources, "gpu_search"));
+        for (Int repeat = 0; repeat < 3; ++repeat) {
+            const auto [again, sources] = solve();
+            CHECK(again.nodes == first.nodes);
+            CHECK(again.lp_iterations == first.lp_iterations);
+            CHECK(again.work_units == first.work_units);
+            CHECK(again.objective == first.objective);
+            CHECK(again.solution == first.solution);
+            CHECK(sources == first_sources);
+        }
+    }
+    CHECK(taken > 0);
+    CHECK(lp_starts > 0);
 }

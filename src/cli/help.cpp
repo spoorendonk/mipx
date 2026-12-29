@@ -547,11 +547,15 @@ HelpGroup heuristicGroup(const CliOptions& c) {
              onOff(s.getPreRootLocalMipImprove())},
             {"--[no-]gpu-improve", "",
              "Search for better points on the GPU beside the solve, from its first point on. Needs "
-             "a build with Metal; runs do not repeat exactly",
+             "a build with Metal; runs do not repeat exactly without --gpu-improve-repeatable",
              onOff(s.getGpuImproveEnabled())},
             {"--[no-]gpu-improve-lp-points", "",
              "Start that search from LP points of the root and the tree too. Needs --gpu-improve",
              onOff(s.getGpuImproveLpPointsEnabled())},
+            {"--[no-]gpu-improve-repeatable", "",
+             "Let that search and the solve take turns, so that a run that ends before its time "
+             "limit repeats on the same device. Not with --parallel-mode opportunistic",
+             onOff(s.getGpuImproveRepeatable())},
             {"--[no-]loaded-fj", "",
              "Feasibility jump on the model before presolve too. Needs --presolve and "
              "--pre-root-fj",
