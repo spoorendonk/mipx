@@ -822,6 +822,9 @@ class MipSolver:
     def set_pre_root_local_mip_improve(self, enabled: bool) -> None:
         """The option ``--pre-root-local-mip-improve``."""
 
+    def set_gpu_improve_enabled(self, enabled: bool) -> None:
+        """The option ``--gpu-improve``."""
+
     def set_feasibility_jump_before_presolve(self, enabled: bool) -> None:
         """The option ``--loaded-fj``."""
 

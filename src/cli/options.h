@@ -156,6 +156,7 @@ struct CliOptions {
     std::optional<bool> pre_root_local_mip;
     std::optional<mipx::Int> pre_root_local_mip_work;
     std::optional<bool> pre_root_local_mip_improve;
+    std::optional<bool> gpu_improve;
     std::optional<bool> loaded_fj;
     std::optional<bool> submip_rens;
     std::optional<bool> root_submip;

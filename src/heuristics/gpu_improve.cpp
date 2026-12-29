@@ -53,10 +53,11 @@ class ImprovementSearch {
 public:
     ImprovementSearch(const LpProblem& problem, const CostRow& costs,
                       const GpuImproveOptions& options, gpu::KernelRunner& runner,
-                      Deadline::Clock::time_point begin)
+                      Deadline::Clock::time_point begin, PointExchange* exchange)
         : problem_(problem),
           costs_(costs),
           options_(options),
+          exchange_(exchange),
           host_(costs.model, runner),
           lps_(problem, options.lp_share, options.lp_iterations, begin),
           begin_(begin) {}
@@ -121,6 +122,7 @@ public:
             const double before = best().objective;
             takePoints(result);
             solveLps(deadline, result);
+            takeFromSolve();
             const bool improved = best().objective < before;
             for (Index s = 0; s < host_.searches(); ++s) {
                 if (host_.status(s).num_violated == 0 ||
@@ -133,9 +135,6 @@ public:
         }
         result.lp_solves = lps_.solves();
         result.lp_seconds = lps_.seconds();
-        if (!result.improvements.empty()) {
-            result.solution = best();
-        }
     }
 
 private:
@@ -235,10 +234,33 @@ private:
     void keep(HeuristicSolution point, PointSource source, GpuImproveResult& result) {
         result.improvements.push_back(
             {.seconds = secondsSince(begin_), .objective = point.objective, .source = source});
+        result.solution = point;
+        if (exchange_ != nullptr) {
+            exchange_->fromSearch(point);
+        }
+        startFrom(std::move(point));
+    }
+
+    void startFrom(HeuristicSolution point) {
         addToDensity(point);
         pool_.insert(pool_.begin(), std::move(point));
         if (pool_.size() > kPoolSize) {
             pool_.pop_back();
+        }
+    }
+
+    void takeFromSolve() {
+        if (exchange_ == nullptr) {
+            return;
+        }
+        auto point = exchange_->fromSolve(best().objective);
+        if (!point || !isFeasiblePoint(problem_, point->values)) {
+            return;
+        }
+        // The solve can count its point as worse than it is here, never as better.
+        point->objective = computeObjective(problem_, point->values);
+        if (point->objective < best().objective) {
+            startFrom(std::move(*point));
         }
     }
 
@@ -302,6 +324,7 @@ private:
     const LpProblem& problem_;
     const CostRow& costs_;
     const GpuImproveOptions& options_;
+    PointExchange* exchange_;
     JumpHost host_;
     ContinuousLps lps_;
     Deadline::Clock::time_point begin_;
@@ -419,7 +442,8 @@ std::uint64_t ContinuousLps::hashIntegers(const std::vector<Real>& x) const {
 }
 
 GpuImproveResult runGpuImprovementSearch(const LpProblem& problem, std::span<const Real> incumbent,
-                                         const GpuImproveOptions& options, Deadline deadline) {
+                                         const GpuImproveOptions& options, Deadline deadline,
+                                         PointExchange* exchange) {
     const auto begin = Deadline::Clock::now();
     if (problem.sense != Sense::Minimize || !isFeasiblePoint(problem, incumbent)) {
         throw std::invalid_argument("the search needs a minimization and a feasible point of it");
@@ -434,7 +458,7 @@ GpuImproveResult runGpuImprovementSearch(const LpProblem& problem, std::span<con
     if (costs.scale == 0.0) {
         return result;
     }
-    ImprovementSearch search(problem, costs, options, *runner, begin);
+    ImprovementSearch search(problem, costs, options, *runner, begin, exchange);
     const bool ready = search.setUp(incumbent);
     result.setup_seconds = secondsSince(begin);
     if (ready) {

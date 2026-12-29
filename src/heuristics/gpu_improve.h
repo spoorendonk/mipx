@@ -94,7 +94,7 @@ struct GpuImprovement {
 };
 
 struct GpuImproveResult {
-    std::optional<HeuristicSolution> solution;  ///< The best point, when better than the start.
+    std::optional<HeuristicSolution> solution;  ///< The search's best, if better than the start.
     std::vector<GpuImprovement> improvements;   ///< Each better than the last, by the deadline.
     std::string device;                         ///< Empty: no such device, nothing ran.
     Index searches = 0;
@@ -107,6 +107,17 @@ struct GpuImproveResult {
     double setup_seconds = 0.0;  ///< Compiling the kernel and copying the model.
 };
 
+/// What a search and a solve that runs beside it give each other. The search calls it from its
+/// own thread, after each call of the kernel.
+class PointExchange {
+public:
+    virtual ~PointExchange() = default;
+    /// The solve's point, if it has a new one better than `objective`.
+    [[nodiscard]] virtual std::optional<HeuristicSolution> fromSolve(Real objective) = 0;
+    /// A point of the search, better than all before it on either side.
+    virtual void fromSearch(const HeuristicSolution& point) = 0;
+};
+
 /// A search on a GPU for points better than `incumbent`, a feasible point of `problem`,
 /// which has to be a minimization (#1105). The searches of gpu_jump_kernel.h start from the
 /// best points so far with a part of the integer columns drawn anew, each under a cutoff
@@ -117,12 +128,16 @@ struct GpuImproveResult {
 /// With continuous columns, the LP over them is solved with the integer ones fixed as in the
 /// best point and as in the searches with the fewest violated rows.
 ///
+/// With an `exchange`, a better point of the solve becomes the one to beat and to start from,
+/// and the search hands out its own. Its points are in the columns of `problem`.
+///
 /// The result depends on the model, the seed and the options alone when the deadline does
-/// not end the search and `lp_share` is 0, as the LPs' share is of the clock. Nothing calls
-/// this in a solve. Nothing runs without a device, for a model runGpuFeasibilityJump does
+/// not end the search, `lp_share` is 0, as the LPs' share is of the clock, and there is no
+/// exchange. Nothing runs without a device, for a model runGpuFeasibilityJump does
 /// not take either, or when no column that can move has a cost. Throws std::runtime_error
 /// when the device fails, and std::invalid_argument when `incumbent` is not feasible.
 GpuImproveResult runGpuImprovementSearch(const LpProblem& problem, std::span<const Real> incumbent,
-                                         const GpuImproveOptions& options, Deadline deadline);
+                                         const GpuImproveOptions& options, Deadline deadline,
+                                         PointExchange* exchange = nullptr);
 
 }  // namespace mipx::heuristic_detail

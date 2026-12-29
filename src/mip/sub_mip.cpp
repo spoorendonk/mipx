@@ -68,6 +68,7 @@ void loadSubMip(MipSolver& sub_solver, const LpProblem& sub, const SubMipSetting
     sub_solver.setHeuristicSeed(settings.seed);
     sub_solver.setPreRootFeasibilityJumpEnabled(false);
     sub_solver.setPreRootLocalMipEnabled(false);
+    sub_solver.setGpuImproveEnabled(false);
     sub_solver.setFeasibilityJumpBeforePresolve(false);
     sub_solver.setPreRootLpFreeEnabled(false);
     sub_solver.setPreRootLpLightEnabled(false);

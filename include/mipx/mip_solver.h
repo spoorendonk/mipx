@@ -1139,6 +1139,18 @@ public:
     /// Run it from the best point too when there is one, for a better one.
     void setPreRootLocalMipImprove(bool enabled) { pre_root_local_mip_improve_ = enabled; }
     [[nodiscard]] bool getPreRootLocalMipImprove() const { return pre_root_local_mip_improve_; }
+    /// Search for better points on a GPU beside the solve, from its first point to its end,
+    /// in a thread of its own. Off by default. Needs a build with a GPU device, and nothing
+    /// runs without one. A solve with it does not repeat exactly.
+    void setGpuImproveEnabled(bool enabled) { gpu_improve_enabled_ = enabled; }
+    [[nodiscard]] bool getGpuImproveEnabled() const { return gpu_improve_enabled_; }
+    // For tests, which have no GPU and must not hang on the clock: the same search on a CPU
+    // thread, and a small one. Until it has a point, the solve waits for a call of the search
+    // at the first 20 places where it can take one. With `tree_only` those are in the tree.
+    void setGpuImproveTestMode(bool tree_only) {
+        gpu_improve_test_mode_ = true;
+        gpu_improve_tree_only_ = tree_only;
+    }
     /// Run that jump on the loaded model too, before presolve (#897). Presolve then
     /// keeps only points as good as the one it found, and the jump on the reduced
     /// model starts from that point's image. Needs presolve and the pre-root jump.
@@ -2821,6 +2833,13 @@ private:
     bool pre_root_local_mip_enabled_ = true;
     Int pre_root_local_mip_work_ = 400;
     bool pre_root_local_mip_improve_ = false;
+    bool gpu_improve_enabled_ = false;
+    bool gpu_improve_test_mode_ = false;
+    bool gpu_improve_tree_only_ = false;
+    // Takes the GPU search's point as the incumbent, if it has a better one that holds the
+    // model. Set while a run has such a search.
+    std::function<bool(bool in_tree)> take_gpu_point_;
+    bool takeGpuPoint(bool in_tree = false) { return take_gpu_point_ && take_gpu_point_(in_tree); }
     bool feasibility_jump_before_presolve_ = false;
     bool pre_root_lp_free_enabled_ = false;
     bool pre_root_lp_free_early_stop_ = true;

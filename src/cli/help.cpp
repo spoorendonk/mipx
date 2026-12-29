@@ -545,6 +545,10 @@ HelpGroup heuristicGroup(const CliOptions& c) {
             {"--[no-]pre-root-local-mip-improve", "",
              "Run it from the best point too, for a better one. Needs --pre-root-local-mip",
              onOff(s.getPreRootLocalMipImprove())},
+            {"--[no-]gpu-improve", "",
+             "Search for better points on the GPU beside the solve, from its first point on. Needs "
+             "a build with Metal; runs do not repeat exactly",
+             onOff(s.getGpuImproveEnabled())},
             {"--[no-]loaded-fj", "",
              "Feasibility jump on the model before presolve too. Needs --presolve and "
              "--pre-root-fj",

@@ -25,6 +25,7 @@
 
 #include "../heuristics/central_rounding.h"
 #include "../heuristics/common.h"
+#include "../heuristics/gpu_improve_worker.h"
 #include "../heuristics/pre_root_feasibility_jump.h"
 #include "../heuristics/pre_root_local_mip.h"
 #include "../lp/lp_crossover.h"
@@ -5979,6 +5980,11 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
             break;
         }
 
+        if (takeGpuPoint(/*in_tree=*/true)) {
+            recordIncumbent();
+            nodes_since_incumbent = 0;
+            stalled_nodes = 0;
+        }
         if (incumbent < kInf) {
             pruneQueue();
             if (queue.empty()) {
@@ -6795,6 +6801,12 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
                 break;
             }
 
+            if (takeGpuPoint(/*in_tree=*/true)) {
+                for (auto& arm : arms) {
+                    arm.nodes_since_incumbent = 0;
+                }
+            }
+
             // The boundary: in arm order, each arm prunes its frontier and
             // checks whether its search has proved the result.
             bool racing = false;
@@ -7394,6 +7406,10 @@ void MipSolver::solveParallel(const DualSimplexSolver& root_lp, NodeQueue& queue
                                 elapsed() >= time_limit_)) {
                 stop_dispatch();
                 break;
+            }
+            if (take_gpu_point_) {
+                std::lock_guard<std::mutex> lock(incumbent_mutex);
+                takeGpuPoint(/*in_tree=*/true);
             }
 
             std::optional<BnbNode> node;
@@ -8918,8 +8934,11 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         }
     };
 
+    // The GPU's search beside this run (#1105), if there is one. Its thread uses nothing of
+    // the run, and ends with it on any way out.
+    std::optional<heuristic_detail::GpuImproveWorker> gpu_search;
     auto observeIncumbents = [&](SolutionPool& pool) {
-        if (!incumbent_observer_ && !log_incumbents_) {
+        if (!incumbent_observer_ && !log_incumbents_ && !gpu_search) {
             return;
         }
         // The pool checks its points against the reduced model, and a
@@ -8930,6 +8949,9 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         // The log line has the pool's objective, without that check.
         pool.setObserver([&](const HeuristicSolution& solution, const std::string& source) {
             record_incumbent(solution.objective, source.c_str());
+            if (gpu_search) {
+                gpu_search->offer(solution);
+            }
             if (!incumbent_observer_) {
                 return;
             }
@@ -9187,14 +9209,30 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             logIncumbent(incumbent, "root_rapid_learning");
         }
     }
+    if (gpu_improve_enabled_ && root_submip_level_ == 0 && !discrete_vars.empty() &&
+        !problem_.hasNativeSos()) {
+        heuristic_detail::GpuImproveOptions options{.seed = heuristic_seed_};
+        if (gpu_improve_test_mode_) {
+            options.device = heuristic_detail::JumpDevice::CpuLanes;
+            options.searches = 32;
+            options.steps_per_call = 200;
+        }
+        gpu_search.emplace(problem_, options, Deadline::after(timeLeft()));
+        for (const auto* point : {&best_solution, &restart_guide_}) {
+            if (!point->empty()) {
+                gpu_search->offer({*point, heuristic_detail::computeObjective(problem_, *point)});
+            }
+        }
+    }
     observeIncumbents(solution_pool);
 
     const bool pre_root_stage_enabled =
         (pre_root_lp_free_enabled_ || pre_root_lp_light_enabled_) && !discrete_vars.empty();
     // Takes a point of a heuristic before the root LP when it beats the incumbent and holds
-    // both the reduced and the loaded model. Adds the checks to `work`.
+    // both the reduced and the loaded model. Adds the checks to `work`. A cutoff can stand
+    // without a point: with `below_cutoff` the point has to beat that too.
     auto acceptPreRootPoint = [&](HeuristicSolution& candidate, const char* source,
-                                  std::uint64_t& work) {
+                                  std::uint64_t& work, bool below_cutoff = false) {
         auto validationWork = [](const LpProblem& model) {
             return static_cast<std::uint64_t>(model.matrix.numNonzeros()) + model.num_rows +
                    model.num_cols;
@@ -9220,13 +9258,70 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             valid = did_presolve ? checkLoaded(presolver.postsolve(candidate.values))
                                  : checkLoaded(candidate.values);
         }
-        if (!valid || (!best_solution.empty() && candidate.objective >= incumbent)) {
+        if (!valid ||
+            ((below_cutoff || !best_solution.empty()) && candidate.objective >= incumbent)) {
             return false;
         }
         incumbent = candidate.objective;
         best_solution = candidate.values;
         solution_pool.submit(std::move(candidate), source, 0);
         return true;
+    };
+    Int gpu_points = 0;
+    Int gpu_points_refused = 0;
+    Int gpu_test_waits = 0;
+    // Called where the run can take a new incumbent, by one thread at a time.
+    struct DropGpuPointsOnExit {
+        std::function<bool(bool)>& take;
+        ~DropGpuPointsOnExit() { take = nullptr; }
+    } drop_gpu_points_on_exit{take_gpu_point_};
+    if (gpu_search) {
+        take_gpu_point_ = [&](bool in_tree) {
+            if (gpu_improve_test_mode_) {
+                if (gpu_improve_tree_only_ && !in_tree) {
+                    return false;
+                }
+                if (gpu_points == 0 && gpu_test_waits < 20) {
+                    ++gpu_test_waits;
+                    gpu_search->waitForCall();
+                }
+            }
+            auto point = gpu_search->take(incumbent);
+            if (!point) {
+                return false;
+            }
+            std::uint64_t checks = 0;  // Not the solve's work, as the search's own is not.
+            const bool taken = acceptPreRootPoint(*point, "gpu_search", checks, true);
+            ++(taken ? gpu_points : gpu_points_refused);
+            return taken;
+        };
+    }
+    // Ends the search, and takes what it found last.
+    const auto finishGpuSearch = [&] {
+        if (!gpu_search) {
+            return;
+        }
+        gpu_search->stop();
+        takeGpuPoint();
+        take_gpu_point_ = nullptr;
+        if (verbose_) {
+            const auto& found = gpu_search->result();
+            if (!gpu_search->error().empty()) {
+                log_.log("GPU search: failed: %s\n", gpu_search->error().c_str());
+            } else if (!gpu_search->started()) {
+                log_.log("GPU search: no point to start from\n");
+            } else if (found.device.empty()) {
+                log_.log("GPU search: no device\n");
+            } else {
+                log_.log(
+                    "GPU search: device=%s searches=%d calls=%lld points=%lld lps=%lld "
+                    "improvements=%d taken=%d refused=%d\n",
+                    found.device.c_str(), found.searches, static_cast<long long>(found.calls),
+                    static_cast<long long>(found.points), static_cast<long long>(found.lp_solves),
+                    static_cast<Int>(found.improvements.size()), gpu_points, gpu_points_refused);
+            }
+        }
+        gpu_search.reset();
     };
     if (pre_root_feasibility_jump_enabled_ && !pre_root_stage_enabled && best_solution.empty() &&
         !discrete_vars.empty() && !problem_.hasNativeSos() &&
@@ -10377,6 +10472,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     // bound that the dual simplex got to (#1022). Barrier and PDLP leave none,
     // so there it is the column bounds'.
     auto rootTimeLimitResult = [&]() {
+        finishGpuSearch();
         const Real proven = std::max(lp.provenBound(), root_resolve_bound);
         MipResult result;
         result.status = Status::TimeLimit;
@@ -10562,6 +10658,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
 
     // The result when nothing better than the incumbent is left.
     const auto incumbentOptimalResult = [&]() -> MipResult {
+        finishGpuSearch();
         MipResult result;
         result.status = Status::Optimal;
         result.objective = incumbent;
@@ -10578,6 +10675,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     };
     // The answer of a run on problem_, whose bounds hold the root's fixings.
     const auto restartOnFixings = [&](Int root_lp_iters) -> MipResult {
+        finishGpuSearch();  // The restarted run has a model, and so a search, of its own.
         IncumbentObserver observer;
         if (incumbent_observer_) {
             // The restarted run checks its points against problem_ as it is
@@ -10641,6 +10739,8 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         }
         return true;
     };
+
+    takeGpuPoint();
 
     // Early root restart (#918): what the incumbent fixes here, the cut loop
     // need not separate on. Nothing is kept unless the run ends here, as the
@@ -10952,6 +11052,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             log_.log(!problem_.hasNativeSos() ? "Root solution is integer feasible!\n"
                                               : "Root solution is MIP feasible!\n");
         }
+        finishGpuSearch();
         root_runtime.finish();
         MipResult result;
         result.status = Status::Optimal;
@@ -11043,6 +11144,8 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             root_heur_outcome.twoopt_improvements, root_heur_outcome.work_units,
             root_heur_outcome.feasjump_passes);
     }
+
+    takeGpuPoint();
 
     // The root sub-MIPs: HiGHS's schedule (#765), the root reduced-cost
     // heuristic and then RENS. With that off, RENS alone is opt-in (#718), on
@@ -11221,6 +11324,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     // Suppress LP iteration logs during tree search.
     lp.setVerbose(false);
 
+    takeGpuPoint();
     fixUnderIncumbent();
     if (incumbent_optimal) {
         return fixingsOptimalResult();
@@ -11409,6 +11513,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             best_solution = std::move(pooled->values);
         }
     }
+    finishGpuSearch();
 
     root_runtime.finish();
 
@@ -12100,6 +12205,7 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
             }
             break;
         }
+        takeGpuPoint();
 
         // A family runs this round only when both the adaptive policy and the
         // user configuration allow it. Set every flag so its default never

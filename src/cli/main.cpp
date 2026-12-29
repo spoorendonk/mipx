@@ -850,6 +850,10 @@ int Cli::run(int argc, char* argv[]) {
             pre_root_local_mip_improve = true;
         } else if (arg == "--no-pre-root-local-mip-improve") {
             pre_root_local_mip_improve = false;
+        } else if (arg == "--gpu-improve") {
+            gpu_improve = true;
+        } else if (arg == "--no-gpu-improve") {
+            gpu_improve = false;
         } else if (arg == "--loaded-fj") {
             loaded_fj = true;
         } else if (arg == "--no-loaded-fj") {
@@ -1642,6 +1646,9 @@ int Cli::run(int argc, char* argv[]) {
             }
             if (pre_root_local_mip_work) {
                 solver.setPreRootLocalMipWork(*pre_root_local_mip_work);
+            }
+            if (gpu_improve) {
+                solver.setGpuImproveEnabled(*gpu_improve);
             }
             if (pre_root_local_mip_improve) {
                 solver.setPreRootLocalMipImprove(*pre_root_local_mip_improve);
