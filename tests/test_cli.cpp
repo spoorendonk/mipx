@@ -2342,9 +2342,11 @@ TEST_CASE("CLI: --submip-rins reaches the tree search", "[cli]") {
 }
 
 TEST_CASE("CLI: --submip-stall-nodes reaches the sub-MIPs", "[cli]") {
+    // With a whole solve's defaults the sub-MIPs of this model close before they stall.
     const std::string base = "'" + testDataDir() +
                              "/root_cuts_mip.lp' --threads 1 --no-cuts --no-root-restart "
-                             "--no-cutoff-probing --verbose --submip-rins ";
+                             "--no-cutoff-probing --verbose --submip-rins "
+                             "--submip-defaults-share 0 ";
     const auto off = runSolver(base + "--submip-stall-nodes 0");
     const auto on = runSolver(base + "--submip-stall-nodes 1");
     CHECK(off.mentions("stalled=0"));
@@ -2386,7 +2388,8 @@ TEST_CASE("CLI: --submip-plunge-depth reaches the sub-MIPs", "[cli]") {
 TEST_CASE("CLI: --nested-submip-cut-rounds reaches the sub-MIPs", "[cli]") {
     const std::string base = "'" + testDataDir() +
                              "/root_cuts_mip.lp' --threads 1 --no-cuts --no-root-restart "
-                             "--no-cutoff-probing --verbose --submip-rins ";
+                             "--no-cutoff-probing --verbose --submip-rins "
+                             "--submip-defaults-share 0 ";
     const auto iterations = [&](const std::string& option) {
         CAPTURE(option);
         const auto run = runSolver(base + option);
@@ -2421,7 +2424,9 @@ TEST_CASE("CLI: --submip-defaults-share reaches the sub-MIPs", "[cli]") {
         return total.str(1);
     };
     const std::string off = iterations("--submip-defaults-share 0");
-    CHECK(iterations("") == off);
+    const std::string by_default = iterations("");
+    CHECK(by_default == iterations("--submip-defaults-share 0.01"));
+    CHECK(by_default != off);
     CHECK(iterations("--submip-defaults-share 1") != off);
     for (const char* bad : {"off", "-1", "3x", "inf", "nan"}) {
         CAPTURE(bad);

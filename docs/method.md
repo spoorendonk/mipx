@@ -477,6 +477,7 @@ $$
 - The fixing rate is the share of the integer columns still open that a neighbourhood fixes.
 - RENS and RINS fix further columns in a dive, solving an LP at each step, up to a fixing rate of 60% at first; later calls adapt the rate to earlier results.
 - The reduced-cost sub-MIP keeps $x$ within the bounds that the root's reduced costs give under a cutoff $\theta$. It lowers $\theta$ up to a fixing rate of 50%, and is skipped below 30%.
+- A sub-MIP has the cuts, reductions and branching rule of a whole solve, but no tableau cuts, no clique table above 2000 binary columns, and none of the four parts of the tree search that are on together. Its root cuts may use 1% of the work of the search so far, and at least a small fixed amount.
 
 With $H$ the LP iterations spent on sub-MIPs, each scaled by the share of columns left open, and $N_{\mathrm{LP}}$ those of the whole solve:
 
@@ -521,6 +522,7 @@ With $H$ the LP iterations spent on sub-MIPs, each scaled by the share of column
 | `--root-heur-max-int-vars` | 96 | integer columns |
 | `--root-submip` | on | on, off; off also turns off `--submip-rins` |
 | `--submip-rins` | on | on, off |
+| `--submip-defaults-share` | 0.01 | share of the work so far that a sub-MIP's root cuts may use; 0 gives sub-MIPs a plain cut loop, fewer reductions and a simpler branching rule |
 | `--submip-stall-nodes` | 12 | nodes in a row without a better estimate; 0 for no limit |
 | `--pre-root-lpfree`, `--pre-root-lplight` | off | on, off; more heuristics before the root LP |
 | `--seed` | 1 | seed of the heuristics |

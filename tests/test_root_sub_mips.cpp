@@ -531,8 +531,9 @@ TEST_CASE("Root sub-MIPs: nested solves run them down to the last level", "[root
     std::mt19937 rng(7654);
     Int deepest = 0;
     Int last_ran = 0;
-    for (Int k = 0; k < 60; ++k) {
-        const LpProblem lp = randomModel(rng, 4 + k % 5);
+    for (Int k = 0; k < 70; ++k) {
+        // The small ones often end at a sub-MIP's root, before it has its own.
+        const LpProblem lp = k < 60 ? randomModel(rng, 4 + k % 5) : randomKnapsacks(rng, 25, 5);
         for (const Int level :
              {1, MipSolver::kMaxRootSubMipLevel - 1, MipSolver::kMaxRootSubMipLevel}) {
             MipSolver solver;
@@ -870,6 +871,7 @@ TEST_CASE("Nested sub-MIP cut rounds: reach the nested sub-MIPs", "[rootsubmip]"
             useWeakRoot(solver);
             solver.setRootSubMipsEnabled(sub_mips);
             solver.setSubMipRinsEnabled(sub_mips);
+            solver.setSubMipDefaultsShare(0.0);  // Else the rounds do nothing.
             solver.setNestedSubMipCutRounds(rounds);
             solver.load(lp);
             return solver.solve();
@@ -940,7 +942,7 @@ TEST_CASE("Sub-MIP defaults: a sub-MIP keeps them and passes the share on", "[ro
     loadSubMip(nested, lp, {.lp_options = options, .defaults_share = 0.5, .parent_work = 1.0});
     CHECK(nested.getRootCutWorkLimit() == kSubMipCutWorkFloor);
     MipSolver solver;
-    CHECK(solver.getSubMipDefaultsShare() == 0.0);
+    CHECK(solver.getSubMipDefaultsShare() == 0.01);
     CHECK(solver.getRootCutWorkLimit() == kInf);
     solver.setSubMipDefaultsShare(-1.0);
     CHECK(solver.getSubMipDefaultsShare() == 0.0);
@@ -1562,7 +1564,7 @@ TEST_CASE("Sub-MIP RINS: calls without an incumbent come ever further apart", "[
     Int successes = 0;
     for (const Int level : {0, MipSolver::kMaxRootSubMipLevel - 1}) {
         for (Int k = 0; k < 10; ++k) {
-            const LpProblem lp = randomKnapsacks(rng, 60, 10);
+            const LpProblem lp = randomKnapsacks(rng, 60, 20);
             MipSolver solver;
             useWeakRoot(solver);
             solver.setRootSubMipLevel(level);
@@ -2060,7 +2062,7 @@ TEST_CASE("Stall limit: the root sub-MIPs take it and the solve's tree does not"
             stalled += stopped;
         }
     }
-    // RINS is called too seldom in those small trees for one of its own to stall.
+    // Few sub-MIPs of those small models have the nodes to stall.
     for (Int k = 0; k < 10; ++k) {
         const LpProblem lp = randomKnapsacks(rng, 40, 5);
         const auto solveWith = [&](MipSolver& solver, bool rins, Int nodes) {
@@ -2081,11 +2083,14 @@ TEST_CASE("Stall limit: the root sub-MIPs take it and the solve's tree does not"
             REQUIRE(result.status == Status::Optimal);
             CHECK_THAT(result.objective, WithinAbs(reference.objective, kObjTol));
             REQUIRE(holds(lp, result.solution, 1e-6));
+            const Int stopped = solver.getRootReducedCostStats().sub_mips_stalled +
+                                solver.getSubMipRensStats().sub_mips_stalled;
             const Int rins = solver.getSubMipRinsStats().sub_mips_stalled;
             if (nodes == 0) {
-                CHECK(rins == 0);
+                CHECK(stopped + rins == 0);
             }
             rins_stalled += rins;
+            stalled += stopped;
         }
     }
     CAPTURE(stalled, rins_stalled);

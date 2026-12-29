@@ -42,6 +42,19 @@ solver default, the sparse storage, BLAS or SIMD code.
   tree (beasleyC3); on the 25 drawn models the time was 1.02, with misc07 from
   40 to 58 s, neos-585467 from 7 to 14 s and n13-3 from 4 to 8 s. Sub-MIPs were
   measured without the four, so `loadSubMip()` turns them off.
+- **Sub-MIPs have a whole solve's defaults** (#1094,
+  `--submip-defaults-share 0.01`), all but the tableau cuts, #1108's four, a
+  clique table above 2000 binaries, the root restart and the cut LPs' cost
+  perturbations. It passed #909's rule at one thread, on the panel and on 27
+  held-out models, but no gain in the gap is shown: without one of the 81
+  held-out copies (supportcase7-p2) and the two on which an arm was killed past
+  the time limit, the mean gap is 54.79 against main's 54.45 %, and by copy 11
+  are better, 12 worse and 58 the same. On the panel two models carry the gain
+  in time (1.05 without them). The rule also holds on the 53 copies where a
+  sub-MIP ran, a split chosen after the runs. All of it was measured before
+  #1108's four were on in the whole solve and before #1098's cap on the
+  sub-MIPs' root LPs. A new default of the whole solve reaches the sub-MIPs too
+  unless `loadSubMip()` turns it off: measure it with them.
 
 ## Basis updates
 

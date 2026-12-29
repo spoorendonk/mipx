@@ -309,13 +309,14 @@ Primal heuristics (MIP):
                                           without an incumbent. 0 is off (default 100)
   --nested-submip-cut-rounds N            Root cut rounds of sub-MIPs inside sub-MIPs, with path
                                           cuts and near-orthogonal selection. 0 gives them the cut
-                                          loop of the other sub-MIPs (default 0)
+                                          loop of the other sub-MIPs. Only with
+                                          --submip-defaults-share 0 (default 0)
   --submip-defaults-share S               Give the root, RINS and nested sub-MIPs the root cuts, all
                                           but tableau cuts, the reductions and the branching rule of
                                           a whole solve, all but --probe-until-best-reliable. They
                                           build no clique table above 2000 binary columns. Their
                                           root cuts may use S times the work of the search so far,
-                                          and at least 20 units. 0 is off (default 0)
+                                          and at least 20 units. 0 is off (default 0.01)
 
 Branching (MIP):
   --branch-score max|balanced|product|hybrid

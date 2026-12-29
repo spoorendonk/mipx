@@ -1242,7 +1242,7 @@ public:
     /// Give the sub-MIPs nested in the root sub-MIPs and RINS's at most `rounds`
     /// root cut rounds with path cuts and setRootCutOrthogonalSelection (#977).
     /// HiGHS gives every sub-MIP at most 5. Zero, the default, leaves them the
-    /// plain cut loop that every sub-MIP has.
+    /// plain cut loop. It acts only with setSubMipDefaultsShare at zero.
     void setNestedSubMipCutRounds(Int rounds) {
         nested_submip_cut_rounds_ = std::max<Int>(0, rounds);
     }
@@ -1256,8 +1256,8 @@ public:
     /// use `share` times the work that the search which starts it has used so far
     /// (since its root restart, if there was one), and at least 20 units
     /// (setRootCutWorkLimit).
-    /// setNestedSubMipCutRounds then does nothing. Zero, the default, leaves all of
-    /// it off.
+    /// setNestedSubMipCutRounds then does nothing. The default is 0.01; zero turns
+    /// all of it off.
     void setSubMipDefaultsShare(double share) { submip_defaults_share_ = std::max(0.0, share); }
     [[nodiscard]] double getSubMipDefaultsShare() const { return submip_defaults_share_; }
     void setSymmetryEnabled(bool enabled) { symmetry_enabled_ = enabled; }
@@ -2888,8 +2888,8 @@ private:
     Int submip_stall_nodes_ = 12;
     Int submip_plunge_depth_ = 100;
     Int nested_submip_cut_rounds_ = 0;
-    double submip_defaults_share_ = 0.0;
-    double work_before_submip_ = 0.0;  // This search's, where it last started a sub-MIP.
+    double submip_defaults_share_ = 0.01;  // Measured in #1094.
+    double work_before_submip_ = 0.0;      // This search's, where it last started a sub-MIP.
     bool conflicts_enabled_ = true;
     bool conflict_activity_branching_enabled_ = false;
     bool conflict_branch_override_enabled_ = true;

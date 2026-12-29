@@ -613,7 +613,8 @@ HelpGroup heuristicGroup(const CliOptions& c) {
              number(s.getSubMipPlungeDepth())},
             {"--nested-submip-cut-rounds", "N",
              "Root cut rounds of sub-MIPs inside sub-MIPs, with path cuts and near-orthogonal "
-             "selection. 0 gives them the cut loop of the other sub-MIPs",
+             "selection. 0 gives them the cut loop of the other sub-MIPs. Only with "
+             "--submip-defaults-share 0",
              number(s.getNestedSubMipCutRounds())},
             {"--submip-defaults-share", "S",
              "Give the root, RINS and nested sub-MIPs the root cuts, all but tableau cuts, the "

@@ -266,6 +266,12 @@ the start:
 
 #1083 read the last 31 for heuristics.
 
+#1094 judged a default for sub-MIPs on 27 of the benchmark set's models, those
+of the 55 unread for heuristics, cuts and branching on whose original main
+started a sub-MIP within 120 s of CPU time. On 28 of their 81 copies neither
+arm started one. Main solved 2 of the 81 in that time, so these models judge
+gaps too.
+
 The other columns:
 
 - `source`: `benchmark` for MIPLIB 2017's benchmark set, `collection` for the
