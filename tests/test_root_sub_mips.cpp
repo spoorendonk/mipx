@@ -652,6 +652,58 @@ TEST_CASE("Root sub-MIPs: they take the root's cuts and keep the optimum", "[roo
     CHECK(with_cuts > 0);
 }
 
+// #1095: a RENS dive LP at the work cap is solved again on an LP's defaults,
+// with the root's cuts in it, and one below the cap keeps its path.
+TEST_CASE("Root sub-MIPs: a RENS dive LP at its work cap is solved again", "[rootsubmip]") {
+    std::mt19937 rng(1095);
+    Int resolved = 0;
+    Int resolved_with_cuts = 0;
+    for (Int k = 0; k < 100; ++k) {
+        const LpProblem lp = randomModel(rng, 5 + k % 5);
+        const std::optional<Real> optimum = enumerateOptimum(lp);
+        if (!optimum) {
+            continue;
+        }
+        CAPTURE(k, *optimum);
+        const auto solve = [&](std::uint64_t cap, MipRootSubMipStats& rens) {
+            MipSolver solver;
+            useWeakRoot(solver);
+            solver.setCutsEnabled(true);
+            solver.setNumThreads(1);
+            solver.setRootSubMipsEnabled(true);
+            solver.setRootLpWorkCap(cap);
+            solver.load(lp);
+            MipResult result = solver.solve();
+            rens = solver.getSubMipRensStats();
+            REQUIRE(result.status == Status::Optimal);
+            CHECK_THAT(result.objective, WithinAbs(*optimum, kObjTol));
+            REQUIRE(holds(lp, result.solution, 1e-6));
+            return result;
+        };
+        MipRootSubMipStats rens;
+        const MipResult without = solve(0, rens);
+        CHECK(rens.dive_lps_resolved == 0);
+        const Int dive_nodes = rens.dive_nodes;
+        const MipResult below = solve(std::uint64_t{1} << 60, rens);
+        CHECK(rens.dive_lps_resolved == 0);
+        CHECK(rens.dive_nodes == dive_nodes);
+        CHECK(below.nodes == without.nodes);
+        CHECK(below.lp_iterations == without.lp_iterations);
+        CHECK(below.work_units == without.work_units);
+        CHECK(below.solution == without.solution);
+
+        (void)solve(1, rens);
+        CHECK(rens.dive_lps_resolved <= rens.dive_nodes);
+        resolved += rens.dive_lps_resolved;
+        if (rens.dive_lps_resolved > 0) {
+            resolved_with_cuts += rens.cut_rows > 0 ? 1 : 0;
+        }
+    }
+    CAPTURE(resolved, resolved_with_cuts);
+    CHECK(resolved > 0);
+    CHECK(resolved_with_cuts > 0);
+}
+
 TEST_CASE("Root sub-MIPs: a sub-MIP's node limit counts its own sub-MIPs'", "[rootsubmip]") {
     std::mt19937 rng(9380);
     Int ended_by_nested = 0;

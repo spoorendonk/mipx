@@ -619,6 +619,7 @@ struct MipRootSubMipStats {
     // setSubMipRinsIterationLimit).
     bool stopped_at_lp_allowance = false;
     Int sub_mips_lp_limited = 0;  // Sub-MIPs whose tree ended at their LP iteration limit.
+    Int dive_lps_resolved = 0;    // Dive LPs solved again at setRootLpWorkCap's cap.
 };
 
 /// What HiGHS's moreHeuristicsAllowed reads at a tree node (#870).
@@ -1011,9 +1012,14 @@ public:
     /// from that basis with its own options, which can stall on a hard root
     /// that an LP's defaults solve. A root that ends below the cap keeps its
     /// path. 0 is no cap. Until this is called the cap is 1e10, and none after
-    /// setLpOptions, whose options then hold for the whole root. Only under
-    /// RootLpPolicy::DualDefault, and not in the sub-MIPs of heuristics.
-    // #1022 has the models this is for and how the cap was read.
+    /// setLpOptions, whose options then hold for the whole root. On the root
+    /// LP only under RootLpPolicy::DualDefault.
+    ///
+    /// The LPs that the root sub-MIP heuristic RENS dives on have the same
+    /// cap, each from the basis it started from. Neither holds in the sub-MIPs
+    /// of heuristics.
+    // #1022 has the models this is for and how the cap was read, #1095 the
+    // dive's.
     void setRootLpWorkCap(std::uint64_t work) { root_lp_work_cap_ = work; }
     [[nodiscard]] std::uint64_t getRootLpWorkCap() const {
         return root_lp_work_cap_.value_or(lp_options_set_ ? 0 : kRootLpWorkCap);
@@ -2448,6 +2454,11 @@ private:
                            Int root_lp_iterations, Int total_lp_iterations, SolutionPool& solutions,
                            Real& incumbent, std::vector<Real>& best_solution);
     struct SubMipDive;  // RENS's and RINS's shared dive, in sub_mip.cpp.
+    /// Load `model` into `fresh` on an LP's defaults, to solve again what `lp`
+    /// left at its work cap (setRootLpWorkCap). It keeps lp's stop flag and
+    /// deadline.
+    void loadOnLpDefaults(DualSimplexSolver& fresh, const DualSimplexSolver& lp,
+                          const LpProblem& model) const;
     /// HiGHS's RINS at a tree node (#870): dive from the global bounds towards
     /// what `node_primals` and the incumbent agree on, then solve a sub-MIP.
     /// Until a restarted run has a point of its own, restart_guide_ stands in

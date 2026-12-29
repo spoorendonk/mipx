@@ -734,6 +734,8 @@ struct MipSolver::SubMipDive {
     Real charge_end = kInf;
     /// The LP whose cuts the sub-MIP takes, if any.
     const DualSimplexSolver* cut_lp = nullptr;
+    /// The work at which a dive LP is solved again (solveNodeLp); 0 for none.
+    std::uint64_t work_cap = 0;
 
     DomainPropagator domain{};
     std::vector<Real> global_lower{};
@@ -811,6 +813,57 @@ struct MipSolver::SubMipDive {
         return std::min(lp_iterations - static_cast<Real>(stats.lp_iterations), charge / share);
     }
 
+    /// Solve the dive's LP and, if it is optimal, take its point. At work_cap
+    /// it starts over as the root LP does (setRootLpWorkCap), but from the
+    /// basis it started from: the search's LP options, or what `lp` keeps from
+    /// earlier LPs, can stall where an LP's defaults do not (#1095). `lp` goes
+    /// on from the basis that ends at.
+    LpResult solveNodeLp() {
+        std::vector<BasisStatus> start;
+        if (work_cap > 0) {
+            start = lp.getBasis();
+        }
+        lp.setWorkLimit(work_cap);
+        LpResult result = lp.solve();
+        lp.setWorkLimit(0);
+        if (work_cap > 0 && result.status == Status::IterLimit && lp.solveWork() >= work_cap &&
+            solver.timeLeft() > 0.0) {
+            ++stats.dive_lps_resolved;
+            const LpResult capped = result;
+            LpProblem model = solver.problem_;
+            model.col_lower = lp_lower;
+            model.col_upper = lp_upper;
+            addCutRows(model, lp);
+            DualSimplexSolver fresh;
+            solver.loadOnLpDefaults(fresh, lp, model);
+            fresh.setVerbose(false);
+            fresh.setBasis(start);
+            result = fresh.solve();
+            const bool ended =
+                result.status == Status::Optimal || result.status == Status::Infeasible;
+            if (ended) {
+                lp.setBasis(fresh.getBasis());
+            }
+            if (result.status == Status::Optimal) {
+                relaxation = fresh.getPrimalValues();
+            }
+            result.iterations += capped.iterations;
+            result.work_units += capped.work_units;
+            if (ended || solver.timeLeft() <= 0.0) {
+                return result;
+            }
+            // The second solve failed: the first goes on from where it stopped.
+            const LpResult both = result;
+            result = lp.solve();
+            result.iterations += both.iterations;
+            result.work_units += both.work_units;
+        }
+        if (result.status == Status::Optimal) {
+            relaxation = lp.getPrimalValues();
+        }
+        return result;
+    }
+
     // HighsSearch::evaluateNode, for a heuristic search: propagate, solve the
     // LP, prune an infeasible node, one past the cutoff, or an integral one
     // after trying its point. Stops the dive (false) on an LP that neither
@@ -822,7 +875,7 @@ struct MipSolver::SubMipDive {
             return true;
         }
         flushDomain();
-        const LpResult result = lp.solve();
+        const LpResult result = solveNodeLp();
         stats.lp_iterations += result.iterations;
         stats.work_units += result.work_units;
         solver.root_submip_history_.lp_iterations += static_cast<Real>(result.iterations);
@@ -838,7 +891,6 @@ struct MipSolver::SubMipDive {
             search->cutoffNode();
             return true;
         }
-        relaxation = lp.getPrimalValues();
         fractional.clear();
         for (const Index j : intcols) {
             if (heuristic_detail::fractionality(relaxation[j]) > kFeasTol) {
@@ -1052,7 +1104,8 @@ void MipSolver::runRootSubMipRens(DualSimplexSolver& lp, std::span<const Real> r
                     .other_iterations = root_submip_history_.earlier_root_lp_iterations +
                                         static_cast<Real>(root_lp_iterations),
                     .lp_iterations = lpIterationsLeft(total_lp_iterations),
-                    .cut_lp = &lp};
+                    .cut_lp = &lp,
+                    .work_cap = getRootLpWorkCap()};
     if (!dive.load()) {
         return;
     }

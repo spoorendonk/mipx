@@ -5777,6 +5777,17 @@ void MipSolver::setSerialNodePolicyOverride(std::optional<NodePolicy> policy) {
     serial_node_policy_override_ = policy;
 }
 
+void MipSolver::loadOnLpDefaults(DualSimplexSolver& fresh, const DualSimplexSolver& lp,
+                                 const LpProblem& model) const {
+    DualSimplexOptions options;
+    options.stop_flag = lp.getOptions().stop_flag;
+    options.deadline = lp.getOptions().deadline;
+    options.final_primal_tolerance = 0.0;  // as in lpOptions()
+    // Before load(), which scales by them.
+    setLpPricingOptions(fresh, options, dual_row_price_actual_work_, dual_retain_dse_weights_);
+    fresh.load(model);
+}
+
 /// Add one run's counts to the total; the fixing rate is the last run's.
 static void addSubMipStats(MipRootSubMipStats& total, const MipRootSubMipStats& run) {
     total.ran = total.ran || run.ran;
@@ -5790,6 +5801,7 @@ static void addSubMipStats(MipRootSubMipStats& total, const MipRootSubMipStats& 
     total.sub_mip_plunge_nodes += run.sub_mip_plunge_nodes;
     total.sub_mips_stalled += run.sub_mips_stalled;
     total.sub_mips_lp_limited += run.sub_mips_lp_limited;
+    total.dive_lps_resolved += run.dive_lps_resolved;
     total.fixing_rate = run.fixing_rate;
     total.incumbents += run.incumbents;
     total.lp_iterations += run.lp_iterations;
@@ -10291,13 +10303,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
                 log_.log("Root LP at its work cap: solving it with an LP's defaults.\n");
             }
             std::optional<DualSimplexSolver> fresh(std::in_place);
-            DualSimplexOptions options;
-            options.stop_flag = lp.getOptions().stop_flag;
-            options.final_primal_tolerance = 0.0;  // as in lpOptions()
-            // Before load(), which scales by them.
-            setLpPricingOptions(*fresh, options, dual_row_price_actual_work_,
-                                dual_retain_dse_weights_);
-            fresh->load(problem_);
+            loadOnLpDefaults(*fresh, lp, problem_);
             fresh->setVerbose(verbose_);
             // Not from the basis at the cap: that took 2 to 3 times as long (#1022).
             setLpTimeLimit(*fresh, timeLeft());
@@ -11049,6 +11055,10 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
                 s.sub_mip_nodes, s.sub_mip_plunge_nodes, s.cut_rows, s.fixing_rate, s.incumbents,
                 s.lp_iterations, s.work_units, log_obj_sign_ * incumbent, elapsed(),
                 s.stopped_at_lp_allowance ? " (LP allowance)" : "");
+            if (s.dive_lps_resolved > 0) {
+                log_.log("%s: %d dive LPs at the work cap, solved with an LP's defaults.\n", name,
+                         s.dive_lps_resolved);
+            }
         }
     };
     // rootSubMipLpAllowance(), and without an incumbent no limit.

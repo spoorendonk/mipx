@@ -8579,6 +8579,18 @@ TEST_CASE("MipSolver: root sub-MIP RENS finds an incumbent rounding misses", "[m
     CHECK_THAT(result.objective, WithinAbs(18.0, 1e-7));
 }
 
+// #1095: with every dive LP solved again, the dive still gets to the only point.
+TEST_CASE("MipSolver: root sub-MIP RENS goes on from a dive LP solved again", "[mip][rens]") {
+    MipSolver solver;
+    solver.setRootLpWorkCap(1);
+    const auto result = solveRensEqualityTriples(solver, true);
+    const auto& stats = solver.getSubMipRensStats();
+    CHECK(stats.dive_lps_resolved > 0);
+    CHECK(stats.incumbents > 0);
+    REQUIRE_FALSE(result.solution.empty());
+    CHECK_THAT(result.objective, WithinAbs(18.0, 1e-7));
+}
+
 TEST_CASE("MipSolver: root sub-MIP RENS alone is off by default", "[mip][rens]") {
     MipSolver plain;
     plain.setVerbose(false);
