@@ -39,6 +39,10 @@ struct SubMipSettings {
     /// MipSolver::setNestedSubMipCutRounds: for this sub-MIP from level 2 on, and
     /// for those nested in it.
     Int nested_cut_rounds = 0;
+    /// MipSolver::setSubMipDefaultsShare: for this sub-MIP and those nested in it.
+    double defaults_share = 0.0;
+    /// The work of the search that starts it, up to here.
+    double parent_work = 0.0;
 };
 
 /// What a sub-MIP's own root sub-MIPs did: its MipSolver getters after the solve.
@@ -64,12 +68,21 @@ struct NestedSubMips {
 void addCutRows(LpProblem& sub, const DualSimplexSolver& lp);
 
 /// Load `sub` into `sub_solver`, a new MipSolver, with `settings` and without
-/// the MipSolver defaults that were measured on whole solves only.
+/// the MipSolver defaults that were measured on whole solves only, most of which
+/// it keeps under SubMipSettings::defaults_share.
 void loadSubMip(MipSolver& sub_solver, const LpProblem& sub, const SubMipSettings& settings);
 
 /// Solve `sub` with `settings`, stopping at `deadline` when it is set.
 [[nodiscard]] MipResult solveSubMip(const LpProblem& sub, const SubMipSettings& settings,
                                     const Deadline& deadline, NestedSubMips* nested = nullptr);
+
+/// The work a sub-MIP's root cut loop may use at least, under
+/// MipSolver::setSubMipDefaultsShare. A sub-MIP nested in another starts when its
+/// parent has used about 10 units, of which a share would end the loop after one
+/// round. On #977's 13 nested sub-MIPs floors of 5, 20, 50 and 100 gave a point
+/// on 5, 8, 10 and 11, each at a higher cost; 20 is the cheapest that came near a
+/// fixed limit of 10 rounds over all of #1094's sub-MIPs.
+inline constexpr double kSubMipCutWorkFloor = 20.0;
 
 /// How far a plunge in a sub-MIP may go above the best open bound, relative to
 /// it (MipSolver::setPlungeControls).

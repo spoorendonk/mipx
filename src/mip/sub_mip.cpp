@@ -18,6 +18,39 @@
 
 namespace mipx {
 
+namespace {
+
+/// Switch off the MipSolver defaults that were measured on whole solves only.
+void dropWholeSolveDefaults(MipSolver& sub_solver, const SubMipSettings& settings) {
+    sub_solver.setRootCutRemoval(false);
+    sub_solver.setObjectivePropagationEnabled(false);
+    sub_solver.setCliqueTableEnabled(false);
+    // The root cut defaults of #778 were measured on whole solves only too.
+    // A nested sub-MIP can take the orthogonal selection and the path cuts, under
+    // a limit on the rounds (#977). It takes no share of the time: its time limit
+    // is what the clock leaves it, which would make the loop's end irreproducible.
+    const bool nested_cuts = settings.root_submip_level > 1 && settings.nested_cut_rounds > 0;
+    sub_solver.setRootCutLimits({.rounds = nested_cuts ? settings.nested_cut_rounds : 0});
+    sub_solver.setRootCutRecheck(false);
+    // HiGHS also ends a sub-MIP's root loop by its stall rule, after at most 5
+    // rounds. Here the loop keeps the effort mode's own end (#874), but for the
+    // nested cut rounds.
+    sub_solver.setRootCutOrthogonalSelection(nested_cuts);
+    sub_solver.setRootCutRetryBackoff(false);
+    sub_solver.setPathCuts(nested_cuts);
+    sub_solver.setTableauCuts(false);
+    sub_solver.setCliqueSearch(false);
+    sub_solver.setRowVariableBounds(false);
+    sub_solver.setLpObjectiveCutoffEnabled(false);  // So was #889's.
+    // And so were the hybrid branching score and the probing budget (#915).
+    sub_solver.setBranchScoreMode(BranchScoreMode::LargerGain);
+    sub_solver.setStrongBranchLpBudgetEnabled(false);
+    sub_solver.setInheritBoundsEnabled(false);         // So were the inherited bounds (#929).
+    sub_solver.setObjectiveIntegralityEnabled(false);  // And the objective's step (#999).
+}
+
+}  // namespace
+
 void loadSubMip(MipSolver& sub_solver, const LpProblem& sub, const SubMipSettings& settings) {
     sub_solver.setDualRowPriceActualWork(settings.row_price_actual_work);
     sub_solver.setLpOptions(settings.lp_options);
@@ -54,43 +87,32 @@ void loadSubMip(MipSolver& sub_solver, const LpProblem& sub, const SubMipSetting
         sub_solver.setObjectiveCutoff(settings.cutoff);
     }
     sub_solver.setIncumbentDive(0);
-    // Measured on whole solves only (#764, #766, #233, #182).
-    sub_solver.setRootRestart(false);
-    sub_solver.setRootCutRemoval(false);
-    sub_solver.setRootCutCostPerturbation(false);       // So was #988's.
-    sub_solver.setRootCutStallCostPerturbation(false);  // And #991's.
-    sub_solver.setNodeCuts(false);
-    sub_solver.setObjectivePropagationEnabled(false);
-    sub_solver.setCliqueTableEnabled(false);
-    // The root cut defaults of #778 were measured on whole solves only too.
-    // A nested sub-MIP can take the orthogonal selection and the path cuts, under
-    // a limit on the rounds (#977). It takes no share of the time: its time limit
-    // is what the clock leaves it, which would make the loop's end irreproducible.
     sub_solver.setNestedSubMipCutRounds(settings.nested_cut_rounds);
-    const bool nested_cuts = settings.root_submip_level > 1 && settings.nested_cut_rounds > 0;
-    sub_solver.setRootCutLimits({.rounds = nested_cuts ? settings.nested_cut_rounds : 0});
-    sub_solver.setRootCutRecheck(false);
-    // HiGHS also ends a sub-MIP's root loop by its stall rule, after at most 5
-    // rounds. Here the loop keeps the effort mode's own end (#874), but for the
-    // nested cut rounds.
-    sub_solver.setRootCutOrthogonalSelection(nested_cuts);
-    sub_solver.setRootCutRetryBackoff(false);
-    sub_solver.setPathCuts(nested_cuts);
-    sub_solver.setTableauCuts(false);
-    sub_solver.setCliqueSearch(false);
-    sub_solver.setRowVariableBounds(false);
-    sub_solver.setLpObjectiveCutoffEnabled(false);  // So was #889's.
-    // And so were the hybrid branching score and the probing budget (#915).
-    sub_solver.setBranchScoreMode(BranchScoreMode::LargerGain);
-    sub_solver.setStrongBranchLpBudgetEnabled(false);
-    sub_solver.setInheritBoundsEnabled(false);         // So were the inherited bounds (#929).
-    sub_solver.setObjectiveIntegralityEnabled(false);  // And the objective's step (#999).
+    sub_solver.setSubMipDefaultsShare(settings.defaults_share);
+    // Measured on whole solves only, and never tried in a sub-MIP: #766, #988 and
+    // #991. The root restart (#764) found no more points in one (#1094).
+    sub_solver.setRootRestart(false);
+    sub_solver.setRootCutCostPerturbation(false);
+    sub_solver.setRootCutStallCostPerturbation(false);
+    sub_solver.setNodeCuts(false);
+    const bool defaults = settings.defaults_share > 0.0;
+    if (defaults) {
+        // Under the work limit the tableau cuts brought no more points: their
+        // separation takes the work of the other cuts' rounds (#1094).
+        sub_solver.setTableauCuts(false);
+        sub_solver.setRootCutWorkLimit(
+            std::max(kSubMipCutWorkFloor, settings.defaults_share * settings.parent_work));
+    } else {
+        dropWholeSolveDefaults(sub_solver, settings);
+    }
     sub_solver.load(sub);
-    // Presolve probing was measured on whole solves only too (#874). Set after
-    // load(), which settles the defaults a sub-MIP without integers takes.
-    PresolveOptions presolve_options = sub_solver.getRootPresolveOptions();
-    presolve_options.enable_probing = false;
-    sub_solver.setRootPresolveOptions(presolve_options);
+    if (!defaults) {
+        // Presolve probing was measured on whole solves only too (#874). Set after
+        // load(), which settles the defaults a sub-MIP without integers takes.
+        PresolveOptions presolve_options = sub_solver.getRootPresolveOptions();
+        presolve_options.enable_probing = false;
+        sub_solver.setRootPresolveOptions(presolve_options);
+    }
 }
 
 MipResult solveSubMip(const LpProblem& sub, const SubMipSettings& settings,
@@ -526,7 +548,9 @@ MipResult MipSolver::solveRootSubMip(const DomainPropagator& domain, Real fixing
                      .stall_nodes = submip_stall_nodes_,
                      .lp_iterations = lp_iteration_limit,
                      .plunge_depth = submip_plunge_depth_,
-                     .nested_cut_rounds = nested_submip_cut_rounds_},
+                     .nested_cut_rounds = nested_submip_cut_rounds_,
+                     .defaults_share = submip_defaults_share_,
+                     .parent_work = work_before_submip_},
                     Deadline::after(timeLeft()), &nested);
     // As in HiGHS, the nodes of the sub-MIPs nested in a sub-MIP are its own
     // too, scaled by what their fixings left open, at least one each.

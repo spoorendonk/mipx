@@ -844,6 +844,123 @@ TEST_CASE("Nested sub-MIP cut rounds: reach the nested sub-MIPs", "[rootsubmip]"
     CHECK(changed > 0);
 }
 
+TEST_CASE("Sub-MIP defaults: a sub-MIP keeps them and passes the share on", "[rootsubmip]") {
+    std::mt19937 rng(10940);
+    const LpProblem lp = randomModel(rng, 5);
+    const DualSimplexOptions options = DualSimplexOptions::legacy();
+    REQUIRE(lp.hasIntegers());
+    const MipSolver whole;
+    for (const double share : {0.0, 0.5}) {
+        for (const Int level : {0, 1, 2}) {
+            CAPTURE(share, level);
+            MipSolver sub;
+            loadSubMip(sub, lp,
+                       {.lp_options = options,
+                        .root_submip_level = level,
+                        .nested_cut_rounds = 5,
+                        .defaults_share = share,
+                        .parent_work = 400.0});
+            const bool on = share > 0.0;
+            CHECK(sub.getSubMipDefaultsShare() == share);
+            CHECK(sub.getRootCutWorkLimit() == (on ? share * 400.0 : kInf));
+            CHECK(sub.getRootCutRetryBackoff() == on);
+            CHECK_FALSE(sub.getCutFamilyConfig().tableau);
+            CHECK(sub.getRootPresolveOptions().enable_probing == on);
+            if (on) {
+                CHECK(sub.getRootCutLimits().rounds == whole.getRootCutLimits().rounds);
+                CHECK(sub.getRootCutOrthogonalSelection() == whole.getRootCutOrthogonalSelection());
+                CHECK(sub.getCutFamilyConfig().path == whole.getCutFamilyConfig().path);
+            }
+        }
+    }
+    MipSolver nested;
+    loadSubMip(nested, lp, {.lp_options = options, .defaults_share = 0.5, .parent_work = 1.0});
+    CHECK(nested.getRootCutWorkLimit() == kSubMipCutWorkFloor);
+    MipSolver solver;
+    CHECK(solver.getSubMipDefaultsShare() == 0.0);
+    CHECK(solver.getRootCutWorkLimit() == kInf);
+    solver.setSubMipDefaultsShare(-1.0);
+    CHECK(solver.getSubMipDefaultsShare() == 0.0);
+}
+
+TEST_CASE("Sub-MIP defaults: the same optimum, and the same solve twice", "[rootsubmip]") {
+    std::mt19937 rng(10941);
+    Int changed = 0;
+    for (Int k = 0; k < 10; ++k) {
+        const LpProblem lp = randomKnapsacks(rng, 40, 5);
+        CAPTURE(k);
+        const auto solveWith = [&](MipSolver& solver, bool sub_mips, double share) {
+            useWeakRoot(solver);
+            solver.setRootSubMipsEnabled(sub_mips);
+            solver.setSubMipRinsEnabled(sub_mips);
+            solver.setSubMipDefaultsShare(share);
+            solver.load(lp);
+            return solver.solve();
+        };
+        MipSolver none;
+        const MipResult reference = solveWith(none, false, 0.0);
+        REQUIRE(reference.status == Status::Optimal);
+        std::array<Int, 4> iterations{};
+        const std::array shares{0.0, 0.1, 1e6, 1e6};
+        for (std::size_t i = 0; i < shares.size(); ++i) {
+            CAPTURE(shares[i]);
+            MipSolver solver;
+            const MipResult result = solveWith(solver, true, shares[i]);
+            REQUIRE(result.status == Status::Optimal);
+            CHECK_THAT(result.objective, WithinAbs(reference.objective, kObjTol));
+            REQUIRE(holds(lp, result.solution, 1e-6));
+            iterations[i] = result.lp_iterations;
+        }
+        CHECK(iterations[2] == iterations[3]);
+        changed += iterations[0] != iterations[2] ? 1 : 0;
+    }
+    CAPTURE(changed);
+    CHECK(changed > 0);
+}
+
+TEST_CASE("Sub-MIP defaults: the parent's work moves the end of the root cuts", "[rootsubmip]") {
+    // With the tiny share every sub-MIP has the floor of 20 units, with the huge
+    // one no limit in effect: they differ only if the parent's work arrives.
+    std::mt19937 rng(10943);
+    const LpProblem lp = randomKnapsacks(rng, 200, 40);
+    const auto iterations = [&](double share) {
+        MipSolver solver;
+        useWeakRoot(solver);
+        solver.setRootSubMipsEnabled(true);
+        solver.setNodeLimit(1);
+        solver.setSubMipDefaultsShare(share);
+        solver.load(lp);
+        return solver.solve().lp_iterations;
+    };
+    CHECK(iterations(1e-9) != iterations(1e6));
+}
+
+TEST_CASE("Root cut work limit: ends the loop after its first round", "[rootsubmip]") {
+    std::mt19937 rng(10942);
+    Int shorter = 0;
+    for (Int k = 0; k < 10; ++k) {
+        const LpProblem lp = randomKnapsacks(rng, 40, 5);
+        CAPTURE(k);
+        const auto rounds = [&](double limit) {
+            MipSolver solver;
+            solver.setVerbose(false);
+            solver.setPresolve(false);
+            solver.setRootRestart(false);
+            solver.setRootCutWorkLimit(limit);
+            solver.load(lp);
+            const MipResult result = solver.solve();
+            REQUIRE(result.status == Status::Optimal);
+            return std::pair{solver.getCutStats().root_rounds, result.objective};
+        };
+        const auto [all, objective] = rounds(kInf);
+        const auto [one, same] = rounds(0.0);
+        CHECK(one <= 1);
+        CHECK_THAT(same, WithinAbs(objective, kObjTol));
+        shorter += one < all ? 1 : 0;
+    }
+    CHECK(shorter > 0);
+}
+
 TEST_CASE("Sub-MIP plunging: a sub-MIP takes the depth and passes it on", "[rootsubmip]") {
     std::mt19937 rng(9470);
     const LpProblem lp = randomModel(rng, 5);

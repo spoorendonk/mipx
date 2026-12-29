@@ -296,6 +296,11 @@ Primal heuristics (MIP):
   --nested-submip-cut-rounds N            Root cut rounds of sub-MIPs inside sub-MIPs, with path
                                           cuts and near-orthogonal selection. 0 gives them the cut
                                           loop of the other sub-MIPs (default 0)
+  --submip-defaults-share S               Give the root, RINS and nested sub-MIPs the root cuts, all
+                                          but tableau cuts, the reductions and the branching rule of
+                                          a whole solve. Their root cuts may use S times the work of
+                                          the search so far, and at least 20 units. 0 is off
+                                          (default 0)
 
 Branching (MIP):
   --branch-score max|balanced|product|hybrid

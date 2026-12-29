@@ -165,6 +165,7 @@ struct CliOptions {
     std::optional<mipx::Int> submip_stall_nodes;
     std::optional<mipx::Int> submip_plunge_depth;
     std::optional<mipx::Int> nested_submip_cut_rounds;
+    std::optional<double> submip_defaults_share;
     bool pre_root_lpfree = false;
     double pre_root_work = 5.0e4;
     mipx::Int pre_root_rounds = 24;

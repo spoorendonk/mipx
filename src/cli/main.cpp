@@ -901,6 +901,16 @@ int Cli::run(int argc, char* argv[]) {
                 return 1;
             }
             nested_submip_cut_rounds = rounds;
+        } else if (arg == "--submip-defaults-share" && i + 1 < argc) {
+            const std::string_view value = argv[++i];
+            const auto end = value.data() + value.size();
+            double share = -1.0;
+            const auto [parsed, ec] = std::from_chars(value.data(), end, share);
+            if (ec != std::errc{} || parsed != end || !(share >= 0.0 && std::isfinite(share))) {
+                std::fprintf(stderr, "--submip-defaults-share requires a non-negative number\n");
+                return 1;
+            }
+            submip_defaults_share = share;
         } else if (arg == "--submip-rens") {
             submip_rens = true;
         } else if (arg == "--no-submip-rens") {
@@ -1657,6 +1667,9 @@ int Cli::run(int argc, char* argv[]) {
             }
             if (nested_submip_cut_rounds) {
                 solver.setNestedSubMipCutRounds(*nested_submip_cut_rounds);
+            }
+            if (submip_defaults_share) {
+                solver.setSubMipDefaultsShare(*submip_defaults_share);
             }
             if (submip_rens) {
                 solver.setSubMipRensEnabled(*submip_rens);

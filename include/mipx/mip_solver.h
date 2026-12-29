@@ -813,6 +813,13 @@ public:
         }
         return kDefaultRootCutLimits;
     }
+    /// End the root cut loop before a round once its LPs and its separation have
+    /// used `work` units (MipResult::work_units), whatever the limits above. The
+    /// first round always runs. It takes the place of their time share, so the
+    /// loop's end does not depend on the clock. kInf, the default, is no limit;
+    /// a negative value is zero.
+    void setRootCutWorkLimit(double work) { root_cut_work_limit_ = std::max(0.0, work); }
+    [[nodiscard]] double getRootCutWorkLimit() const { return root_cut_work_limit_; }
     /// Separate cutting planes; on by default.
     void setCutsEnabled(bool e) { cuts_enabled_ = e; }
     [[nodiscard]] bool getCutsEnabled() const { return cuts_enabled_; }
@@ -1211,6 +1218,17 @@ public:
         nested_submip_cut_rounds_ = std::max<Int>(0, rounds);
     }
     [[nodiscard]] Int getNestedSubMipCutRounds() const { return nested_submip_cut_rounds_; }
+    /// Give the root sub-MIPs, RINS's and those nested in them the cuts, the
+    /// reductions and the branching rule that a whole solve has by default and
+    /// they otherwise do without, all but the tableau cuts, the cuts at nodes, the
+    /// root restart and the cost perturbations of the root cut LPs. The root cut
+    /// loop of each may use `share` times the work that the search which starts it
+    /// has used so far (since its root restart, if there was one), and at least 20
+    /// units (setRootCutWorkLimit).
+    /// setNestedSubMipCutRounds then does nothing. Zero, the default, leaves all of
+    /// it off.
+    void setSubMipDefaultsShare(double share) { submip_defaults_share_ = std::max(0.0, share); }
+    [[nodiscard]] double getSubMipDefaultsShare() const { return submip_defaults_share_; }
     void setSymmetryEnabled(bool enabled) { symmetry_enabled_ = enabled; }
     /// Run detectSymmetry() on the presolved model and log what it finds
     /// when the log is verbose. Report-only: nothing in the solve reads it and
@@ -2446,6 +2464,11 @@ private:
     /// when the solve has used `lp_iterations` (HiGHS's moreHeuristicsAllowed
     /// at the root): 5% of them and 10000, or 80% in a sub-MIP.
     [[nodiscard]] Real rootSubMipLpAllowance(Int lp_iterations) const;
+    /// This search's work so far: `total_work`, which leaves the root cuts'
+    /// separation out, with it.
+    [[nodiscard]] double searchWork(double total_work) const {
+        return total_work + static_cast<double>(root_cut_family_stats_.work()) * 1e-6;
+    }
     /// The root sub-MIP RENS (#718) on the root LP `lp`, whose bounds and
     /// basis it puts back. It moves `incumbent` and `best_solution` and
     /// submits to `solutions` when it improves on them. Fills
@@ -2703,6 +2726,7 @@ private:
     Int max_cut_rounds_ = 20;
     RootCutLimits root_cut_limits_{};
     bool root_cut_limits_set_ = false;  // else getRootCutLimits() gives the default
+    double root_cut_work_limit_ = kInf;
     bool root_cut_recheck_ = true;
     bool root_cut_orthogonal_selection_ = true;
     bool root_cut_retry_backoff_ = true;
@@ -2806,6 +2830,8 @@ private:
     Int submip_stall_nodes_ = 12;
     Int submip_plunge_depth_ = 100;
     Int nested_submip_cut_rounds_ = 0;
+    double submip_defaults_share_ = 0.0;
+    double work_before_submip_ = 0.0;  // This search's, where it last started a sub-MIP.
     bool conflicts_enabled_ = true;
     bool conflict_activity_branching_enabled_ = false;
     bool conflict_branch_override_enabled_ = true;

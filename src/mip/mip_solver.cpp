@@ -1688,7 +1688,8 @@ void logSymmetryDetection(Logger& log, const LpProblem& problem) {
 }  // namespace
 
 MipSolver::MipSolver() {
-    // Measured together, on whole solves only (#915): loadSubMip() undoes both.
+    // Measured together, on whole solves only (#915): loadSubMip() undoes both,
+    // unless it keeps a whole solve's defaults (setSubMipDefaultsShare).
     branching_rule_.setScoreMode(BranchScoreMode::Hybrid);
     branching_rule_.setStrongBranchLpBudgetEnabled(true);
 }
@@ -6364,6 +6365,7 @@ void MipSolver::solveSerial(DualSimplexSolver& lp, NodeQueue& queue, Int& nodes_
                     charge_limit = std::max(kSubMipRinsCallFloor,
                                             treeHeuristicLimit(effort) - effort.heuristic);
                 }
+                work_before_submip_ = searchWork(total_work);
                 runSubMipRins(lp, node_primals, root_primals, nodes_explored, total_lp_iters,
                               allowed, charge_limit, solution_pool, incumbent, best_solution);
                 auto& s = last_submip_rins_stats_;
@@ -10610,8 +10612,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         root_submip_history_.earlier_lp_iterations += static_cast<Real>(total_lp_iters);
         root_submip_history_.earlier_root_lp_iterations += static_cast<Real>(root_lp_iters);
         MipResult result =
-            runRootRestart(incumbent, std::move(best_solution),
-                           total_work + static_cast<double>(root_cut_family_stats_.work()) * 1e-6,
+            runRootRestart(incumbent, std::move(best_solution), searchWork(total_work),
                            reportedBound(root_bound, incumbent), std::move(observer));
         result.lp_iterations += total_lp_iters;
         result.work_units = canonicalReportedWork(result.work_units + total_work);
@@ -11194,6 +11195,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     }
 
     if (root_submips && root_int_inf > 0 && rootSubMipAllowed()) {
+        work_before_submip_ = searchWork(total_work);
         runRootReducedCostSubMip(lp, root_bound, total_lp_iters, solution_pool, incumbent,
                                  best_solution);
         finishRootSubMip("Root reduced-cost sub-MIP", root_reduced_cost_stats_);
@@ -11201,6 +11203,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     if (root_int_inf > 0 &&
         (root_submips_enabled_ ? root_submips && rootSubMipAllowed()
                                : submip_rens_enabled_ && incumbent == kInf && timeLeft() > 0.0)) {
+        work_before_submip_ = searchWork(total_work);
         runRootSubMipRens(lp, root_primals, root_lp_iters, total_lp_iters, solution_pool, incumbent,
                           best_solution);
         finishRootSubMip("Sub-MIP RENS", submip_rens_stats_);
@@ -12015,17 +12018,18 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
     // would end the loop at a different round each run (#808).
     const auto cut_loop_start = Deadline::Clock::now();
     const bool share_by_clock = parallel_mode_ == ParallelMode::Opportunistic;
+    const auto cutLoopWork = [&] {
+        return cut_node_work + static_cast<double>(total_family_stats.work()) * 1e-6;
+    };
     const auto timeShareUsed = [&] {
-        if (root_limits.time_share <= 0.0) {
+        if (root_limits.time_share <= 0.0 || root_cut_work_limit_ < kInf) {
             return false;
         }
         if (share_by_clock) {
             return std::chrono::duration<double>(Deadline::Clock::now() - cut_loop_start).count() >=
                    root_limits.time_share * time_limit_;
         }
-        const double separation_work = static_cast<double>(total_family_stats.work()) * 1e-6;
-        return cut_node_work + separation_work >=
-               root_limits.time_share * cut_share_seconds_ * kWorkUnitsPerSecond;
+        return cutLoopWork() >= root_limits.time_share * cut_share_seconds_ * kWorkUnitsPerSecond;
     };
     // Should the LP before a failed solve not re-solve either, go back to the LP
     // the cuts started from, whose point the caller still has.
@@ -12079,6 +12083,13 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
             if (verbose_) {
                 log_.log("  cut-round %d: root cut time share %g used, cut loop stopped\n",
                          round + 1, root_limits.time_share);
+            }
+            break;
+        }
+        if (round > 0 && cutLoopWork() >= root_cut_work_limit_) {
+            if (verbose_) {
+                log_.log("  cut-round %d: root cut work limit %g reached, cut loop stopped\n",
+                         round + 1, root_cut_work_limit_);
             }
             break;
         }

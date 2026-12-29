@@ -2385,4 +2385,28 @@ TEST_CASE("CLI: --nested-submip-cut-rounds reaches the sub-MIPs", "[cli]") {
     }
 }
 
+TEST_CASE("CLI: --submip-defaults-share reaches the sub-MIPs", "[cli]") {
+    const std::string base = "'" + testDataDir() +
+                             "/root_cuts_mip.lp' --threads 1 --no-cuts --no-root-restart "
+                             "--no-cutoff-probing --verbose --submip-rins ";
+    const auto iterations = [&](const std::string& option) {
+        CAPTURE(option);
+        const auto run = runSolver(base + option);
+        CHECK(run.exit_code == 0);
+        CHECK(run.mentions("Objective: 2.5800000000e+02"));
+        std::smatch total;
+        REQUIRE(std::regex_search(run.output, total, std::regex("LP iterations: ([0-9]+)")));
+        return total.str(1);
+    };
+    const std::string off = iterations("--submip-defaults-share 0");
+    CHECK(iterations("") == off);
+    CHECK(iterations("--submip-defaults-share 1") != off);
+    for (const char* bad : {"off", "-1", "3x", "inf", "nan"}) {
+        CAPTURE(bad);
+        const auto refused = runSolver(base + "--submip-defaults-share " + bad);
+        CHECK(refused.exit_code == 1);
+        CHECK(refused.mentions("--submip-defaults-share requires a non-negative number"));
+    }
+}
+
 #endif  // MIPX_HAS_SOLVE_BINARY && !_WIN32
