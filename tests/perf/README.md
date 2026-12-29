@@ -460,6 +460,32 @@ the integral, and the report names the improvements whose time a log lacks. Its
 tests: `uv run --no-project --with pytest pytest
 tests/perf/test_run_miplib_benchmark.py`.
 
+### MIPfeas (#1101)
+
+[MIPfeas](https://gams.com/blog/2026/03/expanding-the-focus-introducing-the-mipfeas-benchmark/)
+scores how soon a solver has good points, on the same set without its 7 infeasible
+instances: 233, at 600 s and a gap tolerance of 0. `--mipfeas` runs that, and
+`--draw N` only N instances of it, drawn at random by `--seed`:
+
+```bash
+python3 tests/perf/run_miplib_benchmark.py --highs path/to/highs --out results --mipfeas --window 7000
+python3 tests/perf/run_miplib_benchmark.py --highs path/to/highs --out draw --mipfeas --draw 40 --seed 1
+```
+
+The report's section "MIPfeas" (in any run whose manifest has the reference
+values, with or without `--mipfeas`) has the score of each solve (`mipfeas_score.py`): the primal integral divided by the time limit, 2
+before the first point, so from 0 (best) to 2, and the geometric mean with a shift
+of 0.001. That is not the primal integral of the section above. Its table puts the
+instances that cost mipx the most against HiGHS first, with the part of the score
+that is the wait for the first point. The column `mipfeas` of
+`miplib_benchmark.csv` is the reference value MIPfeas scores against. It differs
+from `optimum` on binkar10_1 and neos-3754480-nidda.
+
+`mipfeas_score.py` says where its rules differ from the published script's. A score
+here is not comparable with the published ones: they are from another machine and,
+for most solvers, from all of its cores. Its tests: `uv run --no-project --with
+pytest pytest tests/perf/test_mipfeas_score.py`.
+
 ### Where the time goes, by stage and by kernel (#888)
 
 `run_mip_profile.py` runs the same panel (originals only, unless `--copies`)

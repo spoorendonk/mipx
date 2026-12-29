@@ -7,6 +7,10 @@ solved by both solvers on defaults with one thread, one after the other in the
 same job slot, the solver that goes first alternating, and the instances in a
 seeded random order.
 
+With --mipfeas it is the MIPfeas benchmark (#1101): the 233 feasible instances,
+and a gap tolerance of 0 for both solvers. --draw N solves only the first N
+instances of the random order, a random sample of the set.
+
 Usage:
   run_miplib_benchmark.py --highs BIN --out DIR [--mipx BIN] [--window S] ...
   run_miplib_benchmark.py --report DIR    # write DIR's tables again, solve nothing
@@ -41,7 +45,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from highs_panel_report import ARMS
+from highs_panel_report import ARMS, GAP_RULE
 from miplib_benchmark_report import write_report
 from run_highs_panel import (
     GRACE,
@@ -67,12 +71,16 @@ Pair = tuple[str, tuple[str, ...]]  # an instance, and its solvers in the order 
 
 
 def read_set(path: Path) -> dict[str, dict[str, Any]]:
-    """Each instance's status (optimal, best or infeasible), optimum and hash."""
+    """Each instance's status (optimal, best or infeasible), optimum and hash.
+
+    `mipfeas` is the value MIPfeas scores it against, None if it leaves it out.
+    """
     with path.open(newline="") as f:
         return {
             row["name"]: {
                 "status": row["status"],
                 "optimum": float(row["optimum"]) if row["optimum"] else None,
+                "mipfeas": float(row["mipfeas"]) if row["mipfeas"] else None,
                 "sha256": row["sha256"],
             }
             for row in csv.DictReader(f)
@@ -81,7 +89,9 @@ def read_set(path: Path) -> dict[str, dict[str, Any]]:
 
 def smoke_set() -> dict[str, dict[str, Any]]:
     return {
-        i.name: {"status": "optimal", "optimum": i.optimum, "sha256": i.sha256}
+        i.name: {
+            "status": "optimal", "optimum": i.optimum, "mipfeas": i.optimum, "sha256": i.sha256
+        }
         for i in read_panel(PANEL, "smoke")
     }
 
@@ -100,8 +110,16 @@ def pair_done(folder: Path) -> bool:
 class Window:
     """Solves pairs in job slots until none is left, time is up or it is stopped."""
 
-    def __init__(self, binaries: dict[str, Path], models: Path, out: Path, cap: float) -> None:
+    def __init__(
+        self,
+        binaries: dict[str, Path],
+        models: Path,
+        out: Path,
+        cap: float,
+        gap: float = GAP_RULE,
+    ) -> None:
         self.binaries, self.models, self.out, self.cap = binaries, models, out, cap
+        self.gap = gap
         self.stopped = False
         self.running: set[Solve] = set()
         self.lock = threading.Lock()
@@ -111,6 +129,19 @@ class Window:
         self.stopped = True
         for solve in list(self.running):
             solve.send(signal.SIGTERM)
+
+    def gap_args(self, arm: str, folder: Path) -> list[str]:
+        """The options that set the relative gap tolerance, none for the solvers' default.
+
+        HiGHS takes it only from an options file, written here.
+        """
+        if self.gap == GAP_RULE:
+            return []
+        if arm == "mipx":
+            return ["--gap-tol", f"{self.gap:g}"]
+        options = folder / "highs.opt"
+        options.write_text(f"mip_rel_gap = {self.gap:g}\n")
+        return ["--options_file", str(options)]
 
     def solve_pair(self, pair: Pair) -> None:
         name, order = pair
@@ -124,6 +155,7 @@ class Window:
             )  # fmt: skip
             if arm == "mipx":
                 args.append("--log-incumbents")
+            args += self.gap_args(arm, folder)
             if self.stopped:
                 return
             solve = Solve(args, folder / f"{arm}.log", self.cap)
@@ -160,7 +192,8 @@ def write_manifest(out: Path, manifest: dict[str, Any]) -> None:
     if path.is_file():
         first = json.loads(path.read_text())
         # A checkout that moved on is no matter: the binaries are the ones that count.
-        differ = [k for k in manifest if k not in ("commit", "started") and first[k] != manifest[k]]
+        free = ("commit", "started")
+        differ = [k for k in manifest if k not in free and first.get(k) != manifest[k]]
         if differ:
             raise SystemExit(f"{out} was started with another {', '.join(differ)}")
         return
@@ -173,6 +206,11 @@ def run(args: argparse.Namespace, end: float) -> bool:
     """Solves the pairs that fit the window. True once every pair is done."""
     binaries = {"mipx": args.mipx.resolve(strict=True), "highs": args.highs.resolve(strict=True)}
     known = smoke_set() if args.smoke else read_set(SET)
+    if args.mipfeas:
+        known = {name: entry for name, entry in known.items() if entry["mipfeas"] is not None}
+    pairs = plan_pairs(list(known), args.seed)[: args.draw]
+    drawn = {name for name, _ in pairs}
+    known = {name: entry for name, entry in known.items() if name in drawn}
     out, models = args.out.resolve(), args.models.resolve()
     models.mkdir(parents=True, exist_ok=True)
     for name, entry in known.items():
@@ -185,14 +223,14 @@ def run(args: argparse.Namespace, end: float) -> bool:
         "binaries": {arm: digest(path) for arm, path in binaries.items()},
         "machine": f"{cpu_name()}, {os.cpu_count()} logical CPUs, {platform.system()}",
         "time_limit": args.time_limit,
+        "gap": 0.0 if args.mipfeas else GAP_RULE,
         "jobs": args.jobs,
         "seed": args.seed,
         "models": str(models),
         "instances": known,
     }
     write_manifest(out, manifest)
-    pairs = plan_pairs(list(known), args.seed)
-    window = Window(binaries, models, out, args.time_limit)
+    window = Window(binaries, models, out, args.time_limit, manifest["gap"])
     for number in (signal.SIGINT, signal.SIGTERM):
         signal.signal(number, window.stop)
     window.run([p for p in pairs if not pair_done(out / p[0])], args.jobs, end)
@@ -213,6 +251,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--time-limit", type=float, default=600.0)
     parser.add_argument("--window", type=float, default=math.inf, metavar="S")
     parser.add_argument("--seed", type=int, default=902, help="of the instances' order")
+    parser.add_argument("--draw", type=int, metavar="N", help="only N instances, by --seed")
+    parser.add_argument("--mipfeas", action="store_true", help="MIPfeas's instances and gap of 0")
     parser.add_argument("--smoke", action="store_true", help="two easy instances, for seconds")
     parser.add_argument("--report", type=Path, metavar="DIR", help="only write DIR's report again")
     args = parser.parse_args(argv)
@@ -220,6 +260,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         parser.error("--highs and --out are needed for a run")
     if args.window < len(ARMS) * (args.time_limit + GRACE):
         parser.error("--window is too short for one pair")
+    if args.draw is not None and args.draw < 1:
+        parser.error("--draw needs at least one instance")
     return args
 
 

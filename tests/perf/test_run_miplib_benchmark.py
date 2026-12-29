@@ -33,6 +33,18 @@ def test_set_has_the_240_instances_and_their_answers() -> None:
     assert all((k["optimum"] is None) == (k["status"] == "infeasible") for k in known.values())
 
 
+def test_mipfeas_is_the_feasible_instances_with_its_own_values() -> None:
+    known = runner.read_set(runner.SET)
+    assert all((k["mipfeas"] is None) == (k["status"] == "infeasible") for k in known.values())
+    differ = [
+        name
+        for name, k in known.items()
+        if k["mipfeas"] is not None
+        and abs(k["mipfeas"] - k["optimum"]) > 1e-9 * max(1.0, abs(k["optimum"]))
+    ]
+    assert differ == ["binkar10_1", "neos-3754480-nidda"]
+
+
 # --- The incumbents ---
 
 HIGHS_ROWS = [
@@ -179,6 +191,8 @@ def stand_in(path: Path, seconds: float = 0.0) -> Path:
         "import os, sys, time\n"
         "t = time.monotonic()\n"
         f"time.sleep({seconds})\n"
+        "with open('args-' + os.path.basename(sys.argv[0]), 'w') as f:\n"
+        "    f.write(' '.join(sys.argv[1:]))\n"
         "with open('../calls', 'a') as f:\n"
         "    f.write(f'{os.getcwd()} {os.path.basename(sys.argv[0])} {t} {time.monotonic()}\\n')\n"
     )
@@ -210,6 +224,44 @@ def test_a_pair_runs_one_solver_after_the_other_in_its_order(tmp_path: Path) -> 
     assert {name: tuple(arm for arm, *_ in solves) for name, solves in done.items()} == dict(pairs)
     assert all(first[2] <= second[1] for first, second in done.values())
     assert all(runner.pair_done(run.out / name) for name, _ in pairs)
+
+
+def test_a_gap_tolerance_is_given_to_both_solvers(tmp_path: Path) -> None:
+    run = window(tmp_path)
+    assert run.gap_args("mipx", tmp_path) == run.gap_args("highs", tmp_path) == []
+    run.gap = 0.0
+    assert run.gap_args("mipx", tmp_path) == ["--gap-tol", "0"]
+    assert run.gap_args("highs", tmp_path) == ["--options_file", str(tmp_path / "highs.opt")]
+    assert (tmp_path / "highs.opt").read_text() == "mip_rel_gap = 0\n"
+
+
+@pytest.mark.parametrize("mipfeas", [True, False])
+def test_mipfeas_and_draw_reach_the_solvers_and_the_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mipfeas: bool
+) -> None:
+    def entry(value: float | None) -> dict[str, object]:
+        return {"status": "optimal", "optimum": 1.0, "mipfeas": value, "sha256": ""}
+
+    known = {f"i{k}": entry(1.0) for k in range(9)} | {f"left{k}": entry(None) for k in range(9)}
+    monkeypatch.setattr(runner, "read_set", lambda _: known)
+    monkeypatch.setattr(runner, "fetch", lambda *_: None)
+    monkeypatch.setattr(runner, "first_line", lambda _: "HiGHS")  # not the stand-in, here
+    monkeypatch.setattr(runner.signal, "signal", lambda *_: None)
+    solvers = {arm: stand_in(tmp_path / arm) for arm in runner.ARMS}
+    out = tmp_path / "out"
+    args = ["--mipx", str(solvers["mipx"]), "--highs", str(solvers["highs"]), "--out", str(out)]
+    args += ["--models", str(tmp_path), "--jobs", "1", "--time-limit", "5"]
+    assert runner.run(runner.parse_args([*args, "--draw", "4", *["--mipfeas"] * mipfeas]), math.inf)
+    manifest = json.loads((out / "manifest.json").read_text())
+    names = [n for n in known if not mipfeas or n.startswith("i")]
+    drawn = [name for name, _ in runner.plan_pairs(names, 902)[:4]]
+    assert sorted(manifest["instances"]) == sorted(drawn) == sorted(calls(out))
+    assert manifest["gap"] == (0.0 if mipfeas else 1e-4)
+    for name in drawn:
+        assert ("--gap-tol 0" in (out / name / "args-mipx").read_text()) == mipfeas
+        assert ("--options_file" in (out / name / "args-highs").read_text()) == mipfeas
+    with pytest.raises(SystemExit, match="gap"):  # another window of the other kind
+        runner.run(runner.parse_args([*args, "--draw", "4", *["--mipfeas"] * (not mipfeas)]), 0)
 
 
 def test_half_a_pair_is_not_done_and_is_solved_again_whole(tmp_path: Path) -> None:
@@ -300,6 +352,7 @@ def test_report_of_a_run(tmp_path: Path) -> None:
         (folder / f"{arm}.json").write_text('{"code": 0, "wall": 2.0, "load": 1.0}')
     text = report.write_report(tmp_path)
     assert "1 of 2 instances" in text
+    assert "### MIPfeas" not in text  # as the manifest is from before it
     assert "| solved, of 1 | 1 | 0 |" in text
     assert "- HiGHS on t: claims Optimal at 3.0, the optimum is 2" in text
     assert "- HiGHS on t: 3 by 2.0 s" in text
@@ -311,3 +364,40 @@ def test_report_of_a_run(tmp_path: Path) -> None:
         "t,highs,2.000,3.0,0",
     ]
     assert report.write_report(tmp_path) == text  # from the checks kept
+    manifest["instances"] = {"t": {**known, "mipfeas": 2.0}}
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    text = report.write_report(tmp_path)
+    # 1 s at 2 and 1 s at 0.5, over 10 s; HiGHS claims a wrong optimum at 2 s.
+    assert "| t | -2.08 | 0.2500 | 0.2000 | 1.0 | 0.00 | 2.0000 | 0.4000 | 2.0 | 33.33 |" in text
+    assert "- HiGHS on t: ends at 2.0 s with 3, the optimum is 2" in text
+    # So does an early end that claims nothing, but not a crash.
+    (folder / "highs.log").write_text(HIGHS.replace("Optimal", "Unknown"))
+    (folder / "highs.json").write_text('{"code": 1, "wall": 2.0, "load": 1.0}')
+    assert "- HiGHS on t: ends at 2.0 s with 3" in report.write_report(tmp_path)
+    (folder / "highs.json").write_text('{"code": -9, "wall": 2.0, "load": 1.0}')
+    assert "- HiGHS on t: ends" not in report.write_report(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("value", "known", "gap", "refused"),
+    [
+        # The optimum is better than MIPfeas's value, as on binkar10_1.
+        (100.0, {"status": "optimal", "optimum": 100.0, "mipfeas": 101.0}, 0.0, False),
+        (99.0, {"status": "optimal", "optimum": 100.0, "mipfeas": 101.0}, 0.0, True),
+        (99.0, {"status": "best", "optimum": 100.0, "mipfeas": 100.0}, 0.0, False),
+        (100.005, {"status": "optimal", "optimum": 100.0, "mipfeas": 100.0}, 1e-4, False),
+        (100.005, {"status": "optimal", "optimum": 100.0, "mipfeas": 100.0}, 0.0, True),
+        (100.005, {"status": "optimal", "optimum": 100.0, "mipfeas": 100.0}, None, False),
+    ],
+)
+def test_mipfeas_takes_what_is_known_of_the_instance_and_the_run(
+    value: float, known: dict[str, object], gap: float | None, refused: bool
+) -> None:
+    result = report.Result(
+        "t", "mipx", 2.0, 0, 1.0, Log("Optimal", value), [Improvement(1.0, value)], [],
+        solved=True, integral=0.0,
+    )  # fmt: skip
+    manifest = {"time_limit": 10.0, "instances": {"t": known}}
+    manifest |= {} if gap is None else {"gap": gap}
+    score, _ = report.mipfeas_scores({"t": {"mipx": result, "highs": result}}, manifest)["t"]
+    assert bool(score.refused) == refused

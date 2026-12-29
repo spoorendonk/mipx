@@ -12,7 +12,8 @@ It writes OUT/report.md and OUT/incumbents.csv, every improvement of every
 solve, and keeps each solution's check against the model in <arm>.check.json:
 reading the largest models takes minutes. Delete those files to check again.
 
-The log readers and the checks are the panel's (highs_panel_report.py).
+The log readers and the checks are the panel's (highs_panel_report.py), the
+MIPfeas scores are mipfeas_score.py's.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import mipfeas_score
 from highs_panel_report import (
     ARMS,
     CLAIMS,
@@ -255,6 +257,27 @@ def read_results(out: Path, manifest: dict[str, Any]) -> Pairs:
     return pairs
 
 
+def mipfeas_scores(pairs: Pairs, manifest: dict[str, Any]) -> mipfeas_score.Scores:
+    """MIPfeas's score of each finished solve of an instance that is in it."""
+    cap, gap = manifest["time_limit"], manifest.get("gap", GAP_RULE)
+
+    def score(result: Result, known: dict[str, Any]) -> mipfeas_score.Score:
+        z = known["mipfeas"]
+        unproven = known["status"] == "best"
+        return mipfeas_score.score(
+            [(i.time, i.value) for i in result.found], z, cap,
+            floor=-math.inf if unproven else min(z, known["optimum"]),
+            ended=result.wall if result.code >= 0 else None, gap=gap,  # else a signal's
+        )  # fmt: skip
+
+    instances = manifest["instances"]
+    return {
+        name: (score(pair["mipx"], instances[name]), score(pair["highs"], instances[name]))
+        for name, pair in pairs.items()
+        if instances[name].get("mipfeas") is not None
+    }
+
+
 # --- The tables ---
 
 
@@ -369,12 +392,13 @@ def setup_text(manifest: dict[str, Any], pairs: Pairs) -> str:
     arms = manifest["binaries"]
     total = len(manifest["instances"])
     unproven = [n for n, k in manifest["instances"].items() if k["status"] == "best"]
+    gap = f"gap tolerance {manifest['gap']:g}, " if "gap" in manifest else ""
     text = (
         f"{len(pairs)} of {total} instances. mipx (SHA-256 `{arms['mipx']}`) run from a checkout "
         f"at {manifest['commit']}, {manifest['highs_version']} (SHA-256 `{arms['highs']}`). "
         f"{manifest['machine']}. Defaults, one thread, {manifest['time_limit']:g} s, "
-        f"{manifest['jobs']} solves at a time, an instance's two solves one after the other in "
-        f"alternating order, the instances in random order (seed {manifest['seed']}). 1-minute "
+        f"{gap}{manifest['jobs']} solves at a time, an instance's two solves one after the other "
+        f"in alternating order, the instances in random order (seed {manifest['seed']}). 1-minute "
         f"load at the starts {min(loads):.1f} to {max(loads):.1f}. Started {manifest['started']}.\n"
     )
     if unproven:
@@ -415,6 +439,8 @@ def write_report(out: Path) -> str:
         ("Improvements without a time in the log", untimed_list(pairs)),
         ("Every instance", instance_table(pairs)),
     ]
+    if scores := mipfeas_scores(pairs, manifest):
+        sections.append(("MIPfeas", mipfeas_score.section(scores, manifest["time_limit"])))
     text = "\n".join(f"### {title}\n\n{body}" for title, body in sections)
     (out / "report.md").write_text(text)
     write_incumbents(out, pairs)
