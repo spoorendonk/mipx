@@ -84,6 +84,9 @@ struct PostsolveDoubletonEquality {
     Real eliminated_lower;
     Real eliminated_upper;
     Index orig_row = -1;  ///< The equation, or -1 when no one row gave it.
+    /// How far below rhs the row may be: where the eliminated column's bounds
+    /// need it, postsolve leaves the row there.
+    Real width = 0.0;
 };
 
 /// Two continuous parallel columns of equal cost ratio, A_removed = scale *
@@ -1523,6 +1526,10 @@ private:
     /// moves of their other rows (#1082). Only moveCarriesTooFar reads it: once
     /// such a column is substituted, the fold charges the move itself.
     std::vector<Real> row_carried_;
+    /// What postsolve may move the objective by where it holds the columns that
+    /// doubletons with a width substituted to their own bounds (#1093). What a
+    /// row's move costs through its other columns is not in it.
+    Real objective_displacement_ = 0.0;
     /// Whether the model presolve was given has an integer column.
     bool mip_ = false;
     /// The rows dropped into a column's bounds, a list per column from its

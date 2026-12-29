@@ -1816,6 +1816,19 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
         const Real best_a_keep = elim_first ? a1 : a0;
 
         const Real rhs = lp.row_upper[i];
+        // Sides up to kTol apart count as an equation, held at the upper one. In
+        // a MIP x_k's bounds are projected from both: from the upper one alone
+        // they cut off points that hold as written (#1093). An LP's folds are
+        // not held to the limits that keep the width small in x_e's other rows.
+        const Real low_side = mip_ ? std::min(rhs, lp.row_lower[i]) : rhs;
+        // Postsolve's clamp of x_e then moves the objective too, by no more in
+        // all than a tenth of the 1e-6 within which a node is pruned.
+        constexpr Real kMaxObjectiveMove = 1e-7;
+        const Real objective_move =
+            low_side < rhs ? std::abs(lp.obj[best_elim] / best_a_elim) * (rhs - low_side) : 0.0;
+        if (objective_displacement_ + objective_move > kMaxObjectiveMove) {
+            continue;
+        }
         const Real alpha = rhs / best_a_elim;
         const Real ratio = best_a_keep / best_a_elim;
         const Real beta = -ratio;
@@ -1909,17 +1922,25 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
                 valid_updates = false;
                 break;
             }
+            const Real displaced = std::abs(a_row_elim / best_a_elim) * pivotDisplacement(lp, i);
+            // Postsolve's clamp of x_e moves this row by up to its share of row
+            // i's width, also where the check above found no column to protect:
+            // the fold may leave the row none.
+            if (low_side < rhs && movesTooFarFor(1.0, row_displacement_[row] + displaced)) {
+                valid_updates = false;
+                break;
+            }
             // As candidateFeasible admitted it, on the same arithmetic.
             const bool erase = options_.enable_doubleton_cancellation && has_keep &&
                                a_row_keep != 0.0 && new_keep == 0.0;
-            updates.push_back({row, shift, inherited, coef_inherited,
-                               std::abs(a_row_elim / best_a_elim) * pivotDisplacement(lp, i),
-                               new_keep, write && !erase, !has_keep && write, erase});
+            updates.push_back({row, shift, inherited, coef_inherited, displaced, new_keep,
+                               write && !erase, !has_keep && write, erase});
         }
         if (!valid_updates) {
             continue;
         }
 
+        objective_displacement_ += objective_move;
         lp.obj_offset += lp.obj[best_elim] * alpha;
         noteOffset(lp.obj_offset);
         lp.obj[best_keep] =
@@ -1981,7 +2002,11 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
             }
             // x_e >= bound bounds x_k from below when beta > 0.
             const bool kept_lower = (beta > 0.0) == eliminated_lower;
-            const Real implied = projectedBound(rhs, best_a_elim, bound, best_a_keep, kept_lower);
+            // The side that leaves x_k the most room. At the lower one, x_e =
+            // alpha + beta x_k passes its bound, and postsolve's clamp then
+            // puts row i between its sides.
+            const Real side = kept_lower == (best_a_keep > 0.0) ? low_side : rhs;
+            const Real implied = projectedBound(side, best_a_elim, bound, best_a_keep, kept_lower);
             if (std::isnan(implied)) {
                 return;
             }
@@ -2017,9 +2042,10 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
         }
         // Bounds crossed within kTol fix x_k, uncrossed so the reduced LP does
         // not read them as infeasible. The projected side wins: it keeps x_e
-        // within its bounds but for the projection's outward rounding (a few
-        // ulps of x_e's bound), and so on the row, while x_k misses its own
-        // bound by at most kTol. Its own side would put x_e off by up to
+        // within its bounds but for the row's width in a MIP and the
+        // projection's outward rounding (a few ulps of x_e's bound), and so,
+        // once postsolve clamps x_e, the row between its sides, while x_k
+        // misses its own bound by at most kTol. Its own side would put x_e off by up to
         // kTol |beta| (5e-5 on the #257 model with x1 >= 1 + 5e-9). Past
         // kTol, by the side's rounding only, x_k's own side wins when |beta|
         // < 1: x_e then misses its bound by the crossing times |beta|, less
@@ -2073,7 +2099,8 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
         ++changes;
 
         postsolve_stack_.push(PostsolveDoubletonEquality{best_elim, best_keep, best_a_elim,
-                                                         best_a_keep, rhs, elim_lb, elim_ub, i});
+                                                         best_a_keep, rhs, elim_lb, elim_ub, i,
+                                                         rhs - low_side});
     }
 
     return changes;
@@ -8127,6 +8154,7 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
     row_coef_rounding_.assign(lp.num_rows, 0.0);
     row_displacement_.assign(lp.num_rows, 0.0);
     row_carried_.assign(lp.num_rows, 0.0);
+    objective_displacement_ = 0.0;
     mip_ = lp.hasIntegers();
     row_coef_rel_.assign(lp.num_rows, 0.0);
     row_coef_rel_abs_.assign(lp.num_rows, 0.0);
@@ -9445,6 +9473,7 @@ std::vector<SparseRow> PostsolveStack::mapRowsForward(std::span<const SparseRow>
                         if (ratio != 0.0) {
                             moveConstant(ratio * op.rhs);
                             add(op.kept_col, -ratio * op.a_kept);
+                            relax(-ratio, 0.0, op.width);
                         }
                     } else if constexpr (std::is_same_v<T, PostsolveFreeColSubstitution>) {
                         const Real ratio = take(op.orig_col) / op.coeff;

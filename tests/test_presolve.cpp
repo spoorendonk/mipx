@@ -12735,6 +12735,23 @@ TEST_CASE("Presolve: maps a valid row of the loaded model forward", "[presolve]"
         CHECK(mapped[0].upper == 10.0);
         CHECK(work > 0);
     }
+    SECTION("a doubleton with a width gives the row that room") {
+        // 2 <= x2 + x4 <= 3 with x2 in [0, 1]: at x4 = 1, x2 is 1 and not 2.
+        PostsolveStack stack;
+        stack.push(PostsolveDoubletonEquality{2, 4, 1.0, 1.0, 3.0, 0.0, 1.0, 0, 1.0});
+        REQUIRE(stack.postsolve({0.0, 1.0, 0.0}, kept, kCols)[2] == 1.0);
+        const std::vector<SparseRow> rows{{{0, 2}, {1.0, 2.0}, 2.0, 2.0},
+                                          {{0, 2}, {1.0, -2.0}, -2.0, -2.0}};
+        const auto mapped = stack.mapRowsForward(rows, kept, kCols, reduced, work);
+        REQUIRE(mapped.size() == 2);
+        // 2 x2 is 6 - 2 x4, or up to 2 less.
+        CHECK(mapped[0].values == std::vector<Real>{1.0, -2.0});
+        CHECK(mapped[0].lower == -4.0);
+        CHECK(mapped[0].upper == -2.0);
+        CHECK(mapped[1].values == std::vector<Real>{1.0, 2.0});
+        CHECK(mapped[1].lower == 2.0);
+        CHECK(mapped[1].upper == 4.0);
+    }
     SECTION("a relaxed column can leave a side open, or the row with none") {
         PostsolveStack stack;
         stack.push(PostsolveForcingCol{2, 1.0, true, {}});

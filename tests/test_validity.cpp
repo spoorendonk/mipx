@@ -2879,6 +2879,79 @@ TEST_CASE("Regression #1082: a substitution carries no row's move past an intege
     }
 }
 
+// A row with sides 8e-9 apart, taken as an equation at its upper side, bounded the
+// column that stays from that side alone.
+TEST_CASE("Regression #1093: a doubleton with a width keeps the points at its lower side",
+          "[validity]") {
+    constexpr auto C = VarType::Continuous;
+    constexpr auto B = VarType::Binary;
+    struct Model {
+        std::string name;
+        LpProblem lp;
+        std::vector<Real> best;
+    };
+    const std::vector<Model> models = {
+        // x3 went to -4e-9, and 100 times that in the first row made x0 0.
+        {"kept column's bounds",
+         makeModel(Sense::Minimize, {-3, 1, 0, 0}, {0, 0, 1, 0}, {1, 1, 1.000000004, 2},
+                   {B, B, C, C}, {{1e-4, -1e-4, 0, -100}, {0, 0, 1, -1}}, {-kInf, 1},
+                   {0, 1.000000008}),
+         {1, 1, 1, 0}},
+        // The last row holds at the upper side of the first only. Substituting
+        // x1 cancels it, and with x2 at the bound the lower side gives, x1 held
+        // to its own missed that row by 8e-6.
+        {"a row the substitution empties",
+         makeModel(Sense::Minimize, {-1, 0, 1}, {0, 0, 0}, {1, 1, 1}, {B, C, C},
+                   {{0, 1, 1}, {1, 0, 1}, {0, 1000, 1000}}, {1.5, -kInf, 1500.000008},
+                   {1.500000008, 1.75, kInf}),
+         {1, 0.999999999, 0.500000009}},
+        // x1 costs 1e6 times what it is held back by, 8e-9. With x2 at the bound
+        // the lower side gives, x0 = 0 looked 0.004 better than x0 = 1, and was
+        // that much worse.
+        {"a cost on the column substituted",
+         makeModel(Sense::Minimize, {-500000 + 0.004, -1e6, 0}, {0, -1, 0}, {1, 0, 2}, {B, C, C},
+                   {{0, 1, 1}, {-1, 0, 1}}, {0.5, 0}, {0.500000008, kInf}),
+         {1, -0.499999992, 1}}};
+    std::vector<PresolveCase> cases = presolveCases();
+    cases.push_back({"MIP defaults", PresolveOptions::mip()});
+    for (const Model& model : models) {
+        CAPTURE(model.name);
+        REQUIRE(pointFeasible(model.lp, model.best, 1e-9));
+        for (const PresolveCase& pc : cases) {
+            CAPTURE(pc.name);
+            MipSolver solver;
+            solver.setVerbose(false);
+            solver.setNumThreads(1);
+            solver.setRootPresolveOptions(pc.options);
+            solver.load(model.lp);
+            const auto result = solver.solve();
+            REQUIRE(result.status == Status::Optimal);
+            // The point's own cost: the reduced model may have it wrong.
+            CHECK(objective(model.lp, result.solution) <= objective(model.lp, model.best) + 1e-6);
+
+            // The solver solves again without presolve where the point it gets
+            // back misses a row, so presolve's own is looked at too.
+            Presolver presolver;
+            presolver.setOptions(pc.options);
+            presolver.setMaxRounds(pc.max_rounds);
+            const LpProblem reduced = presolver.presolve(model.lp);
+            REQUIRE_FALSE(presolver.isInfeasible());
+            std::vector<Real> point;
+            if (reduced.num_cols > 0) {
+                MipSolver plain;
+                plain.setVerbose(false);
+                plain.setNumThreads(1);
+                plain.setPresolve(false);
+                plain.load(reduced);
+                const auto reduced_result = plain.solve();
+                REQUIRE(reduced_result.status == Status::Optimal);
+                point = reduced_result.solution;
+            }
+            CHECK(pointFeasible(model.lp, presolver.postsolve(point), 1e-6));
+        }
+    }
+}
+
 // Both models end in a row with coefficients of 5e-6, left where terms of 1e3
 // cancel. A feasible point misses it by a hair, and the Chvatal-Gomory step, which
 // scaled the row by 1e6, took that hair for a side one unit up: infeasible.
