@@ -264,7 +264,7 @@ Primal heuristics (MIP):
                                           repeat exactly without --gpu-improve-repeatable (default
                                           off)
   --[no-]gpu-improve-lp-points            Start that search from LP points of the root and the tree
-                                          too. Needs --gpu-improve (default off)
+                                          too. Needs --gpu-improve (default on)
   --[no-]gpu-improve-repeatable           Let that search and the solve take turns, so that a run
                                           that ends before its time limit repeats on the same
                                           device. Not with --parallel-mode opportunistic (default

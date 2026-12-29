@@ -1145,8 +1145,8 @@ public:
     /// setGpuImproveRepeatable says so.
     void setGpuImproveEnabled(bool enabled) { gpu_improve_enabled_ = enabled; }
     [[nodiscard]] bool getGpuImproveEnabled() const { return gpu_improve_enabled_; }
-    /// Give that search the LP points of the root and of tree nodes, to start from. Off by
-    /// default.
+    /// Give that search the LP points of the root and of tree nodes, to start from. On by
+    /// default, and without effect unless setGpuImproveEnabled turns the search on.
     void setGpuImproveLpPointsEnabled(bool enabled) { gpu_improve_lp_points_enabled_ = enabled; }
     [[nodiscard]] bool getGpuImproveLpPointsEnabled() const {
         return gpu_improve_lp_points_enabled_;
@@ -2849,7 +2849,7 @@ private:
     Int pre_root_local_mip_work_ = 400;
     bool pre_root_local_mip_improve_ = false;
     bool gpu_improve_enabled_ = false;
-    bool gpu_improve_lp_points_enabled_ = false;
+    bool gpu_improve_lp_points_enabled_ = true;
     bool gpu_improve_repeatable_ = false;
     bool gpu_improve_test_mode_ = false;
     bool gpu_improve_tree_only_ = false;

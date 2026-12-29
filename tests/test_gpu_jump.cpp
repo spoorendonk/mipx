@@ -902,7 +902,6 @@ TEST_CASE("A solve with a repeatable GPU search repeats", "[heuristics][gpu][mip
             solver.setSubMipRinsEnabled(false);
             solver.setNumThreads(threads);
             solver.setGpuImproveEnabled(true);
-            solver.setGpuImproveLpPointsEnabled(true);
             solver.setGpuImproveRepeatable(true);
             solver.setGpuImproveTestMode(false);
             std::vector<std::string> sources;
