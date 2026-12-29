@@ -1355,6 +1355,96 @@ TEST_CASE("MipSolver: a root LP work cap keeps the optimum, and the path below i
     checkSetCoverIncumbent(lp, at.solution);
 }
 
+// #1112: the root starts from the folded LP's optimum, with no pivot to do.
+TEST_CASE("MipSolver: a folded root LP keeps the optimum and leaves no pivots", "[mip]") {
+    // Vertex cover of a cycle of 9: every row and column folds into one, the
+    // root LP's optimum is 4.5 and the MIP's 5.
+    constexpr Index n = 9;
+    LpProblem lp;
+    lp.num_cols = n;
+    lp.num_rows = n;
+    lp.obj.assign(n, 1.0);
+    lp.col_lower.assign(n, 0.0);
+    lp.col_upper.assign(n, 1.0);
+    lp.col_type.assign(n, VarType::Binary);
+    lp.row_lower.assign(n, 1.0);
+    lp.row_upper.assign(n, kInf);
+    std::vector<Triplet> entries;
+    for (Index i = 0; i < n; ++i) {
+        entries.push_back({i, i, 1.0});
+        entries.push_back({i, (i + 1) % n, 1.0});
+    }
+    lp.matrix = SparseMatrix(n, n, std::move(entries));
+    auto solve = [&](bool folding, MipLpStats& stats) {
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.setNumThreads(1);
+        solver.setPresolve(false);
+        solver.setRootLpFolding(folding);
+        solver.load(lp);
+        const auto result = solver.solve();
+        stats = solver.getLpStats();
+        return result;
+    };
+    MipLpStats stats;
+    const auto off = solve(false, stats);
+    CHECK_FALSE(stats.root_lp_folded_basis);
+    CHECK(stats.root_lp_folded_iterations == 0);
+    const auto on = solve(true, stats);
+    CHECK(stats.root_lp_folded_basis);
+    CHECK(stats.root_lp_folded_iterations > 0);
+    CHECK(stats.root_lp_after_fold_iterations == 0);
+    for (const auto& result : {off, on}) {
+        CHECK(result.status == Status::Optimal);
+        CHECK_THAT(result.objective, WithinAbs(5.0, 1e-6));
+    }
+}
+
+// #1112: the user's LP options, and the cap given with them, hold for the
+// folded root LP too; an LP's defaults, which the cap falls back to, have none.
+TEST_CASE("MipSolver: a folded root LP keeps the user's options and cap", "[mip]") {
+    // Two copies of a set cover fold into one, with pivots enough to be cut.
+    const auto one = buildSlowRootSetCover(40, 300, 4);
+    LpProblem lp;
+    std::vector<Triplet> entries;
+    for (Index copy = 0; copy < 2; ++copy) {
+        for (Index i = 0; i < one.num_rows; ++i) {
+            const auto row = one.matrix.row(i);
+            for (Index k = 0; k < row.size(); ++k) {
+                entries.push_back(
+                    {copy * one.num_rows + i, copy * one.num_cols + row.indices[k], row.values[k]});
+            }
+        }
+        lp.obj.insert(lp.obj.end(), one.obj.begin(), one.obj.end());
+        lp.col_lower.insert(lp.col_lower.end(), one.col_lower.begin(), one.col_lower.end());
+        lp.col_upper.insert(lp.col_upper.end(), one.col_upper.begin(), one.col_upper.end());
+        lp.col_type.insert(lp.col_type.end(), one.col_type.begin(), one.col_type.end());
+        lp.row_lower.insert(lp.row_lower.end(), one.row_lower.begin(), one.row_lower.end());
+        lp.row_upper.insert(lp.row_upper.end(), one.row_upper.begin(), one.row_upper.end());
+    }
+    lp.num_rows = 2 * one.num_rows;
+    lp.num_cols = 2 * one.num_cols;
+    lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, std::move(entries));
+    const auto folds = [&](bool options, std::uint64_t cap) {
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.setNumThreads(1);
+        solver.setPresolve(false);
+        solver.setNodeLimit(1);
+        solver.setRootLpFolding(true);
+        if (options) {
+            solver.setLpOptions(DualSimplexOptions::mip());
+        }
+        solver.setRootLpWorkCap(cap);
+        solver.load(lp);
+        (void)solver.solve();
+        return solver.getLpStats().root_lp_folded_basis;
+    };
+    CHECK(folds(false, 1));
+    CHECK(folds(true, 0));
+    CHECK_FALSE(folds(true, 1));
+}
+
 // The second solve is the one an LP's defaults give, and the search's simplex
 // starts from its basis: from its own, at a cap of 1, it has every pivot to do.
 TEST_CASE("MipSolver: a root LP at its work cap takes the basis of an LP's defaults", "[mip]") {

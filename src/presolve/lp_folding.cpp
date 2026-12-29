@@ -366,14 +366,42 @@ std::vector<Real> LpFold::liftReducedCosts(std::span<const Real> folded) const {
                         "liftReducedCosts: one value per folded column");
 }
 
+std::optional<std::vector<BasisStatus>> liftedBasis(const LpProblem& lp,
+                                                    std::span<const Real> primal,
+                                                    std::span<const Real> reduced_costs,
+                                                    std::span<const Real> duals,
+                                                    const Deadline& deadline) {
+    const auto n = static_cast<std::size_t>(lp.num_cols);
+    const auto m = static_cast<std::size_t>(lp.num_rows);
+    if (primal.size() != n || reduced_costs.size() != n || duals.size() != m) {
+        throw std::invalid_argument("liftedBasis: one value per column, one dual per row");
+    }
+    auto basis = crossoverBasis(lp, primal, reduced_costs, deadline);
+    if (!basis || lp.num_rows == 0) {
+        return basis;
+    }
+    const auto matrix = DualSimplexSolver::makeBasisMatrix(lp.matrix, deadline);
+    if (!matrix) {
+        return std::nullopt;
+    }
+    CrossoverPushStats stats;
+    return pushCrossoverBasis(lp, *matrix, primal, duals, std::move(*basis), deadline, stats);
+}
+
 LpResult crossoverLifted(const LpProblem& lp, std::span<const Real> primal,
-                         std::span<const Real> reduced_costs, DualSimplexSolver& simplex,
-                         const Deadline& deadline) {
+                         std::span<const Real> reduced_costs, std::span<const Real> duals,
+                         DualSimplexSolver& simplex, const Deadline& deadline) {
     const auto n = static_cast<std::size_t>(lp.num_cols);
     if (primal.size() != n || reduced_costs.size() != n) {
         throw std::invalid_argument("crossoverLifted: one value per column");
     }
-    const auto basis = crossoverBasis(lp, primal, reduced_costs, deadline);
+    std::optional<std::vector<BasisStatus>> basis;
+    if (!duals.empty()) {
+        basis = liftedBasis(lp, primal, reduced_costs, duals, deadline);
+    }
+    if (!basis) {
+        basis = crossoverBasis(lp, primal, reduced_costs, deadline);
+    }
     if (!basis) {
         return {Status::TimeLimit, 0.0, 0, 0.0};
     }

@@ -67,10 +67,22 @@ struct LpFold {
 /// tolerance. O(nnz log n) and not interruptible: it takes no deadline.
 [[nodiscard]] std::optional<LpFold> foldLp(const LpProblem& lp);
 
-/// Crossover from a lifted optimum to a basis of @p lp (#654): a basis from
-/// @p primal and @p reduced_costs (one per column, else
-/// std::invalid_argument; their sign does not matter), built as PDLP's
-/// crossover builds one, then the dual simplex from it. Loads @p lp into
+/// An optimal basis of @p lp from a lifted optimum, one entry per
+/// column and then per row: the basis PDLP's crossover builds, then the
+/// barrier's dual and primal pushes from the lifted pair, which is optimal
+/// and complementary already. @p primal and @p reduced_costs have one value
+/// per column and @p duals one per row, else std::invalid_argument; the duals
+/// y are those of reduced costs c - A^T y, as the dual simplex gives them.
+/// Nullopt when @p deadline passes or the pushes fail. The basis is optimal
+/// to the pushes' tolerances: a simplex from it confirms that.
+[[nodiscard]] std::optional<std::vector<BasisStatus>> liftedBasis(
+    const LpProblem& lp, std::span<const Real> primal, std::span<const Real> reduced_costs,
+    std::span<const Real> duals, const Deadline& deadline);
+
+/// Crossover from a lifted optimum to a basis of @p lp: liftedBasis(),
+/// then the dual simplex from it. Where the pushes fail, or @p duals is empty,
+/// the simplex starts from the basis PDLP's crossover builds, and the sign of
+/// @p reduced_costs does not matter. Loads @p lp into
 /// @p simplex, which keeps its options but for its deadline, limited by
 /// @p deadline's time (its stop flag stops the build and load, the simplex's
 /// own stop_flag the solve), and, after Optimal, the optimal basis, point
@@ -81,6 +93,7 @@ struct LpFold {
 /// Opt-in: nothing calls it but the CLI's --lp-folding-crossover.
 [[nodiscard]] LpResult crossoverLifted(const LpProblem& lp, std::span<const Real> primal,
                                        std::span<const Real> reduced_costs,
-                                       DualSimplexSolver& simplex, const Deadline& deadline);
+                                       std::span<const Real> duals, DualSimplexSolver& simplex,
+                                       const Deadline& deadline);
 
 }  // namespace mipx

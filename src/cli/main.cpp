@@ -362,6 +362,8 @@ int Cli::run(int argc, char* argv[]) {
             cutoff_probing = false;
         } else if (arg == "--cutoff-probing-work" && i + 1 < argc) {
             cutoff_probing_work = std::strtoull(argv[++i], nullptr, 10);
+        } else if (arg == "--root-lp-folding") {
+            root_lp_folding = true;
         } else if (arg == "--root-lp-work-cap" && i + 1 < argc) {
             root_lp_work_cap = std::strtoull(argv[++i], nullptr, 10);
         } else if (arg == "--root-restart") {
@@ -1799,6 +1801,7 @@ int Cli::run(int argc, char* argv[]) {
             if (cutoff_probing) {
                 solver.setCutoffProbing(*cutoff_probing);
             }
+            solver.setRootLpFolding(root_lp_folding);
             if (root_lp_work_cap) {
                 solver.setRootLpWorkCap(*root_lp_work_cap);
             }
@@ -2402,6 +2405,8 @@ int Cli::run(int argc, char* argv[]) {
                 std::vector<mipx::Real> primals;
                 // Under --lp-folding-crossover only.
                 std::vector<mipx::Real> reduced_costs;
+                // The dual simplex's, one per row; empty for the others.
+                std::vector<mipx::Real> duals;
                 bool used_gpu = false;
                 std::string error;
                 // Set by the dual simplex only: which pivot-row kernel ran.
@@ -2659,6 +2664,7 @@ int Cli::run(int argc, char* argv[]) {
                         // Lazy rows' solver keeps every column, so these are
                         // the model's: a row left out has no dual.
                         run.reduced_costs = solver.getReducedCosts();
+                        run.duals = std::move(lazy.duals);
                     }
                 } else if (split_now) {
                     mipx::SiftingOptions sift_options;
@@ -2681,6 +2687,7 @@ int Cli::run(int argc, char* argv[]) {
                     run.primals = std::move(sift.primals);
                     // The restricted LP's are not the model's.
                     run.reduced_costs = std::move(sift.reduced_costs);
+                    run.duals = std::move(sift.duals);
                     run.sift = sift.stats;
                 } else {
                     solver.load(model);
@@ -2689,6 +2696,7 @@ int Cli::run(int argc, char* argv[]) {
                     readCounts(run, solver);
                     if (lp_folding_crossover) {
                         run.reduced_costs = solver.getReducedCosts();
+                        run.duals = solver.getDualValues();
                     }
                 }
                 return run;
@@ -2766,8 +2774,12 @@ int Cli::run(int argc, char* argv[]) {
                 simplex_options.scaling_round_pow2 = false;
                 simplex.setOptions(simplex_options);
                 simplex.setVerbose(false);
+                // Without a dual per row, the simplex does without the pushes.
+                const bool has_duals =
+                    run.duals.size() == static_cast<std::size_t>(fold->problem.num_rows);
                 const auto cleanup = mipx::crossoverLifted(
-                    working, run.primals, fold->liftReducedCosts(run.reduced_costs), simplex,
+                    working, run.primals, fold->liftReducedCosts(run.reduced_costs),
+                    has_duals ? fold->liftDuals(run.duals) : std::vector<mipx::Real>{}, simplex,
                     mipx::Deadline::after(time_left));
                 run.result.iterations += cleanup.iterations;
                 run.result.work_units += cleanup.work_units;

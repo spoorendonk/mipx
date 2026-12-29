@@ -10433,14 +10433,74 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
                      lp_stats_.root_race_winner_seconds);
         }
     } else {
+        // Folded, the LP can end where it would not unfolded (#1112). Any
+        // verdict but a basis is left to the solve below.
+        const auto startFromFoldedRoot = [&]() -> bool {
+            auto seconds = [last = SolveClock::now()]() mutable {
+                const auto from = std::exchange(last, SolveClock::now());
+                return std::chrono::duration<double>(last - from).count();
+            };
+            const auto deadline = Deadline::after(timeLeft()).orStop(lp.getOptions().stop_flag);
+            // Folding refuses integer columns; the root LP has none.
+            LpProblem relaxed = problem_;
+            std::ranges::fill(relaxed.col_type, VarType::Continuous);
+            const auto fold = foldLp(relaxed);
+            if (!fold) {
+                if (verbose_) {
+                    log_.log("Root LP folding: none.\n");
+                }
+                return false;
+            }
+            const double fold_seconds = seconds();
+            DualSimplexSolver folded;
+            if (lp_options_set_) {  // the user's hold for the whole root, with its cap
+                folded.setOptions(lp.getOptions());
+                folded.load(fold->problem);
+                folded.setWorkLimit(getRootLpWorkCap());
+            } else {
+                loadOnLpDefaults(folded, lp, fold->problem);
+            }
+            folded.setVerbose(verbose_);
+            setLpTimeLimit(folded, timeLeft());
+            const auto solved = folded.solve();
+            root_lp_iters_total += solved.iterations;
+            root_lp_work_total += solved.work_units;
+            lp_stats_.root_lp_folded_iterations = solved.iterations;
+            const double solve_seconds = seconds();
+            bool found = false;
+            if (solved.status == Status::Optimal) {
+                const auto basis = liftedBasis(relaxed, fold->lift(folded.getPrimalValues()),
+                                               fold->liftReducedCosts(folded.getReducedCosts()),
+                                               fold->liftDuals(folded.getDualValues()), deadline);
+                if (basis) {
+                    lp.setBasis(*basis);
+                    found = true;
+                }
+            }
+            lp_stats_.root_lp_folded_basis = found;
+            if (verbose_) {
+                std::fflush(stdout);  // the LP solver's printf log comes first
+                log_.log(
+                    "Root LP folding: %d rows, %d cols, %d iterations, %s; fold %.2fs, solve "
+                    "%.2fs, basis %.2fs.\n",
+                    fold->problem.num_rows, fold->problem.num_cols, solved.iterations,
+                    found ? "a basis" : "no basis", fold_seconds, solve_seconds, seconds());
+            }
+            return found;
+        };
+        const bool from_fold =
+            root_lp_folding_ && !loaded_lp_ && timeLeft() > 0.0 && startFromFoldedRoot();
         lp.setVerbose(verbose_);
         setLpTimeLimit(lp, timeLeft());
         const std::uint64_t cap = loaded_lp_ ? 0 : getRootLpWorkCap();
         lp.setWorkLimit(cap);
         root_result = lp.solve();
         lp.setWorkLimit(0);
-        root_lp_iters_total = root_result.iterations;
-        root_lp_work_total = root_result.work_units;
+        if (from_fold) {
+            lp_stats_.root_lp_after_fold_iterations = root_result.iterations;
+        }
+        root_lp_iters_total += root_result.iterations;
+        root_lp_work_total += root_result.work_units;
         if (cap > 0) {
             lp_stats_.root_lp_capped_work = lp.solveWork();
             if (verbose_) {

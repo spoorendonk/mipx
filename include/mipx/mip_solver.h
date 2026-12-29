@@ -100,6 +100,12 @@ struct MipLpStats {
     Int root_lp_second_iterations = 0;
     /// Iterations of the search's own dual simplex after it, 0 when it only confirms the basis.
     Int root_lp_confirm_iterations = 0;
+    /// The root LP folded and its optimum gave the root's dual simplex a basis.
+    bool root_lp_folded_basis = false;
+    /// Iterations of the folded root LP, 0 when it did not fold.
+    Int root_lp_folded_iterations = 0;
+    /// Iterations of the root's dual simplex from that basis, 0 when it only confirms it.
+    Int root_lp_after_fold_iterations = 0;
     double root_race_winner_seconds = 0.0;
     double root_cut_lp_seconds = 0.0;
     double node_bound_apply_seconds = 0.0;
@@ -1033,6 +1039,13 @@ public:
     [[nodiscard]] std::uint64_t getRootLpWorkCap() const {
         return root_lp_work_cap_.value_or(lp_options_set_ ? 0 : kRootLpWorkCap);
     }
+    /// Solve a MIP's root LP first with the rows and columns merged that colour
+    /// refinement cannot tell apart, as setLpFolding() does an LP, and start the
+    /// root's dual simplex from a basis of that optimum. Without such a basis,
+    /// or where nothing merges, the root is solved as without it. For the
+    /// dual simplex root only; sub-MIPs do not take it over. Off by default.
+    void setRootLpFolding(bool enabled) { root_lp_folding_ = enabled; }
+    [[nodiscard]] bool getRootLpFolding() const { return root_lp_folding_; }
     /// The crossover clean-up's and PDLP's simplex on the defaults before #609
     /// (BarrierOptions::legacy_simplex, PdlpOptions::legacy_simplex). On: the
     /// path the search's own LPs keep, without the faster passes of mip().
@@ -2759,6 +2772,7 @@ private:
     bool verbose_ = true;
     bool presolve_ = true;
     bool lp_folding_ = false;
+    bool root_lp_folding_ = false;
     PresolveOptions presolve_options_ = PresolveOptions::mip();
     bool presolve_options_set_ = false;
     Int num_threads_ = 1;

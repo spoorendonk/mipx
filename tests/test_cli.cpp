@@ -1625,6 +1625,14 @@ TEST_CASE("CLI: --root-lp-work-cap reaches the root LP", "[cli][mip]") {
     CHECK(at.mentions("2.5800000000e+02"));
 }
 
+TEST_CASE("CLI: --root-lp-folding reaches the root LP", "[cli][mip]") {
+    const std::string base = "'" + testDataDir() + "/root_cuts_mip.lp' --threads 1 --verbose ";
+    CHECK_FALSE(runSolver(base).mentions("Root LP folding: "));
+    const auto on = runSolver(base + "--root-lp-folding");
+    CHECK(on.mentions("Root LP folding: "));
+    CHECK(on.mentions("2.5800000000e+02"));
+}
+
 TEST_CASE("CLI: --plunge-depth reaches the tree search", "[cli]") {
     // A root restart, cutoff probing or the objective's step (#999) closes the
     // model without a tree, and the default score leaves no plunge in it (#915).
@@ -1966,6 +1974,49 @@ TEST_CASE("CLI: --lp-folding lifts through presolve on every backend", "[cli]") 
                 CHECK(std::abs(std::stod(run.output.substr(at + 11)) - 14.5) <= 1e-5 * 14.5);
             }
         }
+    }
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("CLI: folding's crossover pushes the duals of each simplex path", "[cli]") {
+    // An 8 by 8 assignment, costs 1 and 2 in a checkerboard, and a slack side
+    // on each row, which lazy rows leave out. It folds to two rows and two
+    // columns, and the rank screen's basis alone needs pivots.
+    constexpr int kSize = 8;
+    const auto x = [](int i, int j) { return " x" + std::to_string(i) + "_" + std::to_string(j); };
+    std::string text = "min\n obj:";
+    std::string rows;
+    for (int i = 0; i < kSize; ++i) {
+        std::string row;
+        std::string column;
+        for (int j = 0; j < kSize; ++j) {
+            text += (i + j == 0 ? " " : " + ") + std::to_string(1 + (i + j) % 2) + x(i, j);
+            row += (j == 0 ? "" : " +") + x(i, j);
+            column += (j == 0 ? "" : " +") + x(j, i);
+        }
+        rows += " r" + std::to_string(i) + ":" + row + " = 1\n";
+        rows += " c" + std::to_string(i) + ":" + column + " = 1\n";
+        rows += " s" + std::to_string(i) + ":" + row + " <= 5\n";
+    }
+    text += "\nst\n" + rows + "end\n";
+    const std::string path = (std::filesystem::temp_directory_path() /
+                              ("mipx_cli_folding_pushes_" + std::to_string(::getpid()) + ".lp"))
+                                 .string();
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out << text;
+    }
+    const std::vector<std::pair<std::string, std::string>> paths = {
+        {"", "Folding: "}, {" --lazy-rows", "Lazy rows: "}, {" --sifting", "Sifting: "}};
+    for (const auto& [option, line] : paths) {
+        INFO(option);
+        const auto run = runSolver("'" + path + "' --dual --quiet --no-presolve" + option +
+                                   " --lp-folding-crossover");
+        CHECK(run.exit_code == 0);
+        CHECK(run.mentions("Folding: "));
+        CHECK(run.mentions(line));
+        CHECK(run.mentions("Crossover: optimal basis in 0 iterations"));
+        CHECK(run.mentions("Objective: 8.0000000000e+00"));
     }
     std::filesystem::remove(path);
 }

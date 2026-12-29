@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <cmath>
@@ -617,13 +618,13 @@ TEST_CASE("LP folding: a cycle's dual lifts to the original's", "[lp_folding]") 
     CHECK_THROWS_AS(fold->liftReducedCosts(std::span<const Real>{}), std::invalid_argument);
     DualSimplexSolver simplex;
     const std::vector<Real> five(5, 0.5);
-    CHECK_THROWS_AS(crossoverLifted(lp, two, five, simplex, Deadline{}), std::invalid_argument);
-    CHECK_THROWS_AS(crossoverLifted(lp, five, two, simplex, Deadline{}), std::invalid_argument);
+    CHECK_THROWS_AS(crossoverLifted(lp, two, five, {}, simplex, Deadline{}), std::invalid_argument);
+    CHECK_THROWS_AS(crossoverLifted(lp, five, two, {}, simplex, Deadline{}), std::invalid_argument);
     // The deadline given limits the clean-up's too.
     simplex.setVerbose(false);
     CHECK_FALSE(simplex.getOptions().deadline.isSet());
     const std::vector<Real> reduced(5, 0.0);
-    CHECK(crossoverLifted(lp, five, reduced, simplex, Deadline::after(3600.0)).status ==
+    CHECK(crossoverLifted(lp, five, reduced, {}, simplex, Deadline::after(3600.0)).status ==
           Status::Optimal);
     CHECK(simplex.getOptions().deadline.isSet());
 }
@@ -700,9 +701,18 @@ TEST_CASE("LP folding: crossover from the lifted point finds an optimal basis", 
         const auto x = fold->lift(folded.getPrimalValues());
         DualSimplexSolver simplex;
         simplex.setVerbose(false);
+        const auto reduced = fold->liftReducedCosts(folded.getReducedCosts());
+        const auto duals = fold->liftDuals(folded.getDualValues());
+        // With the duals the pushes leave the simplex nothing to do (#1112).
+        const bool pushes = trial % 2 == 0;
         const LpResult result = crossoverLifted(
-            lp, x, fold->liftReducedCosts(folded.getReducedCosts()), simplex, Deadline{});
+            lp, x, reduced, pushes ? std::span<const Real>(duals) : std::span<const Real>{},
+            simplex, Deadline{});
         REQUIRE(result.status == Status::Optimal);
+        if (pushes) {
+            CHECK(result.iterations == 0);
+            CHECK(liftedBasis(lp, x, reduced, duals, Deadline{}).has_value());
+        }
         const Real tolerance = 1e-6 * std::max(1.0, std::abs(objectiveAt(lp, x)));
         CHECK_THAT(result.objective, WithinAbs(objectiveAt(lp, x), tolerance));
         CHECK(pointHoldsModel(lp, simplex.getPrimalValues()));
@@ -715,13 +725,55 @@ TEST_CASE("LP folding: crossover from the lifted point finds an optimal basis", 
     CHECK(crossed > 100);
 }
 
+TEST_CASE("LP folding: the pushes take a maximization model's duals", "[lp_folding]") {
+    // The fractional stable set of a 5-cycle, 2.5.
+    std::vector<Row> rows;
+    for (Index i = 0; i < 5; ++i) {
+        rows.push_back({-kInf, {{i, 1.0}, {(i + 1) % 5, 1.0}}, 1.0});
+    }
+    LpProblem lp = makeLp(std::vector<Col>(5, {1.0, 0.0, 1.0}), rows);
+    lp.sense = Sense::Maximize;
+    lp.obj_offset = 7.0;
+    const auto fold = foldLp(lp);
+    REQUIRE(fold.has_value());
+    DualSimplexSolver folded;
+    folded.setVerbose(false);
+    folded.load(fold->problem);
+    REQUIRE(folded.solve().status == Status::Optimal);
+    const auto x = fold->lift(folded.getPrimalValues());
+    const auto reduced = fold->liftReducedCosts(folded.getReducedCosts());
+    auto duals = fold->liftDuals(folded.getDualValues());
+    CHECK(liftedBasis(lp, x, reduced, duals, Deadline{}).has_value());
+    const std::atomic<bool> stop{true};
+    CHECK_FALSE(liftedBasis(lp, x, reduced, duals, Deadline{}.orStop(&stop)).has_value());
+    DualSimplexSolver simplex;
+    simplex.setVerbose(false);
+    const LpResult pushed = crossoverLifted(lp, x, reduced, duals, simplex, Deadline{});
+    CHECK(pushed.status == Status::Optimal);
+    CHECK(pushed.iterations == 0);
+    CHECK_THAT(pushed.objective, WithinAbs(9.5, 1e-9));
+    // The pushes refuse a dual that is no number: the rank screen's basis stands in.
+    duals[0] = std::numeric_limits<Real>::quiet_NaN();
+    CHECK_FALSE(liftedBasis(lp, x, reduced, duals, Deadline{}).has_value());
+    DualSimplexSolver fallback;
+    fallback.setVerbose(false);
+    const LpResult screened = crossoverLifted(lp, x, reduced, duals, fallback, Deadline{});
+    CHECK(screened.status == Status::Optimal);
+    CHECK_THAT(screened.objective, WithinAbs(9.5, 1e-9));
+}
+
 TEST_CASE("LP folding: crossover stops on a passed deadline", "[lp_folding]") {
     const auto [lp, n] = randomSymmetricLp(0);
     const std::vector<Real> zero(static_cast<std::size_t>(lp.num_cols), 0.0);
     DualSimplexSolver simplex;
     simplex.setVerbose(false);
-    CHECK(crossoverLifted(lp, zero, zero, simplex, Deadline::after(0.0)).status ==
+    CHECK(crossoverLifted(lp, zero, zero, {}, simplex, Deadline::after(0.0)).status ==
           Status::TimeLimit);
+    const std::vector<Real> duals(static_cast<std::size_t>(lp.num_rows), 0.0);
+    CHECK(crossoverLifted(lp, zero, zero, duals, simplex, Deadline::after(0.0)).status ==
+          Status::TimeLimit);
+    CHECK_FALSE(liftedBasis(lp, zero, zero, duals, Deadline::after(0.0)).has_value());
+    CHECK_THROWS_AS(liftedBasis(lp, zero, zero, {}, Deadline{}), std::invalid_argument);
 }
 
 TEST_CASE("LP folding: badly scaled LPs keep status and optimum", "[lp_folding]") {

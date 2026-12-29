@@ -1571,8 +1571,15 @@ private:
     friend class PdlpSolver;
     // Loads with loadUntil, as PDLP's crossover does (lp_folding.h, #654).
     friend LpResult crossoverLifted(const LpProblem& lp, std::span<const Real> primal,
-                                    std::span<const Real> reduced_costs, DualSimplexSolver& simplex,
+                                    std::span<const Real> reduced_costs,
+                                    std::span<const Real> duals, DualSimplexSolver& simplex,
                                     const Deadline& deadline);
+    // Pushes on makeBasisMatrix, as the barrier's crossover does (#1112).
+    friend std::optional<std::vector<BasisStatus>> liftedBasis(const LpProblem& lp,
+                                                               std::span<const Real> primal,
+                                                               std::span<const Real> reduced_costs,
+                                                               std::span<const Real> duals,
+                                                               const Deadline& deadline);
     friend struct test::DualSimplexPricingAccess;
 
     // A crossover load shares its caller's solve deadline. A stopped load

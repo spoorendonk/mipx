@@ -938,6 +938,10 @@ HelpGroup methodGroup(const CliOptions& c) {
              onOff(c.lp_mode == LpMode::Barrier)},
             {"--pdlp", "", "First-order primal-dual method", onOff(c.lp_mode == LpMode::Pdlp)},
             {"--concurrent-root", "", "Race the methods", onOff(c.lp_mode == LpMode::Concurrent)},
+            {"--root-lp-folding", "",
+             "Solve a MIP's root LP folded, as --lp-folding does an LP, and start the dual simplex "
+             "from its optimum",
+             onOff(c.root_lp_folding)},
             {"--root-lp-work-cap", "N",
              "Work after which a MIP's root dual simplex, or an LP of the root's RENS dive, starts "
              "afresh on an LP's defaults, in the root, RINS and nested sub-MIPs too. 0 is no cap",

@@ -50,6 +50,8 @@ LP method (an LP, or a MIP's root):
   --barrier                               Interior point method with crossover (default off)
   --pdlp                                  First-order primal-dual method (default off)
   --concurrent-root                       Race the methods (default off)
+  --root-lp-folding                       Solve a MIP's root LP folded, as --lp-folding does an LP,
+                                          and start the dual simplex from its optimum (default off)
   --root-lp-work-cap N                    Work after which a MIP's root dual simplex, or an LP of
                                           the root's RENS dive, starts afresh on an LP's defaults,
                                           in the root, RINS and nested sub-MIPs too. 0 is no cap
