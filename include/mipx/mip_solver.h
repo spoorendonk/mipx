@@ -100,12 +100,10 @@ struct MipLpStats {
     Int root_lp_second_iterations = 0;
     /// Iterations of the search's own dual simplex after it, 0 when it only confirms the basis.
     Int root_lp_confirm_iterations = 0;
-    /// The root LP folded and its optimum gave the root's dual simplex a basis.
+    /// The folded root LP's optimum gave that second solve its starting basis.
     bool root_lp_folded_basis = false;
-    /// Iterations of the folded root LP, 0 when it did not fold.
+    /// Iterations of the folded root LP, 0 when it was not solved.
     Int root_lp_folded_iterations = 0;
-    /// Iterations of the root's dual simplex from that basis, 0 when it only confirms it.
-    Int root_lp_after_fold_iterations = 0;
     double root_race_winner_seconds = 0.0;
     double root_cut_lp_seconds = 0.0;
     double node_bound_apply_seconds = 0.0;
@@ -1039,11 +1037,15 @@ public:
     [[nodiscard]] std::uint64_t getRootLpWorkCap() const {
         return root_lp_work_cap_.value_or(lp_options_set_ ? 0 : kRootLpWorkCap);
     }
-    /// Solve a MIP's root LP first with the rows and columns merged that colour
-    /// refinement cannot tell apart, as setLpFolding() does an LP, and start the
-    /// root's dual simplex from a basis of that optimum. Without such a basis,
-    /// or where nothing merges, the root is solved as without it. For the
-    /// dual simplex root only; sub-MIPs do not take it over. Off by default.
+    /// Where a MIP's root LP reaches its work cap (setRootLpWorkCap()), first
+    /// solve it with the rows and columns merged that colour refinement cannot
+    /// tell apart, as setLpFolding() does an LP, and start the solve on an LP's
+    /// defaults from a basis of that optimum. Without such a basis, or where
+    /// over 90 % of the nonzeros are left, that solve starts as without it. A
+    /// root below its cap, or without one, never folds; a cap of 1 folds it
+    /// almost at once, but the sub-MIPs take that cap over too. For the dual
+    /// simplex root only; sub-MIPs do not take the folding over. Off by default.
+    // #1116 has the count behind the 90 % and why the root folds only at its cap.
     void setRootLpFolding(bool enabled) { root_lp_folding_ = enabled; }
     [[nodiscard]] bool getRootLpFolding() const { return root_lp_folding_; }
     /// The crossover clean-up's and PDLP's simplex on the defaults before #609
@@ -2838,7 +2840,8 @@ private:
         return {};
     }
     static constexpr std::uint64_t kRootLpWorkCap = 10'000'000'000;
-    std::optional<std::uint64_t> root_lp_work_cap_;  // unset: see getRootLpWorkCap()
+    static constexpr double kRootFoldMaxNonzeros = 0.9;  // see setRootLpFolding()
+    std::optional<std::uint64_t> root_lp_work_cap_;      // unset: see getRootLpWorkCap()
     bool legacy_crossover_simplex_ = true;
     bool dual_row_price_actual_work_ = false;
     // Unset: the LP options' own retain_dse_weights (#666).

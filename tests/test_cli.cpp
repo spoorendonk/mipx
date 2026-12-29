@@ -1639,8 +1639,9 @@ TEST_CASE("CLI: --root-lp-work-cap reaches the root LP", "[cli][mip]") {
 
 TEST_CASE("CLI: --root-lp-folding reaches the root LP", "[cli][mip]") {
     const std::string base = "'" + testDataDir() + "/root_cuts_mip.lp' --threads 1 --verbose ";
-    CHECK_FALSE(runSolver(base).mentions("Root LP folding: "));
-    const auto on = runSolver(base + "--root-lp-folding");
+    CHECK_FALSE(runSolver(base + "--root-lp-work-cap 1").mentions("Root LP folding: "));
+    CHECK_FALSE(runSolver(base + "--root-lp-folding").mentions("Root LP folding: "));
+    const auto on = runSolver(base + "--root-lp-folding --root-lp-work-cap 1");
     CHECK(on.mentions("Root LP folding: "));
     CHECK(on.mentions("2.5800000000e+02"));
 }
