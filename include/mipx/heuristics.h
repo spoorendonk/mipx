@@ -433,34 +433,40 @@ private:
 /// distance; general integer columns are left out of it, though rounded.
 ///
 /// Where it departs from the paper:
-/// - One LP, not a MIP. The paper solves the proximity model as a truncated
-///   sub-MIP with a black-box solver. Here the current LP (its cuts and
-///   bounds) gets the Hamming objective and the cutoff row, and the
+/// - One Hamming LP, not a MIP. The paper solves the proximity model as a
+///   truncated sub-MIP with a black-box solver. Here the current LP (its
+///   cuts and bounds) gets the Hamming objective and the cutoff row, and the
 ///   DualSimplexSolver runs for at most setSubproblemIterLimit() pivots (40
 ///   at the root, from MipSolver), or until the LP's time deadline.
 /// - No recentering. The paper makes each improved solution the new
-///   reference and solves again. Here a run ends after that one LP, and
+///   reference and solves again. Here a run makes one Hamming LP, and
 ///   MipSolver runs it at most once, in the root heuristic portfolio, when
 ///   an incumbent exists, the root LP heuristics are on, the root deadline
 ///   has not passed and, in deterministic mode, the work budget allows it.
 /// - Rounding instead of search. Only an LP solved to optimality is used:
-///   one the iteration cap or the deadline stops yields nothing. An integral
-///   optimum that improves on the incumbent is returned as is. Otherwise,
-///   with setEnableRoundingRepair() on (the default), every integer column
-///   is rounded to the nearest value within its bounds, the continuous
-///   columns keep their LP values, and the point is kept only if every row
-///   holds and it still improves on the incumbent.
-/// - No refinement. The paper re-optimizes the continuous columns under the
-///   original objective with the binaries fixed; here they keep their values
-///   from the Hamming LP, which never looked at that objective.
+///   one the iteration cap or the deadline stops yields nothing. Every
+///   integer column is rounded to the nearest value within its bounds, the
+///   continuous columns keep their LP values but for the refinement below,
+///   and the point is kept only if every row holds and it still improves on
+///   the incumbent. An optimum that is integral within the tolerance is
+///   rounded too. One that is not is dropped with setEnableRoundingRepair()
+///   off (it is on by default).
+/// - Refinement only after rounding. The paper re-optimizes the continuous
+///   columns under the original objective with the binaries fixed. Here a
+///   second LP, held to the same number of pivots, does that with every
+///   integer column fixed, and only where rounding moved one. The point is
+///   dropped if that LP is not solved to optimality. Elsewhere they keep
+///   their values from the Hamming LP, which never looked at that objective.
 /// - theta is fixed at 1e-6 (heuristic_detail::kObjectiveTol). A fixed theta
 ///   is the paper's basic scheme, but on an integral objective the natural
 ///   choice is 1. With 1e-6 the cutoff sits at about the feasibility
 ///   tolerance and leaves the LP relaxation weaker than theta = 1 would.
 ///   theta also equals the acceptance margin (betterObjective), and the
-///   Hamming LP tends to put its optimum on the cutoff row, so a point there
-///   is accepted or rejected on rounding noise. Refinement is what would
-///   move it off the row.
+///   Hamming LP tends to put its optimum on the cutoff row. An integer column
+///   can buy theta within the integrality tolerance, which rounding takes
+///   back; a point that continuous columns put on the row is accepted or
+///   rejected on rounding noise. Refinement is what would move it off the
+///   row.
 class ProximitySearchHeuristic : public Heuristic {
 public:
     void setSubproblemIterLimit(Int limit) { subproblem_iter_limit_ = limit; }

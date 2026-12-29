@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <atomic>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <cmath>
 #include <cstdint>
@@ -1348,6 +1349,101 @@ TEST_CASE("ProximitySearchHeuristic: improves the incumbent of a maximization", 
     CHECK(result->values[0] == 0.0);
     CHECK(result->values[1] == 0.0);
     CHECK(result->values[2] == 1.0);
+}
+
+// Regression #1080: the LP met the cutoff row by moving a binary a fraction of
+// the integrality tolerance, and the unrounded point passed as an improvement
+// of 1e-6 on an optimal incumbent.
+TEST_CASE("ProximitySearchHeuristic: no gain within the integrality tolerance", "[heuristics]") {
+    // max c x0 + (c + 1) x1, x0 + x1 <= 1.5, x binary: (0, 1) is optimal, and
+    // the row's slack lets the LP raise x0 by 1e-6 / c.
+    auto problem = buildKnapsack();
+    problem.sense = Sense::Maximize;
+    problem.num_cols = 2;
+    problem.col_lower.assign(2, 0.0);
+    problem.col_upper.assign(2, 1.0);
+    problem.col_type.assign(2, VarType::Binary);
+    problem.col_names = {"x0", "x1"};
+    problem.row_upper = {1.5};
+    problem.matrix = SparseMatrix(1, 2, {{0, 0, 1.0}, {0, 1, 1.0}});
+
+    // Whether the unrounded gain passes the 1e-6 margin is rounding noise, so
+    // many costs, and an offset that adds up inexactly: some pass it.
+    for (Int cost = 2; cost <= 400; ++cost) {
+        CAPTURE(cost);
+        const Real c = static_cast<Real>(cost);
+        problem.obj = {c, c + 1.0};
+        problem.obj_offset = 0.1 * c;
+        DualSimplexSolver lp;
+        lp.setOptions(DualSimplexOptions::legacy());
+        lp.load(problem);
+        REQUIRE(lp.solve().status == Status::Optimal);
+
+        ProximitySearchHeuristic prox;
+        prox.setMinBinaryVars(1);
+        const std::vector<Real> incumbent_values = {0.0, 1.0};
+        const auto result = prox.run(problem, lp, lp.getPrimalValues(),
+                                     problem.obj_offset + c + 1.0, incumbent_values);
+        CHECK(prox.lastExecutedSolve());
+        CHECK(!result.has_value());
+    }
+}
+
+// The same where a continuous column rests on what rounding takes from the
+// binary, as beside a big-M.
+TEST_CASE("ProximitySearchHeuristic: no gain from a continuous column", "[heuristics]") {
+    // min c x - p y, y <= m x, x binary, y in [0, u], c > p u: x = y = 0 is
+    // optimal, and the LP gains m p - c for each unit of x. Rounding noise
+    // again decides which costs would pass the margin.
+    struct Link {
+        Real m;
+        Real u;
+        Real price;
+        Real first_cost;
+        Real cost_step;
+    };
+    // With m = 7000 the LP's x is integral within the tolerance, and the
+    // rounded point breaks the row by more than its tolerance at the lowest
+    // price, by less at the others. With m = 0.1 x is not integral, and the
+    // rounding repair takes it.
+    const Link link =
+        GENERATE(Link{7000.0, 1.0, 0.01, 1.01, 0.02}, Link{7000.0, 1.0, 2.0, 3.0, 0.02},
+                 Link{7000.0, 1.0, 100.0, 101.0, 0.02}, Link{0.1, 0.05, 22.0, 1.3, 0.002});
+    CAPTURE(link.m, link.price);
+    LpProblem problem;
+    problem.num_cols = 2;
+    problem.col_lower = {0.0, 0.0};
+    problem.col_upper = {1.0, link.u};
+    problem.col_type = {VarType::Binary, VarType::Continuous};
+    problem.col_names = {"x", "y"};
+    problem.num_rows = 1;
+    problem.row_lower = {-kInf};
+    problem.row_upper = {0.0};
+    problem.row_names = {"link"};
+    problem.matrix = SparseMatrix(1, 2, {{0, 0, -link.m}, {0, 1, 1.0}});
+
+    for (Int step = 0; step < 400; ++step) {
+        CAPTURE(step);
+        const Real c = link.first_cost + link.cost_step * static_cast<Real>(step);
+        problem.obj = {c, -link.price};
+        DualSimplexSolver lp;
+        lp.setOptions(DualSimplexOptions::legacy());
+        lp.load(problem);
+        const auto before = lp.solve();
+        REQUIRE(before.status == Status::Optimal);
+
+        ProximitySearchHeuristic prox;
+        prox.setMinBinaryVars(1);
+        const std::vector<Real> incumbent_values = {0.0, 0.0};
+        const auto result = prox.run(problem, lp, lp.getPrimalValues(), 0.0, incumbent_values);
+        CHECK(prox.lastExecutedSolve());
+        CHECK(!result.has_value());
+
+        // The second LP's bounds are gone too.
+        const auto after = lp.solve();
+        REQUIRE(after.status == Status::Optimal);
+        CHECK_THAT(after.objective, WithinAbs(before.objective, 1e-6));
+    }
 }
 
 TEST_CASE("ProximitySearchHeuristic: LP state restored", "[heuristics]") {

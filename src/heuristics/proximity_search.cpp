@@ -10,6 +10,44 @@ namespace mipx {
 
 using namespace heuristic_detail;
 
+namespace {
+
+/// Holds the integer columns at their values in `point` and lets `lp`, which
+/// has the model's objective and no cutoff row, choose the others. Leaves `lp`
+/// as it came but for its basis.
+LpResult refineContinuous(const LpProblem& problem, DualSimplexSolver& lp,
+                          std::vector<Real>& point) {
+    struct SavedBound {
+        Index col;
+        Real lower;
+        Real upper;
+    };
+    std::vector<SavedBound> saved;
+    for (Index j = 0; j < problem.num_cols; ++j) {
+        if (isIntegerVar(problem.col_type[j])) {
+            SavedBound bound{j, -kInf, kInf};
+            lp.getColBounds(j, bound.lower, bound.upper);
+            saved.push_back(bound);
+            lp.setColBounds(j, point[j], point[j]);
+        }
+    }
+    const auto result = lp.solve();
+    if (result.status == Status::Optimal) {
+        const auto values = lp.getPrimalValues();
+        for (Index j = 0; j < problem.num_cols; ++j) {
+            if (!isIntegerVar(problem.col_type[j])) {
+                point[j] = values[j];
+            }
+        }
+    }
+    for (const auto& bound : saved) {
+        lp.setColBounds(bound.col, bound.lower, bound.upper);
+    }
+    return result;
+}
+
+}  // namespace
+
 std::optional<HeuristicSolution> ProximitySearchHeuristic::run(
     [[maybe_unused]] const LpProblem& problem, [[maybe_unused]] DualSimplexSolver& lp,
     [[maybe_unused]] std::span<const Real> primals, [[maybe_unused]] Real incumbent) {
@@ -94,26 +132,35 @@ std::optional<HeuristicSolution> ProximitySearchHeuristic::run(
     last_lp_iterations_ = result.iterations;
     last_work_units_ = result.work_units;
 
-    std::optional<HeuristicSolution> best;
+    std::vector<Real> candidate;
     if (result.status == Status::Optimal) {
-        auto candidate = lp.getPrimalValues();
+        candidate = lp.getPrimalValues();
+    }
+
+    // Take the cutoff row and the distance out again.
+    const std::vector<Index> remove_rows = {added_row};
+    lp.removeRows(remove_rows);
+    lp.setObjective(original_obj);
+    lp.setBasis(saved_basis);
+
+    std::optional<HeuristicSolution> best;
+    if (!candidate.empty()) {
         bool integer_feasible = true;
+        bool any_continuous = false;
         for (Index j = 0; j < n; ++j) {
             if (!isIntegerVar(problem.col_type[j])) {
-                continue;
-            }
-            if (!isIntegral(candidate[j], kFeasTol)) {
+                any_continuous = true;
+            } else if (!isIntegral(candidate[j], kFeasTol)) {
                 integer_feasible = false;
-                break;
             }
         }
 
-        if (integer_feasible) {
-            Real candidate_obj = computeObjective(problem, candidate);
-            if (betterObjective(problem.sense, candidate_obj, incumbent)) {
-                best = HeuristicSolution{std::move(candidate), candidate_obj};
-            }
-        } else if (enable_rounding_repair_) {
+        // Judge the rounded point even where the LP's is integral within
+        // kFeasTol: the LP meets the cutoff row at the least distance, so off
+        // an optimal incumbent it moves a costly column by just what buys
+        // kObjectiveTol, a gain that rounding takes back.
+        if (integer_feasible || enable_rounding_repair_) {
+            bool moved = false;
             for (Index j = 0; j < n; ++j) {
                 if (!isIntegerVar(problem.col_type[j])) {
                     continue;
@@ -128,24 +175,30 @@ std::optional<HeuristicSolution> ProximitySearchHeuristic::run(
                 if (ub != kInf) {
                     rounded = std::min(rounded, ub);
                 }
+                moved = moved || rounded != candidate[j];
                 candidate[j] = rounded;
             }
-            if (isRowFeasible(problem, candidate)) {
-                Real repaired_obj = computeObjective(problem, candidate);
-                if (betterObjective(problem.sense, repaired_obj, incumbent)) {
-                    best = HeuristicSolution{std::move(candidate), repaired_obj};
+            bool solved = true;
+            if (moved && any_continuous) {
+                // A continuous column may rest on what rounding took away, as
+                // beside a big-M, by more than a row's tolerance or less:
+                // solve for the continuous columns again.
+                const auto refined = refineContinuous(problem, lp, candidate);
+                last_lp_iterations_ += refined.iterations;
+                last_work_units_ += refined.work_units;
+                solved = refined.status == Status::Optimal;
+                lp.setBasis(saved_basis);
+            }
+            if (solved && isRowFeasible(problem, candidate)) {
+                const Real candidate_obj = computeObjective(problem, candidate);
+                if (betterObjective(problem.sense, candidate_obj, incumbent)) {
+                    best = HeuristicSolution{std::move(candidate), candidate_obj};
                 }
             }
         }
     }
 
-    // Restore LP state.
-    const std::vector<Index> remove_rows = {added_row};
-    lp.removeRows(remove_rows);
-    lp.setObjective(original_obj);
-    lp.setBasis(saved_basis);
     lp.setIterationLimit(previous_iter_limit);
-
     return best;
 }
 

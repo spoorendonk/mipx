@@ -952,6 +952,14 @@ struct TreeCutRun {
 /// or in the tree workers' LPs too (#807).
 enum class RootCuts { None, AtRoot, InWorkers };
 
+/// The tree cut pool's model. Its proof runs need a tree where every one learns
+/// some: on the smaller model four workers learn one proof or none, since
+/// nodes start from their parent's bounds (#929, #1080), on the larger about
+/// ten.
+LpProblem buildTreeCutModel(bool lp_proofs) {
+    return lp_proofs ? buildProofKnapsack(18, 4) : buildProofKnapsack(14, 0);
+}
+
 TreeCutRun solveWithTreeCuts(const LpProblem& lp, Int threads, bool pool, bool lp_proofs,
                              RootCuts root_cuts = RootCuts::None,
                              ParallelMode mode = ParallelMode::Deterministic,
@@ -1164,7 +1172,7 @@ TEST_CASE("Parallel: deterministic workers share global tree cuts through a pool
           "[parallel][tbb][cuts]") {
     const bool lp_proofs = GENERATE(false, true);
     CAPTURE(lp_proofs);
-    const auto lp = buildProofKnapsack(14, 0);
+    const auto lp = buildTreeCutModel(lp_proofs);
     const auto serial = solveWithTreeCuts(lp, 1, false, lp_proofs);
     REQUIRE(serial.result.status == Status::Optimal);
     REQUIRE(serial.cuts.tree_cuts_global > 0);
@@ -1222,7 +1230,7 @@ TEST_CASE("Parallel: opportunistic workers share global tree cuts through a pool
     const bool lp_proofs = GENERATE(false, true);
     CAPTURE(lp_proofs);
     constexpr auto kOpportunistic = ParallelMode::Opportunistic;
-    const auto lp = buildProofKnapsack(14, 0);
+    const auto lp = buildTreeCutModel(lp_proofs);
     const auto serial = solveWithTreeCuts(lp, 1, false, lp_proofs);
     REQUIRE(serial.result.status == Status::Optimal);
 
@@ -1238,6 +1246,8 @@ TEST_CASE("Parallel: opportunistic workers share global tree cuts through a pool
         for (const auto root_cuts : {RootCuts::None, RootCuts::AtRoot, RootCuts::InWorkers}) {
             CAPTURE(persistent, static_cast<int>(root_cuts));
             Int proof_work = 0;
+            Int admitted = 0;
+            Int rows_synced = 0;
             for (Int repeat = 0; repeat < 3; ++repeat) {
                 CAPTURE(repeat);
                 const auto run = solveWithTreeCuts(lp, 4, true, lp_proofs, root_cuts,
@@ -1247,16 +1257,18 @@ TEST_CASE("Parallel: opportunistic workers share global tree cuts through a pool
                 REQUIRE(run.result.solution.size() == static_cast<std::size_t>(lp.num_cols));
                 CHECK_THAT(run.result.objective, WithinAbs(serial.result.objective, 1e-9));
                 CHECK(run.cuts.tree_cuts_global == 0);
-                CHECK(run.cuts.tree_cut_pool_admitted > 0);
                 CHECK(run.cuts.tree_cut_pool_admitted <= run.cuts.tree_cut_pool_proposed);
                 // Workers' LPs carry admitted rows, each at most once per worker.
-                CHECK(run.cuts.tree_cut_pool_rows_synced > 0);
                 CHECK(run.cuts.tree_cut_pool_rows_synced <= 4 * run.cuts.tree_cut_pool_admitted);
+                admitted += run.cuts.tree_cut_pool_admitted;
+                rows_synced += run.cuts.tree_cut_pool_rows_synced;
                 proof_work += lpProofWork(run.conflicts);
             }
-            // With root cuts, whether any worker learns a proof varies with
-            // timing. Without them about one run in 1000 learns none (#1023),
-            // so the repeats count together.
+            // Only nodes at depth two or less propose cuts. With root cuts,
+            // whether they find any varies with timing, as does whether any
+            // worker learns a proof. The repeats count together (#1023, #1080).
+            CHECK(admitted > 0);
+            CHECK(rows_synced > 0);
             if (lp_proofs && root_cuts == RootCuts::None) {
                 CHECK(proof_work > 0);
             }
