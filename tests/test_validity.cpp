@@ -2728,6 +2728,157 @@ TEST_CASE("Regression #1025: a column whose bounds crossed does not creep past t
     CHECK((presolver.isInfeasible() || presolver.stats().gave_up_emptied_row));
 }
 
+// A row held a few 1e-9 off its side, by a fixing or by its own slack, was
+// substituted into another row at 10 or 100 times that, next to a coefficient
+// of 1e-3 or less.
+TEST_CASE("Regression #1082: a substitution carries no row's move past an integer point",
+          "[validity]") {
+    constexpr auto C = VarType::Continuous;
+    constexpr auto B = VarType::Binary;
+    constexpr Real kWidth = 0x1p-28;
+    struct Model {
+        std::string name;
+        LpProblem lp;
+        std::vector<Real> best;
+        Real within;  // the optimum within the feasibility tolerance
+    };
+    std::vector<Model> models = {
+        // The second row became an equation 3.7e-9 off, and x2 then went into the
+        // first: x0 was 1.
+        {"implied equation",
+         makeModel(Sense::Minimize, {3, 2, 0, 0, 0}, {0, 0, 1, 1, 0},
+                   {1, 1, 1 + kWidth, 1 + kWidth, 1}, {B, B, C, C, C},
+                   {{1e-5, 0, 1024, 0, 0}, {0, 0.001, -10, 1, 1}}, {1024.0000038146973, -kInf},
+                   {kInf, -9.0000000335276127}),
+         {0, 0, 1 + kWidth, 1 + kWidth, 0},
+         0},
+        // Fixing x6 left x4 alone with x3 in the last row, and x4 then went into
+        // the first: x1 was 0. -5 takes x0 = 1, where the last row wants x6 to be
+        // 1.000000999 against its bound of 1. That is within the 1e-6 of
+        // feasibility, and a search need not keep it (dev/tolerances.md).
+        {"doubleton equation",
+         makeModel(Sense::Minimize, {-2, -3, 0, 0, 0, 0, 0, 0},
+                   {0, 0, 0, 2, 0, 0.99999999999, 0, 0}, {1, 1, 1, 2 + kWidth, 1e-11, 1, 1, 1},
+                   {B, B, B, C, C, C, C, C},
+                   {{0, 0.001, 0, 1, 1024, 1, 0, 0},
+                    {0, 0, -1, -10, 0, 0, 1, 0},
+                    {-1, 0, 0, -10, 100, 0, 0, -1},
+                    {-1, 0, 0, -1, 100, 0, 1, 0}},
+                   {-kInf, -kInf, -kInf, -1.999999}, {3.001, -19.999999, -20.5, -1.999999}),
+         {0, 1, 0, 2, 0, 1, 1e-6, 0.5},
+         -5},
+        // The first row, its sides 1e-9 apart, was held at the upper one, and x1
+        // then went into the second at 1000 times that: x0 was 0.
+        {"equation with a width",
+         makeModel(Sense::Minimize, {-2, 0}, {0, 0}, {1, 2}, {B, C}, {{-0.5, 1}, {0.001, 1000}},
+                   {0.5, -kInf}, {0.500000001, 1000.001}),
+         {1, 1},
+         -2},
+        // Fixing x1 moved the first row, and sparsify then took nine times that
+        // row from the second: x0 was 0.
+        {"sparsify",
+         makeModel(Sense::Minimize, {-3, 0, 0, 0}, {0, 0, 0, 0}, {1, kWidth, 2, 10}, {B, C, C, C},
+                   {{-1, 1, -1, -0.5}, {-9, 0, -11, -5}}, {-1 + kWidth, -kInf}, {-1 + kWidth, -9}),
+         {1, kWidth, 0, 0},
+         -3},
+        // Fixing x2 moved the first row by 1e-9, and x3 took that on into the
+        // second at 1000 times that: x0 was 1.
+        {"a neighbour's row",
+         makeModel(Sense::Minimize, {1, -1, 0, 0}, {0, 0, 0, 0}, {1, 1, 1e-9, 1}, {B, B, C, C},
+                   {{2, 1, 1, 2}, {2000, 0, 0, 2001}}, {3.000000001, -kInf}, {3.000000009, 2001}),
+         {0, 1, 1e-9, 1},
+         -1}};
+    {
+        // A hundred columns fixed in the first row, each 4e-11 wide and within
+        // the limits, together moved it by 4e-9: x1 took 100 times that on into
+        // the second, and x0 was 0.
+        constexpr int kFixed = 100;
+        constexpr Real kEach = 4e-11;
+        std::vector<Real> obj(kFixed + 2, 0.0);
+        std::vector<Real> lower(kFixed + 2, 0.0);
+        std::vector<Real> upper(kFixed + 2, kEach);
+        std::vector<VarType> types(kFixed + 2, C);
+        std::vector<std::vector<Real>> rows(2, std::vector<Real>(kFixed + 2, 0.0));
+        std::vector<Real> best(kFixed + 2, kEach);
+        std::ranges::fill(rows[0], 1.0);
+        obj[0] = -1;
+        types[0] = B;
+        upper[0] = best[0] = 1;
+        lower[1] = -1;
+        upper[1] = 1;
+        best[1] = 0;
+        rows[0][0] = 0;
+        rows[1][0] = 0.1;
+        rows[1][1] = 100;
+        models.push_back({"many fixings in one row",
+                          makeModel(Sense::Minimize, obj, lower, upper, types, rows,
+                                    {kFixed * kEach, -kInf}, {kFixed * kEach, 0.1}),
+                          best, -1});
+    }
+    {
+        // Two columns fixed in each of a hundred rows y_i + z_i + w_i = 4e-9:
+        // each moved its row by no more than the limits, but the row of all the
+        // y_i by 4e-7 together, and x0 was 0.
+        constexpr int kRows = 100;
+        constexpr Real kEach = 2e-9;
+        constexpr int kCols = 3 * kRows + 1;
+        std::vector<Real> obj(kCols, 0.0);
+        std::vector<Real> lower(kCols, 0.0);
+        std::vector<Real> upper(kCols, kEach);
+        std::vector<VarType> types(kCols, C);
+        std::vector<std::vector<Real>> rows(kRows + 1, std::vector<Real>(kCols, 0.0));
+        std::vector<Real> row_lower(kRows + 1, 2 * kEach);
+        std::vector<Real> row_upper(kRows + 1, 2 * kEach);
+        std::vector<Real> best(kCols, kEach);
+        obj[0] = -1;
+        types[0] = B;
+        upper[0] = best[0] = 1;
+        rows[kRows][0] = 0.1;
+        row_lower[kRows] = -kInf;
+        row_upper[kRows] = 0.1;
+        for (int i = 0; i < kRows; ++i) {
+            const int y = 3 * i + 1;
+            lower[y] = -1;
+            upper[y] = 1;
+            best[y] = 0;
+            rows[i][y] = rows[i][y + 1] = rows[i][y + 2] = 1;
+            rows[kRows][y] = 1;
+        }
+        models.push_back(
+            {"fixings in many rows of one neighbour",
+             makeModel(Sense::Minimize, obj, lower, upper, types, rows, row_lower, row_upper), best,
+             -1});
+    }
+    std::vector<PresolveCase> cases = presolveCases();
+    cases.push_back({"MIP defaults", PresolveOptions::mip()});
+    for (const Model& model : models) {
+        DYNAMIC_SECTION("model: " << model.name) {
+            REQUIRE(pointFeasible(model.lp, model.best, 1e-14));
+            const auto check = [&](MipSolver& solver) {
+                solver.setVerbose(false);
+                solver.setNumThreads(1);
+                solver.load(model.lp);
+                const auto result = solver.solve();
+                REQUIRE(result.status == Status::Optimal);
+                CHECK(result.objective <= objective(model.lp, model.best) + 1e-6);
+                CHECK(result.objective >= model.within - 1e-6);
+            };
+            {
+                INFO("no presolve");
+                MipSolver solver;
+                solver.setPresolve(false);
+                check(solver);
+            }
+            for (const PresolveCase& pc : cases) {
+                CAPTURE(pc.name);
+                MipSolver solver;
+                solver.setRootPresolveOptions(pc.options);
+                check(solver);
+            }
+        }
+    }
+}
+
 // Both models end in a row with coefficients of 5e-6, left where terms of 1e3
 // cancel. A feasible point misses it by a hair, and the Chvatal-Gomory step, which
 // scaled the row by 1e6, took that hair for a side one unit up: infeasible.

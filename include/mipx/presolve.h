@@ -1376,7 +1376,8 @@ private:
     /// Charge the row for a column, or a forcing row's columns together, fixed
     /// at a point up to `displacement` away, in the row's activity, from where
     /// the model may hold them: at most kTol, plus what the forcing row was
-    /// itself displaced by times the largest ratio. A fold multiplies it:
+    /// itself displaced by times the largest ratio. A row made an equation is
+    /// charged the slack that takes from it (#1082). A fold multiplies it:
     /// 1.2e-9 reached 1.7e-6 in an emptied row, and a feasible LP read as
     /// infeasible (#819). The budgets of the implied-free aggregator and
     /// sparsify read it, and crossingAllowance (#846), not sideRounding: it is
@@ -1434,6 +1435,39 @@ private:
     /// Fixings moved the row by enough that, grown through a small
     /// coefficient, it can pass the propagator's tolerance.
     bool rowDisplaced(Index row) const;
+    /// How far the side that a substitution holds equation `row` at may be from
+    /// where the model may hold the row (#1082).
+    [[nodiscard]] Real pivotDisplacement(const LpProblem& lp, Index row) const;
+    /// Whether adding `scale` times `pivot_row` to `row` carries in so much of
+    /// the pivot row's displacement that, in a MIP, it may cut off a value of an
+    /// integer column (#1082). `gone` is the column the caller substitutes, -1
+    /// for none.
+    [[nodiscard]] bool foldMovesTooFar(const LpProblem& lp, const std::vector<bool>& col_removed,
+                                       Index row, Index pivot_row, Real scale, Index gone) const;
+    /// What moveCarriesTooFar keeps between the calls of one pass, which may
+    /// remove columns but not change a coefficient or a bound.
+    struct MoveScan {
+        std::vector<Real> smallest;      // each row's smallest coefficient, -1 before it is read
+        std::vector<Real> direct;        // by row, the coefficients of `gone`
+        std::vector<Index> direct_rows;  // the rows set in `direct`
+        std::vector<Real> pending;       // by row, what the reduction being checked carries in
+        std::vector<Index> pending_rows;
+        std::vector<Real> here;  // by row, the most that one column carries in, in one call
+        std::vector<Index> here_rows;
+        Index gone = -1;
+        std::int64_t work = 0;
+    };
+    /// The same for a further `move` of `row`'s own sides, by a fixing or by
+    /// making it an equation: for `row` itself, and for the other rows of its
+    /// continuous columns, which take on all `row` has moved by, over their
+    /// coefficient (#1082). `gone` is the column the caller fixes, -1 for none.
+    /// What it carries into the other rows is pending until settleCarries.
+    [[nodiscard]] bool moveCarriesTooFar(const LpProblem& lp, const std::vector<bool>& col_removed,
+                                         const std::vector<bool>& row_removed, Index row, Real move,
+                                         Index gone, MoveScan& scan) const;
+    /// Ends the check of one reduction: adds what it carries into other rows to
+    /// row_carried_ if the reduction is `made`, and drops it if not.
+    void settleCarries(MoveScan& scan, bool made);
     /// Swaps column `col`'s bounds if they cross within kTol: the model may
     /// need the column at either, or between (#1025). Its rows dropped so far
     /// are checked at both (markDroppedRowMiss). If a row dropped as redundant
@@ -1481,9 +1515,14 @@ private:
     std::vector<Real> row_coef_rel_;
     std::vector<Real> row_coef_rel_abs_;
     /// What chargeFixing adds alone, carried on through the folds that carry
-    /// row_coef_rounding_: how far the row's sides are from where the
+    /// row_coef_rounding_, in a MIP with the distance between the pivot row's
+    /// sides (pivotDisplacement): how far the row's sides are from where the
     /// model may hold them (#944).
     std::vector<Real> row_displacement_;
+    /// What the row may move by, besides, as its continuous columns take on the
+    /// moves of their other rows (#1082). Only moveCarriesTooFar reads it: once
+    /// such a column is substituted, the fold charges the move itself.
+    std::vector<Real> row_carried_;
     /// Whether the model presolve was given has an integer column.
     bool mip_ = false;
     /// The rows dropped into a column's bounds, a list per column from its
