@@ -3812,6 +3812,40 @@ TEST_CASE("MipSolver: LocalMIP before the root LP", "[mip][heuristics]") {
     }
 }
 
+TEST_CASE("MipSolver: an integral root LP no better than the incumbent does not replace it",
+          "[mip][heuristics]") {
+    // One of three binaries at 1, each at cost 1: every point has the same objective, so
+    // the root LP's vertex ties with the jump's point, whichever that is (#1099).
+    LpProblem model;
+    model.num_cols = 3;
+    model.num_rows = 1;
+    model.obj.assign(3, 1.0);
+    model.col_type.assign(3, VarType::Binary);
+    model.col_lower.assign(3, 0.0);
+    model.col_upper.assign(3, 1.0);
+    model.row_lower = {1.0};
+    model.row_upper = {1.0};
+    model.matrix = SparseMatrix(1, 3, {{0, 0, 1.0}, {0, 1, 1.0}, {0, 2, 1.0}});
+
+    MipSolver solver;
+    solver.setVerbose(false);
+    solver.setPresolve(false);
+    solver.setSymmetryEnabled(false);
+    solver.setNumThreads(1);
+    std::vector<std::pair<std::string, std::vector<Real>>> points;
+    solver.setIncumbentObserver([&](const std::vector<Real>& x, const std::string& source) {
+        points.emplace_back(source, x);
+    });
+    solver.load(model);
+    const auto result = solver.solve();
+    CHECK(result.status == Status::Optimal);
+    CHECK(result.objective == 1.0);
+    CHECK(result.best_bound <= result.objective);
+    REQUIRE(points.size() == 1);
+    CHECK(points.front().first == "pre_root_feasibility_jump");
+    CHECK(result.solution == points.front().second);
+}
+
 TEST_CASE("MipSolver: LocalMIP takes little work on a tiny model", "[mip][heuristics]") {
     // 2 x + 2 y = 7 has no integer point.
     LpProblem model;

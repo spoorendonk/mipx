@@ -10936,7 +10936,9 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     const bool root_feasible = !problem_.hasNativeSos()
                                    ? isFeasibleLp(root_primals) && isFeasibleMip(root_primals)
                                    : isAcceptableIncumbent(root_primals);
-    if (root_feasible && (!native_sos || root_candidate_objective < incumbent)) {
+    // A heuristic can have found the root's optimum already, or a point that rounding puts
+    // below it. A run below a cutoff can have no point: its caller holds that one.
+    if (root_feasible && root_candidate_objective < incumbent) {
         incumbent = root_candidate_objective;
         best_solution = root_primals;
         solution_pool.submit({best_solution, incumbent}, "root_lp", 0);
@@ -10950,7 +10952,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         MipResult result;
         result.status = Status::Optimal;
         result.objective = incumbent;
-        result.best_bound = native_sos ? std::min(root_bound, incumbent) : root_bound;
+        result.best_bound = std::min(root_bound, incumbent);
         result.gap = 0.0;
         result.nodes = 1;
         result.lp_iterations = total_lp_iters;
