@@ -4093,12 +4093,13 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         }
         return flipped;
     };
-    // The perturbation's base and the size of column j's move, both from the
-    // costs at entry: a stall mid-solve (#427) is sized without the shifts
-    // held by then. The HiGHS shape: base = multiplier * 5e-7 * C, size
-    // (1 + u_j) (|c_j| + 1) base. ByTheBook (#428): base = multiplier, size
-    // (1 + u_j) (1e-5 |c_j| + 1e-7 max|c| + 10 Td) base. A stall scales the
-    // base by 10^k either way.
+    // The perturbation's base and the size of variable k's move, both from the
+    // costs at entry, a logical's being zero: a stall mid-solve (#427) is
+    // sized without the shifts held by then. The HiGHS shape: base =
+    // multiplier * 5e-7 * C, size (1 + u_k) (|c_k| + 1) base. ByTheBook
+    // (#428): base = multiplier, size (1 + u_k) (1e-5 |c_k| + 1e-7 max|c| +
+    // 10 Td) base. The nth activation of a stall scales the base by 10^(n-1)
+    // either way, up to the activation limit.
     using Shape = DualSimplexOptions::CostPerturbationShape;
     const bool by_the_book = options_.cost_perturbation_shape == Shape::ByTheBook;
     Real max_abs_cost_at_entry = 0.0;
@@ -4152,9 +4153,10 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         }
         return options_.cost_perturbation_multiplier * 5e-7 * bigc;
     };
-    auto costPerturbationSize = [&](Index j, Real base) -> Real {
-        const Real u = costPerturbationRandom(j);
-        const Real abs_c = std::abs(obj_at_entry[static_cast<std::size_t>(j)]);
+    auto costPerturbationSize = [&](Index k, Real base) -> Real {
+        const Real u = costPerturbationRandom(k);
+        const Real abs_c =
+            k < num_cols_ ? std::abs(obj_at_entry[static_cast<std::size_t>(k)]) : 0.0;
         if (by_the_book) {
             return (1.0 + u) * (1e-5 * abs_c + 1e-7 * max_abs_cost_at_entry + 10.0 * kDualTol) *
                    base;
@@ -5527,13 +5529,13 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
 
         // The stall-triggered cost perturbation (#427). Only nonbasic costs
         // move, each toward the side that keeps its reduced cost dual
-        // feasible, so the duals stay as they are and only those reduced
-        // costs change. It joins cost_perturb and comes off with it. Zero
-        // steps in a cleanup, where it does not fire, are not counted.
-        // The hard-stall guard (#640) fires it at a longer run, without the
-        // option, in a pass that got no perturbation at entry. With every cost
-        // zero (#805) every step is zero until it fires, stalled or not, so
-        // there it waits for rows + columns of them.
+        // feasible, so only those reduced costs change, and no dual but that
+        // of a moved logical's row. It joins cost_perturb and comes off with
+        // it. Zero steps in a cleanup, where it does not fire, are not
+        // counted. The hard-stall guard (#640) fires it at a longer run,
+        // without the option, in a pass that got no perturbation at entry.
+        // With every cost zero (#805) every step is zero until it fires,
+        // stalled or not, so there it waits for rows + columns of them.
         if (in_cleanup_phase) {
             stall_cost_streak = 0;
         }
@@ -5546,20 +5548,31 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         const bool stall_cost_guard = !initial_cost_perturb &&
                                       options_.cost_perturbation_hard_stall_pivots > 0 &&
                                       stall_cost_streak >= hard_stall_pivots;
+        // With the activations used up, only a run of rows + columns zero steps
+        // more fires it, at the last one's size and with the logicals (#1078).
+        const Int stall_cost_max_activations = options_.cost_perturbation_stall_max_activations;
+        const bool stall_cost_spent = stall_cost_activations >= stall_cost_max_activations;
+        const bool stall_cost_backstop =
+            stall_cost_spent && stall_cost_max_activations > 0 &&
+            options_.stall_cost_perturbation_logicals &&
+            stall_cost_streak >=
+                std::max<Int>(options_.cost_perturbation_hard_stall_pivots, numVars());
         if ((stall_cost_opt_in || stall_cost_guard) &&
             options_.cost_perturbation_multiplier > 0.0 && !in_cleanup_phase &&
-            stall_cost_activations < options_.cost_perturbation_stall_max_activations) {
+            (!stall_cost_spent || stall_cost_backstop)) {
             stall_cost_streak = 0;
-            const Real base =
-                costPerturbationBase(/*stalled=*/true) * std::pow(10.0, stall_cost_activations);
+            const Real base = costPerturbationBase(/*stalled=*/true) *
+                              std::pow(10.0, stall_cost_spent ? stall_cost_max_activations - 1
+                                                              : stall_cost_activations);
             ++stall_cost_activations;
             bool moved = false;
             for (Index k : nonbasic_) {
-                if (k >= num_cols_ || base <= 0.0) {
+                const bool logical = k >= num_cols_;
+                if ((logical && !stall_cost_spent) || base <= 0.0) {
                     continue;
                 }
-                const Real lb = col_lower_[k];
-                const Real ub = col_upper_[k];
+                const Real lb = logical ? row_lower_[k - num_cols_] : col_lower_[k];
+                const Real ub = logical ? row_upper_[k - num_cols_] : col_upper_[k];
                 const BasisStatus st = var_status_[k];
                 Real delta = 0.0;
                 if (st == BasisStatus::AtLower && lb != -kInf && lb != ub) {
@@ -5569,7 +5582,19 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 } else {
                     continue;
                 }
-                addCostShift(k, delta);
+                if (logical) {
+                    // Through its row, as in correctDualInfeasibilities: only
+                    // its own reduced cost moves, which is its row's dual.
+                    const Index i = k - num_cols_;
+                    const auto rv = matrix_.row(i);
+                    for (Index p = 0; p < rv.size(); ++p) {
+                        addCostShift(rv.indices[p], delta * rv.values[p]);
+                    }
+                    chargeWork(ActualWorkStats::Other, static_cast<std::uint64_t>(rv.size()));
+                    dual_[i] += delta;
+                } else {
+                    addCostShift(k, delta);
+                }
                 reduced_cost_[k] += delta;
                 moved = true;
             }

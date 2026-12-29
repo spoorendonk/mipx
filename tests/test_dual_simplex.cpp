@@ -2586,6 +2586,91 @@ TEST_CASE("DualSimplex: the stall guard perturbs an LP with every cost zero",
     CHECK(on_stats.cost_perturbation_removals >= 1);
 }
 
+// A stall on the logicals (#1078). The columns are free, so once basic they
+// stay so and only logicals are left nonbasic: the guard's moves of the
+// structurals change nothing, and every dual step is zero. The one cost is on a
+// bounded column. The rows are ranged, 0.5 wide, with four +-1 entries, and
+// hold at an integer point. With the MIP's LP options and no perturbation at
+// entry, 9 of the seeds 1 to 10 took zero steps to a limit of 20 (rows +
+// columns), the guard spent (a Release build); seed 9 is one of them whose
+// optimum is not 0. With the option the guard fires once more, on the logicals,
+// after rows + columns further zero steps. The arm without it asserts only a
+// run well past that, as another build may pivot differently.
+TEST_CASE("DualSimplex: the spent stall guard ends a stall on the logicals",
+          "[dual_simplex][degeneracy]") {
+    constexpr Index n = 300;
+    constexpr Index m = 600;
+    uint32_t s = 9;
+    auto next = [&s]() {
+        s = s * 1103515245u + 12345u;
+        return s >> 16;
+    };
+    LpProblem lp;
+    lp.name = "logical_stall";
+    lp.sense = Sense::Minimize;
+    lp.num_cols = n;
+    lp.num_rows = m;
+    lp.obj.assign(n, 0.0);
+    lp.obj[0] = 1.0;
+    lp.col_lower.assign(n, -kInf);
+    lp.col_lower[0] = 0.0;
+    lp.col_upper.assign(n, kInf);
+    lp.col_type.assign(n, VarType::Continuous);
+    std::vector<Real> x0(n);
+    for (Index j = 0; j < n; ++j) {
+        x0[j] = static_cast<Real>(next() % 21u) - 10.0;
+    }
+    x0[0] = 1.0;
+    std::vector<Triplet> trips;
+    lp.row_lower.resize(m);
+    lp.row_upper.resize(m);
+    for (Index i = 0; i < m; ++i) {
+        Real activity = 0.0;
+        for (int k = 0; k < 4; ++k) {
+            const auto j = static_cast<Index>(next() % static_cast<uint32_t>(n));
+            const Real v = (next() % 2u) != 0u ? 1.0 : -1.0;
+            trips.push_back({i, j, v});
+            activity += v * x0[j];
+        }
+        lp.row_lower[i] = activity - 0.5 * static_cast<Real>(next() % 101u) / 100.0;
+        lp.row_upper[i] = lp.row_lower[i] + 0.5;
+    }
+    lp.matrix = SparseMatrix(m, n, std::move(trips));
+
+    DualSimplexSolver reference;
+    reference.setVerbose(false);
+    reference.load(lp);
+    const LpResult expected = reference.solve();
+    REQUIRE(expected.status == Status::Optimal);
+
+    auto run = [&](bool logicals) {
+        DualSimplexSolver solver;
+        solver.setVerbose(false);
+        auto opts = DualSimplexOptions::mip();
+        opts.enable_cost_perturbation = false;
+        opts.stall_cost_perturbation_logicals = logicals;
+        solver.setOptions(opts);
+        solver.setIterationLimit(20 * (n + m));
+        solver.load(lp);
+        const LpResult result = solver.solve();
+        return std::pair{result, solver.getDegeneracyStats()};
+    };
+    CHECK(DualSimplexOptions{}.stall_cost_perturbation_logicals);
+    CHECK(DualSimplexOptions::mip().stall_cost_perturbation_logicals);
+    const auto [off, off_stats] = run(false);
+    CHECK(off_stats.max_dual_zero_step_streak >= 3000);
+    const int max_activations = DualSimplexOptions{}.cost_perturbation_stall_max_activations;
+    CHECK(off_stats.stall_cost_perturbations >= max_activations);
+
+    const auto [on, on_stats] = run(true);
+    REQUIRE(on.status == Status::Optimal);
+    CHECK_THAT(on.objective, WithinAbs(expected.objective, 1e-6));
+    CHECK_FALSE(on_stats.cost_perturbed);
+    CHECK(on_stats.stall_cost_perturbations > max_activations);
+    CHECK(on_stats.cost_perturbation_removals >= 1);
+    CHECK(on_stats.max_dual_zero_step_streak < 3000);
+}
+
 // The cost perturbation's shape variants (#428), each opt-in, on a cold
 // covering LP with zero costs on every third column and the rest spread over
 // 1..1000 (so the HiGHS shape damps C and ByTheBook does not): every variant,

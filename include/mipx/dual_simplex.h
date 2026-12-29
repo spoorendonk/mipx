@@ -482,6 +482,20 @@ struct DualSimplexOptions {
     // feasibility. It fires on any start and needs
     // cost_perturbation_multiplier > 0, not enable_cost_perturbation.
     bool enable_stall_cost_perturbation = false;
+    // Once the stall perturbation, opt-in or guard, has used up its
+    // activations, each further run of max(cost_perturbation_hard_stall_pivots,
+    // rows + columns) zero dual steps fires it again (#1078), at the last
+    // activation's size, and then it moves the nonbasic logicals too, as
+    // zero-cost columns, each through its row. Without it nothing ends a stall
+    // on the logicals: they keep a zero reduced cost where they have one, and
+    // as the variable that leaves on a zero step gets one as well, the ratio
+    // test finds a zero step without end. Two LPs of a sub-MIP of
+    // neos-4532248-waihi took 259,280 and 1,000,000 iterations so. The wait is
+    // long because moving logicals sooner costs more than it saves: at the
+    // last activation it did 2.4 times the work on cbs-cta (geomean of six
+    // seeds), where the runs that end by themselves after it take at most 0.03
+    // (rows + columns) steps. Measured for the guard only, not for the opt-in.
+    bool stall_cost_perturbation_logicals = true;
     Int cost_perturbation_stall_pivots = 8;
     Int cost_perturbation_stall_max_activations = 3;
     // The same stall perturbation as a guard that is on by default (#640):
@@ -878,7 +892,8 @@ struct DualSimplexOptions {
     /// since #776) or ratio test in the column-removal repair
     /// (column_removal_dual_ratio, on since #785), and Auto scaling with
     /// unrounded factors (Ruiz with scaling_round_pow2 since #786); the CLI's
-    /// --legacy-lp-defaults.
+    /// --legacy-lp-defaults. The hard-stall guard (#640) and its backstop
+    /// (stall_cost_perturbation_logicals, #1078) stay on here.
     [[nodiscard]] static DualSimplexOptions legacy();
 
     /// What MipSolver's LPs start from (#894): legacy() with the faster passes
