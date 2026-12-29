@@ -2,6 +2,7 @@
 
 #include "common.h"
 #include "mipx/domain.h"
+#include "mipx/presolve.h"
 
 #include <algorithm>
 #include <cmath>
@@ -147,6 +148,42 @@ RoundedPointResult completeRoundedPoint(const LpProblem& problem, DualSimplexSol
     }
     lp.setBasis(basis);
     lp.setIterationLimit(iteration_limit);
+    return out;
+}
+
+RoundedPointResult solveWithIntegersFixed(const LpProblem& problem, std::span<const Index> order,
+                                          const std::function<Real(Index)>& value_of,
+                                          Real incumbent, Deadline deadline, Int iteration_limit) {
+    RoundedPointResult out;
+    LpProblem fixed = problem;
+    std::ranges::fill(fixed.col_type, VarType::Continuous);
+    // Only the integer columns, as in completeRoundedPoint().
+    for (const Index j : order) {
+        fixed.col_lower[j] = value_of(j);
+        fixed.col_upper[j] = fixed.col_lower[j];
+    }
+    Presolver presolver;
+    presolver.setOptions(PresolveOptions::dualSimplex());
+    presolver.setDeadline(deadline);
+    const LpProblem reduced = presolver.presolve(fixed);
+    if (presolver.isInfeasible() || deadline.passed()) {
+        return out;
+    }
+    DualSimplexSolver lp;
+    DualSimplexOptions options;
+    options.deadline = deadline;
+    lp.setOptions(options);
+    lp.setVerbose(false);
+    lp.load(reduced);
+    lp.setIterationLimit(iteration_limit);
+    const LpResult result = lp.solve();
+    out.executed_solve = true;
+    out.lp_iterations = result.iterations;
+    out.work_units = result.work_units;
+    if (result.status == Status::Optimal) {
+        out.solution = acceptRoundedPoint(problem, order, presolver.postsolve(lp.getPrimalValues()),
+                                          incumbent);
+    }
     return out;
 }
 

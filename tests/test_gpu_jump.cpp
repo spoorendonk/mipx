@@ -2,22 +2,34 @@
 // tests it without a GPU. A build with MIPX_USE_METAL also runs it on the GPU and asks
 // for the same bits.
 
+#include "../src/heuristics/gpu_improve.h"
 #include "../src/heuristics/gpu_jump.h"
+#include "../src/heuristics/gpu_jump_host.h"
 #include "mipx/lp_problem.h"
 #include "mipx/presolve.h"
 
+#include <algorithm>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
+#include <chrono>
 #include <cstdint>
 #include <random>
+#include <stdexcept>
 #include <vector>
 
 using namespace mipx;
 using Catch::Matchers::WithinAbs;
+using heuristic_detail::addCostRow;
+using heuristic_detail::ContinuousLps;
+using heuristic_detail::cutoffStep;
+using heuristic_detail::GpuImproveOptions;
+using heuristic_detail::GpuImproveResult;
 using heuristic_detail::GpuJumpOptions;
 using heuristic_detail::GpuJumpResult;
 using heuristic_detail::JumpDevice;
+using heuristic_detail::PointSource;
 using heuristic_detail::runGpuFeasibilityJump;
+using heuristic_detail::runGpuImprovementSearch;
 
 namespace {
 
@@ -269,5 +281,299 @@ TEST_CASE("GPU jump gives the bits of the CPU lanes on Metal", "[heuristics][gpu
         checkSame(metal, repeat);
         options.device = JumpDevice::CpuLanes;
         checkSame(metal, runGpuFeasibilityJump(model, options, {}));
+    }
+}
+
+namespace {
+
+GpuImproveOptions smallImprovement(JumpDevice device = JumpDevice::CpuLanes) {
+    GpuImproveOptions options;
+    options.device = device;
+    options.searches = 64;
+    options.steps_per_call = 50;
+    options.max_calls = 20;
+    options.lp_share = 0.0;
+    return options;
+}
+
+/// A knapsack of `cols` binaries whose gains are the whole numbers from 3.
+LpProblem knapsack(Index cols, Real capacity) {
+    LpProblem model;
+    model.num_cols = cols;
+    model.num_rows = 1;
+    model.col_type.assign(cols, VarType::Binary);
+    model.col_lower.assign(cols, 0.0);
+    model.col_upper.assign(cols, 1.0);
+    model.row_lower = {-kInf};
+    model.row_upper = {capacity};
+    std::vector<Triplet> entries;
+    for (Index j = 0; j < cols; ++j) {
+        model.obj.push_back(-3.0 - j);
+        entries.push_back({0, j, 1.0 + (j * 7) % 5});
+    }
+    model.matrix = SparseMatrix(1, cols, entries);
+    return model;
+}
+
+void checkSame(const GpuImproveResult& a, const GpuImproveResult& b) {
+    CHECK(a.calls == b.calls);
+    CHECK(a.steps == b.steps);
+    CHECK(a.points == b.points);
+    CHECK(a.refused == b.refused);
+    REQUIRE(a.improvements.size() == b.improvements.size());
+    for (std::size_t k = 0; k < a.improvements.size(); ++k) {
+        CHECK(a.improvements[k].objective == b.improvements[k].objective);
+    }
+    REQUIRE(a.solution.has_value() == b.solution.has_value());
+    if (a.solution) {
+        CHECK(a.solution->values == b.solution->values);
+    }
+}
+
+}  // namespace
+
+TEST_CASE("GPU improvement finds better points on CPU lanes", "[heuristics][gpu]") {
+    for (std::uint64_t seed = 1; seed <= 5; ++seed) {
+        CAPTURE(seed);
+        LpProblem model = mixedModel(seed);
+        model.obj_offset = 1000.0;
+        const auto start = runGpuFeasibilityJump(model, smallRun(), {}).solution;
+        REQUIRE(start);
+        auto options = smallImprovement();
+        options.searches = 256;  // With each objective weight.
+        const auto result = runGpuImprovementSearch(model, start->values, options, {});
+        CHECK(result.calls == options.max_calls);
+        REQUIRE(result.solution);
+        CHECK(pointHoldsModel(model, result.solution->values));
+        CHECK(result.solution->values.back() == 0.7);
+        Real before = start->objective;
+        for (const auto& improvement : result.improvements) {
+            CHECK(improvement.objective < before);
+            CHECK(improvement.source == PointSource::Search);
+            before = improvement.objective;
+        }
+        CHECK(result.solution->objective == before);
+        checkSame(result, runGpuImprovementSearch(model, start->values, options, {}));
+    }
+}
+
+TEST_CASE("GPU improvement reaches the optimum of a knapsack", "[heuristics][gpu]") {
+    // The optimum is by enumeration.
+    const LpProblem model = knapsack(12, 13.0);
+    Real optimum = 0.0;
+    for (unsigned set = 0; set < 1U << 12U; ++set) {
+        Real weight = 0.0;
+        Real cost = 0.0;
+        for (Index j = 0; j < 12; ++j) {
+            if ((set >> static_cast<unsigned>(j) & 1U) != 0) {
+                weight += model.matrix.coeff(0, j);
+                cost += model.obj[j];
+            }
+        }
+        optimum = weight <= 13.0 ? std::min(optimum, cost) : optimum;
+    }
+    const auto result =
+        runGpuImprovementSearch(model, std::vector<Real>(12, 0.0), smallImprovement(), {});
+    REQUIRE(result.solution);
+    CHECK(result.solution->objective == optimum);
+
+    // From the optimum no search may return a point.
+    const auto none =
+        runGpuImprovementSearch(model, result.solution->values, smallImprovement(), {});
+    CHECK_FALSE(none.solution);
+    CHECK(none.improvements.empty());
+    CHECK(none.points == 0);
+}
+
+TEST_CASE("GPU improvement lifts a point to the sides of its rows", "[heuristics][gpu]") {
+    // One search, no column drawn anew. The jump ends at the cutoff, 0.01 % better than the
+    // start, and only the lift moves go on, to x = 2.5 and n = 7.
+    LpProblem model;
+    model.num_cols = 2;
+    model.num_rows = 2;
+    model.obj = {-1.0, -2.0};
+    model.col_type = {VarType::Continuous, VarType::Integer};
+    model.col_lower = {0.0, 0.0};
+    model.col_upper = {kInf, 100.0};
+    model.row_lower = {-kInf, -kInf};
+    model.row_upper = {5.0, 22.0};
+    model.matrix = SparseMatrix(2, 2, {{0, 0, 2.0}, {1, 1, 3.0}});
+    auto options = smallImprovement();
+    options.searches = 1;
+    options.max_calls = 1;
+    const auto result = runGpuImprovementSearch(model, std::vector<Real>{1.0, 1.0}, options, {});
+    REQUIRE(result.solution);
+    CHECK_THAT(result.solution->values[0], WithinAbs(2.5, 1e-9));
+    CHECK(result.solution->values[1] == 7.0);
+}
+
+TEST_CASE("GPU improvement solves the LP over continuous columns", "[heuristics][gpu]") {
+    const LpProblem model = mixedModel(2);
+    const auto start = runGpuFeasibilityJump(model, smallRun(), {}).solution;
+    REQUIRE(start);
+    auto options = smallImprovement();
+    options.lp_share = 0.5;
+    const auto result = runGpuImprovementSearch(model, start->values, options, {});
+    CHECK(result.lp_solves > 0);
+    REQUIRE(result.solution);
+    CHECK(pointHoldsModel(model, result.solution->values));
+    CHECK(result.solution->objective < start->objective);
+}
+
+TEST_CASE("The objective weight leads a GPU search to the cheaper column", "[heuristics][gpu]") {
+    // From zero, each of 20 binary columns repairs the one row, at another cost. The cutoff
+    // is far away, so only the weight tells them apart.
+    constexpr Index kCols = 20;
+    LpProblem model = knapsack(kCols, 0.0);
+    model.row_lower = {1.0};
+    model.row_upper = {kInf};
+    std::vector<Triplet> entries;
+    for (Index j = 0; j < kCols; ++j) {
+        model.obj[j] = 1.0 + (j + 7) % kCols;
+        entries.push_back({0, j, 1.0});
+    }
+    model.matrix = SparseMatrix(1, kCols, entries);
+    const auto costs = addCostRow(model);
+    const float cheapest = static_cast<float>(costs.scale);
+
+    const auto cheapest_found = [&](float weight) {
+        const auto runner = heuristic_detail::makeJumpRunner(JumpDevice::CpuLanes);
+        heuristic_detail::JumpHost host(costs.model, *runner);
+        REQUIRE(host.setUp(64, std::size_t{1} << 26));
+        for (Index s = 0; s < host.searches(); ++s) {
+            for (std::size_t c = 0; c < host.columns().size(); ++c) {
+                host.setValue(s, c, 0.0);
+            }
+            host.begin(s, static_cast<gpu::uint>(s), {.hi = 100.0F, .lo = 0.0F}, weight);
+        }
+        host.run({.num_rows = 2,
+                  .num_cols = kCols,
+                  .max_steps = 50,
+                  .max_work = 40000,
+                  .seed = 1,
+                  .feas_tol = 1e-6F,
+                  .cutoff_row = 1,
+                  .lift_tries = 1});
+        Index found = 0;
+        for (Index s = 0; s < host.searches(); ++s) {
+            REQUIRE(host.status(s).num_violated == 0);
+            found += host.status(s).cost == cheapest ? 1 : 0;
+        }
+        return found;
+    };
+    // The 32 lanes' draws hold a given one of the 20 columns in 81 % of the cases.
+    CHECK(cheapest_found(1.0F) > 40);
+    CHECK(cheapest_found(0.0F) < 16);
+}
+
+TEST_CASE("GPU improvement tells what gave a point", "[heuristics][gpu]") {
+    // x + y = n and x - y = 0.3 n with n at most 1. A move of one column makes one of the
+    // rows hold, so x and y stay multiples of 0.1, and only the LP finds x = 0.65 for n = 1.
+    LpProblem model;
+    model.num_cols = 3;
+    model.num_rows = 2;
+    model.obj = {0.0, 0.0, -1.0};
+    model.col_type = {VarType::Continuous, VarType::Continuous, VarType::Integer};
+    model.col_lower = {0.0, 0.0, 0.0};
+    model.col_upper = {10.0, 10.0, 1.0};
+    model.row_lower = {0.0, 0.0};
+    model.row_upper = {0.0, 0.0};
+    model.matrix = SparseMatrix(
+        2, 3, {{0, 0, 1.0}, {0, 1, 1.0}, {0, 2, -1.0}, {1, 0, 1.0}, {1, 1, -1.0}, {1, 2, -0.3}});
+    auto options = smallImprovement();
+    options.lp_share = 1e6;  // No LP ends by the clock.
+    const auto result = runGpuImprovementSearch(model, std::vector<Real>(3, 0.0), options, {});
+    REQUIRE(result.solution);
+    CHECK_THAT(result.solution->values[0], WithinAbs(0.65, 1e-9));
+    REQUIRE(result.improvements.size() == 1);
+    CHECK(result.improvements[0].source == PointSource::LpOnViolated);
+}
+
+TEST_CASE("LPs over continuous columns are solved once, unless the clock ends them",
+          "[heuristics][gpu]") {
+    // min -x with x <= n, for an integer n.
+    LpProblem model;
+    model.num_cols = 2;
+    model.num_rows = 1;
+    model.obj = {-1.0, 0.0};
+    model.col_type = {VarType::Continuous, VarType::Integer};
+    model.col_lower = {0.0, 0.0};
+    model.col_upper = {10.0, 5.0};
+    model.row_lower = {-kInf};
+    model.row_upper = {0.0};
+    model.matrix = SparseMatrix(1, 2, {{0, 0, 1.0}, {0, 1, -1.0}});
+    const auto an_hour_ago = Deadline::Clock::now() - std::chrono::hours(1);
+    const std::vector<Real> x{0.0, 3.0};
+
+    ContinuousLps lps(model, 0.5, 1000, an_hour_ago);
+    REQUIRE(lps.hasTime());
+    CHECK_FALSE(lps.solve(x, 0.0, Deadline::after(0.0)));
+    CHECK_FALSE(lps.tried(x));
+    const auto better = lps.solve(x, 0.0, {});
+    REQUIRE(better);
+    CHECK(better->objective == -3.0);
+    CHECK(lps.tried(x));
+    CHECK(lps.tried({1.0, 3.0}));
+    CHECK_FALSE(lps.tried({0.0, 4.0}));
+    CHECK(lps.solves() == 2);
+
+    CHECK_FALSE(ContinuousLps(model, 0.0, 1000, an_hour_ago).hasTime());
+    model.col_type[0] = VarType::Integer;
+    CHECK_FALSE(ContinuousLps(model, 0.5, 1000, an_hour_ago).hasTime());
+}
+
+TEST_CASE("GPU improvement runs on nothing it cannot improve", "[heuristics][gpu]") {
+    LpProblem model = knapsack(6, 5.0);
+    const std::vector<Real> zero(6, 0.0);
+    SECTION("no costs") {
+        model.obj.assign(6, 0.0);
+    }
+    SECTION("costs on columns with one value only") {
+        std::fill(model.obj.begin() + 1, model.obj.end(), 0.0);
+        model.col_upper[0] = 0.0;
+    }
+    const auto result = runGpuImprovementSearch(model, zero, smallImprovement(), {});
+    CHECK(result.calls == 0);
+    CHECK_FALSE(result.solution);
+
+    CHECK_THROWS_AS(
+        runGpuImprovementSearch(model, std::vector<Real>(6, 1.0), smallImprovement(), {}),
+        std::invalid_argument);
+}
+
+TEST_CASE("The cutoff's step follows the costs", "[heuristics][gpu]") {
+    LpProblem model = knapsack(4, 5.0);
+    model.obj = {-4.0, 6.0, 0.0, 10.0};
+    const auto whole = addCostRow(model);
+    CHECK(whole.granularity == 2.0);
+    CHECK(whole.scale == 0.1);
+    CHECK(whole.model.num_rows == 2);
+    CHECK(whole.model.matrix.coeff(1, 3) == 1.0);
+    CHECK_THAT(cutoffStep(whole, -100.0, 1e-4), WithinAbs(1.8, 1e-12));
+    // The relative step holds against the better objective, the larger one here.
+    const double step = cutoffStep(whole, -1e6, 1e-4);
+    CHECK(step / (1e6 + step) >= 1e-4);
+    CHECK_THAT(step, WithinAbs(100.01, 1e-3));
+    model.col_type[1] = VarType::Continuous;
+    CHECK(addCostRow(model).granularity == 0.0);
+}
+
+TEST_CASE("GPU improvement gives the bits of the CPU lanes on Metal", "[heuristics][gpu]") {
+    auto options = smallImprovement(JumpDevice::Metal);
+    options.searches = 256;  // With each objective weight.
+    const LpProblem small = knapsack(6, 5.0);
+    if (runGpuImprovementSearch(small, std::vector<Real>(6, 0.0), options, Deadline::after(0.0))
+            .device.empty()) {
+        SKIP("no Metal device, or a build without MIPX_USE_METAL");
+    }
+    for (std::uint64_t seed = 1; seed <= 5; ++seed) {
+        CAPTURE(seed);
+        const LpProblem model = mixedModel(seed);
+        const auto start = runGpuFeasibilityJump(model, smallRun(), {}).solution;
+        REQUIRE(start);
+        options.device = JumpDevice::Metal;
+        const auto metal = runGpuImprovementSearch(model, start->values, options, {});
+        options.device = JumpDevice::CpuLanes;
+        checkSame(metal, runGpuImprovementSearch(model, start->values, options, {}));
     }
 }

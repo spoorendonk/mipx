@@ -166,6 +166,34 @@ cmake --build build-metal --target mipx-gpu-jump-bench
 ./build-metal/mipx-gpu-jump-bench model.mps.gz --csv gpu-jump.csv
 ```
 
+## Better points than a given one: GPU against CPU (#1105)
+
+`mipx-gpu-improve-bench MODEL --start FILE.sol` carries a point, as `mipx-solve` writes
+it, into the presolved model and gives two arms `--seconds` each (30 by default) to
+improve on it, one after the other:
+
+- the CPU's: LocalMIP from the best point and the feasibility jump under a cutoff on the
+  costs, for half of the time each, on one thread;
+- the GPU's: `runGpuImprovementSearch` (`src/heuristics/gpu_improve.h`).
+
+The LP over the continuous columns, with the integer ones fixed, is solved once before
+both arms, so that neither gets credit for it, and in both arms for a better point, under
+the same limits (`ContinuousLps`). The GPU's arm also solves it for points that miss some
+rows. LocalMIP takes any better point, while the cutoffs of the GPU's search and of the
+CPU's jump ask for a step of `--least-step`. The row has each arm's best objective, when a
+point within that step of it was first found, and the CPU time of the arm, the thread that
+drives the GPU included. The CPU's times are when a search returned its best point, not
+when it found it, so they are upper bounds: do not compare the arms on them. `--trace FILE` adds a row for each better point with its source: the search, the
+LP on a point that held (`lp_on_point`) or the LP on a state that violated a row
+(`lp_on_violated`). Swap the arms' order with `--gpu-first` on half of the runs. Exit code 3 means that the start does not hold the
+presolved model, not even with its continuous columns solved for anew, or that the
+presolved model has no costs.
+
+```bash
+cmake --build build-metal --target mipx-gpu-improve-bench
+./build-metal/mipx-gpu-improve-bench model.mps.gz --start model.sol --csv improve.csv
+```
+
 ## Comparing two arms: permuted copies (#777, #778)
 
 Smokes that compare two arms (two option sets, or two builds) on an instance

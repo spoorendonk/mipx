@@ -23,6 +23,13 @@
 // - A jump target is always computed from the current rows. The CPU's first search
 //   keeps the target of a column until it moves.
 //
+// With a cutoff row (#1105) the same kernel looks for points better than a given one.
+// The row is the model's last, holds the costs, and has an upper side for each search. A
+// search can also have a weight on the objective in its scores. At a point it does not end
+// but makes lift moves: a costed column moves as far as its rows let it in the direction
+// that lowers the cost, the best of the lanes' draws first, until some draws in a row
+// find none.
+//
 // Precision: values, coefficients, sides and activities are pairs of floats, about 48
 // bits, and the activities are summed anew at the start of each call. Scores, and the
 // choice among a column's breakpoints, are single floats: an error there costs a worse
@@ -40,6 +47,8 @@ struct JumpParams {
     uint max_work;   ///< Matrix entries the busiest lane visits in one call.
     uint seed;
     float feas_tol;
+    uint cutoff_row;  ///< The last row when it holds the costs, else num_rows: none.
+    uint lift_tries;  ///< Draws without a lift move after which a point is final.
 };
 
 /// One search between two calls.
@@ -50,6 +59,10 @@ struct JumpStatus {
     uint num_violated;  ///< 0 after a call: a point, by the kernel's arithmetic.
     uint minima;        ///< Local minima so far.
     uint work;          ///< Visits of the last call.
+    // Of a search with a cutoff row, in that row's scale.
+    FloatPair cutoff;        ///< The row's upper side.
+    float objective_weight;  ///< Of a lower cost in a move's score.
+    float cost;              ///< The row's activity after the call.
 };
 
 /// The model, by rows and by columns, without fixed columns.
@@ -74,6 +87,9 @@ struct JumpState {
     GPU_DEVICE float* weight;        ///< Two per row: the lower side's, the upper side's.
     GPU_DEVICE uint* violated;       ///< The violated rows, num_violated of them.
     GPU_DEVICE uint* position;       ///< Per row: 1 + its place in `violated`, or 0.
+    uint cutoff_row;
+    FloatPair cutoff;
+    float objective_weight;
 };
 
 struct JumpMove {
@@ -96,15 +112,23 @@ struct JumpGroup {
     uint num_violated;
     uint work;
     uint minima;
+    uint lift_misses;
 };
 
+GPU_FN FloatPair upperSide(JumpModel m, JumpState s, uint i) {
+    if (i == s.cutoff_row) {
+        return s.cutoff;
+    }
+    return m.row_upper[i];
+}
+
 /// -1 when the activity is below the lower side, 1 when it is above the upper one.
-GPU_FN int violatedSide(JumpModel m, uint i, FloatPair activity, float tol) {
+GPU_FN int violatedSide(JumpModel m, JumpState s, uint i, FloatPair activity, float tol) {
     const FloatPair lower = m.row_lower[i];
     if (isFinite(lower) && subtract(lower, activity).hi > tol) {
         return -1;
     }
-    const FloatPair upper = m.row_upper[i];
+    const FloatPair upper = upperSide(m, s, i);
     if (isFinite(upper) && subtract(activity, upper).hi > tol) {
         return 1;
     }
@@ -123,7 +147,7 @@ GPU_FN float costIncrease(JumpModel m, JumpState s, uint i, FloatPair change) {
         cost += s.weight[2 * i] * ((miss_after > 0.0f ? miss_after : 0.0f) -
                                    (miss_before > 0.0f ? miss_before : 0.0f));
     }
-    const FloatPair upper = m.row_upper[i];
+    const FloatPair upper = upperSide(m, s, i);
     if (isFinite(upper)) {
         const float miss_before = subtract(before, upper).hi;
         const float miss_after = subtract(after, upper).hi;
@@ -137,7 +161,12 @@ GPU_FN float jumpScore(JumpModel m, JumpState s, uint j, FloatPair target) {
     const FloatPair change = subtract(target, s.value[j]);
     float score = 0.0f;
     for (uint k = m.col_start[j]; k < m.col_start[j + 1]; ++k) {
-        score -= costIncrease(m, s, m.col_index[k], multiply(m.col_value[k], change));
+        const uint i = m.col_index[k];
+        const FloatPair moved = multiply(m.col_value[k], change);
+        score -= costIncrease(m, s, i, moved);
+        if (i == s.cutoff_row) {
+            score -= s.objective_weight * moved.hi;
+        }
     }
     return score;
 }
@@ -172,7 +201,7 @@ GPU_FN Breakpoint breakpoint(JumpModel m, JumpState s, uint k, uint side, float 
     p.rise = 0.0f;
     p.falling = 0;
     const uint i = m.col_index[k];
-    const FloatPair bound = side == 0 ? m.row_lower[i] : m.row_upper[i];
+    const FloatPair bound = side == 0 ? m.row_lower[i] : upperSide(m, s, i);
     const float coeff = m.col_value[k].hi;
     if (!isFinite(bound) || coeff == 0.0f) {
         return p;
@@ -289,7 +318,7 @@ GPU_FN FloatPair minimizeColumn(JumpModel m, JumpState s, uint j, uint key, floa
             target = current;
         } else if (found) {
             const uint i = m.col_index[best / 2];
-            const FloatPair bound = best % 2 == 0 ? m.row_lower[i] : m.row_upper[i];
+            const FloatPair bound = best % 2 == 0 ? m.row_lower[i] : upperSide(m, s, i);
             const FloatPair step = divide(subtract(bound, s.activity[i]), m.col_value[best / 2]);
             target = clampToBounds(m, j, add(current, step));
         }
@@ -341,6 +370,63 @@ GPU_FN JumpMove jumpOf(JumpModel m, JumpState s, uint j, uint key, float tol,
     return move;
 }
 
+/// The lift move of the column in entry k of the cutoff row, at a point: as far as the
+/// column's bounds and its rows allow in the direction that lowers the cost. Its score is
+/// what it takes off the cost. None when nothing is in the way: the model is unbounded.
+GPU_FN JumpMove liftOf(JumpModel m, JumpState s, uint k, float tol, GPU_GROUP uint* visits) {
+    const uint j = m.row_index[k];
+    const FloatPair value = s.value[j];
+    const bool down = m.row_value[k].hi > 0.0f;
+    const bool integral = m.col_integral[j] != 0;
+    JumpMove move;
+    move.col = j;
+    move.target = value;
+    move.valid = 0;
+    move.score = 0.0f;
+    const FloatPair end = down ? m.col_lower[j] : m.col_upper[j];
+    bool limited = isFinite(end);
+    FloatPair room = makePair(0.0f, 0.0f);
+    if (limited) {
+        room = down ? subtract(value, end) : subtract(end, value);
+    }
+    *visits = m.col_start[j + 1] - m.col_start[j];
+    for (uint e = m.col_start[j]; e < m.col_start[j + 1]; ++e) {
+        const uint i = m.col_index[e];
+        if (i == s.cutoff_row) {
+            continue;
+        }
+        const FloatPair rate = down ? negate(m.col_value[e]) : m.col_value[e];
+        const bool rises = rate.hi > 0.0f;
+        const FloatPair side = rises ? m.row_upper[i] : m.row_lower[i];
+        if (!isFinite(side)) {
+            continue;
+        }
+        FloatPair slack = rises ? subtract(side, s.activity[i]) : subtract(s.activity[i], side);
+        if (integral) {
+            // So that a rounding error in the activity does not cost a whole step.
+            slack = add(slack, makePair(0.5f * tol, 0.0f));
+        }
+        if (slack.hi <= 0.0f) {
+            return move;
+        }
+        const FloatPair step = divide(slack, rises ? rate : negate(rate));
+        if (!limited || less(step, room)) {
+            room = step;
+            limited = true;
+        }
+    }
+    if (!limited || !isFinite(room)) {
+        return move;
+    }
+    if (integral) {
+        room = floorPair(room);
+    }
+    move.target = clampToBounds(m, j, down ? subtract(value, room) : add(value, room));
+    move.score = magnitude(m.row_value[k].hi) * room.hi;
+    move.valid = equal(move.target, value) ? 0 : 1;
+    return move;
+}
+
 /// Best of the lanes' moves, the first of equals; and the work of the busiest lane.
 GPU_FN void pickBest(GPU_GROUP JumpGroup* group) {
     group->best.valid = 0;
@@ -369,7 +455,7 @@ GPU_FN void refreshRows(Self self, JumpParams params, JumpModel m, JumpState s,
                 activity = add(activity, multiply(m.row_value[k], s.value[m.row_index[k]]));
             }
             s.activity[i] = activity;
-            const bool is_violated = violatedSide(m, i, activity, params.feas_tol) != 0;
+            const bool is_violated = violatedSide(m, s, i, activity, params.feas_tol) != 0;
             s.position[i] = is_violated ? 1 : 0;
             violated += is_violated ? 1 : 0;
         }
@@ -423,7 +509,7 @@ GPU_FN void makeMove(Self self, JumpParams params, JumpModel m, JumpState s,
             const uint i = m.col_index[k];
             const FloatPair activity = add(s.activity[i], multiply(m.col_value[k], group->change));
             s.activity[i] = activity;
-            const bool is_violated = violatedSide(m, i, activity, params.feas_tol) != 0;
+            const bool is_violated = violatedSide(m, s, i, activity, params.feas_tol) != 0;
             group->row[lane] = i;
             group->toggled[lane] = is_violated != (s.position[i] != 0) ? 1 : 0;
         }
@@ -450,7 +536,40 @@ GPU_FN void makeMove(Self self, JumpParams params, JumpModel m, JumpState s,
     }
 }
 
-/// One call: up to max_steps moves of one search. It ends early at a point.
+/// The best lift move of the lanes' draws from the cutoff row, which has `size` entries, or
+/// a miss.
+GPU_FN void liftStep(Self self, JumpParams params, JumpModel m, JumpState s, uint step_key,
+                     GPU_GROUP JumpGroup* group) {
+    const uint begin = m.row_start[params.cutoff_row];
+    const uint size = m.row_start[params.cutoff_row + 1] - begin;
+    GPU_LANES(self, lane) {
+        group->visits[lane] = 0;
+        group->move[lane].valid = 0;
+        if (size <= kLanes && lane >= size) {
+            continue;
+        }
+        const uint k = begin + (size <= kLanes ? lane : below(nextKey(step_key, lane), size));
+        group->move[lane] = liftOf(m, s, k, params.feas_tol, &group->visits[lane]);
+    }
+    GPU_SYNC();
+    GPU_SINGLE(self) {
+        pickBest(group);
+        if (group->best.valid != 0 && !(group->best.score > GPU_JUMP_SCORE_TOL)) {
+            group->best.valid = 0;
+        }
+        // With every entry looked at, one miss is final.
+        group->lift_misses = group->best.valid != 0
+                                 ? 0
+                                 : (size <= kLanes ? params.lift_tries : group->lift_misses + 1);
+    }
+    GPU_SYNC();
+    if (group->best.valid != 0) {
+        makeMove(self, params, m, s, group);
+    }
+}
+
+/// One call: up to max_steps moves of one search. It ends early at a point, with a cutoff
+/// row once no lift move is found there.
 GPU_FN void feasibilityJump(Self self, JumpParams params, JumpModel m, JumpState s,
                             GPU_DEVICE JumpStatus* status, GPU_GROUP JumpGroup* group) {
     if (status->active == 0) {
@@ -461,13 +580,19 @@ GPU_FN void feasibilityJump(Self self, JumpParams params, JumpModel m, JumpState
     GPU_SINGLE(self) {
         group->work = 0;
         group->minima = 0;
+        group->lift_misses = params.cutoff_row < params.num_rows ? 0 : params.lift_tries;
     }
     refreshRows(self, params, m, s, group);
 
     uint step = first_step;
-    while (step < first_step + params.max_steps && group->num_violated > 0 &&
-           group->work < params.max_work) {
+    while (step < first_step + params.max_steps && group->work < params.max_work &&
+           (group->num_violated > 0 || group->lift_misses < params.lift_tries)) {
         const uint step_key = nextKey(base, step);
+        if (group->num_violated == 0) {
+            liftStep(self, params, m, s, step_key, group);
+            ++step;
+            continue;
+        }
         const uint num_violated = group->num_violated;
         GPU_LANES(self, lane) {
             const uint key = nextKey(step_key, lane);
@@ -494,7 +619,7 @@ GPU_FN void feasibilityJump(Self self, JumpParams params, JumpModel m, JumpState
             GPU_LANES(self, lane) {
                 for (uint v = lane; v < num_violated; v += kLanes) {
                     const uint i = s.violated[v];
-                    const int side = violatedSide(m, i, s.activity[i], params.feas_tol);
+                    const int side = violatedSide(m, s, i, s.activity[i], params.feas_tol);
                     s.weight[2 * i + (side > 0 ? 1 : 0)] += 1.0f;
                 }
             }
@@ -534,6 +659,9 @@ GPU_FN void feasibilityJump(Self self, JumpParams params, JumpModel m, JumpState
         status->num_violated = group->num_violated;
         status->minima += group->minima;
         status->work = group->work;
+        if (params.cutoff_row < params.num_rows) {
+            status->cost = s.activity[params.cutoff_row].hi;
+        }
     }
 }
 
@@ -562,8 +690,14 @@ kernel void feasibilityJumpMain(
     const JumpModel model = {row_start, row_index, row_value, col_start, col_index,   col_value,
                              row_lower, row_upper, col_lower, col_upper, col_integral};
     const ulong rows = static_cast<ulong>(group) * params.num_rows;
-    const JumpState state = {value + static_cast<ulong>(group) * params.num_cols, activity + rows,
-                             weight + 2 * rows, violated + rows, position + rows};
+    const JumpState state = {value + static_cast<ulong>(group) * params.num_cols,
+                             activity + rows,
+                             weight + 2 * rows,
+                             violated + rows,
+                             position + rows,
+                             params.cutoff_row,
+                             status[group].cutoff,
+                             status[group].objective_weight};
     feasibilityJump(self, params, model, state, status + group, &memory);
 }
 #endif

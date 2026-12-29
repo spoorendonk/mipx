@@ -244,6 +244,12 @@ if(MIPX_BUILD_CLI)
     target_include_directories(mipx-gpu-jump-bench PRIVATE ${PROJECT_SOURCE_DIR}/src)
     mipx_set_compiler_flags(mipx-gpu-jump-bench)
 
+    # Better points than a given one, by the GPU search and by the CPU's (#1105).
+    add_executable(mipx-gpu-improve-bench EXCLUDE_FROM_ALL tests/perf/gpu_improve_bench.cpp)
+    target_link_libraries(mipx-gpu-improve-bench PRIVATE mipx)
+    target_include_directories(mipx-gpu-improve-bench PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    mipx_set_compiler_flags(mipx-gpu-improve-bench)
+
     # The basis factorization alone, per stage, on a fixed basis (#556).
     add_executable(mipx-lu-bench tests/perf/lu_bench.cpp)
     target_link_libraries(mipx-lu-bench PRIVATE mipx)

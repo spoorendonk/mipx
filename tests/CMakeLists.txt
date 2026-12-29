@@ -135,6 +135,12 @@ set_property(SOURCE test_presolve_matrix.cpp test_presolve_clique_table.cpp test
     ${PROJECT_SOURCE_DIR}/src
 )
 
+# It includes the GPU jump's kernel, whose inline functions have to be compiled as in the
+# library (src/CMakeLists.txt).
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    set_property(SOURCE test_gpu_jump.cpp APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
+endif()
+
 # A build that found a shared BLAS must load it at run time (#290).
 if(MIPX_BLAS_SHARED_LIBRARY)
     set_property(SOURCE test_sparse_cholesky.cpp APPEND PROPERTY COMPILE_DEFINITIONS

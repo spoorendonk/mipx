@@ -75,7 +75,9 @@ add_library(mipx STATIC
     heuristics/feasibility_jump.cpp
     heuristics/pre_root_feasibility_jump.cpp
     heuristics/pre_root_local_mip.cpp
+    heuristics/gpu_improve.cpp
     heuristics/gpu_jump.cpp
+    heuristics/gpu_jump_host.cpp
     heuristics/crossover.cpp
     heuristics/proximity_search.cpp
     heuristics/undercover.cpp
@@ -164,8 +166,10 @@ endif()
 
 # The GPU jump's pairs of floats need each operation rounded as written (gpu/layer.h).
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    set_property(SOURCE heuristics/gpu_jump.cpp APPEND PROPERTY COMPILE_OPTIONS
-        -ffp-contract=off)
+    # All that include the kernel: its functions are inline, so the linker picks one copy.
+    # tests/CMakeLists.txt does the same for its test.
+    set_property(SOURCE heuristics/gpu_improve.cpp heuristics/gpu_jump.cpp
+        heuristics/gpu_jump_host.cpp APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
 endif()
 
 if(MIPX_USE_METAL)
@@ -182,7 +186,7 @@ if(MIPX_USE_METAL)
     target_sources(mipx PRIVATE gpu/metal_runner.mm
                    ${CMAKE_CURRENT_BINARY_DIR}/gpu_jump_source.cpp)
     set_source_files_properties(gpu/metal_runner.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
-    set_property(SOURCE heuristics/gpu_jump.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    set_property(SOURCE heuristics/gpu_jump_host.cpp APPEND PROPERTY COMPILE_DEFINITIONS
         MIPX_HAS_METAL)
     target_link_libraries(mipx PUBLIC "-framework Foundation" "-framework Metal")
 endif()

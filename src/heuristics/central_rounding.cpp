@@ -2,8 +2,6 @@
 
 #include "common.h"
 #include "mipx/barrier.h"
-#include "mipx/dual_simplex.h"
-#include "mipx/presolve.h"
 #include "mipx/work_units.h"
 #include "rounded_point.h"
 
@@ -12,46 +10,6 @@
 #include <utility>
 
 namespace mipx::heuristic_detail {
-
-namespace {
-
-/// The LP over the continuous columns with the integer ones fixed as in
-/// `domain`. Presolved, as in HiGHS: with them fixed little of it is left, and
-/// unpresolved it took 12 s instead of 0.1 s on uccase9 (#1020).
-void solveFixedLp(const LpProblem& problem, const DomainPropagator& domain,
-                  std::span<const Index> order, Real incumbent, Deadline deadline,
-                  CentralRoundingResult& out) {
-    LpProblem fixed = problem;
-    std::ranges::fill(fixed.col_type, VarType::Continuous);
-    // Only the integer columns, as in completeRoundedPoint().
-    for (const Index j : order) {
-        fixed.col_lower[j] = domain.getLower(j);
-        fixed.col_upper[j] = domain.getUpper(j);
-    }
-    Presolver presolver;
-    presolver.setOptions(PresolveOptions::dualSimplex());
-    presolver.setDeadline(deadline);
-    const LpProblem reduced = presolver.presolve(fixed);
-    if (presolver.isInfeasible() || deadline.passed()) {
-        return;
-    }
-    DualSimplexSolver lp;
-    DualSimplexOptions options;
-    options.deadline = deadline;
-    lp.setOptions(options);
-    lp.setVerbose(false);
-    lp.load(reduced);
-    lp.setIterationLimit(RoundedPointLimits{}.lp_iterations - out.lp_iterations);
-    const LpResult result = lp.solve();
-    out.lp_iterations += result.iterations;
-    out.work_units += result.work_units;
-    if (result.status == Status::Optimal) {
-        out.solution = acceptRoundedPoint(problem, order, presolver.postsolve(lp.getPrimalValues()),
-                                          incumbent);
-    }
-}
-
-}  // namespace
 
 CentralPoint computeCentralPoint(const LpProblem& problem, double max_seconds,
                                  double max_factor_work) {
@@ -125,7 +83,12 @@ CentralRoundingResult runCentralRounding(const LpProblem& problem, std::span<con
             out.solution = acceptRoundedPoint(
                 problem, {}, lowerBounds(fixed.domain, problem.num_cols), incumbent);
         } else if (fixed.feasible) {
-            solveFixedLp(problem, fixed.domain, order, incumbent, deadline, out);
+            auto completed = solveWithIntegersFixed(
+                problem, order, [&](Index j) { return fixed.domain.getLower(j); }, incumbent,
+                deadline, RoundedPointLimits{}.lp_iterations - out.lp_iterations);
+            out.solution = std::move(completed.solution);
+            out.lp_iterations += completed.lp_iterations;
+            out.work_units += completed.work_units;
         }
         if (out.solution || at_centre) {
             return out;

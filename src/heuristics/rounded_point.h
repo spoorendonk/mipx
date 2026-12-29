@@ -70,4 +70,13 @@ struct RoundedPointDomain {
     const LpProblem& problem, DualSimplexSolver& lp, std::span<const Index> order,
     const std::function<Real(Index)>& value_of, Real incumbent, const RoundedPointLimits& limits);
 
+/// The LP over the continuous columns with each integer one fixed at `value_of(column)`,
+/// which has to be integral and within its bounds. Presolved, as in HiGHS: with them fixed
+/// little of it is left, and unpresolved it took 12 s instead of 0.1 s on uccase9 (#1020).
+[[nodiscard]] RoundedPointResult solveWithIntegersFixed(const LpProblem& problem,
+                                                        std::span<const Index> order,
+                                                        const std::function<Real(Index)>& value_of,
+                                                        Real incumbent, Deadline deadline,
+                                                        Int iteration_limit);
+
 }  // namespace mipx::heuristic_detail
