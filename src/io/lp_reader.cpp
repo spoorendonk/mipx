@@ -25,7 +25,13 @@ std::string toLower(std::string s) {
 }
 
 LpSection parseLpSection(const std::string& line) {
-    std::string lower = toLower(line);
+    // One space between words, however the header is indented and spaced.
+    std::istringstream words(toLower(line));
+    std::string lower;
+    std::string word;
+    while (words >> word) {
+        lower += (lower.empty() ? "" : " ") + word;
+    }
     // Remove trailing colon and whitespace.
     while (!lower.empty() && (lower.back() == ':' || lower.back() == ' ')) {
         lower.pop_back();
@@ -38,7 +44,8 @@ LpSection parseLpSection(const std::string& line) {
         return LpSection::Objective;
     }
     if (lower == "subject to" || lower == "such that" || lower == "st" || lower == "s.t." ||
-        lower == "subject to:") {
+        lower == "subject to:" || lower == "lazy constraints" || lower == "user cuts") {
+        // Lazy constraints and user cuts are read as ordinary constraints.
         return LpSection::Constraints;
     }
     if (lower == "bounds") {
@@ -67,6 +74,36 @@ bool isGreaterEqual(const std::string& s) {
 
 bool isSenseIndicator(const std::string& s) {
     return isLessEqual(s) || isGreaterEqual(s) || s == "=";
+}
+
+/// A token with an operator's character that is no sense: ">==", or "x<=3",
+/// as the tokenizer needs whitespace around operators. No name may have one.
+bool isUnknownSense(const std::string& s) {
+    return !isSenseIndicator(s) && s.find_first_of("<>=") != std::string::npos;
+}
+
+bool isLabel(const std::string& s) {
+    return s.ends_with(':');
+}
+
+bool isNumber(const std::string& s) {
+    Real value = 0.0;
+    const auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), value);
+    return ec == std::errc{} && ptr == s.data() + s.size();
+}
+
+/// Whether `tok` starts a term right after another in the expression `before`,
+/// with no '+' or '-' between them. A name may only follow its coefficient, and
+/// a coefficient may carry its own '-', as in "2 x -3 y".
+bool lacksOperator(const std::vector<std::string>& before, const std::string& tok) {
+    const auto isOperator = [](const std::string& s) { return s == "+" || s == "-"; };
+    if (before.empty() || isOperator(before.back()) || isOperator(tok)) {
+        return false;
+    }
+    if (isNumber(before.back())) {
+        return isNumber(tok);
+    }
+    return !(tok.starts_with('-') && isNumber(tok));
 }
 
 /// Parse a linear expression like "2 x1 + 3 x2 - x3" into (name, coeff)
@@ -133,6 +170,16 @@ std::optional<Real> parseBoundValue(std::string_view tok) {
     }
     return value;
 }
+
+/// A constraint as far as it has been read. It may run over several lines, so
+/// it is taken a token at a time and only parsed once its right-hand side is in.
+struct OpenConstraint {
+    size_t line = 0;  // the line it starts on; 0 while none is open
+    std::string name;
+    std::vector<std::string> lhs;
+    std::string sense;     // empty until it is read
+    std::string rhs_sign;  // a sign that stands apart from its number: "- 3"
+};
 
 /// A column name in a bounds line: anything that is neither a number nor an
 /// operator.
@@ -233,7 +280,7 @@ LpProblem readLp(const std::string& filename, ReadDiagnostics* diag) {
         return idx;
     };
 
-    // Read all lines and join continuation lines. Each kept line carries its
+    // Read all lines, without comments and blank ones. Each kept line carries its
     // 1-based line number in the file, for error messages.
     std::vector<std::pair<size_t, std::string>> lines;
     std::string line;
@@ -265,20 +312,158 @@ LpProblem readLp(const std::string& filename, ReadDiagnostics* diag) {
 
     std::vector<Triplet> triplets;
 
+    const auto formatError = [&](size_t at_line, const std::string& what) {
+        return ModelFormatError("Cannot read '" + filename + "' as CPLEX LP: line " +
+                                std::to_string(at_line) + ": " + what);
+    };
+
+    // The objective and a constraint may both be broken over lines at any
+    // token, so their tokens are collected here and parsed when they are whole.
+    std::vector<std::string> objective;
+    bool objective_started = false;
+    OpenConstraint open;
+
+    // Without this, a line that is no expression, or a constraint that lacks its
+    // sense, would run into the terms of the line after it.
+    const auto takeTerm = [&](std::vector<std::string>& terms, std::string& tok, size_t at_line) {
+        if (lacksOperator(terms, tok)) {
+            throw formatError(at_line, "no '+' or '-' between '" + terms.back() + "' and '" + tok +
+                                           "' (they need spaces around them)");
+        }
+        terms.push_back(std::move(tok));
+    };
+
+    const auto takeObjectiveToken = [&](std::string& tok, size_t at_line) {
+        const bool first = !objective_started;
+        objective_started = true;
+        if (isLabel(tok)) {
+            if (!first) {
+                throw formatError(at_line, "the name '" + tok + "' is inside the objective");
+            }
+            return;
+        }
+        if (isSenseIndicator(tok) || isUnknownSense(tok)) {
+            throw formatError(at_line, "'" + tok + "' is inside the objective");
+        }
+        takeTerm(objective, tok, at_line);
+    };
+
+    const auto finishObjective = [&] {
+        size_t pos = 0;
+        for (const auto& [name, coeff] : parseExpression(objective, pos)) {
+            const Index idx = getOrCreateCol(name);
+            prob.obj[idx] += coeff;
+        }
+        objective.clear();
+        objective_started = false;
+    };
+
+    const auto finishConstraint = [&](Real rhs) {
+        const Index row = prob.num_rows++;
+        prob.row_names.push_back(open.name.empty() ? "R" + std::to_string(row)
+                                                   : std::move(open.name));
+        size_t pos = 0;
+        for (const auto& [name, coeff] : parseExpression(open.lhs, pos)) {
+            const Index col = getOrCreateCol(name);
+            triplets.push_back({row, col, coeff});
+        }
+        prob.row_lower.push_back(isLessEqual(open.sense) ? -kInf : rhs);
+        prob.row_upper.push_back(isGreaterEqual(open.sense) ? kInf : rhs);
+        open = OpenConstraint{};
+    };
+
+    const auto takeConstraintToken = [&](std::string& tok, size_t at_line, bool starts_line) {
+        if (open.line == 0) {
+            // Another constraint may follow on the same line only if it is
+            // named: anything else there is not part of what was read.
+            if (!starts_line && !isLabel(tok)) {
+                throw formatError(at_line,
+                                  "'" + tok + "' follows the right-hand side of a constraint");
+            }
+            open.line = at_line;
+            if (isLabel(tok)) {
+                open.name = std::move(tok);
+                open.name.pop_back();  // remove ':'
+                return;
+            }
+        }
+        const auto where = [&] {
+            return " in the constraint that starts on line " + std::to_string(open.line);
+        };
+        if (open.sense.empty()) {
+            if (isLabel(tok)) {
+                throw formatError(
+                    at_line,
+                    "the name '" + tok + "' comes before a sense and right-hand side" + where());
+            }
+            if (isUnknownSense(tok)) {
+                throw formatError(at_line,
+                                  "'" + tok +
+                                      "' is not a sense this reader knows (expected '<=', '>=' or "
+                                      "'=', with spaces around it)" +
+                                      where());
+            }
+            if (isSenseIndicator(tok)) {
+                open.sense = std::move(tok);
+            } else {
+                takeTerm(open.lhs, tok, at_line);
+            }
+            return;
+        }
+        if (open.rhs_sign.empty() && (tok == "+" || tok == "-")) {
+            open.rhs_sign = std::move(tok);
+            return;
+        }
+        const auto rhs = parseBoundValue(tok);
+        if (!rhs) {
+            throw formatError(at_line,
+                              "the right-hand side '" + tok + "' is not a number" + where());
+        }
+        finishConstraint(open.rhs_sign == "-" ? -*rhs : *rhs);
+    };
+
+    // Called wherever a section ends: at the next header or the end of the file.
+    const auto finishSection = [&] {
+        finishObjective();
+        if (open.line != 0) {
+            throw formatError(open.line,
+                              "the constraint that starts here has no " +
+                                  std::string(open.sense.empty() ? "sense and right-hand side"
+                                                                 : "right-hand side") +
+                                  " before its section ends");
+        }
+    };
+
+    // A header may be indented, but no deeper than the first: a wrapped line can
+    // hold just a column named like one ("end", "max").
+    std::optional<size_t> header_indent;
+
     for (size_t li = 0; li < lines.size(); ++li) {
         const auto& [l_number, l] = lines[li];
+        const size_t indent = l.find_first_not_of(" \t");
 
         // Check for section header.
         LpSection new_section = parseLpSection(l);
-        if (new_section != LpSection::None) {
+        // Nor can an END on the last line, after a whole constraint, be a name.
+        const bool closes_file = new_section == LpSection::End && li + 1 == lines.size() &&
+                                 section == LpSection::Constraints && open.line == 0;
+        if (new_section != LpSection::None &&
+            (indent <= header_indent.value_or(indent) || closes_file)) {
+            if (!header_indent) {
+                header_indent = indent;
+            }
             // Bounds is excluded: MPS spells a section BOUNDS as well, so an
-            // MPS file fed to this reader would otherwise look like LP.
-            if (diag != nullptr && new_section != LpSection::Bounds) {
+            // MPS file fed to this reader would otherwise look like LP. So is an
+            // indented MAX or MIN, which is what follows MPS's OBJSENSE.
+            const bool also_mps = new_section == LpSection::Bounds ||
+                                  (new_section == LpSection::Objective && indent > 0);
+            if (diag != nullptr && !also_mps) {
                 diag->saw_format_section = true;
             }
+            finishSection();
             if (new_section == LpSection::Objective) {
-                std::string lower = toLower(l);
-                if (lower.starts_with("max")) {
+                const std::string lower = toLower(l);
+                if (lower.find("max") != std::string::npos) {
                     prob.sense = Sense::Maximize;
                 } else {
                     prob.sense = Sense::Minimize;
@@ -302,7 +487,7 @@ LpProblem readLp(const std::string& filename, ReadDiagnostics* diag) {
             continue;
         }
 
-        // Skip constraint name (label: ).
+        // Skip a name (label: ) in the integrality sections.
         size_t start = 0;
         if (tokens.size() > 1 && tokens[0].back() == ':') {
             start = 1;
@@ -310,57 +495,15 @@ LpProblem readLp(const std::string& filename, ReadDiagnostics* diag) {
 
         switch (section) {
             case LpSection::Objective: {
-                size_t pos = start;
-                auto terms = parseExpression(tokens, pos);
-                for (auto& [name, coeff] : terms) {
-                    Index idx = getOrCreateCol(name);
-                    prob.obj[idx] += coeff;
+                for (std::string& t : tokens) {
+                    takeObjectiveToken(t, l_number);
                 }
                 break;
             }
 
             case LpSection::Constraints: {
-                size_t pos = start;
-                auto lhs_terms = parseExpression(tokens, pos);
-
-                if (pos >= tokens.size()) {
-                    break;
-                }
-                std::string sense_str = tokens[pos++];
-
-                Real rhs_val = 0.0;
-                if (pos < tokens.size()) {
-                    auto [ptr, ec] = std::from_chars(
-                        tokens[pos].data(), tokens[pos].data() + tokens[pos].size(), rhs_val);
-                    if (ec != std::errc{}) {
-                        rhs_val = 0.0;
-                    }
-                }
-
-                Index row = prob.num_rows++;
-                // Extract constraint name if present.
-                if (start > 0) {
-                    std::string name = tokens[0];
-                    name.pop_back();  // remove ':'
-                    prob.row_names.push_back(std::move(name));
-                } else {
-                    prob.row_names.push_back("R" + std::to_string(row));
-                }
-
-                for (auto& [name, coeff] : lhs_terms) {
-                    Index col = getOrCreateCol(name);
-                    triplets.push_back({row, col, coeff});
-                }
-
-                if (isLessEqual(sense_str)) {
-                    prob.row_lower.push_back(-kInf);
-                    prob.row_upper.push_back(rhs_val);
-                } else if (isGreaterEqual(sense_str)) {
-                    prob.row_lower.push_back(rhs_val);
-                    prob.row_upper.push_back(kInf);
-                } else {
-                    prob.row_lower.push_back(rhs_val);
-                    prob.row_upper.push_back(rhs_val);
+                for (size_t i = 0; i < tokens.size(); ++i) {
+                    takeConstraintToken(tokens[i], l_number, i == 0);
                 }
                 break;
             }
@@ -410,6 +553,9 @@ LpProblem readLp(const std::string& filename, ReadDiagnostics* diag) {
                 break;
         }
     }
+
+    // The file may end without END; after END there is nothing left to finish.
+    finishSection();
 
     prob.matrix = SparseMatrix(prob.num_rows, prob.num_cols, std::move(triplets));
 

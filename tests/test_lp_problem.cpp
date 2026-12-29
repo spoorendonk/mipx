@@ -881,6 +881,185 @@ TEST_CASE("LP reader: a malformed bounds line is an error, not a new column", "[
     }
 }
 
+namespace {
+
+LpProblem readLpText(const std::string& text) {
+    const std::string path = writeTempLp("mipx_lp_text", text);
+    try {
+        auto prob = readLp(path);
+        std::filesystem::remove(path);
+        return prob;
+    } catch (...) {
+        std::filesystem::remove(path);
+        throw;
+    }
+}
+
+/// The message of the ModelFormatError `text` is refused with, "" if it is read.
+std::string lpFormatError(const std::string& text) {
+    try {
+        readLpText(text);
+    } catch (const ModelFormatError& e) {
+        return e.what();
+    }
+    return "";
+}
+
+void checkSameModel(const LpProblem& prob, const LpProblem& expected) {
+    CHECK(prob.sense == expected.sense);
+    CHECK(prob.col_names == expected.col_names);
+    CHECK(prob.obj == expected.obj);
+    CHECK(prob.row_names == expected.row_names);
+    CHECK(prob.row_lower == expected.row_lower);
+    CHECK(prob.row_upper == expected.row_upper);
+    REQUIRE(prob.num_rows == expected.num_rows);
+    REQUIRE(prob.num_cols == expected.num_cols);
+    for (Index i = 0; i < prob.num_rows; ++i) {
+        for (Index j = 0; j < prob.num_cols; ++j) {
+            CHECK(prob.matrix.coeff(i, j) == expected.matrix.coeff(i, j));
+        }
+    }
+}
+
+}  // namespace
+
+TEST_CASE("LP reader: a constraint wrapped before its last terms keeps the first (#1079)",
+          "[io][lp]") {
+    const auto prob = readLpText(
+        "Maximize\n obj: x + y\nSubject To\n c1: 2 x\n + 2 y <= 3\n"
+        "Binary\n x y\nEnd\n");
+    REQUIRE(prob.num_rows == 1);
+    REQUIRE(prob.num_cols == 2);
+    CHECK(prob.row_names[0] == "c1");
+    CHECK(prob.matrix.coeff(0, 0) == 2.0);
+    CHECK(prob.matrix.coeff(0, 1) == 2.0);
+    CHECK(prob.row_lower[0] == -kInf);
+    CHECK(prob.row_upper[0] == 3.0);
+}
+
+TEST_CASE("LP reader: the objective and constraints may be broken at any token (#1079)",
+          "[io][lp]") {
+    const std::vector<std::string> tokens = {
+        "Maximize\n", "obj:", "3",  "x", "-", "2",  "y",   "+", "z",  "\nSubject To\n",
+        "c1:",        "2",    "x",  "+", "4", "y",  "<=",  "3", "\n", "x",
+        "-",          "z",    ">=", "-", "1", "\n", "c3:", "y", "=",  "+2",
+        "\nEnd\n"};
+    const auto joined = [&](size_t broken_after) {
+        std::string text;
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            text += " " + tokens[i];
+            if (i == broken_after || broken_after == tokens.size()) {
+                text += "\n";
+            }
+        }
+        return text;
+    };
+    const auto expected = readLpText(joined(tokens.size() + 1));
+    REQUIRE(expected.num_rows == 3);
+    REQUIRE(expected.col_names == std::vector<std::string>{"x", "y", "z"});
+    CHECK(expected.obj == std::vector<Real>{3.0, -2.0, 1.0});
+    CHECK(expected.row_names == std::vector<std::string>{"c1", "R1", "c3"});
+    CHECK(expected.row_lower == std::vector<Real>{-kInf, -1.0, 2.0});
+    CHECK(expected.row_upper == std::vector<Real>{3.0, kInf, 2.0});
+    CHECK(expected.matrix.coeff(0, 1) == 4.0);
+    CHECK(expected.matrix.coeff(1, 2) == -1.0);
+
+    // One break at each token, then a break at all of them.
+    for (size_t broken_after = 0; broken_after <= tokens.size(); ++broken_after) {
+        CAPTURE(broken_after);
+        checkSameModel(readLpText(joined(broken_after)), expected);
+    }
+}
+
+TEST_CASE("LP reader: a coefficient may carry its own minus sign (#1079)", "[io][lp]") {
+    for (const char* gap : {" ", "\n "}) {
+        CAPTURE(gap);
+        const auto prob = readLpText(std::string("Minimize\n obj: x") + gap +
+                                     "-2 y\nSubject To\n c1: 2 x" + gap + "-3 y <= 4\nEnd\n");
+        CHECK(prob.obj == std::vector<Real>{1.0, -2.0});
+        REQUIRE(prob.num_rows == 1);
+        CHECK(prob.matrix.coeff(0, 0) == 2.0);
+        CHECK(prob.matrix.coeff(0, 1) == -3.0);
+    }
+}
+
+TEST_CASE("LP reader: a constraint it cannot read is an error naming the line (#1079)",
+          "[io][lp]") {
+    struct Case {
+        const char* rows;  // from line 4 on
+        const char* line;
+        const char* what;
+    };
+    const Case cases[] = {
+        {" c1: x\n + y\nBounds\n x <= 1\n", "line 4:", "no sense and right-hand side"},
+        {" c1: x + y\n <=\nEnd\n", "line 4:", "no right-hand side"},
+        {" c1: x + y", "line 4:", "no sense and right-hand side"},
+        {" c1: x + y\n c2: x <= 1\nEnd\n", "line 5:", "'c2:'"},
+        {" c1: x + y\n == 3\nEnd\n", "line 5:", "'=='"},
+        {" c1: x + y<=3\nEnd\n", "line 4:", "'y<=3'"},
+        {" c1: x + y <=\n abc\nEnd\n", "line 5:", "'abc'"},
+        {" c1: x + y <= 3x\nEnd\n", "line 4:", "'3x'"},
+        {" c1: x + y <= nan\nEnd\n", "line 4:", "'nan'"},
+        {" c1: 1 <= x + y <= 3\nEnd\n", "line 4:", "'x'"},
+        {" c1: x + y <= 3 z\nEnd\n", "line 4:", "'z'"},
+        // Without a sense, a row must not run into an unnamed one after it.
+        {" x + y\n x <= 1\nEnd\n", "line 5:", "between 'y' and 'x'"},
+        {" x + y\n 2 x <= 1\nEnd\n", "line 5:", "between 'y' and '2'"},
+        {" x + 5\n 2 x <= 1\nEnd\n", "line 5:", "between '5' and '2'"},
+        {" x + 5 -3 y <= 1\nEnd\n", "line 4:", "between '5' and '-3'"},
+        {" Bounds\n x <= 1\nEnd\n", "line 5:", "between 'Bounds' and 'x'"},
+    };
+    for (const Case& c : cases) {
+        CAPTURE(c.rows);
+        const std::string message =
+            lpFormatError(std::string("Minimize\n obj: x\nSubject To\n") + c.rows);
+        CAPTURE(message);
+        CHECK(message.find(c.line) != std::string::npos);
+        CHECK(message.find(c.what) != std::string::npos);
+    }
+    // The objective has neither a sense nor a second name.
+    CHECK(lpFormatError("Minimize\n obj: x\n + y <= 3\nEnd\n").find("line 3:") !=
+          std::string::npos);
+    CHECK(lpFormatError("Minimize\n obj: x\n c1: y\nEnd\n").find("line 3:") != std::string::npos);
+}
+
+TEST_CASE("LP reader: headers no constraint may swallow (#1079)", "[io][lp]") {
+    // An indented header, and the two that start more constraints, are not
+    // terms of the constraint that follows them.
+    const auto prob = readLpText(
+        "  Maximize\n   obj: x + y\n  Subject To\n   x + y <= 3\n"
+        "  Lazy \t Constraints\n   x <= 2\n  User Cuts\n   y <= 2\n"
+        "  Bounds\n   x <= 1\n  General\n   y\n  End\n");
+    CHECK(prob.sense == Sense::Maximize);
+    CHECK(prob.col_names == std::vector<std::string>{"x", "y"});
+    CHECK(prob.row_upper == std::vector<Real>{3.0, 2.0, 2.0});
+    CHECK(prob.col_upper == std::vector<Real>{1.0, kInf});
+    CHECK(prob.col_type[1] == VarType::Integer);
+
+    // Below an unindented first header, an indented name is a name.
+    const auto names = readLpText(
+        "Minimize\n obj: x +\n max\nSubject To\n c1: x + end +\n max\n >= 2\n"
+        "General\n x\n end\nBinary\n max\nEnd\n");
+    CHECK(names.sense == Sense::Minimize);
+    CHECK(names.col_names == std::vector<std::string>{"x", "max", "end"});
+    CHECK(names.num_rows == 1);
+    CHECK(names.col_type ==
+          std::vector<VarType>{VarType::Integer, VarType::Binary, VarType::Integer});
+
+    // An indented End after the last constraint is no constraint of its own.
+    CHECK(readLpText("Minimize\n obj: x\nSubject To\n c1: x >= 1\n End\n").num_rows == 1);
+
+    // Anywhere but on the last line, it is a column that starts a constraint.
+    const auto end_column =
+        readLpText("Minimize\n obj: x\nSubject To\n c1: x >= 1\n end\n + x <= 2\nEnd\n");
+    CHECK(end_column.num_rows == 2);
+    CHECK(end_column.col_names == std::vector<std::string>{"x", "end"});
+
+    // Two constraints may share a line when the second is named.
+    CHECK(readLpText("Min\n x\nst\n c1: x >= 1 c2: x <= 3\nEnd\n").row_names ==
+          std::vector<std::string>{"c1", "c2"});
+}
+
 TEST_CASE("Solu reader: tiny.solu", "[io][solu]") {
     auto entries = readSolu(testDataDir() + "/tiny.solu");
 
@@ -2028,6 +2207,17 @@ TEST_CASE("readMps/readLp: diagnostics report whether the format was seen", "[io
     std::filesystem::remove(no_bounds_mps);
     CHECK(diag.saw_content);
     CHECK_FALSE(diag.saw_format_section);
+
+    // The MAX under MPS's OBJSENSE is no evidence of an LP file either, and
+    // what follows it is no objective.
+    const std::string objsense = "NAME m\nOBJSENSE\n    MAX\n";
+    const std::string max_mps = writeTempLp("mipx_objsense", objsense);
+    readLp(max_mps, &diag);
+    std::filesystem::remove(max_mps);
+    CHECK_FALSE(diag.saw_format_section);
+    CHECK_FALSE(lpFormatError(objsense + "ROWS\n N obj\n L c1\nCOLUMNS\n x obj 1 c1 1\n"
+                                         "RHS\n rhs c1 4\nENDATA\n")
+                    .empty());
     CHECK_THROWS_AS(readLp(testDataDir() + "/tiny.mps"), ModelFormatError);
     CHECK_THROWS_AS(readLp(testDataDir() + "/empty_model.mps"), ModelFormatError);
 

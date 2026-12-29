@@ -22,10 +22,11 @@ struct ReadDiagnostics {
     /// objective (Minimize/Maximize) / Subject To / General / Binary / End
     /// header for LP.
     ///
-    /// Two headers are deliberately excluded. MPS NAME carries no model data,
+    /// Three headers are deliberately excluded. MPS NAME carries no model data,
     /// so a truncated file holding only NAME is no evidence of an MPS body.
     /// BOUNDS belongs to both formats, so counting it would let each reader
-    /// mistake the other's files for its own.
+    /// mistake the other's files for its own. So does an indented MAX or MIN,
+    /// which in MPS is the value of OBJSENSE.
     bool saw_format_section = false;
 
     /// True when the reader saw at least one non-empty line of input.
@@ -37,7 +38,8 @@ struct ReadDiagnostics {
 };
 
 /// Thrown by readModel() when a file cannot be read as the format it was given,
-/// and by readLp() for a line it cannot make sense of (a malformed bound).
+/// and by readLp() for a line it cannot make sense of (a malformed bound, or a
+/// constraint without a sense or a readable right-hand side).
 ///
 /// Distinct from the plain std::runtime_error a reader raises for an
 /// unreadable file, so callers can offer format-specific advice without
