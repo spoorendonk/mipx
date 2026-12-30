@@ -10,6 +10,8 @@ With `--check` it writes nothing, and fails when a page's marked blocks are not
 what it would write; ctest and python/tests/test_docs.py run that.
 """
 
+from __future__ import annotations
+
 import argparse
 import csv
 import math
