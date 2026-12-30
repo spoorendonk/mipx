@@ -3669,7 +3669,6 @@ TEST_CASE("DualSimplex: legacy() is every default before #609", "[dual_simplex]"
     CHECK_FALSE(o.row_price_nonbasic_only);
     CHECK_FALSE(o.fused_update_passes);
     CHECK_FALSE(o.fused_chuzc);
-    CHECK_FALSE(o.row_price_simd);
     CHECK_FALSE(o.row_price_untracked);
     // Ruiz with power-of-two factors by default since #786; legacy() keeps
     // Auto (above), unrounded.
@@ -3774,7 +3773,6 @@ TEST_CASE("MipSolver: only a pure LP takes the new dual defaults", "[mip][lp]") 
     // MipSolver does not, and setLpOptions wins over both.
     CHECK_FALSE(MipSolver().getLpOptions().lu_forrest_tomlin);
     // It does take the passes that leave the path as it is (#894).
-    CHECK(MipSolver().getLpOptions().row_price_simd);
     CHECK(MipSolver().getLpOptions().row_price_untracked);
     CHECK(MipSolver().getLpOptions().fused_update_passes);
     CHECK(MipSolver().getLpOptions().fused_chuzc);
@@ -3931,15 +3929,14 @@ TEST_CASE("DualSimplex: the nonbasic-only row price reaches the full scan's opti
     }
 }
 
-TEST_CASE("DualSimplex: the SIMD row price keeps the scalar loop's path",
+TEST_CASE("DualSimplex: the untracked row price keeps the tracked one's path",
           "[dual_simplex][row_price]") {
     const auto lp = buildBoxedRangedLP(40, 120);
     for (const bool nonbasic_only : {false, true}) {
         INFO("nonbasic_only " << nonbasic_only);
-        const auto solve = [&](bool simd, bool untracked = false) {
+        const auto solve = [&](bool untracked) {
             DualSimplexOptions opts;
             opts.row_price_nonbasic_only = nonbasic_only;
-            opts.row_price_simd = simd;
             opts.row_price_untracked = untracked;
             DualSimplexSolver solver;
             solver.setVerbose(false);
@@ -3951,10 +3948,9 @@ TEST_CASE("DualSimplex: the SIMD row price keeps the scalar loop's path",
             CHECK((solver.getRowPriceStats().untracked_assemblies > 0) == untracked);
             return std::tuple(result.iterations, result.objective, solver.getPrimalValues());
         };
-        CHECK(solve(true) == solve(false));
         // The same values listed in another order (#894): this LP has no tie
         // that the order decides.
-        CHECK(solve(true, true) == solve(false));
+        CHECK(solve(true) == solve(false));
     }
 }
 

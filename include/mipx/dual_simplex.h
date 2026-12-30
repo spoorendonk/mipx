@@ -712,15 +712,6 @@ struct DualSimplexOptions {
     // entries too.
     // On by default (#609).
     bool row_price_nonbasic_only = true;
-    // Add up the pivot row four entries at a time where the build has AVX2
-    // (#857) or, with MIPX_SIMD_ISA=neon, NEON (#933); elsewhere it changes
-    // nothing. The row and its support order are
-    // the scalar loop's bit for bit, so the path is too. On by default (#894):
-    // on the 15 CommaLAB recordings, six paired repeats, it took 0.97 of the
-    // scalar loop's total time (0.94 on grid9, 0.97 on planar150, at most 1.012
-    // on any). Off in legacy(), on in mip(). NEON's is not shown faster on an
-    // Apple M5 Pro: 0.98 over five paired repeats, 0.95 to 1.01.
-    bool row_price_simd = true;
     // Where the last rows were dense (kRowPriceUntrackedMinDensity), add the
     // row up without listing the entries touched and find them by one scan at
     // the end (#894). The row's values are the same bit for bit, but the list
@@ -905,7 +896,6 @@ inline DualSimplexOptions DualSimplexOptions::legacy() {
     o.lu_solve_drop_tolerance = 0.0;
     o.enable_bound_perturbation = true;
     o.row_price_nonbasic_only = false;
-    o.row_price_simd = false;
     o.row_price_untracked = false;
     o.fused_update_passes = false;
     o.fused_chuzc = false;
@@ -919,7 +909,6 @@ inline DualSimplexOptions DualSimplexOptions::legacy() {
 
 inline DualSimplexOptions DualSimplexOptions::mip() {
     DualSimplexOptions o = legacy();
-    o.row_price_simd = true;
     o.row_price_untracked = true;
     o.fused_update_passes = true;
     o.fused_chuzc = true;

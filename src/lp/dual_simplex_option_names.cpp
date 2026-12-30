@@ -162,7 +162,6 @@ constexpr auto kFields = std::to_array<Field>({
     MIPX_FIELD(actual_work_counter),
     MIPX_FIELD(actual_work_times),
     MIPX_FIELD(row_price_nonbasic_only),
-    MIPX_FIELD(row_price_simd),
     MIPX_FIELD(row_price_untracked),
     MIPX_FIELD(retain_dse_weights),
     MIPX_FIELD(dse_exact_pivot_weight),

@@ -4940,9 +4940,12 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             auto rv = nb_rows != nullptr ? nb_rows->nonbasicRow(i) : matrix_.row(i);
             assembly_work += static_cast<uint64_t>(rv.size()) + 1;
             const std::size_t touched_before = pivot_row_alpha.touched().size();
-            // Without a vector type the call is the scalar loop out of line,
-            // 2 % slower in all on the long recordings (#894).
-            if (simd::kHasNativeReal4 && options_.row_price_simd) {
+            // Four entries at a time where the build has AVX2 (#857) or, with
+            // MIPX_SIMD_ISA=neon, NEON (#933): the scalar loop's row and
+            // support order, bit for bit. Without a vector type the call is
+            // the scalar loop out of line, 2 % slower in all on the long
+            // recordings (#894).
+            if constexpr (simd::kHasNativeReal4) {
                 addScaledSimd(pivot_row_alpha, rho_i, rv.indices, rv.values);
             } else {
                 pivot_row_alpha.addScaled(rho_i, rv.indices, rv.values);
