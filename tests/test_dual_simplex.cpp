@@ -1189,15 +1189,12 @@ TEST_CASE("DualSimplex: runtime options can toggle pricing/refactorization paths
     opts.triangular_crash_min_pivot = 1e-2;
     opts.enable_simd_kernels = false;
     opts.simd_min_length = 16;
-    opts.enable_sip_parallel_candidates = true;
     opts.enable_sip_parallel_dual_scan = true;
     opts.sip_parallel_min_nonbasic = 1;
     opts.sip_parallel_grain = 32;
     opts.sip_parallel_min_threads = 2;
     opts.sip_parallel_disable_on_stall = true;
     opts.sip_parallel_stall_pivots = 4;
-    opts.enable_sip_parallel_candidate_sort = true;
-    opts.sip_parallel_sort_min_candidates = 32;
     opts.enable_sip_parallel_chuzr = true;
     opts.sip_parallel_min_rows = 1;
     opts.sip_parallel_row_grain = 16;
@@ -1245,7 +1242,6 @@ TEST_CASE("DualSimplex: runtime options can toggle pricing/refactorization paths
     CHECK(applied.triangular_crash == TriangularCrash::Network);
     CHECK(applied.triangular_crash_min_pivot == 1e-2);
     CHECK_FALSE(applied.enable_simd_kernels);
-    CHECK(applied.enable_sip_parallel_candidates);
     CHECK(applied.enable_sip_parallel_dual_scan);
     CHECK(applied.enable_sip_parallel_chuzr);
     CHECK(applied.simd_min_length == 16);
@@ -1254,8 +1250,6 @@ TEST_CASE("DualSimplex: runtime options can toggle pricing/refactorization paths
     CHECK(applied.sip_parallel_min_threads == 2);
     CHECK(applied.sip_parallel_disable_on_stall);
     CHECK(applied.sip_parallel_stall_pivots == 4);
-    CHECK(applied.enable_sip_parallel_candidate_sort);
-    CHECK(applied.sip_parallel_sort_min_candidates == 32);
     CHECK(applied.sip_parallel_min_rows == 1);
     CHECK(applied.sip_parallel_row_grain == 16);
 
@@ -3667,7 +3661,6 @@ TEST_CASE("DualSimplex: legacy() is every default before #609", "[dual_simplex]"
     CHECK(DualSimplexOptions{}.lu_solve_drop_tolerance == 1e-14);
     CHECK(o.lu_solve_drop_tolerance == 0.0);
     CHECK_FALSE(o.row_price_nonbasic_only);
-    CHECK_FALSE(o.fused_chuzc);
     CHECK_FALSE(o.row_price_untracked);
     // Ruiz with power-of-two factors by default since #786; legacy() keeps
     // Auto (above), unrounded.
@@ -3773,7 +3766,6 @@ TEST_CASE("MipSolver: only a pure LP takes the new dual defaults", "[mip][lp]") 
     CHECK_FALSE(MipSolver().getLpOptions().lu_forrest_tomlin);
     // It does take the passes that leave the path as it is (#894).
     CHECK(MipSolver().getLpOptions().row_price_untracked);
-    CHECK(MipSolver().getLpOptions().fused_chuzc);
     const auto lp = buildBoxedRangedLP(40, 120);
     const auto dualIterations = [&](const DualSimplexOptions& opts) {
         DualSimplexSolver solver;
@@ -4778,38 +4770,7 @@ TEST_CASE("DualSimplex: the division-free CHUZR compare reaches the same optimum
 
 static LpProblem buildBlockDiagonalLP(Index num_blocks, Index cols_per_block);
 
-TEST_CASE("DualSimplex: fused CHUZC follows the default's path exactly", "[dual_simplex][chuzc]") {
-    // The boxed LP's pivot rows start sparse from the slack basis and fill in
-    // as rho does, so CHUZC takes both scans; the block-diagonal LP's touch
-    // one block, so it stays on the sparse scan and the packed reduced-cost
-    // update. Neither is asserted here. Each fused value is the one the separate
-    // passes compute, so the iterations and the optimum match bit for bit
-    // (#586).
-    const LpProblem lps[] = {buildBoxedRangedLP(40, 120), buildBlockDiagonalLP(60, 4)};
-    for (const auto& lp : lps) {
-        for (const auto pricing : {PricingStrategy::Devex, PricingStrategy::SteepestEdge}) {
-            auto solveWith = [&](bool fused) {
-                DualSimplexOptions opts;
-                opts.pricing = pricing;
-                opts.retain_dse_weights = pricing == PricingStrategy::SteepestEdge;
-                opts.fused_chuzc = fused;
-                DualSimplexSolver solver;
-                solver.setVerbose(false);
-                solver.setOptions(opts);
-                solver.load(lp);
-                const auto result = solver.solve();
-                REQUIRE(result.status == Status::Optimal);
-                return std::pair{result.iterations, result.objective};
-            };
-            const auto off = solveWith(false);
-            const auto on = solveWith(true);
-            CHECK(on.first == off.first);
-            CHECK(on.second == off.second);
-        }
-    }
-}
-
-TEST_CASE("DualSimplex: fused CHUZC's short candidate list keeps the path",
+TEST_CASE("DualSimplex: CHUZC's short candidate list reaches the optimum",
           "[dual_simplex][chuzc]") {
     // Wide enough for blocks of consecutive columns, with boxes so narrow that
     // a row's infeasibility outlasts the prefilter's first pass, so the scan
@@ -4825,12 +4786,13 @@ TEST_CASE("DualSimplex: fused CHUZC's short candidate list keeps the path",
         }
     }
     for (const bool nonbasic_only : {true, false}) {
-        auto solveWith = [&](bool fused) {
+        // Without the flips each row's step stops at its first candidate, so
+        // that solve gives an optimum the candidates left out cannot have hurt.
+        auto solveWith = [&](bool flips) {
             DualSimplexOptions opts;
-            opts.enable_bfrt = true;
+            opts.enable_bfrt = flips;
             opts.enable_adaptive_bfrt = false;
             opts.row_price_nonbasic_only = nonbasic_only;
-            opts.fused_chuzc = fused;
             DualSimplexSolver solver;
             solver.setVerbose(false);
             solver.setOptions(opts);
@@ -4838,12 +4800,10 @@ TEST_CASE("DualSimplex: fused CHUZC's short candidate list keeps the path",
             const auto result = solver.solve();
             REQUIRE(result.status == Status::Optimal);
             CHECK(solver.getDegeneracyStats().dual_pivots > 0);
-            const auto& stats = solver.getAdaptiveHarrisStats();
-            CHECK((stats.candidate_rescans > 0) == fused);
-            return std::tuple{result.iterations, result.objective, solver.getPrimalValues(),
-                              solver.getReducedCosts(), stats.rejected_pivots};
+            CHECK((solver.getAdaptiveHarrisStats().candidate_rescans > 0) == flips);
+            return result.objective;
         };
-        CHECK(solveWith(true) == solveWith(false));
+        CHECK_THAT(solveWith(true), WithinRel(solveWith(false), 1e-9));
     }
 }
 

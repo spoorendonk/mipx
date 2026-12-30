@@ -236,8 +236,6 @@ HelpGroup dualSimplexGroup(const CliOptions& c) {
             {"--dual-row-price-actual-work", "",
              "Count a pivot row as the work it took, not as the whole matrix",
              onOff(c.dual_row_price_actual_work)},
-            {"--dual-[no-]fused-chuzc", "", "Merge the passes of the ratio test",
-             onOff(lp.fused_chuzc)},
             {"--dual-final-dual-tol", "T",
              "Hold reduced costs to T at the final clean-up, below 1e-7. 0 turns it off",
              number(lp.final_dual_tolerance)},

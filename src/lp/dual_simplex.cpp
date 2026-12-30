@@ -135,8 +135,7 @@ struct BfrtCand {
     Index var;
 };
 
-// What the fused candidate scan (DualSimplexOptions::fused_chuzc) reads off
-// the candidates beside collecting them.
+// What the candidate scan reads off the candidates beside collecting them.
 struct RatioScan {
     Real harris = kInf;  // min (tight + Td) / value, in the scan's order
     bool finite = true;
@@ -4783,7 +4782,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     std::int64_t no_group_pass = -2;
     Index no_group_row = -1;
     // Whether the last large-step prefilter needed more than its first pass,
-    // so the fused candidate scan had better store every candidate (#838).
+    // so the ratio test's scan had better store every candidate (#838).
     bool prefilter_widened = false;
     // Whether the last dual step was zero, so the next likely is too (#838).
     bool last_dual_step_zero = false;
@@ -7130,39 +7129,6 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         // ---- CHUZC: Dual ratio test with BFRT (Bound Flipping) ----
         Index entering_var = -1;
 
-        auto isEligible = [&](Index k, Real alpha) -> bool {
-            if (std::abs(alpha) < kPivotTol) {
-                return false;
-            }
-            BasisStatus st = var_status_[k];
-            if (st == BasisStatus::Fixed) {
-                return false;
-            }
-            if (st == BasisStatus::Free) {
-                return true;
-            }
-            if (sigma > 0.0) {
-                if (st == BasisStatus::AtLower && alpha < -kPivotTol) {
-                    return true;
-                }
-                if (st == BasisStatus::AtUpper && alpha > kPivotTol) {
-                    return true;
-                }
-            } else {
-                if (st == BasisStatus::AtLower && alpha > kPivotTol) {
-                    return true;
-                }
-                if (st == BasisStatus::AtUpper && alpha < -kPivotTol) {
-                    return true;
-                }
-            }
-            return false;
-        };
-
-        // Collect eligible candidates with their bound gaps.
-        static thread_local std::vector<BfrtCand> bfrt_cands;
-        bfrt_cands.clear();
-
         bool has_flips = false;
         bfrt_flipped.clear();
         bfrt_flip_delta.clear();
@@ -7181,158 +7147,17 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         const bool need_bfrt_gap_scan = bfrt_enabled && adaptive_bfrt_gate;
 
         Index nnb = static_cast<Index>(nonbasic_.size());
-        if (bfrt_cands.capacity() < static_cast<std::size_t>(nnb)) {
-            bfrt_cands.reserve(static_cast<std::size_t>(nnb));
-        }
-        // The candidate and its gap, once isEligible holds and its pivot quality
-        // passes; the passes below fill in its slack and |alpha|.
-        // `rejected` is taken by reference so the parallel candidate scan can
-        // accumulate into a thread-local counter (avoiding a data race on the
-        // shared stats member); serial callers pass the member directly.
-        auto appendEligibleCandidate = [&](Index pos, std::vector<BfrtCand>& out, Int& rejected) {
-            Index k = nonbasic_[pos];
-            Real alpha = pivot_row_alpha[k];
-            // Pivot quality: |alpha| / ||column||.
-            const Real cnorm = col_norms[static_cast<std::size_t>(k)];
-            const Real rp = std::abs(alpha) / cnorm;
-            // Reject candidates with very poor relative pivot quality.
-            if (options_.enable_adaptive_harris && rp < options_.harris_min_relative_pivot) {
-                ++rejected;
-                return;
-            }
-            Real gap = kInf;
-            if (need_bfrt_gap_scan) {
-                Real lb = lowerBoundFast(k);
-                Real ub = upperBoundFast(k);
-                gap = (lb != -kInf && ub != kInf) ? (ub - lb) : kInf;
-            }
-            out.push_back({0.0, 0.0, gap, k});
-        };
-        // The parallel scan's per-position form (TBB builds only).
-        [[maybe_unused]] auto appendCandidate = [&](Index pos, std::vector<BfrtCand>& out,
-                                                    Int& rejected) {
-            const Index k = nonbasic_[pos];
-            if (isEligible(k, pivot_row_alpha[k])) {
-                appendEligibleCandidate(pos, out, rejected);
-            }
-        };
 
-        // isEligible as data, by status, for the dense walk (#553): on a
-        // dense pivot row its branches mispredicted on most positions. An
-        // AtLower or AtUpper variable is eligible on a strict sign test, a
-        // free one on !(|alpha| < tol) (so a NaN alpha passes, as there), and
-        // a basic or fixed one never. The tables are picked by the same
-        // sigma > 0 test, so the comparisons are isEligible's.
-        constexpr std::size_t kNumStatus = static_cast<std::size_t>(BasisStatus::Free) + 1;
-        std::array<uint8_t, kNumStatus> elig_neg{};   // eligible if alpha < -tol
-        std::array<uint8_t, kNumStatus> elig_pos{};   // eligible if alpha > tol
-        std::array<uint8_t, kNumStatus> elig_free{};  // eligible if !(|alpha| < tol)
-        {
-            const auto lo = static_cast<std::size_t>(BasisStatus::AtLower);
-            const auto up = static_cast<std::size_t>(BasisStatus::AtUpper);
-            (sigma > 0.0 ? elig_neg : elig_pos)[lo] = 1;
-            (sigma > 0.0 ? elig_pos : elig_neg)[up] = 1;
-            elig_free[static_cast<std::size_t>(BasisStatus::Free)] = 1;
-        }
-        static thread_local std::vector<Index> eligible_pos;
-        // The eligible nonbasic positions, in order, without a branch on
-        // eligibility: each position is stored and the count advanced by it.
-        auto filterEligible = [&]() {
-            Index* outp = eligible_pos.data();
-            const Index* nb = nonbasic_.data();
-            const BasisStatus* status = var_status_.data();
-            for (Index pos = 0; pos < nnb; ++pos) {
-                const Index k = nb[pos];
-                const Real alpha = pivot_row_alpha[k];
-                const auto st = static_cast<std::size_t>(status[k]);
-                const uint8_t e =
-                    (elig_neg[st] & static_cast<uint8_t>(alpha < -kPivotTol)) |
-                    (elig_pos[st] & static_cast<uint8_t>(alpha > kPivotTol)) |
-                    (elig_free[st] & static_cast<uint8_t>(!(std::abs(alpha) < kPivotTol)));
-                *outp = pos;
-                outp += e;
-            }
-            return static_cast<Index>(outp - eligible_pos.data());
-        };
-
-        auto collectCandidatesSerial = [&]() {
-            if (eligible_pos.size() < static_cast<std::size_t>(nnb)) {
-                eligible_pos.resize(static_cast<std::size_t>(nnb));
-            }
-            const Index n = filterEligible();
-            for (Index i = 0; i < n; ++i) {
-                appendEligibleCandidate(eligible_pos[static_cast<std::size_t>(i)], bfrt_cands,
-                                        adaptive_harris_stats_.rejected_pivots);
-            }
-        };
-
-        auto collectCandidatesFromAlphaSupport = [&](std::vector<BfrtCand>& out) {
-            for (Index k : pivot_row_alpha.touched()) {
-                const Index pos = nonbasic_pos_[k];
-                if (pos < 0) {
-                    continue;
-                }
-                const Real alpha = pivot_row_alpha[k];
-                if (!isEligible(k, alpha)) {
-                    continue;
-                }
-                const Real cnorm = col_norms[static_cast<std::size_t>(k)];
-                const Real rp = std::abs(alpha) / cnorm;
-                if (options_.enable_adaptive_harris && rp < options_.harris_min_relative_pivot) {
-                    ++adaptive_harris_stats_.rejected_pivots;
-                    continue;
-                }
-                Real gap = kInf;
-                if (need_bfrt_gap_scan) {
-                    Real lb = lowerBoundFast(k);
-                    Real ub = upperBoundFast(k);
-                    gap = (lb != -kInf && ub != kInf) ? (ub - lb) : kInf;
-                }
-                out.push_back({0.0, 0.0, gap, k});
-            }
-        };
-
-        auto collectCandidates = [&]() {
-#ifdef MIPX_HAS_TBB
-            if (options_.enable_sip_parallel_candidates &&
-                nnb >= options_.sip_parallel_min_nonbasic && options_.sip_parallel_grain > 0 &&
-                sipThreadGatePass() && sip_numerical_gate) {
-                tbb::enumerable_thread_specific<std::vector<BfrtCand>> locals;
-                tbb::enumerable_thread_specific<Int> local_rejected(0);
-                const Index grain = std::max<Index>(1, options_.sip_parallel_grain);
-                tbb::parallel_for(
-                    tbb::blocked_range<Index>(0, nnb, grain),
-                    [&](const tbb::blocked_range<Index>& range) {
-                        auto& local = locals.local();
-                        Int& rejected = local_rejected.local();
-                        local.reserve(local.size() + static_cast<std::size_t>(
-                                                         (range.end() - range.begin()) / 4 + 8));
-                        for (Index pos = range.begin(); pos < range.end(); ++pos) {
-                            appendCandidate(pos, local, rejected);
-                        }
-                    });
-
-                for (auto& local : locals) {
-                    bfrt_cands.insert(bfrt_cands.end(), local.begin(), local.end());
-                }
-                for (Int r : local_rejected) {
-                    adaptive_harris_stats_.rejected_pivots += r;
-                }
-                return;
-            }
-#endif
-            collectCandidatesSerial();
-        };
-
-        // fused_chuzc (#586): each candidate's dual slack and |alpha| are
-        // computed as it is collected, with what the passes after the
-        // collection read off the candidates (the Harris bound, finiteness, a
-        // dual infeasibility past Td), in the collection's order, so each is
-        // the value those passes compute. It goes block by block (see
-        // scanRatioBlock). The sparse scan counts the nonbasic row entries
-        // above kZeroTol, the reduced-cost update's charge, and packs them for
-        // it when it is likely to run.
-        const bool fused_chuzc = options_.fused_chuzc;
+        // The candidates are collected as HiGHS's choosePossible does (#586):
+        // each one's dual slack and |alpha| are computed as it is, with what
+        // the stages below need from all of them (the Harris bound,
+        // finiteness, a dual infeasibility past Td). The scan goes block by
+        // block, branch-free where no candidate of the block lowers the Harris
+        // bound (see scanRatioBlock), and stores only the candidates the
+        // prefilter's first pass can take; when that pass is not enough, it
+        // collects them all (#838). The sparse scan counts the nonbasic row
+        // entries above kZeroTol, the reduced-cost update's charge, and packs
+        // them for it when it is likely to run.
         RatioScan fused;
         static thread_local std::vector<Index> rc_upd_var;
         static thread_local std::vector<Real> rc_upd_alpha;
@@ -7344,7 +7169,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         const BasisStatus* fused_status = var_status_.data();
         // The fused scan's candidates, with a block to spare.
         static thread_local std::vector<BfrtCand> fused_cands;
-        if (fused_chuzc && fused_cands.size() < static_cast<std::size_t>(nnb + kRatioScanBlock)) {
+        if (fused_cands.size() < static_cast<std::size_t>(nnb + kRatioScanBlock)) {
             fused_cands.resize(static_cast<std::size_t>(nnb + kRatioScanBlock));
         }
         BfrtCand* const fused_out = fused_cands.data();
@@ -7492,29 +7317,19 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         };
         // The taboo below goes over the candidates themselves.
         const bool fused_keep_all = prefilter_widened || pivotTabooApplies(leaving_row);
-        if (fused_chuzc) {
-            fused = collectFused(fused_keep_all);
-            adaptive_harris_stats_.rejected_pivots += fused.rejected;
-        } else if (use_sparse_candidate_scan) {
-            collectCandidatesFromAlphaSupport(bfrt_cands);
-        } else {
-            collectCandidates();
-        }
+        fused = collectFused(fused_keep_all);
+        adaptive_harris_stats_.rejected_pivots += fused.rejected;
 
         // Taboo columns leave the ordinary candidates only: the repair scan
         // below still admits them, as a repair pivot rejected on fresh
         // factors is held off by repair_rejected_row instead.
         if (pivotTabooApplies(leaving_row)) {
             const auto taboo = [&](const BfrtCand& c) { return isPivotTaboo(c.var); };
-            if (fused_chuzc) {
-                BfrtCand* const end = std::remove_if(fused_out, fused_out + fused.stored, taboo);
-                fused.stored = fused.count = static_cast<Index>(end - fused_out);
-            } else {
-                std::erase_if(bfrt_cands, taboo);
-            }
+            BfrtCand* const end = std::remove_if(fused_out, fused_out + fused.stored, taboo);
+            fused.stored = fused.count = static_cast<Index>(end - fused_out);
         }
-        // The fused scan may have stored only some of the candidates.
-        Index num_cands = fused_chuzc ? fused.count : static_cast<Index>(bfrt_cands.size());
+        // The scan may have stored only some of the candidates.
+        Index num_cands = fused.count;
 
         // An empty ratio test proves infeasibility only if the entries it
         // skipped as too small (below kPivotTol, or rejected for relative
@@ -7523,6 +7338,8 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         // Infeasible (#237). Admit the skipped entries when, moved over their
         // whole ranges, they could reach the violated bound.
         bool repair_pivot = false;
+        static thread_local std::vector<BfrtCand> repair_cands;
+        repair_cands.clear();
         // A row only the final primal tolerance holds violated (#695) is not
         // worth a pivot that small.
         const bool final_tol_row =
@@ -7550,26 +7367,25 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 const Real range =
                     (st == BasisStatus::Free || lb == -kInf || ub == kInf) ? kInf : ub - lb;
                 repair += std::abs(alpha) * std::min(range, kRepairMaxStep);
-                bfrt_cands.push_back({0.0, 0.0, range, k});
+                repair_cands.push_back({0.0, 0.0, range, k});
             }
             // The row needs to come back only to within kPrimalTol. On a
             // feasible set of one point the full repair equals the violation,
             // and comparing them exactly let rounding decide (#243).
             if (repair < violation - kPrimalTol) {
-                bfrt_cands.clear();
+                repair_cands.clear();
             }
-            num_cands = static_cast<Index>(bfrt_cands.size());
+            num_cands = static_cast<Index>(repair_cands.size());
             repair_pivot = num_cands > 0;
         }
 
-        // Charged before the exits below, so an empty test is too. The fused
-        // scan computes each candidate as it collects it; without it the
-        // slack, Harris, sign and finiteness checks below are passes of their
-        // own, at most five reads a candidate (the sign and finiteness ones
-        // stop early, and a repair skips the rest).
+        // Charged before the exits below, so an empty test is too. The scan
+        // computes each candidate as it collects it; for a repair the slack,
+        // Harris, sign and finiteness checks below are passes of their own, at
+        // most five reads a candidate (the sign and finiteness ones stop
+        // early).
         chargeWork(ActualWorkStats::RatioTest,
-                   ratio_visited + (fused_chuzc && !repair_pivot ? 1 : 5) *
-                                       static_cast<std::uint64_t>(num_cands));
+                   ratio_visited + (repair_pivot ? 5 : 1) * static_cast<std::uint64_t>(num_cands));
         ratio_visited = 0;
         lapWork(ActualWorkStats::RatioTest);
         if (num_cands == 0) {
@@ -7683,11 +7499,10 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         constexpr Real kQuadMaxSelectTheta = 1e18;
         const Real td = kDualTol;
         const Real total_delta = std::abs(leaving_val - target);
-        // The repair candidates are not collected by the fused scan.
-        const bool fused_ready = fused_chuzc && !repair_pivot;
-        BfrtCand* const cands = fused_ready ? fused_out : bfrt_cands.data();
-        if (!fused_ready) {
-            for (BfrtCand& c : bfrt_cands) {
+        // The scan did not compute the repair candidates.
+        BfrtCand* const cands = repair_pivot ? repair_cands.data() : fused_out;
+        if (repair_pivot) {
+            for (BfrtCand& c : repair_cands) {
                 const BasisStatus st = var_status_[c.var];
                 const Real alpha = pivot_row_alpha[c.var];
                 Real move = 1.0;
@@ -7711,10 +7526,11 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         // after a repair, the ratio test below copes rather than repairing
         // forever.
         if (dual_repair_pass != loop_pass - 1 &&
-            (fused_ready ? fused.dual_infeasible
-                         : std::ranges::any_of(bfrt_cands, [td = kDualTol](const BfrtCand& c) {
-                               return c.tight < -td && std::isfinite(c.tight);
-                           }))) {
+            (repair_pivot ? std::ranges::any_of(repair_cands,
+                                                [td = kDualTol](const BfrtCand& c) {
+                                                    return c.tight < -td && std::isfinite(c.tight);
+                                                })
+                          : fused.dual_infeasible)) {
             dual_repair_pass = loop_pass;
             bool shifted = false;
             const bool flipped = correctDualInfeasibilities(&shifted);
@@ -7729,11 +7545,9 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
                 continue;
             }
         }
-        Real harris_theta = kInf;
-        if (fused_ready) {
-            harris_theta = fused.harris;
-        } else {
-            for (const auto& c : bfrt_cands) {
+        Real harris_theta = repair_pivot ? kInf : fused.harris;
+        if (repair_pivot) {
+            for (const auto& c : repair_cands) {
                 if (c.tight + td < c.value * harris_theta) {
                     harris_theta = (c.tight + td) / c.value;
                 }
@@ -7747,9 +7561,12 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         harris_theta = std::max(harris_theta, 0.0);
         const bool row_finite =
             std::isfinite(harris_theta) &&
-            (fused_ready ? fused.finite : std::ranges::all_of(bfrt_cands, [](const BfrtCand& c) {
-                return std::isfinite(c.tight) && std::isfinite(c.value);
-            }));
+            (repair_pivot ? std::ranges::all_of(repair_cands,
+                                                [](const BfrtCand& c) {
+                                                    return std::isfinite(c.tight) &&
+                                                           std::isfinite(c.value);
+                                                })
+                          : fused.finite);
         // Stage 2: large-step prefilter.
         Index work_count = 0;
         if (row_finite) {
@@ -7760,15 +7577,15 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             // rather than swapped. If that pass is not enough, the next needs
             // the rest, in the order the swaps leave: collect them all and
             // start over.
-            bool short_list = fused_ready && !fused_keep_all;
+            bool short_list = !repair_pivot && !fused_keep_all;
             for (;;) {
                 // Charge: every candidate left, stored or not.
                 ratio_visited += static_cast<std::uint64_t>(num_cands - work_count);
-                const Index stored = fused_ready ? fused.stored : num_cands;
+                const Index stored = repair_pivot ? num_cands : fused.stored;
                 for (Index i = work_count; i < stored; ++i) {
                     auto& c = cands[i];
                     if (c.value * select_theta >= c.tight) {
-                        if (fused_ready) {
+                        if (!repair_pivot) {
                             c.gap = kInf;
                             if (need_bfrt_gap_scan) {
                                 const Real lb = lowerBoundFast(c.var);
@@ -8182,7 +7999,7 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         // instead of every nonbasic gives the same reduced costs (each k is
         // updated on its own) at O(support) rather than O(n) (#281). A zero
         // step changes none (#838).
-        // Charge: after the fused sparse scan the nonbasic entries it counted,
+        // Charge: after the sparse scan the nonbasic entries it counted,
         // else the row's support, whichever loop below runs, if any: the
         // charges from before #838, so work limits fall where they did.
         // updateRowDuals charges y's.

@@ -664,16 +664,14 @@ struct DualSimplexOptions {
     TriangularCrash triangular_crash = TriangularCrash::Off;
     Real triangular_crash_min_pivot = 1e-3;
 
-    // SIP-style parallel candidate scan (CHUZC), guarded and off by default.
-    bool enable_sip_parallel_candidates = false;
+    // SIP-style parallel scan for the most dual infeasible column in the primal
+    // clean-up, guarded and off by default.
     bool enable_sip_parallel_dual_scan = false;
     Int sip_parallel_min_nonbasic = 4096;
     Int sip_parallel_grain = 512;
     Int sip_parallel_min_threads = 2;
     bool sip_parallel_disable_on_stall = true;
     Int sip_parallel_stall_pivots = 32;
-    bool enable_sip_parallel_candidate_sort = false;
-    Int sip_parallel_sort_min_candidates = 4096;
 
     // SIP-style parallel leaving-row scan (CHUZR), guarded and off by default.
     bool enable_sip_parallel_chuzr = false;
@@ -747,27 +745,6 @@ struct DualSimplexOptions {
     // two compares round differently, so a near-tie can pick another row.
     // Off by default; #562 has the A/B.
     bool chuzr_division_free = false;
-
-    // CHUZC computes each candidate's dual slack, |alpha|, the Harris bound
-    // and the row's finiteness and dual-infeasibility checks as it collects
-    // the candidate (#586), as HiGHS's choosePossible does, instead of in
-    // four passes over the candidates afterwards; it skips the candidate's
-    // unused ratio, divides for the relative-pivot test only when a
-    // multiply cannot settle it, and reads the bound gap only for the
-    // candidates the large-step prefilter takes. After the sparse scan the
-    // reduced-cost update walks the nonbasic row entries it packed, which it
-    // does unless the last dual step was zero.
-    // The scan goes block by block, branch-free where no candidate of the
-    // block lowers the Harris bound, and stores only the candidates the
-    // prefilter's first pass can take; when that pass is not enough, it
-    // collects them all (#838).
-    // Each value and the order of every pass are those of the passes it
-    // replaces, so the path is bit-identical. A TBB build's parallel
-    // candidate scan is not used with it, so enable_sip_parallel_candidates
-    // needs this off.
-    // On by default (#609). On an Apple M5 Pro it took 0.88 of the time on the
-    // 15 CommaLAB recordings, read on the NEON build only (#933).
-    bool fused_chuzc = true;
 
     // removeRows keeps the basis by first pivoting each deleted row's
     // nonbasic logical into it (#519). Without this, the basis is kept only
@@ -852,9 +829,8 @@ struct DualSimplexOptions {
     /// (stall_cost_perturbation_logicals, #1078) stay on here.
     [[nodiscard]] static DualSimplexOptions legacy();
 
-    /// What MipSolver's LPs start from (#894): legacy() with the faster passes
-    /// that keep its path: fused_chuzc, fused_update_passes and row_price_simd
-    /// bit for bit, row_price_untracked but for what its comment says. On
+    /// What MipSolver's LPs start from (#894): legacy() with the faster row price
+    /// that keeps its path but for what its comment says, row_price_untracked. On
     /// #869's panel, one thread, 2000 nodes and two repeats, every finished
     /// search was legacy()'s, at 0.93 of its CPU time (geomean).
     [[nodiscard]] static DualSimplexOptions mip();
@@ -887,7 +863,6 @@ inline DualSimplexOptions DualSimplexOptions::legacy() {
     o.enable_bound_perturbation = true;
     o.row_price_nonbasic_only = false;
     o.row_price_untracked = false;
-    o.fused_chuzc = false;
     o.final_dual_tolerance = 0.0;
     o.final_primal_tolerance = 0.0;
     o.auto_dse_each_solve = false;
@@ -899,7 +874,6 @@ inline DualSimplexOptions DualSimplexOptions::legacy() {
 inline DualSimplexOptions DualSimplexOptions::mip() {
     DualSimplexOptions o = legacy();
     o.row_price_untracked = true;
-    o.fused_chuzc = true;
     return o;
 }
 
@@ -1169,7 +1143,7 @@ public:
         Int overshot_repairs = 0;
         // Accepted dual pivots whose ratio test flipped bounds (#537).
         Int bfrt_flip_iterations = 0;
-        // Ratio tests whose fused scan ran again for the candidates it had
+        // Ratio tests whose candidate scan ran again for the candidates it had
         // left out, as the prefilter's first pass was not enough (#838).
         Int candidate_rescans = 0;
     };
