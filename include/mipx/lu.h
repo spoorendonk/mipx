@@ -267,13 +267,6 @@ public:
     /// Eliminations the last factorization's singleton pre-pass took.
     [[nodiscard]] Index prepassStepsForTesting() const { return prepass_steps_; }
 
-    /// No effect since #864: the kernel always moves each row and column a
-    /// Markowitz step touches to its count bucket once per step, as HiGHS's
-    /// buildKernel does (#570), where off used to move them on every fill-in
-    /// and cancellation. The factors were the same either way. Kept for the
-    /// options and command lines that name it.
-    void setBatchedBucketMoves(bool enable) { batched_bucket_moves_ = enable; }
-    [[nodiscard]] bool batchedBucketMoves() const { return batched_bucket_moves_; }
     /// Cut the factorization's setup around the Markowitz kernel (#576),
     /// with the same pivots and the same factors: skip detectBTF where it
     /// cannot find blocks (dim * dim > 2e6, past its own work cap), read the
@@ -760,7 +753,6 @@ private:
     Real dense_switch_density_ = 0.0;
     bool singleton_prepass_ = false;
     bool row_singletons_first_ = false;
-    bool batched_bucket_moves_ = false;
     bool fast_setup_ = false;
     bool prepass_views_ = false;
     Index kernel_dim_ = 0;

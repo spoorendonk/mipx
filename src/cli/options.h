@@ -340,7 +340,6 @@ struct CliOptions {
     mipx::Real dual_lu_ft_drop_tolerance = std::numeric_limits<mipx::Real>::quiet_NaN();
     std::optional<mipx::Real> dual_lu_dense_switch_density;
     std::optional<bool> dual_lu_singleton_prepass;
-    std::optional<bool> dual_lu_batched_bucket_moves;
     std::optional<bool> dual_lu_fast_setup;
     std::optional<bool> dual_lu_skip_empty_buckets;
     std::optional<bool> dual_lu_threshold_pivot_search;

@@ -363,7 +363,6 @@ void setUp(SparseLU& lu, const DualSimplexOptions& o) {
     lu.setDenseSwitchDensity(o.lu_dense_switch_density);
     lu.setSingletonPrepass(o.lu_singleton_prepass);
     lu.setRowSingletonsFirst(o.lu_row_singletons_first);
-    lu.setBatchedBucketMoves(o.lu_batched_bucket_moves);
     lu.setFastSetup(o.lu_fast_setup);
     lu.setSkipEmptyBuckets(o.lu_skip_empty_buckets);
     lu.setThresholdPivotSearch(o.lu_threshold_pivot_search);

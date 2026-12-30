@@ -544,7 +544,6 @@ Dual simplex (LPs; on a MIP only --dual-option, --legacy-lp-defaults, --dual-ret
                                           same pivots (default on)
   --dual-lu-fast-setup on|off             Cheaper setup of the factorization, with the same pivots
                                           (default on)
-  --dual-lu-batched-buckets on|off        Accepted and without effect (default on)
   --dual-dense-row-price                  Compute every pivot row by a dense scan (default off)
   --dual-[no-]row-price-nonbasic          Compute the pivot row over the nonbasic columns only
                                           (default on)

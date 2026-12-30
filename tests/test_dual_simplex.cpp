@@ -3660,7 +3660,6 @@ TEST_CASE("DualSimplex: legacy() is every default before #609", "[dual_simplex]"
     CHECK(DualSimplexOptions{}.lu_row_singletons_first);
     CHECK_FALSE(o.singular_backtrack);
     CHECK(DualSimplexOptions{}.singular_backtrack);
-    CHECK_FALSE(o.lu_batched_bucket_moves);
     CHECK_FALSE(o.lu_fast_setup);
     CHECK_FALSE(o.lu_skip_empty_buckets);
     CHECK_FALSE(o.lu_threshold_pivot_search);

@@ -18,9 +18,8 @@
 // pf and off, mipx-solve's before #609 (--legacy-lp-defaults), not its
 // defaults now, which are ft and 0.7. --dual-lu-prepass (off) sets
 // SparseLU::setSingletonPrepass on the bench's SparseLU only, not on the
-// solve, so on and off factorize the same basis. --dual-lu-batched-buckets
-// (off) sets SparseLU::setBatchedBucketMoves the same way (#570),
-// --dual-lu-fast-setup (off) SparseLU::setFastSetup (#576),
+// solve, so on and off factorize the same basis. --dual-lu-fast-setup (off)
+// sets SparseLU::setFastSetup the same way (#576),
 // --dual-lu-skip-empty-buckets (off) SparseLU::setSkipEmptyBuckets (#578),
 // --dual-lu-low-fill (off) SparseLU::setLowFillPivotSearch,
 // --dual-lu-threshold-search (off) SparseLU::setThresholdPivotSearch (#577),
@@ -75,9 +74,9 @@ const std::string kUsage =
     " <model> [--name NAME] [--format auto|mps|lp] [--repeats N] [--csv FILE]\n"
     "       [--iterations K (1000)] [--dual-pricing auto|dse|devex (dse)]\n"
     "       [--dual-lu-update pf|ft (pf)] [--dual-lu-dense-switch D (0, off)]\n"
-    "       [--dual-lu-prepass on|off (off)] [--dual-lu-batched-buckets on|off (off)]\n"
-    "       [--dual-lu-fast-setup on|off (off)] [--dual-lu-skip-empty-buckets on|off (off)]\n"
-    "       [--dual-lu-low-fill on|off (off)] [--dual-lu-threshold-search on|off (off)]\n"
+    "       [--dual-lu-prepass on|off (off)] [--dual-lu-fast-setup on|off (off)]\n"
+    "       [--dual-lu-skip-empty-buckets on|off (off)] [--dual-lu-low-fill on|off (off)]\n"
+    "       [--dual-lu-threshold-search on|off (off)]\n"
     "       [--dual-lu-logical-first on|off (off)]\n"
     "       [--dual-lu-row-singletons-first on|off (off)]\n"
     "       [--save-basis FILE] [--load-basis FILE]\n";
@@ -89,7 +88,6 @@ struct Options {
     bool forrest_tomlin = false;
     Real dense_switch = 0.0;
     bool prepass = false;        // the timed factorizations only, not the solve
-    bool batched = false;        // likewise
     bool fast_setup = false;     // likewise
     bool skip_empty = false;     // likewise
     bool low_fill = false;       // likewise
@@ -146,13 +144,6 @@ Options parse(int argc, char** argv) {
                 opt.prepass = mode == "on";
             } else {
                 pb::usageError(kUsage, "--dual-lu-prepass takes on or off");
-            }
-        } else if (arg == "--dual-lu-batched-buckets") {
-            const std::string mode = value();
-            if (mode == "on" || mode == "off") {
-                opt.batched = mode == "on";
-            } else {
-                pb::usageError(kUsage, "--dual-lu-batched-buckets takes on or off");
             }
         } else if (arg == "--dual-lu-fast-setup") {
             const std::string mode = value();
@@ -351,7 +342,6 @@ int main(int argc, char** argv) {
     lu.setForrestTomlin(opt.forrest_tomlin);
     lu.setDenseSwitchDensity(opt.dense_switch);
     lu.setSingletonPrepass(opt.prepass);
-    lu.setBatchedBucketMoves(opt.batched);
     lu.setFastSetup(opt.fast_setup);
     lu.setSkipEmptyBuckets(opt.skip_empty);
     lu.setLowFillPivotSearch(opt.low_fill);

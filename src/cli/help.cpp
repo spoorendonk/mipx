@@ -233,8 +233,6 @@ HelpGroup dualSimplexGroup(const CliOptions& c) {
              onOff(lp.lu_skip_empty_buckets)},
             {"--dual-lu-fast-setup", "on|off",
              "Cheaper setup of the factorization, with the same pivots", onOff(lp.lu_fast_setup)},
-            {"--dual-lu-batched-buckets", "on|off", "Accepted and without effect",
-             onOff(lp.lu_batched_bucket_moves)},
             {"--dual-dense-row-price", "", "Compute every pivot row by a dense scan",
              onOff(c.dual_dense_row_price)},
             {"--dual-[no-]row-price-nonbasic", "",

@@ -298,10 +298,6 @@ struct DualSimplexOptions {
     // the fallback. On by default (#860); off under legacy(), so the MIP's
     // dual simplex keeps the crash basis.
     bool singular_backtrack = true;
-    // Batched count-bucket moves in the factorization's Markowitz steps
-    // (SparseLU::setBatchedBucketMoves, #570). No effect since #864: the
-    // kernel always batches them, with the same factors.
-    bool lu_batched_bucket_moves = true;
     // Cut the factorization's setup around its kernel, same pivots
     // (SparseLU::setFastSetup, #576). On by default (#609); the CLI's
     // --dual-lu-fast-setup off.
@@ -924,7 +920,6 @@ inline DualSimplexOptions DualSimplexOptions::legacy() {
     o.lu_singleton_prepass = false;
     o.lu_row_singletons_first = false;
     o.singular_backtrack = false;
-    o.lu_batched_bucket_moves = false;
     o.lu_fast_setup = false;
     o.lu_skip_empty_buckets = false;
     o.lu_threshold_pivot_search = false;
