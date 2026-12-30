@@ -313,10 +313,11 @@ SHA-256 of that file or member.
 
 ### Draws from the pool (#1109)
 
-The pool has two parts: `solved`, 80 models that main solves with a tree in 1 to
-120 s, and `unsolved`, 302 that it leaves with an incumbent and a tree at the
-time limit. They come from the screens (60 s) and, for the benchmark set, from #902's
-run (600 s). #1100's run refreshes them when it is done. The three models that
+The pool has two parts: `solved`, 82 models that main solves with a tree in 1 to
+120 s, and `unsolved`, 311 that it leaves with an incumbent and a tree at the
+time limit. They come from the screens (60 s) and, for the benchmark set, from
+#1100's run (600 s), and from #902's for the 28 models that #1100 did not finish,
+as it was ended early. The three models that
 formulate another one anew (see "Other sources") are in neither part. Nor are two
 on which tolerances alone can make an answer look wrong: `binkar10_1` (#1034), and
 `markshare_4_0`, where binaries off by 6e-8 gave 0.9999962 for the optimum of 1.

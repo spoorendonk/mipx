@@ -288,7 +288,7 @@ def test_the_pool_is_sound() -> None:
     assert {r["pool"] for r in rows} == {"", *draw.POOL_PARTS}
     for r in rows:
         assert len(r["sha256"]) == 64 or not r["pool"], r["name"]
-        if r["pool"] and r["source"] != "benchmark":  # A benchmark model is there by #902's run.
+        if r["pool"] and r["source"] != "benchmark":  # Benchmark models: by #1100, #902.
             assert r["screen"] == r["pool"], r["name"]
             assert r["pool"] == "unsolved" or 1 <= float(r["seconds"]) <= 120, r["name"]
 
