@@ -2035,8 +2035,9 @@ LpResult DualSimplexSolver::solveWithColdFallback(const Deadline& deadline) {
         if (optimality == UnscaledOptimality::Holds) {
             return cleanUpUnscaled(res, deadline, CleanupCheck::Checked);
         }
-        if (scaled_ && has_basis_ && optimality == UnscaledOptimality::ReachOnly &&
-            primalHoldsUnscaled()) {
+        if (scaled_ && has_basis_ &&
+            (options_.warm_repair_refuted ||
+             (optimality == UnscaledOptimality::ReachOnly && primalHoldsUnscaled()))) {
             basis_start_stats_.reach_only_cleanup = true;
             const LpResult clean = cleanUpUnscaled(res, deadline, CleanupCheck::ReachOnly);
             if (clean.status == Status::Optimal || clean.status == Status::Infeasible ||
@@ -2839,9 +2840,10 @@ bool DualSimplexSolver::primalHoldsUnscaled(bool tight) const {
 // column's round-off d_j touches, so it cannot replace the contract.
 //
 // Checked skips the optimality or ray contract check already passed by the
-// warm verdict. ReachOnly starts from a warm point that holds but has no
-// verified verdict. Restore that point and report failure unless the clean-up
-// verifies an optimum or a ray.
+// warm verdict. ReachOnly starts from a warm Optimal the check refuted: by
+// reach pricing alone with a point that holds, or, under warm_repair_refuted
+// (#1129), by anything, a point that misses a row included. Restore that point
+// and report failure unless the clean-up verifies an optimum or a ray.
 //
 // On default, with no option to turn it off (#313): it fires only on a
 // verdict the model's units refute.
@@ -2927,8 +2929,9 @@ LpResult DualSimplexSolver::cleanUpUnscaled(LpResult res, const Deadline& deadli
     if (ray_met) {
         met_ray = dual_ray_;
     }
-    // The reach-only caller has checked the warm point. Always snapshot it
-    // before an unscaled solve can overwrite the point or its basis.
+    // The reach-only caller goes on from the warm point if this fails, whether
+    // it holds or not. Always snapshot it before an unscaled solve can
+    // overwrite the point or its basis.
     if (reach_only || primal_held) {
         scaled_point = Point{primal_,        dual_,          reduced_cost_, var_status_,
                              basis_,         nonbasic_,      basis_pos_,    nonbasic_pos_,
@@ -2963,6 +2966,17 @@ LpResult DualSimplexSolver::cleanUpUnscaled(LpResult res, const Deadline& deadli
             std::optional<Real> saved;
             ~CutoffOff() { cutoff = saved; }
         } cutoff_off{objective_cutoff_, std::exchange(objective_cutoff_, std::nullopt)};
+        // A refuted warm optimum's repair (#1129) needs the final dual
+        // tolerance to price what refuted it, also where the caller's options
+        // leave it off (mip()). The checks below run on the caller's.
+        struct FinalDualTol {
+            Real& tol;
+            Real saved;
+            ~FinalDualTol() { tol = saved; }
+        } final_dual_tol{options_.final_dual_tolerance, options_.final_dual_tolerance};
+        if (reach_only && options_.warm_repair_refuted && options_.final_dual_tolerance <= 0.0) {
+            options_.final_dual_tolerance = DualSimplexOptions{}.final_dual_tolerance;
+        }
         clean = solveFromCurrentBasis(deadline);
     }
     iter_limit_ = iter_limit;

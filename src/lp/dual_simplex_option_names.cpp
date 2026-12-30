@@ -166,6 +166,7 @@ constexpr auto kFields = std::to_array<Field>({
     MIPX_FIELD(keep_basis_on_row_removal),
     MIPX_FIELD(column_removal_dual_ratio),
     MIPX_FIELD(warm_verdict_as_cold),
+    MIPX_FIELD(warm_repair_refuted),
     MIPX_FIELD(keep_start_factors),
 });
 

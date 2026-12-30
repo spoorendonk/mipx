@@ -791,6 +791,15 @@ struct DualSimplexOptions {
     // through pivots after addRows, which the check is for. Off by default.
     bool warm_verdict_as_cold = false;
 
+    // Clean up a warm Optimal that fails its check in the model's units, by its
+    // point or its multipliers, on the unscaled model from its own basis
+    // before giving it to a cold start (#1129). The result counts only if its
+    // point and multipliers pass every check, or its ray proves the verdict;
+    // otherwise the cold start follows as without this. On in mip(): these cold
+    // starts took 82% of the tree's LP iterations on lotsize. Off for an LP,
+    // where it was not measured.
+    bool warm_repair_refuted = false;
+
     // Start a solve() from the factors in memory, their updates included,
     // when they are of its basis over the same rows and columns, instead of
     // factorizing it anew (#935): after bound changes alone, or a setBasis
@@ -852,6 +861,7 @@ inline DualSimplexOptions DualSimplexOptions::mip() {
     o.auto_dse_each_solve = false;
     o.keep_basis_on_row_removal = false;
     o.column_removal_dual_ratio = false;
+    o.warm_repair_refuted = true;
     return o;
 }
 
@@ -1262,7 +1272,8 @@ public:
         Int crash_dual_infeasible = 0;
         // A warm verdict's way to the cold retry (#804). reach_only_cleanup:
         // a warm Optimal whose point held, refuted only by reach pricing
-        // (UnscaledOptimality::ReachOnly), went to the unscaled clean-up.
+        // (UnscaledOptimality::ReachOnly), or under warm_repair_refuted any
+        // refuted one (#1129), went to the unscaled clean-up.
         // cold_fallback: the warm verdict was given to the cold retry, after
         // fallback_warm_iterations iterations (the clean-up's included).
         bool reach_only_cleanup = false;

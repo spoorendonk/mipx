@@ -160,7 +160,13 @@ answers, and changing them alters behaviour on every model:
   (#237) saw basic columns past their bounds by up to 1e-3 in model units
   while every row held to its tolerance. The solver therefore checks an
   optimal point unscaled, to 1e-6, and solves on without scaling when it
-  misses (`cleanUpUnscaled`, #304, #313). The CLI's check of a postsolved
+  misses (`cleanUpUnscaled`, #304, #313). A warm optimum is checked whole
+  before it is used, its multipliers and the gap to 1e-6 too
+  (`checkUnscaledOptimality`, #241, #249), and a cold solve answers in place
+  of one that fails. In a MIP's search the same clean-up tries first, from the
+  warm basis and with the final dual tolerance on (`warm_repair_refuted`,
+  #1129). Its answer counts only if it passes that check too, or its ray
+  proves the verdict. The CLI's check of a postsolved
   point (#257) re-solves only for a miss presolve added. `MipSolver`'s, with
   presolve on, re-solves cold for any miss; if that point misses too, the
   solve without presolve that follows stands as it is.
