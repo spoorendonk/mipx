@@ -94,6 +94,9 @@ Presolve:
                                           sides (default off)
   --[no-]presolve-equation-probing        Probe the binary columns of a single equation (MIP)
                                           (default off)
+  --[no-]presolve-continuous-equation-probing
+                                          The same, only where the equation's other columns are
+                                          continuous (MIP) (default off)
   --[no-]presolve-parity-fixing           Fix and substitute integer columns by equations modulo 2
                                           (MIP) (default off, on for a MIP)
   --[no-]presolve-pairwise-dominated-columns

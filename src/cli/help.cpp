@@ -61,6 +61,8 @@ constexpr std::pair<std::string_view, const char*> kPresolveRuleTexts[] = {
      "Merge parallel rows into one on the intersection of their "
      "sides"},
     {"equation-probing", "Probe the binary columns of a single equation (MIP)"},
+    {"continuous-equation-probing",
+     "The same, only where the equation's other columns are continuous (MIP)"},
     {"parity-fixing", "Fix and substitute integer columns by equations modulo 2 (MIP)"},
     {"pairwise-dominated-columns", "Fix a column that another one dominates"},
     {"late-rounds", "Go on past the round limit while rounds still reduce enough (MIP)"},

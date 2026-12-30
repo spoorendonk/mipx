@@ -256,7 +256,8 @@ struct PresolveStats {
     /// into the other's (#728).
     Index parallel_row_intersections = 0;
     /// Columns substituted out (or fixed) by simple probing on a single
-    /// equation (enable_equation_probing, #752); each such equation goes too.
+    /// equation (enable_equation_probing, #752, or
+    /// enable_continuous_equation_probing); each such equation goes too.
     Index equation_probing_changes = 0;
     /// Bounds of integer columns tightened to the parity the all-integer
     /// equations give them (enable_parity_fixing, #871).
@@ -776,6 +777,14 @@ struct PresolveOptions {
     /// it changed the final gap of four, two for the better and two for the
     /// worse, and on ns894236 it found no incumbent where the default does.
     bool enable_equation_probing = false;
+    /// The same rule on the equations alone whose other columns, those already
+    /// fixed aside, are all continuous, as sum_j x_j = k z over k columns x_j
+    /// in [0, 1] and a binary z: x_j = z for each j, where the LP asks it of
+    /// their sum only. enable_equation_probing covers these rows too. Off by
+    /// default: where such rows make up most of a model it can bring a MIP
+    /// within reach that is not solved otherwise, but over the other MIPLIB
+    /// models it changes, solves took longer and one fewer finished in time.
+    bool enable_continuous_equation_probing = false;
     /// Parity fixing (#871): modulo 2, each equation over integer columns
     /// with integral coefficients (divided by their greatest common
     /// divisor) and an integral side is a linear equation over GF(2) in
@@ -1171,8 +1180,8 @@ private:
                               std::vector<uint8_t>& next_dirty_rows,
                               std::vector<uint8_t>& next_dirty_cols);
 
-    /// Simple probing on a single equation (enable_equation_probing, #752;
-    /// see the definition).
+    /// Simple probing on a single equation (enable_equation_probing, #752, and
+    /// enable_continuous_equation_probing; see the definition).
     Index probeSingleEquations(LpProblem& lp, std::vector<bool>& col_removed,
                                std::vector<bool>& row_removed, std::vector<Index>& row_active_nnz,
                                std::vector<Index>& col_active_nnz,

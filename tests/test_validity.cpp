@@ -943,6 +943,9 @@ std::vector<PresolveCase> presolveCases() {
     PresolveOptions equation_probing = o;
     equation_probing.enable_equation_probing = true;
     cases.push_back({"equation probing (opt-in)", equation_probing});
+    PresolveOptions continuous_equation_probing = o;
+    continuous_equation_probing.enable_continuous_equation_probing = true;
+    cases.push_back({"continuous equation probing (opt-in)", continuous_equation_probing});
     // Projects: every integer point of the equations has the parities.
     PresolveOptions parity = o;
     parity.enable_parity_fixing = true;
@@ -1043,7 +1046,9 @@ std::vector<PresolveReduction> presolveReductions() {
              return o.enable_doubleton_aggregation && o.enable_doubleton_fill_in;
          }},
         {"equation probing", &PresolveStats::equation_probing_changes,
-         [](const PresolveOptions& o) { return o.enable_equation_probing; }},
+         [](const PresolveOptions& o) {
+             return o.enable_equation_probing || o.enable_continuous_equation_probing;
+         }},
         {"parity fixing", &PresolveStats::parity_fixing_changes,
          [](const PresolveOptions& o) { return o.enable_parity_fixing; }},
         {"pairwise dominated columns", &PresolveStats::pairwise_dominated_col_changes,

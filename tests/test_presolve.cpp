@@ -1792,6 +1792,43 @@ TEST_CASE("Presolve: equation probing substitutes a continuous column", "[presol
     CHECK_THAT(x[2], WithinAbs(1.0 - x[0], 1e-9));
 }
 
+TEST_CASE("Presolve: continuous equation probing takes equations over continuous columns alone",
+          "[presolve]") {
+    PresolveOptions options;
+    options.enable_continuous_equation_probing = true;
+    // It could take a binary column out of the equation first, and leave one
+    // the rule may take.
+    options.enable_enumeration = false;
+    const auto changes = [&](std::vector<Real> upper, std::vector<VarType> types,
+                             std::vector<Real>* x = nullptr) {
+        // 2 x0 + x1 + x2 = 2, as above.
+        const LpProblem lp =
+            equationProbingModel({2, 1, 1, 0}, 2, {0, 0, 0, 0}, std::move(upper), std::move(types));
+        Presolver on;
+        const auto x_on = presolveSolvePostsolve(lp, on, options);
+        Presolver off;
+        const auto x_off = presolveSolvePostsolve(lp, off, withEquationProbing(false));
+        CHECK_THAT(objectiveAt(lp, x_on), WithinAbs(objectiveAt(lp, x_off), 1e-9));
+        if (x != nullptr) {
+            *x = x_on;
+        }
+        return on.stats().equation_probing_changes;
+    };
+    SECTION("x1 and x2 continuous") {
+        std::vector<Real> x;
+        CHECK(changes({1, 1, 1, 1}, {kB, kC, kC, kB}, &x) == 2);
+        CHECK_THAT(x[1], WithinAbs(1.0 - x[0], 1e-9));
+        CHECK_THAT(x[2], WithinAbs(1.0 - x[0], 1e-9));
+    }
+    SECTION("x1 binary") {
+        CHECK(changes({1, 1, 1, 1}, {kB, kB, kC, kB}) == 0);
+        CHECK(changes({1, 1, 1, 1}, {kB, kB, kB, kB}) == 0);
+    }
+    SECTION("asymmetric") {
+        CHECK(changes({1, 1, 2, 1}, {kB, kC, kC, kB}) == 0);
+    }
+}
+
 TEST_CASE("Presolve: equation probing leaves an equation it cannot probe", "[presolve]") {
     SECTION("asymmetric: activity in [0, 5] about 2") {
         const LpProblem lp =

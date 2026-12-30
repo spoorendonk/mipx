@@ -2129,7 +2129,8 @@ Index Presolver::aggregateDoubletonEqualities(LpProblem& lp, std::vector<bool>& 
 // implied bounds; here activity tightening has already written them into
 // the column bounds. All or nothing: the substitutions are checked against
 // substituteByBinary's refusal first, as one refused after the row went
-// would leave its x_j unbound by it.
+// would leave its x_j unbound by it. With enable_continuous_equation_probing
+// alone, only equations whose unfixed x_j are all continuous (#1125).
 Index Presolver::probeSingleEquations(LpProblem& lp, std::vector<bool>& col_removed,
                                       std::vector<bool>& row_removed,
                                       std::vector<Index>& row_active_nnz,
@@ -2194,6 +2195,11 @@ Index Presolver::probeSingleEquations(LpProblem& lp, std::vector<bool>& col_remo
             }
         }
         if (bin == nullptr) {
+            continue;
+        }
+        if (!options_.enable_equation_probing && std::ranges::any_of(terms, [&](const Term& t) {
+                return &t != bin && t.lower != t.upper && lp.col_type[t.col] != VarType::Continuous;
+            })) {
             continue;
         }
         // Within its tolerances the test leaves the other columns `slack` of
@@ -8510,8 +8516,8 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
         // Where HiGHS's rowPresolve runs it, after doubleton equations. On a
         // MIP, as there an x_k exists; its substitutions, as the others',
         // not with the proof log.
-        if (options_.enable_equation_probing && !lp_only && !native_sos &&
-            work_->proof == nullptr) {
+        if ((options_.enable_equation_probing || options_.enable_continuous_equation_probing) &&
+            !lp_only && !native_sos && work_->proof == nullptr) {
             ch = timed(stats_.equation_probing_seconds, [&] {
                 return probeSingleEquations(lp, col_removed, row_removed, row_active_nnz,
                                             col_active_nnz, dirty_row_list, next_dirty_rows,

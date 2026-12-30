@@ -114,10 +114,10 @@ cov1075,miplib2010,cov,optimal,20,39970ae226c7164bc0c3558f9df10ba3ff02a3cbdf151f
 cracpb1,miplib2,cracpb,optimal,22199,86fd3bcb2f0b61f3c62b584f629668463933a49269eb55b5d59cfef5105fbf33,,trivial,0.1,1,0.00,,,,,,,
 cryptanalysiskb128n5obj14,benchmark,cryptanalysis,infeasible,,66ebe0bf09d292764d174b2511185827401c6c2e70899040bb1a9ad47b110879,,,,,,,,,,1045,,1096
 cryptanalysiskb128n5obj16,benchmark,cryptanalysis,optimal,0,9d9b5ca79b0c8f2b154b8413f817aa82292c80897bb40cdfe04bf025ef5d3796,,,,,,,,867 881,,1045,,1096
-csched007,benchmark,csched,optimal,350.9999999999955,7d9ffe638f906498f432519c66db4570704070afdb88435a4bb75e5641f09973,,,,,,unsolved,912,759 870,,764,,
-csched008,benchmark,csched,optimal,173,5b121b09142ea4cb9da7a7a355a738fc58195343e7cc53227aaeddd52cb8d9e7,,,,,,unsolved,915,759 940 1105,,764,1121,
+csched007,benchmark,csched,optimal,350.9999999999955,7d9ffe638f906498f432519c66db4570704070afdb88435a4bb75e5641f09973,,,,,,unsolved,912,759 870,,764 1125,,
+csched008,benchmark,csched,optimal,173,5b121b09142ea4cb9da7a7a355a738fc58195343e7cc53227aaeddd52cb8d9e7,,,,,,unsolved,915,759 940 1105,,764 1125,1121,
 csched010,collection,csched,optimal,407.999999999994,790dd21fb5b0f5b2ea3bd823c4bade4ec7b675052778b79c5e1e23035a360fba,1,unsolved,60.0,10703,38.72,unsolved,1084,977 1094,946 1084,956 969 978,1084,
-cvrpsimple2i,collection,vrp,optimal,34,110eea71a5a463e8d6e8a475ad6e7f438de450b2733f4a9b050e152ff8d5e7d8,1,unsolved,60.0,11108,100.00,unsolved,,,946,956 1118,,
+cvrpsimple2i,collection,vrp,optimal,34,110eea71a5a463e8d6e8a475ad6e7f438de450b2733f4a9b050e152ff8d5e7d8,1,unsolved,60.0,11108,100.00,unsolved,,,946,956 1118 1125,,
 cvs08r139-94,collection,cvs,optimal,-116,,,,,,,,,,182 766 770,,770 772,
 cvs16r106-72,collection,cvs,optimal,-81,38ba0fb17957e610542033a1df2691124ab7df46b7a20364ed6e3eb5e8c591a7,1,unsolved,60.0,193,37.42,unsolved,1084,967 971 977 1094,946 1084,956 969 978,1084,
 cvs16r128-89,benchmark,cvs,optimal,-97,13500ea3846f62a738b3c00f504a84f2ccf0a48cc1519183299aeccb36ca4049,,,,,,unsolved,912 939,759 947 1111,778,764,772,1111
@@ -188,8 +188,8 @@ germanrr,benchmark,Q. Chen/germanrr,optimal,47095869.649,e7609d88c8ef96f40be8506
 germany50-DBM,miplib2010,network_design,optimal,473840,9cce6041b39856b86b920e6a2f1bcb3fc74b16c5e810c23e4d47299749b15024,,none,60.0,1,5.74,,,,,,,
 gesa3,miplib3,gesa,optimal,27991042.648,d9eb9e9af06d1d8b4be0e16d927c782035a333517d10e67810945c75f6c61a16,4,solved,1.3,6,0.01,solved,,964 971,,,,
 gesa3_o,miplib3,gesa,optimal,27991042.648,3915238e5bee75478a297019deb7abb147856a5ad3d28e4e33153819a9666037,,solved,1.0,6,0.00,,,,,,,
-gfd-schedulen180f7d50m30k18,benchmark,gfd-schedule,optimal,1,4a98fe1d8e019315a31f4bebbc242e2e196987fbf637400bd80ac4e5f74f8c76,,,,,,,,,,926,,
-gfd-schedulen25f5d20m10k3i,collection,gfd-schedule,optimal,5,73257d9ded1d16bfc96a6d9b1478334fa5322f318c91548ec42b12b2fc3ab326,reserve,solved,6.5,2,0.00,solved,914 928,1083,946,956 1114 1118,928 1121,887
+gfd-schedulen180f7d50m30k18,benchmark,gfd-schedule,optimal,1,4a98fe1d8e019315a31f4bebbc242e2e196987fbf637400bd80ac4e5f74f8c76,,,,,,,,,,926 1125,,
+gfd-schedulen25f5d20m10k3i,collection,gfd-schedule,optimal,5,73257d9ded1d16bfc96a6d9b1478334fa5322f318c91548ec42b12b2fc3ab326,reserve,solved,6.5,2,0.00,solved,914 928,1083,946,956 1114 1118 1125,928 1121,887
 glass-sc,benchmark,maxfeassub,optimal,23,2660c530ab32975e55c881d33208098eb0c4b281c6c3d50b029c7fd5a242019c,,,,,,unsolved,912 913,759 936,874 917,764 874 917,772,
 glass4,benchmark,I. Luzzi/glass,optimal,1200012599.972384,912c3b7e6b00f982a3ca551c4917d1ac380fff19a1f29ff833e405319f0167ac,,,,,,unsolved,914 928,936 947 1105,716 758 761,762 764,763 928 1121 1133,1129
 gmu-35-40,benchmark,gmu,optimal,-2406733.3688,0c91e71117164becea8109a414127a2223be82215498f243767a7f5f51b1f11d,,,,,,unsolved,,759 870,778,764,772 1121 1133,1129
@@ -282,7 +282,7 @@ mine_90_5,miplib2010-submissions,mine,optimal,-733621652.326,3fc8e52a3c6e1a9f73b
 misc01,miplib2,misc,optimal,563.5,cdfa0ac9e4f49bd7ef103117fde72c6bf12ac55899572557e422cdf0c8957744,,trivial,0.1,741,0.00,,,,,,,
 misc02,miplib2,misc,optimal,1690,e6e8cc9da77d1534e9c2bd61f552047e4886cdac944c4b8d360c725e2f7c8c16,,trivial,0.0,35,0.00,,,,,,,
 misc04,miplib2,misc,optimal,2666.699,c4de142082fb069efc6d51120d3bb2395c99428800fa912d9ef39decf2afa308,,trivial,0.5,5,0.01,,,,,,,
-misc04inf,collection,misc,infeasible,,c40c9f2d7ea9b7b1daeb8eaf3b1f79b2b2773fcf66e8f1fea8cbd6a5ed92e97f,2,solved,2.5,3,,solved,,,955,969 978 982 1114,1121,
+misc04inf,collection,misc,infeasible,,c40c9f2d7ea9b7b1daeb8eaf3b1f79b2b2773fcf66e8f1fea8cbd6a5ed92e97f,2,solved,2.5,3,,solved,,,955,969 978 982 1114 1125,1121,
 misc05inf,collection,misc,infeasible,,a0afda459278c0496ebdca291a288898483ea5e10d68258031b123ab1bd9bdcb,,trivial,0.1,7,,,,,,725 748,,
 misc07,collection,misc,optimal,2810,7991b258632d4ea293e125bf067647eb3fe5705fd4e74973e812ea201163a12d,2,solved,36.5,62803,0.00,solved,1084,,955 1084,969 978 1114,1084 1121,
 mkc,collection,"J. Kalagnanam, M. Dawande/mkc",optimal,-563.8460100132,f4b690c45f9042e9717f60add89ca8fad7ac89840bd5eba25d2bcc7ac67af65a,2,unsolved,60.0,2722,7.37,unsolved,,977 1094,955,969 978,,
@@ -329,9 +329,9 @@ neos-1430701,collection,neos-pseudoapplication-8,optimal,-77.00000000000182,cef3
 neos-1440225,miplib2010,like neos-1440225,optimal,36,8772ea804f185b54b5ccac871180f6ce52a1c965ceaeb09f51c5738ca7726b9a,,none,60.0,4866,,,,,,,,
 neos-1442119,collection,neos-pseudoapplication-8,optimal,-181.000000000003,a02bc192a93372bec65638b0706fff1b7bca9ea34a13860933c58680a5b98714,2,unsolved,60.0,10120,1.11,unsolved,,977 1094,955,969 978,,
 neos-1445532,collection,neos-pseudoapplication-88,optimal,-17041,,,,,,,,,765,778,966 981,772,
-neos-1445738,collection,neos-pseudoapplication-88,optimal,-17380,d7ed23fc58455dbccea79da65dc1c0840cf29ae0ec31cce8e1df901784a7e6dc,2,unsolved,60.0,33,2024851.52,unsolved,,977 1094,955,969 978,,
-neos-1445743,collection,neos-pseudoapplication-88,optimal,-17905,927afe9a581613d5ee7a0679751e609be3118a3b50611fa271bd88c2410e770e,2,unsolved,60.0,28,2056590.96,unsolved,,965 977 1094,955,969 978,,
-neos-1445765,benchmark,neos-pseudoapplication-88,optimal,-17783,195639d1186c8f70b6cf563b0f67f6090b55b3936ade34a32ed40e5dbb67d6fe,,,,,,unsolved,939,759 947 1111,,764,772 1121,1111
+neos-1445738,collection,neos-pseudoapplication-88,optimal,-17380,d7ed23fc58455dbccea79da65dc1c0840cf29ae0ec31cce8e1df901784a7e6dc,2,unsolved,60.0,33,2024851.52,unsolved,,977 1094,955,969 978 1125,,
+neos-1445743,collection,neos-pseudoapplication-88,optimal,-17905,927afe9a581613d5ee7a0679751e609be3118a3b50611fa271bd88c2410e770e,2,unsolved,60.0,28,2056590.96,unsolved,,965 977 1094,955,969 978 1125,,
+neos-1445765,benchmark,neos-pseudoapplication-88,optimal,-17783,195639d1186c8f70b6cf563b0f67f6090b55b3936ade34a32ed40e5dbb67d6fe,,,,,,unsolved,939,759 947 1111,,764 1125,772 1121,1111
 neos-1456979,benchmark,neos-pseudoapplication-102,optimal,176,546c4066daa234fe8191830b9b96be88691fbe5915132fdc779206e04261c22b,,,,,,unsolved,912,759 870,778,764,772 1121,
 neos-1582420,benchmark,neos-pseudoapplication-10,optimal,90.99999999999996,39f3bdab0bf6f68d8ff403f30d071e29bbf52bbf3decabf6711069d9ae49d458,,,,,,solved,869 912 913 914 915 927 928 939 945 1084,765 869 909 936 937 938 940 947 964 967 971,182 716 758 761 766 770 869 874 917 1084,714 715 716 731 738 747 762 764 869 874 883 901 906 917 925 926 966 969 978 982 985 1114,233 763 770 869 928 1084,869 889 894 927 932
 neos-1593097,collection,neos-pseudoapplication-77,optimal,23136,ee704e4f900810e5e98f7a24c0f9b24bb769d08dad46b9368f180d3dace1efa2,1,unsolved,60.0,3819,85.96,unsolved,1084,967 971 977 1094,946 1084,956 969 978,1084,
@@ -384,7 +384,7 @@ neos-3611689-kaihu,collection,neos-pseudoapplication-91,optimal,119,,,,,,,,914 9
 neos-3627168-kasai,benchmark,neos-pseudoapplication-25,optimal,988585.6199999998,adf4a013825ad2932531128132c387eab68470ca087e23ea5cca4d2930954d7e,,,,,,unsolved,945 1090,759 938 947 1094,,764,772 1121 1133,1129
 neos-3631363-vilnia,collection,neos-pseudoapplication-12,infeasible,,7f871b2fe9467cb217981ec7ee0b24a64018309f039c96bdb8fefb38f841d79d,,none,60.0,1,,,,,,,,
 neos-3656078-kumeu,benchmark,neos-pseudoapplication-44,optimal,-13172.2,3cb3b92b40bc61962290363024c108326854ee669ad9c13c22d48f61328c15f0,,,,,,,,759 936,,764,,
-neos-3660371-kurow,collection,neos-pseudoapplication-9,optimal,2270.85,b10b8ba8048a7ae4a2a4a96eced0a8c136fa65a38810457dc723d042ae962526,1,unsolved,60.0,6142,65.85,unsolved,,965 977 1094,946,956 969 978,1121,
+neos-3660371-kurow,collection,neos-pseudoapplication-9,optimal,2270.85,b10b8ba8048a7ae4a2a4a96eced0a8c136fa65a38810457dc723d042ae962526,1,unsolved,60.0,6142,65.85,unsolved,,965 977 1094,946,956 969 978 1125,1121,
 neos-3661949-lesse,collection,neos-pseudoapplication-11,optimal,688995225,,,,,,,,,867 881,766,,,
 neos-3665875-lesum,collection,neos-pseudoapplication-9,optimal,3274.81,13b46bc6dd3f648a26dd406c3e83e06e91db6f27590f07f094bec0ef9c1f575b,2,unsolved,60.0,2229,99.47,unsolved,,977 1094,955,969 978,,
 neos-3703351-marne,collection,neos-pseudoapplication-3,optimal,317056.210386,,,,,,,,,765,,,,
@@ -455,7 +455,7 @@ neos-555884,collection,neos-pseudoapplication-32,optimal,1232700,cc17768a50a15ab
 neos-565672,collection,neos-pseudoapplication-82,optimal,90693.549539,644e29727dd7cf07af6adf3725a8e500f174b5ac07912578b248f92b12e8d350,,none,60.1,1,99.99,,,1083,,,,
 neos-574665,collection,neos-pseudoapplication-78,optimal,5761665.2169,,,,,,,,,765,,,772,
 neos-585192,collection,neos-pseudoapplication-92,optimal,461.1797,,,,,,,,929,,,,929,
-neos-585467,collection,neos-pseudoapplication-92,optimal,399.3739,d98142cea4fc8bfde60127c5cd6146a262cb42297bb098893c31af8ee591424d,reserve,solved,5.0,786,0.00,solved,914 928 1084,936 938 964 967 971,946 1084,956 969 978 1114 1118,928 1084,887 1129
+neos-585467,collection,neos-pseudoapplication-92,optimal,399.3739,d98142cea4fc8bfde60127c5cd6146a262cb42297bb098893c31af8ee591424d,reserve,solved,5.0,786,0.00,solved,914 928 1084,936 938 964 967 971,946 1084,956 969 978 1114 1118 1125,928 1084,887 1129
 neos-595904,collection,neos-pseudoapplication-43,optimal,64829.59,,,,,,,,945,867 881,766,,,
 neos-631517,collection,neos-pseudoapplication-70,optimal,11490666.665,9b4137cfc397283af65cc3e65aec43c7153b222033f7ba6357bae2bb0527bc67,reserve,unsolved,60.0,51002,1.53,unsolved,,1083,182 716 758 761 770,762 764,763 770,887
 neos-631710,benchmark,neos-pseudoapplication-75,optimal,203,1f69d715b92c6c8d330d9ac3ba0b41dd0e225b59b8fde3785ef8586ec84c3e2d,,,,,,unsolved,,1094,,,,1022
@@ -470,7 +470,7 @@ neos-785912,miplib2010,neos-pseudoapplication-94,infeasible,,eae3aaa386b43901cda
 neos-787933,benchmark,neos-pseudoapplication-36,optimal,30,ad0e6c464d271c484cb0c09f2da7717adebc64b01680bcbf98cb636aabac0c45,,,,,,,869 912 913 914 915 927 928 939 945 1084 1090,765 869 909 936 937 938 940 947 964 967 971,182 716 758 761 766 770 869 874 917 1084,715 716 725 731 738 747 748 762 764 869 873 874 883 901 906 917 925 926 966 969 978 982 985,233 763 770 869 928 1084,869 889 894 927 932
 neos-799711,collection,neos-pseudoapplication-25,optimal,-11170211.734,6a00b3a8c4eb63341371a0352dad230e692e902a81d5d175c273fb142b1d9343,2,unsolved,60.0,706,0.35,unsolved,,,955,969 978 982,,
 neos-807456,miplib2010,like neos-807456,infeasible,,a7f2a0fa19b96ad580d2ad6d16643dfd8b5b6c6467f009f6592edf267d39bc2d,,none,60.0,238,,,,,,,,
-neos-807639,collection,neos-pseudoapplication-79,optimal,454.1999999999998,e5527f1e0e9a30946dae57c7fb1855b133493a17c8de4e830dd969025abca314,reserve,solved,6.6,8400,0.01,solved,915,936 938,946,956 969 978 982 1114,1121,887
+neos-807639,collection,neos-pseudoapplication-79,optimal,454.1999999999998,e5527f1e0e9a30946dae57c7fb1855b133493a17c8de4e830dd969025abca314,reserve,solved,6.6,8400,0.01,solved,915,936 938,946,956 969 978 982 1114 1125,1121,887
 neos-820146,miplib2010,neos-pseudoapplication-40,infeasible,,3af5b5c7da29a5d1855fe7b61e895efcf88f3fcb8e5712c123803002f2446d1e,,none,60.0,7500,,,,,,,,
 neos-820157,miplib2010,neos-pseudoapplication-15,infeasible,,8777691be33a579aad27ccb37a472110bd250d3fcb5b63fe34b29c0901b44545,,none,60.0,1881,,,,,,,,
 neos-820879,collection,neos-pseudoapplication-23,optimal,25467.99999999995,,,,,,,,,,182 770,,770,
@@ -525,7 +525,7 @@ neos15,miplib2010,neos-pseudoapplication-50,optimal,80598.430096861,13ab9ba81d07
 neos16,collection,neos-pseudoapplication-90,optimal,446,6447cb00b0caf2439381940fdb631a1f28daf2a8cce9aac6ad626f7dbfc2f16c,,none,60.0,151655,,,,1083,716 758 761,762 764,763,
 neos17,benchmark,neos-pseudoapplication-66,optimal,0.1500025774,1d50d129c3cbee9e409399314e5a77626811a46c301a2cf2fa2a2e64f65a8ba9,,,,,,unsolved,915,759 938 1105,778,764,772 1121,1129
 neos18,collection,neos-pseudoapplication-49,optimal,16,15d4d9421edddf5211906eb040f00892962991a3d01739b95e10bccd7102fac6,1,unsolved,60.0,8842,6.25,unsolved,979,,946,956 969 978,979,
-neos20,mittelmann,neos-pseudoapplication-46,optimal,-434,1018bb7c4c89c2e1482a2dd1b2d6cf3bcdd11c1fa7a5344739d5813f5a4a92e2,4,unsolved,60.0,87330,8.61,unsolved,,964 971,,,,
+neos20,mittelmann,neos-pseudoapplication-46,optimal,-434,1018bb7c4c89c2e1482a2dd1b2d6cf3bcdd11c1fa7a5344739d5813f5a4a92e2,4,unsolved,60.0,87330,8.61,unsolved,,964 971,,1125,,
 neos21,mittelmann,like neos21,optimal,7,47f6fa1c6bfceca4ae2c264b26519526ef38b82736adc7ea2ee53f1119f3ea7f,4,solved,37.9,11830,0.00,solved,,964 971,,,,
 neos22,collection,neos-pseudoapplication-27,optimal,779714.9999999997,,,,,,,,945,867 881,766,,,
 neos23,mittelmann,like neos23,none,,a14574d8d45b3ae9fa9e1ad6ed48924224209e936b6b6d3fd26eac95b6326044,4,unsolved,60.0,138518,8.03,unsolved,,964 971,,,,
@@ -578,7 +578,7 @@ normalized-reduced-mps-v2-20-10-vpm2,miplib2010-submissions,vpm,none,,2b33ac02c2
 normalized-saucier.r,miplib2010-submissions,saucier.r,none,,f5045f0a857e6f3ed27f42e946ebfb57558413e3b3f2f10cfaf4304f813c7bc4,4,unsolved,60.0,4076,28.57,unsolved,,964 971,,,,
 normalized-test4.pi,miplib2010-submissions,test,none,,5783e9235cb408a8319016f4afbcd0bb919a6c66e8b92f5d30920c93da0a6ca3,,none,60.0,1,22.79,,,,,,,
 normalized-vtxcov_v2000_e4000_43.opb.PB06,miplib2010-submissions,vtxcov-v,none,,6b46a921c1adf5eff9064415ced912da961f47b8971cf307e18ec75a4860db5f,4,unsolved,60.0,256,8.20,unsolved,,964 971,,,,
-noswot,collection,"J. Gregory, L. Schrage/noswot",optimal,-41.00000885,f4ac4805801d06bd12e7f67204101928413f7df27fa347bfca1c918e29bca86b,reserve,unsolved,60.0,278083,4.88,unsolved,,1083,716 758 761,725 733 736 748 762 764,478 492 763,887
+noswot,collection,"J. Gregory, L. Schrage/noswot",optimal,-41.00000885,f4ac4805801d06bd12e7f67204101928413f7df27fa347bfca1c918e29bca86b,reserve,unsolved,60.0,278083,4.88,unsolved,,1083,716 758 761,725 733 736 748 762 764 1125,478 492 763,887
 npmv07,collection,Q. Chen/npmv,optimal,104809812543.8479,9fa7e5ce9b6153694bcfe46b07ac904e4ba97fc3396eb6d055659bc2cfcbd7d6,,none,60.1,1,,,,1083,,,,
 ns1116954,benchmark,neos-pseudoapplication-51,optimal,0,ccd0061033437e38ad6ccb4d1627fae958acaf4f98e1cfd3af6422a77f956b39,,,,,,,,,,,,1022 1096
 ns1120651,miplib2010-submissions,like neos-1109824,none,,d8538d1dfcd1fc4c514a233ade49b5158595e2a3f8df0699b7a41ae66ba6d19e,3,unsolved,60.0,3761,30.18,unsolved,,965 967,960,978,,
@@ -620,7 +620,7 @@ ns894236,miplib2010,neos-pseudoapplication-13,none,,d6ea25ab47bc0c5da6d3d47c2510
 ns894244,miplib2010,neos-pseudoapplication-56,optimal,15,717f6d97707c8cd150e5c09b78314ff134d9c286bc79c8d6e8af026683c3a57f,,none,60.0,1,6.25,,,,,985,,
 ns894786,miplib2010,neos-pseudoapplication-56,none,,f807b094ffa4efbc923c45945a82d64f9ab0a2fbc5a7d567b6af72df7ee8bb9e,,none,60.0,1,,,,,,,,
 ns894788,miplib2010,neos-pseudoapplication-15,optimal,7,b8811c7bcb91e5e14553554b212e4e78ca27a5b2487a79ea47738f4d10497f6e,,none,60.0,2791,,,,,,,,
-nsa,collection,MIPLIB submission pool/nsa,optimal,120,3b76b4e4e404d4d47871e55f36a7b7520c13ef2e532c2a378848e487c86cede9,1,unsolved,60.0,44022,14.89,unsolved,1084,,946 1084,956 969 978,1084,
+nsa,collection,MIPLIB submission pool/nsa,optimal,120,3b76b4e4e404d4d47871e55f36a7b7520c13ef2e532c2a378848e487c86cede9,1,unsolved,60.0,44022,14.89,unsolved,1084,,946 1084,956 969 978 1125,1084,
 nsrand-ipx,collection,MIPLIB submission pool/nsrand,optimal,51200,10c71676f89eb293302cbdb388017e0c9d80010059f01f2cdb6fcfdfddf36303,2,unsolved,60.0,21849,8.81,unsolved,,964 977 1094,955,969 978,,
 nu120-pr12,collection,nus-prxy,optimal,42215,03dd7713d37a68ecd26578d5aeb76ac16f217acc0f7248897b9fba0c2c703520,1,solved,18.7,5343,0.00,solved,979,967 971,946,956 966 969 978 981 1114,979 1121,
 nu120-pr3,miplib2010,nus-prxy,optimal,28130,853ad91bd72816475f23ac02a8216c0e2e884bc689bf60b4faaabf1e541eaaa7,4,unsolved,60.0,378,27.68,unsolved,,964 971,,,,
@@ -668,8 +668,8 @@ pigeon-14,miplib2010-submissions,pigeon,none,,4e4d15ce8b3932082c483bc9447f48127a
 pigeon-16,collection,pigeon,optimal,-15000,,,,,,,,,765,182 770,,770 772,
 pigeon-18,miplib2010-submissions,pigeon,none,,3e5926926e868a0ee06d7d93cc772f2f4071c285b3625f0eec27ca11f3c44ebf,,unsolved,60.0,49564,5.88,unsolved,,,,,,
 pigeon-20,collection,pigeon,optimal,-19000,b10b8205b2af3c1e87b350213f3a36e3ce77cf6e80e53d8c613a4741d9917a61,1,unsolved,60.0,34527,5.26,unsolved,,,946,956 969 978,,
-piperout-08,benchmark,piperout,optimal,125054.9999999999,9000694c9a77ac82cebf25a46699a80351800229cc56bfbc4db0c8b6dcfaf39c,,,,,,,869 912 913 914 915 927 928 939 945 1084,765 869 909 936 937 938 940 947 964 967 971,182 716 758 761 766 770 869 874 917 1084,714 715 716 728 731 738 746 747 752 762 764 869 873 874 883 901 906 917 925 926 966 969 978 982 985,233 763 770 869 928 1084,869 889 894 927 932
-piperout-27,benchmark,piperout,optimal,8123.999999999973,0dde1d272f3d2ea0a2aafc38a82dd3e72dd1794927530175ad74f46e925482d0,,,,,,,913 939,759 947,874 917,764 874 901 917 926 982 985 1045,,
+piperout-08,benchmark,piperout,optimal,125054.9999999999,9000694c9a77ac82cebf25a46699a80351800229cc56bfbc4db0c8b6dcfaf39c,,,,,,,869 912 913 914 915 927 928 939 945 1084,765 869 909 936 937 938 940 947 964 967 971,182 716 758 761 766 770 869 874 917 1084,714 715 716 728 731 738 746 747 752 762 764 869 873 874 883 901 906 917 925 926 966 969 978 982 985 1125,233 763 770 869 928 1084,869 889 894 927 932
+piperout-27,benchmark,piperout,optimal,8123.999999999973,0dde1d272f3d2ea0a2aafc38a82dd3e72dd1794927530175ad74f46e925482d0,,,,,,,913 939,759 947,874 917,764 874 901 917 926 982 985 1045 1125,,
 piperout-d27,collection,piperout,optimal,8124,a2f96497dc0745e710e104408e3c6f07de0a88769c84ea638d7aee199bf3fe5e,,trivial,9.0,1,0.00,,914 928 939,938 940,,,928,
 pk1,benchmark,MIPLIB submission pool/pk,optimal,11,6c64530538b254a8ae648f8f8f188847366ae52da560fdec0ad290c642973ba0,,,,,,solved,939,938 940 947 1094,716 758 761,733 736 762 764 1114,478 492 763,
 ponderthis0517-inf,collection,Rob Pratt/ponderthis,infeasible,,a3ba0e1741e48dbef10d80ecb3efd59aff48ffffd5e2a83c38ecd6fb59b9ff98,,none,60.0,220154,,,,,,,,1096
@@ -689,8 +689,8 @@ qnet1,collection,MIPLIB submission pool/qnet,optimal,16029.69268099998,,,,,,,,,,
 qnet1_o,collection,MIPLIB submission pool/qnet,optimal,16029.692681,,,,,,,,,,182 770,,770,
 r50x360,collection,pr_product,optimal,1653,b4a2e18a772afd3dbafcd711e6ef9e4076230c90d41669f8e5034f404b9d0f48,reserve,unsolved,60.0,22729,4.86,unsolved,,1083,716 758 761,762 764,763,887
 r80x800,miplib2010,fixed-cost-network-flow,optimal,5332,6d44027b6fdae99dff41b13b82fa785da074557cd577ee3f227b3aa37a492083,3,unsolved,60.0,3533,3.93,unsolved,,965 967,960,978,,
-radiationm18-12-05,benchmark,radiation,optimal,17566,0c5733c03fbc23582cf23008ed246ea13412ea396c37283557e7e0e9d0100aaf,,,,,,unsolved,912 913,940,874 917,764 874 917 982 985,1121,
-radiationm40-10-02,benchmark,radiation,optimal,155328,f5396c64680852cef573ef15739bf059e7927dc04062208aa1840810ecd82d29,,,,,,unsolved,,1094,,1118,,
+radiationm18-12-05,benchmark,radiation,optimal,17566,0c5733c03fbc23582cf23008ed246ea13412ea396c37283557e7e0e9d0100aaf,,,,,,unsolved,912 913,940,874 917,764 874 917 982 985 1125,1121,
+radiationm40-10-02,benchmark,radiation,optimal,155328,f5396c64680852cef573ef15739bf059e7927dc04062208aa1840810ecd82d29,,,,,,unsolved,,1094,,1118 1125,,
 rail01,benchmark,rail0,optimal,-70.5699643,e44f77b68588276a2c543ae18e64aef9aafda9a4b3c48b2c687b3bd260674c74,,,,,,,,,,,,
 rail02,benchmark,rail0,optimal,-200.4499077,6b63d7eba78d4d189f82ffdd90fa709594ee8e8345f5154f7ff5e5f6d1cd511b,,,,,,,,,,,,
 rail507,benchmark,"A. Caprara, M. Fischetti, P. Toth/rail",optimal,174,ecd62d6f0a76a9db236758a0d4ab9d4c0fa5b00ba59220c6b6073feff41ff39d,,,,,,unsolved,,867 881 1111,,966,1121,1111
@@ -757,7 +757,7 @@ seymour1,benchmark,MIPLIB submission pool/seymour,optimal,410.76370139,fbcef8581
 shiftreg1-4,collection,shiftreg,optimal,132.66969396,,,,,,,,,,770 778,,233 770 772,
 shiftreg2-7,collection,shiftreg,optimal,230.326187744737,,,,,,,,929,,,,929,
 shipschedule3shipsi,collection,shipschedule,optimal,-265650,,,,,,,,945,867 881,766,,,
-shipschedule6shipsmixi,collection,shipschedule,optimal,-301650,c0a97e5b135b2f50cb528f9776e5d306af347bef3e0b25e1d42227b0a8869086,reserve,solved,11.5,104,0.00,solved,929,1083,946,956 1114 1118,929,887
+shipschedule6shipsmixi,collection,shipschedule,optimal,-301650,c0a97e5b135b2f50cb528f9776e5d306af347bef3e0b25e1d42227b0a8869086,reserve,solved,11.5,104,0.00,solved,929,1083,946,956 1114 1118 1125,929,887
 shipschedule8shipsmixuci,collection,shipschedule,optimal,-389100,,,,,,,,929,,,,929,
 sing2,miplib2010,sing,none,,eea9649e3ad973ff0abf486397d57dead85a3f13e5116cf1efbbb18dc49034e1,,none,60.0,1,96.69,,,,,,,
 sing245,miplib2010,sing,none,,568995855400653f00d152479e5e8f194eebc68312c10eb327376559acd6b5ae,,none,60.0,1,,,,,,,,
@@ -821,17 +821,17 @@ timtab1CUTS,collection,timtab,optimal,764771.9999997859,574583b63c642756f5286016
 timtab2,miplib2003,timtab,none,,4223549e74daa6e4dc57ca2212042dc656ea1a7178f900922bc560720e516e37,,none,60.0,43422,,,,,,,,
 toll-like,collection,huefner,optimal,610,83cba07750df93c137cf55ff0f689c00cc866209ed5a6eb07b407fe010f0cfe0,2,unsolved,60.0,807,48.85,unsolved,,977 1094,955,969 978,,
 tr12-30,benchmark,MIPLIB submission pool/tr,optimal,130595.9999999999,b0d2a8aaf79f4f9fdc3c199555132bd30152e54116fba783387d5d8372001227,,,,,,,914 928,870 1105,716 758 761,725 748 762 764 1118,763 928,
-traininstance2,benchmark,traininstance,optimal,71820,3a7ddb1a320fbf388480a3a8bfe56e2f774058b0d25c277f910c1ae37bb150c8,,,,,,,914 928,759 936 947,,764,928,
-traininstance6,benchmark,traininstance,optimal,28290,df54705283b28fc0cacf03ae41032a95ce1be0f3c85bd4cf8e412a307eedda72,,,,,,unsolved,915,759 870,,764,1121 1133,1129
+traininstance2,benchmark,traininstance,optimal,71820,3a7ddb1a320fbf388480a3a8bfe56e2f774058b0d25c277f910c1ae37bb150c8,,,,,,,914 928,759 936 947,,764 1125,928,
+traininstance6,benchmark,traininstance,optimal,28290,df54705283b28fc0cacf03ae41032a95ce1be0f3c85bd4cf8e412a307eedda72,,,,,,unsolved,915,759 870,,764 1125,1121 1133,1129
 transportmoment,collection,G. Gamrath/transportmoment,optimal,-3063103721.717,6a4817cff72bbdb9f24dff1ea5b4ea47f4b04c7a2a999558670a069ae1d083da,,none,60.0,1038,,,,1083,,985,,
 trento1,benchmark,MIPLIB submission pool/trento,optimal,5189487,63c3a1de55a4ac4aebf548b698bfe18ac2556b8df0dca4ec8879b346cff76b3a,,,,,,unsolved,,759 936 1111,,764,,1111
 triptim1,benchmark,triptim,optimal,22.8680999999999,4224bb5b00adc82fc3781574874b3abe522abaf84cade5142a729c91f8a22793,,,,,,,,867 881,,,,
 triptim3,miplib2010,triptim,optimal,13.5311,affecc5e40030673f2bc8268e3c3c720516d46688446472c4818d3db6b9d0c85,,none,60.0,1,,,,,,,,
 uc-case11,miplib2010,uccase,none,,b83b30d2cfaeaacdb2124c1d2b4333c5be1e9b3f553d7e01aa0c768970b007be,,none,60.0,1,,,,,,,,
 uc-case3,miplib2010,uccase,optimal,7204.918769,ad0160da4edf473e866c0f709c115066e79364266a267c5d0e9fe3e136db539b,,none,60.0,1,,,,,,,,
-uccase12,benchmark,uccase,optimal,11507.4050616,94f619019da67f3180bf5eaf2444ef6f80d25f08a76fb7b6f00f2ae3706ffb0a,,,,,,,,1105,,1045,,1022
-uccase9,benchmark,uccase,optimal,10993.131409,0f659faaa271ad0ed6b82fdfe874eab67b34619ce7598d4d156cfc030130576f,,,,,,unsolved,,867 881 1111,,,1121,1111
-uct-subprob,benchmark,Gerald Lach/uct,optimal,314,509d9d593796d1234e4f831bbab22c7f289e45a145b24c58e310c9d3faa23216,,,,,,unsolved,915,759 938 1094 1105,,764,772,
+uccase12,benchmark,uccase,optimal,11507.4050616,94f619019da67f3180bf5eaf2444ef6f80d25f08a76fb7b6f00f2ae3706ffb0a,,,,,,,,1105,,1045 1125,,1022
+uccase9,benchmark,uccase,optimal,10993.131409,0f659faaa271ad0ed6b82fdfe874eab67b34619ce7598d4d156cfc030130576f,,,,,,unsolved,,867 881 1111,,1125,1121,1111
+uct-subprob,benchmark,Gerald Lach/uct,optimal,314,509d9d593796d1234e4f831bbab22c7f289e45a145b24c58e310c9d3faa23216,,,,,,unsolved,915,759 938 1094 1105,,764 1125,772,
 umts,collection,C. Polo/umts,optimal,30090327.99999997,,,,,,,,945 1090,867 881,766,,,
 unitcal_7,benchmark,R. O’Neill/unitcal,optimal,19635558.244,e9c83822eacf7b929134baf74c75be489304c545d390858666869e5755fec9a0,,,,,,unsolved,913,870,874 917,764 874 917 985,1121,
 var-smallemery-m6j6,benchmark,Daniel Espinoza/var,optimal,-149.37501,5e94a7b45e3930e3966be20d0f6089731eeb173b9c4ba0323199e8aeff95bd4a,,,,,,unsolved,,1094 1111,,873,,1111

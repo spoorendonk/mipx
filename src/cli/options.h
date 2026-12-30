@@ -50,6 +50,7 @@ inline constexpr PresolveRuleFlag kPresolveRuleFlags[] = {
     {"parallel-cols", &mipx::PresolveOptions::enable_parallel_cols},
     {"parallel-row-intersection", &mipx::PresolveOptions::enable_parallel_row_intersection},
     {"equation-probing", &mipx::PresolveOptions::enable_equation_probing},
+    {"continuous-equation-probing", &mipx::PresolveOptions::enable_continuous_equation_probing},
     {"parity-fixing", &mipx::PresolveOptions::enable_parity_fixing},
     {"pairwise-dominated-columns", &mipx::PresolveOptions::enable_pairwise_dominated_columns},
     {"late-rounds", &mipx::PresolveOptions::enable_late_rounds},
