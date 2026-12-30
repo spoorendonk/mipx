@@ -1807,6 +1807,9 @@ private:
     // was made (DSE then keeps its weights and does not fall back).
     Int auto_devex_pivots_ = 0;
     bool dse_stall_switched_ = false;
+    // Set by tests only: CHUZR scans every infeasible row and CHUZC stores
+    // every candidate, as the reference for their short lists' path.
+    bool full_scans_ = false;
     // DSE weights are still to be computed exactly, at the next weight
     // initialization (the factorization then matches the basis): after #712's
     // switch, or at the start of a call that auto_dse_each_solve takes back

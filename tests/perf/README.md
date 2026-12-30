@@ -918,7 +918,8 @@ adjacency, supernodes) the mean of N more factorizations with
 `SparseLU::setFactorProfiling` on, with their mean total as
 `profiled_seconds`, so the profile's own cost shows. `--dual-pricing`, `--dual-lu-update` and
 `--dual-lu-dense-switch` take `mipx-solve`'s values. The pivots run under
-`DualSimplexOptions::mip()` with the logical jitter off, so neither an LP's
+`DualSimplexOptions::mip()` with the logical jitter and
+`row_price_untracked` off, so neither an LP's
 defaults nor pure DSE's default jitter (#642) moves the bases.
 `--dual-lu-prepass on`
 turns on the singleton pre-pass (`SparseLU::setSingletonPrepass`) for the

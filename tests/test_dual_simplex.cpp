@@ -46,6 +46,9 @@ struct DualSimplexPricingAccess {
         return solver.devex_weights_;
     }
 
+    // Without the short lists of CHUZR and CHUZC.
+    static void setFullScans(DualSimplexSolver& solver) { solver.full_scans_ = true; }
+
     static Index pendingUpdates(const DualSimplexSolver& solver) { return solver.lu_.numUpdates(); }
 
     // The refactor window the last solve gave the LU: cap and work ratio.
@@ -4726,8 +4729,7 @@ TEST_CASE("DualSimplex: the division-free CHUZR compare reaches the same optimum
 
 static LpProblem buildBlockDiagonalLP(Index num_blocks, Index cols_per_block);
 
-TEST_CASE("DualSimplex: CHUZC's short candidate list reaches the optimum",
-          "[dual_simplex][chuzc]") {
+TEST_CASE("DualSimplex: CHUZC's short candidate list keeps the path", "[dual_simplex][chuzc]") {
     // Wide enough for blocks of consecutive columns, with boxes so narrow that
     // a row's infeasibility outlasts the prefilter's first pass, so the scan
     // runs again for the candidates it left out (#838). Some columns are free,
@@ -4742,28 +4744,31 @@ TEST_CASE("DualSimplex: CHUZC's short candidate list reaches the optimum",
         }
     }
     for (const bool nonbasic_only : {true, false}) {
-        // Without the flips each row's step stops at its first candidate, so
-        // that solve gives an optimum the candidates left out cannot have hurt.
-        auto solveWith = [&](bool flips) {
+        auto solveWith = [&](bool full) {
             DualSimplexOptions opts;
-            opts.enable_bfrt = flips;
+            opts.enable_bfrt = true;
             opts.enable_adaptive_bfrt = false;
             opts.row_price_nonbasic_only = nonbasic_only;
             DualSimplexSolver solver;
             solver.setVerbose(false);
             solver.setOptions(opts);
+            if (full) {
+                mipx::test::DualSimplexPricingAccess::setFullScans(solver);
+            }
             solver.load(lp);
             const auto result = solver.solve();
             REQUIRE(result.status == Status::Optimal);
             CHECK(solver.getDegeneracyStats().dual_pivots > 0);
-            CHECK((solver.getAdaptiveHarrisStats().candidate_rescans > 0) == flips);
-            return result.objective;
+            const auto& stats = solver.getAdaptiveHarrisStats();
+            CHECK((stats.candidate_rescans > 0) == !full);
+            return std::tuple{result.iterations, result.objective, solver.getPrimalValues(),
+                              solver.getReducedCosts(), stats.rejected_pivots};
         };
-        CHECK_THAT(solveWith(true), WithinRel(solveWith(false), 1e-9));
+        CHECK(solveWith(false) == solveWith(true));
     }
 }
 
-TEST_CASE("DualSimplex: CHUZR's short candidate list reaches the full scan's optimum",
+TEST_CASE("DualSimplex: CHUZR's short candidate list keeps the full scan's path",
           "[dual_simplex][chuzr]") {
     // 1600 rows, all violated at the slack basis, and pivot columns confined
     // to a block of 4, so the list is built (#841). As built the rows have
@@ -4805,29 +4810,31 @@ TEST_CASE("DualSimplex: CHUZR's short candidate list reaches the full scan's opt
     const LpProblem* const lps[] = {&tied, &spread, &linked};
     for (const LpProblem* lp : lps) {
         for (const auto pricing : {PricingStrategy::Devex, PricingStrategy::SteepestEdge}) {
-            auto solveWith = [&](bool division_free) {
+            auto solveWith = [&](bool full) {
                 DualSimplexOptions opts;
                 opts.pricing = pricing;
                 opts.retain_dse_weights = pricing == PricingStrategy::SteepestEdge;
                 opts.enable_bfrt = true;
                 opts.enable_adaptive_bfrt = false;
-                // Scans every row, and may break a near-tie another way.
-                opts.chuzr_division_free = division_free;
                 DualSimplexSolver solver;
                 solver.setVerbose(false);
                 solver.setOptions(opts);
+                if (full) {
+                    mipx::test::DualSimplexPricingAccess::setFullScans(solver);
+                }
                 solver.load(*lp);
                 const auto result = solver.solve();
                 REQUIRE(result.status == Status::Optimal);
                 const auto& stats = solver.getChuzrStats();
-                CHECK((stats.list_builds > 0) == !division_free);
+                CHECK((stats.list_builds > 0) == !full);
                 INFO("short scans " << stats.short_scans << " of " << result.iterations);
-                CHECK((stats.short_scans > 100) == !division_free);
+                CHECK((stats.short_scans > 100) == !full);
                 INFO("bound flips " << solver.getDegeneracyStats().bound_flips);
                 CHECK((solver.getDegeneracyStats().bound_flips > 100) == (lp == &linked));
-                return result.objective;
+                return std::tuple{result.iterations, result.objective, result.work_units,
+                                  solver.getPrimalValues(), solver.getReducedCosts()};
             };
-            CHECK_THAT(solveWith(false), Catch::Matchers::WithinRel(solveWith(true), 1e-9));
+            CHECK(solveWith(false) == solveWith(true));
         }
     }
 }

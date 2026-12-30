@@ -5984,7 +5984,8 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         // list stays complete; once no score in it reaches the cutoff, the
         // next full scan builds another. Unlike HiGHS's, the row chosen is
         // always the full scan's, ties included.
-        const bool short_usable = !options_.chuzr_division_free && leaving_primal_tol >= kPrimalTol;
+        const bool short_usable =
+            !full_scans_ && !options_.chuzr_division_free && leaving_primal_tol >= kPrimalTol;
         if (!short_usable) {
             short_live = false;
         }
@@ -7316,7 +7317,8 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
             return scan;
         };
         // The taboo below goes over the candidates themselves.
-        const bool fused_keep_all = prefilter_widened || pivotTabooApplies(leaving_row);
+        const bool fused_keep_all =
+            full_scans_ || prefilter_widened || pivotTabooApplies(leaving_row);
         fused = collectFused(fused_keep_all);
         adaptive_harris_stats_.rejected_pivots += fused.rejected;
 

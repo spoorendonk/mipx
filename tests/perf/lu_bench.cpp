@@ -289,8 +289,9 @@ int main(int argc, char** argv) {
     DualSimplexSolver dual;
     // The path that reached the recorded bases, so the solver's defaults
     // (#609) do not move them, nor the logical jitter pure DSE now gets by
-    // default (#642).
+    // default (#642), nor a tie that the untracked row price breaks (#894).
     DualSimplexOptions dopts = DualSimplexOptions::mip();
+    dopts.row_price_untracked = false;
     dopts.pricing = opt.pricing;
     dopts.cost_perturbation_logical_jitter = false;
     dopts.lu_forrest_tomlin = opt.forrest_tomlin;
