@@ -53,6 +53,7 @@ inline constexpr PresolveRuleFlag kPresolveRuleFlags[] = {
     {"continuous-equation-probing", &mipx::PresolveOptions::enable_continuous_equation_probing},
     {"parity-fixing", &mipx::PresolveOptions::enable_parity_fixing},
     {"pairwise-dominated-columns", &mipx::PresolveOptions::enable_pairwise_dominated_columns},
+    {"covering-dominated-columns", &mipx::PresolveOptions::enable_covering_dominated_columns},
     {"late-rounds", &mipx::PresolveOptions::enable_late_rounds},
     {"doubleton-fill-in", &mipx::PresolveOptions::enable_doubleton_fill_in},
     {"doubleton-cancellation", &mipx::PresolveOptions::enable_doubleton_cancellation},

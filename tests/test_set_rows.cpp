@@ -1,8 +1,10 @@
 #include "mipx/lp_problem.h"
+#include "mipx/presolve.h"
 #include "presolve/set_rows.h"
 
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
+#include <random>
 #include <utility>
 #include <vector>
 
@@ -142,4 +144,51 @@ TEST_CASE("Set rows: the count leaves out rows that say nothing", "[presolve][se
     CHECK(counts.packing == 1);
     CHECK(counts.partitioning == 1);
     CHECK(counts.covering == 1);
+}
+
+TEST_CASE("Set rows: dominated columns on covering models alone", "[presolve][set-rows]") {
+    // Random models over 0/1 columns: every row a covering row, or all but one
+    // a knapsack row that no scaling makes one.
+    std::mt19937 rng(1137);
+    const auto pick = [&](int lo, int up) {
+        return std::uniform_int_distribution<int>(lo, up)(rng);
+    };
+    const auto fixed = [](const LpProblem& lp, bool covering_only) {
+        PresolveOptions options = PresolveOptions::mip();
+        options.enable_pairwise_dominated_columns = !covering_only;
+        options.enable_covering_dominated_columns = covering_only;
+        Presolver presolver;
+        presolver.setOptions(options);
+        (void)presolver.presolve(lp);
+        return presolver.stats().pairwise_dominated_col_changes;
+    };
+    constexpr int kRows = 8;
+    constexpr int kCols = 16;
+    for (const bool covering : {true, false}) {
+        CAPTURE(covering);
+        Index everywhere = 0;
+        Index covering_only = 0;
+        for (int t = 0; t < 50; ++t) {
+            std::vector<std::vector<Real>> rows(kRows, std::vector<Real>(kCols, 0.0));
+            std::vector<Real> lower(kRows, 1.0);
+            for (int i = 0; i < kRows; ++i) {
+                const bool knapsack = !covering && i > 0;
+                for (Real& a : rows[i]) {
+                    const bool in_row = pick(0, 2) < (knapsack ? 2 : 1);
+                    a = !in_row ? 0.0 : (knapsack ? pick(3, 9) : 1);
+                }
+                // Dense, and over several columns' worth: presolve does not
+                // cut these down to covering rows.
+                lower[i] = knapsack ? 25.0 : 1.0;
+            }
+            LpProblem lp = model(rows, lower, std::vector<Real>(kRows, kInf));
+            for (Real& c : lp.obj) {
+                c = pick(5, 9);
+            }
+            everywhere += fixed(lp, false);
+            covering_only += fixed(lp, true);
+        }
+        CHECK(everywhere > 0);
+        CHECK(covering_only == (covering ? everywhere : 0));
+    }
 }

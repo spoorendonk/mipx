@@ -58,6 +58,7 @@
 #include "presolve_matrix.h"
 #include "presolve_probing.h"
 #include "presolve_proof.h"
+#include "set_rows.h"
 
 #include <algorithm>
 #include <array>
@@ -7180,6 +7181,22 @@ Index Presolver::fixParities(LpProblem& lp, const std::vector<bool>& col_removed
     return changes;
 }
 
+bool Presolver::pairwiseDominationApplies(const LpProblem& lp, const std::vector<bool>& col_removed,
+                                          const std::vector<bool>& row_removed) {
+    if (options_.enable_pairwise_dominated_columns) {
+        return true;
+    }
+    if (!options_.enable_covering_dominated_columns) {
+        return false;
+    }
+    if (!covering_model_) {
+        const SetRowCounts counts = countSetRows(propagationView(lp, col_removed, row_removed));
+        covering_model_ =
+            counts.rows > 0 && 2 * (counts.covering + counts.partitioning) >= counts.rows;
+    }
+    return *covering_model_;
+}
+
 Index Presolver::fixDominatedColumns(LpProblem& lp, const std::vector<bool>& col_removed,
                                      const std::vector<bool>& row_removed,
                                      std::vector<uint8_t>& next_dirty_rows,
@@ -8279,6 +8296,7 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
     enumeration_productive_ = true;
     parity_productive_ = true;
     pairwise_domination_productive_ = true;
+    covering_model_.reset();
     try_probing_ = true;
 
     // Work on a copy.
@@ -8877,8 +8895,8 @@ LpProblem Presolver::presolveImpl(const LpProblem& problem, presolve_detail::Pre
         // round, and before the enumeration and probing those rounds can reach
         // max_rounds_, a cap HiGHS does not have (nor do the late rounds),
         // before either has run.
-        if (options_.enable_pairwise_dominated_columns && !native_sos && !lp_only &&
-            pairwise_domination_productive_ && held_changes == 0 && !creeping && !infeasible_) {
+        if (!native_sos && !lp_only && pairwise_domination_productive_ && held_changes == 0 &&
+            !creeping && !infeasible_ && pairwiseDominationApplies(lp, col_removed, row_removed)) {
             ch = timed(stats_.pairwise_dominated_col_seconds, [&] {
                 return fixDominatedColumns(lp, col_removed, row_removed, next_dirty_rows,
                                            next_dirty_cols);

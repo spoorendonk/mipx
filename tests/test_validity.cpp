@@ -954,6 +954,9 @@ std::vector<PresolveCase> presolveCases() {
     PresolveOptions pairwise = o;
     pairwise.enable_pairwise_dominated_columns = true;
     cases.push_back({"pairwise dominated columns (opt-in)", pairwise, false});
+    PresolveOptions covering = o;
+    covering.enable_covering_dominated_columns = true;
+    cases.push_back({"covering dominated columns (opt-in)", covering, false});
     // Weak domination fixes a column with a zero reduced cost, so with no
     // objective it drops feasible points, as dual fixing does.
     PresolveOptions dominated = o;
@@ -1052,7 +1055,9 @@ std::vector<PresolveReduction> presolveReductions() {
         {"parity fixing", &PresolveStats::parity_fixing_changes,
          [](const PresolveOptions& o) { return o.enable_parity_fixing; }},
         {"pairwise dominated columns", &PresolveStats::pairwise_dominated_col_changes,
-         [](const PresolveOptions& o) { return o.enable_pairwise_dominated_columns; }},
+         [](const PresolveOptions& o) {
+             return o.enable_pairwise_dominated_columns || o.enable_covering_dominated_columns;
+         }},
         {"forcing rows", &PresolveStats::forcing_row_changes,
          [](const PresolveOptions& o) { return o.enable_forcing_rows; }},
         {"dominated rows", &PresolveStats::dominated_row_changes, always},
@@ -1567,8 +1572,11 @@ TEST_CASE("Validity: every presolve reduction keeps the feasible set and optimum
 // pass substitutes or fixes the column that dominated (#966).
 TEST_CASE("Validity: dominated columns keep the optimum of covering and partitioning models",
           "[validity]") {
+    const bool covering_only = GENERATE(false, true);
+    CAPTURE(covering_only);
     PresolveOptions options = PresolveOptions::mip();
-    options.enable_pairwise_dominated_columns = true;
+    options.enable_pairwise_dominated_columns = !covering_only;
+    options.enable_covering_dominated_columns = covering_only;
     const PresolveCase pc{"pairwise dominated columns", options, false};
     const auto reductions = presolveReductions();
     std::vector<Index> fired(reductions.size(), 0);

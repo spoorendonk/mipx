@@ -65,6 +65,8 @@ constexpr std::pair<std::string_view, const char*> kPresolveRuleTexts[] = {
      "The same, only where the equation's other columns are continuous (MIP)"},
     {"parity-fixing", "Fix and substitute integer columns by equations modulo 2 (MIP)"},
     {"pairwise-dominated-columns", "Fix a column that another one dominates"},
+    {"covering-dominated-columns",
+     "The same, only where most rows are set covering or partitioning (MIP)"},
     {"late-rounds", "Go on past the round limit while rounds still reduce enough (MIP)"},
     {"doubleton-fill-in", "Let a two-entry equation's substitution add entries to rows"},
     {"doubleton-cancellation", "Let a two-entry equation's substitution cancel entries"},

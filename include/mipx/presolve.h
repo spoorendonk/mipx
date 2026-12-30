@@ -810,6 +810,15 @@ struct PresolveOptions {
     /// default. `enable_dominated_columns` is another rule, for LPs, from dual
     /// bounds.
     bool enable_pairwise_dominated_columns = false;
+    /// The same rule on set covering models alone: at the first point where
+    /// it could run, at least half of the rows left are set covering or
+    /// partitioning rows, which ask for at least or exactly one of their 0/1
+    /// columns or complements. A row of two columns counts only if it is an
+    /// equation: else it is a packing row of the complements too. On such a
+    /// model one column often meets every row of another at no greater cost.
+    /// enable_pairwise_dominated_columns runs the rule on these models too.
+    /// Off by default.
+    bool enable_covering_dominated_columns = false;
     /// Late rounds (#982): on a MIP, the rounds go on past setMaxRounds()'s
     /// cap, which HiGHS does not have, while they still change enough. In a
     /// late round the cheap reductions hold the aggregator, sparsify, the
@@ -1380,6 +1389,12 @@ private:
     /// Pairwise dominated columns run at a fixpoint only while their last
     /// call fixed one.
     bool pairwise_domination_productive_ = true;
+    /// Whether the model is one enable_covering_dominated_columns takes,
+    /// decided the first time the rule could run.
+    std::optional<bool> covering_model_;
+    [[nodiscard]] bool pairwiseDominationApplies(const LpProblem& lp,
+                                                 const std::vector<bool>& col_removed,
+                                                 const std::vector<bool>& row_removed);
     /// HiGHS's tryProbing: probing runs at the next fixpoint (#751). Set
     /// before the first call; after each, while HiGHS's probe budget lasts
     /// and the call ended in its early abort or removed more than 1% of the
