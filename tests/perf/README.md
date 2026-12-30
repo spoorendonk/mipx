@@ -254,8 +254,8 @@ no parallel benchmark, and its times judge nothing.
 
 `thread_smoke_models.csv` has each model's optimum, columns by type, and the nodes
 and wall seconds of one run a mode on a loaded server, on 2026-12-30: a guide to the
-pick, not a timing. Of the pool's 82 solved models, 80 were tried, 25 passed, and the
-20 that took more than one node are listed. They are solved models of the held-out pool (below), whose
+pick, not a timing. Of the pool's 82 solved models, 80 were tried, 31 passed, and the
+26 that took more than one node are listed. They are solved models of the held-out pool (below), whose
 `sha256` is in `heldout_register.csv` and whose address is in `heldout_urls.csv`, or
 `https://miplib.zib.de/WebData/instances/NAME.mps.gz` for one that is not there. A
 smoke judges no change, so it does not mark them as read.
