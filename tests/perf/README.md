@@ -211,6 +211,60 @@ blocks, each column with its own integer markers, and keeps RHS, RANGES,
 BOUNDS and the other sections as they are. Row and column names do not change,
 so a solution maps by name onto the original model: check it there. Its tests: `uv run --with pytest pytest tests/perf/test_permute_mps.py`.
 
+## Four-thread smoke for features of the tree search (#1138)
+
+The tree search is developed and measured at one thread, so a feature that is
+wrong or breaks on several threads goes unseen. For a new or changed feature of
+the tree search (nodes, propagation, conflicts, branching, node cuts, restarts):
+
+1. **Its issue says how it works on several threads:** what is shared, what each
+   worker keeps for itself, and what a node carries to another worker. Or it says
+   that the feature is for one thread only, and why. The code then turns it off
+   on several threads, the option's help says so, and it joins the list in
+   `dev/design-notes.md`, "One thread only".
+2. **This smoke passes before it lands,** opt-in or on by default, and again
+   before an opt-in feature goes on by default if the search has changed since:
+
+   ```bash
+   python3 tests/perf/run_thread_smoke.py --on=--x --off=--no-x MODEL ...   # 10 models
+   python3 tests/perf/run_thread_smoke.py --one-thread-only --on=--x --off=--no-x MODEL MODEL
+   ```
+
+   Take 10 models that the feature acts on from `thread_smoke_models.csv`, which
+   main solves with `--threads 4` in under 30 s of wall time in both parallel
+   modes. If too few fit, add others that do the same: half of a set picked at one
+   thread did not finish on four. Each is solved on 4 threads, three times with the
+   feature on and once with it off, 60 s of wall time a run, two runs at a time: 40
+   runs, at most 20 minutes unless a run hangs. As the deterministic mode repeats
+   its path, two of the three runs are in the opportunistic mode. A feature that
+   acts in one of the modes only needs `--mode` with that mode, as its runs in the
+   other have it off; one run with it on is then enough in the deterministic mode,
+   and all three are opportunistic in the other. A run that hits
+   the limit still counts for a crash, a hang and an incumbent better than the
+   optimum. A feature that is off on several threads needs two models: both arms
+   must do the same nodes and LP iterations. That covers the deterministic mode
+   only; read in the code that it is off in the opportunistic mode too.
+3. **The result is one line on the issue,** the script's last.
+
+It fails on a wrong answer, a crash or a hang in either arm, and on a model that
+is solved with the feature off and in no run with it on. A fault with the feature
+off can still come from the change, as both arms run its build. Only if a build of
+main has the fault too is it main's own: file it, and take another model. This is
+no parallel benchmark, and its times judge nothing.
+
+`thread_smoke_models.csv` has each model's optimum, columns by type, and the nodes
+and wall seconds of one run a mode on a loaded server, on 2026-12-30: a guide to the
+pick, not a timing. Of the pool's 82 solved models, 80 were tried, 25 passed, and the
+20 that took more than one node are listed. They are solved models of the held-out pool (below), whose
+`sha256` is in `heldout_register.csv` and whose address is in `heldout_urls.csv`, or
+`https://miplib.zib.de/WebData/instances/NAME.mps.gz` for one that is not there. A
+smoke judges no change, so it does not mark them as read.
+
+Options: `--data-dir`, the folder with the model files (default
+`tests/data/miplib`), `--solu-file` with the optima of models not in the list
+(default `miplib.solu` in that folder), `--binary`. Its tests:
+`uv run --with pytest pytest tests/perf/test_run_thread_smoke.py`.
+
 ## Held-out sets for a change of a default (#949)
 
 A change of a MIP default is judged on two kinds of draw:

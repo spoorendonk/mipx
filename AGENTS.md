@@ -61,6 +61,10 @@ wcp's shared and group rules. Where this file is more specific, it wins.
 - The local CI in pre-push is the only gate. There are no GitHub Actions
   workflows; a future one runs at most weekly (`schedule`) or by hand
   (`workflow_dispatch`), never on push or pull request.
+- A new or changed feature of the tree search (nodes, propagation, conflicts,
+  branching, node cuts, restarts), opt-in too: its issue says how it works on
+  several threads, or that it is for one thread only and why, and a 4-thread
+  smoke passes before it lands (`tests/perf/README.md`, "Four-thread smoke").
 - Follow the agreed plan. To change it, stop and say so; say when an approach
   is not working. No TODO placeholders or stubs unless asked.
 - Several issues at once: propose parallel work and wait for the user's go.

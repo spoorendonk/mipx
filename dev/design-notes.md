@@ -26,6 +26,54 @@ solver default, the sparse storage, BLAS or SIMD code.
   count, unless a time limit ends the solve or one of its stages. It is a tool
   for measuring and debugging, not a goal in itself.
 
+## One thread only
+
+What `MipSolver` leaves out when `num_threads_ > 1`, read in the code on
+2026-12-30 (#1138). A feature that joins or leaves the list changes it in the same
+commit; the check that it needs is in `tests/perf/README.md`, "Four-thread smoke".
+What an entry gives is what it is for, not a measured gain: it *finds points*,
+*tightens bounds* (the LP's or the global one) or *saves time* (cheaper nodes or
+fewer of them).
+
+On by default at one thread:
+
+| Feature | Gives | On several threads |
+|---|---|---|
+| Conflict learning, all kinds | saves time: prunes and fixes | with `--parallel-conflicts` (off) |
+| Cuts at tree nodes (`--node-cuts`, `--node-tableau-cuts`) | tightens bounds | never |
+| The root's cuts in the tree's LPs | tightens bounds | with `--parallel-root-cuts` (off) |
+| Taking slack root cuts out of the LP and putting them back (`--root-cut-removal`) | saves time: smaller LPs | never |
+| Tree presolve | tightens bounds | in the opportunistic mode; in the deterministic one with `--deterministic-tree-presolve` (off) |
+| Dives for a first incumbent (`--incumbent-dive`) | finds points | never |
+| RINS sub-MIPs at tree nodes (`--submip-rins`) | finds points | never |
+| A node branching on the column its sibling chose (no option) | saves time: no new scoring | never |
+
+Opt-in, and without effect on several threads unless the entry says otherwise:
+
+- node order: `--plunge-depth` finds points and saves time, as a child's LP starts
+  from its parent's; `--best-bound-interval` tightens the global bound;
+  `--serial-node-policy` does either, by the policy;
+- conflicts, even with `--parallel-conflicts`: `--conflict-watches` saves time,
+  `--reconvergence-cuts` tightens bounds, and the conflicts that
+  `--systematic-probing`, `--root-rapid-learning` and `--root-lp-lookahead` find at
+  the root save time (their bounds are kept). `--conflict-lp-proofs`,
+  `--conflict-ray-shortening` and `--conflict-activity-branching` do work with it
+  (the workers read the scores of the last from their snapshot);
+- restarts, which save time by a smaller tree: `--conflict-restart-threshold`,
+  `--geometric-restarts`, `--incumbent-guided-restarts`,
+  `--restart-branch-diversification`, `--restart-overhead-allowance`. The restart
+  after nodes without a new incumbent, and the change of node order with them, also
+  run in the deterministic mode, but not in the opportunistic one;
+- branching, which saves time by a smaller tree: `--tree-branch-lookahead-probes`,
+  `--inference-branch-score`, `--branch-cutoff-score`. The counters
+  `--directional-inference`, `--inference-branch-coverage`, `--branch-cutoff-stats`,
+  `--branch-subtree-history` and `--branch-dual-degeneracy` only report;
+- `--tree-cuts` tightens bounds, and needs `--parallel-tree-cuts`, or
+  `--tree-cut-propagation` in the deterministic mode.
+
+A sub-MIP always runs on one thread, so it has all of these that its own defaults
+turn on.
+
 ## Defaults
 
 - `MipSolver` does not start from the LP defaults but from
