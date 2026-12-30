@@ -767,19 +767,6 @@ struct DualSimplexOptions {
     // Off by default; #562 has the A/B.
     bool chuzr_division_free = false;
 
-    // CHUZR scans a short list of candidates instead of every infeasible row
-    // while there are many of them and a pivot moves few rows (#841),
-    // after HiGHS's HEkkDualRHS::createInfeasList. The list holds every
-    // infeasible row whose score is at least a cutoff, the scores' 500th
-    // largest (or 0.1% of them) when it was built. Only the rows of a pivot's
-    // column and flips change score, and they are checked against the cutoff
-    // as they do, so the list stays complete; once no score in it reaches the
-    // cutoff, the next full scan builds another. Unlike HiGHS's, the row
-    // chosen is always the full scan's, ties included, so the path is
-    // bit-identical. Not used with chuzr_division_free, nor at the final
-    // primal tolerance.
-    bool chuzr_short_list = true;
-
     // CHUZC computes each candidate's dual slack, |alpha|, the Harris bound
     // and the row's finiteness and dual-infeasibility checks as it collects
     // the candidate (#586), as HiGHS's choosePossible does, instead of in
@@ -922,7 +909,6 @@ inline DualSimplexOptions DualSimplexOptions::legacy() {
     o.row_price_untracked = false;
     o.fused_update_passes = false;
     o.fused_chuzc = false;
-    o.chuzr_short_list = false;
     o.final_dual_tolerance = 0.0;
     o.final_primal_tolerance = 0.0;
     o.auto_dse_each_solve = false;

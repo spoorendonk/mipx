@@ -5987,8 +5987,16 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
         // scan: work units pace the search and stay those of the full scan.
         work_.count(static_cast<uint64_t>(infeasible_rows.size()));  // pricing scan
         current_pinf_count = static_cast<Int>(infeasible_rows.size());
-        const bool short_usable = options_.chuzr_short_list && !options_.chuzr_division_free &&
-                                  leaving_primal_tol >= kPrimalTol;
+        // A short list of candidates (#841), after HiGHS's
+        // HEkkDualRHS::createInfeasList, while there are many infeasible rows
+        // and a pivot moves few. It holds every infeasible row whose score is
+        // at least a cutoff, the scores' 500th largest (or 0.1% of them) when
+        // it was built. Only the rows of a pivot's column and flips change
+        // score, and they are checked against the cutoff as they do, so the
+        // list stays complete; once no score in it reaches the cutoff, the
+        // next full scan builds another. Unlike HiGHS's, the row chosen is
+        // always the full scan's, ties included.
+        const bool short_usable = !options_.chuzr_division_free && leaving_primal_tol >= kPrimalTol;
         if (!short_usable) {
             short_live = false;
         }

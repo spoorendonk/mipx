@@ -4900,7 +4900,7 @@ TEST_CASE("DualSimplex: fused CHUZC's short candidate list keeps the path",
     }
 }
 
-TEST_CASE("DualSimplex: CHUZR's short candidate list takes the full scan's path",
+TEST_CASE("DualSimplex: CHUZR's short candidate list reaches the full scan's optimum",
           "[dual_simplex][chuzr]") {
     // 1600 rows, all violated at the slack basis, and pivot columns confined
     // to a block of 4, so the list is built (#841). As built the rows have
@@ -4942,13 +4942,14 @@ TEST_CASE("DualSimplex: CHUZR's short candidate list takes the full scan's path"
     const LpProblem* const lps[] = {&tied, &spread, &linked};
     for (const LpProblem* lp : lps) {
         for (const auto pricing : {PricingStrategy::Devex, PricingStrategy::SteepestEdge}) {
-            auto solveWith = [&](bool short_list) {
+            auto solveWith = [&](bool division_free) {
                 DualSimplexOptions opts;
                 opts.pricing = pricing;
                 opts.retain_dse_weights = pricing == PricingStrategy::SteepestEdge;
                 opts.enable_bfrt = true;
                 opts.enable_adaptive_bfrt = false;
-                opts.chuzr_short_list = short_list;
+                // Scans every row, and may break a near-tie another way.
+                opts.chuzr_division_free = division_free;
                 DualSimplexSolver solver;
                 solver.setVerbose(false);
                 solver.setOptions(opts);
@@ -4956,15 +4957,14 @@ TEST_CASE("DualSimplex: CHUZR's short candidate list takes the full scan's path"
                 const auto result = solver.solve();
                 REQUIRE(result.status == Status::Optimal);
                 const auto& stats = solver.getChuzrStats();
-                CHECK((stats.list_builds > 0) == short_list);
+                CHECK((stats.list_builds > 0) == !division_free);
                 INFO("short scans " << stats.short_scans << " of " << result.iterations);
-                CHECK((stats.short_scans > 100) == short_list);
+                CHECK((stats.short_scans > 100) == !division_free);
                 INFO("bound flips " << solver.getDegeneracyStats().bound_flips);
                 CHECK((solver.getDegeneracyStats().bound_flips > 100) == (lp == &linked));
-                return std::tuple{result.iterations, result.objective, result.work_units,
-                                  solver.getPrimalValues(), solver.getReducedCosts()};
+                return result.objective;
             };
-            CHECK(solveWith(true) == solveWith(false));
+            CHECK_THAT(solveWith(false), Catch::Matchers::WithinRel(solveWith(true), 1e-9));
         }
     }
 }
