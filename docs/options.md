@@ -52,7 +52,8 @@ LP method (an LP, or a MIP's root):
   --concurrent-root                       Race the methods (default off)
   --root-lp-folding                       Where a MIP's root reaches its work cap and folding, as
                                           --lp-folding does it, drops a tenth of the nonzeros, start
-                                          afresh from the folded LP's optimum (default off)
+                                          afresh from the folded LP's optimum. Few models reach the
+                                          default cap and fold that far (default off)
   --root-lp-work-cap N                    Work after which a MIP's root dual simplex, or an LP of
                                           the root's RENS dive, starts afresh on an LP's defaults,
                                           in the root, RINS and nested sub-MIPs too. 0 is no cap

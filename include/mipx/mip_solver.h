@@ -1044,8 +1044,10 @@ public:
     /// over 90 % of the nonzeros are left, that solve starts as without it. A
     /// root below its cap, or without one, never folds; a cap of 1 folds it
     /// almost at once, but the sub-MIPs take that cap over too. For the dual
-    /// simplex root only; sub-MIPs do not take the folding over. Off by default.
-    // #1116 has the count behind the 90 % and why the root folds only at its cap.
+    /// simplex root only; sub-MIPs do not take the folding over. Off by default,
+    /// as few models have a root that reaches the default cap and folds that far.
+    // #1116 has the count behind the 90 %, why the root folds only at its cap,
+    // and why this is off: at a cap of 1e10 it changes too few models to judge.
     void setRootLpFolding(bool enabled) { root_lp_folding_ = enabled; }
     [[nodiscard]] bool getRootLpFolding() const { return root_lp_folding_; }
     /// The crossover clean-up's and PDLP's simplex on the defaults before #609
