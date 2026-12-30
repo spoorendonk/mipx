@@ -545,8 +545,6 @@ Dual simplex (LPs; on a MIP only --dual-option, --legacy-lp-defaults, --dual-ret
                                           (default on)
   --dual-row-price-actual-work            Count a pivot row as the work it took, not as the whole
                                           matrix (default off)
-  --dual-[no-]fused-update-passes         Merge the passes that update weights and the basic
-                                          solution (default on)
   --dual-[no-]fused-chuzc                 Merge the passes of the ratio test (default on)
   --dual-final-dual-tol T                 Hold reduced costs to T at the final clean-up, below 1e-7.
                                           0 turns it off (default 1e-09)

@@ -3667,7 +3667,6 @@ TEST_CASE("DualSimplex: legacy() is every default before #609", "[dual_simplex]"
     CHECK(DualSimplexOptions{}.lu_solve_drop_tolerance == 1e-14);
     CHECK(o.lu_solve_drop_tolerance == 0.0);
     CHECK_FALSE(o.row_price_nonbasic_only);
-    CHECK_FALSE(o.fused_update_passes);
     CHECK_FALSE(o.fused_chuzc);
     CHECK_FALSE(o.row_price_untracked);
     // Ruiz with power-of-two factors by default since #786; legacy() keeps
@@ -3774,7 +3773,6 @@ TEST_CASE("MipSolver: only a pure LP takes the new dual defaults", "[mip][lp]") 
     CHECK_FALSE(MipSolver().getLpOptions().lu_forrest_tomlin);
     // It does take the passes that leave the path as it is (#894).
     CHECK(MipSolver().getLpOptions().row_price_untracked);
-    CHECK(MipSolver().getLpOptions().fused_update_passes);
     CHECK(MipSolver().getLpOptions().fused_chuzc);
     const auto lp = buildBoxedRangedLP(40, 120);
     const auto dualIterations = [&](const DualSimplexOptions& opts) {
@@ -4416,53 +4414,6 @@ TEST_CASE("DualSimplex: warm_exact_dse_reuse keeps only weights that are still e
 TEST_CASE("DualSimplex: warm_exact_dse_reuse is opt-in", "[dual_simplex]") {
     CHECK_FALSE(DualSimplexOptions{}.warm_exact_dse_reuse);
     CHECK_FALSE(DualSimplexOptions::legacy().warm_exact_dse_reuse);
-}
-
-TEST_CASE("DualSimplex: the fused update passes give the same pivots and weights",
-          "[dual_simplex][dse]") {
-    using Access = mipx::test::DualSimplexPricingAccess;
-    // 30%-dense rows give dense pivot columns (the dense weight loop and the
-    // pattern scan); block-diagonal bases keep them within a block of 4 rows
-    // (the indexed loop and the sorted pattern).
-    const int shape = GENERATE(0, 1, 2);
-    const auto lp = shape == 0   ? buildBoxedRangedLP(40, 120)
-                    : shape == 1 ? buildBoxedRangedLP(120, 360)
-                                 : buildBlockDiagonalLP(30, 8);
-    const auto pricing =
-        GENERATE(PricingStrategy::SteepestEdge, PricingStrategy::Auto, PricingStrategy::Devex);
-    // The HiGHS rule reads the DSE FTRAN's pattern size, from the in-place
-    // result under the fused passes.
-    const auto rule = GENERATE(DseFallbackRule::Cost, DseFallbackRule::HiGHS);
-    CAPTURE(shape, static_cast<int>(pricing), static_cast<int>(rule));
-
-    auto solveWith = [&](bool fused, std::vector<Real>& weights) {
-        DualSimplexOptions opts;
-        opts.pricing = pricing;
-        opts.dse_fallback_rule = rule;
-        opts.retain_dse_weights = pricing != PricingStrategy::Devex;
-        opts.dse_exact_pivot_weight = pricing != PricingStrategy::Devex;
-        opts.fused_update_passes = fused;
-        DualSimplexSolver solver;
-        solver.setVerbose(false);
-        solver.setOptions(opts);
-        solver.load(lp);
-        const auto result = solver.solve();
-        const auto w = Access::pricingWeights(solver);
-        weights.assign(w.begin(), w.end());
-        return result;
-    };
-    std::vector<Real> expected_weights;
-    std::vector<Real> weights;
-    const auto expected = solveWith(false, expected_weights);
-    REQUIRE(expected.status == Status::Optimal);
-    REQUIRE(expected.iterations > 7);
-    const auto result = solveWith(true, weights);
-    REQUIRE(result.status == Status::Optimal);
-    // Bit for bit: the same pivots, objective and retained weights.
-    CHECK(result.iterations == expected.iterations);
-    CHECK(result.objective == expected.objective);
-    CHECK(result.work_units == expected.work_units);
-    CHECK(weights == expected_weights);
 }
 
 TEST_CASE("DualSimplex: the HiGHS fallback rule keeps accurate DSE on", "[dual_simplex][dse]") {

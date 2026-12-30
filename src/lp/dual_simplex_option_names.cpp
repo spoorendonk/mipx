@@ -165,7 +165,6 @@ constexpr auto kFields = std::to_array<Field>({
     MIPX_FIELD(row_price_untracked),
     MIPX_FIELD(retain_dse_weights),
     MIPX_FIELD(dse_exact_pivot_weight),
-    MIPX_FIELD(fused_update_passes),
     MIPX_FIELD(chuzr_division_free),
     MIPX_FIELD(fused_chuzc),
     MIPX_FIELD(keep_basis_on_row_removal),

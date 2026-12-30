@@ -364,7 +364,6 @@ struct CliOptions {
     std::optional<double> dual_final_dual_tol;
     std::optional<double> dual_final_primal_tol;
     bool dual_chuzr_division_free = false;
-    std::optional<bool> dual_fused_update_passes;
     // Fuses CHUZC's passes over the candidates (DualSimplexOptions::fused_chuzc, #586).
     std::optional<bool> dual_fused_chuzc;
     // --dual-option NAME=VALUE (#779): any DualSimplexOptions field by its

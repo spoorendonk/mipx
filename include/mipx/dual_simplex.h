@@ -741,16 +741,6 @@ struct DualSimplexOptions {
     // off.
     bool dse_exact_pivot_weight = true;
 
-    // Cheaper passes around the pivot column, same results (#587). Under DSE
-    // the update vector's FTRAN runs in place on the pivot row's BTRAN result
-    // instead of on a cleared copy of it, and the weight update makes one
-    // pass with no branch per row: a dense, vectorizable one over all rows
-    // when the pivot column is dense (a row with d_i == 0 keeps w_i exactly),
-    // else the indexed one. The next BTRAN clears a dense v with one fill.
-    // The pivot column's ascending pattern, past the dense switch, comes from
-    // a branch-free scan. On by default (#609).
-    bool fused_update_passes = true;
-
     // CHUZR compares a row's merit against the best score times the row's
     // weight (merit > best * w) and divides only on a new best, as HiGHS's
     // chooseNormal, instead of dividing every row's merit by its weight. The
@@ -897,7 +887,6 @@ inline DualSimplexOptions DualSimplexOptions::legacy() {
     o.enable_bound_perturbation = true;
     o.row_price_nonbasic_only = false;
     o.row_price_untracked = false;
-    o.fused_update_passes = false;
     o.fused_chuzc = false;
     o.final_dual_tolerance = 0.0;
     o.final_primal_tolerance = 0.0;
@@ -910,7 +899,6 @@ inline DualSimplexOptions DualSimplexOptions::legacy() {
 inline DualSimplexOptions DualSimplexOptions::mip() {
     DualSimplexOptions o = legacy();
     o.row_price_untracked = true;
-    o.fused_update_passes = true;
     o.fused_chuzc = true;
     return o;
 }

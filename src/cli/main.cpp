@@ -1180,10 +1180,6 @@ int Cli::run(int argc, char* argv[]) {
                 return 1;
             }
             dual_option_assignments.push_back(assignment);
-        } else if (arg == "--dual-fused-update-passes") {
-            dual_fused_update_passes = true;
-        } else if (arg == "--dual-no-fused-update-passes") {
-            dual_fused_update_passes = false;
         } else if (arg == "--dual-fused-chuzc") {
             dual_fused_chuzc = true;
         } else if (arg == "--dual-no-fused-chuzc") {
@@ -2597,7 +2593,6 @@ int Cli::run(int argc, char* argv[]) {
                     }
                 }
                 dopts.chuzr_division_free = dual_chuzr_division_free;
-                setIfGiven(dopts.fused_update_passes, dual_fused_update_passes);
                 setIfGiven(dopts.fused_chuzc, dual_fused_chuzc);
                 for (const auto& assignment : dual_option_assignments) {
                     // Checked when parsed, so this cannot fail.
