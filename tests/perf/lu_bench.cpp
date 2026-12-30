@@ -20,7 +20,6 @@
 // SparseLU::setSingletonPrepass on the bench's SparseLU only, not on the
 // solve, so on and off factorize the same basis. --dual-lu-fast-setup (off)
 // sets SparseLU::setFastSetup the same way (#576),
-// --dual-lu-skip-empty-buckets (off) SparseLU::setSkipEmptyBuckets (#578),
 // --dual-lu-low-fill (off) SparseLU::setLowFillPivotSearch,
 // --dual-lu-threshold-search (off) SparseLU::setThresholdPivotSearch (#577),
 // --dual-lu-logical-first (off) SparseLU::setLogicalFirst (#582), and
@@ -75,7 +74,7 @@ const std::string kUsage =
     "       [--iterations K (1000)] [--dual-pricing auto|dse|devex (dse)]\n"
     "       [--dual-lu-update pf|ft (pf)] [--dual-lu-dense-switch D (0, off)]\n"
     "       [--dual-lu-prepass on|off (off)] [--dual-lu-fast-setup on|off (off)]\n"
-    "       [--dual-lu-skip-empty-buckets on|off (off)] [--dual-lu-low-fill on|off (off)]\n"
+    "       [--dual-lu-low-fill on|off (off)]\n"
     "       [--dual-lu-threshold-search on|off (off)]\n"
     "       [--dual-lu-logical-first on|off (off)]\n"
     "       [--dual-lu-row-singletons-first on|off (off)]\n"
@@ -89,7 +88,6 @@ struct Options {
     Real dense_switch = 0.0;
     bool prepass = false;        // the timed factorizations only, not the solve
     bool fast_setup = false;     // likewise
-    bool skip_empty = false;     // likewise
     bool low_fill = false;       // likewise
     bool threshold = false;      // likewise
     bool logical_first = false;  // likewise
@@ -151,13 +149,6 @@ Options parse(int argc, char** argv) {
                 opt.fast_setup = mode == "on";
             } else {
                 pb::usageError(kUsage, "--dual-lu-fast-setup takes on or off");
-            }
-        } else if (arg == "--dual-lu-skip-empty-buckets") {
-            const std::string mode = value();
-            if (mode == "on" || mode == "off") {
-                opt.skip_empty = mode == "on";
-            } else {
-                pb::usageError(kUsage, "--dual-lu-skip-empty-buckets takes on or off");
             }
         } else if (arg == "--dual-lu-low-fill") {
             const std::string mode = value();
@@ -343,7 +334,6 @@ int main(int argc, char** argv) {
     lu.setDenseSwitchDensity(opt.dense_switch);
     lu.setSingletonPrepass(opt.prepass);
     lu.setFastSetup(opt.fast_setup);
-    lu.setSkipEmptyBuckets(opt.skip_empty);
     lu.setLowFillPivotSearch(opt.low_fill);
     lu.setThresholdPivotSearch(opt.threshold);
     lu.setLogicalFirst(opt.logical_first);

@@ -302,10 +302,6 @@ struct DualSimplexOptions {
     // (SparseLU::setFastSetup, #576). On by default (#609); the CLI's
     // --dual-lu-fast-setup off.
     bool lu_fast_setup = true;
-    // The factorization's pivot search jumps over empty column count
-    // buckets, same pivots (SparseLU::setSkipEmptyBuckets, #578). On by
-    // default (#609); the CLI's --dual-lu-skip-empty-buckets off.
-    bool lu_skip_empty_buckets = true;
     // The factorization's pivot search on bases of dimension 500 and up is
     // HiGHS's thresholded row and column search, other pivots
     // (SparseLU::setThresholdPivotSearch, #577). On by default (#609); the
@@ -921,7 +917,6 @@ inline DualSimplexOptions DualSimplexOptions::legacy() {
     o.lu_row_singletons_first = false;
     o.singular_backtrack = false;
     o.lu_fast_setup = false;
-    o.lu_skip_empty_buckets = false;
     o.lu_threshold_pivot_search = false;
     o.lu_logical_first = false;
     o.lu_work_refactor_ratio = 0.0;

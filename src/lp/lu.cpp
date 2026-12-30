@@ -1533,16 +1533,15 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
     uint8_t* const col_active = tl_col_active.data();
 
     // HFactor-style count buckets: intrusive lists keyed by count. The
-    // columns' keep a bitmap of the nonempty ones (setSkipEmptyBuckets, #578),
-    // so the general pivot search can jump to the next nonempty bucket
-    // instead of testing each count up to kdim.
-    const bool skip_empty = skip_empty_buckets_;
+    // columns' keep a bitmap of the nonempty ones (#578), so the general pivot
+    // search can jump to the next nonempty bucket instead of testing each
+    // count up to kdim.
     static thread_local CountBuckets tl_row_buckets;
     static thread_local CountBuckets tl_col_buckets;
     auto& row_buckets = tl_row_buckets;
     auto& col_buckets = tl_col_buckets;
     row_buckets.reset(kdim, false);
-    col_buckets.reset(kdim, skip_empty);
+    col_buckets.reset(kdim, true);
 
     // Populate from matrix columns using BTF-reordered indices.
     // Internal column j corresponds to basis_cols[col_order[j]].
@@ -2606,18 +2605,9 @@ bool SparseLU::factorizeUntil(const SparseMatrix& matrix, std::span<const Index>
                 static_cast<long long>(1),
                 static_cast<long long>(early_accept_fraction * static_cast<Real>(remaining)));
 
-            for (Index nnz = 2; nnz <= kdim; ++nnz) {
-                if (skip_empty) {
-                    // The counts this jumps over are the empty buckets the
-                    // test below would skip one by one.
-                    nnz = col_buckets.nextNonempty(nnz);
-                    if (nnz > kdim) {
-                        break;
-                    }
-                    assert(col_buckets.first(nnz) >= 0);
-                } else if (col_buckets.first(nnz) < 0) {
-                    continue;
-                }
+            for (Index nnz = col_buckets.nextNonempty(2); nnz <= kdim;
+                 nnz = col_buckets.nextNonempty(nnz + 1)) {
+                assert(col_buckets.first(nnz) >= 0);
 
                 const long long col_factor = static_cast<long long>(nnz - 1);
                 // If even the best possible row-factor (=1) is already worse, stop.

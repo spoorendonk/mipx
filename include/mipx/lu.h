@@ -296,21 +296,13 @@ public:
     /// permutations, L's etas, their adjacency and supernodal panels, U's
     /// diagonal and the live entries of its rows and columns, in order.
     [[nodiscard]] bool sameFactorsForTesting(const SparseLU& other) const;
-    /// Let the Markowitz pivot search jump over empty column count buckets
-    /// (#578): a bitmap of the nonempty ones, kept by the bucket moves, finds
-    /// the next with countr_zero instead of testing every count up to dim.
-    /// It visits the same buckets in the same order, so every pivot and the
-    /// factors are as they were. Off by default.
-    void setSkipEmptyBuckets(bool enable) { skip_empty_buckets_ = enable; }
-    [[nodiscard]] bool skipEmptyBuckets() const { return skip_empty_buckets_; }
     /// On bases of dimension 500 and up, search pivots as HiGHS's
     /// buildKernel does (#577) instead of the fast path's one largest entry
     /// per column: count by count, the columns and then the rows of that
     /// count, every entry at or above kPivotTol of its column's largest a
     /// candidate, stopping after 9 columns and rows in all once one is found.
     /// A pivot-rule change, so the factors differ. Off by default; ignored
-    /// under setLowFillPivotSearch. It walks the counts one by one, so
-    /// setSkipEmptyBuckets does not apply to it.
+    /// under setLowFillPivotSearch.
     void setThresholdPivotSearch(bool enable) { threshold_pivot_search_ = enable; }
     [[nodiscard]] bool thresholdPivotSearch() const { return threshold_pivot_search_; }
     /// Pivot the basis's unit columns first, the basic logicals among them,
@@ -756,7 +748,6 @@ private:
     bool fast_setup_ = false;
     bool prepass_views_ = false;
     Index kernel_dim_ = 0;
-    bool skip_empty_buckets_ = false;
     bool threshold_pivot_search_ = false;
     bool logical_first_ = false;
     Index unit_steps_ = 0;

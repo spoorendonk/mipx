@@ -4713,89 +4713,12 @@ TEST_CASE("SparseLU: singleton pre-pass peels an identity and reports a singular
     CHECK_THROWS_AS(lu.factorize(A, basis), std::runtime_error);
 }
 
-TEST_CASE("SparseLU: skipping empty count buckets gives the same factors", "[lu]") {
-    // The pivot search's jump over empty column count buckets (#578) visits
-    // the nonempty ones in the same order with the same break, so the pivots
-    // and the factors are the same, bit for bit. Both sides of the fast pivot
-    // search's dimension (500) and the low-fill search, with fill,
-    // singletons, the pre-pass, the fast setup's kernel-local buckets (#579),
-    // BTF and the dense tail.
-    const Index n = GENERATE(Index{300}, Index{700}, Index{1500});
-    const int kind = GENERATE(0, 1);  // 0: heavy fill, 1: slack-heavy with a kernel
-    if (n == 1500 && kind == 0) {
-        // n = 1500 is for the fast setup's small kernel-local kernel (past
-        // detectBTF's cap); heavy fill there only costs time.
-        return;
-    }
-    // 0: no pre-pass, 1: the pre-pass, 2: the pre-pass and the fast setup.
-    const int setup = GENERATE(0, 1, 2);
-    const bool prepass = setup >= 1;
-    const bool fast_setup = setup == 2;
-    const bool btf = GENERATE(false, true);
-    const Real dense_switch = GENERATE(0.0, 0.3);
-    const bool low_fill = GENERATE(false, true);
-    CAPTURE(n, kind, prepass, fast_setup, btf, dense_switch, low_fill);
-    const SparseMatrix A =
-        kind == 0 ? heavyFillBasis(n, 0, 6, 5780U) : slackHeavyMatrix(n, 0, 4, 5781U);
-    std::vector<Index> basis(static_cast<std::size_t>(n));
-    if (kind == 0) {
-        std::iota(basis.begin(), basis.end(), 0);
-    } else {
-        basis = slackBasis(n, 0.5, 5782U);
-    }
-
-    auto factor = [&](bool skip_empty) {
-        auto lu = std::make_unique<SparseLU>();
-        lu->setSingletonPrepass(prepass);
-        lu->setFastSetup(fast_setup);
-        lu->setBtfBlockElimination(btf);
-        lu->setDenseSwitchDensity(dense_switch);
-        lu->setLowFillPivotSearch(low_fill);
-        lu->setSkipEmptyBuckets(skip_empty);
-        lu->setFactorProfiling(true);
-        lu->factorize(A, basis);
-        return lu;
-    };
-    const auto plain = factor(false);
-    const auto skip = factor(true);
-    CHECK_FALSE(plain->skipEmptyBuckets());
-    CHECK(skip->skipEmptyBuckets());
-    CHECK(plain->kernelDimForTesting() == skip->kernelDimForTesting());
-    if (n == 1500 && fast_setup) {
-        CHECK(skip->kernelDimForTesting() < n);  // the buckets are kernel-local
-    }
-    CHECK(plain->factorProfile().kernel_steps > 0);
-    CHECK(std::ranges::equal(plain->rowPermutation(), skip->rowPermutation()));
-    CHECK(std::ranges::equal(plain->colPermutation(), skip->colPermutation()));
-    CHECK(plain->factorNnz() == skip->factorNnz());
-    CHECK(plain->lastRefactorWork() == skip->lastRefactorWork());
-    CHECK(plain->denseTailStepsForTesting() == skip->denseTailStepsForTesting());
-
-    std::mt19937 rng(5783U);
-    std::uniform_real_distribution<Real> val(-1.0, 1.0);
-    std::vector<Real> rhs(static_cast<std::size_t>(n));
-    for (Real& v : rhs) {
-        v = val(rng);
-    }
-    std::vector<Real> x_plain = rhs;
-    std::vector<Real> x_skip = rhs;
-    plain->ftran(x_plain);
-    skip->ftran(x_skip);
-    CHECK(x_plain == x_skip);
-    x_plain = rhs;
-    x_skip = rhs;
-    plain->btran(x_plain);
-    skip->btran(x_skip);
-    CHECK(x_plain == x_skip);
-}
-
 TEST_CASE("SparseLU: threshold pivot search solves accurately", "[lu]") {
     // The threshold search (#577) replaces the fast pivot path on bases of
     // dimension 500 and up, so there its factors differ but must solve B x = b
     // and B^T y = b; below 500, and under the low-fill search, it changes
     // nothing. With fill, singletons, the pre-pass, the fast setup and its
-    // kernel-local buckets (#579), BTF, the dense tail, and the empty-bucket
-    // flag (which this search does not use).
+    // kernel-local buckets (#579), BTF and the dense tail.
     const Index n = GENERATE(Index{300}, Index{700}, Index{1500});
     const int kind = GENERATE(0, 1);  // 0: heavy fill, 1: slack-heavy with a kernel
     if (n == 1500 && kind == 0) {
@@ -4807,13 +4730,12 @@ TEST_CASE("SparseLU: threshold pivot search solves accurately", "[lu]") {
     const int setup = GENERATE(0, 1, 2);
     const bool btf = GENERATE(false, true);
     const Real dense_switch = GENERATE(0.0, 0.3);
-    const bool skip_empty = GENERATE(false, true);
     // The costly low-fill search only shows the flag is ignored: one setting.
     const bool low_fill = GENERATE(false, true);
-    if (low_fill && (setup != 1 || btf || dense_switch > 0.0 || !skip_empty)) {
+    if (low_fill && (setup != 1 || btf || dense_switch > 0.0)) {
         return;
     }
-    CAPTURE(n, kind, setup, btf, dense_switch, skip_empty, low_fill);
+    CAPTURE(n, kind, setup, btf, dense_switch, low_fill);
     const SparseMatrix A =
         kind == 0 ? heavyFillBasis(n, 0, 6, 5790U) : slackHeavyMatrix(n, 0, 4, 5791U);
     std::vector<Index> basis(static_cast<std::size_t>(n));
@@ -4829,7 +4751,6 @@ TEST_CASE("SparseLU: threshold pivot search solves accurately", "[lu]") {
         lu->setFastSetup(setup == 2);
         lu->setBtfBlockElimination(btf);
         lu->setDenseSwitchDensity(dense_switch);
-        lu->setSkipEmptyBuckets(skip_empty);
         lu->setLowFillPivotSearch(low_fill);
         lu->setThresholdPivotSearch(threshold);
         lu->setFactorProfiling(true);

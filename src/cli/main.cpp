@@ -1106,15 +1106,6 @@ int Cli::run(int argc, char* argv[]) {
                 return 1;
             }
             dual_lu_fast_setup = mode == "on";
-        } else if (arg == "--dual-lu-skip-empty-buckets" && i + 1 < argc) {
-            const std::string mode = argv[++i];
-            if (mode != "on" && mode != "off") {
-                std::fprintf(
-                    stderr, "Invalid --dual-lu-skip-empty-buckets value: %s (expected on or off)\n",
-                    mode.c_str());
-                return 1;
-            }
-            dual_lu_skip_empty_buckets = mode == "on";
         } else if (arg == "--dual-lu-threshold-search" && i + 1 < argc) {
             const std::string mode = argv[++i];
             if (mode != "on" && mode != "off") {
@@ -2593,7 +2584,6 @@ int Cli::run(int argc, char* argv[]) {
                 setIfGiven(dopts.lu_dense_switch_density, dual_lu_dense_switch_density);
                 setIfGiven(dopts.lu_singleton_prepass, dual_lu_singleton_prepass);
                 setIfGiven(dopts.lu_fast_setup, dual_lu_fast_setup);
-                setIfGiven(dopts.lu_skip_empty_buckets, dual_lu_skip_empty_buckets);
                 setIfGiven(dopts.lu_threshold_pivot_search, dual_lu_threshold_pivot_search);
                 setIfGiven(dopts.lu_logical_first, dual_lu_logical_first);
                 setIfGiven(dopts.lu_work_refactor_ratio, dual_lu_work_refactor_ratio);

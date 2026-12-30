@@ -80,7 +80,6 @@ constexpr auto kFields = std::to_array<Field>({
     MIPX_FIELD(lu_row_singletons_first),
     MIPX_FIELD(singular_backtrack),
     MIPX_FIELD(lu_fast_setup),
-    MIPX_FIELD(lu_skip_empty_buckets),
     MIPX_FIELD(lu_threshold_pivot_search),
     MIPX_FIELD(lu_logical_first),
     MIPX_FIELD(lu_ltranspose_by_row),
