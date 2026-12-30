@@ -416,6 +416,7 @@ $$
 |---|---|---|
 | `--objective-propagation` | on | on, off |
 | `--pre-lp-propagation` | off | on, off: propagate rows before the node LP without `--bound-conflict-learning` too |
+| `--pre-lp-propagation-bounds` | off | on, off: the node LP and the children also get the bounds that this finds for integer columns |
 | `--inherit-bounds` | on | on, off |
 | `--tree-presolve` | on | on, off |
 | `--tree-presolve-max-depth` | 24 | depth |

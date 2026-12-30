@@ -398,10 +398,8 @@ Tree search (MIP):
   --[no-]objective-propagation            Propagate the incumbent's cutoff as a row (default on)
   --[no-]pre-lp-propagation               Propagate rows to prune nodes before their LP (default
                                           off)
-  --[no-]pre-lp-propagation-bounds        Keep the bounds that propagation tightens before the LP,
-                                          at --tree-presolve nodes of models with integer columns
-                                          only. On more than one thread in the deterministic mode,
-                                          needs --deterministic-tree-presolve (default off)
+  --[no-]pre-lp-propagation-bounds        Keep the bounds of integer columns that propagating rows
+                                          before a node's LP finds (default off)
   --[no-]tree-presolve                    Presolve at some tree nodes of models with integer columns
                                           only (default on)
   --[no-]tree-presolve-auto               Set its controls from the model (default on)

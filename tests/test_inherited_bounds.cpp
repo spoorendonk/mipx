@@ -319,8 +319,11 @@ TEST_CASE("No learned clause cuts off a point it should keep", "[mip][conflicts]
     const auto learning = GENERATE(Learning::Off, Learning::Path, Learning::Propagation,
                                    Learning::Rays, Learning::LpProofs, Learning::All);
     const auto mode = kTreeModes[GENERATE(0, 1, 2, 3)];
+    // The bounds of the pass before the LP reach it, and later passes go on
+    // from that pass's propagator and its reasons (#1121).
+    const bool keep = GENERATE(false, true);
     CAPTURE(static_cast<int>(learning), mode.threads, static_cast<int>(mode.parallel),
-            mode.batch_branching);
+            mode.batch_branching, keep);
     std::int64_t inherited = 0;
     Int fallbacks = 0;
     Int loose = 0;
@@ -333,6 +336,7 @@ TEST_CASE("No learned clause cuts off a point it should keep", "[mip][conflicts]
                 CAPTURE(seed, inherit, lp_cutoff);
                 MipSolver solver;
                 configure(solver, mode, learning, inherit);
+                solver.setPreLpPropagationBoundsEnabled(keep);
                 solver.setLpObjectiveCutoffEnabled(lp_cutoff);
                 solver.load(model.lp);
                 const auto result = solver.solve();

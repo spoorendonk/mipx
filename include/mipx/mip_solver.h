@@ -1555,15 +1555,14 @@ public:
     [[nodiscard]] Int getIncumbentDive() const { return incumbent_dive_nodes_; }
     /// Check child bounds for a row propagation contradiction before solving the LP.
     void setPreLpPropagationEnabled(bool enabled) { pre_lp_propagation_enabled_ = enabled; }
-    /// Apply row bounds at depth-scheduled tree presolve nodes of all-discrete
-    /// models. Deterministic batches require setDeterministicTreePresolve.
-    /// Off by default.
+    /// Keep the integer column bounds that row propagation finds before a
+    /// node's LP, at every node below the root: the LP, the node's cuts and its
+    /// branching use them. Those of continuous columns only prune. Off by default.
     void setPreLpPropagationBoundsEnabled(bool enabled) {
         pre_lp_propagation_bounds_enabled_ = enabled;
     }
     void setTreePresolveEnabled(bool enabled) { tree_presolve_enabled_ = enabled; }
     /// Allow in-tree presolve in deterministic TBB batches when tree presolve is enabled.
-    /// This includes depth-gated pre-LP bounds when enabled separately.
     void setDeterministicTreePresolve(bool enabled) { deterministic_tree_presolve_ = enabled; }
     /// Learn and reuse conflicts in deterministic TBB batches when conflicts
     /// are enabled (#787): path no-goods, bound conflicts and their node-entry
@@ -2042,6 +2041,7 @@ private:
         OrbitalFixingPropagator::Scratch orbital_fixing;
         OrbitopalFixingPropagator::Scratch orbitopal_fixing;
         std::unique_ptr<DomainPropagator> pre_lp_propagator;
+        std::vector<Index> pre_lp_columns;
         /// Propagates the sides of strong-branch probes (#921), without reasons.
         std::unique_ptr<DomainPropagator> probe_propagator;
         std::vector<MipBranchInferenceStats>* branch_inference = nullptr;

@@ -13,7 +13,9 @@ solver default, the sparse storage, BLAS or SIMD code.
   mixed models it was unsound, so `MipSolver` fences it off there. Work that
   lifts the fence, or adds other propagation or presolve on mixed models, ships
   with checks against the `.solu` references (the instance gate, see
-  `tests/perf/README.md`).
+  `tests/perf/README.md`). Two passes do propagate rows there: the one before
+  the node LP, whose bounds on integer columns `--pre-lp-propagation-bounds`
+  keeps, as rounding makes those safe, and the one after reduced-cost fixing.
 - **Do not widen the gate on the root portfolio's LP heuristics by default
   without new measurements.** The gate skips them at a root with more than 12
   fractional integer columns or more than 96 integer columns. In March 2026,

@@ -3713,9 +3713,8 @@ bool MipSolver::processNodeRound(
     // A batch task's conflict work goes through its deferred buffer (#787).
     const bool use_conflicts =
         conflicts_enabled_ && (num_threads_ <= 1 || deferred_conflicts != nullptr);
-    // On a model with continuous columns the propagation behind these only
-    // prunes and explains: its activity bounds stay out of the node LP, as
-    // tree presolve's do.
+    // The propagation behind these only prunes and explains, unless the node
+    // keeps the bounds it finds (setPreLpPropagationBoundsEnabled).
     const bool use_bound_conflicts = use_conflicts && boundConflictLearningActive();
     const LpProblem* proof_rows = node_scratch.conflict_proof_rows;
     const bool use_lp_proofs = use_conflicts && lpConflictProofsActive() && proof_rows != nullptr;
@@ -4265,7 +4264,7 @@ bool MipSolver::processNodeRound(
             ? std::max(tree_presolve_depth_frequency_, kTreePresolveBinaryLiteDepthFrequency)
             : tree_presolve_depth_frequency_;
     // Mixed continuous MIPs need additional hardening before activity bounds
-    // are trusted in-tree. Pre-LP deductions use only the depth gate.
+    // of continuous columns are trusted in-tree.
     const bool tree_presolve_eligible =
         tree_presolve_enabled_ && model_continuous_vars_ == 0 &&
         (num_threads_ <= 1 || parallel_mode_ == ParallelMode::Opportunistic ||
@@ -4273,15 +4272,30 @@ bool MipSolver::processNodeRound(
         node.depth > 0 && node.depth <= tree_presolve_max_depth;
     const bool depth_gate =
         tree_presolve_eligible && node.depth % tree_presolve_depth_frequency == 0;
-    const bool apply_pre_lp_bounds = pre_lp_propagation_bounds_enabled_ && depth_gate;
+    const bool keep_pre_lp_bounds = pre_lp_propagation_bounds_enabled_;
     const bool prune_pre_lp =
-        pre_lp_propagation_enabled_ || apply_pre_lp_bounds || use_bound_conflicts;
+        pre_lp_propagation_enabled_ || keep_pre_lp_bounds || use_bound_conflicts;
     Int pre_lp_tightenings = 0;
+    bool pre_lp_moved_branching = false;
+    // The propagator whose bounds the node keeps. It holds their reasons, and
+    // the passes after the LP go on from it. Restored at the end of the round.
+    struct KeptDomain {
+        DomainPropagator* propagator = nullptr;
+        ~KeptDomain() {
+            if (propagator != nullptr) {
+                propagator->setImplicationGraph(nullptr);
+                propagator->setCliqueTable(nullptr);
+                propagator->setObjectiveCutoff(nullptr, kInf);
+                propagator->popCheckpoint();
+            }
+        }
+    } kept_domain;
     if ((prune_pre_lp || use_reconvergence_cuts) && node.depth > 0 && problem_.num_rows > 0) {
         auto& propagator = node_scratch.pre_lp_propagator;
         if (!propagator) {
             propagator = std::make_unique<DomainPropagator>();
-            loadTreeDomain(*propagator, record_reasons);
+            loadTreeDomain(*propagator,
+                           keep_pre_lp_bounds ? record_post_lp_reasons : record_reasons);
         }
         propagator->pushCheckpoint();
         propagator->setReasonLevel(node.depth);
@@ -4296,8 +4310,15 @@ bool MipSolver::processNodeRound(
         // independently checked LP cut may influence the search in this mode.
         const bool feasible =
             prune_pre_lp ? propagateChild(*propagator, true) : propagator->propagate();
-        if (feasible && apply_pre_lp_bounds && propagator->numTightened() > before_rows) {
-            for (Index j = 0; j < problem_.num_cols; ++j) {
+        if (feasible && keep_pre_lp_bounds && propagator->numTightened() > before_rows) {
+            propagator->collectTightenedColumns(node_scratch.pre_lp_columns);
+            for (const Index j : node_scratch.pre_lp_columns) {
+                // Rounding makes an integer column's bound safe. That of a
+                // continuous one only prunes and explains.
+                if (problem_.col_type[j] != VarType::Integer &&
+                    problem_.col_type[j] != VarType::Binary) {
+                    continue;
+                }
                 const Real lb = std::max(current_lower[j], propagator->getLower(j));
                 const Real ub = std::min(current_upper[j], propagator->getUpper(j));
                 if (lb > ub || (lb <= current_lower[j] + 1e-9 && ub >= current_upper[j] - 1e-9)) {
@@ -4306,6 +4327,9 @@ bool MipSolver::processNodeRound(
                 if (lb == ub && current_lower[j] < current_upper[j]) {
                     ++node_stats.pre_lp_propagation_fixings;
                 }
+                pre_lp_moved_branching |=
+                    j == node.branch.variable &&
+                    (node.branch.is_upper ? ub < current_upper[j] : lb > current_lower[j]);
                 lp.setColBounds(j, lb, ub);
                 current_lower[j] = lb;
                 current_upper[j] = ub;
@@ -4325,10 +4349,20 @@ bool MipSolver::processNodeRound(
                 return false;
             }
         }
-        propagator->popCheckpoint();
+        if (keep_pre_lp_bounds &&
+            (!record_post_lp_reasons || propagator->boundReasons() != nullptr)) {
+            kept_domain.propagator = propagator.get();
+        } else {
+            propagator->popCheckpoint();
+        }
     }
-    if (pre_lp_tightenings > 0 && !applySos2Bounds()) {
-        return false;
+    bool pre_lp_sos2_tightened = false;
+    if (pre_lp_tightenings > 0) {
+        const auto before = touched_vars.size();
+        if (!applySos2Bounds()) {
+            return false;
+        }
+        pre_lp_sos2_tightened = touched_vars.size() > before;
     }
     bool probing_implication_tightened = false;
     if (systematic_probing_enabled_ && implication_graph_.numImplications() > 0) {
@@ -4372,9 +4406,16 @@ bool MipSolver::processNodeRound(
             }
         }
     }
-    const bool other_pre_lp_tightened =
-        pre_lp_tightenings > 0 || probing_implication_tightened || uninherited_clique_fixings;
-    const bool pre_lp_tightened = other_pre_lp_tightened || bound_conflict_tightened;
+    // A node that inherits its parent's row bounds starts from them, so those
+    // found here are part of what the branching does. But a sample is a gain per
+    // unit that the branching moves its column, which does not hold if they move
+    // it on.
+    const bool uninherited_row_bounds = pre_lp_tightenings > 0 && !inherit_bounds_;
+    const bool other_pre_lp_tightened = pre_lp_moved_branching || uninherited_row_bounds ||
+                                        pre_lp_sos2_tightened || probing_implication_tightened ||
+                                        uninherited_clique_fixings;
+    const bool pre_lp_tightened =
+        pre_lp_tightenings > 0 || other_pre_lp_tightened || bound_conflict_tightened;
     const bool local_pre_lp_tightened = other_pre_lp_tightened || clause_sos2_tightened;
 
     // Set basis for warm-start.
@@ -4508,7 +4549,14 @@ bool MipSolver::processNodeRound(
     }
 
     if (node_result.status == Status::Infeasible) {
-        learnLpInfeasibility();
+        if (kept_domain.propagator != nullptr && explain_bounds) {
+            // Cliques may have fixed columns since the row pass.
+            explainClauseBounds(node_scratch.clause_trail, *kept_domain.propagator);
+            DeferredFixings row_bounds(*kept_domain.propagator, proof_rows);
+            learnLpInfeasibility(&row_bounds);
+        } else {
+            learnLpInfeasibility();
+        }
         return false;
     }
     if (node_result.status == Status::ObjectiveCutoff) {
@@ -4575,6 +4623,34 @@ bool MipSolver::processNodeRound(
         rc_delta = {};
     };
 
+    // The domain that a pass after the LP propagates: the one the node kept, or
+    // else a new one, made in `fresh`.
+    const auto postLpDomain = [&](std::optional<DomainPropagator>& fresh) -> DomainPropagator& {
+        const bool kept = kept_domain.propagator != nullptr;
+        if (!kept) {
+            loadTreeDomain(fresh.emplace(), record_post_lp_reasons);
+        }
+        DomainPropagator& dp = kept ? *kept_domain.propagator : *fresh;
+        if (implication_graph_.numImplications() > 0) {
+            dp.setImplicationGraph(&implication_graph_);
+        }
+        if (cliquePropagationActive()) {
+            dp.setCliqueTable(&clique_table_);
+            dp.setIncrementalCliques(node_cliques);
+            if (dp.hasCliqueTable()) {
+                clique_node_attachments_.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+        attachObjectiveCutoff(dp, incumbent_snapshot);
+        dp.setReasonLevel(node.depth);
+        if (!kept) {
+            explainNodeBounds(dp);
+        } else if (explain_bounds) {
+            explainClauseBounds(node_scratch.clause_trail, dp);
+        }
+        return dp;
+    };
+
     if (tree_presolve_eligible) {
         const auto tree_presolve_snapshot = deferred_tree_presolve != nullptr
                                                 ? deferred_tree_presolve->snapshot
@@ -4611,21 +4687,8 @@ bool MipSolver::processNodeRound(
         }
 
         if ((depth_gate || frac_gate) && !benefit_skip) {
-            DomainPropagator dp;
-            loadTreeDomain(dp, record_post_lp_reasons);
-            if (implication_graph_.numImplications() > 0) {
-                dp.setImplicationGraph(&implication_graph_);
-            }
-            if (cliquePropagationActive()) {
-                dp.setCliqueTable(&clique_table_);
-                dp.setIncrementalCliques(node_cliques);
-                if (dp.hasCliqueTable()) {
-                    clique_node_attachments_.fetch_add(1, std::memory_order_relaxed);
-                }
-            }
-            attachObjectiveCutoff(dp, incumbent_snapshot);
-            dp.setReasonLevel(node.depth);
-            explainNodeBounds(dp);
+            std::optional<DomainPropagator> fresh;
+            DomainPropagator& dp = postLpDomain(fresh);
             for (Index j = 0; j < problem_.num_cols; ++j) {
                 if (current_lower[j] > problem_.col_lower[j] + 1e-9 ||
                     current_upper[j] < problem_.col_upper[j] - 1e-9) {
@@ -4865,21 +4928,8 @@ bool MipSolver::processNodeRound(
             // Reduced-cost fixing shrank at least one domain, so re-run domain
             // propagation for this node before the LP is re-solved.
             ++rc_delta.propagation_triggers;
-            DomainPropagator rc_dp;
-            loadTreeDomain(rc_dp, record_post_lp_reasons);
-            if (implication_graph_.numImplications() > 0) {
-                rc_dp.setImplicationGraph(&implication_graph_);
-            }
-            if (cliquePropagationActive()) {
-                rc_dp.setCliqueTable(&clique_table_);
-                rc_dp.setIncrementalCliques(node_cliques);
-                if (rc_dp.hasCliqueTable()) {
-                    clique_node_attachments_.fetch_add(1, std::memory_order_relaxed);
-                }
-            }
-            attachObjectiveCutoff(rc_dp, incumbent_snapshot);
-            rc_dp.setReasonLevel(node.depth);
-            explainNodeBounds(rc_dp);
+            std::optional<DomainPropagator> fresh;
+            DomainPropagator& rc_dp = postLpDomain(fresh);
             DeferredFixings fixings(rc_dp, proof_rows);
             deferFixings(rc_dp, fixings, std::move(duals), rc_local_tightened);
             for (Index j = 0; j < problem_.num_cols; ++j) {

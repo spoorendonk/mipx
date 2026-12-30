@@ -725,9 +725,7 @@ HelpGroup treeGroup(const CliOptions& c) {
             {"--[no-]pre-lp-propagation", "", "Propagate rows to prune nodes before their LP",
              onOff(c.pre_lp_propagation)},
             {"--[no-]pre-lp-propagation-bounds", "",
-             "Keep the bounds that propagation tightens before the LP, at --tree-presolve nodes of "
-             "models with integer columns only. On more than one thread in the deterministic mode, "
-             "needs --deterministic-tree-presolve",
+             "Keep the bounds of integer columns that propagating rows before a node's LP finds",
              onOff(c.pre_lp_propagation_bounds)},
             {"--[no-]tree-presolve", "",
              "Presolve at some tree nodes of models with integer columns only",

@@ -76,6 +76,9 @@ void BoundReasonTrail::popCheckpoint() {
         }
         reasons_.pop_back();
     }
+    if (first_deferred_ >= reasons_.size()) {
+        first_deferred_ = kNoBoundReason;
+    }
     contradiction_ = std::move(checkpoint.contradiction);
     checkpoints_.pop_back();
 }

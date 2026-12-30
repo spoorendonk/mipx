@@ -5268,6 +5268,23 @@ TEST_CASE("MIP conflict proofs explain reduced-cost fixings by the bounds they n
         CHECK(late.explain().explained == 0);
     }
 
+    // A popped checkpoint takes the unexplained bounds with it, so that a
+    // propagator used for the next node can give conflicts again.
+    {
+        DomainPropagator reused = dp;
+        reused.pushCheckpoint();
+        DeferredFixings late(reused, &model);
+        REQUIRE(late.set({0.0}, {}, 6.0, fixing) == 1);
+        REQUIRE(late.trail().hasDeferred());
+        reused.popCheckpoint();
+        const auto before = reused.boundReasons()->size();
+        reused.pushCheckpoint();
+        reused.setBound(x, 0.0, 1.0);
+        CHECK(reused.boundReasons()->size() > before);
+        CHECK_FALSE(reused.boundReasons()->hasDeferred());
+        reused.popCheckpoint();
+    }
+
     // A bound that the late explanation refuses is local to the node, and so is
     // what follows from it.
     if (integral) {
@@ -6749,8 +6766,7 @@ TEST_CASE("MipSolver: pre-LP propagation leaves an inconclusive node LP intact",
     CHECK(stats.cold_starts == baseline_stats.cold_starts);
 }
 
-TEST_CASE("MipSolver: depth-scheduled row fixing reaches the first LP and stays local",
-          "[mip][domain]") {
+TEST_CASE("MipSolver: a kept row fixing reaches the first LP and stays local", "[mip][domain]") {
     // The root LP takes x=0.5, z=0. The down child requires z=1, although
     // its unpropagated LP takes z=0.5. The up child wins with z=0.
     LpProblem lp;
@@ -6796,15 +6812,121 @@ TEST_CASE("MipSolver: depth-scheduled row fixing reaches the first LP and stays 
     CHECK(stats.warm_starts + stats.cold_starts == 2);
     CHECK(solver.getTreePresolveStats().lp_resolves == 0);
     const auto& branching = solver.getBranchingStats();
+    // z's fixing is part of what branching x does, so the sample counts.
+    CHECK(branching.pseudocost_updates_tree + branching.pseudocost_tree_skipped ==
+          baseline_branching.pseudocost_updates_tree + baseline_branching.pseudocost_tree_skipped);
+
+    // It does not count where children do not inherit such bounds.
+    solver.setInheritBoundsEnabled(false);
+    REQUIRE(solver.solve().status == Status::Optimal);
     CHECK(branching.pseudocost_updates_tree + branching.pseudocost_tree_skipped ==
           baseline_branching.pseudocost_updates_tree + baseline_branching.pseudocost_tree_skipped -
               1);
+    solver.setInheritBoundsEnabled(true);
 
+    // It does not depend on the depths that tree presolve is scheduled at.
     solver.setTreePresolveControls(1, 1, 2);
     REQUIRE(solver.solve().status == Status::Optimal);
-    CHECK(solver.getLpStats().pre_lp_propagation_calls == 0);
-    CHECK(solver.getLpStats().pre_lp_propagation_fixings == 0);
-    CHECK(solver.getTreePresolveStats().lp_resolves == 1);
+    CHECK(solver.getLpStats().pre_lp_propagation_calls == 2);
+    CHECK(solver.getLpStats().pre_lp_propagation_fixings == 1);
+    CHECK(solver.getTreePresolveStats().lp_resolves == 0);
+}
+
+TEST_CASE("MipSolver: on a mixed model only integer row bounds reach the node LP",
+          "[mip][domain]") {
+    // As above, with a continuous w >= z that costs nothing. The down child's
+    // LP takes z=0.5 and has to branch again, unless it gets z=1. With z=1 in
+    // the up child too, the optimum would be 2.5.
+    LpProblem lp;
+    lp.num_cols = 3;
+    lp.obj = {1.0, 1.5, 0.0};
+    lp.col_lower = {0.0, 0.0, 0.0};
+    lp.col_upper = {1.0, 1.0, 1.0};
+    lp.col_type = {VarType::Binary, VarType::Binary, VarType::Continuous};
+    lp.num_rows = 2;
+    lp.row_lower = {0.5, 0.0};
+    lp.row_upper = {kInf, kInf};
+    lp.matrix = SparseMatrix(2, 3, {{0, 0, 1.0}, {0, 1, 1.0}, {1, 1, -1.0}, {1, 2, 1.0}});
+    const auto solve = [&](bool keep, bool z_integer) {
+        lp.col_type[1] = z_integer ? VarType::Binary : VarType::Continuous;
+        // The row then fixes a continuous z at 0.5 in the down child.
+        lp.col_upper[1] = z_integer ? 1.0 : 0.5;
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.setPresolve(false);
+        solver.setCutsEnabled(false);
+        solver.setStrongBranchingEnabled(false);
+        solver.setBoundConflictLearningEnabled(false);
+        solver.setObjectiveIntegralityEnabled(false);
+        solver.setObjectivePropagationEnabled(false);
+        solver.setCutoffProbing(false);
+        solver.setRootHeuristicThresholds(0, 0);
+        solver.setPreLpPropagationBoundsEnabled(keep);
+        solver.load(lp);
+        const auto result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        CHECK_THAT(result.objective, WithinAbs(z_integer ? 1.0 : 0.75, 1e-8));
+        return std::pair{result.nodes, solver.getLpStats().pre_lp_propagation_fixings};
+    };
+    const auto dropped = solve(false, true);
+    const auto kept = solve(true, true);
+    CHECK(dropped.second == 0);
+    CHECK(kept.second == 1);
+    CHECK(kept.first < dropped.first);
+    // The fixing of a continuous z stays out of the LP, which would count it.
+    CHECK(solve(true, false) == solve(false, false));
+}
+
+TEST_CASE("MipSolver: no pseudocost sample where row bounds move the branched column on",
+          "[mip][domain][branching]") {
+    // x = 2y with both integer, and the cost is 10 (2.5 - x) below 2.5 and
+    // x - 2.5 above. Branching up from x=2.5 gives x >= 3, which the row makes
+    // x >= 4: that LP's gain is not one of moving x by a half. The pass visits
+    // as many rows as the model has, so rows on a column of their own let it
+    // reach its end.
+    constexpr Index other_rows = 9;
+    LpProblem lp;
+    lp.num_cols = 4;
+    lp.obj = {0.0, 0.0, 1.0, 0.0};
+    lp.col_lower = {0.0, 0.0, 0.0, 0.0};
+    lp.col_upper = {10.0, 5.0, 100.0, 1.0};
+    lp.col_type = {VarType::Integer, VarType::Integer, VarType::Continuous, VarType::Continuous};
+    lp.num_rows = 3 + other_rows;
+    lp.row_lower = {0.0, -2.5, 25.0};
+    lp.row_upper = {0.0, kInf, kInf};
+    std::vector<Triplet> entries{{0, 0, 1.0}, {0, 1, -2.0}, {1, 0, -1.0},
+                                 {1, 2, 1.0}, {2, 0, 10.0}, {2, 2, 1.0}};
+    for (Index i = 3; i < lp.num_rows; ++i) {
+        lp.row_lower.push_back(-kInf);
+        lp.row_upper.push_back(1.0);
+        entries.push_back({i, 3, 1.0});
+    }
+    lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, std::move(entries));
+    const auto solve = [&](bool parity) {
+        lp.row_lower[0] = parity ? 0.0 : -kInf;
+        lp.row_upper[0] = parity ? 0.0 : kInf;
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.setPresolve(false);
+        solver.setCutsEnabled(false);
+        solver.setStrongBranchingEnabled(false);
+        solver.setBoundConflictLearningEnabled(false);
+        solver.setObjectiveIntegralityEnabled(false);
+        solver.setObjectivePropagationEnabled(false);
+        solver.setCutoffProbing(false);
+        solver.setRootHeuristicThresholds(0, 0);
+        solver.setPreLpPropagationBoundsEnabled(true);
+        solver.load(lp);
+        const auto result = solver.solve();
+        REQUIRE(result.status == Status::Optimal);
+        CHECK_THAT(result.objective, WithinAbs(parity ? 1.5 : 0.5, 1e-7));
+        CHECK(result.nodes == 3);
+        const auto& stats = solver.getBranchingStats();
+        return stats.pseudocost_updates_tree + stats.pseudocost_tree_skipped;
+    };
+    // The incumbent's cutoff prunes the down child of both trees.
+    CHECK(solve(true) == 0);
+    CHECK(solve(false) == 1);
 }
 
 // ---------------------------------------------------------------------------

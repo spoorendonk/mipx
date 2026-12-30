@@ -4017,12 +4017,14 @@ TEST_CASE("Validity: conflicts through a continuous objective column keep the op
             bool lp_proofs;
             bool inherit;
             bool integrality;
+            bool keep = false;
         };
-        for (const auto& [lp_proofs, inherit, integrality] :
+        for (const auto& [lp_proofs, inherit, integrality, keep] :
              {Config{false, false, false}, Config{false, true, false}, Config{true, true, false},
-              Config{false, false, true}, Config{true, true, true}}) {
+              Config{false, false, true}, Config{true, true, true},
+              Config{false, true, false, true}, Config{true, true, true, true}}) {
             INFO("model " << t << " LP proofs " << lp_proofs << " inherit " << inherit
-                          << " integrality " << integrality << ":\n"
+                          << " integrality " << integrality << " keep " << keep << ":\n"
                           << describe(lp));
             MipSolver solver;
             solver.setVerbose(false);
@@ -4035,6 +4037,7 @@ TEST_CASE("Validity: conflicts through a continuous objective column keep the op
             solver.setConflictLpProofsEnabled(lp_proofs);
             solver.setInheritBoundsEnabled(inherit);
             solver.setObjectiveIntegralityEnabled(integrality);
+            solver.setPreLpPropagationBoundsEnabled(keep);
             solver.load(lp);
             const auto result = solver.solve();
             REQUIRE(result.status == Status::Optimal);
@@ -4051,6 +4054,106 @@ TEST_CASE("Validity: conflicts through a continuous objective column keep the op
     INFO("learned " << learned << " reused " << reused);
     CHECK(learned > 20);
     CHECK(reused > 10);
+}
+
+TEST_CASE("Validity: kept row bounds beside a wide continuous column keep the optimum",
+          "[validity]") {
+    // y is continuous, in a range of 2e6, and an equality row sets it to an
+    // integer combination of the columns x. Rows on y then bound the x, with
+    // activity bounds computed through the wide range.
+    std::mt19937 rng(1121);
+    std::int64_t kept_columns = 0;
+    std::int64_t dropped_columns = 0;
+    Int optimal = 0;
+    for (int t = 0; t < 60; ++t) {
+        constexpr Index cols = 6;
+        constexpr Index y = cols;
+        constexpr Int base = 4;  // x in 0..3
+        LpProblem lp;
+        lp.num_cols = cols + 1;
+        lp.num_rows = 4;
+        lp.col_lower.assign(lp.num_cols, 0.0);
+        lp.col_upper.assign(lp.num_cols, base - 1.0);
+        lp.col_type.assign(lp.num_cols, VarType::Integer);
+        lp.col_type[y] = VarType::Continuous;
+        lp.col_lower[y] = -1e6;
+        lp.col_upper[y] = 1e6;
+        std::array<std::array<Real, cols>, 3> weight{};
+        std::vector<Triplet> entries;
+        for (Index j = 0; j < cols; ++j) {
+            lp.obj.push_back(-static_cast<Real>(test::validityInt(rng, 5, 30)));
+            for (Index i = 0; i < 3; ++i) {
+                weight[i][j] = test::validityInt(rng, i == 0 ? -20 : 2, 20);
+                if (weight[i][j] != 0.0) {
+                    entries.push_back({i, j, weight[i][j]});
+                }
+            }
+        }
+        lp.obj.push_back(0.25);
+        // The last row bounds y by a multiple of the first x.
+        entries.push_back({0, y, -1.0});
+        entries.push_back({3, y, 1.0});
+        entries.push_back({3, 0, -7.0});
+        const Real shift = test::validityInt(rng, -40, 40) + 0.5;
+        const Real cap1 = test::validityInt(rng, 40, 90);
+        const Real cap2 = test::validityInt(rng, 40, 90);
+        const Real top = test::validityInt(rng, -10, 30);
+        lp.row_lower = {shift, cap1 - 15.0, -kInf, top - 12.0};
+        lp.row_upper = {shift, cap1, cap2, top};
+        lp.matrix = SparseMatrix(lp.num_rows, lp.num_cols, std::move(entries));
+        Real best = kInf;
+        for (Int code = 0; code < 4096; ++code) {  // 4^6 points
+            std::array<Real, 3> activity{};
+            Real cost = 0.0;
+            Int rest = code;
+            Real first = 0.0;
+            for (Index j = 0; j < cols; ++j, rest /= base) {
+                const Real x = rest % base;
+                first = j == 0 ? x : first;
+                cost += lp.obj[j] * x;
+                for (Index i = 0; i < 3; ++i) {
+                    activity[i] += weight[i][j] * x;
+                }
+            }
+            const Real value = activity[0] - shift;
+            const Real last = value - 7.0 * first;
+            if (activity[1] >= lp.row_lower[1] && activity[1] <= lp.row_upper[1] &&
+                activity[2] <= lp.row_upper[2] && last >= lp.row_lower[3] &&
+                last <= lp.row_upper[3]) {
+                best = std::min(best, cost + 0.25 * value);
+            }
+        }
+        optimal += best < kInf;
+        INFO("model " << t << ":\n" << describe(lp));
+        for (const Int threads : {1, 3}) {
+            for (const bool keep : {false, true}) {
+                CAPTURE(threads, keep);
+                MipSolver solver;
+                solver.setVerbose(false);
+                solver.setNumThreads(threads);
+                solver.setGapTolerance(0.0);
+                solver.setCutsEnabled(false);
+                solver.setPresolve(false);
+                solver.setPreLpPropagationBoundsEnabled(keep);
+                solver.load(lp);
+                const auto result = solver.solve();
+                (keep ? kept_columns : dropped_columns) +=
+                    solver.getLpStats().inherited_bound_columns;
+                if (best == kInf) {
+                    CHECK(result.status == Status::Infeasible);
+                    continue;
+                }
+                REQUIRE(result.status == Status::Optimal);
+                CHECK(pointFeasible(lp, result.solution, kFeasTol));
+                CHECK_THAT(result.objective, WithinAbs(best, 100 * kObjTol));
+            }
+        }
+    }
+    INFO("optimal " << optimal << " columns inherited with " << kept_columns << " without "
+                    << dropped_columns);
+    CHECK(optimal > 20);
+    // The children start from the bounds that their parent kept.
+    CHECK(kept_columns > dropped_columns);
 }
 
 TEST_CASE("Validity: explained reduced-cost fixings hold at every point within the cutoff",
@@ -4386,7 +4489,8 @@ TEST_CASE("Validity: conflicts through reduced-cost fixings keep the enumerated 
     const auto config = GENERATE(
         Config{1, ParallelMode::Deterministic, true}, Config{1, ParallelMode::Deterministic, false},
         Config{3, ParallelMode::Deterministic, true}, Config{3, ParallelMode::Opportunistic, true});
-    CAPTURE(config.threads, config.mode, config.continuous);
+    const bool keep = GENERATE(false, true);
+    CAPTURE(config.threads, config.mode, config.continuous, keep);
     std::mt19937 rng(8280);
     MipConflictStats total;
     for (int t = 0; t < 36; ++t) {
@@ -4456,6 +4560,7 @@ TEST_CASE("Validity: conflicts through reduced-cost fixings keep the enumerated 
             // Both flags, then each alone.
             solver.setBoundConflictLearningEnabled(t / 3 % 3 != 1);
             solver.setConflictRayShorteningEnabled(t / 3 % 3 != 2);
+            solver.setPreLpPropagationBoundsEnabled(keep);
             solver.load(lp);
             const auto result = solver.solve();
             const auto& stats = solver.getConflictStats();
