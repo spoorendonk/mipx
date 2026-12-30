@@ -10219,7 +10219,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             BarrierSolver solver;
             BarrierOptions opts;
             opts.verbose = false;
-            opts.legacy_simplex = legacy_crossover_simplex_;
+            opts.mip_simplex = true;
             opts.algorithm = barrier_algorithm_;
             opts.ordering = barrier_ordering_;
             opts.dualize = barrier_dualize_;
@@ -10239,7 +10239,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
             PdlpSolver solver;
             PdlpOptions opts;
             opts.verbose = false;
-            opts.legacy_simplex = legacy_crossover_simplex_;
+            opts.mip_simplex = true;
             opts.use_gpu = (barrier_algorithm_ == BarrierAlgorithm::Auto ||
                             barrier_algorithm_ == BarrierAlgorithm::GpuCholesky ||
                             barrier_algorithm_ == BarrierAlgorithm::GpuAugmented);

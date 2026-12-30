@@ -1360,7 +1360,7 @@ TEST_CASE("ProximitySearchHeuristic: improves the incumbent of a maximization", 
     // z = 1e-6, an objective of 6 + 1e-6 that betterObjective's 1e-6 margin
     // does not count as better.
     DualSimplexSolver lp;
-    lp.setOptions(DualSimplexOptions::legacy());
+    lp.setOptions(DualSimplexOptions::mip());
     lp.load(problem);
     auto lr = lp.solve();
     REQUIRE(lr.status == Status::Optimal);
@@ -1408,7 +1408,7 @@ TEST_CASE("ProximitySearchHeuristic: no gain within the integrality tolerance", 
         problem.obj = {c, c + 1.0};
         problem.obj_offset = 0.1 * c;
         DualSimplexSolver lp;
-        lp.setOptions(DualSimplexOptions::legacy());
+        lp.setOptions(DualSimplexOptions::mip());
         lp.load(problem);
         REQUIRE(lp.solve().status == Status::Optimal);
 
@@ -1460,7 +1460,7 @@ TEST_CASE("ProximitySearchHeuristic: no gain from a continuous column", "[heuris
         const Real c = link.first_cost + link.cost_step * static_cast<Real>(step);
         problem.obj = {c, -link.price};
         DualSimplexSolver lp;
-        lp.setOptions(DualSimplexOptions::legacy());
+        lp.setOptions(DualSimplexOptions::mip());
         lp.load(problem);
         const auto before = lp.solve();
         REQUIRE(before.status == Status::Optimal);

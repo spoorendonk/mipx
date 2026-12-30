@@ -1103,7 +1103,7 @@ LpResult PdlpSolver::solve() {
     }
 
     DualSimplexSolver simplex;
-    auto options = options_.legacy_simplex ? DualSimplexOptions::legacy() : simplex.getOptions();
+    auto options = options_.mip_simplex ? DualSimplexOptions::mip() : simplex.getOptions();
     // As the barrier's crossover: the warm box pass (on since #774) was not
     // measured on a crossover basis, nor was power-of-two Ruiz scaling (#786),
     // nor the final primal tolerance (#695), and the work trigger's longer

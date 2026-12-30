@@ -365,7 +365,7 @@ TEST_CASE("MIPLIB: neos-787933's relaxation gets past its Devex stall",
 
     DualSimplexSolver solver;
     solver.setVerbose(false);
-    solver.setOptions(DualSimplexOptions::legacy());
+    solver.setOptions(DualSimplexOptions::mip());
     solver.setIterationLimit(200000);
     solver.load(problem);
     const auto result = solver.solve();
@@ -395,7 +395,7 @@ TEST_CASE("MIPLIB: fhnw-sq2's root LP does not stall on its zero objective",
         }
         DualSimplexSolver solver;
         solver.setVerbose(false);
-        solver.setOptions(DualSimplexOptions::legacy());
+        solver.setOptions(DualSimplexOptions::mip());
         solver.setIterationLimit(20000);
         solver.load(relaxation);
         const auto result = solver.solve();

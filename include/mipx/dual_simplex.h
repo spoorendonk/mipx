@@ -88,7 +88,7 @@ struct DualSimplexOptions {
     // fall back to Devex.
     Real dse_fallback_cost_ratio = 0.20;
     // Which rule moves Auto from DSE to Devex. Cost: the three controls above
-    // plus a degenerate streak of dse_fallback_window pivots (legacy()'s).
+    // plus a degenerate streak of dse_fallback_window pivots (mip()'s).
     // HiGHS (the default since #666, with retain_dse_weights and
     // dse_exact_pivot_weight): HEkk::switchToDevex. An iteration is costly when the DSE FTRAN's
     // running density over the largest of the BTRAN's, the FTRAN's and the
@@ -128,7 +128,7 @@ struct DualSimplexOptions {
     // HiGHS, a near-optimal start still begins on DSE. On by default (#775:
     // on #471's seven sequences, the same pivots on the default warm path
     // but for planar150's carried fallback, -0.7% there; with warm_box_phase1
-    // and keep_basis_on_row_removal, 57.3 s to 50.0 s). legacy() has it off.
+    // and keep_basis_on_row_removal, 57.3 s to 50.0 s). mip() has it off.
     bool auto_dse_each_solve = true;
 
     // DSE weight initialization.
@@ -192,7 +192,7 @@ struct DualSimplexOptions {
     // only. On by default (#774): with
     // warm_exact_dse_init it took the CommaLAB replays (#471) from 78.5 s to
     // 55.8 s in a paired, interleaved smoke, best or tied on all seven
-    // sequences (#774 has the table). Off in legacy(), which the MIP starts
+    // sequences (#774 has the table). Off in mip(), which a MIP's LPs start
     // from, and in the crossover clean-ups (barrier, PDLP, mipx-solve's
     // folded LPs): that smoke measured neither.
     bool warm_box_phase1 = true;
@@ -209,7 +209,7 @@ struct DualSimplexOptions {
     // Bound and cost changes keep the weights.
     // On the CommaLAB recordings (#471) with warm_box_phase1, grid9's warm
     // iterations went from 1.29x HiGHS's to 1.12x, planar150's from 1.46x to
-    // 1.10x. On by default with warm_box_phase1 (see there); off in legacy().
+    // 1.10x. On by default with warm_box_phase1 (see there); off in mip().
     bool warm_exact_dse_init = true;
     // Under warm_exact_dse_init, recompute only the rows whose weight is not
     // known to be exact (#829), not all m. An edit leaves most rows
@@ -289,13 +289,13 @@ struct DualSimplexOptions {
     bool lu_singleton_prepass = true;
     // Peel its row singletons before its column singletons
     // (SparseLU::setRowSingletonsFirst, #852): shorter Forrest-Tomlin row etas.
-    // On by default; off under legacy().
+    // On by default; off under mip().
     bool lu_row_singletons_first = true;
     // A basis that factors singular goes back to the basis of the last
     // factorization that succeeded, and the LU takes half the updates it had
     // until the next one succeeds, as HiGHS's HEkk::getNonsingularInverse
     // does (#860). Off: a crash basis, which starts the pass over; it stays
-    // the fallback. On by default (#860); off under legacy(), so the MIP's
+    // the fallback. On by default (#860); off under mip(), so a MIP's
     // dual simplex keeps the crash basis.
     bool singular_backtrack = true;
     // The factorization's pivot search on bases of dimension 500 and up is
@@ -344,8 +344,8 @@ struct DualSimplexOptions {
     bool enable_scaling = true;
     // Ruiz with power-of-two factors by default (#786: faster on Netlib and a
     // MIPLIB root sample, with every answer correct). Auto picks by
-    // coefficient range, as before #786; legacy() keeps it, unrounded, so the
-    // MIP's search does too. Equilibration stays opt-in: newly wrong verdicts
+    // coefficient range, as before #786; mip() keeps it, unrounded, for a
+    // MIP's search. Equilibration stays opt-in: newly wrong verdicts
     // on #609's random sweeps.
     /// The scaling of the LP.
     ScalingStrategy scaling_strategy = ScalingStrategy::Ruiz;
@@ -357,7 +357,7 @@ struct DualSimplexOptions {
     // already are powers of two. On by default since #786, whatever the
     // strategy: setting only scaling_strategy (Auto, say) keeps the rounding,
     // a pairing #786 did not time. The default before #786 is Auto with this
-    // off, as legacy() has it.
+    // off, as mip() has it.
     bool scaling_round_pow2 = true;
     Int scaling_max_passes = 10;
     // Pow2Equilibration's cap: every factor lies in [2^-s, 2^s] (HiGHS's
@@ -515,7 +515,7 @@ struct DualSimplexOptions {
     // Stall-triggered primal bound perturbation (deterministic): after
     // bound_perturbation_stall_pivots degenerate pivots in a row every box
     // shrinks to (lb + eps, ub - eps) until a non-degenerate pivot. Off by
-    // default since #843, on in legacy(), which a MIP's search starts from. A
+    // default since #843, on in mip(), which a MIP's search starts from. A
     // primal phase's degenerate basics sit on their bounds, so shrinking the
     // box makes them infeasible and sends the solve back to the dual phase:
     // on satellites2-40's root LP with presolve's aggregator about 9800 rows
@@ -556,7 +556,7 @@ struct DualSimplexOptions {
     Int bound_perturbation_cleanup_iter_limit = 500;
 
     // A tighter dual tolerance at the final clean-up (#608). 1e-9 by default
-    // since #685 (0, as in legacy(), turns it off); it takes effect when
+    // since #685 (0, as in mip(), turns it off); it takes effect when
     // positive and below the dual feasibility tolerance (1e-7). Without it,
     // reduced costs left just under 1e-7 summed to 2.96e-6 of supportcase42's
     // root LP objective (relative), against 6.7e-9 at 1e-9.
@@ -590,7 +590,7 @@ struct DualSimplexOptions {
     Int final_dual_tolerance_iter_limit = 500;
 
     // A tighter primal tolerance at the final clean-up (#695), the primal
-    // side of final_dual_tolerance: 0 (as in legacy()) turns it off, and it
+    // side of final_dual_tolerance: 0 (as in mip()) turns it off, and it
     // takes effect when positive and below the primal feasibility tolerance
     // (1e-7). A pass that would stop Optimal, final_dual_tolerance applied,
     // and whose fresh basic values miss a bound by more than this (and by
@@ -720,14 +720,14 @@ struct DualSimplexOptions {
     // On by default: on the 15 CommaLAB recordings, five paired
     // repeats, the iterations were the same and the total time 0.92 (planar150
     // 0.90, grid9 0.93, at most 1.007 on any). On an Apple M5 Pro 0.93, read on
-    // the NEON build only (#933). Off in legacy().
+    // the NEON build only (#933).
     bool row_price_untracked = true;
 
     /// Set to true by the caller to stop the solve.
     const std::atomic<bool>* stop_flag = nullptr;
 
     // Keep DSE weights for the current basis across reinversions and warm
-    // solves. On by default (#666); legacy() has it off.
+    // solves. On by default (#666); mip() has it off.
     bool retain_dse_weights = true;
 
     // Under DSE, replace the leaving row's updated weight with its exact
@@ -735,7 +735,7 @@ struct DualSimplexOptions {
     // are updated, as HiGHS does. The update reads that weight for every
     // row, so a stale one (the 1.0 reset, say) drives the others down to the
     // clamp. #536 has the forced-DSE A/B. On by default with
-    // retain_dse_weights and DseFallbackRule::HiGHS (#666); legacy() has it
+    // retain_dse_weights and DseFallbackRule::HiGHS (#666); mip() has it
     // off.
     bool dse_exact_pivot_weight = true;
 
@@ -754,7 +754,7 @@ struct DualSimplexOptions {
     // recordings (#471) with #774's and #775's defaults, a paired,
     // interleaved smoke took the seven sequences from 37.1 s to 36.3 s
     // (geomean 0.944), fewer iterations on six of them and +1.4% on grid9.
-    // Off in legacy(), which the MIP starts from: its cut loop removes rows,
+    // Off in mip(), which a MIP's LPs start from: its cut loop removes rows,
     // and that path was not measured.
     bool keep_basis_on_row_removal = true;
 
@@ -771,7 +771,7 @@ struct DualSimplexOptions {
     // the repairs' added infeasibilities to 0, and a paired, interleaved
     // smoke took the seven sequences from 348.6k iterations to 330.8k
     // (grid9 -12%, at most +1.1% on three) and 45.7 s to 42.6 s. Off in
-    // legacy(), which the MIP starts from: its column removals were not
+    // mip(), which a MIP's LPs start from: its column removals were not
     // measured.
     bool column_removal_dual_ratio = true;
 
@@ -815,28 +815,13 @@ struct DualSimplexOptions {
         return cost_perturbation_logical_jitter.value_or(pricing == PricingStrategy::SteepestEdge);
     }
 
-    /// The defaults before #609, all of them, final_dual_tolerance off (on
-    /// since #685) and final_primal_tolerance off (on since #695), the DSE
-    /// bundle off (on since #666): the Cost rule,
-    /// no kept or exact pivot weights, and Auto's fallback kept across
-    /// solves (auto_dse_each_solve, on since #775), and no warm box pass or
-    /// exact warm DSE weights (warm_box_phase1, warm_exact_dse_init, on since
-    /// #774), and no kept basis on row removal (keep_basis_on_row_removal, on
-    /// since #776) or ratio test in the column-removal repair
-    /// (column_removal_dual_ratio, on since #785), and Auto scaling with
-    /// unrounded factors (Ruiz with scaling_round_pow2 since #786); the CLI's
-    /// --legacy-lp-defaults. The hard-stall guard (#640) and its backstop
-    /// (stall_cost_perturbation_logicals, #1078) stay on here.
-    [[nodiscard]] static DualSimplexOptions legacy();
-
-    /// What MipSolver's LPs start from (#894): legacy() with the faster row price
-    /// that keeps its path but for what its comment says, row_price_untracked. On
-    /// #869's panel, one thread, 2000 nodes and two repeats, every finished
-    /// search was legacy()'s, at 0.93 of its CPU time (geomean).
+    /// What MipSolver's LPs start from: an LP's defaults but for the fields
+    /// it sets, which are not better on a search's many short solves, or were
+    /// not measured there (#887, #954, #1063).
     [[nodiscard]] static DualSimplexOptions mip();
 };
 
-inline DualSimplexOptions DualSimplexOptions::legacy() {
+inline DualSimplexOptions DualSimplexOptions::mip() {
     DualSimplexOptions o;
     o.dse_fallback_rule = DseFallbackRule::Cost;
     o.retain_dse_weights = false;
@@ -862,18 +847,11 @@ inline DualSimplexOptions DualSimplexOptions::legacy() {
     o.lu_solve_drop_tolerance = 0.0;
     o.enable_bound_perturbation = true;
     o.row_price_nonbasic_only = false;
-    o.row_price_untracked = false;
     o.final_dual_tolerance = 0.0;
     o.final_primal_tolerance = 0.0;
     o.auto_dse_each_solve = false;
     o.keep_basis_on_row_removal = false;
     o.column_removal_dual_ratio = false;
-    return o;
-}
-
-inline DualSimplexOptions DualSimplexOptions::mip() {
-    DualSimplexOptions o = legacy();
-    o.row_price_untracked = true;
     return o;
 }
 

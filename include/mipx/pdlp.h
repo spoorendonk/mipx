@@ -121,9 +121,9 @@ struct PdlpOptions {
     /// Set to true by the caller to stop the solve.
     const std::atomic<bool>* stop_flag = nullptr;
 
-    // The simplex that cleans up after it runs on
-    // DualSimplexOptions::legacy(), the defaults before #609.
-    bool legacy_simplex = false;
+    // The simplex that cleans up after it runs on the options of a MIP's LPs,
+    // DualSimplexOptions::mip(), as at a MIP's root.
+    bool mip_simplex = false;
 
     // Optional decay rules. A fraction in (0, 1) enables a rule.
     Real restart_gap_decay = 0.0;

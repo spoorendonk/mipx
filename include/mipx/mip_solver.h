@@ -996,8 +996,8 @@ public:
     [[nodiscard]] RootLpPolicy getRootLpPolicy() const { return root_lp_policy_; }
     /// Options of every dual simplex the search creates (root, racing root,
     /// node and heuristic LPs), under the two settings below, which are set on
-    /// each, and its own deadlines. The search keeps the path of the defaults
-    /// before #609, DualSimplexOptions::mip(): the new ones solved 52 against
+    /// each, and its own deadlines. The search starts from
+    /// DualSimplexOptions::mip(): an LP's defaults solved 52 against
     /// 50 of #869's 60 panel runs, but 36 against 41 of 80 on held-out models,
     /// at 1.15 times the node LP time per iteration (#887). In a later
     /// panel run, mip() plus only lu_forrest_tomlin and lu_singleton_prepass
@@ -1006,7 +1006,7 @@ public:
     /// A model loaded with no integers and no native SOS sets is solved on
     /// DualSimplexOptions{} unless this is called.
     /// They reach the sub-MIPs' LPs too, but not the simplex that cleans up
-    /// after a barrier or PDLP root (setLegacyCrossoverSimplex).
+    /// after a barrier or PDLP root, which stays on DualSimplexOptions::mip().
     /// final_primal_tolerance (#695) applies to a model without integers or SOS
     /// sets only: the search prunes on an Infeasible, and presolve's and the
     /// cuts' rounding can be all of an infeasibility under 1e-7.
@@ -1050,10 +1050,6 @@ public:
     // and why this is off: at a cap of 1e10 it changes too few models to judge.
     void setRootLpFolding(bool enabled) { root_lp_folding_ = enabled; }
     [[nodiscard]] bool getRootLpFolding() const { return root_lp_folding_; }
-    /// The crossover clean-up's and PDLP's simplex on the defaults before #609
-    /// (BarrierOptions::legacy_simplex, PdlpOptions::legacy_simplex). On: the
-    /// path the search's own LPs keep, without the faster passes of mip().
-    void setLegacyCrossoverSimplex(bool enabled) { legacy_crossover_simplex_ = enabled; }
     /// Charge dual-simplex pivot-row assembly for the work it performs.
     void setDualRowPriceActualWork(bool enabled) { dual_row_price_actual_work_ = enabled; }
     /// Keep DSE weights in every dual simplex the search creates, overriding
@@ -2844,7 +2840,6 @@ private:
     static constexpr std::uint64_t kRootLpWorkCap = 10'000'000'000;
     static constexpr double kRootFoldMaxNonzeros = 0.9;  // see setRootLpFolding()
     std::optional<std::uint64_t> root_lp_work_cap_;      // unset: see getRootLpWorkCap()
-    bool legacy_crossover_simplex_ = true;
     bool dual_row_price_actual_work_ = false;
     // Unset: the LP options' own retain_dse_weights (#666).
     std::optional<bool> dual_retain_dse_weights_;

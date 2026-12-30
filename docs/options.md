@@ -484,11 +484,9 @@ Refinement of the root LP's solution (MIP):
   --exact-repair-passes N                 Repair passes per round (default 2)
   --exact-rational-scale S                That denominator (default 1000000)
 
-Dual simplex (LPs; on a MIP only --dual-option, --legacy-lp-defaults, --dual-retain-dse-weights, --dual-row-price-actual-work and --dual-devex-stall-switch):
+Dual simplex (LPs; on a MIP only --dual-option, --dual-retain-dse-weights, --dual-row-price-actual-work and --dual-devex-stall-switch):
   --dual-option NAME=VALUE                Set a DualSimplexOptions field by its name, after every
                                           other --dual option. Repeatable
-  --legacy-lp-defaults                    Older LP and presolve defaults, under any option given
-                                          beside it. On a MIP only the speed changes (default off)
   --dual-pricing auto|dse|devex           Row pricing: auto is dual steepest edge with a fallback to
                                           Devex (default auto)
   --dual-dse-fallback cost|highs          When auto pricing falls back: by the share of work

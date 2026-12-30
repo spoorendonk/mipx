@@ -145,17 +145,13 @@ HelpGroup dualSimplexGroup(const CliOptions& c) {
     const char* const crash[] = {"off", "gub", "network"};
     const char* const scaling[] = {"auto", "equilibration", "geomean", "ruiz", "pow2"};
     return {
-        "Dual simplex (LPs; on a MIP only --dual-option, --legacy-lp-defaults, "
+        "Dual simplex (LPs; on a MIP only --dual-option, "
         "--dual-retain-dse-weights, --dual-row-price-actual-work and --dual-devex-stall-switch)",
         {
             {"--dual-option", "NAME=VALUE",
              "Set a DualSimplexOptions field by its name, after every other --dual option. "
              "Repeatable",
              ""},
-            {"--legacy-lp-defaults", "",
-             "Older LP and presolve defaults, under any option given beside it. On a MIP only the "
-             "speed changes",
-             onOff(c.legacy_lp_defaults)},
             {"--dual-pricing", "auto|dse|devex",
              "Row pricing: auto is dual steepest edge with a fallback to Devex",
              nameOf(lp.pricing, pricing)},

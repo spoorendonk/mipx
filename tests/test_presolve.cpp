@@ -40,6 +40,16 @@ using Catch::Matchers::WithinRel;
 // Test helpers
 // =============================================================================
 
+/// The member defaults without three rules that would reduce many of the small
+/// models here before the rule under test does.
+static PresolveOptions narrowOptions() {
+    PresolveOptions o;
+    o.enable_free_col_substitution = false;
+    o.enable_single_equation_dual_fixing = false;
+    o.enable_dependent_equations = false;
+    return o;
+}
+
 /// Build a problem with a fixed variable (lb == ub).
 /// min x + y  s.t. x + y <= 5, x = 3 (fixed), y >= 0
 static LpProblem buildFixedVarProblem() {
@@ -1007,7 +1017,6 @@ TEST_CASE("Presolve: an LP's implied bounds are put back, a MIP's kept", "[preso
 // count towards another round (#844). On a MIP they always count.
 TEST_CASE("Presolve: rounds that only move bounds stop on request", "[presolve]") {
     CHECK_FALSE(PresolveOptions{}.skip_bound_only_rounds);
-    CHECK_FALSE(PresolveOptions::legacy().skip_bound_only_rounds);
     CHECK_FALSE(PresolveOptions::mip().skip_bound_only_rounds);
     CHECK(PresolveOptions::dualSimplex().skip_bound_only_rounds);
 
@@ -1078,7 +1087,6 @@ TEST_CASE("Presolve: rounds that only move bounds stop on request", "[presolve]"
 // its own back.
 TEST_CASE("Presolve: a zero-cost column keeps its implied bounds on request", "[presolve]") {
     CHECK_FALSE(PresolveOptions{}.keep_zero_cost_implied_bounds);
-    CHECK_FALSE(PresolveOptions::legacy().keep_zero_cost_implied_bounds);
 
     LpProblem lp = buildImpliedUpperBoundProblem(VarType::Continuous);
     lp.obj = {0.0, -2.0};
@@ -1416,7 +1424,7 @@ LpProblem parallelColumnsModel(Real c0, Real c1, Real c2, Real x0_upper, Real x1
 }
 
 PresolveOptions withParallelCols() {
-    PresolveOptions options = PresolveOptions::legacy();
+    PresolveOptions options = narrowOptions();
     options.enable_parallel_cols = true;
     return options;
 }
@@ -2022,7 +2030,7 @@ LpProblem freeColModel(Sense sense, std::vector<Real> obj, const std::vector<Rea
 }
 
 PresolveOptions withFreeColSubstitution() {
-    PresolveOptions options = PresolveOptions::legacy();
+    PresolveOptions options = narrowOptions();
     options.enable_free_col_substitution = true;
     return options;
 }
@@ -2130,7 +2138,7 @@ TEST_CASE("Presolve: free column substitution leaves what it cannot take", "[pre
         return freeColModel(Sense::Minimize, {2, -1, 1}, {a0, 1, 1}, 0.0, x0_upper, type, 4.0, 4.0);
     };
     SECTION("option off") {
-        CHECK(substitutions(eq(VarType::Continuous, kInf, 1.0), PresolveOptions::legacy()) == 0);
+        CHECK(substitutions(eq(VarType::Continuous, kInf, 1.0), narrowOptions()) == 0);
     }
     SECTION("integer column") {
         CHECK(substitutions(eq(VarType::Integer, kInf, 1.0), withFreeColSubstitution()) == 0);
@@ -2586,7 +2594,7 @@ TEST_CASE("Presolve: a doubleton's projected bound is taken however close", "[pr
     // x0 = -5e-5 to 0, missing the row by 5e-5 (#325).
     const auto lp = buildDoubletonNearBoundProblem(0.0, 1.000000005);
     Presolver presolver;
-    const auto full = presolveSolvePostsolve(lp, presolver, PresolveOptions::legacy());
+    const auto full = presolveSolvePostsolve(lp, presolver, narrowOptions());
     CHECK(presolver.stats().doubleton_eq_changes >= 1);
     CHECK(pointViolation(lp, full) <= 1e-6);
     CHECK(std::abs(full[0] + 10000.0 * full[1] - 10000.0) <= 1e-9 * 10000.0);
@@ -4129,7 +4137,7 @@ namespace {
 /// The options of the fill-in tests: forcing rows and dual fixing off, so the
 /// doubleton equation is what reduces the model.
 PresolveOptions doubletonFillOptions(bool fill_in) {
-    PresolveOptions opts = PresolveOptions::legacy();
+    PresolveOptions opts = narrowOptions();
     opts.enable_forcing_rows = false;
     opts.enable_dual_fixing = false;
     opts.enable_doubleton_fill_in = fill_in;
@@ -4306,7 +4314,7 @@ namespace {
 /// The options of the aggregator tests (#348): forcing rows, dual fixing and
 /// doubleton equations off, so the aggregator is what reduces the model.
 PresolveOptions aggregatorOptions(bool aggregator) {
-    PresolveOptions opts = PresolveOptions::legacy();
+    PresolveOptions opts = narrowOptions();
     opts.enable_forcing_rows = false;
     opts.enable_dual_fixing = false;
     opts.enable_doubleton_aggregation = false;
@@ -5247,8 +5255,8 @@ TEST_CASE("Presolve: a long aggregator pass is kept only if it halves the entrie
     };
     SECTION("on for a MIP only") {
         CHECK(PresolveOptions::mip().enable_aggregator_long_pass);
-        for (const auto& lp_defaults : {PresolveOptions{}, PresolveOptions::dualSimplex(),
-                                        PresolveOptions::barrier(), PresolveOptions::legacy()}) {
+        for (const auto& lp_defaults :
+             {PresolveOptions{}, PresolveOptions::dualSimplex(), PresolveOptions::barrier()}) {
             CHECK_FALSE(lp_defaults.enable_aggregator_long_pass);
         }
     }
@@ -8295,7 +8303,7 @@ TEST_CASE("Regression #659: a badly scaled feasible LP solves through the defaul
         {"defaults", PresolveOptions{}, false},
         {"no forcing rows", no_forcing, false},
         {"no dual fixing", no_dual_fixing, false},
-        {"legacy", PresolveOptions::legacy(), false}};
+        {"narrow", narrowOptions(), false}};
     for (const auto& [name, opts, gives_up] : option_sets) {
         CAPTURE(name);
         Presolver presolver;
@@ -8660,7 +8668,7 @@ TEST_CASE("Presolve keeps a bound divided out of a large rounded side outside th
     // side by up to half an ulp, which 1e-3 makes 5e-7 of x.
     constexpr Real kA = 1e-3;
     constexpr Real kC = -1234567.1;
-    PresolveOptions options = PresolveOptions::legacy();
+    PresolveOptions options = narrowOptions();
     options.enable_dual_fixing = false;
     Index rounded_inward = 0;
     for (int n = 0; n < 40; ++n) {
@@ -8695,7 +8703,7 @@ TEST_CASE("Presolve fixes a column by an equation as loaded, large side or not (
                                        {{b, b, {{0, a}}},
                                         {-kInf, x + 3.0, {{0, 1.0}, {1, -1.0}, {2, 2.0}}},
                                         {-kInf, x + 9.0, {{0, 1.0}, {1, 3.0}, {2, -1.0}}}});
-        PresolveOptions options = PresolveOptions::legacy();
+        PresolveOptions options = narrowOptions();
         options.enable_dual_fixing = false;
         Presolver presolver;
         presolver.setOptions(options);
@@ -9815,7 +9823,7 @@ TEST_CASE("Regression #942: presolve's own displacements do not make a model inf
 
     for (const LpProblem* lp : {&tie, &tie_and_fixed, &tie_and_side, &small_coefficient,
                                 &enumerated, &covered, &scaled, &substituted}) {
-        for (const auto& options : {PresolveOptions{}, PresolveOptions::legacy(),
+        for (const auto& options : {PresolveOptions{}, narrowOptions(),
                                     PresolveOptions::dualSimplex(), PresolveOptions::mip()}) {
             for (const bool intersect : {false, true}) {
                 CAPTURE(lp->num_rows, lp->num_cols, intersect);
@@ -10722,7 +10730,7 @@ LpProblem dominatedModel(Real cx, Real sign, Real f_lower = -kInf, Real f_upper 
 }
 
 PresolveOptions dominatedOptions(bool on) {
-    PresolveOptions o = PresolveOptions::legacy();
+    PresolveOptions o = narrowOptions();
     o.enable_dominated_columns = on;
     return o;
 }
@@ -11023,7 +11031,7 @@ TEST_CASE("Presolve: dominated columns from implied row-dual bounds", "[presolve
 namespace {
 
 PresolveOptions dependentOptions(bool on) {
-    PresolveOptions o = PresolveOptions::legacy();
+    PresolveOptions o = narrowOptions();
     o.enable_dependent_equations = on;
     return o;
 }
@@ -11087,7 +11095,7 @@ TEST_CASE("Presolve: dependent equations through the rank-revealing LU", "[preso
     SECTION("off: nothing is dropped") {
         const LpProblem lp = dependentModel(25.0);
         Presolver presolver;
-        const auto full = presolveSolvePostsolve(lp, presolver, PresolveOptions::legacy());
+        const auto full = presolveSolvePostsolve(lp, presolver, narrowOptions());
         CHECK(presolver.stats().dependent_equation_changes == 0);
         CHECK(pointViolation(lp, full) <= 1e-6);
     }
@@ -11103,7 +11111,7 @@ TEST_CASE("Presolve: dependent equations through the rank-revealing LU", "[preso
 namespace {
 
 PresolveOptions dualImpliedOptions(bool on) {
-    PresolveOptions o = PresolveOptions::legacy();
+    PresolveOptions o = narrowOptions();
     o.enable_dual_implied_equations = on;
     return o;
 }
@@ -11146,7 +11154,6 @@ TEST_CASE("Presolve: dual implied equations convert a row tight at every optimum
         CHECK(PresolveOptions::dualSimplex().enable_dual_implied_equations);
         CHECK_FALSE(PresolveOptions{}.enable_dual_implied_equations);
         CHECK_FALSE(PresolveOptions::mip().enable_dual_implied_equations);
-        CHECK_FALSE(PresolveOptions::legacy().enable_dual_implied_equations);
         CHECK(convertedInOneRound(dualImpliedModel(), false) == 0);
     }
     SECTION("at its lower side") {
@@ -12578,7 +12585,7 @@ LpProblem cutoffCoverModel(Sense sense, Real offset) {
 
 /// Only the cutoff pass, and what drops the columns and rows it decides.
 PresolveOptions cutoffOnlyOptions() {
-    PresolveOptions options = PresolveOptions::legacy();
+    PresolveOptions options = narrowOptions();
     options.enable_activity_bound_tightening = false;
     options.enable_dual_fixing = false;
     return options;
@@ -13240,7 +13247,7 @@ TEST_CASE("Presolve: setNoSubstitution keeps columns, substitutedCols names the 
                                   {2, 1, -1.0},
                                   {2, 2, 1.0}});
         };
-        const PresolveOptions options = PresolveOptions::legacy();
+        const PresolveOptions options = narrowOptions();
         CHECK(run(pair(1.5), options, {}) == Pairs{{1, 0}});
         CHECK(run(pair(1.5), options, {0, 1, 0}) == Pairs{{0, 0}});
         CHECK(run(pair(1.5), options, {1, 1, 0}).empty());

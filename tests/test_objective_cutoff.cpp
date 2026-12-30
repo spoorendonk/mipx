@@ -80,7 +80,7 @@ DualSimplexSolver makeSolver(const LpProblem& lp, bool legacy) {
     DualSimplexSolver solver;
     solver.setVerbose(false);
     if (legacy) {
-        solver.setOptions(DualSimplexOptions::legacy());  // the search's
+        solver.setOptions(DualSimplexOptions::mip());  // the search's
     }
     solver.load(lp);
     return solver;

@@ -417,12 +417,6 @@ TEST_CASE("Incremental: measureDualInfeasibility after a basic column's removal"
 // each removed row's nonbasic logical into it first.
 // ---------------------------------------------------------------------------
 
-TEST_CASE("Incremental: keep_basis_on_row_removal is on by default and off in legacy()",
-          "[incremental]") {
-    CHECK(DualSimplexOptions{}.keep_basis_on_row_removal);
-    CHECK_FALSE(DualSimplexOptions::legacy().keep_basis_on_row_removal);
-}
-
 static DualSimplexSolver keepBasisSolver(const LpProblem& lp, bool keep) {
     DualSimplexSolver solver;
     DualSimplexOptions opts;
@@ -665,12 +659,6 @@ static LpProblem withoutCols(const LpProblem& lp, const std::vector<Index>& cols
     }
     out.matrix = SparseMatrix(lp.num_rows, kept, std::move(trips));
     return out;
-}
-
-TEST_CASE("Incremental: column_removal_dual_ratio is on by default and off in legacy()",
-          "[incremental]") {
-    CHECK(DualSimplexOptions{}.column_removal_dual_ratio);
-    CHECK_FALSE(DualSimplexOptions::legacy().column_removal_dual_ratio);
 }
 
 TEST_CASE("Incremental: column_removal_dual_ratio keeps the basis dual feasible", "[incremental]") {

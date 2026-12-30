@@ -913,17 +913,6 @@ struct PresolveOptions {
     }
 
     [[nodiscard]] bool operator==(const PresolveOptions&) const = default;
-
-    /// The defaults before #609; the CLI's --legacy-lp-defaults. Later
-    /// defaults stay: enable_column_gap_implied_equations (#677) and
-    /// enable_doubleton_cancellation (#716).
-    [[nodiscard]] static PresolveOptions legacy() {
-        PresolveOptions o;
-        o.enable_free_col_substitution = false;
-        o.enable_single_equation_dual_fixing = false;
-        o.enable_dependent_equations = false;
-        return o;
-    }
 };
 
 // ---- Presolver --------------------------------------------------------------

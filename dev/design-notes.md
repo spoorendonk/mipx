@@ -27,8 +27,8 @@ solver default, the sparse storage, BLAS or SIMD code.
 ## Defaults
 
 - `MipSolver` does not start from the LP defaults but from
-  `DualSimplexOptions::mip()`: `legacy()`, the defaults before #609, with the
-  faster passes that keep its path.
+  `DualSimplexOptions::mip()`, which lists each field that differs. A change
+  that keeps the path belongs in both, without a switch (#1128).
 - A presolve default belongs where it was measured. `PresolveOptions`' member
   defaults are an LP's under any method; a rule that only one LP method's
   panel or a MIP panel supports goes on in `PresolveOptions::dualSimplex()`,
@@ -60,7 +60,7 @@ solver default, the sparse storage, BLAS or SIMD code.
 
 "FT" in the code is not always Forrest-Tomlin. Only the default LP path has
 the true update (the spike in U, one row eta per update). The MIP's dual
-simplex and `--legacy-lp-defaults` keep the product form under the same name
+simplex keeps the product form under the same name
 (`SparseLU::updateFromFtranColumn`, `applyFTSparse`, `applyFTTransposeSparse`).
 
 ## Storage and kernels

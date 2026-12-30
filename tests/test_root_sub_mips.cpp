@@ -747,7 +747,7 @@ TEST_CASE("Root sub-MIPs: a sub-MIP's root LP takes over the work cap", "[rootsu
     CHECK(resolved_in_nested > 0);
 
     const LpProblem lp = randomModel(rng, 5);
-    const DualSimplexOptions options = DualSimplexOptions::legacy();
+    const DualSimplexOptions options = DualSimplexOptions::mip();
     MipSolver without_cap;
     loadSubMip(without_cap, lp, {.lp_options = options});
     CHECK(without_cap.getRootLpWorkCap() == 0);
@@ -806,7 +806,7 @@ TEST_CASE("Root sub-MIPs: a sub-MIP's node limit counts its own sub-MIPs'", "[ro
 TEST_CASE("Root sub-MIPs: a sub-MIP leaves out the whole solve's defaults", "[rootsubmip]") {
     std::mt19937 rng(874);
     LpProblem lp = randomModel(rng, 5);
-    const DualSimplexOptions options = DualSimplexOptions::legacy();
+    const DualSimplexOptions options = DualSimplexOptions::mip();
     const SubMipSettings settings{.lp_options = options, .presolve = true, .cuts = true};
     const auto loaded = [&] {
         MipSolver sub;
@@ -838,7 +838,7 @@ TEST_CASE("Root sub-MIPs: a sub-MIP leaves out the whole solve's defaults", "[ro
 TEST_CASE("Nested sub-MIP cut rounds: from level 2 on, and passed on", "[rootsubmip]") {
     std::mt19937 rng(9770);
     const LpProblem lp = randomModel(rng, 5);
-    const DualSimplexOptions options = DualSimplexOptions::legacy();
+    const DualSimplexOptions options = DualSimplexOptions::mip();
     for (const Int rounds : {0, 5}) {
         for (const Int level : {0, 1, 2, 3}) {
             CAPTURE(rounds, level);
@@ -901,7 +901,7 @@ TEST_CASE("Nested sub-MIP cut rounds: reach the nested sub-MIPs", "[rootsubmip]"
 TEST_CASE("Sub-MIP defaults: a sub-MIP keeps them and passes the share on", "[rootsubmip]") {
     std::mt19937 rng(10940);
     const LpProblem lp = randomModel(rng, 5);
-    const DualSimplexOptions options = DualSimplexOptions::legacy();
+    const DualSimplexOptions options = DualSimplexOptions::mip();
     REQUIRE(lp.hasIntegers());
     const MipSolver whole;
     CHECK(whole.getNodeCuts());
@@ -1004,7 +1004,7 @@ TEST_CASE("Sub-MIP defaults: the parent's work moves the end of the root cuts", 
 TEST_CASE("Sub-MIP presolve: the aggregator's refusal limit reaches it", "[rootsubmip]") {
     std::mt19937 rng(1114);
     LpProblem lp = randomKnapsacks(rng, 40, 5);
-    const DualSimplexOptions options = DualSimplexOptions::legacy();
+    const DualSimplexOptions options = DualSimplexOptions::mip();
     for (const double share : {0.0, 0.5}) {
         CAPTURE(share);
         MipSolver sub;
@@ -1114,7 +1114,7 @@ TEST_CASE("Root cut work limit: ends the loop after its first round", "[rootsubm
 TEST_CASE("Sub-MIP plunging: a sub-MIP takes the depth and passes it on", "[rootsubmip]") {
     std::mt19937 rng(9470);
     const LpProblem lp = randomModel(rng, 5);
-    const DualSimplexOptions options = DualSimplexOptions::legacy();
+    const DualSimplexOptions options = DualSimplexOptions::mip();
     for (const Int depth : {0, 7}) {
         CAPTURE(depth);
         MipSolver sub;
@@ -1168,7 +1168,7 @@ TEST_CASE("Sub-MIP plunging: the sub-MIPs plunge and the solve's tree does not",
         root_plunged += rootPlungeNodes(on);
         rins_plunged += on.getSubMipRinsStats().sub_mip_plunge_nodes;
 
-        const DualSimplexOptions options = DualSimplexOptions::legacy();
+        const DualSimplexOptions options = DualSimplexOptions::mip();
         for (const Int depth : {0, 100}) {
             CAPTURE(depth);
             NestedSubMips nested;
@@ -1193,7 +1193,7 @@ TEST_CASE("Sub-MIP plunging: the sub-MIPs plunge and the solve's tree does not",
 
 TEST_CASE("Root sub-MIPs: they take central rounding while there is no incumbent", "[rootsubmip]") {
     std::mt19937 rng(10200);
-    const DualSimplexOptions options = DualSimplexOptions::legacy();
+    const DualSimplexOptions options = DualSimplexOptions::mip();
     Int without_point = 0;
     Int in_sub_mip = 0;
     for (Int k = 0; k < 10; ++k) {
@@ -1253,7 +1253,7 @@ TEST_CASE("Root sub-MIPs: the cutoff reaches the sub-MIP", "[rootsubmip]") {
         }
         ++solved;
         CAPTURE(k, *optimum);
-        const DualSimplexOptions options = DualSimplexOptions::legacy();
+        const DualSimplexOptions options = DualSimplexOptions::mip();
         SubMipSettings settings{.lp_options = options, .node_limit = 1000, .presolve = true};
         settings.cutoff = *optimum + 1.0;
         const MipResult found = solveSubMip(lp, settings, Deadline{});
@@ -1682,7 +1682,7 @@ TEST_CASE("Sub-MIP RINS: it needs the root sub-MIPs and a level below the last",
         const LpProblem lp = randomModel(rng, 4 + k % 5);
         CAPTURE(k);
         // As a sub-MIP: RINS runs in its tree, down to the level before the last.
-        const DualSimplexOptions options = DualSimplexOptions::legacy();
+        const DualSimplexOptions options = DualSimplexOptions::mip();
         SubMipSettings settings{.lp_options = options, .node_limit = 1000, .submip_rins = true};
         for (const Int level :
              {0, 1, MipSolver::kMaxRootSubMipLevel - 1, MipSolver::kMaxRootSubMipLevel}) {
@@ -1897,7 +1897,7 @@ TEST_CASE("Sub-MIP RINS: its limit is where its rule starts to say no", "[rootsu
 
 TEST_CASE("LP iteration limit: it ends a solve and those nested in it", "[rootsubmip]") {
     std::mt19937 rng(9710);
-    const DualSimplexOptions options = DualSimplexOptions::legacy();
+    const DualSimplexOptions options = DualSimplexOptions::mip();
     Int limited = 0;
     Int nested_cut = 0;  // Solves whose sub-MIPs' trees ended at what was left.
     Int finished = 0;
@@ -2185,7 +2185,7 @@ TEST_CASE("Stall limit: the root sub-MIPs take it and the solve's tree does not"
 
 TEST_CASE("Stall limit: on by default, but not in nested sub-MIPs", "[rootsubmip]") {
     std::mt19937 rng(8813);
-    const DualSimplexOptions options = DualSimplexOptions::legacy();
+    const DualSimplexOptions options = DualSimplexOptions::mip();
     Int stalled = 0;
     Int nested_ran = 0;
     for (Int k = 0; k < 20; ++k) {
@@ -2228,7 +2228,7 @@ TEST_CASE("Stall limit: on by default, but not in nested sub-MIPs", "[rootsubmip
 
 TEST_CASE("Stall limit: the sub-MIPs nested in a sub-MIP do not take it", "[rootsubmip]") {
     std::mt19937 rng(8812);
-    const DualSimplexOptions options = DualSimplexOptions::legacy();
+    const DualSimplexOptions options = DualSimplexOptions::mip();
     Int stalled = 0;
     Int nested_ran = 0;
     for (Int k = 0; k < 200; ++k) {

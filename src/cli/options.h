@@ -320,8 +320,6 @@ struct CliOptions {
     mipx::Int exact_max_rounds = 2;
     mipx::Int exact_repair_passes = 2;
     double exact_rational_scale = 1.0e6;
-    // The LP defaults before #609, under any flag given beside it.
-    bool legacy_lp_defaults = false;
     bool dual_idiot_crash = false;
     mipx::TriangularCrash dual_triangular_crash = mipx::TriangularCrash::Off;
     int dual_primal_devex_override = -1;  // -1: keep the solver's default
@@ -374,7 +372,7 @@ struct CliOptions {
     bool dual_path_stats = false;
     // Merges the rows and columns of an LP that colour refinement cannot tell
     // apart, after presolve (foldLp, #612). Unset, it is on for the dual
-    // simplex and off for the other LP methods and under --legacy-lp-defaults
+    // simplex and off for the other LP methods
     // (#826: on #667's panel folding made the dual simplex faster overall,
     // with the same answers; the others were not measured).
     std::optional<bool> lp_folding;

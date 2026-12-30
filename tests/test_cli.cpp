@@ -1332,10 +1332,8 @@ TEST_CASE("CLI: the aggregator is an LP default for --dual and --barrier", "[cli
         CHECK(run.mentions("aggregator=1"));
         CHECK_FALSE(run.mentions("Presolve opt-in rules:"));
     }
-    for (const char* flags :
-         {"--pdlp", "--concurrent-root", "--dual --no-presolve-aggregator",
-          "--dual --legacy-lp-defaults", "--barrier --no-gpu --no-presolve-aggregator",
-          "--barrier --no-gpu --legacy-lp-defaults"}) {
+    for (const char* flags : {"--pdlp", "--concurrent-root", "--dual --no-presolve-aggregator",
+                              "--barrier --no-gpu --no-presolve-aggregator"}) {
         INFO(flags);
         const auto run = runSolver(model + flags);
         CHECK(run.exit_code == 0);
@@ -1359,12 +1357,9 @@ TEST_CASE("CLI: the aggregator is an LP default for --dual and --barrier", "[cli
 TEST_CASE("CLI: a MIP does not report the LP-only default presolve rules", "[cli]") {
     // #609: dependent equations runs on LPs only, so on a MIP switching it
     // off changes nothing and is not reported.
-    for (const char* flag : {"--no-presolve-dependent-equations", "--legacy-lp-defaults"}) {
-        INFO(flag);
-        const auto run = runFeatures(flag);
-        CHECK(run.exit_code == 0);
-        CHECK_FALSE(run.mentions("Presolve default rules off:"));
-    }
+    const auto run = runFeatures("--no-presolve-dependent-equations");
+    CHECK(run.exit_code == 0);
+    CHECK_FALSE(run.mentions("Presolve default rules off:"));
     // Implied equations (#621) runs on MIPs too.
     CHECK(runFeatures("--no-presolve-implied-equations --no-presolve-dependent-equations")
               .mentions("Presolve default rules off: implied-equations\n"));
@@ -1425,43 +1420,6 @@ TEST_CASE("CLI: a MIP takes the MIP presolve rule defaults", "[cli]") {
     CHECK(mip_defaults.mentions("presolve_dual_fixing=on"));
 }
 
-TEST_CASE("CLI: --legacy-lp-defaults restores the old defaults under any flag", "[cli]") {
-    // x is free, so the slack basis is dual infeasible: the box phase 1 of
-    // the new defaults (#609) runs, and its line is printed.
-    const std::string model =
-        "'" + testDataDir() + "/presolve_aggregator.lp' --dual --threads 1 --no-presolve ";
-    for (const char* flags :
-         {"", "--legacy-lp-defaults --dual-box-phase1", "--dual-box-phase1 --legacy-lp-defaults"}) {
-        INFO(flags);
-        const auto run = runSolver(model + flags);
-        CHECK(run.exit_code == 0);
-        CHECK(run.mentions("Objective: -7.0000000000e+00"));
-        CHECK(run.mentions("Box phase 1:"));
-    }
-    for (const char* flags : {"--legacy-lp-defaults", "--legacy-lp-defaults --dual-no-box-phase1",
-                              "--dual-no-box-phase1"}) {
-        INFO(flags);
-        const auto run = runSolver(model + flags);
-        CHECK(run.exit_code == 0);
-        CHECK(run.mentions("Objective: -7.0000000000e+00"));
-        CHECK_FALSE(run.mentions("Box phase 1:"));
-    }
-    // The presolve half, in either order.
-    const std::string presolved =
-        "'" + testDataDir() + "/presolve_aggregator.lp' --dual --threads 1 ";
-    CHECK(runSolver(presolved + "--legacy-lp-defaults")
-              .mentions("Presolve default rules off: aggregator dependent-equations "
-                        "dual-implied-equations aggregator-cancellation "
-                        "skip-bound-only-rounds\n"));
-    for (const char* flags : {"--legacy-lp-defaults --presolve-dependent-equations",
-                              "--presolve-dependent-equations --legacy-lp-defaults"}) {
-        INFO(flags);
-        CHECK(runSolver(presolved + flags)
-                  .mentions("Presolve default rules off: aggregator dual-implied-equations "
-                            "aggregator-cancellation skip-bound-only-rounds\n"));
-    }
-}
-
 TEST_CASE("CLI: --presolve-aggregator reaches presolve", "[cli]") {
     const std::string model = "'" + testDataDir() + "/presolve_aggregator.lp' --dual --threads 1 ";
     const auto off = runSolver(model + "--no-presolve-aggregator");
@@ -1496,7 +1454,6 @@ TEST_CASE("CLI: the aggregator and doubleton fill-in keep zero-cost boxes for --
         {"--dual", 1},
         {"--dual --no-presolve-aggregator", 2},
         {"--dual --no-presolve-aggregator --presolve-doubleton-fill-in", 1},
-        {"--dual --presolve-aggregator --legacy-lp-defaults", 2},
         {"--pdlp --presolve-aggregator", 2},
     };
     for (const auto& [flags, relaxed] : cases) {
@@ -1627,7 +1584,7 @@ TEST_CASE("CLI: --root-lp-work-cap reaches the root LP", "[cli][mip]") {
     CHECK(runSolver(base).mentions(" of 10000000000 after "));  // the default
     CHECK_FALSE(runSolver(base + "--root-lp-work-cap 0").mentions("Root LP work: "));
     // LP options the user gives hold for the whole root.
-    CHECK_FALSE(runSolver(base + "--legacy-lp-defaults").mentions("Root LP work: "));
+    CHECK_FALSE(runSolver(base + "--dual-option pricing=auto").mentions("Root LP work: "));
     const auto below = runSolver(base + "--root-lp-work-cap 1000000000000");
     CHECK(below.mentions("Root LP work: "));
     CHECK(below.mentions(" of 1000000000000 after "));
@@ -1737,12 +1694,9 @@ TEST_CASE("CLI: --lp-folding folds, lifts and keeps the verdict", "[cli]") {
             const auto plain =
                 runSolver("'" + path + "' --dual --quiet --no-lp-folding" + presolve);
             const auto folded = runSolver("'" + path + "' --dual --quiet --lp-folding" + presolve);
-            // The dual simplex folds by default (#826); the barrier does not,
-            // and --legacy-lp-defaults keeps it off.
+            // The dual simplex folds by default (#826); the barrier does not.
             const auto by_default = runSolver("'" + path + "' --dual --quiet" + presolve);
             const auto barrier = runSolver("'" + path + "' --barrier --quiet" + presolve);
-            const auto legacy =
-                runSolver("'" + path + "' --dual --quiet --legacy-lp-defaults" + presolve);
             CHECK(plain.exit_code == 0);
             CHECK(folded.exit_code == 0);
             CHECK(by_default.exit_code == 0);
@@ -1753,7 +1707,6 @@ TEST_CASE("CLI: --lp-folding folds, lifts and keeps the verdict", "[cli]") {
             CHECK(folded.mentions("Folding:"));
             CHECK(by_default.mentions("Folding:"));
             CHECK_FALSE(barrier.mentions("Folding:"));
-            CHECK_FALSE(legacy.mentions("Folding:"));
             // Crossover (#654) keeps the verdict, with lazy rows too, whose
             // reduced costs come from a solve of some of the rows.
             for (const char* lazy : {"", " --lazy-rows"}) {
@@ -2195,8 +2148,8 @@ TEST_CASE("CLI: --dual-option goes on a MIP's LP options last", "[cli][mip]") {
     const auto plain = solve("");
     REQUIRE(plain.work > 0.0);
     CHECK(solve("--dual-option pricing=devex") != plain);
-    // At its legacy() value it changes nothing, so the other fields are
-    // legacy()'s too, not an LP's.
+    // At its mip() value it changes nothing, so the other fields are
+    // mip()'s too, not an LP's.
     CHECK(solve("--dual-option lu_forrest_tomlin=off") == plain);
 
     // MipSolver sets the next two fields over its LP options, from settings
@@ -2221,22 +2174,17 @@ TEST_CASE("CLI: --dual-option goes on a MIP's LP options last", "[cli][mip]") {
 
 TEST_CASE("CLI: --dual-final-dual-tol reaches the dual simplex", "[cli]") {
     const std::string base = "'" + testDataDir() + "/grid2_master_0001.mps' --dual --no-presolve ";
-    // On at 1e-9 by default (#685); 0 and --legacy-lp-defaults turn it off.
+    // On at 1e-9 by default (#685); 0 turns it off.
     const auto off = runSolver(base + "--dual-path-stats --dual-final-dual-tol 0");
-    const auto legacy = runSolver(base + "--dual-path-stats --legacy-lp-defaults");
     const auto on = runSolver(base + "--dual-path-stats --dual-final-dual-tol 1e-9");
     const auto dflt = runSolver(base + "--dual-path-stats");
-    const auto legacy_on =
-        runSolver(base + "--dual-path-stats --legacy-lp-defaults --dual-final-dual-tol 1e-9");
-    for (const auto* run : {&off, &legacy, &on, &dflt, &legacy_on}) {
+    for (const auto* run : {&off, &on, &dflt}) {
         CHECK(run->exit_code == 0);
         CHECK(run->mentions("Objective: 3.0407800000e+06"));
     }
     CHECK_FALSE(off.mentions("Path clean-up:"));
-    CHECK_FALSE(legacy.mentions("Path clean-up:"));
     CHECK(on.mentions("Path clean-up: final dual tolerance applied"));
     CHECK(dflt.mentions("Path clean-up: final dual tolerance applied"));
-    CHECK(legacy_on.mentions("Path clean-up: final dual tolerance applied"));
 
     for (const char* invalid : {"-1e-9", "1e-7", "1e-9x", "x"}) {
         INFO(invalid);

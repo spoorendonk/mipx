@@ -78,20 +78,12 @@ bool parsePresolveRuleFlag(std::string_view arg, PresolveRuleSettings& settings)
 }
 
 /// The presolve options a solve starts from: `options`, its
-/// presolveDefaults(), with --legacy-lp-defaults's rules from
-/// PresolveOptions::legacy(), and the command line's `settings` over both,
-/// whatever their order.
-mipx::PresolveOptions resolvePresolveRules(bool mip, mipx::PresolveOptions options, bool legacy,
+/// presolveDefaults(), with the command line's `settings` over them.
+mipx::PresolveOptions resolvePresolveRules(mipx::PresolveOptions options,
                                            const PresolveRuleSettings& settings) {
-    // A MIP takes only the rules whose member default legacy() changes.
-    const mipx::PresolveOptions lp_defaults = mip ? mipx::PresolveOptions{} : options;
-    const mipx::PresolveOptions legacy_defaults = mipx::PresolveOptions::legacy();
     for (std::size_t r = 0; r < kNumPresolveRuleFlags; ++r) {
-        const auto option = kPresolveRuleFlags[r].option;
         if (settings[r]) {
-            options.*option = *settings[r];
-        } else if (legacy && legacy_defaults.*option != lp_defaults.*option) {
-            options.*option = legacy_defaults.*option;
+            options.*kPresolveRuleFlags[r].option = *settings[r];
         }
     }
     return options;
@@ -157,9 +149,6 @@ int Cli::run(int argc, char* argv[]) {
     }
 
     filename = argv[1];
-    for (int i = 2; i < argc; ++i) {
-        legacy_lp_defaults |= std::string_view(argv[i]) == "--legacy-lp-defaults";
-    }
 
     // Parse optional arguments.
     for (int i = 2; i < argc; ++i) {
@@ -1180,8 +1169,6 @@ int Cli::run(int argc, char* argv[]) {
                 return 1;
             }
             dual_option_assignments.push_back(assignment);
-        } else if (arg == "--legacy-lp-defaults") {
-            // Read before the loop: flags beside it win, whatever the order.
         } else if (arg == "--lp-folding") {
             lp_folding = true;
         } else if (arg == "--no-lp-folding") {
@@ -1485,7 +1472,6 @@ int Cli::run(int argc, char* argv[]) {
         }
         // The barrier's options for an LP, but for those of a single solve.
         mipx::BarrierOptions barrier_options;
-        barrier_options.legacy_simplex = legacy_lp_defaults;
         barrier_options.algorithm = barrier_augmented        ? mipx::BarrierAlgorithm::CpuAugmented
                                     : barrier_ne.has_value() ? *barrier_ne
                                     : barrier_gpu ? mipx::BarrierAlgorithm::Auto
@@ -1505,7 +1491,7 @@ int Cli::run(int argc, char* argv[]) {
         const mipx::PresolveOptions presolve_defaults =
             presolveDefaults(is_mip, lp_mode, mipx::barrierMayUseGpu(barrier_options));
         mipx::PresolveOptions presolve_opts =
-            resolvePresolveRules(is_mip, presolve_defaults, legacy_lp_defaults, presolve_rules);
+            resolvePresolveRules(presolve_defaults, presolve_rules);
         if (presolve_probing_time) {
             presolve_opts.probing_time_limit = *presolve_probing_time;
         }
@@ -1553,10 +1539,6 @@ int Cli::run(int argc, char* argv[]) {
             solver.setVerbose(verbose);
             solver.setPresolve(presolve);
             solver.setRootPresolveOptions(presolve_opts);
-            if (legacy_lp_defaults) {
-                solver.setLpOptions(mipx::DualSimplexOptions::legacy());
-                solver.setLegacyCrossoverSimplex(true);
-            }
             solver.setCutsEnabled(cuts_enabled);
             solver.setDualRowPriceActualWork(dual_row_price_actual_work);
             if (dual_retain_dse_weights) {
@@ -2327,7 +2309,7 @@ int Cli::run(int argc, char* argv[]) {
             // The zero-cost columns these two rules leave one-sided stall the
             // dual simplex (#843).
             presolve_opts.keep_zero_cost_implied_bounds =
-                lp_mode == LpMode::Dual && !legacy_lp_defaults &&
+                lp_mode == LpMode::Dual &&
                 (presolve_opts.enable_aggregator || presolve_opts.enable_doubleton_fill_in);
             mipx::Presolver presolver;
             presolver.setOptions(presolve_opts);
@@ -2506,7 +2488,6 @@ int Cli::run(int argc, char* argv[]) {
                     mipx::PdlpSolver solver;
                     auto popts = pdlp_options;
                     popts.verbose = verbose;
-                    popts.legacy_simplex = legacy_lp_defaults;
                     popts.use_gpu = barrier_gpu;
                     popts.gpu_min_rows = barrier_gpu_min_rows;
                     popts.gpu_min_nnz = barrier_gpu_min_nnz;
@@ -2524,9 +2505,7 @@ int Cli::run(int argc, char* argv[]) {
                 }
                 mipx::DualSimplexSolver solver;
                 solver.setVerbose(verbose);
-                mipx::DualSimplexOptions dopts = legacy_lp_defaults
-                                                     ? mipx::DualSimplexOptions::legacy()
-                                                     : mipx::DualSimplexOptions{};
+                mipx::DualSimplexOptions dopts;
                 dopts.enable_idiot_crash = dual_idiot_crash;
                 dopts.triangular_crash = dual_triangular_crash;
                 if (dual_primal_devex_override >= 0) {
@@ -2671,8 +2650,7 @@ int Cli::run(int argc, char* argv[]) {
             auto secondsSince = [](mipx::SolveClock::time_point start) {
                 return std::chrono::duration<double>(mipx::SolveClock::now() - start).count();
             };
-            const bool fold_lp =
-                lp_folding.value_or(lp_mode == LpMode::Dual && !legacy_lp_defaults);
+            const bool fold_lp = lp_folding.value_or(lp_mode == LpMode::Dual);
             std::optional<mipx::LpFold> fold;
             if (fold_lp) {
                 fold = mipx::foldLp(working);
@@ -2725,8 +2703,7 @@ int Cli::run(int argc, char* argv[]) {
                 const double time_left =
                     time_limit >= 0.0 ? std::max(0.0, time_limit - secondsSince(t0)) : -1.0;
                 mipx::DualSimplexSolver simplex;
-                auto simplex_options = legacy_lp_defaults ? mipx::DualSimplexOptions::legacy()
-                                                          : mipx::DualSimplexOptions{};
+                mipx::DualSimplexOptions simplex_options;
                 // As the barrier's and PDLP's crossover: the warm box pass (on
                 // since #774) was not measured on a crossover basis, nor was
                 // power-of-two Ruiz scaling (#786), nor the final primal

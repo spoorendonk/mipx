@@ -15,8 +15,8 @@
 //
 // --dual-pricing defaults to dse (#556 profiles the DSE arm), not
 // mipx-solve's auto; --dual-lu-update and --dual-lu-dense-switch default to
-// pf and off, mipx-solve's before #609 (--legacy-lp-defaults), not its
-// defaults now, which are ft and 0.7. --dual-lu-prepass (off) sets
+// pf and off, as the LPs of a MIP have them, not an
+// LP's defaults, which are ft and 0.7. --dual-lu-prepass (off) sets
 // SparseLU::setSingletonPrepass on the bench's SparseLU only, not on the
 // solve, so on and off factorize the same basis, and in the same way
 // --dual-lu-low-fill (off) SparseLU::setLowFillPivotSearch,
@@ -290,7 +290,7 @@ int main(int argc, char** argv) {
     // The path that reached the recorded bases, so the solver's defaults
     // (#609) do not move them, nor the logical jitter pure DSE now gets by
     // default (#642).
-    DualSimplexOptions dopts = DualSimplexOptions::legacy();
+    DualSimplexOptions dopts = DualSimplexOptions::mip();
     dopts.pricing = opt.pricing;
     dopts.cost_perturbation_logical_jitter = false;
     dopts.lu_forrest_tomlin = opt.forrest_tomlin;
