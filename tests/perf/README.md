@@ -380,6 +380,14 @@ or copies too: they make a harmful change fail more often, not a neutral one. So
 pass alone does not show a gain. State the time ratio with its error, and next to
 main against main.
 
+**A second draw (#1113).** A change that adds much code or is hard to take back
+needs a second, fresh draw, and becomes a default only if it passes the whole rule
+on both. A change that does nothing passes both in about 4 % of cases. Commit the
+register with the first draw, then run the same command again: it leaves out the
+models already listed for the issue. Where too few are left, as can happen with
+`--follows`, it draws nothing and says so: settle on the issue, before any run,
+whether a smaller draw will do. Every other change needs one draw.
+
 What it costs: these models are not unread, so over many changes a default can be
 fitted to them. New copies do not remove that, as they change the search path and
 not the model. The random draws and the models left out limit it, and so does a
