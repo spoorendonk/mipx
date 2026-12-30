@@ -540,8 +540,6 @@ Dual simplex (LPs; on a MIP only --dual-option, --legacy-lp-defaults, --dual-ret
   --dual-lu-logical-first on|off          Pivot the basis's unit columns first (default on)
   --dual-lu-threshold-search on|off       HiGHS's pivot search in factorizations of large bases
                                           (default on)
-  --dual-lu-fast-setup on|off             Cheaper setup of the factorization, with the same pivots
-                                          (default on)
   --dual-dense-row-price                  Compute every pivot row by a dense scan (default off)
   --dual-[no-]row-price-nonbasic          Compute the pivot row over the nonbasic columns only
                                           (default on)

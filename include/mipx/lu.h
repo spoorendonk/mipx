@@ -267,27 +267,8 @@ public:
     /// Eliminations the last factorization's singleton pre-pass took.
     [[nodiscard]] Index prepassStepsForTesting() const { return prepass_steps_; }
 
-    /// Cut the factorization's setup around the Markowitz kernel (#576),
-    /// with the same pivots and the same factors: skip detectBTF where it
-    /// cannot find blocks (dim * dim > 2e6, past its own work cap), read the
-    /// basis columns without SparseMatrix::col's per-call CSC check, and remap
-    /// U's columns to elimination order inside finishUStorage's spread pass,
-    /// counting its column-wise copy there too. After the singleton
-    /// pre-pass, without a BTF permutation, it also builds the Markowitz
-    /// kernel's structures for the kernel's rows and columns only, in an
-    /// index space of their own (#579), and takes the column singletons' U
-    /// rows straight from the pre-pass's row-wise copy in finishUStorage
-    /// rather than copying them out entry by entry first (#580); under
-    /// setRowSingletonsFirst only those of setLogicalFirst's unit columns,
-    /// the others are copied out. There, when
-    /// the filter drops no basis entry, the pre-pass reads the basis through
-    /// views of the matrix's CSC instead of a copy, and L's adjacency and
-    /// supernode detection jump the runs of steps with empty etas (#581).
-    /// Off by default.
-    void setFastSetup(bool enable) { fast_setup_ = enable; }
-    [[nodiscard]] bool fastSetup() const { return fast_setup_; }
     /// The last factorization's kernel dimension: dim, or the rows the
-    /// pre-pass left when the fast setup built the kernel in its own space.
+    /// pre-pass left when it built the kernel in its own space (#579).
     [[nodiscard]] Index kernelDimForTesting() const { return kernel_dim_; }
     /// The last factorization's pre-pass read the basis through views of the
     /// matrix's CSC, not a copy (#581).
@@ -315,8 +296,8 @@ public:
     /// pivot sequence, the entry order in U and the FT updates' later
     /// choices can differ, while the kernel and the fill stay as they were
     /// up to a column count's ties among the peeled steps. Takes effect only
-    /// with the singleton pre-pass and the fast setup on, and without a BTF
-    /// permutation (the fast setup's kernel-local space). Off by default.
+    /// with the singleton pre-pass on, and without a BTF permutation (the
+    /// kernel-local space, #579). Off by default.
     void setLogicalFirst(bool enable) { logical_first_ = enable; }
     [[nodiscard]] bool logicalFirst() const { return logical_first_; }
     /// Unit-column steps the last factorization took first (setLogicalFirst).
@@ -653,7 +634,7 @@ private:
         std::vector<Index> col;
         std::vector<Real> val;
     };
-    /// U rows still in the pre-pass's row-wise basis copy (fast setup, #580):
+    /// U rows still in the pre-pass's row-wise basis copy (#580):
     /// step s's, s < steps, is row row_perm_[s] of the copy without its pivot
     /// column col_perm_[s]. The first whole_steps of them (setLogicalFirst's
     /// unit steps) have no pivot entry in the copy, which leaves their columns
@@ -683,15 +664,14 @@ private:
     /// comes in as the packed starts (size dim+1) and leaves as the rows'
     /// places. Returns false if the deadline passes.
     ///
-    /// With remap_cols, packed holds internal columns c, and each becomes
+    /// packed holds internal columns c, and each becomes
     /// col_perm_inv_[col_to_orig[c]] (col_to_orig null: the identity).
     /// The first steps' rows may come from `rows` or from `unit_cols`, not
-    /// both; either needs remap_cols and a null col_to_orig. u_start_ counts
+    /// both; either needs a null col_to_orig. u_start_ counts
     /// unit_cols' entries but not those of rows, and packed holds neither.
     /// packed is left with unspecified contents.
-    bool finishUStorage(const Deadline& deadline, PackedURows& packed, bool remap_cols,
-                        const Index* col_to_orig, const URowSource* rows,
-                        const UColSource* unit_cols);
+    bool finishUStorage(const Deadline& deadline, PackedURows& packed, const Index* col_to_orig,
+                        const URowSource* rows, const UColSource* unit_cols);
 
     Index dim_ = 0;
     // Number of BTF diagonal blocks the last factorization was confined to
@@ -745,7 +725,6 @@ private:
     Real dense_switch_density_ = 0.0;
     bool singleton_prepass_ = false;
     bool row_singletons_first_ = false;
-    bool fast_setup_ = false;
     bool prepass_views_ = false;
     Index kernel_dim_ = 0;
     bool threshold_pivot_search_ = false;

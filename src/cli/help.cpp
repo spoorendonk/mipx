@@ -228,8 +228,6 @@ HelpGroup dualSimplexGroup(const CliOptions& c) {
             {"--dual-lu-threshold-search", "on|off",
              "HiGHS's pivot search in factorizations of large bases",
              onOff(lp.lu_threshold_pivot_search)},
-            {"--dual-lu-fast-setup", "on|off",
-             "Cheaper setup of the factorization, with the same pivots", onOff(lp.lu_fast_setup)},
             {"--dual-dense-row-price", "", "Compute every pivot row by a dense scan",
              onOff(c.dual_dense_row_price)},
             {"--dual-[no-]row-price-nonbasic", "",

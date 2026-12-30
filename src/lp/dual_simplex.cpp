@@ -3445,7 +3445,6 @@ LpResult DualSimplexSolver::solveFromCurrentBasis(const Deadline& deadline) {
     lu_.setFtDropTolerance(lu_ft_drop_tol);
     lu_.setDenseSwitchDensity(options_.lu_dense_switch_density);
     lu_.setSingletonPrepass(options_.lu_singleton_prepass);
-    lu_.setFastSetup(options_.lu_fast_setup);
     lu_.setThresholdPivotSearch(options_.lu_threshold_pivot_search);
     lu_.setLogicalFirst(options_.lu_logical_first);
     lu_.setWorkRefactorRatio(lu_work_ratio);

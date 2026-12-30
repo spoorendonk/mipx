@@ -298,10 +298,6 @@ struct DualSimplexOptions {
     // the fallback. On by default (#860); off under legacy(), so the MIP's
     // dual simplex keeps the crash basis.
     bool singular_backtrack = true;
-    // Cut the factorization's setup around its kernel, same pivots
-    // (SparseLU::setFastSetup, #576). On by default (#609); the CLI's
-    // --dual-lu-fast-setup off.
-    bool lu_fast_setup = true;
     // The factorization's pivot search on bases of dimension 500 and up is
     // HiGHS's thresholded row and column search, other pivots
     // (SparseLU::setThresholdPivotSearch, #577). On by default (#609); the
@@ -309,9 +305,8 @@ struct DualSimplexOptions {
     bool lu_threshold_pivot_search = true;
     // The factorization pivots the basis's unit columns (its logicals among
     // them) first, as HiGHS's buildSimple does; pivots move
-    // (SparseLU::setLogicalFirst, #582). Needs lu_fast_setup and the
-    // singleton pre-pass. On by default (#609); the CLI's
-    // --dual-lu-logical-first off.
+    // (SparseLU::setLogicalFirst, #582). Needs the singleton
+    // pre-pass. On by default (#609); the CLI's --dual-lu-logical-first off.
     bool lu_logical_first = true;
     // BTRAN's L^-T stage scatters over a row-wise copy of L, as HiGHS's does,
     // instead of taking each reached step's dot product
@@ -916,7 +911,6 @@ inline DualSimplexOptions DualSimplexOptions::legacy() {
     o.lu_singleton_prepass = false;
     o.lu_row_singletons_first = false;
     o.singular_backtrack = false;
-    o.lu_fast_setup = false;
     o.lu_threshold_pivot_search = false;
     o.lu_logical_first = false;
     o.lu_work_refactor_ratio = 0.0;
