@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <optional>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -188,9 +189,12 @@ private:
     void saveColIds(Index col);
 
     /// What undoTrial needs. Entries from `pool_size` on are the trial's own.
+    /// No member may have a default initializer: those are unusable until
+    /// PresolveMatrix is complete, and std::optional may ask before that
+    /// whether Trial is default constructible, as the assertion does.
     struct Trial {
-        std::size_t pool_size = 0;
-        Index num_entries = 0;
+        std::size_t pool_size;
+        Index num_entries;
         std::vector<Index> row_size;
         std::vector<Index> col_size;
         std::vector<std::pair<Index, Real>> old_values;  // by entry, in order
@@ -200,6 +204,7 @@ private:
         std::vector<unsigned char> row_saved;
         std::vector<unsigned char> col_saved;
     };
+    static_assert(std::is_default_constructible_v<Trial>);
 
     // Pool. A dead entry keeps its row and column, so lists stay sorted.
     std::vector<Index> entry_row_;
