@@ -98,6 +98,7 @@ add_library(mipx STATIC
     presolve/enumeration.cpp
     presolve/presolve_probing.cpp
     presolve/propagator_domain.cpp
+    presolve/set_rows.cpp
     presolve/lp_folding.cpp
     lp/lazy_rows.cpp
     lp/sifting.cpp

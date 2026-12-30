@@ -29,6 +29,7 @@
 #include "../heuristics/pre_root_feasibility_jump.h"
 #include "../heuristics/pre_root_local_mip.h"
 #include "../lp/lp_crossover.h"
+#include "../presolve/set_rows.h"
 #include "conflict_ray.h"
 #include "conflict_watches.h"
 #include "dropped_nodes_line.h"
@@ -1663,6 +1664,23 @@ void addSos2PropagationStats(Sos2PropagationStats& total, const Sos2PropagationS
     total.fixings += delta.fixings;
     total.member_visits += delta.member_visits;
     total.prunes += delta.prunes;
+}
+
+/// The presolved model's set packing, partitioning and covering rows (#1137),
+/// if it has any.
+void logSetRows(Logger& log, const LpProblem& problem) {
+    const SetRowCounts counts = countSetRows(problem);
+    const Index labelled = counts.packing + counts.partitioning + counts.covering;
+    if (labelled == 0) {
+        return;
+    }
+    const auto percent = [&](Index rows) { return 100.0 * rows / counts.rows; };
+    log.log(
+        "Set rows: %d of %d rows (%.1f%%): %d packing (%.1f%%), %d partitioning (%.1f%%), "
+        "%d covering (%.1f%%)\n\n",
+        labelled, counts.rows, percent(labelled), counts.packing, percent(counts.packing),
+        counts.partitioning, percent(counts.partitioning), counts.covering,
+        percent(counts.covering));
 }
 
 /// The line of --symmetry-detect (#1051).
@@ -8811,6 +8829,10 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     if (const auto& point = loaded_jump_point != nullptr ? *loaded_jump_point : restart_point;
         !point.empty() && !presolver.isInfeasible()) {
         restart_guide_ = did_presolve ? presolver.mapForward(point) : point;
+    }
+
+    if (verbose_ && !presolver.isInfeasible()) {
+        logSetRows(log_, working_problem);
     }
 
     // Report-only (#1051): nothing below reads what it finds, and its work is
