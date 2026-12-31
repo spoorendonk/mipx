@@ -108,6 +108,14 @@ turn on.
   has both. This one takes 0.6 s on the mean and keeps 41 %; 10,000 million
   visits keep 92 % and take 20 s. Dense models lose most: splice1k1 gets no
   better point from it, and needs a much higher limit.
+- **The set search stays off, by one run** (#1147, `--pre-root-set-search`).
+  Judged with these limits on 20 of the 53 models it takes, four permuted copies
+  each, 300 s, one thread: 24 of 80 runs solved against 25 without it, and the
+  rule wants no fewer. The run lost is a copy of n2seq36q; on another copy of it
+  the search cuts 235 s to 14 s. The mean gap is 26.54 % against 26.75 %,
+  smaller on four models and the same on the other 16.
+  The time ratio, 0.92 with a standard error of 15 %, rests on n2seq36q too:
+  0.997 without it, a reading made after the result.
 - **Sub-MIPs have a whole solve's defaults** (#1094,
   `--submip-defaults-share 0.01`), all but the tableau cuts, #1108's four, a
   clique table above 2000 binaries, the root restart, the cut LPs' cost
