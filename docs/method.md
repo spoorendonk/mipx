@@ -517,6 +517,7 @@ With $H$ the LP iterations spent on sub-MIPs, each scaled by the share of column
 | `--pre-root-fj` | on | on, off |
 | `--pre-root-local-mip` | on | on, off |
 | `--pre-root-local-mip-improve` | off | on, off; on starts LocalMIP from the best point too |
+| `--pre-root-set-search` | off | on, off; on runs a [local search](https://arxiv.org/abs/1604.08448) on set covering and partitioning models |
 | `--root-feasjump-restarts` | 4 | passes after the cuts, 0 to 4 |
 | `--root-lp-rounding-iterations` | 10000 | LP iterations; 0 for none |
 | `--root-heur-max-int-inf` | 12 | fractional columns |

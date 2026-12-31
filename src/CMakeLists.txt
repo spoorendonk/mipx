@@ -75,6 +75,7 @@ add_library(mipx STATIC
     heuristics/feasibility_jump.cpp
     heuristics/pre_root_feasibility_jump.cpp
     heuristics/pre_root_local_mip.cpp
+    heuristics/set_local_search.cpp
     heuristics/gpu_improve.cpp
     heuristics/gpu_improve_worker.cpp
     heuristics/gpu_jump.cpp

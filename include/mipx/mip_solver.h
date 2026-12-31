@@ -1150,6 +1150,17 @@ public:
     /// Run it from the best point too when there is one, for a better one.
     void setPreRootLocalMipImprove(bool enabled) { pre_root_local_mip_improve_ = enabled; }
     [[nodiscard]] bool getPreRootLocalMipImprove() const { return pre_root_local_mip_improve_; }
+    /// Run a local search for set covering and partitioning models before the root LP, for a
+    /// first point or a better one. Off by default. It runs only where all columns after
+    /// presolve are 0/1 and at least half of the rows are covering or partitioning rows.
+    void setPreRootSetSearchEnabled(bool enabled) { pre_root_set_search_enabled_ = enabled; }
+    [[nodiscard]] bool getPreRootSetSearchEnabled() const { return pre_root_set_search_enabled_; }
+    /// Its work limit, in millions of matrix nonzeros visited (at least 1). It also stops
+    /// after a tenth of the time left.
+    void setPreRootSetSearchWork(Int millions) {
+        pre_root_set_search_work_ = std::max<Int>(1, millions);
+    }
+    [[nodiscard]] Int getPreRootSetSearchWork() const { return pre_root_set_search_work_; }
     /// Search for better points on a GPU beside the solve, from its first point to its end,
     /// in a thread of its own. Off by default. Needs a build with a GPU device, and nothing
     /// runs without one. A solve with it does not repeat exactly, unless
@@ -2859,6 +2870,8 @@ private:
     bool pre_root_local_mip_enabled_ = true;
     Int pre_root_local_mip_work_ = 400;
     bool pre_root_local_mip_improve_ = false;
+    bool pre_root_set_search_enabled_ = false;
+    Int pre_root_set_search_work_ = 4000;
     bool gpu_improve_enabled_ = false;
     bool gpu_improve_lp_points_enabled_ = true;
     bool gpu_improve_repeatable_ = false;

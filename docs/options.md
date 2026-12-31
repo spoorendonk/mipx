@@ -276,6 +276,11 @@ Primal heuristics (MIP):
                                           most 200000 visits a nonzero (default 400)
   --[no-]pre-root-local-mip-improve       Run it from the best point too, for a better one. Needs
                                           --pre-root-local-mip (default off)
+  --[no-]pre-root-set-search              A local search for set covering and partitioning models
+                                          before the root LP, for a first point or a better one
+                                          (default off)
+  --pre-root-set-search-work N            Its work limit, in millions of nonzeros visited, and at
+                                          most a tenth of the time left (default 4000)
   --[no-]gpu-improve                      Search for better points on the GPU beside the solve, from
                                           its first point on. Needs a build with Metal; runs do not
                                           repeat exactly without --gpu-improve-repeatable (default

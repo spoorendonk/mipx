@@ -40,6 +40,7 @@ add_executable(mipx-tests
     test_parity_system.cpp
     test_dominated_columns.cpp
     test_set_rows.cpp
+    test_set_local_search.cpp
     test_mod_k_aggregation.cpp
     test_path_separator.cpp
     test_tableau_separator.cpp
@@ -131,6 +132,7 @@ set_property(SOURCE test_presolve_matrix.cpp test_presolve_clique_table.cpp test
     test_parity_system.cpp
     test_dominated_columns.cpp
     test_set_rows.cpp
+    test_set_local_search.cpp
     test_mod_k_aggregation.cpp test_path_separator.cpp test_cover_lifting.cpp
     test_sparse_work_vector.cpp test_clique_separator.cpp
     APPEND PROPERTY INCLUDE_DIRECTORIES

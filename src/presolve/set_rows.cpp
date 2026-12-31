@@ -53,9 +53,9 @@ SetRow classifySetRow(const LpProblem& problem, Index i) {
     return SetRow::kGeneral;
 }
 
-SetRowCounts countSetRows(const LpProblem& problem) {
+SetRowCounts countSetRows(const LpProblem& problem, Index added_rows) {
     SetRowCounts counts;
-    for (Index i = 0; i < problem.num_rows; ++i) {
+    for (Index i = 0; i < problem.num_rows - added_rows; ++i) {
         if (problem.matrix.row(i).size() == 0 ||
             (std::isinf(problem.row_lower[i]) && std::isinf(problem.row_upper[i]))) {
             continue;

@@ -822,6 +822,12 @@ class MipSolver:
     def set_pre_root_local_mip_improve(self, enabled: bool) -> None:
         """The option ``--pre-root-local-mip-improve``."""
 
+    def set_pre_root_set_search_enabled(self, enabled: bool) -> None:
+        """The option ``--pre-root-set-search``."""
+
+    def set_pre_root_set_search_work(self, millions: int) -> None:
+        """The option ``--pre-root-set-search-work``."""
+
     def set_gpu_improve_enabled(self, enabled: bool) -> None:
         """The option ``--gpu-improve``."""
 

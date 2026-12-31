@@ -159,6 +159,8 @@ struct CliOptions {
     std::optional<bool> pre_root_local_mip;
     std::optional<mipx::Int> pre_root_local_mip_work;
     std::optional<bool> pre_root_local_mip_improve;
+    std::optional<bool> pre_root_set_search;
+    std::optional<mipx::Int> pre_root_set_search_work;
     std::optional<bool> gpu_improve;
     std::optional<bool> gpu_improve_lp_points;
     std::optional<bool> gpu_improve_repeatable;

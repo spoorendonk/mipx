@@ -843,6 +843,20 @@ int Cli::run(int argc, char* argv[]) {
             pre_root_local_mip_improve = true;
         } else if (arg == "--no-pre-root-local-mip-improve") {
             pre_root_local_mip_improve = false;
+        } else if (arg == "--pre-root-set-search") {
+            pre_root_set_search = true;
+        } else if (arg == "--no-pre-root-set-search") {
+            pre_root_set_search = false;
+        } else if (arg == "--pre-root-set-search-work" && i + 1 < argc) {
+            const std::string_view value = argv[++i];
+            mipx::Int work = 0;
+            const auto end = value.data() + value.size();
+            const auto [parsed, ec] = std::from_chars(value.data(), end, work);
+            if (ec != std::errc{} || parsed != end || work < 1) {
+                std::fprintf(stderr, "--pre-root-set-search-work requires a positive integer\n");
+                return 1;
+            }
+            pre_root_set_search_work = work;
         } else if (arg == "--gpu-improve") {
             gpu_improve = true;
         } else if (arg == "--no-gpu-improve") {
@@ -1613,6 +1627,12 @@ int Cli::run(int argc, char* argv[]) {
             }
             if (pre_root_local_mip_improve) {
                 solver.setPreRootLocalMipImprove(*pre_root_local_mip_improve);
+            }
+            if (pre_root_set_search) {
+                solver.setPreRootSetSearchEnabled(*pre_root_set_search);
+            }
+            if (pre_root_set_search_work) {
+                solver.setPreRootSetSearchWork(*pre_root_set_search_work);
             }
             if (loaded_fj) {
                 solver.setFeasibilityJumpBeforePresolve(*loaded_fj);

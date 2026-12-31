@@ -34,6 +34,7 @@ struct SetRowCounts {
     Index covering = 0;
 };
 
-[[nodiscard]] SetRowCounts countSetRows(const LpProblem& problem);
+/// Without the model's last @p added_rows rows: those that the solver added.
+[[nodiscard]] SetRowCounts countSetRows(const LpProblem& problem, Index added_rows = 0);
 
 }  // namespace mipx

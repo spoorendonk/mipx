@@ -230,6 +230,8 @@ public:
         out["--pre-root-local-mip"] = getPreRootLocalMipEnabled();
         out["--pre-root-local-mip-work"] = getPreRootLocalMipWork();
         out["--pre-root-local-mip-improve"] = getPreRootLocalMipImprove();
+        out["--pre-root-set-search"] = getPreRootSetSearchEnabled();
+        out["--pre-root-set-search-work"] = getPreRootSetSearchWork();
         out["--gpu-improve"] = getGpuImproveEnabled();
         out["--gpu-improve-lp-points"] = getGpuImproveLpPointsEnabled();
         out["--gpu-improve-repeatable"] = getGpuImproveRepeatable();
@@ -731,6 +733,10 @@ NB_MODULE(_core, m) {
              "The option ``--pre-root-local-mip-work``.")
         .def("set_pre_root_local_mip_improve", &MipSolver::setPreRootLocalMipImprove, "enabled"_a,
              "The option ``--pre-root-local-mip-improve``.")
+        .def("set_pre_root_set_search_enabled", &MipSolver::setPreRootSetSearchEnabled, "enabled"_a,
+             "The option ``--pre-root-set-search``.")
+        .def("set_pre_root_set_search_work", &MipSolver::setPreRootSetSearchWork, "millions"_a,
+             "The option ``--pre-root-set-search-work``.")
         .def("set_gpu_improve_enabled", &MipSolver::setGpuImproveEnabled, "enabled"_a,
              "The option ``--gpu-improve``.")
         .def("set_gpu_improve_lp_points_enabled", &MipSolver::setGpuImproveLpPointsEnabled,

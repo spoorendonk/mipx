@@ -28,6 +28,7 @@
 #include "../heuristics/gpu_improve_worker.h"
 #include "../heuristics/pre_root_feasibility_jump.h"
 #include "../heuristics/pre_root_local_mip.h"
+#include "../heuristics/set_local_search.h"
 #include "../lp/lp_crossover.h"
 #include "../presolve/set_rows.h"
 #include "conflict_ray.h"
@@ -9516,6 +9517,30 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
                     : (search.timed_out ? "guard"
                                         : (search.solution && !improve ? "rejected" : "search")),
                 log_obj_sign_ * incumbent, improve ? " start=incumbent" : "",
+                std::chrono::duration<double>(Deadline::Clock::now() - now).count(), elapsed());
+        }
+    }
+    // A local search of its own for covering and partitioning models (#1142), on the
+    // solve's thread before there are others.
+    if (pre_root_set_search_enabled_ && !pre_root_stage_enabled && !restarted &&
+        !discrete_vars.empty() && !problem_.hasNativeSos() && timeLeft() > 0.0 &&
+        heuristic_detail::setLocalSearchApplies(problem_, symmetry_cuts_added)) {
+        const auto now = Deadline::Clock::now();
+        auto search = heuristic_detail::runSetLocalSearch(
+            problem_, Deadline::after(0.1 * timeLeft(now), now),
+            static_cast<std::uint64_t>(pre_root_set_search_work_) * 1000000, incumbent);
+        const bool accepted =
+            search.solution &&
+            acceptPreRootPoint(*search.solution, "pre_root_set_search", search.work);
+        total_work += static_cast<double>(search.work) * 1e-6;
+        if (verbose_) {
+            log_.log(
+                "Pre-root set search: work=%llu descents=%lld stop=%s point=%s objective=%.10e "
+                "spent=%.2fs time=%.2fs\n",
+                static_cast<unsigned long long>(search.work),
+                static_cast<long long>(search.descents), search.timed_out ? "guard" : "work",
+                accepted ? "better" : (search.solution ? "rejected" : "none"),
+                log_obj_sign_ * incumbent,
                 std::chrono::duration<double>(Deadline::Clock::now() - now).count(), elapsed());
         }
     }
