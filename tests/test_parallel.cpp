@@ -1112,6 +1112,14 @@ TEST_CASE("Parallel: tree workers keep the root cuts on request (#807)", "[paral
             solver.setConflictLpProofsEnabled(true);
             solver.setConflictRayShorteningEnabled(true);
             solver.setObjectivePropagationEnabled(false);
+            // These leave the tree few LP proofs, or none by the path its LPs
+            // take (#1167): an LP stopped at the cutoff has no ray, bounds a
+            // node inherits hold what a proof would find, and a good first
+            // incumbent or the objective's step closes nodes before their LPs.
+            solver.setLpObjectiveCutoffEnabled(false);
+            solver.setInheritBoundsEnabled(false);
+            solver.setPreRootFeasibilityJumpObjectiveWork(0);
+            solver.setObjectiveIntegralityEnabled(false);
         }
         if (stop_early) {
             solver.setNodeLimit(4);

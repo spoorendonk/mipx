@@ -4,6 +4,7 @@
 #include "../src/mip/conflict_watches.h"
 #include "../src/mip/dropped_nodes_line.h"
 #include "../src/mip/subtree_history.h"
+#include "cpu_clock.hpp"
 #include "logged_output.h"
 #include "mipx/io.h"
 #include "mipx/mip_solver.h"
@@ -1156,8 +1157,10 @@ static void checkSetCoverIncumbent(const LpProblem& lp, const std::vector<Real>&
 
 // #336: the time limit holds through the root stage. The root LP of this
 // model does not finish in 0.2 s, so a 0.2 s limit stops it there,
-// and the solve returns TimeLimit within the stated overrun. Wall-clock, so
-// [benchmark] keeps it out of the default suite (solver-regression label).
+// and the solve returns TimeLimit within the stated overrun. Both are CPU
+// time, so other work on the machine does not count as overrun (#1167), but how
+// far the root LP gets in it depends on the machine, so [benchmark] keeps it
+// out of the default suite (solver-regression label).
 TEST_CASE("MipSolver: time limit stops a root LP that does not finish in time",
           "[mip][benchmark][time_limit]") {
     constexpr double kLimit = 0.2;
@@ -1173,6 +1176,7 @@ TEST_CASE("MipSolver: time limit stops a root LP that does not finish in time",
         GENERATE(RootLpPolicy::DualDefault, RootLpPolicy::PdlpRoot, RootLpPolicy::BarrierRoot,
                  RootLpPolicy::ConcurrentRootExperimental);
     CAPTURE(static_cast<int>(policy));
+    const test::CpuClock cpu_clock;
     const bool runs_barrier =
         policy == RootLpPolicy::BarrierRoot || policy == RootLpPolicy::ConcurrentRootExperimental;
     const auto lp = buildSlowRootSetCover(400, runs_barrier ? 4000 : 40000, 8);
@@ -1182,46 +1186,65 @@ TEST_CASE("MipSolver: time limit stops a root LP that does not finish in time",
     solver.setRootLpPolicy(policy);
     solver.setTimeLimit(kLimit);
     solver.load(lp);
-    const auto t0 = std::chrono::steady_clock::now();
+    const auto t0 = SolveClock::now();
     const auto result = solver.solve();
-    const double wall =
-        std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    const double seconds = std::chrono::duration<double>(SolveClock::now() - t0).count();
 
     CHECK(result.status == Status::TimeLimit);
     CHECK(result.nodes <= 1);
     // A bound all the same (#1022), never below zero, as every cost is positive.
     CHECK(result.best_bound >= 0.0);
     CHECK(result.best_bound <= result.objective);
-    CHECK(wall <= kLimit + kAllowedOverrun);
+    CHECK(seconds <= kLimit + kAllowedOverrun);
     CHECK(result.time_seconds <= kLimit + kAllowedOverrun);
     checkSetCoverIncumbent(lp, result.solution);
 }
 
-// #351: the time limit holds through the tree. On this model the root
-// finishes well inside the limit and the tree's node and strong-branching
-// LPs run past it: before the tree's LPs got the time left, the solve
-// overran 8 s by 0.38 s here (32-core box, one thread), after by 0.01 s.
-// Wall-clock, so [benchmark] keeps it out of the default suite.
+// #351: the time limit holds through the tree: the solver of its node and
+// strong-branching LPs gets the time left, where they ran past the limit by
+// their own length. A stopped node LP shows that it did. A probe the limit
+// stops is not counted, and past the limit it can run for less than the overrun
+// allowed here: that it stops at its solver's deadline is
+// "ReliabilityBranching stops strong branching at a passed deadline".
+// A root without cuts and sub-MIPs is done after about 1 s and the tree has a
+// gap of 30 % left after 40 s, so the limit falls in the tree on a machine
+// several times slower or faster (#1167). CPU time, but still a limit in
+// seconds, so [benchmark] keeps it out of the default suite.
 TEST_CASE("MipSolver: time limit stops the tree's LPs", "[mip][benchmark][time_limit]") {
-    constexpr double kLimit = 8.0;
     constexpr double kAllowedOverrun = 0.2;
     const auto lp = buildSlowRootSetCover(400, 40000, 8);
-    MipSolver solver;
-    solver.setVerbose(false);
-    solver.setNumThreads(1);
-    solver.setTimeLimit(kLimit);
-    solver.load(lp);
-    const auto t0 = std::chrono::steady_clock::now();
-    const auto result = solver.solve();
-    const double wall =
-        std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    const test::CpuClock cpu_clock;
+    // How many node LPs the limit stopped: 1, or 0 where it fell elsewhere.
+    const auto stopped = [&](double limit, bool strong_branching) {
+        CAPTURE(limit, strong_branching);
+        MipSolver solver;
+        solver.setVerbose(false);
+        solver.setNumThreads(1);
+        solver.setCutsEnabled(false);
+        solver.setRootSubMipsEnabled(false);
+        solver.setStrongBranchingEnabled(strong_branching);
+        solver.setTimeLimit(limit);
+        solver.load(lp);
+        const auto t0 = SolveClock::now();
+        const auto result = solver.solve();
+        const double seconds = std::chrono::duration<double>(SolveClock::now() - t0).count();
 
-    CHECK(result.status == Status::TimeLimit);
-    CHECK(result.nodes > 1);  // the limit fell in the tree, not the root
-    CHECK(std::isfinite(result.best_bound));
-    CHECK(wall <= kLimit + kAllowedOverrun);
-    CHECK(result.time_seconds <= kLimit + kAllowedOverrun);
-    checkSetCoverIncumbent(lp, result.solution);
+        CHECK(result.status == Status::TimeLimit);
+        CHECK(result.nodes > 1);  // the limit fell in the tree, not the root
+        CHECK(std::isfinite(result.best_bound));
+        CHECK(seconds <= limit + kAllowedOverrun);
+        CHECK(result.time_seconds <= limit + kAllowedOverrun);
+        checkSetCoverIncumbent(lp, result.solution);
+        return solver.getLpStats().nodes_dropped_time_limit;
+    };
+    stopped(8.0, true);
+    // Without probes nine tenths of the tree's time are node LPs, so one of
+    // these limits falls in one, and the LP must have stopped there.
+    Int node_lps = 0;
+    for (double limit = 8.0; node_lps == 0 && limit < 10.0; limit += 0.4) {
+        node_lps = stopped(limit, false);
+    }
+    CHECK(node_lps == 1);
 }
 
 // #336, deterministic: with no time at all, every root policy, the race
@@ -1497,13 +1520,15 @@ TEST_CASE("MipSolver: a root LP at its work cap takes the basis of an LP's defau
 }
 
 // The limit falls in the second solve, and its bound is the one reported: the
-// first, at a cap of 1, proved no more than the columns' bound, zero.
-// Wall-clock, so [benchmark] keeps it out of the default suite.
+// first, at a cap of 1, proved no more than the columns' bound, zero. On this
+// model the second solve runs from 0.2 to 4 s of CPU time, so the limit falls in
+// it on a machine three times slower or faster (#1167). Still a limit in seconds,
+// so [benchmark] keeps it out of the default suite.
 TEST_CASE("MipSolver: a root LP stopped after its work cap keeps the better bound",
           "[mip][benchmark][time_limit]") {
     const bool maximize = GENERATE(false, true);
     CAPTURE(maximize);
-    auto lp = buildSlowRootSetCover(400, 40000, 8);
+    auto lp = buildSlowRootSetCover(3200, 40000, 8);
     const Real sign = maximize ? -1.0 : 1.0;
     if (maximize) {
         lp.sense = Sense::Maximize;
@@ -1511,10 +1536,13 @@ TEST_CASE("MipSolver: a root LP stopped after its work cap keeps the better boun
             c = -c;
         }
     }
+    const test::CpuClock cpu_clock;
     MipSolver solver;
     solver.setVerbose(false);
     solver.setNumThreads(1);
-    solver.setTimeLimit(0.4);
+    // Little work before the root LP.
+    solver.setPreRootFeasibilityJumpObjectiveWork(0);
+    solver.setTimeLimit(1.0);
     solver.setRootLpWorkCap(1);
     solver.load(lp);
     const auto result = solver.solve();
@@ -5372,6 +5400,11 @@ TEST_CASE("MIPLIB gt2 keeps pseudocost samples from a shared cutoff unit",
     solver.setHeuristicSeed(1);
     solver.setRootLpPolicy(RootLpPolicy::DualDefault);
     solver.setConflictLpProofsEnabled(true);
+    // The root's cuts and sub-MIPs close the model before there is a tree, and
+    // a node that inherits its parent's bounds has the clause's already.
+    solver.setCutsEnabled(false);
+    solver.setRootSubMipsEnabled(false);
+    solver.setInheritBoundsEnabled(false);
     solver.setGapTolerance(0.0);
     solver.setNodeLimit(1000);
     solver.setTimeLimit(kInf);
@@ -5383,6 +5416,7 @@ TEST_CASE("MIPLIB gt2 keeps pseudocost samples from a shared cutoff unit",
     constexpr Real optimum = 21166.0;
     CHECK(result.best_bound <= optimum + 1e-6);
     CHECK(result.objective >= optimum - 1e-6);
+    CHECK(solver.getConflictStats().lp_cutoff_proofs_learned > 0);
     CHECK(solver.getConflictStats().clause_pseudocost_updates > 0);
 }
 

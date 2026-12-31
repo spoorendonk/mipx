@@ -1,3 +1,4 @@
+#include "cpu_clock.hpp"
 #include "mipx/deadline.h"
 
 #include <atomic>
@@ -81,10 +82,7 @@ TEST_CASE("Deadline: the stop flag passes it whatever the time", "[deadline]") {
 }
 
 TEST_CASE("Deadline: on the CPU clock only work brings it closer", "[deadline]") {
-    struct CpuClock {
-        CpuClock() { SolveClock::useCpuTime(true); }
-        ~CpuClock() { SolveClock::useCpuTime(false); }
-    } const cpu_clock;
+    const test::CpuClock cpu_clock;
     const Deadline d = Deadline::after(0.2);
     std::this_thread::sleep_for(std::chrono::milliseconds(400));
     CHECK_FALSE(d.passed());
