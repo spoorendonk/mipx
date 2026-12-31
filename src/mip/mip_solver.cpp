@@ -2227,6 +2227,7 @@ void MipSolver::countProbeBudgetIterations(Int iterations) {
     probe_budget_iterations_ += iterations;
     branching_rule_.setSpentLpIterations(probe_budget_iterations_,
                                          branching_stats_.strong_branch_probe_iters);
+    branching_rule_.stepBudgetShare(branching_stats_);
 }
 
 void MipSolver::mergeNodeWorkStats(const NodeWorkStats& stats) {
@@ -11965,6 +11966,11 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
                     static_cast<long long>(branching_rule_.spentSearchIterations()),
                     static_cast<long long>(branching_rule_.spentProbeIterations()),
                     static_cast<long long>(branching_rule_.strongBranchLpBudget()));
+            }
+            if (branching_rule_.budgetByYield()) {
+                log_.log("Strong branching yield: paid=%d of %d share=1/%d\n",
+                         branching_stats_.strong_branch_paid, branching_stats_.strong_branch_calls,
+                         branching_rule_.budgetShareDivisor());
             }
         }
         if (cut_stats_.root_rounds > 0 || cut_stats_.tree_rounds > 0) {

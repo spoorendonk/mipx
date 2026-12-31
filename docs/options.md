@@ -354,6 +354,8 @@ Branching (MIP):
                                           branching (default 4)
   --[no-]strong-branch-lp-budget          Hold strong branching to a share of the search's LP
                                           iterations (default on)
+  --[no-]strong-branch-budget-by-yield    Raise that share while probes change the choice or close a
+                                          side, else lower it (default off)
   --probe-start basis|factors|factors-and-weights
                                           What a strong branching LP takes over from the node's LP
                                           (default factors)

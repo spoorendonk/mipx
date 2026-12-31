@@ -1,5 +1,7 @@
+#include "logged_output.h"
 #include "mipx/branching.h"
 #include "mipx/dual_simplex.h"
+#include "mipx/mip_solver.h"
 #include "mipx/symmetry.h"
 
 #include <catch2/catch_test_macros.hpp>
@@ -8,6 +10,8 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <string>
+#include <tuple>
 
 using namespace mipx;
 
@@ -1498,6 +1502,214 @@ TEST_CASE("Strong-branch LP budget lowers the samples a reliable column needs", 
     CHECK(branching.probeReliability() == 8);
 }
 
+TEST_CASE("The strong-branch LP budget's share follows the yield", "[branching]") {
+    ReliabilityBranching branching;
+    branching.reset(1);
+    branching.setStrongBranchLpBudgetEnabled(true);
+    const auto step = [&](std::int64_t probe_iterations, Int probed, Int paid) {
+        branching.setSpentLpIterations(80'000, probe_iterations);
+        BranchingTelemetry solve;
+        solve.strong_branch_calls = probed;
+        solve.strong_branch_paid = paid;
+        branching.stepBudgetShare(solve);
+        return branching.strongBranchLpBudget();
+    };
+    CHECK(step(5'000, 10, 10) == 35'000);  // Off by default.
+
+    branching.setBudgetByYield(true);
+    CHECK(step(4'999, 10, 10) == 35'000);
+    CHECK(step(5'000, 10, 5) == 45'000);
+    // Only what came since the last step counts: 5,000 iterations, 4 of 10.
+    CHECK(step(9'999, 20, 9) == 45'000);
+    CHECK(step(10'000, 20, 9) == 35'000);
+    // From 1/32 to all of the search's iterations.
+    CHECK(step(15'000, 30, 9) == 30'000);
+    CHECK(step(20'000, 40, 9) == 27'500);
+    CHECK(step(25'000, 50, 9) == 27'500);
+    Int paid = 9;
+    for (const std::int64_t budget : {30'000, 35'000, 45'000, 65'000, 105'000, 105'000}) {
+        paid += 10;
+        CHECK(step(25'000 + 500 * (paid - 9), 41 + paid, paid) == budget);
+    }
+    CHECK(branching.budgetShareDivisor() == 1);
+    branching.reset(1);
+    CHECK(branching.budgetShareDivisor() == 8);
+    CHECK(step(5'000, 2, 2) == 45'000);
+    CHECK(step(10'000, 102, 2) == 35'000);
+    branching.reset(1);
+    CHECK(step(5'000, 10, 0) == 30'000);
+}
+
+TEST_CASE("A selection pays when its probes change the choice or close a side", "[branching]") {
+    auto lp = twoBinaryProbeProblem();
+    const auto mode =
+        GENERATE(BranchScoreMode::LargerGain, BranchScoreMode::Product, BranchScoreMode::Hybrid);
+    CAPTURE(static_cast<int>(mode));
+    const auto optimal = [](Real objective) { return LpResult{Status::Optimal, objective}; };
+    const LpResult infeasible{Status::Infeasible};
+    // Column 0 is predicted better by @p cost, column 1 at a cost of 4 a side.
+    const auto paid = [&](Real cost, Int samples, const std::vector<LpResult>& results) {
+        ReliabilityBranching branching;
+        branching.reset(2);
+        branching.setScoreMode(mode);
+        branching.setReliabilityThreshold(2);
+        branching.setStrongBranchLpBudgetEnabled(true);
+        branching.setProbeUntilBestReliable(true);
+        for (const bool up : {false, true}) {
+            branching.updatePseudoCost(0, up, cost);
+            for (Int i = 0; i < samples; ++i) {
+                branching.updatePseudoCost(1, up, 4.0);
+            }
+        }
+        ScriptedBranchProbes solver(results);
+        solver.load(lp);
+        BranchingTelemetry telemetry;
+        const std::vector<Real> primals = {0.5, 0.5};
+        branching.select(solver, lp, primals, lp.col_lower, lp.col_upper, 0.0, false, telemetry);
+        CHECK(telemetry.strong_branch_calls == 1);
+        return telemetry.strong_branch_paid;
+    };
+    // The predicted column holds, falls behind a probed one, or behind one
+    // that needs no probe.
+    CHECK(paid(10.0, 1, {optimal(5.0), optimal(5.0)}) == 0);
+    CHECK(paid(10.0, 1, {optimal(1.0), optimal(1.0), optimal(1.0), optimal(1.0)}) == 0);
+    CHECK(paid(10.0, 1, {optimal(1.0), optimal(1.0), optimal(3.0), optimal(3.0)}) == 1);
+    CHECK(paid(10.0, 2, {optimal(1.0), optimal(1.0)}) == 1);
+    // A closed side of the predicted column.
+    CHECK(paid(10.0, 2, {infeasible, optimal(5.0)}) == 1);
+    CHECK(paid(10.0, 2, {optimal(5.0), {Status::ObjectiveCutoff, 9.0}}) == 1);
+    // No probe came to an end.
+    CHECK(paid(10.0, 1, {{Status::TimeLimit}}) == 0);
+}
+
+TEST_CASE("A selection pays by the column that the look-ahead leaves", "[branching]") {
+    // The probes prefer column 0, the look-ahead column 2.
+    const auto mode = GENERATE(BranchScoreMode::LargerGain, BranchScoreMode::Product);
+    const bool lookahead = GENERATE(false, true);
+    const Index predicted = GENERATE(0, 2);
+    CAPTURE(static_cast<int>(mode), lookahead, predicted);
+    const LpProblem lp = vShapedSplitProblem();
+    DualSimplexSolver solver;
+    solver.load(lp);
+    const auto root = solver.solve();
+    REQUIRE(root.status == Status::Optimal);
+    const auto point = solver.getPrimalValues();
+    ReliabilityBranching branching;
+    branching.reset(lp.num_cols);
+    branching.setScoreMode(mode);
+    branching.setStrongBranchMaxCandidates(3);
+    branching.setStrongBranchProbeBudget(6);
+    branching.updatePseudoCost(predicted, false, 100.0);
+    branching.updatePseudoCost(predicted, true, 100.0);
+    BranchingTelemetry telemetry;
+    const auto selection = branching.selectWithHistories(
+        solver, lp, point, lp.col_lower, lp.col_upper, root.objective, false, telemetry, {},
+        {.tree_lookahead_probe_cap = lookahead ? 8 : 0});
+    REQUIRE(selection.variable == (lookahead ? 2 : 0));
+    CHECK(telemetry.strong_branch_paid == (selection.variable == predicted ? 0 : 1));
+}
+
+TEST_CASE("A look-ahead's change pays only above an unprobed prediction", "[branching]") {
+    // Columns 0 and 2 are probed at 4 and 3, and look ahead to 5 and 7.
+    // Column 1 is predicted best, but comes last as it is less fractional.
+    const auto [prediction, lookahead, expected] =
+        GENERATE(std::tuple{6.0, false, 0}, std::tuple{6.0, true, 1}, std::tuple{10.0, true, 0});
+    CAPTURE(prediction, lookahead);
+    const LpProblem lp = vShapedSplitProblem();
+    DualSimplexSolver solver;
+    solver.load(lp);
+    const auto root = solver.solve();
+    REQUIRE(root.status == Status::Optimal);
+    auto point = solver.getPrimalValues();
+    point[1] = 0.95;
+    ReliabilityBranching branching;
+    branching.reset(lp.num_cols);
+    branching.setScoreMode(BranchScoreMode::LargerGain);
+    branching.setStrongBranchMaxCandidates(3);
+    branching.setStrongBranchProbeBudget(4);
+    branching.updatePseudoCost(1, false, prediction / 0.95);
+    branching.updatePseudoCost(1, true, prediction / 0.95);
+    BranchingTelemetry telemetry;
+    const auto selection = branching.selectWithHistories(
+        solver, lp, point, lp.col_lower, lp.col_upper, root.objective, false, telemetry, {},
+        {.tree_lookahead_probe_cap = lookahead ? 8 : 0});
+    REQUIRE(selection.variable == (lookahead ? 2 : 0));
+    CHECK(telemetry.strong_branch_probes == 4);
+    CHECK(telemetry.strong_branch_paid == expected);
+}
+
+TEST_CASE("A selection pays on one scale under conflict activity", "[branching]") {
+    // Column 0 is predicted at 6, or 11.4 with its conflict weight, and is
+    // left unprobed. Column 1 comes first, as it is more fractional.
+    auto lp = twoBinaryProbeProblem();
+    const auto [gain, expected] = GENERATE(std::pair{8.0, 1}, std::pair{5.0, 0});
+    ScriptedBranchProbes solver({{Status::Optimal, gain}, {Status::Optimal, gain}});
+    solver.load(lp);
+    ReliabilityBranching branching;
+    branching.reset(2);
+    branching.setScoreMode(BranchScoreMode::LargerGain);
+    branching.setStrongBranchProbeBudget(2);
+    branching.updatePseudoCost(0, false, 6.0 / 0.9);
+    branching.updatePseudoCost(0, true, 6.0 / 0.9);
+    branching.updatePseudoCost(1, false, 2.0);
+    branching.updatePseudoCost(1, true, 2.0);
+    BranchingTelemetry telemetry;
+    const std::vector<Real> primals = {0.9, 0.5};
+    const std::vector<Real> activity = {9.0, 1.0};
+    const auto selection =
+        branching.selectWithBranchTrace(solver, lp, primals, lp.col_lower, lp.col_upper, 0.0, false,
+                                        telemetry, activity, {}, nullptr, nullptr);
+    CHECK(selection.variable == 1);
+    CHECK(telemetry.strong_branch_probes == 2);
+    CHECK(telemetry.strong_branch_paid == expected);
+}
+
+TEST_CASE("A selection that ranks again in another score mode pays once", "[branching]") {
+    // Column 1 comes first and has a closed side in both passes. The down
+    // probe of column 0 ends the first.
+    auto lp = twoBinaryProbeProblem();
+    ScriptedBranchProbes solver({{Status::Infeasible},
+                                 {Status::Optimal, 5.0},
+                                 {Status::Optimal, kInf},
+                                 {Status::Optimal, 1.0}});
+    solver.load(lp);
+    ReliabilityBranching branching;
+    branching.reset(lp.num_cols);
+    branching.setScoreMode(BranchScoreMode::Product);
+    branching.setStrongBranchProbeBudget(4);
+    branching.updatePseudoCost(1, false, 8.0);
+    branching.updatePseudoCost(1, true, 8.0);
+    BranchingTelemetry telemetry;
+    const std::vector<Real> primals = {0.5, 0.5};
+    const bool forced = GENERATE(false, true);
+    CHECK(branching.select(solver, lp, primals, lp.col_lower, lp.col_upper, 0.0, forced, telemetry)
+              .variable >= 0);
+    CHECK(telemetry.strong_branch_probes == 4);
+    CHECK(telemetry.strong_branch_calls == 1);
+    CHECK(telemetry.strong_branch_paid == 1);
+}
+
+TEST_CASE("A side refuted before the pair is probed pays once", "[branching]") {
+    auto lp = twoBinaryProbeProblem();
+    ReliabilityBranching branching;
+    branching.reset(2);
+    branching.setScoreMode(BranchScoreMode::Hybrid);
+    ScriptedBranchProbes solver(std::vector<LpResult>(1, {Status::Infeasible}));
+    solver.load(lp);
+    BranchingTelemetry telemetry;
+    const std::vector<Real> primals = {0.5, 0.5};
+    // By propagation, before any probe, or by the first probe.
+    const bool propagated = GENERATE(false, true);
+    const BranchSideCheck refutes = [&](Index, bool, Real) { return propagated; };
+    const auto selection =
+        branching.selectWithBranchTrace(solver, lp, primals, lp.col_lower, lp.col_upper, 0.0, false,
+                                        telemetry, {}, {}, nullptr, &refutes);
+    CHECK(selection.refuted.has_value());
+    CHECK(telemetry.strong_branch_probes == (propagated ? 0 : 1));
+    CHECK(telemetry.strong_branch_calls == 1);
+    CHECK(telemetry.strong_branch_paid == 1);
+}
+
 TEST_CASE("A spent strong-branch LP budget stops all but forced probing", "[branching]") {
     auto lp = twoBinaryProbeProblem();
     const auto mode = GENERATE(BranchScoreMode::LargerGain, BranchScoreMode::Hybrid);
@@ -2073,28 +2285,26 @@ namespace {
 
 // A multi-row knapsack whose LP relaxation leaves several binaries
 // fractional, for strong branching over more than one candidate.
-LpProblem plannedProbeKnapsack() {
+LpProblem plannedProbeKnapsack(Index rows = 5, Index cols = 12) {
     LpProblem lp;
-    constexpr Index kCols = 12;
-    constexpr Index kRows = 5;
-    lp.num_cols = kCols;
-    lp.num_rows = kRows;
-    lp.col_lower.assign(kCols, 0.0);
-    lp.col_upper.assign(kCols, 1.0);
-    lp.col_type.assign(kCols, VarType::Binary);
+    lp.num_cols = cols;
+    lp.num_rows = rows;
+    lp.col_lower.assign(cols, 0.0);
+    lp.col_upper.assign(cols, 1.0);
+    lp.col_type.assign(cols, VarType::Binary);
     std::uint32_t state = 12345;
     const auto next = [&]() {
         state = state * 1664525u + 1013904223u;
         return static_cast<Real>((state >> 16) % 17 + 3);
     };
-    lp.obj.resize(kCols);
+    lp.obj.resize(cols);
     for (auto& c : lp.obj) {
         c = -next();
     }
     std::vector<Triplet> entries;
-    for (Index i = 0; i < kRows; ++i) {
+    for (Index i = 0; i < rows; ++i) {
         Real total = 0.0;
-        for (Index j = 0; j < kCols; ++j) {
+        for (Index j = 0; j < cols; ++j) {
             const Real a = next();
             total += a;
             entries.push_back({i, j, a});
@@ -2102,7 +2312,7 @@ LpProblem plannedProbeKnapsack() {
         lp.row_lower.push_back(-kInf);
         lp.row_upper.push_back(std::floor(total / 2.5));
     }
-    lp.matrix = SparseMatrix(kRows, kCols, entries);
+    lp.matrix = SparseMatrix(rows, cols, entries);
     return lp;
 }
 
@@ -2182,6 +2392,56 @@ PlannedProbeRun runPlannedProbes(BranchScoreMode mode, Int lookahead_cap, Int th
 
 }  // namespace
 
+TEST_CASE("The strong-branch budget's share steps during a solve", "[branching][mip]") {
+    // Most of its selections pay. About 12,000 probe iterations.
+    const LpProblem lp = plannedProbeKnapsack(20, 70);
+    struct Run {
+        MipResult result;
+        BranchingTelemetry branching;
+        std::string share;
+    };
+    const auto solve = [&](bool by_yield, Int threads) {
+        MipSolver solver;
+        solver.setPresolve(false);
+        solver.setCutsEnabled(false);
+        solver.setGapTolerance(0.0);
+        solver.setNumThreads(threads);
+        solver.setStrongBranchLpBudgetEnabled(true);
+        solver.setProbeEveryUnreliable(true);
+        solver.setStrongBranchReliability(50);
+        solver.setStrongBranchBudgetByYield(by_yield);
+        solver.load(lp);
+        Run run;
+        const auto log = mipx::test::loggedBy([&] { run.result = solver.solve(); });
+        run.branching = solver.getBranchingStats();
+        const std::string key = " share=";
+        if (const auto at = log.find(key); at != std::string::npos) {
+            const auto from = at + key.size();
+            run.share = log.substr(from, log.find('\n', from) - from);
+        }
+        return run;
+    };
+    const auto off = solve(false, 1);
+    REQUIRE(off.result.status == Status::Optimal);
+    CHECK(off.share.empty());
+    for (const Int threads : {1, 2}) {
+        CAPTURE(threads);
+        const auto run = solve(true, threads);
+        REQUIRE(run.result.status == Status::Optimal);
+        CHECK(std::abs(run.result.objective - off.result.objective) < 1e-6);
+        CHECK(run.branching.strong_branch_probe_iters >= ReliabilityBranching::kYieldPeriod);
+        CHECK(run.branching.strong_branch_paid <= run.branching.strong_branch_calls);
+        CHECK_FALSE(run.share.empty());
+        CHECK(run.share != "1/8");
+        // The rounds of several threads repeat too.
+        const auto again = solve(true, threads);
+        CHECK(again.share == run.share);
+        CHECK(again.result.nodes == run.result.nodes);
+        CHECK(again.branching.strong_branch_paid == run.branching.strong_branch_paid);
+        CHECK(again.branching.strong_branch_probe_iters == run.branching.strong_branch_probe_iters);
+    }
+}
+
 TEST_CASE("Planned strong-branch probes select and record the same at 1 and 4 threads",
           "[branching]") {
     const auto mode = GENERATE(BranchScoreMode::LargerGain, BranchScoreMode::Balanced,
@@ -2212,6 +2472,9 @@ TEST_CASE("Planned strong-branch probes select and record the same at 1 and 4 th
     CHECK(four.telemetry.strong_branch_probes == one.telemetry.strong_branch_probes);
     CHECK(four.telemetry.strong_branch_probe_iters == one.telemetry.strong_branch_probe_iters);
     CHECK(four.telemetry.pseudocost_updates_strong == one.telemetry.pseudocost_updates_strong);
+    CHECK(four.telemetry.strong_branch_paid == one.telemetry.strong_branch_paid);
+    CHECK(four.deferred_telemetry.strong_branch_paid == one.deferred_telemetry.strong_branch_paid);
+    CHECK(one.deferred_telemetry.strong_branch_paid <= 1);
     CHECK(four.telemetry.tree_lookahead.lp_solves == one.telemetry.tree_lookahead.lp_solves);
     CHECK((one.telemetry.tree_lookahead.lp_solves > 0) == (lookahead_cap > 0));
     CHECK(one.telemetry.strong_branch_unplanned_probes == 0);

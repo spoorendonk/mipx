@@ -105,6 +105,23 @@ void ReliabilityBranching::reset(Index num_cols) {
     total_conflict_ = 0.0;
     conflict_weight_ = 1.0;
     setSpentLpIterations(0, 0);
+    budget_halvings_ = 3;
+    yield_iterations_ = 0;
+    yield_probed_ = 0;
+    yield_paid_ = 0;
+}
+
+void ReliabilityBranching::stepBudgetShare(const BranchingTelemetry& solve) {
+    if (!budget_by_yield_ || spent_probe_iterations_ - yield_iterations_ < kYieldPeriod) {
+        return;
+    }
+    const Int probed = solve.strong_branch_calls;
+    const Int paid = solve.strong_branch_paid;
+    const bool pays = 2 * (paid - yield_paid_) >= probed - yield_probed_;
+    budget_halvings_ = std::clamp(budget_halvings_ + (pays ? -1 : 1), 0, 5);
+    yield_iterations_ = spent_probe_iterations_;
+    yield_probed_ = probed;
+    yield_paid_ = paid;
 }
 
 Int ReliabilityBranching::probeReliability(std::int64_t pending_iterations) const {
@@ -962,6 +979,11 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
             ProbeOutcome up;
         };
         std::vector<ProbedPair> pairs;
+        // The column that the pseudocosts alone would take.
+        const Index predicted =
+            std::ranges::max_element(shortlist, [](const Candidate& a, const Candidate& b) {
+                return b.pseudo_score > a.pseudo_score;
+            })->var;
         Real average_cost = averagePseudoCost();
         const auto pairRank = [&](Index variable, Real down_gain, Real up_gain, Int closed_sides) {
             if (!hybrid) {
@@ -1503,6 +1525,7 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
                              std::move(up_outcome)});
         }
         if (selection.refuted) {
+            ++telemetry.strong_branch_paid;
             lp.setIterationLimit(old_limit);
             lp.setBasis(saved_basis);
             return selection.refuted->variable;
@@ -1527,6 +1550,26 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
                     competing_score = score;
                 }
             }
+        }
+        const bool closed_side = std::ranges::any_of(pairs, [&](const ProbedPair& p) {
+            return closesSide(p.down.result) || closesSide(p.up.result);
+        });
+        const auto predicted_pair = std::ranges::find(pairs, predicted, &ProbedPair::variable);
+        const auto predicted_score = [&] {
+            if (predicted_pair != pairs.end()) {
+                return pairScoreOf(*predicted_pair);
+            }
+            const auto unprobed = std::ranges::find(shortlist, predicted, &Candidate::var);
+            // On the scale of the pairs, which without until_best leaves out
+            // the conflict weight.
+            return until_best ? unprobed->pseudo_score
+                              : pairRank(predicted, unprobed->down_gain, unprobed->up_gain, 0);
+        }();
+        bool beats_predicted = false;
+        if (winner) {
+            const auto taken_score =
+                *winner < 0 && best_reliable != nullptr ? best_reliable->pseudo_score : best_score;
+            beats_predicted = taken_score && *taken_score > predicted_score;
         }
 
         if (trace && best_score) {
@@ -1618,10 +1661,14 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
                                                  challenger->traceValue(), baseline->traceValue()};
                     }
                     winner = lookahead_pairs[1]->col;
+                    beats_predicted = predicted_pair != pairs.end() ? *winner != predicted
+                                                                    : *challenger > predicted_score;
                     ++stats.selection_changes;
                 }
             }
         }
+        // A pass that is run again in another score mode counts then.
+        telemetry.strong_branch_paid += winner && (closed_side || beats_predicted);
         lp.setIterationLimit(old_limit);
         lp.setBasis(saved_basis);
         return winner;
