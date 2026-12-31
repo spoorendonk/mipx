@@ -1452,6 +1452,8 @@ private:
     MipResult solveMinimization(bool allow_subtree_history = true);
     MipResult confirmNativeSosUnbounded(MipResult relaxation);
     /// One solve of the minimization; solveMinimization() checks its answer.
+    /// SolveRun is its state, with a method for each phase.
+    struct SolveRun;
     MipResult solveMinimizationOnce(bool allow_subtree_history = true);
 
     /// Run cutting plane rounds at the root node.

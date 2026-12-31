@@ -145,7 +145,7 @@ inline constexpr Real kSubMipRinsCallFloor = 10000.0;
 /// parent's total, which the budget is a share of, holds them scaled too in a
 /// sub-MIP (#938) and for RINS (MipSolver::subMipRinsEffort), but in full for
 /// the root sub-MIPs of the solve itself, where HiGHS scales them (#765; see
-/// rootSubMipAllowed in mip_solver.cpp).
+/// rootSubMipAllowed in mip_solve_run.cpp).
 [[nodiscard]] inline Real budgetedSubMipIterations(Int lp_iterations, Real unfixed_share) {
     return unfixed_share * static_cast<Real>(lp_iterations);
 }

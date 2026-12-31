@@ -58,6 +58,7 @@ add_library(mipx STATIC
     mip/mip_restart.cpp
     mip/mip_root_cuts.cpp
     mip/mip_root_probing.cpp
+    mip/mip_solve_run.cpp
     mip/mip_solver.cpp
     mip/mip_tree_parallel.cpp
     mip/mip_tree_serial.cpp
@@ -149,7 +150,7 @@ target_link_libraries(mipx PUBLIC ZLIB::ZLIB)
 
 # On the one file that prints it: a target-wide definition would recompile all
 # of them when the version changes.
-set_property(SOURCE mip/mip_solver.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+set_property(SOURCE mip/mip_solve_run.cpp APPEND PROPERTY COMPILE_DEFINITIONS
     "MIPX_VERSION=\"${PROJECT_VERSION}\"")
 
 if(MIPX_USE_BZIP2)
