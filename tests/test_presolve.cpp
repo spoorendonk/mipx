@@ -10184,7 +10184,8 @@ TEST_CASE("Presolve: a zero-cost column with no up lock goes to its upper bound"
         CHECK(presolver.stats().extended_dual_fixing_changes == 0);
         return presolver.stats().zero_cost_dual_fixing_changes;
     };
-    SECTION("off by default") {
+    SECTION("on for a MIP only") {
+        CHECK(PresolveOptions::mip().enable_zero_cost_dual_fixing);
         CHECK_FALSE(PresolveOptions{}.enable_zero_cost_dual_fixing);
         Presolver presolver;
         presolveSolvePostsolve(zeroCostUpModel(), presolver, PresolveOptions{});
@@ -10216,6 +10217,35 @@ TEST_CASE("Presolve: a zero-cost column with no up lock goes to its upper bound"
                                   {1.0, kInf, {{0, 1.0}, {1, -1.0}, {2, 2.0}}},
                                   {-kInf, 12.0, {{0, 1.0}, {1, 1.0}}}});
         CHECK(fixes(lp) == 0);
+        // An equation locks both ways.
+        lp = rowsModel({0.0, 1.0, 1.0}, {0.0, 0.0, 0.0}, {5.0, 10.0, 10.0},
+                       {{2.0, kInf, {{0, 1.0}, {1, 1.0}, {2, 1.0}}},
+                        {6.0, 6.0, {{0, 1.0}, {1, 1.0}, {2, 2.0}}}});
+        CHECK(fixes(lp) == 0);
+    }
+    SECTION("no finite lower bound") {
+        // y and z are free above, so that no row gives x a lower bound either.
+        LpProblem lp = zeroCostUpModel();
+        lp.col_lower[0] = -kInf;
+        lp.col_upper[1] = kInf;
+        lp.col_upper[2] = kInf;
+        CHECK(fixes(lp) == 1);
+    }
+    SECTION("an order binary that its big-M row no longer needs") {
+        // max r0 + r1 + r2 with r0 + r1 - z <= 1 and r1 + r2 - z <= 1 in
+        // binaries: z only needs to go up. With one row, z is its slack and
+        // another rule takes it.
+        LpProblem lp =
+            rowsModel({-1.0, -1.0, -1.0, 0.0}, {0.0, 0.0, 0.0, 0.0}, {1.0, 1.0, 1.0, 1.0},
+                      {{-kInf, 1.0, {{0, 1.0}, {1, 1.0}, {3, -1.0}}},
+                       {-kInf, 1.0, {{1, 1.0}, {2, 1.0}, {3, -1.0}}}});
+        lp.col_type.assign(4, VarType::Binary);
+        CHECK(fixes(lp) == 1);
+        Presolver presolver;
+        const auto full = presolveSolvePostsolve(lp, presolver, PresolveOptions::mip());
+        CHECK(presolver.stats().zero_cost_dual_fixing_changes == 1);
+        CHECK(pointViolation(lp, full) <= 1e-9);
+        CHECK_THAT(objectiveAt(lp, full), WithinAbs(-3.0, 1e-9));
     }
     SECTION("the extension alone still has the case") {
         Presolver presolver;

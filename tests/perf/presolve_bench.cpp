@@ -85,7 +85,7 @@ struct Options {
     bool aggregator = false;
     /// PresolveOptions::enable_zero_cost_singletons (#359)
     bool zero_cost_singletons = false;
-    /// PresolveOptions::enable_zero_cost_dual_fixing (#1177)
+    /// PresolveOptions::enable_zero_cost_dual_fixing
     bool zero_cost_dual_fixing = false;
     /// PresolveOptions::enable_extended_dual_fixing (#366)
     bool extended_dual_fixing = false;

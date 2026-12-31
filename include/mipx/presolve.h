@@ -238,10 +238,11 @@ struct PresolveStats {
     Index objective_cutoff_changes = 0;
     Index dual_fixing_changes = 0;
     /// Of dual_fixing_changes, the columns without cost fixed at their upper
-    /// bound (enable_zero_cost_dual_fixing, #1177).
+    /// bound (enable_zero_cost_dual_fixing).
     Index zero_cost_dual_fixing_changes = 0;
     /// Of dual_fixing_changes, the columns fixed by the cases
-    /// enable_extended_dual_fixing adds (#366).
+    /// enable_extended_dual_fixing adds (#366). Where both are on,
+    /// zero_cost_dual_fixing_changes has the zero-cost case.
     Index extended_dual_fixing_changes = 0;
     /// Of dual_fixing_changes, the columns fixed by the single-equation
     /// extension enable_single_equation_dual_fixing adds (#367).
@@ -860,11 +861,12 @@ struct PresolveOptions {
     /// after a root restart, where it was not measured. On for a MIP, in mip().
     bool enable_aggregator_long_pass = false;
     /// Dual fixing of a column without cost that no row keeps from rising, at
-    /// its finite upper bound (#1177). The cost-sign rule tries such a column
-    /// at its lower bound only. A model with big-M rows gets many of them once
-    /// the objective cutoff has fixed binaries: a row r_i + r_j - z <= 1 whose
-    /// pair needs no order any more holds z back from below only. Requires
-    /// enable_dual_fixing. Part of enable_extended_dual_fixing. Off by default.
+    /// its finite upper bound. The cost-sign rule tries such a column at its
+    /// lower bound only. A model with big-M rows gets many of them once the
+    /// objective cutoff has fixed binaries: a row r_i + r_j - z <= 1 whose pair
+    /// needs no order any more holds z back from below only. Requires
+    /// enable_dual_fixing. Part of enable_extended_dual_fixing. On for a MIP,
+    /// in mip().
     bool enable_zero_cost_dual_fixing = false;
 
     /// A MIP's defaults (#737): the member defaults above, which are an LP's
@@ -892,7 +894,11 @@ struct PresolveOptions {
     /// Dominated columns on set covering models are on with thin evidence. On
     /// permuted copies of the models that they change, more were solved with
     /// them and none fewer, but the lower mean gap rests on one model, and
-    /// irp, solved either way, takes twice as long.
+    /// irp, solved either way, takes twice as long. Zero-cost dual fixing is on
+    /// for models with big-M order binaries: aircraft landing models gain in
+    /// time. On the pool of mostly MIPLIB models that it changes it is level,
+    /// not better, and the landing gain rests on few models with two copies.
+    /// LPs were not measured with it.
     [[nodiscard]] static PresolveOptions mip() {
         PresolveOptions o;
         o.enable_sparsify = true;
@@ -905,6 +911,7 @@ struct PresolveOptions {
         o.enable_dual_fixing_complement = true;
         o.enable_probing = true;
         o.enable_covering_dominated_columns = true;
+        o.enable_zero_cost_dual_fixing = true;
         return o;
     }
 
