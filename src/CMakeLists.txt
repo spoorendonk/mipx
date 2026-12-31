@@ -55,6 +55,7 @@ add_library(mipx STATIC
     mip/mip_conflicts.cpp
     mip/mip_log.cpp
     mip/mip_node.cpp
+    mip/mip_node_run.cpp
     mip/mip_restart.cpp
     mip/mip_root_cuts.cpp
     mip/mip_root_probing.cpp

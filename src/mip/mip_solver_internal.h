@@ -294,6 +294,24 @@ inline Sos2PropagationStats propagateSos2(const LpProblem& problem, std::span<Re
     return stats;
 }
 
+inline void addPropagationWork(PropagationWork& total, const PropagationWork& delta,
+                               bool retained) {
+    total.visits += delta.visits;
+    if (retained) {
+        total.tightenings += delta.tightenings;
+    }
+}
+
+inline void addPropagationWork(DomainPropagationWork& total, const DomainPropagationWork& delta,
+                               bool retained) {
+    addPropagationWork(total.rows, delta.rows, retained);
+    addPropagationWork(total.cliques, delta.cliques, retained);
+    addPropagationWork(total.implications, delta.implications, retained);
+    addPropagationWork(total.inactive_cuts, delta.inactive_cuts, retained);
+    addPropagationWork(total.objective, delta.objective, retained);
+    addPropagationWork(total.reduced_cost, delta.reduced_cost, retained);
+}
+
 inline void addSos2PropagationStats(Sos2PropagationStats& total,
                                     const Sos2PropagationStats& delta) {
     total.fixings += delta.fixings;

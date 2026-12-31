@@ -1604,6 +1604,8 @@ private:
                      DeferredBranching* deferred_branching = nullptr,
                      const DeferredTreePresolve* deferred_tree_presolve = nullptr,
                      DeferredConflicts* deferred_conflicts = nullptr);
+    /// The state of one processNodeRound call, with a method for each phase.
+    struct NodeRun;
     /// One evaluation of processNode's node, counted as a node only in the
     /// first round. With `tightened`, the first side a probe refutes ends the
     /// round: it returns false without children, and `tightened` is the node of
