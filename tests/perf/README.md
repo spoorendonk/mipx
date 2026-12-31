@@ -633,9 +633,11 @@ run that was cut.
 
 An arm takes about an hour of one thread for each part, at 120 s a model.
 
-Read by: the screen that chose the set, mipx against HiGHS (#1173), and
+Read by: the screen that chose the set, mipx against HiGHS (#1173), all of it once;
 #1179 (root cutoff probing that keeps continuous bounds), on the models it changes of
-`jobshop`, `landing`, `lotsize` and `netdesign`.
+`jobshop`, `landing`, `lotsize` and `netdesign`; and #1177 (zero-cost dual fixing), on
+the 21 models whose presolve it changes (12 `landing`, 6 `lotsize`, 2 `assign`, 1
+`jobshop`), after a look at the log of `jobshop-la14-9` before the change was made.
 
 Tests: `uv run --no-project --with pytest --with highspy==1.16.1 pytest
 tests/perf/test_problem_types.py`.
