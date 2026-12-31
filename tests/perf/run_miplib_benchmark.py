@@ -11,6 +11,10 @@ With --mipfeas it is the MIPfeas benchmark (#1101): the 233 feasible instances,
 and a gap tolerance of 0 for both solvers. --draw N solves only the first N
 instances of the random order, a random sample of the set.
 
+--list takes another set, such as problem_types_models.csv (#1173): a CSV file
+with the columns name, status, optimum and sha256, and its models, .mps or
+.mps.gz, in --models. Its status may be `unknown`, without an optimum.
+
 Usage:
   run_miplib_benchmark.py --highs BIN --out DIR [--mipx BIN] [--window S] ...
   run_miplib_benchmark.py --report DIR    # write DIR's tables again, solve nothing
@@ -46,7 +50,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from highs_panel_report import ARMS, GAP_RULE
-from miplib_benchmark_report import write_report
+from miplib_benchmark_report import model_path, pair_done, write_report
 from run_highs_panel import (
     GRACE,
     PANEL,
@@ -71,16 +75,17 @@ Pair = tuple[str, tuple[str, ...]]  # an instance, and its solvers in the order 
 
 
 def read_set(path: Path) -> dict[str, dict[str, Any]]:
-    """Each instance's status (optimal, best or infeasible), optimum and hash.
+    """Each instance's status (optimal, best, infeasible or unknown), optimum and hash.
 
-    `mipfeas` is the value MIPfeas scores it against, None if it leaves it out.
+    `mipfeas` is the value MIPfeas scores it against, None if it leaves it out,
+    as it does every instance of a list without that column.
     """
     with path.open(newline="") as f:
         return {
             row["name"]: {
                 "status": row["status"],
                 "optimum": float(row["optimum"]) if row["optimum"] else None,
-                "mipfeas": float(row["mipfeas"]) if row["mipfeas"] else None,
+                "mipfeas": float(row["mipfeas"]) if row.get("mipfeas") else None,
                 "sha256": row["sha256"],
             }
             for row in csv.DictReader(f)
@@ -101,10 +106,6 @@ def plan_pairs(names: list[str], seed: int) -> list[Pair]:
     order = sorted(names)
     random.Random(seed).shuffle(order)
     return [(name, ARMS if i % 2 == 0 else ARMS[::-1]) for i, name in enumerate(order)]
-
-
-def pair_done(folder: Path) -> bool:
-    return all((folder / f"{arm}.json").is_file() for arm in ARMS)
 
 
 class Window:
@@ -150,7 +151,7 @@ class Window:
         folder.mkdir()
         for arm in order:
             args = command(
-                arm, self.binaries[arm], self.models / f"{name}.mps.gz", self.cap,
+                arm, self.binaries[arm], model_path(self.models, name), self.cap,
                 folder / f"{arm}.sol",
             )  # fmt: skip
             if arm == "mipx":
@@ -205,7 +206,7 @@ def write_manifest(out: Path, manifest: dict[str, Any]) -> None:
 def run(args: argparse.Namespace, end: float) -> bool:
     """Solves the pairs that fit the window. True once every pair is done."""
     binaries = {"mipx": args.mipx.resolve(strict=True), "highs": args.highs.resolve(strict=True)}
-    known = smoke_set() if args.smoke else read_set(SET)
+    known = smoke_set() if args.smoke else read_set(args.list or SET)
     if args.mipfeas:
         known = {name: entry for name, entry in known.items() if entry["mipfeas"] is not None}
     pairs = plan_pairs(list(known), args.seed)[: args.draw]
@@ -214,7 +215,10 @@ def run(args: argparse.Namespace, end: float) -> bool:
     out, models = args.out.resolve(), args.models.resolve()
     models.mkdir(parents=True, exist_ok=True)
     for name, entry in known.items():
-        fetch(Instance(name, math.nan, entry["sha256"]), models)
+        if args.list is None:
+            fetch(Instance(name, math.nan, entry["sha256"]), models)
+        elif not (path := model_path(models, name)).is_file() or digest(path) != entry["sha256"]:
+            raise SystemExit(f"{path} is missing, or not the model listed")
     out.mkdir(parents=True, exist_ok=True)
     manifest = {
         "commit": commit(),
@@ -254,12 +258,17 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--draw", type=int, metavar="N", help="only N instances, by --seed")
     parser.add_argument("--mipfeas", action="store_true", help="MIPfeas's instances and gap of 0")
     parser.add_argument("--smoke", action="store_true", help="two easy instances, for seconds")
+    parser.add_argument(
+        "--list", type=Path, metavar="CSV", help="another set, its models in --models already"
+    )
     parser.add_argument("--report", type=Path, metavar="DIR", help="only write DIR's report again")
     args = parser.parse_args(argv)
     if args.report is None and (args.highs is None or args.out is None):
         parser.error("--highs and --out are needed for a run")
     if args.window < len(ARMS) * (args.time_limit + GRACE):
         parser.error("--window is too short for one pair")
+    if args.list is not None and (args.smoke or args.mipfeas):
+        parser.error("--list does not go with --smoke or --mipfeas")
     if args.draw is not None and args.draw < 1:
         parser.error("--draw needs at least one instance")
     return args

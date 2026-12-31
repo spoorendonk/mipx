@@ -133,6 +133,10 @@ def test_primal_integral_is_one_until_the_first_incumbent() -> None:
         (Log("Optimal", 3.0), "infeasible", None, True, False),
         (Log("Time limit", events=[Event(1.0, incumbent=3.0)]), "infeasible", None, True, False),
         (Log("Infeasible"), "best", 110.0, True, False),
+        (Log("Infeasible"), "unknown", None, True, False),
+        (Log("Unbounded"), "unknown", None, True, False),
+        (Log("Primal infeasible or unbounded"), "unknown", None, True, False),
+        (Log("Time limit"), "unknown", None, False, False),
         (Log("Optimal", 109.0, 109.0), "best", 110.0, False, True),
         (Log("Optimal", 110.0, 110.0), "best", 110.0, False, True),
         (Log("Optimal", 500.0, 500.0), "best", 110.0, True, False),
@@ -264,6 +268,28 @@ def test_mipfeas_and_draw_reach_the_solvers_and_the_manifest(
         runner.run(runner.parse_args([*args, "--draw", "4", *["--mipfeas"] * (not mipfeas)]), 0)
 
 
+def test_another_list_runs_on_the_models_that_are_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(runner, "first_line", lambda _: "HiGHS")
+    monkeypatch.setattr(runner.signal, "signal", lambda *_: None)
+    solvers = {arm: stand_in(tmp_path / arm) for arm in runner.ARMS}
+    model = tmp_path / "a.mps"
+    model.write_text(MODEL)
+    listed = tmp_path / "list.csv"
+    listed.write_text(f"name,part,status,optimum,sha256\na,,unknown,,{runner.digest(model)}\n")
+    args = ["--mipx", str(solvers["mipx"]), "--highs", str(solvers["highs"]), "--list", str(listed)]
+    args += ["--models", str(tmp_path), "--time-limit", "5", "--out", str(tmp_path / "out")]
+    assert runner.run(runner.parse_args(args), math.inf)
+    for arm in runner.ARMS:
+        assert (tmp_path / "out" / "a" / f"args-{arm}").read_text().startswith(f"{model} ")
+    model.write_text(MODEL + "\n")
+    with pytest.raises(SystemExit, match="not the model listed"):
+        runner.run(runner.parse_args(args), math.inf)
+    with pytest.raises(SystemExit):
+        runner.parse_args([*args, "--mipfeas"])
+
+
 def test_half_a_pair_is_not_done_and_is_solved_again_whole(tmp_path: Path) -> None:
     run = window(tmp_path)
     (run.out / "a").mkdir()
@@ -381,6 +407,52 @@ def test_report_of_a_run(tmp_path: Path) -> None:
     assert "- HiGHS on t: ends at 2.0 s with 3" in report.write_report(tmp_path)
     (folder / "highs.json").write_text('{"code": -9, "wall": 2.0, "load": 1.0}')
     assert "- HiGHS on t: ends" not in report.write_report(tmp_path)
+
+
+def test_without_a_known_value_the_solvers_are_held_to_each_other(tmp_path: Path) -> None:
+    (tmp_path / "t.mps").write_text(MODEL)
+    manifest = {
+        "commit": "c", "started": "now", "highs_version": "HiGHS", "machine": "m", "jobs": 1,
+        "binaries": {"mipx": "x", "highs": "y"}, "time_limit": 10.0, "seed": 1,
+        "models": str(tmp_path),
+        "instances": {n: {"status": "unknown", "optimum": None} for n in ("t", "none", "left")},
+    }  # fmt: skip
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    cut = {arm: "     9.000 Killed\n" for arm in runner.ARMS}
+    for name, logs in (("t", {"mipx": MIPX, "highs": HIGHS}), ("none", cut)):
+        (tmp_path / name).mkdir()
+        for arm, x in (("mipx", 2), ("highs", 3)):
+            (tmp_path / name / f"{arm}.log").write_text(logs[arm])
+            (tmp_path / name / f"{arm}.sol").write_text(f"# Columns 1\nx {x}\n")
+            (tmp_path / name / f"{arm}.json").write_text('{"code": 0, "wall": 2.0, "load": 1.0}')
+    text = report.write_report(tmp_path)
+    assert "- HiGHS on t: claims Optimal at 3.0, the optimum is 2" in text
+    assert "- mipx on t:" not in text
+    assert "on none:" not in text
+    rows = (tmp_path / "rows.csv").read_text()
+    assert "t,mipx,solved," in rows
+    assert "none,mipx,solved," not in rows
+    # A point that does not hold in the model is no reference for the other solver.
+    (tmp_path / "t" / "mipx.sol").write_text("# Columns 1\nx 1\n")
+    (tmp_path / "t" / "mipx.check.json").unlink()
+    text = report.write_report(tmp_path)
+    assert "- mipx on t: solution violates the model" in text
+    assert "- HiGHS on t: claims" not in text
+
+
+@pytest.mark.parametrize(("best", "refuted"), [(2.5, "2"), (1.5, "1.5")])
+def test_a_better_point_replaces_the_best_known_value(
+    tmp_path: Path, best: float, refuted: str
+) -> None:
+    (tmp_path / "t.mps").write_text(MODEL)
+    (tmp_path / "t").mkdir()
+    for arm, log, x in (("mipx", MIPX, 2), ("highs", HIGHS, 3)):
+        (tmp_path / "t" / f"{arm}.log").write_text(log)
+        (tmp_path / "t" / f"{arm}.sol").write_text(f"# Columns 1\nx {x}\n")
+        (tmp_path / "t" / f"{arm}.json").write_text('{"code": 0, "wall": 2.0, "load": 1.0}')
+    known = {"status": "best", "optimum": best}
+    report.settle(tmp_path, {"models": str(tmp_path), "instances": {"t": known}})
+    assert known == {"status": "best", "optimum": float(refuted)}
 
 
 @pytest.mark.parametrize(

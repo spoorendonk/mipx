@@ -548,6 +548,78 @@ with one run an arm, so do not read a small ratio as a gain.
 
 Tests: `uv run --no-project --with pytest pytest tests/perf/test_dmiplib.py`.
 
+## A third test set, by problem type, from public instances (#1173)
+
+Six kinds of problem that people often solve as a MIP and that the pool and
+D-MIPLIB have little or nothing of. `problem_types.py` writes the models from
+published instances, so the formulation and the size are ours. MIPLIB's models are
+not among them.
+
+**When to use it:** beside the pool and D-MIPLIB, for a change of a MIP default.
+Never alone, and never mixed into them: its score is a third reading. The same
+models serve each time, unlike a draw, so they are read once they have judged a
+change: name the issue under "Read by" below, and do not tune on them.
+
+```bash
+python3 tests/perf/problem_types.py fetch --data DATA                    # the sources, 6 MB
+python3 tests/perf/problem_types.py write --data DATA --models MODELS    # the set's models
+python3 tests/perf/problem_types.py score RESULTS.csv --limit 120        # a table for each part
+python3 tests/perf/problem_types.py screen --data DATA --models MODELS \
+    --highs path/to/highs --out OUT --jobs 8 --time-limit 120            # all listed, against HiGHS
+```
+
+`problem_types_models.csv` lists the models: the SHA-256 of the MPS file, the
+known value, and the `part`, `time` or `gap`, empty for a model that is drawn but
+not in the set. `write` makes the same bytes on every machine and checks them;
+with `--all` it writes the models in no part too (174 in all, 0.3 GB). `score` and
+RESULTS.csv are D-MIPLIB's, above. `screen` fetches and writes what is missing and
+runs `run_miplib_benchmark.py --list` on every model listed: the two solves of a
+model one after the other in a job slot, a row per solve in `OUT/rows.csv`, and
+each final point kept and checked on the MPS file. The same command goes on with a
+run that was cut.
+
+| Type | Source | Model | Sizes |
+|---|---|---|---|
+| `jobshop` | [OR-Library](https://people.brunel.ac.uk/~mastjjb/jeb/orlib/jobshopinfo.html) | an order binary a pair of operations; each big-M from the time windows that a greedy schedule's length allows | the first 7 to 9 jobs of an instance, or all 10; 5 or 10 machines |
+| `location` | [OR-Library](https://people.brunel.ac.uk/~mastjjb/jeb/orlib/capinfo.html), capa to capc | customers split over warehouses, or each served by one | 50x200 to 100x1000 sites and customers |
+| `landing` | [OR-Library](https://people.brunel.ac.uk/~mastjjb/jeb/orlib/airlandinfo.html) | an order binary a pair of planes, time windows, 1 to 3 runways | 10 to 150 planes |
+| `assign` | [OR-Library](https://people.brunel.ac.uk/~mastjjb/jeb/orlib/gapinfo.html), gapa to gapd | generalised assignment | 5 to 20 agents, 100 or 200 jobs |
+| `netdesign` | [Canad](https://commalab.di.unipi.it/datasets/mmcf/) | arc flows of several commodities, `weak`, or `strong` with a row a commodity and arc | 10 to 30 nodes, 10 to 400 commodities |
+| `lotsize` | [Suerie](https://www.suerie.de/testsets.html) | several items on one machine, with setups carried over to the next period | 4 to 30 items, 15 to 30 periods |
+
+- **Terms:** OR-Library states the MIT licence. The Canad and Suerie pages state
+  none. No instance is in git: `fetch` gets them from their pages and checks
+  their SHA-256 (`problem_types_sources.csv`).
+- **Known values** hold for whole instances only: job shops with 10 jobs from
+  [JSPLIB](https://github.com/tamy0612/JSPLIB) (no licence found), split location
+  at 100x1000 from OR-Library's `capopt.txt`, landing with all planes from Tables 1
+  and 2 of Awasthi, Kramer and Lässig
+  ([arXiv:1311.2880](https://arxiv.org/abs/1311.2880)), lot sizing from the tables
+  in Suerie's archive. The status is `optimal` where the value is proven, for lot
+  sizing where the table's bound meets it, and `best` otherwise. Models without a
+  published value have the status `unknown`. Assignment and network design have published values
+  too, but no table of them could be read, so none is entered. For a `best` or
+  `unknown` model the report holds both solvers' bounds and claims to the best
+  checked point of the two, or to the published value if that is better.
+- **Cut instances:** a location model with fewer than the 1000 customers has its
+  capacities and fixed costs reduced in the same proportion; at their full size no
+  capacity would matter.
+- **Left out, as too easy:** fixed-charge network flow of one commodity (at most
+  0.7 s, for 28 of the 30 models of the two largest sizes), OR-Library's location
+  files cap41 to cap134 (at most 1.8 s, for the 19 models tried) and its small
+  assignment files gap1 to gap12 (at most 0.5 s, for the 9 tried).
+- **Network design** has two formulations of each instance, with the same optimum:
+  the 30 models drawn are 15 instances. The choice of the set takes both or
+  neither, and counts them as one.
+- **Not chosen yet:** the 174 models are the draw, up to 30 a type, seeded with
+  `1173 <type>`. None is in a part before the screen has run, so `write` without
+  `--all` or a name writes nothing yet.
+
+Read by: nothing yet.
+
+Tests: `uv run --no-project --with pytest --with highspy==1.16.1 pytest
+tests/perf/test_problem_types.py`.
+
 ## mipx against HiGHS on the MIPLIB panel (#869)
 
 `highs_panel.csv` holds the 20 MIPLIB 2017 instances of #705's comparison with
@@ -706,7 +778,11 @@ no pair that could outlast S seconds, and the same command goes on with the pair
 limits or seeds than the first window's. Write the report with `--report` then. Keep a copy of both binaries: a rebuild
 would change them between windows. `--jobs` is 6 by default. Models (0.6 GB)
 go into `tests/data/miplib_benchmark/` or `--models` on first use; where Python does
-not accept the server's certificate, put them there with `curl`.
+not accept the server's certificate, put them there with `curl`. `--list CSV` runs
+another set, such as `problem_types_models.csv`, on models that are in `--models`
+already. The status `unknown` there says that no answer is known. For it, and for
+`best`, the report judges both solvers by the best of their final points that hold
+in the model, and of the known value.
 
 The report (stdout and `results/report.md`) has the solved counts, the shifted
 geomeans of the time and their ratio, wrong answers, each instance, and the primal

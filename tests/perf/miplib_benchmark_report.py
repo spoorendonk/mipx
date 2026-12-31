@@ -171,6 +171,10 @@ def wrong_answers(log: Log, status: str, optimum: float | None) -> list[str]:
         if log.status in CLAIMS or nothing:
             wrong.append(f"claims {log.status} on an infeasible instance")
         return wrong
+    if status == "unknown":  # neither solver has a point that holds: see settle
+        if claims_infeasible(log) or "unbounded" in log.status.lower():
+            return [f"claims {log.status}, and no point is known: check it by hand"]
+        return []
     if optimum is None:
         raise ValueError(f"an instance known as {status} without its value")
     values = [e.incumbent for e in log.events if e.incumbent is not None]
@@ -182,9 +186,9 @@ def wrong_answers(log: Log, status: str, optimum: float | None) -> list[str]:
 
 def is_solved(log: Log, status: str, optimum: float | None) -> bool:
     """Claims the answer, within the panel's gap rule of the known one."""
-    if status == "infeasible" or optimum is None:
+    if status == "infeasible":
         return claims_infeasible(log)
-    if log.status not in CLAIMS or log.objective is None:
+    if optimum is None or log.status not in CLAIMS or log.objective is None:
         return False
     miss = abs(log.objective - optimum) / max(1.0, abs(optimum))
     return status == "best" or miss <= GAP_RULE + 1e-9
@@ -242,6 +246,37 @@ def read_result(
     )  # fmt: skip
 
 
+def model_path(models: Path, name: str) -> Path:
+    """The instance's model file, compressed unless only a plain one is there."""
+    plain, packed = models / f"{name}.mps", models / f"{name}.mps.gz"
+    return plain if plain.is_file() and not packed.is_file() else packed
+
+
+def settle(out: Path, manifest: dict[str, Any]) -> None:
+    """Holds the solvers to each other where no optimum is known.
+
+    The best of their final points that hold in the model, and of the best known
+    value if there is one, becomes the instance's `best` value: it tests both
+    solvers' bounds and claims. Without any it stays unknown."""
+    for name, known in manifest["instances"].items():
+        folder = out / name
+        if known["status"] not in ("unknown", "best") or not pair_done(folder):
+            continue
+        checker = Checker(model_path(Path(manifest["models"]), name))
+        values = [] if known["optimum"] is None else [known["optimum"]]
+        for arm in ARMS:
+            wall = json.loads((folder / f"{arm}.json").read_text())["wall"]
+            log = READERS[arm](stamped(folder / f"{arm}.log"), wall)
+            if log.objective is not None and not checker.check(folder, arm, log):
+                values.append(log.objective)
+        if values:
+            known.update(status="best", optimum=min(values))
+
+
+def pair_done(folder: Path) -> bool:
+    return all((folder / f"{arm}.json").is_file() for arm in ARMS)
+
+
 Pairs = dict[str, dict[str, Result]]  # by instance, then by solver
 
 
@@ -250,8 +285,8 @@ def read_results(out: Path, manifest: dict[str, Any]) -> Pairs:
     pairs: Pairs = {}
     for name, known in manifest["instances"].items():
         folder = out / name
-        if all((folder / f"{arm}.json").is_file() for arm in ARMS):
-            checker = Checker(Path(manifest["models"]) / f"{name}.mps.gz")
+        if pair_done(folder):
+            checker = Checker(model_path(Path(manifest["models"]), name))
             pairs[name] = {
                 arm: read_result(folder, arm, known, manifest["time_limit"], checker)
                 for arm in ARMS
@@ -405,8 +440,9 @@ def setup_text(manifest: dict[str, Any], pairs: Pairs) -> str:
     )
     if unproven:
         text += (
-            f"\nBest known value, not proven optimal: {', '.join(unproven)}. A claimed "
-            f"optimum or a dual bound above it counts as wrong, unless the solve found better.\n"
+            f"\nBest known value, not proven optimal: {', '.join(unproven)}. If a solver's final "
+            f"point is better, or no value is known, the best such point counts instead. A "
+            f"claimed optimum or a dual bound above it counts as wrong.\n"
         )
     return text
 
@@ -450,6 +486,7 @@ def write_incumbents(out: Path, pairs: Pairs) -> None:
 def write_report(out: Path) -> str:
     """The report of a run directory as Markdown, also written to OUT/report.md."""
     manifest = json.loads((out / "manifest.json").read_text())
+    settle(out, manifest)
     pairs = read_results(out, manifest)
     if not pairs:
         raise SystemExit(f"{out} has no finished pairs")
