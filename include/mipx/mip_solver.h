@@ -368,7 +368,7 @@ public:
     /// node and heuristic LPs), under the two settings below, which are set on
     /// each, and its own deadlines. The search starts from
     /// DualSimplexOptions::mip(), an LP's defaults but for the steepest edge
-    /// fields.
+    /// fields and keep_start_factors.
     /// A model loaded with no integers and no native SOS sets is solved on
     /// DualSimplexOptions{} unless this is called.
     /// They reach the sub-MIPs' LPs too, but not the simplex that cleans up

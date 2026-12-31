@@ -145,6 +145,7 @@ $$
 - **Small bases:** under 500 rows, the search reads only columns, at most 8 of each count, and stops after a count once its best pivot has $(r_i - 1)(c_j - 1)$ of at most 5% of the rows left, or 1.
 - **Updates:** [Forrest–Tomlin](https://doi.org/10.1007/BF01584548) stores the spike in $U$ and one row eta $R$; the product form stores the whole column $B^{-1} a_q$.
 - **Refactorization:** with Forrest–Tomlin, after at least 50 updates, once their work in the solves reaches 4 times that of a factorization; when they hold over twice the entries of the factors; or after 5000 updates. With the product form, after 75 updates below 2000 rows and 150 from there on; below 256 rows also when they hold over twice the entries of the factors. With both, also on an entry above $10^{12}$ in $U$, and when the pivot computed by row and by column disagree. When a basis turns out singular, the solve goes back to the last one that factorized.
+- **Node LPs:** one whose starting basis is that of the factors in memory goes on with them, updates included, unless a refactorization is due; any other starts with a factorization.
 
 | Name | Default | Options |
 |---|---|---|

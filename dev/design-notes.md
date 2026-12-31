@@ -77,8 +77,17 @@ turn on.
 ## Defaults
 
 - `MipSolver` starts from `DualSimplexOptions::mip()`: the LP defaults but for
-  the steepest edge fields it lists (#1145). It turns both final tolerances off
-  on a MIP itself. So a new LP default reaches a MIP's LPs too: smoke it there.
+  the steepest edge fields it lists (#1145) and `keep_start_factors` (#1162). It
+  turns both final tolerances off on a MIP itself. So a new LP default reaches a
+  MIP's LPs too: smoke it there.
+- **A MIP's LPs start from the factors in memory** when these are of the same
+  basis (#1162, `keep_start_factors`). A quarter of the time spent on factors
+  went to such starts: a child right after its parent, and a node's LP solved
+  again after reduced-cost fixing. The gain is small. On 24 held-out models, two
+  permuted copies each, 60 s, one thread: 1.017 times the LP iterations a second
+  with a standard error of 1.2 %, 28 of 48 runs solved against 26, and 0.962 of
+  the time with one of 4.3 %. Strong branching freezes the factors, and updates
+  on frozen ones take the product form, also in the node LP after it.
 - A presolve default belongs where it was measured. `PresolveOptions`' member
   defaults are an LP's under any method; a rule that only one LP method's
   panel or a MIP panel supports goes on in `PresolveOptions::dualSimplex()`,

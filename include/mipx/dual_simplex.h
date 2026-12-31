@@ -702,9 +702,13 @@ struct DualSimplexOptions {
     // Start a solve() from the factors in memory, their updates included,
     // when they are of its basis over the same rows and columns, instead of
     // factorizing it anew (#935, #1162): after bound changes alone, or a
-    // setBasis with the same basic variables. Only a call's first pass does;
-    // a later one can follow a verdict the factors spoiled. It factorizes as
-    // before where an LU trigger asks for it. Off by default.
+    // setBasis with the same basic variables. Only a call's first pass does,
+    // and the box pass it may hand these factors to before it pivots; a later
+    // one can follow a verdict the factors spoiled. It factorizes as before
+    // where an LU trigger asks for it. Off by default, on in mip(): node LPs
+    // from the 22 recordings of #1154 took 0.934 of the time (standard error
+    // 2.2 %; 0.982 for the same arm run twice), and whole solves did 1.017
+    // times the LP iterations a second (1.2 %).
     bool keep_start_factors = false;
 
     /// enable_bfrt and enable_adaptive_bfrt, the unset ones as `pricing` has
@@ -721,10 +725,11 @@ struct DualSimplexOptions {
     }
 
     /// What MipSolver's LPs start from: an LP's defaults but for the steepest
-    /// edge fields it sets. They save iterations on node LPs too, but each one
-    /// then costs more than that saves, and no length of the solves tells node
-    /// LPs from an LP sequence, which needs them (#1154). MipSolver turns the
-    /// two final tolerances off itself.
+    /// edge fields it sets and keep_start_factors, which is on. The steepest
+    /// edge fields save iterations on node LPs too, but each one then costs
+    /// more than that saves, and no length of the solves tells node LPs from
+    /// an LP sequence, which needs them. MipSolver turns the two final
+    /// tolerances off itself.
     [[nodiscard]] static DualSimplexOptions mip();
 };
 
@@ -735,6 +740,7 @@ inline DualSimplexOptions DualSimplexOptions::mip() {
     o.dse_exact_pivot_weight = false;
     o.warm_exact_dse_init = false;
     o.auto_dse_each_solve = false;
+    o.keep_start_factors = true;
     return o;
 }
 

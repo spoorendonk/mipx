@@ -2298,9 +2298,11 @@ TEST_CASE("MipSolver: setLpOptions reaches the root and node LPs", "[mip][work_u
     CAPTURE(threads);
     // An update limit of 1 factorizes the basis after every pivot. That takes
     // the same path, as every number here is exact and pure DSE has no cost
-    // fallback for the work to trigger.
+    // fallback for the work to trigger. Every solve factorizes at its start:
+    // kept updates would add work to the arm without the limit alone.
     const auto lpOptions = [](bool refactor) {
         auto options = MipSolver{}.getLpOptions();
+        options.keep_start_factors = false;
         options.pricing = PricingStrategy::SteepestEdge;
         options.lu_update_limit = refactor ? 1 : 0;
         return options;

@@ -3617,6 +3617,8 @@ TEST_CASE("MipSolver: a MIP takes mip()'s steepest edge fields, a pure LP does n
     // #609, #1145: the tree starts from mip(), a plain LP solved through
     // MipSolver from an LP's defaults, and setLpOptions wins over both.
     CHECK_FALSE(MipSolver().getLpOptions().auto_dse_each_solve);
+    CHECK(MipSolver().getLpOptions().keep_start_factors);  // #1162
+    CHECK_FALSE(DualSimplexOptions{}.keep_start_factors);
     const auto lp = buildBoxedRangedLP(40, 120);
     const auto dualIterations = [&](const DualSimplexOptions& opts) {
         DualSimplexSolver solver;
@@ -6449,6 +6451,7 @@ TEST_CASE("DualSimplex: keep_start_factors starts a solve from the factors in me
     options.pricing = GENERATE(PricingStrategy::Auto, PricingStrategy::Devex);
     CAPTURE(options.lu_forrest_tomlin, options.lu_update_limit, static_cast<int>(options.pricing));
     const LpProblem lp = keptBasisPacking();
+    options.keep_start_factors = false;
     DualSimplexSolver plain;
     plain.setVerbose(false);
     plain.setOptions(options);
@@ -6554,6 +6557,14 @@ TEST_CASE("DualSimplex: keep_start_factors factorizes another basis or an edited
     refresh();
     solver.addRows(starts, indices, values, lower, upper);
     solver.removeRows(added);
+    solveAgain(false);
+    refresh();
+    const std::vector<Real> cost = {1.0};
+    const std::vector<Real> col_lower = {0.0};
+    const std::vector<Real> col_upper = {1.0};
+    solver.addCols(starts, indices, values, cost, col_lower, col_upper);
+    const std::vector<Index> added_col = {lp.num_cols};
+    solver.removeCols(added_col);
     solveAgain(false);
 
     // The option off again.
