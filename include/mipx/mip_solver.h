@@ -1460,6 +1460,13 @@ private:
                           std::vector<Real>& best_solution, SolutionPool& solution_pool,
                           SlackCutPool& slack_cuts, std::span<const SparseRow> restart_cuts);
 
+    /// The log lines that close the root's cut loop.
+    void logRootCutFamilies(const CutSeparationStats& total_family_stats,
+                            const CutManager& cut_manager, Int rounds_done, Int total_cuts,
+                            Real start_obj, Real end_obj) const;
+    void logRootCutPropagation(bool propagate_base_rows, bool inactive_propagation,
+                               bool cutoff_feedback) const;
+
     [[nodiscard]] bool rootCutRemovalActive() const {
         return root_cut_removal_enabled_ && num_threads_ <= 1;
     }
@@ -1498,6 +1505,18 @@ private:
                        std::vector<Real>& best_solution, Real root_bound,
                        const std::function<double()>& elapsed,
                        const LpProblem* proof_rows = nullptr);
+
+    /// solveParallel() in the deterministic mode: batches of nodes solved side by
+    /// side and committed in task order. loadWorkerLp gives a worker's LP its rows
+    /// and basis.
+    void solveParallelDeterministic(Int actual_threads,
+                                    const std::function<void(DualSimplexSolver&)>& loadWorkerLp,
+                                    NodeQueue& queue, Int& nodes_explored, Int& total_lp_iters,
+                                    double& total_work, HeuristicRuntime& heuristic_runtime,
+                                    SolutionPool& solution_pool, Real& incumbent,
+                                    std::vector<Real>& best_solution, Real root_bound,
+                                    const std::function<double()>& elapsed,
+                                    const LpProblem* proof_rows);
 
     // Check if all integer variables are integral in the given solution.
     bool isFeasibleMip(const std::vector<Real>& primals) const;

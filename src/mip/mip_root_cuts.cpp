@@ -109,6 +109,104 @@ private:
     bool stall_before_;
 };
 
+// Lets the manager run the families that the user's configuration has on.
+void enableFamilies(CutManager& cut_manager, const CutFamilyConfig& user) {
+    cut_manager.setFamilyEnabled(CutFamily::Gomory, user.gomory);
+    cut_manager.setFamilyEnabled(CutFamily::Mir, user.mir);
+    cut_manager.setFamilyEnabled(CutFamily::Cover, user.cover);
+    cut_manager.setFamilyEnabled(CutFamily::ImpliedBound, user.implied_bound);
+    cut_manager.setFamilyEnabled(CutFamily::Clique, user.clique);
+    cut_manager.setFamilyEnabled(CutFamily::ZeroHalf, user.zero_half);
+    cut_manager.setFamilyEnabled(CutFamily::Mixing, user.mixing);
+    cut_manager.setFamilyEnabled(CutFamily::Cmir, user.cmir);
+    cut_manager.setFamilyEnabled(CutFamily::StrongCg, user.strong_cg);
+    cut_manager.setFamilyEnabled(CutFamily::LiftedCover, user.lifted_cover);
+    cut_manager.setFamilyEnabled(CutFamily::ModK, user.mod_k);
+    cut_manager.setFamilyEnabled(CutFamily::IntersectionCut, user.intersection_cut);
+    cut_manager.setFamilyEnabled(CutFamily::MultiRow, user.multi_row);
+    cut_manager.setFamilyEnabled(CutFamily::FlowCover, user.flow_cover);
+    cut_manager.setFamilyEnabled(CutFamily::Aggregate, user.aggregate);
+    cut_manager.setFamilyEnabled(CutFamily::Path, user.path);
+    cut_manager.setFamilyEnabled(CutFamily::Tableau, user.tableau);
+}
+
+bool userFamilyEnabled(const CutFamilyConfig& user, CutFamily family) {
+    switch (family) {
+        case CutFamily::Gomory:
+            return user.gomory;
+        case CutFamily::Mir:
+            return user.mir;
+        case CutFamily::Cover:
+            return user.cover;
+        case CutFamily::ImpliedBound:
+            return user.implied_bound;
+        case CutFamily::Clique:
+            return user.clique;
+        case CutFamily::ZeroHalf:
+            return user.zero_half;
+        case CutFamily::Mixing:
+            return user.mixing;
+        case CutFamily::Cmir:
+            return user.cmir;
+        case CutFamily::StrongCg:
+            return user.strong_cg;
+        case CutFamily::LiftedCover:
+            return user.lifted_cover;
+        case CutFamily::ModK:
+            return user.mod_k;
+        case CutFamily::IntersectionCut:
+            return user.intersection_cut;
+        case CutFamily::MultiRow:
+            return user.multi_row;
+        case CutFamily::FlowCover:
+            return user.flow_cover;
+        case CutFamily::Aggregate:
+            return user.aggregate;
+        case CutFamily::Path:
+            return user.path;
+        case CutFamily::Tableau:
+            return user.tableau;
+        case CutFamily::Unknown:
+        case CutFamily::Count:
+        default:
+            return false;
+    }
+}
+
+// A family runs this round only when both the adaptive policy and the
+// user configuration allow it. Set every flag so its default never
+// overrides the round's decision.
+CutFamilyConfig familiesOfRound(const CutFamilyConfig& user, const CutRoundPolicy& policy) {
+    auto familyEnabledThisRound = [&](CutFamily family) {
+        return policy.family_enabled[static_cast<std::size_t>(family)] &&
+               userFamilyEnabled(user, family);
+    };
+    CutFamilyConfig round_config{};
+    round_config.gomory = familyEnabledThisRound(CutFamily::Gomory);
+    round_config.mir = familyEnabledThisRound(CutFamily::Mir);
+    round_config.cover = familyEnabledThisRound(CutFamily::Cover);
+    round_config.implied_bound = familyEnabledThisRound(CutFamily::ImpliedBound);
+    round_config.clique = familyEnabledThisRound(CutFamily::Clique);
+    round_config.zero_half = familyEnabledThisRound(CutFamily::ZeroHalf);
+    round_config.mixing = familyEnabledThisRound(CutFamily::Mixing);
+    round_config.cmir = familyEnabledThisRound(CutFamily::Cmir);
+    round_config.cmir_delta_search = user.cmir_delta_search;
+    round_config.implied_bound_probing = user.implied_bound_probing;
+    round_config.clique_search = user.clique_search;
+    round_config.strong_cg = familyEnabledThisRound(CutFamily::StrongCg);
+    round_config.lifted_cover = familyEnabledThisRound(CutFamily::LiftedCover);
+    round_config.mod_k = familyEnabledThisRound(CutFamily::ModK);
+    round_config.mod_k_aggregation = user.mod_k_aggregation;
+    round_config.cut_generation_covers = user.cut_generation_covers;
+    round_config.intersection_cut = familyEnabledThisRound(CutFamily::IntersectionCut);
+    round_config.multi_row = familyEnabledThisRound(CutFamily::MultiRow);
+    round_config.flow_cover = familyEnabledThisRound(CutFamily::FlowCover);
+    round_config.aggregate = familyEnabledThisRound(CutFamily::Aggregate);
+    round_config.path = familyEnabledThisRound(CutFamily::Path);
+    round_config.tableau = familyEnabledThisRound(CutFamily::Tableau);
+    return round_config;
+}
+
 }  // namespace
 
 void MipSolver::setRootCutLimits(const RootCutLimits& limits) {
@@ -127,6 +225,89 @@ void MipSolver::setRootCutPropagationRowBudget(Int visits) {
         throw std::invalid_argument("Root cut propagation row budget must be nonnegative");
     }
     root_cut_propagation_row_budget_ = visits;
+}
+
+void MipSolver::logRootCutFamilies(const CutSeparationStats& total_family_stats,
+                                   const CutManager& cut_manager, Int rounds_done, Int total_cuts,
+                                   Real start_obj, Real end_obj) const {
+    log_.log("Cutting planes (%s): %d rounds, %d cuts, obj %.10e -> %.10e\n",
+             cutEffortName(cut_effort_mode_), rounds_done, total_cuts, log_obj_sign_ * start_obj,
+             log_obj_sign_ * end_obj);
+    for (std::size_t fi = 0; fi < total_family_stats.families.size(); ++fi) {
+        const auto family = static_cast<CutFamily>(fi);
+        if (family == CutFamily::Unknown || family == CutFamily::Count) {
+            continue;
+        }
+        const auto& s = total_family_stats.families[fi];
+        if (s.attempted == 0 && s.generated == 0 && s.accepted == 0) {
+            continue;
+        }
+        const Real avg_eff =
+            (s.accepted > 0) ? s.efficacy_sum / static_cast<Real>(s.accepted) : 0.0;
+        log_.log(
+            "  cuts[%s]: attempted=%d generated=%d accepted=%d installed=%d "
+            "avg_eff=%.3e lp_delta=%.3e work=%.2f time=%.3fs\n",
+            cutFamilyName(family), s.attempted, s.generated, s.accepted, s.installed, avg_eff,
+            s.lp_delta, static_cast<double>(s.work) * 1e-6, s.time_seconds);
+        if (s.strengthened > 0) {
+            log_.log("  strengthened[%s]: cuts=%d coefs=%d avg_eff_gain=%.3e\n",
+                     cutFamilyName(family), s.strengthened, s.strengthened_coefs,
+                     s.strengthen_efficacy_gain / static_cast<Real>(s.strengthened));
+        }
+    }
+    for (std::size_t fi = 0; fi < cut_manager.kpis().size(); ++fi) {
+        const auto family = static_cast<CutFamily>(fi);
+        if (family == CutFamily::Unknown || family == CutFamily::Count) {
+            continue;
+        }
+        const auto& kpi = cut_manager.kpis()[fi];
+        if (kpi.attempted == 0) {
+            continue;
+        }
+        log_.log(
+            "  policy[%s]: enabled=%d roi=%.3e ortho=%.3f "
+            "rejected=%d demotions=%d promotions=%d\n",
+            cutFamilyName(family), kpi.enabled ? 1 : 0, kpi.roi_ema, kpi.orthogonality_ema,
+            kpi.rejected, kpi.demotions, kpi.promotions);
+    }
+}
+
+void MipSolver::logRootCutPropagation(bool propagate_base_rows, bool inactive_propagation,
+                                      bool cutoff_feedback) const {
+    if (propagate_base_rows || inactive_propagation || cutoff_feedback) {
+        log_.log(
+            "Root cut propagation: tightenings=%d backed_out=%d row_visits=%llu "
+            "budget_exhaustions=%d\n",
+            cut_stats_.root_cut_bound_tightenings, cut_stats_.root_cut_bound_tightenings_backed_out,
+            static_cast<unsigned long long>(cut_stats_.root_cut_propagation_row_visits),
+            cut_stats_.root_cut_propagation_budget_exhaustions);
+    }
+    if (root_cut_inference_enabled_) {
+        const auto& work = cut_stats_.root_cut_inference;
+        log_.log(
+            "Root cut inference (visits/tightenings): rows=%llu/%llu cliques=%llu/%llu "
+            "implications=%llu/%llu\n",
+            static_cast<unsigned long long>(work.rows.visits),
+            static_cast<unsigned long long>(work.rows.tightenings),
+            static_cast<unsigned long long>(work.cliques.visits),
+            static_cast<unsigned long long>(work.cliques.tightenings),
+            static_cast<unsigned long long>(work.implications.visits),
+            static_cast<unsigned long long>(work.implications.tightenings));
+    }
+    if (inactive_propagation) {
+        const auto& work = cut_stats_.root_cut_inference.inactive_cuts;
+        log_.log("Root inactive cut propagation: visits=%llu tightenings=%llu\n",
+                 static_cast<unsigned long long>(work.visits),
+                 static_cast<unsigned long long>(work.tightenings));
+    }
+    if (cutoff_feedback) {
+        log_.log(
+            "Root cutoff feedback: objective=%d reduced_cost=%d rows=%d resolves=%d "
+            "backed_out=%d\n",
+            cut_stats_.root_cutoff_objective_tightenings,
+            cut_stats_.root_cutoff_reduced_cost_tightenings, cut_stats_.root_cutoff_row_tightenings,
+            cut_stats_.root_cutoff_feedbacks, cut_stats_.root_cutoff_resolves_backed_out);
+    }
 }
 
 bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, double& total_work,
@@ -213,66 +394,7 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
     cut_manager.setBudgets(cut_per_node_work_budget_, cut_per_round_work_budget_,
                            cut_global_work_budget_);
     cut_manager.resetNodeState(true, 0);
-    cut_manager.setFamilyEnabled(CutFamily::Gomory, cut_family_config_.gomory);
-    cut_manager.setFamilyEnabled(CutFamily::Mir, cut_family_config_.mir);
-    cut_manager.setFamilyEnabled(CutFamily::Cover, cut_family_config_.cover);
-    cut_manager.setFamilyEnabled(CutFamily::ImpliedBound, cut_family_config_.implied_bound);
-    cut_manager.setFamilyEnabled(CutFamily::Clique, cut_family_config_.clique);
-    cut_manager.setFamilyEnabled(CutFamily::ZeroHalf, cut_family_config_.zero_half);
-    cut_manager.setFamilyEnabled(CutFamily::Mixing, cut_family_config_.mixing);
-    cut_manager.setFamilyEnabled(CutFamily::Cmir, cut_family_config_.cmir);
-    cut_manager.setFamilyEnabled(CutFamily::StrongCg, cut_family_config_.strong_cg);
-    cut_manager.setFamilyEnabled(CutFamily::LiftedCover, cut_family_config_.lifted_cover);
-    cut_manager.setFamilyEnabled(CutFamily::ModK, cut_family_config_.mod_k);
-    cut_manager.setFamilyEnabled(CutFamily::IntersectionCut, cut_family_config_.intersection_cut);
-    cut_manager.setFamilyEnabled(CutFamily::MultiRow, cut_family_config_.multi_row);
-    cut_manager.setFamilyEnabled(CutFamily::FlowCover, cut_family_config_.flow_cover);
-    cut_manager.setFamilyEnabled(CutFamily::Aggregate, cut_family_config_.aggregate);
-    cut_manager.setFamilyEnabled(CutFamily::Path, cut_family_config_.path);
-    cut_manager.setFamilyEnabled(CutFamily::Tableau, cut_family_config_.tableau);
-
-    auto userFamilyEnabled = [&](CutFamily family) -> bool {
-        switch (family) {
-            case CutFamily::Gomory:
-                return cut_family_config_.gomory;
-            case CutFamily::Mir:
-                return cut_family_config_.mir;
-            case CutFamily::Cover:
-                return cut_family_config_.cover;
-            case CutFamily::ImpliedBound:
-                return cut_family_config_.implied_bound;
-            case CutFamily::Clique:
-                return cut_family_config_.clique;
-            case CutFamily::ZeroHalf:
-                return cut_family_config_.zero_half;
-            case CutFamily::Mixing:
-                return cut_family_config_.mixing;
-            case CutFamily::Cmir:
-                return cut_family_config_.cmir;
-            case CutFamily::StrongCg:
-                return cut_family_config_.strong_cg;
-            case CutFamily::LiftedCover:
-                return cut_family_config_.lifted_cover;
-            case CutFamily::ModK:
-                return cut_family_config_.mod_k;
-            case CutFamily::IntersectionCut:
-                return cut_family_config_.intersection_cut;
-            case CutFamily::MultiRow:
-                return cut_family_config_.multi_row;
-            case CutFamily::FlowCover:
-                return cut_family_config_.flow_cover;
-            case CutFamily::Aggregate:
-                return cut_family_config_.aggregate;
-            case CutFamily::Path:
-                return cut_family_config_.path;
-            case CutFamily::Tableau:
-                return cut_family_config_.tableau;
-            case CutFamily::Unknown:
-            case CutFamily::Count:
-            default:
-                return false;
-        }
-    };
+    enableFamilies(cut_manager, cut_family_config_);
 
     Int total_cuts = 0;
     Int rounds_done = 0;
@@ -418,37 +540,7 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
         }
         takeGpuPoint();
 
-        // A family runs this round only when both the adaptive policy and the
-        // user configuration allow it. Set every flag so its default never
-        // overrides the round's decision.
-        auto familyEnabledThisRound = [&](CutFamily family) {
-            return policy.family_enabled[static_cast<std::size_t>(family)] &&
-                   userFamilyEnabled(family);
-        };
-        CutFamilyConfig round_config{};
-        round_config.gomory = familyEnabledThisRound(CutFamily::Gomory);
-        round_config.mir = familyEnabledThisRound(CutFamily::Mir);
-        round_config.cover = familyEnabledThisRound(CutFamily::Cover);
-        round_config.implied_bound = familyEnabledThisRound(CutFamily::ImpliedBound);
-        round_config.clique = familyEnabledThisRound(CutFamily::Clique);
-        round_config.zero_half = familyEnabledThisRound(CutFamily::ZeroHalf);
-        round_config.mixing = familyEnabledThisRound(CutFamily::Mixing);
-        round_config.cmir = familyEnabledThisRound(CutFamily::Cmir);
-        round_config.cmir_delta_search = cut_family_config_.cmir_delta_search;
-        round_config.implied_bound_probing = cut_family_config_.implied_bound_probing;
-        round_config.clique_search = cut_family_config_.clique_search;
-        round_config.strong_cg = familyEnabledThisRound(CutFamily::StrongCg);
-        round_config.lifted_cover = familyEnabledThisRound(CutFamily::LiftedCover);
-        round_config.mod_k = familyEnabledThisRound(CutFamily::ModK);
-        round_config.mod_k_aggregation = cut_family_config_.mod_k_aggregation;
-        round_config.cut_generation_covers = cut_family_config_.cut_generation_covers;
-        round_config.intersection_cut = familyEnabledThisRound(CutFamily::IntersectionCut);
-        round_config.multi_row = familyEnabledThisRound(CutFamily::MultiRow);
-        round_config.flow_cover = familyEnabledThisRound(CutFamily::FlowCover);
-        round_config.aggregate = familyEnabledThisRound(CutFamily::Aggregate);
-        round_config.path = familyEnabledThisRound(CutFamily::Path);
-        round_config.tableau = familyEnabledThisRound(CutFamily::Tableau);
-        separators.setConfig(round_config);
+        separators.setConfig(familiesOfRound(cut_family_config_, policy));
         separators.setMaxCutsPerFamily(
             orthogonal_selection ? kPoolSoftLimit : std::max<Int>(1, policy.max_cuts_per_round));
 
@@ -964,85 +1056,16 @@ bool MipSolver::runCuttingPlanes(DualSimplexSolver& lp, Int& total_lp_iters, dou
     }
 
     if (verbose_ && rounds_done > 0) {
-        Real end_obj = lp.getObjective();
-        log_.log("Cutting planes (%s): %d rounds, %d cuts, obj %.10e -> %.10e\n",
-                 cutEffortName(cut_effort_mode_), rounds_done, total_cuts,
-                 log_obj_sign_ * start_obj, log_obj_sign_ * end_obj);
-        for (std::size_t fi = 0; fi < total_family_stats.families.size(); ++fi) {
-            const auto family = static_cast<CutFamily>(fi);
-            if (family == CutFamily::Unknown || family == CutFamily::Count) {
-                continue;
-            }
-            const auto& s = total_family_stats.families[fi];
-            if (s.attempted == 0 && s.generated == 0 && s.accepted == 0) {
-                continue;
-            }
-            const Real avg_eff =
-                (s.accepted > 0) ? s.efficacy_sum / static_cast<Real>(s.accepted) : 0.0;
-            log_.log(
-                "  cuts[%s]: attempted=%d generated=%d accepted=%d installed=%d "
-                "avg_eff=%.3e lp_delta=%.3e work=%.2f time=%.3fs\n",
-                cutFamilyName(family), s.attempted, s.generated, s.accepted, s.installed, avg_eff,
-                s.lp_delta, static_cast<double>(s.work) * 1e-6, s.time_seconds);
-            if (s.strengthened > 0) {
-                log_.log("  strengthened[%s]: cuts=%d coefs=%d avg_eff_gain=%.3e\n",
-                         cutFamilyName(family), s.strengthened, s.strengthened_coefs,
-                         s.strengthen_efficacy_gain / static_cast<Real>(s.strengthened));
-            }
-        }
-        for (std::size_t fi = 0; fi < cut_manager.kpis().size(); ++fi) {
-            const auto family = static_cast<CutFamily>(fi);
-            if (family == CutFamily::Unknown || family == CutFamily::Count) {
-                continue;
-            }
-            const auto& kpi = cut_manager.kpis()[fi];
-            if (kpi.attempted == 0) {
-                continue;
-            }
-            log_.log(
-                "  policy[%s]: enabled=%d roi=%.3e ortho=%.3f "
-                "rejected=%d demotions=%d promotions=%d\n",
-                cutFamilyName(family), kpi.enabled ? 1 : 0, kpi.roi_ema, kpi.orthogonality_ema,
-                kpi.rejected, kpi.demotions, kpi.promotions);
-        }
+        logRootCutFamilies(total_family_stats, cut_manager, rounds_done, total_cuts, start_obj,
+                           lp.getObjective());
     }
 
     cut_stats_.root_rounds += rounds_done;
     cut_stats_.root_cuts_added += total_cuts;
     cut_stats_.root_cut_bound_tightenings += static_cast<Int>(retained_bound_undo.size());
-    if (verbose_ && (propagate_base_rows || inactive_propagation || cutoff_feedback)) {
-        log_.log(
-            "Root cut propagation: tightenings=%d backed_out=%d row_visits=%llu "
-            "budget_exhaustions=%d\n",
-            cut_stats_.root_cut_bound_tightenings, cut_stats_.root_cut_bound_tightenings_backed_out,
-            static_cast<unsigned long long>(cut_stats_.root_cut_propagation_row_visits),
-            cut_stats_.root_cut_propagation_budget_exhaustions);
-    }
-    if (verbose_ && root_cut_inference_enabled_) {
-        const auto& work = cut_stats_.root_cut_inference;
-        log_.log(
-            "Root cut inference (visits/tightenings): rows=%llu/%llu cliques=%llu/%llu "
-            "implications=%llu/%llu\n",
-            static_cast<unsigned long long>(work.rows.visits),
-            static_cast<unsigned long long>(work.rows.tightenings),
-            static_cast<unsigned long long>(work.cliques.visits),
-            static_cast<unsigned long long>(work.cliques.tightenings),
-            static_cast<unsigned long long>(work.implications.visits),
-            static_cast<unsigned long long>(work.implications.tightenings));
-    }
-    if (verbose_ && inactive_propagation) {
-        const auto& work = cut_stats_.root_cut_inference.inactive_cuts;
-        log_.log("Root inactive cut propagation: visits=%llu tightenings=%llu\n",
-                 static_cast<unsigned long long>(work.visits),
-                 static_cast<unsigned long long>(work.tightenings));
-    }
-    if (verbose_ && cutoff_feedback) {
-        log_.log(
-            "Root cutoff feedback: objective=%d reduced_cost=%d rows=%d resolves=%d "
-            "backed_out=%d\n",
-            cut_stats_.root_cutoff_objective_tightenings,
-            cut_stats_.root_cutoff_reduced_cost_tightenings, cut_stats_.root_cutoff_row_tightenings,
-            cut_stats_.root_cutoff_feedbacks, cut_stats_.root_cutoff_resolves_backed_out);
+    if (verbose_) {
+        logRootCutPropagation(propagate_base_rows, inactive_propagation,
+                              cutoff_feedback.has_value());
     }
     root_cut_family_stats_ = total_family_stats;
 
