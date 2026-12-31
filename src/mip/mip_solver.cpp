@@ -43,6 +43,7 @@
 #include "mipx/pdlp.h"
 #include "mipx/symmetry.h"
 #include "mipx/symmetry_detection.h"
+#include "mipx/symmetry_fixing.h"
 #include "mipx/work_units.h"
 #include "node_cuts.h"
 #include "root_cutoff_feedback.h"
@@ -8837,6 +8838,29 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         logSymmetryDetection(log_, working_problem);
     }
 
+    // Fixing by symmetry (#1135) hands on bounds only. What detects below
+    // reads the model they leave, so it needs no order of the columns shared
+    // with this.
+    bool symmetry_infeasible = false;
+    if (symmetry_fixing_enabled_ && !presolver.isInfeasible() && integer_bounds_ok_) {
+        const auto start = SolveClock::now();
+        const SymmetryFixingResult fixing = fixBySymmetry(working_problem);
+        symmetry_infeasible = fixing.infeasible;
+        symmetry_pre_work += static_cast<double>(fixing.work) * kSymmetryWorkUnit;
+        symmetry_stats_.symmetry_fixing_rounds = fixing.rounds;
+        symmetry_stats_.symmetry_fixing_columns = fixing.columns_fixed;
+        if (verbose_ && fixing.rounds > 0) {
+            log_.log(
+                "Symmetry fixing: %d integer columns fixed on %d orbits in %d rounds, "
+                "%.3fs%s\n",
+                fixing.columns_fixed, fixing.orbits, fixing.rounds,
+                std::chrono::duration<double>(SolveClock::now() - start).count(),
+                fixing.infeasible           ? ", infeasible"
+                : fixing.work_limit_reached ? ", stopped at its work limit"
+                                            : "");
+        }
+    }
+
     // Orbital (#1052) and orbitopal (#1053) fixing read the group of the
     // model the tree solves. The rows added later are cuts valid for it, so
     // the group stays one of the tree's symmetries.
@@ -8913,7 +8937,7 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         branching_rule_.setSymmetryManager(nullptr);
     }
 
-    if (presolver.isInfeasible() || !integer_bounds_ok_) {
+    if (presolver.isInfeasible() || symmetry_infeasible || !integer_bounds_ok_) {
         MipResult result;
         result.status = Status::Infeasible;
         result.nodes = 0;
@@ -8921,8 +8945,9 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
         result.work_units = canonicalReportedWork(symmetry_pre_work);
         result.time_seconds = elapsed();
         if (verbose_) {
-            log_.log(!integer_bounds_ok_ ? "An integer column has no integer value in its "
-                                           "bounds.\n"
+            log_.log(!integer_bounds_ok_   ? "An integer column has no integer value in its "
+                                             "bounds.\n"
+                     : symmetry_infeasible ? "Symmetry fixing detected infeasibility.\n"
                      : loaded_jump_point != nullptr
                          ? "Presolve found nothing better than the jump's point.\n"
                          : "Presolve detected infeasibility.\n");
@@ -8968,8 +8993,9 @@ MipResult MipSolver::solveMinimizationOnce(bool allow_subtree_history) {
     }
 
     // Native propagation restricts the root bounds for this solve only.
-    const bool using_transformed_problem =
-        did_presolve || symmetry_cuts_added > 0 || propagate_native_sos2;
+    const bool using_transformed_problem = did_presolve || symmetry_cuts_added > 0 ||
+                                           propagate_native_sos2 ||
+                                           symmetry_stats_.symmetry_fixing_columns > 0;
     symmetry_stats_.cuts_applied = (symmetry_cuts_added > 0) && using_transformed_problem;
     LpProblem original_problem;
     // Root cut propagation and root reduced-cost fixing can both tighten

@@ -437,6 +437,11 @@ Tree search (MIP):
                                           --orbital-fixing, that handles the rest of the symmetry.
                                           Like it, it replaces the symmetry handling that
                                           --no-symmetry turns off (default off)
+  --[no-]symmetry-fixing                  Detect general symmetry on the presolved model and fix
+                                          columns by it before the root LP: of columns that symmetry
+                                          maps onto each other, the first is one or all are zero.
+                                          Runs with or without the symmetry handling above (default
+                                          off)
 
 Conflicts and restarts in the tree (MIP):
   --[no-]conflicts                        Learn conflicts from infeasible nodes (default on)
