@@ -284,10 +284,6 @@ struct BranchingTelemetry {
     double strong_branch_seconds = 0.0;
     /// Selections made with the probing budget spent (#915).
     Int strong_branch_over_budget = 0;
-    /// Selections whose probes, or the propagation before them, closed a side,
-    /// or that took a column which beats the one the pseudocosts would have
-    /// taken.
-    Int strong_branch_paid = 0;
     Int pseudocost_uses = 0;
     Int pseudocost_hits = 0;
     /// Pseudocost samples recorded from strong-branch probes.
@@ -314,7 +310,6 @@ struct BranchingTelemetry {
         strong_branch_kept_starts += other.strong_branch_kept_starts;
         strong_branch_seconds += other.strong_branch_seconds;
         strong_branch_over_budget += other.strong_branch_over_budget;
-        strong_branch_paid += other.strong_branch_paid;
         pseudocost_uses += other.pseudocost_uses;
         pseudocost_hits += other.pseudocost_hits;
         pseudocost_updates_strong += other.pseudocost_updates_strong;
@@ -442,27 +437,8 @@ public:
     [[nodiscard]] std::int64_t spentSearchIterations() const { return spent_search_iterations_; }
     [[nodiscard]] std::int64_t spentProbeIterations() const { return spent_probe_iterations_; }
     [[nodiscard]] std::int64_t strongBranchLpBudget() const {
-        if (budget_by_yield_) {
-            return 25'000 + (spent_search_iterations_ >> budget_halvings_);
-        }
         return (100'000 + spent_search_iterations_ / 2) / 4;
     }
-    /// Let the budget's share of the search's LP iterations, 1/8 without this,
-    /// follow what the probes yield. After every kYieldPeriod probe iterations
-    /// it doubles, up to 1, if at least half of the selections that probed
-    /// since then paid (BranchingTelemetry::strong_branch_paid), and halves,
-    /// down to 1/32, if fewer did. Off by default, and without effect unless
-    /// the LP budget is on.
-    void setBudgetByYield(bool enabled) { budget_by_yield_ = enabled; }
-    [[nodiscard]] bool budgetByYield() const {
-        return budget_by_yield_ && strong_branch_lp_budget_;
-    }
-    /// The share is 1 / budgetShareDivisor().
-    [[nodiscard]] Int budgetShareDivisor() const { return Int{1} << budget_halvings_; }
-    /// Take that step if one is due, after setSpentLpIterations(). @p solve
-    /// counts from the start of the solve. Not while another thread selects.
-    void stepBudgetShare(const BranchingTelemetry& solve);
-    static constexpr std::int64_t kYieldPeriod = 5'000;
     /// The samples per side that make a column reliable, once the probes of a
     /// selection under way have added these iterations to the spent ones.
     [[nodiscard]] Int probeReliability(std::int64_t pending_iterations = 0) const;
@@ -797,13 +773,6 @@ private:
     bool probe_until_best_reliable_ = false;
     bool probe_every_unreliable_ = false;
     bool probe_rivals_ = false;
-    bool budget_by_yield_ = false;
-    // The budget's share of the search's iterations is 2 to the minus this.
-    Int budget_halvings_ = 3;
-    // The counts at the last step of the share.
-    std::int64_t yield_iterations_ = 0;
-    Int yield_probed_ = 0;
-    Int yield_paid_ = 0;
     std::int64_t spent_search_iterations_ = 0;
     std::int64_t spent_probe_iterations_ = 0;
     Real pseudocost_fallback_ = 1.0;

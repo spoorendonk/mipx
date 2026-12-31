@@ -220,30 +220,6 @@ TEST_CASE("CLI: --strong-branch-lp-budget counts the search's and the probes' it
     CHECK_FALSE(off.mentions("Strong branching budget:"));
 }
 
-TEST_CASE("CLI: --strong-branch-budget-by-yield reports the yield", "[cli][mip]") {
-    const std::string solve =
-        "'" + testDataDir() + "/root_cuts_mip.lp' --no-presolve --no-cuts --verbose ";
-    const std::string key = "Strong branching yield: paid=";
-    for (const auto* threads :
-         {"--threads 1 ", "--threads 2 ", "--threads 2 --parallel-mode opportunistic "}) {
-        CAPTURE(threads);
-        const auto run = runSolver(solve + threads + "--strong-branch-budget-by-yield");
-        CHECK(run.exit_code == 0);
-        CHECK(run.mentions("Objective: 2.5800000000e+02"));
-        const auto at = run.output.find(key);
-        REQUIRE(at != std::string::npos);
-        CHECK(std::atoi(run.output.c_str() + at + key.size()) > 0);
-    }
-    const auto off =
-        runSolver(solve + "--strong-branch-budget-by-yield --no-strong-branch-budget-by-yield");
-    CHECK(off.exit_code == 0);
-    CHECK_FALSE(off.mentions(key));
-    const auto refused =
-        runSolver(solve + "--no-strong-branch-lp-budget --strong-branch-budget-by-yield");
-    CHECK(refused.exit_code == 1);
-    CHECK(refused.mentions("--strong-branch-budget-by-yield needs --strong-branch-lp-budget"));
-}
-
 TEST_CASE("CLI: a MIP branches by the hybrid score by default", "[cli][mip]") {
     const std::string solve = "'" + testDataDir() + "/root_cuts_mip.lp' --verbose ";
     const std::string line = "Reliability branch score: hybrid";

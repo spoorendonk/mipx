@@ -1441,8 +1441,6 @@ public:
     /// default, and without effect unless the LP budget is on; a sub-MIP runs
     /// without it.
     void setProbeEveryUnreliable(bool enabled) { branching_rule_.setProbeEveryUnreliable(enabled); }
-    /// See ReliabilityBranching::setBudgetByYield.
-    void setStrongBranchBudgetByYield(bool enabled) { branching_rule_.setBudgetByYield(enabled); }
     /// See ReliabilityBranching::setProbeRivals.
     void setProbeRivals(bool enabled) { branching_rule_.setProbeRivals(enabled); }
     /// The samples per side that make a column reliable: 4 by default. A
