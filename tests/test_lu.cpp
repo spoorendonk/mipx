@@ -1246,13 +1246,12 @@ TEST_CASE("SparseLU mixed-precision: BTRAN with nonzero tracking", "[lu][mixed-p
 }
 
 // --------------------------------------------------------------------------
-//  BTF and supernodal tests
+//  Block-structured bases
 // --------------------------------------------------------------------------
 
-TEST_CASE("SparseLU: block diagonal matrix triggers BTF", "[lu][btf]") {
+TEST_CASE("SparseLU: block diagonal matrix", "[lu]") {
     // Build a block-diagonal matrix: two 3x3 blocks.
     // Block 1: rows 0-2, cols 0-2; Block 2: rows 3-5, cols 3-5.
-    // BTF should detect 2 blocks and factorize each independently.
     std::vector<Triplet> trips = {
         // Block 1
         {0, 0, 3.0},
@@ -1298,7 +1297,7 @@ TEST_CASE("SparseLU: block diagonal matrix triggers BTF", "[lu][btf]") {
     }
 }
 
-TEST_CASE("SparseLU: block upper-triangular matrix triggers BTF", "[lu][btf]") {
+TEST_CASE("SparseLU: block upper-triangular matrix", "[lu]") {
     // B = [[A11, A12],
     //      [0,   A22]]
     // Block A11 (rows 0-1, cols 0-1), A12 (rows 0-1, cols 2-3), A22 (rows 2-3, cols 2-3).
@@ -1344,7 +1343,7 @@ TEST_CASE("SparseLU: block upper-triangular matrix triggers BTF", "[lu][btf]") {
     }
 }
 
-TEST_CASE("SparseLU: BTF with update", "[lu][btf]") {
+TEST_CASE("SparseLU: block diagonal matrix with update", "[lu]") {
     // Block diagonal + extra columns for updates.
     std::vector<Triplet> trips = {
         // Block 1
@@ -1393,7 +1392,7 @@ TEST_CASE("SparseLU: BTF with update", "[lu][btf]") {
     }
 }
 
-TEST_CASE("SparseLU: larger block structure for BTF", "[lu][btf]") {
+TEST_CASE("SparseLU: larger block structure", "[lu]") {
     // 20x20 matrix with 4 diagonal blocks of size 5.
     constexpr Index n = 20;
     constexpr Index block_size = 5;
@@ -1441,8 +1440,8 @@ TEST_CASE("SparseLU: larger block structure for BTF", "[lu][btf]") {
     }
 }
 
-TEST_CASE("SparseLU: upper triangular matrix with BTF", "[lu][btf]") {
-    // Upper triangular 20x20 matrix -- ideal case for BTF (n blocks of size 1).
+TEST_CASE("SparseLU: upper triangular matrix", "[lu]") {
+    // Upper triangular 20x20 matrix.
     constexpr Index n = 20;
     std::vector<Triplet> trips;
     for (Index i = 0; i < n; ++i) {
@@ -1478,12 +1477,10 @@ TEST_CASE("SparseLU: upper triangular matrix with BTF", "[lu][btf]") {
     }
 }
 
-TEST_CASE("SparseLU: BTF with permuted block structure", "[lu][btf]") {
+TEST_CASE("SparseLU: permuted block structure", "[lu]") {
     // The rows and columns of a block-diagonal matrix are shuffled.
-    // BTF should still detect the block structure.
     // Block 1: rows {0,2,4}, cols {1,3,5}
     // Block 2: rows {1,3,5}, cols {0,2,4}
-    // (After BTF reordering, it should separate into two 3x3 blocks.)
     std::vector<Triplet> trips = {
         // Block 1: rows 0,2,4 with cols 1,3,5
         {0, 1, 3.0},
@@ -1525,12 +1522,8 @@ TEST_CASE("SparseLU: BTF with permuted block structure", "[lu][btf]") {
 }
 
 // --------------------------------------------------------------------------
-//  BTF block-wise elimination and supernodal panels above the real thresholds
-//
-//  The guards inside SparseLU::factorize only fire on genuinely large bases
-//  (SparseLU::kBtfMinDim for BTF, SparseLU::kSupernodeDetectMinDim for
-//  supernodes), so the cases below are sized above those thresholds. They also
-//  assert which path was taken, so a silent fallback cannot pass unnoticed.
+//  Larger block-structured bases, and supernodal panels above the real
+//  threshold (SparseLU::kSupernodeDetectMinDim)
 // --------------------------------------------------------------------------
 
 namespace {
@@ -1538,51 +1531,23 @@ namespace {
 // A basis whose pattern decomposes into `num_blocks` strongly connected
 // components of `block_size` each, chained block-to-block so the matrix is
 // block triangular but not block diagonal. Rows and columns are scattered by
-// fixed coprime-stride permutations, so the block structure is only recoverable
-// by an actual BTF decomposition and not from the input ordering.
-//
-// The fixture is deliberately adversarial for pivot confinement. Earlier blocks
-// are dense and later blocks sparse, and the coupling entries are large enough
-// to clear the |a_ij| >= kPivotTol * max|a_*j| threshold. A later block's rows
-// are therefore both admissible and much cheaper by Markowitz count than the
-// current block's own rows, so any search path that forgets to exclude inactive
-// rows will happily pivot across blocks. A uniform-density fixture does not
-// discriminate: the coupling either loses on Markowitz count or gets filtered
-// out by the threshold, and cross-block pivots never appear.
+// fixed coprime-stride permutations. Earlier blocks are dense and later ones
+// sparse, and the coupling entries are large enough to be admissible pivots.
 struct BlockTriangularBasis {
-    Index num_blocks = 0;
-    Index block_size = 0;
     Index dim = 0;
-    std::vector<Index> row_logical;  // matrix row -> logical index
-    std::vector<Index> col_logical;  // matrix column -> logical index
     std::vector<Triplet> triplets;
-
-    [[nodiscard]] Index blockOfRow(Index matrix_row) const {
-        return row_logical[static_cast<std::size_t>(matrix_row)] / block_size;
-    }
-    [[nodiscard]] Index blockOfColumn(Index matrix_col) const {
-        return col_logical[static_cast<std::size_t>(matrix_col)] / block_size;
-    }
 };
 
 BlockTriangularBasis makeBlockTriangularBasis(Index num_blocks, Index block_size) {
     BlockTriangularBasis b;
-    b.num_blocks = num_blocks;
-    b.block_size = block_size;
     b.dim = num_blocks * block_size;
 
     // Fixed permutations; the strides are coprime with dim so both are bijections.
     std::vector<Index> row_pos(static_cast<std::size_t>(b.dim));
     std::vector<Index> col_pos(static_cast<std::size_t>(b.dim));
-    b.row_logical.assign(static_cast<std::size_t>(b.dim), -1);
-    b.col_logical.assign(static_cast<std::size_t>(b.dim), -1);
     for (Index l = 0; l < b.dim; ++l) {
-        const Index rp = (7 * l + 13) % b.dim;
-        const Index cp = (11 * l + 5) % b.dim;
-        row_pos[static_cast<std::size_t>(l)] = rp;
-        col_pos[static_cast<std::size_t>(l)] = cp;
-        b.row_logical[static_cast<std::size_t>(rp)] = l;
-        b.col_logical[static_cast<std::size_t>(cp)] = l;
+        row_pos[static_cast<std::size_t>(l)] = (7 * l + 13) % b.dim;
+        col_pos[static_cast<std::size_t>(l)] = (11 * l + 5) % b.dim;
     }
 
     auto emit = [&](Index logical_row, Index logical_col, Real v) {
@@ -1594,8 +1559,7 @@ BlockTriangularBasis makeBlockTriangularBasis(Index num_blocks, Index block_size
         const Index base = blk * block_size;
         // Diagonal block: a diagonally dominant directed cycle, plus a band
         // whose width shrinks with the block index. Block 0 is the densest and
-        // the last block is a bare cycle, which is exactly the shape that
-        // tempts Markowitz to reach forward into a later, sparser block.
+        // the last block is a bare cycle.
         const Index band =
             1 + (block_size - 3) * (num_blocks - 1 - blk) / std::max<Index>(1, num_blocks - 1);
         for (Index i = 0; i < block_size; ++i) {
@@ -1607,8 +1571,7 @@ BlockTriangularBasis makeBlockTriangularBasis(Index num_blocks, Index block_size
         // Coupling into the previous block: entries at (row in block blk,
         // column in block blk-1). This is the strictly block-lower part; it
         // carries no cycle back, so the blocks stay separate SCCs. The value is
-        // above kPivotTol * 11.0, so these entries are admissible pivots on
-        // stability grounds and only the block confinement rules them out.
+        // above kPivotTol * 11.0, so these entries are admissible pivots.
         if (blk > 0) {
             for (Index i = 0; i < block_size; ++i) {
                 emit(base + i, base - block_size + i, 2.0);
@@ -1675,84 +1638,7 @@ std::vector<Triplet> makeNestedEtaBasis(Index n, Index panel) {
 
 }  // namespace
 
-TEST_CASE("SparseLU: BTF confines Markowitz pivoting to diagonal blocks", "[lu][btf]") {
-    // dim 120 >= SparseLU::kBtfMinDim, 10 strongly connected blocks of 12.
-    const Index num_blocks = 10;
-    const Index block_size = 12;
-    auto spec = makeBlockTriangularBasis(num_blocks, block_size);
-    REQUIRE(spec.dim >= SparseLU::kBtfMinDim);
-
-    SparseMatrix A(spec.dim, spec.dim, spec.triplets);
-    std::vector<Index> basis(static_cast<std::size_t>(spec.dim));
-    std::iota(basis.begin(), basis.end(), 0);
-
-    SparseLU lu;
-    lu.setBtfBlockElimination(true);
-    lu.factorize(A, basis);
-
-    SECTION("block structure was detected and used") {
-        REQUIRE(lu.numBtfBlocks() == num_blocks);
-
-        auto row_perm = lu.rowPermutation();
-        auto col_perm = lu.colPermutation();
-        REQUIRE(static_cast<Index>(row_perm.size()) == spec.dim);
-        REQUIRE(static_cast<Index>(col_perm.size()) == spec.dim);
-
-        // No cross-block pivot: at every elimination step the pivot row and the
-        // pivot column belong to the same diagonal block.
-        std::vector<Index> step_block(static_cast<std::size_t>(spec.dim));
-        for (Index k = 0; k < spec.dim; ++k) {
-            const Index rb = spec.blockOfRow(row_perm[static_cast<std::size_t>(k)]);
-            const Index cb = spec.blockOfColumn(
-                basis[static_cast<std::size_t>(col_perm[static_cast<std::size_t>(k)])]);
-            CHECK(rb == cb);
-            step_block[static_cast<std::size_t>(k)] = rb;
-        }
-
-        // Each block owns one contiguous run of exactly block_size steps, i.e.
-        // a block is fully eliminated before the next one starts.
-        std::vector<Index> first_step(static_cast<std::size_t>(num_blocks), -1);
-        std::vector<Index> count(static_cast<std::size_t>(num_blocks), 0);
-        for (Index k = 0; k < spec.dim; ++k) {
-            const auto b = static_cast<std::size_t>(step_block[static_cast<std::size_t>(k)]);
-            if (first_step[b] < 0) {
-                first_step[b] = k;
-            }
-            ++count[b];
-        }
-        for (Index b = 0; b < num_blocks; ++b) {
-            const auto bs = static_cast<std::size_t>(b);
-            CHECK(count[bs] == block_size);
-            for (Index k = first_step[bs]; k < first_step[bs] + block_size; ++k) {
-                CHECK(step_block[static_cast<std::size_t>(k)] == b);
-            }
-        }
-    }
-
-    SECTION("FTRAN round-trip") {
-        auto b = makeRhs(spec.dim, 0.3);
-        std::vector<Real> x = b;
-        lu.ftran(x);
-        auto Bx = denseMultiply(A, basis, x);
-        for (Index i = 0; i < spec.dim; ++i) {
-            CHECK_THAT(Bx[static_cast<std::size_t>(i)],
-                       WithinAbs(b[static_cast<std::size_t>(i)], 1e-9));
-        }
-    }
-
-    SECTION("BTRAN round-trip") {
-        auto c = makeRhs(spec.dim, 1.7);
-        std::vector<Real> y = c;
-        lu.btran(y);
-        auto Bty = denseMultiplyTranspose(A, basis, y);
-        for (Index i = 0; i < spec.dim; ++i) {
-            CHECK_THAT(Bty[static_cast<std::size_t>(i)],
-                       WithinAbs(c[static_cast<std::size_t>(i)], 1e-9));
-        }
-    }
-}
-
-TEST_CASE("SparseLU: Forrest-Tomlin updates stay correct after a BTF factorization", "[lu][btf]") {
+TEST_CASE("SparseLU: Forrest-Tomlin updates of a block triangular basis", "[lu]") {
     const Index num_blocks = 10;
     const Index block_size = 12;
     auto spec = makeBlockTriangularBasis(num_blocks, block_size);
@@ -1776,22 +1662,7 @@ TEST_CASE("SparseLU: Forrest-Tomlin updates stay correct after a BTF factorizati
     std::iota(basis.begin(), basis.end(), 0);
 
     SparseLU lu;
-    lu.setBtfBlockElimination(true);
     lu.factorize(A, basis);
-    REQUIRE(lu.numBtfBlocks() == num_blocks);
-
-    // AC4 must fail if the factorization it updates was not block-confined, so
-    // assert the confinement here too rather than only round-tripping.
-    {
-        auto row_perm = lu.rowPermutation();
-        auto col_perm = lu.colPermutation();
-        for (Index k = 0; k < spec.dim; ++k) {
-            const Index rb = spec.blockOfRow(row_perm[static_cast<std::size_t>(k)]);
-            const Index cb = spec.blockOfColumn(
-                basis[static_cast<std::size_t>(col_perm[static_cast<std::size_t>(k)])]);
-            CHECK(rb == cb);
-        }
-    }
 
     auto verify = [&](Real seed) {
         auto b = makeRhs(spec.dim, seed);
@@ -1824,12 +1695,9 @@ TEST_CASE("SparseLU: Forrest-Tomlin updates stay correct after a BTF factorizati
     }
 }
 
-TEST_CASE("SparseLU: irreducible basis above the BTF threshold falls back to Markowitz",
-          "[lu][btf]") {
-    // One 120-cycle: a single strongly connected component, so BTF finds no
-    // usable decomposition and the standard global Markowitz path is used.
+TEST_CASE("SparseLU: irreducible basis", "[lu]") {
+    // One 120-cycle: a single strongly connected component, no singletons.
     const Index n = 120;
-    REQUIRE(n >= SparseLU::kBtfMinDim);
     std::vector<Triplet> trips;
     for (Index i = 0; i < n; ++i) {
         trips.push_back({i, i, 5.0});
@@ -1840,10 +1708,7 @@ TEST_CASE("SparseLU: irreducible basis above the BTF threshold falls back to Mar
     std::iota(basis.begin(), basis.end(), 0);
 
     SparseLU lu;
-    lu.setBtfBlockElimination(true);
     lu.factorize(A, basis);
-
-    CHECK(lu.numBtfBlocks() == 1);
 
     auto b = makeRhs(n, 2.5);
     std::vector<Real> x = b;
@@ -1864,8 +1729,7 @@ TEST_CASE("SparseLU: irreducible basis above the BTF threshold falls back to Mar
 }
 
 TEST_CASE("SparseLU: nested eta patterns form dense supernodal panels", "[lu][supernodal]") {
-    // dim 80 >= SparseLU::kSupernodeDetectMinDim (and below kBtfMinDim, so BTF
-    // stays out of the way).
+    // dim 80 >= SparseLU::kSupernodeDetectMinDim.
     const Index n = 80;
     const Index panel = 30;
     REQUIRE(n >= SparseLU::kSupernodeDetectMinDim);
@@ -1880,7 +1744,6 @@ TEST_CASE("SparseLU: nested eta patterns form dense supernodal panels", "[lu][su
     // The accelerated path must actually have been taken: supernodes are only
     // recorded when they reach SparseLU::kSupernodeMinWidth columns.
     REQUIRE(lu.numSupernodes() >= 1);
-    CHECK(lu.numBtfBlocks() == 1);
 
     // Reference factorization forced onto the scalar eta path.
     SparseLU scalar_lu;
@@ -2031,22 +1894,14 @@ TEST_CASE("SparseLU: basis without nested etas takes the scalar L-solve", "[lu][
     }
 }
 
-TEST_CASE("SparseLU: BTF block-wise elimination is off by default", "[lu][btf]") {
-    // Same block-structured basis as the confinement test, but with the default
-    // configuration. Block-wise elimination is opt-in pending the #179
-    // benchmark (see SparseLU::setBtfBlockElimination), so the factorization
-    // must take the single global Markowitz pass and still round-trip.
+TEST_CASE("SparseLU: block triangular basis", "[lu]") {
     auto spec = makeBlockTriangularBasis(10, 12);
     SparseMatrix A(spec.dim, spec.dim, spec.triplets);
     std::vector<Index> basis(static_cast<std::size_t>(spec.dim));
     std::iota(basis.begin(), basis.end(), 0);
 
     SparseLU lu;
-    CHECK_FALSE(lu.btfBlockElimination());
     lu.factorize(A, basis);
-
-    // Not confined: one global pass, even though the pattern has 10 blocks.
-    CHECK(lu.numBtfBlocks() == 1);
 
     auto b = makeRhs(spec.dim, 0.44);
     std::vector<Real> x = b;
@@ -3247,15 +3102,15 @@ TEST_CASE("SparseLU: steps take ties at a long column's largest", "[lu]") {
 }
 
 TEST_CASE("SparseLU: row storage layout leaves the pivot sequence unchanged", "[lu]") {
-    // The pivot order hashed below was taken from the factorization before
-    // rows were packed segments (#550), on the fast large-pivot search (dim
-    // >= 500). How rows are stored, moved and compacted must not change it:
+    // The pivot order hashed below for 5502U was taken from the factorization
+    // before rows were packed segments (#550), on the fast large-pivot search
+    // (dim >= 500). How rows are stored, moved and compacted must not change it:
     // the order of a row's entries feeds the count buckets and so every
     // later pivot choice (#532). The Schur update rounds without
     // contraction, so the sequence does not depend on the build's ISA, and
     // the matrices are drawn from mt19937's raw output, which the standard
     // fixes, not from a distribution, which it leaves to the library.
-    // The hash pins the whole pivot rule (BTF, singletons, Markowitz
+    // The hash pins the whole pivot rule (singletons, Markowitz
     // search), so a deliberate change to it changes the constants: take
     // the new ones from this test's failure message, and say why in the
     // commit.
@@ -3299,11 +3154,14 @@ TEST_CASE("SparseLU: row storage layout leaves the pivot sequence unchanged", "[
     // Sparse: rows shrink and keep tombstones. Denser: more fill, so rows
     // outgrow their room more often (the heavy fill test above covers the
     // storage being laid out again).
-    CHECK(fingerprint(600, 5501U, 3) == 0x32288251b0815dc1ULL);
+    CHECK(fingerprint(600, 5501U, 3) == 0xa1206079cc6a4941ULL);
     CHECK(fingerprint(600, 5502U, 8) == 0xa4a430abea931b39ULL);
     // Below kFastPivotMinDim: the two-pass thresholded Markowitz scan.
-    // Taken with packed rows and before packed columns.
-    CHECK(fingerprint(300, 5503U, 4) == 0x67aeb87d85dcf883ULL);
+    // 5504U was taken with packed rows and before packed columns. 5501U and
+    // 5503U were taken again, on today's storage, when the search for a block
+    // triangular form went: it had relabelled the rows and columns of these
+    // two bases (#1163).
+    CHECK(fingerprint(300, 5503U, 4) == 0x3ddb55e73c3e9edfULL);
     CHECK(fingerprint(300, 5504U, 8) == 0x7d88a7759bc404dfULL);
 }
 
@@ -3315,8 +3173,7 @@ namespace {
 // standard library's distributions, which libstdc++ and libc++ implement
 // differently, so the pattern differs by platform (#663). `cyclic` adds row
 // (j + 1) mod n to each basis column j, a cycle through every row and column
-// that makes the basis irreducible whatever was drawn: detectBTF finds a
-// single block and no singleton is left for the pre-pass.
+// that leaves no singleton whatever was drawn.
 SparseMatrix heavyFillBasis(Index n, Index extra, int offdiag, unsigned seed, bool cyclic = false) {
     std::mt19937 rng(seed);
     std::uniform_int_distribution<Index> row_dist(0, n - 1);
@@ -3682,9 +3539,9 @@ TEST_CASE("SparseLU: factor profiling changes no factor and counts every step", 
     CHECK(p.kernel_steps > 0);
     CHECK((p.dense_tail_steps > 0) == (density > 0.0));
     for (const double s :
-         {p.setup_seconds, p.btf_seconds, p.build_seconds, p.col_singleton_seconds,
-          p.row_singleton_seconds, p.kernel_seconds, p.dense_tail_seconds, p.finish_u_seconds,
-          p.eta_adjacency_seconds, p.supernodal_seconds, p.rest_seconds}) {
+         {p.setup_seconds, p.build_seconds, p.col_singleton_seconds, p.row_singleton_seconds,
+          p.kernel_seconds, p.dense_tail_seconds, p.finish_u_seconds, p.eta_adjacency_seconds,
+          p.supernodal_seconds, p.rest_seconds}) {
         CHECK(s >= 0.0);
     }
     CHECK(p.kernel_seconds > 0.0);
@@ -3906,14 +3763,6 @@ TEST_CASE("SparseLU: singleton pre-pass factors solve and take updates", "[lu]")
     lu.factorize(A, basis);
     CHECK(lu.denseTailStepsForTesting() == n - lu.prepassStepsForTesting());
     CHECK(lu.identityResidualForTesting(A, basis, n) < 1e-9);
-
-    // Under BTF block-wise elimination over several blocks it stands aside.
-    lu.setDenseSwitchDensity(0.0);
-    lu.setBtfBlockElimination(true);
-    lu.factorize(A, basis);
-    REQUIRE(lu.numBtfBlocks() > 1);  // each slack is a block of its own
-    CHECK(lu.prepassStepsForTesting() == 0);
-    CHECK(lu.identityResidualForTesting(A, basis, n) < 1e-9);
 }
 
 namespace {
@@ -4017,21 +3866,17 @@ void enterColumn(SparseLU& lu, const SparseMatrix& A, std::vector<Index>& basis,
 
 TEST_CASE("SparseLU: the kernel left by the pre-pass is factorized in its own index space",
           "[lu]") {
-    // After the pre-pass, without a BTF permutation, the Markowitz kernel is
-    // built in an index space of its own (#579): both sides of the fast pivot
-    // search's dimension (500; below it, n = 90, under detectBTF's minimum, so
-    // no BTF permutation) and of detectBTF's cap, kernels with fill, the dense
-    // tail. At n = 300 detectBTF runs on heavy fill, so that one is cyclic and
-    // has no BTF permutation on any standard library (#663); it peels nothing.
-    // At 700 and 1500 detectBTF's cap rules BTF out, and any singleton rows
-    // drawn there give a real renumbering.
+    // After the pre-pass the Markowitz kernel is built in an index space of
+    // its own (#579): both sides of the fast pivot search's dimension (500),
+    // kernels with fill, the dense tail. The slack-heavy bases always give a
+    // real renumbering, the others where a singleton row is drawn.
     const Index n = GENERATE(Index{90}, Index{300}, Index{700}, Index{1500});
     const int kind = GENERATE(0, 1);  // 0: heavy fill, 1: slack-heavy with a kernel
     const Real dense_switch = GENERATE(0.0, 0.3);
     const bool ft = GENERATE(false, true);
     CAPTURE(n, kind, dense_switch, ft);
-    const SparseMatrix A = kind == 0 ? heavyFillBasis(n, 0, 6, 5790U, /*cyclic=*/n == 300)
-                                     : slackHeavyMatrix(n, n / 6, 4, 5791U);
+    const SparseMatrix A =
+        kind == 0 ? heavyFillBasis(n, 0, 6, 5790U) : slackHeavyMatrix(n, n / 6, 4, 5791U);
     std::vector<Index> basis(static_cast<std::size_t>(n));
     if (kind == 0) {
         std::iota(basis.begin(), basis.end(), 0);
@@ -4044,18 +3889,14 @@ TEST_CASE("SparseLU: the kernel left by the pre-pass is factorized in its own in
     lu.setDenseSwitchDensity(dense_switch);
     lu.factorize(A, basis);
     CAPTURE(lu.prepassStepsForTesting(), lu.kernelDimForTesting(), lu.denseTailStepsForTesting());
-    const bool no_btf_perm = kind == 0 || n == 1500 || n < SparseLU::kBtfMinDim;
-    if (no_btf_perm) {
-        // No BTF permutation: the kernel is the rows the pre-pass left.
-        CHECK(lu.kernelDimForTesting() == n - lu.prepassStepsForTesting());
-    }
-    if (kind == 1 && no_btf_perm) {
+    CHECK(lu.kernelDimForTesting() == n - lu.prepassStepsForTesting());
+    if (kind == 1) {
         REQUIRE(lu.prepassStepsForTesting() > 0);  // a real renumbering
     }
     if (dense_switch > 0.0) {
         CHECK(lu.denseTailStepsForTesting() > 0);
     }
-    CHECK(lu.prepassViewsForTesting() == no_btf_perm);
+    CHECK(lu.prepassViewsForTesting());
     CHECK(lu.identityResidualForTesting(A, basis, n) < 1e-7);
     std::mt19937 rng(5793U);
     checkAgainstFresh(lu, A, basis, rng);
@@ -4140,8 +3981,7 @@ TEST_CASE("SparseLU: CSC views, their fallback and jumps over empty etas", "[lu]
     // through views of the CSC unless an entry is filtered out: one below
     // the zero tolerance, or one in a row past the basis's dimension, in the
     // last column, so the views pass has counted the rest before it falls
-    // back to the copy. Below kBtfMinDim and past detectBTF's cap, so no BTF
-    // permutation.
+    // back to the copy.
     const Index slacks = GENERATE(Index{12}, Index{1500});
     const int filtered = GENERATE(0, 1, 2);  // 0: none, 1: a tiny entry, 2: an entry past dim
     const bool prepass = GENERATE(false, true);
@@ -4211,8 +4051,7 @@ TEST_CASE("SparseLU: logical-first pivots the unit columns first and still solve
     // leaves them out of the pre-pass's copies. The pivots move, so the
     // factors are checked against a fresh plain factorization, before and
     // through updates, and the peeled set, the kernel and the fill against
-    // a factorization without it. n = 90 and 1500 have no BTF permutation; at
-    // n = 700 detectBTF finds one and logical-first stands aside.
+    // a factorization without it.
     const Index n = GENERATE(Index{90}, Index{700}, Index{1500});
     const Real slack_share = GENERATE(0.5, 0.9);
     const bool ft = GENERATE(false, true);
@@ -4220,7 +4059,6 @@ TEST_CASE("SparseLU: logical-first pivots the unit columns first and still solve
     CAPTURE(n, slack_share, ft, dense_switch);
     const SparseMatrix A = slackHeavyMatrix(n, n / 6, 3, 5820U);
     std::vector<Index> basis = slackBasis(n, slack_share, 5821U);
-    const bool no_btf_perm = n != 700;
 
     auto setUp = [&](SparseLU& lu, bool logical_first) {
         lu.setForrestTomlin(ft);
@@ -4238,16 +4076,9 @@ TEST_CASE("SparseLU: logical-first pivots the unit columns first and still solve
     CHECK(off.unitStepsForTesting() == 0);
     const std::vector<Index> units = expectedUnitColumns(A, basis);
     REQUIRE(units.size() > static_cast<std::size_t>(n / 3));
-    if (no_btf_perm) {
-        REQUIRE(on.unitStepsForTesting() == static_cast<Index>(units.size()));
-        for (std::size_t k = 0; k < units.size(); ++k) {
-            CHECK(on.colPermutation()[k] == units[k]);
-        }
-    } else {
-        // Standing aside, it changes nothing.
-        CHECK(on.unitStepsForTesting() == 0);
-        CHECK(std::ranges::equal(on.rowPermutation(), off.rowPermutation()));
-        CHECK(std::ranges::equal(on.colPermutation(), off.colPermutation()));
+    REQUIRE(on.unitStepsForTesting() == static_cast<Index>(units.size()));
+    for (std::size_t k = 0; k < units.size(); ++k) {
+        CHECK(on.colPermutation()[k] == units[k]);
     }
     // The same singletons peeled, the same kernel and the same fill.
     CHECK(on.prepassStepsForTesting() == off.prepassStepsForTesting());
@@ -4283,8 +4114,8 @@ TEST_CASE("SparseLU: logical-first pivots the unit columns first and still solve
 }
 
 TEST_CASE("SparseLU: the pre-pass takes row and column singletons and leaves the kernel", "[lu]") {
-    // Row singletons go first (#852). n = 700 has a BTF permutation, the
-    // others do not, and a tiny stored entry sends the pre-pass to its copy.
+    // Row singletons go first (#852). A tiny stored entry sends the pre-pass
+    // to its copy.
     const Index n = GENERATE(Index{90}, Index{700}, Index{1500});
     const Real slack_share = GENERATE(0.5, 0.9);
     const bool ft = GENERATE(false, true);
@@ -4320,10 +4151,9 @@ TEST_CASE("SparseLU: the pre-pass takes row and column singletons and leaves the
     const SparseLU::FactorProfile& p = on.factorProfile();
     CHECK(p.col_singleton_steps + p.row_singleton_steps + p.kernel_steps == n);
 
-    // The unit steps (none under a BTF permutation), then every row singleton,
-    // then every column singleton.
+    // The unit steps, then every row singleton, then every column singleton.
     const std::vector<Index> units =
-        logical_first && n != 700 ? expectedUnitColumns(A, basis) : std::vector<Index>{};
+        logical_first ? expectedUnitColumns(A, basis) : std::vector<Index>{};
     const Peel expected = expectedPeel(A, basis, units);
     REQUIRE_FALSE(expected.rows.empty());
     CHECK(on.unitStepsForTesting() == static_cast<Index>(units.size()));
@@ -4596,23 +4426,21 @@ TEST_CASE("SparseLU: threshold pivot search solves accurately", "[lu]") {
     // dimension 500 and up, so there its factors differ but must solve B x = b
     // and B^T y = b; below 500, and under the low-fill search, it changes
     // nothing. With fill, singletons, the pre-pass and its
-    // kernel-local buckets (#579), BTF and the dense tail.
+    // kernel-local buckets (#579), and the dense tail.
     const Index n = GENERATE(Index{300}, Index{700}, Index{1500});
     const int kind = GENERATE(0, 1);  // 0: heavy fill, 1: slack-heavy with a kernel
     if (n == 1500 && kind == 0) {
-        // n = 1500 is for the pre-pass's kernel-local kernel (past
-        // detectBTF's cap); heavy fill there only costs time.
+        // Heavy fill at n = 1500 only costs time.
         return;
     }
     const bool prepass = GENERATE(false, true);
-    const bool btf = GENERATE(false, true);
     const Real dense_switch = GENERATE(0.0, 0.3);
     // The costly low-fill search only shows the flag is ignored: one setting.
     const bool low_fill = GENERATE(false, true);
-    if (low_fill && (!prepass || btf || dense_switch > 0.0)) {
+    if (low_fill && (!prepass || dense_switch > 0.0)) {
         return;
     }
-    CAPTURE(n, kind, prepass, btf, dense_switch, low_fill);
+    CAPTURE(n, kind, prepass, dense_switch, low_fill);
     const SparseMatrix A =
         kind == 0 ? heavyFillBasis(n, 0, 6, 5790U) : slackHeavyMatrix(n, 0, 4, 5791U);
     std::vector<Index> basis(static_cast<std::size_t>(n));
@@ -4625,7 +4453,6 @@ TEST_CASE("SparseLU: threshold pivot search solves accurately", "[lu]") {
     auto factor = [&](bool threshold) {
         auto lu = std::make_unique<SparseLU>();
         lu->setSingletonPrepass(prepass);
-        lu->setBtfBlockElimination(btf);
         lu->setDenseSwitchDensity(dense_switch);
         lu->setLowFillPivotSearch(low_fill);
         lu->setThresholdPivotSearch(threshold);
@@ -4639,7 +4466,7 @@ TEST_CASE("SparseLU: threshold pivot search solves accurately", "[lu]") {
     CHECK(threshold->thresholdPivotSearch());
     CHECK(threshold->factorProfile().kernel_steps > 0);
     CHECK(plain->kernelDimForTesting() == threshold->kernelDimForTesting());
-    if (n == 1500 && prepass) {
+    if (kind == 1 && prepass) {
         CHECK(threshold->kernelDimForTesting() < n);  // the buckets are kernel-local
     }
     const bool same = std::ranges::equal(plain->rowPermutation(), threshold->rowPermutation()) &&

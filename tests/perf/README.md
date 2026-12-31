@@ -966,7 +966,7 @@ optimum.
 `mipx-lu-bench MODEL --iterations K --repeats N` runs the dual simplex K
 pivots from its cold start, then factorizes the basis it stopped at N times
 on a fresh `SparseLU`, and writes one CSV row: the fastest and median time,
-and per stage (BTF, the active-submatrix build, column- and row-singleton
+and per stage (the active-submatrix build, column- and row-singleton
 steps, Markowitz kernel steps, the dense tail, `finishUStorage`, L's
 adjacency, supernodes) the mean of N more factorizations with
 `SparseLU::setFactorProfiling` on, with their mean total as
