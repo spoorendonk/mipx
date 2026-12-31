@@ -81,9 +81,11 @@ struct BoundConflictInference {
 /// Check one clause against the current domain. A scheduler may call this
 /// after any change to a clause column or to the active cutoff. Returns an
 /// integer complement for a unit clause, or a cutoff if all literals hold.
+/// Adds the literals it looked at to `literal_checks`, if given.
 [[nodiscard]] std::optional<BoundConflictInference> evaluateBoundConflict(
     std::span<const BranchDecision> literals, BoundReasonScope scope, std::span<const Real> lower,
-    std::span<const Real> upper, std::span<const VarType> types, Real cutoff = kInf);
+    std::span<const Real> upper, std::span<const VarType> types, Real cutoff = kInf,
+    std::uint64_t* literal_checks = nullptr);
 
 /// Bounds that learned clauses and cliques set at a node, in the order they were
 /// set. Each keeps the conditions it follows from, which the domain entailed then.

@@ -611,13 +611,15 @@ bool MipSolver::propagateBoundConflicts(DualSimplexSolver& lp, Real cutoff,
     // propagators on subsequent bound changes belongs to #119.
     MipConflictStats& stats = deferred != nullptr ? deferred->stats : conflict_stats_;
     const auto& pool = readableConflictPool(deferred);
+    auto* const literal_checks = conflict_bench_stats_ ? &stats.bound_literal_checks : nullptr;
     for (std::size_t index = 0; index < pool.size(); ++index) {
         const ConflictClause& clause = pool[index];
         if (!clause.bound_scope) {
             continue;
         }
-        const auto inference = evaluateBoundConflict(clause.literals, *clause.bound_scope, lower,
-                                                     upper, problem_.col_type, cutoff);
+        const auto inference =
+            evaluateBoundConflict(clause.literals, *clause.bound_scope, lower, upper,
+                                  problem_.col_type, cutoff, literal_checks);
         if (!inference) {
             continue;
         }
@@ -725,6 +727,7 @@ void MipSolver::commitDeferredConflicts(DeferredConflicts& deferred) {
     s.lp_proof_node_lp_work += delta.lp_proof_node_lp_work;
     s.linear_clause_checks += delta.linear_clause_checks;
     s.linear_literal_checks += delta.linear_literal_checks;
+    s.bound_literal_checks += delta.bound_literal_checks;
     s.clause_pseudocost_updates += delta.clause_pseudocost_updates;
     // publishConflict and ageConflictPool count learned, its sources and
     // purged here; reconvergence cuts are serial-only and never deferred.

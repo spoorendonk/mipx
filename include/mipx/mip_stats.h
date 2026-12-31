@@ -254,6 +254,9 @@ struct MipConflictStats {
     Int reconvergence_cuts_added = 0;
     std::uint64_t linear_clause_checks = 0;
     std::uint64_t linear_literal_checks = 0;
+    /// With setConflictBenchStats(). Literals looked at in the clauses that
+    /// propagate bounds at a node's entry.
+    std::uint64_t bound_literal_checks = 0;
     std::optional<Real> root_bound_before_tree = std::nullopt;
     bool bound_conflict_learning_in_tree = false;
     bool reconvergence_cuts_in_tree = false;

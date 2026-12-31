@@ -116,6 +116,13 @@ public:
         return reasons_ ? &*reasons_ : nullptr;
     }
     void setReasonLevel(Int level) { reason_level_ = level; }
+    /// Count what the reasons take into `work`, or not if null. The counts must
+    /// outlive the propagator or the next call.
+    void countReasonWork(BoundReasonWork* work) {
+        if (reasons_) {
+            reasons_->work_ = work;
+        }
+    }
     void setBranchBound(Index col, bool is_upper, Real value, Int level);
     /// Set bounds that hold at every node under this objective cutoff.
     void setCutoffBound(Index col, Real lower, Real upper, Real cutoff);

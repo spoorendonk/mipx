@@ -1101,6 +1101,9 @@ public:
         return root_cut_family_stats_;
     }
     const MipConflictStats& getConflictStats() const { return conflict_stats_; }
+    /// What the tree nodes' bound reasons took in the last solve(), counted
+    /// with setConflictBenchStats() only.
+    const BoundReasonWork& getReasonWork() const { return reason_work_; }
     const MipSearchStats& getSearchStats() const { return search_stats_; }
     /// Work counters include all serial tree attempts in the last solve. A
     /// policy is reported once the overridden tree selects or prunes a node.
@@ -1825,6 +1828,10 @@ private:
     /// the bounds that the root fixed against its incumbent under that cutoff.
     void loadTreeDomain(DomainPropagator& dp, bool record_reasons) const {
         dp.load(problem_, record_reasons);
+        dp.countReasonWork(conflict_bench_stats_ ? &reason_work_ : nullptr);
+        if (record_reasons && conflict_bench_stats_) {
+            reason_work_.loads.fetch_add(1, std::memory_order_relaxed);
+        }
         dp.setImpliedIntegers(boundImpliedIntegers());
         if (record_reasons && !root_fixings_.lower.empty()) {
             dp.explainLoadedBounds(root_fixings_.lower, root_fixings_.upper, root_fixings_.cutoff);
@@ -2540,6 +2547,8 @@ private:
     // is multi-threaded, so this is atomic and folded into clique_stats_ when
     // the solve reports.
     std::atomic<Int> clique_node_attachments_{0};
+    /// Counted under conflict_bench_stats_, by const helpers of the nodes.
+    mutable BoundReasonWork reason_work_;
     std::atomic<std::uint64_t> clique_node_tightenings_{0};
     bool node_clique_propagation_ = true;  // Of #1108's package.
     bool clique_table_probing_ = false;

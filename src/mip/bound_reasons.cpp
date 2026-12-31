@@ -100,6 +100,7 @@ void BoundReasonTrail::inherit(BoundReasonId support, BoundReasonScope& scope, I
 BoundReasonId BoundReasonTrail::record(BoundEndpoint endpoint, BoundReasonSource source,
                                        Supports supports, Index source_index,
                                        BoundReasonScope scope, Int level, bool applied) {
+    count(&BoundReasonWork::scanned, static_cast<std::size_t>(supports.count));
     for (const auto support : view(supports).ids()) {
         inherit(support, scope, &level);
     }
@@ -110,6 +111,7 @@ BoundReasonTrail::ActivitySummary BoundReasonTrail::summarizeActivity(
     const Supports& supports) const {
     ActivitySummary summary;
     const auto ids = allIds(supports);
+    count(&BoundReasonWork::scanned, ids.size());
     for (std::size_t k = 0; k < ids.size(); ++k) {
         if (ids[k] == kNoBoundReason) {
             continue;
@@ -171,6 +173,7 @@ BoundReasonId BoundReasonTrail::append(BoundEndpoint endpoint, BoundReasonSource
                                        BoundReasonScope scope, Int level, bool applied) {
     auto& current_id = current_[endpoint.col][endpoint.is_upper];
     const auto id = static_cast<BoundReasonId>(size());
+    count(&BoundReasonWork::bounds, 1);
     entries_.push_back({.endpoint = endpoint,
                         .scope = scope,
                         .supports = supports,
@@ -246,6 +249,7 @@ void BoundReasonTrail::settle(std::span<const BoundReasonId> ids,
             continue;
         }
         if (supports.count == 1) {  // as rounding has
+            count(&BoundReasonWork::scanned, 1);
             for (const auto support : view(supports).ids()) {
                 inherit(support, entry.scope, &entry.level);
             }

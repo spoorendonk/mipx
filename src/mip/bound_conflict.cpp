@@ -38,8 +38,12 @@ struct ConflictFrontier {
     Frontier conditions;
     std::set<Key> by_level;
     std::set<Key> continuous;  // the keys of by_level on continuous columns
+    std::size_t taken_up = 0;
+
+    ~ConflictFrontier() { trail.countAnalyzed(taken_up); }
 
     void add(BoundReasonId id) {
+        ++taken_up;
         const auto& reason = trail.reason(id);
         if (reason.source == BoundReasonSource::Model) {
             return;
@@ -118,6 +122,7 @@ bool subsumed(const BoundReasonTrail& trail, const Frontier& frontier, BoundReas
     while (!pending.empty()) {
         const auto id = pending.back();
         pending.pop_back();
+        trail.countAnalyzed(1);
         const auto& premise = trail.reason(id);
         if (premise.source == BoundReasonSource::Model || !seen.insert(id).second) {
             continue;
@@ -545,10 +550,16 @@ std::optional<Cut> checkedReconvergenceCut(std::span<const BranchDecision> forbi
 
 std::optional<BoundConflictInference> evaluateBoundConflict(
     std::span<const BranchDecision> literals, BoundReasonScope scope, std::span<const Real> lower,
-    std::span<const Real> upper, std::span<const VarType> types, Real cutoff) {
+    std::span<const Real> upper, std::span<const VarType> types, Real cutoff,
+    std::uint64_t* literal_checks) {
     if (scope.node_local || !(cutoff <= scope.cutoff)) {
         return std::nullopt;
     }
+    const auto count = [&](std::size_t checked) {
+        if (literal_checks != nullptr) {
+            *literal_checks += checked;
+        }
+    };
     std::size_t open = literals.size();
     for (std::size_t i = 0; i < literals.size(); ++i) {
         const auto& literal = literals[i];
@@ -557,11 +568,13 @@ std::optional<BoundConflictInference> evaluateBoundConflict(
         const auto is_upper = literal.is_upper;
         if (!entails(is_upper ? upper[col] : lower[col], is_upper, bound)) {
             if (open != literals.size() || (is_upper ? lower[col] > bound : upper[col] < bound)) {
+                count(i + 1);
                 return std::nullopt;
             }
             open = i;
         }
     }
+    count(literals.size());
     if (open == literals.size()) {
         return BoundConflictInference{std::nullopt, literals, {}, scope};
     }

@@ -4,6 +4,7 @@
 #include "mipx/lp_problem.h"
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
@@ -104,6 +105,25 @@ struct BoundContradiction {
     BoundReasonSupports supports;
 };
 
+/// What recording reasons takes, and resolving conflicts through them, summed
+/// over all the trails that count into it, from any thread.
+struct BoundReasonWork {
+    /// Domains loaded, the bounds recorded in them and the supports stored.
+    std::atomic<std::uint64_t> loads = 0;
+    std::atomic<std::uint64_t> bounds = 0;
+    std::atomic<std::uint64_t> supports = 0;
+    /// Supports read for the scope and level of the bounds that rest on them.
+    std::atomic<std::uint64_t> scanned = 0;
+    /// Conditions that conflict analysis took up.
+    std::atomic<std::uint64_t> analyzed = 0;
+
+    void reset() {
+        for (auto* counter : {&loads, &bounds, &supports, &scanned, &analyzed}) {
+            counter->store(0, std::memory_order_relaxed);
+        }
+    }
+};
+
 // IDs name immutable snapshots of endpoints. They remain valid until the
 // checkpoint that created them is popped or the domain is loaded again.
 //
@@ -162,6 +182,10 @@ public:
     /// A bound still waits for its reason (DomainPropagator::setDeferredBound),
     /// so nothing may be concluded from the trail.
     [[nodiscard]] bool hasDeferred() const { return first_deferred_ < size(); }
+    /// Conflict analysis took up this many conditions.
+    void countAnalyzed(std::size_t conditions) const {
+        count(&BoundReasonWork::analyzed, conditions);
+    }
 
 private:
     friend class DomainPropagator;
@@ -236,6 +260,7 @@ private:
     [[nodiscard]] std::size_t beginSupports() const { return supports_.size(); }
     void addSupport(BoundReasonId id) { supports_.push_back(id); }
     [[nodiscard]] Supports endSupports(std::size_t begin) const {
+        count(&BoundReasonWork::supports, supports_.size() - begin);
         return {.begin = begin, .count = static_cast<Index>(supports_.size() - begin)};
     }
 
@@ -261,6 +286,12 @@ private:
     /// Take in the scope of a support, and its level if one is given.
     void inherit(BoundReasonId support, BoundReasonScope& scope, Int* level = nullptr) const;
 
+    void count(std::atomic<std::uint64_t> BoundReasonWork::* counter, std::size_t amount) const {
+        if (work_ != nullptr) {
+            (work_->*counter).fetch_add(amount, std::memory_order_relaxed);
+        }
+    }
+
     struct Checkpoint {
         std::size_t entries;
         std::size_t supports;
@@ -277,6 +308,7 @@ private:
     std::optional<Contradiction> contradiction_;
     std::vector<Checkpoint> checkpoints_;
     std::size_t first_deferred_ = kNoExcludedTerm;
+    BoundReasonWork* work_ = nullptr;
 };
 
 }  // namespace mipx

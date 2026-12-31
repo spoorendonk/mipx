@@ -258,6 +258,12 @@ struct BranchingTelemetry {
     double strong_branch_seconds = 0.0;
     /// Selections made with the probing budget spent (#915).
     Int strong_branch_over_budget = 0;
+    /// Selections by BranchScoreMode::Hybrid among two columns or more, and
+    /// those that would have taken another of them without the score's conflict
+    /// term. Which columns were probed or listed counts as given, and a later
+    /// step that replaces the best-scored column is not looked at.
+    Int conflict_term_choices = 0;
+    Int conflict_term_changes = 0;
     Int pseudocost_uses = 0;
     Int pseudocost_hits = 0;
     /// Pseudocost samples recorded from strong-branch probes.
@@ -284,6 +290,8 @@ struct BranchingTelemetry {
         strong_branch_kept_starts += other.strong_branch_kept_starts;
         strong_branch_seconds += other.strong_branch_seconds;
         strong_branch_over_budget += other.strong_branch_over_budget;
+        conflict_term_choices += other.conflict_term_choices;
+        conflict_term_changes += other.conflict_term_changes;
         pseudocost_uses += other.pseudocost_uses;
         pseudocost_hits += other.pseudocost_hits;
         pseudocost_updates_strong += other.pseudocost_updates_strong;
@@ -649,6 +657,8 @@ private:
     }
     [[nodiscard]] Real hybridScore(Index var, Real down_gain, Real up_gain,
                                    Real average_cost) const;
+    /// The conflict term of that score, before its weight.
+    [[nodiscard]] Real conflictTerm(Index var) const;
 
     // Scalar modes keep their ordinary Real score. Product scores keep
     // a normalized mantissa and exponent, even outside the range of Real.

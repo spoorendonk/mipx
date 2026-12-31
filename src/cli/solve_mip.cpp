@@ -201,6 +201,19 @@ void logConflictBench(const MipSolver& solver, const MipResult& result, const Lp
         stats.lp_cutoff_proofs_learned, stats.lp_combined_proofs_learned,
         stats.bound_conflicts_learned, stats.reconvergence_cuts_added, stats.branch_score_overrides,
         solver.getSearchStats().conflict_restarts);
+    const auto& branching = solver.getBranchingStats();
+    const auto& reasons = solver.getReasonWork();
+    log.log(
+        "Conflict bench work: reason_loads=%llu reason_bounds=%llu reason_supports=%llu "
+        "reason_scanned=%llu analyzed=%llu bound_literal_checks=%llu branch_choices=%d "
+        "branch_changes=%d\n",
+        static_cast<unsigned long long>(reasons.loads),
+        static_cast<unsigned long long>(reasons.bounds),
+        static_cast<unsigned long long>(reasons.supports),
+        static_cast<unsigned long long>(reasons.scanned),
+        static_cast<unsigned long long>(reasons.analyzed),
+        static_cast<unsigned long long>(stats.bound_literal_checks),
+        branching.conflict_term_choices, branching.conflict_term_changes);
 }
 
 void logRapidBench(const MipSolver& solver, const MipResult& result, Logger& log) {

@@ -1359,6 +1359,54 @@ TEST_CASE("Hybrid choice does not depend on the objective's scale", "[branching]
               .variable == 1);
 }
 
+TEST_CASE("Hybrid counts the choices that its conflict term changes", "[branching]") {
+    auto lp = twoBinaryProbeProblem();
+    ScriptedBranchProbes solver({{Status::Optimal, 2.0},
+                                 {Status::Optimal, 2.0},
+                                 {Status::Optimal, 2.0},
+                                 {Status::Optimal, 2.0}});
+    solver.load(lp);
+    ReliabilityBranching branching;
+    branching.reset(lp.num_cols);
+    branching.setScoreMode(BranchScoreMode::Hybrid);
+    // Column 0 costs a little more, by less than the conflict term can add.
+    for (const bool up : {false, true}) {
+        branching.updatePseudoCost(0, up, 4.0);
+        branching.updatePseudoCost(1, up, 3.99);
+    }
+    BranchingTelemetry telemetry;
+    const std::vector<Real> primals = {0.5, 0.5};
+    const auto select = [&](bool forced) {
+        return branching
+            .select(solver, lp, primals, lp.col_lower, lp.col_upper, 0.0, forced, telemetry)
+            .variable;
+    };
+
+    SECTION("by the samples alone") {
+        // Reliable or not, both columns are compared.
+        branching.setReliabilityThreshold(GENERATE(1, 8));
+        branching.setStrongBranchProbeBudget(0);
+        CHECK(select(false) == 0);
+        CHECK(telemetry.conflict_term_choices == 1);
+        CHECK(telemetry.conflict_term_changes == 0);
+
+        branching.beginConflict();
+        branching.addConflictBound(1, false);
+        branching.addConflictBound(1, true);
+        CHECK(select(false) == 1);
+        CHECK(telemetry.conflict_term_choices == 2);
+        CHECK(telemetry.conflict_term_changes == 1);
+    }
+    SECTION("with forced probes, only among the probed") {
+        branching.setReliabilityThreshold(1);
+        const Int probed = GENERATE(1, 2);
+        branching.setStrongBranchProbeBudget(2 * probed);
+        CHECK(select(true) == 0);
+        CHECK(telemetry.conflict_term_choices == probed - 1);
+        CHECK(telemetry.conflict_term_changes == 0);
+    }
+}
+
 TEST_CASE("Hybrid probes count a closed side as a cutoff and branch on it", "[branching]") {
     auto lp = twoBinaryProbeProblem();
     const Status closed = GENERATE(Status::Infeasible, Status::ObjectiveCutoff);

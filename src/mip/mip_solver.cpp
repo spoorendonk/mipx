@@ -481,6 +481,7 @@ MipResult MipSolver::solve() {
     restart_overhead_stats_ = {};
     rapid_learning_stats_ = {};
     root_lp_lookahead_stats_ = {};
+    reason_work_.reset();
     branching_stats_ = {};
     root_restart_stats_ = {};
     restart_cuts_.clear();

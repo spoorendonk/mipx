@@ -332,32 +332,46 @@ Real ReliabilityBranching::conflictScore(Index var, bool up_direction) const {
            conflict_weight_;
 }
 
+namespace {
+
+constexpr Real kConflictTermWeight = 1e-2;
+
+// A term of HighsPseudocost::getScore: the product of the two sides over the
+// squared average, mapped to [0, 1].
+Real hybridTerm(Real down, Real up, Real average) {
+    constexpr Real kMin = 1e-6;
+    const Real product =
+        std::max(up, kMin) * std::max(down, kMin) / std::max(kMin, average * average);
+    return 1.0 - 1.0 / (1.0 + product);
+}
+
+}  // namespace
+
+Real ReliabilityBranching::conflictTerm(Index var) const {
+    return hybridTerm(conflictScore(var, false), conflictScore(var, true),
+                      total_conflict_ / (conflict_weight_ * static_cast<Real>(histories_.size())));
+}
+
 Real ReliabilityBranching::hybridScore(Index var, Real down_gain, Real up_gain,
                                        Real average_cost) const {
     if (!inRange(var)) {
         return 0.0;
     }
-    // HighsPseudocost::getScore, with its degeneracy factor at 1. Each term is
-    // the product of the two sides over the squared average, mapped to [0, 1].
-    static constexpr Real kMin = 1e-6;
-    const auto term = [](Real down, Real up, Real average) {
-        const Real product =
-            std::max(up, kMin) * std::max(down, kMin) / std::max(kMin, average * average);
-        return 1.0 - 1.0 / (1.0 + product);
-    };
+    // HighsPseudocost::getScore, with its degeneracy factor at 1.
     const auto rate = [](std::int64_t cutoffs, std::int64_t samples) {
         return static_cast<Real>(cutoffs) /
                std::max<Real>(1.0, static_cast<Real>(cutoffs) + static_cast<Real>(samples));
     };
     const auto& costs = pseudocosts_[var];
     const auto& [down, up] = histories_[var];
-    const Real conflict =
-        term(conflictScore(var, false), conflictScore(var, true),
-             total_conflict_ / (conflict_weight_ * static_cast<Real>(histories_.size())));
-    const Real cutoff = term(rate(down.cutoffs, costs.down_count), rate(up.cutoffs, costs.up_count),
-                             rate(total_cutoffs_, average_cost_.count));
-    const Real inference = term(down.inferences.mean, up.inferences.mean, average_inferences_.mean);
-    return term(down_gain, up_gain, average_cost) + 1e-2 * conflict + 1e-4 * (cutoff + inference);
+    const Real conflict = conflictTerm(var);
+    const Real cutoff =
+        hybridTerm(rate(down.cutoffs, costs.down_count), rate(up.cutoffs, costs.up_count),
+                   rate(total_cutoffs_, average_cost_.count));
+    const Real inference =
+        hybridTerm(down.inferences.mean, up.inferences.mean, average_inferences_.mean);
+    return hybridTerm(down_gain, up_gain, average_cost) + kConflictTermWeight * conflict +
+           1e-4 * (cutoff + inference);
 }
 
 void ReliabilityBranching::recordProbe(const StrongBranchPseudocostSample& sample) {
@@ -920,6 +934,23 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
         telemetry.strong_branch_refactors += probe_lp.getRefactorStats().total();
         telemetry.strong_branch_kept_starts += probe_lp.basisStartStats().kept_factors;
     };
+    // The best score of the columns compared, and the best without its conflict
+    // term, to count how often that term decides (telemetry only).
+    struct {
+        Int columns = 0;
+        Real best = -kInf;
+        Real winner_without = -kInf;
+        Real best_without = -kInf;
+        void add(Real score, Real conflict_term) {
+            const Real without = score - kConflictTermWeight * conflict_term;
+            ++columns;
+            best_without = std::max(best_without, without);
+            if (score > best) {
+                best = score;
+                winner_without = without;
+            }
+        }
+    } term_race;
     const auto strongWinner = [&]() -> std::optional<Index> {
         // One stopped at the LP's objective cutoff closes its side as well.
         const auto closesSide = [](const LpResult& probe) {
@@ -1491,6 +1522,9 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
         }
         if (winner) {
             for (auto& pair : pairs) {
+                if (hybrid) {
+                    term_race.add(pairScoreOf(pair).mantissa, conflictTerm(pair.variable));
+                }
                 rankPair(pair);
             }
         }
@@ -1614,6 +1648,21 @@ BranchingSelection ReliabilityBranching::selectWithProbeSink(
         shortlist = makeShortlist();
         best_reliable = bestReliable();
         best_strong = strongWinner();
+    }
+    if (hybrid && !selection.refuted) {
+        // A probed winner met the reliable columns only where they were settled
+        // together, not where every column was to be probed.
+        if (until_best || best_strong.value_or(-1) < 0) {
+            const bool all_listed = term_race.columns == 0 && best_reliable == nullptr;
+            for (const auto& c : shortlist) {
+                if (c.reliable || all_listed) {
+                    term_race.add(c.pseudo_score.mantissa, conflictTerm(c.var));
+                }
+            }
+        }
+        telemetry.conflict_term_choices += term_race.columns > 1;
+        telemetry.conflict_term_changes +=
+            term_race.columns > 1 && term_race.best_without > term_race.winner_without + 1e-12;
     }
     // The ranking can discard a candidate, but a completed direction still
     // supplies one valid observation from the LP that was actually solved.

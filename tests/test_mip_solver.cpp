@@ -4306,6 +4306,27 @@ TEST_CASE("MipSolver: bound conflicts learn and tighten serial nodes", "[mip][co
     const auto learned = solver.getConflictStats();
     REQUIRE(learned.bound_conflicts_learned > 0);
     CHECK(learned.bound_conflict_tightenings > 0);
+    const auto& work = solver.getReasonWork();
+    CHECK(work.loads == 0);
+    CHECK(work.analyzed == 0);
+    CHECK(learned.bound_literal_checks == 0);
+
+    solver.setConflictBenchStats(true);
+    REQUIRE(solver.solve().status == Status::Infeasible);
+    const auto counted = solver.getConflictStats();
+    CHECK(counted.bound_conflicts_learned == learned.bound_conflicts_learned);
+    CHECK(counted.bound_conflict_tightenings == learned.bound_conflict_tightenings);
+    CHECK(work.loads > 0);
+    CHECK(work.bounds > 0);
+    CHECK(work.supports > 0);
+    CHECK(work.scanned > 0);
+    CHECK(work.analyzed > 0);
+    CHECK(counted.bound_literal_checks > 0);
+
+    solver.setConflictBenchStats(false);
+    REQUIRE(solver.solve().status == Status::Infeasible);
+    CHECK(work.loads == 0);
+    CHECK(work.bounds == 0);
 
     solver.setConflictWatchesEnabled(true);
     REQUIRE(solver.solve().status == Status::Infeasible);
