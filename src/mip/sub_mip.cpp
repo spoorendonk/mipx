@@ -70,9 +70,6 @@ void loadSubMip(MipSolver& sub_solver, const LpProblem& sub, const SubMipSetting
     sub_solver.setPreRootSetSearchEnabled(false);
     sub_solver.setGpuImproveEnabled(false);
     sub_solver.setFeasibilityJumpBeforePresolve(false);
-    sub_solver.setPreRootLpFreeEnabled(false);
-    sub_solver.setPreRootLpLightEnabled(false);
-    sub_solver.setPreRootPortfolioEnabled(false);
     sub_solver.setSubMipRensEnabled(false);
     sub_solver.setRootSubMipsEnabled(settings.root_submip_level > 0);
     sub_solver.setRootSubMipLevel(settings.root_submip_level);

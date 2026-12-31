@@ -142,12 +142,6 @@ def test_solve_file_has_the_defaults_of_mip_solver() -> None:
         assert given == {name: of[option] for name, option in options.items()}
 
 
-def test_pre_root_stats_can_be_read() -> None:
-    solver = fresh(MIP)
-    solver.solve()
-    assert solver.get_pre_root_stats().calls >= 0
-
-
 def test_every_setter_names_the_options_it_sets() -> None:
     solver = fresh(MIP)
     defaults = settings(solver)

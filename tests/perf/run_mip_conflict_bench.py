@@ -109,13 +109,6 @@ PROP_SUBSTRATE = (
     "--systematic-probing",
     "--objective-propagation",
     "--tree-cuts",
-    "--pre-root-lpfree",
-    "--pre-root-lplight",
-    "--pre-root-rounds",
-    "32",
-    "--pre-root-work",
-    "100000",
-    "--pre-root-no-early-stop",
 )
 PROP_PRODUCERS = {
     "rows": ("--root-cut-propagation", "--root-cut-propagation-row-budget", "600"),

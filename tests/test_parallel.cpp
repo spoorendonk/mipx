@@ -94,10 +94,10 @@ static LpProblem buildSymmetryBranchingMip() {
     return lp;
 }
 
-static LpProblem buildLpLightProbeMip() {
+static LpProblem buildCapacityMip() {
     constexpr Index n = 12;
     LpProblem lp;
-    lp.name = "parallel_lplight_probe_mip";
+    lp.name = "parallel_capacity_mip";
     lp.sense = Sense::Minimize;
     lp.num_cols = n;
     lp.obj = {-12.0, -11.0, -10.0, -9.0, -8.0, -7.0, -6.0, -5.0, -4.0, -3.0, -2.0, -1.0};
@@ -474,208 +474,9 @@ TEST_CASE("Parallel: persistent opportunistic workers respect the shared node bu
     }
 }
 
-TEST_CASE("Parallel: deterministic multi-thread pre-root LP-free is reproducible",
-          "[parallel][tbb][heuristics][preroot][deterministic]") {
-    auto lp = buildBranchingMip();
-
-    auto run_once = [&]() {
-        MipSolver solver;
-        solver.setVerbose(false);
-        solver.setNumThreads(4);
-        solver.setCutsEnabled(false);
-        solver.setPresolve(false);
-        solver.setNodeLimit(1);
-        solver.setParallelMode(ParallelMode::Deterministic);
-        solver.setHeuristicSeed(4242);
-        solver.setPreRootLpFreeEnabled(true);
-        solver.setPreRootLpLightEnabled(false);
-        solver.setPreRootPortfolioEnabled(false);
-        solver.setPreRootLpFreeEarlyStop(false);
-        solver.setPreRootLpFreeMaxRounds(8);
-        solver.setPreRootLpFreeWorkBudget(1.0e6);
-        solver.load(lp);
-        auto result = solver.solve();
-        return std::make_pair(result, solver.getPreRootStats());
-    };
-
-    const auto [a_result, a_stats] = run_once();
-    const auto [b_result, b_stats] = run_once();
-
-    CHECK((a_result.status == Status::NodeLimit || a_result.status == Status::Optimal));
-    CHECK((b_result.status == Status::NodeLimit || b_result.status == Status::Optimal));
-    CHECK(a_result.nodes == b_result.nodes);
-    CHECK(a_result.lp_iterations == b_result.lp_iterations);
-    CHECK_THAT(a_result.objective, WithinAbs(b_result.objective, 1e-9));
-    CHECK_THAT(a_result.work_units, WithinAbs(b_result.work_units, 1e-9));
-    REQUIRE(a_result.solution.size() == b_result.solution.size());
-    for (std::size_t i = 0; i < a_result.solution.size(); ++i) {
-        CHECK_THAT(a_result.solution[i], WithinAbs(b_result.solution[i], 1e-9));
-    }
-    CHECK(a_stats.enabled);
-    CHECK(b_stats.enabled);
-    CHECK(a_stats.calls == b_stats.calls);
-    CHECK(a_stats.fj_calls == b_stats.fj_calls);
-    CHECK(a_stats.fpr_calls == b_stats.fpr_calls);
-    CHECK(a_stats.local_mip_calls == b_stats.local_mip_calls);
-    CHECK_THAT(a_stats.work_units, WithinAbs(b_stats.work_units, 1e-9));
-}
-
-TEST_CASE("Parallel: deterministic multi-thread pre-root LP-light is reproducible",
-          "[parallel][tbb][heuristics][preroot][lplight][deterministic]") {
-    auto lp = buildLpLightProbeMip();
-
-    auto run_once = [&]() {
-        MipSolver solver;
-        solver.setVerbose(false);
-        solver.setNumThreads(4);
-        solver.setCutsEnabled(false);
-        solver.setPresolve(false);
-        solver.setNodeLimit(1);
-        solver.setParallelMode(ParallelMode::Deterministic);
-        solver.setHeuristicSeed(5151);
-        solver.setPreRootLpFreeEnabled(false);
-        solver.setPreRootLpLightEnabled(true);
-        solver.setPreRootPortfolioEnabled(false);
-        solver.setPreRootLpFreeEarlyStop(false);
-        solver.setPreRootLpFreeMaxRounds(1);
-        solver.setPreRootLpFreeWorkBudget(1.0e9);
-        solver.load(lp);
-        auto result = solver.solve();
-        return std::make_pair(result, solver.getPreRootStats());
-    };
-
-    const auto [a_result, a_stats] = run_once();
-    const auto [b_result, b_stats] = run_once();
-
-    CHECK((a_result.status == Status::NodeLimit || a_result.status == Status::Optimal));
-    CHECK((b_result.status == Status::NodeLimit || b_result.status == Status::Optimal));
-    CHECK(a_result.nodes == b_result.nodes);
-    CHECK(a_result.lp_iterations == b_result.lp_iterations);
-    CHECK_THAT(a_result.objective, WithinAbs(b_result.objective, 1e-9));
-    CHECK_THAT(a_result.work_units, WithinAbs(b_result.work_units, 1e-9));
-    REQUIRE(a_result.solution.size() == b_result.solution.size());
-    for (std::size_t i = 0; i < a_result.solution.size(); ++i) {
-        CHECK_THAT(a_result.solution[i], WithinAbs(b_result.solution[i], 1e-9));
-    }
-    CHECK(a_stats.enabled);
-    CHECK(b_stats.enabled);
-    CHECK(a_stats.lp_light_enabled == b_stats.lp_light_enabled);
-    CHECK(a_stats.lp_light_available == b_stats.lp_light_available);
-    CHECK(a_stats.lp_light_calls == b_stats.lp_light_calls);
-    CHECK(a_stats.lp_light_fpr_calls == b_stats.lp_light_fpr_calls);
-    CHECK(a_stats.lp_light_diving_calls == b_stats.lp_light_diving_calls);
-    CHECK_THAT(a_stats.work_units, WithinAbs(b_stats.work_units, 1e-9));
-}
-
-TEST_CASE(
-    "Parallel: deterministic multi-thread pre-root adaptive request is forced fixed and "
-    "reproducible",
-    "[parallel][tbb][heuristics][preroot][deterministic][portfolio]") {
-    auto lp = buildLpLightProbeMip();
-
-    auto run_once = [&]() {
-        MipSolver solver;
-        solver.setVerbose(false);
-        solver.setNumThreads(4);
-        solver.setCutsEnabled(false);
-        solver.setPresolve(false);
-        solver.setNodeLimit(1);
-        solver.setParallelMode(ParallelMode::Deterministic);
-        solver.setHeuristicSeed(7777);
-        solver.setPreRootLpFreeEnabled(true);
-        solver.setPreRootLpLightEnabled(true);
-        solver.setPreRootPortfolioEnabled(true);  // request adaptive
-        solver.setPreRootLpFreeEarlyStop(false);
-        solver.setPreRootLpFreeMaxRounds(12);
-        solver.setPreRootLpFreeWorkBudget(1.0e9);
-        solver.load(lp);
-        auto result = solver.solve();
-        return std::make_pair(result, solver.getPreRootStats());
-    };
-
-    const auto [a_result, a_stats] = run_once();
-    const auto [b_result, b_stats] = run_once();
-
-    CHECK((a_result.status == Status::NodeLimit || a_result.status == Status::Optimal));
-    CHECK((b_result.status == Status::NodeLimit || b_result.status == Status::Optimal));
-    CHECK(a_result.nodes == b_result.nodes);
-    CHECK(a_result.lp_iterations == b_result.lp_iterations);
-    CHECK_THAT(a_result.objective, WithinAbs(b_result.objective, 1e-9));
-    CHECK_THAT(a_result.work_units, WithinAbs(b_result.work_units, 1e-9));
-    REQUIRE(a_result.solution.size() == b_result.solution.size());
-    for (std::size_t i = 0; i < a_result.solution.size(); ++i) {
-        CHECK_THAT(a_result.solution[i], WithinAbs(b_result.solution[i], 1e-9));
-    }
-
-    CHECK(a_stats.enabled);
-    CHECK(b_stats.enabled);
-    CHECK_FALSE(a_stats.portfolio_enabled);
-    CHECK_FALSE(b_stats.portfolio_enabled);
-    CHECK(a_stats.calls == b_stats.calls);
-    CHECK(a_stats.fj_calls == b_stats.fj_calls);
-    CHECK(a_stats.fpr_calls == b_stats.fpr_calls);
-    CHECK(a_stats.local_mip_calls == b_stats.local_mip_calls);
-    CHECK(a_stats.lp_light_calls == b_stats.lp_light_calls);
-    CHECK(a_stats.lp_light_fpr_calls == b_stats.lp_light_fpr_calls);
-    CHECK(a_stats.lp_light_diving_calls == b_stats.lp_light_diving_calls);
-    CHECK_THAT(a_stats.work_units, WithinAbs(b_stats.work_units, 1e-9));
-}
-
-TEST_CASE("Parallel: deterministic multi-thread pre-root work-budget cutoff is reproducible",
-          "[parallel][tbb][heuristics][preroot][deterministic][work_budget]") {
-    auto lp = buildLpLightProbeMip();
-
-    auto run_once = [&]() {
-        MipSolver solver;
-        solver.setVerbose(false);
-        solver.setNumThreads(4);
-        solver.setCutsEnabled(false);
-        solver.setPresolve(false);
-        solver.setNodeLimit(1);
-        solver.setParallelMode(ParallelMode::Deterministic);
-        solver.setHeuristicSeed(9090);
-        solver.setPreRootLpFreeEnabled(true);
-        solver.setPreRootLpLightEnabled(true);
-        solver.setPreRootPortfolioEnabled(true);  // forced fixed in deterministic MT
-        solver.setPreRootLpFreeEarlyStop(false);
-        solver.setPreRootLpFreeMaxRounds(1000);
-        solver.setPreRootLpFreeWorkBudget(100.0);
-        solver.load(lp);
-        auto result = solver.solve();
-        return std::make_pair(result, solver.getPreRootStats());
-    };
-
-    const auto [a_result, a_stats] = run_once();
-    const auto [b_result, b_stats] = run_once();
-
-    CHECK((a_result.status == Status::NodeLimit || a_result.status == Status::Optimal));
-    CHECK((b_result.status == Status::NodeLimit || b_result.status == Status::Optimal));
-    CHECK(a_result.nodes == b_result.nodes);
-    CHECK(a_result.lp_iterations == b_result.lp_iterations);
-    CHECK_THAT(a_result.objective, WithinAbs(b_result.objective, 1e-9));
-    CHECK_THAT(a_result.work_units, WithinAbs(b_result.work_units, 1e-9));
-    REQUIRE(a_result.solution.size() == b_result.solution.size());
-    for (std::size_t i = 0; i < a_result.solution.size(); ++i) {
-        CHECK_THAT(a_result.solution[i], WithinAbs(b_result.solution[i], 1e-9));
-    }
-
-    CHECK(a_stats.enabled);
-    CHECK(b_stats.enabled);
-    CHECK_FALSE(a_stats.portfolio_enabled);
-    CHECK_FALSE(b_stats.portfolio_enabled);
-    CHECK(a_stats.calls == b_stats.calls);
-    CHECK(a_stats.fj_calls == b_stats.fj_calls);
-    CHECK(a_stats.fpr_calls == b_stats.fpr_calls);
-    CHECK(a_stats.local_mip_calls == b_stats.local_mip_calls);
-    CHECK(a_stats.lp_light_calls == b_stats.lp_light_calls);
-    CHECK(a_stats.lp_light_fpr_calls == b_stats.lp_light_fpr_calls);
-    CHECK(a_stats.lp_light_diving_calls == b_stats.lp_light_diving_calls);
-    CHECK_THAT(a_stats.work_units, WithinAbs(b_stats.work_units, 1e-9));
-}
-
 TEST_CASE("Parallel: deterministic mode reports reproducible work-units metric",
           "[parallel][tbb][heuristics][deterministic][reporting]") {
-    auto lp = buildLpLightProbeMip();
+    auto lp = buildCapacityMip();
 
     auto run_once = [&]() {
         MipSolver solver;
@@ -686,12 +487,6 @@ TEST_CASE("Parallel: deterministic mode reports reproducible work-units metric",
         solver.setNodeLimit(1);
         solver.setParallelMode(ParallelMode::Deterministic);
         solver.setHeuristicSeed(321);
-        solver.setPreRootLpFreeEnabled(true);
-        solver.setPreRootLpLightEnabled(true);
-        solver.setPreRootPortfolioEnabled(true);
-        solver.setPreRootLpFreeEarlyStop(false);
-        solver.setPreRootLpFreeMaxRounds(400);
-        solver.setPreRootLpFreeWorkBudget(100.0);
         solver.load(lp);
         return solver.solve();
     };

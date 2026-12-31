@@ -93,7 +93,7 @@ def test_page_names_only_options_that_exist(page: Path) -> None:
     # The method page's names for a group of options and for a switch's two forms.
     known |= {"--dual", "--barrier-", "--pdlp-", "--presolve-x", "--no-presolve-x"}
     named = set(option.findall(page.read_text(encoding="utf-8")))
-    assert "--pre-root-lplight" in named
+    assert "--pre-root-set-search" in named
     assert named - known == set()
 
 

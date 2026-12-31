@@ -298,8 +298,6 @@ TEST_CASE("CLI options: an entry that stands for another sets it", "[cli]") {
     CHECK(*parsed({"--no-plunge"})->tree.plunge_depth == 0);
     CHECK(*parsed({"--no-plunge", "--plunge-depth", "3"})->tree.plunge_depth == 3);
     CHECK(*parsed({"--no-incumbent-dive"})->tree.incumbent_dive == 0);
-    CHECK_FALSE(
-        *parsed({"--pre-root-portfolio", "--pre-root-fixed"})->heuristics.pre_root_portfolio);
     CHECK(*parsed({"--balanced-branch-score"})->branching.branch_score_mode ==
           BranchScoreMode::Balanced);
     CHECK(*parsed({"--no-balanced-branch-score"})->branching.branch_score_mode ==

@@ -204,8 +204,6 @@ MipResult solveModel(const LpProblem& lp, Handling handling, const TreeSettings&
     // fixing that cut off every optimum would show as a worse objective.
     solver.setPreRootFeasibilityJumpEnabled(false);
     solver.setPreRootLocalMipEnabled(false);
-    solver.setPreRootLpFreeEnabled(false);
-    solver.setPreRootLpLightEnabled(false);
     solver.setRootFeasibilityJumpRestarts(0);
     solver.setRootLpRoundingIterLimit(0);
     solver.setRootCentralRoundingEnabled(false);

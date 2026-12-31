@@ -236,9 +236,6 @@ public:
         out["--gpu-improve-lp-points"] = getGpuImproveLpPointsEnabled();
         out["--gpu-improve-repeatable"] = getGpuImproveRepeatable();
         out["--loaded-fj"] = getFeasibilityJumpBeforePresolve();
-        out["--pre-root-lpfree"] = getPreRootLpFreeEnabled();
-        out["--pre-root-lplight"] = getPreRootLpLightEnabled();
-        out["--pre-root-portfolio"] = getPreRootPortfolioEnabled();
         out["--search-stable"] = getSearchProfile() == SearchProfile::Stable;
         out["--search-default"] = getSearchProfile() == SearchProfile::Default;
         out["--search-aggressive"] = getSearchProfile() == SearchProfile::Aggressive;
@@ -269,7 +266,6 @@ private:
 NB_MODULE(_core, m) {
     using mipx::HeuristicRuntimeMode;
     using mipx::LpProblem;
-    using mipx::MipPreRootStats;
     using mipx::MipResult;
     using mipx::MipSolver;
     using mipx::ParallelMode;
@@ -585,47 +581,6 @@ NB_MODULE(_core, m) {
         "Read a CPLEX LP model from disk. Raises ModelFormatError when the file is not LP.");
     m.def("write_mps", &mipx::writeMps, "filename"_a, "problem"_a, "Write a model to MPS format.");
 
-    nb::class_<MipPreRootStats>(m, "MipPreRootStats",
-                                "Counters of the heuristics that run before the root LP: "
-                                "feasibility jump (fj), fix-propagate-repair (fpr), local search "
-                                "(local_mip) and those that use a few LP iterations (lp_light).")
-        .def_ro("enabled", &MipPreRootStats::enabled)
-        .def_ro("lp_light_enabled", &MipPreRootStats::lp_light_enabled)
-        .def_ro("lp_light_available", &MipPreRootStats::lp_light_available)
-        .def_ro("portfolio_enabled", &MipPreRootStats::portfolio_enabled)
-        .def_ro("rounds", &MipPreRootStats::rounds)
-        .def_ro("calls", &MipPreRootStats::calls)
-        .def_ro("improvements", &MipPreRootStats::improvements)
-        .def_ro("feasible_found", &MipPreRootStats::feasible_found)
-        .def_ro("early_stops", &MipPreRootStats::early_stops)
-        .def_ro("portfolio_epochs", &MipPreRootStats::portfolio_epochs)
-        .def_ro("portfolio_wins", &MipPreRootStats::portfolio_wins)
-        .def_ro("portfolio_stagnant", &MipPreRootStats::portfolio_stagnant)
-        .def_ro("fj_calls", &MipPreRootStats::fj_calls)
-        .def_ro("fpr_calls", &MipPreRootStats::fpr_calls)
-        .def_ro("local_mip_calls", &MipPreRootStats::local_mip_calls)
-        .def_ro("lp_light_calls", &MipPreRootStats::lp_light_calls)
-        .def_ro("lp_light_fpr_calls", &MipPreRootStats::lp_light_fpr_calls)
-        .def_ro("lp_light_diving_calls", &MipPreRootStats::lp_light_diving_calls)
-        .def_ro("fj_improvements", &MipPreRootStats::fj_improvements)
-        .def_ro("fpr_improvements", &MipPreRootStats::fpr_improvements)
-        .def_ro("local_mip_improvements", &MipPreRootStats::local_mip_improvements)
-        .def_ro("lp_light_fpr_improvements", &MipPreRootStats::lp_light_fpr_improvements)
-        .def_ro("lp_light_diving_improvements", &MipPreRootStats::lp_light_diving_improvements)
-        .def_ro("lp_light_lp_solves", &MipPreRootStats::lp_light_lp_solves)
-        .def_ro("lp_light_lp_iterations", &MipPreRootStats::lp_light_lp_iterations)
-        .def_ro("work_units", &MipPreRootStats::work_units)
-        .def_ro("lp_light_lp_work", &MipPreRootStats::lp_light_lp_work)
-        .def_ro("fj_reward", &MipPreRootStats::fj_reward)
-        .def_ro("fpr_reward", &MipPreRootStats::fpr_reward)
-        .def_ro("local_mip_reward", &MipPreRootStats::local_mip_reward)
-        .def_ro("lp_light_fpr_reward", &MipPreRootStats::lp_light_fpr_reward)
-        .def_ro("lp_light_diving_reward", &MipPreRootStats::lp_light_diving_reward)
-        .def_ro("effort_scale_final", &MipPreRootStats::effort_scale_final)
-        .def_ro("time_seconds", &MipPreRootStats::time_seconds)
-        .def_ro("time_to_first_feasible", &MipPreRootStats::time_to_first_feasible)
-        .def_ro("incumbent_at_root", &MipPreRootStats::incumbent_at_root);
-
     nb::class_<MipResult>(m, "MipResult", "The outcome of a MIP solve.")
         .def_ro("status", &MipResult::status, "How the solve ended.")
         .def_ro("objective", &MipResult::objective,
@@ -745,21 +700,9 @@ NB_MODULE(_core, m) {
              "The option ``--gpu-improve-repeatable``.")
         .def("set_feasibility_jump_before_presolve", &MipSolver::setFeasibilityJumpBeforePresolve,
              "enabled"_a, "The option ``--loaded-fj``.")
-        .def("set_pre_root_lpfree_enabled", &MipSolver::setPreRootLpFreeEnabled, "enabled"_a,
-             "The option ``--pre-root-lpfree``.")
-        .def("set_pre_root_lplight_enabled", &MipSolver::setPreRootLpLightEnabled, "enabled"_a,
-             "The option ``--pre-root-lplight``.")
-        .def("set_pre_root_portfolio_enabled", &MipSolver::setPreRootPortfolioEnabled, "enabled"_a,
-             "The option ``--pre-root-portfolio``.")
         .def("set_search_profile", &PyMipSolver::setSearchProfile, "profile"_a,
              "The options ``--search-stable``, ``--search-default`` and ``--search-aggressive``. "
              "By default Default on one thread, else Aggressive.")
-        .def("has_lplight_capability", &MipSolver::hasLpLightCapability,
-             "Whether this build has the heuristics of set_pre_root_lplight_enabled.")
-        .def(
-            "get_pre_root_stats",
-            [](const PyMipSolver& solver) { return solver.getPreRootStats(); },
-            "Counters of the last solve's heuristics before the root LP.")
         .def("_settings", &PyMipSolver::settings,
              "The settings of the next solve, by the option of mipx-solve; for the tests.");
 

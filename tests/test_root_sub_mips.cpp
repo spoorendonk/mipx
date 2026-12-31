@@ -2205,7 +2205,6 @@ TEST_CASE("Stall limit: on by default, but not in nested sub-MIPs", "[rootsubmip
         solver.setRootRestart(false);
         solver.setPreRootFeasibilityJumpEnabled(false);
         solver.setPreRootLocalMipEnabled(false);
-        solver.setPreRootPortfolioEnabled(false);
         solver.setRootSubMipLevel(1);
         solver.setSubMipRinsEnabled(true);
         solver.setNodeLimit(200);

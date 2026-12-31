@@ -529,119 +529,6 @@ def read_lp(filename: str) -> LpProblem:
 def write_mps(filename: str, problem: LpProblem) -> None:
     """Write a model to MPS format."""
 
-class MipPreRootStats:
-    """
-    Counters of the heuristics that run before the root LP: feasibility jump (fj), fix-propagate-repair (fpr), local search (local_mip) and those that use a few LP iterations (lp_light).
-    """
-
-    @property
-    def enabled(self) -> bool: ...
-
-    @property
-    def lp_light_enabled(self) -> bool: ...
-
-    @property
-    def lp_light_available(self) -> bool: ...
-
-    @property
-    def portfolio_enabled(self) -> bool: ...
-
-    @property
-    def rounds(self) -> int: ...
-
-    @property
-    def calls(self) -> int: ...
-
-    @property
-    def improvements(self) -> int: ...
-
-    @property
-    def feasible_found(self) -> int: ...
-
-    @property
-    def early_stops(self) -> int: ...
-
-    @property
-    def portfolio_epochs(self) -> int: ...
-
-    @property
-    def portfolio_wins(self) -> int: ...
-
-    @property
-    def portfolio_stagnant(self) -> int: ...
-
-    @property
-    def fj_calls(self) -> int: ...
-
-    @property
-    def fpr_calls(self) -> int: ...
-
-    @property
-    def local_mip_calls(self) -> int: ...
-
-    @property
-    def lp_light_calls(self) -> int: ...
-
-    @property
-    def lp_light_fpr_calls(self) -> int: ...
-
-    @property
-    def lp_light_diving_calls(self) -> int: ...
-
-    @property
-    def fj_improvements(self) -> int: ...
-
-    @property
-    def fpr_improvements(self) -> int: ...
-
-    @property
-    def local_mip_improvements(self) -> int: ...
-
-    @property
-    def lp_light_fpr_improvements(self) -> int: ...
-
-    @property
-    def lp_light_diving_improvements(self) -> int: ...
-
-    @property
-    def lp_light_lp_solves(self) -> int: ...
-
-    @property
-    def lp_light_lp_iterations(self) -> int: ...
-
-    @property
-    def work_units(self) -> float: ...
-
-    @property
-    def lp_light_lp_work(self) -> float: ...
-
-    @property
-    def fj_reward(self) -> float: ...
-
-    @property
-    def fpr_reward(self) -> float: ...
-
-    @property
-    def local_mip_reward(self) -> float: ...
-
-    @property
-    def lp_light_fpr_reward(self) -> float: ...
-
-    @property
-    def lp_light_diving_reward(self) -> float: ...
-
-    @property
-    def effort_scale_final(self) -> float: ...
-
-    @property
-    def time_seconds(self) -> float: ...
-
-    @property
-    def time_to_first_feasible(self) -> float: ...
-
-    @property
-    def incumbent_at_root(self) -> float: ...
-
 class MipResult:
     """The outcome of a MIP solve."""
 
@@ -840,25 +727,10 @@ class MipSolver:
     def set_feasibility_jump_before_presolve(self, enabled: bool) -> None:
         """The option ``--loaded-fj``."""
 
-    def set_pre_root_lpfree_enabled(self, enabled: bool) -> None:
-        """The option ``--pre-root-lpfree``."""
-
-    def set_pre_root_lplight_enabled(self, enabled: bool) -> None:
-        """The option ``--pre-root-lplight``."""
-
-    def set_pre_root_portfolio_enabled(self, enabled: bool) -> None:
-        """The option ``--pre-root-portfolio``."""
-
     def set_search_profile(self, profile: SearchProfile) -> None:
         """
         The options ``--search-stable``, ``--search-default`` and ``--search-aggressive``. By default Default on one thread, else Aggressive.
         """
-
-    def has_lplight_capability(self) -> bool:
-        """Whether this build has the heuristics of set_pre_root_lplight_enabled."""
-
-    def get_pre_root_stats(self) -> MipPreRootStats:
-        """Counters of the last solve's heuristics before the root LP."""
 
 def solve_file(filename: str, node_limit: int = 10000000, time_limit: float | None = None, gap_tolerance: float = 0.0001, verbose: bool = False, presolve: bool = True, cuts: bool = True, threads: int = 1, heuristic_mode: HeuristicRuntimeMode = HeuristicRuntimeMode.Deterministic, heuristic_seed: int = 1, format: ModelFormat = ModelFormat.Auto, sos2_adjacent_intervals: bool = False, sos2_native_branching: bool = False, sos2_propagation: bool = False, sos1_native_branching: bool = False) -> MipResult:
     """

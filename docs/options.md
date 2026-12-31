@@ -296,17 +296,6 @@ Primal heuristics (MIP):
                                           off)
   --[no-]loaded-fj                        Feasibility jump on the model before presolve too. Needs
                                           --presolve and --pre-root-fj (default off)
-  --[no-]pre-root-lpfree                  LP-free heuristics before the root LP (default off)
-  --[no-]pre-root-lplight                 Heuristics with few LP iterations before the root LP
-                                          (default off)
-  --pre-root-work W                       Work limit of those two (default 50000)
-  --pre-root-rounds N                     Most rounds of those two (default 24)
-  --pre-root-no-early-stop                Run those rounds even when they bring nothing (default
-                                          off)
-  --pre-root-portfolio                    Pick among those two's heuristics by their success. Fixed
-                                          order on more than one thread in the deterministic mode
-                                          (default on)
-  --pre-root-fixed                        Run them in a fixed order instead (default off)
   --root-feasjump-restarts N              Feasibility jump passes after the root LP, 0 to 4 (default
                                           4)
   --root-lp-rounding-iterations N         Iterations of each LP that completes a rounding at the

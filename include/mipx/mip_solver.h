@@ -47,6 +47,7 @@ namespace mipx {
 
 namespace test {
 struct MipSolverRestartAccess;
+struct MipSolverLoadedJumpAccess;
 struct MipSolverCutoffProbingAccess;
 struct MipSolverConflictAccess;
 }  // namespace test
@@ -325,45 +326,6 @@ struct MipConflictStats {
     /// Tree pseudocost samples taken where learned clauses had set the same
     /// bounds in the node's LP and its parent's.
     Int clause_pseudocost_updates = 0;
-};
-
-struct MipPreRootStats {
-    bool enabled = false;
-    bool lp_light_enabled = false;
-    bool lp_light_available = false;
-    bool portfolio_enabled = false;
-    Int rounds = 0;
-    Int calls = 0;
-    Int improvements = 0;
-    Int feasible_found = 0;
-    Int early_stops = 0;
-    Int portfolio_epochs = 0;
-    Int portfolio_wins = 0;
-    Int portfolio_stagnant = 0;
-    Int fj_calls = 0;
-    Int fpr_calls = 0;
-    Int local_mip_calls = 0;
-    Int lp_light_calls = 0;
-    Int lp_light_fpr_calls = 0;
-    Int lp_light_diving_calls = 0;
-    Int fj_improvements = 0;
-    Int fpr_improvements = 0;
-    Int local_mip_improvements = 0;
-    Int lp_light_fpr_improvements = 0;
-    Int lp_light_diving_improvements = 0;
-    Int lp_light_lp_solves = 0;
-    Int lp_light_lp_iterations = 0;
-    double work_units = 0.0;
-    double lp_light_lp_work = 0.0;
-    double fj_reward = 0.0;
-    double fpr_reward = 0.0;
-    double local_mip_reward = 0.0;
-    double lp_light_fpr_reward = 0.0;
-    double lp_light_diving_reward = 0.0;
-    double effort_scale_final = 1.0;
-    double time_seconds = 0.0;
-    double time_to_first_feasible = kInf;
-    Real incumbent_at_root = kInf;
 };
 
 struct MipSearchStats {
@@ -1202,19 +1164,6 @@ public:
     [[nodiscard]] bool getFeasibilityJumpBeforePresolve() const {
         return feasibility_jump_before_presolve_;
     }
-    void setPreRootLpFreeEnabled(bool enabled) { pre_root_lp_free_enabled_ = enabled; }
-    [[nodiscard]] bool getPreRootLpFreeEnabled() const { return pre_root_lp_free_enabled_; }
-    void setPreRootLpFreeWorkBudget(double max_work_units) {
-        pre_root_lp_free_work_budget_ = std::max(1.0, max_work_units);
-    }
-    void setPreRootLpFreeMaxRounds(Int rounds) {
-        pre_root_lp_free_max_rounds_ = std::max<Int>(1, rounds);
-    }
-    void setPreRootLpFreeEarlyStop(bool enabled) { pre_root_lp_free_early_stop_ = enabled; }
-    void setPreRootLpLightEnabled(bool enabled) { pre_root_lp_light_enabled_ = enabled; }
-    [[nodiscard]] bool getPreRootLpLightEnabled() const { return pre_root_lp_light_enabled_; }
-    void setPreRootPortfolioEnabled(bool enabled) { pre_root_portfolio_enabled_ = enabled; }
-    [[nodiscard]] bool getPreRootPortfolioEnabled() const { return pre_root_portfolio_enabled_; }
     /// Run the root sub-MIP RENS (#718) when the root portfolio leaves no
     /// incumbent. A sub-MIP it starts never runs it again. Only read with
     /// setRootSubMipsEnabled(false), as those include it.
@@ -1747,8 +1696,6 @@ public:
         return root_cut_family_stats_;
     }
     const MipConflictStats& getConflictStats() const { return conflict_stats_; }
-    const MipPreRootStats& getPreRootStats() const { return pre_root_stats_; }
-    [[nodiscard]] bool hasLpLightCapability() const;
     const MipSearchStats& getSearchStats() const { return search_stats_; }
     /// Work counters include all serial tree attempts in the last solve. A
     /// policy is reported once the overridden tree selects or prunes a node.
@@ -2000,6 +1947,7 @@ public:
 
 private:
     friend struct test::MipSolverRestartAccess;
+    friend struct test::MipSolverLoadedJumpAccess;
     friend struct test::MipSolverCutoffProbingAccess;
     friend struct test::MipSolverConflictAccess;
 
@@ -2930,12 +2878,6 @@ private:
     }
     bool takeGpuPoint(bool in_tree = false) { return take_gpu_point_ && take_gpu_point_(in_tree); }
     bool feasibility_jump_before_presolve_ = false;
-    bool pre_root_lp_free_enabled_ = false;
-    bool pre_root_lp_free_early_stop_ = true;
-    Int pre_root_lp_free_max_rounds_ = 24;
-    double pre_root_lp_free_work_budget_ = 5.0e4;
-    bool pre_root_lp_light_enabled_ = false;
-    bool pre_root_portfolio_enabled_ = true;
     bool submip_rens_enabled_ = false;
     // On: mean gap 14 points better on the #705 panel, 12 on a fresh set (#765).
     bool root_submips_enabled_ = true;
@@ -3038,7 +2980,6 @@ private:
     MipCutStats cut_stats_{};
     CutSeparationStats root_cut_family_stats_{};
     MipConflictStats conflict_stats_{};
-    MipPreRootStats pre_root_stats_{};
     MipSearchStats search_stats_{};
     MipSerialNodePolicyStats serial_node_policy_stats_{};
     std::vector<MipBranchInferenceStats> branch_inference_stats_;

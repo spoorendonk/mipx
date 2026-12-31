@@ -96,42 +96,6 @@ struct HeuristicOptions : OptionGroup {
          "--pre-root-fj"},
         &MipSolver::getFeasibilityJumpBeforePresolve,
         &MipSolver::setFeasibilityJumpBeforePresolve};
-    Option<bool> pre_root_lpfree{
-        *this,
-        {"--[no-]pre-root-lpfree", "LP-free heuristics before the root LP"},
-        &MipSolver::getPreRootLpFreeEnabled,
-        &MipSolver::setPreRootLpFreeEnabled};
-    Option<bool> pre_root_lplight{
-        *this,
-        {"--[no-]pre-root-lplight", "Heuristics with few LP iterations before the root LP"},
-        &MipSolver::getPreRootLpLightEnabled,
-        &MipSolver::setPreRootLpLightEnabled};
-    Option<Real> pre_root_work{*this,
-                               {"--pre-root-work", "Work limit of those two"},
-                               lenientNumber("W", 1.0),
-                               5.0e4,
-                               &MipSolver::setPreRootLpFreeWorkBudget};
-    Option<Int> pre_root_rounds{*this,
-                                {"--pre-root-rounds", "Most rounds of those two"},
-                                lenientInteger("N", 1),
-                                24,
-                                &MipSolver::setPreRootLpFreeMaxRounds};
-    Option<bool> pre_root_no_early_stop{
-        *this,
-        {"--pre-root-no-early-stop", "Run those rounds even when they bring nothing"},
-        false,
-        [](MipSolver& solver, bool run_on) { solver.setPreRootLpFreeEarlyStop(!run_on); }};
-    Option<bool> pre_root_portfolio{
-        *this,
-        {"--pre-root-portfolio",
-         "Pick among those two's heuristics by their success. Fixed order on more than one "
-         "thread in the deterministic mode"},
-        &MipSolver::getPreRootPortfolioEnabled,
-        &MipSolver::setPreRootPortfolioEnabled};
-    Action pre_root_fixed{
-        *this,
-        {"--pre-root-fixed", "Run them in a fixed order instead", showValue(!*pre_root_portfolio)},
-        [this] { pre_root_portfolio.set(false); }};
     Option<Int> root_feasjump_restarts{
         *this,
         {"--root-feasjump-restarts", "Feasibility jump passes after the root LP, 0 to 4"},

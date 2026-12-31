@@ -527,7 +527,6 @@ With $H$ the LP iterations spent on sub-MIPs, each scaled by the share of column
 | `--submip-rins` | on | on, off |
 | `--submip-defaults-share` | 0.01 | share of the work so far that a sub-MIP's root cuts may use; 0 gives sub-MIPs a plain cut loop, fewer reductions and a simpler branching rule |
 | `--submip-stall-nodes` | 12 | nodes in a row without a better estimate; 0 for no limit |
-| `--pre-root-lpfree`, `--pre-root-lplight` | off | on, off; more heuristics before the root LP |
 | `--seed` | 1 | seed of the heuristics |
 
 ## Parallel search

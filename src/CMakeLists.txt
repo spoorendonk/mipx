@@ -210,8 +210,4 @@ if(MIPX_CUDA_BACKEND_ENABLED)
     endif()
 endif()
 
-if(MIPX_ENABLE_LP_LIGHT_HEURISTICS)
-    target_compile_definitions(mipx PUBLIC MIPX_HAS_LP_LIGHT)
-endif()
-
 mipx_set_compiler_flags(mipx)

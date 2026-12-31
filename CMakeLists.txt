@@ -118,9 +118,6 @@ if(MIPX_USE_METAL)
     set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
     set(CMAKE_OBJCXX_EXTENSIONS OFF)
 endif()
-option(MIPX_ENABLE_LP_LIGHT_HEURISTICS
-       "Enable LP-light heuristic adapter and optional LP-assisted pre-root arms"
-       ON)
 option(MIPX_STRICT_WARNINGS
        "Treat warnings as errors for project targets"
        ON)

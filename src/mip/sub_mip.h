@@ -11,8 +11,8 @@
 namespace mipx {
 
 /// How a heuristic's restricted sub-MIP is solved: one thread, deterministic
-/// heuristics, gap 0 and no pre-root stages. The LP-light polish (#355) and
-/// the root sub-MIPs (#718, #765) share it.
+/// heuristics, gap 0 and no pre-root stages. The root sub-MIPs
+/// (#718, #765) use it.
 struct SubMipSettings {
     const DualSimplexOptions& lp_options;
     std::optional<bool> retain_dse = std::nullopt;

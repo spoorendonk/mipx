@@ -16,10 +16,23 @@
 #include <random>
 #include <string>
 #include <thread>
+#include <vector>
+
+namespace mipx::test {
+struct MipSolverLoadedJumpAccess {
+    /// Has the next run of this solve jump from `start`, a point of the model that the
+    /// current run has presolved.
+    static void jumpInNextRun(MipSolver& solver, std::vector<Real>& start) {
+        start.assign(solver.problem_.num_cols, 0.0);
+        solver.loaded_jump_point_ = &start;
+    }
+};
+}  // namespace mipx::test
 
 using namespace mipx;
 using Catch::Matchers::WithinAbs;
 using mipx::test::loggedBy;
+using mipx::test::MipSolverLoadedJumpAccess;
 
 namespace {
 
@@ -296,12 +309,15 @@ TEST_CASE("Root restart: a limit in the second root LP leaves the first root's g
         solver.setRootHeuristicThresholds(0, 0);
         solver.setCutsEnabled(false);
         solver.setRootRestart(true);
-        solver.setPreRootLpFreeEnabled(true);  // Reports points before the root LP.
         constexpr double kLimit = 0.5;
         solver.setTimeLimit(kLimit);
+        std::vector<Real> start;
         solver.setIncumbentObserver([&](const std::vector<Real>&, const std::string&) {
             if (solver.getRootRestartStats().restarts > 0) {
                 std::this_thread::sleep_for(std::chrono::duration<double>(1.1 * kLimit));
+            } else {
+                // Else a restarted run looks for no point before its root LP.
+                MipSolverLoadedJumpAccess::jumpInNextRun(solver, start);
             }
         });
         solver.load(lp);
